@@ -287,7 +287,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `hex_encode(s) -> string`：小写十六进制编码；
 - `hex_decode_or(s, fallback) -> string`：十六进制解码（非法/奇数长度返回 fallback）；
 - `base64_encode(s) -> string`：标准 Base64（带 `=` 填充）；
-- `base64_decode_or(s, fallback) -> string`：标准 Base64 解码（严格校验填充与字符集）。
+- `base64_decode_or(s, fallback) -> string`：标准 Base64 解码（严格校验填充与字符集）；
+- `base32_encode(s) -> string`：RFC 4648 Base32（字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`，带 `=` 填充，输出长度为 8 的倍数）；
+- `base32_decode_or(s, fallback) -> string`：严格 RFC 4648 Base32 解码（长度须为 8 的倍数，`=` 只允许在结尾且最多 6 个，其余字符须为大写字母表字符；非法输入返回 fallback）。
 
 ## `std.process`
 

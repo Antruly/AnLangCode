@@ -245,6 +245,9 @@ time-parse-test: all
 codec-test: all
 	python3 tests/codec_smoke.py
 
+base32-test: all
+	python3 tests/base32_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 

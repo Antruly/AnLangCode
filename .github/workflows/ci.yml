@@ -141,6 +141,7 @@ jobs:
           make deps-test
           make property-test
           make codec-test
+          make base32-test
           make random-test
           make json-test
           make json-writer-test
