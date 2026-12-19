@@ -2,7 +2,7 @@
   "name": "anlang",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "Antruly",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -25,6 +25,7 @@
     "onCommand:anlang.copyPath",
     "onCommand:anlang.copyRelativePath",
     "onCommand:anlang.debugRun",
+    "onCommand:anlang.emitInterface",
     "onCommand:anlang.format",
     "onCommand:anlang.inspectMemory",
     "onCommand:anlang.nativeRun",
@@ -183,6 +184,11 @@
         "icon": "$(eye)"
       },
       {
+        "command": "anlang.emitInterface",
+        "title": "%cmd.emitInterface%",
+        "icon": "$(symbol-interface)"
+      },
+      {
         "command": "anlang.breakpoints.removeAll",
         "title": "%cmd.breakpoints.removeAll%",
         "icon": "$(circle-slash)"
@@ -247,6 +253,11 @@
           "command": "anlang.openSettings",
           "when": "resourceLangId == anlang || resourceLangId == anlir",
           "group": "navigation@6"
+        },
+        {
+          "command": "anlang.emitInterface",
+          "when": "resourceLangId == anlang",
+          "group": "navigation@7"
         }
       ],
       "explorer/context": [

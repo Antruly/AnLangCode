@@ -925,6 +925,39 @@ function createTask(def) {
   return task;
 }
 
+function interfaceOutputPath(file) {
+  if (!file) return null;
+  const normalized = path.normalize(String(file));
+  if (!/\.anl$/i.test(normalized)) return null;
+  return normalized.slice(0, -4) + '.anh';
+}
+
+async function executeEmitInterface(uri) {
+  const file = pickFile(uri);
+  if (!file) {
+    vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件'));
+    return null;
+  }
+  const out = interfaceOutputPath(file);
+  if (!out) {
+    vscode.window.showErrorMessage(L('AnLang: current file is not a .anl file', 'AnLang: 当前文件不是 .anl 文件'));
+    return null;
+  }
+  const root = findProjectRoot() || workspaceRoot() || path.dirname(file);
+  const r = runCompiler(['anh', file, '-o', out], root);
+  if (r.status !== 0) {
+    showOutput('AnLang interface', r.out || 'anlangc anh failed');
+    vscode.window.showErrorMessage(L('AnLang: failed to generate module interface', 'AnLang: 生成模块接口失败'));
+    return null;
+  }
+  const rel = path.relative(root, out) || out;
+  showOutput('AnLang interface', r.out || `generated ${rel}`);
+  vscode.window.showInformationMessage(L(
+    `AnLang: generated module interface: ${rel}`,
+    `AnLang: 已生成模块接口: ${rel}`));
+  return out;
+}
+
 function pickFile(arg) {
   if (arg && arg.fsPath) return arg.fsPath;
   if (arg && arg.filePath) return arg.filePath;
@@ -1186,6 +1219,7 @@ function activate(context) {
     if (out) runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.debugRun', (uri) => debugRun(uri)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.emitInterface', (uri) => executeEmitInterface(uri)));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.inspectMemory', () => inspectMemoryCommand()));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.breakpoints.removeAll', () => {
     try {
@@ -1366,6 +1400,8 @@ module.exports = {
   activate,
   deactivate,
   resolveAnlangDebugConfiguration,
+  interfaceOutputPath,
+  executeEmitInterface,
   renderMemoryHtml,
   cloneBreakpointEnabled,
   applyBreakpointEnableAll,

@@ -18,6 +18,7 @@
   "cmd.copyRelativePath": "AnLang: Copy Relative Path",
   "cmd.openSettings": "AnLang: Open Settings",
   "cmd.inspectMemory": "AnLang: Inspect Memory (Debug Session)",
+  "cmd.emitInterface": "AnLang: Generate Module Interface (.anh)",
   "cmd.breakpoints.removeAll": "AnLang: Remove All Breakpoints",
   "cmd.breakpoints.disableAll": "AnLang: Disable All Breakpoints",
   "cmd.breakpoints.enableAll": "AnLang: Enable All Breakpoints"

@@ -29,7 +29,13 @@ const vscodeStub = new Proxy({
     onDidCloseTextDocument: () => ({ dispose() {} }),
     createFileSystemWatcher: () => ({ onDidCreate: () => ({ dispose() {} }), onDidDelete: () => ({ dispose() {} }), dispose() {} }),
   },
-  window: { activeTextEditor: null, visibleTextEditors: [] },
+  window: {
+    activeTextEditor: null,
+    visibleTextEditors: [],
+    showInformationMessage: () => undefined,
+    showErrorMessage: () => undefined,
+    createOutputChannel: () => ({ clear() {}, appendLine() {}, show() {}, dispose() {} }),
+  },
   env: { language: 'en' },
   commands: {},
   languages: {},
@@ -55,7 +61,7 @@ function hasDebugLine(binary) {
   return !r.error && /\.debug_line\b/.test(r.stdout || '');
 }
 
-function main() {
+async function main() {
   assert.strictEqual(typeof ext.resolveAnlangDebugConfiguration, 'function');
 
   // 1. Source file: build with --debug and resolve to a DWARF-bearing binary.
@@ -105,6 +111,41 @@ function main() {
       `missing activationEvent onCommand:${id}`);
   }
   assert.ok(pkg.contributes.menus['debug/breakpoints/context'].some((m) => m.command === 'anlang.breakpoints.removeAll'));
+  assert.ok(pkg.contributes.commands.some((c) => c.command === 'anlang.emitInterface'),
+    'missing command anlang.emitInterface');
+  assert.ok(Array.isArray(pkg.activationEvents) &&
+    pkg.activationEvents.includes('onCommand:anlang.emitInterface'),
+    'missing activationEvent onCommand:anlang.emitInterface');
+
+  // 3b. Module interface helper and command execution against a temp project copy.
+  assert.strictEqual(ext.interfaceOutputPath('/x/a/util.anl'), '/x/a/util.anh');
+  assert.strictEqual(ext.interfaceOutputPath('/x/a/util.anlr'), null);
+  const demoRoot = path.join(process.env.HOME || '/home/zwy', 'anlang_demo');
+  const tmpRoot = fs.mkdtempSync(path.join(require('os').tmpdir(), 'anlang_iface_'));
+  fs.mkdirSync(path.join(tmpRoot, 'src'), { recursive: true });
+  fs.copyFileSync(path.join(demoRoot, 'anlang.toml'), path.join(tmpRoot, 'anlang.toml'));
+  const tmpUtil = path.join(tmpRoot, 'src/util.anl');
+  fs.copyFileSync(path.join(demoRoot, 'src/util.anl'), tmpUtil);
+  const savedAnlangc = process.env.ANLANGC;
+  const savedFolders = vscodeStub.workspace.workspaceFolders;
+  process.env.ANLANGC = ANLANGC;
+  vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: tmpRoot } }];
+  try {
+    const tmpOut = ext.interfaceOutputPath(tmpUtil);
+    assert.strictEqual(tmpOut, path.join(tmpRoot, 'src/util.anh'));
+    const emitRes = await ext.executeEmitInterface({ fsPath: tmpUtil });
+    assert.strictEqual(emitRes, path.join(tmpRoot, 'src/util.anh'));
+    const outFile = path.join(tmpRoot, 'src/util.anh');
+    assert.ok(fs.existsSync(outFile), `missing generated interface ${outFile}`);
+    const anhText = fs.readFileSync(outFile, 'utf8');
+    assert.ok(anhText.includes('(module anlang_demo.util)'), `unexpected interface content: ${anhText}`);
+    const missingRes = await ext.executeEmitInterface({ fsPath: path.join(tmpRoot, 'src/missing.anl') });
+    assert.strictEqual(missingRes, null);
+  } finally {
+    if (savedAnlangc === undefined) delete process.env.ANLANGC; else process.env.ANLANGC = savedAnlangc;
+    vscodeStub.workspace.workspaceFolders = savedFolders;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 
   // 4. Breakpoint helpers and command logic with a stub API.
   class FakeSourceBreakpoint {
@@ -214,9 +255,7 @@ function main() {
   console.log('extension smoke ok');
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error('EXTENSION SMOKE TEST FAILED:', err && err.stack ? err.stack : err);
   process.exitCode = 1;
-}
+});

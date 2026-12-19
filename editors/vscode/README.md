@@ -66,6 +66,7 @@ The extension also acts as an IDE front-end for `anlangc`:
 - `AnLang: New Project` — scaffolds `anlang.toml`, `src/main.anl`, `include/`, `build/`, `dist/`
 - `AnLang: Build Project` — finds the nearest project root (`anlang.toml` from active `.anl` ancestors or workspace folders), reads `name`/`entry`/`out`, falls back to the active `.anl` file if the manifest entry is absent, compiles with `anlangc build`, creates `build/` if needed, reports output/errors
 - `AnLang: Build Current File` — compiles the active `.anl` to `build/<stem>`
+- `AnLang: Generate Module Interface (.anh)` — runs `anlangc anh <file> -o <file>.anh` for the active `.anl` file and writes/refreshes the sibling `.anh` module interface (成功提示「已生成模块接口: <相对路径>」，失败时在 AnLang 输出面板显示编译器原始输出)
 - `AnLang: Run Current File (Interpreter)` — runs `anlangc run <file>` in the AnLang output channel
 - `AnLang: Build and Run (Native)` — opens an AnLang terminal and executes `anlangc native-run <file>`
 - `AnLang: Check Document` — runs `anlangc check --json`, updates Problems panel and red squiggles
@@ -91,7 +92,7 @@ out = "build/myproject"
 - `anlang.comments.color`, `anlang.comments.italic`: comment decoration style (default dark green `#6A9955` italic)
 - `anlang.diagnostics.enable`, `anlang.diagnostics.delayMs`, `anlang.format.command`, `anlang.project.entry`, `anlang.build.output`
 - Gear button / `AnLang: Open Settings` opens VS Code settings filtered to `anlang`
-- Editor title buttons: Build (release), Build Debug (`-O0 -g`), Run (interpreter), Debug (VS Code debugger), Format, Settings
+- Editor title buttons: Build (release), Build Debug (`-O0 -g`), Run (interpreter), Debug (VS Code debugger), Format, Settings, Generate Module Interface (`.anl`)
 - Status bar buttons: `$(tools) AnLang Build`, `$(play) AnLang Run`
 - Explorer context menu: Open File Location (`revealFileInOS`), Copy Path, Copy Relative Path, Build / Run / Debug selected `.anl`
 - Go to Definition (`F12`): resolves `(import "...")` strings (relative + includeDirs/libraryDirs) and function/coroutine/type names across project files
