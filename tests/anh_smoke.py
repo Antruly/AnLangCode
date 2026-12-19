@@ -5,13 +5,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-UTIL = Path.home() / "anlang_demo" / "src" / "util.anl"
 HELLO = ROOT / "examples" / "hello" / "hello.anl"
 
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-if not UTIL.exists():
-    raise SystemExit(f"missing sample {UTIL}")
 
 
 def run(args):
@@ -21,6 +18,14 @@ def run(args):
 
 with tempfile.TemporaryDirectory() as td:
     tmp = Path(td)
+    UTIL = tmp / "util.anl"
+    UTIL.write_text(
+        "(anl 1\n"
+        "  (module anlang_demo.util)\n"
+        "  (fn add_two\n"
+        "    (params (x u32)) (ret u32) (effects)\n"
+        "    (return (add x (const u32 2)))))\n"
+    )
 
     # Generate util.anh twice: content and deterministic bytes.
     a1 = tmp / "util1.anh"
