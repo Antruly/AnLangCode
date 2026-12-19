@@ -526,7 +526,7 @@ static anl_place_state place_effective(const anl_fn_val *fnv,
     }
     if (!found || fnv->places[j].len > best_len) {
       found = true;
-      best = state->places[j];
+      best = (uint8_t)state->places[j];
       best_len = fnv->places[j].len;
     }
   }

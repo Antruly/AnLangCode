@@ -3,7 +3,7 @@ AR ?= ar
 
 CSTD ?= c23
 CFLAGS ?= -O2 -g
-CPPFLAGS += -Iinclude
+CPPFLAGS += -Iinclude -D_GNU_SOURCE
 WARNINGS := -std=$(CSTD) -Wall -Wextra -Wpedantic -Werror -Wconversion \
             -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla \
             -Wpointer-arith
@@ -74,51 +74,51 @@ $(BUILD_DIR)/jsonobj/yyjson.o: third_party/yyjson/yyjson.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/jsonobj/anl_json_runtime.o: runtime/anl_json_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Ithird_party/yyjson -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -Ithird_party/yyjson -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_regex_runtime.o: runtime/anl_regex_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o: runtime/anl_zlib_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o: runtime/anl_crypto_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Ithird_party/mbedtls/include -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_backends.o: runtime/anl_backends.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_net_runtime.o: runtime/anl_net_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_async_runtime.o: runtime/anl_async_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_coro_runtime.o: runtime/anl_coro_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_fs_runtime.o: runtime/anl_fs_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_tls_runtime.o: runtime/anl_tls_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_time_runtime.o: runtime/anl_time_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_parse_runtime.o: runtime/anl_parse_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -c $< -o $@
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
