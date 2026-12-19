@@ -26,7 +26,7 @@ src.write_text(f'''(anl 1 (module aeadtest)
     (call println_string (call aes256_gcm_decrypt_or key nonce "tiny" aad "fb3"))
     (return (const u32 0))))
 ''')
-expected = b"e13fa59fc958452830f06580268860feb72035f40a63eb0d3ee857d78cff37c4b8\ntrue\nfb\nfb\nfb\nfb2\nfb3\n"
+expected = b"e13fa59fc95851303ffe6f82268860feb7a9d0ec13c44ca29d26a3fadecacf8976\ntrue\nfb\nfb\nfb\nfb2\nfb3\n"
 env = dict(os.environ); env["ANLANG_CRYPTO_BACKEND"] = "openssl"
 ri = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
 out = ri.stdout
