@@ -1,0 +1,95 @@
+(anl 1
+  (module example.advanced)
+  (import "../../lib/std/io.anl"
+    (only println_u32 println_bool newline))
+  (import "../../lib/std/array.anl"
+    (only sum_u32 fill_u32 copy_u32))
+  (import "../../lib/std/string.anl"
+    (only split_into join_parts replace_all println_string))
+  (import "../../lib/std/math.anl" (only gcd_u32))
+
+  (type struct pair
+    (field left u32)
+    (field right u32))
+
+  (type enum state
+    (variant idle)
+    (variant ready (field code u32)))
+
+  (fn sum_pair
+    (params (p pair)) (ret u32) (effects)
+    (let a (get p left))
+    (let b (get p right))
+    (return (add a b)))
+
+  (fn fib
+    (params (n u32)) (ret u64) (effects)
+    (return (if (lt n (const u32 2))
+      (cast wrap u64 n)
+      (add (call fib (sub n (const u32 1)))
+           (call fib (sub n (const u32 2)))))))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    ;; borrow, write, move, copy and aggregate sum
+    (let p (make pair (field left (const u32 3)) (field right (const u32 4))))
+    (let u (with-borrow-mut p r
+      (write r (make pair (field left (const u32 10)) (field right (const u32 20))))))
+    (call println_u32 (call sum_pair p))  ; 30
+
+    ;; loop with break/continue and set
+    (let i (const u32 0))
+    (let acc (const u32 0))
+    (while (lt i (const u32 10)) (do
+      (set i (add i (const u32 1)))
+      (if (eq i (const u32 8)) (do (break)) (do))
+      (if (eq i (const u32 3)) (do (continue)) (do))
+      (set acc (add acc i))))
+    (call println_u32 acc)                ; 25
+
+    ;; enum construction and general match
+    (let st (make state ready (field code (const u32 42))))
+    (let code (match st
+      (idle) (const u32 0)
+      (ready c) c))
+    (call println_u32 code)               ; 42
+
+    ;; checked result match
+    (let ov (add.checked (const u32 4294967295) (const u32 1)))
+    (call println_u32 (match ov
+      (ok v) v
+      (err) (const u32 999)))             ; 999
+
+    ;; arrays, slices, copy and fill
+    (let src (array u32 (const u32 1) (const u32 2) (const u32 3) (const u32 4)))
+    (let dst (array u32 (const u32 0) (const u32 0) (const u32 0) (const u32 0)))
+    (let u2 (with-slice-mut dst 0 4 ds
+      (do
+        (with-slice src 0 4 ss (do (call copy_u32 ds ss (const u64 4)) (const unit)))
+        (const unit))))
+    (let total1 (with-slice dst 0 4 ds2 (call sum_u32 ds2)))
+    (call println_u32 (cast wrap u32 total1)) ; 10
+    (let u3 (with-slice-mut dst 0 4 ds3
+      (do (call fill_u32 ds3 (const u64 4) (const u32 5)) (const unit))))
+    (let total2 (with-slice dst 0 4 ds4 (call sum_u32 ds4)))
+    (call println_u32 (cast wrap u32 total2)) ; 20
+    (drop src)
+    (drop dst)
+
+    ;; string split, join and replace
+    (let csv "one,two,three")
+    (let parts (array string "" "" "" ""))
+    (let n (with-slice-mut parts 0 4 ps (call split_into csv "," ps (const u64 4))))
+    (call println_u32 (cast wrap u32 n))  ; 3
+    (let joined (with-slice parts 0 3 pj (call join_parts pj "-")))
+    (call println_string joined)          ; one-two-three
+    (call println_string (call replace_all joined "-" ":")) ; one:two:three
+    (drop parts)
+
+    ;; recursion and gcd
+    (call println_u32 (cast wrap u32 (call fib (const u32 10)))) ; 55
+    (call println_u32 (call gcd_u32 (const u32 48) (const u32 18))) ; 6
+    (call println_bool (eq (call fib (const u32 5)) (const u64 5))) ; true
+    (return (const u32 0))))

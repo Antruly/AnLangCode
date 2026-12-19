@@ -1,0 +1,449 @@
+# 标准库（`lib/std`）v0.1
+
+所有标准库模块都用 `.anl` 编写，通过模块导入使用。
+
+## `std.io`
+
+- `newline()`
+- `print_u32(x)` / `println_u32(x)`
+- `print_i32(x)` / `println_i32(x)`
+- `print_bool(x)` / `println_bool(x)`
+
+批量输出优先直接使用内建 `(print ...)` / `(println ...)`，支持字符串字面量、字符串值以及 bool/int/float 标量。
+
+## `std.math`
+
+- `min_u32`、`max_u32`、`clamp_u32`
+- `min_i32`、`max_i32`、`abs_i32`
+- `gcd_u32`
+- `pow_u32`、`pow_u64`（快速幂，回绕语义）
+- `clamp_u64`
+- `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
+- `gcd_u64`
+- `min_i64`、`max_i64`、`abs_i64`、`clamp_i64`
+- `min_u64`、`max_u64`
+- `is_even`、`is_odd`
+- `clamp_i32`
+
+## `std.bit`
+
+- `mask(idx)`、`test_bit`、`set_bit`、`clear_bit`、`toggle_bit`
+- `is_power_of_two`
+- `popcount_u32`
+- `clz_u32`、`ctz_u32`
+- `rotl_u32`、`rotr_u32`、`rotl_u64`、`rotr_u64`
+- `popcount_u64`、`clz_u64`、`ctz_u64`
+- `bswap_u32`、`next_power_of_two_u32`
+
+## `std.string`
+
+`string` 是内置的不可变 UTF-8 字节串 Copy 类型，字面量 `"text"` 的类型就是 `string`。
+
+- `length(s string) -> u64`
+- `is_empty(s string) -> bool`
+- `equals(a string, b string) -> bool`
+- `concat(a string, b string) -> string`
+- `substring(s string, start u64, len u64) -> string`（越界时安全截断到字符串末尾）
+- `index_of(s string, needle string) -> u64`（未找到返回 `18446744073709551615`）
+- `index_of_from(s string, needle string, start u64) -> u64`
+- `contains(s string, needle string) -> bool`
+- `starts_with(s string, prefix string) -> bool`
+- `ends_with(s string, suffix string) -> bool`
+- `replace_all(s string, from string, to string) -> string`
+- `repeat(s string, n u64) -> string`（单次分配原生实现）
+- `trim(s string) -> string`（裁剪 ASCII 空白，不分配）
+- `trim_start(s string) -> string`、`trim_end(s string) -> string`
+- `to_upper(s string) -> string`、`to_lower(s string) -> string`（ASCII 单次分配）
+- `compare(a string, b string) -> i32`（字典序：-1/0/1）
+- `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
+- `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
+- `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
+- `replace_first(s, from, to)`（只替换首次出现）
+- ASCII 字符谓词：`is_digit(c u8)`、`is_alpha`、`is_alnum`、`is_space`、`is_upper`、`is_lower`
+- `trim_chars(s, chars)`、`trim_start_chars`、`trim_end_chars`（按字符集合裁剪首尾）
+- `parse_i64_or(s, fallback)`（有符号十进制解析，溢出/非法返回 fallback）
+- `parse_hex_u64_or(s, fallback)`（无 0x 前缀十六进制解析，溢出/非法返回 fallback）
+- `format_f64(x)`（默认 6 位小数格式化）
+- `split_whitespace_count(s)`、`split_whitespace_part(s, idx)`（返回第 idx 个空白分隔词）；
+- `line_count(s)`、`line_part(s, idx)`；
+- `count_occurrences(s, needle)`
+- `find_last(s, needle)`
+- `format_u64(x)`（原生无符号十进制格式化，`str.from_u64`）
+- `format_i64(x)`（原生有符号十进制格式化，`str.from_i64`）
+- `pad_left(s, width, pad)`、`pad_right(s, width, pad)`
+- 字符串内存分配 helper 现在检查溢出和 `malloc` 失败，异常路径 abort。
+- `split_count(s string, sep string) -> u64`
+- `split_part(s string, sep string, index u64) -> string`（越界返回空串）
+- `split_into(s string, sep string, out (slice-mut frame string), cap u64) -> u64`（写入调用方数组，返回写入数量）
+- `join_parts(parts (slice frame string), sep string) -> string`
+- `print_string(s)` / `println_string(s)`
+
+对应表面表达式为 `(str.concat a b)`、`(str.slice s start len)`；字符串字面量和字符串变量都是 `string` 类型。
+
+## `std.testing`
+
+- `assert(cond bool)`：条件为假时 abort；
+- `assert_eq_u32`、`assert_ne_u32`、`assert_eq_u64`、`assert_ne_u64`、`assert_eq_bool`、`assert_eq_string`；
+- `assert_true`、`assert_false`、`assert_eq_i32`、`assert_eq_i64`、`assert_lt_u32`、`assert_le_u32`、`assert_gt_u32`、`assert_ge_u32`；
+- 调用这些函数需要 `abort` 效果，测试失败时程序以失败路径终止。
+
+## `std.array`
+
+共享切片参数类型为 `(slice frame T)`，可变切片为 `(slice-mut frame T)`。
+
+- `sum_u32(s (slice frame u32)) -> u64`
+- `count_u32(s, value) -> u64`
+- `contains_u32(s, value) -> bool`
+- `max_u32_or(s, fallback) -> u32`
+- `min_u32_or(s, fallback) -> u32`
+- `first_u32(s, fallback) -> u32`
+- `last_u32(s, fallback) -> u32`
+- 这些读操作使用 Core 原生 `slice.sum_u32` / `slice.count_u32` / `slice.max_u32` 内建，LLVM 后端生成一次原生循环而不是逐元素 bounds-result 分支
+- `set_at_u32(s (slice-mut frame u32), idx u64, value u32) -> bool`：使用原生 `slice.set_u32`，越界返回 `false`
+- `fill_u32(s (slice-mut frame u32), n u64, value u32) -> unit`：使用原生 `slice.fill_u32` 仅填充前 n 个元素（超出切片长度会安全截断）
+- `copy_u32(dst (slice-mut frame u32), src (slice frame u32), n u64) -> unit`：使用原生 `slice.copy_u32`，按两边长度安全截断后复制
+- `swap_u32(s (slice-mut frame u32), i u64, j u64) -> bool`：原生 `slice.swap_u32`，越界返回 `false`
+- `reverse_u32(s)`：原生 `slice.reverse_u32` 原地反转
+- `sort_u32(s)`：原生 `slice.sort_u32` 原地升序排序
+- `index_of_u32(s, value) -> u64`、`last_index_of_u32(s, value) -> u64`（未找到 U64_MAX）
+- `binary_search_u32(s, value) -> u64`（升序切片二分查找）
+- `rotate_left_u32(s, n)`、`rotate_right_u32(s, n)`（原生原地旋转）
+
+示例：
+
+```text
+(import "../../lib/std/string.anl" (only length equals println_string))
+(import "../../lib/std/array.anl" (only sum_u32 contains_u32))
+```
+
+运行 `examples/stdlib/demo.anl` 可以查看字符串和数组操作的完整示例。
+
+## 新增补充 API（v0.1）
+
+- `std.array`: `min_u32_or`, `last_u32`, `sort_u32`, `reverse_u32`, `swap_u32`, `index_of_u32`, `last_index_of_u32`, `binary_search_u32`, `rotate_left_u32`, `rotate_right_u32`, `fill_u32`（仅前 n 项）, `set_at_u32`（原生边界检查）
+- `std.string`: `trim_start`, `trim_end`, `to_upper`, `to_lower`, `compare`, `rfind`, `byte_at`, `parse_u64`, `parse_u64_or`, `format_u64`, `format_i64`, `pad_left`, `pad_right`, `count_occurrences`, `find_last`
+- `std.math`: `gcd_u64`, `min_i64`, `max_i64`, `abs_i64`, `clamp_i64`, `clamp_u64`, `pow_u64`, `min_f64`, `max_f64`, `abs_f64`, `clamp_f64`, `sqrt_f64`, `floor_f64`, `ceil_f64`, `trunc_f64`, `is_prime_u32`, `factorial_u64`
+- `std.bit`: `popcount_u64`, `clz_u64`, `ctz_u64`, `rotl_u64`, `rotr_u64`, `bswap_u32`, `next_power_of_two_u32`
+- `std.testing`: `assert`, `assert_eq_u32`, `assert_ne_u32`, `assert_eq_u64`, `assert_eq_bool`, `assert_eq_string`
+- 字符串原生 helper 统一检查分配失败；`str.repeat/concat/join/replace` 检查长度溢出。
+
+## `std.fmt` 与 stderr（v0.1 补充）
+
+- `std.io`: `eprint_*` / `eprintln_*`（`u32/i32/u64/i64/f32/f64/bool/string`），写入 stderr；
+- `.anl` 内建 `(eprint x)` / `(eprintln x)`；
+- `str.from_u64_hex` 与 `std.string.format_hex_u64(x)`：原生十六进制格式化（小写）；
+- `std.fmt`: `decimal_u64`、`decimal_i64`、`hex_u64`、`boolean`。
+
+## `std.fs` 与 `stdin`（文件 I/O）
+
+`std.fs`:
+- `read_file(path) -> string`（整个文件；失败返回空串）
+- `write_file(path, content) -> bool`（覆盖写入）
+- `append_file(path, content) -> bool`（追加）
+- `exists(path) -> bool`
+- `open_read(path)` / `open_write(path)` / `open_append(path)` / `open_read_write(path) -> i64`（返回文件句柄，失败返回 -1）
+- `read(fd, n) -> string`
+- `write(fd, data) -> i64`
+- `flush(fd)` / `close(fd) -> i64`
+- `seek(fd, offset, whence) -> i64`（whence: 0=SET,1=CUR,2=END），以及 `seek_set/seek_cur/seek_end`
+- `remove(path) -> bool`、`rename(old, new) -> bool`、`size(path) -> i64`（失败 -1）
+- `mkdir(path) -> bool`、`rmdir(path) -> bool`
+- `read_file_or(path, fallback) -> string`、`copy_file(src, dst) -> bool`
+- `last_error() -> i64`：最近一次文件操作失败的 POSIX errno；
+- `std.errno` 常量函数：`ok/eperm/enoent/eio/ebadf/eacces/eexist/einval/enospc`（POSIX/Linux 数值）
+
+`std.io`:
+- `stdin_read(n) -> string`
+- `stdin_read_line() -> string`（去掉行尾 `\n`/`\r`，EOF 返回空串）
+- `stdin_read_all() -> string`
+
+Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_all/exists` 与 `stdin.read/read_line/read_all`，效果均为 `io`，解释器和 LLVM 后端行为一致。
+
+## `std.args` 与 `std.env`（命令行参数和环境变量）
+
+- `std.args`: `count() -> u64`、`get(i u64) -> string`（越界返回空串）、`get_or(i, fallback)`
+- `std.env`: `get(name) -> string`（不存在返回空串）、`get_or(name, fallback)`、`has(name) -> bool`、`set(name, value) -> bool`、`unset(name) -> bool`
+- Core 内建：`args.count`、`args.get`、`env.get`、`env.has`、`env.set`，效果为 `io`；
+- 解释器传参: `anlangc run program.anl -- arg1 arg2`；
+- 原生运行: `anlangc native-run program.anl arg1 arg2` 或直接运行生成的可执行文件；
+- `args.get(0)` 返回第一个用户参数（不包含程序自身路径），解释器和原生行为一致。
+
+- `std.fmt` 补充：`decimal_f64(x, precision)`、`hex_padded(x, width)`、`i64_padded(x, width, pad, right_align)`、`pad_left`、`pad_right`、`u64_padded`；
+- `std.string.format_f64_prec(x, precision)` 与 Core `str.from_f64`：原生/解释器 `%.*f` 精度格式化。
+
+## `std.vec`（动态 `u32` 向量，Issue #2 起步）
+
+- `new(cap u64) -> i64`：创建动态向量（初始容量至少 4；返回句柄）；
+- `push(h, v u32) -> bool`：追加元素，自动扩容（realloc）；
+- `len(h) -> u64`；
+- `get_or(h, i u64, fallback u32) -> u32`：越界返回 fallback；
+- `set(h, i, v) -> bool`：越界返回 false；
+- `pop(h) -> u32`（空返回 0）；
+- `reserve(h, cap) -> bool`；
+- `contains(h, val) -> bool`；
+- `sum(h) -> u64`；
+- `reverse(h)`（原地反转）；
+- `sort(h)`（原地升序插入排序）；
+- `insert(h, idx, val) -> bool`（在 idx 插入并右移尾部）；
+- `fill(h, val)`（填充所有现有元素）；
+- `capacity(h) -> u64`、`shrink_to_fit(h) -> bool`；
+- `resize(h, new_len, fillv) -> bool`（扩容填充 / 缩容弹出）；
+- `remove_at(h, idx, fallback) -> u32`（交换删除，越界返回 fallback）；
+- `clear(h)`（长度归零）；
+- `free(h)`：释放数据与句柄；
+- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32`，需要 `alloc` 效果，解释器与原生行为一致。
+
+## `std.strbuf`（动态字符串构建器，Issue #2）
+
+- `new(cap u64) -> i64`；
+- `append(h, s string) -> bool`（逐字节追加，失败返回 false）；
+- `append_byte(h, b u32) -> bool`；
+- `append_u64(h, x u64) -> bool`、`append_i64(h, x i64) -> bool`、`append_line(h, s) -> bool`（追加字符串并换行）；
+- `len(h) -> u64`；
+- `finish(h) -> string`（Core `vec.to_string_u32`，独立字符串副本）；
+- `clear(h)`、`free(h)`；
+- 需要 `alloc` 效果；解释器与原生后端行为一致。
+
+## `std.set`（动态 `u32` 集合，Issue #2）
+
+- `new(cap u64) -> i64`；
+- `add(h, val) -> bool`（已存在返回 false）；
+- `contains(h, val) -> bool`；
+- `remove(h, val) -> bool`（末尾交换删除）；
+- `len(h) -> u64`、`clear(h)`、`free(h)`；
+- 集合运算：`is_subset(h, other)`、`equals(a, b)`、`union_into(dst, src)`、`intersection_into(dst, src)`、`union_new(a, b)`、`intersection_new(a, b)`、`difference_into(dst, other)`；
+- 基于开放寻址哈希表实现（幂次容量、0.7 装载因子、tombstone 删除、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；需要 `alloc` 效果。
+
+## `std.map`（动态 `u32 -> u32` 映射，Issue #2）
+
+- `new(cap u64) -> i64`；
+- `set(h, key, val) -> bool`（插入或更新）；
+- `get_or(h, key, fallback) -> u32`；
+- `contains(h, key) -> bool`；
+- `remove(h, key) -> bool`（末尾交换删除）；
+- `keys(h) -> i64`、`values(h) -> i64`（返回新 `std.vec` 句柄）；
+- `merge_into(dst, src) -> bool`；
+- `len(h) -> u64`、`clear(h)`、`free(h)`；
+- 基于开放寻址哈希表实现（负载因子 0.7、tombstone、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；`keys/values` 返回新 `std.vec`；需要 `alloc` 效果。
+
+## `std.hash`
+
+- `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
+- `fnv1a_u64(s string) -> u64`：FNV-1a 64 位字符串哈希。
+
+## `std.path`
+
+- `basename(path) -> string`：最后路径分量；
+- `dirname(path) -> string`：目录部分（无目录返回 `"."`，根目录返回 `"/"`）；
+- `extension(path) -> string`：去点扩展名（无扩展名返回空串）；
+- `join(a, b) -> string`：连接路径分量，自动补 `/`；
+- `is_absolute(path) -> bool`：是否以 `/` 开头。
+
+## `std.utf8`
+
+- `valid(s string) -> bool`：严格 UTF-8 校验（拒绝过长编码、代理项、越界码点、截断序列）；
+- `char_count(s string) -> u64`：统计 UTF-8 码点数（非续字节计数）；
+- `codepoint_at(s, pos u64) -> u32`：从字节位置解码码点，非法/截断返回 U+FFFD；
+- `encode_codepoint(cp u32) -> string`：UTF-8 编码（非法/代理项输出 U+FFFD）。
+
+## `std.random`
+
+- `mix64(state u64) -> u64`：SplitMix64 混合函数；
+- `next_u64(state)`、`next_u32(state)`；
+- `range_u64(state, bound)`、`range_u32(state, bound)`：确定性范围映射（bound 为 0 返回 0）；
+- `unit_f64(state) -> f64`：确定性 `[0,1)` 浮点值。
+
+## `std.json`（AnLang 原生 JSON 核心写入 API；算法思路参考 yyjson 单遍设计）
+
+- `escape(s) -> string`：转义 JSON 字符串内容（`"`、`\`、控制字符 `\b\f\n\r\t`、`\u00XX`）；
+- `quote(s) -> string`：输出带双引号的 JSON 字符串字面量；
+- `u64_literal`、`i64_literal`、`bool_literal`、`null_literal`；
+- `validate(s) -> i64`：纯 AnLang 递归下降校验，合法返回 0，非法返回 1-based 错误字节偏移；
+- `valid(s) -> bool`：快速校验路径，使用 vendored yyjson 运行时；
+- `parse_result(s) -> doc_result`：yyjson 解析为不透明句柄；成功 `ok(handle)`，失败 `err(offset)`；
+- `free_handle(h)`、`path_u64/i64/f64/bool/string(h, path, fallback)`：按 `/` 分隔路径读取字段或数组元素，失败返回 fallback；
+- 句柄是 i64 不透明值，不向 AnLang 用户暴露 C 指针；底层 yyjson 文档在 `free_handle` 时释放；
+- 解析器支持 object/array/string/严格数字/true/false/null，限制递归深度 128，校验字符串转义与 `\uXXXX`；
+- 基于 `std.strbuf` 单次构建。
+
+## `std.time`
+
+- `unix_seconds() -> i64`：当前 Unix 秒时间戳；
+- `monotonic_ns() -> u64`、`monotonic_ms() -> u64`：单调时钟；
+- `sleep_ms(ms u64)`：休眠至少指定毫秒；
+- 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`。
+
+## `std.codec`
+
+- `hex_encode(s) -> string`：小写十六进制编码；
+- `hex_decode_or(s, fallback) -> string`：十六进制解码（非法/奇数长度返回 fallback）；
+- `base64_encode(s) -> string`：标准 Base64（带 `=` 填充）；
+- `base64_decode_or(s, fallback) -> string`：标准 Base64 解码（严格校验填充与字符集）。
+
+## `std.process`
+
+- `run_command(cmd) -> i64`：通过 shell 执行命令，返回退出码（异常/信号返回 -1）；
+- `run_ok(cmd) -> bool`：退出码为 0 返回 true；
+- `pid() -> u64`：当前进程 ID；
+- `cwd() -> string`：当前工作目录；
+- 效果 `io`；外部命令能力应仅在受信任环境使用。
+
+### `std.fs` result 风格错误 API
+
+- 类型：`i64_result`、`string_result`、`bool_result`（`ok` 带 `value`，`err` 带 `code`）；
+- `open_result(path, mode) -> i64_result`；
+- `read_file_result(path) -> string_result`（失败返回 errno）；
+- `write_file_result(path, content) -> bool_result`；
+- `append_file_result(path, content) -> bool_result`；
+- `remove_result(path) -> bool_result`；
+- `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EACCES/EEXIST/EINVAL/ENOSPC`。
+
+## `std.regex`
+
+基于 POSIX 扩展正则（`regex.h`）的安全封装，不暴露 `regex_t` 指针：
+
+- `compile(pattern) -> i64`：编译正则并返回不透明句柄，非法模式返回 `0`；
+- `match(h, text) -> bool`：判断文本是否匹配；
+- `matches(pattern, text) -> bool`：一次性编译/匹配/释放；
+- `free(h)`：释放句柄。
+
+## `std.zlib`
+
+基于系统 zlib 的安全封装，带显式输出上限，避免解压炸弹：
+
+- `compress(data, level) -> string`：zlib 压缩；失败返回空串；
+- `compress_or(data, level, fallback) -> string`：失败返回 fallback；
+- `decompress(data, max_out) -> string`：解压并在超过 `max_out` 时失败，返回空串；
+- `decompress_or(data, max_out, fallback) -> string`：失败/超限返回 fallback。
+
+## `std.crypto`
+
+基于 OpenSSL 运行库（通过 dlopen 加载 `libcrypto.so`，无编译期头文件依赖）的安全封装：
+
+- `sha256_hex(data) -> string`：SHA-256 小写十六进制；不可用时返回空串；
+- `sha256_hex_or(data, fallback) -> string`：失败返回 fallback；
+- `hmac_sha256_hex(key, message) -> string` / `_or`；
+- `sha512_hex(data) -> string` / `_or`、`sha384_hex(data) -> string` / `_or`、`hmac_sha512_hex(key, message) -> string` / `_or`；
+- `aes256_gcm_encrypt(key, nonce, data, aad)` / `_or`：AES-256-GCM（32 字节 key、12 字节 nonce），输出 ciphertext||16 字节 tag；当前 OpenSSL provider 支持；
+- `aes256_gcm_decrypt(ciphertext, ...)` / `_or`：校验 tag，失败不暴露明文，返回 fallback/空串；
+- `pbkdf2_sha256_hex(password, salt, iterations, out_len)` / `_or`：PBKDF2-HMAC-SHA256（iterations 1..10,000,000，out_len 1..64 字节，hex 输出）；
+- `random_bytes(len) -> string`：CSPRNG 随机字节，单次请求上限 16 MiB；超限/失败返回空串；
+- `random_bytes_or(len, fallback) -> string`；
+- 后端可通过 `ANLANG_CRYPTO_BACKEND=openssl|mbedtls` 或 `.anlode/backends.conf` 切换：
+  `openssl` 通过 dlopen 调用系统 `libcrypto`，`mbedtls` 使用 vendored mbedTLS 子集。
+
+不暴露任何 C 指针；所有失败走显式 fallback，便于上层保持 AnLang 安全语义。
+
+## `std.backend`
+
+统一的后端选择 API。配置来源优先级：环境变量 > `.anlode/backends.conf` > 默认值：
+
+- `selected(provider) -> string`：json / crypto / regex / zlib / tls / map / set / vec；
+- `is(provider, name) -> bool`。
+
+环境变量：`ANLANG_JSON_BACKEND`、`ANLANG_CRYPTO_BACKEND`、`ANLANG_REGEX_BACKEND`、
+`ANLANG_ZLIB_BACKEND`、`ANLANG_TLS_BACKEND`、`ANLANG_MAP_BACKEND`、
+`ANLANG_SET_BACKEND`、`ANLANG_VEC_BACKEND`；也可用 `ANLANG_BACKENDS_FILE` 指定配置文件。
+
+示例：`ANLANG_JSON_BACKEND=native` 让 `std.json.valid` 走纯 AnLang 递归下降校验；
+`yyjson`（默认）走 yyjson 后端。容器类后端默认 `native`（当前 std.map/std.set/std.vec），
+未来可通过相同配置替换为社区/第三方实现，同时保持上层 API 与安全语义不变。
+
+## `std.net`
+
+基于 POSIX sockets 的安全 TCP 封装，不暴露 fd，所有阻塞操作支持超时，接收有 1 MiB 上限：
+
+- `tcp_connect(host, port, timeout_ms) -> i64`：连接成功返回句柄，失败返回 `0`；
+- `tcp_listen(host, port, backlog) -> i64`：监听成功返回句柄，失败返回 `0`；
+- `tcp_accept(listener, timeout_ms) -> i64`：带超时接受连接，失败/超时返回 `0`；
+- `udp_connect(host, port) -> i64`：连接型 UDP 句柄，可复用 send/recv/wait_read/close；
+- `udp_bind(host, port) -> i64`、`udp_recvfrom_or(h, max_len, timeout, fallback)`（记住发送方）、`udp_send_last(h, data, timeout)`：UDP 服务端安全封装；
+- `resolve(host) -> string` / `resolve_or(host, fallback)`：DNS 解析为首选 IPv4/IPv6 地址字符串；
+- `local_port(h) -> i64`：本端端口，失败返回 `-1`；
+- `send(h, data, timeout_ms) -> i64`：返回发送字节数，失败返回 `-1`；
+- `recv_or(h, max_len, timeout_ms, fallback) -> string`：`max_len` 上限 1 MiB；EOF 返回空串，错误返回 fallback；
+- `recv(h, max_len, timeout_ms) -> string`：同上，错误返回空串；
+- `wait_read(h, timeout_ms) -> bool`、`wait_write(h, timeout_ms) -> bool`：poll 可读/可写，用于非阻塞事件循环；
+- `close(h)`：安全关闭句柄，runtime 带 magic 校验防止重复关闭。
+
+后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
+
+## `std.async`
+
+平台异步 IO 事件循环安全封装：
+
+- Linux 默认使用原生 **epoll**（`epoll_create1`/`epoll_ctl`/`epoll_wait`），句柄带 magic 校验，不暴露 fd；
+- 事件掩码：`1=read`（可读/关闭/错误）、`2=write`（可写）；
+- API：
+  - `new() -> i64`：创建 loop 句柄，失败返回 0；
+  - `add(loop, net_handle, events) -> bool`：注册 `std.net` 句柄；
+  - `remove(loop, net_handle) -> bool`；
+  - `wait(loop, timeout_ms) -> i64`：等待就绪事件，返回数量（0 超时，-1 错误）；
+  - `ready_handle(loop, index) -> i64`、`ready_events(loop, index) -> u32`；
+  - `read_event() -> u32`、`write_event() -> u32`；
+  - `close(loop)`；
+  - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 epoll loop；
+- 平台 provider 键为 `async`（Linux 默认 `epoll`，后续可替换为 `kqueue`/IOCP/`io_uring`）；
+- 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
+
+## `std.coro`
+
+自研无栈协程状态抽象层（不占用 C 栈，每个协程是显式状态机 + 有界槽位）：
+
+- `new(initial_state, slots) -> i64`：创建协程状态句柄，`slots` 上限 256；
+- `state(h) -> i64`、`set_state(h, next_state)`：读取/切换续体状态（yield 点）；
+- `slot_get(h, idx) -> i64`、`slot_set(h, idx, value)`、`try_slot_set(h, idx, value) -> bool`：保存跨 yield 的 i64 状态变量；
+- `done(h) -> bool`、`set_done(h, flag)`：完成标记；
+- `free(h)`：释放状态句柄，runtime 带 magic 校验与槽位越界检查。
+
+用户函数作为 `step` 状态机按 `state` 执行一段并切换状态，配合 `std.async` 的 epoll 就绪事件即可做协作式任务循环；无栈、无外部协程库依赖。后续编译器可把 `yield` 语法糖降低到该状态机 ABI。
+
+### `coro` / `yield` 语法糖
+
+除手动 `std.coro` 状态机 API 外，AnLang 前端/导入层提供线性生成器语法糖：
+
+```lisp
+(coro gen
+  (params (n i64))
+  (ret i64)
+  (yield i64)
+  (effects alloc)
+  (let base (mul n (const i64 10)))
+  (yield (add base (const i64 1)))
+  (set base (add base (const i64 1)))
+  (yield base)
+  (return (add base (const i64 5))))
+```
+
+编译器自动生成四个普通函数：
+
+- `gen_new(params...) -> i64`：创建协程状态句柄，把参数写入槽位；
+- `gen_next(h i64) -> i64`：恢复并执行到下一个 `yield` 或 `return`，返回对应 i64；
+- `gen_done(h i64) -> bool`：是否已完成；
+- `gen_free(h i64)`：释放句柄。
+
+当前语法糖限制（后续可扩展）：
+
+- 支持 `i64` 参数、局部变量、`yield` 值和返回值；
+- 支持 `let`、`set`、`yield`、`return`、`break`/`continue`，以及任意嵌套的 `if`/`while` 内部 `yield`（自动构造状态机 CFG）；
+- 暂不支持字符串/结构体槽位与 `break`/`continue` 语法糖（手工 `std.coro` 状态机不受此限制）。
+
+实现位于导入展开阶段，把 `coro` 声明降级为调用 `coro.*` 状态运行时，不引入 C 栈切换。
+
+## `std.codec` 补充
+
+- `url_encode(s)`：RFC3986 unreserved 集合的 percent-encoding；
+- `url_decode_or(s, fallback)`：解码 `%XX` 与 `+`(空格)，非法转义返回 fallback。
+
+- `base64url_encode(s)` / `base64url_decode_or(s, fallback)`：RFC4648 base64url（无 padding 输出，解码兼容可选 padding）。
+
+## `std.tls`
+
+基于 OpenSSL libssl（dlopen）的安全 TLS 客户端封装：
+
+- `connect(host, port, timeout_ms) -> i64`：默认系统 CA + hostname 校验；
+- `connect_with_ca(host, port, timeout_ms, ca_file) -> i64`：显式 CA 文件 + hostname 校验；
+- `connect_insecure(host, port, timeout_ms) -> i64`：显式关闭校验（仅测试/受控环境）；
+- `listen(host, port, backlog, cert_file, key_file) -> i64`、`accept(listener, timeout_ms) -> i64`：TLS 服务端；
+- `send(h, data, timeout_ms) -> i64`、`recv_or(h, max_len, timeout_ms, fallback)`、`recv`、`close(h)`；
+- 句柄不透明，内部持有 SSL_CTX/SSL/TCP 句柄，关闭时统一释放；支持 SNI 与 SSL_set1_host。

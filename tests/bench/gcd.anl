@@ -1,0 +1,12 @@
+(anl 1
+  (module bench.gcd)
+  (import "../../lib/std/math.anl" (only gcd_u32))
+  (fn main (params) (ret u32) (effects io)
+    (let i (const u32 0))
+    (let n (const u32 300000))
+    (let acc (const u32 0))
+    (while (lt i n) (do
+      (set acc (add acc (call gcd_u32 (add (const u32 143) i) (const u32 750))))
+      (set i (add i (const u32 1)))))
+    (println acc)
+    (return (const u32 0))))

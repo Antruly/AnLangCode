@@ -1,0 +1,47 @@
+#include <regex.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+typedef struct uv_regex_handle {
+  regex_t re;
+  int magic;
+} uv_regex_handle;
+
+void *uv_regex_compile(const char *pat, long len) {
+  if (!pat || len < 0) return NULL;
+  char *p = (char *)malloc((size_t)len + 1u);
+  if (!p) return NULL;
+  memcpy(p, pat, (size_t)len);
+  p[len] = '\0';
+  regex_t re;
+  int rc = regcomp(&re, p, REG_EXTENDED | REG_NOSUB);
+  free(p);
+  if (rc != 0) return NULL;
+  uv_regex_handle *h = (uv_regex_handle *)malloc(sizeof(*h));
+  if (!h) { regfree(&re); return NULL; }
+  h->re = re;
+  h->magic = 0x55565258;
+  return h;
+}
+
+void uv_regex_free(void *handle) {
+  uv_regex_handle *h = (uv_regex_handle *)handle;
+  if (!h) return;
+  if (h->magic != 0x55565258) return;
+  h->magic = 0;
+  regfree(&h->re);
+  free(h);
+}
+
+long uv_regex_match(void *handle, const char *text, long len) {
+  uv_regex_handle *h = (uv_regex_handle *)handle;
+  if (!h || h->magic != 0x55565258 || !text || len < 0) return 0;
+  char *t = (char *)malloc((size_t)len + 1u);
+  if (!t) return 0;
+  memcpy(t, text, (size_t)len);
+  t[len] = '\0';
+  int rc = regexec(&h->re, t, 0, NULL, 0);
+  free(t);
+  return rc == 0 ? 1 : 0;
+}

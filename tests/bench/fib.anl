@@ -1,0 +1,10 @@
+(anl 1
+  (module bench.fib)
+  (fn fib (params (n u32)) (ret u64) (effects)
+    (return (if (lt n (const u32 2))
+      (cast wrap u64 n)
+      (add (call fib (sub n (const u32 1)))
+           (call fib (sub n (const u32 2)))))))
+  (fn main (params) (ret u32) (effects io)
+    (println (call fib (const u32 28)))
+    (return (const u32 0))))

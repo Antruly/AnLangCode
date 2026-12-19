@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang build-essential python3
+      - name: Build
+        run: make
+      - name: Functional tests
+        run: make test
+      - name: Sanitizer tests
+        run: make sanitize
+      - name: C17 compatibility
+        run: make CSTD=c17 test
+      - name: MCP, sync, .uvi, and fuzz checks
+        run: make mcp-test && make sync-test && make uvi-test && make fuzz-test && make visibility-test && make diag-test && make vec-test && make strbuf-test && make set-test && make hash-test && make map-test && make for-test && make safety-test && make deps-test && make property-test && make codec-test && make random-test && make json-test && make json-query-test && make regex-test && make zlib-test && make crypto-test && make aead-test && make tls-test && make tls-server-test && make provider-test && make backends-test && make net-test && make net-resolve-test && make net-udp-test && make net-udp-server-test && make async-test && make async-timer-test && make coro-test && make coro-yield-test && make time-test && make process-test && make fs-result-test && make fs-list-test && make fs-stat-test && make fs-walk-test && make utf8-test
+      - name: File/stdin/args/env smoke test
+        run: make io-test
+      - name: Backend regression and leak test
+        run: make backend-test
+      - name: Interpreter/native consistency test
+        run: make consistency-test
+      - name: Memory leak smoke test
+        run: make mem-test
+      - name: Benchmark baseline gate
+        run: make bench
+
+      - run: make math-f64-test

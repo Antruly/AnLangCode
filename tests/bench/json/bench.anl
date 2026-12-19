@@ -1,0 +1,18 @@
+(anl 1
+  (module bench.json)
+  (import "../../../lib/std/json.anl" (only valid))
+  (import "../../../lib/std/fs.anl" (only read_file))
+  (import "../../../lib/std/io.anl" (only println_u64))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc)
+    (let data (call read_file "build/json_bench.json"))
+    (let ok (const u64 0))
+    (let i (const u64 0))
+    (while (lt i (const u64 100)) (do
+      (if (call valid data) (do (set ok (add ok (const u64 1)))) (do))
+      (set i (add i (const u64 1)))))
+    (call println_u64 ok)
+    (call println_u64 (str.len data))
+    (return (const u32 0))))

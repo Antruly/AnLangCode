@@ -1,0 +1,13 @@
+(anl 1
+  (module bench.string)
+  (import "../../lib/std/string.anl" (only index_of))
+  (fn main (params) (ret u32) (effects io)
+    (let text "the quick brown fox jumps over the lazy dog")
+    (let i (const u64 0))
+    (let n (const u64 200000))
+    (let acc (const u64 0))
+    (while (lt i n) (do
+      (set acc (add acc (call index_of text "lazy")))
+      (set i (add i (const u64 1)))))
+    (println acc)
+    (return (const u32 0))))

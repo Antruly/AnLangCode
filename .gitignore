@@ -1,0 +1,10 @@
+build/
+build-san/
+*.o
+*.d
+*.ll
+*.out
+a.out
+__pycache__/
+*.pyc
+.claude/scheduled_tasks.lock

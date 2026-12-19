@@ -1,0 +1,188 @@
+# `.anl` 源语言格式 v0.1
+
+- 状态：工作草案 0.1
+- 日期：2026-12-19
+- 实现：`src/text/frontend.c`，CLI `anlangc check/run/lower <file.anl>`
+
+`.anl` 是 AnLang 的高层源码格式。编译器把它降为规范 `.anlir` Core 文本，再执行名称/类型检查、验证和解释执行。当前版本是可用子集，语法面向 AI 生成，不追求人类可读性。
+
+## 0.1 内建输出与字符串
+
+- 字符串字面量目前用于内建输出：
+  ```text
+  (print "text")     ; 原样输出，不追加换行
+  (println "text")   ; 输出后追加换行
+  ```
+- 调用需要声明 `io` 效果；字符串字面量作为值仍不是一等类型。
+- 等价 Core 指令是 `(print "text")`；解释器和 LLVM 后端都实现了输出。
+- 最简单的 Hello World：
+  ```text
+  (anl 1
+    (module example.hello)
+    (fn main (params) (ret u32) (effects io)
+      (println "Hello, World!")
+      (return (const u32 0))))
+  ```
+
+## 0. 注释、格式化和工具
+
+- `.anl` 支持 `;` 行注释和 `#| ... |#` 块注释（块注释可以嵌套）；注释不会进入 Core。
+- `anlangc fmt <file> [out]` 或 `anlangc fmt -w <file>` 输出稳定的规范格式（注释会被去掉）。
+- `anlangc summary <file> [symbol]` 输出模块、类型和函数的 JSON 摘要，可按符号过滤。
+- 任意命令加 `--json` 时诊断以 JSON 行输出，包含 code/rule/file/line/column/message。
+- 支持结构化文档属性：顶层 `(doc "...")` 以及函数签名中的 `(doc "...")`（位于函数名和 `params` 之间），`fmt` 会保留这些属性。
+- Core 检查/验证诊断会通过行映射回显到原始 `.anl` 行（有跨文件导入时映射到合并后的源文本）。
+- 返回前会自动为未消费的非 Copy 顶层局部变量和参数插入 `drop`；`Copy` 类型无需显式释放。
+
+## 1. 顶层结构
+
+文件是单个 S 表达式：
+
+```text
+(anl 1
+  (module <qname>)
+  (type ...)*
+  (fn ...)*)
+```
+
+- 版本必须为 `1`。
+- `(module NAME)` 必需且唯一。
+- `(type ...)` 直接使用 Core 类型声明语法，例如
+  `(type struct pair (field left u32) (field right u32))`。
+- 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
+
+## 2. 函数
+
+```text
+(fn NAME
+  (params (NAME TYPE)...)
+  (ret TYPE)
+  (effects EFFECT...)
+  STATEMENT...)
+```
+
+- 参数和返回类型必须显式写出；不写区域参数，不使用生命周期标注。
+- 效果集合显式声明，与 Core 相同：`io`、`alloc`、`abort`、`task`。
+- 不声明 `locals`；`let` 语句自动生成 Core 局部槽。
+- 返回 `unit` 的函数如果自然到达末尾，会自动补 `(return)`。
+
+## 3. 表达式
+
+| 形式 | 说明 |
+|---|---|
+| `name` | 读取变量；Copy 类型生成 `copy`，其他类型生成 `move` |
+| `(const TYPE LITERAL)` | 标量常量，语法与 Core 相同 |
+| `(add a b)`、`(sub a b)`、`(mul a b)` | 同类型整数的回绕运算（`wrap`） |
+| `(add.checked a b)` 等 | 同类型整数的检查运算，返回 `(result T)`；还有 `sub.checked`、`mul.checked`、`div.checked`、`rem.checked` |
+| `(eq a b)`、`(ne ...)`、`(lt ...)`、`(le ...)`、`(gt ...)`、`(ge ...)` | 比较运算，结果 `bool` |
+| `(not a)`、`(and a b)`、`(or a b)` | 布尔逻辑运算 |
+| `(band a b)`、`(bor a b)`、`(bxor a b)`、`(bitnot a)` | 位运算 |
+| `(shl a b)`、`(shr a b)` | 移位运算（wrap 模式） |
+| `(fadd a b)`、`(fsub ...)`、`(fmul ...)`、`(fdiv ...)` | 浮点运算 |
+| `(add.sat a b)`、`(sub.sat ...)`、`(mul.sat ...)` | 饱和算术 |
+| `(cast MODE TYPE expr)`、`(select cond a b)` | 数值转换与条件选择 |
+| `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
+| `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
+| `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
+| `(match r (ok v) then-expr (err) else-expr)` | 分支消费 `result`；成功分支把载荷绑定为变量 `v` |
+| `(match e (Variant v...) expr ...)` | 枚举匹配；必须覆盖所有变体，载荷字段按顺序绑定；Copy 字段复制，非 Copy 字段移动，分支后剩余枚举值自动消费 |
+| `(make StructType (field NAME expr)...)` | 构造结构体 |
+| `(get var field)` | 读取结构体变量的字段；字段为 Copy 时复制，否则移动 |
+
+变量是不可变绑定。非 Copy 变量被读取一次后即被移动；需要重复使用时应复制字段或重新构造，不能隐式克隆。
+
+## 4. 语句
+
+| 形式 | 说明 |
+|---|---|
+| `(let name expr)` | 建立变量绑定并初始化；变量名不得重复或遮蔽参数 |
+| `(set name expr)` | 重新赋值；先移动并释放旧值，再写入新值 |
+| `(drop name)` | 消费一个变量；拥有类型在返回前必须被消费、移动或作为返回值离开 |
+| `(return expr)` | 返回与签名类型一致的值 |
+| `(return)` | 仅用于返回 `unit` |
+| `(call F args...)` | 调用返回 `unit` 的函数作为语句；非 `unit` 调用必须用于 `let` 或 `return` |
+| `(while cond (do stmt...))` | 条件为 `bool` 的循环；支持 `(break)`、`(continue)` |
+| `(for i start end (do stmt...))` | `u32`/`u64` 范围循环，自动递增 `i`；支持 `break`/`continue` |
+| `(loop (do stmt...))` | 无限循环；通过 `break`/`continue` 控制 |
+| `(if cond (do stmt...) (do stmt...))` | 语句形式的条件分支 |
+
+`return` 后的语句是非法的。`let`、`if` 和 `make` 生成的操作会自动编号为 Core 临时值，条件分支隐藏的局部槽名为 `if_tmpN`。
+
+## 5. 降级规则
+
+- 变量 `x` 绑定到 Core 局部槽 `$x`，`let` 生成 `store $x`。
+- 算术生成 `arith wrap`；比较生成 `cmp`。
+- `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
+- `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
+- 生成结果继续经过完整验证器，因此移动后使用、未消费拥有值、错误区域和 FFI 边界仍由 Core 层规则拒绝。
+
+## 6. 示例
+
+```text
+(anl 1
+  (module example.sum)
+  (type struct pair
+    (field left u32)
+    (field right u32))
+  (fn sum
+    (params (p pair))
+    (ret u32)
+    (effects)
+    (let a (get p left))
+    (let b (get p right))
+    (drop p)
+    (return (add a b)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let p (make pair
+             (field left (const u32 10))
+             (field right (const u32 20))))
+    (return (call sum p))))
+```
+
+使用 `anlangc run file.anl` 会先降级、验证再解释执行；`anlangc lower file.anl` 只打印生成的 Core 文本。
+
+## 6.1 借用、切片与 FFI
+
+借用通过作用域表达式自动管理区域 `frame` 和贷款：
+
+```text
+(let v (with-borrow a r (deref r)))              ; 共享借用
+(let u (with-borrow-mut a r (write r (const u32 9)))) ; 可变借用
+```
+
+- `(with-borrow X R BODY)` / `(with-borrow-mut X R BODY)` 把引用绑定为 `R`，在 `BODY` 结束后自动生成 `loan.end`；
+- `(deref R)` 读取 Copy 类型引用内容；`(write R VALUE)` 写入可变引用并返回 `unit`；
+- `(with-slice ARR START LEN S BODY)` / `(with-slice-mut ...)` 创建切片并自动结束贷款，`(len S)` 读取长度；
+- `(with-index SLICE IDX (R) BODY FALLBACK)` / `(with-index-mut ...)` 进行带边界检查的索引：成功时把引用绑定为 `R` 并计算 `BODY`，越界时计算 `FALLBACK`，两个分支类型必须相同；
+- `(array T e1 e2 ...)` 构造定长数组。
+
+FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb> <file.anl> [manifest.uvd]` 提供 ABI 与绑定环境：
+
+```text
+(let lib (unsafe (lib.open "libc.so.6")))
+(let f (unsafe (lib.symbol lib example.c abs)))
+(let r (unsafe (call.fnptr f x)))
+(unsafe (lib.close lib))
+```
+
+- `(lib.open "NAME")`、`(lib.symbol HANDLE BINDING FN)`、`(lib.close HANDLE)`；
+- `(ffi.make BINDING TYPE (field NAME EXPR)...)` 构造 C 结构体按值聚合；
+- `(ffi.get AGG FIELD)` 读取按值聚合字段（会自动消费临时聚合值）；
+- `(call.extern BINDING FN args...)`、`(call.fnptr F args...)`；
+- `(export.fnptr FN)` 获取声明为 `(export c)` 的函数的回调指针；
+- `(extern.global.get BINDING GLOBAL)`、`(extern.global.set BINDING GLOBAL VALUE)`；
+- 函数的 `(effects ...)` 后可以写 `(export c)` 声明 C 回调导出。
+
+## 7. 当前限制
+
+- FFI 聚合按值函数参数/返回和嵌套聚合字段的 `.anl` 类型映射仍有限；FFI 函数参数类型由生成的 Core 检查；
+- 只支持整数和布尔表达式，浮点运算、位运算仍待补充；
+- 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
+- 可见性：函数或类型名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；
+- 选择性导入：`(import "a.anl" (only sum pair (point p)))` 把选中的符号引入当前模块的非限定作用域，列表项 `(原名 别名)` 可重命名；别名冲突会被拒绝；
+- 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
+- `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
+- `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽。

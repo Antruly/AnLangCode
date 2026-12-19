@@ -1,0 +1,1122 @@
+#define _POSIX_C_SOURCE 200809L
+#include "anlangc/arena.h"
+#include "anlangc/buf.h"
+#include "anlangc/check.h"
+#include "anlangc/core.h"
+#include "anlangc/diag.h"
+#include "anlangc/eval.h"
+#include "anlangc/frontend.h"
+#include "anlangc/backend.h"
+#include "anlangc/format.h"
+#include "anlangc/summary.h"
+#include "anlangc/anl_imports.h"
+#include "anlangc/sexpr.h"
+#include "anlangc/status.h"
+#include "anlangc/uvd.h"
+#include "anlangc/validate.h"
+#include "anlangc/version.h"
+
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void print_usage(FILE *stream) {
+  fputs("usage: anlangc <command>\n"
+        "\n"
+        "commands:\n"
+        "  parse <file>   parse and structurally check a .anlir fixture\n"
+        "  check <file>   parse and validate a .anlir/.anl file\n"
+        "  run <file> [-- program-args...] | run <file> <function> [args...]\n"
+        "                 validate and execute a Core or .anl file\n"
+        "  lower <file.anl>\n"
+        "                 print generated Core text for a .anl file\n"
+        "  emit-llvm <file> [out.ll]\n"
+        "                 emit textual LLVM IR\n"
+        "  build <file> [-o output]\n"
+        "                 compile a native executable with clang\n"
+        "  native-run <file> [program-args...]\n"
+        "                 compile and execute a native program\n"
+        "  ffi-check <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "                 validate a Core/.anl file against ABI and binding\n"
+        "  ffi-run <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "                 validate and execute main with FFI support\n"
+        "  ffi-emit-llvm <abi> <binding.uvb> <file> [out.ll]\n"
+        "                 emit LLVM IR with FFI bindings\n"
+        "  fmt <file> [out] | fmt -w <file>\n"
+        "                 canonical S-expression formatting\n"
+        "  summary <file> [symbol]\n"
+        "  deps <file>\n"
+        "                 emit module/import dependency JSON\n"
+        "  uvi <file> [out.uvi]\n"
+        "                 emit machine-readable .uvi interface JSON\n"
+        "                 machine-readable JSON summary\n"
+        "  --json         emit diagnostics as JSON lines\n"
+        "  --version      print compiler version\n"
+        "  --help         show this message\n",
+        stream);
+}
+
+static uv_status read_file(const char *path, uv_buf *out) {
+  FILE *file = fopen(path, "rb");
+  if (file == NULL) {
+    return UV_ERR_IO;
+  }
+
+  unsigned char chunk[4096];
+  uv_status status = UV_OK;
+  for (;;) {
+    size_t got = fread(chunk, 1, sizeof chunk, file);
+    if (got > 0 && !uv_buf_append(out, chunk, got)) {
+      status = UV_ERR_OOM;
+      break;
+    }
+    if (got < sizeof chunk) {
+      if (ferror(file) != 0) {
+        status = UV_ERR_IO;
+      }
+      break;
+    }
+  }
+
+  if (fclose(file) != 0 && status == UV_OK) {
+    status = UV_ERR_IO;
+  }
+  return status;
+}
+
+static void print_diagnostic(FILE *stream, const char *source, size_t length,
+                             const uv_diag *diag) {
+  size_t line = 1;
+  size_t column = 1;
+  const size_t stop =
+      diag->span.start < length ? diag->span.start : length;
+  for (size_t i = 0; i < stop; ++i) {
+    if (source[i] == '\n') {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  fprintf(stream, "%s [%s] at %zu:%zu: %s\n",
+          uv_diag_code_name(diag->code),
+          diag->rule != NULL ? diag->rule : "-", line, column,
+          diag->message != NULL ? diag->message : "unknown error");
+}
+
+static bool path_has_suffix(const char *path, const char *suffix) {
+  const size_t plen = strlen(path);
+  const size_t slen = strlen(suffix);
+  return plen >= slen && memcmp(path + plen - slen, suffix, slen) == 0;
+}
+
+static uv_anl_line_map g_map;
+static bool g_json_diags = false;
+static const char *g_diag_file = "";
+static const char *g_map_src = NULL;
+static size_t g_map_src_len = 0;
+static const char *g_map_core = NULL;
+static size_t g_map_core_len = 0;
+
+static size_t line_of_offset(const char *text, size_t len, size_t off) {
+  size_t line = 1;
+  if (!text) return 1;
+  if (off > len) off = len;
+  for (size_t i = 0; i < off; ++i) if (text[i] == '\n') line += 1;
+  return line;
+}
+
+static const char *diag_suggestion(const uv_diag *diag) {
+  const char *m = diag->message != NULL ? diag->message : "";
+  const char *r = diag->rule != NULL ? diag->rule : "";
+  if (strstr(m, "expected a %TEMP") != NULL)
+    return "materialize the value into a temporary, e.g. (let %0 (const ...))";
+  if (strcmp(r, "ANL-IMPORT") == 0 && strstr(m, "not exported") != NULL)
+    return "make the symbol public (default or (pub)) or import an exported symbol";
+  if (strstr(m, "effect") != NULL)
+    return "add the required effect to (effects ...) or remove the restricted operation";
+  if (strstr(m, "bounds") != NULL || strstr(m, "bound") != NULL)
+    return "add a bounds check or a proven range condition before indexing";
+  if (strstr(m, "uninitialized") != NULL)
+    return "initialize the local/place before reading it";
+  if (strstr(m, "moved") != NULL)
+    return "re-bind or move the value only once; copy Copy types explicitly";
+  if (strstr(m, "unknown field") != NULL || strstr(m, "field") != NULL)
+    return "check the struct/enum field declaration and spelling";
+  if (strstr(m, "type") != NULL || strstr(m, "operand") != NULL)
+    return "check operand types; use an explicit (cast ...) when required";
+  return NULL;
+}
+
+static void print_diag_json(FILE *stream, const char *source, size_t length,
+                            const uv_diag *diag) {
+  size_t pos = diag->span.start;
+  if (pos > length) pos = length;
+  size_t line = 1, column = 1;
+  for (size_t i = 0; i < pos; ++i) {
+    if (source[i] == '\n') { line += 1; column = 1; }
+    else column += 1;
+  }
+  fprintf(stream, "{\"code\":\"%s\",\"rule\":\"%s\",\"file\":\"%s\","
+                  "\"line\":%zu,\"column\":%zu,\"message\":\"",
+          uv_diag_code_name(diag->code),
+          diag->rule != NULL ? diag->rule : "-",
+          g_diag_file != NULL ? g_diag_file : "", line, column);
+  const char *m = diag->message != NULL ? diag->message : "unknown error";
+  for (; *m != '\0'; ++m) {
+    if (*m == '"' || *m == '\\') fputc('\\', stream);
+    if (*m == '\n') fputs("\\n", stream);
+    else fputc(*m, stream);
+  }
+  fputs("\"", stream);
+  const char *sug = diag_suggestion(diag);
+  if (sug != NULL) {
+    fputs(",\"suggestion\":\"", stream);
+    for (const char *q = sug; *q != '\0'; ++q) {
+      if (*q == '"' || *q == '\\') fputc('\\', stream);
+      if (*q == '\n') fputs("\\n", stream);
+      else fputc(*q, stream);
+    }
+    fputs("\"", stream);
+  }
+  fputs("}\n", stream);
+}
+
+static void report_diags(FILE *stream, const char *source, size_t length,
+                         uv_diag_list *diags, const char *fallback,
+                         uv_status status) {
+  if (diags->len == 0) {
+    if (g_json_diags)
+      fprintf(stream, "{\"code\":\"%s\",\"rule\":\"CLI\",\"file\":\"%s\","
+                      "\"line\":0,\"column\":0,\"message\":\"%s: %s\"}\n",
+              uv_status_name(status), g_diag_file ? g_diag_file : "", fallback,
+              uv_status_name(status));
+    else
+      fprintf(stream, "anlangc: %s: %s\n", fallback, uv_status_name(status));
+    return;
+  }
+  for (size_t i = 0; i < diags->len; ++i) {
+    uv_diag d = diags->items[i];
+    bool mapped = false;
+    if (g_map.count > 0 && g_map_src != NULL && source == g_map_core &&
+        length == g_map_core_len) {
+      size_t line = line_of_offset(source, length, d.span.start);
+      for (size_t k = 0; k < g_map.count; ++k) {
+        if (g_map.entries[k].core_line == line) {
+          d.span.start = g_map.entries[k].src_start;
+          d.span.end = g_map.entries[k].src_end;
+          mapped = true;
+          break;
+        }
+      }
+    }
+    if (g_json_diags) {
+      if (mapped) print_diag_json(stream, g_map_src, g_map_src_len, &d);
+      else print_diag_json(stream, source, length, &d);
+    } else if (mapped) print_diagnostic(stream, g_map_src, g_map_src_len, &d);
+    else print_diagnostic(stream, source, length, &d);
+  }
+}
+
+static uv_status load_core_source(const char *path, uv_arena *arena,
+                                  uv_buf *raw, uv_buf *lowered,
+                                  uv_diag_list *diags, const char **out_text,
+                                  size_t *out_len, const char **out_diag_text,
+                                  size_t *out_diag_len) {
+  uv_buf_init(raw);
+  uv_buf_init(lowered);
+  g_diag_file = path;
+  g_map.count = 0; g_map.entries = NULL; g_map_src = NULL; g_map_src_len = 0;
+  g_map_core = NULL; g_map_core_len = 0;
+  uv_status status = read_file(path, raw);
+  if (status != UV_OK) {
+    return status;
+  }
+  const char *raw_text =
+      raw->data != NULL ? (const char *)raw->data : "";
+  if (path_has_suffix(path, ".anl")) {
+    uv_buf expanded;
+    uv_buf_init(&expanded);
+    status = uv_anl_expand_file(arena, path, &expanded, diags);
+    uv_anl_line_map lmap;
+    lmap.entries = NULL;
+    lmap.count = 0;
+    const char *esrc = expanded.data != NULL ? (const char *)expanded.data : "";
+    if (status == UV_OK)
+      status = uv_anl_lower_mapped(arena, esrc, expanded.len, lowered, &lmap, diags);
+    if (status == UV_OK) {
+      char *copy = (char *)uv_arena_alloc(arena, expanded.len + 1u, 1);
+      if (copy == NULL) status = UV_ERR_OOM;
+      else {
+        memcpy(copy, esrc, expanded.len);
+        copy[expanded.len] = '\0';
+        g_map = lmap;
+        g_map_src = copy;
+        g_map_src_len = expanded.len;
+        g_map_core = lowered->data != NULL ? (const char *)lowered->data : "";
+        g_map_core_len = lowered->len;
+      }
+    }
+    uv_buf_free(&expanded);
+    if (status != UV_OK) {
+      *out_diag_text = raw_text;
+      *out_diag_len = raw->len;
+      return status;
+    }
+    *out_text = lowered->data != NULL ? (const char *)lowered->data : "";
+    *out_len = lowered->len;
+    *out_diag_text = *out_text;
+    *out_diag_len = *out_len;
+    return UV_OK;
+  }
+  *out_text = raw_text;
+  *out_len = raw->len;
+  *out_diag_text = raw_text;
+  *out_diag_len = raw->len;
+  return UV_OK;
+}
+
+static int parse_file(const char *path, bool check_semantics) {
+  uv_arena arena;
+  uv_arena_init(&arena, 0);
+  uv_diag_list diagnostics;
+  uv_diag_list_init(&diagnostics);
+  uv_buf raw;
+  uv_buf lowered;
+  const char *text = NULL;
+  const char *diag_text = NULL;
+  size_t text_len = 0;
+  size_t diag_len = 0;
+  uv_status status = load_core_source(path, &arena, &raw, &lowered,
+                                      &diagnostics, &text, &text_len,
+                                      &diag_text, &diag_len);
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diagnostics, "parse failed",
+                 status);
+    uv_buf_free(&raw);
+    uv_buf_free(&lowered);
+    uv_diag_list_free(&diagnostics);
+    uv_arena_destroy(&arena);
+    return 1;
+  }
+  uv_core_module module;
+  status = uv_core_parse(&arena, text, text_len, &module, &diagnostics);
+  int exit_code = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diagnostics, "parse failed",
+                 status);
+    exit_code = 1;
+  } else if (check_semantics) {
+    uv_checked_program *program = NULL;
+    status = uv_core_check_program(&arena, &module, &diagnostics, &program);
+    if (status == UV_OK) {
+      status = uv_core_validate(program, &diagnostics);
+    }
+    if (status != UV_OK) {
+      report_diags(stderr, diag_text, diag_len, &diagnostics, "check failed",
+                   status);
+      exit_code = 1;
+    } else {
+      fputs("check ok: ", stdout);
+      if (module.id_len > 0) {
+        fwrite(module.id, 1, module.id_len, stdout);
+      }
+      fputc('\n', stdout);
+    }
+  } else {
+    fputs("parse ok: ", stdout);
+    if (module.id_len > 0) {
+      fwrite(module.id, 1, module.id_len, stdout);
+    }
+    fputc('\n', stdout);
+  }
+  uv_diag_list_free(&diagnostics);
+  uv_buf_free(&raw);
+  uv_buf_free(&lowered);
+  uv_arena_destroy(&arena);
+  return exit_code;
+}
+
+static int ffi_check_files(const char *abi_path, const char *binding_path,
+                           const char *core_path, const char *uvd_path,
+                           bool execute) {
+  uv_buf abi_source;
+  uv_buf binding_source;
+  uv_buf core_source;
+  uv_buf lowered;
+  uv_buf uvd_source;
+  uv_buf_init(&lowered);
+  uv_buf_init(&abi_source);
+  uv_buf_init(&binding_source);
+  uv_buf_init(&core_source);
+  uv_buf_init(&uvd_source);
+
+  uv_status status = read_file(abi_path, &abi_source);
+  if (status == UV_OK) {
+    status = read_file(binding_path, &binding_source);
+  }
+  if (status == UV_OK) {
+    status = read_file(core_path, &core_source);
+  }
+  if (status == UV_OK && uvd_path != NULL) {
+    status = read_file(uvd_path, &uvd_source);
+  }
+  if (status != UV_OK) {
+    fprintf(stderr, "anlangc: cannot read input: %s\n", uv_status_name(status));
+    uv_buf_free(&abi_source);
+    uv_buf_free(&binding_source);
+    uv_buf_free(&core_source);
+    uv_buf_free(&uvd_source);
+    return 1;
+  }
+
+  const char *abi_text =
+      abi_source.data != NULL ? (const char *)abi_source.data : "";
+  const char *binding_text =
+      binding_source.data != NULL ? (const char *)binding_source.data : "";
+  const char *core_text =
+      core_source.data != NULL ? (const char *)core_source.data : "";
+  const char *uvd_text =
+      uvd_source.data != NULL ? (const char *)uvd_source.data : "";
+
+  uv_arena arena;
+  uv_arena_init(&arena, 0);
+  uv_diag_list diagnostics;
+  uv_diag_list_init(&diagnostics);
+  uv_ffi_target *target = NULL;
+  uv_ffi_env *env = NULL;
+  uv_core_module module;
+  uv_checked_program *program = NULL;
+
+  status = uv_ffi_target_parse(&arena, abi_text, abi_source.len, &target,
+                               &diagnostics);
+  if (status == UV_OK) {
+    status = uv_ffi_env_create(&arena, target, &env, &diagnostics);
+  }
+  if (status == UV_OK && uvd_path != NULL) {
+    status = uv_uvd_apply(&arena, env, uvd_text, uvd_source.len, &diagnostics);
+  }
+  if (status == UV_OK) {
+    status = uv_ffi_binding_parse(&arena, env, binding_text,
+                                  binding_source.len, &diagnostics);
+  }
+  if (status == UV_OK && path_has_suffix(core_path, ".anl")) {
+    uv_buf expanded;
+    uv_buf_init(&expanded);
+    status = uv_anl_expand_file(&arena, core_path, &expanded, &diagnostics);
+    if (status == UV_OK)
+      status = uv_anl_lower_ffi(&arena, env,
+                                expanded.data != NULL ? (const char *)expanded.data : "",
+                                expanded.len, &lowered, &diagnostics);
+    uv_buf_free(&expanded);
+    if (status == UV_OK) {
+      core_text = lowered.data != NULL ? (const char *)lowered.data : "";
+      core_source.len = lowered.len;
+    }
+  }
+  if (status == UV_OK) {
+    status = uv_core_parse(&arena, core_text, core_source.len, &module,
+                           &diagnostics);
+  }
+  if (status == UV_OK) {
+    status = uv_core_check_program_ffi(&arena, &module, env, &diagnostics,
+                                       &program);
+  }
+  if (status == UV_OK) {
+    status = uv_core_validate(program, &diagnostics);
+  }
+
+  int exit_code = 0;
+  if (status != UV_OK) {
+    exit_code = 1;
+    if (diagnostics.len == 0) {
+      fprintf(stderr, "anlangc: ffi check failed: %s\n",
+              uv_status_name(status));
+    } else {
+      for (size_t i = 0; i < diagnostics.len; ++i) {
+        print_diagnostic(stderr, core_text, core_source.len,
+                         &diagnostics.items[i]);
+      }
+    }
+  } else if (execute) {
+    uv_arena runtime_arena;
+    uv_arena_init(&runtime_arena, 0);
+    uv_eval_value *value = NULL;
+    status = uv_core_eval(program, "main", 4, &runtime_arena, &value,
+                          &diagnostics);
+    if (status != UV_OK) {
+      exit_code = 1;
+      if (diagnostics.len == 0) {
+        fprintf(stderr, "anlangc: run failed: %s\n", uv_status_name(status));
+      } else {
+        for (size_t i = 0; i < diagnostics.len; ++i) {
+          print_diagnostic(stderr, core_text, core_source.len,
+                           &diagnostics.items[i]);
+        }
+      }
+    } else if (uv_eval_value_is_unit(value)) {
+      puts("unit");
+    } else {
+      bool b = false;
+      int64_t sv = 0;
+      uint64_t uv = 0;
+      if (uv_eval_value_as_bool(value, &b)) {
+        puts(b ? "true" : "false");
+      } else if (uv_eval_value_as_i64(value, &sv)) {
+        printf("%lld\n", (long long)sv);
+      } else if (uv_eval_value_as_u64(value, &uv)) {
+        printf("%llu\n", (unsigned long long)uv);
+      } else {
+        puts("<value>");
+      }
+    }
+    uv_arena_destroy(&runtime_arena);
+  } else {
+    fputs("ffi check ok: ", stdout);
+    if (module.id_len > 0) {
+      fwrite(module.id, 1, module.id_len, stdout);
+    }
+    fputc('\n', stdout);
+  }
+
+  uv_diag_list_free(&diagnostics);
+  uv_arena_destroy(&arena);
+  uv_buf_free(&abi_source);
+  uv_buf_free(&binding_source);
+  uv_buf_free(&core_source);
+  uv_buf_free(&lowered);
+  uv_buf_free(&uvd_source);
+  return exit_code;
+}
+
+static int emit_llvm_file(const char *path, const char *out_path);
+
+static int run_process(char *const argv[]) {
+  pid_t pid = fork();
+  if (pid < 0) {
+    fprintf(stderr, "anlangc: fork failed: %s\n", strerror(errno));
+    return 1;
+  }
+  if (pid == 0) {
+    execvp(argv[0], argv);
+    fprintf(stderr, "anlangc: exec '%s' failed: %s\n", argv[0], strerror(errno));
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) {
+    fprintf(stderr, "anlangc: waitpid failed: %s\n", strerror(errno));
+    return 1;
+  }
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+  return 1;
+}
+
+static const char *clang_command(void) {
+  const char *env = getenv("ANLANG_CLANG");
+  if (env != NULL && env[0] != '\0') return env;
+  return "clang";
+}
+
+static bool runtime_archive_path(char *buf, size_t n) {
+  ssize_t len = readlink("/proc/self/exe", buf, n - 1u);
+  if (len > 0) {
+    buf[len] = '\0';
+    char *slash = strrchr(buf, '/');
+    if (slash) {
+      snprintf(slash + 1, n - (size_t)(slash + 1 - buf), "libuvjson.a");
+      if (access(buf, R_OK) == 0) return true;
+    }
+  }
+  if (access("build/libuvjson.a", R_OK) == 0) {
+    snprintf(buf, n, "build/libuvjson.a");
+    return true;
+  }
+  return false;
+}
+
+static int build_native_file(const char *input, const char *output) {
+  char tmpl[] = "/tmp/anlangc-ir-XXXXXX";
+  int fd = mkstemp(tmpl);
+  if (fd < 0) {
+    fprintf(stderr, "anlangc: cannot create temporary IR file: %s\n", strerror(errno));
+    return 1;
+  }
+  close(fd);
+  int rc = emit_llvm_file(input, tmpl);
+  if (rc == 0) {
+    char *argv[14];
+    int ai = 0;
+    char lib[1024];
+    argv[ai++] = (char *)clang_command();
+    argv[ai++] = "-O2";
+    argv[ai++] = "-x";
+    argv[ai++] = "ir";
+    argv[ai++] = tmpl;
+    if (runtime_archive_path(lib, sizeof(lib))) {
+      argv[ai++] = "-x";
+      argv[ai++] = "none";
+      argv[ai++] = lib;
+    }
+    argv[ai++] = "-lz";
+    argv[ai++] = "-ldl";
+    argv[ai++] = "-lm";
+    argv[ai++] = "-o";
+    argv[ai++] = (char *)output;
+    argv[ai] = NULL;
+    rc = run_process(argv);
+  }
+  unlink(tmpl);
+  return rc;
+}
+
+static int native_run_file(const char *input, int extra_count, char **extra) {
+  char tmpl[] = "/tmp/anlangc-exe-XXXXXX";
+  int fd = mkstemp(tmpl);
+  if (fd < 0) {
+    fprintf(stderr, "anlangc: cannot create temporary executable path: %s\n", strerror(errno));
+    return 1;
+  }
+  close(fd);
+  unlink(tmpl);
+  int rc = build_native_file(input, tmpl);
+  if (rc == 0) {
+    int total = extra_count + 2;
+    char **exec_argv = (char **)malloc(sizeof(char *) * (size_t)total);
+    if (exec_argv == NULL) {
+      fprintf(stderr, "anlangc: out of memory\n");
+      unlink(tmpl);
+      return 1;
+    }
+    exec_argv[0] = tmpl;
+    for (int i = 0; i < extra_count; ++i) exec_argv[1 + i] = extra[i];
+    exec_argv[extra_count + 1] = NULL;
+    rc = run_process(exec_argv);
+    free(exec_argv);
+  }
+  unlink(tmpl);
+  return rc;
+}
+
+static int ffi_emit_llvm_files(const char *abi_path, const char *binding_path,
+                              const char *core_path, const char *out_path) {
+  uv_buf abi_src, bind_src, core_src, lowered, expanded;
+  uv_buf_init(&abi_src); uv_buf_init(&bind_src); uv_buf_init(&core_src);
+  uv_buf_init(&lowered); uv_buf_init(&expanded);
+  uv_status status = read_file(abi_path, &abi_src);
+  if (status == UV_OK) status = read_file(binding_path, &bind_src);
+  if (status == UV_OK) status = read_file(core_path, &core_src);
+  if (status != UV_OK) {
+    fprintf(stderr, "anlangc: cannot read input: %s\n", uv_status_name(status));
+    uv_buf_free(&abi_src); uv_buf_free(&bind_src); uv_buf_free(&core_src);
+    return 1;
+  }
+  uv_arena arena; uv_arena_init(&arena, 0);
+  uv_diag_list diags; uv_diag_list_init(&diags);
+  uv_ffi_target *target = NULL; uv_ffi_env *env = NULL;
+  uv_core_module module; uv_checked_program *program = NULL;
+  const char *abi_text = abi_src.data ? (const char *)abi_src.data : "";
+  const char *bind_text = bind_src.data ? (const char *)bind_src.data : "";
+  const char *core_text = core_src.data ? (const char *)core_src.data : "";
+  size_t core_len = core_src.len;
+  status = uv_ffi_target_parse(&arena, abi_text, abi_src.len, &target, &diags);
+  if (status == UV_OK) status = uv_ffi_env_create(&arena, target, &env, &diags);
+  if (status == UV_OK)
+    status = uv_ffi_binding_parse(&arena, env, bind_text, bind_src.len, &diags);
+  if (status == UV_OK && path_has_suffix(core_path, ".anl")) {
+    status = uv_anl_expand_file(&arena, core_path, &expanded, &diags);
+    if (status == UV_OK)
+      status = uv_anl_lower_ffi(&arena, env,
+                                expanded.data ? (const char *)expanded.data : "",
+                                expanded.len, &lowered, &diags);
+    if (status == UV_OK) {
+      core_text = lowered.data ? (const char *)lowered.data : "";
+      core_len = lowered.len;
+    }
+  }
+  if (status == UV_OK)
+    status = uv_core_parse(&arena, core_text, core_len, &module, &diags);
+  if (status == UV_OK)
+    status = uv_core_check_program_ffi(&arena, &module, env, &diags, &program);
+  if (status == UV_OK) status = uv_core_validate(program, &diags);
+  uv_buf ll; uv_buf_init(&ll);
+  if (status == UV_OK) status = uv_llvm_emit_ffi(&arena, &module, env, &ll, &diags);
+  int rc = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, core_text, core_len, &diags, "ffi llvm failed", status);
+    rc = 1;
+  } else if (out_path) {
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { fprintf(stderr, "anlangc: cannot write '%s'\n", out_path); rc = 1; }
+    else { fwrite(ll.data, 1, ll.len, f); fclose(f); }
+  } else if (ll.len > 0) {
+    fwrite(ll.data, 1, ll.len, stdout);
+  }
+  uv_buf_free(&ll); uv_buf_free(&expanded); uv_buf_free(&lowered);
+  uv_diag_list_free(&diags); uv_arena_destroy(&arena);
+  uv_buf_free(&abi_src); uv_buf_free(&bind_src); uv_buf_free(&core_src);
+  return rc;
+}
+
+static bool parse_cli_arg(const char *text, uv_eval_arg *out) {
+  if (strcmp(text, "true") == 0 || strcmp(text, "false") == 0) {
+    out->is_bool = true;
+    out->boolean = strcmp(text, "true") == 0;
+    out->integer = 0;
+    return true;
+  }
+  errno = 0;
+  char *end = NULL;
+  uint64_t value = 0;
+  if (text[0] == '-') {
+    long long signed_value = strtoll(text, &end, 0);
+    if (errno != 0 || end == text || *end != '\0') {
+      return false;
+    }
+    value = (uint64_t)signed_value;
+  } else {
+    value = strtoull(text, &end, 0);
+    if (errno != 0 || end == text || *end != '\0') {
+      return false;
+    }
+  }
+  out->is_bool = false;
+  out->boolean = false;
+  out->integer = value;
+  return true;
+}
+
+static int fmt_file(const char *path, const char *out_path) {
+  uv_buf src; uv_buf_init(&src);
+  uv_status status = read_file(path, &src);
+  if (status != UV_OK) {
+    fprintf(stderr, "anlangc: cannot read '%s': %s\n", path, uv_status_name(status));
+    uv_buf_free(&src); return 1;
+  }
+  uv_arena arena; uv_arena_init(&arena, 0);
+  uv_diag_list diags; uv_diag_list_init(&diags);
+  uv_buf out; uv_buf_init(&out);
+  const char *text = src.data ? (const char *)src.data : "";
+  status = uv_sexpr_format(&arena, text, src.len, path_has_suffix(path, ".anl"),
+                           &out, &diags);
+  int rc = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, text, src.len, &diags, "fmt failed", status);
+    rc = 1;
+  } else if (out_path != NULL && strcmp(out_path, "-") != 0) {
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { fprintf(stderr, "anlangc: cannot write '%s'\n", out_path); rc = 1; }
+    else { fwrite(out.data, 1, out.len, f); fclose(f); }
+  } else if (out.len > 0) {
+    fwrite(out.data, 1, out.len, stdout);
+  }
+  uv_buf_free(&out); uv_diag_list_free(&diags); uv_arena_destroy(&arena);
+  uv_buf_free(&src);
+  return rc;
+}
+
+static int summary_file(const char *path, const char *filter) {
+  uv_arena arena; uv_arena_init(&arena, 0);
+  uv_diag_list diags; uv_diag_list_init(&diags);
+  uv_buf raw, lowered;
+  const char *text = NULL, *diag_text = NULL;
+  size_t text_len = 0, diag_len = 0;
+  uv_status status = load_core_source(path, &arena, &raw, &lowered, &diags,
+                                      &text, &text_len, &diag_text, &diag_len);
+  uv_core_module module; uv_checked_program *program = NULL;
+  if (status == UV_OK)
+    status = uv_core_parse(&arena, text, text_len, &module, &diags);
+  if (status == UV_OK)
+    status = uv_core_check_program(&arena, &module, &diags, &program);
+  if (status == UV_OK) status = uv_core_validate(program, &diags);
+  uv_buf json; uv_buf_init(&json);
+  if (status == UV_OK)
+    status = uv_core_summary_json(&arena, &module, filter, &json, &diags);
+  int rc = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diags, "summary failed", status);
+    rc = 1;
+  } else if (json.len > 0) {
+    fwrite(json.data, 1, json.len, stdout);
+  }
+  uv_buf_free(&json);
+  uv_diag_list_free(&diags);
+  uv_buf_free(&raw); uv_buf_free(&lowered);
+  uv_arena_destroy(&arena);
+  return rc;
+}
+
+static int uvi_file(const char *path, const char *out_path) {
+  uv_arena arena; uv_arena_init(&arena, 0);
+  uv_diag_list diags; uv_diag_list_init(&diags);
+  uv_buf raw, lowered;
+  const char *text = NULL, *diag_text = NULL;
+  size_t text_len = 0, diag_len = 0;
+  uv_status status = load_core_source(path, &arena, &raw, &lowered, &diags,
+                                      &text, &text_len, &diag_text, &diag_len);
+  uv_core_module module; uv_checked_program *program = NULL;
+  if (status == UV_OK)
+    status = uv_core_parse(&arena, text, text_len, &module, &diags);
+  if (status == UV_OK)
+    status = uv_core_check_program(&arena, &module, &diags, &program);
+  if (status == UV_OK) status = uv_core_validate(program, &diags);
+  uv_buf summary; uv_buf_init(&summary);
+  if (status == UV_OK)
+    status = uv_core_summary_json(&arena, &module, NULL, &summary, &diags);
+  int rc = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diags, "uvi failed", status);
+    rc = 1;
+  } else {
+    uv_buf out; uv_buf_init(&out);
+    const char *prefix = "{\"uvi\":1,\"schema\":\"anlang.interface/1\",";
+    uv_buf_append(&out, prefix, strlen(prefix));
+    size_t start = 1, end = summary.len;
+    while (end > start && (summary.data[end - 1u] == '\n' || summary.data[end - 1u] == '\r' || summary.data[end - 1u] == ' ')) end--;
+    if (end > start && summary.data[end - 1u] == '}') end--;
+    if (end > start) uv_buf_append(&out, (const char *)summary.data + start, end - start);
+    uv_buf_append_byte(&out, '}');
+    if (out_path) {
+      FILE *f = fopen(out_path, "wb");
+      if (!f) { fprintf(stderr, "anlangc: cannot write '%s'\n", out_path); rc = 1; }
+      else { fwrite(out.data, 1, out.len, f); fclose(f); }
+    } else if (out.len > 0) {
+      fwrite(out.data, 1, out.len, stdout);
+    }
+    uv_buf_free(&out);
+  }
+  uv_buf_free(&summary);
+  uv_diag_list_free(&diags);
+  uv_buf_free(&raw); uv_buf_free(&lowered);
+  uv_arena_destroy(&arena);
+  return rc;
+}
+
+static int deps_file(const char *path) {
+  uv_buf raw; uv_buf_init(&raw);
+  uv_status status = read_file(path, &raw);
+  uv_arena arena; uv_arena_init(&arena, 0);
+  uv_diag_list diags; uv_diag_list_init(&diags);
+  uv_sexpr *root = NULL;
+  const char *text = raw.data != NULL ? (const char *)raw.data : "";
+  if (status == UV_OK)
+    status = uv_sexpr_parse_comments(&arena, text, raw.len, &root, &diags);
+  if (status != UV_OK) {
+    report_diags(stderr, text, raw.len, &diags, "deps failed", status);
+    uv_arena_destroy(&arena); uv_buf_free(&raw); return 1;
+  }
+  const char *mod = "";
+  size_t mod_len = 0;
+  uv_buf out; uv_buf_init(&out);
+  uv_buf_append(&out, "{\"module\":\"", 11);
+  if (root && root->kind == UV_SEXPR_LIST) {
+    for (size_t i = 2; i < root->as.list.len; ++i) {
+      uv_sexpr *it = root->as.list.items[i];
+      if (it && it->kind == UV_SEXPR_LIST && it->as.list.len == 2 &&
+          it->as.list.items[0]->kind == UV_SEXPR_ATOM &&
+          it->as.list.items[0]->as.atom.len == 6 &&
+          memcmp(it->as.list.items[0]->as.atom.data, "module", 6) == 0 &&
+          it->as.list.items[1]->kind == UV_SEXPR_ATOM) {
+        mod = it->as.list.items[1]->as.atom.data;
+        mod_len = it->as.list.items[1]->as.atom.len;
+      }
+    }
+  }
+  uv_buf_append(&out, mod, mod_len);
+  uv_buf_append(&out, "\",\"imports\":[", 13);
+  bool first = true;
+  if (root && root->kind == UV_SEXPR_LIST) {
+    for (size_t i = 2; i < root->as.list.len; ++i) {
+      uv_sexpr *it = root->as.list.items[i];
+      if (!it || it->kind != UV_SEXPR_LIST || it->as.list.len < 2) continue;
+      uv_sexpr *h = it->as.list.items[0];
+      if (!h || h->kind != UV_SEXPR_ATOM || h->as.atom.len != 6 ||
+          memcmp(h->as.atom.data, "import", 6) != 0) continue;
+      uv_sexpr *p = it->as.list.items[1];
+      if (!p || p->kind != UV_SEXPR_STRING) continue;
+      if (!first) uv_buf_append_byte(&out, ',');
+      first = false;
+      uv_buf_append_byte(&out, '"');
+      for (size_t k = 0; k < p->as.string.len; ++k) {
+        char c = p->as.string.data[k];
+        if (c == '"' || c == '\\') uv_buf_append_byte(&out, '\\');
+        uv_buf_append_byte(&out, (unsigned char)c);
+      }
+      uv_buf_append_byte(&out, '"');
+    }
+  }
+  uv_buf_append(&out, "]}\n", 3);
+  fwrite(out.data, 1, out.len, stdout);
+  uv_buf_free(&out);
+  uv_arena_destroy(&arena);
+  uv_diag_list_free(&diags);
+  uv_buf_free(&raw);
+  return 0;
+}
+
+static int emit_llvm_file(const char *path, const char *out_path) {
+  uv_arena arena;
+  uv_arena_init(&arena, 0);
+  uv_diag_list diagnostics;
+  uv_diag_list_init(&diagnostics);
+  uv_buf raw;
+  uv_buf lowered;
+  const char *text = NULL;
+  const char *diag_text = NULL;
+  size_t text_len = 0;
+  size_t diag_len = 0;
+  uv_status status = load_core_source(path, &arena, &raw, &lowered,
+                                      &diagnostics, &text, &text_len,
+                                      &diag_text, &diag_len);
+  uv_core_module module;
+  uv_checked_program *program = NULL;
+  if (status == UV_OK)
+    status = uv_core_parse(&arena, text, text_len, &module, &diagnostics);
+  if (status == UV_OK)
+    status = uv_core_check_program(&arena, &module, &diagnostics, &program);
+  if (status == UV_OK)
+    status = uv_core_validate(program, &diagnostics);
+  uv_buf ll;
+  uv_buf_init(&ll);
+  if (status == UV_OK)
+    status = uv_llvm_emit(&arena, &module, &ll, &diagnostics);
+  int exit_code = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diagnostics, "llvm failed",
+                 status);
+    exit_code = 1;
+  } else if (out_path != NULL) {
+    FILE *f = fopen(out_path, "wb");
+    if (!f) { fprintf(stderr, "anlangc: cannot write '%s'\n", out_path); exit_code = 1; }
+    else {
+      fwrite(ll.data, 1, ll.len, f);
+      fclose(f);
+    }
+  } else if (ll.len > 0) {
+    fwrite(ll.data, 1, ll.len, stdout);
+  }
+  uv_buf_free(&ll);
+  uv_diag_list_free(&diagnostics);
+  uv_buf_free(&raw);
+  uv_buf_free(&lowered);
+  uv_arena_destroy(&arena);
+  return exit_code;
+}
+
+static int lower_file(const char *path) {
+  uv_buf source;
+  uv_buf_init(&source);
+  uv_status status = read_file(path, &source);
+  if (status != UV_OK) {
+    fprintf(stderr, "anlangc: cannot read '%s': %s\n", path,
+            uv_status_name(status));
+    uv_buf_free(&source);
+    return 1;
+  }
+  uv_arena arena;
+  uv_arena_init(&arena, 0);
+  uv_diag_list diagnostics;
+  uv_diag_list_init(&diagnostics);
+  uv_buf core;
+  uv_buf_init(&core);
+  const char *text = source.data != NULL ? (const char *)source.data : "";
+  uv_buf expanded;
+  uv_buf_init(&expanded);
+  status = uv_anl_expand_file(&arena, path, &expanded, &diagnostics);
+  if (status == UV_OK)
+    status = uv_anl_lower(&arena,
+                          expanded.data != NULL ? (const char *)expanded.data : "",
+                          expanded.len, &core, &diagnostics);
+  uv_buf_free(&expanded);
+  int exit_code = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, text, source.len, &diagnostics, "lower failed",
+                 status);
+    exit_code = 1;
+  } else if (core.len > 0) {
+    fwrite(core.data, 1, core.len, stdout);
+  }
+  uv_buf_free(&core);
+  uv_diag_list_free(&diagnostics);
+  uv_arena_destroy(&arena);
+  uv_buf_free(&source);
+  return exit_code;
+}
+
+static int run_file(const char *path, const char *entry,
+                    const uv_eval_arg *args, size_t arg_count,
+                    int prog_argc, const char *const *prog_argv) {
+  uv_arena compile_arena;
+  uv_arena_init(&compile_arena, 0);
+  uv_diag_list diagnostics;
+  uv_diag_list_init(&diagnostics);
+  uv_buf raw;
+  uv_buf lowered;
+  const char *text = NULL;
+  const char *diag_text = NULL;
+  size_t text_len = 0;
+  size_t diag_len = 0;
+  uv_status status = load_core_source(path, &compile_arena, &raw, &lowered,
+                                      &diagnostics, &text, &text_len,
+                                      &diag_text, &diag_len);
+  uv_core_module module;
+  uv_checked_program *program = NULL;
+  if (status == UV_OK) {
+    status = uv_core_parse(&compile_arena, text, text_len, &module,
+                           &diagnostics);
+  }
+  if (status == UV_OK) {
+    status = uv_core_check_program(&compile_arena, &module, &diagnostics,
+                                   &program);
+  }
+  if (status == UV_OK) {
+    status = uv_core_validate(program, &diagnostics);
+  }
+  uv_arena runtime_arena;
+  uv_arena_init(&runtime_arena, 0);
+  uv_eval_value *value = NULL;
+  if (status == UV_OK) {
+    uv_eval_set_command_args(prog_argc, prog_argv);
+    status = uv_core_eval_args(program, entry, strlen(entry), args, arg_count,
+                               &runtime_arena, &value, &diagnostics);
+  }
+  int exit_code = 0;
+  if (status != UV_OK) {
+    report_diags(stderr, diag_text, diag_len, &diagnostics, "run failed",
+                 status);
+    exit_code = 1;
+  } else if (uv_eval_value_is_unit(value)) {
+    puts("unit");
+  } else {
+    bool b = false;
+    int64_t sv = 0;
+    uint64_t uv = 0;
+    if (uv_eval_value_as_bool(value, &b)) {
+      puts(b ? "true" : "false");
+    } else if (uv_eval_value_as_i64(value, &sv)) {
+      printf("%lld\n", (long long)sv);
+    } else if (uv_eval_value_as_u64(value, &uv)) {
+      printf("%llu\n", (unsigned long long)uv);
+    } else {
+      puts("<value>");
+    }
+  }
+  uv_arena_destroy(&runtime_arena);
+  uv_diag_list_free(&diagnostics);
+  uv_buf_free(&raw);
+  uv_buf_free(&lowered);
+  uv_arena_destroy(&compile_arena);
+  return exit_code;
+}
+
+int main(int argc, char **argv);
+
+int main(int argc, char **argv) {
+  int out_argc = 1;
+  for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--json") == 0) { g_json_diags = true; continue; }
+    argv[out_argc++] = argv[i];
+  }
+  argc = out_argc;
+  if (argc == 2 && (strcmp(argv[1], "--version") == 0 ||
+                    strcmp(argv[1], "-V") == 0)) {
+    printf("anlangc %s\n", ANLANG_VERSION_STRING);
+    return 0;
+  }
+  if (argc == 2 && (strcmp(argv[1], "--help") == 0 ||
+                    strcmp(argv[1], "-h") == 0)) {
+    print_usage(stdout);
+    return 0;
+  }
+  if (argc == 3 && strcmp(argv[1], "parse") == 0) {
+    return parse_file(argv[2], false);
+  }
+  if (argc == 3 && strcmp(argv[1], "check") == 0) {
+    return parse_file(argv[2], true);
+  }
+  if (argc == 3 && strcmp(argv[1], "lower") == 0) {
+    return lower_file(argv[2]);
+  }
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "emit-llvm") == 0) {
+    return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL);
+  }
+  if (argc == 3 && strcmp(argv[1], "build") == 0) {
+    return build_native_file(argv[2], "a.out");
+  }
+  if (argc == 4 && strcmp(argv[1], "build") == 0) {
+    return build_native_file(argv[2], argv[3]);
+  }
+  if (argc == 5 && strcmp(argv[1], "build") == 0) {
+    if (strcmp(argv[2], "-o") == 0)
+      return build_native_file(argv[4], argv[3]);
+    if (strcmp(argv[3], "-o") == 0)
+      return build_native_file(argv[2], argv[4]);
+  }
+  if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
+                    strcmp(argv[1], "run-native") == 0)) {
+    return native_run_file(argv[2], argc - 3, &argv[3]);
+  }
+  if ((argc == 5 || argc == 6) && strcmp(argv[1], "ffi-emit-llvm") == 0) {
+    return ffi_emit_llvm_files(argv[2], argv[3], argv[4],
+                               argc == 6 ? argv[5] : NULL);
+  }
+  if (argc == 4 && strcmp(argv[1], "fmt") == 0 && strcmp(argv[2], "-w") == 0) {
+    return fmt_file(argv[3], argv[3]);
+  }
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "fmt") == 0) {
+    return fmt_file(argv[2], argc == 4 ? argv[3] : NULL);
+  }
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "summary") == 0) {
+    return summary_file(argv[2], argc == 4 ? argv[3] : NULL);
+  }
+  if (argc == 3 && strcmp(argv[1], "deps") == 0) {
+    return deps_file(argv[2]);
+  }
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "uvi") == 0) {
+    return uvi_file(argv[2], argc == 4 ? argv[3] : NULL);
+  }
+  if (argc == 5 && strcmp(argv[1], "uvi") == 0 && strcmp(argv[3], "-o") == 0) {
+    return uvi_file(argv[2], argv[4]);
+  }
+  if (argc == 3 && strcmp(argv[1], "run") == 0) {
+    return run_file(argv[2], "main", NULL, 0, 0, NULL);
+  }
+  if (argc >= 4 && strcmp(argv[1], "run") == 0 && strcmp(argv[3], "--") == 0) {
+    return run_file(argv[2], "main", NULL, 0, argc - 4,
+                    (const char *const *)&argv[4]);
+  }
+  if (argc >= 4 && strcmp(argv[1], "run") == 0) {
+    const size_t arg_count = (size_t)(argc - 4);
+    if (arg_count > 16u) {
+      fputs("anlangc: too many run arguments\n", stderr);
+      return 2;
+    }
+    uv_eval_arg parsed[16];
+    for (size_t i = 0; i < arg_count; ++i) {
+      if (!parse_cli_arg(argv[4 + i], &parsed[i])) {
+        fprintf(stderr, "anlangc: invalid argument '%s'\n", argv[4 + i]);
+        return 2;
+      }
+    }
+    return run_file(argv[2], argv[3], parsed, arg_count, 0, NULL);
+  }
+  if (argc == 5 && strcmp(argv[1], "ffi-check") == 0) {
+    return ffi_check_files(argv[2], argv[3], argv[4], NULL, false);
+  }
+  if (argc == 6 && strcmp(argv[1], "ffi-check") == 0) {
+    return ffi_check_files(argv[2], argv[3], argv[4], argv[5], false);
+  }
+  if (argc == 5 && strcmp(argv[1], "ffi-run") == 0) {
+    return ffi_check_files(argv[2], argv[3], argv[4], NULL, true);
+  }
+  if (argc == 6 && strcmp(argv[1], "ffi-run") == 0) {
+    return ffi_check_files(argv[2], argv[3], argv[4], argv[5], true);
+  }
+  print_usage(stderr);
+  return 2;
+}

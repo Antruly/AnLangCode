@@ -1,0 +1,4471 @@
+#define _POSIX_C_SOURCE 200809L
+#include "anlangc/eval.h"
+
+#include "../validate/semantic.h"
+
+#include <stdint.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <time.h>
+#include <errno.h>
+#include <math.h>
+#include "../../runtime/uv_json_runtime.h"
+#include "../../runtime/uv_regex_runtime.h"
+#include "../../runtime/uv_zlib_runtime.h"
+#include "../../runtime/uv_crypto_runtime.h"
+#include "../../runtime/uv_backends.h"
+#include "../../runtime/uv_net_runtime.h"
+#include "../../runtime/uv_async_runtime.h"
+#include "../../runtime/uv_coro_runtime.h"
+#include "../../runtime/uv_fs_runtime.h"
+#include "../../runtime/uv_tls_runtime.h"
+#include "../../runtime/uv_time_runtime.h"
+#include <stdlib.h>
+#include <string.h>
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#include <stdio.h>
+#define UV_EVAL_HAVE_DLOPEN 1
+#else
+#define UV_EVAL_HAVE_DLOPEN 0
+#endif
+
+__extension__ typedef __int128 uv_i128;
+__extension__ typedef unsigned __int128 uv_u128;
+
+#define UV_EVAL_MAX_STEPS ((size_t)1000000)
+#define UV_EVAL_MAX_DEPTH ((size_t)256)
+
+struct uv_eval_value {
+  uv_sem_type *type;
+  union {
+    bool boolean;
+    uint64_t integer;
+    double floating;
+    struct {
+      uv_eval_value **items;
+      size_t count;
+    } aggregate;
+    struct {
+      int variant;
+      uv_eval_value **items;
+      size_t count;
+    } enum_value;
+    uv_eval_value **place;
+    struct {
+      bool ok;
+      uv_eval_value *payload;
+    } result;
+    struct {
+      uv_eval_value **place;
+      size_t length;
+    } slice;
+    struct {
+      const char *data;
+      size_t len;
+    } string_value;
+    void *opaque_ptr;
+    const void *callback_entry;
+  } as;
+};
+
+typedef struct uv_eval_local {
+  const uv_sexpr *name;
+  size_t index;
+} uv_eval_local;
+
+typedef struct uv_eval_temp {
+  const uv_sexpr *name;
+  uv_eval_value *value;
+} uv_eval_temp;
+
+typedef struct uv_eval_ctx uv_eval_ctx;
+
+typedef struct uv_eval_frame {
+  uv_eval_ctx *eval;
+  uv_fn_ctx *fc;
+  uv_eval_value **local_values;
+  uv_eval_local *locals;
+  size_t local_count;
+  uv_eval_temp *temps;
+  size_t temp_count;
+  size_t current_block;
+} uv_eval_frame;
+
+struct uv_eval_ctx {
+  uv_type_checker *chk;
+  uv_arena *arena;
+  uv_diag_list *diags;
+  bool failed;
+  bool oom;
+  bool aborted;
+  size_t depth;
+  size_t steps;
+};
+
+static bool ev_fail(uv_eval_ctx *ev, const uv_sexpr *at, uv_diag_code code,
+                    const char *message) {
+  if (!ev->failed && ev->diags != NULL) {
+    uv_diag diag = {.code = code,
+                    .rule = "EVAL",
+                    .node = (size_t)-1,
+                    .span = at != NULL ? at->span : (uv_span){0, 0},
+                    .message = message};
+    if (!uv_diag_list_push(ev->diags, diag)) {
+      ev->oom = true;
+    }
+  }
+  ev->failed = true;
+  return false;
+}
+
+static void *ev_alloc(uv_eval_ctx *ev, size_t size, size_t align) {
+  void *p = uv_arena_alloc(ev->arena, size == 0 ? 1 : size, align);
+  if (p == NULL) {
+    ev->failed = true;
+    ev->oom = true;
+  }
+  return p;
+}
+
+static bool is_list(const uv_sexpr *e) {
+  return e != NULL && e->kind == UV_SEXPR_LIST;
+}
+static bool is_atom(const uv_sexpr *e) {
+  return e != NULL && e->kind == UV_SEXPR_ATOM;
+}
+static bool atom_is(const uv_sexpr *e, const char *text) {
+  if (!is_atom(e)) {
+    return false;
+  }
+  const size_t n = strlen(text);
+  return e->as.atom.len == n && memcmp(e->as.atom.data, text, n) == 0;
+}
+static bool atoms_equal(const uv_sexpr *a, const uv_sexpr *b) {
+  return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
+         memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
+}
+static bool is_form(const uv_sexpr *e, const char *name) {
+  return is_list(e) && e->as.list.len > 0 &&
+         atom_is(e->as.list.items[0], name);
+}
+
+static const uv_sexpr *find_fn_field(const uv_sexpr *fn, const char *name) {
+  if (!is_list(fn)) {
+    return NULL;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    if (is_form(fn->as.list.items[i], name)) {
+      return fn->as.list.items[i];
+    }
+  }
+  return NULL;
+}
+static bool is_temp_atom(const uv_sexpr *e) {
+  if (!is_atom(e) || e->as.atom.len < 2 || e->as.atom.data[0] != '%') {
+    return false;
+  }
+  for (size_t i = 1; i < e->as.atom.len; ++i) {
+    if (e->as.atom.data[i] < '0' || e->as.atom.data[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+static uv_sem_type *rt_type_new(uv_eval_ctx *ev, uv_sem_kind kind) {
+  uv_sem_type *t = (uv_sem_type *)ev_alloc(ev, sizeof(uv_sem_type),
+                                           _Alignof(uv_sem_type));
+  if (t != NULL) {
+    memset(t, 0, sizeof(*t));
+    t->kind = kind;
+  }
+  return t;
+}
+static const char *const *g_eval_cmd_args = NULL;
+static int g_eval_cmd_argc = 0;
+
+void uv_eval_set_command_args(int count, const char *const *args) {
+  g_eval_cmd_argc = count > 0 ? count : 0;
+  g_eval_cmd_args = args;
+}
+
+static uv_sem_type *rt_type_basic(uv_eval_ctx *ev, uv_sem_kind kind,
+                                  unsigned bits, bool is_signed) {
+  uv_sem_type *t = rt_type_new(ev, kind);
+  if (t != NULL) {
+    t->bits = bits;
+    t->is_signed = is_signed;
+  }
+  return t;
+}
+static uv_sem_type *rt_type_wrapped(uv_eval_ctx *ev, uv_sem_kind kind,
+                                    uv_sem_type *inner) {
+  uv_sem_type *t = rt_type_new(ev, kind);
+  if (t != NULL) {
+    t->inner = inner;
+  }
+  return t;
+}
+static uv_sem_type *rt_type_region_ref(uv_eval_ctx *ev, uv_sem_kind kind,
+                                       const uv_sexpr *region,
+                                       uv_sem_type *inner) {
+  uv_sem_type *t = rt_type_new(ev, kind);
+  if (t != NULL) {
+    t->region = region;
+    t->inner = inner;
+  }
+  return t;
+}
+
+static uv_eval_value *val_new(uv_eval_ctx *ev, uv_sem_type *type) {
+  uv_eval_value *v = (uv_eval_value *)ev_alloc(ev, sizeof(uv_eval_value),
+                                               _Alignof(uv_eval_value));
+  if (v != NULL) {
+    memset(v, 0, sizeof(*v));
+    v->type = type;
+  }
+  return v;
+}
+
+static uv_eval_value *val_unit(uv_eval_ctx *ev) {
+  uv_sem_type *t = rt_type_basic(ev, UV_SEM_UNIT, 0, false);
+  return val_new(ev, t);
+}
+static uv_eval_value *val_string(uv_eval_ctx *ev, const char *data, size_t len) {
+  uv_sem_type *t = rt_type_basic(ev, UV_SEM_STRING, 0, false);
+  uv_eval_value *v = val_new(ev, t);
+  if (v != NULL) {
+    v->as.string_value.data = data;
+    v->as.string_value.len = len;
+  }
+  return v;
+}
+static uv_eval_value *val_bool(uv_eval_ctx *ev, bool b) {
+  uv_sem_type *t = rt_type_basic(ev, UV_SEM_BOOL, 0, false);
+  uv_eval_value *v = val_new(ev, t);
+  if (v != NULL) {
+    v->as.boolean = b;
+  }
+  return v;
+}
+static uint64_t int_mask(unsigned bits) {
+  return bits >= 64 ? UINT64_MAX : (((uint64_t)1 << bits) - 1u);
+}
+static uv_eval_value *val_int(uv_eval_ctx *ev, uv_sem_type *type,
+                              uint64_t raw) {
+  uv_eval_value *v = val_new(ev, type);
+  if (v != NULL) {
+    v->as.integer = raw & int_mask(type->bits);
+  }
+  return v;
+}
+static uv_eval_value *val_float(uv_eval_ctx *ev, uv_sem_type *type,
+                                double f) {
+  uv_eval_value *v = val_new(ev, type);
+  if (v != NULL) {
+    v->as.floating = f;
+  }
+  return v;
+}
+static uv_eval_value *val_i64(uv_eval_ctx *ev, int64_t x) {
+  return val_int(ev, rt_type_basic(ev, UV_SEM_INT, 64, true), (uint64_t)x);
+}
+
+typedef struct eval_vec_u32 {
+  uint32_t *data;
+  size_t len;
+  size_t cap;
+} eval_vec_u32;
+
+static uv_eval_value *val_u32(uv_eval_ctx *ev, uint32_t x) {
+  return val_int(ev, rt_type_basic(ev, UV_SEM_INT, 32, false), x);
+}
+
+static uv_eval_value *val_u64(uv_eval_ctx *ev, uint64_t x) {
+  return val_int(ev, rt_type_basic(ev, UV_SEM_INT, 64, false), x);
+}
+
+static char *eval_cstr(uv_eval_ctx *ev, const char *s, size_t n) {
+  char *p = (char *)ev_alloc(ev, n + 1u, 1);
+  if (p == NULL) return NULL;
+  if (n > 0) memcpy(p, s, n);
+  p[n] = '\0';
+  return p;
+}
+static int64_t raw_signed(uint64_t raw, unsigned bits) {
+  raw &= int_mask(bits);
+  if (bits < 64 && (raw & ((uint64_t)1 << (bits - 1u))) != 0) {
+    raw |= ~int_mask(bits);
+  }
+  return (int64_t)raw;
+}
+
+static bool eval_resolve_type(uv_eval_ctx *ev, const uv_sexpr *expr,
+                              uv_sem_type **out) {
+  *out = NULL;
+  if (!uv_check_resolve_unscoped_type(ev->chk, expr, out)) {
+    ev->failed = true;
+    return false;
+  }
+  return true;
+}
+
+static uv_eval_value *make_result(uv_eval_ctx *ev, uv_sem_type *inner,
+                                  bool ok, uv_eval_value *payload) {
+  uv_sem_type *t = rt_type_wrapped(ev, UV_SEM_RESULT, inner);
+  uv_eval_value *v = val_new(ev, t);
+  if (v != NULL) {
+    v->as.result.ok = ok;
+    v->as.result.payload = payload;
+  }
+  return v;
+}
+
+static size_t form_expr_len(const uv_sexpr *expr) {
+  return is_list(expr) ? expr->as.list.len : 0;
+}
+
+static int find_local_slot(uv_eval_frame *frame, const uv_sexpr *ref) {
+  if (!is_atom(ref) || ref->as.atom.len < 2 || ref->as.atom.data[0] != '$') {
+    return -1;
+  }
+  const char *name = ref->as.atom.data + 1;
+  const size_t len = ref->as.atom.len - 1u;
+  for (size_t i = 0; i < frame->local_count; ++i) {
+    if (frame->locals[i].name->as.atom.len == len &&
+        memcmp(frame->locals[i].name->as.atom.data, name, len) == 0) {
+      return (int)frame->locals[i].index;
+    }
+  }
+  return -1;
+}
+
+static uv_eval_temp *find_temp(uv_eval_frame *frame, const uv_sexpr *name) {
+  for (size_t i = 0; i < frame->temp_count; ++i) {
+    if (atoms_equal(frame->temps[i].name, name)) {
+      return &frame->temps[i];
+    }
+  }
+  return NULL;
+}
+
+static uv_eval_value *frame_temp(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *name, const uv_sexpr *at) {
+  uv_eval_temp *t = find_temp(frame, name);
+  if (t == NULL || t->value == NULL) {
+    ev_fail(ev, at != NULL ? at : name, UV_DIAG_E_INIT_READ,
+            "temporary is not initialized");
+    return NULL;
+  }
+  return t->value;
+}
+
+static bool frame_set_temp(uv_eval_ctx *ev, uv_eval_frame *frame,
+                           const uv_sexpr *name, uv_eval_value *value) {
+  uv_eval_temp *t = find_temp(frame, name);
+  if (t == NULL) {
+    return ev_fail(ev, name, UV_DIAG_E_CONTROL_FLOW,
+                   "unknown temporary");
+  }
+  t->value = value;
+  return true;
+}
+
+/* Place resolution: returns a pointer to the slot holding a uv_eval_value *. */
+static bool resolve_place(uv_eval_ctx *ev, uv_eval_frame *frame,
+                          const uv_sexpr *expr, uv_eval_value ***out_slot) {
+  if (is_atom(expr)) {
+    const int idx = find_local_slot(frame, expr);
+    if (idx < 0) {
+      return ev_fail(ev, expr, UV_DIAG_UNKNOWN_NAME, "unknown local");
+    }
+    *out_slot = &frame->local_values[idx];
+    return true;
+  }
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return ev_fail(ev, expr, UV_DIAG_PLACE_INVALID, "invalid place");
+  }
+  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (atom_is(head, "field") && len == 3) {
+    uv_eval_value **base = NULL;
+    if (!resolve_place(ev, frame, items[1], &base) || *base == NULL) {
+      return ev->failed ? false
+                        : ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                                  "uninitialized struct place");
+    }
+    uv_eval_value *value = *base;
+    if (value->type->kind != UV_SEM_NAMED ||
+        value->type->named->kind != UV_NAMED_STRUCT) {
+      return ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                     "field projection requires a struct");
+    }
+    const uv_sexpr *decl = value->type->named->decl;
+    size_t idx = 0;
+    bool found = false;
+    size_t field_index = 0;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const uv_sexpr *field = decl->as.list.items[i];
+      if (!is_form(field, "field")) {
+        continue;
+      }
+      if (atoms_equal(field->as.list.items[1], items[2])) {
+        idx = field_index;
+        found = true;
+        break;
+      }
+      field_index += 1;
+    }
+    if (!found || idx >= value->as.aggregate.count) {
+      return ev_fail(ev, items[2], UV_DIAG_UNKNOWN_NAME,
+                     "unknown field");
+    }
+    *out_slot = &value->as.aggregate.items[idx];
+    return true;
+  }
+  if (atom_is(head, "index") && len == 3 && is_atom(items[2])) {
+    uv_eval_value **base = NULL;
+    if (!resolve_place(ev, frame, items[1], &base) || *base == NULL) {
+      return ev->failed ? false
+                        : ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                                  "uninitialized array place");
+    }
+    uv_eval_value *value = *base;
+    size_t idx = 0;
+    int ok = 1;
+    for (size_t i = 0; i < items[2]->as.atom.len; ++i) {
+      char c = items[2]->as.atom.data[i];
+      if (c < '0' || c > '9') {
+        ok = 0;
+        break;
+      }
+      idx = idx * 10u + (size_t)(c - '0');
+    }
+    if (!ok || value->type->kind != UV_SEM_ARRAY ||
+        idx >= value->as.aggregate.count) {
+      return ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                     "invalid array index");
+    }
+    *out_slot = &value->as.aggregate.items[idx];
+    return true;
+  }
+  if (atom_is(head, "deref") && len == 2) {
+    uv_eval_value *operand = NULL;
+    if (is_atom(items[1]) && is_temp_atom(items[1])) {
+      operand = frame_temp(ev, frame, items[1], items[1]);
+    } else {
+      uv_eval_value **slot = NULL;
+      if (resolve_place(ev, frame, items[1], &slot)) {
+        operand = *slot;
+        if (operand == NULL) {
+          return ev_fail(ev, items[1], UV_DIAG_E_INIT_READ,
+                         "uninitialized place");
+        }
+      }
+    }
+    if (operand == NULL || operand->as.place == NULL) {
+      return ev->failed ? false
+                        : ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                                  "dereference requires a handle or reference");
+    }
+    *out_slot = operand->as.place;
+    return true;
+  }
+  if (atom_is(head, "variant") && len == 4) {
+    uv_eval_value **base = NULL;
+    if (!resolve_place(ev, frame, items[1], &base) || *base == NULL) {
+      return ev->failed ? false
+                        : ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                                  "uninitialized enum place");
+    }
+    uv_eval_value *value = *base;
+    if (value->type->kind != UV_SEM_NAMED ||
+        value->type->named->kind != UV_NAMED_ENUM) {
+      return ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                     "variant projection requires an enum");
+    }
+    const uv_sexpr *decl = value->type->named->decl;
+    size_t variant_index = 0;
+    const uv_sexpr *variant = NULL;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const uv_sexpr *candidate = decl->as.list.items[i];
+      if (is_form(candidate, "variant") &&
+          atoms_equal(candidate->as.list.items[1], items[2])) {
+        variant = candidate;
+        break;
+      }
+      variant_index += 1;
+    }
+    if (variant == NULL || value->as.enum_value.variant != (int)variant_index) {
+      return ev_fail(ev, items[2], UV_DIAG_UNKNOWN_NAME,
+                     "variant is not active");
+    }
+    size_t field_index = 0;
+    bool found = false;
+    for (size_t i = 2; i < variant->as.list.len; ++i) {
+      const uv_sexpr *field = variant->as.list.items[i];
+      if (atoms_equal(field->as.list.items[1], items[3])) {
+        found = true;
+        break;
+      }
+      field_index += 1;
+    }
+    if (!found || field_index >= value->as.enum_value.count) {
+      return ev_fail(ev, items[3], UV_DIAG_UNKNOWN_NAME,
+                     "unknown variant field");
+    }
+    *out_slot = &value->as.enum_value.items[field_index];
+    return true;
+  }
+  return ev_fail(ev, expr, UV_DIAG_PLACE_INVALID,
+                 "unknown place form");
+}
+
+static uv_eval_value *read_place(uv_eval_ctx *ev, uv_eval_value **slot,
+                                 const uv_sexpr *at) {
+  if (slot == NULL || *slot == NULL) {
+    ev_fail(ev, at, UV_DIAG_E_INIT_READ, "uninitialized place");
+    return NULL;
+  }
+  return *slot;
+}
+
+static uv_eval_value *eval_operand(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                   const uv_sexpr *expr) {
+  if (is_atom(expr) && is_temp_atom(expr)) {
+    return frame_temp(ev, frame, expr, expr);
+  }
+  uv_eval_value **slot = NULL;
+  if (!resolve_place(ev, frame, expr, &slot)) {
+    return NULL;
+  }
+  return read_place(ev, slot, expr);
+}
+
+static int64_t parse_int_atom(const uv_sexpr *atom, bool is_signed,
+                              bool *ok) {
+  *ok = false;
+  if (!is_atom(atom) || atom->as.atom.len == 0) {
+    return 0;
+  }
+  const char *text = atom->as.atom.data;
+  const size_t len = atom->as.atom.len;
+  size_t start = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    if (!is_signed || len == 1) {
+      return 0;
+    }
+    negative = true;
+    start = 1;
+  }
+  uint64_t value = 0;
+  for (size_t i = start; i < len; ++i) {
+    char c = text[i];
+    if (c < '0' || c > '9') {
+      return 0;
+    }
+    value = value * 10u + (uint64_t)(c - '0');
+  }
+  *ok = true;
+  return negative ? -(int64_t)value : (int64_t)value;
+}
+
+static bool parse_float_atom(const uv_sexpr *atom, double *out) {
+  if (!is_atom(atom) || atom->as.atom.len == 0 ||
+      atom->as.atom.len >= 64) {
+    return false;
+  }
+  char buffer[64];
+  memcpy(buffer, atom->as.atom.data, atom->as.atom.len);
+  buffer[atom->as.atom.len] = '\0';
+  char *end = NULL;
+  double value = strtod(buffer, &end);
+  if (end == buffer || *end != '\0') {
+    return false;
+  }
+  *out = value;
+  return true;
+}
+
+static uv_eval_value *eval_const(uv_eval_ctx *ev, const uv_sexpr *op) {
+  if (form_expr_len(op) < 2) {
+    return NULL;
+  }
+  uv_sem_type *type = NULL;
+  if (!eval_resolve_type(ev, op->as.list.items[1], &type)) {
+    return NULL;
+  }
+  if (type->kind == UV_SEM_UNIT) {
+    return val_unit(ev);
+  }
+  if (op->as.list.len != 3) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "constant missing literal");
+    return NULL;
+  }
+  const uv_sexpr *lit = op->as.list.items[2];
+  if (type->kind == UV_SEM_BOOL) {
+    if (atom_is(lit, "true")) {
+      return val_bool(ev, true);
+    }
+    if (atom_is(lit, "false")) {
+      return val_bool(ev, false);
+    }
+    ev_fail(ev, lit, UV_DIAG_TYPE_INVALID, "invalid bool literal");
+    return NULL;
+  }
+  if (type->kind == UV_SEM_INT) {
+    bool ok = false;
+    int64_t s = parse_int_atom(lit, type->is_signed, &ok);
+    if (!ok) {
+      ev_fail(ev, lit, UV_DIAG_TYPE_INVALID, "invalid integer literal");
+      return NULL;
+    }
+    return val_int(ev, type, (uint64_t)s);
+  }
+  if (type->kind == UV_SEM_FLOAT) {
+    double d = 0.0;
+    if (!parse_float_atom(lit, &d)) {
+      ev_fail(ev, lit, UV_DIAG_TYPE_INVALID, "invalid float literal");
+      return NULL;
+    }
+    return val_float(ev, type, d);
+  }
+  ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "unsupported constant type");
+  return NULL;
+}
+
+static uint64_t eval_u64(uv_eval_value *v) { return v->as.integer; }
+static int64_t eval_i64(uv_eval_value *v, uv_sem_type *type) {
+  return raw_signed(v->as.integer, type->bits);
+}
+
+static uv_eval_value *eval_fail_value(uv_eval_ctx *ev, uv_sem_type *type,
+                                      const char *mode, const uv_sexpr *at,
+                                      const char *message) {
+  if (atom_is(at, "checked")) {
+    return make_result(ev, type, false, NULL);
+  }
+  (void)mode;
+  ev_fail(ev, at, UV_DIAG_E_ARITH_PROOF_MISSING, message);
+  return NULL;
+}
+
+static uv_eval_value *eval_arith(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len != 6 || !is_atom(items[1]) || !is_atom(items[2])) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid arithmetic form");
+    return NULL;
+  }
+  uv_sem_type *type = NULL;
+  if (!eval_resolve_type(ev, items[3], &type) || type->kind != UV_SEM_INT ||
+      type->bits > 64) {
+    ev_fail(ev, items[3], UV_DIAG_UNSUPPORTED, "unsupported arithmetic type");
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[4], items[4]);
+  uv_eval_value *vb = frame_temp(ev, frame, items[5], items[5]);
+  if (va == NULL || vb == NULL) {
+    return NULL;
+  }
+  const char *mode = items[1]->as.atom.data;
+  (void)mode;
+  const bool checked = atom_is(items[1], "checked");
+  const bool sat = atom_is(items[1], "sat");
+  const bool wrap = atom_is(items[1], "wrap");
+  const bool is_div = atom_is(items[2], "div") || atom_is(items[2], "rem");
+  const uint64_t mask = int_mask(type->bits);
+  const uint64_t ua = eval_u64(va) & mask;
+  const uint64_t ub = eval_u64(vb) & mask;
+  uv_i128 result = 0;
+  bool overflow = false;
+  if (is_div) {
+    if (ub == 0) {
+      return eval_fail_value(ev, type, mode, items[1],
+                             "division by zero was not proven away");
+    }
+    if (type->is_signed) {
+      const int64_t sa = eval_i64(va, type);
+      const int64_t sb = eval_i64(vb, type);
+      const int64_t min = type->bits == 64
+                              ? INT64_MIN
+                              : -(int64_t)((uint64_t)1 << (type->bits - 1u));
+      if (sa == min && sb == -1) {
+        return eval_fail_value(ev, type, mode, items[1],
+                               "signed division overflow was not proven away");
+      }
+      result = atom_is(items[2], "div") ? (uv_i128)(sa / sb)
+                                        : (uv_i128)(sa % sb);
+    } else {
+      result = atom_is(items[2], "div") ? (uv_i128)(ua / ub)
+                                        : (uv_i128)(ua % ub);
+    }
+  } else {
+    uv_i128 a = 0;
+    uv_i128 b = 0;
+    if (type->is_signed) {
+      a = (uv_i128)eval_i64(va, type);
+      b = (uv_i128)eval_i64(vb, type);
+    } else {
+      a = (uv_i128)ua;
+      b = (uv_i128)ub;
+    }
+    if (atom_is(items[2], "add")) {
+      result = a + b;
+    } else if (atom_is(items[2], "sub")) {
+      result = a - b;
+    } else {
+      result = a * b;
+    }
+    if (type->is_signed) {
+      const uv_i128 min = -((uv_i128)1 << (type->bits - 1u));
+      const uv_i128 max = ((uv_i128)1 << (type->bits - 1u)) - 1;
+      overflow = result < min || result > max;
+      if (overflow && sat) {
+        result = result < min ? min : max;
+      }
+    } else {
+      overflow = (uv_i128)((uv_u128)result > (uv_u128)mask);
+      if (overflow && sat) {
+        result = result < 0 ? 0 : (uv_i128)mask;
+      }
+    }
+  }
+  if (overflow && !sat) {
+    if (checked) {
+      return make_result(ev, type, false, NULL);
+    }
+    if (!wrap) {
+      ev_fail(ev, items[1], UV_DIAG_E_ARITH_PROOF_MISSING,
+              "arithmetic proof failed at runtime");
+      return NULL;
+    }
+  }
+  uv_eval_value *out = val_int(ev, type, (uint64_t)result & mask);
+  if (checked) {
+    return make_result(ev, type, true, out);
+  }
+  return out;
+}
+
+static uv_eval_value *eval_shift(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len != 6 || !is_atom(items[1]) ||
+      !eval_resolve_type(ev, items[3], &type) || type->kind != UV_SEM_INT ||
+      type->bits > 64) {
+    ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "unsupported shift form");
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[4], items[4]);
+  uv_eval_value *vb = frame_temp(ev, frame, items[5], items[5]);
+  if (va == NULL || vb == NULL) {
+    return NULL;
+  }
+  uint64_t count = eval_u64(vb);
+  if (count >= type->bits) {
+    if (atom_is(items[1], "checked")) {
+      return make_result(ev, type, false, NULL);
+    }
+    if (atom_is(items[1], "wrap")) {
+      count %= type->bits;
+    } else {
+      ev_fail(ev, items[5], UV_DIAG_E_ARITH_PROOF_MISSING,
+              "shift proof failed at runtime");
+      return NULL;
+    }
+  }
+  const uint64_t mask = int_mask(type->bits);
+  const uint64_t raw = eval_u64(va) & mask;
+  uint64_t out = 0;
+  if (atom_is(items[2], "shl")) {
+    out = (uint64_t)((uv_u128)raw << count) & mask;
+  } else if (type->is_signed) {
+    out = (uint64_t)(eval_i64(va, type) >> count) & mask;
+  } else {
+    out = raw >> count;
+  }
+  uv_eval_value *v = val_int(ev, type, out);
+  if (atom_is(items[1], "checked")) {
+    return make_result(ev, type, true, v);
+  }
+  return v;
+}
+
+static uv_eval_value *eval_cmp(uv_eval_ctx *ev, uv_eval_frame *frame,
+                               const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len != 5 || !is_atom(items[1]) ||
+      !eval_resolve_type(ev, items[2], &type)) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid cmp form");
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[3], items[3]);
+  uv_eval_value *vb = frame_temp(ev, frame, items[4], items[4]);
+  if (va == NULL || vb == NULL) {
+    return NULL;
+  }
+  bool result = false;
+  if (type->kind == UV_SEM_FLOAT) {
+    const double a = va->as.floating;
+    const double b = vb->as.floating;
+    if (atom_is(items[1], "eq")) result = a == b;
+    else if (atom_is(items[1], "ne")) result = a != b;
+    else if (atom_is(items[1], "lt")) result = a < b;
+    else if (atom_is(items[1], "le")) result = a <= b;
+    else if (atom_is(items[1], "gt")) result = a > b;
+    else result = a >= b;
+  } else if (type->kind == UV_SEM_BOOL) {
+    const bool a = va->as.boolean;
+    const bool b = vb->as.boolean;
+    result = atom_is(items[1], "eq") ? a == b : a != b;
+  } else {
+    const bool is_signed = type->is_signed;
+    if (is_signed) {
+      const int64_t a = eval_i64(va, type);
+      const int64_t b = eval_i64(vb, type);
+      if (atom_is(items[1], "eq")) result = a == b;
+      else if (atom_is(items[1], "ne")) result = a != b;
+      else if (atom_is(items[1], "lt")) result = a < b;
+      else if (atom_is(items[1], "le")) result = a <= b;
+      else if (atom_is(items[1], "gt")) result = a > b;
+      else result = a >= b;
+    } else {
+      const uint64_t mask = int_mask(type->bits);
+      const uint64_t a = eval_u64(va) & mask;
+      const uint64_t b = eval_u64(vb) & mask;
+      if (atom_is(items[1], "eq")) result = a == b;
+      else if (atom_is(items[1], "ne")) result = a != b;
+      else if (atom_is(items[1], "lt")) result = a < b;
+      else if (atom_is(items[1], "le")) result = a <= b;
+      else if (atom_is(items[1], "gt")) result = a > b;
+      else result = a >= b;
+    }
+  }
+  return val_bool(ev, result);
+}
+
+static uv_eval_value *eval_bit(uv_eval_ctx *ev, uv_eval_frame *frame,
+                               const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len != 5 || !is_atom(items[1]) ||
+      !eval_resolve_type(ev, items[2], &type) || type->kind != UV_SEM_INT ||
+      type->bits > 64) {
+    ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "unsupported bit operation");
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[3], items[3]);
+  uv_eval_value *vb = frame_temp(ev, frame, items[4], items[4]);
+  if (va == NULL || vb == NULL) {
+    return NULL;
+  }
+  const uint64_t a = eval_u64(va);
+  const uint64_t b = eval_u64(vb);
+  uint64_t result = 0;
+  if (atom_is(items[1], "and")) result = a & b;
+  else if (atom_is(items[1], "or")) result = a | b;
+  else result = a ^ b;
+  return val_int(ev, type, result);
+}
+
+static uv_eval_value *eval_unary(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len < 4 || !is_atom(items[1])) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid unary form");
+    return NULL;
+  }
+  if (atom_is(items[1], "bitnot") || atom_is(items[1], "fneg")) {
+    uv_sem_type *type = NULL;
+    if (op->as.list.len != 4 || !eval_resolve_type(ev, items[2], &type)) {
+      ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid unary form");
+      return NULL;
+    }
+    uv_eval_value *va = frame_temp(ev, frame, items[3], items[3]);
+    if (va == NULL) {
+      return NULL;
+    }
+    if (atom_is(items[1], "bitnot")) {
+      return val_int(ev, type, ~eval_u64(va));
+    }
+    return val_float(ev, type, -va->as.floating);
+  }
+  if (atom_is(items[1], "neg") && op->as.list.len == 5) {
+    uv_sem_type *type = NULL;
+    if (!eval_resolve_type(ev, items[3], &type) || type->kind != UV_SEM_INT ||
+        type->bits > 64) {
+      ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "unsupported neg type");
+      return NULL;
+    }
+    uv_eval_value *va = frame_temp(ev, frame, items[4], items[4]);
+    if (va == NULL) {
+      return NULL;
+    }
+    const uint64_t mask = int_mask(type->bits);
+    if (!type->is_signed) {
+      uv_eval_value *v = val_int(ev, type, (0u - eval_u64(va)) & mask);
+      return atom_is(items[2], "checked") ? make_result(ev, type, true, v) : v;
+    }
+    const uv_i128 a = (uv_i128)eval_i64(va, type);
+    const uv_i128 r = -a;
+    const uv_i128 min = -((uv_i128)1 << (type->bits - 1u));
+    if (r < min || r > -min - 1) {
+      if (atom_is(items[2], "checked")) {
+        return make_result(ev, type, false, NULL);
+      }
+      if (atom_is(items[2], "sat")) {
+        uv_eval_value *v = val_int(ev, type, (uint64_t)(-min - 1));
+        return v;
+      }
+      ev_fail(ev, items[2], UV_DIAG_E_ARITH_PROOF_MISSING,
+              "negation proof failed at runtime");
+      return NULL;
+    }
+    uv_eval_value *v = val_int(ev, type, (uint64_t)r & mask);
+    return atom_is(items[2], "checked") ? make_result(ev, type, true, v) : v;
+  }
+  ev_fail(ev, items[1], UV_DIAG_UNSUPPORTED, "unknown unary operation");
+  return NULL;
+}
+
+static uv_eval_value *eval_float(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len != 5 || !is_atom(items[1]) ||
+      !eval_resolve_type(ev, items[2], &type) || type->kind != UV_SEM_FLOAT) {
+    ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "invalid float operation");
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[3], items[3]);
+  uv_eval_value *vb = frame_temp(ev, frame, items[4], items[4]);
+  if (va == NULL || vb == NULL) {
+    return NULL;
+  }
+  const double a = va->as.floating;
+  const double b = vb->as.floating;
+  double r = 0.0;
+  if (atom_is(items[1], "add")) r = a + b;
+  else if (atom_is(items[1], "sub")) r = a - b;
+  else if (atom_is(items[1], "mul")) r = a * b;
+  else r = a / b;
+  return val_float(ev, type, r);
+}
+
+static uv_eval_value *eval_select(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                  const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len != 5) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid select form");
+    return NULL;
+  }
+  uv_eval_value *cond = frame_temp(ev, frame, items[2], items[2]);
+  uv_eval_value *a = frame_temp(ev, frame, items[3], items[3]);
+  uv_eval_value *b = frame_temp(ev, frame, items[4], items[4]);
+  if (cond == NULL || a == NULL || b == NULL) {
+    return NULL;
+  }
+  return cond->as.boolean ? a : b;
+}
+
+static uv_eval_value *eval_cast(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len != 5 || !is_atom(items[1])) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid cast form");
+    return NULL;
+  }
+  uv_sem_type *from = NULL;
+  uv_sem_type *to = NULL;
+  if (!eval_resolve_type(ev, items[2], &from) ||
+      !eval_resolve_type(ev, items[3], &to)) {
+    return NULL;
+  }
+  uv_eval_value *va = frame_temp(ev, frame, items[4], items[4]);
+  if (va == NULL) {
+    return NULL;
+  }
+  const bool checked = atom_is(items[1], "checked");
+  if (from->kind == UV_SEM_INT && to->kind == UV_SEM_INT &&
+      from->bits <= 64 && to->bits <= 64) {
+    const uv_i128 numeric = from->is_signed
+                                ? (uv_i128)eval_i64(va, from)
+                                : (uv_i128)(eval_u64(va) & int_mask(from->bits));
+    if (atom_is(items[1], "wrap") || atom_is(items[1], "bits")) {
+      return val_int(ev, to, (uint64_t)numeric & int_mask(to->bits));
+    }
+    bool ok = true;
+    if (to->is_signed) {
+      const uv_i128 min = -((uv_i128)1 << (to->bits - 1u));
+      const uv_i128 max = ((uv_i128)1 << (to->bits - 1u)) - 1;
+      ok = numeric >= min && numeric <= max;
+    } else {
+      ok = numeric >= 0 && (uv_u128)numeric <= (uv_u128)int_mask(to->bits);
+    }
+    if (!ok) {
+      return make_result(ev, to, false, NULL);
+    }
+    return make_result(ev, to, true,
+                       val_int(ev, to, (uint64_t)numeric & int_mask(to->bits)));
+  }
+  if (from->kind == UV_SEM_INT && to->kind == UV_SEM_FLOAT) {
+    const int64_t sv = eval_i64(va, from);
+    const uint64_t uv = eval_u64(va) & int_mask(from->bits);
+    const double d = from->is_signed ? (double)sv : (double)uv;
+    uv_eval_value *v = val_float(ev, to, d);
+    return checked ? make_result(ev, to, true, v) : v;
+  }
+  if (from->kind == UV_SEM_FLOAT && to->kind == UV_SEM_FLOAT) {
+    uv_eval_value *v = val_float(ev, to, va->as.floating);
+    return checked ? make_result(ev, to, true, v) : v;
+  }
+  if (from->kind == UV_SEM_FLOAT && to->kind == UV_SEM_INT && to->bits <= 64) {
+    const double d = va->as.floating;
+    bool ok = true;
+    uv_i128 numeric = 0;
+    if (d != d) {
+      ok = false;
+    } else if (to->is_signed) {
+      const uv_i128 min = -((uv_i128)1 << (to->bits - 1u));
+      const uv_i128 max = ((uv_i128)1 << (to->bits - 1u)) - 1;
+      if (d < (double)min || d >= (double)max + 1.0) {
+        ok = false;
+      } else {
+        numeric = (uv_i128)d;
+      }
+    } else {
+      if (d < 0.0 || d >= (double)int_mask(to->bits) + 1.0) {
+        ok = false;
+      } else {
+        numeric = (uv_i128)d;
+      }
+    }
+    if (!ok) {
+      return make_result(ev, to, false, NULL);
+    }
+    return make_result(ev, to, true,
+                       val_int(ev, to, (uint64_t)numeric & int_mask(to->bits)));
+  }
+  if (atom_is(items[1], "bits") && from->bits == to->bits) {
+    if (from->kind == UV_SEM_FLOAT && to->kind == UV_SEM_FLOAT) {
+      return val_float(ev, to, va->as.floating);
+    }
+  }
+  ev_fail(ev, op, UV_DIAG_UNSUPPORTED, "unsupported cast");
+  return NULL;
+}
+
+static bool find_named_field(const uv_sexpr *decl, const uv_sexpr *name,
+                             size_t *out_index, const uv_sexpr **out_field) {
+  size_t idx = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field")) {
+      continue;
+    }
+    if (atoms_equal(field->as.list.items[1], name)) {
+      *out_index = idx;
+      *out_field = field;
+      return true;
+    }
+    idx += 1;
+  }
+  return false;
+}
+
+static bool find_enum_variant(const uv_sexpr *decl, const uv_sexpr *name,
+                              size_t *out_index, const uv_sexpr **out_variant) {
+  size_t idx = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *variant = decl->as.list.items[i];
+    if (atoms_equal(variant->as.list.items[1], name)) {
+      *out_index = idx;
+      *out_variant = variant;
+      return true;
+    }
+    idx += 1;
+  }
+  return false;
+}
+
+static uv_eval_value *eval_make_struct(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                       const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len < 3 || !eval_resolve_type(ev, items[1], &type) ||
+      type->kind != UV_SEM_NAMED || type->named->kind != UV_NAMED_STRUCT) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "ffi/struct constructor needs a struct type");
+    return NULL;
+  }
+  const uv_sexpr *decl = type->named->decl;
+  size_t count = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    if (is_form(decl->as.list.items[i], "field")) {
+      count += 1;
+    }
+  }
+  uv_eval_value **fields = (uv_eval_value **)ev_alloc(
+      ev, count * sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+  if (fields == NULL) {
+    return NULL;
+  }
+  memset(fields, 0, count * sizeof(uv_eval_value *));
+  for (size_t i = 2; i < op->as.list.len; ++i) {
+    const uv_sexpr *field = items[i];
+    if (!is_list(field) || field->as.list.len != 3 ||
+        !is_form(field, "field") || !is_atom(field->as.list.items[1])) {
+      ev_fail(ev, field, UV_DIAG_TYPE_INVALID, "invalid struct field constructor");
+      return NULL;
+    }
+    size_t idx = 0;
+    const uv_sexpr *decl_field = NULL;
+    if (!find_named_field(decl, field->as.list.items[1], &idx, &decl_field) ||
+        idx >= count) {
+      ev_fail(ev, field, UV_DIAG_UNKNOWN_NAME, "unknown struct field");
+      return NULL;
+    }
+    (void)decl_field;
+    uv_eval_value *v = frame_temp(ev, frame, field->as.list.items[2],
+                                  field->as.list.items[2]);
+    if (v == NULL) {
+      return NULL;
+    }
+    fields[idx] = v;
+  }
+  uv_eval_value *out = val_new(ev, type);
+  if (out != NULL) {
+    out->as.aggregate.items = fields;
+    out->as.aggregate.count = count;
+  }
+  return out;
+}
+
+static uv_eval_value *eval_make_enum(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                     const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len < 3 || !is_atom(items[2]) ||
+      !eval_resolve_type(ev, items[1], &type) ||
+      type->kind != UV_SEM_NAMED || type->named->kind != UV_NAMED_ENUM) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "enum constructor needs an enum type");
+    return NULL;
+  }
+  size_t variant_index = 0;
+  const uv_sexpr *variant = NULL;
+  if (!find_enum_variant(type->named->decl, items[2], &variant_index,
+                         &variant)) {
+    ev_fail(ev, items[2], UV_DIAG_UNKNOWN_NAME, "unknown enum variant");
+    return NULL;
+  }
+  size_t count = variant->as.list.len - 2u;
+  uv_eval_value **fields = (uv_eval_value **)ev_alloc(
+      ev, count * sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+  if (fields == NULL) {
+    return NULL;
+  }
+  memset(fields, 0, count * sizeof(uv_eval_value *));
+  size_t field_index = 0;
+  for (size_t i = 2; i < variant->as.list.len; ++i, ++field_index) {
+    const uv_sexpr *decl_field = variant->as.list.items[i];
+    (void)decl_field;
+  }
+  for (size_t i = 3; i < op->as.list.len; ++i) {
+    const uv_sexpr *field = items[i];
+    size_t idx = 0;
+    bool found = false;
+    for (size_t j = 2; j < variant->as.list.len; ++j) {
+      if (is_form(variant->as.list.items[j], "field") &&
+          atoms_equal(variant->as.list.items[j]->as.list.items[1],
+                      field->as.list.items[1])) {
+        found = true;
+        break;
+      }
+      idx += 1;
+    }
+    if (!found || idx >= count) {
+      ev_fail(ev, field, UV_DIAG_UNKNOWN_NAME, "unknown variant field");
+      return NULL;
+    }
+    uv_eval_value *v = frame_temp(ev, frame, field->as.list.items[2],
+                                  field->as.list.items[2]);
+    if (v == NULL) {
+      return NULL;
+    }
+    fields[idx] = v;
+  }
+  uv_eval_value *out = val_new(ev, type);
+  if (out != NULL) {
+    out->as.enum_value.variant = (int)variant_index;
+    out->as.enum_value.items = fields;
+    out->as.enum_value.count = count;
+  }
+  return out;
+}
+
+static uv_eval_value *eval_make_array(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                      const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len < 2 || !eval_resolve_type(ev, items[1], &type) ||
+      type->kind != UV_SEM_ARRAY) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "array constructor needs an array type");
+    return NULL;
+  }
+  const size_t count = type->length;
+  uv_eval_value **elements = (uv_eval_value **)ev_alloc(
+      ev, count * sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+  if (elements == NULL) {
+    return NULL;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    uv_eval_value *v = frame_temp(ev, frame, items[i + 2], items[i + 2]);
+    if (v == NULL) {
+      return NULL;
+    }
+    elements[i] = v;
+  }
+  uv_eval_value *out = val_new(ev, type);
+  if (out != NULL) {
+    out->as.aggregate.items = elements;
+    out->as.aggregate.count = count;
+  }
+  return out;
+}
+
+static uv_eval_value *eval_make_tag(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                    const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  uv_sem_type *type = NULL;
+  if (op->as.list.len != 3 || !eval_resolve_type(ev, items[1], &type)) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid tag form");
+    return NULL;
+  }
+  uv_eval_value *value = eval_operand(ev, frame, items[2]);
+  if (value == NULL) {
+    return NULL;
+  }
+  uv_sem_type *u32 = rt_type_basic(ev, UV_SEM_INT, 32, false);
+  return val_int(ev, u32, (uint64_t)value->as.enum_value.variant);
+}
+
+static uv_eval_value *eval_index(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                 const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len != 5) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid index form");
+    return NULL;
+  }
+  const uv_sexpr *head = items[0];
+  const bool is_mut = atom_is(head, "index.checked.mut") ||
+                      atom_is(head, "index.proven.mut");
+  const bool checked = atom_is(head, "index.checked.shared") ||
+                       atom_is(head, "index.checked.mut");
+  uv_eval_value **slot = NULL;
+  if (!resolve_place(ev, frame, items[3], &slot)) {
+    return NULL;
+  }
+  uv_eval_value *container = read_place(ev, slot, items[3]);
+  if (container == NULL) {
+    return NULL;
+  }
+  if (container->type->kind != UV_SEM_ARRAY &&
+      container->type->kind != UV_SEM_SLICE &&
+      container->type->kind != UV_SEM_SLICE_MUT) {
+    ev_fail(ev, op, UV_DIAG_UNSUPPORTED,
+            "indexing requires an array or slice");
+    return NULL;
+  }
+  uv_eval_value *idx_val = frame_temp(ev, frame, items[4], items[4]);
+  if (idx_val == NULL) {
+    return NULL;
+  }
+  const uint64_t idx = eval_u64(idx_val);
+  uv_sem_type *elem = NULL;
+  uv_eval_value **elements = NULL;
+  size_t count = 0;
+  if (container->type->kind == UV_SEM_ARRAY) {
+    elem = container->type->element;
+    elements = container->as.aggregate.items;
+    count = container->as.aggregate.count;
+  } else {
+    elem = container->type->inner;
+    elements = container->as.slice.place;
+    count = container->as.slice.length;
+  }
+  uv_sem_type *reftype = rt_type_region_ref(
+      ev, is_mut ? UV_SEM_REF_MUT : UV_SEM_REF, items[1], elem);
+  if (idx >= count) {
+    if (checked) {
+      return make_result(ev, reftype, false, NULL);
+    }
+    ev_fail(ev, op, UV_DIAG_E_BOUNDS_PROOF_MISSING,
+            "bounds proof failed at runtime");
+    return NULL;
+  }
+  uv_eval_value *ref = val_new(ev, reftype);
+  if (ref == NULL) {
+    return NULL;
+  }
+  ref->as.place = &elements[idx];
+  if (checked) {
+    return make_result(ev, reftype, true, ref);
+  }
+  return ref;
+}
+
+static uv_eval_value *eval_result_op(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                     const uv_sexpr *op) {
+  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+  if (op->as.list.len != 2) {
+    ev_fail(ev, op, UV_DIAG_TYPE_INVALID, "invalid result form");
+    return NULL;
+  }
+  uv_eval_value *r = frame_temp(ev, frame, items[1], items[1]);
+  if (r == NULL) {
+    return NULL;
+  }
+  const uv_sexpr *head = items[0];
+  if (atom_is(head, "result.is-ok")) {
+    return val_bool(ev, r->as.result.ok);
+  }
+  if (atom_is(head, "result.take-ok")) {
+    if (!r->as.result.ok || r->as.result.payload == NULL) {
+      ev_fail(ev, op, UV_DIAG_E_CONTROL_FLOW, "result is not ok");
+      return NULL;
+    }
+    return r->as.result.payload;
+  }
+  return val_unit(ev);
+}
+
+static bool eval_function(uv_eval_ctx *ev, const char *name, size_t name_len,
+                          uv_eval_value **args, size_t arg_count,
+                          uv_eval_value **out);
+
+static const uv_sexpr *find_function_decl(uv_type_checker *chk,
+                                          const char *name, size_t name_len) {
+  for (const uv_fn_entry *e = chk->functions; e != NULL; e = e->next) {
+    if (e->name != NULL && e->name->as.atom.len == name_len &&
+        memcmp(e->name->as.atom.data, name, name_len) == 0) {
+      return e->decl;
+    }
+  }
+  return NULL;
+}
+
+static bool switch_case_matches(uv_eval_value *scrutinee,
+                                const uv_sexpr *case_value) {
+  if (scrutinee->type->kind == UV_SEM_BOOL) {
+    if (atom_is(case_value, "true")) {
+      return scrutinee->as.boolean;
+    }
+    if (atom_is(case_value, "false")) {
+      return !scrutinee->as.boolean;
+    }
+    return false;
+  }
+  if (scrutinee->type->kind != UV_SEM_INT) {
+    return false;
+  }
+  bool ok = false;
+  const int64_t v = parse_int_atom(case_value, scrutinee->type->is_signed, &ok);
+  if (!ok) {
+    return false;
+  }
+  if (scrutinee->type->is_signed) {
+    return eval_i64(scrutinee, scrutinee->type) == v;
+  }
+  return (eval_u64(scrutinee) & int_mask(scrutinee->type->bits)) ==
+         (uint64_t)v;
+}
+
+static bool find_block_index(uv_fn_ctx *fc, const uv_sexpr *label,
+                             size_t *out) {
+  for (size_t i = 0; i < fc->block_count; ++i) {
+    if (atoms_equal(fc->blocks[i].label, label)) {
+      *out = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+
+static uv_eval_ctx *g_cb_eval = NULL;
+static const uv_fn_entry *g_cb_entry = NULL;
+
+static uv_sem_type *rt_type_ffi_agg(uv_eval_ctx *ev,
+                                    const uv_ffi_type *ffi) {
+  uv_sem_type *t = rt_type_new(ev, UV_SEM_FFI_AGG);
+  if (t != NULL) {
+    t->ffi_desc = ffi->desc;
+    t->ffi_size = ffi->size;
+    t->ffi_align = ffi->align;
+  }
+  return t;
+}
+
+static uv_sem_type *rt_type_library(uv_eval_ctx *ev, const uv_sexpr *region,
+                                    const char *name, size_t len) {
+  uv_sem_type *t = rt_type_new(ev, UV_SEM_LIBRARY);
+  if (t != NULL) {
+    t->region = region;
+    t->library_name = name;
+    t->library_name_len = len;
+  }
+  return t;
+}
+
+static uv_sem_type *rt_type_extern_fn(uv_eval_ctx *ev,
+                                      const uv_sexpr *region,
+                                      const uv_ffi_function *fn) {
+  uv_sem_type *t = rt_type_new(ev, UV_SEM_EXTERN_FN);
+  if (t != NULL) {
+    t->region = region;
+    t->ffi_fn = fn;
+  }
+  return t;
+}
+
+static uv_sem_type *rt_type_callback(uv_eval_ctx *ev, const void *entry) {
+  uv_sem_type *t = rt_type_new(ev, UV_SEM_CALLBACK_FN);
+  if (t != NULL) {
+    t->callback_fn = entry;
+  }
+  return t;
+}
+
+static bool ffi_runtime_core_type(uv_eval_ctx *ev, const uv_ffi_type *ffi,
+                                  uv_sem_type **out) {
+  *out = NULL;
+  switch (ffi->kind) {
+    case UV_FFI_INT:
+      if (ffi->bits > 64) {
+        return false;
+      }
+      *out = rt_type_basic(ev, UV_SEM_INT, ffi->bits, ffi->is_signed);
+      return *out != NULL;
+    case UV_FFI_BOOL:
+      *out = rt_type_basic(ev, UV_SEM_BOOL, 0, false);
+      return *out != NULL;
+    case UV_FFI_FLOAT:
+      *out = rt_type_basic(ev, UV_SEM_FLOAT, ffi->bits, false);
+      return *out != NULL;
+    case UV_FFI_POINTER:
+      *out = rt_type_wrapped(ev, UV_SEM_PTR,
+                             rt_type_basic(ev, UV_SEM_UNIT, 0, false));
+      return *out != NULL;
+    case UV_FFI_AGGREGATE:
+      if (ffi->desc == NULL || ffi->size == 0) {
+        return false;
+      }
+      *out = rt_type_ffi_agg(ev, ffi);
+      return *out != NULL;
+    default:
+      return false;
+  }
+}
+
+static uint64_t callback_dispatch(const uint64_t *args, size_t count) {
+  if (g_cb_eval == NULL || g_cb_entry == NULL) {
+    return 0;
+  }
+  uv_eval_ctx *ev = g_cb_eval;
+  const uv_fn_entry *entry = g_cb_entry;
+  const uv_sexpr *params = find_fn_field(entry->decl, "params");
+  const uv_sexpr *ret = find_fn_field(entry->decl, "ret");
+  if (params == NULL || ret == NULL || params->as.list.len - 1u != count) {
+    return 0;
+  }
+  uv_eval_value *values[6] = {NULL};
+  for (size_t i = 0; i < count; ++i) {
+    uv_sem_type *ptype = NULL;
+    if (!eval_resolve_type(ev, params->as.list.items[i + 1]->as.list.items[1],
+                           &ptype)) {
+      return 0;
+    }
+    if (ptype->kind == UV_SEM_BOOL) {
+      values[i] = val_bool(ev, args[i] != 0);
+    } else if (ptype->kind == UV_SEM_INT && ptype->bits <= 64) {
+      values[i] = val_int(ev, ptype, args[i]);
+    } else {
+      return 0;
+    }
+    if (values[i] == NULL) {
+      return 0;
+    }
+  }
+  uv_eval_value *result = NULL;
+  if (!eval_function(ev, entry->name->as.atom.data, entry->name->as.atom.len,
+                     values, count, &result) || result == NULL) {
+    return 0;
+  }
+  uv_sem_type *rtype = NULL;
+  if (!eval_resolve_type(ev, ret->as.list.items[1], &rtype)) {
+    return 0;
+  }
+  if (rtype->kind == UV_SEM_BOOL) {
+    return result->as.boolean ? 1u : 0u;
+  }
+  if (rtype->kind == UV_SEM_INT) {
+    return result->as.integer;
+  }
+  if (rtype->kind == UV_SEM_UNIT) {
+    return 0;
+  }
+  return 0;
+}
+
+static uint64_t cb0(void) { return callback_dispatch(NULL, 0); }
+static uint64_t cb1(uint64_t a) {
+  uint64_t x[1] = {a};
+  return callback_dispatch(x, 1);
+}
+static uint64_t cb2(uint64_t a, uint64_t b) {
+  uint64_t x[2] = {a, b};
+  return callback_dispatch(x, 2);
+}
+static uint64_t cb3(uint64_t a, uint64_t b, uint64_t c) {
+  uint64_t x[3] = {a, b, c};
+  return callback_dispatch(x, 3);
+}
+static uint64_t cb4(uint64_t a, uint64_t b, uint64_t c, uint64_t d) {
+  uint64_t x[4] = {a, b, c, d};
+  return callback_dispatch(x, 4);
+}
+static uint64_t cb5(uint64_t a, uint64_t b, uint64_t c, uint64_t d,
+                    uint64_t e) {
+  uint64_t x[5] = {a, b, c, d, e};
+  return callback_dispatch(x, 5);
+}
+static uint64_t cb6(uint64_t a, uint64_t b, uint64_t c, uint64_t d,
+                    uint64_t e, uint64_t f) {
+  uint64_t x[6] = {a, b, c, d, e, f};
+  return callback_dispatch(x, 6);
+}
+
+static uint64_t callback_trampoline(size_t arity) {
+  uint64_t bits = 0;
+  switch (arity) {
+    case 0: {
+      uint64_t (*fn)(void) = cb0;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 1: {
+      uint64_t (*fn)(uint64_t) = cb1;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 2: {
+      uint64_t (*fn)(uint64_t, uint64_t) = cb2;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 3: {
+      uint64_t (*fn)(uint64_t, uint64_t, uint64_t) = cb3;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 4: {
+      uint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t) = cb4;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 5: {
+      uint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t) = cb5;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    case 6: {
+      uint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                     uint64_t) = cb6;
+      memcpy(&bits, &fn, sizeof(bits));
+      return bits;
+    }
+    default:
+      return 0;
+  }
+}
+
+static uv_eval_value *eval_ffi_invoke(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                      const uv_ffi_function *fn, void *func,
+                                      size_t arg_start, const uv_sexpr *form) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (func == NULL || fn->param_count > 6 ||
+      len - arg_start != fn->param_count) {
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "unsupported FFI signature for reference interpreter");
+    return NULL;
+  }
+  if (fn->ret.kind == UV_FFI_FLOAT ||
+      fn->ret.kind == UV_FFI_AGGREGATE) {
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "float/aggregate FFI return is not executable in reference interpreter");
+    return NULL;
+  }
+  uint64_t cargs[6] = {0, 0, 0, 0, 0, 0};
+  uv_eval_ctx *saved_ev = g_cb_eval;
+  const uv_fn_entry *saved_entry = g_cb_entry;
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    uv_eval_value *arg = frame_temp(ev, frame, items[arg_start + i],
+                                    items[arg_start + i]);
+    if (arg == NULL) {
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+    }
+    const uv_ffi_type *pt = &fn->params[i];
+    if (pt->kind == UV_FFI_INT || pt->kind == UV_FFI_BOOL) {
+      cargs[i] = pt->kind == UV_FFI_BOOL
+                     ? (arg->as.boolean ? 1u : 0u)
+                     : arg->as.integer;
+    } else if (pt->kind == UV_FFI_POINTER && pt->sig != NULL) {
+      if (arg->type->kind != UV_SEM_CALLBACK_FN ||
+          arg->as.callback_entry == NULL || pt->sig->param_count > 6) {
+        ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+                "unsupported callback argument in reference interpreter");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      g_cb_eval = ev;
+      g_cb_entry = (const uv_fn_entry *)arg->as.callback_entry;
+      cargs[i] = callback_trampoline(pt->sig->param_count);
+    } else {
+      ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+              "unsupported FFI argument type in reference interpreter");
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+    }
+  }
+  union {
+    void *obj;
+    uint64_t (*fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+    void (*void_fn)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+                    uint64_t);
+  } call;
+  memset(&call, 0, sizeof(call));
+  /* Function pointers and data pointers have equal size on supported hosts. */
+  memcpy(&call.obj, &func, sizeof(call.obj) < sizeof(func) ? sizeof(call.obj)
+                                                           : sizeof(func));
+  uv_eval_value *result = NULL;
+  if (fn->ret.kind == UV_FFI_VOID) {
+    call.void_fn(cargs[0], cargs[1], cargs[2], cargs[3], cargs[4], cargs[5]);
+    result = val_unit(ev);
+  } else {
+    const uint64_t raw =
+        call.fn(cargs[0], cargs[1], cargs[2], cargs[3], cargs[4], cargs[5]);
+    if (fn->ret.kind == UV_FFI_BOOL) {
+      result = val_bool(ev, raw != 0);
+    } else if (fn->ret.kind == UV_FFI_POINTER) {
+      uv_sem_type *unit = rt_type_basic(ev, UV_SEM_UNIT, 0, false);
+      uv_sem_type *ptype = rt_type_wrapped(ev, UV_SEM_PTR, unit);
+      result = val_new(ev, ptype);
+      if (result != NULL) {
+        result->as.opaque_ptr = (void *)(uintptr_t)raw;
+      }
+    } else if (fn->ret.kind == UV_FFI_INT) {
+      uv_sem_type *t = rt_type_basic(ev, UV_SEM_INT, fn->ret.bits,
+                                     fn->ret.is_signed);
+      result = val_int(ev, t, raw);
+    }
+  }
+  g_cb_eval = saved_ev;
+  g_cb_entry = saved_entry;
+  return result;
+}
+
+
+static uv_eval_value *eval_ffi_op(uv_eval_ctx *ev, uv_eval_frame *frame,
+                                  const uv_sexpr *form) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (atom_is(head, "ffi.make")) {
+    if (len < 3 || !is_atom(items[1]) || !is_atom(items[2]) ||
+        ev->chk->ffi == NULL) {
+      ev_fail(ev, form, UV_DIAG_UNSUPPORTED, "ffi.make is unavailable");
+      return NULL;
+    }
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        ev->chk->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+    const uv_ffi_type_desc *desc =
+        uv_ffi_find_type_desc(binding, items[2]->as.atom.data,
+                              items[2]->as.atom.len);
+    uv_ffi_type desc_type;
+    if (desc == NULL || !uv_ffi_type_desc_info(desc, &desc_type) ||
+        desc_type.size == 0) {
+      ev_fail(ev, form, UV_DIAG_UNKNOWN_NAME, "unknown FFI aggregate type");
+      return NULL;
+    }
+    const size_t count = uv_ffi_type_desc_field_count(desc);
+    uv_eval_value **fields = (uv_eval_value **)ev_alloc(
+        ev, count * sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+    if (fields == NULL) {
+      return NULL;
+    }
+    memset(fields, 0, count * sizeof(uv_eval_value *));
+    for (size_t i = 3; i < len; ++i) {
+      const uv_sexpr *field = items[i];
+      if (!is_list(field) || field->as.list.len != 3 ||
+          !is_atom(field->as.list.items[1])) {
+        ev_fail(ev, field, UV_DIAG_TYPE_INVALID, "invalid ffi.make field");
+        return NULL;
+      }
+      const uv_sexpr *name = field->as.list.items[1];
+      size_t idx = 0;
+      bool found = false;
+      for (size_t j = 0; j < count; ++j) {
+        const uv_ffi_field_info *info = uv_ffi_type_desc_field(desc, j);
+        if (info != NULL && info->name_len == name->as.atom.len &&
+            memcmp(info->name, name->as.atom.data, info->name_len) == 0) {
+          idx = j;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        ev_fail(ev, name, UV_DIAG_UNKNOWN_NAME, "unknown FFI field");
+        return NULL;
+      }
+      uv_eval_value *v = frame_temp(ev, frame, field->as.list.items[2],
+                                    field->as.list.items[2]);
+      if (v == NULL) {
+        return NULL;
+      }
+      fields[idx] = v;
+    }
+    uv_sem_type *type = rt_type_ffi_agg(ev, &desc_type);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.aggregate.items = fields;
+      out->as.aggregate.count = count;
+    }
+    return out;
+  }
+  if (atom_is(head, "ffi.get")) {
+    if (len != 3 || !is_atom(items[2])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid ffi.get");
+      return NULL;
+    }
+    uv_eval_value *agg = frame_temp(ev, frame, items[1], items[1]);
+    if (agg == NULL || agg->type->kind != UV_SEM_FFI_AGG ||
+        agg->type->ffi_desc == NULL) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "ffi.get requires an FFI aggregate");
+      return NULL;
+    }
+    const uv_sexpr *name = items[2];
+    const size_t count = uv_ffi_type_desc_field_count(agg->type->ffi_desc);
+    for (size_t i = 0; i < count; ++i) {
+      const uv_ffi_field_info *info =
+          uv_ffi_type_desc_field(agg->type->ffi_desc, i);
+      if (info != NULL && info->name_len == name->as.atom.len &&
+          memcmp(info->name, name->as.atom.data, info->name_len) == 0 &&
+          i < agg->as.aggregate.count) {
+        return agg->as.aggregate.items[i];
+      }
+    }
+    ev_fail(ev, name, UV_DIAG_UNKNOWN_NAME, "unknown FFI field");
+    return NULL;
+  }
+  if (atom_is(head, "export.fnptr")) {
+    if (len != 2 || !is_atom(items[1])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid export.fnptr");
+      return NULL;
+    }
+    for (const uv_fn_entry *e = ev->chk->functions; e != NULL; e = e->next) {
+      if (e->name != NULL && atoms_equal(e->name, items[1])) {
+        uv_sem_type *type = rt_type_callback(ev, e);
+        uv_eval_value *out = val_new(ev, type);
+        if (out != NULL) {
+          out->as.callback_entry = e;
+        }
+        return out;
+      }
+    }
+    ev_fail(ev, items[1], UV_DIAG_UNKNOWN_NAME, "unknown exported function");
+    return NULL;
+  }
+  if (atom_is(head, "lib.open")) {
+    if (len != 3 || !is_atom(items[1]) || items[2]->kind != UV_SEXPR_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid lib.open");
+      return NULL;
+    }
+    if (ev->chk->ffi == NULL ||
+        !uv_ffi_library_allowed(ev->chk->ffi, items[2]->as.string.data,
+                                items[2]->as.string.len)) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI,
+              "library is not allowed by project manifest");
+      return NULL;
+    }
+#if UV_EVAL_HAVE_DLOPEN
+    char name[256];
+    if (items[2]->as.string.len == 0 || items[2]->as.string.len >= sizeof(name)) {
+      ev_fail(ev, form, UV_DIAG_UNSUPPORTED, "library name too long");
+      return NULL;
+    }
+    memcpy(name, items[2]->as.string.data, items[2]->as.string.len);
+    name[items[2]->as.string.len] = '\0';
+    void *handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "cannot load runtime library");
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_library(
+        ev, items[1], items[2]->as.string.data, items[2]->as.string.len);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.opaque_ptr = handle;
+    }
+    return out;
+#else
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "dynamic loading is not supported on this host");
+    return NULL;
+#endif
+  }
+  if (atom_is(head, "lib.symbol")) {
+    if (len != 5 || !is_atom(items[1]) || !is_atom(items[3]) ||
+        !is_atom(items[4]) || ev->chk->ffi == NULL) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid lib.symbol");
+      return NULL;
+    }
+    uv_eval_value *handle = frame_temp(ev, frame, items[2], items[2]);
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        ev->chk->ffi, items[3]->as.atom.data, items[3]->as.atom.len);
+    const uv_ffi_function *fn = uv_ffi_find_function(
+        binding, items[4]->as.atom.data, items[4]->as.atom.len);
+    if (handle == NULL || binding == NULL || fn == NULL ||
+        handle->type->kind != UV_SEM_LIBRARY) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "invalid library symbol lookup");
+      return NULL;
+    }
+#if UV_EVAL_HAVE_DLOPEN
+    dlerror();
+    void *sym = dlsym(handle->as.opaque_ptr, fn->symbol);
+    const char *err = dlerror();
+    if (err != NULL || sym == NULL) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "symbol not found in library");
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_extern_fn(ev, items[1], fn);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.opaque_ptr = sym;
+    }
+    return out;
+#else
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "dynamic loading is not supported on this host");
+    return NULL;
+#endif
+  }
+  if (atom_is(head, "lib.close")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid lib.close");
+      return NULL;
+    }
+    uv_eval_value *handle = frame_temp(ev, frame, items[1], items[1]);
+    if (handle == NULL || handle->type->kind != UV_SEM_LIBRARY) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "invalid library handle");
+      return NULL;
+    }
+#if UV_EVAL_HAVE_DLOPEN
+    if (handle->as.opaque_ptr != NULL) {
+      dlclose(handle->as.opaque_ptr);
+      handle->as.opaque_ptr = NULL;
+    }
+#endif
+    return val_unit(ev);
+  }
+  if (atom_is(head, "call.fnptr")) {
+    if (len < 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid call.fnptr");
+      return NULL;
+    }
+    uv_eval_value *ptr = frame_temp(ev, frame, items[1], items[1]);
+    if (ptr == NULL || ptr->type->kind != UV_SEM_EXTERN_FN ||
+        ptr->type->ffi_fn == NULL) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid extern function pointer");
+      return NULL;
+    }
+    return eval_ffi_invoke(ev, frame, ptr->type->ffi_fn, ptr->as.opaque_ptr, 2,
+                           form);
+  }
+  if (atom_is(head, "call.extern")) {
+    if (len < 3 || !is_atom(items[1]) || !is_atom(items[2]) ||
+        ev->chk->ffi == NULL) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid call.extern");
+      return NULL;
+    }
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        ev->chk->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+    const uv_ffi_function *fn = uv_ffi_find_function(
+        binding, items[2]->as.atom.data, items[2]->as.atom.len);
+    if (binding == NULL || fn == NULL) {
+      ev_fail(ev, form, UV_DIAG_UNKNOWN_NAME, "unknown FFI binding function");
+      return NULL;
+    }
+#if UV_EVAL_HAVE_DLOPEN
+    char libname[256];
+    if (binding->runtime_name_len == 0 ||
+        binding->runtime_name_len >= sizeof(libname)) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "invalid library name");
+      return NULL;
+    }
+    memcpy(libname, binding->runtime_name, binding->runtime_name_len);
+    libname[binding->runtime_name_len] = '\0';
+    void *handle = dlopen(libname, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "cannot load FFI library");
+      return NULL;
+    }
+    dlerror();
+    void *sym = dlsym(handle, fn->symbol);
+    const char *err = dlerror();
+    if (err != NULL || sym == NULL) {
+      dlclose(handle);
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "FFI symbol not found");
+      return NULL;
+    }
+    uv_eval_value *result = eval_ffi_invoke(ev, frame, fn, sym, 3, form);
+    dlclose(handle);
+    return result;
+#else
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "dynamic loading is not supported on this host");
+    return NULL;
+#endif
+  }
+  if (atom_is(head, "extern.global.get") ||
+      atom_is(head, "extern.global.set")) {
+    const bool is_get = atom_is(head, "extern.global.get");
+    if ((is_get && len != 3) || (!is_get && len != 4) ||
+        ev->chk->ffi == NULL || !is_atom(items[1]) || !is_atom(items[2])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid extern.global form");
+      return NULL;
+    }
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        ev->chk->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+    const uv_ffi_global *global = uv_ffi_find_global(
+        binding, items[2]->as.atom.data, items[2]->as.atom.len);
+    if (binding == NULL || global == NULL) {
+      ev_fail(ev, form, UV_DIAG_UNKNOWN_NAME, "unknown FFI global");
+      return NULL;
+    }
+#if UV_EVAL_HAVE_DLOPEN
+    char libname[256];
+    if (binding->runtime_name_len == 0 ||
+        binding->runtime_name_len >= sizeof(libname)) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "invalid library name");
+      return NULL;
+    }
+    memcpy(libname, binding->runtime_name, binding->runtime_name_len);
+    libname[binding->runtime_name_len] = '\0';
+    void *handle = dlopen(libname, RTLD_NOW | RTLD_LOCAL);
+    if (handle == NULL) {
+      ev_fail(ev, form, UV_DIAG_E_FFI_ABI, "cannot load FFI library");
+      return NULL;
+    }
+    void *addr = dlsym(handle, global->symbol);
+    if (addr == NULL || global->type.size == 0 || global->type.size > 8u ||
+        (global->type.kind != UV_FFI_INT &&
+         global->type.kind != UV_FFI_BOOL)) {
+      dlclose(handle);
+      ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+              "unsupported FFI global type in reference interpreter");
+      return NULL;
+    }
+    uint64_t raw = 0;
+    if (is_get) {
+      memcpy(&raw, addr, global->type.size);
+      dlclose(handle);
+      uv_sem_type *type = NULL;
+      if (!ffi_runtime_core_type(ev, &global->type, &type)) {
+        return NULL;
+      }
+      return val_int(ev, type, raw);
+    }
+    uv_eval_value *value = frame_temp(ev, frame, items[3], items[3]);
+    if (value == NULL) {
+      dlclose(handle);
+      return NULL;
+    }
+    raw = global->type.kind == UV_FFI_BOOL
+              ? (value->as.boolean ? 1u : 0u)
+              : value->as.integer;
+    memcpy(addr, &raw, global->type.size);
+    dlclose(handle);
+    return val_unit(ev);
+#else
+    ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+            "dynamic loading is not supported on this host");
+    return NULL;
+#endif
+  }
+  ev_fail(ev, form, UV_DIAG_UNSUPPORTED, "unsupported FFI operation");
+  return NULL;
+}
+
+static uv_eval_value *eval_op(uv_eval_ctx *ev, uv_eval_frame *frame,
+                              const uv_sexpr *form) {
+  if (!is_list(form) || form->as.list.len == 0 ||
+      !is_atom(form->as.list.items[0])) {
+    ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid instruction");
+    return NULL;
+  }
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "unsafe")) {
+    if (len != 2 || !is_list(items[1])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid unsafe wrapper");
+      return NULL;
+    }
+    return eval_op(ev, frame, items[1]);
+  }
+  if (atom_is(head, "const")) {
+    return eval_const(ev, form);
+  }
+  if (atom_is(head, "copy") || atom_is(head, "move")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "copy/move takes one place");
+      return NULL;
+    }
+    uv_eval_value **slot = NULL;
+    if (!resolve_place(ev, frame, items[1], &slot)) {
+      return NULL;
+    }
+    return read_place(ev, slot, items[1]);
+  }
+  if (atom_is(head, "store")) {
+    if (len != 3) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid store");
+      return NULL;
+    }
+    uv_eval_value **slot = NULL;
+    if (!resolve_place(ev, frame, items[1], &slot)) {
+      return NULL;
+    }
+    uv_eval_value *value = frame_temp(ev, frame, items[2], items[2]);
+    if (value == NULL) {
+      return NULL;
+    }
+    *slot = value;
+    return val_unit(ev);
+  }
+  if (atom_is(head, "drop") || atom_is(head, "loan.end") ||
+      atom_is(head, "region.close") || atom_is(head, "shared.drop") ||
+      atom_is(head, "own.drop")) {
+    if (atom_is(head, "drop") && len == 2) {
+      (void)eval_operand(ev, frame, items[1]);
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "arith")) {
+    return eval_arith(ev, frame, form);
+  }
+  if (atom_is(head, "shift")) {
+    return eval_shift(ev, frame, form);
+  }
+  if (atom_is(head, "bit")) {
+    return eval_bit(ev, frame, form);
+  }
+  if (atom_is(head, "unary")) {
+    return eval_unary(ev, frame, form);
+  }
+  if (atom_is(head, "float")) {
+    return eval_float(ev, frame, form);
+  }
+  if (atom_is(head, "cmp")) {
+    return eval_cmp(ev, frame, form);
+  }
+  if (atom_is(head, "select")) {
+    return eval_select(ev, frame, form);
+  }
+  if (atom_is(head, "cast")) {
+    return eval_cast(ev, frame, form);
+  }
+  if (atom_is(head, "make.struct")) {
+    return eval_make_struct(ev, frame, form);
+  }
+  if (atom_is(head, "make.enum")) {
+    return eval_make_enum(ev, frame, form);
+  }
+  if (atom_is(head, "make.array")) {
+    return eval_make_array(ev, frame, form);
+  }
+  if (atom_is(head, "tag")) {
+    return eval_make_tag(ev, frame, form);
+  }
+  if (atom_is(head, "own.new") || atom_is(head, "shared.new")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "handle constructor takes one value");
+      return NULL;
+    }
+    uv_eval_value *payload = frame_temp(ev, frame, items[1], items[1]);
+    if (payload == NULL) {
+      return NULL;
+    }
+    uv_eval_value **cell = (uv_eval_value **)ev_alloc(
+        ev, sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+    if (cell == NULL) {
+      return NULL;
+    }
+    *cell = payload;
+    uv_sem_type *type = rt_type_wrapped(
+        ev, atom_is(head, "own.new") ? UV_SEM_OWN : UV_SEM_SHARED,
+        payload->type);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.place = cell;
+    }
+    return out;
+  }
+  if (atom_is(head, "shared.clone")) {
+    if (len != 2) {
+      return NULL;
+    }
+    uv_eval_value *handle = frame_temp(ev, frame, items[1], items[1]);
+    if (handle == NULL) {
+      return NULL;
+    }
+    uv_eval_value *out = val_new(ev, handle->type);
+    if (out != NULL) {
+      out->as.place = handle->as.place;
+    }
+    return out;
+  }
+  if (atom_is(head, "own.take")) {
+    uv_eval_value *handle = frame_temp(ev, frame, items[1], items[1]);
+    return handle != NULL && handle->as.place != NULL ? *handle->as.place
+                                                       : NULL;
+  }
+  if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut")) {
+    uv_eval_value **slot = NULL;
+    if (!resolve_place(ev, frame, items[3], &slot)) {
+      return NULL;
+    }
+    uv_eval_value *target = read_place(ev, slot, items[3]);
+    if (target == NULL) {
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_region_ref(
+        ev, atom_is(head, "borrow.mut") ? UV_SEM_REF_MUT : UV_SEM_REF,
+        items[2], target->type);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.place = slot;
+    }
+    return out;
+  }
+  if (atom_is(head, "reborrow.shared") || atom_is(head, "reborrow.mut")) {
+    uv_eval_value *source = frame_temp(ev, frame, items[3], items[3]);
+    if (source == NULL) {
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_region_ref(
+        ev, atom_is(head, "reborrow.mut") ? UV_SEM_REF_MUT : UV_SEM_REF,
+        items[2], source->type->inner);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.place = source->as.place;
+    }
+    return out;
+  }
+  if (atom_is(head, "shared.borrow")) {
+    uv_eval_value *handle = frame_temp(ev, frame, items[3], items[3]);
+    if (handle == NULL) {
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_region_ref(ev, UV_SEM_REF, items[2],
+                                           handle->type->inner);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.place = handle->as.place;
+    }
+    return out;
+  }
+  if (atom_is(head, "region.open")) {
+    uv_sem_type *type = rt_type_basic(ev, UV_SEM_REGION_TOKEN, 0, false);
+    return val_new(ev, type);
+  }
+  if (atom_is(head, "region.alloc")) {
+    uv_eval_value *payload = frame_temp(ev, frame, items[2], items[2]);
+    if (payload == NULL) {
+      return NULL;
+    }
+    uv_eval_value **cell = (uv_eval_value **)ev_alloc(
+        ev, sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+    if (cell == NULL) {
+      return NULL;
+    }
+    *cell = payload;
+    uv_sem_type *type = rt_type_region_ref(ev, UV_SEM_REF_MUT, items[1],
+                                           payload->type);
+    uv_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.place = cell;
+    }
+    return out;
+  }
+  if (atom_is(head, "slice.from.shared") || atom_is(head, "slice.from.mut")) {
+    if (len != 6 || !is_atom(items[4]) || !is_atom(items[5])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice.from form");
+      return NULL;
+    }
+    uv_eval_value **slot = NULL;
+    if (!resolve_place(ev, frame, items[3], &slot)) {
+      return NULL;
+    }
+    uv_eval_value *array = read_place(ev, slot, items[3]);
+    if (array == NULL) {
+      return NULL;
+    }
+    if (array->type->kind != UV_SEM_ARRAY) {
+      ev_fail(ev, form, UV_DIAG_UNSUPPORTED,
+              "slice.from requires a fixed array");
+      return NULL;
+    }
+    bool ok_start = false;
+    bool ok_len = false;
+    const int64_t start_s = parse_int_atom(items[4], false, &ok_start);
+    const int64_t len_s = parse_int_atom(items[5], false, &ok_len);
+    if (!ok_start || !ok_len || start_s < 0 || len_s < 0 ||
+        (uint64_t)start_s > array->as.aggregate.count ||
+        (uint64_t)len_s > array->as.aggregate.count - (uint64_t)start_s) {
+      ev_fail(ev, form, UV_DIAG_E_CONTROL_FLOW, "slice bounds out of range");
+      return NULL;
+    }
+    uv_sem_type *type = rt_type_region_ref(
+        ev, atom_is(head, "slice.from.mut") ? UV_SEM_SLICE_MUT : UV_SEM_SLICE,
+        items[1], array->type->element);
+    uv_eval_value *slice = val_new(ev, type);
+    if (slice != NULL) {
+      slice->as.slice.place = &array->as.aggregate.items[(size_t)start_s];
+      slice->as.slice.length = (size_t)len_s;
+    }
+    return slice;
+  }
+  if (atom_is(head, "slice.len")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice.len");
+      return NULL;
+    }
+    uv_eval_value *slice = frame_temp(ev, frame, items[1], items[1]);
+    if (slice == NULL ||
+        (slice->type->kind != UV_SEM_SLICE &&
+         slice->type->kind != UV_SEM_SLICE_MUT)) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice.len requires a slice");
+      return NULL;
+    }
+    uv_sem_type *u64 = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    return val_int(ev, u64, (uint64_t)slice->as.slice.length);
+  }
+  if (atom_is(head, "index.checked.shared") ||
+      atom_is(head, "index.checked.mut") ||
+      atom_is(head, "index.proven.shared") ||
+      atom_is(head, "index.proven.mut")) {
+    return eval_index(ev, frame, form);
+  }
+  if (atom_is(head, "result.is-ok") || atom_is(head, "result.take-ok") ||
+      atom_is(head, "result.take-err")) {
+    return eval_result_op(ev, frame, form);
+  }
+  if (atom_is(head, "call")) {
+    if (len < 2 || !is_atom(items[1])) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid call");
+      return NULL;
+    }
+    uv_eval_value **args = NULL;
+    const size_t arg_count = len - 2u;
+    if (arg_count > 0) {
+      args = (uv_eval_value **)ev_alloc(ev, arg_count * sizeof(uv_eval_value *),
+                                        _Alignof(uv_eval_value *));
+      if (args == NULL) {
+        return NULL;
+      }
+      for (size_t i = 0; i < arg_count; ++i) {
+        uv_eval_value *v = frame_temp(ev, frame, items[i + 2], items[i + 2]);
+        if (v == NULL) {
+          return NULL;
+        }
+        args[i] = v;
+      }
+    }
+    uv_eval_value *result = NULL;
+    if (!eval_function(ev, items[1]->as.atom.data, items[1]->as.atom.len, args,
+                       arg_count, &result)) {
+      return NULL;
+    }
+    return result;
+  }
+  if (atom_is(head, "string")) {
+    if (form->as.list.len != 2 || items[1]->kind != UV_SEXPR_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid string literal");
+      return NULL;
+    }
+    return val_string(ev, items[1]->as.string.data, items[1]->as.string.len);
+  }
+  if (atom_is(head, "str.len")) {
+    if (form->as.list.len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.len");
+      return NULL;
+    }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.len requires string");
+      return NULL;
+    }
+    uv_sem_type *u64 = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    return val_int(ev, u64, (uint64_t)sv->as.string_value.len);
+  }
+  if (atom_is(head, "str.eq")) {
+    if (form->as.list.len != 3) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.eq");
+      return NULL;
+    }
+    uv_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != UV_SEM_STRING ||
+        b->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.eq requires strings");
+      return NULL;
+    }
+    bool eq = a->as.string_value.len == b->as.string_value.len &&
+              (a->as.string_value.len == 0 ||
+               memcmp(a->as.string_value.data, b->as.string_value.data,
+                      a->as.string_value.len) == 0);
+    return val_bool(ev, eq);
+  }
+  if (atom_is(head, "str.concat")) {
+    if (form->as.list.len != 3) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.concat");
+      return NULL;
+    }
+    uv_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != UV_SEM_STRING ||
+        b->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.concat requires strings");
+      return NULL;
+    }
+    if (a->as.string_value.len > (size_t)-1 - b->as.string_value.len) {
+      ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string concat length overflow");
+      return NULL;
+    }
+    size_t total = a->as.string_value.len + b->as.string_value.len;
+    char *buf = (char *)ev_alloc(ev, total > 0 ? total : 1u, 1);
+    if (buf == NULL) return NULL;
+    if (a->as.string_value.len > 0)
+      memcpy(buf, a->as.string_value.data, a->as.string_value.len);
+    if (b->as.string_value.len > 0)
+      memcpy(buf + a->as.string_value.len, b->as.string_value.data, b->as.string_value.len);
+    return val_string(ev, buf, total);
+  }
+  if (atom_is(head, "str.slice")) {
+    if (form->as.list.len != 4) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.slice");
+      return NULL;
+    }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *stv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *lnv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || stv == NULL || lnv == NULL ||
+        sv->type->kind != UV_SEM_STRING || stv->type->kind != UV_SEM_INT ||
+        lnv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.slice requires string and u64 bounds");
+      return NULL;
+    }
+    size_t slen = sv->as.string_value.len;
+    size_t start = (size_t)stv->as.integer;
+    size_t take = (size_t)lnv->as.integer;
+    if (start > slen) start = slen;
+    if (take > slen - start) take = slen - start;
+    return val_string(ev, sv->as.string_value.data + start, take);
+  }
+  if (atom_is(head, "str.find")) {
+    if (form->as.list.len != 4) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.find");
+      return NULL;
+    }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *stv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || nv == NULL || stv == NULL ||
+        sv->type->kind != UV_SEM_STRING || nv->type->kind != UV_SEM_STRING ||
+        stv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.find requires strings and u64");
+      return NULL;
+    }
+    size_t sl = sv->as.string_value.len, nl = nv->as.string_value.len;
+    size_t start = (size_t)stv->as.integer;
+    uint64_t found = UINT64_MAX;
+    if (start <= sl) {
+      if (nl == 0) found = (uint64_t)start;
+      else {
+        for (size_t i = start; i + nl <= sl; ++i) {
+          if (memcmp(sv->as.string_value.data + i, nv->as.string_value.data, nl) == 0) {
+            found = (uint64_t)i; break;
+          }
+        }
+      }
+    }
+    uv_sem_type *u64 = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    return val_int(ev, u64, found);
+  }
+  if (atom_is(head, "slice.sum_u32") || atom_is(head, "slice.count_u32") ||
+      atom_is(head, "slice.max_u32") || atom_is(head, "slice.min_u32") ||
+      atom_is(head, "slice.fill_u32") || atom_is(head, "slice.copy_u32") ||
+      atom_is(head, "slice.set_u32")) {
+    const bool is_fill = atom_is(head, "slice.fill_u32");
+    const bool is_copy = atom_is(head, "slice.copy_u32");
+    const bool is_set = atom_is(head, "slice.set_u32");
+    const bool is_sum = atom_is(head, "slice.sum_u32");
+    const bool is_count = atom_is(head, "slice.count_u32");
+    const bool is_max = atom_is(head, "slice.max_u32");
+    const bool is_min = atom_is(head, "slice.min_u32");
+    size_t need = is_sum ? 2u : ((is_fill || is_copy || is_set) ? 4u : 3u);
+    if (len != need) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice op"); return NULL; }
+    uv_eval_value *sl = frame_temp(ev, frame, items[1], items[1]);
+    if (sl == NULL || (sl->type->kind != UV_SEM_SLICE &&
+                       sl->type->kind != UV_SEM_SLICE_MUT)) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice op requires slice"); return NULL;
+    }
+    uv_eval_value **items_arr = sl->as.slice.place;
+    size_t count = sl->as.slice.length;
+    uv_sem_type *u64t = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    uv_sem_type *u32t = rt_type_basic(ev, UV_SEM_INT, 32, false);
+    if (is_sum) {
+      uint64_t total = 0;
+      for (size_t i = 0; i < count; ++i)
+        total += (uint32_t)(items_arr[i] ? items_arr[i]->as.integer : 0);
+      return val_int(ev, u64t, total);
+    }
+    if (is_count) {
+      uv_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+      if (vv == NULL) return NULL;
+      uint32_t val = (uint32_t)vv->as.integer;
+      uint64_t found = 0;
+      for (size_t i = 0; i < count; ++i)
+        if ((uint32_t)(items_arr[i] ? items_arr[i]->as.integer : 0) == val) found++;
+      return val_int(ev, u64t, found);
+    }
+    if (is_max || is_min) {
+      uv_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+      if (fv == NULL) return NULL;
+      if (count == 0) return val_int(ev, u32t, (uint32_t)fv->as.integer);
+      uint32_t best = (uint32_t)(items_arr[0] ? items_arr[0]->as.integer : 0);
+      for (size_t i = 1; i < count; ++i) {
+        uint32_t x = (uint32_t)(items_arr[i] ? items_arr[i]->as.integer : 0);
+        if ((is_max && x > best) || (is_min && x < best)) best = x;
+      }
+      return val_int(ev, u32t, best);
+    }
+    if (is_fill) {
+      uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+      uv_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+      if (nv == NULL || vv == NULL) return NULL;
+      size_t n = (size_t)nv->as.integer;
+      if (n > count) n = count;
+      uint32_t val = (uint32_t)vv->as.integer;
+      for (size_t i = 0; i < n; ++i) items_arr[i] = val_int(ev, u32t, val);
+      return val_unit(ev);
+    }
+    if (is_set) {
+      uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+      uv_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+      if (iv == NULL || vv == NULL) return NULL;
+      size_t idx = (size_t)iv->as.integer;
+      if (idx < count) {
+        items_arr[idx] = val_int(ev, u32t, (uint32_t)vv->as.integer);
+        return val_bool(ev, true);
+      }
+      return val_bool(ev, false);
+    }
+    /* copy_u32 */
+    uv_eval_value *src = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[3], items[3]);
+    if (src == NULL || nv == NULL ||
+        (src->type->kind != UV_SEM_SLICE && src->type->kind != UV_SEM_SLICE_MUT)) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice.copy_u32 requires slices"); return NULL;
+    }
+    size_t n = (size_t)nv->as.integer;
+    if (n > count) n = count;
+    if (n > src->as.slice.length) n = src->as.slice.length;
+    for (size_t i = 0; i < n; ++i) {
+      uv_eval_value *sv = src->as.slice.place[i];
+      uint32_t val = sv ? (uint32_t)sv->as.integer : 0;
+      items_arr[i] = val_int(ev, u32t, val);
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "slice.swap_u32") || atom_is(head, "slice.reverse_u32") ||
+      atom_is(head, "slice.sort_u32")) {
+    const bool is_swap = atom_is(head, "slice.swap_u32");
+    const bool is_reverse = atom_is(head, "slice.reverse_u32");
+    size_t need = is_swap ? 4u : 2u;
+    if (len != need) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice op"); return NULL; }
+    uv_eval_value *sl = frame_temp(ev, frame, items[1], items[1]);
+    if (sl == NULL || sl->type->kind != UV_SEM_SLICE_MUT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice mutation requires slice-mut"); return NULL;
+    }
+    uv_eval_value **arr = sl->as.slice.place;
+    size_t count = sl->as.slice.length;
+    uv_sem_type *u32t = rt_type_basic(ev, UV_SEM_INT, 32, false);
+    if (is_swap) {
+      uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+      uv_eval_value *jv = frame_temp(ev, frame, items[3], items[3]);
+      if (iv == NULL || jv == NULL) return NULL;
+      size_t i = (size_t)iv->as.integer, j = (size_t)jv->as.integer;
+      if (i >= count || j >= count) return val_bool(ev, false);
+      uv_eval_value *tmp = arr[i]; arr[i] = arr[j]; arr[j] = tmp;
+      return val_bool(ev, true);
+    }
+    if (is_reverse) {
+      for (size_t i = 0; i < count / 2u; ++i) {
+        uv_eval_value *tmp = arr[i]; arr[i] = arr[count - 1u - i]; arr[count - 1u - i] = tmp;
+      }
+      return val_unit(ev);
+    }
+    /* insertion sort */
+    for (size_t i = 1; i < count; ++i) {
+      uv_eval_value *key = arr[i];
+      uint32_t kv = key ? (uint32_t)key->as.integer : 0;
+      size_t j = i;
+      while (j > 0) {
+        uint32_t prev = arr[j - 1] ? (uint32_t)arr[j - 1]->as.integer : 0;
+        if (prev <= kv) break;
+        arr[j] = arr[j - 1];
+        j -= 1;
+      }
+      arr[j] = key ? key : val_int(ev, u32t, kv);
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "str.trim_start") || atom_is(head, "str.trim_end") ||
+      atom_is(head, "str.to_upper") || atom_is(head, "str.to_lower")) {
+    if (form->as.list.len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid string transform"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "string transform requires string"); return NULL;
+    }
+    const char *data = sv->as.string_value.data;
+    size_t slen = sv->as.string_value.len;
+    if (atom_is(head, "str.trim_start")) {
+      size_t b = 0;
+      while (b < slen && (unsigned char)data[b] <= 0x20u) b++;
+      return val_string(ev, data + b, slen - b);
+    }
+    if (atom_is(head, "str.trim_end")) {
+      size_t e = slen;
+      while (e > 0 && (unsigned char)data[e - 1u] <= 0x20u) e--;
+      return val_string(ev, data, e);
+    }
+    bool upper = atom_is(head, "str.to_upper");
+    char *buf = (char *)ev_alloc(ev, slen > 0 ? slen : 1u, 1);
+    if (buf == NULL) return NULL;
+    for (size_t i = 0; i < slen; ++i) {
+      unsigned char c = (unsigned char)data[i];
+      if (upper && c >= 'a' && c <= 'z') c = (unsigned char)(c - 32u);
+      else if (!upper && c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32u);
+      buf[i] = (char)c;
+    }
+    return val_string(ev, buf, slen);
+  }
+  if (atom_is(head, "str.compare")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.compare"); return NULL; }
+    uv_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != UV_SEM_STRING || b->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.compare requires strings"); return NULL;
+    }
+    size_t al = a->as.string_value.len, bl = b->as.string_value.len;
+    size_t m = al < bl ? al : bl;
+    int res = 0;
+    for (size_t i = 0; i < m; ++i) {
+      unsigned char ca = (unsigned char)a->as.string_value.data[i];
+      unsigned char cb = (unsigned char)b->as.string_value.data[i];
+      if (ca < cb) { res = -1; break; }
+      if (ca > cb) { res = 1; break; }
+    }
+    if (res == 0) res = al == bl ? 0 : (al < bl ? -1 : 1);
+    uv_sem_type *i32 = rt_type_basic(ev, UV_SEM_INT, 32, true);
+    return val_int(ev, i32, (uint64_t)(int64_t)res);
+  }
+  if (atom_is(head, "str.rfind")) {
+    if (form->as.list.len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.rfind"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *stv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || nv == NULL || stv == NULL || sv->type->kind != UV_SEM_STRING ||
+        nv->type->kind != UV_SEM_STRING || stv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.rfind requires strings and u64"); return NULL;
+    }
+    size_t sl = sv->as.string_value.len, nl = nv->as.string_value.len;
+    uint64_t start = stv->as.integer;
+    uint64_t found = UINT64_MAX;
+    if (nl == 0) {
+      found = start <= sl ? start : sl;
+    } else if (nl <= sl) {
+      size_t maxs = sl - nl;
+      size_t s0 = start <= maxs ? (size_t)start : maxs;
+      for (;;) {
+        if (memcmp(sv->as.string_value.data + s0, nv->as.string_value.data, nl) == 0) {
+          found = (uint64_t)s0; break;
+        }
+        if (s0 == 0) break;
+        s0 -= 1;
+      }
+    }
+    uv_sem_type *u64 = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    return val_int(ev, u64, found);
+  }
+  if (atom_is(head, "str.byte_at")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.byte_at"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || iv == NULL || sv->type->kind != UV_SEM_STRING || iv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.byte_at requires string and u64"); return NULL;
+    }
+    size_t idx = (size_t)iv->as.integer;
+    uint8_t b = idx < sv->as.string_value.len ? (uint8_t)sv->as.string_value.data[idx] : 0u;
+    uv_sem_type *u8 = rt_type_basic(ev, UV_SEM_INT, 8, false);
+    return val_int(ev, u8, (uint64_t)b);
+  }
+  if (atom_is(head, "slice.index_of_u32") || atom_is(head, "slice.last_index_of_u32") ||
+      atom_is(head, "slice.binary_search_u32")) {
+    const bool is_first = atom_is(head, "slice.index_of_u32");
+    const bool is_last = atom_is(head, "slice.last_index_of_u32");
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice search"); return NULL; }
+    uv_eval_value *sl = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    if (sl == NULL || kv == NULL ||
+        (sl->type->kind != UV_SEM_SLICE && sl->type->kind != UV_SEM_SLICE_MUT)) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice search requires slice and key"); return NULL;
+    }
+    uv_eval_value **arr = sl->as.slice.place;
+    size_t count = sl->as.slice.length;
+    uint32_t key = (uint32_t)kv->as.integer;
+    uint64_t found = UINT64_MAX;
+    if (is_first) {
+      for (size_t i = 0; i < count; ++i)
+        if ((uint32_t)(arr[i] ? arr[i]->as.integer : 0) == key) { found = i; break; }
+    } else if (is_last) {
+      for (size_t i = count; i > 0; --i)
+        if ((uint32_t)(arr[i - 1u] ? arr[i - 1u]->as.integer : 0) == key) { found = i - 1u; break; }
+    } else {
+      size_t lo = 0, hi = count;
+      while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        uint32_t v = (uint32_t)(arr[mid] ? arr[mid]->as.integer : 0);
+        if (v == key) { found = mid; break; }
+        if (v < key) lo = mid + 1u; else hi = mid;
+      }
+    }
+    uv_sem_type *u64 = rt_type_basic(ev, UV_SEM_INT, 64, false);
+    return val_int(ev, u64, found);
+  }
+  if (atom_is(head, "str.from_u64")) {
+    if (form->as.list.len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.from_u64"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.from_u64 requires u64"); return NULL;
+    }
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%llu", (unsigned long long)nv->as.integer);
+    if (n < 0) return NULL;
+    char *buf = (char *)ev_alloc(ev, (size_t)n, 1);
+    if (buf == NULL) return NULL;
+    memcpy(buf, tmp, (size_t)n);
+    return val_string(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "str.from_f64")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.from_f64"); return NULL; }
+    uv_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (fv == NULL || pv == NULL || fv->type->kind != UV_SEM_FLOAT || pv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.from_f64 requires f64 and u32"); return NULL;
+    }
+    unsigned prec = (unsigned)(pv->as.integer & 0xffffffffu);
+    if (prec > 64u) prec = 64u;
+    char tmp[256];
+    int n = snprintf(tmp, sizeof(tmp), "%.*f", (int)prec, fv->as.floating);
+    if (n < 0) return val_string(ev, "", 0);
+    if ((size_t)n >= sizeof(tmp)) n = (int)(sizeof(tmp) - 1u);
+    char *buf = (char *)ev_alloc(ev, (size_t)n > 0u ? (size_t)n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(buf, tmp, (size_t)n);
+    return val_string(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "str.from_u64_hex")) {
+    if (form->as.list.len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.from_u64_hex"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.from_u64_hex requires u64"); return NULL;
+    }
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%llx", (unsigned long long)nv->as.integer);
+    if (n < 0) return NULL;
+    char *buf = (char *)ev_alloc(ev, (size_t)n, 1);
+    if (buf == NULL) return NULL;
+    memcpy(buf, tmp, (size_t)n);
+    return val_string(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "str.from_i64")) {
+    if (form->as.list.len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.from_i64"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.from_i64 requires i64"); return NULL;
+    }
+    int64_t val = raw_signed(nv->as.integer, 64);
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "%lld", (long long)val);
+    if (n < 0) return NULL;
+    char *buf = (char *)ev_alloc(ev, (size_t)n, 1);
+    if (buf == NULL) return NULL;
+    memcpy(buf, tmp, (size_t)n);
+    return val_string(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "slice.rotate_left_u32") || atom_is(head, "slice.rotate_right_u32")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid slice rotate"); return NULL; }
+    uv_eval_value *sl = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    if (sl == NULL || kv == NULL || sl->type->kind != UV_SEM_SLICE_MUT || kv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "slice rotate requires slice-mut and u64"); return NULL;
+    }
+    uv_eval_value **arr = sl->as.slice.place;
+    size_t count = sl->as.slice.length;
+    if (count > 1) {
+      size_t k = (size_t)(kv->as.integer % (uint64_t)count);
+      if (k != 0) {
+        if (atom_is(head, "slice.rotate_right_u32")) k = count - k;
+        for (size_t i = 0; i < k / 2u; ++i) {
+          uv_eval_value *t = arr[i]; arr[i] = arr[k - 1u - i]; arr[k - 1u - i] = t;
+        }
+        for (size_t i = 0; i < (count - k) / 2u; ++i) {
+          size_t l = k + i, r = count - 1u - i;
+          uv_eval_value *t = arr[l]; arr[l] = arr[r]; arr[r] = t;
+        }
+        for (size_t i = 0; i < count / 2u; ++i) {
+          uv_eval_value *t = arr[i]; arr[i] = arr[count - 1u - i]; arr[count - 1u - i] = t;
+        }
+      }
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "str.repeat")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.repeat"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || nv == NULL || sv->type->kind != UV_SEM_STRING || nv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.repeat requires string and u64"); return NULL;
+    }
+    size_t slen = sv->as.string_value.len, cnt = (size_t)nv->as.integer;
+    if (cnt != 0 && slen > (size_t)-1 / cnt) {
+      ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string repeat length overflow");
+      return NULL;
+    }
+    size_t total = slen * cnt;
+    char *buf = (char *)ev_alloc(ev, total > 0 ? total : 1u, 1);
+    if (buf == NULL) return NULL;
+    for (size_t i = 0; i < cnt; ++i)
+      if (slen > 0) memcpy(buf + i * slen, sv->as.string_value.data, slen);
+    return val_string(ev, buf, total);
+  }
+  if (atom_is(head, "str.trim")) {
+    if (form->as.list.len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.trim"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.trim requires string"); return NULL;
+    }
+    size_t b = 0, e = sv->as.string_value.len;
+    while (b < e && (unsigned char)sv->as.string_value.data[b] <= 0x20u) b++;
+    while (e > b && (unsigned char)sv->as.string_value.data[e - 1u] <= 0x20u) e--;
+    return val_string(ev, sv->as.string_value.data + b, e - b);
+  }
+  if (atom_is(head, "str.join")) {
+    if (form->as.list.len != 3) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.join");
+      return NULL;
+    }
+    uv_eval_value *parts = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *sep = frame_temp(ev, frame, items[2], items[2]);
+    if (parts == NULL || sep == NULL ||
+        (parts->type->kind != UV_SEM_SLICE && parts->type->kind != UV_SEM_SLICE_MUT) ||
+        sep->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.join requires string slice and separator");
+      return NULL;
+    }
+    size_t n = parts->as.slice.length;
+    size_t total = 0;
+    for (size_t i = 0; i < n; ++i) {
+      uv_eval_value *pv = parts->as.slice.place[i];
+      if (pv == NULL || pv->type->kind != UV_SEM_STRING) {
+        ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.join element is not string");
+        return NULL;
+      }
+      if (pv->as.string_value.len > (size_t)-1 - total) {
+        ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string join length overflow");
+        return NULL;
+      }
+      total += pv->as.string_value.len;
+      if (i > 0) {
+        if (sep->as.string_value.len > (size_t)-1 - total) {
+          ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string join length overflow");
+          return NULL;
+        }
+        total += sep->as.string_value.len;
+      }
+    }
+    char *buf = (char *)ev_alloc(ev, total > 0 ? total : 1u, 1);
+    if (buf == NULL) return NULL;
+    size_t pos = 0;
+    for (size_t i = 0; i < n; ++i) {
+      if (i > 0 && sep->as.string_value.len > 0) {
+        memcpy(buf + pos, sep->as.string_value.data, sep->as.string_value.len);
+        pos += sep->as.string_value.len;
+      }
+      uv_eval_value *pv = parts->as.slice.place[i];
+      if (pv->as.string_value.len > 0) {
+        memcpy(buf + pos, pv->as.string_value.data, pv->as.string_value.len);
+        pos += pv->as.string_value.len;
+      }
+    }
+    return val_string(ev, buf, total);
+  }
+  if (atom_is(head, "str.replace")) {
+    if (form->as.list.len != 4) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid str.replace");
+      return NULL;
+    }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || fv == NULL || tv == NULL ||
+        sv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING ||
+        tv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "str.replace requires strings");
+      return NULL;
+    }
+    size_t sl = sv->as.string_value.len, fl = fv->as.string_value.len,
+           tl = tv->as.string_value.len;
+    if (fl == 0) return val_string(ev, sv->as.string_value.data, sl);
+    size_t count = 0;
+    for (size_t i = 0; i + fl <= sl; ) {
+      if (memcmp(sv->as.string_value.data + i, fv->as.string_value.data, fl) == 0) {
+        count += 1; i += fl;
+      } else i += 1;
+    }
+    size_t total;
+    if (tl > fl) {
+      if (count != 0 && count > ((size_t)-1 - sl) / (tl - fl)) {
+        ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string replace length overflow");
+        return NULL;
+      }
+      total = sl + count * (tl - fl);
+    } else if (tl < fl) {
+      size_t shrink = count * (fl - tl);
+      if (shrink > sl) {
+        ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "string replace length underflow");
+        return NULL;
+      }
+      total = sl - shrink;
+    } else {
+      total = sl;
+    }
+    char *buf = (char *)ev_alloc(ev, total > 0 ? total : 1u, 1);
+    if (buf == NULL) return NULL;
+    size_t i = 0, pos = 0;
+    while (i < sl) {
+      if (i + fl <= sl &&
+          memcmp(sv->as.string_value.data + i, fv->as.string_value.data, fl) == 0) {
+        if (tl > 0) memcpy(buf + pos, tv->as.string_value.data, tl);
+        pos += tl; i += fl;
+      } else {
+        buf[pos++] = sv->as.string_value.data[i++];
+      }
+    }
+    return val_string(ev, buf, total);
+  }
+  if (atom_is(head, "vec.new_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.new_u32"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.new_u32 requires u64"); return NULL; }
+    size_t cap = (size_t)nv->as.integer;
+    if (cap == 0) cap = 4;
+    if (cap > (size_t)-1 / sizeof(uint32_t)) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "vec capacity overflow"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)calloc(1, sizeof(eval_vec_u32));
+    if (v == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->data = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    if (v->data == NULL) { free(v); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->len = 0; v->cap = cap;
+    return val_i64(ev, (intptr_t)v);
+  }
+  if (atom_is(head, "vec.push_u32")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.push_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || vv == NULL || hv->type->kind != UV_SEM_INT || vv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.push_u32 requires handle and value"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len == v->cap) {
+      size_t nc = v->cap * 2u;
+      if (nc <= v->cap) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    v->data[v->len++] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.len_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.len_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.len_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u64(ev, v ? (uint64_t)v->len : 0u);
+  }
+  if (atom_is(head, "vec.get_u32")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.get_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || iv == NULL || fv == NULL) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.get_u32"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t i = iv->as.integer;
+    if (v == NULL || i >= (uint64_t)v->len) return val_u32(ev, (uint32_t)(fv->as.integer & 0xffffffffu));
+    return val_u32(ev, v->data[i]);
+  }
+  if (atom_is(head, "vec.set_u32")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.set_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || iv == NULL || vv == NULL) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.set_u32"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t i = iv->as.integer;
+    if (v == NULL || i >= (uint64_t)v->len) return val_bool(ev, false);
+    v->data[i] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.pop_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.pop_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.pop_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL || v->len == 0) return val_u32(ev, 0);
+    v->len--;
+    return val_u32(ev, v->data[v->len]);
+  }
+  if (atom_is(head, "vec.clear_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.clear_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.clear_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v != NULL) v->len = 0;
+    return val_unit(ev);
+  }
+  if (atom_is(head, "vec.reserve_u32")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.reserve_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *cv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || cv == NULL) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.reserve_u32"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t want = (size_t)cv->as.integer;
+    if (v == NULL) return val_bool(ev, false);
+    if (want <= v->cap) return val_bool(ev, true);
+    if (want > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+    uint32_t *nd = (uint32_t *)realloc(v->data, want * sizeof(uint32_t));
+    if (nd == NULL) return val_bool(ev, false);
+    v->data = nd; v->cap = want;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.swap_u32")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.swap_u32"); return NULL; }
+    uv_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (av == NULL || bv == NULL || av->type->kind != UV_SEM_INT || bv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.swap_u32 requires handles"); return NULL; }
+    eval_vec_u32 *a = (eval_vec_u32 *)(intptr_t)raw_signed(av->as.integer, 64);
+    eval_vec_u32 *b = (eval_vec_u32 *)(intptr_t)raw_signed(bv->as.integer, 64);
+    if (a == NULL || b == NULL) return val_bool(ev, false);
+    eval_vec_u32 tmp = *a; *a = *b; *b = tmp;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.capacity_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.capacity_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.capacity_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u64(ev, v ? (uint64_t)v->cap : 0u);
+  }
+  if (atom_is(head, "vec.shrink_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.shrink_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.shrink_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    size_t want = v->len > 4u ? v->len : 4u;
+    if (want >= v->cap) return val_bool(ev, true);
+    uint32_t *nd = (uint32_t *)realloc(v->data, want * sizeof(uint32_t));
+    if (nd == NULL) return val_bool(ev, false);
+    v->data = nd; v->cap = want;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.to_string_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.to_string_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.to_string_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    for (size_t i = 0; i < n; ++i) buf[i] = (char)(v->data[i] & 0xffu);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "vec.free_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid vec.free_u32"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "vec.free_u32 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v != NULL) { free(v->data); free(v); }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "process.run")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid process.run"); return NULL; }
+    uv_eval_value *cv = frame_temp(ev, frame, items[1], items[1]);
+    if (cv == NULL || cv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "process.run requires string"); return NULL; }
+    char *cmd = eval_cstr(ev, cv->as.string_value.data, cv->as.string_value.len);
+    if (cmd == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    int rc = system(cmd);
+    int64_t code = -1;
+    if (rc >= 0 && ((rc & 0x7f) == 0)) code = (rc >> 8) & 0xff;
+    return val_i64(ev, code);
+  }
+  if (atom_is(head, "process.pid")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid process.pid"); return NULL; }
+    return val_u64(ev, (uint64_t)getpid());
+  }
+  if (atom_is(head, "process.cwd")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid process.cwd"); return NULL; }
+    char buf[4096];
+    if (getcwd(buf, sizeof(buf)) == NULL) return val_string(ev, "", 0);
+    size_t n = strlen(buf);
+    char *out = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (out == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0u) memcpy(out, buf, n);
+    return val_string(ev, out, n);
+  }
+  if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid bit intrinsic"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "bit intrinsic requires u32"); return NULL; }
+    uint32_t x = (uint32_t)(nv->as.integer & 0xffffffffu);
+    uint32_t r = atom_is(head, "bit.popcount_u32") ? (uint32_t)__builtin_popcount(x) :
+                 atom_is(head, "bit.clz_u32") ? (x ? (uint32_t)__builtin_clz(x) : (uint32_t)32) :
+                                                (x ? (uint32_t)__builtin_ctz(x) : (uint32_t)32);
+    return val_u32(ev, r);
+  }
+  if (atom_is(head, "bit.popcount_u64") || atom_is(head, "bit.clz_u64") || atom_is(head, "bit.ctz_u64")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid bit intrinsic"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "bit intrinsic requires u64"); return NULL; }
+    uint64_t x = nv->as.integer;
+    uint64_t r = atom_is(head, "bit.popcount_u64") ? (uint64_t)__builtin_popcountll(x) :
+                 atom_is(head, "bit.clz_u64") ? (x ? (uint64_t)__builtin_clzll(x) : (uint64_t)64) :
+                                                (x ? (uint64_t)__builtin_ctzll(x) : (uint64_t)64);
+    return val_u64(ev, r);
+  }
+  if (atom_is(head, "json.type")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json.type"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json.type requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u32(ev, (uint32_t)uv_json_type(h));
+  }
+  if (atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json path query requires handle and string"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    long plen = (long)pv->as.string_value.len;
+    if (atom_is(head, "json.path_type")) return val_u32(ev, (uint32_t)uv_json_path_type(h, pc, plen));
+    return val_i64(ev, (int64_t)uv_json_path_len(h, pc, plen));
+  }
+  if (atom_is(head, "coro.new")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid coro.new"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || nv == NULL || sv->type->kind != UV_SEM_INT || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro.new requires i64 and u32"); return NULL; }
+    void *h = uv_coro_new((long)raw_signed(sv->as.integer, 64), (long)(nv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "coro.free") || atom_is(head, "coro.set_state") || atom_is(head, "coro.set_done")) {
+    if ((atom_is(head, "coro.free") && len != 2) || (!atom_is(head, "coro.free") && len != 3)) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid coro statement"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro statement requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (atom_is(head, "coro.free")) uv_coro_free(h);
+    else {
+      uv_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+      if (vv == NULL) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro setter missing value"); return NULL; }
+      if (atom_is(head, "coro.set_state")) uv_coro_set_state(h, (long)raw_signed(vv->as.integer, 64));
+      else uv_coro_set_done(h, vv->as.boolean ? 1 : 0);
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "coro.state") || atom_is(head, "coro.done")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid coro query"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro query requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (atom_is(head, "coro.done")) return val_bool(ev, uv_coro_get_done(h) != 0);
+    return val_i64(ev, (int64_t)uv_coro_get_state(h));
+  }
+  if (atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_set")) {
+    const bool setop = atom_is(head, "coro.slot_set");
+    if (len != (setop ? 4u : 3u)) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid coro slot op"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || iv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro slot op requires handle and index"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long idx = (long)(iv->as.integer & 0xffffffffu);
+    if (setop) {
+      uv_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+      if (vv == NULL || vv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "coro.slot_set requires i64 value"); return NULL; }
+      return val_bool(ev, uv_coro_slot_set(h, idx, (long)raw_signed(vv->as.integer, 64)) != 0);
+    }
+    return val_i64(ev, (int64_t)uv_coro_slot_get(h, idx));
+  }
+  if (atom_is(head, "async.timer_new")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async.timer_new"); return NULL; }
+    uv_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (av == NULL || bv == NULL || av->type->kind != UV_SEM_INT || bv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async.timer_new requires i64 args"); return NULL; }
+    void *h = uv_timer_new((long)raw_signed(av->as.integer, 64), (long)raw_signed(bv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "async.timer_read")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async.timer_read"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async.timer_read requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, (int64_t)uv_timer_read(h));
+  }
+  if (atom_is(head, "async.timer_close")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async.timer_close"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async.timer_close requires handle"); return NULL; }
+    uv_timer_close((void *)(intptr_t)raw_signed(hv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "async.new")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async.new"); return NULL; }
+    return val_i64(ev, (int64_t)(intptr_t)uv_async_new());
+  }
+  if (atom_is(head, "async.add") || atom_is(head, "async.remove") ||
+      atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") || atom_is(head, "async.ready_events")) {
+    if ((atom_is(head, "async.add") && len != 4) ||
+        (!atom_is(head, "async.add") && len != 3)) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async op"); return NULL; }
+    uv_eval_value *lv = frame_temp(ev, frame, items[1], items[1]);
+    if (lv == NULL || lv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async op requires loop handle"); return NULL; }
+    void *loop = (void *)(intptr_t)raw_signed(lv->as.integer, 64);
+    if (atom_is(head, "async.add")) {
+      uv_eval_value *hv = frame_temp(ev, frame, items[2], items[2]);
+      uv_eval_value *evv = frame_temp(ev, frame, items[3], items[3]);
+      if (hv == NULL || evv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async.add requires handles and events"); return NULL; }
+      long ok = uv_async_add(loop, (void *)(intptr_t)raw_signed(hv->as.integer, 64), (long)(evv->as.integer & 0xffffffffu));
+      return val_bool(ev, ok != 0);
+    }
+    uv_eval_value *xv = frame_temp(ev, frame, items[2], items[2]);
+    if (xv == NULL || xv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async op requires i64 arg"); return NULL; }
+    long x = (long)raw_signed(xv->as.integer, 64);
+    if (atom_is(head, "async.remove")) return val_bool(ev, uv_async_remove(loop, (void *)(intptr_t)x) != 0);
+    if (atom_is(head, "async.wait")) return val_i64(ev, (int64_t)uv_async_wait(loop, x));
+    if (atom_is(head, "async.ready_handle")) return val_i64(ev, (int64_t)uv_async_ready_handle(loop, x));
+    return val_u32(ev, (uint32_t)uv_async_ready_events(loop, x));
+  }
+  if (atom_is(head, "async.close")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid async.close"); return NULL; }
+    uv_eval_value *lv = frame_temp(ev, frame, items[1], items[1]);
+    if (lv == NULL || lv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "async.close requires handle"); return NULL; }
+    uv_async_close((void *)(intptr_t)raw_signed(lv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "file.walk_or")) {
+    if (len != 5) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.walk_or"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *evv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
+    if (pv == NULL || dv == NULL || evv == NULL || fv == NULL || pv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.walk_or requires path, depth, entries, fallback"); return NULL; }
+    long outlen = -1;
+    char *res = uv_fs_walk(pv->as.string_value.data, (long)pv->as.string_value.len, (long)(dv->as.integer & 0xffffffffu), (long)(evv->as.integer & 0xffffffffu), &outlen);
+    const char *src = (const char *)res;
+    size_t olen = res && outlen >= 0 ? (size_t)outlen : fv->as.string_value.len;
+    if (!res || outlen < 0) src = fv->as.string_value.data;
+    char *copy = (char *)ev_alloc(ev, olen > 0u ? olen : 1u, 1);
+    if (copy == NULL) { if (res) uv_fs_free(res); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (olen > 0u) memcpy(copy, src, olen);
+    if (res) uv_fs_free(res);
+    return val_string(ev, copy, olen);
+  }
+  if (atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file metadata op"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file metadata op requires string"); return NULL; }
+    long r = atom_is(head, "file.kind") ? uv_fs_kind(pv->as.string_value.data, (long)pv->as.string_value.len) :
+             atom_is(head, "file.mtime") ? uv_fs_mtime(pv->as.string_value.data, (long)pv->as.string_value.len) :
+             uv_fs_mode(pv->as.string_value.data, (long)pv->as.string_value.len);
+    return val_i64(ev, (int64_t)r);
+  }
+  if (atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file path query"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || fv == NULL || pv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file path query requires strings"); return NULL; }
+    long outlen = -1;
+    char *res = atom_is(head, "file.list_dir_or")
+      ? uv_fs_list_dir(pv->as.string_value.data, (long)pv->as.string_value.len, &outlen)
+      : uv_fs_realpath(pv->as.string_value.data, (long)pv->as.string_value.len, &outlen);
+    const char *fsrc = res;
+    size_t fslen = res && outlen >= 0 ? (size_t)outlen : fv->as.string_value.len;
+    if (!res || outlen < 0) fsrc = fv->as.string_value.data;
+    char *copy = (char *)ev_alloc(ev, fslen > 0u ? fslen : 1u, 1);
+    if (copy == NULL) { if (res) uv_fs_free(res); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (fslen > 0u) memcpy(copy, fsrc, fslen);
+    if (res) uv_fs_free(res);
+    return val_string(ev, copy, fslen);
+  }
+  if (atom_is(head, "net.udp_bind")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.udp_bind"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || pv == NULL || hv->type->kind != UV_SEM_STRING || pv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.udp_bind requires string and u32"); return NULL; }
+    void *h = uv_net_udp_bind(hv->as.string_value.data, (long)hv->as.string_value.len, (long)(pv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.udp_send_last")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.udp_send_last"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || dv == NULL || tv == NULL || hv->type->kind != UV_SEM_INT || dv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.udp_send_last requires handle, string, timeout"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    (void)tv;
+    long n = uv_net_udp_send_last(h, (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len);
+    return val_i64(ev, (int64_t)n);
+  }
+  if (atom_is(head, "net.udp_recvfrom_or")) {
+    if (len != 5) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.udp_recvfrom_or"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || mv == NULL || tv == NULL || fv == NULL || hv->type->kind != UV_SEM_INT || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.udp_recvfrom_or requires handle, max_len, timeout, fallback"); return NULL; }
+    uint64_t maxlen = mv->as.integer;
+    char *out = NULL; size_t outlen = 0; int ok = 0;
+    if (maxlen <= 1048576u) {
+      size_t l = (size_t)maxlen;
+      char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (buf != NULL) {
+        void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+        long n = uv_net_udp_recvfrom(h, (unsigned char *)buf, (long)l, (long)raw_signed(tv->as.integer, 64));
+        if (n >= 0) { out = buf; outlen = (size_t)n; ok = 1; }
+      }
+    }
+    if (!ok) {
+      size_t l = fv->as.string_value.len;
+      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+      out = copy; outlen = l;
+    }
+    return val_string(ev, out, outlen);
+  }
+  if (atom_is(head, "net.udp_connect")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.udp_connect"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || pv == NULL || hv->type->kind != UV_SEM_STRING || pv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.udp_connect requires string and u32"); return NULL; }
+    void *h = uv_net_udp_connect(hv->as.string_value.data, (long)hv->as.string_value.len, (long)(pv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.resolve_or")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.resolve_or"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || fv == NULL || hv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.resolve_or requires strings"); return NULL; }
+    char buf[64];
+    long n = uv_net_resolve(hv->as.string_value.data, (long)hv->as.string_value.len, buf, (long)sizeof(buf));
+    size_t outlen = n > 0 ? (size_t)n : fv->as.string_value.len;
+    const char *src = n > 0 ? buf : fv->as.string_value.data;
+    char *copy = (char *)ev_alloc(ev, outlen > 0u ? outlen : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (outlen > 0u) memcpy(copy, src, outlen);
+    return val_string(ev, copy, outlen);
+  }
+  if (atom_is(head, "tls.listen")) {
+    if (len != 6) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.listen"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *cv = frame_temp(ev, frame, items[4], items[4]);
+    uv_eval_value *kv = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || pv == NULL || bv == NULL || cv == NULL || kv == NULL ||
+        hv->type->kind != UV_SEM_STRING || cv->type->kind != UV_SEM_STRING || kv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.listen requires string, u32, u32, string, string"); return NULL;
+    }
+    void *h = uv_tls_listen(hv->as.string_value.data, (long)hv->as.string_value.len, (long)(pv->as.integer & 0xffffffffu),
+                           (long)(bv->as.integer & 0xffffffffu), cv->as.string_value.data, (long)cv->as.string_value.len,
+                           kv->as.string_value.data, (long)kv->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "tls.accept")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.accept"); return NULL; }
+    uv_eval_value *lv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (lv == NULL || tv == NULL || lv->type->kind != UV_SEM_INT || tv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.accept requires i64"); return NULL; }
+    void *h = uv_tls_accept((void *)(intptr_t)raw_signed(lv->as.integer, 64), (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "time.iso8601_utc_or")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid time.iso8601_utc_or"); return NULL; }
+    uv_eval_value *tv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (tv == NULL || fv == NULL || tv->type->kind != UV_SEM_INT || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "time.iso8601_utc_or requires i64 and string"); return NULL; }
+    char buf[33];
+    long n = uv_time_format_utc((long)raw_signed(tv->as.integer, 64), buf, (long)sizeof(buf));
+    const char *src = fv->as.string_value.data;
+    size_t slen = fv->as.string_value.len;
+    if (n >= 0) { src = buf; slen = (size_t)n; }
+    char *copy = (char *)ev_alloc(ev, slen > 0u ? slen : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (slen > 0u) memcpy(copy, src, slen);
+    return val_string(ev, copy, slen);
+  }
+  if (atom_is(head, "tls.connect")) {
+    if (len != 6) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.connect"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *cv = frame_temp(ev, frame, items[4], items[4]);
+    uv_eval_value *vv = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || pv == NULL || tv == NULL || cv == NULL || vv == NULL ||
+        hv->type->kind != UV_SEM_STRING || cv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.connect requires string, u32, i64, string, bool"); return NULL; }
+    void *h = uv_tls_connect(hv->as.string_value.data, (long)hv->as.string_value.len, (long)(pv->as.integer & 0xffffffffu), (long)raw_signed(tv->as.integer, 64), cv->as.string_value.data, (long)cv->as.string_value.len, vv->as.boolean ? 1 : 0);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "tls.send")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.send"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || dv == NULL || hv->type->kind != UV_SEM_INT || dv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.send requires handle and string"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, (int64_t)uv_tls_send(h, (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len));
+  }
+  if (atom_is(head, "tls.recv_or")) {
+    if (len != 5) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.recv_or"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || mv == NULL || fv == NULL || hv->type->kind != UV_SEM_INT || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.recv_or requires handle, max_len, timeout, fallback"); return NULL; }
+    uint64_t maxlen = mv->as.integer;
+    char *out = NULL; size_t outlen = 0; int ok = 0;
+    if (maxlen <= 1048576u) {
+      size_t l = (size_t)maxlen;
+      char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (buf != NULL) {
+        void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+        long n = uv_tls_recv(h, (unsigned char *)buf, (long)l);
+        if (n >= 0) { out = buf; outlen = (size_t)n; ok = 1; }
+      }
+    }
+    if (!ok) {
+      size_t l = fv->as.string_value.len;
+      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+      out = copy; outlen = l;
+    }
+    return val_string(ev, out, outlen);
+  }
+  if (atom_is(head, "tls.close")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid tls.close"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "tls.close requires handle"); return NULL; }
+    uv_tls_close((void *)(intptr_t)raw_signed(hv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
+      atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid math op"); return NULL; }
+    uv_eval_value *xv = frame_temp(ev, frame, items[1], items[1]);
+    if (xv == NULL || xv->type->kind != UV_SEM_FLOAT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "math op requires f64"); return NULL; }
+    double x = xv->as.floating, r = 0.0;
+    if (atom_is(head, "math.sin")) r = sin(x);
+    else if (atom_is(head, "math.cos")) r = cos(x);
+    else if (atom_is(head, "math.tan")) r = tan(x);
+    else if (atom_is(head, "math.exp")) r = exp(x);
+    else if (atom_is(head, "math.log")) r = log(x);
+    else r = log10(x);
+    return val_float(ev, rt_type_basic(ev, UV_SEM_FLOAT, 64, false), r);
+  }
+  if (atom_is(head, "math.atan2") || atom_is(head, "math.pow")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid math binary op"); return NULL; }
+    uv_eval_value *xv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *yv = frame_temp(ev, frame, items[2], items[2]);
+    if (xv == NULL || yv == NULL || xv->type->kind != UV_SEM_FLOAT || yv->type->kind != UV_SEM_FLOAT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "math binary op requires f64"); return NULL; }
+    double r = atom_is(head, "math.atan2") ? atan2(xv->as.floating, yv->as.floating) : pow(xv->as.floating, yv->as.floating);
+    return val_float(ev, rt_type_basic(ev, UV_SEM_FLOAT, 64, false), r);
+  }
+  if (atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net endpoint op"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || pv == NULL || tv == NULL || hv->type->kind != UV_SEM_STRING || pv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net endpoint op requires string host and integer args"); return NULL;
+    }
+    long port = (long)(pv->as.integer & 0xffffffffu);
+    long arg3 = atom_is(head, "net.tcp_listen") ? (long)(tv->as.integer & 0xffffffffu) : (long)raw_signed(tv->as.integer, 64);
+    void *h = atom_is(head, "net.tcp_listen")
+      ? uv_net_tcp_listen(hv->as.string_value.data, (long)hv->as.string_value.len, port, arg3)
+      : uv_net_tcp_connect(hv->as.string_value.data, (long)hv->as.string_value.len, port, arg3);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.tcp_accept")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.tcp_accept"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || tv == NULL || hv->type->kind != UV_SEM_INT || tv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.tcp_accept requires handle and timeout"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    void *r = uv_net_tcp_accept(h, (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)r);
+  }
+  if (atom_is(head, "net.local_port")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.local_port"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.local_port requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, (int64_t)uv_net_local_port(h));
+  }
+  if (atom_is(head, "net.send")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.send"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || dv == NULL || tv == NULL || hv->type->kind != UV_SEM_INT || dv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.send requires handle, string, timeout"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long n = uv_net_send(h, (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)n);
+  }
+  if (atom_is(head, "net.recv_or")) {
+    if (len != 5) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.recv_or"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || mv == NULL || tv == NULL || fv == NULL || hv->type->kind != UV_SEM_INT || fv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.recv_or requires handle, max_len, timeout, fallback"); return NULL; }
+    uint64_t maxlen = mv->as.integer;
+    char *out = NULL;
+    size_t outlen = 0;
+    int ok = 0;
+    if (maxlen <= 1048576u) {
+      size_t l = (size_t)maxlen;
+      char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (buf != NULL) {
+        void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+        long n = uv_net_recv(h, (unsigned char *)buf, (long)l, (long)raw_signed(tv->as.integer, 64));
+        if (n >= 0) { out = buf; outlen = (size_t)n; ok = 1; }
+      }
+    }
+    if (!ok) {
+      size_t l = fv->as.string_value.len;
+      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+      out = copy; outlen = l;
+    }
+    return val_string(ev, out, outlen);
+  }
+  if (atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.wait"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || tv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.wait requires handle and timeout"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_bool(ev, uv_net_wait(h, (long)raw_signed(tv->as.integer, 64), atom_is(head, "net.wait_write") ? 1 : 0) != 0);
+  }
+  if (atom_is(head, "net.close")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid net.close"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "net.close requires handle"); return NULL; }
+    uv_net_close((void *)(intptr_t)raw_signed(hv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "backend.name")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid backend.name"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "backend.name requires string"); return NULL; }
+    char buf[64];
+    long n = uv_backend_name_copy(pv->as.string_value.data, (long)pv->as.string_value.len, buf, (long)sizeof(buf));
+    if (n < 0) n = 0;
+    char *copy = (char *)ev_alloc(ev, (size_t)n > 0u ? (size_t)n : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(copy, buf, (size_t)n);
+    return val_string(ev, copy, (size_t)n);
+  }
+  if (atom_is(head, "backend.is")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid backend.is"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || nv == NULL || pv->type->kind != UV_SEM_STRING || nv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "backend.is requires strings"); return NULL; }
+    long ok = uv_backend_is(pv->as.string_value.data, (long)pv->as.string_value.len, nv->as.string_value.data, (long)nv->as.string_value.len);
+    return val_bool(ev, ok != 0);
+  }
+  if (atom_is(head, "crypto.pbkdf2_sha256_hex_or")) {
+    if (len != 6) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto.pbkdf2_sha256_hex_or"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *iv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *ov = frame_temp(ev, frame, items[4], items[4]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[5], items[5]);
+    if (pv == NULL || sv == NULL || iv == NULL || ov == NULL || fv == NULL ||
+        pv->type->kind != UV_SEM_STRING || sv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto.pbkdf2_sha256_hex_or requires strings and u32 args"); return NULL;
+    }
+    char hex[129];
+    long rc = uv_crypto_pbkdf2_sha256_hex((const unsigned char *)pv->as.string_value.data, (long)pv->as.string_value.len,
+                                          (const unsigned char *)sv->as.string_value.data, (long)sv->as.string_value.len,
+                                          (long)(iv->as.integer & 0xffffffffu), (long)(ov->as.integer & 0xffffffffu), hex);
+    if (rc) {
+      size_t hlen = (size_t)((ov->as.integer & 0xffffffffu) * 2u);
+      char *copy = (char *)ev_alloc(ev, hlen > 0u ? hlen : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (hlen > 0u) memcpy(copy, hex, hlen);
+      return val_string(ev, copy, hlen);
+    }
+    size_t l = fv->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.aes_gcm_encrypt_or") || atom_is(head, "crypto.aes_gcm_decrypt_or")) {
+    if (len != 6) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto aead op"); return NULL; }
+    uv_eval_value *kv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[3], items[3]);
+    uv_eval_value *av = frame_temp(ev, frame, items[4], items[4]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[5], items[5]);
+    if (kv == NULL || nv == NULL || dv == NULL || av == NULL || fv == NULL ||
+        kv->type->kind != UV_SEM_STRING || nv->type->kind != UV_SEM_STRING || dv->type->kind != UV_SEM_STRING || av->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto aead requires strings"); return NULL;
+    }
+    long outlen = -1;
+    unsigned char *res = atom_is(head, "crypto.aes_gcm_encrypt_or")
+      ? uv_crypto_aes256_gcm_encrypt((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
+                                     (const unsigned char *)nv->as.string_value.data, (long)nv->as.string_value.len,
+                                     (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len,
+                                     (const unsigned char *)av->as.string_value.data, (long)av->as.string_value.len, &outlen)
+      : uv_crypto_aes256_gcm_decrypt((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
+                                     (const unsigned char *)nv->as.string_value.data, (long)nv->as.string_value.len,
+                                     (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len,
+                                     (const unsigned char *)av->as.string_value.data, (long)av->as.string_value.len, &outlen);
+    const char *src = (const char *)res;
+    size_t olen = res && outlen >= 0 ? (size_t)outlen : fv->as.string_value.len;
+    if (!res || outlen < 0) src = fv->as.string_value.data;
+    char *copy = (char *)ev_alloc(ev, olen > 0u ? olen : 1u, 1);
+    if (copy == NULL) { if (res) uv_crypto_free(res); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (olen > 0u) memcpy(copy, src, olen);
+    if (res) uv_crypto_free(res);
+    return val_string(ev, copy, olen);
+  }
+  if (atom_is(head, "crypto.sha512_hex_or") || atom_is(head, "crypto.sha384_hex_or") || atom_is(head, "crypto.hmac_sha512_hex_or")) {
+    const bool is_hmac = atom_is(head, "crypto.hmac_sha512_hex_or");
+    const size_t flen = is_hmac ? 4u : 3u;
+    if (len != flen) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto op"); return NULL; }
+    uv_eval_value *fb = frame_temp(ev, frame, items[len - 1u], items[len - 1u]);
+    if (fb == NULL || fb->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto op requires string fallback"); return NULL; }
+    char hex[129];
+    int ok = 0;
+    if (is_hmac) {
+      uv_eval_value *kv = frame_temp(ev, frame, items[1], items[1]);
+      uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+      if (kv == NULL || mv == NULL || kv->type->kind != UV_SEM_STRING || mv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto hmac requires strings"); return NULL; }
+      ok = uv_crypto_hmac_sha512_hex((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
+                                     (const unsigned char *)mv->as.string_value.data, (long)mv->as.string_value.len, hex) != 0;
+    } else {
+      uv_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
+      if (dv == NULL || dv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto digest requires string"); return NULL; }
+      ok = atom_is(head, "crypto.sha512_hex_or")
+        ? (uv_crypto_sha512_hex((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, hex) != 0)
+        : (uv_crypto_sha384_hex((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, hex) != 0);
+    }
+    size_t hlen = atom_is(head, "crypto.sha384_hex_or") ? 96u : 128u;
+    if (ok) {
+      char *copy = (char *)ev_alloc(ev, hlen, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      memcpy(copy, hex, hlen);
+      return val_string(ev, copy, hlen);
+    }
+    size_t l = fb->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.sha256_hex_or") || atom_is(head, "crypto.hmac_sha256_hex_or") || atom_is(head, "crypto.random_bytes_or")) {
+    if (atom_is(head, "crypto.sha256_hex_or") && len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto op"); return NULL; }
+    if (atom_is(head, "crypto.hmac_sha256_hex_or") && len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto op"); return NULL; }
+    if (atom_is(head, "crypto.random_bytes_or") && len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid crypto op"); return NULL; }
+    uv_eval_value *fb = frame_temp(ev, frame, items[len - 1u], items[len - 1u]);
+    if (fb == NULL || fb->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto op requires string fallback"); return NULL; }
+    char hex[65];
+    int ok = 0;
+    if (atom_is(head, "crypto.sha256_hex_or")) {
+      uv_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
+      if (dv == NULL || dv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto op requires string"); return NULL; }
+      ok = uv_crypto_sha256_hex((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, hex) != 0;
+    } else if (atom_is(head, "crypto.hmac_sha256_hex_or")) {
+      uv_eval_value *kv = frame_temp(ev, frame, items[1], items[1]);
+      uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+      if (kv == NULL || mv == NULL || kv->type->kind != UV_SEM_STRING || mv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto op requires strings"); return NULL; }
+      ok = uv_crypto_hmac_sha256_hex((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
+                                      (const unsigned char *)mv->as.string_value.data, (long)mv->as.string_value.len, hex) != 0;
+    } else {
+      uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+      if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "crypto.random requires u64 length"); return NULL; }
+      uint64_t want = nv->as.integer;
+      if (want <= 16u * 1024u * 1024u) {
+        size_t l = (size_t)want;
+        unsigned char *buf = (unsigned char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+        if (buf != NULL && uv_crypto_random(buf, (long)l) != 0) {
+          if (l == 0u) { char *z = (char *)ev_alloc(ev, 1u, 1); if (z) z[0] = '\0'; return val_string(ev, z ? z : "", 0); }
+          return val_string(ev, (char *)buf, l);
+        }
+      }
+      ok = 0;
+    }
+    if (ok) {
+      char *copy = (char *)ev_alloc(ev, 64u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      memcpy(copy, hex, 64u);
+      return val_string(ev, copy, 64u);
+    }
+    size_t l = fb->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "regex.compile")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid regex.compile"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "regex.compile requires string"); return NULL; }
+    void *h = uv_regex_compile(sv->as.string_value.data, (long)sv->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "regex.match")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid regex.match"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || sv == NULL || hv->type->kind != UV_SEM_INT || sv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "regex.match requires handle and string"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_bool(ev, uv_regex_match(h, sv->as.string_value.data, (long)sv->as.string_value.len) != 0);
+  }
+  if (atom_is(head, "regex.free")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid regex.free"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "regex.free requires handle"); return NULL; }
+    uv_regex_free((void *)(intptr_t)raw_signed(hv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid zlib op"); return NULL; }
+    uv_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    if (dv == NULL || pv == NULL || fv == NULL || dv->type->kind != UV_SEM_STRING || fv->type->kind != UV_SEM_STRING || pv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "zlib op requires string data, int param, string fallback"); return NULL;
+    }
+    long outlen = -1;
+    unsigned char *out = NULL;
+    if (atom_is(head, "zlib.compress_or")) {
+      int64_t level = raw_signed(pv->as.integer, 64);
+      out = uv_zlib_compress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)level, &outlen);
+    } else {
+      uint64_t max_out = pv->as.integer;
+      long mo = max_out > (uint64_t)INT64_MAX ? INT64_MAX : (long)max_out;
+      out = uv_zlib_decompress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, mo, &outlen);
+    }
+    if (out == NULL || outlen < 0) {
+      if (out) uv_zlib_free(out);
+      size_t l = fv->as.string_value.len;
+      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+      return val_string(ev, copy, l);
+    }
+    size_t l = (size_t)outlen;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { uv_zlib_free(out); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, out, l);
+    uv_zlib_free(out);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "json.is_valid")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json.is_valid"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json.is_valid requires string"); return NULL; }
+    return val_bool(ev, uv_json_is_valid(sv->as.string_value.data, (long)sv->as.string_value.len) != 0);
+  }
+  if (atom_is(head, "json.parse")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json.parse"); return NULL; }
+    uv_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json.parse requires string"); return NULL; }
+    void *h = uv_json_parse(sv->as.string_value.data, (long)sv->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "json.free")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json.free"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json.free requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uv_json_free(h);
+    return val_unit(ev);
+  }
+  if (atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
+      atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
+      atom_is(head, "json.path_string")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
+    uv_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || pv == NULL || fv == NULL || pv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "json path query requires handle and string path"); return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    long plen = (long)pv->as.string_value.len;
+    if (atom_is(head, "json.path_u64")) {
+      unsigned long long fb = (unsigned long long)fv->as.integer;
+      return val_u64(ev, (uint64_t)uv_json_path_u64(h, pc, plen, (long)fb));
+    }
+    if (atom_is(head, "json.path_i64")) {
+      int64_t fb = raw_signed(fv->as.integer, 64);
+      return val_i64(ev, (int64_t)uv_json_path_i64(h, pc, plen, (long)fb));
+    }
+    if (atom_is(head, "json.path_f64")) {
+      double fb = fv->as.floating;
+      return val_float(ev, rt_type_basic(ev, UV_SEM_FLOAT, 64, false),
+                       uv_json_path_f64(h, pc, plen, fb));
+    }
+    if (atom_is(head, "json.path_bool")) {
+      long fb = fv->as.boolean ? 1 : 0;
+      return val_bool(ev, uv_json_path_bool(h, pc, plen, fb) != 0);
+    }
+    long outlen = -1;
+    const char *sp = uv_json_path_cstr(h, pc, plen, &outlen);
+    if (sp == NULL || outlen < 0) {
+      size_t l = fv->as.string_value.len;
+      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+      if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
+      return val_string(ev, copy, l);
+    }
+    size_t l = (size_t)outlen;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, sp, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "time.unix_s")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid time.unix_s"); return NULL; }
+    return val_i64(ev, (int64_t)time(NULL));
+  }
+  if (atom_is(head, "time.monotonic_ns")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid time.monotonic_ns"); return NULL; }
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return val_u64(ev, 0u);
+    uint64_t ns = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+    return val_u64(ev, ns);
+  }
+  if (atom_is(head, "time.sleep_ms")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid time.sleep_ms"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "time.sleep_ms requires u64"); return NULL; }
+    uint64_t ms = nv->as.integer;
+    struct timespec req;
+    req.tv_sec = (time_t)(ms / 1000ull);
+    req.tv_nsec = (long)((ms % 1000ull) * 1000000ull);
+    nanosleep(&req, NULL);
+    return val_unit(ev);
+  }
+  if (atom_is(head, "args.count")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
+    return val_u64(ev, (uint64_t)g_eval_cmd_argc);
+  }
+  if (atom_is(head, "args.get")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid args.get"); return NULL; }
+    uv_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    if (iv == NULL || iv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "args.get requires u64"); return NULL; }
+    uint64_t idx = iv->as.integer;
+    if (idx >= (uint64_t)g_eval_cmd_argc || g_eval_cmd_args == NULL) return val_string(ev, "", 0);
+    const char *s = g_eval_cmd_args[idx];
+    size_t l = s != NULL ? strlen(s) : 0u;
+    char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(buf, s, l);
+    return val_string(ev, buf, l);
+  }
+  if (atom_is(head, "env.get")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid env.get"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "env.get requires string"); return NULL; }
+    char *nc = eval_cstr(ev, nv->as.string_value.data, nv->as.string_value.len);
+    if (nc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    const char *v = getenv(nc);
+    if (v == NULL) return val_string(ev, "", 0);
+    size_t l = strlen(v);
+    char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(buf, v, l);
+    return val_string(ev, buf, l);
+  }
+  if (atom_is(head, "env.has")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid env.has"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "env.has requires string"); return NULL; }
+    char *nc = eval_cstr(ev, nv->as.string_value.data, nv->as.string_value.len);
+    if (nc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    return val_bool(ev, getenv(nc) != NULL);
+  }
+  if (atom_is(head, "env.unset")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid env.unset"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "env.unset requires string"); return NULL; }
+    char *nc = eval_cstr(ev, nv->as.string_value.data, nv->as.string_value.len);
+    if (nc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    return val_bool(ev, unsetenv(nc) == 0);
+  }
+  if (atom_is(head, "env.set")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid env.set"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+    if (nv == NULL || vv == NULL || nv->type->kind != UV_SEM_STRING || vv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "env.set requires strings"); return NULL;
+    }
+    char *nc = eval_cstr(ev, nv->as.string_value.data, nv->as.string_value.len);
+    char *vc = eval_cstr(ev, vv->as.string_value.data, vv->as.string_value.len);
+    if (nc == NULL || vc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    return val_bool(ev, setenv(nc, vc, 1) == 0);
+  }
+  if (atom_is(head, "file.open")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.open"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || mv == NULL || pv->type->kind != UV_SEM_STRING || mv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.open requires strings"); return NULL;
+    }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    char *mc = eval_cstr(ev, mv->as.string_value.data, mv->as.string_value.len);
+    if (pc == NULL || mc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    FILE *fp = fopen(pc, mc);
+    return val_i64(ev, fp != NULL ? (int64_t)(intptr_t)fp : (int64_t)-1);
+  }
+  if (atom_is(head, "file.read")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.read"); return NULL; }
+    uv_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (fv == NULL || nv == NULL || fv->type->kind != UV_SEM_INT || nv->type->kind != UV_SEM_INT) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.read requires fd and count"); return NULL;
+    }
+    FILE *fp = (FILE *)(intptr_t)raw_signed(fv->as.integer, 64);
+    size_t want = (size_t)nv->as.integer;
+    if (fp == NULL || want == 0) return val_string(ev, "", 0);
+    char *buf = (char *)ev_alloc(ev, want, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    size_t got = fread(buf, 1, want, fp);
+    return val_string(ev, buf, got);
+  }
+  if (atom_is(head, "file.write")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.write"); return NULL; }
+    uv_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    if (fv == NULL || dv == NULL || fv->type->kind != UV_SEM_INT || dv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.write requires fd and string"); return NULL;
+    }
+    FILE *fp = (FILE *)(intptr_t)raw_signed(fv->as.integer, 64);
+    if (fp == NULL) return val_i64(ev, -1);
+    size_t wrote = fwrite(dv->as.string_value.data, 1, dv->as.string_value.len, fp);
+    return val_i64(ev, (int64_t)wrote);
+  }
+  if (atom_is(head, "file.flush") || atom_is(head, "file.close")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file flush/close"); return NULL; }
+    uv_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    if (fv == NULL || fv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid fd"); return NULL; }
+    FILE *fp = (FILE *)(intptr_t)raw_signed(fv->as.integer, 64);
+    if (fp == NULL) return val_i64(ev, -1);
+    int rc = atom_is(head, "file.flush") ? fflush(fp) : fclose(fp);
+    return val_i64(ev, rc == 0 ? 0 : -1);
+  }
+  if (atom_is(head, "file.seek")) {
+    if (len != 4) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.seek"); return NULL; }
+    uv_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    uv_eval_value *wv = frame_temp(ev, frame, items[3], items[3]);
+    if (fv == NULL || ov == NULL || wv == NULL) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.seek"); return NULL; }
+    FILE *fp = (FILE *)(intptr_t)raw_signed(fv->as.integer, 64);
+    if (fp == NULL) return val_i64(ev, -1);
+    if (fseek(fp, (long)raw_signed(ov->as.integer, 64), (int)wv->as.integer) != 0) return val_i64(ev, -1);
+    return val_i64(ev, (int64_t)ftell(fp));
+  }
+  if (atom_is(head, "file.read_all")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.read_all"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.read_all requires string"); return NULL; }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    FILE *fp = fopen(pc, "rb");
+    if (fp == NULL) return val_string(ev, "", 0);
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return val_string(ev, "", 0); }
+    long sz = ftell(fp);
+    if (sz < 0) { fclose(fp); return val_string(ev, "", 0); }
+    rewind(fp);
+    char *buf = (char *)ev_alloc(ev, sz > 0 ? (size_t)sz : 1u, 1);
+    if (buf == NULL) { fclose(fp); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    size_t got = sz > 0 ? fread(buf, 1, (size_t)sz, fp) : 0u;
+    fclose(fp);
+    return val_string(ev, buf, got);
+  }
+  if (atom_is(head, "file.write_all") || atom_is(head, "file.append_all")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file write_all"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || dv == NULL || pv->type->kind != UV_SEM_STRING || dv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file write_all requires strings"); return NULL;
+    }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    FILE *fp = fopen(pc, atom_is(head, "file.write_all") ? "wb" : "ab");
+    if (fp == NULL) return val_bool(ev, false);
+    size_t want = dv->as.string_value.len;
+    size_t wrote = want > 0 ? fwrite(dv->as.string_value.data, 1, want, fp) : 0u;
+    int cr = fclose(fp);
+    return val_bool(ev, wrote == want && cr == 0);
+  }
+  if (atom_is(head, "file.exists")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.exists"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.exists requires string"); return NULL; }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    FILE *fp = fopen(pc, "rb");
+    if (fp == NULL) return val_bool(ev, false);
+    fclose(fp);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "file.last_error")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.last_error"); return NULL; }
+    return val_i64(ev, (int64_t)errno);
+  }
+  if (atom_is(head, "file.mkdir") || atom_is(head, "file.rmdir")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file mkdir/rmdir"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file mkdir/rmdir requires string"); return NULL; }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    int rc = atom_is(head, "file.mkdir") ? mkdir(pc, 0755) : rmdir(pc);
+    return val_bool(ev, rc == 0);
+  }
+  if (atom_is(head, "file.remove")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.remove"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.remove requires string"); return NULL; }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    return val_bool(ev, remove(pc) == 0);
+  }
+  if (atom_is(head, "file.rename")) {
+    if (len != 3) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.rename"); return NULL; }
+    uv_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    uv_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (av == NULL || bv == NULL || av->type->kind != UV_SEM_STRING || bv->type->kind != UV_SEM_STRING) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.rename requires strings"); return NULL;
+    }
+    char *ac = eval_cstr(ev, av->as.string_value.data, av->as.string_value.len);
+    char *bc = eval_cstr(ev, bv->as.string_value.data, bv->as.string_value.len);
+    if (ac == NULL || bc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    return val_bool(ev, rename(ac, bc) == 0);
+  }
+  if (atom_is(head, "file.size")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid file.size"); return NULL; }
+    uv_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != UV_SEM_STRING) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "file.size requires string"); return NULL; }
+    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
+    if (pc == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    FILE *fp = fopen(pc, "rb");
+    if (fp == NULL) return val_i64(ev, -1);
+    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return val_i64(ev, -1); }
+    long sz = ftell(fp);
+    fclose(fp);
+    return val_i64(ev, sz < 0 ? -1 : (int64_t)sz);
+  }
+  if (atom_is(head, "stdin.read")) {
+    if (len != 2) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid stdin.read"); return NULL; }
+    uv_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != UV_SEM_INT) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "stdin.read requires u64"); return NULL; }
+    size_t want = (size_t)nv->as.integer;
+    if (want == 0) return val_string(ev, "", 0);
+    char *buf = (char *)ev_alloc(ev, want, 1);
+    if (buf == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    size_t got = fread(buf, 1, want, stdin);
+    return val_string(ev, buf, got);
+  }
+  if (atom_is(head, "stdin.read_line")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid stdin.read_line"); return NULL; }
+    size_t cap = 64u, n = 0u;
+    char *tmp = (char *)malloc(cap);
+    if (tmp == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    int ch;
+    while ((ch = fgetc(stdin)) != EOF) {
+      if (ch == '\n') break;
+      if (n + 1u >= cap) {
+        cap *= 2u;
+        char *nt = (char *)realloc(tmp, cap);
+        if (nt == NULL) { free(tmp); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+        tmp = nt;
+      }
+      tmp[n++] = (char)ch;
+    }
+    if (n > 0u && tmp[n - 1u] == '\r') n--;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { free(tmp); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0u) memcpy(buf, tmp, n);
+    free(tmp);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "stdin.read_all")) {
+    if (len != 1) { ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid stdin.read_all"); return NULL; }
+    size_t cap = 4096u, n = 0u;
+    char *tmp = (char *)malloc(cap);
+    if (tmp == NULL) { ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    for (;;) {
+      if (n == cap) {
+        cap *= 2u;
+        char *nt = (char *)realloc(tmp, cap);
+        if (nt == NULL) { free(tmp); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+        tmp = nt;
+      }
+      size_t got = fread(tmp + n, 1, cap - n, stdin);
+      n += got;
+      if (got == 0u) break;
+    }
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { free(tmp); ev_fail(ev, form, UV_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0u) memcpy(buf, tmp, n);
+    free(tmp);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "print")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid print");
+      return NULL;
+    }
+    if (items[1]->kind == UV_SEXPR_STRING) {
+      if (items[1]->as.string.len > 0)
+        fwrite(items[1]->as.string.data, 1, items[1]->as.string.len, stdout);
+      fflush(stdout);
+      return val_unit(ev);
+    }
+    uv_eval_value *v = frame_temp(ev, frame, items[1], items[1]);
+    if (v == NULL) return NULL;
+    if (v->type->kind == UV_SEM_STRING) {
+      if (v->as.string_value.len > 0)
+        fwrite(v->as.string_value.data, 1, v->as.string_value.len, stdout);
+    } else if (v->type->kind == UV_SEM_BOOL)
+      fputs(v->as.boolean ? "true" : "false", stdout);
+    else if (v->type->kind == UV_SEM_INT) {
+      if (v->type->is_signed)
+        printf("%lld", (long long)raw_signed(v->as.integer, v->type->bits));
+      else printf("%llu", (unsigned long long)v->as.integer);
+    } else if (v->type->kind == UV_SEM_FLOAT) printf("%g", v->as.floating);
+    fflush(stdout);
+    return val_unit(ev);
+  }
+  if (atom_is(head, "eprint")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid eprint");
+      return NULL;
+    }
+    if (items[1]->kind == UV_SEXPR_STRING) {
+      if (items[1]->as.string.len > 0)
+        fwrite(items[1]->as.string.data, 1, items[1]->as.string.len, stderr);
+      fflush(stderr);
+      return val_unit(ev);
+    }
+    uv_eval_value *v = frame_temp(ev, frame, items[1], items[1]);
+    if (v == NULL) return NULL;
+    if (v->type->kind == UV_SEM_STRING) {
+      if (v->as.string_value.len > 0)
+        fwrite(v->as.string_value.data, 1, v->as.string_value.len, stderr);
+    } else if (v->type->kind == UV_SEM_BOOL)
+      fputs(v->as.boolean ? "true" : "false", stderr);
+    else if (v->type->kind == UV_SEM_INT) {
+      if (v->type->is_signed)
+        fprintf(stderr, "%lld", (long long)raw_signed(v->as.integer, v->type->bits));
+      else fprintf(stderr, "%llu", (unsigned long long)v->as.integer);
+    } else if (v->type->kind == UV_SEM_FLOAT) fprintf(stderr, "%g", v->as.floating);
+    fflush(stderr);
+    return val_unit(ev);
+  }
+  if (atom_is(head, "check.cond")) {
+    if (len != 2) {
+      ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid check.cond");
+      return NULL;
+    }
+    uv_eval_value *cond = frame_temp(ev, frame, items[1], items[1]);
+    if (cond == NULL) {
+      return NULL;
+    }
+    if (!cond->as.boolean) {
+      ev_fail(ev, form, UV_DIAG_E_CONTROL_FLOW, "contract check failed");
+      return NULL;
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "call.extern") || atom_is(head, "call.fnptr") ||
+      atom_is(head, "ffi.make") || atom_is(head, "ffi.get") ||
+      atom_is(head, "export.fnptr") || atom_is(head, "lib.open") ||
+      atom_is(head, "lib.symbol") || atom_is(head, "lib.close") ||
+      atom_is(head, "extern.global.get") ||
+      atom_is(head, "extern.global.set")) {
+    return eval_ffi_op(ev, frame, form);
+  }
+  ev_fail(ev, form, UV_DIAG_UNSUPPORTED, "unsupported instruction in eval");
+  return NULL;
+}
+
+static bool exec_instruction(uv_eval_ctx *ev, uv_eval_frame *frame,
+                             const uv_sexpr *form) {
+  if (!is_list(form) || form->as.list.len == 0) {
+    return ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid instruction");
+  }
+  if (is_form(form, "let")) {
+    if (form->as.list.len != 3) {
+      return ev_fail(ev, form, UV_DIAG_TYPE_INVALID, "invalid let");
+    }
+    uv_eval_value *v = eval_op(ev, frame, form->as.list.items[2]);
+    if (v == NULL) {
+      return false;
+    }
+    return frame_set_temp(ev, frame, form->as.list.items[1], v);
+  }
+  (void)eval_op(ev, frame, form);
+  return !ev->failed;
+}
+
+static bool eval_function(uv_eval_ctx *ev, const char *name, size_t name_len,
+                          uv_eval_value **args, size_t arg_count,
+                          uv_eval_value **out) {
+  *out = NULL;
+  if (ev->depth >= UV_EVAL_MAX_DEPTH) {
+    return ev_fail(ev, NULL, UV_DIAG_E_CONTROL_FLOW, "call depth limit exceeded");
+  }
+  const uv_sexpr *decl = find_function_decl(ev->chk, name, name_len);
+  if (decl == NULL) {
+    return ev_fail(ev, NULL, UV_DIAG_UNKNOWN_NAME, "unknown eval function");
+  }
+  uv_fn_ctx *fc = ev->chk->checked_functions;
+  while (fc != NULL && fc->fn != decl) {
+    fc = fc->next_checked;
+  }
+  if (fc == NULL || fc->blocks == NULL) {
+    return ev_fail(ev, decl, UV_DIAG_UNSUPPORTED,
+                   "function has no Core body for evaluation");
+  }
+  ev->depth += 1;
+
+  uv_eval_frame frame;
+  memset(&frame, 0, sizeof(frame));
+  frame.eval = ev;
+  frame.fc = fc;
+  size_t local_count = 0;
+  for (const uv_local_binding *l = fc->locals; l != NULL; l = l->next) {
+    local_count += 1;
+  }
+  frame.local_count = local_count;
+  frame.local_values = (uv_eval_value **)ev_alloc(
+      ev, local_count * sizeof(uv_eval_value *), _Alignof(uv_eval_value *));
+  frame.locals = (uv_eval_local *)ev_alloc(
+      ev, local_count * sizeof(uv_eval_local), _Alignof(uv_eval_local));
+  if (frame.locals != NULL) {
+    memset(frame.locals, 0, local_count * sizeof(uv_eval_local));
+  }
+  if (local_count > 0 &&
+      (frame.local_values == NULL || frame.locals == NULL)) {
+    ev->depth -= 1;
+    return false;
+  }
+  if (frame.local_values != NULL) {
+    memset(frame.local_values, 0, local_count * sizeof(uv_eval_value *));
+  }
+  size_t li = 0;
+  for (const uv_local_binding *l = fc->locals; l != NULL; l = l->next) {
+    frame.locals[li].name = l->name;
+    frame.locals[li].index = li;
+    li += 1;
+  }
+
+  size_t temp_count = 0;
+  for (const uv_temp_binding *t = fc->temps; t != NULL; t = t->next) {
+    temp_count += 1;
+  }
+  frame.temp_count = temp_count;
+  frame.temps = (uv_eval_temp *)ev_alloc(
+      ev, temp_count * sizeof(uv_eval_temp), _Alignof(uv_eval_temp));
+  if (temp_count > 0 && frame.temps == NULL) {
+    ev->depth -= 1;
+    return false;
+  }
+  if (frame.temps != NULL) {
+    memset(frame.temps, 0, temp_count * sizeof(uv_eval_temp));
+  }
+  size_t ti = 0;
+  for (const uv_temp_binding *t = fc->temps; t != NULL; t = t->next) {
+    frame.temps[ti].name = t->name;
+    frame.temps[ti].value = NULL;
+    ti += 1;
+  }
+
+  const uv_sexpr *params = find_fn_field(fc->fn, "params");
+  if (params == NULL || params->as.list.len - 1u != arg_count) {
+    ev->depth -= 1;
+    return ev_fail(ev, decl, UV_DIAG_TYPE_MISMATCH,
+                   "evaluation argument count mismatch");
+  }
+  for (size_t i = 0; i < arg_count; ++i) {
+    const uv_sexpr *name_atom = params->as.list.items[i + 1]->as.list.items[0];
+    int slot = -1;
+    for (size_t j = 0; j < frame.local_count; ++j) {
+      if (atoms_equal(frame.locals[j].name, name_atom)) {
+        slot = (int)frame.locals[j].index;
+        break;
+      }
+    }
+    if (slot < 0) {
+      ev->depth -= 1;
+      return ev_fail(ev, name_atom, UV_DIAG_UNKNOWN_NAME,
+                     "parameter local missing in frame");
+    }
+    frame.local_values[slot] = args[i];
+  }
+
+  size_t block = 0;
+  for (;;) {
+    const uv_sexpr *block_form = fc->blocks[block].form;
+    const size_t blen = block_form->as.list.len;
+    for (size_t j = 2; j + 1 < blen; ++j) {
+      ev->steps += 1;
+      if (ev->steps > UV_EVAL_MAX_STEPS) {
+        ev->depth -= 1;
+        return ev_fail(ev, block_form, UV_DIAG_E_CONTROL_FLOW,
+                       "execution step limit exceeded");
+      }
+      if (!exec_instruction(ev, &frame, block_form->as.list.items[j])) {
+        ev->depth -= 1;
+        return false;
+      }
+    }
+    const uv_sexpr *term = block_form->as.list.items[blen - 1];
+    const uv_sexpr **t = (const uv_sexpr **)term->as.list.items;
+    if (is_form(term, "return")) {
+      if (term->as.list.len == 2) {
+        *out = frame_temp(ev, &frame, t[1], t[1]);
+      } else {
+        *out = val_unit(ev);
+      }
+      ev->depth -= 1;
+      return *out != NULL && !ev->failed;
+    }
+    if (is_form(term, "br")) {
+      size_t target = 0;
+      if (!find_block_index(fc, t[1], &target)) {
+        ev->depth -= 1;
+        return ev_fail(ev, term, UV_DIAG_E_CONTROL_FLOW,
+                       "unknown branch target");
+      }
+      block = target;
+      continue;
+    }
+    if (is_form(term, "switch")) {
+      uv_eval_value *scrutinee = frame_temp(ev, &frame, t[1], t[1]);
+      if (scrutinee == NULL) {
+        ev->depth -= 1;
+        return false;
+      }
+      const uv_sexpr *default_label = NULL;
+      const uv_sexpr *chosen = NULL;
+      for (size_t i = 2; i < term->as.list.len; ++i) {
+        const uv_sexpr *branch = t[i];
+        const uv_sexpr **b = (const uv_sexpr **)branch->as.list.items;
+        if (atom_is(b[0], "case")) {
+          if (switch_case_matches(scrutinee, b[1])) {
+            chosen = b[2];
+            break;
+          }
+        } else if (atom_is(b[0], "default")) {
+          default_label = b[1];
+        }
+      }
+      if (chosen == NULL) {
+        chosen = default_label;
+      }
+      size_t target = 0;
+      if (chosen == NULL || !find_block_index(fc, chosen, &target)) {
+        ev->depth -= 1;
+        return ev_fail(ev, term, UV_DIAG_E_CONTROL_FLOW,
+                       "switch has no matching target");
+      }
+      block = target;
+      continue;
+    }
+    if (is_form(term, "abort")) {
+      ev->aborted = true;
+      ev->depth -= 1;
+      return ev_fail(ev, term, UV_DIAG_E_CONTROL_FLOW, "program aborted");
+    }
+    ev->depth -= 1;
+    return ev_fail(ev, term, UV_DIAG_E_CONTROL_FLOW, "unknown terminator");
+  }
+}
+
+uv_status uv_core_eval_args(const uv_checked_program *program,
+                            const char *function_name,
+                            size_t function_name_len,
+                            const uv_eval_arg *args, size_t arg_count,
+                            uv_arena *runtime_arena, uv_eval_value **out,
+                            uv_diag_list *diags) {
+  if (out != NULL) {
+    *out = NULL;
+  }
+  if (program == NULL || program->checker == NULL || function_name == NULL ||
+      runtime_arena == NULL || out == NULL) {
+    return UV_ERR_INVALID_ARGUMENT;
+  }
+  uv_eval_ctx ev;
+  memset(&ev, 0, sizeof(ev));
+  ev.chk = program->checker;
+  ev.arena = runtime_arena;
+  ev.diags = diags;
+
+  const uv_sexpr *decl = find_function_decl(ev.chk, function_name,
+                                            function_name_len);
+  if (decl == NULL) {
+    ev_fail(&ev, NULL, UV_DIAG_UNKNOWN_NAME, "unknown eval function");
+    return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+  }
+  const uv_sexpr *params = find_fn_field(decl, "params");
+  if (params == NULL || params->as.list.len - 1u != arg_count) {
+    ev_fail(&ev, decl, UV_DIAG_TYPE_MISMATCH,
+            "evaluation argument count mismatch");
+    return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+  }
+  uv_eval_value **values = NULL;
+  if (arg_count > 0) {
+    values = (uv_eval_value **)ev_alloc(
+        &ev, arg_count * sizeof(uv_eval_value *),
+        _Alignof(uv_eval_value *));
+    if (values == NULL) {
+      return UV_ERR_OOM;
+    }
+    for (size_t i = 0; i < arg_count; ++i) {
+      uv_sem_type *ptype = NULL;
+      if (!eval_resolve_type(
+              &ev, params->as.list.items[i + 1]->as.list.items[1], &ptype)) {
+        return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      }
+      if (ptype->kind == UV_SEM_BOOL && args[i].is_bool) {
+        values[i] = val_bool(&ev, args[i].boolean);
+      } else if (ptype->kind == UV_SEM_INT && !args[i].is_bool &&
+                 ptype->bits <= 64) {
+        values[i] = val_int(&ev, ptype, args[i].integer);
+      } else {
+        ev_fail(&ev, decl, UV_DIAG_TYPE_MISMATCH,
+                "unsupported or mismatched evaluation argument");
+        return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      }
+      if (values[i] == NULL) {
+        return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      }
+    }
+  }
+  uv_eval_value *result = NULL;
+  if (!eval_function(&ev, function_name, function_name_len, values,
+                     arg_count, &result)) {
+    return ev.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+  }
+  *out = result;
+  return UV_OK;
+}
+
+uv_status uv_core_eval(const uv_checked_program *program,
+                       const char *function_name, size_t function_name_len,
+                       uv_arena *runtime_arena, uv_eval_value **out,
+                       uv_diag_list *diags) {
+  return uv_core_eval_args(program, function_name, function_name_len, NULL, 0,
+                           runtime_arena, out, diags);
+}
+
+bool uv_eval_value_is_unit(const uv_eval_value *value) {
+  return value != NULL && value->type != NULL &&
+         value->type->kind == UV_SEM_UNIT;
+}
+
+bool uv_eval_value_as_bool(const uv_eval_value *value, bool *out) {
+  if (value == NULL || out == NULL || value->type == NULL ||
+      value->type->kind != UV_SEM_BOOL) {
+    return false;
+  }
+  *out = value->as.boolean;
+  return true;
+}
+
+bool uv_eval_value_as_i64(const uv_eval_value *value, int64_t *out) {
+  if (value == NULL || out == NULL || value->type == NULL ||
+      value->type->kind != UV_SEM_INT || !value->type->is_signed ||
+      value->type->bits > 64) {
+    return false;
+  }
+  *out = raw_signed(value->as.integer, value->type->bits);
+  return true;
+}
+
+bool uv_eval_value_as_u64(const uv_eval_value *value, uint64_t *out) {
+  if (value == NULL || out == NULL || value->type == NULL ||
+      value->type->kind != UV_SEM_INT || value->type->is_signed ||
+      value->type->bits > 64) {
+    return false;
+  }
+  *out = value->as.integer & int_mask(value->type->bits);
+  return true;
+}

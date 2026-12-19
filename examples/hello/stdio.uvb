@@ -1,0 +1,12 @@
+(uvb 1
+  (id example.stdio)
+  (target "x86_64-unknown-linux-gnu")
+  (c-abi sysv-amd64-v1)
+  (library (runtime-name "libc.so.6"))
+  (functions
+    (fn putchar
+      (symbol "putchar")
+      (params (c c-int))
+      (ret c-int)
+      (effects io)
+      (unwind none))))

@@ -1,0 +1,301 @@
+CC ?= cc
+AR ?= ar
+
+CSTD ?= c23
+CFLAGS ?= -O2 -g
+CPPFLAGS += -Iinclude
+WARNINGS := -std=$(CSTD) -Wall -Wextra -Wpedantic -Werror -Wconversion \
+            -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla \
+            -Wpointer-arith
+
+SANITIZE ?= 0
+ifeq ($(SANITIZE),1)
+BUILD_DIR := build-san
+SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
+else
+BUILD_DIR := build
+SAN_FLAGS :=
+endif
+
+ALL_CFLAGS := $(WARNINGS) $(CFLAGS) $(SAN_FLAGS)
+LDFLAGS += $(SAN_FLAGS)
+ifeq ($(shell uname -s),Linux)
+LDLIBS += -ldl -lz -lm
+endif
+
+LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
+           src/util/buf.c src/diag/diag.c \
+           src/text/sexpr.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
+           src/validate/check.c src/validate/validate.c \
+           src/ffi/ffi.c src/ffi/uvd.c \
+           src/eval/eval.c src/backend/llvm.c
+APP_SRC := src/main.c
+TEST_SRC := tests/runner.c
+
+LIB_OBJ := $(patsubst src/%.c,$(BUILD_DIR)/obj/%.o,$(LIB_SRC))
+APP_OBJ := $(patsubst src/%.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
+TEST_OBJ := $(patsubst tests/%.c,$(BUILD_DIR)/testobj/%.o,$(TEST_SRC))
+
+LIB := $(BUILD_DIR)/libanlangc.a
+JSON_LIB := $(BUILD_DIR)/libuvjson.a
+JSON_OBJ := $(BUILD_DIR)/jsonobj/yyjson.o $(BUILD_DIR)/jsonobj/uv_json_runtime.o \
+            $(BUILD_DIR)/jsonobj/uv_regex_runtime.o $(BUILD_DIR)/jsonobj/uv_zlib_runtime.o \
+            $(BUILD_DIR)/jsonobj/uv_crypto_runtime.o $(BUILD_DIR)/jsonobj/uv_backends.o \
+            $(BUILD_DIR)/jsonobj/mt_md.o $(BUILD_DIR)/jsonobj/mt_sha256.o \
+            $(BUILD_DIR)/jsonobj/mt_sha1.o $(BUILD_DIR)/jsonobj/mt_sha512.o \
+            $(BUILD_DIR)/jsonobj/mt_md5.o $(BUILD_DIR)/jsonobj/mt_md2.o \
+            $(BUILD_DIR)/jsonobj/mt_md4.o $(BUILD_DIR)/jsonobj/mt_ripemd160.o \
+            $(BUILD_DIR)/jsonobj/mt_platform_util.o $(BUILD_DIR)/jsonobj/mt_entropy.o \
+            $(BUILD_DIR)/jsonobj/mt_entropy_poll.o $(BUILD_DIR)/jsonobj/mt_timing.o $(BUILD_DIR)/jsonobj/mt_pkcs5.o \
+            $(BUILD_DIR)/jsonobj/uv_net_runtime.o $(BUILD_DIR)/jsonobj/uv_async_runtime.o \
+            $(BUILD_DIR)/jsonobj/uv_coro_runtime.o $(BUILD_DIR)/jsonobj/uv_fs_runtime.o $(BUILD_DIR)/jsonobj/uv_tls_runtime.o \
+            $(BUILD_DIR)/jsonobj/uv_time_runtime.o
+TARGET := $(BUILD_DIR)/anlangc
+TEST_BIN := $(BUILD_DIR)/anlangc-tests
+TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
+TEST_DEFS := -DUV_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
+
+.PHONY: all test sanitize clean
+
+all: $(TARGET)
+
+$(BUILD_DIR):
+	@mkdir -p $(BUILD_DIR)
+
+$(LIB): $(LIB_OBJ) | $(BUILD_DIR)
+	$(AR) rcs $@ $(LIB_OBJ)
+
+$(JSON_LIB): $(JSON_OBJ) | $(BUILD_DIR)
+	$(AR) rcs $@ $(JSON_OBJ)
+
+$(BUILD_DIR)/jsonobj/yyjson.o: third_party/yyjson/yyjson.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Ithird_party/yyjson -w -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_json_runtime.o: runtime/uv_json_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Ithird_party/yyjson -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_regex_runtime.o: runtime/uv_regex_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_zlib_runtime.o: runtime/uv_zlib_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_crypto_runtime.o: runtime/uv_crypto_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Ithird_party/mbedtls/include -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_backends.o: runtime/uv_backends.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_net_runtime.o: runtime/uv_net_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_async_runtime.o: runtime/uv_async_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_coro_runtime.o: runtime/uv_coro_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_fs_runtime.o: runtime/uv_fs_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_tls_runtime.o: runtime/uv_tls_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/uv_time_runtime.o: runtime/uv_time_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Ithird_party/mbedtls/include -w -c $< -o $@
+
+$(TARGET): $(APP_OBJ) $(LIB) $(JSON_LIB) | $(BUILD_DIR)
+	$(CC) $(LDFLAGS) -o $@ $(APP_OBJ) $(LIB) $(JSON_LIB) $(LDLIBS)
+
+$(TEST_BIN): $(TEST_OBJ) $(LIB) $(JSON_LIB) | $(BUILD_DIR)
+	$(CC) $(LDFLAGS) -o $@ $(TEST_OBJ) $(LIB) $(JSON_LIB) $(LDLIBS)
+
+$(BUILD_DIR)/obj/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(ALL_CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD_DIR)/testobj/%.o: tests/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(TEST_DEFS) $(ALL_CFLAGS) -MMD -MP -c $< -o $@
+
+$(TEST_FFI_LIB): tests/ffi/testlib.c | $(BUILD_DIR)
+	$(CC) -std=$(CSTD) -shared -fPIC -o $@ $<
+
+test: $(TEST_BIN) $(TEST_FFI_LIB)
+	@./$(TEST_BIN)
+
+sanitize:
+	@$(MAKE) SANITIZE=1 test
+
+clean:
+	@rm -rf build build-san
+
+-include $(LIB_OBJ:.o=.d) $(APP_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
+
+bench: all
+	python3 tests/bench/run_bench.py
+
+bench-update: all
+	python3 tests/bench/run_bench.py --update
+
+mcp-test: all
+	python3 tests/mcp_smoke.py
+
+mem-test: all
+	python3 tests/mem_smoke.py
+
+io-test: all
+	python3 tests/io_smoke.py
+
+backend-test: all
+	python3 tests/backend_smoke.py
+
+consistency-test: all
+	python3 tests/consistency.py
+
+sync-test:
+	python3 scripts/check_sync.py
+
+uvi-test: all
+	python3 tests/uvi_smoke.py
+
+fuzz-test: all
+	python3 tests/fuzz_smoke.py
+
+visibility-test: all
+	python3 tests/visibility_smoke.py
+
+diag-test: all
+	python3 tests/diag_smoke.py
+
+vec-test: all
+	python3 tests/vec_smoke.py
+
+strbuf-test: all
+	python3 tests/strbuf_smoke.py
+
+set-test: all
+	python3 tests/set_smoke.py
+
+map-test: all
+	python3 tests/map_smoke.py
+
+for-test: all
+	python3 tests/for_smoke.py
+
+safety-test: all
+	python3 tests/safety_smoke.py
+
+deps-test: all
+	python3 tests/deps_smoke.py
+
+property-test: all
+	python3 tests/property_smoke.py
+	python3 tests/property_collections.py
+
+random-test: all
+	python3 tests/random_smoke.py
+
+json-test: all
+	python3 tests/json_smoke.py
+	python3 tests/json_corpus.py
+
+time-test: all
+	python3 tests/time_smoke.py
+
+codec-test: all
+	python3 tests/codec_smoke.py
+
+process-test: all
+	python3 tests/process_smoke.py
+
+fs-result-test: all
+	python3 tests/fs_result_smoke.py
+
+utf8-test: all
+	python3 tests/utf8_smoke.py
+
+bench-json: all
+	python3 tests/bench/bench_json.py
+
+json-query-test: all
+	python3 tests/json_query_smoke.py
+
+regex-test: all
+	python3 tests/regex_smoke.py
+
+zlib-test: all
+	python3 tests/zlib_smoke.py
+
+crypto-test: all
+	python3 tests/crypto_smoke.py
+
+backends-test: all
+	python3 tests/backends_smoke.py
+
+net-test: all
+	python3 tests/net_smoke.py
+
+async-test: all
+	python3 tests/async_smoke.py
+
+coro-test: all
+	python3 tests/coro_smoke.py
+
+coro-yield-test: all
+	python3 tests/coro_yield_smoke.py
+
+fs-list-test: all
+	python3 tests/fs_list_smoke.py
+
+fs-stat-test: all
+	python3 tests/fs_stat_smoke.py
+
+net-resolve-test: all
+	python3 tests/net_resolve_smoke.py
+
+provider-test: all
+	python3 tests/provider_conformance.py
+
+hash-test: all
+	python3 tests/hash_collections_smoke.py
+
+async-timer-test: all
+	python3 tests/async_timer_smoke.py
+
+fs-walk-test: all
+	python3 tests/fs_walk_smoke.py
+
+aead-test: all
+	python3 tests/aead_smoke.py
+
+net-udp-test: all
+	python3 tests/net_udp_smoke.py
+
+net-udp-server-test: all
+	python3 tests/net_udp_server_smoke.py
+
+math-f64-test: all
+	python3 tests/math_f64_smoke.py
+
+tls-test: all
+	python3 tests/tls_smoke.py
+
+tls-server-test: all
+	python3 tests/tls_server_smoke.py

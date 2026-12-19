@@ -1,0 +1,102 @@
+(anl 1
+  (module bench.all)
+  (import "../../lib/std/array.anl" (only sum_u32 copy_u32 fill_u32))
+  (import "../../lib/std/string.anl" (only index_of split_into join_parts replace_all length))
+  (import "../../lib/std/math.anl" (only gcd_u32))
+
+  (fn fib (params (n u32)) (ret u64) (effects)
+    (return (if (lt n (const u32 2))
+      (cast wrap u64 n)
+      (add (call fib (sub n (const u32 1)))
+           (call fib (sub n (const u32 2)))))))
+
+  (fn str_once (params) (ret u64) (effects)
+    (let parts (array string "" "" "" ""))
+    (let n (with-slice-mut parts 0 4 ps
+      (call split_into "alpha,beta,gamma" "," ps (const u64 4))))
+    (let joined (with-slice parts 0 3 pj (call join_parts pj "-")))
+    (let replaced (call replace_all joined "-" ":"))
+    (let len (call length replaced))
+    (drop parts)
+    (return len))
+
+  (fn arr_once (params) (ret u64) (effects)
+    (let src (array u32 (const u32 1) (const u32 2) (const u32 3) (const u32 4)))
+    (let dst (array u32 (const u32 0) (const u32 0) (const u32 0) (const u32 0)))
+    (let u1 (with-slice-mut dst 0 4 ds
+      (do
+        (with-slice src 0 4 ss (do (call copy_u32 ds ss (const u64 4)) (const unit)))
+        (const unit))))
+    (let total1 (with-slice dst 0 4 ds2 (call sum_u32 ds2)))
+    (let u2 (with-slice-mut dst 0 4 ds3
+      (do (call fill_u32 ds3 (const u64 4) (const u32 5)) (const unit))))
+    (let total2 (with-slice dst 0 4 ds4 (call sum_u32 ds4)))
+    (drop src)
+    (drop dst)
+    (return (add total1 total2)))
+
+  (fn main (params) (ret u32) (effects io)
+    ;; loop sum
+    (let i1 (const u64 0))
+    (let n1 (const u64 20000000))
+    (let s1 (const u64 0))
+    (while (lt i1 n1) (do
+      (set s1 (add s1 i1))
+      (set i1 (add i1 (const u64 1)))))
+    (println s1)
+
+    ;; array sum through std.array
+    (let arr (array u32
+      (const u32 1) (const u32 2) (const u32 3) (const u32 4)
+      (const u32 5) (const u32 6) (const u32 7) (const u32 8)))
+    (let s2 (with-slice arr 0 8 sl
+      (do
+        (let i2 (const u64 0))
+        (let n2 (const u64 200000))
+        (let a2 (const u64 0))
+        (while (lt i2 n2) (do
+          (set a2 (add a2 (call sum_u32 sl)))
+          (set i2 (add i2 (const u64 1)))))
+        a2)))
+    (drop arr)
+    (println s2)
+
+    ;; string search through std.string
+    (let text "the quick brown fox jumps over the lazy dog")
+    (let i3 (const u64 0))
+    (let n3 (const u64 200000))
+    (let s3 (const u64 0))
+    (while (lt i3 n3) (do
+      (set s3 (add s3 (call index_of text "lazy")))
+      (set i3 (add i3 (const u64 1)))))
+    (println s3)
+
+    ;; gcd through std.math
+    (let i4 (const u32 0))
+    (let n4 (const u32 300000))
+    (let s4 (const u32 0))
+    (while (lt i4 n4) (do
+      (set s4 (add s4 (call gcd_u32 (add (const u32 143) i4) (const u32 750))))
+      (set i4 (add i4 (const u32 1)))))
+    (println s4)
+
+    ;; recursion
+    (println (call fib (const u32 28)))
+    ;; string split/join/replace pipeline
+    (let i5 (const u64 0))
+    (let n5 (const u64 10000))
+    (let s5 (const u64 0))
+    (while (lt i5 n5) (do
+      (set s5 (add s5 (call str_once)))
+      (set i5 (add i5 (const u64 1)))))
+    (println s5)
+
+    ;; mutable array copy/fill pipeline
+    (let i6 (const u64 0))
+    (let n6 (const u64 10000))
+    (let s6 (const u64 0))
+    (while (lt i6 n6) (do
+      (set s6 (add s6 (call arr_once)))
+      (set i6 (add i6 (const u64 1)))))
+    (println s6)
+    (return (const u32 0))))

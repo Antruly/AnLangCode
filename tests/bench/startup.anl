@@ -1,0 +1,4 @@
+(anl 1
+  (module bench.startup)
+  (fn main (params) (ret u32) (effects)
+    (return (const u32 0))))

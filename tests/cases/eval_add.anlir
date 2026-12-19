@@ -1,0 +1,21 @@
+(anlir 1
+  (module example.eval)
+  (functions
+    (fn main
+      (params)
+      (ret u32)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (const u32 2))
+          (let %1 (const u32 3))
+          (let %2 (arith checked add u32 %0 %1))
+          (let %3 (result.is-ok %2))
+          (switch %3 (case true @ok) (case false @bad)))
+        (block @ok
+          (let %4 (result.take-ok %2))
+          (return %4))
+        (block @bad
+          (result.take-err %2)
+          (let %5 (const u32 0))
+          (return %5))))))

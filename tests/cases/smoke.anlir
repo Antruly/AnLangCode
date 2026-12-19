@@ -1,0 +1,21 @@
+(anlir 1
+  (module example.smoke)
+  (types
+    (type struct pair
+      (field left u32)
+      (field right u32)))
+  (functions
+    (fn main
+      (params (p (own pair)))
+      (ret unit)
+      (effects)
+      (locals (q (own pair)))
+      (blocks
+        (block @entry
+          (let %0 (move $p))
+          (store $q %0)
+          (let %1 (borrow.shared !a frame (field (deref $q) left)))
+          (let %2 (copy (deref %1)))
+          (loan.end !a)
+          (drop $q)
+          (return))))))

@@ -1,0 +1,5057 @@
+#include "anlangc/check.h"
+#include "anlangc/checked.h"
+
+#include "semantic.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+
+static bool is_list(const uv_sexpr *expr) {
+  return expr != NULL && expr->kind == UV_SEXPR_LIST;
+}
+
+static bool is_atom(const uv_sexpr *expr) {
+  return expr != NULL && expr->kind == UV_SEXPR_ATOM;
+}
+
+static bool is_string(const uv_sexpr *expr) {
+  return expr != NULL && expr->kind == UV_SEXPR_STRING;
+}
+
+static bool atom_is(const uv_sexpr *expr, const char *text) {
+  if (!is_atom(expr)) {
+    return false;
+  }
+  const size_t length = strlen(text);
+  return expr->as.atom.len == length &&
+         memcmp(expr->as.atom.data, text, length) == 0;
+}
+
+static bool atoms_equal(const uv_sexpr *a, const uv_sexpr *b) {
+  return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
+         memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
+}
+
+static bool is_form(const uv_sexpr *expr, const char *name) {
+  return is_list(expr) && expr->as.list.len > 0 &&
+         atom_is(expr->as.list.items[0], name);
+}
+
+static bool is_lower(unsigned char c) {
+  return c >= 'a' && c <= 'z';
+}
+
+static bool is_digit(unsigned char c) {
+  return c >= '0' && c <= '9';
+}
+
+static bool is_ident_n(const char *text, size_t length) {
+  if (length == 0 || !is_lower((unsigned char)text[0])) {
+    return false;
+  }
+  for (size_t i = 1; i < length; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (!is_lower(c) && !is_digit(c) && c != '_') {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool is_ident_atom(const uv_sexpr *expr) {
+  return is_atom(expr) && is_ident_n(expr->as.atom.data, expr->as.atom.len);
+}
+
+static bool is_qname_atom(const uv_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) {
+    return false;
+  }
+  const char *text = expr->as.atom.data;
+  const size_t len = expr->as.atom.len;
+  size_t start = 0;
+  for (size_t i = 0; i <= len; ++i) {
+    if (i == len || text[i] == '.') {
+      if (!is_ident_n(text + start, i - start)) {
+        return false;
+      }
+      start = i + 1;
+    }
+  }
+  return true;
+}
+
+static bool is_sigil_ident(const uv_sexpr *expr, char sigil) {
+  return is_atom(expr) && expr->as.atom.len >= 2 &&
+         expr->as.atom.data[0] == sigil &&
+         is_ident_n(expr->as.atom.data + 1, expr->as.atom.len - 1);
+}
+
+static bool is_temp_atom(const uv_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len < 2 ||
+      expr->as.atom.data[0] != '%') {
+    return false;
+  }
+  for (size_t i = 1; i < expr->as.atom.len; ++i) {
+    if (!is_digit((unsigned char)expr->as.atom.data[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool parse_unsigned_atom(const uv_sexpr *expr, size_t *out) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) {
+    return false;
+  }
+  size_t value = 0;
+  for (size_t i = 0; i < expr->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)expr->as.atom.data[i];
+    if (!is_digit(c)) {
+      return false;
+    }
+    size_t multiplied = 0;
+    size_t next = 0;
+    if (!uv_size_mul(value, 10, &multiplied) ||
+        !uv_size_add(multiplied, (size_t)(c - '0'), &next)) {
+      return false;
+    }
+    value = next;
+  }
+  *out = value;
+  return true;
+}
+
+static bool chk_fail(uv_type_checker *chk, const uv_sexpr *at,
+                     uv_diag_code code, const char *rule,
+                     const char *message) {
+  if (!chk->failed && chk->diags != NULL) {
+    uv_diag diag = {.code = code,
+                    .rule = rule,
+                    .node = (size_t)-1,
+                    .span = at->span,
+                    .message = message};
+    if (!uv_diag_list_push(chk->diags, diag)) {
+      chk->oom = true;
+    }
+  }
+  chk->failed = true;
+  return false;
+}
+
+static void chk_oom(uv_type_checker *chk) {
+  chk->failed = true;
+  chk->oom = true;
+}
+
+static void *chk_alloc(uv_type_checker *chk, size_t count, size_t size,
+                       size_t alignment) {
+  size_t bytes = 0;
+  if (!uv_size_mul(count, size, &bytes)) {
+    chk_oom(chk);
+    return NULL;
+  }
+  if (bytes == 0) {
+    bytes = 1;
+  }
+  void *memory = uv_arena_alloc(chk->arena, bytes, alignment);
+  if (memory == NULL) {
+    chk_oom(chk);
+    return NULL;
+  }
+  return memory;
+}
+
+static uv_sem_type *type_new(uv_type_checker *chk, uv_sem_kind kind) {
+  uv_sem_type *type =
+      (uv_sem_type *)uv_arena_alloc(chk->arena, sizeof(uv_sem_type),
+                                    _Alignof(uv_sem_type));
+  if (type == NULL) {
+    chk_oom(chk);
+    return NULL;
+  }
+  memset(type, 0, sizeof(*type));
+  type->kind = kind;
+  return type;
+}
+
+static uv_sem_type *type_basic(uv_type_checker *chk, uv_sem_kind kind,
+                               unsigned bits, bool is_signed) {
+  uv_sem_type *type = type_new(chk, kind);
+  if (type != NULL) {
+    type->bits = bits;
+    type->is_signed = is_signed;
+  }
+  return type;
+}
+
+static uv_sem_type *type_wrapped(uv_type_checker *chk, uv_sem_kind kind,
+                                 uv_sem_type *inner) {
+  uv_sem_type *type = type_new(chk, kind);
+  if (type != NULL) {
+    type->inner = inner;
+  }
+  return type;
+}
+
+static uv_sem_type *type_array(uv_type_checker *chk, uv_sem_type *element,
+                               size_t length) {
+  uv_sem_type *type = type_new(chk, UV_SEM_ARRAY);
+  if (type != NULL) {
+    type->element = element;
+    type->length = length;
+  }
+  return type;
+}
+
+static uv_sem_type *type_region_ref(uv_type_checker *chk, uv_sem_kind kind,
+                                    const uv_sexpr *region,
+                                    uv_sem_type *inner) {
+  uv_sem_type *type = type_new(chk, kind);
+  if (type != NULL) {
+    type->region = region;
+    type->inner = inner;
+  }
+  return type;
+}
+
+static uv_sem_type *type_named(uv_type_checker *chk, uv_named_type *named) {
+  uv_sem_type *type = type_new(chk, UV_SEM_NAMED);
+  if (type != NULL) {
+    type->named = named;
+  }
+  return type;
+}
+
+static uv_sem_type *type_library(uv_type_checker *chk, const uv_sexpr *region,
+                                 const char *name, size_t name_len) {
+  uv_sem_type *type = type_new(chk, UV_SEM_LIBRARY);
+  if (type != NULL) {
+    type->region = region;
+    type->library_name = name;
+    type->library_name_len = name_len;
+  }
+  return type;
+}
+
+static uv_sem_type *type_extern_fn(uv_type_checker *chk,
+                                   const uv_sexpr *region,
+                                   const uv_ffi_function *ffi_fn) {
+  uv_sem_type *type = type_new(chk, UV_SEM_EXTERN_FN);
+  if (type != NULL) {
+    type->region = region;
+    type->ffi_fn = ffi_fn;
+  }
+  return type;
+}
+
+static uv_sem_type *type_ffi_agg(uv_type_checker *chk,
+                                 const uv_ffi_type_desc *desc, size_t size,
+                                 size_t align) {
+  uv_sem_type *type = type_new(chk, UV_SEM_FFI_AGG);
+  if (type != NULL) {
+    type->ffi_desc = desc;
+    type->ffi_size = size;
+    type->ffi_align = align;
+  }
+  return type;
+}
+
+static uv_sem_type *type_callback_fn(uv_type_checker *chk,
+                                     const uv_fn_entry *entry) {
+  uv_sem_type *type = type_new(chk, UV_SEM_CALLBACK_FN);
+  if (type != NULL) {
+    type->callback_fn = entry;
+  }
+  return type;
+}
+
+static bool type_equal(const uv_sem_type *a, const uv_sem_type *b) {
+  if (a == b) {
+    return true;
+  }
+  if (a == NULL || b == NULL || a->kind != b->kind) {
+    return false;
+  }
+  switch (a->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_STRING:
+    case UV_SEM_REGION_TOKEN:
+      return true;
+    case UV_SEM_INT:
+      return a->bits == b->bits && a->is_signed == b->is_signed;
+    case UV_SEM_FLOAT:
+      return a->bits == b->bits;
+    case UV_SEM_NAMED:
+      return a->named == b->named;
+    case UV_SEM_ARRAY:
+      return a->length == b->length && type_equal(a->element, b->element);
+    case UV_SEM_OWN:
+    case UV_SEM_SHARED:
+    case UV_SEM_RESULT:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT:
+      return type_equal(a->inner, b->inner);
+    case UV_SEM_REF:
+    case UV_SEM_REF_MUT:
+    case UV_SEM_SLICE:
+    case UV_SEM_SLICE_MUT:
+      return atoms_equal(a->region, b->region) &&
+             type_equal(a->inner, b->inner);
+    case UV_SEM_LIBRARY:
+      return atoms_equal(a->region, b->region) &&
+             a->library_name_len == b->library_name_len &&
+             memcmp(a->library_name, b->library_name,
+                    a->library_name_len) == 0;
+    case UV_SEM_EXTERN_FN:
+      return atoms_equal(a->region, b->region) && a->ffi_fn == b->ffi_fn;
+    case UV_SEM_FFI_AGG:
+      return a->ffi_desc == b->ffi_desc && a->ffi_size == b->ffi_size &&
+             a->ffi_align == b->ffi_align;
+    case UV_SEM_CALLBACK_FN:
+      return a->callback_fn == b->callback_fn;
+  }
+  return false;
+}
+
+static bool type_is_integer(const uv_sem_type *type) {
+  return type != NULL && type->kind == UV_SEM_INT;
+}
+
+static bool type_is_bool(const uv_sem_type *type) {
+  return type != NULL && type->kind == UV_SEM_BOOL;
+}
+
+static bool type_is_float(const uv_sem_type *type) {
+  return type != NULL && type->kind == UV_SEM_FLOAT;
+}
+
+static bool type_is_numeric(const uv_sem_type *type) {
+  return type_is_integer(type) || type_is_float(type);
+}
+
+static bool type_is_copy(const uv_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_INT:
+    case UV_SEM_FLOAT:
+    case UV_SEM_STRING:
+    case UV_SEM_REF:
+    case UV_SEM_SLICE:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static unsigned type_bit_width(const uv_sem_type *type) {
+  if (type == NULL) {
+    return 0;
+  }
+  if (type->kind == UV_SEM_INT || type->kind == UV_SEM_FLOAT) {
+    return type->bits;
+  }
+  return 0;
+}
+
+static bool abi_compatible_core_type(const uv_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT:
+    case UV_SEM_FFI_AGG:
+    case UV_SEM_CALLBACK_FN:
+      return true;
+    case UV_SEM_INT:
+      return type->bits == 8 || type->bits == 16 || type->bits == 32 ||
+             type->bits == 64;
+    case UV_SEM_FLOAT:
+      return type->bits == 32 || type->bits == 64;
+    default:
+      return false;
+  }
+}
+
+static bool function_exported_c(const uv_sexpr *fn) {
+  if (!is_list(fn)) {
+    return false;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const uv_sexpr *field = fn->as.list.items[i];
+    if (is_form(field, "export") && field->as.list.len == 2 &&
+        atom_is(field->as.list.items[1], "c")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool function_is_unsafe(const uv_sexpr *fn) {
+  if (!is_list(fn)) {
+    return false;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const uv_sexpr *field = fn->as.list.items[i];
+    if (is_form(field, "safety") && field->as.list.len == 2 &&
+        atom_is(field->as.list.items[1], "unsafe")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static const uv_sexpr *find_fn_field(const uv_sexpr *fn, const char *name) {
+  if (!is_list(fn)) {
+    return NULL;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const uv_sexpr *item = fn->as.list.items[i];
+    if (is_form(item, name)) {
+      return item;
+    }
+  }
+  return NULL;
+}
+
+static uv_named_type *find_named_type(uv_type_checker *chk,
+                                      const uv_sexpr *name) {
+  for (uv_named_type *named = chk->named_types; named != NULL;
+       named = named->next) {
+    if (atoms_equal(named->name, name)) {
+      return named;
+    }
+  }
+  return NULL;
+}
+
+static uv_fn_entry *find_function(uv_type_checker *chk, const uv_sexpr *name) {
+  for (uv_fn_entry *entry = chk->functions; entry != NULL;
+       entry = entry->next) {
+    if (atoms_equal(entry->name, name)) {
+      return entry;
+    }
+  }
+  return NULL;
+}
+
+static bool region_name_known(const uv_region_scope *scope,
+                              const uv_sexpr *name) {
+  if (atom_is(name, "frame") || atom_is(name, "static")) {
+    return true;
+  }
+  if (scope == NULL) {
+    return true;
+  }
+  if (scope->regions_form != NULL) {
+    for (size_t i = 1; i < scope->regions_form->as.list.len; ++i) {
+      if (atoms_equal(scope->regions_form->as.list.items[i], name)) {
+        return true;
+      }
+    }
+  }
+  for (const uv_region_binding *binding = scope->extra; binding != NULL;
+       binding = binding->next) {
+    if (atoms_equal(binding->name, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool primitive_type_for_atom(uv_type_checker *chk,
+                                    const uv_sexpr *atom,
+                                    uv_sem_type **out) {
+  static const struct {
+    const char *name;
+    uv_sem_kind kind;
+    unsigned bits;
+    bool is_signed;
+  } primitives[] = {
+      {"unit", UV_SEM_UNIT, 0, false},
+      {"bool", UV_SEM_BOOL, 0, false},
+      {"i8", UV_SEM_INT, 8, true},
+      {"i16", UV_SEM_INT, 16, true},
+      {"i32", UV_SEM_INT, 32, true},
+      {"i64", UV_SEM_INT, 64, true},
+      {"i128", UV_SEM_INT, 128, true},
+      {"u8", UV_SEM_INT, 8, false},
+      {"u16", UV_SEM_INT, 16, false},
+      {"u32", UV_SEM_INT, 32, false},
+      {"u64", UV_SEM_INT, 64, false},
+      {"u128", UV_SEM_INT, 128, false},
+      {"f32", UV_SEM_FLOAT, 32, false},
+      {"f64", UV_SEM_FLOAT, 64, false},
+      {"string", UV_SEM_STRING, 0, false},
+      {"region-token", UV_SEM_REGION_TOKEN, 0, false},
+  };
+  const size_t count = sizeof(primitives) / sizeof(primitives[0]);
+  for (size_t i = 0; i < count; ++i) {
+    if (atom_is(atom, primitives[i].name)) {
+      uv_sem_type *type = type_basic(chk, primitives[i].kind,
+                                     primitives[i].bits,
+                                     primitives[i].is_signed);
+      if (type == NULL) {
+        return false;
+      }
+      *out = type;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool resolve_type(uv_type_checker *chk, const uv_sexpr *expr,
+                         const uv_region_scope *scope, uv_sem_type **out);
+
+static bool type_is_shareable_rec(uv_type_checker *chk,
+                                  const uv_sem_type *type,
+                                  const uv_named_type **visited,
+                                  size_t depth) {
+  if (type == NULL || depth > 16) {
+    return false;
+  }
+  switch (type->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_INT:
+    case UV_SEM_FLOAT:
+    case UV_SEM_STRING:
+      return true;
+    case UV_SEM_REGION_TOKEN:
+    case UV_SEM_REF:
+    case UV_SEM_REF_MUT:
+    case UV_SEM_SLICE:
+    case UV_SEM_SLICE_MUT:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT:
+    case UV_SEM_LIBRARY:
+    case UV_SEM_EXTERN_FN:
+    case UV_SEM_FFI_AGG:
+    case UV_SEM_CALLBACK_FN:
+      return false;
+    case UV_SEM_OWN:
+    case UV_SEM_SHARED:
+    case UV_SEM_RESULT:
+      return type_is_shareable_rec(chk, type->inner, visited, depth + 1);
+    case UV_SEM_ARRAY:
+      return type_is_shareable_rec(chk, type->element, visited, depth + 1);
+    case UV_SEM_NAMED: {
+      const uv_named_type *named = type->named;
+      if (named == NULL || named->kind == UV_NAMED_OPAQUE) {
+        return false;
+      }
+      for (size_t i = 0; i < depth && i < 16; ++i) {
+        if (visited[i] == named) {
+          return true;
+        }
+      }
+      if (depth >= 16) {
+        return false;
+      }
+      const uv_named_type *next_visited[16];
+      for (size_t i = 0; i < depth; ++i) {
+        next_visited[i] = visited[i];
+      }
+      next_visited[depth] = named;
+      const uv_sexpr *decl = named->decl;
+      if (named->kind == UV_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const uv_sexpr *field = decl->as.list.items[i];
+          uv_sem_type *field_type = NULL;
+          if (!resolve_type(chk, field->as.list.items[2], NULL, &field_type) ||
+              !type_is_shareable_rec(chk, field_type, next_visited,
+                                     depth + 1)) {
+            return false;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const uv_sexpr *variant = decl->as.list.items[i];
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const uv_sexpr *field = variant->as.list.items[j];
+            uv_sem_type *field_type = NULL;
+            if (!resolve_type(chk, field->as.list.items[2], NULL,
+                              &field_type) ||
+                !type_is_shareable_rec(chk, field_type, next_visited,
+                                       depth + 1)) {
+              return false;
+            }
+          }
+        }
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool type_is_shareable(uv_type_checker *chk,
+                              const uv_sem_type *type) {
+  const uv_named_type *visited[16] = {NULL};
+  return type_is_shareable_rec(chk, type, visited, 0);
+}
+
+static bool resolve_type_atom(uv_type_checker *chk, const uv_sexpr *atom,
+                              uv_sem_type **out) {
+  uv_sem_type *primitive = NULL;
+  if (primitive_type_for_atom(chk, atom, &primitive)) {
+    *out = primitive;
+    return true;
+  }
+  if (chk->failed) {
+    return false;
+  }
+  if (!is_ident_atom(atom)) {
+    return chk_fail(chk, atom, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid type atom");
+  }
+  uv_named_type *named = find_named_type(chk, atom);
+  if (named == NULL) {
+    return chk_fail(chk, atom, UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown type name");
+  }
+  uv_sem_type *type = type_named(chk, named);
+  if (type == NULL) {
+    return false;
+  }
+  *out = type;
+  return true;
+}
+
+static bool resolve_type(uv_type_checker *chk, const uv_sexpr *expr,
+                         const uv_region_scope *scope, uv_sem_type **out) {
+  *out = NULL;
+  if (is_atom(expr)) {
+    return resolve_type_atom(chk, expr, out);
+  }
+  if (!is_list(expr) || expr->as.list.len == 0) {
+    return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid type expression");
+  }
+  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (!is_atom(head)) {
+    return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "type form must start with an atom");
+  }
+
+  if (atom_is(head, "own") || atom_is(head, "shared") ||
+      atom_is(head, "result") || atom_is(head, "ptr") ||
+      atom_is(head, "ptr-mut")) {
+    if (len != 2) {
+      return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "type form takes one argument");
+    }
+    uv_sem_type *inner = NULL;
+    if (!resolve_type(chk, items[1], scope, &inner)) {
+      return false;
+    }
+    uv_sem_kind kind = UV_SEM_OWN;
+    if (atom_is(head, "shared")) {
+      if (!type_is_shareable(chk, inner)) {
+        if (chk->failed) {
+          return false;
+        }
+        return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "shared payload cannot contain references or raw pointers");
+      }
+      kind = UV_SEM_SHARED;
+    } else if (atom_is(head, "result")) {
+      kind = UV_SEM_RESULT;
+    } else if (atom_is(head, "ptr")) {
+      kind = UV_SEM_PTR;
+    } else if (atom_is(head, "ptr-mut")) {
+      kind = UV_SEM_PTR_MUT;
+    }
+    uv_sem_type *type = type_wrapped(chk, kind, inner);
+    if (type == NULL) {
+      return false;
+    }
+    *out = type;
+    return true;
+  }
+
+  if (atom_is(head, "array")) {
+    if (len != 3) {
+      return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "array type takes an element type and length");
+    }
+    size_t length = 0;
+    if (!parse_unsigned_atom(items[2], &length) || length == 0) {
+      return chk_fail(chk, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "array length must be a positive integer");
+    }
+    uv_sem_type *element = NULL;
+    if (!resolve_type(chk, items[1], scope, &element)) {
+      return false;
+    }
+    uv_sem_type *type = type_array(chk, element, length);
+    if (type == NULL) {
+      return false;
+    }
+    *out = type;
+    return true;
+  }
+
+  if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+      atom_is(head, "slice") || atom_is(head, "slice-mut")) {
+    if (len != 3) {
+      return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "reference type takes a region and a type");
+    }
+    if (!is_ident_atom(items[1])) {
+      return chk_fail(chk, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid region name");
+    }
+    if (scope != NULL && !region_name_known(scope, items[1])) {
+      return chk_fail(chk, items[1], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown region");
+    }
+    uv_sem_type *inner = NULL;
+    if (!resolve_type(chk, items[2], scope, &inner)) {
+      return false;
+    }
+    uv_sem_kind kind = UV_SEM_REF;
+    if (atom_is(head, "ref-mut")) {
+      kind = UV_SEM_REF_MUT;
+    } else if (atom_is(head, "slice")) {
+      kind = UV_SEM_SLICE;
+    } else if (atom_is(head, "slice-mut")) {
+      kind = UV_SEM_SLICE_MUT;
+    }
+    uv_sem_type *type = type_region_ref(chk, kind, items[1], inner);
+    if (type == NULL) {
+      return false;
+    }
+    *out = type;
+    return true;
+  }
+
+  if (atom_is(head, "ffi")) {
+    if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
+      return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "FFI aggregate type must be (ffi BINDING TYPE)");
+    }
+    if (chk->ffi == NULL) {
+      return chk_fail(chk, expr, UV_DIAG_UNSUPPORTED, "TYPE",
+                      "FFI aggregate type requires a binding environment");
+    }
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        chk->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+    if (binding == NULL) {
+      return chk_fail(chk, items[1], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown FFI binding");
+    }
+    const uv_ffi_type_desc *desc = uv_ffi_find_type_desc(
+        binding, items[2]->as.atom.data, items[2]->as.atom.len);
+    uv_ffi_type ffi_type;
+    if (desc == NULL || !uv_ffi_type_desc_info(desc, &ffi_type) ||
+        ffi_type.size == 0) {
+      return chk_fail(chk, items[2], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown or incomplete FFI aggregate type");
+    }
+    uv_sem_type *type = type_ffi_agg(chk, desc, ffi_type.size, ffi_type.align);
+    if (type == NULL) {
+      return false;
+    }
+    *out = type;
+    return true;
+  }
+
+  return chk_fail(chk, expr, UV_DIAG_TYPE_INVALID, "TYPE",
+                  "unknown type form");
+}
+
+/* Named type field helpers. */
+
+static const uv_sexpr *field_form_name(const uv_sexpr *field) {
+  return field->as.list.items[1];
+}
+
+static const uv_sexpr *field_form_type(const uv_sexpr *field) {
+  return field->as.list.items[2];
+}
+
+static const uv_sexpr *find_struct_field(const uv_named_type *named,
+                                         const uv_sexpr *field_name) {
+  const uv_sexpr *decl = named->decl;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *field = decl->as.list.items[i];
+    if (atoms_equal(field_form_name(field), field_name)) {
+      return field;
+    }
+  }
+  return NULL;
+}
+
+static size_t struct_field_count(const uv_named_type *named) {
+  return named->decl->as.list.len - 3;
+}
+
+static const uv_sexpr *find_variant(const uv_named_type *named,
+                                    const uv_sexpr *variant_name) {
+  const uv_sexpr *decl = named->decl;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *variant = decl->as.list.items[i];
+    if (atoms_equal(variant->as.list.items[1], variant_name)) {
+      return variant;
+    }
+  }
+  return NULL;
+}
+
+static const uv_sexpr *find_variant_field(const uv_sexpr *variant,
+                                          const uv_sexpr *field_name) {
+  for (size_t i = 2; i < variant->as.list.len; ++i) {
+    const uv_sexpr *field = variant->as.list.items[i];
+    if (atoms_equal(field_form_name(field), field_name)) {
+      return field;
+    }
+  }
+  return NULL;
+}
+
+static size_t variant_field_count(const uv_sexpr *variant) {
+  return variant->as.list.len - 2;
+}
+
+static bool resolve_named_field_type(uv_type_checker *chk,
+                                     const uv_sexpr *field,
+                                     uv_sem_type **out) {
+  return resolve_type(chk, field_form_type(field), NULL, out);
+}
+
+/* Module table construction. */
+
+static bool build_named_types(uv_type_checker *chk) {
+  const uv_sexpr *section = chk->module->types;
+  if (section == NULL) {
+    return true;
+  }
+  for (size_t i = 1; i < section->as.list.len; ++i) {
+    const uv_sexpr *decl = section->as.list.items[i];
+    const uv_sexpr **items = (const uv_sexpr **)decl->as.list.items;
+    uv_named_type *named = (uv_named_type *)uv_arena_alloc(
+        chk->arena, sizeof(uv_named_type), _Alignof(uv_named_type));
+    if (named == NULL) {
+      chk_oom(chk);
+      return false;
+    }
+    named->name = items[2];
+    named->decl = decl;
+    if (atom_is(items[1], "struct")) {
+      named->kind = UV_NAMED_STRUCT;
+    } else if (atom_is(items[1], "enum")) {
+      named->kind = UV_NAMED_ENUM;
+    } else {
+      named->kind = UV_NAMED_OPAQUE;
+    }
+    named->next = chk->named_types;
+    chk->named_types = named;
+  }
+  return true;
+}
+
+static bool check_named_type_fields(uv_type_checker *chk) {
+  for (uv_named_type *named = chk->named_types; named != NULL;
+       named = named->next) {
+    if (named->kind == UV_NAMED_STRUCT) {
+      for (size_t i = 3; i < named->decl->as.list.len; ++i) {
+        uv_sem_type *type = NULL;
+        if (!resolve_named_field_type(chk, named->decl->as.list.items[i],
+                                      &type)) {
+          return false;
+        }
+      }
+    } else if (named->kind == UV_NAMED_ENUM) {
+      for (size_t i = 3; i < named->decl->as.list.len; ++i) {
+        const uv_sexpr *variant = named->decl->as.list.items[i];
+        for (size_t j = 2; j < variant->as.list.len; ++j) {
+          uv_sem_type *type = NULL;
+          if (!resolve_named_field_type(chk, variant->as.list.items[j],
+                                        &type)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static bool build_functions(uv_type_checker *chk) {
+  const uv_sexpr *sections[2] = {chk->module->imports, chk->module->functions};
+  const bool flags[2] = {true, false};
+  for (size_t s = 0; s < 2; ++s) {
+    const uv_sexpr *section = sections[s];
+    if (section == NULL) {
+      continue;
+    }
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const uv_sexpr *decl = section->as.list.items[i];
+      uv_fn_entry *entry = (uv_fn_entry *)uv_arena_alloc(
+          chk->arena, sizeof(uv_fn_entry), _Alignof(uv_fn_entry));
+      if (entry == NULL) {
+        chk_oom(chk);
+        return false;
+      }
+      entry->decl = decl;
+      entry->name = decl->as.list.items[1];
+      entry->is_import = flags[s];
+      entry->next = chk->functions;
+      chk->functions = entry;
+    }
+  }
+  return true;
+}
+
+/* Function checking. */
+
+static uv_local_binding *find_local(uv_fn_ctx *fc, const char *name,
+                                    size_t length) {
+  for (uv_local_binding *local = fc->locals; local != NULL;
+       local = local->next) {
+    if (local->name->as.atom.len == length &&
+        memcmp(local->name->as.atom.data, name, length) == 0) {
+      return local;
+    }
+  }
+  return NULL;
+}
+
+static bool add_local(uv_fn_ctx *fc, const uv_sexpr *name, uv_sem_type *type,
+                      bool is_param) {
+  if (find_local(fc, name->as.atom.data, name->as.atom.len) != NULL) {
+    return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                    "duplicate local name");
+  }
+  uv_local_binding *binding = (uv_local_binding *)uv_arena_alloc(
+      fc->checker->arena, sizeof(uv_local_binding),
+      _Alignof(uv_local_binding));
+  if (binding == NULL) {
+    chk_oom(fc->checker);
+    return false;
+  }
+  binding->name = name;
+  binding->type = type;
+  binding->is_param = is_param;
+  binding->next = fc->locals;
+  fc->locals = binding;
+  return true;
+}
+
+static uv_temp_binding *find_temp(uv_fn_ctx *fc, const uv_sexpr *name) {
+  for (uv_temp_binding *temp = fc->temps; temp != NULL; temp = temp->next) {
+    if (atoms_equal(temp->name, name)) {
+      return temp;
+    }
+  }
+  return NULL;
+}
+
+static bool block_dominates(const uv_fn_ctx *fc, size_t def, size_t use) {
+  if (def == use) {
+    return true;
+  }
+  if (fc->dom == NULL || def >= fc->block_count || use >= fc->block_count) {
+    return false;
+  }
+  const uint64_t word = fc->dom[use * fc->words + def / 64];
+  return (word & ((uint64_t)1 << (def % 64))) != 0;
+}
+
+static bool declare_loan(uv_fn_ctx *fc, const uv_sexpr *name) {
+  if (!is_sigil_ident(name, '!')) {
+    return chk_fail(fc->checker, name, UV_DIAG_TYPE_INVALID, "NAME",
+                    "loan id must be !name");
+  }
+  for (uv_loan_binding *loan = fc->loans; loan != NULL; loan = loan->next) {
+    if (atoms_equal(loan->name, name)) {
+      return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate loan id");
+    }
+  }
+  uv_loan_binding *binding = (uv_loan_binding *)uv_arena_alloc(
+      fc->checker->arena, sizeof(uv_loan_binding),
+      _Alignof(uv_loan_binding));
+  if (binding == NULL) {
+    chk_oom(fc->checker);
+    return false;
+  }
+  binding->name = name;
+  binding->next = fc->loans;
+  fc->loans = binding;
+  return true;
+}
+
+static bool require_loan(uv_fn_ctx *fc, const uv_sexpr *name) {
+  if (!is_sigil_ident(name, '!')) {
+    return chk_fail(fc->checker, name, UV_DIAG_TYPE_INVALID, "NAME",
+                    "loan id must be !name");
+  }
+  for (uv_loan_binding *loan = fc->loans; loan != NULL; loan = loan->next) {
+    if (atoms_equal(loan->name, name)) {
+      return true;
+    }
+  }
+  return chk_fail(fc->checker, name, UV_DIAG_UNKNOWN_NAME, "NAME",
+                  "unknown loan id");
+}
+
+static bool lookup_temp(uv_fn_ctx *fc, const uv_sexpr *expr,
+                        uv_sem_type **out) {
+  *out = NULL;
+  if (!is_temp_atom(expr)) {
+    return chk_fail(fc->checker, expr, UV_DIAG_TYPE_INVALID, "NAME",
+                    "expected a %TEMP operand");
+  }
+  uv_temp_binding *temp = find_temp(fc, expr);
+  if (temp == NULL) {
+    return chk_fail(fc->checker, expr, UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown temporary");
+  }
+  if (!block_dominates(fc, temp->block, fc->current_block)) {
+    return chk_fail(fc->checker, expr, UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "temporary is not defined in a dominating block");
+  }
+  *out = temp->type;
+  return true;
+}
+
+static bool define_temp(uv_fn_ctx *fc, const uv_sexpr *name, uv_sem_type *type) {
+  if (find_temp(fc, name) != NULL) {
+    return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                    "duplicate temporary definition");
+  }
+  uv_temp_binding *binding = (uv_temp_binding *)uv_arena_alloc(
+      fc->checker->arena, sizeof(uv_temp_binding),
+      _Alignof(uv_temp_binding));
+  if (binding == NULL) {
+    chk_oom(fc->checker);
+    return false;
+  }
+  binding->name = name;
+  binding->type = type;
+  binding->block = fc->current_block;
+  binding->next = fc->temps;
+  fc->temps = binding;
+  return true;
+}
+
+static bool resolve_place(uv_fn_ctx *fc, const uv_sexpr *expr,
+                          uv_sem_type **out);
+
+static bool resolve_deref_operand(uv_fn_ctx *fc, const uv_sexpr *expr,
+                                  uv_sem_type **out) {
+  if (is_atom(expr) && is_temp_atom(expr)) {
+    return lookup_temp(fc, expr, out);
+  }
+  return resolve_place(fc, expr, out);
+}
+
+static bool resolve_place(uv_fn_ctx *fc, const uv_sexpr *expr,
+                          uv_sem_type **out) {
+  *out = NULL;
+  if (is_atom(expr)) {
+    if (!is_sigil_ident(expr, '$')) {
+      return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                      "place root must be a $local");
+    }
+    uv_local_binding *local =
+        find_local(fc, expr->as.atom.data + 1, expr->as.atom.len - 1);
+    if (local == NULL) {
+      return chk_fail(fc->checker, expr, UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown local");
+    }
+    *out = local->type;
+    return true;
+  }
+
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                    "invalid place expression");
+  }
+  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "field")) {
+    if (len != 3 || !is_ident_atom(items[2])) {
+      return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                      "field place must be (field PLACE FIELD)");
+    }
+    uv_sem_type *base = NULL;
+    if (!resolve_place(fc, items[1], &base)) {
+      return false;
+    }
+    if (base->kind != UV_SEM_NAMED ||
+        base->named->kind != UV_NAMED_STRUCT) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_PLACE_INVALID, "TYPE",
+                      "field projection requires a struct place");
+    }
+    const uv_sexpr *field = find_struct_field(base->named, items[2]);
+    if (field == NULL) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown struct field");
+    }
+    return resolve_named_field_type(fc->checker, field, out);
+  }
+
+  if (atom_is(head, "index")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                      "index place must be (index PLACE N)");
+    }
+    size_t index = 0;
+    if (!parse_unsigned_atom(items[2], &index)) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_PLACE_INVALID, "TYPE",
+                      "index place needs a constant unsigned index");
+    }
+    uv_sem_type *base = NULL;
+    if (!resolve_place(fc, items[1], &base)) {
+      return false;
+    }
+    if (base->kind != UV_SEM_ARRAY) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_PLACE_INVALID, "TYPE",
+                      "constant index place requires an array");
+    }
+    if (index >= base->length) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_PLACE_INVALID, "TYPE",
+                      "constant index is out of bounds");
+    }
+    *out = base->element;
+    return true;
+  }
+
+  if (atom_is(head, "deref")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                      "deref place takes one operand");
+    }
+    uv_sem_type *operand = NULL;
+    if (!resolve_deref_operand(fc, items[1], &operand)) {
+      return false;
+    }
+    switch (operand->kind) {
+      case UV_SEM_OWN:
+      case UV_SEM_SHARED:
+      case UV_SEM_REF:
+      case UV_SEM_REF_MUT:
+      case UV_SEM_PTR:
+      case UV_SEM_PTR_MUT:
+        *out = operand->inner;
+        return true;
+      default:
+        return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                        "dereference requires a pointer, handle, or reference");
+    }
+  }
+
+  if (atom_is(head, "variant")) {
+    if (len != 4 || !is_ident_atom(items[2]) || !is_ident_atom(items[3])) {
+      return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                      "variant place must be (variant PLACE VARIANT FIELD)");
+    }
+    uv_sem_type *base = NULL;
+    if (!resolve_place(fc, items[1], &base)) {
+      return false;
+    }
+    if (base->kind != UV_SEM_NAMED ||
+        base->named->kind != UV_NAMED_ENUM) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_PLACE_INVALID, "TYPE",
+                      "variant projection requires an enum place");
+    }
+    const uv_sexpr *variant = find_variant(base->named, items[2]);
+    if (variant == NULL) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown enum variant");
+    }
+    const uv_sexpr *field = find_variant_field(variant, items[3]);
+    if (field == NULL) {
+      return chk_fail(fc->checker, items[3], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown variant field");
+    }
+    return resolve_named_field_type(fc->checker, field, out);
+  }
+
+  return chk_fail(fc->checker, expr, UV_DIAG_PLACE_INVALID, "TYPE",
+                  "unknown place form");
+}
+
+static bool resolve_operand_value(uv_fn_ctx *fc, const uv_sexpr *expr,
+                                  uv_sem_type **out) {
+  if (is_atom(expr) && is_temp_atom(expr)) {
+    return lookup_temp(fc, expr, out);
+  }
+  return resolve_place(fc, expr, out);
+}
+
+static bool check_region_atom(uv_fn_ctx *fc, const uv_sexpr *atom) {
+  if (!is_ident_atom(atom)) {
+    return chk_fail(fc->checker, atom, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid region name");
+  }
+  if (!region_name_known(&fc->scope, atom)) {
+    return chk_fail(fc->checker, atom, UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown region");
+  }
+  return true;
+}
+
+static bool resolve_inline_type(uv_fn_ctx *fc, const uv_sexpr *expr,
+                                uv_sem_type **out) {
+  return resolve_type(fc->checker, expr, &fc->scope, out);
+}
+
+static bool check_int_literal(const uv_sexpr *atom, bool is_signed) {
+  if (!is_atom(atom) || atom->as.atom.len == 0) {
+    return false;
+  }
+  const char *text = atom->as.atom.data;
+  const size_t len = atom->as.atom.len;
+  size_t start = 0;
+  if (text[0] == '-') {
+    if (!is_signed || len == 1) {
+      return false;
+    }
+    start = 1;
+  }
+  for (size_t i = start; i < len; ++i) {
+    if (!is_digit((unsigned char)text[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool check_float_literal(const uv_sexpr *atom) {
+  if (!is_atom(atom) || atom->as.atom.len == 0) {
+    return false;
+  }
+  bool has_digit = false;
+  for (size_t i = 0; i < atom->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)atom->as.atom.data[i];
+    if (is_digit(c)) {
+      has_digit = true;
+    } else if (c != '+' && c != '-' && c != '.' && c != 'e' && c != 'E') {
+      return false;
+    }
+  }
+  return has_digit;
+}
+
+/* Instruction checking. */
+
+static bool expect_type(uv_fn_ctx *fc, const uv_sexpr *at,
+                        const uv_sem_type *actual,
+                        const uv_sem_type *expected) {
+  if (!type_equal(actual, expected)) {
+    return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "operand type does not match");
+  }
+  return true;
+}
+
+typedef struct uv_region_map_entry {
+  const uv_sexpr *formal;
+  const uv_sexpr *actual;
+} uv_region_map_entry;
+
+typedef struct uv_region_map {
+  uv_region_map_entry *entries;
+  size_t len;
+  size_t cap;
+} uv_region_map;
+
+static bool formal_region_index(const uv_sexpr *regions_form,
+                                const uv_sexpr *name, size_t *out) {
+  if (regions_form == NULL) {
+    return false;
+  }
+  for (size_t i = 1; i < regions_form->as.list.len; ++i) {
+    if (atoms_equal(regions_form->as.list.items[i], name)) {
+      *out = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool region_map_lookup(const uv_region_map *map, const uv_sexpr *formal,
+                              const uv_sexpr **out) {
+  for (size_t i = 0; i < map->len; ++i) {
+    if (atoms_equal(map->entries[i].formal, formal)) {
+      *out = map->entries[i].actual;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool region_map_bind(uv_fn_ctx *fc, const uv_sexpr *regions_form,
+                            uv_region_map *map, const uv_sexpr *formal,
+                            const uv_sexpr *actual, const uv_sexpr *at) {
+  (void)regions_form;
+  const uv_sexpr *existing = NULL;
+  if (region_map_lookup(map, formal, &existing)) {
+    if (atoms_equal(existing, actual)) {
+      return true;
+    }
+    return chk_fail(fc->checker, at, UV_DIAG_E_REGION_RELATION, "V12",
+                    "region parameter maps to different actual regions");
+  }
+  if (map->len == map->cap) {
+    return chk_fail(fc->checker, at, UV_DIAG_INTERNAL, "TYPE",
+                    "region map overflow");
+  }
+  map->entries[map->len].formal = formal;
+  map->entries[map->len].actual = actual;
+  map->len += 1;
+  return true;
+}
+
+static bool type_match_regions(uv_fn_ctx *fc, const uv_sexpr *regions_form,
+                               const uv_sem_type *formal,
+                               const uv_sem_type *actual, uv_region_map *map,
+                               const uv_sexpr *at) {
+  if (formal->kind != actual->kind) {
+    return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "operand type does not match");
+  }
+  switch (formal->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_STRING:
+    case UV_SEM_REGION_TOKEN:
+      return true;
+    case UV_SEM_INT:
+      if (formal->bits != actual->bits ||
+          formal->is_signed != actual->is_signed) {
+        return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "integer type does not match");
+      }
+      return true;
+    case UV_SEM_FLOAT:
+      if (formal->bits != actual->bits) {
+        return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "float type does not match");
+      }
+      return true;
+    case UV_SEM_NAMED:
+      if (formal->named != actual->named) {
+        return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "named type does not match");
+      }
+      return true;
+    case UV_SEM_ARRAY:
+      if (formal->length != actual->length) {
+        return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "array length does not match");
+      }
+      return type_match_regions(fc, regions_form, formal->element,
+                                actual->element, map, at);
+    case UV_SEM_OWN:
+    case UV_SEM_SHARED:
+    case UV_SEM_RESULT:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT:
+      return type_match_regions(fc, regions_form, formal->inner,
+                                actual->inner, map, at);
+    case UV_SEM_LIBRARY:
+      return atoms_equal(formal->region, actual->region) &&
+             formal->library_name_len == actual->library_name_len &&
+             memcmp(formal->library_name, actual->library_name,
+                    formal->library_name_len) == 0;
+    case UV_SEM_EXTERN_FN:
+      return atoms_equal(formal->region, actual->region) &&
+             formal->ffi_fn == actual->ffi_fn;
+    case UV_SEM_FFI_AGG:
+      return formal->ffi_desc == actual->ffi_desc &&
+             formal->ffi_size == actual->ffi_size &&
+             formal->ffi_align == actual->ffi_align;
+    case UV_SEM_CALLBACK_FN:
+      return formal->callback_fn == actual->callback_fn;
+    case UV_SEM_REF:
+    case UV_SEM_REF_MUT:
+    case UV_SEM_SLICE:
+    case UV_SEM_SLICE_MUT:
+      if (!type_match_regions(fc, regions_form, formal->inner, actual->inner,
+                              map, at)) {
+        return false;
+      }
+      if (atoms_equal(formal->region, actual->region)) {
+        return true;
+      }
+      if (formal_region_index(regions_form, formal->region, &(size_t){0})) {
+        return region_map_bind(fc, regions_form, map, formal->region,
+                               actual->region, at);
+      }
+      if (regions_form == NULL) {
+        return chk_fail(fc->checker, at, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "reference region does not match");
+      }
+      return chk_fail(fc->checker, at, UV_DIAG_E_REGION_RELATION, "V12",
+                      "reference region does not match declared parameter");
+  }
+  return false;
+}
+
+static bool type_substitute_regions(uv_type_checker *chk,
+                                    const uv_sexpr *regions_form,
+                                    const uv_region_map *map,
+                                    const uv_sem_type *type,
+                                    const uv_sexpr *at, uv_sem_type **out) {
+  switch (type->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_INT:
+    case UV_SEM_FLOAT:
+    case UV_SEM_STRING:
+    case UV_SEM_NAMED:
+    case UV_SEM_REGION_TOKEN:
+    case UV_SEM_LIBRARY:
+    case UV_SEM_EXTERN_FN:
+    case UV_SEM_FFI_AGG:
+    case UV_SEM_CALLBACK_FN:
+      *out = (uv_sem_type *)type;
+      return true;
+    case UV_SEM_ARRAY: {
+      uv_sem_type *element = NULL;
+      if (!type_substitute_regions(chk, regions_form, map, type->element, at,
+                                   &element)) {
+        return false;
+      }
+      *out = type_array(chk, element, type->length);
+      return *out != NULL;
+    }
+    case UV_SEM_OWN:
+    case UV_SEM_SHARED:
+    case UV_SEM_RESULT:
+    case UV_SEM_PTR:
+    case UV_SEM_PTR_MUT: {
+      uv_sem_type *inner = NULL;
+      if (!type_substitute_regions(chk, regions_form, map, type->inner, at,
+                                   &inner)) {
+        return false;
+      }
+      uv_sem_kind kind = type->kind;
+      *out = type_wrapped(chk, kind, inner);
+      return *out != NULL;
+    }
+    case UV_SEM_REF:
+    case UV_SEM_REF_MUT:
+    case UV_SEM_SLICE:
+    case UV_SEM_SLICE_MUT: {
+      const uv_sexpr *actual_region = type->region;
+      const uv_sexpr *mapped = NULL;
+      if (region_map_lookup(map, type->region, &mapped)) {
+        actual_region = mapped;
+      } else if (formal_region_index(regions_form, type->region,
+                                     &(size_t){0})) {
+        return chk_fail(chk, at, UV_DIAG_E_REGION_RELATION, "V12",
+                        "return region parameter cannot be inferred");
+      }
+      uv_sem_type *inner = NULL;
+      if (!type_substitute_regions(chk, regions_form, map, type->inner, at,
+                                   &inner)) {
+        return false;
+      }
+      *out = type_region_ref(chk, type->kind, actual_region, inner);
+      return *out != NULL;
+    }
+  }
+  return false;
+}
+
+static bool region_atom_index(uv_fn_ctx *fc, const uv_sexpr *name,
+                               size_t *out) {
+  if (atom_is(name, "frame")) {
+    *out = 0;
+    return true;
+  }
+  if (atom_is(name, "static")) {
+    *out = 1;
+    return true;
+  }
+  if (fc->regions_form != NULL) {
+    for (size_t i = 1; i < fc->regions_form->as.list.len; ++i) {
+      if (atoms_equal(fc->regions_form->as.list.items[i], name)) {
+        *out = i + 1u;
+        return true;
+      }
+    }
+  }
+  size_t idx = 2u + (fc->regions_form != NULL
+                         ? fc->regions_form->as.list.len - 1u
+                         : 0u);
+  for (const uv_region_binding *r = fc->scope.extra; r != NULL; r = r->next) {
+    if (atoms_equal(r->name, name)) {
+      *out = idx;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool region_outlives_in_caller(uv_fn_ctx *fc, const uv_sexpr *longer,
+                                      const uv_sexpr *shorter) {
+  const size_t param_count =
+      fc->regions_form != NULL ? fc->regions_form->as.list.len - 1u : 0u;
+  size_t dyn_count = 0;
+  for (const uv_region_binding *r = fc->scope.extra; r != NULL; r = r->next) {
+    dyn_count += 1;
+  }
+  const size_t total = 2u + param_count + dyn_count;
+  uint8_t *matrix =
+      (uint8_t *)chk_alloc(fc->checker, total, total, 1);
+  if (matrix == NULL) {
+    return false;
+  }
+  memset(matrix, 0, total * total);
+
+  for (size_t i = 0; i < total; ++i) {
+    matrix[i * total + i] = 1;
+    matrix[1u * total + i] = 1; /* static outlives every region */
+  }
+  for (size_t p = 0; p < param_count; ++p) {
+    matrix[(p + 2u) * total + 0u] = 1; /* parameter outlives frame */
+    for (size_t d = 0; d < dyn_count; ++d) {
+      matrix[(p + 2u) * total + (2u + param_count + d)] = 1;
+    }
+  }
+  for (size_t d = 0; d < dyn_count; ++d) {
+    matrix[0u * total + (2u + param_count + d)] = 1;
+  }
+
+  for (size_t i = 2; i < fc->fn->as.list.len; ++i) {
+    const uv_sexpr *field = fc->fn->as.list.items[i];
+    if (!is_form(field, "outlives") || field->as.list.len != 3) {
+      continue;
+    }
+    size_t a = 0;
+    size_t b = 0;
+    if (region_atom_index(fc, field->as.list.items[1], &a) &&
+        region_atom_index(fc, field->as.list.items[2], &b)) {
+      matrix[a * total + b] = 1;
+    }
+  }
+  for (size_t k = 0; k < total; ++k) {
+    for (size_t i = 0; i < total; ++i) {
+      if (matrix[i * total + k] == 0) {
+        continue;
+      }
+      for (size_t j = 0; j < total; ++j) {
+        if (matrix[k * total + j] != 0) {
+          matrix[i * total + j] = 1;
+        }
+      }
+    }
+  }
+  size_t a = 0;
+  size_t b = 0;
+  if (!region_atom_index(fc, longer, &a) ||
+      !region_atom_index(fc, shorter, &b)) {
+    return false;
+  }
+  return matrix[a * total + b] != 0;
+}
+
+static bool mapped_region(const uv_sexpr *regions_form,
+                          const uv_region_map *map, const uv_sexpr *formal,
+                          const uv_sexpr **out) {
+  if (region_map_lookup(map, formal, out)) {
+    return true;
+  }
+  if (formal_region_index(regions_form, formal, &(size_t){0})) {
+    return false;
+  }
+  *out = formal;
+  return true;
+}
+
+static bool check_call(uv_fn_ctx *fc, const uv_sexpr *form,
+                       uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 2 || !is_ident_atom(items[1])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "call must be (call NAME ARG...)");
+  }
+  uv_fn_entry *entry = find_function(fc->checker, items[1]);
+  if (entry == NULL) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown function");
+  }
+
+  const uv_sexpr *callee_regions = find_fn_field(entry->decl, "regions");
+  const uv_sexpr *callee_params = find_fn_field(entry->decl, "params");
+  const uv_sexpr *callee_ret = find_fn_field(entry->decl, "ret");
+  uv_region_scope callee_scope = {.regions_form = callee_regions,
+                                  .extra = NULL};
+  uv_region_map map;
+  memset(&map, 0, sizeof(map));
+  const size_t region_count =
+      callee_regions != NULL ? callee_regions->as.list.len - 1u : 0u;
+  map.cap = region_count;
+  if (region_count > 0) {
+    map.entries = (uv_region_map_entry *)chk_alloc(
+        fc->checker, region_count, sizeof(uv_region_map_entry),
+        _Alignof(uv_region_map_entry));
+    if (map.entries == NULL) {
+      return false;
+    }
+  }
+  const size_t param_count = callee_params->as.list.len - 1;
+  if (len - 2 != param_count) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call argument count does not match function signature");
+  }
+  for (size_t i = 0; i < param_count; ++i) {
+    const uv_sexpr *param = callee_params->as.list.items[i + 1];
+    uv_sem_type *param_type = NULL;
+    if (!resolve_type(fc->checker, param->as.list.items[1], &callee_scope,
+                      &param_type)) {
+      return false;
+    }
+    uv_sem_type *arg_type = NULL;
+    if (!lookup_temp(fc, items[i + 2], &arg_type)) {
+      return false;
+    }
+    if (!type_match_regions(fc, callee_regions, param_type, arg_type, &map,
+                            items[i + 2])) {
+      return false;
+    }
+  }
+
+  for (size_t i = 2; i < entry->decl->as.list.len; ++i) {
+    const uv_sexpr *field = entry->decl->as.list.items[i];
+    if (!is_form(field, "outlives") || field->as.list.len != 3) {
+      continue;
+    }
+    const uv_sexpr *actual_long = NULL;
+    const uv_sexpr *actual_short = NULL;
+    if (!mapped_region(callee_regions, &map, field->as.list.items[1],
+                       &actual_long) ||
+        !mapped_region(callee_regions, &map, field->as.list.items[2],
+                       &actual_short)) {
+      return chk_fail(fc->checker, form, UV_DIAG_E_REGION_RELATION, "V12",
+                      "callee outlives constraint mentions an unbound region");
+    }
+    if (!region_outlives_in_caller(fc, actual_long, actual_short)) {
+      return chk_fail(fc->checker, form, UV_DIAG_E_REGION_RELATION, "V12",
+                      "caller regions do not satisfy callee outlives constraint");
+    }
+  }
+
+  uv_sem_type *ret_type = NULL;
+  if (!resolve_type(fc->checker, callee_ret->as.list.items[1], &callee_scope,
+                    &ret_type)) {
+    return false;
+  }
+  uv_sem_type *substituted = NULL;
+  if (!type_substitute_regions(fc->checker, callee_regions, &map, ret_type,
+                               form, &substituted)) {
+    return false;
+  }
+  ret_type = substituted;
+  *result_type = ret_type;
+  *produces = ret_type->kind != UV_SEM_UNIT;
+  return true;
+}
+
+static bool ffi_core_type(uv_type_checker *chk, const uv_ffi_type *ffi_type,
+                          uv_sem_type **out) {
+  *out = NULL;
+  switch (ffi_type->kind) {
+    case UV_FFI_INT:
+      if (ffi_type->bits != 8 && ffi_type->bits != 16 &&
+          ffi_type->bits != 32 && ffi_type->bits != 64) {
+        return false;
+      }
+      *out = type_basic(chk, UV_SEM_INT, ffi_type->bits,
+                        ffi_type->is_signed);
+      return *out != NULL;
+    case UV_FFI_FLOAT:
+      if (ffi_type->bits != 32 && ffi_type->bits != 64) {
+        return false;
+      }
+      *out = type_basic(chk, UV_SEM_FLOAT, ffi_type->bits, false);
+      return *out != NULL;
+    case UV_FFI_BOOL:
+      *out = type_basic(chk, UV_SEM_BOOL, 0, false);
+      return *out != NULL;
+    case UV_FFI_POINTER: {
+      if (ffi_type->sig != NULL) {
+        return false;
+      }
+      uv_sem_type *unit = type_basic(chk, UV_SEM_UNIT, 0, false);
+      if (unit == NULL) {
+        return false;
+      }
+      *out = type_wrapped(chk, UV_SEM_PTR, unit);
+      return *out != NULL;
+    }
+    case UV_FFI_AGGREGATE:
+      if (ffi_type->desc == NULL || ffi_type->size == 0 ||
+          ffi_type->align == 0) {
+        return false;
+      }
+      *out = type_ffi_agg(chk, ffi_type->desc, ffi_type->size,
+                          ffi_type->align);
+      return *out != NULL;
+    default:
+      return false;
+  }
+}
+
+static bool callback_signature_matches(uv_fn_ctx *fc,
+                                       const uv_fn_entry *entry,
+                                       const uv_ffi_sig *sig, size_t depth);
+
+static bool core_type_matches_ffi(uv_fn_ctx *fc, const uv_sem_type *core,
+                                  const uv_ffi_type *ffi, size_t depth) {
+  if (depth > 8) {
+    return false;
+  }
+  if (ffi->kind == UV_FFI_POINTER && ffi->sig != NULL) {
+    return core->kind == UV_SEM_CALLBACK_FN && core->callback_fn != NULL &&
+           callback_signature_matches(
+               fc, (const uv_fn_entry *)core->callback_fn, ffi->sig, depth + 1);
+  }
+  uv_sem_type *expected = NULL;
+  if (!ffi_core_type(fc->checker, ffi, &expected)) {
+    return false;
+  }
+  return type_equal(core, expected);
+}
+
+static bool callback_signature_matches(uv_fn_ctx *fc,
+                                       const uv_fn_entry *entry,
+                                       const uv_ffi_sig *sig, size_t depth) {
+  if (entry == NULL || sig == NULL || depth > 8) {
+    return false;
+  }
+  const uv_sexpr *regions = find_fn_field(entry->decl, "regions");
+  const uv_sexpr *params = find_fn_field(entry->decl, "params");
+  const uv_sexpr *ret = find_fn_field(entry->decl, "ret");
+  if (params == NULL || ret == NULL || ret->as.list.len != 2 ||
+      params->as.list.len - 1u != sig->param_count) {
+    return false;
+  }
+  uv_region_scope scope = {.regions_form = regions, .extra = NULL};
+  for (size_t i = 0; i < sig->param_count; ++i) {
+    uv_sem_type *core_param = NULL;
+    if (!resolve_type(fc->checker,
+                      params->as.list.items[i + 1]->as.list.items[1], &scope,
+                      &core_param) ||
+        !core_type_matches_ffi(fc, core_param, &sig->params[i], depth + 1)) {
+      return false;
+    }
+  }
+  if (sig->ret.kind == UV_FFI_VOID) {
+    uv_sem_type *unit = type_basic(fc->checker, UV_SEM_UNIT, 0, false);
+    uv_sem_type *core_ret = NULL;
+    return unit != NULL &&
+           resolve_type(fc->checker, ret->as.list.items[1], &scope,
+                        &core_ret) &&
+           type_equal(core_ret, unit);
+  }
+  uv_sem_type *core_ret = NULL;
+  if (!resolve_type(fc->checker, ret->as.list.items[1], &scope, &core_ret)) {
+    return false;
+  }
+  return core_type_matches_ffi(fc, core_ret, &sig->ret, depth + 1);
+}
+
+static bool require_unsafe_context(uv_fn_ctx *fc, const uv_sexpr *form,
+                                   bool allow_unsafe) {
+  if (fc->is_unsafe_fn || !allow_unsafe) {
+    return true;
+  }
+  return chk_fail(fc->checker, form, UV_DIAG_E_EXTERN_UNSAFE, "V16",
+                  "unsafe operation requires an unsafe block or function");
+}
+
+static bool check_ffi_args(uv_fn_ctx *fc, const uv_sexpr *form,
+                           const uv_ffi_function *ffi_fn, size_t arg_start,
+                           uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len - arg_start != ffi_fn->param_count) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "FFI argument count does not match binding");
+  }
+  for (size_t i = 0; i < ffi_fn->param_count; ++i) {
+    uv_sem_type *arg_type = NULL;
+    if (!lookup_temp(fc, items[arg_start + i], &arg_type)) {
+      return false;
+    }
+    const uv_ffi_type *ffi_type = &ffi_fn->params[i];
+    if (ffi_type->kind == UV_FFI_POINTER) {
+      if (ffi_type->sig != NULL) {
+        if (arg_type->kind != UV_SEM_CALLBACK_FN ||
+            arg_type->callback_fn == NULL ||
+            !callback_signature_matches(
+                fc, (const uv_fn_entry *)arg_type->callback_fn, ffi_type->sig,
+                0)) {
+          return chk_fail(fc->checker, items[arg_start + i],
+                          UV_DIAG_TYPE_MISMATCH, "TYPE",
+                          "callback signature does not match binding");
+        }
+        continue;
+      }
+      if (arg_type->kind != UV_SEM_PTR && arg_type->kind != UV_SEM_PTR_MUT) {
+        return chk_fail(fc->checker, items[arg_start + i],
+                        UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "FFI pointer argument requires a raw pointer");
+      }
+      continue;
+    }
+    uv_sem_type *expected = NULL;
+    if (!ffi_core_type(fc->checker, ffi_type, &expected)) {
+      return chk_fail(fc->checker, items[arg_start + i],
+                      UV_DIAG_UNSUPPORTED, "V16",
+                      "FFI by-value parameter type is not supported");
+    }
+    if (!expect_type(fc, items[arg_start + i], arg_type, expected)) {
+      return false;
+    }
+  }
+  if (ffi_fn->ret.kind == UV_FFI_VOID) {
+    *produces = false;
+    return true;
+  }
+  uv_sem_type *ret_type = NULL;
+  if (!ffi_core_type(fc->checker, &ffi_fn->ret, &ret_type)) {
+    return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                    "FFI by-value return type is not supported");
+  }
+  *result_type = ret_type;
+  *produces = true;
+  return true;
+}
+
+static bool check_extern_call(uv_fn_ctx *fc, const uv_sexpr *form,
+                              bool allow_unsafe, uv_sem_type **result_type,
+                              bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (!require_unsafe_context(fc, form, allow_unsafe)) {
+    return false;
+  }
+  if (len < 3 || !is_atom(items[1]) || !is_atom(items[2])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "call.extern must be (call.extern BINDING FN ARGS...)");
+  }
+  if (fc->checker->ffi == NULL) {
+    return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                    "C FFI checking requires a binding environment");
+  }
+  const uv_sexpr *binding_atom = items[1];
+  const uv_sexpr *fn_atom = items[2];
+  const uv_ffi_binding *binding = uv_ffi_find_binding(
+      fc->checker->ffi, binding_atom->as.atom.data, binding_atom->as.atom.len);
+  if (binding == NULL) {
+    return chk_fail(fc->checker, binding_atom, UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI binding");
+  }
+  const uv_ffi_function *ffi_fn = uv_ffi_find_function(
+      binding, fn_atom->as.atom.data, fn_atom->as.atom.len);
+  if (ffi_fn == NULL) {
+    return chk_fail(fc->checker, fn_atom, UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI binding function");
+  }
+  return check_ffi_args(fc, form, ffi_fn, 3, result_type, produces);
+}
+
+static bool check_fnptr_call(uv_fn_ctx *fc, const uv_sexpr *form,
+                             bool allow_unsafe, uv_sem_type **result_type,
+                             bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  if (form->as.list.len < 2) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "call.fnptr requires a function pointer temporary");
+  }
+  if (!require_unsafe_context(fc, form, allow_unsafe)) {
+    return false;
+  }
+  uv_sem_type *fn_type = NULL;
+  if (!lookup_temp(fc, items[1], &fn_type)) {
+    return false;
+  }
+  if (fn_type->kind != UV_SEM_EXTERN_FN || fn_type->ffi_fn == NULL) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.fnptr requires an extern function pointer");
+  }
+  return check_ffi_args(fc, form, fn_type->ffi_fn, 2, result_type, produces);
+}
+
+static bool check_lib_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                         bool allow_unsafe, uv_sem_type **result_type,
+                         bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (!require_unsafe_context(fc, form, allow_unsafe)) {
+    return false;
+  }
+  if (atom_is(head, "lib.open")) {
+    if (len != 3 || !is_ident_atom(items[1]) ||
+        !is_string(items[2])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "lib.open must be (lib.open REGION \"NAME\")");
+    }
+    if (fc->checker->ffi == NULL) {
+      return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                      "runtime library checking requires a binding environment");
+    }
+    if (!uv_ffi_library_allowed(fc->checker->ffi, items[2]->as.string.data,
+                                items[2]->as.string.len)) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_E_FFI_ABI, "V16",
+                      "library is not allowed by project manifest");
+    }
+    *result_type = type_library(fc->checker, items[1],
+                                items[2]->as.string.data,
+                                items[2]->as.string.len);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+  if (atom_is(head, "lib.symbol")) {
+    if (len != 5 || !is_ident_atom(items[1]) || !is_atom(items[3]) ||
+        !is_atom(items[4])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "lib.symbol must be (lib.symbol REGION %LIB BINDING FN)");
+    }
+    if (fc->checker->ffi == NULL) {
+      return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                      "runtime library checking requires a binding environment");
+    }
+    uv_sem_type *handle = NULL;
+    if (!lookup_temp(fc, items[2], &handle)) {
+      return false;
+    }
+    if (handle->kind != UV_SEM_LIBRARY ||
+        !atoms_equal(handle->region, items[1])) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_E_FFI_ABI, "V16",
+                      "library handle region does not match lib.symbol");
+    }
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        fc->checker->ffi, items[3]->as.atom.data, items[3]->as.atom.len);
+    if (binding == NULL) {
+      return chk_fail(fc->checker, items[3], UV_DIAG_UNKNOWN_NAME, "V16",
+                      "unknown FFI binding");
+    }
+    if (binding->runtime_name_len != handle->library_name_len ||
+        memcmp(binding->runtime_name, handle->library_name,
+               handle->library_name_len) != 0) {
+      return chk_fail(fc->checker, items[3], UV_DIAG_E_FFI_ABI, "V16",
+                      "library does not match binding runtime name");
+    }
+    const uv_ffi_function *ffi_fn = uv_ffi_find_function(
+        binding, items[4]->as.atom.data, items[4]->as.atom.len);
+    if (ffi_fn == NULL) {
+      return chk_fail(fc->checker, items[4], UV_DIAG_UNKNOWN_NAME, "V16",
+                      "unknown FFI binding function");
+    }
+    *result_type = type_extern_fn(fc->checker, items[1], ffi_fn);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+  if (len != 2) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "lib.close takes one library handle");
+  }
+  uv_sem_type *handle = NULL;
+  if (!lookup_temp(fc, items[1], &handle)) {
+    return false;
+  }
+  if (handle->kind != UV_SEM_LIBRARY) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "lib.close requires a library handle");
+  }
+  return true;
+}
+
+static bool check_global_access(uv_fn_ctx *fc, const uv_sexpr *form,
+                                bool allow_unsafe, uv_sem_type **result_type,
+                                bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (!require_unsafe_context(fc, form, allow_unsafe)) {
+    return false;
+  }
+  if (len < 3 || !is_atom(items[1]) || !is_atom(items[2])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "extern.global must name a binding and a global");
+  }
+  if (fc->checker->ffi == NULL) {
+    return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                    "C FFI checking requires a binding environment");
+  }
+  const uv_ffi_binding *binding = uv_ffi_find_binding(
+      fc->checker->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+  if (binding == NULL) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI binding");
+  }
+  const uv_ffi_global *global = uv_ffi_find_global(
+      binding, items[2]->as.atom.data, items[2]->as.atom.len);
+  if (global == NULL) {
+    return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI global");
+  }
+  uv_sem_type *core_type = NULL;
+  if (!ffi_core_type(fc->checker, &global->type, &core_type)) {
+    return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                    "FFI global type is not supported by Core");
+  }
+  if (atom_is(head, "extern.global.get")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "extern.global.get takes binding and global names");
+    }
+    *result_type = core_type;
+    *produces = true;
+    return true;
+  }
+  if (len != 4) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "extern.global.set takes binding, global, and value");
+  }
+  if (!global->mutable_value) {
+    return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "V16",
+                    "cannot write an immutable FFI global");
+  }
+  uv_sem_type *value_type = NULL;
+  if (!lookup_temp(fc, items[3], &value_type)) {
+    return false;
+  }
+  if (!expect_type(fc, items[3], value_type, core_type)) {
+    return false;
+  }
+  return true;
+}
+
+static bool check_aggregate_ffi_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                                   uv_sem_type **result_type,
+                                   bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (fc->checker->ffi == NULL) {
+    return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                    "FFI aggregate operations require a binding environment");
+  }
+  if (atom_is(head, "ffi.get")) {
+    if (len != 3 || !is_atom(items[2])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "ffi.get must be (ffi.get %TEMP FIELD)");
+    }
+    uv_sem_type *agg = NULL;
+    if (!lookup_temp(fc, items[1], &agg)) {
+      return false;
+    }
+    if (agg->kind != UV_SEM_FFI_AGG || agg->ffi_desc == NULL ||
+        !is_ident_atom(items[2])) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "ffi.get requires an FFI aggregate temporary and field");
+    }
+    const size_t count = uv_ffi_type_desc_field_count(agg->ffi_desc);
+    for (size_t i = 0; i < count; ++i) {
+      const uv_ffi_field_info *field =
+          uv_ffi_type_desc_field(agg->ffi_desc, i);
+      if (field != NULL && field->name_len == items[2]->as.atom.len &&
+          memcmp(field->name, items[2]->as.atom.data,
+                 field->name_len) == 0) {
+        uv_sem_type *field_type = NULL;
+        if (!ffi_core_type(fc->checker, &field->type, &field_type)) {
+          return chk_fail(fc->checker, form, UV_DIAG_UNSUPPORTED, "V16",
+                          "FFI field type is not supported by Core");
+        }
+        *result_type = field_type;
+        *produces = true;
+        return true;
+      }
+    }
+    return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI aggregate field");
+  }
+
+  if (len < 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "ffi.make must be (ffi.make BINDING TYPE (field ...))");
+  }
+  const uv_ffi_binding *binding = uv_ffi_find_binding(
+      fc->checker->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
+  if (binding == NULL) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI binding");
+  }
+  const uv_ffi_type_desc *desc = uv_ffi_find_type_desc(
+      binding, items[2]->as.atom.data, items[2]->as.atom.len);
+  uv_ffi_type desc_type;
+  if (desc == NULL || !uv_ffi_type_desc_info(desc, &desc_type) ||
+      desc_type.size == 0) {
+    return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown FFI aggregate type");
+  }
+  const size_t field_count = uv_ffi_type_desc_field_count(desc);
+  for (size_t i = 3; i < len; ++i) {
+    const uv_sexpr *field_form = items[i];
+    if (!is_list(field_form) || field_form->as.list.len != 3 ||
+        !atom_is(field_form->as.list.items[0], "field") ||
+        !is_atom(field_form->as.list.items[1])) {
+      return chk_fail(fc->checker, field_form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "ffi.make field must be (field NAME %TEMP)");
+    }
+    const uv_sexpr *name = field_form->as.list.items[1];
+    const uv_ffi_field_info *found = NULL;
+    for (size_t j = 0; j < field_count; ++j) {
+      const uv_ffi_field_info *candidate =
+          uv_ffi_type_desc_field(desc, j);
+      if (candidate != NULL && candidate->name_len == name->as.atom.len &&
+          memcmp(candidate->name, name->as.atom.data,
+                 name->as.atom.len) == 0) {
+        found = candidate;
+        break;
+      }
+    }
+    if (found == NULL) {
+      return chk_fail(fc->checker, name, UV_DIAG_UNKNOWN_NAME, "V16",
+                      "unknown FFI aggregate field");
+    }
+    for (size_t j = 3; j < i; ++j) {
+      const uv_sexpr *previous = items[j];
+      if (is_list(previous) && previous->as.list.len == 3 &&
+          atoms_equal(previous->as.list.items[1], name)) {
+        return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "V16",
+                        "duplicate field in ffi.make");
+      }
+    }
+    uv_sem_type *value_type = NULL;
+    uv_sem_type *expected = NULL;
+    if (!lookup_temp(fc, field_form->as.list.items[2], &value_type) ||
+        !ffi_core_type(fc->checker, &found->type, &expected) ||
+        !expect_type(fc, field_form->as.list.items[2], value_type, expected)) {
+      return false;
+    }
+  }
+  if (len - 3 != field_count) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "ffi.make must supply every aggregate field");
+  }
+  *result_type = type_ffi_agg(fc->checker, desc, desc_type.size,
+                              desc_type.align);
+  *produces = *result_type != NULL;
+  return *produces;
+}
+
+static bool check_export_fnptr(uv_fn_ctx *fc, const uv_sexpr *form,
+                               bool allow_unsafe, uv_sem_type **result_type,
+                               bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  if (!require_unsafe_context(fc, form, allow_unsafe)) {
+    return false;
+  }
+  if (form->as.list.len != 2 || !is_ident_atom(items[1])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "export.fnptr takes a function name");
+  }
+  uv_fn_entry *entry = find_function(fc->checker, items[1]);
+  if (entry == NULL) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_UNKNOWN_NAME, "V16",
+                    "unknown exported function");
+  }
+  if (!function_exported_c(entry->decl)) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "V16",
+                    "function is not exported with C ABI");
+  }
+  *result_type = type_callback_fn(fc->checker, entry);
+  *produces = *result_type != NULL;
+  return *produces;
+}
+
+static bool parse_slice_index_atom(const uv_sexpr *atom, size_t *out) {
+  if (!is_atom(atom) || atom->as.atom.len == 0) {
+    return false;
+  }
+  size_t value = 0;
+  for (size_t i = 0; i < atom->as.atom.len; ++i) {
+    char c = atom->as.atom.data[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    size_t digit = (size_t)(c - '0');
+    if (value > (SIZE_MAX - digit) / 10u) {
+      return false;
+    }
+    value = value * 10u + digit;
+  }
+  *out = value;
+  return true;
+}
+
+static bool check_slice_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                           uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+  if (atom_is(head, "slice.len")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "slice.len takes one temporary");
+    }
+    uv_sem_type *slice = NULL;
+    if (!lookup_temp(fc, items[1], &slice)) {
+      return false;
+    }
+    if (slice->kind != UV_SEM_SLICE && slice->kind != UV_SEM_SLICE_MUT) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "slice.len requires a slice");
+    }
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+  if (len != 6 || !is_ident_atom(items[1])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "slice.from must be (slice.from OP REGION !LOAN PLACE START LEN)");
+  }
+  if (!declare_loan(fc, items[2])) {
+    return false;
+  }
+  uv_sem_type *array = NULL;
+  if (!resolve_place(fc, items[3], &array)) {
+    return false;
+  }
+  if (array->kind != UV_SEM_ARRAY) {
+    return chk_fail(fc->checker, items[3], UV_DIAG_TYPE_INVALID, "TYPE",
+                    "slice.from requires a fixed array place");
+  }
+  size_t start = 0;
+  size_t count = 0;
+  if (!parse_slice_index_atom(items[4], &start) ||
+      !parse_slice_index_atom(items[5], &count) ||
+      start > array->length || count > array->length - start) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "slice bounds are out of range");
+  }
+  const bool is_mut = atom_is(head, "slice.from.mut");
+  *result_type = type_region_ref(
+      fc->checker, is_mut ? UV_SEM_SLICE_MUT : UV_SEM_SLICE, items[1],
+      array->element);
+  *produces = *result_type != NULL;
+  return *produces;
+}
+
+static bool check_result_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                            const char *op, uv_sem_type **result_type,
+                            bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  if (form->as.list.len != 2) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "result operation takes one temporary");
+  }
+  uv_sem_type *input = NULL;
+  if (!lookup_temp(fc, items[1], &input)) {
+    return false;
+  }
+  if (input->kind != UV_SEM_RESULT) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "result operation requires a result value");
+  }
+  if (atom_is(form->as.list.items[0], "result.is-ok")) {
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true;
+    return result_type != NULL;
+  }
+  if (atom_is(form->as.list.items[0], "result.take-ok")) {
+    *result_type = input->inner;
+    *produces = true;
+    return true;
+  }
+  (void)op;
+  *produces = false;
+  return true;
+}
+
+static bool check_aggregate_ctor(uv_fn_ctx *fc, const uv_sexpr *form,
+                                 uv_sem_type **result_type, bool *produces);
+static bool check_owned_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                           uv_sem_type **result_type, bool *produces);
+static bool check_region_index(uv_fn_ctx *fc, const uv_sexpr *form,
+                               uv_sem_type **result_type, bool *produces);
+static bool check_numeric_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                             uv_sem_type **result_type, bool *produces);
+static bool check_borrow_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                            uv_sem_type **result_type, bool *produces);
+
+static bool check_op(uv_fn_ctx *fc, const uv_sexpr *form, bool allow_unsafe,
+                     uv_sem_type **result_type, bool *produces) {
+  *result_type = NULL;
+  *produces = false;
+  if (!is_list(form) || form->as.list.len == 0 ||
+      !is_atom(form->as.list.items[0])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "instruction must start with an opcode");
+  }
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "unsafe")) {
+    if (!allow_unsafe) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "nested unsafe wrapper");
+    }
+    if (len != 2 || !is_list(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unsafe must wrap one instruction");
+    }
+    return check_op(fc, items[1], false, result_type, produces);
+  }
+  if (atom_is(head, "let")) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "let is not valid in operand position");
+  }
+
+  if (atom_is(head, "const")) {
+    if (len < 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "const requires a type");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[1], &type)) {
+      return false;
+    }
+    if (type->kind == UV_SEM_UNIT) {
+      if (len != 2) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "unit constant takes no literal");
+      }
+    } else if (type->kind == UV_SEM_BOOL) {
+      if (len != 3 ||
+          (!atom_is(items[2], "true") && !atom_is(items[2], "false"))) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "boolean constant must be true or false");
+      }
+    } else if (type->kind == UV_SEM_INT) {
+      if (len != 3 || !check_int_literal(items[2], type->is_signed)) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "invalid integer literal for type");
+      }
+    } else if (type->kind == UV_SEM_FLOAT) {
+      if (len != 3 || !check_float_literal(items[2])) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "invalid floating literal");
+      }
+    } else {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "constant type must be a scalar primitive");
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "copy") || atom_is(head, "move")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "copy/move takes one place");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_place(fc, items[1], &type)) {
+      return false;
+    }
+    if (atom_is(head, "copy") && !type_is_copy(type)) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "copy requires a Copy type");
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "store")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "store must be (store PLACE %TEMP)");
+    }
+    uv_sem_type *place_type = NULL;
+    uv_sem_type *value_type = NULL;
+    if (!resolve_place(fc, items[1], &place_type) ||
+        !lookup_temp(fc, items[2], &value_type)) {
+      return false;
+    }
+    return expect_type(fc, items[2], value_type, place_type);
+  }
+
+  if (atom_is(head, "drop")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "drop takes one operand");
+    }
+    uv_sem_type *type = NULL;
+    return resolve_operand_value(fc, items[1], &type);
+  }
+
+  if (atom_is(head, "arith") || atom_is(head, "shift")) {
+    return check_numeric_op(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "bit")) {
+    if (len != 5 || !is_ident_atom(items[1]) ||
+        !is_ident_atom(items[2])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "bit must be (bit OP TYPE %A %B)");
+    }
+    if (!atom_is(items[1], "and") && !atom_is(items[1], "or") &&
+        !atom_is(items[1], "xor")) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unknown bit operation");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[2], &type)) {
+      return false;
+    }
+    if (!type_is_integer(type)) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "bit operation requires an integer type");
+    }
+    uv_sem_type *a = NULL;
+    uv_sem_type *b = NULL;
+    if (!lookup_temp(fc, items[3], &a) ||
+        !lookup_temp(fc, items[4], &b) ||
+        !expect_type(fc, items[3], a, type) ||
+        !expect_type(fc, items[4], b, type)) {
+      return false;
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "unary")) {
+    if (len < 2 || !is_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unary requires an operation name");
+    }
+    if (atom_is(items[1], "bitnot")) {
+      if (len != 4) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "bitnot must be (unary bitnot TYPE %A)");
+      }
+      uv_sem_type *type = NULL;
+      if (!resolve_inline_type(fc, items[2], &type) ||
+          !type_is_integer(type)) {
+        if (!fc->checker->failed) {
+          chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                   "bitnot requires an integer type");
+        }
+        return false;
+      }
+      uv_sem_type *a = NULL;
+      if (!lookup_temp(fc, items[3], &a) ||
+          !expect_type(fc, items[3], a, type)) {
+        return false;
+      }
+      *result_type = type;
+      *produces = true;
+      return true;
+    }
+    if (atom_is(items[1], "fneg")) {
+      if (len != 4) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "fneg must be (unary fneg TYPE %A)");
+      }
+      uv_sem_type *type = NULL;
+      if (!resolve_inline_type(fc, items[2], &type) ||
+          !type_is_float(type)) {
+        if (!fc->checker->failed) {
+          chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                   "fneg requires a float type");
+        }
+        return false;
+      }
+      uv_sem_type *a = NULL;
+      if (!lookup_temp(fc, items[3], &a) ||
+          !expect_type(fc, items[3], a, type)) {
+        return false;
+      }
+      *result_type = type;
+      *produces = true;
+      return true;
+    }
+    if (atom_is(items[1], "neg")) {
+      if (len != 5 || !is_atom(items[2])) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "neg must be (unary neg MODE TYPE %A)");
+      }
+      if (!atom_is(items[2], "wrap") && !atom_is(items[2], "sat") &&
+          !atom_is(items[2], "checked") && !atom_is(items[2], "proven")) {
+        return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                        "unknown arithmetic mode");
+      }
+      uv_sem_type *type = NULL;
+      if (!resolve_inline_type(fc, items[3], &type) ||
+          !type_is_integer(type)) {
+        if (!fc->checker->failed) {
+          chk_fail(fc->checker, items[3], UV_DIAG_TYPE_INVALID, "TYPE",
+                   "neg requires an integer type");
+        }
+        return false;
+      }
+      uv_sem_type *a = NULL;
+      if (!lookup_temp(fc, items[4], &a) ||
+          !expect_type(fc, items[4], a, type)) {
+        return false;
+      }
+      *result_type =
+          atom_is(items[2], "checked")
+              ? type_wrapped(fc->checker, UV_SEM_RESULT, type)
+              : type;
+      *produces = *result_type != NULL;
+      return *result_type != NULL;
+    }
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                    "unknown unary operation");
+  }
+
+  if (atom_is(head, "float")) {
+    if (len != 5 || !is_ident_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "float must be (float OP TYPE %A %B)");
+    }
+    if (!atom_is(items[1], "add") && !atom_is(items[1], "sub") &&
+        !atom_is(items[1], "mul") && !atom_is(items[1], "div")) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unknown float operation");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[2], &type) || !type_is_float(type)) {
+      if (!fc->checker->failed) {
+        chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                 "float operation requires f32 or f64");
+      }
+      return false;
+    }
+    uv_sem_type *a = NULL;
+    uv_sem_type *b = NULL;
+    if (!lookup_temp(fc, items[3], &a) ||
+        !lookup_temp(fc, items[4], &b) ||
+        !expect_type(fc, items[3], a, type) ||
+        !expect_type(fc, items[4], b, type)) {
+      return false;
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "cmp")) {
+    if (len != 5 || !is_ident_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "cmp must be (cmp OP TYPE %A %B)");
+    }
+    const uv_sexpr *op = items[1];
+    if (!atom_is(op, "eq") && !atom_is(op, "ne") && !atom_is(op, "lt") &&
+        !atom_is(op, "le") && !atom_is(op, "gt") && !atom_is(op, "ge")) {
+      return chk_fail(fc->checker, op, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unknown comparison operation");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[2], &type)) {
+      return false;
+    }
+    if (!type_is_integer(type) && !type_is_float(type) &&
+        !type_is_bool(type)) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "cmp requires an integer, float, or bool type");
+    }
+    if (type_is_bool(type) && !atom_is(op, "eq") && !atom_is(op, "ne")) {
+      return chk_fail(fc->checker, op, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "bool comparison supports only eq and ne");
+    }
+    uv_sem_type *a = NULL;
+    uv_sem_type *b = NULL;
+    if (!lookup_temp(fc, items[3], &a) ||
+        !lookup_temp(fc, items[4], &b) ||
+        !expect_type(fc, items[3], a, type) ||
+        !expect_type(fc, items[4], b, type)) {
+      return false;
+    }
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  if (atom_is(head, "cast")) {
+    if (len != 5 || !is_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "cast must be (cast MODE FROM TO %A)");
+    }
+    const uv_sexpr *mode = items[1];
+    uv_sem_type *from = NULL;
+    uv_sem_type *to = NULL;
+    if (!resolve_inline_type(fc, items[2], &from) ||
+        !resolve_inline_type(fc, items[3], &to)) {
+      return false;
+    }
+    if (!type_is_numeric(from) || !type_is_numeric(to)) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "cast requires numeric source and target types");
+    }
+    uv_sem_type *arg = NULL;
+    if (!lookup_temp(fc, items[4], &arg) ||
+        !expect_type(fc, items[4], arg, from)) {
+      return false;
+    }
+    if (atom_is(mode, "checked")) {
+      *result_type = type_wrapped(fc->checker, UV_SEM_RESULT, to);
+    } else if (atom_is(mode, "wrap")) {
+      if (!type_is_integer(from) || !type_is_integer(to)) {
+        return chk_fail(fc->checker, mode, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "wrap cast requires integer types");
+      }
+      *result_type = to;
+    } else if (atom_is(mode, "bits")) {
+      if (type_bit_width(from) != type_bit_width(to) ||
+          type_bit_width(from) == 0) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "bits cast requires equal bit widths");
+      }
+      *result_type = to;
+    } else {
+      return chk_fail(fc->checker, mode, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "unknown cast mode");
+    }
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  if (atom_is(head, "select")) {
+    if (len != 5) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "select must be (select TYPE %COND %A %B)");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[1], &type)) {
+      return false;
+    }
+    uv_sem_type *cond = NULL;
+    uv_sem_type *a = NULL;
+    uv_sem_type *b = NULL;
+    if (!lookup_temp(fc, items[2], &cond) || !type_is_bool(cond)) {
+      if (!fc->checker->failed) {
+        chk_fail(fc->checker, items[2], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                 "select condition must be bool");
+      }
+      return false;
+    }
+    if (!lookup_temp(fc, items[3], &a) ||
+        !lookup_temp(fc, items[4], &b) ||
+        !expect_type(fc, items[3], a, type) ||
+        !expect_type(fc, items[4], b, type)) {
+      return false;
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
+      atom_is(head, "make.array") || atom_is(head, "tag")) {
+    return check_aggregate_ctor(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "result.is-ok") || atom_is(head, "result.take-ok") ||
+      atom_is(head, "result.take-err")) {
+    return check_result_op(fc, form, NULL, result_type, produces);
+  }
+
+  if (atom_is(head, "own.new") || atom_is(head, "own.take") ||
+      atom_is(head, "own.drop") || atom_is(head, "shared.new") ||
+      atom_is(head, "shared.clone") || atom_is(head, "shared.drop")) {
+    return check_owned_op(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut") ||
+      atom_is(head, "reborrow.shared") || atom_is(head, "reborrow.mut") ||
+      atom_is(head, "shared.borrow")) {
+    return check_borrow_op(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "loan.end")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "loan.end takes one loan id");
+    }
+    return require_loan(fc, items[1]);
+  }
+
+  if (atom_is(head, "region.open") || atom_is(head, "region.alloc") ||
+      atom_is(head, "region.close")) {
+    return check_region_index(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "index.checked.shared") ||
+      atom_is(head, "index.checked.mut") ||
+      atom_is(head, "index.proven.shared") ||
+      atom_is(head, "index.proven.mut")) {
+    return check_region_index(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "call")) {
+    return check_call(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "string")) {
+    if (len != 2 || items[1]->kind != UV_SEXPR_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "string instruction requires one string literal");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.len")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.len takes one string");
+    uv_sem_type *st = NULL;
+    if (!lookup_temp(fc, items[1], &st) || st->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE", "str.len requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.eq")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.eq takes two strings");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.eq requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.concat")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.concat takes two strings");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.concat requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.slice")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.slice takes string, start, len");
+    uv_sem_type *s0 = NULL, *st = NULL, *ln = NULL;
+    if (!lookup_temp(fc, items[1], &s0) || s0->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE", "str.slice requires string");
+    if (!lookup_temp(fc, items[2], &st) || !lookup_temp(fc, items[3], &ln) ||
+        st->kind != UV_SEM_INT || st->bits != 64 || st->is_signed ||
+        ln->kind != UV_SEM_INT || ln->bits != 64 || ln->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.slice bounds must be u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.find")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.find takes string, needle, start");
+    uv_sem_type *a = NULL, *b = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        !lookup_temp(fc, items[3], &c) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING ||
+        c->kind != UV_SEM_INT || c->bits != 64 || c->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.find requires two strings and u64 start");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.join")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.join takes parts slice and separator");
+    uv_sem_type *parts = NULL, *sep = NULL;
+    if (!lookup_temp(fc, items[1], &parts) || !lookup_temp(fc, items[2], &sep) ||
+        (parts->kind != UV_SEM_SLICE && parts->kind != UV_SEM_SLICE_MUT) ||
+        parts->inner == NULL || parts->inner->kind != UV_SEM_STRING ||
+        sep->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.join requires string slice and string separator");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.replace")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.replace takes string, from, to");
+    uv_sem_type *a = NULL, *b = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        !lookup_temp(fc, items[3], &c) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING || c->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.replace requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "slice.sum_u32") || atom_is(head, "slice.count_u32") ||
+      atom_is(head, "slice.max_u32") || atom_is(head, "slice.min_u32") ||
+      atom_is(head, "slice.fill_u32") || atom_is(head, "slice.copy_u32") ||
+      atom_is(head, "slice.set_u32")) {
+    bool is_fill = atom_is(head, "slice.fill_u32");
+    bool is_copy = atom_is(head, "slice.copy_u32");
+    bool is_set = atom_is(head, "slice.set_u32");
+    bool is_sum = atom_is(head, "slice.sum_u32");
+    bool is_count = atom_is(head, "slice.count_u32");
+    bool is_max = atom_is(head, "slice.max_u32");
+    bool is_min = atom_is(head, "slice.min_u32");
+    size_t need = is_sum ? 2u : (is_copy || is_fill || is_set ? 4u : 3u);
+    if (len != need)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "invalid slice op arity");
+    uv_sem_type *sl = NULL;
+    if (!lookup_temp(fc, items[1], &sl) ||
+        (sl->kind != UV_SEM_SLICE && sl->kind != UV_SEM_SLICE_MUT) ||
+        sl->inner == NULL || sl->inner->kind != UV_SEM_INT ||
+        sl->inner->bits != 32 || sl->inner->is_signed)
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE", "slice op requires slice of u32");
+    if ((is_fill || is_copy || is_set) && sl->kind != UV_SEM_SLICE_MUT)
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE", "slice mutation requires slice-mut");
+    if (is_count || is_max || is_min) {
+      uv_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[2], &v) || v->kind != UV_SEM_INT ||
+          v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_MISMATCH, "TYPE", "slice op requires u32 value");
+    }
+    if (is_fill) {
+      uv_sem_type *n = NULL, *v = NULL;
+      if (!lookup_temp(fc, items[2], &n) || n->kind != UV_SEM_INT ||
+          n->bits != 64 || n->is_signed ||
+          !lookup_temp(fc, items[3], &v) || v->kind != UV_SEM_INT ||
+          v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice.fill_u32 requires u64 n and u32 value");
+    }
+    if (is_set) {
+      uv_sem_type *idx = NULL, *v = NULL;
+      if (!lookup_temp(fc, items[2], &idx) || idx->kind != UV_SEM_INT ||
+          idx->bits != 64 || idx->is_signed ||
+          !lookup_temp(fc, items[3], &v) || v->kind != UV_SEM_INT ||
+          v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice.set_u32 requires u64 idx and u32 value");
+    }
+    if (is_copy) {
+      uv_sem_type *src = NULL, *n = NULL;
+      if (!lookup_temp(fc, items[2], &src) ||
+          (src->kind != UV_SEM_SLICE && src->kind != UV_SEM_SLICE_MUT) ||
+          src->inner == NULL || src->inner->kind != UV_SEM_INT ||
+          src->inner->bits != 32 || src->inner->is_signed ||
+          !lookup_temp(fc, items[3], &n) || n->kind != UV_SEM_INT ||
+          n->bits != 64 || n->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice.copy_u32 requires dst, src, u64 n");
+    }
+    if (is_fill || is_copy) { *produces = false; return true; }
+    if (is_set) {
+      *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+      *produces = true; return true;
+    }
+    if (is_sum || is_count) {
+      *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    } else {
+      *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    }
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.repeat")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.repeat takes string and u64");
+    uv_sem_type *a = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &n) ||
+        a->kind != UV_SEM_STRING || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.repeat requires string and u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "str.trim")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.trim takes one string");
+    uv_sem_type *a = NULL;
+    if (!lookup_temp(fc, items[1], &a) || a->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.trim requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "slice.swap_u32")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "slice.swap_u32 takes slice, i, j");
+    uv_sem_type *sl = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &sl) || sl->kind != UV_SEM_SLICE_MUT ||
+        sl->inner == NULL || sl->inner->kind != UV_SEM_INT ||
+        sl->inner->bits != 32 || sl->inner->is_signed ||
+        !lookup_temp(fc, items[2], &a) || a->kind != UV_SEM_INT || a->bits != 64 || a->is_signed ||
+        !lookup_temp(fc, items[3], &b) || b->kind != UV_SEM_INT || b->bits != 64 || b->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice.swap_u32 requires slice-mut and two u64 indices");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "slice.reverse_u32") || atom_is(head, "slice.sort_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "slice mutation takes one slice");
+    uv_sem_type *sl = NULL;
+    if (!lookup_temp(fc, items[1], &sl) || sl->kind != UV_SEM_SLICE_MUT ||
+        sl->inner == NULL || sl->inner->kind != UV_SEM_INT ||
+        sl->inner->bits != 32 || sl->inner->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice mutation requires slice-mut of u32");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "str.trim_start") || atom_is(head, "str.trim_end") ||
+      atom_is(head, "str.to_upper") || atom_is(head, "str.to_lower")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "string transform takes one string");
+    uv_sem_type *a = NULL;
+    if (!lookup_temp(fc, items[1], &a) || a->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "string transform requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.compare")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.compare takes two strings");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.compare requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.rfind")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.rfind takes string, needle, start");
+    uv_sem_type *a = NULL, *b = NULL, *s = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        !lookup_temp(fc, items[3], &s) || a->kind != UV_SEM_STRING ||
+        b->kind != UV_SEM_STRING || s->kind != UV_SEM_INT || s->bits != 64 || s->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.rfind requires two strings and u64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.byte_at")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.byte_at takes string and u64");
+    uv_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != UV_SEM_STRING || i->kind != UV_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.byte_at requires string and u64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 8, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "slice.index_of_u32") || atom_is(head, "slice.last_index_of_u32") ||
+      atom_is(head, "slice.binary_search_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "slice search takes slice and key");
+    uv_sem_type *sl = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &sl) ||
+        (sl->kind != UV_SEM_SLICE && sl->kind != UV_SEM_SLICE_MUT) ||
+        sl->inner == NULL || sl->inner->kind != UV_SEM_INT ||
+        sl->inner->bits != 32 || sl->inner->is_signed ||
+        !lookup_temp(fc, items[2], &v) || v->kind != UV_SEM_INT ||
+        v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice search requires slice of u32 and u32 key");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.from_u64")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.from_u64 takes one u64");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT ||
+        n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.from_u64 requires u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.from_f64")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.from_f64 takes f64 and u32 precision");
+    uv_sem_type *f = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &p) ||
+        f->kind != UV_SEM_FLOAT || p->kind != UV_SEM_INT ||
+        p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.from_f64 requires f64 and u32");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.from_u64_hex")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.from_u64_hex takes one u64");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT ||
+        n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.from_u64_hex requires u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.from_i64")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "str.from_i64 takes one i64");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT ||
+        n->bits != 64 || !n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "str.from_i64 requires i64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "slice.rotate_left_u32") || atom_is(head, "slice.rotate_right_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "slice rotate takes slice and u64");
+    uv_sem_type *sl = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &sl) || sl->kind != UV_SEM_SLICE_MUT ||
+        sl->inner == NULL || sl->inner->kind != UV_SEM_INT ||
+        sl->inner->bits != 32 || sl->inner->is_signed ||
+        !lookup_temp(fc, items[2], &n) || n->kind != UV_SEM_INT ||
+        n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "slice rotate requires slice-mut of u32 and u64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "vec.new_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.new_u32 takes capacity");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.new_u32 requires u64 capacity");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.push_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.push_u32 takes handle and u32");
+    uv_sem_type *h = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &v) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        v->kind != UV_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.push_u32 requires i64 handle and u32 value");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.len_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.len_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.len_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.get_u32")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.get_u32 takes handle, index, fallback");
+    uv_sem_type *h = NULL, *i = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) || !lookup_temp(fc, items[3], &f) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != UV_SEM_INT || i->bits != 64 || i->is_signed ||
+        f->kind != UV_SEM_INT || f->bits != 32 || f->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.get_u32 requires i64, u64, u32");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.set_u32")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.set_u32 takes handle, index, value");
+    uv_sem_type *h = NULL, *i = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) || !lookup_temp(fc, items[3], &v) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != UV_SEM_INT || i->bits != 64 || i->is_signed ||
+        v->kind != UV_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.set_u32 requires i64, u64, u32");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.pop_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.pop_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.pop_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.clear_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.clear_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.clear_u32 requires i64 handle");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "vec.reserve_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.reserve_u32 takes handle and capacity");
+    uv_sem_type *h = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &c) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        c->kind != UV_SEM_INT || c->bits != 64 || c->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.reserve_u32 requires i64 handle and u64 cap");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.swap_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.swap_u32 takes two handles");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != UV_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.swap_u32 requires i64 handles");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.capacity_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.capacity_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.capacity_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.shrink_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.shrink_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.shrink_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.to_string_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.to_string_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.to_string_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.free_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "vec.free_u32 takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "vec.free_u32 requires i64 handle");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "process.run")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "process.run takes command string");
+    uv_sem_type *c = NULL;
+    if (!lookup_temp(fc, items[1], &c) || c->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "process.run requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.pid")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "process.pid takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.cwd")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "process.cwd takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "bit intrinsic takes u32");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 32 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "bit intrinsic requires u32");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bit.popcount_u64") || atom_is(head, "bit.clz_u64") || atom_is(head, "bit.ctz_u64")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "bit intrinsic takes u64");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "bit intrinsic requires u64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.type")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.type takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.type requires i64 handle");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.path_type")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.path_type takes handle and path");
+    uv_sem_type *h = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_type requires i64 and string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.path_len")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.path_len takes handle and path");
+    uv_sem_type *h = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_len requires i64 and string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.new")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "coro.new takes state and slots");
+    uv_sem_type *st = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &st) || !lookup_temp(fc, items[2], &n) ||
+        st->kind != UV_SEM_INT || st->bits != 64 || !st->is_signed ||
+        n->kind != UV_SEM_INT || n->bits != 32 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "coro.new requires i64 state and u32 slots");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.free") || atom_is(head, "coro.state") || atom_is(head, "coro.done")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "coro handle op takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "coro handle op requires i64");
+    if (atom_is(head, "coro.free")) { *produces = false; return true; }
+    *result_type = atom_is(head, "coro.done") ? type_basic(fc->checker, UV_SEM_BOOL, 0, false)
+                                              : type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_set")) {
+    const bool setop = atom_is(head, "coro.slot_set");
+    if (len != (setop ? 4u : 3u)) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "invalid coro slot op");
+    uv_sem_type *h = NULL, *ix = NULL, *vv = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &ix) ||
+        (setop && !lookup_temp(fc, items[3], &vv)) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        ix->kind != UV_SEM_INT || ix->bits != 32 || ix->is_signed ||
+        (setop && (vv->kind != UV_SEM_INT || vv->bits != 64 || !vv->is_signed)))
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "coro slot op requires i64, u32, i64");
+    *result_type = setop ? type_basic(fc->checker, UV_SEM_BOOL, 0, false)
+                         : type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.set_state") || atom_is(head, "coro.set_done")) {
+    const bool doneop = atom_is(head, "coro.set_done");
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "coro setter takes handle and value");
+    uv_sem_type *h = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &v) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        (doneop ? v->kind != UV_SEM_BOOL : (v->kind != UV_SEM_INT || v->bits != 64 || !v->is_signed)))
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "invalid coro setter args");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "async.timer_new")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.timer_new takes delay and interval");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != UV_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.timer_new requires i64 args");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.timer_read")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.timer_read takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.timer_read requires i64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.timer_close")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.timer_close takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.timer_close requires i64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "async.new")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.new takes no args");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.add")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.add takes loop, handle, events");
+    uv_sem_type *l = NULL, *h = NULL, *e = NULL;
+    if (!lookup_temp(fc, items[1], &l) || !lookup_temp(fc, items[2], &h) || !lookup_temp(fc, items[3], &e) ||
+        l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        e->kind != UV_SEM_INT || e->bits != 32 || e->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.add requires i64, i64, u32");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.remove")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.remove takes loop and handle");
+    uv_sem_type *l = NULL, *h = NULL;
+    if (!lookup_temp(fc, items[1], &l) || !lookup_temp(fc, items[2], &h) ||
+        l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.remove requires i64 handles");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.ready_events")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.ready_events takes loop and index");
+    uv_sem_type *l = NULL, *ix = NULL;
+    if (!lookup_temp(fc, items[1], &l) || !lookup_temp(fc, items[2], &ix) ||
+        l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed || ix->kind != UV_SEM_INT || ix->bits != 64 || !ix->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.ready_events requires i64 args");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.wait") || atom_is(head, "async.ready_handle")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async op takes loop and i64");
+    uv_sem_type *l = NULL, *x = NULL;
+    if (!lookup_temp(fc, items[1], &l) || !lookup_temp(fc, items[2], &x) ||
+        l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed || x->kind != UV_SEM_INT || x->bits != 64 || !x->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async op requires i64 args");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.close")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "async.close takes loop");
+    uv_sem_type *l = NULL;
+    if (!lookup_temp(fc, items[1], &l) || l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "async.close requires i64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "net.udp_bind")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.udp_bind takes host and port");
+    uv_sem_type *h = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
+        h->kind != UV_SEM_STRING || p->kind != UV_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.udp_bind requires string and u32");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.udp_send_last")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.udp_send_last takes handle, data, timeout");
+    uv_sem_type *h = NULL, *d = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) || !lookup_temp(fc, items[3], &to) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || d->kind != UV_SEM_STRING ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.udp_send_last requires handle, string, i64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.udp_recvfrom_or")) {
+    if (len != 5) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.udp_recvfrom_or takes handle, max_len, timeout, fallback");
+    uv_sem_type *h = NULL, *m = NULL, *to = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &to) || !lookup_temp(fc, items[4], &f) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        m->kind != UV_SEM_INT || m->bits != 64 || m->is_signed ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.udp_recvfrom_or requires i64, u64, i64, string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.udp_connect")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.udp_connect takes host and port");
+    uv_sem_type *h = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
+        h->kind != UV_SEM_STRING || p->kind != UV_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.udp_connect requires string and u32");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.resolve_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.resolve_or takes host and fallback");
+    uv_sem_type *h = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &f) || h->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.resolve_or requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.listen")) {
+    if (len != 6) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.listen takes host, port, backlog, cert, key");
+    uv_sem_type *h = NULL, *p = NULL, *b = NULL, *c = NULL, *k = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &b) ||
+        !lookup_temp(fc, items[4], &c) || !lookup_temp(fc, items[5], &k) ||
+        h->kind != UV_SEM_STRING || p->kind != UV_SEM_INT || p->bits != 32 || p->is_signed ||
+        b->kind != UV_SEM_INT || b->bits != 32 || b->is_signed ||
+        c->kind != UV_SEM_STRING || k->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.listen requires string, u32, u32, string, string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.accept")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.accept takes listener and timeout");
+    uv_sem_type *l = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &l) || !lookup_temp(fc, items[2], &to) ||
+        l->kind != UV_SEM_INT || l->bits != 64 || !l->is_signed ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.accept requires i64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "time.iso8601_utc_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "time.iso8601_utc_or takes unix seconds and fallback");
+    uv_sem_type *t = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &t) || !lookup_temp(fc, items[2], &f) ||
+        t->kind != UV_SEM_INT || t->bits != 64 || !t->is_signed || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "time.iso8601_utc_or requires i64 and string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.connect")) {
+    if (len != 6) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.connect takes host, port, timeout, ca_file, verify");
+    uv_sem_type *h = NULL, *p = NULL, *to = NULL, *ca = NULL, *vf = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &to) ||
+        !lookup_temp(fc, items[4], &ca) || !lookup_temp(fc, items[5], &vf) ||
+        h->kind != UV_SEM_STRING || p->kind != UV_SEM_INT || p->bits != 32 || p->is_signed ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed ||
+        ca->kind != UV_SEM_STRING || vf->kind != UV_SEM_BOOL)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.connect requires string, u32, i64, string, bool");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.send")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.send takes handle, data, timeout");
+    uv_sem_type *h = NULL, *d = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) || !lookup_temp(fc, items[3], &to) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || d->kind != UV_SEM_STRING ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.send requires handle, string, i64");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.recv_or")) {
+    if (len != 5) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.recv_or takes handle, max_len, timeout, fallback");
+    uv_sem_type *h = NULL, *m = NULL, *to = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &to) || !lookup_temp(fc, items[4], &f) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || m->kind != UV_SEM_INT || m->bits != 64 || m->is_signed ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.recv_or requires i64, u64, i64, string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.close")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "tls.close takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "tls.close requires i64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
+      atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "math op takes f64");
+    uv_sem_type *x = NULL;
+    if (!lookup_temp(fc, items[1], &x) || x->kind != UV_SEM_FLOAT)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "math op requires f64");
+    *result_type = type_basic(fc->checker, UV_SEM_FLOAT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "math.atan2") || atom_is(head, "math.pow")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "math binary op takes two f64");
+    uv_sem_type *x = NULL, *y = NULL;
+    if (!lookup_temp(fc, items[1], &x) || !lookup_temp(fc, items[2], &y) ||
+        x->kind != UV_SEM_FLOAT || y->kind != UV_SEM_FLOAT)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "math binary op requires f64");
+    *result_type = type_basic(fc->checker, UV_SEM_FLOAT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen")) {
+    const bool listen = atom_is(head, "net.tcp_listen");
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net endpoint op takes 3 args");
+    uv_sem_type *h = NULL, *p = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &t) ||
+        h->kind != UV_SEM_STRING || p->kind != UV_SEM_INT || p->bits != 32 || p->is_signed ||
+        (listen ? (t->kind != UV_SEM_INT || t->bits != 32 || t->is_signed)
+                : (t->kind != UV_SEM_INT || t->bits != 64)))
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "invalid net endpoint arguments");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.tcp_accept") || atom_is(head, "net.send")) {
+    if (atom_is(head, "net.tcp_accept")) {
+      if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.tcp_accept takes handle and timeout");
+      uv_sem_type *h = NULL, *to = NULL;
+      if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &to) ||
+          h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.tcp_accept requires i64 handle/timeout");
+    } else {
+      if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.send takes handle, data, timeout");
+      uv_sem_type *h = NULL, *d = NULL, *to = NULL;
+      if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) || !lookup_temp(fc, items[3], &to) ||
+          h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || d->kind != UV_SEM_STRING ||
+          to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.send requires handle, string, i64");
+    }
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.local_port") || atom_is(head, "net.close")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net handle op takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net op requires i64 handle");
+    if (atom_is(head, "net.close")) { *produces = false; return true; }
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.recv_or")) {
+    if (len != 5) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.recv_or takes handle, max_len, timeout, fallback");
+    uv_sem_type *h = NULL, *m = NULL, *to = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &to) || !lookup_temp(fc, items[4], &f) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed ||
+        m->kind != UV_SEM_INT || m->bits != 64 || m->is_signed ||
+        to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed ||
+        f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.recv_or requires i64, u64, i64, string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "net.wait takes handle and timeout");
+    uv_sem_type *h = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &to) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || to->kind != UV_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "net.wait requires i64 handle and timeout");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.walk_or")) {
+    if (len != 5) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.walk_or takes root, max_depth, max_entries, fallback");
+    uv_sem_type *r = NULL, *d = NULL, *e = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &r) || !lookup_temp(fc, items[2], &d) || !lookup_temp(fc, items[3], &e) || !lookup_temp(fc, items[4], &f) ||
+        r->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING ||
+        d->kind != UV_SEM_INT || d->bits != 32 || d->is_signed ||
+        e->kind != UV_SEM_INT || e->bits != 32 || e->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.walk_or requires string, u32, u32, string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file metadata op takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file metadata op requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file path query takes path and fallback");
+    uv_sem_type *p = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &f) || p->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file path query requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "backend.name")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "backend.name takes provider");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "backend.name requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "backend.is")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "backend.is takes provider and name");
+    uv_sem_type *p = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &n) || p->kind != UV_SEM_STRING || n->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "backend.is requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.pbkdf2_sha256_hex_or")) {
+    if (len != 6) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto.pbkdf2_sha256_hex_or takes password, salt, iterations, out_len, fallback");
+    uv_sem_type *p = NULL, *s = NULL, *it = NULL, *ol = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &s) || !lookup_temp(fc, items[3], &it) ||
+        !lookup_temp(fc, items[4], &ol) || !lookup_temp(fc, items[5], &f) ||
+        p->kind != UV_SEM_STRING || s->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING ||
+        it->kind != UV_SEM_INT || it->bits != 32 || it->is_signed ||
+        ol->kind != UV_SEM_INT || ol->bits != 32 || ol->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto.pbkdf2_sha256_hex_or requires strings and u32 values");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.aes_gcm_encrypt_or") || atom_is(head, "crypto.aes_gcm_decrypt_or")) {
+    if (len != 6) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto aead op takes key, nonce, data, aad, fallback");
+    bool all_str = true;
+    for (size_t i = 1; i < 6; ++i) {
+      uv_sem_type *t = NULL;
+      if (!lookup_temp(fc, items[i], &t) || t->kind != UV_SEM_STRING) all_str = false;
+    }
+    if (!all_str) return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto aead op requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.sha512_hex_or") || atom_is(head, "crypto.sha384_hex_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto digest op takes data and fallback");
+    uv_sem_type *d = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &f) || d->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto digest op requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.hmac_sha512_hex_or")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto hmac op takes key, message, fallback");
+    uv_sem_type *k = NULL, *m = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &k) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &f) ||
+        k->kind != UV_SEM_STRING || m->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto hmac op requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.sha256_hex_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto.sha256_hex_or takes data and fallback");
+    uv_sem_type *d = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &f) || d->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto.sha256_hex_or requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.hmac_sha256_hex_or")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto.hmac_sha256_hex_or takes key, message, fallback");
+    uv_sem_type *k = NULL, *m = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &k) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &f) ||
+        k->kind != UV_SEM_STRING || m->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto.hmac_sha256_hex_or requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.random_bytes_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "crypto.random_bytes_or takes len and fallback");
+    uv_sem_type *n = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &n) || !lookup_temp(fc, items[2], &f) ||
+        n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed || f->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "crypto.random_bytes_or requires u64 and string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "regex.compile")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "regex.compile takes string");
+    uv_sem_type *s = NULL;
+    if (!lookup_temp(fc, items[1], &s) || s->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "regex.compile requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "regex.match")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "regex.match takes handle and string");
+    uv_sem_type *h = NULL, *s = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || s->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "regex.match requires i64 and string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "regex.free")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "regex.free takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "regex.free requires i64 handle");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "zlib op takes data, param, fallback");
+    uv_sem_type *d = NULL, *p = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &f) ||
+        d->kind != UV_SEM_STRING || f->kind != UV_SEM_STRING || p->kind != UV_SEM_INT)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "zlib op requires string data, int param, string fallback");
+    if (atom_is(head, "zlib.compress_or")) {
+      if (p->bits != 64 || !p->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "zlib.compress_or requires i64 level");
+    } else if (p->bits != 64 || p->is_signed) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "zlib.decompress_or requires u64 max_out");
+    }
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.is_valid")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.is_valid takes string");
+    uv_sem_type *s = NULL;
+    if (!lookup_temp(fc, items[1], &s) || s->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.is_valid requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.parse")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.parse takes string");
+    uv_sem_type *s = NULL;
+    if (!lookup_temp(fc, items[1], &s) || s->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.parse requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "json.free")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json.free takes handle");
+    uv_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.free requires i64 handle");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
+      atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
+      atom_is(head, "json.path_string")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "json path query takes handle, path, fallback");
+    uv_sem_type *h = NULL, *p = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &f) ||
+        h->kind != UV_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != UV_SEM_STRING) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json path query requires i64 handle and string path");
+    }
+    if (atom_is(head, "json.path_u64")) {
+      if (f->kind != UV_SEM_INT || f->bits != 64 || f->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_u64 requires u64 fallback");
+      *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    } else if (atom_is(head, "json.path_i64")) {
+      if (f->kind != UV_SEM_INT || f->bits != 64 || !f->is_signed)
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_i64 requires i64 fallback");
+      *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    } else if (atom_is(head, "json.path_f64")) {
+      if (f->kind != UV_SEM_FLOAT) return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_f64 requires f64 fallback");
+      *result_type = type_basic(fc->checker, UV_SEM_FLOAT, 64, true);
+    } else if (atom_is(head, "json.path_bool")) {
+      if (f->kind != UV_SEM_BOOL) return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_bool requires bool fallback");
+      *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    } else {
+      if (f->kind != UV_SEM_STRING) return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "json.path_string requires string fallback");
+      *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    }
+    *produces = true; return true;
+  }
+  if (atom_is(head, "time.unix_s")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "time.unix_s takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "time.monotonic_ns")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "time.monotonic_ns takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "time.sleep_ms")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "time.sleep_ms takes u64");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "time.sleep_ms requires u64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "args.count")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "args.get")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "args.get takes a u64 index");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "args.get requires u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.get")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "env.get takes a name");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "env.get requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.has")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "env.has takes a name");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "env.has requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.unset")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "env.unset takes a name");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "env.unset requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.set")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "env.set takes name and value");
+    uv_sem_type *n = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &n) || !lookup_temp(fc, items[2], &v) ||
+        n->kind != UV_SEM_STRING || v->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "env.set requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.open")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.open takes path and mode");
+    uv_sem_type *p = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &m) ||
+        p->kind != UV_SEM_STRING || m->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.open requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.read")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.read takes fd and count");
+    uv_sem_type *f = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &n) ||
+        f->kind != UV_SEM_INT || f->bits != 64 || !f->is_signed ||
+        n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.read requires i64 fd and u64 count");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.write")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.write takes fd and data");
+    uv_sem_type *f = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &d) ||
+        f->kind != UV_SEM_INT || f->bits != 64 || !f->is_signed ||
+        d->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.write requires i64 fd and string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.flush") || atom_is(head, "file.close")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file flush/close takes fd");
+    uv_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != UV_SEM_INT ||
+        f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file flush/close requires i64 fd");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.seek")) {
+    if (len != 4) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.seek takes fd, offset, whence");
+    uv_sem_type *f = NULL, *o = NULL, *w = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) || !lookup_temp(fc, items[3], &w) ||
+        f->kind != UV_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != UV_SEM_INT || o->bits != 64 || !o->is_signed ||
+        w->kind != UV_SEM_INT || w->bits != 32 || w->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.seek requires i64 fd, i64 offset, u32 whence");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.read_all")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.read_all takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.read_all requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.write_all") || atom_is(head, "file.append_all")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file write_all takes path and data");
+    uv_sem_type *p = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &d) ||
+        p->kind != UV_SEM_STRING || d->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file write_all requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.last_error")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.last_error takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.mkdir") || atom_is(head, "file.rmdir")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file mkdir/rmdir takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file mkdir/rmdir requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.remove")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.remove takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.remove requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.rename")) {
+    if (len != 3) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.rename takes old and new path");
+    uv_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != UV_SEM_STRING || b->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.rename requires strings");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.size")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.size takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.size requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.exists")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "file.exists takes path");
+    uv_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "file.exists requires string");
+    *result_type = type_basic(fc->checker, UV_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "stdin.read")) {
+    if (len != 2) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "stdin.read takes count");
+    uv_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != UV_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE", "stdin.read requires u64");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "stdin.read_line") || atom_is(head, "stdin.read_all")) {
+    if (len != 1) return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE", "stdin read takes no operands");
+    *result_type = type_basic(fc->checker, UV_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "print") || atom_is(head, "eprint")) {
+    if (len != 2)
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "print takes one operand");
+    if (items[1]->kind == UV_SEXPR_STRING) return true;
+    uv_sem_type *pt = NULL;
+    if (!lookup_temp(fc, items[1], &pt))
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "print operand must be a string or temporary scalar");
+    if (pt->kind != UV_SEM_BOOL && pt->kind != UV_SEM_INT &&
+        pt->kind != UV_SEM_FLOAT && pt->kind != UV_SEM_STRING)
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "print only supports string, bool, int, or float");
+    return true;
+  }
+  if (atom_is(head, "check.cond")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "check.cond takes one bool");
+    }
+    uv_sem_type *cond = NULL;
+    if (!lookup_temp(fc, items[1], &cond)) {
+      return false;
+    }
+    if (!type_is_bool(cond)) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "check.cond requires bool");
+    }
+    return true;
+  }
+
+  if (atom_is(head, "call.extern")) {
+    return check_extern_call(fc, form, allow_unsafe, result_type, produces);
+  }
+  if (atom_is(head, "call.fnptr")) {
+    return check_fnptr_call(fc, form, allow_unsafe, result_type, produces);
+  }
+  if (atom_is(head, "lib.open") || atom_is(head, "lib.symbol") ||
+      atom_is(head, "lib.close")) {
+    return check_lib_op(fc, form, allow_unsafe, result_type, produces);
+  }
+  if (atom_is(head, "extern.global.get") ||
+      atom_is(head, "extern.global.set")) {
+    return check_global_access(fc, form, allow_unsafe, result_type, produces);
+  }
+  if (atom_is(head, "ffi.make") || atom_is(head, "ffi.get")) {
+    return check_aggregate_ffi_op(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "export.fnptr")) {
+    return check_export_fnptr(fc, form, allow_unsafe, result_type, produces);
+  }
+  if (atom_is(head, "slice.from.shared") || atom_is(head, "slice.from.mut") ||
+      atom_is(head, "slice.len")) {
+    return check_slice_op(fc, form, result_type, produces);
+  }
+
+  return chk_fail(fc->checker, head, UV_DIAG_TYPE_INVALID, "TYPE",
+                  "unknown instruction");
+}
+
+static bool check_numeric_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                             uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len != 6 || !is_atom(items[1]) || !is_atom(items[2])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "numeric operation has the wrong shape");
+  }
+  const bool is_arith = atom_is(items[0], "arith");
+  const uv_sexpr *mode = items[1];
+  const uv_sexpr *op = items[2];
+  bool mode_ok = atom_is(mode, "wrap") || atom_is(mode, "checked") ||
+                 atom_is(mode, "proven") ||
+                 (is_arith && atom_is(mode, "sat"));
+  if (!mode_ok) {
+    return chk_fail(fc->checker, mode, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid arithmetic mode");
+  }
+  if (is_arith) {
+    if (!atom_is(op, "add") && !atom_is(op, "sub") &&
+        !atom_is(op, "mul") && !atom_is(op, "div") &&
+        !atom_is(op, "rem")) {
+      return chk_fail(fc->checker, op, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid arithmetic operation");
+    }
+    if ((atom_is(op, "div") || atom_is(op, "rem")) &&
+        !atom_is(mode, "checked") && !atom_is(mode, "proven")) {
+      return chk_fail(fc->checker, mode, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "division only supports checked and proven modes");
+    }
+  } else if (!atom_is(op, "shl") && !atom_is(op, "shr")) {
+    return chk_fail(fc->checker, op, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid shift operation");
+  }
+
+  uv_sem_type *type = NULL;
+  if (!resolve_inline_type(fc, items[3], &type)) {
+    return false;
+  }
+  if (!type_is_integer(type)) {
+    return chk_fail(fc->checker, items[3], UV_DIAG_TYPE_INVALID, "TYPE",
+                    "numeric operation requires an integer type");
+  }
+  uv_sem_type *a = NULL;
+  uv_sem_type *b = NULL;
+  if (!lookup_temp(fc, items[4], &a) ||
+      !lookup_temp(fc, items[5], &b) ||
+      !expect_type(fc, items[4], a, type) ||
+      !expect_type(fc, items[5], b, type)) {
+    return false;
+  }
+  if (atom_is(mode, "checked")) {
+    *result_type = type_wrapped(fc->checker, UV_SEM_RESULT, type);
+  } else {
+    *result_type = type;
+  }
+  *produces = *result_type != NULL;
+  return *result_type != NULL;
+}
+
+static bool check_owned_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                           uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  if (form->as.list.len != 2) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "this operation takes one temporary");
+  }
+  uv_sem_type *input = NULL;
+  if (!lookup_temp(fc, items[1], &input)) {
+    return false;
+  }
+  const uv_sexpr *head = items[0];
+  if (atom_is(head, "own.new")) {
+    *result_type = type_wrapped(fc->checker, UV_SEM_OWN, input);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "shared.new")) {
+    *result_type = type_wrapped(fc->checker, UV_SEM_SHARED, input);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+  const bool want_own = atom_is(head, "own.take") || atom_is(head, "own.drop");
+  const uv_sem_kind expected = want_own ? UV_SEM_OWN : UV_SEM_SHARED;
+  if (input->kind != expected) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "handle kind does not match operation");
+  }
+  if (atom_is(head, "own.take")) {
+    *result_type = input->inner;
+    *produces = true;
+    return true;
+  }
+  if (atom_is(head, "shared.clone")) {
+    *result_type = input;
+    *produces = true;
+    return true;
+  }
+  *produces = false;
+  return true;
+}
+
+static bool check_borrow_op(uv_fn_ctx *fc, const uv_sexpr *form,
+                            uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  if (form->as.list.len != 4) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "borrow operation must be (OP !LOAN REGION OPERAND)");
+  }
+  const uv_sexpr *head = items[0];
+  if (!declare_loan(fc, items[1]) || !check_region_atom(fc, items[2])) {
+    return false;
+  }
+
+  if (atom_is(head, "shared.borrow")) {
+    uv_sem_type *handle = NULL;
+    if (!lookup_temp(fc, items[3], &handle)) {
+      return false;
+    }
+    if (handle->kind != UV_SEM_SHARED) {
+      return chk_fail(fc->checker, items[3], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "shared.borrow requires a shared handle");
+    }
+    *result_type =
+        type_region_ref(fc->checker, UV_SEM_REF, items[2], handle->inner);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut")) {
+    uv_sem_type *place_type = NULL;
+    if (!resolve_place(fc, items[3], &place_type)) {
+      return false;
+    }
+    const uv_sem_kind kind =
+        atom_is(head, "borrow.mut") ? UV_SEM_REF_MUT : UV_SEM_REF;
+    *result_type =
+        type_region_ref(fc->checker, kind, items[2], place_type);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  uv_sem_type *source = NULL;
+  if (!lookup_temp(fc, items[3], &source)) {
+    return false;
+  }
+  const bool is_mut = atom_is(head, "reborrow.mut");
+  if ((is_mut && source->kind != UV_SEM_REF_MUT) ||
+      (!is_mut && source->kind != UV_SEM_REF)) {
+    return chk_fail(fc->checker, items[3], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "reborrow source has the wrong reference kind");
+  }
+  *result_type = type_region_ref(fc->checker,
+                                 is_mut ? UV_SEM_REF_MUT : UV_SEM_REF,
+                                 items[2], source->inner);
+  *produces = *result_type != NULL;
+  return *result_type != NULL;
+}
+
+static bool check_region_index(uv_fn_ctx *fc, const uv_sexpr *form,
+                               uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "region.open")) {
+    if (len != 2 || !is_ident_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "region.open takes one region name");
+    }
+    if (!region_name_known(&fc->scope, items[1]) ||
+        atom_is(items[1], "frame") || atom_is(items[1], "static")) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown or reserved dynamic region");
+    }
+    *result_type = type_basic(fc->checker, UV_SEM_REGION_TOKEN, 0, false);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  if (atom_is(head, "region.alloc")) {
+    if (len != 3 || !is_ident_atom(items[1])) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "region.alloc must be (region.alloc REGION %TEMP)");
+    }
+    if (!check_region_atom(fc, items[1])) {
+      return false;
+    }
+    uv_sem_type *value = NULL;
+    if (!lookup_temp(fc, items[2], &value)) {
+      return false;
+    }
+    *result_type = type_region_ref(fc->checker, UV_SEM_REF_MUT, items[1],
+                                   value);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+
+  if (atom_is(head, "region.close")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "region.close takes one region token");
+    }
+    uv_sem_type *token = NULL;
+    if (!lookup_temp(fc, items[1], &token)) {
+      return false;
+    }
+    if (token->kind != UV_SEM_REGION_TOKEN) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "region.close requires a region token");
+    }
+    return true;
+  }
+
+  if (len != 5 || !is_ident_atom(items[1])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "index operation must be (index.OP REGION !LOAN PLACE %IDX)");
+  }
+  if (!check_region_atom(fc, items[1]) || !declare_loan(fc, items[2])) {
+    return false;
+  }
+  uv_sem_type *container = NULL;
+  if (!resolve_place(fc, items[3], &container)) {
+    return false;
+  }
+  const bool is_mut = atom_is(head, "index.checked.mut") ||
+                      atom_is(head, "index.proven.mut");
+  const bool is_checked = atom_is(head, "index.checked.shared") ||
+                          atom_is(head, "index.checked.mut");
+  uv_sem_type *element = NULL;
+  if (container->kind == UV_SEM_ARRAY) {
+    element = container->element;
+  } else if (container->kind == UV_SEM_SLICE && !is_mut) {
+    element = container->inner;
+  } else if (container->kind == UV_SEM_SLICE_MUT && is_mut) {
+    element = container->inner;
+  } else {
+    return chk_fail(fc->checker, items[3], UV_DIAG_TYPE_INVALID, "TYPE",
+                    "index operation requires a compatible array or slice");
+  }
+  uv_sem_type *index = NULL;
+  if (!lookup_temp(fc, items[4], &index)) {
+    return false;
+  }
+  if (!type_is_integer(index)) {
+    return chk_fail(fc->checker, items[4], UV_DIAG_TYPE_MISMATCH, "TYPE",
+                    "index value must be an integer");
+  }
+  uv_sem_type *ref =
+      type_region_ref(fc->checker, is_mut ? UV_SEM_REF_MUT : UV_SEM_REF,
+                      items[1], element);
+  if (ref == NULL) {
+    return false;
+  }
+  if (is_checked) {
+    *result_type = type_wrapped(fc->checker, UV_SEM_RESULT, ref);
+  } else {
+    *result_type = ref;
+  }
+  *produces = *result_type != NULL;
+  return *result_type != NULL;
+}
+
+static bool check_supplied_field_shape(uv_fn_ctx *fc, const uv_sexpr *field,
+                                       const uv_sexpr **name,
+                                       const uv_sexpr **value) {
+  if (!is_list(field) || field->as.list.len != 3 ||
+      !atom_is(field->as.list.items[0], "field") ||
+      !is_ident_atom(field->as.list.items[1]) ||
+      !is_temp_atom(field->as.list.items[2])) {
+    return chk_fail(fc->checker, field, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "field constructor must be (field NAME %TEMP)");
+  }
+  *name = field->as.list.items[1];
+  *value = field->as.list.items[2];
+  return true;
+}
+
+static bool supplied_field_duplicate(const uv_sexpr **items, size_t start,
+                                     size_t end) {
+  for (size_t i = start; i < end; ++i) {
+    const uv_sexpr *name = items[i]->as.list.items[1];
+    for (size_t j = start; j < i; ++j) {
+      if (atoms_equal(name, items[j]->as.list.items[1])) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool check_aggregate_ctor(uv_fn_ctx *fc, const uv_sexpr *form,
+                                 uv_sem_type **result_type, bool *produces) {
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "make.struct")) {
+    if (len < 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.struct requires a struct type");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[1], &type)) {
+      return false;
+    }
+    if (type->kind != UV_SEM_NAMED ||
+        type->named->kind != UV_NAMED_STRUCT) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.struct requires a named struct type");
+    }
+    for (size_t i = 2; i < len; ++i) {
+      const uv_sexpr *name = NULL;
+      const uv_sexpr *value = NULL;
+      if (!check_supplied_field_shape(fc, items[i], &name, &value)) {
+        return false;
+      }
+      const uv_sexpr *field = find_struct_field(type->named, name);
+      if (field == NULL) {
+        return chk_fail(fc->checker, name, UV_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown struct field in constructor");
+      }
+      uv_sem_type *field_type = NULL;
+      uv_sem_type *value_type = NULL;
+      if (!resolve_named_field_type(fc->checker, field, &field_type) ||
+          !lookup_temp(fc, value, &value_type) ||
+          !expect_type(fc, value, value_type, field_type)) {
+        return false;
+      }
+    }
+    if (supplied_field_duplicate(items, 2, len)) {
+      return chk_fail(fc->checker, form, UV_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate field in constructor");
+    }
+    if (len - 2 != struct_field_count(type->named)) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "constructor does not supply every struct field");
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "make.enum")) {
+    if (len < 3) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.enum requires a type, a variant, and fields");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[1], &type)) {
+      return false;
+    }
+    if (type->kind != UV_SEM_NAMED || type->named->kind != UV_NAMED_ENUM) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.enum requires a named enum type");
+    }
+    if (!is_ident_atom(items[2])) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid enum variant name");
+    }
+    const uv_sexpr *variant = find_variant(type->named, items[2]);
+    if (variant == NULL) {
+      return chk_fail(fc->checker, items[2], UV_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown enum variant");
+    }
+    for (size_t i = 3; i < len; ++i) {
+      const uv_sexpr *name = NULL;
+      const uv_sexpr *value = NULL;
+      if (!check_supplied_field_shape(fc, items[i], &name, &value)) {
+        return false;
+      }
+      const uv_sexpr *field = find_variant_field(variant, name);
+      if (field == NULL) {
+        return chk_fail(fc->checker, name, UV_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown variant field in constructor");
+      }
+      uv_sem_type *field_type = NULL;
+      uv_sem_type *value_type = NULL;
+      if (!resolve_named_field_type(fc->checker, field, &field_type) ||
+          !lookup_temp(fc, value, &value_type) ||
+          !expect_type(fc, value, value_type, field_type)) {
+        return false;
+      }
+    }
+    if (supplied_field_duplicate(items, 3, len)) {
+      return chk_fail(fc->checker, form, UV_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate field in variant constructor");
+    }
+    if (len - 3 != variant_field_count(variant)) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "constructor does not supply every variant field");
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "make.array")) {
+    if (len < 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.array requires an array type");
+    }
+    uv_sem_type *type = NULL;
+    if (!resolve_inline_type(fc, items[1], &type)) {
+      return false;
+    }
+    if (type->kind != UV_SEM_ARRAY) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "make.array requires an array type");
+    }
+    if (len - 2 != type->length) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                      "array constructor element count does not match length");
+    }
+    for (size_t i = 2; i < len; ++i) {
+      uv_sem_type *value_type = NULL;
+      if (!lookup_temp(fc, items[i], &value_type) ||
+          !expect_type(fc, items[i], value_type, type->element)) {
+        return false;
+      }
+    }
+    *result_type = type;
+    *produces = true;
+    return true;
+  }
+
+  if (len != 3 || !is_ident_atom(items[1])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "tag must be (tag ENUM-TYPE OPERAND)");
+  }
+  uv_sem_type *type = NULL;
+  if (!resolve_inline_type(fc, items[1], &type)) {
+    return false;
+  }
+  if (type->kind != UV_SEM_NAMED || type->named->kind != UV_NAMED_ENUM) {
+    return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                    "tag requires a named enum type");
+  }
+  uv_sem_type *operand = NULL;
+  if (!resolve_operand_value(fc, items[2], &operand) ||
+      !expect_type(fc, items[2], operand, type)) {
+    return false;
+  }
+  *result_type = type_basic(fc->checker, UV_SEM_INT, 32, false);
+  *produces = *result_type != NULL;
+  return *result_type != NULL;
+}
+
+static bool check_terminator(uv_fn_ctx *fc, const uv_sexpr *form) {
+  if (!is_list(form) || form->as.list.len == 0 ||
+      !is_atom(form->as.list.items[0])) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid terminator");
+  }
+  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const uv_sexpr *head = items[0];
+
+  if (atom_is(head, "br") || atom_is(head, "abort")) {
+    return true;
+  }
+
+  if (atom_is(head, "return")) {
+    if (len == 1) {
+      if (fc->return_type->kind != UV_SEM_UNIT) {
+        return chk_fail(fc->checker, form, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                        "return requires a value");
+      }
+      return true;
+    }
+    if (len != 2) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "return takes at most one temporary");
+    }
+    uv_sem_type *value = NULL;
+    if (!lookup_temp(fc, items[1], &value)) {
+      return false;
+    }
+    return expect_type(fc, items[1], value, fc->return_type);
+  }
+
+  if (atom_is(head, "switch")) {
+    if (len < 3) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "switch needs a temporary and at least one branch");
+    }
+    uv_sem_type *scrutinee = NULL;
+    if (!lookup_temp(fc, items[1], &scrutinee)) {
+      return false;
+    }
+    if (!type_is_bool(scrutinee) && !type_is_integer(scrutinee)) {
+      return chk_fail(fc->checker, items[1], UV_DIAG_TYPE_INVALID, "TYPE",
+                      "switch scrutinee must be bool or an integer");
+    }
+    bool seen_true = false;
+    bool seen_false = false;
+    bool seen_default = false;
+    for (size_t i = 2; i < len; ++i) {
+      const uv_sexpr *branch = items[i];
+      if (!is_list(branch) || branch->as.list.len == 0 ||
+          !is_atom(branch->as.list.items[0])) {
+        return chk_fail(fc->checker, branch, UV_DIAG_TYPE_INVALID, "TYPE",
+                        "invalid switch branch");
+      }
+      if (atom_is(branch->as.list.items[0], "default")) {
+        if (seen_default) {
+          return chk_fail(fc->checker, branch, UV_DIAG_TYPE_INVALID, "TYPE",
+                          "duplicate default branch");
+        }
+        seen_default = true;
+        continue;
+      }
+      const uv_sexpr *value = branch->as.list.items[1];
+      if (type_is_bool(scrutinee)) {
+        if (atom_is(value, "true")) {
+          if (seen_true) {
+            return chk_fail(fc->checker, value, UV_DIAG_TYPE_INVALID, "TYPE",
+                            "duplicate switch case");
+          }
+          seen_true = true;
+        } else if (atom_is(value, "false")) {
+          if (seen_false) {
+            return chk_fail(fc->checker, value, UV_DIAG_TYPE_INVALID, "TYPE",
+                            "duplicate switch case");
+          }
+          seen_false = true;
+        } else {
+          return chk_fail(fc->checker, value, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                          "switch case does not match bool scrutinee");
+        }
+      } else {
+        if (!check_int_literal(value, scrutinee->is_signed)) {
+          return chk_fail(fc->checker, value, UV_DIAG_TYPE_MISMATCH, "TYPE",
+                          "switch case does not match integer scrutinee");
+        }
+        for (size_t j = 2; j < i; ++j) {
+          const uv_sexpr *other = items[j];
+          if (is_list(other) && other->as.list.len >= 2 &&
+              atom_is(other->as.list.items[0], "case") &&
+              atoms_equal(value, other->as.list.items[1])) {
+            return chk_fail(fc->checker, value, UV_DIAG_TYPE_INVALID, "TYPE",
+                            "duplicate switch case");
+          }
+        }
+      }
+    }
+    if (type_is_bool(scrutinee) && !seen_default &&
+        !(seen_true && seen_false)) {
+      return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                      "bool switch must cover true and false or have a default");
+    }
+    return true;
+  }
+
+  return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                  "unknown terminator");
+}
+
+static bool check_instruction(uv_fn_ctx *fc, const uv_sexpr *form) {
+  if (is_form(form, "let")) {
+    const uv_sexpr *name = form->as.list.items[1];
+    if (find_temp(fc, name) != NULL) {
+      return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate temporary definition");
+    }
+    uv_sem_type *type = NULL;
+    bool produces = false;
+    if (!check_op(fc, form->as.list.items[2], true, &type, &produces)) {
+      return false;
+    }
+    if (!produces) {
+      return chk_fail(fc->checker, form->as.list.items[2], UV_DIAG_TYPE_INVALID,
+                      "TYPE", "instruction does not produce a value");
+    }
+    return define_temp(fc, name, type);
+  }
+
+  uv_sem_type *type = NULL;
+  bool produces = false;
+  if (!check_op(fc, form, true, &type, &produces)) {
+    return false;
+  }
+  if (produces) {
+    return chk_fail(fc->checker, form, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "value-producing instruction must be bound with let");
+  }
+  return true;
+}
+
+/* CFG construction, region pre-scan, and dominators. */
+
+static const uv_sexpr *instruction_op_form(const uv_sexpr *form) {
+  if (!is_list(form) || form->as.list.len == 0) {
+    return form;
+  }
+  if (is_form(form, "let") && form->as.list.len == 3 &&
+      is_list(form->as.list.items[2])) {
+    form = form->as.list.items[2];
+  }
+  if (is_form(form, "unsafe") && form->as.list.len == 2 &&
+      is_list(form->as.list.items[1])) {
+    form = form->as.list.items[1];
+  }
+  return form;
+}
+
+static size_t find_block_index(const uv_fn_ctx *fc, const uv_sexpr *label) {
+  for (size_t i = 0; i < fc->block_count; ++i) {
+    if (atoms_equal(fc->blocks[i].label, label)) {
+      return i;
+    }
+  }
+  return (size_t)-1;
+}
+
+static bool add_edge(uv_fn_ctx *fc, size_t from, const uv_sexpr *label) {
+  const size_t to = find_block_index(fc, label);
+  if (to == (size_t)-1) {
+    return chk_fail(fc->checker, label, UV_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown block label");
+  }
+  fc->edges[from * fc->block_count + to] = 1;
+  return true;
+}
+
+static bool build_edges(uv_fn_ctx *fc) {
+  for (size_t i = 0; i < fc->block_count; ++i) {
+    const uv_sexpr *block = fc->blocks[i].form;
+    const uv_sexpr *term = block->as.list.items[block->as.list.len - 1];
+    const uv_sexpr **items = (const uv_sexpr **)term->as.list.items;
+    const size_t len = term->as.list.len;
+    if (atom_is(items[0], "br")) {
+      if (!add_edge(fc, i, items[1])) {
+        return false;
+      }
+    } else if (atom_is(items[0], "switch")) {
+      for (size_t j = 2; j < len; ++j) {
+        const uv_sexpr *branch = items[j];
+        const uv_sexpr **b = (const uv_sexpr **)branch->as.list.items;
+        const uv_sexpr *target =
+            atom_is(b[0], "default") ? b[1] : b[2];
+        if (!add_edge(fc, i, target)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static bool build_blocks(uv_fn_ctx *fc) {
+  const uv_sexpr *blocks_form = fc->blocks_form;
+  if (blocks_form == NULL || blocks_form->as.list.len < 2) {
+    return chk_fail(fc->checker, fc->fn, UV_DIAG_TYPE_INVALID, "TYPE",
+                    "missing blocks");
+  }
+  const size_t count = blocks_form->as.list.len - 1;
+  fc->block_count = count;
+  fc->blocks = (uv_block_info *)chk_alloc(fc->checker, count,
+                                          sizeof(uv_block_info),
+                                          _Alignof(uv_block_info));
+  if (fc->blocks == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    const uv_sexpr *block = blocks_form->as.list.items[i + 1];
+    fc->blocks[i].form = block;
+    fc->blocks[i].label = block->as.list.items[1];
+  }
+  fc->edges = (uint8_t *)chk_alloc(fc->checker, count, count, 1);
+  if (fc->edges == NULL) {
+    return false;
+  }
+  memset(fc->edges, 0, count * count);
+  return build_edges(fc);
+}
+
+static bool add_dynamic_region(uv_fn_ctx *fc, const uv_sexpr *name) {
+  if (!is_ident_atom(name)) {
+    return chk_fail(fc->checker, name, UV_DIAG_TYPE_INVALID, "NAME",
+                    "invalid dynamic region name");
+  }
+  if (atom_is(name, "frame") || atom_is(name, "static")) {
+    return chk_fail(fc->checker, name, UV_DIAG_TYPE_INVALID, "NAME",
+                    "reserved region name cannot be opened");
+  }
+  if (fc->regions_form != NULL) {
+    for (size_t i = 1; i < fc->regions_form->as.list.len; ++i) {
+      if (atoms_equal(fc->regions_form->as.list.items[i], name)) {
+        return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                        "dynamic region collides with region parameter");
+      }
+    }
+  }
+  for (uv_region_binding *b = fc->scope.extra; b != NULL; b = b->next) {
+    if (atoms_equal(b->name, name)) {
+      return chk_fail(fc->checker, name, UV_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate dynamic region name");
+    }
+  }
+  uv_region_binding *binding = (uv_region_binding *)uv_arena_alloc(
+      fc->checker->arena, sizeof(uv_region_binding),
+      _Alignof(uv_region_binding));
+  if (binding == NULL) {
+    chk_oom(fc->checker);
+    return false;
+  }
+  binding->name = name;
+  binding->next = fc->scope.extra;
+  fc->scope.extra = binding;
+  return true;
+}
+
+static bool prescan_regions(uv_fn_ctx *fc) {
+  for (size_t i = 0; i < fc->block_count; ++i) {
+    const uv_sexpr *block = fc->blocks[i].form;
+    const size_t len = block->as.list.len;
+    for (size_t j = 2; j + 1 < len; ++j) {
+      const uv_sexpr *op = instruction_op_form(block->as.list.items[j]);
+      if (!is_list(op) || op->as.list.len < 2 ||
+          !is_atom(op->as.list.items[0])) {
+        continue;
+      }
+      const uv_sexpr *head = op->as.list.items[0];
+      if ((atom_is(head, "region.open") || atom_is(head, "lib.open")) &&
+          is_ident_atom(op->as.list.items[1])) {
+        if (!add_dynamic_region(fc, op->as.list.items[1])) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static size_t dom_bit_count(const uv_fn_ctx *fc, size_t block) {
+  size_t count = 0;
+  for (size_t b = 0; b < fc->block_count; ++b) {
+    if ((fc->dom[block * fc->words + b / 64] &
+         ((uint64_t)1 << (b % 64))) != 0) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+static bool build_dominators(uv_fn_ctx *fc) {
+  const size_t n = fc->block_count;
+  fc->reachable = (bool *)chk_alloc(fc->checker, n, sizeof(bool),
+                                    _Alignof(bool));
+  size_t *queue = (size_t *)chk_alloc(fc->checker, n, sizeof(size_t),
+                                      _Alignof(size_t));
+  if (fc->reachable == NULL || queue == NULL) {
+    return false;
+  }
+  memset(fc->reachable, 0, n * sizeof(bool));
+
+  size_t head = 0;
+  size_t tail = 0;
+  fc->reachable[0] = true;
+  queue[tail++] = 0;
+  while (head < tail) {
+    const size_t from = queue[head++];
+    for (size_t to = 0; to < n; ++to) {
+      if (fc->edges[from * n + to] != 0 && !fc->reachable[to]) {
+        fc->reachable[to] = true;
+        queue[tail++] = to;
+      }
+    }
+  }
+
+  const size_t words = (n + 63u) / 64u;
+  const size_t total_words = n * words;
+  fc->words = words;
+  fc->dom = (uint64_t *)chk_alloc(fc->checker, total_words, sizeof(uint64_t),
+                                  _Alignof(uint64_t));
+  uint64_t *next = (uint64_t *)chk_alloc(fc->checker, total_words,
+                                         sizeof(uint64_t),
+                                         _Alignof(uint64_t));
+  if (fc->dom == NULL || next == NULL) {
+    return false;
+  }
+  memset(fc->dom, 0, total_words * sizeof(uint64_t));
+  for (size_t b = 0; b < n; ++b) {
+    if (!fc->reachable[b]) {
+      continue;
+    }
+    for (size_t w = 0; w < words; ++w) {
+      fc->dom[b * words + w] = ~(uint64_t)0;
+    }
+  }
+  for (size_t w = 0; w < words; ++w) {
+    fc->dom[w] = 0;
+  }
+  fc->dom[0] = (uint64_t)1;
+
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (size_t b = 1; b < n; ++b) {
+      if (!fc->reachable[b]) {
+        continue;
+      }
+      for (size_t w = 0; w < words; ++w) {
+        next[b * words + w] = ~(uint64_t)0;
+      }
+      bool has_pred = false;
+      for (size_t p = 0; p < n; ++p) {
+        if (!fc->reachable[p] || fc->edges[p * n + b] == 0) {
+          continue;
+        }
+        has_pred = true;
+        for (size_t w = 0; w < words; ++w) {
+          next[b * words + w] &= fc->dom[p * words + w];
+        }
+      }
+      if (!has_pred) {
+        for (size_t w = 0; w < words; ++w) {
+          next[b * words + w] = 0;
+        }
+      }
+      next[b * words + b / 64] |= (uint64_t)1 << (b % 64);
+      bool same = true;
+      for (size_t w = 0; w < words; ++w) {
+        if (next[b * words + w] != fc->dom[b * words + w]) {
+          same = false;
+          break;
+        }
+      }
+      if (!same) {
+        for (size_t w = 0; w < words; ++w) {
+          fc->dom[b * words + w] = next[b * words + w];
+        }
+        changed = true;
+      }
+    }
+  }
+
+  fc->order = (size_t *)chk_alloc(fc->checker, n, sizeof(size_t),
+                                  _Alignof(size_t));
+  if (fc->order == NULL) {
+    return false;
+  }
+  fc->order_count = tail;
+  for (size_t i = 0; i < tail; ++i) {
+    fc->order[i] = queue[i];
+  }
+  for (size_t i = 1; i < fc->order_count; ++i) {
+    size_t key = fc->order[i];
+    size_t key_count = dom_bit_count(fc, key);
+    size_t j = i;
+    while (j > 0) {
+      size_t prev = fc->order[j - 1];
+      size_t prev_count = dom_bit_count(fc, prev);
+      if (prev_count < key_count ||
+          (prev_count == key_count && prev < key)) {
+        break;
+      }
+      fc->order[j] = prev;
+      j -= 1;
+    }
+    fc->order[j] = key;
+  }
+  return true;
+}
+
+static bool check_function(uv_type_checker *chk, const uv_sexpr *fn,
+                           bool is_import) {
+  uv_fn_ctx fc;
+  memset(&fc, 0, sizeof(fc));
+  fc.checker = chk;
+  fc.fn = fn;
+  fc.is_unsafe_fn = function_is_unsafe(fn);
+  fc.is_exported_c = function_exported_c(fn);
+  fc.regions_form = find_fn_field(fn, "regions");
+  fc.params_form = find_fn_field(fn, "params");
+  fc.blocks_form = find_fn_field(fn, "blocks");
+  fc.scope.regions_form = fc.regions_form;
+  fc.scope.extra = NULL;
+
+  uv_region_scope signature_scope = {.regions_form = fc.regions_form,
+                                     .extra = NULL};
+  const uv_sexpr *ret_form = find_fn_field(fn, "ret");
+  if (ret_form == NULL ||
+      !resolve_type(chk, ret_form->as.list.items[1], &signature_scope,
+                    &fc.return_type)) {
+    if (!chk->failed) {
+      chk_fail(chk, fn, UV_DIAG_TYPE_INVALID, "TYPE",
+               "missing return type");
+    }
+    return false;
+  }
+
+  if (!is_import) {
+    if (!build_blocks(&fc) || !prescan_regions(&fc) ||
+        !build_dominators(&fc)) {
+      return false;
+    }
+  }
+
+  if (fc.is_exported_c && fc.regions_form != NULL &&
+      fc.regions_form->as.list.len > 1) {
+    return chk_fail(chk, fn, UV_DIAG_TYPE_INVALID, "V16",
+                    "exported C function cannot declare region parameters");
+  }
+  if (fc.is_exported_c && !abi_compatible_core_type(fc.return_type)) {
+    return chk_fail(chk, fn, UV_DIAG_TYPE_INVALID, "V16",
+                    "exported C function has an ABI-incompatible return type");
+  }
+
+  for (size_t i = 1; i < fc.params_form->as.list.len; ++i) {
+    const uv_sexpr *param = fc.params_form->as.list.items[i];
+    uv_sem_type *param_type = NULL;
+    if (!resolve_type(chk, param->as.list.items[1], &signature_scope,
+                      &param_type) ||
+        (fc.is_exported_c && !abi_compatible_core_type(param_type)) ||
+        !add_local(&fc, param->as.list.items[0], param_type, true)) {
+      if (!chk->failed && fc.is_exported_c) {
+        chk_fail(chk, param, UV_DIAG_TYPE_INVALID, "V16",
+                 "exported C function has an ABI-incompatible parameter type");
+      }
+      return false;
+    }
+  }
+
+  if (is_import) {
+    return true;
+  }
+
+  const uv_sexpr *locals_form = find_fn_field(fn, "locals");
+  if (locals_form != NULL) {
+    for (size_t i = 1; i < locals_form->as.list.len; ++i) {
+      const uv_sexpr *local = locals_form->as.list.items[i];
+      uv_sem_type *local_type = NULL;
+      if (!resolve_type(chk, local->as.list.items[1], &fc.scope,
+                        &local_type) ||
+          !add_local(&fc, local->as.list.items[0], local_type, false)) {
+        return false;
+      }
+    }
+  }
+
+  for (size_t oi = 0; oi < fc.order_count; ++oi) {
+    const size_t b = fc.order[oi];
+    fc.current_block = b;
+    const uv_sexpr *block = fc.blocks[b].form;
+    const size_t len = block->as.list.len;
+    for (size_t j = 2; j + 1 < len; ++j) {
+      if (!check_instruction(&fc, block->as.list.items[j])) {
+        return false;
+      }
+    }
+    if (!check_terminator(&fc, block->as.list.items[len - 1])) {
+      return false;
+    }
+  }
+
+  uv_fn_ctx *saved = (uv_fn_ctx *)uv_arena_alloc(
+      chk->arena, sizeof(uv_fn_ctx), _Alignof(uv_fn_ctx));
+  if (saved == NULL) {
+    chk_oom(chk);
+    return false;
+  }
+  *saved = fc;
+  saved->next_checked = chk->checked_functions;
+  chk->checked_functions = saved;
+  return true;
+}
+
+static bool check_section_functions(uv_type_checker *chk,
+                                    const uv_sexpr *section, bool is_import) {
+  if (section == NULL) {
+    return true;
+  }
+  for (size_t i = 1; i < section->as.list.len; ++i) {
+    if (!check_function(chk, section->as.list.items[i], is_import)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static uv_status check_program_impl(uv_arena *arena,
+                                    const uv_core_module *module,
+                                    const uv_ffi_env *ffi,
+                                    uv_diag_list *diags,
+                                    uv_checked_program **out) {
+  if (out != NULL) {
+    *out = NULL;
+  }
+  if (arena == NULL || module == NULL) {
+    return UV_ERR_INVALID_ARGUMENT;
+  }
+  uv_type_checker chk;
+  memset(&chk, 0, sizeof(chk));
+  chk.arena = arena;
+  chk.module = module;
+  chk.diags = diags;
+  chk.ffi = ffi;
+
+  if (!build_named_types(&chk) || !check_named_type_fields(&chk) ||
+      !build_functions(&chk)) {
+    return chk.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+  }
+  if (!check_section_functions(&chk, module->imports, true) ||
+      !check_section_functions(&chk, module->functions, false)) {
+    return chk.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+  }
+
+  if (out != NULL) {
+    uv_type_checker *saved = (uv_type_checker *)uv_arena_alloc(
+        arena, sizeof(uv_type_checker), _Alignof(uv_type_checker));
+    uv_checked_program *program = (uv_checked_program *)uv_arena_alloc(
+        arena, sizeof(uv_checked_program), _Alignof(uv_checked_program));
+    if (saved == NULL || program == NULL) {
+      return UV_ERR_OOM;
+    }
+    *saved = chk;
+    program->checker = saved;
+    *out = program;
+  }
+  return UV_OK;
+}
+
+uv_status uv_core_check_program(uv_arena *arena,
+                                const uv_core_module *module,
+                                uv_diag_list *diags,
+                                uv_checked_program **out) {
+  return check_program_impl(arena, module, NULL, diags, out);
+}
+
+uv_status uv_core_check_program_ffi(uv_arena *arena,
+                                    const uv_core_module *module,
+                                    const uv_ffi_env *ffi,
+                                    uv_diag_list *diags,
+                                    uv_checked_program **out) {
+  return check_program_impl(arena, module, ffi, diags, out);
+}
+
+uv_status uv_core_check_names_types(uv_arena *arena,
+                                    const uv_core_module *module,
+                                    uv_diag_list *diags) {
+  return uv_core_check_program(arena, module, diags, NULL);
+}
+
+bool uv_sem_type_equal(const uv_sem_type *a, const uv_sem_type *b) {
+  return type_equal(a, b);
+}
+
+bool uv_sem_type_is_copy(const uv_sem_type *type) {
+  return type_is_copy(type);
+}
+
+bool uv_sem_type_is_integer(const uv_sem_type *type) {
+  return type_is_integer(type);
+}
+
+bool uv_sem_type_requires_consumption(const uv_sem_type *type) {
+  return type != NULL && !type_is_copy(type);
+}
+
+bool uv_sem_type_droppable(const uv_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case UV_SEM_UNIT:
+    case UV_SEM_BOOL:
+    case UV_SEM_INT:
+    case UV_SEM_FLOAT:
+    case UV_SEM_OWN:
+    case UV_SEM_SHARED:
+    case UV_SEM_ARRAY:
+    case UV_SEM_RESULT:
+    case UV_SEM_FFI_AGG:
+    case UV_SEM_REF_MUT:
+    case UV_SEM_SLICE_MUT:
+    case UV_SEM_STRING:
+      return true;
+    case UV_SEM_NAMED:
+      return type->named->kind != UV_NAMED_OPAQUE;
+    default:
+      return false;
+  }
+}
+
+bool uv_check_lookup_temp(uv_fn_ctx *fc, const uv_sexpr *expr,
+                          uv_sem_type **out) {
+  return lookup_temp(fc, expr, out);
+}
+
+bool uv_check_resolve_place(uv_fn_ctx *fc, const uv_sexpr *expr,
+                            uv_sem_type **out) {
+  return resolve_place(fc, expr, out);
+}
+
+bool uv_check_block_dominates(const uv_fn_ctx *fc, size_t def, size_t use) {
+  return block_dominates(fc, def, use);
+}
+
+bool uv_check_region_known(const uv_fn_ctx *fc, const uv_sexpr *name) {
+  return region_name_known(&fc->scope, name);
+}
+
+bool uv_check_resolve_unscoped_type(uv_type_checker *chk,
+                                    const uv_sexpr *expr,
+                                    uv_sem_type **out) {
+  return resolve_type(chk, expr, NULL, out);
+}

@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Minimal stdio MCP server exposing the anlang toolchain to AI clients."""
+import json
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ANLANG = ROOT / "build" / "anlangc"
+
+TOOLS = [
+    {
+        "name": "anlang_check",
+        "description": "Validate a .anl/.anlir file or source string (parse, type, ownership, bounds, effects) and return diagnostics.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Path to .anl/.anlir relative to repo root"},
+                "source": {"type": "string", "description": "Inline .anl source text"}
+            }
+        }
+    },
+    {
+        "name": "anlang_run",
+        "description": "Run a .anl/.anlir program with the reference interpreter, optionally selecting entry function and arguments.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"},
+                "entry": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}}
+            }
+        }
+    },
+    {
+        "name": "anlang_native_run",
+        "description": "Compile the program to a native executable with LLVM/clang and execute it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_build",
+        "description": "Compile a .anl/.anlir program to a native executable (clang -O2 via anlangc build).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"},
+                "output": {"type": "string", "description": "Output executable path"}
+            }
+        }
+    },
+    {
+        "name": "anlang_emit_llvm",
+        "description": "Emit textual LLVM IR for a source file and return it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_fmt",
+        "description": "Format .anl/.anlir source into stable canonical S-expression form.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_summary",
+        "description": "Return machine-readable JSON summary of module types and functions for a file or source, optionally filtered by symbol.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"},
+                "symbol": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_uvi",
+        "description": "Emit machine-readable .uvi interface JSON (uvi schema 1) for a .anl/.anlir file or source.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_deps",
+        "description": "Emit JSON dependency list (module + import paths) for a .anl file.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "source": {"type": "string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_stdlib",
+        "description": "List standard library modules and exported functions as JSON summaries.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "module": {"type": "string", "description": "Optional module name filter, e.g. std.string"}
+            }
+        }
+    },
+    {
+        "name": "anlang_tests",
+        "description": "Build and run the full anlang test suite (make test).",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_bench",
+        "description": "Run the benchmark suite and compare against baseline (make bench).",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_consistency",
+        "description": "Run interpreter/native output consistency and ASan/LSAN leak checks (make consistency-test).",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_backend_test",
+        "description": "Run native backend regression tests for own/shared/region/reborrow/check.cond (make backend-test).",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_io_test",
+        "description": "Run file/stdin/args/env smoke tests across interpreter and native backends (make io-test).",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_sync_test",
+        "description": "Verify Skills, MCP tools/resources, docs and Makefile test targets are synchronized (make sync-test).",
+        "inputSchema": {"type": "object", "properties": {}}
+    }
+]
+
+RESOURCES = [
+    {"uri": "anlang://docs/anl", "name": "ANL syntax", "mimeType": "text/markdown", "description": "High-level .anl language syntax", "path": "docs/ANL_FORMAT.md"},
+    {"uri": "anlang://docs/stdlib", "name": "Standard library", "mimeType": "text/markdown", "description": "anlang standard library API", "path": "docs/STDLIB.md"},
+    {"uri": "anlang://docs/llvm", "name": "LLVM backend", "mimeType": "text/markdown", "description": "LLVM backend design and limits", "path": "docs/LLVM_BACKEND.md"},
+    {"uri": "anlang://docs/benchmarks", "name": "Benchmarks", "mimeType": "text/markdown", "description": "Benchmark methodology and comparisons", "path": "docs/BENCHMARKS.md"},
+    {"uri": "anlang://docs/ffi", "name": "FFI", "mimeType": "text/markdown", "description": "C FFI and dynamic library support", "path": "docs/C_FFI.md"}
+]
+
+def run_cmd(args, timeout=120):
+    try:
+        p = subprocess.run(args, cwd=str(ROOT), stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        return 124, "", f"timeout after {timeout}s"
+    except Exception as exc:
+        return 1, "", f"{type(exc).__name__}: {exc}"
+
+def materialize(args, tmpdir, suffix=".anl"):
+    source = args.get("source")
+    if isinstance(source, str):
+        p = Path(tmpdir) / ("inline" + suffix)
+        p.write_text(source)
+        return p
+    path = args.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    p = Path(path)
+    if not p.is_absolute():
+        p = ROOT / p
+    return p
+
+def text_result(text, is_error=False):
+    return {"content": [{"type": "text", "text": text}], "isError": is_error}
+
+def tool_call(name, args):
+    if not ANLANG.exists():
+        return text_result("anlangc binary missing; run make first", True)
+    if name in ("anlang_tests", "anlang_bench", "anlang_consistency",
+                "anlang_backend_test", "anlang_io_test", "anlang_sync_test"):
+        target = {"anlang_tests": "test", "anlang_bench": "bench",
+                  "anlang_consistency": "consistency-test",
+                  "anlang_backend_test": "backend-test",
+                  "anlang_io_test": "io-test",
+                  "anlang_sync_test": "sync-test"}[name]
+        cmd = ["make", target]
+        rc, out, err = run_cmd(cmd, timeout=180)
+        return text_result((out + err).strip() or "(no output)", rc != 0)
+    if name == "anlang_stdlib":
+        filt = args.get("module") if isinstance(args.get("module"), str) else None
+        summaries = []
+        for f in sorted((ROOT / "lib" / "std").glob("*.anl")):
+            rc, out, err = run_cmd([str(ANLANG), "summary", str(f)], timeout=30)
+            if rc == 0:
+                try:
+                    obj = json.loads(out)
+                    if filt is None or obj.get("module") == filt:
+                        summaries.append(obj)
+                except Exception:
+                    pass
+        return text_result(json.dumps({"modules": summaries}, indent=2), False)
+    with tempfile.TemporaryDirectory(prefix="anlang-mcp-") as td:
+        path = materialize(args, td, ".anl")
+        if path is None:
+            return text_result("missing 'path' or 'source' argument", True)
+        if not path.exists():
+            return text_result(f"file not found: {path}", True)
+        if name == "anlang_check":
+            cmd = [str(ANLANG), "check", "--json", str(path)]
+        elif name == "anlang_run":
+            cmd = [str(ANLANG), "run", str(path)]
+            entry = args.get("entry")
+            argv = args.get("args")
+            if isinstance(entry, str) and entry:
+                cmd.append(entry)
+                if isinstance(argv, list):
+                    cmd.extend(str(x) for x in argv)
+            elif isinstance(argv, list) and argv:
+                cmd.append("main")
+                cmd.extend(str(x) for x in argv)
+        elif name == "anlang_native_run":
+            cmd = [str(ANLANG), "native-run", str(path)]
+        elif name == "anlang_build":
+            output = args.get("output")
+            if not isinstance(output, str) or not output:
+                output = str(ROOT / "a.out")
+            cmd = [str(ANLANG), "build", str(path), "-o", output]
+        elif name == "anlang_emit_llvm":
+            outfile = Path(td) / "out.ll"
+            rc, out, err = run_cmd([str(ANLANG), "emit-llvm", str(path), str(outfile)])
+            if rc != 0:
+                return text_result((out + err).strip(), True)
+            return text_result(outfile.read_text() if outfile.exists() else "", False)
+        elif name == "anlang_fmt":
+            rc, out, err = run_cmd([str(ANLANG), "fmt", str(path)])
+            return text_result(out if rc == 0 else (out + err).strip(), rc != 0)
+        elif name == "anlang_uvi":
+            cmd = [str(ANLANG), "uvi", str(path)]
+        elif name == "anlang_deps":
+            cmd = [str(ANLANG), "deps", str(path)]
+        elif name == "anlang_summary":
+            cmd = [str(ANLANG), "summary", str(path)]
+            sym = args.get("symbol")
+            if isinstance(sym, str) and sym:
+                cmd.append(sym)
+        else:
+            return text_result(f"unknown tool: {name}", True)
+        rc, out, err = run_cmd(cmd)
+        body = out
+        if err:
+            body = (out + ("\n" if out and err else "") + err).strip()
+        if not body:
+            body = "(no output)"
+        return text_result(body, rc != 0)
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+def main():
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except Exception as exc:
+            send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"parse error: {exc}"}})
+            continue
+        mid = msg.get("id")
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {"tools": {"listChanged": False}, "resources": {}},
+                "serverInfo": {"name": "anlang-mcp", "version": "0.1.0"}
+            }})
+        elif method in ("notifications/initialized", "notifications/cancelled"):
+            continue
+        elif method == "ping":
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
+        elif method == "tools/call":
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            try:
+                result = tool_call(name, args)
+            except Exception as exc:
+                result = text_result(f"{type(exc).__name__}: {exc}", True)
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
+        elif method == "resources/list":
+            items = [{"uri": r["uri"], "name": r["name"], "mimeType": r["mimeType"],
+                      "description": r["description"]} for r in RESOURCES]
+            send({"jsonrpc": "2.0", "id": mid, "result": {"resources": items}})
+        elif method == "resources/read":
+            uri = params.get("uri")
+            found = next((r for r in RESOURCES if r["uri"] == uri), None)
+            if not found:
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown resource"}})
+            else:
+                p = ROOT / found["path"]
+                text = p.read_text() if p.exists() else ""
+                send({"jsonrpc": "2.0", "id": mid, "result": {"contents": [
+                    {"uri": uri, "mimeType": found["mimeType"], "text": text}
+                ]}})
+        else:
+            if mid is not None:
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"method not found: {method}"}})
+
+if __name__ == "__main__":
+    main()

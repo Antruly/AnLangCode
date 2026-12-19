@@ -1,0 +1,238 @@
+# `.uvb` 绑定文件格式 v1
+
+- 状态：规范草案 1
+- 日期：2026-12-19
+- 关联：[C 互操作与动态库](C_FFI.md)、[目标 ABI 描述格式](TARGET_ABI.md)
+
+本规范定义 AnLang 的第一个 `.uvb` 文件格式。`.uvb` 描述一个 C 动态库在**一个目标平台和一个 C ABI 配置**下的外部接口。一个库需要支持多个目标时，为每个目标各写一份 `.uvb`；这样文件内不需要条件声明，布局和符号规则也不会取决于构建目标。
+
+`.uvb` 只描述 ABI 表面和绑定作者的效果断言。安全包装函数属于普通 `.anl` 源码，不写在 `.uvb` 中。
+
+## 1. 词法和规范形式
+
+文件是 UTF-8 文本，内容是单个带括号的 S 表达式：
+
+```text
+(uvb 1 <字段>...)
+```
+
+注释不属于 v1 格式。键名、类型名、函数绑定 ID、字段名和参数名使用小写标识符：
+
+```text
+name    = [a-z][a-z0-9_]*
+qname   = name ("." name)*
+profile = [a-z][a-z0-9-]*
+```
+
+字符串用双引号包围，支持 `\"`、`\\`、`\n`、`\r`、`\t` 和 `\u{十六进制}` 转义；其他控制字符必须转义。C 符号名使用可打印 ASCII 字符组成的字符串，不含 NUL。
+
+整数是十进制数；只有签名允许负数的字段可以带前导 `-`。布尔值是原子 `true` 或 `false`。C ABI 配置名是 `profile` 形状的原子。
+
+规则：
+
+- 每个表单中字段名不得重复，未知字段、错误参数个数和多余顶层表单都是错误。
+- 字段在表单中的出现顺序不影响语义；规范化编码按本规范列出的顺序输出。
+- 顶部 `types`、`functions`、`globals` 中的声明顺序不影响语义；规范化编码按声明 ID 排序输出。
+- 结构体和联合体的字段顺序、函数参数顺序有语义，不能重排。
+- 规范化编码去掉所有非必要空白；规范化哈希对规范化编码计算，使用带域分隔的 SHA-256。空白和字段书写顺序不同但语义相同的文件具有相同哈希。
+- 规范解析器接受上述任意顺序；规范打印器只输出规范化顺序。编译器以哈希标识绑定；绑定语义变化必须改变哈希并触发相关安全包装重新检查。
+
+## 2. 顶层结构
+
+```text
+(uvb 1
+  (id <qname>)
+  (target <string>)
+  (c-abi <profile>)
+  (library <library-fields>)
+  (types <type-decl>...)?
+  (functions <fn-decl>...)?
+  (globals <global-decl>...)?)
+```
+
+| 字段 | 必需 | 含义 |
+|---|---|---|
+| `id` | 是 | 绑定 ID，例如 `example.z`。同一绑定的多个目标文件共用 ID，身份由绑定 ID、目标和 C ABI 配置共同确定 |
+| `target` | 是 | 精确目标三元组，必须与已安装的目标 ABI 描述一致 |
+| `c-abi` | 是 | C ABI 配置名，必须与目标 ABI 描述一致 |
+| `library` | 是 | 本地库身份和链接名 |
+| `types` | 否 | 命名类型声明；按需出现 |
+| `functions` | 否 | 函数声明；按需出现 |
+| `globals` | 否 | 数据符号声明；按需出现 |
+
+`library` 表单：
+
+```text
+(library
+  (runtime-name <string>)
+  (link-name <string>)?)
+```
+
+`runtime-name` 是加载器看到的库名：ELF 的 soname、Mach-O 的 install name 或 Windows 的 DLL 文件名。`link-name` 是链接器使用时的库标识，例如 ELF 和 macOS 下传给 `-l` 的名字，或 Windows 的导入库名。只在运行时加载、不参与链接的绑定可以省略 `link-name`。库的搜索目录、允许的加载路径和链接策略由 `.uvd` 声明，不写进 `.uvb`。
+
+目标三元组与 C ABI 配置必须解析到工具链中唯一的目标 ABI 描述；找不到、存在歧义或版本不支持时失败。
+
+## 3. 类型
+
+`types` 中所有命名类型在同一个命名空间内互相可见，声明顺序不影响解析。命名类型不能与标量类型名或保留表单词冲突。每个类型最多声明一次。
+
+### 3.1 类型声明
+
+```text
+(opaque <name>)
+(struct <name> (field <name> <type>)... (layout-check ...)?)
+(union  <name> (field <name> <type>)... (layout-check ...)?)
+(enum   <name> (underlying <int-scalar>) (value <name> <integer>)... (layout-check ...)?)
+```
+
+- `opaque` 是不完整类型，只能作为指针目标出现，不能按值传递或作为字段。
+- `struct` 和 `union` 必须至少有一个字段，字段名在类型内唯一。字段顺序就是 C 声明顺序并决定布局。C 的匿名结构体、匿名联合体和位域不映射；需要时通过 C 中间层导出命名访问函数。
+- `enum` 的底层类型必须是有符号或无符号整数标量，不能是浮点、布尔或另一个枚举。枚举成员名唯一，值必须在底层类型可表示范围内；不同成员可以有相同数值。枚举的布局等于底层整数类型。
+- 不支持灵活数组成员、零长数组、`_Atomic`、向量类型、`long double`、复数类型和编译器扩展的对齐或打包属性。需要这些布局时使用显式中间层。
+
+### 3.2 布局校验
+
+`layout-check` 可选，用来防止绑定声明与 C 头文件的实际布局不一致：
+
+```text
+(layout-check
+  (size <integer>)
+  (align <integer>)?
+  (offset <field-name> <integer>)*)
+```
+
+`size` 和 `align` 必须为正整数；`offset` 中的字段必须属于当前结构体或联合体。编译器按目标 ABI 计算布局，再逐项比较给出的值；任何不一致都是绑定错误。未给出的属性不校验。`enum` 也可以写 `size` 和 `align`，但不能写字段偏移。
+
+### 3.3 类型表达式
+
+```text
+type    = scalar | c-void | name
+        | (ptr type)
+        | (ptr-const type)
+        | (array type N)
+        | (fnptr (params type...) (ret ret-type))
+
+ret-type = type | c-void
+```
+
+- `c-void` 只能作为指针目标或函数返回类型；不能作为参数、字段、数组元素或被按值传递。
+- `ptr` 和 `ptr-const` 的 ABI 表示相同，都是目标平台的指针；`ptr-const` 只表达指向只读数据的意图，帮助包装层判断是否能写入，不替代 C 侧的 const 检查。
+- `(fnptr (params ...) (ret ...))` 是 C 函数指针，使用目标的默认 C 调用约定，固定参数个数，不能变参，也不能声明是否可能展开；函数指针类型只用于存储和传递，调用它的规则由包装层负责。
+- `(array T N)` 只允许出现在结构体或联合体字段中；长度必须是正整数，元素类型必须是完整对象类型。作为函数参数时 C 数组会退化为指针，绑定必须直接写指针类型。
+- 命名类型引用只能引用同一个 `.uvb` 中声明的类型，不能跨绑定引用类型。
+
+### 3.4 标量类型名
+
+以下标量名对所有目标存在，其大小、对齐和符号性来自目标 ABI 描述：
+
+```text
+c-char c-schar c-uchar
+c-short c-ushort c-int c-uint
+c-long c-ulong c-llong c-ullong
+c-bool
+c-size c-ssize c-ptrdiff
+c-float c-double
+```
+
+固定宽度 C 类型名通过目标 ABI 描述的别名解析：
+
+```text
+c-int8 c-uint8 c-int16 c-uint16 c-int32 c-uint32 c-int64 c-uint64
+```
+
+固定宽度类型必须解析到尺寸和符号性相同的整数标量；目标不提供某个宽度时，该名称不可用。`c-char` 的符号性单独由目标描述给出，因为它随目标变化。
+
+## 4. 函数声明
+
+```text
+(fn <name>
+  (symbol <string>)
+  (symbol-version <string>)?
+  (params (<name> <type>)*)
+  (ret <ret-type>)
+  (effects <effects>)
+  (unwind none)
+  (call-conv c)?)
+```
+
+- `<name>` 是函数绑定 ID，在函数命名空间内唯一，用于 `.anl` 包装代码引用。
+- `symbol` 是 C 源码层面的导出符号名，不含目标平台的符号前缀；编译器按目标 ABI 描述添加或处理前缀。符号名在同一个 `.uvb` 的所有函数和全局变量中唯一。
+- `symbol-version` 只在 ELF 目标可用，表示精确的 GNU 符号版本；其他目标出现此字段是绑定错误。需要版本选择时不能省略或猜测。
+- `params` 必须出现，可以为空。参数名唯一，在安全包装中只作为文档和错误定位名称。
+- 参数和返回值必须是 3.3 允许的类型。返回 `c-void` 映射为 Core 的 `unit`。
+- `effects` 是绑定作者对 C 函数调用者可见效果的声明，取值为下列之一：
+  - `(effects pure)`：断言函数没有可观察副作用、分配、中止或任务操作；
+  - `(effects <effect>...)`：`effect` 取自 `io`、`alloc`、`abort`、`task`，写出非空子集；顺序不影响语义；
+  - `(effects unknown)`：等价于 `io alloc abort task` 的保守集合。
+- `unwind none` 是必需声明，表示 C 函数不会通过异常、`longjmp` 或信号跳转穿过调用边界。不能保证这一点的函数必须由 C 中间层转换成普通错误返回后再绑定。
+- `call-conv c` 是唯一支持的调用约定，也是省略时的默认值。其他调用约定、变参函数和按值传递尚不支持的目标聚合分类必须在绑定阶段报告，不得猜测。
+- 绑定中的效果声明是受审查断言，不是编译器验证的事实。安全包装函数必须传播这些效果，除非其内部另有明确的不安全效果声明和审计记录。
+
+## 5. 全局变量声明
+
+```text
+(global <name>
+  (symbol <string>)
+  (symbol-version <string>)?
+  (type <type>)
+  (mutable true|false))
+```
+
+全局变量名在全局命名空间内唯一；符号名与函数共享 C 命名空间，不能重复。类型必须是完整对象类型，不能是 `c-void`、不透明类型或函数类型。`mutable false` 表示 C 侧声明为只读，这只是给包装层的提示，链接器和编译器无法阻止对同一内存的写入。访问 C 全局变量只能产生原始地址或原始指针，解引用和写入仍是不安全操作。
+
+## 6. 规范示例
+
+```text
+(uvb 1
+  (id example.audio)
+  (target "x86_64-unknown-linux-gnu")
+  (c-abi sysv-amd64-v1)
+  (library
+    (runtime-name "libaudio.so.2")
+    (link-name "audio"))
+  (types
+    (opaque device)
+    (struct level
+      (field left c-short)
+      (field right c-short)
+      (layout-check (size 4) (align 2) (offset left 0) (offset right 2)))
+    (enum codec
+      (underlying c-int)
+      (value pcm 0)
+      (value opus 1)))
+  (functions
+    (fn get_level
+      (symbol "audio_get_level")
+      (params
+        (d (ptr device))
+        (out (ptr level)))
+      (ret c-int)
+      (effects io)
+      (unwind none))
+    (fn version
+      (symbol "audio_version")
+      (params)
+      (ret (ptr-const c-char))
+      (effects pure)
+      (unwind none)))
+  (globals
+    (global max_channels
+      (symbol "audio_max_channels")
+      (type c-int)
+      (mutable false))))
+```
+
+该文件只适用于 `x86_64-unknown-linux-gnu` 上的 System V AMD64 C ABI。其他目标需要各自的绑定文件；即使符号名相同，`c-long` 的大小或结构体布局也可能不同。
+
+## 7. 验证和产物
+
+绑定文件通过以下验证后才可用于不安全外部调用：
+
+1. 语法、字段唯一性、声明 ID 唯一性和符号唯一性。
+2. 目标三元组与 `c-abi` 存在唯一匹配的目标 ABI 描述，且编译器支持该配置。
+3. 所有命名类型可解析；按值递归、不透明类型按值使用和非法字段类型被拒绝。
+4. 按目标 ABI 完成布局计算，`layout-check` 全部匹配；不支持的类型和 ABI 情形被拒绝。
+5. 函数参数和返回值符合 C 类型限制；效果集合合法；`unwind none` 存在；调用约定受支持。
+6. 全局变量类型完整；符号和类型引用有效。
+
+绑定产物是编译器内部的绑定描述，包含规范化哈希、目标 ABI 描述哈希、布局结果、符号和效果断言。安全包装函数编译时依赖该描述；绑定语义或目标 ABI 描述变化会使包装模块和其调用者失效。原始绑定接口不会以安全函数的形式进入 `.uvi`；进入 `.uvi` 的只能是 `.anl` 中的安全包装函数。

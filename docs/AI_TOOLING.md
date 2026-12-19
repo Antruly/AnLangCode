@@ -1,0 +1,111 @@
+# AI 工具链：Skill 与 MCP
+
+AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此仓库同时维护 AI 技能、MCP 服务器和机器可读接口。
+
+## MCP 服务器
+
+- 实现：`mcp/anlang_mcp.py`（Python 标准库，stdio JSON-RPC，无需额外依赖）
+- 配置：仓库根目录 `.mcp.json`，启动 `python3 mcp/anlang_mcp.py`
+- 协议：`initialize`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`
+
+### 工具
+
+| 工具 | 作用 |
+|---|---|
+| `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
+| `anlang_run` | 参考解释器运行，可指定 entry 和 args |
+| `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
+| `anlang_build` | 编译原生可执行文件到指定路径 |
+| `anlang_emit_llvm` | 返回生成的 LLVM IR 文本 |
+| `anlang_fmt` | 返回稳定规范格式化结果 |
+| `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
+| `anlang_uvi` | 导出 `.uvi` 机器可读接口 JSON（含 doc，`anlangc uvi`） |
+| `anlang_deps` | 返回模块和 import 依赖列表（`anlangc deps`） |
+| `anlang_stdlib` | 动态汇总 `lib/std` 所有标准库模块的接口摘要 |
+| `anlang_tests` | 运行 `make test` |
+| `anlang_bench` | 运行 `make bench` 并返回基线对比结果 |
+| `anlang_consistency` | 运行解释器/原生一致性 + ASan/LSAN 检查（`make consistency-test`） |
+| `anlang_backend_test` | 运行原生后端 own/shared/region/reborrow/check.cond 回归（`make backend-test`） |
+| `anlang_io_test` | 运行文件/stdin/args/env 双后端 smoke test（`make io-test`） |
+| `anlang_sync_test` | 校验 Skill/MCP/文档/标准库/Makefile 同步（`make sync-test`） |
+
+### 资源
+
+- `anlang://docs/anl`
+- `anlang://docs/stdlib`
+- `anlang://docs/llvm`
+- `anlang://docs/benchmarks`
+- `anlang://docs/ffi`
+
+## Claude Skills
+
+- `.claude/skills/anlang/SKILL.md`：写、检查、运行和优化 AnLang 程序的 AI 操作规范。
+- `.claude/skills/anlang-dev/SKILL.md`：修改编译器、验证器、LLVM 后端、标准库、基准和 AI 工具的工程规范。
+
+## 验证
+
+```sh
+make mcp-test          # 启动 MCP 服务器并验证 initialize/tools/run/stdlib/resources
+make sync-test         # 校验 Skill/MCP/文档/标准库/Makefile 同步
+make uvi-test          # 校验 .uvi 接口导出 JSON
+make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
+make visibility-test   # ANL 函数 pub/private 可见性测试
+make diag-test         # JSON 诊断 suggestion 字段测试
+make vec-test          # std.vec 动态向量双后端测试
+make strbuf-test       # std.strbuf 动态字符串构建器测试
+make set-test
+make hash-test         # 哈希表 map/set 扩容/删除/一致性测试          # std.set 动态集合测试
+make map-test          # std.map 动态映射测试
+make for-test          # ANL for 循环双后端测试
+make safety-test       # 验证器/检查器负向安全用例
+make deps-test         # 模块依赖 JSON 输出测试
+make property-test     # 随机字符串/哈希双后端属性测试
+make codec-test        # hex/base64 跨语言对拍测试
+make random-test       # SplitMix64 随机辅助测试
+make json-test         # JSON 转义/字面量序列化测试
+make json-query-test   # yyjson 后端解析/路径查询双后端测试
+make regex-test        # POSIX 正则安全封装测试
+make zlib-test         # zlib 压缩/解压安全封装测试
+make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
+make tls-test          # TLS 客户端 insecure/CA 校验/echo 测试
+make tls-server-test   # TLS 服务端 listen/accept/echo 测试
+make aead-test         # AES-256-GCM 向量/篡改/fallback 测试
+make provider-test     # 全 provider 一致性/畸形配置/fallback 门禁
+make backends-test     # backend 选择配置与 native/yyjson 切换测试
+make net-test          # POSIX TCP 客户端/服务端与 poll 异步等待测试
+make net-resolve-test  # DNS 解析安全封装测试
+make net-udp-test      # UDP 连接/收发安全封装测试
+make net-udp-server-test # UDP 服务端 bind/recvfrom/send_last 测试
+make async-test        # epoll 事件循环与 TCP 就绪事件测试
+make async-timer-test  # timerfd 定时器与 epoll 集成测试
+make coro-test         # 无栈协程状态机/槽位/双后端测试
+make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
+make time-test         # std.time 时钟/休眠测试
+make process-test      # std.process 命令/pid/cwd 测试
+make fs-result-test
+make fs-list-test        # 目录遍历与 realpath 安全封装测试
+make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
+make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试
+make utf8-test         # UTF-8 校验/解码/编码双后端测试
+make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
+make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
+make io-test           # 文件/stdin/args/env 双后端测试
+```
+
+## 风格约束
+
+- 标准库 API、命名、错误模型和实现风格以 [`docs/STDLIB_DESIGN.md`](STDLIB_DESIGN.md) 为准；
+- 外部开源项目仅作为算法思路参考，不复制代码、标识符、注释或 API 结构。
+
+## 同步清单
+
+修改语言语法、Core 指令、标准库 API、CLI 命令或诊断码时：
+
+1. 更新 `docs/ANL_FORMAT.md` / `docs/STDLIB.md` / `docs/LLVM_BACKEND.md` 等文档；
+2. 更新 `.claude/skills/anlang/SKILL.md` 和 `anlang-dev/SKILL.md`；
+3. 更新 `mcp/anlang_mcp.py` 工具描述/参数 schema，必要时新增工具；
+4. 增加 `examples/stdlib/coverage.anl` 或 `tests/runner.c` 测试并更新期望输出；
+5. 如果影响基准负载，运行 `make bench-update`；
+6. 运行 `make test`、`make sanitize`、`make CSTD=c17 test`、`make mcp-test`。
+
+make math-f64-test     # libm 浮点函数双后端测试

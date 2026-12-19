@@ -1,0 +1,305 @@
+# Core IR 测试文本格式 v1
+
+- 状态：规范草案 1
+- 日期：2026-12-19
+- 关联：[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[验证测试用例](VALIDATION_TESTS.md)
+
+本规范定义用于验证器测试和 Core IR 调试的文本格式，测试夹具文件使用 `.anlir` 后缀。它只表示**已通过类型化 HIR 降级后的 Core 程序**，不是 AnLang 用户源码，也不是最终缓存用的二进制编码。
+
+v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值、C 外部调用和动态库加载。任务、原子操作、图区域、内联汇编和其余原始指针内核留到扩展版本；遇到未知指令名一律拒绝。`destructure` 在 HIR 降级时展开为字段或元素位置的移动与释放组合，不单独出现在本测试文本中。
+
+## 1. 词法和规范形式
+
+- 文件是 UTF-8 文本，无 BOM，只包含一个 `(anlir 1 ...)` 表单。
+- 不提供注释。测试断言和说明放在夹具之外。
+- 列表使用圆括号。空白只用于分隔原子，不影响语义。
+- 用户名字（类型、字段、函数、局部、区域、块）使用 `[a-z][a-z0-9_]*`；模块 ID 使用点分隔的同类名字，例如 `example.regions`。
+- 带前缀的原子表示不同实体：局部 `$name`，临时值 `%` 后跟十进制数，贷款 `!name`，基本块标签 `@name`。
+- 保留区域名是 `frame`（当前调用帧）和 `static`（静态数据），不能用作区域参数或动态区域名。
+- 整数是十进制，可以带前导负号；浮点是带小数点或指数的十进制数；布尔是 `true` 或 `false`。仅 `lib.open` 使用双引号字符串。
+- 结构体和枚举是名义类型。字段、变体、参数、局部、临时值、贷款和块标签在各自命名空间内不得重复。
+- 规范化编码去除多余空白，保留声明、块和指令顺序，使用带域分隔的 SHA-256（域为 `anlang-core-text-v1`）。空白不同的同一文件哈希相同；改变控制流或声明顺序会改变哈希。
+
+顶层字段必须按以下顺序出现：
+
+```text
+(anlir 1
+  (module <module-id>)
+  (types <type-decl>...)?       ; 可省略
+  (imports <fn-decl>...)?       ; 只有签名，没有函数体
+  (functions <fn>...))
+```
+
+`types` 和 `imports` 为空时可以省略；`functions` 至少要有一个函数。模块内类型名在全部类型声明之间互相可见；按值递归由验证器或类型检查拒绝，通过 `own` 或 `shared` 的递归合法。
+
+## 2. 类型
+
+### 2.1 类型表达式
+
+```text
+unit bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64
+region-token
+named-type
+(array TYPE N)
+(own TYPE)
+(shared TYPE)
+(ref REGION TYPE)
+(ref-mut REGION TYPE)
+(slice REGION TYPE)
+(slice-mut REGION TYPE)
+(result TYPE)
+(ptr TYPE)
+(ptr-mut TYPE)
+(ffi BINDING TYPE)
+```
+
+- `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
+- `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
+- 原始指针类型只在不安全操作中使用。函数值类型和外部函数类型由调用和 `lib.symbol` 指令推断，不写在局部声明中。
+- `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
+
+### 2.2 类型声明
+
+```text
+(type struct NAME (field FIELD TYPE)...)
+(type enum NAME (variant NAME)? (variant NAME (field FIELD TYPE)...)...)
+(type opaque NAME)?             ; 仅外部接口摘要需要时允许
+```
+
+结构体至少一个字段；枚举至少一个变体，无载荷变体只写 `(variant NAME)`。变体有载荷时字段列表非空。类型声明顺序不影响解析。
+
+## 3. 函数和块
+
+### 3.1 函数声明和定义
+
+导入函数声明只包含签名：
+
+```text
+(fn NAME
+  (regions REGION...)?
+  (outlives LONGER SHORTER)*
+  (params (NAME TYPE)...)
+  (ret TYPE)
+  (effects EFFECT...)
+  (safety safe|unsafe)?
+  (export c)?)
+```
+
+本地函数在签名之后追加 `(locals ...)?` 和 `(blocks ...)`：
+
+```text
+(fn NAME
+  <签名部分>
+  (locals (NAME TYPE)...)?
+  (blocks (block @LABEL INSTR... TERMINATOR)...))
+```
+
+规则：
+
+- 签名字段按上面列出的顺序出现；`regions` 可以省略或为空；`outlives` 可以出现零次或多次，每次写一条约束 `(outlives r0 r1)`，表示 `r0` 至少和 `r1` 一样长。
+- 参数名和局部名共用命名空间，不得重名，也不能与区域参数重名。参数和局部槽在 Core 层都是局部位置，通过 `$name` 访问。参数初始已初始化，局部初始未初始化。
+- 效果按固定顺序写出，取自 `io`、`alloc`、`abort`、`task`；`(effects)` 表示空集合。省略 `safety` 等价于 `safe`；不安全函数写 `(safety unsafe)`。
+- 本地函数可以在 `safety` 后写 `(export c)`，表示按 C ABI 导出为可回调函数；其参数和返回类型只能是 ABI 兼容的标量、指针、FFI 聚合或回调指针，不能声明区域参数。`(ffi BINDING TYPE)` 表示绑定中的 C 结构体/联合体按值类型。
+- 第一个块必须是 `@entry`，其余块标签唯一。每个块至少有一个终结指令且只能有一个；终结指令后不能再出现指令。
+- 临时值 `%N` 在整个函数内定义一次。写指令可以为空结果（直接作为指令），有结果的指令必须写成 `(let %N (op ...))`。
+- 函数值、导入函数和本地函数通过函数名解析；导入函数没有函数体，只提供签名摘要。
+
+### 3.2 指令和终结指令
+
+有结果的指令统一写成 `(let %N (指令 ...))`，无结果的指令直接写成 `(指令 ...)`。结果类型由指令和操作数类型决定，不额外标注。块内的位置访问使用位置语法：
+
+```text
+place := $NAME
+       | (field place FIELD)
+       | (index place N)
+       | (deref operand)            ; operand 是引用类型的临时值或位置
+       | (variant place Variant FIELD)
+```
+
+`(index place N)` 只用于固定数组的常量下标，必须静态在界内；切片和动态下标必须使用第 4.5 节的索引指令。`(variant ...)` 的基类型必须是枚举且当前控制流已知标签匹配该变体。
+
+终结指令：
+
+```text
+(br @LABEL)
+(switch %V (case VALUE @LABEL)... (default @LABEL)?)
+(return)
+(return %V)
+(abort)
+```
+
+`switch` 的 scrutinee 只能是 `bool` 或整数；`CASE` 是匹配类型的十进制整数，或布尔字面量。分支必须覆盖所有可能值或提供 `default`；`default` 至多一个且放最后。所有目标标签必须存在。
+
+## 4. 指令形式
+
+### 4.1 常量、复制和计算
+
+| 形式 | 结果类型 | 说明 |
+|---|---|---|
+| `(const T LITERAL)` | `T` | 仅基本标量；`unit` 不写 LITERAL；浮点字面量写到该类型可表示 |
+| `(copy place)` | 位置的 Copy 类型 | 从已初始化位置复制标量或共享视图 |
+| `(move place)` | 位置的类型 | 移动拥有值或视图，位置失效 |
+| `(store place %v)` | 无 | 写入未初始化位置，支持 Copy 和拥有值 |
+| `(drop operand)` | 无 | 消费 Droppable 值；operand 为临时值或位置 |
+| `(arith MODE OP T %a %b)` | `T` 或 `(result T)` | 整数运算；`OP` 为 `add`、`sub`、`mul`、`div`、`rem`；模式规则见下 |
+| `(shift MODE OP T %a %b)` | `T` 或 `(result T)` | `OP` 为 `shl`、`shr`；`MODE` 为 `wrap`、`checked` 或 `proven` |
+| `(bit OP T %a %b)` / `(unary bitnot T %a)` | `T` | 位运算 |
+| `(unary neg MODE T %a)` | `T` 或 `(result T)` | 整数取负；模式为 `wrap`、`sat`、`checked`、`proven` |
+| `(float OP T %a %b)` / `(unary fneg T %a)` | `T` | 浮点运算；`OP` 为 `add`、`sub`、`mul`、`div`，遵循 IEEE 规则 |
+| `(cmp OP T %a %b)` | `bool` | 比较；`OP` 为 `eq`、`ne`、`lt`、`le`、`gt`、`ge` |
+| `(cast MODE FROM TO %a)` | `TO` 或 `(result TO)` | 显式数值转换；`MODE` 为 `checked`、`wrap`、`bits` |
+| `(select T %cond %a %b)` | `T` | 条件选择，`%cond` 为 `bool` |
+
+算术规则：
+
+- `add/sub/mul` 支持 `wrap`、`sat`、`checked`、`proven`。`div/rem` 只支持 `checked` 和 `proven`；有符号除法和余数仍受除零和最小负数除以 -1 的约束。
+- `wrap`、`sat`、`proven`、浮点运算和位运算直接产生 `T`；`checked` 产生 `(result T)`。`proven` 需要验证器证明不溢出。
+- `shift wrap` 产生确定结果；`shift checked` 产生 `(result T)`；`shift proven` 需要证明位移量在范围内。`bits` 转换只允许等宽类型之间。所有数值转换都显式写 `cast`。
+
+### 4.2 聚合值
+
+| 形式 | 结果类型 | 说明 |
+|---|---|---|
+| `(make.struct T (field F %v)...)` | `T` | 字段顺序不限，但必须完整且各出现一次 |
+| `(make.enum T Variant (field F %v)...)` | `T` | 无载荷变体写 `(make.enum T Variant)` |
+| `(make.array (array E N) %v...)` | `(array E N)` | 元素个数必须等于 `N` |
+| `(tag T operand)` | `u32` | 读取枚举标签；`operand` 为枚举临时值或枚举位置 |
+
+`tag` 的结果与枚举操作数的标签有来源关系；`switch` 在这个结果上分支时为对应变体建立事实，供 `variant` 位置投影使用。值的聚合字段通过临时值整体移动或复制后使用，不直接对临时值做字段投影。
+
+### 4.3 所有权和共享值
+
+| 形式 | 结果 | 说明 |
+|---|---|---|
+| `(own.new %v)` | `(own T)` | 消费 `%v`，带 `alloc` 效果 |
+| `(own.take %h)` | `T` | 消费堆句柄并取出载荷 |
+| `(own.drop %h)` | 无 | 消费句柄并释放内容 |
+| `(shared.new %v)` | `(shared T)` | 消费 `%v`，带 `alloc` 效果 |
+| `(shared.clone %h)` | `(shared T)` | 产生新句柄；`%h` 不被消费 |
+| `(shared.drop %h)` | 无 | 消费一个共享句柄 |
+| `(shared.borrow !LOAN REGION %h)` | `(ref REGION T)` | 建立绑定到共享句柄的只读贷款 |
+
+`own`、`shared` 和引用的解引用位置用 `(deref %t)` 或 `(deref $local)` 表示；共享载荷只能读、复制 Copy 字段或建立共享贷款。
+
+### 4.4 借用、重借用和贷款结束
+
+| 形式 | 结果 | 说明 |
+|---|---|---|
+| `(borrow.shared !L REGION place)` | `(ref REGION T)` | 创建共享贷款和引用 |
+| `(borrow.mut !L REGION place)` | `(ref-mut REGION T)` | 创建独占贷款和独占引用 |
+| `(reborrow.shared !L REGION %r)` | `(ref REGION T)` | 从已有引用派生共享视图 |
+| `(reborrow.mut !L REGION %r)` | `(ref-mut REGION T)` | 从已有独占引用派生独占视图 |
+| `(loan.end !L)` | 无 | 结束指定贷款 |
+
+贷款 ID 在函数内唯一；`loan.end` 必须指向已创建的贷款。`shared.borrow`、`index.*` 等产生引用的指令同样声明贷款 ID。重借用的父贷款由引用的来源自动确定。
+
+### 4.5 区域和索引
+
+| 形式 | 结果 | 说明 |
+|---|---|---|
+| `(region.open D)` | `region-token` | 创建动态区域 `D`，带 `alloc` 效果；`D` 在函数内唯一，不可是 `frame`/`static` 或参数区域 |
+| `(region.alloc D %v)` | `(ref-mut D T)` | 消费 `%v`，在区域中分配，带 `alloc` 效果 |
+| `(region.close %tok)` | 无 | 消费区域令牌并关闭区域 |
+| `(index.checked.shared REGION !L place %i)` | `(result (ref REGION T))` | 带边界检查的共享索引，成功时产生受贷款保护的引用 |
+| `(index.checked.mut REGION !L place %i)` | `(result (ref-mut REGION T))` | 带边界检查的独占索引 |
+| `(index.proven.shared REGION !L place %i)` | `(ref REGION T)` | 需要边界事实 |
+| `(index.proven.mut REGION !L place %i)` | `(ref-mut REGION T)` | 需要边界事实 |
+
+索引指令的 `place` 必须是固定数组、共享切片或共享独占切片对应的位置；空切片或动态长度切片的长度事实来自切片值。`index.checked` 的结果值被消费后才完成其内部控制流；如果其结果从未被消费，按未消费所有权值处理。
+
+### 4.6 结果值
+
+| 形式 | 结果 | 说明 |
+|---|---|---|
+| `(result.is-ok %r)` | `bool` | 读取结果标签，不消费 `%r` |
+| `(result.take-ok %r)` | `T` | 仅在支配分支已证明标签为 `ok` 时合法；消费 `%r` |
+| `(result.take-err %r)` | 无 | 仅在标签为 `err` 时合法；消费并丢弃错误负载 |
+
+`result.is-ok` 与 `result.take-ok`、`result.take-err` 通过分支事实连接。没有先读取标签的结果必须消费一次；结果被复制或未消费都是验证错误。
+
+### 4.7 调用、契约和不安全块
+
+| 形式 | 结果 | 说明 |
+|---|---|---|
+| `(call F %arg...)` | `F` 的返回类型，`unit` 时无结果 | 调用本地函数或导入函数 |
+| `(call.extern BINDING F %arg...)` | 绑定返回类型，`unit` 时无结果 | 调用链接时绑定的 C 函数；只能在不安全上下文 |
+| `(call.fnptr %fn %arg...)` | 函数指针签名的返回类型 | 通过 `lib.symbol` 得到的函数指针调用；只能在不安全上下文 |
+| `(extern.global.get BINDING GLOBAL)` | 绑定全局的 Core 标量类型 | 读取外部 C 全局；只能在不安全上下文，带 `io` 效果 |
+| `(extern.global.set BINDING GLOBAL %v)` | 无 | 写入可变外部 C 全局；只能在不安全上下文，带 `io` 效果 |
+| `(check.cond %cond)` | 无 | 运行期契约检查；失败路径带 `abort` 效果，不提供安全证明事实 |
+| `(lib.open D "NAME")` | 库句柄 | 打开运行时库并引入区域 `D`，带 `alloc`、`io` 和不安全标记 |
+| `(lib.symbol D %lib BINDING F)` | 绑定到区域 `D` 的函数指针 | 解析符号；函数签名和效果取自绑定摘要 |
+| `(lib.close %lib)` | 无 | 消费库句柄；要求没有存活函数指针和调用 |
+| `(ffi.make BINDING TYPE (field FIELD %v)...)` | `(ffi BINDING TYPE)` | 构造绑定中的 C 结构体按值 |
+| `(ffi.get %agg FIELD)` | 字段对应的 Core 类型 | 从 C 结构体按值临时值中读取字段 |
+| `(slice.from.shared REGION !LOAN PLACE START LEN)` | `(slice REGION T)` | 从固定数组创建共享切片视图；START/LEN 为十进制常量 |
+| `(slice.from.mut REGION !LOAN PLACE START LEN)` | `(slice-mut REGION T)` | 从固定数组创建独占切片视图 |
+| `(slice.len %slice)` | `u64` | 读取切片长度 |
+| `(export.fnptr FUNC)` | 回调函数指针 | 获取 `(export c)` 函数的 C ABI 回调指针；只能在不安全上下文 |
+| `(unsafe (指令 ...))` | 同内部指令 | 标记内部指令处于不安全上下文；写法和 `let` 的组合见规则 |
+
+- `unsafe` 可以包住无结果指令：`(unsafe (call.extern example.audio get_level %0 %1))`；也可以包在有结果的右侧：`(let %2 (unsafe (call.extern ...)))`。
+- 不安全函数 `(safety unsafe)` 内可以省略 `unsafe` 包装；安全函数必须显式包装每个不安全调用或原始操作。
+- 自定义外部符号的 `BINDING` 是 `.uvb` 绑定 ID，`F` 是绑定中的函数 ID；绑定的目标、ABI 和效果摘要由测试环境提供，并与当前目标核对。
+- `call` 的调用目标、参数和区域实例化规则与 [Core IR](CORE_IR.md) 一致；结果类型为 `unit` 时不能用 `let`。
+
+### 4.8 资源名和操作数约定
+
+- 操作数位置的根只能是局部 `$name`；通过 `(deref %t)` 可以访问临时引用或句柄指向的位置。
+- `store`、`copy`、`move`、`drop`、`borrow.*` 使用的 place 必须是可寻址位置，不能把临时值直接当作位置。
+- 整数字面量必须与目标整数类型匹配；浮点字面量和 `f32`/`f64` 的精度转换必须通过 `cast`。
+- `switch` 的 case 字面量必须属于 scrutinee 类型；重复 case 或缺少覆盖是验证错误。
+- 所有在指令中引用的局部、临时值、贷款、块标签、类型和导入函数都必须已声明或之前定义；区域可在 `region.open` 之后使用，`frame` 和 `static` 始终可用。
+
+## 5. 完整示例
+
+以下函数合法：移动拥有参数到局部，读取字段，借用局部字段读取，结束贷款，释放局部并返回。
+
+```text
+(anlir 1
+  (module example.smoke)
+  (types
+    (type struct pair
+      (field left u32)
+      (field right u32)))
+  (functions
+    (fn main
+      (params (p (own pair)))
+      (ret unit)
+      (effects)
+      (locals (q (own pair)))
+      (blocks
+        (block @entry
+          (let %0 (move $p))
+          (store $q %0)
+          (let %1 (borrow.shared !a frame (field (deref $q) left)))
+          (let %2 (copy (deref %1)))
+          (loan.end !a)
+          (drop $q)
+          (return))))))
+```
+
+这个函数应被拒绝：`%0` 被移动后再次移动 `$p`。
+
+```text
+(anlir 1
+  (module example.reject)
+  (types
+    (type struct pair (field left u32) (field right u32)))
+  (functions
+    (fn main
+      (params (p (own pair)))
+      (ret unit)
+      (effects)
+      (locals (q (own pair)))
+      (blocks
+        (block @entry
+          (let %0 (move $p))
+          (store $q %0)
+          (let %1 (move $p))
+          (drop %1)
+          (drop $q)
+          (return))))))
+```
+
+第二个函数在主节点 `(move $p)` 处报告 `E_INIT_READ`。

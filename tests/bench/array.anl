@@ -1,0 +1,19 @@
+(anl 1
+  (module bench.array)
+  (import "../../lib/std/array.anl" (only sum_u32))
+  (fn main (params) (ret u32) (effects io)
+    (let arr (array u32
+      (const u32 1) (const u32 2) (const u32 3) (const u32 4)
+      (const u32 5) (const u32 6) (const u32 7) (const u32 8)))
+    (let total (with-slice arr 0 8 s
+      (do
+        (let i (const u64 0))
+        (let n (const u64 200000))
+        (let acc (const u64 0))
+        (while (lt i n) (do
+          (set acc (add acc (call sum_u32 s)))
+          (set i (add i (const u64 1)))))
+        acc)))
+    (drop arr)
+    (println total)
+    (return (const u32 0))))

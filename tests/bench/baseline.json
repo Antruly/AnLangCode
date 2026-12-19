@@ -1,0 +1,130 @@
+{
+  "expected_output": "199999990000000\n7200000\n7000000\n2550000\n317811\n160000\n300000\n",
+  "platform": "Linux-7.3.0-15-generic-x86_64-with-glibc2.44",
+  "machine": "x86_64",
+  "cpu": "Intel(R) Core(TM) i7-14700K",
+  "tolerance_factor": 3.0,
+  "floor_ms": 5.0,
+  "results": {
+    "anlang/clang": {
+      "loc": 86,
+      "compile_ms": 82.878,
+      "startup_ms": 0.478,
+      "run_ms": 5.278,
+      "compute_ms": 4.8,
+      "cpu_ms": 5.889,
+      "cpu_pct": 98.5,
+      "peak_rss_kb": 2656,
+      "binary_bytes": 16328,
+      "output_ok": true
+    },
+    "c/clang": {
+      "loc": 69,
+      "compile_ms": 56.394,
+      "startup_ms": 1.187,
+      "run_ms": 7.665,
+      "compute_ms": 6.478,
+      "cpu_ms": 14.441,
+      "cpu_pct": 97.7,
+      "peak_rss_kb": 1752,
+      "binary_bytes": 16032,
+      "output_ok": true
+    },
+    "c/gcc": {
+      "loc": 69,
+      "compile_ms": 64.183,
+      "startup_ms": 0.515,
+      "run_ms": 4.472,
+      "compute_ms": 3.957,
+      "cpu_ms": 6.5,
+      "cpu_pct": 97.4,
+      "peak_rss_kb": 1756,
+      "binary_bytes": 16088,
+      "output_ok": true
+    },
+    "cpp/clang++": {
+      "loc": 63,
+      "compile_ms": 202.354,
+      "startup_ms": 0.868,
+      "run_ms": 5.213,
+      "compute_ms": 4.345,
+      "cpu_ms": 5.265,
+      "cpu_pct": 98.5,
+      "peak_rss_kb": 3968,
+      "binary_bytes": 16888,
+      "output_ok": true
+    },
+    "cpp/g++": {
+      "loc": 63,
+      "compile_ms": 182.929,
+      "startup_ms": 0.414,
+      "run_ms": 5.933,
+      "compute_ms": 5.519,
+      "cpu_ms": 6.47,
+      "cpu_pct": 98.3,
+      "peak_rss_kb": 3968,
+      "binary_bytes": 16944,
+      "output_ok": true
+    },
+    "rust/rustc": {
+      "loc": 50,
+      "compile_ms": 281.374,
+      "startup_ms": 0.552,
+      "run_ms": 8.916,
+      "compute_ms": 8.364,
+      "cpu_ms": 17.888,
+      "cpu_pct": 99.0,
+      "peak_rss_kb": 2288,
+      "binary_bytes": 10097344,
+      "output_ok": true
+    },
+    "go/go": {
+      "loc": 75,
+      "compile_ms": 43.923,
+      "startup_ms": 1.562,
+      "run_ms": 14.11,
+      "compute_ms": 12.548,
+      "cpu_ms": 21.039,
+      "cpu_pct": 101.7,
+      "peak_rss_kb": 2804,
+      "binary_bytes": 2380171,
+      "output_ok": true
+    },
+    "python/python3": {
+      "loc": 49,
+      "compile_ms": 9.15,
+      "startup_ms": 10.27,
+      "run_ms": 484.872,
+      "compute_ms": 474.602,
+      "cpu_ms": 486.455,
+      "cpu_pct": 100.0,
+      "peak_rss_kb": 9944,
+      "binary_bytes": 1143,
+      "output_ok": true
+    },
+    "csharp/mono": {
+      "loc": 45,
+      "compile_ms": 254.624,
+      "startup_ms": 20.75,
+      "run_ms": 92.8,
+      "compute_ms": 72.05,
+      "cpu_ms": 92.303,
+      "cpu_pct": 99.9,
+      "peak_rss_kb": 18148,
+      "binary_bytes": 5632,
+      "output_ok": true
+    },
+    "java/javac": {
+      "loc": 43,
+      "compile_ms": 251.491,
+      "startup_ms": 16.666,
+      "run_ms": 53.099,
+      "compute_ms": 36.433,
+      "cpu_ms": 111.642,
+      "cpu_pct": 210.9,
+      "peak_rss_kb": 49620,
+      "binary_bytes": 1790,
+      "output_ok": true
+    }
+  }
+}

@@ -1,0 +1,48 @@
+---
+name: anlang-dev
+description: Develop the AnLang compiler, Core IR, validator, LLVM backend, standard library, benchmarks and AI integrations. Use when modifying C sources, adding stdlib functions, fixing validator/backend issues, or updating docs, skills and MCP.
+---
+# AnLang compiler / stdlib development
+
+## Build and checks
+
+```sh
+make                 # C23 default
+make test            # C test suite (runner.c)
+make sanitize        # ASan + UBSan
+make CSTD=c17 test   # C17 fallback
+make bench           # 10 toolchain benchmark + baseline comparison
+make bench-update    # update tests/bench/baseline.json after intentional changes
+make mcp-test        # MCP stdio smoke test
+make mem-test        # native ASan/LSAN leak smoke test
+make io-test         # file/stdin/args/env dual-backend smoke test
+make backend-test    # native backend own/shared/region/reborrow/check.cond
+make consistency-test # interpreter/native output consistency + leak checks
+make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
+```
+
+## Language/compiler workflow
+
+- Surface `.anl` parsing/lowering: `src/text/frontend.c`.
+- Core IR parser/checker/validator: `src/text/parser.c`, `src/validate/check.c`, `src/validate/validate.c`.
+- Reference evaluator: `src/eval/eval.c`.
+- LLVM IR backend: `src/backend/llvm.c`.
+- CLI: `src/main.c`.
+- Docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEND.md`, `docs/BENCHMARKS.md`, `docs/C_FFI.md`.
+- New Core instructions must be added consistently to parser opcode whitelist, checker, validator (effects/consumption), evaluator, LLVM backend, frontend, docs, tests and if relevant MCP/stdlib metadata.
+
+## Standard library rules
+
+- Prefer native optimized Core builtins/helpers for hot operations (slice sum/count/min/max/fill/copy/set, str.join/replace/repeat/trim, memmem/memcmp readonly, internal linkage) instead of per-element bounds-result branches or repeated concat allocations.
+- Every new stdlib function must have `(doc "...")`, an entry in `docs/STDLIB.md`, a test in `examples/stdlib/coverage.anl` or `demo.anl`, and updated expected output in `tests/runner.c`.
+- Semantics must be safe: clamp/check bounds, avoid shift >= width, check allocation length overflow, no unchecked raw pointer.
+- Keep the LLVM backend and interpreter behavior identical; verify native builds for new stdlib tests.
+
+## AI integration sync checklist
+
+Whenever syntax, instructions, stdlib APIs, CLI commands, or diagnostics change:
+1. Update `.claude/skills/anlang/SKILL.md` and `anlang-dev/SKILL.md` if relevant.
+2. Update `mcp/anlang_mcp.py` tool descriptions/schemas or add new tools if needed.
+3. Update `docs/AI_TOOLING.md` and machine-readable summaries.
+4. Run `python3 tests/mcp_smoke.py` to verify MCP initialize/tools/list/call/resources.
+5. Update benchmark expected outputs/baseline when workloads change.

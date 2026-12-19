@@ -1,0 +1,5 @@
+(target-abi 1 (target "x86_64-unknown-linux-gnu") (c-abi sysv-amd64-v1)
+ (pointer (size 8) (align 8))
+ (scalars (c-int (size 4) (align 4)) (c-uint (size 4) (align 4))
+  (c-ulong (size 8) (align 8)) (c-float (size 4) (align 4))
+  (c-double (size 8) (align 8))))

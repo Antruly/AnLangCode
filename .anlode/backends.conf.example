@@ -1,0 +1,16 @@
+# anlang provider selection. Environment variables override this file:
+#   ANLANG_JSON_BACKEND, ANLANG_CRYPTO_BACKEND, ANLANG_REGEX_BACKEND,
+#   ANLANG_ZLIB_BACKEND, ANLANG_TLS_BACKEND
+# Defaults (when no config/env is set):
+json=yyjson
+crypto=openssl
+regex=posix
+zlib=zlib
+tls=openssl
+# containers (native anlang implementations by default; replaceable via community providers)
+map=native
+set=native
+vec=native
+net=posix
+async=epoll
+coro=native

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Check that AI skills, MCP tools/resources, docs, stdlib and Make targets stay in sync."""
+import importlib.util, re, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("anlang_mcp", ROOT / "mcp" / "anlang_mcp.py")
+mcp = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mcp)
+ai_doc = (ROOT / "docs" / "AI_TOOLING.md").read_text()
+skill = (ROOT / ".claude" / "skills" / "anlang" / "SKILL.md").read_text()
+skill_dev = (ROOT / ".claude" / "skills" / "anlang-dev" / "SKILL.md").read_text()
+readme = (ROOT / "README.md").read_text()
+readme_cn = (ROOT / "README.zh-CN.md").read_text()
+errors = []
+for tool in mcp.TOOLS:
+    name = tool["name"]
+    if name not in ai_doc:
+        errors.append(f"MCP tool missing from docs/AI_TOOLING.md: {name}")
+for res in mcp.RESOURCES:
+    if res["uri"] not in ai_doc:
+        errors.append(f"MCP resource missing from docs/AI_TOOLING.md: {res['uri']}")
+    if not (ROOT / res["path"]).exists():
+        errors.append(f"MCP resource path missing: {res['path']}")
+for doc_name, text in [("anlang", skill), ("anlang-dev", skill_dev)]:
+    if "MCP" not in text or "make test" not in text:
+        errors.append(f"skill {doc_name} missing MCP/test workflow references")
+# stdlib modules must be documented
+stdlib_doc = (ROOT / "docs" / "STDLIB.md").read_text()
+mods = []
+for f in sorted((ROOT / "lib" / "std").glob("*.anl")):
+    m = re.search(r"\(module\s+([^\s\)]+)", f.read_text())
+    if m:
+        mods.append(m.group(1))
+        if m.group(1) not in stdlib_doc:
+            errors.append(f"stdlib module missing from docs/STDLIB.md: {m.group(1)}")
+# required Makefile targets
+makefile = (ROOT / "Makefile").read_text()
+for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
+               "backend-test", "consistency-test", "sync-test", "uvi-test", "fuzz-test", "visibility-test", "diag-test", "vec-test", "strbuf-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "utf8-test", "json-query-test", "bench"]:
+    if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
+        errors.append(f"Makefile target missing: {target}")
+# bilingual README links
+if "README.zh-CN.md" not in readme:
+    errors.append("README.md missing Chinese language link")
+if "README.md" not in readme_cn:
+    errors.append("README.zh-CN.md missing English language link")
+if errors:
+    print("sync check failed:")
+    for e in errors:
+        print(" -", e)
+    sys.exit(1)
+print(f"sync check ok: {len(mcp.TOOLS)} MCP tools, {len(mcp.RESOURCES)} resources, {len(mods)} stdlib modules")

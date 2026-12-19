@@ -1,0 +1,6627 @@
+#include "anlangc/backend.h"
+#include "anlangc/sexpr.h"
+#include "anlangc/ffi.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct bctx {
+  uv_arena *arena;
+  uv_diag_list *diags;
+  const uv_core_module *module;
+  const uv_ffi_env *ffi;
+  uv_buf globals;
+  uv_buf declares;
+  char *decl_names[256];
+  size_t decl_count;
+  size_t str_counter;
+  bool need_str_join;
+  bool need_str_replace;
+  bool need_slice_ops;
+  bool need_str_repeat;
+  bool need_str_trim;
+  bool need_str_extra;
+  bool need_file_io;
+  bool need_args_env;
+  bool need_vec;
+  bool need_time;
+  bool need_process;
+  bool need_bit_ops;
+  bool need_json;
+  bool need_zlib;
+  bool need_crypto;
+  bool need_backend;
+  bool need_net;
+  bool need_fs;
+  bool need_str_concat;
+  bool failed;
+  bool oom;
+} bctx;
+
+typedef struct blocal {
+  const uv_sexpr *name;
+  const uv_sexpr *type;
+  char *lltype;
+  char *slot;
+} blocal;
+
+typedef struct bfn {
+  bctx *b;
+  const uv_sexpr *decl;
+  const uv_sexpr *ret_type;
+  uv_buf body;
+  size_t vcounter;
+  blocal locals[256];
+  size_t local_count;
+  char *temp_type[2048];
+  char *temp_value[2048];
+  const uv_sexpr *temp_ctype[2048];
+  const uv_sexpr *temp_deref[2048];
+  const uv_sexpr *temp_payload[2048];
+  const uv_sexpr *temp_payload_deref[2048];
+  const uv_ffi_type_desc *temp_ffi_desc[2048];
+  const uv_ffi_binding *temp_ffi_bind[2048];
+  const uv_ffi_function *temp_ffi_fn[2048];
+  /* Direct SSA promotion of scalar locals */
+  bool use_ssa;
+  int ssa_slot[256];
+  size_t ssa_count;
+  size_t ssa_block_count;
+  size_t ssa_block_idx;
+  char *ssa_block_label[128];
+  char *ssa_block_plabel[128];
+  size_t ssa_pred_count[128];
+  size_t ssa_preds[128][128];
+  char *ssa_entry[128][64];
+  char *ssa_exit[128][64];
+  char *ssa_cur[64];
+  bool ssa_phi_needed[128][64];
+  char *ssa_phi_type[128][64];
+  char *ssa_phi_name[128][64];
+  bool ssa_fixed[64];
+  char *ssa_fixed_val[64];
+  bool is_main;
+  size_t cc_label;
+  const uv_sexpr *region_names[16];
+  char *region_slots[16];
+  size_t region_count;
+} bfn;
+
+static bool is_list(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_LIST; }
+static bool is_atom(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_ATOM; }
+static bool atom_eq(const uv_sexpr *e, const char *t) {
+  size_t n = strlen(t);
+  return is_atom(e) && e->as.atom.len == n && memcmp(e->as.atom.data, t, n) == 0;
+}
+static const uv_sexpr *btype_atom(const char *s) {
+  static uv_sexpr atoms[16];
+  static size_t count = 0;
+  for (size_t i = 0; i < count; ++i)
+    if (strcmp(atoms[i].as.atom.data, s) == 0) return &atoms[i];
+  if (count >= 16) return NULL;
+  uv_sexpr *a = &atoms[count++];
+  a->kind = UV_SEXPR_ATOM;
+  a->as.atom.data = s;
+  a->as.atom.len = strlen(s);
+  return a;
+}
+static bool form_is(const uv_sexpr *e, const char *t) {
+  return is_list(e) && e->as.list.len > 0 && atom_eq(e->as.list.items[0], t);
+}
+static char *afmt(bctx *b, const char *fmt, ...) {
+  char tmp[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return NULL; }
+  char *s = (char *)uv_arena_alloc(b->arena, (size_t)n + 1u, 1);
+  if (!s) { b->oom = true; return NULL; }
+  memcpy(s, tmp, (size_t)n + 1u);
+  return s;
+}
+static bool bfail(bctx *b, const uv_sexpr *at, const char *msg) {
+  if (!b->failed && b->diags) {
+    uv_diag d = {.code = UV_DIAG_UNSUPPORTED, .rule = "LLVM",
+                 .node = (size_t)-1,
+                 .span = at ? at->span : (uv_span){0, 0}, .message = msg};
+    uv_diag_list_push(b->diags, d);
+  }
+  b->failed = true;
+  return false;
+}
+static void em(bfn *f, const char *fmt, ...) {
+  char tmp[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { f->b->oom = true; return; }
+  if (!uv_buf_append(&f->body, tmp, (size_t)n) ||
+      !uv_buf_append_byte(&f->body, '\n')) f->b->oom = true;
+}
+static char *new_val(bfn *f) { return afmt(f->b, "%%v%zu", f->vcounter++); }
+
+static const uv_sexpr *find_fn_decl(bctx *b, const uv_sexpr *name, bool *import) {
+  const uv_sexpr *lists[2] = {b->module->functions, b->module->imports};
+  for (int k = 0; k < 2; ++k) {
+    const uv_sexpr *l = lists[k];
+    if (!is_list(l)) continue;
+    for (size_t i = 1; i < l->as.list.len; ++i) {
+      const uv_sexpr *fn = l->as.list.items[i];
+      if (form_is(fn, "fn") && fn->as.list.len >= 2 &&
+          is_atom(fn->as.list.items[1]) &&
+          fn->as.list.items[1]->as.atom.len == name->as.atom.len &&
+          memcmp(fn->as.list.items[1]->as.atom.data, name->as.atom.data,
+                 name->as.atom.len) == 0) {
+        if (import) *import = (k == 1);
+        return fn;
+      }
+    }
+  }
+  return NULL;
+}
+static const uv_sexpr *fn_part(const uv_sexpr *fn, const char *head) {
+  for (size_t i = 2; i < fn->as.list.len; ++i)
+    if (form_is(fn->as.list.items[i], head)) return fn->as.list.items[i];
+  return NULL;
+}
+static const uv_sexpr *find_struct_decl(bctx *b, const uv_sexpr *name) {
+  const uv_sexpr *types = b->module->types;
+  if (!is_list(types)) return NULL;
+  for (size_t i = 1; i < types->as.list.len; ++i) {
+    const uv_sexpr *t = types->as.list.items[i];
+    if (form_is(t, "type") && t->as.list.len >= 3 &&
+        atom_eq(t->as.list.items[1], "struct") &&
+        is_atom(t->as.list.items[2]) &&
+        t->as.list.items[2]->as.atom.len == name->as.atom.len &&
+        memcmp(t->as.list.items[2]->as.atom.data, name->as.atom.data,
+               name->as.atom.len) == 0)
+      return t;
+  }
+  return NULL;
+}
+static bool int_bits(const uv_sexpr *t, unsigned *bits, bool *signed_);
+static const uv_sexpr *find_enum_decl_ll(bctx *b, const uv_sexpr *name) {
+  const uv_sexpr *types = b->module->types;
+  if (!is_list(types) || !is_atom(name)) return NULL;
+  for (size_t i = 1; i < types->as.list.len; ++i) {
+    const uv_sexpr *t = types->as.list.items[i];
+    if (form_is(t, "type") && t->as.list.len >= 3 && atom_eq(t->as.list.items[1], "enum") &&
+        is_atom(t->as.list.items[2]) && t->as.list.items[2]->as.atom.len == name->as.atom.len &&
+        memcmp(t->as.list.items[2]->as.atom.data, name->as.atom.data, name->as.atom.len) == 0)
+      return t;
+  }
+  return NULL;
+}
+static size_t align_up_sz(size_t v, size_t a) { return a > 0 ? (v + a - 1u) / a * a : v; }
+static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al);
+static bool enum_layout(bctx *b, const uv_sexpr *decl, size_t *payload_off,
+                        size_t *payload_bytes, size_t *enum_align, size_t *total) {
+  size_t max_payload = 0, max_align = 4;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *v = decl->as.list.items[i];
+    if (!form_is(v, "variant")) continue;
+    size_t off = 0;
+    for (size_t j = 2; j < v->as.list.len; ++j) {
+      const uv_sexpr *f = v->as.list.items[j];
+      if (!form_is(f, "field") || f->as.list.len != 3) continue;
+      size_t fs = 1, fa = 1;
+      if (!type_size_align(b, f->as.list.items[2], &fs, &fa)) return false;
+      off = align_up_sz(off, fa); off += fs;
+      if (fa > max_align) max_align = fa;
+    }
+    if (off > max_payload) max_payload = off;
+  }
+  size_t po = align_up_sz(4, max_align);
+  *payload_off = po; *payload_bytes = max_payload; *enum_align = max_align;
+  *total = po + max_payload;
+  return true;
+}
+static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) {
+  if (atom_eq(t, "bool")) { *sz = 1; *al = 1; return true; }
+  if (atom_eq(t, "unit")) { *sz = 1; *al = 1; return true; }
+  if (atom_eq(t, "region-token")) { *sz = 8; *al = 8; return true; }
+  if (atom_eq(t, "f32")) { *sz = 4; *al = 4; return true; }
+  if (atom_eq(t, "f64")) { *sz = 8; *al = 8; return true; }
+  if (atom_eq(t, "string")) { *sz = 16; *al = 8; return true; }
+  unsigned bits = 0; bool sg = false;
+  if (int_bits(t, &bits, &sg)) {
+    size_t bsz = bits / 8u; if (bsz == 0) bsz = 1;
+    *sz = bsz; *al = bsz; return true;
+  }
+  if (is_list(t) && t->as.list.len >= 1) {
+    const uv_sexpr *h = t->as.list.items[0];
+    if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
+        atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut")) {
+      *sz = 8; *al = 8; return true;
+    }
+    if (atom_eq(h, "slice") || atom_eq(h, "slice-mut")) { *sz = 16; *al = 8; return true; }
+    if (atom_eq(h, "array") && t->as.list.len == 3) {
+      size_t es = 0, ea = 1;
+      if (!type_size_align(b, t->as.list.items[1], &es, &ea)) return false;
+      size_t n = (size_t)strtoul(t->as.list.items[2]->as.atom.data, NULL, 10);
+      *sz = align_up_sz(es * n, ea); *al = ea; return true;
+    }
+    if (atom_eq(h, "result") && t->as.list.len == 2) {
+      size_t es = 0, ea = 1;
+      if (!type_size_align(b, t->as.list.items[1], &es, &ea)) return false;
+      *sz = align_up_sz(1 + es, ea > 1 ? ea : 1);
+      if (ea > 4) *sz = align_up_sz(1, ea) + es;
+      *al = ea > 1 ? ea : 1; return true;
+    }
+  }
+  if (is_atom(t)) {
+    const uv_sexpr *sd = find_struct_decl(b, t);
+    if (sd) {
+      size_t off = 0, ma = 1;
+      for (size_t i = 3; i < sd->as.list.len; ++i) {
+        const uv_sexpr *f = sd->as.list.items[i];
+        if (!form_is(f, "field") || f->as.list.len != 3) continue;
+        size_t fs = 0, fa = 1;
+        if (!type_size_align(b, f->as.list.items[2], &fs, &fa)) return false;
+        off = align_up_sz(off, fa) + fs; if (fa > ma) ma = fa;
+      }
+      *sz = align_up_sz(off, ma); *al = ma; return true;
+    }
+    const uv_sexpr *ed = find_enum_decl_ll(b, t);
+    if (ed) {
+      size_t po = 0, pb = 0, ea = 1, tot = 0;
+      if (!enum_layout(b, ed, &po, &pb, &ea, &tot)) return false;
+      *sz = align_up_sz(tot, ea); *al = ea; return true;
+    }
+  }
+  return false;
+}
+
+static bool find_enum_variant_ll(const uv_sexpr *decl, const uv_sexpr *name,
+                                 size_t *idx, const uv_sexpr **out) {
+  size_t k = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *v = decl->as.list.items[i];
+    if (!form_is(v, "variant") || v->as.list.len < 2 || !is_atom(v->as.list.items[1])) continue;
+    if (v->as.list.items[1]->as.atom.len == name->as.atom.len &&
+        memcmp(v->as.list.items[1]->as.atom.data, name->as.atom.data, name->as.atom.len) == 0) {
+      *idx = k; *out = v; return true;
+    }
+    k += 1;
+  }
+  return false;
+}
+static bool variant_field_layout(bctx *b, const uv_sexpr *v, const uv_sexpr *fname,
+                                 size_t *off, const uv_sexpr **ftype) {
+  size_t cur = 0;
+  for (size_t j = 2; j < v->as.list.len; ++j) {
+    const uv_sexpr *f = v->as.list.items[j];
+    if (!form_is(f, "field") || f->as.list.len != 3) continue;
+    size_t fs = 0, fa = 1;
+    if (!type_size_align(b, f->as.list.items[2], &fs, &fa))
+      return bfail(b, f, "unsupported enum field type");
+    cur = align_up_sz(cur, fa);
+    if (is_atom(f->as.list.items[1]) && f->as.list.items[1]->as.atom.len == fname->as.atom.len &&
+        memcmp(f->as.list.items[1]->as.atom.data, fname->as.atom.data, fname->as.atom.len) == 0) {
+      *off = cur; *ftype = f->as.list.items[2]; return true;
+    }
+    cur += fs;
+  }
+  return bfail(b, fname, "unknown enum field");
+}
+
+static bool struct_field(bctx *b, const uv_sexpr *decl, const uv_sexpr *fname,
+                         size_t *out_idx, const uv_sexpr **out_type) {
+  size_t idx = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const uv_sexpr *f = decl->as.list.items[i];
+    if (!form_is(f, "field") || f->as.list.len != 3 || !is_atom(f->as.list.items[1]))
+      continue;
+    if (f->as.list.items[1]->as.atom.len == fname->as.atom.len &&
+        memcmp(f->as.list.items[1]->as.atom.data, fname->as.atom.data,
+               fname->as.atom.len) == 0) {
+      *out_idx = idx;
+      *out_type = f->as.list.items[2];
+      return true;
+    }
+    idx += 1;
+  }
+  return bfail(b, fname, "unknown struct field");
+}
+static bool int_bits(const uv_sexpr *t, unsigned *bits, bool *signed_) {
+  if (!is_atom(t) || t->as.atom.len < 2) return false;
+  char c = t->as.atom.data[0];
+  if (c != 'i' && c != 'u') return false;
+  unsigned v = 0;
+  for (size_t i = 1; i < t->as.atom.len; ++i) {
+    char d = t->as.atom.data[i];
+    if (d < '0' || d > '9') return false;
+    v = v * 10u + (unsigned)(d - '0');
+  }
+  *bits = v;
+  *signed_ = (c == 'i');
+  return true;
+}
+static bool ffi_type_put(bctx *b, const uv_ffi_type *ft, uv_buf *o);
+
+static bool tput(bctx *b, const uv_sexpr *t, uv_buf *o) {
+  if (is_atom(t)) {
+    if (atom_eq(t, "bool")) return uv_buf_append(o, "i1", 2);
+    if (atom_eq(t, "unit")) return uv_buf_append(o, "i8", 2);
+    if (atom_eq(t, "f32")) return uv_buf_append(o, "float", 5);
+    if (atom_eq(t, "f64")) return uv_buf_append(o, "double", 6);
+    if (atom_eq(t, "string")) return uv_buf_append(o, "{ ptr, i64 }", 12);
+    if (atom_eq(t, "region-token")) return uv_buf_append(o, "ptr", 3);
+    unsigned bits = 0; bool sg = false;
+    if (int_bits(t, &bits, &sg)) {
+      char tmp[32];
+      int n = snprintf(tmp, sizeof(tmp), "i%u", bits);
+      return uv_buf_append(o, tmp, (size_t)n);
+    }
+    const uv_sexpr *decl = find_struct_decl(b, t);
+    if (decl) {
+      if (!uv_buf_append(o, "%struct.", 8)) return false;
+      return uv_buf_append(o, t->as.atom.data, t->as.atom.len);
+    }
+    const uv_sexpr *ed = find_enum_decl_ll(b, t);
+    if (ed) {
+      if (!uv_buf_append(o, "%enum.", 6)) return false;
+      return uv_buf_append(o, t->as.atom.data, t->as.atom.len);
+    }
+    return bfail(b, t, "unknown type in LLVM backend");
+  }
+  if (!is_list(t) || t->as.list.len == 0) return bfail(b, t, "invalid type");
+  const uv_sexpr *h = t->as.list.items[0];
+  if (atom_eq(h, "array") && t->as.list.len == 3) {
+    if (!uv_buf_append_byte(o, '[')) return false;
+    if (!uv_buf_append(o, t->as.list.items[2]->as.atom.data,
+                       t->as.list.items[2]->as.atom.len)) return false;
+    if (!uv_buf_append(o, " x ", 3)) return false;
+    if (!tput(b, t->as.list.items[1], o)) return false;
+    return uv_buf_append_byte(o, ']');
+  }
+  if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
+      atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut"))
+    return uv_buf_append(o, "ptr", 3);
+  if (atom_eq(h, "slice") || atom_eq(h, "slice-mut"))
+    return uv_buf_append(o, "{ ptr, i64 }", 12);
+  if (atom_eq(h, "result") && t->as.list.len == 2) {
+    if (!uv_buf_append(o, "{ i1, ", 6)) return false;
+    if (!tput(b, t->as.list.items[1], o)) return false;
+    return uv_buf_append(o, " }", 2);
+  }
+  if (atom_eq(h, "ffi") && t->as.list.len == 3 && b->ffi) {
+    const uv_ffi_binding *binding = uv_ffi_find_binding(
+        b->ffi, t->as.list.items[1]->as.atom.data,
+        t->as.list.items[1]->as.atom.len);
+    const uv_ffi_type_desc *desc = binding ? uv_ffi_find_type_desc(
+        binding, t->as.list.items[2]->as.atom.data,
+        t->as.list.items[2]->as.atom.len) : NULL;
+    uv_ffi_type info;
+    if (!desc || !uv_ffi_type_desc_info(desc, &info))
+      return bfail(b, t, "unknown FFI aggregate type");
+    return ffi_type_put(b, &info, o);
+  }
+  return bfail(b, t, "unsupported type in LLVM backend");
+}
+static char *lltype(bctx *b, const uv_sexpr *t) {
+  uv_buf o;
+  uv_buf_init(&o);
+  if (!tput(b, t, &o)) { uv_buf_free(&o); return NULL; }
+  char *s = afmt(b, "%.*s", (int)o.len, o.data ? (char *)o.data : "");
+  uv_buf_free(&o);
+  return s;
+}
+static blocal *find_local(bfn *f, const uv_sexpr *ref) {
+  if (!is_atom(ref) || ref->as.atom.len < 2 || ref->as.atom.data[0] != '$')
+    return NULL;
+  const char *s = ref->as.atom.data + 1;
+  size_t sl = ref->as.atom.len - 1u;
+  for (size_t i = 0; i < f->local_count; ++i) {
+    const uv_sexpr *n = f->locals[i].name;
+    const char *ns = n->as.atom.data;
+    size_t nl = n->as.atom.len;
+    if (nl > 0 && ns[0] == '$') { ns += 1; nl -= 1u; }
+    if (nl == sl && memcmp(ns, s, sl) == 0) return &f->locals[i];
+  }
+  return NULL;
+}
+static bool temp_index(const uv_sexpr *e, size_t *out) {
+  if (!is_atom(e) || e->as.atom.len < 2 || e->as.atom.data[0] != '%') return false;
+  size_t v = 0;
+  for (size_t i = 1; i < e->as.atom.len; ++i) {
+    char c = e->as.atom.data[i];
+    if (c < '0' || c > '9') return false;
+    v = v * 10u + (size_t)(c - '0');
+  }
+  if (v >= 2048u) return false;
+  *out = v;
+  return true;
+}
+static bool ssa_scalar_type(const uv_sexpr *t) {
+  if (!is_atom(t)) return false;
+  if (atom_eq(t, "unit") || atom_eq(t, "bool") ||
+      atom_eq(t, "f32") || atom_eq(t, "f64")) return true;
+  unsigned bits = 0; bool sgn = false;
+  return int_bits(t, &bits, &sgn);
+}
+static bool ssa_place_head(const uv_sexpr *head) {
+  return atom_eq(head, "field") || atom_eq(head, "index") ||
+         atom_eq(head, "variant") || atom_eq(head, "borrow.shared") ||
+         atom_eq(head, "borrow.mut") || atom_eq(head, "reborrow.shared") ||
+         atom_eq(head, "reborrow.mut") || atom_eq(head, "slice.from.shared") ||
+         atom_eq(head, "slice.from.mut") || atom_eq(head, "index.checked.shared") ||
+         atom_eq(head, "index.checked.mut") || atom_eq(head, "index.proven.shared") ||
+         atom_eq(head, "index.proven.mut");
+}
+static void ssa_mark_in(bfn *f, bool taken[256], const uv_sexpr *e) {
+  if (is_atom(e)) {
+    blocal *loc = find_local(f, e);
+    if (loc != NULL) {
+      size_t idx = (size_t)(loc - f->locals);
+      if (idx < 256u) taken[idx] = true;
+    }
+    return;
+  }
+  if (!is_list(e)) return;
+  for (size_t i = 0; i < e->as.list.len; ++i)
+    ssa_mark_in(f, taken, e->as.list.items[i]);
+}
+static void ssa_scan_addr(bfn *f, bool taken[256], const uv_sexpr *e) {
+  if (!is_list(e) || e->as.list.len == 0) return;
+  const uv_sexpr *h = e->as.list.items[0];
+  if (is_atom(h) && ssa_place_head(h)) {
+    ssa_mark_in(f, taken, e);
+    return;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i)
+    ssa_scan_addr(f, taken, e->as.list.items[i]);
+}
+static int ssa_label_idx(bfn *f, const uv_sexpr *lab) {
+  if (!is_atom(lab) || lab->as.atom.len < 2 || lab->as.atom.data[0] != '@') return -1;
+  const char *s = lab->as.atom.data + 1;
+  size_t sl = lab->as.atom.len - 1u;
+  for (size_t i = 0; i < f->ssa_block_count; ++i) {
+    const char *bl = f->ssa_block_label[i];
+    size_t bl_len = strlen(bl) - 3u; /* strip "bb_" */
+    if (strlen(bl) >= 3u && bl_len == sl && memcmp(bl + 3, s, sl) == 0)
+      return (int)i;
+  }
+  return -1;
+}
+static void ssa_add_edge(bfn *f, size_t from, const uv_sexpr *lab) {
+  int ti = ssa_label_idx(f, lab);
+  if (ti < 0) return;
+  size_t t = (size_t)ti;
+  for (size_t k = 0; k < f->ssa_pred_count[t]; ++k)
+    if (f->ssa_preds[t][k] == from) return;
+  if (f->ssa_pred_count[t] < 128u)
+    f->ssa_preds[t][f->ssa_pred_count[t]++] = from;
+}
+static void ssa_scan_stores(bfn *f, bool modified[256], const uv_sexpr *e) {
+  if (!is_list(e) || e->as.list.len == 0) return;
+  if (atom_eq(e->as.list.items[0], "store") && e->as.list.len == 3) {
+    blocal *loc = find_local(f, e->as.list.items[1]);
+    if (loc != NULL) {
+      size_t idx = (size_t)(loc - f->locals);
+      if (idx < 256u) modified[idx] = true;
+    }
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i)
+    ssa_scan_stores(f, modified, e->as.list.items[i]);
+}
+static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
+  f->use_ssa = false;
+  for (size_t i = 0; i < 256u; ++i) f->ssa_slot[i] = -1;
+  if (!is_list(blocks) || blocks->as.list.len <= 1u) return;
+  size_t n = blocks->as.list.len - 1u;
+  if (n > 128u) return;
+  f->ssa_block_count = n;
+  for (size_t i = 0; i < n; ++i) {
+    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    if (!is_list(blk) || blk->as.list.len < 2 || !is_atom(blk->as.list.items[1]))
+      return;
+    const uv_sexpr *lab = blk->as.list.items[1];
+    if (lab->as.atom.len < 2) return;
+    char *pl = afmt(f->b, "%%bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
+    char *nl = afmt(f->b, "bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
+    if (!pl || !nl) return;
+    f->ssa_block_plabel[i] = pl;
+    f->ssa_block_label[i] = nl;
+    f->ssa_pred_count[i] = 0;
+  }
+  /* collect edges from each block's final terminator */
+  for (size_t i = 0; i < n; ++i) {
+    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    if (blk->as.list.len < 3) continue;
+    const uv_sexpr *term = blk->as.list.items[blk->as.list.len - 1u];
+    if (!is_list(term) || term->as.list.len < 2) continue;
+    const uv_sexpr *h = term->as.list.items[0];
+    if (atom_eq(h, "br") && term->as.list.len == 2) {
+      ssa_add_edge(f, i, term->as.list.items[1]);
+    } else if (atom_eq(h, "switch")) {
+      for (size_t k = 2; k < term->as.list.len; ++k) {
+        const uv_sexpr *c = term->as.list.items[k];
+        if (!is_list(c) || c->as.list.len < 2) continue;
+        if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3)
+          ssa_add_edge(f, i, c->as.list.items[2]);
+        else if (atom_eq(c->as.list.items[0], "default") && c->as.list.len == 2)
+          ssa_add_edge(f, i, c->as.list.items[1]);
+      }
+    }
+  }
+  for (size_t i = 1; i < n; ++i)
+    if (f->ssa_pred_count[i] == 1u && f->ssa_preds[i][0] > i) return;
+  /* address-taken analysis */
+  bool taken[256];
+  memset(taken, 0, sizeof(taken));
+  for (size_t i = 0; i < n; ++i) {
+    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    for (size_t k = 2; k < blk->as.list.len; ++k)
+      ssa_scan_addr(f, taken, blk->as.list.items[k]);
+  }
+  size_t count = 0;
+  for (size_t i = 0; i < f->local_count && i < 256u; ++i) {
+    if (!ssa_scalar_type(f->locals[i].type) || taken[i]) continue;
+    if (count >= 64u) return;
+    f->ssa_slot[i] = (int)count++;
+  }
+  if (count == 0) return;
+  f->ssa_count = count;
+  bool modified[256];
+  memset(modified, 0, sizeof(modified));
+  for (size_t i = 0; i < n; ++i) {
+    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    for (size_t k = 2; k < blk->as.list.len; ++k)
+      ssa_scan_stores(f, modified, blk->as.list.items[k]);
+  }
+  for (size_t i = 0; i < f->local_count && i < 256u; ++i) {
+    int sl = f->ssa_slot[i];
+    if (sl < 0) continue;
+    f->ssa_fixed[sl] = !modified[i];
+    f->ssa_fixed_val[sl] = (i < pc) ? afmt(f->b, "%%arg%zu", i) : "undef";
+  }
+  /* entry block initial SSA values from params */
+  for (size_t s = 0; s < count; ++s)
+    f->ssa_entry[0][s] = f->ssa_fixed_val[s];
+  f->use_ssa = true;
+}
+static void ssa_begin_block(bfn *f, size_t bi) {
+  if (!f->use_ssa) return;
+  f->ssa_block_idx = bi;
+  for (size_t s = 0; s < f->ssa_count; ++s) {
+    if (f->ssa_fixed[s]) {
+      f->ssa_cur[s] = f->ssa_fixed_val[s];
+      f->ssa_entry[bi][s] = f->ssa_cur[s];
+      continue;
+    }
+    if (bi == 0) {
+      f->ssa_cur[s] = f->ssa_entry[0][s];
+    } else if (f->ssa_pred_count[bi] == 1u) {
+      size_t p = f->ssa_preds[bi][0];
+      f->ssa_cur[s] = f->ssa_exit[p][s] ? f->ssa_exit[p][s] : "undef";
+    } else if (f->ssa_pred_count[bi] > 1u) {
+      /* If all predecessors were already emitted and agree, reuse the value
+         instead of creating a redundant phi. */
+      bool all_same = true;
+      char *common = NULL;
+      for (size_t k = 0; k < f->ssa_pred_count[bi]; ++k) {
+        size_t pr = f->ssa_preds[bi][k];
+        if (pr >= bi || f->ssa_exit[pr][s] == NULL) { all_same = false; break; }
+        if (common == NULL) common = f->ssa_exit[pr][s];
+        else if (strcmp(common, f->ssa_exit[pr][s]) != 0) { all_same = false; break; }
+      }
+      if (all_same && common != NULL) {
+        f->ssa_cur[s] = common;
+      } else {
+        char *ph = afmt(f->b, "%%phi_%zu_%zu", bi, s);
+        f->ssa_cur[s] = ph;
+        f->ssa_phi_needed[bi][s] = true;
+        f->ssa_phi_name[bi][s] = ph;
+      }
+    } else {
+      f->ssa_cur[s] = "undef";
+    }
+    f->ssa_entry[bi][s] = f->ssa_cur[s];
+  }
+}
+static void ssa_end_block(bfn *f, size_t bi) {
+  if (!f->use_ssa) return;
+  for (size_t s = 0; s < f->ssa_count; ++s) {
+    if (f->ssa_fixed[s]) continue;
+    f->ssa_exit[bi][s] = f->ssa_cur[s];
+  }
+}
+static bool ssa_insert_phis(bfn *f) {
+  if (!f->use_ssa) return true;
+  uv_buf out;
+  uv_buf_init(&out);
+  const char *p = f->body.data ? (const char *)f->body.data : "";
+  size_t len = f->body.len;
+  size_t pos = 0;
+  bool ok = true;
+  while (pos < len) {
+    size_t end = pos;
+    while (end < len && p[end] != '\n') end += 1;
+    size_t line_len = end - pos;
+    if (!uv_buf_append(&out, p + pos, line_len) ||
+        !uv_buf_append_byte(&out, '\n')) { ok = false; break; }
+    /* find matching block label line */
+    for (size_t bi = 0; bi < f->ssa_block_count && ok; ++bi) {
+      size_t ll = strlen(f->ssa_block_label[bi]);
+      if (line_len == ll + 1u && memcmp(p + pos, f->ssa_block_label[bi], ll) == 0 &&
+          p[pos + ll] == ':') {
+        for (size_t s = 0; s < f->ssa_count; ++s) {
+          if (!f->ssa_phi_needed[bi][s]) continue;
+          /* type = local lltype */
+          size_t li = 0;
+          for (size_t q = 0; q < f->local_count; ++q)
+            if (f->ssa_slot[q] == (int)s) { li = q; break; }
+          char *phline = afmt(f->b, "  %s = phi %s ", f->ssa_phi_name[bi][s], f->locals[li].lltype);
+          if (!phline) { ok = false; break; }
+          if (!uv_buf_append(&out, phline, strlen(phline))) { ok = false; break; }
+          for (size_t k = 0; k < f->ssa_pred_count[bi]; ++k) {
+            size_t pr = f->ssa_preds[bi][k];
+            const char *iv = f->ssa_exit[pr][s] ? f->ssa_exit[pr][s] : "undef";
+            if (!uv_buf_append(&out, k ? ", [ " : "[ ", k ? 3 : 2)) { ok = false; break; }
+            if (!uv_buf_append(&out, iv, strlen(iv)) ||
+                !uv_buf_append(&out, ", ", 2) ||
+                !uv_buf_append(&out, f->ssa_block_plabel[pr], strlen(f->ssa_block_plabel[pr])) ||
+                !uv_buf_append(&out, " ]", 2)) { ok = false; break; }
+          }
+          if (!uv_buf_append(&out, "\n", 1)) { ok = false; break; }
+        }
+        break;
+      }
+    }
+    pos = end < len ? end + 1u : len;
+  }
+  if (ok) {
+    uv_buf_free(&f->body);
+    f->body = out;
+  } else uv_buf_free(&out);
+  return ok;
+}
+
+static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
+                            char **out_val, const uv_sexpr **out_cty);
+static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
+                      char **out_ptr);
+
+static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
+                            char **out_val, const uv_sexpr **out_cty) {
+  size_t ti = 0;
+  if (temp_index(e, &ti)) {
+    if (f->temp_type[ti] == NULL || f->temp_value[ti] == NULL)
+      return bfail(f->b, e, "use of undefined temporary in LLVM backend");
+    *out_ty = f->temp_type[ti];
+    *out_val = f->temp_value[ti];
+    if (out_cty) *out_cty = f->temp_ctype[ti];
+    return true;
+  }
+  blocal *loc = find_local(f, e);
+  if (loc) {
+    size_t lidx = (size_t)(loc - f->locals);
+    if (f->use_ssa && lidx < 256u && f->ssa_slot[lidx] >= 0) {
+      *out_ty = loc->lltype;
+      *out_val = f->ssa_cur[f->ssa_slot[lidx]];
+      if (out_cty) *out_cty = loc->type;
+      return true;
+    }
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = load %s, ptr %s", v, loc->lltype, loc->slot);
+    *out_ty = loc->lltype;
+    *out_val = v;
+    if (out_cty) *out_cty = loc->type;
+    return true;
+  }
+  if (is_list(e)) {
+    const uv_sexpr *cty = NULL;
+    char *ptr = NULL;
+    if (!place_ptr(f, e, &cty, &ptr)) return false;
+    char *ty = lltype(f->b, cty);
+    if (!ty) return false;
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = load %s, ptr %s", v, ty, ptr);
+    *out_ty = ty;
+    *out_val = v;
+    if (out_cty) *out_cty = cty;
+    return true;
+  }
+  return bfail(f->b, e, "unsupported operand in LLVM backend");
+}
+
+static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
+                      char **out_ptr) {
+  blocal *loc = find_local(f, e);
+  if (loc) {
+    size_t lidx = (size_t)(loc - f->locals);
+    if (f->use_ssa && lidx < 256u && f->ssa_slot[lidx] >= 0)
+      return bfail(f->b, e, "address taken from scalar SSA local");
+    *out_cty = loc->type;
+    *out_ptr = loc->slot;
+    return true;
+  }
+  if (!is_list(e) || e->as.list.len == 0) return bfail(f->b, e, "invalid place");
+  const uv_sexpr *h = e->as.list.items[0];
+  if (atom_eq(h, "field") && e->as.list.len == 3) {
+    const uv_sexpr *bty = NULL;
+    char *base = NULL;
+    if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
+    if (!is_atom(bty)) return bfail(f->b, e, "field base must be a struct place");
+    const uv_sexpr *decl = find_struct_decl(f->b, bty);
+    if (!decl) return bfail(f->b, e, "field base is not a struct");
+    size_t idx = 0;
+    const uv_sexpr *fty = NULL;
+    if (!struct_field(f->b, decl, e->as.list.items[2], &idx, &fty)) return false;
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = getelementptr inbounds %%struct.%.*s, ptr %s, i32 0, i32 %zu",
+       v, (int)bty->as.atom.len, bty->as.atom.data, base, idx);
+    *out_cty = fty;
+    *out_ptr = v;
+    return true;
+  }
+  if (atom_eq(h, "index") && e->as.list.len == 3) {
+    const uv_sexpr *bty = NULL;
+    char *base = NULL;
+    if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
+    if (!is_list(bty) || bty->as.list.len != 3 || !atom_eq(bty->as.list.items[0], "array"))
+      return bfail(f->b, e, "index place requires a fixed array");
+    char *aty = lltype(f->b, bty);
+    if (!aty) return false;
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 0, i64 %.*s", v,
+       aty, base, (int)e->as.list.items[2]->as.atom.len,
+       e->as.list.items[2]->as.atom.data);
+    *out_cty = bty->as.list.items[1];
+    *out_ptr = v;
+    return true;
+  }
+  if (atom_eq(h, "deref") && e->as.list.len == 2) {
+    size_t ri = 0;
+    if (!temp_index(e->as.list.items[1], &ri) || f->temp_deref[ri] == NULL)
+      return bfail(f->b, e, "deref requires a reference temporary");
+    char *ty = NULL;
+    char *val = NULL;
+    if (!resolve_operand(f, e->as.list.items[1], &ty, &val, NULL)) return false;
+    *out_cty = f->temp_deref[ri];
+    *out_ptr = val;
+    return true;
+  }
+  if (atom_eq(h, "variant") && e->as.list.len == 4) {
+    const uv_sexpr *ety = NULL;
+    char *base = NULL;
+    if (!place_ptr(f, e->as.list.items[1], &ety, &base)) return false;
+    if (!is_atom(ety)) return bfail(f->b, e, "variant base must be an enum place");
+    const uv_sexpr *ed = find_enum_decl_ll(f->b, ety);
+    if (!ed) return bfail(f->b, e, "variant base is not an enum");
+    size_t po = 0, pb = 0, ea = 0, tot = 0;
+    if (!enum_layout(f->b, ed, &po, &pb, &ea, &tot)) return false;
+    size_t vidx = 0; const uv_sexpr *vform = NULL;
+    if (!find_enum_variant_ll(ed, e->as.list.items[2], &vidx, &vform) || vform == NULL)
+      return bfail(f->b, e, "unknown enum variant");
+    size_t foff = 0; const uv_sexpr *fty = NULL;
+    if (!variant_field_layout(f->b, vform, e->as.list.items[3], &foff, &fty))
+      return false;
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", v, base, po + foff);
+    *out_cty = fty;
+    *out_ptr = v;
+    return true;
+  }
+  return bfail(f->b, e, "unsupported place in LLVM backend");
+}
+
+static bool b_append(bctx *b, uv_buf *o, const char *fmt, ...) {
+  char tmp[512];
+  va_list ap; va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
+  return uv_buf_append(o, tmp, (size_t)n);
+}
+static bool ffi_type_put(bctx *b, const uv_ffi_type *ft, uv_buf *o) {
+  char tmp[64];
+  switch (ft->kind) {
+    case UV_FFI_VOID: return uv_buf_append(o, "i8", 2);
+    case UV_FFI_BOOL: return uv_buf_append(o, "i1", 2);
+    case UV_FFI_INT: {
+      int n = snprintf(tmp, sizeof(tmp), "i%u", ft->bits);
+      return uv_buf_append(o, tmp, (size_t)n);
+    }
+    case UV_FFI_FLOAT:
+      return uv_buf_append(o, ft->bits == 32 ? "float" : "double", ft->bits == 32 ? 5 : 6);
+    case UV_FFI_POINTER: return uv_buf_append(o, "ptr", 3);
+    case UV_FFI_AGGREGATE: {
+      if (!ft->desc) return false;
+      if (!uv_buf_append(o, "{ ", 2)) return false;
+      size_t fc = uv_ffi_type_desc_field_count(ft->desc);
+      for (size_t i = 0; i < fc; ++i) {
+        const uv_ffi_field_info *fi = uv_ffi_type_desc_field(ft->desc, i);
+        if (i > 0 && !uv_buf_append(o, ", ", 2)) return false;
+        if (!fi || !ffi_type_put(b, &fi->type, o)) return false;
+      }
+      return uv_buf_append(o, " }", 2);
+    }
+  }
+  return false;
+}
+static char *ffi_ll(bctx *b, const uv_ffi_type *ft) {
+  uv_buf o;
+  uv_buf_init(&o);
+  if (!ffi_type_put(b, ft, &o)) { uv_buf_free(&o); bfail(b, NULL, "unsupported FFI type"); return NULL; }
+  char *r = afmt(b, "%.*s", (int)o.len, o.data ? (char *)o.data : "");
+  uv_buf_free(&o);
+  return r;
+}
+static bool decl_exists(bctx *b, const char *key) {
+  for (size_t i = 0; i < b->decl_count; ++i)
+    if (strcmp(b->decl_names[i], key) == 0) return true;
+  return false;
+}
+static bool add_decl(bctx *b, const char *key, const char *text) {
+  if (decl_exists(b, key)) return true;
+  if (b->decl_count >= 256) return false;
+  char *k = afmt(b, "%s", key);
+  if (!k) return false;
+  b->decl_names[b->decl_count++] = k;
+  return b_append(b, &b->declares, "%s\n", text);
+}
+static bool ensure_plain_decl(bctx *b, const char *key, const char *fmt, ...) {
+  if (decl_exists(b, key)) return true;
+  char tmp[512];
+  va_list ap; va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
+  return add_decl(b, key, tmp);
+}
+static char *add_cstring(bctx *b, const char *s, size_t len) {
+  size_t id = b->str_counter++;
+  char *name = afmt(b, "@.uvstr%zu", id);
+  if (!name) return NULL;
+  if (!b_append(b, &b->globals, "%s = private unnamed_addr constant [%zu x i8] c\"",
+                name, len + 1u)) return NULL;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '"' || c == '\\' || c < 32 || c >= 127) {
+      if (!b_append(b, &b->globals, "\\%02X", c)) return NULL;
+    } else {
+      if (!b_append(b, &b->globals, "%c", (int)c)) return NULL;
+    }
+  }
+  if (!b_append(b, &b->globals, "\\00\"\n")) return NULL;
+  return name;
+}
+static bool add_func_decl(bctx *b, const char *sym, size_t slen, const char *ret,
+                          const uv_buf *ptypes) {
+  char key[256];
+  snprintf(key, sizeof(key), "F:%.*s", (int)slen, sym);
+  if (decl_exists(b, key)) return true;
+  if (b->decl_count >= 256) return false;
+  char *k = afmt(b, "%s", key);
+  if (!k) return false;
+  b->decl_names[b->decl_count++] = k;
+  return b_append(b, &b->declares, "declare %s @\"%.*s\"(%.*s)\n", ret,
+                  (int)slen, sym, (int)ptypes->len,
+                  ptypes->data ? (char *)ptypes->data : "");
+}
+static bool add_global_decl(bctx *b, const char *sym, size_t slen, const char *ty) {
+  char key[256];
+  snprintf(key, sizeof(key), "G:%.*s", (int)slen, sym);
+  if (decl_exists(b, key)) return true;
+  if (b->decl_count >= 256) return false;
+  char *k = afmt(b, "%s", key);
+  if (!k) return false;
+  b->decl_names[b->decl_count++] = k;
+  return b_append(b, &b->declares, "@\"%.*s\" = external global %s\n",
+                  (int)slen, sym, ty);
+}
+static bool ensure_rt_decl(bctx *b, const char *name) {
+  char key[64];
+  snprintf(key, sizeof(key), "R:%s", name);
+  if (strcmp(name, "dlopen") == 0)
+    return ensure_plain_decl(b, key, "declare ptr @dlopen(ptr, i32)");
+  if (strcmp(name, "dlsym") == 0)
+    return ensure_plain_decl(b, key, "declare ptr @dlsym(ptr, ptr)");
+  if (strcmp(name, "dlclose") == 0)
+    return ensure_plain_decl(b, key, "declare i32 @dlclose(ptr)");
+  if (strcmp(name, "write") == 0)
+    return ensure_plain_decl(b, key, "declare i64 @write(i32, ptr, i64)");
+  return false;
+}
+static bool ensure_file_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:fopen", "declare ptr @fopen(ptr, ptr)") &&
+         ensure_plain_decl(b, "R:fread", "declare i64 @fread(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:fwrite", "declare i64 @fwrite(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:fclose", "declare i32 @fclose(ptr)") &&
+         ensure_plain_decl(b, "R:fflush", "declare i32 @fflush(ptr)") &&
+         ensure_plain_decl(b, "R:fseek", "declare i32 @fseek(ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:ftell", "declare i64 @ftell(ptr)") &&
+         ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)") &&
+         ensure_plain_decl(b, "R:getline", "declare i64 @getline(ptr, ptr, ptr)") &&
+         ensure_plain_decl(b, "R:remove", "declare i32 @remove(ptr)") &&
+         ensure_plain_decl(b, "R:rename", "declare i32 @rename(ptr, ptr)") &&
+         ensure_plain_decl(b, "R:mkdir", "declare i32 @mkdir(ptr, i32)") &&
+         ensure_plain_decl(b, "R:rmdir", "declare i32 @rmdir(ptr)") &&
+         ensure_plain_decl(b, "R:errno_location", "declare ptr @__errno_location()") &&
+         ensure_plain_decl(b, "R:stdin", "@stdin = external global ptr");
+}
+static bool ensure_args_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:strlen", "declare i64 @strlen(ptr)") &&
+         ensure_plain_decl(b, "R:getenv", "declare ptr @getenv(ptr)") &&
+         ensure_plain_decl(b, "R:setenv", "declare i32 @setenv(ptr, ptr, i32)") &&
+         ensure_plain_decl(b, "R:unsetenv", "declare i32 @unsetenv(ptr)");
+}
+static bool ensure_process_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:system", "declare i32 @system(ptr)") &&
+         ensure_plain_decl(b, "R:getpid", "declare i32 @getpid()") &&
+         ensure_plain_decl(b, "R:getcwd", "declare ptr @getcwd(ptr, i64)") &&
+         ensure_plain_decl(b, "R:strlen", "declare i64 @strlen(ptr)") &&
+         ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)");
+}
+static bool ensure_json_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_is_valid", "declare i64 @uv_json_is_valid(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_parse", "declare ptr @uv_json_parse(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_free", "declare void @uv_json_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_json_path_u64", "declare i64 @uv_json_path_u64(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_path_i64", "declare i64 @uv_json_path_i64(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_path_f64", "declare double @uv_json_path_f64(ptr, ptr, i64, double)") &&
+         ensure_plain_decl(b, "R:uv_json_path_bool", "declare i64 @uv_json_path_bool(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_path_cstr", "declare ptr @uv_json_path_cstr(ptr, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_json_type", "declare i64 @uv_json_type(ptr)") &&
+         ensure_plain_decl(b, "R:uv_json_path_type", "declare i64 @uv_json_path_type(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_json_path_len", "declare i64 @uv_json_path_len(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_regex_compile", "declare ptr @uv_regex_compile(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_regex_free", "declare void @uv_regex_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_regex_match", "declare i64 @uv_regex_match(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_zlib_compress", "declare ptr @uv_zlib_compress(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_zlib_decompress", "declare ptr @uv_zlib_decompress(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_zlib_free", "declare void @uv_zlib_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_sha256_hex", "declare i64 @uv_crypto_sha256_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_hmac_sha256_hex", "declare i64 @uv_crypto_hmac_sha256_hex(ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_random", "declare i64 @uv_crypto_random(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_crypto_sha512_hex", "declare i64 @uv_crypto_sha512_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_sha384_hex", "declare i64 @uv_crypto_sha384_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_hmac_sha512_hex", "declare i64 @uv_crypto_hmac_sha512_hex(ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_aes256_gcm_encrypt", "declare ptr @uv_crypto_aes256_gcm_encrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_aes256_gcm_decrypt", "declare ptr @uv_crypto_aes256_gcm_decrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_free", "declare void @uv_crypto_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_crypto_pbkdf2_sha256_hex", "declare i64 @uv_crypto_pbkdf2_sha256_hex(ptr, i64, ptr, i64, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_backend_name_copy", "declare i64 @uv_backend_name_copy(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_backend_is", "declare i64 @uv_backend_is(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_tcp_connect", "declare ptr @uv_net_tcp_connect(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_tcp_listen", "declare ptr @uv_net_tcp_listen(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_udp_connect", "declare ptr @uv_net_udp_connect(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_udp_bind", "declare ptr @uv_net_udp_bind(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_udp_recvfrom", "declare i64 @uv_net_udp_recvfrom(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_udp_send_last", "declare i64 @uv_net_udp_send_last(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_local_port", "declare i64 @uv_net_local_port(ptr)") &&
+         ensure_plain_decl(b, "R:uv_net_tcp_accept", "declare ptr @uv_net_tcp_accept(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_send", "declare i64 @uv_net_send(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_recv", "declare i64 @uv_net_recv(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_wait", "declare i64 @uv_net_wait(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_close", "declare void @uv_net_close(ptr)") &&
+         ensure_plain_decl(b, "R:uv_tls_connect", "declare ptr @uv_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_tls_listen", "declare ptr @uv_tls_listen(ptr, i64, i64, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_tls_accept", "declare ptr @uv_tls_accept(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_tls_send", "declare i64 @uv_tls_send(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_tls_recv", "declare i64 @uv_tls_recv(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_tls_close", "declare void @uv_tls_close(ptr)") &&
+         ensure_plain_decl(b, "R:uv_time_format_utc", "declare i64 @uv_time_format_utc(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_net_resolve", "declare i64 @uv_net_resolve(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_async_new", "declare ptr @uv_async_new()") &&
+         ensure_plain_decl(b, "R:uv_async_close", "declare void @uv_async_close(ptr)") &&
+         ensure_plain_decl(b, "R:uv_async_add", "declare i64 @uv_async_add(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_async_remove", "declare i64 @uv_async_remove(ptr, ptr)") &&
+         ensure_plain_decl(b, "R:uv_async_wait", "declare i64 @uv_async_wait(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_async_ready_handle", "declare i64 @uv_async_ready_handle(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_async_ready_events", "declare i64 @uv_async_ready_events(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_timer_new", "declare ptr @uv_timer_new(i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_timer_read", "declare i64 @uv_timer_read(ptr)") &&
+         ensure_plain_decl(b, "R:uv_timer_close", "declare void @uv_timer_close(ptr)") &&
+         ensure_plain_decl(b, "R:uv_coro_new", "declare ptr @uv_coro_new(i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_coro_free", "declare void @uv_coro_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_coro_get_state", "declare i64 @uv_coro_get_state(ptr)") &&
+         ensure_plain_decl(b, "R:uv_coro_set_state", "declare void @uv_coro_set_state(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_coro_slot_get", "declare i64 @uv_coro_slot_get(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_coro_slot_set", "declare i64 @uv_coro_slot_set(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:uv_coro_get_done", "declare i64 @uv_coro_get_done(ptr)") &&
+         ensure_plain_decl(b, "R:uv_coro_set_done", "declare void @uv_coro_set_done(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_fs_list_dir", "declare ptr @uv_fs_list_dir(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_fs_realpath", "declare ptr @uv_fs_realpath(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:uv_fs_free", "declare void @uv_fs_free(ptr)") &&
+         ensure_plain_decl(b, "R:uv_fs_kind", "declare i64 @uv_fs_kind(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_fs_mtime", "declare i64 @uv_fs_mtime(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_fs_mode", "declare i64 @uv_fs_mode(ptr, i64)") &&
+         ensure_plain_decl(b, "R:uv_fs_walk", "declare ptr @uv_fs_walk(ptr, i64, i64, i64, ptr)");
+}
+static bool ensure_time_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:time", "declare i64 @time(ptr)") &&
+         ensure_plain_decl(b, "R:clock_gettime", "declare i32 @clock_gettime(i32, ptr)") &&
+         ensure_plain_decl(b, "R:nanosleep", "declare i32 @nanosleep(ptr, ptr)");
+}
+static bool ensure_vec_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
+}
+static bool cstr_operand(bfn *f, const uv_sexpr *s, const char **name) {
+  if (!s || s->kind != UV_SEXPR_STRING) return bfail(f->b, s, "expected string literal");
+  char *n = add_cstring(f->b, s->as.string.data, s->as.string.len);
+  if (!n) return false;
+  *name = n;
+  return true;
+}
+static const uv_ffi_binding *lookup_bind(bfn *f, const uv_sexpr *id) {
+  if (!f->b->ffi || !is_atom(id)) { bfail(f->b, id, "FFI environment required"); return NULL; }
+  const uv_ffi_binding *bnd = uv_ffi_find_binding(f->b->ffi, id->as.atom.data, id->as.atom.len);
+  if (!bnd) bfail(f->b, id, "unknown FFI binding");
+  return bnd;
+}
+
+static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
+                     const uv_sexpr **oct, const uv_sexpr **oderef,
+                     const uv_sexpr **opay, const uv_sexpr **opayd,
+                     const uv_ffi_type_desc **ofdesc,
+                     const uv_ffi_binding **ofbind,
+                     const uv_ffi_function **offn) {
+  bctx *b = f->b;
+  *ot = NULL; *ov = NULL; *oct = NULL; *oderef = NULL; *opay = NULL; *opayd = NULL;
+  *ofdesc = NULL; *ofbind = NULL; *offn = NULL;
+  if (!is_list(op) || op->as.list.len == 0 || !is_atom(op->as.list.items[0]))
+    return bfail(b, op, "invalid Core instruction");
+  const uv_sexpr **it = (const uv_sexpr **)op->as.list.items;
+  size_t len = op->as.list.len;
+  const uv_sexpr *head = it[0];
+  if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
+    return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind, offn);
+  if (atom_eq(head, "const")) {
+    if (len < 2) return bfail(b, op, "const requires a type");
+    const uv_sexpr *t = it[1];
+    char *ty = lltype(b, t);
+    if (!ty) return false;
+    char *val;
+    if (atom_eq(t, "unit")) val = afmt(b, "0");
+    else if (atom_eq(t, "bool")) val = afmt(b, "%s", atom_eq(it[2], "true") ? "true" : "false");
+    else {
+      if (len < 3 || !is_atom(it[2])) return bfail(b, op, "const requires literal");
+      val = afmt(b, "%.*s", (int)it[2]->as.atom.len, it[2]->as.atom.data);
+    }
+    if (!val) return false;
+    *ot = ty; *ov = val; *oct = t; return true;
+  }
+  if (atom_eq(head, "copy") || atom_eq(head, "move")) {
+    if (len != 2) return bfail(b, op, "copy/move takes one place");
+    *ot = *ov = NULL;
+    const uv_sexpr *e = it[1];
+    return resolve_operand(f, e, ot, ov, oct);
+  }
+  if (atom_eq(head, "store")) {
+    if (len != 3) return bfail(b, op, "store takes place and value");
+    if (f->use_ssa && is_atom(it[1])) {
+      blocal *loc = find_local(f, it[1]);
+      if (loc != NULL) {
+        size_t lidx = (size_t)(loc - f->locals);
+        if (lidx < 256u && f->ssa_slot[lidx] >= 0) {
+          char *vty = NULL, *val = NULL;
+          if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
+          f->ssa_cur[f->ssa_slot[lidx]] = val;
+          return true;
+        }
+      }
+    }
+    const uv_sexpr *cty = NULL;
+    char *ptr = NULL;
+    if (!place_ptr(f, it[1], &cty, &ptr)) return false;
+    char *vty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
+    char *ty = lltype(b, cty);
+    if (!ty) return false;
+    em(f, "  store %s %s, ptr %s", ty, val, ptr);
+    return true;
+  }
+  if (atom_eq(head, "drop")) return true;
+  if (atom_eq(head, "loan.end")) return true;
+  if (atom_eq(head, "check.cond")) {
+    if (len != 2) return bfail(b, op, "check.cond takes one bool");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    size_t id = f->cc_label++;
+    em(f, "  br i1 %s, label %%bb_check_ok_%zu, label %%bb_check_fail_%zu", v, id, id);
+    em(f, "bb_check_fail_%zu:", id);
+    em(f, "  call void @uv_str_cleanup()");
+    em(f, "  call void @abort()");
+    em(f, "  unreachable");
+    em(f, "bb_check_ok_%zu:", id);
+    return true;
+  }
+  if (atom_eq(head, "region.open")) {
+    if (len != 2 || !is_atom(it[1])) return bfail(b, op, "region.open takes one region name");
+    if (f->region_count >= 16) return bfail(b, op, "too many dynamic regions");
+    char *slot = new_val(f);
+    em(f, "  %s = alloca ptr", slot);
+    em(f, "  store ptr null, ptr %s", slot);
+    f->region_names[f->region_count] = it[1];
+    f->region_slots[f->region_count] = slot;
+    f->region_count++;
+    *ot = "ptr"; *ov = slot; *oct = NULL; return true;
+  }
+  if (atom_eq(head, "region.close")) {
+    if (len != 2) return bfail(b, op, "region.close takes token");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    em(f, "  call void @uv_region_free_slot(ptr %s)", v);
+    return true;
+  }
+  if (atom_eq(head, "region.alloc")) {
+    if (len != 3 || !is_atom(it[1])) return bfail(b, op, "region.alloc takes region and value");
+    char *slot = NULL;
+    for (size_t k = 0; k < f->region_count; ++k) {
+      const uv_sexpr *rn = f->region_names[k];
+      if (rn && is_atom(rn) && rn->as.atom.len == it[1]->as.atom.len &&
+          memcmp(rn->as.atom.data, it[1]->as.atom.data, rn->as.atom.len) == 0) {
+        slot = f->region_slots[k]; break;
+      }
+    }
+    if (!slot) return bfail(b, op, "unknown dynamic region");
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[2], &t, &v, &cty)) return false;
+    size_t sz=1, al=1;
+    if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
+    char *cell = new_val(f);
+    em(f, "  %s = call ptr @uv_region_push(ptr %s, i64 %zu)", cell, slot, sz);
+    em(f, "  store %s %s, ptr %s", t, v, cell);
+    *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
+  }
+  if (atom_eq(head, "own.new") || atom_eq(head, "shared.new")) {
+    if (len != 2) return bfail(b, op, "own/shared new takes one value");
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    size_t sz=1, al=1;
+    if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
+    char *cell = new_val(f);
+    if (atom_eq(head, "own.new"))
+      em(f, "  %s = call ptr @uv_cell_alloc(i64 %zu)", cell, sz);
+    else
+      em(f, "  %s = call ptr @uv_shared_alloc(i64 %zu)", cell, sz);
+    em(f, "  store %s %s, ptr %s", t, v, cell);
+    *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
+  }
+  if (atom_eq(head, "own.take")) {
+    if (len != 2) return bfail(b, op, "own.take takes handle");
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    const uv_sexpr *inner = cty;
+    if (cty && is_list(cty) && cty->as.list.len >= 2 &&
+        (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
+      inner = cty->as.list.items[1];
+    char *ity = lltype(b, inner);
+    if (!ity) return false;
+    char *val = new_val(f);
+    em(f, "  %s = load %s, ptr %s", val, ity, v);
+    em(f, "  call void @uv_cell_free(ptr %s)", v);
+    *ot = ity; *ov = val; *oct = inner; return true;
+  }
+  if (atom_eq(head, "own.drop")) {
+    if (len != 2) return bfail(b, op, "own.drop takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    em(f, "  call void @uv_cell_free(ptr %s)", v);
+    return true;
+  }
+  if (atom_eq(head, "shared.clone")) {
+    if (len != 2) return bfail(b, op, "shared.clone takes handle");
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    em(f, "  call void @uv_shared_retain(ptr %s)", v);
+    *ot = "ptr"; *ov = v; *oct = cty; *oderef = cty; return true;
+  }
+  if (atom_eq(head, "shared.drop")) {
+    if (len != 2) return bfail(b, op, "shared.drop takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    em(f, "  call void @uv_shared_release(ptr %s)", v);
+    return true;
+  }
+  if (atom_eq(head, "shared.borrow")) {
+    if (len != 4) return bfail(b, op, "invalid shared.borrow");
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
+    const uv_sexpr *inner = cty;
+    if (cty && is_list(cty) && cty->as.list.len >= 2 &&
+        (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
+      inner = cty->as.list.items[1];
+    *ot = "ptr"; *ov = v; *oderef = inner; return true;
+  }
+  if (atom_eq(head, "reborrow.shared") || atom_eq(head, "reborrow.mut")) {
+    if (len != 4) return bfail(b, op, "invalid reborrow");
+    size_t ri = 0;
+    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
+    const uv_sexpr *inner = NULL;
+    if (temp_index(it[3], &ri)) inner = f->temp_deref[ri];
+    if (!inner) inner = cty;
+    *ot = "ptr"; *ov = v; *oderef = inner; return true;
+  }
+  if (atom_eq(head, "borrow.shared") || atom_eq(head, "borrow.mut")) {
+    if (len != 4) return bfail(b, op, "invalid borrow");
+    const uv_sexpr *cty = NULL;
+    char *ptr = NULL;
+    if (!place_ptr(f, it[3], &cty, &ptr)) return false;
+    *ot = "ptr";
+    *ov = ptr;
+    *oderef = cty;
+    return true;
+  }
+  if (atom_eq(head, "arith")) {
+    if (len != 6) return bfail(b, op, "invalid arith");
+    const uv_sexpr *mode = it[1], *aop = it[2], *t = it[3];
+    char *ty = lltype(b, t);
+    if (!ty) return false;
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[4], &aty, &av, NULL) || !resolve_operand(f, it[5], &bty, &bv, NULL))
+      return false;
+    bool is_float = atom_eq(t, "f32") || atom_eq(t, "f64");
+    unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
+    const char *iop = NULL;
+    if (is_float) {
+      iop = atom_eq(aop, "add") ? "fadd" : atom_eq(aop, "sub") ? "fsub" :
+            atom_eq(aop, "mul") ? "fmul" : atom_eq(aop, "div") ? "fdiv" : "frem";
+    } else if (atom_eq(aop, "add")) iop = "add";
+    else if (atom_eq(aop, "sub")) iop = "sub";
+    else if (atom_eq(aop, "mul")) iop = "mul";
+    else if (atom_eq(aop, "div")) iop = sgn ? "sdiv" : "udiv";
+    else iop = sgn ? "srem" : "urem";
+    if (atom_eq(mode, "checked")) {
+      char *res_ty = afmt(b, "{ i1, %s }", ty);
+      if (!res_ty) return false;
+      char *ok = afmt(b, "true");
+      char *val = NULL;
+      if (!is_float && bits > 0 && (atom_eq(aop, "add") || atom_eq(aop, "sub") || atom_eq(aop, "mul"))) {
+        const char *pre = sgn ? "s" : "u";
+        const char *opn = atom_eq(aop, "add") ? "add" : atom_eq(aop, "sub") ? "sub" : "mul";
+        char *pair = new_val(f);
+        char *ovf = new_val(f), *vv = new_val(f), *nv = new_val(f);
+        em(f, "  %s = call { %s, i1 } @llvm.%s%s.with.overflow.%s(%s %s, %s %s)",
+           pair, ty, pre, opn, ty, ty, av, ty, bv);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 1", ovf, ty, pair);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 0", vv, ty, pair);
+        em(f, "  %s = xor i1 %s, true", nv, ovf);
+        ok = nv; val = vv;
+      } else {
+        char *v = new_val(f);
+        em(f, "  %s = %s %s %s, %s", v, iop, ty, av, bv);
+        val = v;
+      }
+      char *r1 = new_val(f), *r2 = new_val(f);
+      em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
+      em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
+      *ot = res_ty; *ov = r2; *opay = t;
+      return true;
+    }
+    if (atom_eq(mode, "sat") && !is_float && bits > 0 && (atom_eq(aop, "add") || atom_eq(aop, "sub"))) {
+      char *v = new_val(f);
+      const char *pre = sgn ? "s" : "u";
+      const char *opn = atom_eq(aop, "add") ? "add" : "sub";
+      em(f, "  %s = call %s @llvm.%s%s.sat.%s(%s %s, %s %s)", v, ty, pre, opn,
+         ty, ty, av, ty, bv);
+      *ot = ty; *ov = v; *oct = t; return true;
+    }
+    char *v = new_val(f);
+    em(f, "  %s = %s %s %s, %s", v, iop, ty, av, bv);
+    *ot = ty; *ov = v; *oct = t; return true;
+  }
+  if (atom_eq(head, "shift")) {
+    if (len != 6) return bfail(b, op, "invalid shift");
+    const uv_sexpr *mode = it[1], *sop = it[2], *t = it[3];
+    char *ty = lltype(b, t); if (!ty) return false;
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[4], &aty, &av, NULL) || !resolve_operand(f, it[5], &bty, &bv, NULL))
+      return false;
+    unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
+    const char *llop = atom_eq(sop, "shl") ? "shl" : (sgn ? "ashr" : "lshr");
+    char *v = new_val(f);
+    em(f, "  %s = %s %s %s, %s", v, llop, ty, av, bv);
+    if (atom_eq(mode, "checked")) {
+      char *res_ty = afmt(b, "{ i1, %s }", ty);
+      char *r1 = new_val(f), *r2 = new_val(f);
+      em(f, "  %s = insertvalue %s undef, i1 true, 0", r1, res_ty);
+      em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, v);
+      *ot = res_ty; *ov = r2; *opay = t; return true;
+    }
+    *ot = ty; *ov = v; *oct = t; return true;
+  }
+  if (atom_eq(head, "bit")) {
+    if (len != 5) return bfail(b, op, "invalid bit");
+    const char *llop = atom_eq(it[1], "and") ? "and" : atom_eq(it[1], "or") ? "or" : "xor";
+    const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[3], &aty, &av, NULL) || !resolve_operand(f, it[4], &bty, &bv, NULL))
+      return false;
+    char *v = new_val(f);
+    em(f, "  %s = %s %s %s, %s", v, llop, ty, av, bv);
+    *ot = ty; *ov = v; *oct = t; return true;
+  }
+  if (atom_eq(head, "unary")) {
+    if (len >= 2 && atom_eq(it[1], "bitnot") && len == 4) {
+      const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[3], &aty, &av, NULL)) return false;
+      char *v = new_val(f);
+      em(f, "  %s = xor %s %s, -1", v, ty, av);
+      *ot = ty; *ov = v; *oct = t; return true;
+    }
+    if (len >= 2 && atom_eq(it[1], "fneg") && len == 4) {
+      const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[3], &aty, &av, NULL)) return false;
+      char *v = new_val(f);
+      em(f, "  %s = fneg %s %s", v, ty, av);
+      *ot = ty; *ov = v; *oct = t; return true;
+    }
+    if (len == 5 && atom_eq(it[1], "neg")) {
+      const uv_sexpr *mode = it[2], *t = it[3];
+      char *ty = lltype(b, t); if (!ty) return false;
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[4], &aty, &av, NULL)) return false;
+      if (atom_eq(mode, "checked")) {
+        char *res_ty = afmt(b, "{ i1, %s }", ty);
+        char *ok = "true";
+        char *val = NULL;
+        unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
+        if (bits > 0 && sgn) {
+          char *pair = new_val(f), *ovf = new_val(f), *vv = new_val(f), *nv = new_val(f);
+          em(f, "  %s = call { %s, i1 } @llvm.ssub.with.overflow.%s(%s 0, %s %s)",
+             pair, ty, ty, ty, ty, av);
+          em(f, "  %s = extractvalue { %s, i1 } %s, 1", ovf, ty, pair);
+          em(f, "  %s = extractvalue { %s, i1 } %s, 0", vv, ty, pair);
+          em(f, "  %s = xor i1 %s, true", nv, ovf);
+          ok = nv; val = vv;
+        } else {
+          val = new_val(f);
+          em(f, "  %s = sub %s 0, %s", val, ty, av);
+        }
+        char *r1 = new_val(f), *r2 = new_val(f);
+        em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
+        em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
+        *ot = res_ty; *ov = r2; *opay = t; return true;
+      }
+      char *v = new_val(f);
+      em(f, "  %s = sub %s 0, %s", v, ty, av);
+      *ot = ty; *ov = v; *oct = t; return true;
+    }
+    return bfail(b, op, "unsupported unary op");
+  }
+  if (atom_eq(head, "float")) {
+    if (len != 5) return bfail(b, op, "invalid float op");
+    const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+    const char *llop = atom_eq(it[1], "add") ? "fadd" : atom_eq(it[1], "sub") ? "fsub" :
+                       atom_eq(it[1], "mul") ? "fmul" : "fdiv";
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[3], &aty, &av, NULL) || !resolve_operand(f, it[4], &bty, &bv, NULL))
+      return false;
+    char *v = new_val(f);
+    em(f, "  %s = %s %s %s, %s", v, llop, ty, av, bv);
+    *ot = ty; *ov = v; *oct = t; return true;
+  }
+  if (atom_eq(head, "cmp")) {
+    if (len != 5) return bfail(b, op, "invalid cmp");
+    const uv_sexpr *opn = it[1], *t = it[2];
+    char *ty = lltype(b, t); if (!ty) return false;
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[3], &aty, &av, NULL) || !resolve_operand(f, it[4], &bty, &bv, NULL))
+      return false;
+    bool is_float = atom_eq(t, "f32") || atom_eq(t, "f64");
+    char *v = new_val(f);
+    if (is_float) {
+      const char *pred = atom_eq(opn, "eq") ? "oeq" : atom_eq(opn, "ne") ? "one" :
+                         atom_eq(opn, "lt") ? "olt" : atom_eq(opn, "le") ? "ole" :
+                         atom_eq(opn, "gt") ? "ogt" : "oge";
+      em(f, "  %s = fcmp %s %s %s, %s", v, pred, ty, av, bv);
+    } else {
+      unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
+      const char *pred;
+      if (atom_eq(opn, "eq")) pred = "eq";
+      else if (atom_eq(opn, "ne")) pred = "ne";
+      else if (atom_eq(opn, "lt")) pred = sgn ? "slt" : "ult";
+      else if (atom_eq(opn, "le")) pred = sgn ? "sle" : "ule";
+      else if (atom_eq(opn, "gt")) pred = sgn ? "sgt" : "ugt";
+      else pred = sgn ? "sge" : "uge";
+      em(f, "  %s = icmp %s %s %s, %s", v, pred, ty, av, bv);
+    }
+    *ot = "i1"; *ov = v; return true;
+  }
+  if (atom_eq(head, "select")) {
+    if (len != 5) return bfail(b, op, "invalid select");
+    const uv_sexpr *t = it[1]; char *ty = lltype(b, t); if (!ty) return false;
+    char *cty = NULL, *cv = NULL, *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[2], &cty, &cv, NULL) || !resolve_operand(f, it[3], &aty, &av, NULL) ||
+        !resolve_operand(f, it[4], &bty, &bv, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = select i1 %s, %s %s, %s %s", v, cv, ty, av, ty, bv);
+    *ot = ty; *ov = v; *oct = t; return true;
+  }
+  if (atom_eq(head, "cast")) {
+    if (len != 5) return bfail(b, op, "invalid cast");
+    const uv_sexpr *mode = it[1], *from = it[2], *to = it[3];
+    char *fty = lltype(b, from), *tty = lltype(b, to);
+    if (!fty || !tty) return false;
+    char *aty = NULL, *av = NULL;
+    if (!resolve_operand(f, it[4], &aty, &av, NULL)) return false;
+    char *val = av;
+    unsigned fb = 0, tb = 0; bool fs = false, ts = false;
+    bool f_int = int_bits(from, &fb, &fs), t_int = int_bits(to, &tb, &ts);
+    bool f_flt = atom_eq(from, "f32") || atom_eq(from, "f64");
+    bool t_flt = atom_eq(to, "f32") || atom_eq(to, "f64");
+    if (f_int && t_int) {
+      if (tb < fb) { char *v = new_val(f); em(f, "  %s = trunc %s %s to %s", v, fty, av, tty); val = v; }
+      else if (tb > fb) { char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sext" : "zext", fty, av, tty); val = v; }
+    } else if (f_int && t_flt) {
+      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sitofp" : "uitofp", fty, av, tty); val = v;
+    } else if (f_flt && t_int) {
+      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, ts ? "fptosi" : "fptoui", fty, av, tty); val = v;
+    } else if (f_flt && t_flt) {
+      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, tb > fb ? "fpext" : "fptrunc", fty, av, tty); val = v;
+    } else return bfail(b, op, "unsupported cast types");
+    if (atom_eq(mode, "checked")) {
+      char *res_ty = afmt(b, "{ i1, %s }", tty);
+      char *r1 = new_val(f), *r2 = new_val(f);
+      em(f, "  %s = insertvalue %s undef, i1 true, 0", r1, res_ty);
+      em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, tty, val);
+      *ot = res_ty; *ov = r2; *opay = to; return true;
+    }
+    *ot = tty; *ov = val; *oct = to; return true;
+  }
+  if (atom_eq(head, "make.struct")) {
+    if (len < 2 || !is_atom(it[1])) return bfail(b, op, "invalid make.struct");
+    const uv_sexpr *decl = find_struct_decl(b, it[1]);
+    if (!decl) return bfail(b, it[1], "unknown struct type");
+    char *ty = lltype(b, it[1]); if (!ty) return false;
+    char *prev = "undef";
+    for (size_t i = 2; i < len; ++i) {
+      const uv_sexpr *fld = it[i];
+      if (!form_is(fld, "field") || fld->as.list.len != 3)
+        return bfail(b, fld, "invalid struct field init");
+      size_t idx = 0; const uv_sexpr *fty = NULL;
+      if (!struct_field(b, decl, fld->as.list.items[1], &idx, &fty)) return false;
+      char *fll = lltype(b, fty); if (!fll) return false;
+      char *vty = NULL, *val = NULL;
+      if (!resolve_operand(f, fld->as.list.items[2], &vty, &val, NULL)) return false;
+      char *nv = new_val(f);
+      em(f, "  %s = insertvalue %s %s, %s %s, %zu", nv, ty, prev, fll, val, idx);
+      prev = nv;
+    }
+    *ot = ty; *ov = prev; *oct = it[1]; return true;
+  }
+  if (atom_eq(head, "make.array")) {
+    if (len < 2) return bfail(b, op, "invalid make.array");
+    const uv_sexpr *aty = it[1];
+    char *ty = lltype(b, aty); if (!ty) return false;
+    if (!is_list(aty) || aty->as.list.len != 3) return bfail(b, aty, "invalid array type");
+    char *ety = lltype(b, aty->as.list.items[1]); if (!ety) return false;
+    char *prev = "undef";
+    for (size_t i = 2; i < len; ++i) {
+      char *vty = NULL, *val = NULL;
+      if (!resolve_operand(f, it[i], &vty, &val, NULL)) return false;
+      char *nv = new_val(f);
+      em(f, "  %s = insertvalue %s %s, %s %s, %zu", nv, ty, prev, ety, val, i - 2u);
+      prev = nv;
+    }
+    *ot = ty; *ov = prev; *oct = aty; return true;
+  }
+  if (atom_eq(head, "call")) {
+    if (len < 2 || !is_atom(it[1])) return bfail(b, op, "invalid call");
+    const uv_sexpr *decl = find_fn_decl(b, it[1], NULL);
+    if (!decl) return bfail(b, it[1], "unknown function in call");
+    const uv_sexpr *retp = fn_part(decl, "ret");
+    const uv_sexpr *pp = fn_part(decl, "params");
+    if (!retp || retp->as.list.len != 2 || !pp) return bfail(b, op, "invalid callee");
+    char *rty = lltype(b, retp->as.list.items[1]); if (!rty) return false;
+    uv_buf args; uv_buf_init(&args);
+    for (size_t i = 2; i < len; ++i) {
+      const uv_sexpr *p = pp->as.list.items[i - 1u];
+      if (!is_list(p) || p->as.list.len != 2) return bfail(b, op, "bad call arg");
+      char *pty = lltype(b, p->as.list.items[1]); if (!pty) return false;
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[i], &aty, &av, NULL)) return false;
+      if (!b_append(b, &args, "%s%s %s", i == 2 ? "" : ", ", pty, av)) {
+        uv_buf_free(&args); return false;
+      }
+    }
+    char *v = new_val(f);
+    em(f, "  %s = call %s @%.*s(%.*s)", v, rty,
+       (int)it[1]->as.atom.len, it[1]->as.atom.data,
+       (int)args.len, args.data ? (char *)args.data : "");
+    uv_buf_free(&args);
+    *ot = rty; *ov = v; *oct = retp->as.list.items[1]; return true;
+  }
+  if (atom_eq(head, "result.is-ok")) {
+    if (len != 2) return bfail(b, op, "invalid result.is-ok");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue %s %s, 0", v, ty, val);
+    *ot = "i1"; *ov = v; return true;
+  }
+  if (atom_eq(head, "result.take-ok")) {
+    if (len != 2) return bfail(b, op, "invalid result.take-ok");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue %s %s, 1", v, ty, val);
+    size_t ri = 0;
+    if (temp_index(it[1], &ri)) { *oct = f->temp_payload[ri]; *oderef = f->temp_payload_deref[ri]; }
+    if (*oct != NULL) {
+      char *pt = lltype(b, *oct); if (!pt) return false;
+      *ot = pt;
+    } else if (*oderef != NULL) {
+      *ot = "ptr";
+    } else {
+      *ot = "i8";
+    }
+    *ov = v; return true;
+  }
+  if (atom_eq(head, "result.take-err")) return true;
+  if (atom_eq(head, "slice.len")) {
+    if (len != 2) return bfail(b, op, "invalid slice.len");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue %s %s, 1", v, ty, val);
+    *ot = "i64"; *ov = v; return true;
+  }
+  if (atom_eq(head, "slice.from.shared") || atom_eq(head, "slice.from.mut")) {
+    if (len != 6) return bfail(b, op, "invalid slice.from");
+    const uv_sexpr *cty = NULL; char *base = NULL;
+    if (!place_ptr(f, it[3], &cty, &base)) return false;
+    if (!is_list(cty) || cty->as.list.len != 3 || !atom_eq(cty->as.list.items[0], "array"))
+      return bfail(b, op, "slice.from requires an array place");
+    char *aty = lltype(b, cty); if (!aty) return false;
+    char *ep = new_val(f);
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 0, i64 %.*s", ep,
+       aty, base, (int)it[4]->as.atom.len, it[4]->as.atom.data);
+    char *s1 = new_val(f), *s2 = new_val(f);
+    em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", s1, ep);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %.*s, 1", s2, s1,
+       (int)it[5]->as.atom.len, it[5]->as.atom.data);
+    *ot = "{ ptr, i64 }"; *ov = s2; return true;
+  }
+  if (atom_eq(head, "index.proven.shared") || atom_eq(head, "index.proven.mut") ||
+      atom_eq(head, "index.checked.shared") || atom_eq(head, "index.checked.mut")) {
+    bool checked = atom_eq(head, "index.checked.shared") || atom_eq(head, "index.checked.mut");
+    if (len != 5) return bfail(b, op, "invalid index instruction");
+    /* Resolve place to a base pointer and element/len info. */
+    const uv_sexpr *cty = NULL; char *base_ptr = NULL;
+    bool is_slice = is_atom(it[3]) && find_local(f, it[3]) &&
+                    is_list(find_local(f, it[3])->type) &&
+                    find_local(f, it[3])->type->as.list.len == 3 &&
+                    (atom_eq(find_local(f, it[3])->type->as.list.items[0], "slice") ||
+                     atom_eq(find_local(f, it[3])->type->as.list.items[0], "slice-mut"));
+    char *data = NULL;
+    char *len_val = NULL;
+    const uv_sexpr *elem = NULL;
+    if (is_slice) {
+      blocal *loc = find_local(f, it[3]);
+      elem = loc->type->as.list.items[2];
+      char *sv = new_val(f);
+      em(f, "  %s = load { ptr, i64 }, ptr %s", sv, loc->slot);
+      data = new_val(f); len_val = new_val(f);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, sv);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 1", len_val, sv);
+    } else {
+      if (!place_ptr(f, it[3], &cty, &base_ptr)) return false;
+      if (is_list(cty) && cty->as.list.len == 3 && atom_eq(cty->as.list.items[0], "array")) {
+        elem = cty->as.list.items[1];
+        data = base_ptr;
+        len_val = afmt(b, "%.*s", (int)cty->as.list.items[2]->as.atom.len,
+                       cty->as.list.items[2]->as.atom.data);
+      } else return bfail(b, op, "index requires array or slice");
+    }
+    char *ity = NULL, *iv = NULL;
+    if (!resolve_operand(f, it[4], &ity, &iv, NULL)) return false;
+    char *idx64 = NULL;
+    if (strcmp(ity, "i64") == 0) idx64 = iv;
+    else {
+      idx64 = new_val(f);
+      unsigned bits = 0; bool sgn = false; (void)sgn;
+      /* parse iN from ity */
+      bits = (unsigned)strtoul(ity + 1, NULL, 10);
+      em(f, "  %s = %s %s %s to i64", idx64, bits < 64 ? "zext" : "trunc", ity, iv);
+    }
+    char *elty = lltype(b, elem); if (!elty) return false;
+    char *ep = new_val(f);
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 %s", ep, elty, data, idx64);
+    if (!checked) {
+      *ot = "ptr"; *ov = ep; *oderef = elem; return true;
+    }
+    char *ok = new_val(f);
+    em(f, "  %s = icmp ult i64 %s, %s", ok, idx64, len_val);
+    char *r1 = new_val(f), *r2 = new_val(f);
+    em(f, "  %s = insertvalue { i1, ptr } undef, i1 %s, 0", r1, ok);
+    em(f, "  %s = insertvalue { i1, ptr } %s, ptr %s, 1", r2, r1, ep);
+    *ot = "{ i1, ptr }"; *ov = r2; *opayd = elem; return true;
+  }
+  if (atom_eq(head, "make.enum")) {
+    if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
+      return bfail(b, op, "invalid make.enum");
+    const uv_sexpr *ed = find_enum_decl_ll(b, it[1]);
+    if (!ed) return bfail(b, it[1], "unknown enum type");
+    size_t vidx = 0; const uv_sexpr *vform = NULL;
+    if (!find_enum_variant_ll(ed, it[2], &vidx, &vform))
+      return bfail(b, it[2], "unknown enum variant");
+    char *ety = lltype(b, it[1]); if (!ety) return false;
+    size_t po = 0, pb = 0, ea = 0, tot = 0;
+    if (!enum_layout(b, ed, &po, &pb, &ea, &tot)) return false;
+    char *slot = new_val(f);
+    em(f, "  %s = alloca %s", slot, ety);
+    em(f, "  store %s zeroinitializer, ptr %s", ety, slot);
+    em(f, "  store i32 %zu, ptr %s", vidx, slot);
+    for (size_t i = 3; i < len; ++i) {
+      const uv_sexpr *fld = it[i];
+      if (!form_is(fld, "field") || fld->as.list.len != 3 || !is_atom(fld->as.list.items[1]))
+        return bfail(b, fld, "invalid enum field init");
+      size_t foff = 0; const uv_sexpr *fty = NULL;
+      if (!variant_field_layout(b, vform, fld->as.list.items[1], &foff, &fty)) return false;
+      char *fll = lltype(b, fty); if (!fll) return false;
+      char *vty = NULL, *val = NULL;
+      if (!resolve_operand(f, fld->as.list.items[2], &vty, &val, NULL)) return false;
+      char *fp = new_val(f);
+      em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", fp, slot, po + foff);
+      em(f, "  store %s %s, ptr %s", fll, val, fp);
+    }
+    char *res = new_val(f);
+    em(f, "  %s = load %s, ptr %s", res, ety, slot);
+    *ot = ety; *ov = res; *oct = it[1]; return true;
+  }
+  if (atom_eq(head, "tag")) {
+    if (len != 3 || !is_atom(it[1])) return bfail(b, op, "invalid tag");
+    char *ety = lltype(b, it[1]); if (!ety) return false;
+    char *vty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue %s %s, 0", v, ety, val);
+    *ot = "i32"; *ov = v; return true;
+  }
+  if (atom_eq(head, "string")) {
+    if (len != 2 || it[1]->kind != UV_SEXPR_STRING)
+      return bfail(b, op, "string instruction requires a literal");
+    char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
+    if (!cn) return false;
+    char *p1 = new_val(f), *p2 = new_val(f);
+    em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", p1, cn);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %zu, 1", p2, p1,
+       it[1]->as.string.len);
+    *ot = "{ ptr, i64 }"; *ov = p2; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.len")) {
+    if (len != 2) return bfail(b, op, "str.len takes one string");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", v, val);
+    *ot = "i64"; *ov = v; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "str.eq")) {
+    if (len != 3) return bfail(b, op, "str.eq takes two strings");
+    char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:memcmp", "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind"))
+      return false;
+    char *pa = new_val(f), *la = new_val(f), *pb = new_val(f), *lb = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pa, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", la, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pb, vb);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", lb, vb);
+    char *eqlen = new_val(f), *cnt = new_val(f), *cmp = new_val(f), *zeq = new_val(f), *v = new_val(f);
+    em(f, "  %s = icmp eq i64 %s, %s", eqlen, la, lb);
+    em(f, "  %s = select i1 %s, i64 %s, i64 0", cnt, eqlen, la);
+    em(f, "  %s = call i32 @memcmp(ptr %s, ptr %s, i64 %s)", cmp, pa, pb, cnt);
+    em(f, "  %s = icmp eq i32 %s, 0", zeq, cmp);
+    em(f, "  %s = and i1 %s, %s", v, eqlen, zeq);
+    *ot = "i1"; *ov = v; *oct = btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "str.concat")) {
+    if (len != 3) return bfail(b, op, "str.concat takes two strings");
+    char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)") ||
+        !ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)"))
+      return false;
+    char *pa = new_val(f), *la = new_val(f), *pb = new_val(f), *lb = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pa, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", la, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pb, vb);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", lb, vb);
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_concat(ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, pa, la, pb, lb);
+    b->need_str_concat = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.slice")) {
+    if (len != 4) return bfail(b, op, "str.slice takes string, start, len");
+    char *ts = NULL, *vs = NULL, *tst = NULL, *vst = NULL, *tln = NULL, *vln = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &tst, &vst, NULL) ||
+        !resolve_operand(f, it[3], &tln, &vln, NULL)) return false;
+    char *sp = new_val(f), *sl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
+    char *s1 = new_val(f), *s2 = new_val(f);
+    em(f, "  %s = icmp ugt i64 %s, %s", s1, vst, sl);
+    em(f, "  %s = select i1 %s, i64 %s, i64 %s", s2, s1, sl, vst);
+    char *er = new_val(f), *e1 = new_val(f), *e2 = new_val(f), *nl = new_val(f);
+    em(f, "  %s = add i64 %s, %s", er, s2, vln);
+    em(f, "  %s = icmp ugt i64 %s, %s", e1, er, sl);
+    em(f, "  %s = select i1 %s, i64 %s, i64 %s", e2, e1, sl, er);
+    em(f, "  %s = sub i64 %s, %s", nl, e2, s2);
+    char *np = new_val(f);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", np, sp, s2);
+    char *r1 = new_val(f), *r2 = new_val(f);
+    em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", r1, np);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %s, 1", r2, r1, nl);
+    *ot = "{ ptr, i64 }"; *ov = r2; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.find")) {
+    if (len != 4) return bfail(b, op, "str.find takes string, needle, start");
+    char *ts = NULL, *vs = NULL, *tn = NULL, *vn = NULL, *ti = NULL, *vi = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &tn, &vn, NULL) ||
+        !resolve_operand(f, it[3], &ti, &vi, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:memmem",
+                           "declare ptr @memmem(ptr, i64, ptr, i64) readonly nounwind"))
+      return false;
+    char *sp = new_val(f), *sl = new_val(f), *np = new_val(f), *nl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", np, vn);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", nl, vn);
+    char *ok = new_val(f), *cl = new_val(f), *rem = new_val(f), *base = new_val(f);
+    em(f, "  %s = icmp ule i64 %s, %s", ok, vi, sl);
+    em(f, "  %s = select i1 %s, i64 %s, i64 %s", cl, ok, vi, sl);
+    em(f, "  %s = sub i64 %s, %s", rem, sl, cl);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", base, sp, cl);
+    char *found = new_val(f), *fok = new_val(f), *isnull = new_val(f);
+    em(f, "  %s = call ptr @memmem(ptr %s, i64 %s, ptr %s, i64 %s)", found, base, rem, np, nl);
+    em(f, "  %s = select i1 %s, ptr %s, ptr null", fok, ok, found);
+    em(f, "  %s = icmp eq ptr %s, null", isnull, fok);
+    char *pi1 = new_val(f), *pi0 = new_val(f), *dif = new_val(f), *idx = new_val(f), *res = new_val(f);
+    em(f, "  %s = ptrtoint ptr %s to i64", pi1, fok);
+    em(f, "  %s = ptrtoint ptr %s to i64", pi0, base);
+    em(f, "  %s = sub i64 %s, %s", dif, pi1, pi0);
+    em(f, "  %s = add i64 %s, %s", idx, dif, cl);
+    em(f, "  %s = select i1 %s, i64 -1, i64 %s", res, isnull, idx);
+    *ot = "i64"; *ov = res; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "slice.sum_u32") || atom_eq(head, "slice.count_u32") ||
+      atom_eq(head, "slice.max_u32") || atom_eq(head, "slice.min_u32") ||
+      atom_eq(head, "slice.fill_u32") || atom_eq(head, "slice.copy_u32") ||
+      atom_eq(head, "slice.set_u32")) {
+    const bool is_sum = atom_eq(head, "slice.sum_u32");
+    const bool is_count = atom_eq(head, "slice.count_u32");
+    const bool is_max = atom_eq(head, "slice.max_u32");
+    const bool is_min = atom_eq(head, "slice.min_u32");
+    const bool is_fill = atom_eq(head, "slice.fill_u32");
+    const bool is_set = atom_eq(head, "slice.set_u32");
+    size_t arity = is_sum ? 2u : ((is_fill || is_set || atom_eq(head, "slice.copy_u32")) ? 4u : 3u);
+    if (len != arity) return bfail(b, op, "invalid slice op arity");
+    char *t1 = NULL, *v1 = NULL; const uv_sexpr *c1 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, &c1)) return false;
+    char *data = new_val(f), *cnt = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
+    b->need_slice_ops = true;
+    if (is_sum) {
+      char *r = new_val(f);
+      em(f, "  %s = call i64 @uv_slice_sum_u32(ptr %s, i64 %s)", r, data, cnt);
+      *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+    }
+    if (is_count) {
+      char *t2 = NULL, *v2 = NULL; const uv_sexpr *c2 = NULL;
+      if (!resolve_operand(f, it[2], &t2, &v2, &c2)) return false;
+      char *r = new_val(f);
+      em(f, "  %s = call i64 @uv_slice_count_u32(ptr %s, i64 %s, i32 %s)", r, data, cnt, v2);
+      *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+    }
+    if (is_max || is_min) {
+      char *t2 = NULL, *v2 = NULL; const uv_sexpr *c2 = NULL;
+      if (!resolve_operand(f, it[2], &t2, &v2, &c2)) return false;
+      char *r = new_val(f);
+      em(f, "  %s = call i32 @uv_slice_%s_u32(ptr %s, i64 %s, i32 %s)", r,
+         is_min ? "min" : "max", data, cnt, v2);
+      *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
+    }
+    if (is_fill) {
+      char *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+      if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
+          !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+      em(f, "  call void @uv_slice_fill_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
+         data, cnt, v2, v3);
+      return true;
+    }
+    if (is_set) {
+      char *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+      if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
+          !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+      char *r = new_val(f);
+      em(f, "  %s = call i1 @uv_slice_set_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
+         r, data, cnt, v2, v3);
+      *ot = "i1"; *ov = r; *oct = btype_atom("bool"); return true;
+    }
+    /* copy_u32: dst, src, n */
+    char *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+    if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+    char *sd = new_val(f), *sn = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sn, v2);
+    em(f, "  call void @uv_slice_copy_u32(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+       data, cnt, sd, sn, v3);
+    return true;
+  }
+  if (atom_eq(head, "slice.swap_u32") || atom_eq(head, "slice.reverse_u32") ||
+      atom_eq(head, "slice.sort_u32")) {
+    const bool is_swap = atom_eq(head, "slice.swap_u32");
+    const bool is_reverse = atom_eq(head, "slice.reverse_u32");
+    const size_t arity = is_swap ? 4u : 2u;
+    if (len != arity) return bfail(b, op, "invalid slice mutation arity");
+    char *t1 = NULL, *v1 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL)) return false;
+    char *data = new_val(f), *cnt = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
+    b->need_slice_ops = true;
+    if (is_swap) {
+      char *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+      if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
+          !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+      char *r = new_val(f);
+      em(f, "  %s = call i1 @uv_slice_swap_u32(ptr %s, i64 %s, i64 %s, i64 %s)",
+         r, data, cnt, v2, v3);
+      *ot = "i1"; *ov = r; *oct = btype_atom("bool"); return true;
+    }
+    em(f, "  call void @uv_slice_%s_u32(ptr %s, i64 %s)",
+       is_reverse ? "reverse" : "sort", data, cnt);
+    return true;
+  }
+  if (atom_eq(head, "slice.index_of_u32") || atom_eq(head, "slice.last_index_of_u32") ||
+      atom_eq(head, "slice.binary_search_u32")) {
+    if (len != 3) return bfail(b, op, "slice search takes slice and key");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    char *data = new_val(f), *cnt = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
+    const char *helper = atom_eq(head, "slice.index_of_u32") ? "uv_slice_index_of_u32" :
+                         atom_eq(head, "slice.last_index_of_u32") ? "uv_slice_last_index_of_u32" :
+                         "uv_slice_binary_search_u32";
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s, i32 %s)", r, helper, data, cnt, v2);
+    b->need_slice_ops = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "str.from_f64")) {
+    if (len != 3) return bfail(b, op, "str.from_f64 takes f64 and u32 precision");
+    char *tf=NULL,*vf=NULL,*tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tf,&vf,NULL) || !resolve_operand(f,it[2],&tp,&vp,NULL)) return false;
+    if (!ensure_plain_decl(b, "R:snprintf", "declare i32 @snprintf(ptr, i64, ptr, ...)")) return false;
+    char *fmt = add_cstring(b, "%.*f", 4);
+    if (!fmt) return false;
+    char *dv = vf;
+    if (strcmp(tf, "float") == 0) {
+      dv = new_val(f);
+      em(f, "  %s = fpext float %s to double", dv, vf);
+    }
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_from_f64(double %s, i32 %s, ptr %s)", r, dv, vp, fmt);
+    b->need_str_extra = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.from_u64_hex")) {
+    if (len != 2) return bfail(b, op, "str.from_u64_hex takes one u64");
+    char *t = NULL, *v = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_from_u64_hex(i64 %s)", r, v);
+    b->need_str_extra = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.from_i64")) {
+    if (len != 2) return bfail(b, op, "str.from_i64 takes one i64");
+    char *t = NULL, *v = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_from_i64(i64 %s)", r, v);
+    b->need_str_extra = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.from_u64")) {
+    if (len != 2) return bfail(b, op, "str.from_u64 takes one u64");
+    char *t = NULL, *v = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_from_u64(i64 %s)", r, v);
+    b->need_str_extra = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "slice.rotate_left_u32") || atom_eq(head, "slice.rotate_right_u32")) {
+    if (len != 3) return bfail(b, op, "slice rotate takes slice and count");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    char *data = new_val(f), *cnt = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
+    em(f, "  call void @uv_slice_%s_u32(ptr %s, i64 %s, i64 %s)",
+       atom_eq(head, "slice.rotate_left_u32") ? "rotate_left" : "rotate_right",
+       data, cnt, v2);
+    b->need_slice_ops = true;
+    return true;
+  }
+  if (atom_eq(head, "str.trim_start") || atom_eq(head, "str.trim_end") ||
+      atom_eq(head, "str.to_upper") || atom_eq(head, "str.to_lower")) {
+    if (len != 2) return bfail(b, op, "string transform takes one string");
+    char *ta = NULL, *va = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL)) return false;
+    char *pd = new_val(f), *pl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
+    char *r = new_val(f);
+    if (atom_eq(head, "str.trim_start")) {
+      em(f, "  %s = call { ptr, i64 } @uv_str_trim_start(ptr %s, i64 %s)", r, pd, pl);
+    } else if (atom_eq(head, "str.trim_end")) {
+      em(f, "  %s = call { ptr, i64 } @uv_str_trim_end(ptr %s, i64 %s)", r, pd, pl);
+    } else {
+      int upper = atom_eq(head, "str.to_upper") ? 1 : 0;
+      em(f, "  %s = call { ptr, i64 } @uv_str_case(ptr %s, i64 %s, i32 %d)",
+         r, pd, pl, upper);
+    }
+    b->need_str_extra = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.compare")) {
+    if (len != 3) return bfail(b, op, "str.compare takes two strings");
+    char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL)) return false;
+    char *ad = new_val(f), *al = new_val(f), *bd = new_val(f), *bl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ad, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", al, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", bd, vb);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", bl, vb);
+    char *r = new_val(f);
+    em(f, "  %s = call i32 @uv_str_compare(ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, ad, al, bd, bl);
+    b->need_str_extra = true;
+    *ot = "i32"; *ov = r; *oct = btype_atom("i32"); return true;
+  }
+  if (atom_eq(head, "str.rfind")) {
+    if (len != 4) return bfail(b, op, "str.rfind takes string, needle, start");
+    char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL, *tc = NULL, *vc = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL) ||
+        !resolve_operand(f, it[3], &tc, &vc, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:memcmp",
+                           "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind"))
+      return false;
+    char *sd = new_val(f), *sl = new_val(f), *nd = new_val(f), *nl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", nd, vb);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", nl, vb);
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @uv_str_rfind(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+       r, sd, sl, nd, nl, vc);
+    b->need_str_extra = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "str.byte_at")) {
+    if (len != 3) return bfail(b, op, "str.byte_at takes string and index");
+    char *ts = NULL, *vs = NULL, *ti = NULL, *vi = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &ti, &vi, NULL)) return false;
+    char *sd = new_val(f), *sl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
+    char *r = new_val(f);
+    em(f, "  %s = call i8 @uv_str_byte_at(ptr %s, i64 %s, i64 %s)", r, sd, sl, vi);
+    b->need_str_extra = true;
+    *ot = "i8"; *ov = r; *oct = btype_atom("u8"); return true;
+  }
+  if (atom_eq(head, "str.repeat")) {
+    if (len != 3) return bfail(b, op, "str.repeat takes string and count");
+    char *ta = NULL, *va = NULL, *tn = NULL, *vn = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tn, &vn, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)") ||
+        !ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)"))
+      return false;
+    char *pd = new_val(f), *pl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_repeat(ptr %s, i64 %s, i64 %s)",
+       r, pd, pl, vn);
+    b->need_str_repeat = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.trim")) {
+    if (len != 2) return bfail(b, op, "str.trim takes one string");
+    char *ta = NULL, *va = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL)) return false;
+    char *pd = new_val(f), *pl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_trim(ptr %s, i64 %s)", r, pd, pl);
+    b->need_str_trim = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.join")) {
+    if (len != 3) return bfail(b, op, "str.join takes parts and separator");
+    char *tparts = NULL, *vparts = NULL, *tsep = NULL, *vsep = NULL;
+    if (!resolve_operand(f, it[1], &tparts, &vparts, NULL) ||
+        !resolve_operand(f, it[2], &tsep, &vsep, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)") ||
+        !ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") ||
+        !ensure_plain_decl(b, "R:memcmp",
+                            "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind"))
+      return false;
+    char *pd = new_val(f), *pn = new_val(f), *sd = new_val(f), *sl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, vparts);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pn, vparts);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vsep);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vsep);
+    /* parts slice value contains pointer to string elements; each element is
+       { ptr, i64 } laid out consecutively. */
+    char *v = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_join(ptr %s, i64 %s, ptr %s, i64 %s)",
+       v, pd, pn, sd, sl);
+    b->need_str_join = true;
+    *ot = "{ ptr, i64 }"; *ov = v; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "str.replace")) {
+    if (len != 4) return bfail(b, op, "str.replace takes string, from, to");
+    char *a = NULL, *va = NULL, *b2 = NULL, *vb2 = NULL, *c = NULL, *vc = NULL;
+    if (!resolve_operand(f, it[1], &a, &va, NULL) ||
+        !resolve_operand(f, it[2], &b2, &vb2, NULL) ||
+        !resolve_operand(f, it[3], &c, &vc, NULL)) return false;
+    if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)") ||
+        !ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") ||
+        !ensure_plain_decl(b, "R:memcmp",
+                            "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind"))
+      return false;
+    char *pd = new_val(f), *pl = new_val(f), *fd = new_val(f), *fl = new_val(f),
+         *td = new_val(f), *tl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fd, vb2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, vb2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", td, vc);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", tl, vc);
+    char *v = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_str_replace(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       v, pd, pl, fd, fl, td, tl);
+    b->need_str_replace = true;
+    *ot = "{ ptr, i64 }"; *ov = v; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "vec.new_u32")) {
+    if (len != 2) return bfail(b, op, "vec.new_u32 takes capacity");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_vec_new(i64 %s)", r, v);
+    b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "vec.push_u32")) {
+    if (len != 3) return bfail(b, op, "vec.push_u32 takes handle and value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @uv_vec_push(i64 %s, i32 %s)", r, v1, v2);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.len_u32")) {
+    if (len != 2) return bfail(b, op, "vec.len_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_vec_len(i64 %s)", r, v1);
+    b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "vec.get_u32")) {
+    if (len != 4) return bfail(b, op, "vec.get_u32 takes handle, index, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i32 @uv_vec_get(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
+    b->need_vec = true; *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "vec.set_u32")) {
+    if (len != 4) return bfail(b, op, "vec.set_u32 takes handle, index, value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @uv_vec_set(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.pop_u32")) {
+    if (len != 2) return bfail(b, op, "vec.pop_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i32 @uv_vec_pop(i64 %s)", r, v1);
+    b->need_vec = true; *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "vec.clear_u32")) {
+    if (len != 2) return bfail(b, op, "vec.clear_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    em(f, "  call void @uv_vec_clear(i64 %s)", v1);
+    b->need_vec = true; return true;
+  }
+  if (atom_eq(head, "vec.reserve_u32")) {
+    if (len != 3) return bfail(b, op, "vec.reserve_u32 takes handle and capacity");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @uv_vec_reserve(i64 %s, i64 %s)", r, v1, v2);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.swap_u32")) {
+    if (len != 3) return bfail(b, op, "vec.swap_u32 takes two handles");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @uv_vec_swap(i64 %s, i64 %s)", r, v1, v2);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.capacity_u32")) {
+    if (len != 2) return bfail(b, op, "vec.capacity_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_vec_capacity(i64 %s)", r, v1);
+    b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "vec.shrink_u32")) {
+    if (len != 2) return bfail(b, op, "vec.shrink_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @uv_vec_shrink(i64 %s)", r, v1);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.to_string_u32")) {
+    if (len != 2) return bfail(b, op, "vec.to_string_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_vec_to_string(i64 %s)", r, v1);
+    b->need_vec = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "vec.free_u32")) {
+    if (len != 2) return bfail(b, op, "vec.free_u32 takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    em(f, "  call void @uv_vec_free(i64 %s)", v1);
+    b->need_vec = true; return true;
+  }
+  if (atom_eq(head, "process.run")) {
+    if (len != 2) return bfail(b, op, "process.run takes string");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call i64 @uv_process_run(ptr %s, i64 %s)", r, p, l);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "process.pid")) {
+    if (len != 1) return bfail(b, op, "process.pid takes no operands");
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_process_pid()", r);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "process.cwd")) {
+    if (len != 1) return bfail(b, op, "process.cwd takes no operands");
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_process_cwd()", r);
+    b->need_process = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "bit.popcount_u32") || atom_eq(head, "bit.clz_u32") || atom_eq(head, "bit.ctz_u32") ||
+      atom_eq(head, "bit.popcount_u64") || atom_eq(head, "bit.clz_u64") || atom_eq(head, "bit.ctz_u64")) {
+    if (len != 2) return bfail(b, op, "bit intrinsic takes one operand");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    char *r=new_val(f);
+    const char *fn = atom_eq(head, "bit.popcount_u32") ? "uv_bit_popcount32" :
+                     atom_eq(head, "bit.clz_u32") ? "uv_bit_clz32" :
+                     atom_eq(head, "bit.ctz_u32") ? "uv_bit_ctz32" :
+                     atom_eq(head, "bit.popcount_u64") ? "uv_bit_popcount64" :
+                     atom_eq(head, "bit.clz_u64") ? "uv_bit_clz64" : "uv_bit_ctz64";
+    const bool w64 = atom_eq(head, "bit.popcount_u64") || atom_eq(head, "bit.clz_u64") || atom_eq(head, "bit.ctz_u64");
+    em(f, "  %s = call %s @%s(%s %s)", r, w64 ? "i64" : "i32", fn, w64 ? "i64" : "i32", v);
+    b->need_bit_ops = true;
+    *ot = w64 ? "i64" : "i32"; *ov = r; *oct = btype_atom(w64 ? "u64" : "u32"); return true;
+  }
+  if (atom_eq(head, "json.type")) {
+    if (len != 2) return bfail(b, op, "json.type takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f),*r32=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v);
+    em(f, "  %s = call i64 @uv_json_type(ptr %s)", r, hp);
+    em(f, "  %s = trunc i64 %s to i32", r32, r);
+    b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "json.path_type") || atom_eq(head, "json.path_len")) {
+    if (len != 3) return bfail(b, op, "json path query takes handle and path");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
+    if (atom_eq(head, "json.path_type")) {
+      char *r32=new_val(f);
+      em(f, "  %s = call i64 @uv_json_path_type(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+      em(f, "  %s = trunc i64 %s to i32", r32, r);
+      b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
+    }
+    em(f, "  %s = call i64 @uv_json_path_len(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "coro.new")) {
+    if (len != 3) return bfail(b, op, "coro.new takes state and slots");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *s64=new_val(f),*hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = zext i32 %s to i64", s64, v2);
+    em(f, "  %s = call ptr @uv_coro_new(i64 %s, i64 %s)", hp, v1, s64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "coro.free")) {
+    if (len != 2) return bfail(b, op, "coro.free takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  call void @uv_coro_free(ptr %s)", hp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "coro.state") || atom_eq(head, "coro.done")) {
+    if (len != 2) return bfail(b, op, "coro query takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    if (atom_eq(head, "coro.state")) {
+      em(f, "  %s = call i64 @uv_coro_get_state(ptr %s)", r, hp);
+      b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+    }
+    em(f, "  %s = call i64 @uv_coro_get_done(ptr %s)", r, hp);
+    char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "coro.set_state") || atom_eq(head, "coro.set_done")) {
+    if (len != 3) return bfail(b, op, "coro setter takes handle and value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    if (atom_eq(head, "coro.set_state")) em(f, "  call void @uv_coro_set_state(ptr %s, i64 %s)", hp, v2);
+    else { char *z=new_val(f); em(f, "  %s = zext i1 %s to i64", z, v2); em(f, "  call void @uv_coro_set_done(ptr %s, i64 %s)", hp, z); }
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "coro.slot_get") || atom_eq(head, "coro.slot_set")) {
+    const bool setop = atom_eq(head, "coro.slot_set");
+    if (len != (setop ? 4u : 3u)) return bfail(b, op, "invalid coro slot op");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (setop && !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*i64v=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = zext i32 %s to i64", i64v, v2);
+    if (setop) {
+      em(f, "  %s = call i64 @uv_coro_slot_set(ptr %s, i64 %s, i64 %s)", r, hp, i64v, v3);
+      char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
+      b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    em(f, "  %s = call i64 @uv_coro_slot_get(ptr %s, i64 %s)", r, hp, i64v);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.timer_new")) {
+    if (len != 3) return bfail(b, op, "async.timer_new takes delay and interval");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = call ptr @uv_timer_new(i64 %s, i64 %s)", rh, v1, v2);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.timer_read")) {
+    if (len != 2) return bfail(b, op, "async.timer_read takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @uv_timer_read(ptr %s)", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.timer_close")) {
+    if (len != 2) return bfail(b, op, "async.timer_close takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  call void @uv_timer_close(ptr %s)", hp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "async.new")) {
+    if (len != 1) return bfail(b, op, "async.new takes no args");
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = call ptr @uv_async_new()", hp);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.add")) {
+    if (len != 4) return bfail(b, op, "async.add takes loop, handle, events");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *lp=new_val(f),*hp=new_val(f),*e64=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v2);
+    em(f, "  %s = zext i32 %s to i64", e64, v3);
+    em(f, "  %s = call i64 @uv_async_add(ptr %s, ptr %s, i64 %s)", r, lp, hp, e64);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "async.remove")) {
+    if (len != 3) return bfail(b, op, "async.remove takes loop and handle");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *lp=new_val(f),*hp=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v2);
+    em(f, "  %s = call i64 @uv_async_remove(ptr %s, ptr %s)", r, lp, hp);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "async.wait") || atom_eq(head, "async.ready_handle") || atom_eq(head, "async.ready_events")) {
+    if (len != 3) return bfail(b, op, "async op takes loop and i64");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *lp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
+    if (atom_eq(head, "async.wait")) em(f, "  %s = call i64 @uv_async_wait(ptr %s, i64 %s)", r, lp, v2);
+    else em(f, "  %s = call i64 @uv_async_ready_%s(ptr %s, i64 %s)", r, atom_eq(head, "async.ready_handle") ? "handle" : "events", lp, v2);
+    if (atom_eq(head, "async.ready_events")) {
+      char *r32=new_val(f); em(f, "  %s = trunc i64 %s to i32", r32, r);
+      b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
+    }
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.close")) {
+    if (len != 2) return bfail(b, op, "async.close takes loop");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *lp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
+    em(f, "  call void @uv_async_close(ptr %s)", lp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "file.walk_or")) {
+    if (len != 5) return bfail(b, op, "file.walk_or takes root, depth, entries, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*d64=new_val(f),*e64=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = zext i32 %s to i64", d64, v2);
+    em(f, "  %s = zext i32 %s to i64", e64, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
+    em(f, "  %s = call { ptr, i64 } @uv_file_walk_string(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, d64, e64, fp, fl);
+    b->need_json = true; b->need_fs = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "file.kind") || atom_eq(head, "file.mtime") || atom_eq(head, "file.mode")) {
+    if (len != 2) return bfail(b, op, "file metadata op takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    const char *fn = atom_eq(head, "file.kind") ? "uv_fs_kind" : atom_eq(head, "file.mtime") ? "uv_fs_mtime" : "uv_fs_mode";
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.list_dir_or") || atom_eq(head, "file.realpath_or")) {
+    if (len != 3) return bfail(b, op, "file path query takes path and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s)", r,
+       atom_eq(head, "file.list_dir_or") ? "uv_file_list_dir_string" : "uv_file_realpath_string", pp, pl, fp, fl);
+    b->need_json = true; b->need_fs = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "net.udp_bind")) {
+    if (len != 3) return bfail(b, op, "net.udp_bind takes host and port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    em(f, "  %s = call ptr @uv_net_udp_bind(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.udp_send_last")) {
+    if (len != 4) return bfail(b, op, "net.udp_send_last takes handle, data, timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    em(f, "  %s = call i64 @uv_net_udp_send_last(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.udp_recvfrom_or")) {
+    if (len != 5) return bfail(b, op, "net.udp_recvfrom_or takes handle, max_len, timeout, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
+    em(f, "  %s = call { ptr, i64 } @uv_net_udp_recvfrom_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "net.udp_connect")) {
+    if (len != 3) return bfail(b, op, "net.udp_connect takes host and port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    em(f, "  %s = call ptr @uv_net_udp_connect(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.resolve_or")) {
+    if (len != 3) return bfail(b, op, "net.resolve_or takes host and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @uv_net_resolve_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, hl, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "tls.listen")) {
+    if (len != 6) return bfail(b, op, "tls.listen takes host, port, backlog, cert, key");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL,*t5=NULL,*v5=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL) ||
+        !resolve_operand(f,it[5],&t5,&v5,NULL)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*b64=new_val(f),*cp=new_val(f),*cl=new_val(f),*kp=new_val(f),*kl=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    em(f, "  %s = zext i32 %s to i64", b64, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v5);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v5);
+    em(f, "  %s = call ptr @uv_tls_listen(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", rh, hp, hl, p64, b64, cp, cl, kp, kl);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.accept")) {
+    if (len != 3) return bfail(b, op, "tls.accept takes listener and timeout");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *hp=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call ptr @uv_tls_accept(ptr %s, i64 %s)", rh, hp, v2);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "time.iso8601_utc_or")) {
+    if (len != 3) return bfail(b, op, "time.iso8601_utc_or takes unix seconds and fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @uv_time_iso8601_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "tls.connect")) {
+    if (len != 6) return bfail(b, op, "tls.connect takes host, port, timeout, ca_file, verify");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL,*t5=NULL,*v5=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL) ||
+        !resolve_operand(f,it[5],&t5,&v5,NULL)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*cp=new_val(f),*cl=new_val(f),*v64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v4);
+    em(f, "  %s = zext i1 %s to i64", v64, v5);
+    em(f, "  %s = call ptr @uv_tls_connect(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64, v3, cp, cl, v64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.send")) {
+    if (len != 4) return bfail(b, op, "tls.send takes handle, data, timeout");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *hp=new_val(f),*dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    em(f, "  %s = call i64 @uv_tls_send(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.recv_or")) {
+    if (len != 5) return bfail(b, op, "tls.recv_or takes handle, max_len, timeout, fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    char *hp=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
+    em(f, "  %s = call { ptr, i64 } @uv_tls_recv_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "tls.close")) {
+    if (len != 2) return bfail(b, op, "tls.close takes handle");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  call void @uv_tls_close(ptr %s)", hp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "math.sin") || atom_eq(head, "math.cos") || atom_eq(head, "math.tan") ||
+      atom_eq(head, "math.exp") || atom_eq(head, "math.log") || atom_eq(head, "math.log10")) {
+    if (len != 2) return bfail(b, op, "math op takes f64");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    const char *fn = atom_eq(head,"math.sin") ? "sin" : atom_eq(head,"math.cos") ? "cos" :
+                     atom_eq(head,"math.tan") ? "tan" : atom_eq(head,"math.exp") ? "exp" :
+                     atom_eq(head,"math.log") ? "log" : "log10";
+    char decl[64];
+    snprintf(decl, sizeof(decl), "declare double @%s(double)", fn);
+    if (!ensure_plain_decl(b, fn, decl)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call double @%s(double %s)", r, fn, v1);
+    *ot="double"; *ov=r; *oct=btype_atom("f64"); return true;
+  }
+  if (atom_eq(head, "math.atan2") || atom_eq(head, "math.pow")) {
+    if (len != 3) return bfail(b, op, "math binary op takes two f64");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    const char *fn = atom_eq(head,"math.atan2") ? "atan2" : "pow";
+    char decl[64];
+    if (atom_eq(head,"math.atan2")) snprintf(decl, sizeof(decl), "declare double @atan2(double, double)");
+    else snprintf(decl, sizeof(decl), "declare double @pow(double, double)");
+    if (!ensure_plain_decl(b, fn, decl)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call double @%s(double %s, double %s)", r, fn, v1, v2);
+    *ot="double"; *ov=r; *oct=btype_atom("f64"); return true;
+  }
+  if (atom_eq(head, "net.tcp_connect") || atom_eq(head, "net.tcp_listen")) {
+    const bool listen = atom_eq(head, "net.tcp_listen");
+    if (len != 4) return bfail(b, op, "net endpoint op takes 3 args");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*a64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    if (listen) em(f, "  %s = zext i32 %s to i64", a64, v3);
+    else em(f, "  %s = add i64 %s, 0", a64, v3);
+    em(f, "  %s = call ptr @%s(ptr %s, i64 %s, i64 %s, i64 %s)", rh, listen ? "uv_net_tcp_listen" : "uv_net_tcp_connect", hp, hl, p64, a64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.tcp_accept")) {
+    if (len != 3) return bfail(b, op, "net.tcp_accept takes handle and timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call ptr @uv_net_tcp_accept(ptr %s, i64 %s)", rh, hp, v2);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.local_port")) {
+    if (len != 2) return bfail(b, op, "net.local_port takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @uv_net_local_port(ptr %s)", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.send")) {
+    if (len != 4) return bfail(b, op, "net.send takes handle, data, timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    em(f, "  %s = call i64 @uv_net_send(ptr %s, ptr %s, i64 %s, i64 %s)", r, hp, dp, dl, v3);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.recv_or")) {
+    if (len != 5) return bfail(b, op, "net.recv_or takes handle, max_len, timeout, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
+    em(f, "  %s = call { ptr, i64 } @uv_net_recv_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "net.wait_read") || atom_eq(head, "net.wait_write")) {
+    if (len != 3) return bfail(b, op, "net.wait takes handle and timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @uv_net_wait(ptr %s, i64 %s, i64 %s)", r, hp, v2, atom_eq(head, "net.wait_write") ? "1" : "0");
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "net.close")) {
+    if (len != 2) return bfail(b, op, "net.close takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  call void @uv_net_close(ptr %s)", hp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "backend.name")) {
+    if (len != 2) return bfail(b, op, "backend.name takes provider");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v);
+    em(f, "  %s = call { ptr, i64 } @uv_backend_name_string(ptr %s, i64 %s)", r, pp, pl);
+    b->need_json = true; b->need_backend = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "backend.is")) {
+    if (len != 3) return bfail(b, op, "backend.is takes provider and name");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*np=new_val(f),*nl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", np, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", nl, v2);
+    em(f, "  %s = call i64 @uv_backend_is(ptr %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, np, nl);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "crypto.pbkdf2_sha256_hex_or")) {
+    if (len != 6) return bfail(b, op, "crypto.pbkdf2_sha256_hex_or takes password, salt, iterations, out_len, fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*pw=NULL,*t2=NULL,*st=NULL,*t3=NULL,*iv=NULL,*t4=NULL,*olen=NULL,*t5=NULL,*fb=NULL;
+    if (!resolve_operand(f,it[1],&t1,&pw,NULL) || !resolve_operand(f,it[2],&t2,&st,NULL) ||
+        !resolve_operand(f,it[3],&t3,&iv,NULL) || !resolve_operand(f,it[4],&t4,&olen,NULL) ||
+        !resolve_operand(f,it[5],&t5,&fb,NULL)) return false;
+    char *pwp=new_val(f),*pwl=new_val(f),*stp=new_val(f),*stl=new_val(f),*fbp=new_val(f),*fbl=new_val(f);
+    char *it64=new_val(f),*o64=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pwp, pw);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pwl, pw);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", stp, st);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", stl, st);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fbp, fb);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fbl, fb);
+    em(f, "  %s = zext i32 %s to i64", it64, iv);
+    em(f, "  %s = zext i32 %s to i64", o64, olen);
+    em(f, "  %s = call { ptr, i64 } @uv_crypto_pbkdf2_string(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+       r, pwp, pwl, stp, stl, it64, o64, fbp, fbl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.aes_gcm_encrypt_or") || atom_eq(head, "crypto.aes_gcm_decrypt_or")) {
+    if (len != 6) return bfail(b, op, "crypto aead op takes key, nonce, data, aad, fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *pp[5]; char *ll[5];
+    for (size_t i = 0; i < 5; ++i) {
+      char *tm=NULL,*vv=NULL;
+      if (!resolve_operand(f,it[i+1],&tm,&vv,NULL)) return false;
+      pp[i] = new_val(f); ll[i] = new_val(f);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp[i], vv);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ll[i], vv);
+    }
+    char *r=new_val(f);
+    const char *fn = atom_eq(head, "crypto.aes_gcm_encrypt_or") ? "uv_crypto_aes_gcm_encrypt_string" : "uv_crypto_aes_gcm_decrypt_string";
+    em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, fn, pp[0], ll[0], pp[1], ll[1], pp[2], ll[2], pp[3], ll[3], pp[4], ll[4]);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.sha512_hex_or") || atom_eq(head, "crypto.sha384_hex_or")) {
+    if (len != 3) return bfail(b, op, "crypto digest op takes data and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s)", r,
+       atom_eq(head, "crypto.sha512_hex_or") ? "uv_crypto_sha512_string" : "uv_crypto_sha384_string", dp, dl, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.hmac_sha512_hex_or")) {
+    if (len != 4) return bfail(b, op, "crypto hmac op takes key, message, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *kp=new_val(f),*kl=new_val(f),*mp=new_val(f),*ml=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", mp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
+    em(f, "  %s = call { ptr, i64 } @uv_crypto_hmac512_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.sha256_hex_or")) {
+    if (len != 3) return bfail(b, op, "crypto.sha256_hex_or takes data and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @uv_crypto_sha256_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, dp, dl, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.hmac_sha256_hex_or")) {
+    if (len != 4) return bfail(b, op, "crypto.hmac_sha256_hex_or takes key, message, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *kp=new_val(f),*kl=new_val(f),*mp=new_val(f),*ml=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", mp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
+    em(f, "  %s = call { ptr, i64 } @uv_crypto_hmac_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.random_bytes_or")) {
+    if (len != 3) return bfail(b, op, "crypto.random_bytes_or takes length and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @uv_crypto_random_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "regex.compile")) {
+    if (len != 2) return bfail(b, op, "regex.compile takes string");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*h=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call ptr @uv_regex_compile(ptr %s, i64 %s)", h, p, l);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, h);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "regex.match")) {
+    if (len != 3) return bfail(b, op, "regex.match takes handle and string");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
+    em(f, "  %s = call i64 @uv_regex_match(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "regex.free")) {
+    if (len != 2) return bfail(b, op, "regex.free takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *p=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", p, v);
+    em(f, "  call void @uv_regex_free(ptr %s)", p);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "zlib.compress_or") || atom_eq(head, "zlib.decompress_or")) {
+    if (len != 4) return bfail(b, op, "zlib op takes data, param, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*fp=new_val(f),*fl=new_val(f),*hres=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
+    if (atom_eq(head, "zlib.compress_or")) {
+      em(f, "  %s = call { ptr, i64 } @uv_zlib_compress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+    } else {
+      em(f, "  %s = call { ptr, i64 } @uv_zlib_decompress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+    }
+    b->need_json = true; b->need_zlib = true;
+    *ot="{ ptr, i64 }"; *ov=hres; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "json.is_valid")) {
+    if (len != 2) return bfail(b, op, "json.is_valid takes string");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call i64 @uv_json_is_valid(ptr %s, i64 %s)", r, p, l);
+    char *b1=new_val(f);
+    em(f, "  %s = icmp ne i64 %s, 0", b1, r);
+    b->need_json = true; *ot="i1"; *ov=b1; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "json.parse")) {
+    if (len != 2) return bfail(b, op, "json.parse takes string");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*h=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call ptr @uv_json_parse(ptr %s, i64 %s)", h, p, l);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, h);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "json.free")) {
+    if (len != 2) return bfail(b, op, "json.free takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *p=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", p, v);
+    em(f, "  call void @uv_json_free(ptr %s)", p);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "json.path_u64") || atom_eq(head, "json.path_i64") ||
+      atom_eq(head, "json.path_f64") || atom_eq(head, "json.path_bool") ||
+      atom_eq(head, "json.path_string")) {
+    if (len != 4) return bfail(b, op, "json path query takes handle, path, fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
+    if (atom_eq(head, "json.path_u64") || atom_eq(head, "json.path_i64") || atom_eq(head, "json.path_bool")) {
+      char *fbarg = v3;
+      if (atom_eq(head, "json.path_bool")) {
+        fbarg = new_val(f);
+        em(f, "  %s = zext i1 %s to i64", fbarg, v3);
+      }
+      em(f, "  %s = call i64 @uv_json_path_%s(ptr %s, ptr %s, i64 %s, i64 %s)", r,
+         atom_eq(head, "json.path_u64") ? "u64" : atom_eq(head, "json.path_i64") ? "i64" : "bool", hp, pp, pl, fbarg);
+    } else if (atom_eq(head, "json.path_f64")) {
+      em(f, "  %s = call double @uv_json_path_f64(ptr %s, ptr %s, i64 %s, double %s)", r, hp, pp, pl, v3);
+    } else {
+      char *fp=new_val(f),*fl=new_val(f),*hres=new_val(f);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
+      em(f, "  %s = call { ptr, i64 } @uv_json_path_string(ptr %s, ptr %s, i64 %s, ptr %s, i64 %s)", hres, hp, pp, pl, fp, fl);
+      b->need_json = true; *ot="{ ptr, i64 }"; *ov=hres; *oct=btype_atom("string"); return true;
+    }
+    b->need_json = true;
+    if (atom_eq(head, "json.path_u64")) { *ot="i64"; *ov=r; *oct=btype_atom("u64"); }
+    else if (atom_eq(head, "json.path_i64")) { *ot="i64"; *ov=r; *oct=btype_atom("i64"); }
+    else if (atom_eq(head, "json.path_f64")) { *ot="double"; *ov=r; *oct=btype_atom("f64"); }
+    else { char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r); *ot="i1"; *ov=c; *oct=btype_atom("bool"); }
+    return true;
+  }
+  if (atom_eq(head, "time.unix_s")) {
+    if (len != 1) return bfail(b, op, "time.unix_s takes no operands");
+    if (!ensure_time_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_time_unix_s()", r);
+    b->need_time = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "time.monotonic_ns")) {
+    if (len != 1) return bfail(b, op, "time.monotonic_ns takes no operands");
+    if (!ensure_time_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_time_monotonic_ns()", r);
+    b->need_time = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "time.sleep_ms")) {
+    if (len != 2) return bfail(b, op, "time.sleep_ms takes u64");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_time_decls(b)) return false;
+    em(f, "  call void @uv_time_sleep_ms(i64 %s)", v);
+    b->need_time = true; return true;
+  }
+  if (atom_eq(head, "args.count")) {
+    if (len != 1) return bfail(b, op, "args.count takes no operands");
+    if (!ensure_args_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @uv_args_count()", r);
+    b->need_args_env = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "args.get")) {
+    if (len != 2) return bfail(b, op, "args.get takes u64 index");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @uv_args_get(i64 %s)", r, v);
+    b->need_args_env = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "env.get")) {
+    if (len != 2) return bfail(b, op, "env.get takes string name");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call { ptr, i64 } @uv_env_get(ptr %s, i64 %s)", r, p, l);
+    b->need_args_env = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "env.has")) {
+    if (len != 2) return bfail(b, op, "env.has takes string name");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call i1 @uv_env_has(ptr %s, i64 %s)", r, p, l);
+    b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "env.unset")) {
+    if (len != 2) return bfail(b, op, "env.unset takes string name");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call i1 @uv_env_unset(ptr %s, i64 %s)", r, p, l);
+    b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "env.set")) {
+    if (len != 3) return bfail(b, op, "env.set takes name and value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *p1=new_val(f),*l1=new_val(f),*p2=new_val(f),*l2=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p2, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
+    em(f, "  %s = call i1 @uv_env_set(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
+    b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.open")) {
+    if (len != 3) return bfail(b, op, "file.open takes path and mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *p1=new_val(f),*l1=new_val(f),*p2=new_val(f),*l2=new_val(f),*r=new_val(f);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",p1,v1);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",l1,v1);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",p2,v2);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",l2,v2);
+    em(f,"  %s = call i64 @uv_file_open(ptr %s, i64 %s, ptr %s, i64 %s)",r,p1,l1,p2,l2);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.read")) {
+    if (len != 3) return bfail(b, op, "file.read takes fd and count");
+    char *tf=NULL,*vf=NULL,*tn=NULL,*vn=NULL;
+    if (!resolve_operand(f,it[1],&tf,&vf,NULL) || !resolve_operand(f,it[2],&tn,&vn,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f,"  %s = call { ptr, i64 } @uv_file_read(i64 %s, i64 %s)",r,vf,vn);
+    b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "file.write")) {
+    if (len != 3) return bfail(b, op, "file.write takes fd and data");
+    char *tf=NULL,*vf=NULL,*td=NULL,*vd=NULL;
+    if (!resolve_operand(f,it[1],&tf,&vf,NULL) || !resolve_operand(f,it[2],&td,&vd,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",dp,vd);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",dl,vd);
+    em(f,"  %s = call i64 @uv_file_write(i64 %s, ptr %s, i64 %s)",r,vf,dp,dl);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.flush") || atom_eq(head, "file.close")) {
+    if (len != 2) return bfail(b, op, "file flush/close takes fd");
+    char *tf=NULL,*vf=NULL;
+    if (!resolve_operand(f,it[1],&tf,&vf,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f,"  %s = call i64 @uv_file_%s(i64 %s)",r,atom_eq(head,"file.flush")?"flush":"close",vf);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.seek")) {
+    if (len != 4) return bfail(b, op, "file.seek takes fd, offset, whence");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f,"  %s = call i64 @uv_file_seek(i64 %s, i64 %s, i32 %s)",r,v1,v2,v3);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.read_all")) {
+    if (len != 2) return bfail(b, op, "file.read_all takes path");
+    char *tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tp,&vp,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*mode=add_cstring(b,"rb",2),*r=new_val(f);
+    if (!mode) return false;
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",pp,vp);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,vp);
+    em(f,"  %s = call { ptr, i64 } @uv_file_read_all(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
+    b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "file.write_all") || atom_eq(head, "file.append_all")) {
+    if (len != 3) return bfail(b, op, "file write_all takes path and data");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    const char *mtext = atom_eq(head,"file.write_all") ? "wb" : "ab";
+    char *mode=add_cstring(b,mtext,2);
+    if (!mode) return false;
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",pp,v1);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,v1);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",dp,v2);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",dl,v2);
+    em(f,"  %s = call i1 @uv_file_write_all(ptr %s, i64 %s, ptr %s, i64 2, ptr %s, i64 %s)",r,pp,pl,mode,dp,dl);
+    b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.last_error")) {
+    if (len != 1) return bfail(b, op, "file.last_error takes no operands");
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @uv_file_last_error()", r);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.mkdir") || atom_eq(head, "file.rmdir")) {
+    if (len != 2) return bfail(b, op, "file mkdir/rmdir takes path");
+    char *tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tp,&vp,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
+    em(f, "  %s = call i1 @uv_file_%s(ptr %s, i64 %s)", r,
+       atom_eq(head, "file.mkdir") ? "mkdir" : "rmdir", pp, pl);
+    b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.remove")) {
+    if (len != 2) return bfail(b, op, "file.remove takes path");
+    char *tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tp,&vp,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
+    em(f, "  %s = call i1 @uv_file_remove(ptr %s, i64 %s)", r, pp, pl);
+    b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.rename")) {
+    if (len != 3) return bfail(b, op, "file.rename takes old and new path");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *p1=new_val(f),*l1=new_val(f),*p2=new_val(f),*l2=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p2, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
+    em(f, "  %s = call i1 @uv_file_rename(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
+    b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.size")) {
+    if (len != 2) return bfail(b, op, "file.size takes path");
+    char *tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tp,&vp,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*mode=add_cstring(b,"rb",2),*r=new_val(f);
+    if (!mode) return false;
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
+    em(f, "  %s = call i64 @uv_file_size(ptr %s, i64 %s, ptr %s, i64 2)", r, pp, pl, mode);
+    b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "file.exists")) {
+    if (len != 2) return bfail(b, op, "file.exists takes path");
+    char *tp=NULL,*vp=NULL;
+    if (!resolve_operand(f,it[1],&tp,&vp,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*mode=add_cstring(b,"rb",2),*r=new_val(f);
+    if (!mode) return false;
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 0",pp,vp);
+    em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,vp);
+    em(f,"  %s = call i1 @uv_file_exists(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
+    b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "stdin.read")) {
+    if (len != 2) return bfail(b, op, "stdin.read takes count");
+    char *tn=NULL,*vn=NULL;
+    if (!resolve_operand(f,it[1],&tn,&vn,NULL)) return false;
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f,"  %s = call { ptr, i64 } @uv_stdin_read(i64 %s)",r,vn);
+    b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "stdin.read_line") || atom_eq(head, "stdin.read_all")) {
+    if (len != 1) return bfail(b, op, "stdin read takes no operands");
+    if (!ensure_file_decls(b)) return false;
+    char *r=new_val(f);
+    em(f,"  %s = call { ptr, i64 } @uv_%s()",r,atom_eq(head,"stdin.read_line")?"stdin_read_line":"stdin_read_all");
+    b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "print")) {
+    if (len != 2) return bfail(b, op, "print takes one operand");
+    if (it[1]->kind == UV_SEXPR_STRING) {
+      char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
+      char *fmt = add_cstring(b, "%s", 2);
+      if (!cn || !fmt ||
+          !ensure_plain_decl(b, "R:printf", "declare i32 @printf(ptr, ...)"))
+        return false;
+      char *v = new_val(f);
+      em(f, "  %s = call i32 (ptr, ...) @printf(ptr %s, ptr %s)", v, fmt, cn);
+      return true;
+    }
+    char *oty = NULL, *oval = NULL;
+    const uv_sexpr *opty = NULL;
+    if (!resolve_operand(f, it[1], &oty, &oval, &opty)) return false;
+    if (!ensure_plain_decl(b, "R:printf", "declare i32 @printf(ptr, ...)"))
+      return false;
+    bool is_string = opty ? atom_eq(opty, "string") : false;
+    if (is_string) {
+      char *dp = new_val(f), *dl = new_val(f), *dl32 = new_val(f);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, oval);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, oval);
+      em(f, "  %s = trunc i64 %s to i32", dl32, dl);
+      char *fmt = add_cstring(b, "%.*s", 4);
+      if (!fmt) return false;
+      char *cv = new_val(f);
+      em(f, "  %s = call i32 (ptr, ...) @printf(ptr %s, i32 %s, ptr %s)", cv, fmt, dl32, dp);
+      return true;
+    }
+    bool is_bool = opty ? atom_eq(opty, "bool") : (strcmp(oty, "i1") == 0);
+    if (is_bool) {
+      char *ts = add_cstring(b, "true", 4);
+      char *fs = add_cstring(b, "false", 5);
+      char *fmt = add_cstring(b, "%s", 2);
+      if (!ts || !fs || !fmt) return false;
+      char *sel = new_val(f);
+      char *iv = new_val(f);
+      em(f, "  %s = select i1 %s, ptr %s, ptr %s", sel, oval, ts, fs);
+      em(f, "  %s = call i32 (ptr, ...) @printf(ptr %s, ptr %s)", iv, fmt, sel);
+      return true;
+    }
+    if (strcmp(oty, "float") == 0 || strcmp(oty, "double") == 0) {
+      char *dv = oval;
+      if (strcmp(oty, "float") == 0) {
+        dv = new_val(f);
+        em(f, "  %s = fpext float %s to double", dv, oval);
+      }
+      char *fmt = add_cstring(b, "%g", 2);
+      if (!fmt) return false;
+      char *iv = new_val(f);
+      em(f, "  %s = call i32 (ptr, ...) @printf(ptr %s, double %s)", iv, fmt, dv);
+      return true;
+    }
+    unsigned bits = 0; bool sgn = true;
+    if (opty && int_bits(opty, &bits, &sgn)) { } else {
+      sgn = true; bits = 32;
+      if (strncmp(oty, "i", 1) == 0) bits = (unsigned)strtoul(oty + 1, NULL, 10);
+    }
+    char *iv = oval;
+    if (bits < 64) {
+      iv = new_val(f);
+      em(f, "  %s = %s %s %s to i64", iv, sgn ? "sext" : "zext", oty, oval);
+    }
+    char *fmt = add_cstring(b, sgn ? "%lld" : "%llu", sgn ? 4 : 4);
+    if (!fmt) return false;
+    char *cv = new_val(f);
+    em(f, "  %s = call i32 (ptr, ...) @printf(ptr %s, i64 %s)", cv, fmt, iv);
+    return true;
+  }
+  if (atom_eq(head, "eprint")) {
+    if (len != 2) return bfail(b, op, "eprint takes one operand");
+    if (it[1]->kind == UV_SEXPR_STRING) {
+      char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
+      char *fmt = add_cstring(b, "%s", 2);
+      if (!cn || !fmt ||
+          !ensure_plain_decl(b, "R:dprintf", "declare i32 @dprintf(i32, ptr, ...)"))
+        return false;
+      char *v = new_val(f);
+      em(f, "  %s = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr %s, ptr %s)", v, fmt, cn);
+      return true;
+    }
+    char *oty = NULL, *oval = NULL;
+    const uv_sexpr *opty = NULL;
+    if (!resolve_operand(f, it[1], &oty, &oval, &opty)) return false;
+    if (!ensure_plain_decl(b, "R:dprintf", "declare i32 @dprintf(i32, ptr, ...)"))
+      return false;
+    bool is_string = opty ? atom_eq(opty, "string") : false;
+    if (is_string) {
+      char *dp = new_val(f), *dl = new_val(f), *dl32 = new_val(f);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, oval);
+      em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, oval);
+      em(f, "  %s = trunc i64 %s to i32", dl32, dl);
+      char *fmt = add_cstring(b, "%.*s", 4);
+      if (!fmt) return false;
+      char *cv = new_val(f);
+      em(f, "  %s = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr %s, i32 %s, ptr %s)", cv, fmt, dl32, dp);
+      return true;
+    }
+    bool is_bool = opty ? atom_eq(opty, "bool") : (strcmp(oty, "i1") == 0);
+    if (is_bool) {
+      char *ts = add_cstring(b, "true", 4);
+      char *fs = add_cstring(b, "false", 5);
+      char *fmt = add_cstring(b, "%s", 2);
+      if (!ts || !fs || !fmt) return false;
+      char *sel = new_val(f);
+      char *iv = new_val(f);
+      em(f, "  %s = select i1 %s, ptr %s, ptr %s", sel, oval, ts, fs);
+      em(f, "  %s = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr %s, ptr %s)", iv, fmt, sel);
+      return true;
+    }
+    if (strcmp(oty, "float") == 0 || strcmp(oty, "double") == 0) {
+      char *dv = oval;
+      if (strcmp(oty, "float") == 0) {
+        dv = new_val(f);
+        em(f, "  %s = fpext float %s to double", dv, oval);
+      }
+      char *fmt = add_cstring(b, "%g", 2);
+      if (!fmt) return false;
+      char *iv = new_val(f);
+      em(f, "  %s = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr %s, double %s)", iv, fmt, dv);
+      return true;
+    }
+    unsigned bits = 0; bool sgn = true;
+    if (opty && int_bits(opty, &bits, &sgn)) { } else {
+      sgn = true; bits = 32;
+      if (strncmp(oty, "i", 1) == 0) bits = (unsigned)strtoul(oty + 1, NULL, 10);
+    }
+    char *iv = oval;
+    if (bits < 64) {
+      iv = new_val(f);
+      em(f, "  %s = %s %s %s to i64", iv, sgn ? "sext" : "zext", oty, oval);
+    }
+    char *fmt = add_cstring(b, sgn ? "%lld" : "%llu", sgn ? 4 : 4);
+    if (!fmt) return false;
+    char *cv = new_val(f);
+    em(f, "  %s = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr %s, i64 %s)", cv, fmt, iv);
+    return true;
+  }
+  if (atom_eq(head, "call.extern")) {
+    if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
+      return bfail(b, op, "invalid call.extern");
+    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    if (!bnd) return false;
+    const uv_ffi_function *fn = uv_ffi_find_function(bnd, it[2]->as.atom.data,
+                                                     it[2]->as.atom.len);
+    if (!fn) return bfail(b, it[2], "unknown FFI function");
+    if (len - 3u != fn->param_count) return bfail(b, op, "FFI call argument count");
+    uv_buf pts, args;
+    uv_buf_init(&pts); uv_buf_init(&args);
+    for (size_t i = 0; i < fn->param_count; ++i) {
+      char *pt = ffi_ll(b, &fn->params[i]);
+      if (!pt) { uv_buf_free(&pts); uv_buf_free(&args); return false; }
+      char *vty = NULL, *val = NULL;
+      if (!resolve_operand(f, it[3 + i], &vty, &val, NULL)) {
+        uv_buf_free(&pts); uv_buf_free(&args); return false;
+      }
+      if (!b_append(b, &pts, "%s%s", i ? ", " : "", pt) ||
+          !b_append(b, &args, "%s%s %s", i ? ", " : "", pt, val)) {
+        uv_buf_free(&pts); uv_buf_free(&args); return false;
+      }
+    }
+    const char *sym = fn->symbol_len ? fn->symbol : fn->name;
+    size_t syml = fn->symbol_len ? fn->symbol_len : fn->name_len;
+    if (fn->ret.kind == UV_FFI_VOID) {
+      if (!add_func_decl(b, sym, syml, "void", &pts)) {
+        uv_buf_free(&pts); uv_buf_free(&args); return false;
+      }
+      em(f, "  call void @\"%.*s\"(%.*s)", (int)syml, sym,
+         (int)args.len, args.data ? (char *)args.data : "");
+      uv_buf_free(&pts); uv_buf_free(&args);
+      return true;
+    }
+    char *rt = ffi_ll(b, &fn->ret);
+    if (!rt || !add_func_decl(b, sym, syml, rt, &pts)) {
+      uv_buf_free(&pts); uv_buf_free(&args); return false;
+    }
+    char *v = new_val(f);
+    em(f, "  %s = call %s @\"%.*s\"(%.*s)", v, rt, (int)syml, sym,
+       (int)args.len, args.data ? (char *)args.data : "");
+    uv_buf_free(&pts); uv_buf_free(&args);
+    *ot = rt; *ov = v;
+    if (fn->ret.kind == UV_FFI_AGGREGATE && fn->ret.desc) {
+      *ofdesc = fn->ret.desc; *ofbind = bnd;
+    }
+    return true;
+  }
+  if (atom_eq(head, "call.fnptr")) {
+    if (len < 2) return bfail(b, op, "invalid call.fnptr");
+    size_t fi = 0;
+    if (!temp_index(it[1], &fi) || f->temp_ffi_fn[fi] == NULL)
+      return bfail(b, it[1], "call.fnptr requires a library function temporary");
+    const uv_ffi_function *fn = f->temp_ffi_fn[fi];
+    const uv_ffi_binding *bnd = f->temp_ffi_bind[fi];
+    char *vty = NULL, *fnval = NULL;
+    if (!resolve_operand(f, it[1], &vty, &fnval, NULL)) return false;
+    if (len - 2u != fn->param_count) return bfail(b, op, "fnptr argument count");
+    uv_buf args; uv_buf_init(&args);
+    for (size_t i = 0; i < fn->param_count; ++i) {
+      char *pt = ffi_ll(b, &fn->params[i]);
+      if (!pt) { uv_buf_free(&args); return false; }
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[2 + i], &aty, &av, NULL)) { uv_buf_free(&args); return false; }
+      if (!b_append(b, &args, "%s%s %s", i ? ", " : "", pt, av)) {
+        uv_buf_free(&args); return false;
+      }
+    }
+    if (fn->ret.kind == UV_FFI_VOID) {
+      em(f, "  call void %s(%.*s)", fnval, (int)args.len,
+         args.data ? (char *)args.data : "");
+      uv_buf_free(&args);
+      return true;
+    }
+    char *rt = ffi_ll(b, &fn->ret);
+    if (!rt) { uv_buf_free(&args); return false; }
+    char *v = new_val(f);
+    em(f, "  %s = call %s %s(%.*s)", v, rt, fnval, (int)args.len,
+       args.data ? (char *)args.data : "");
+    uv_buf_free(&args);
+    *ot = rt; *ov = v;
+    if (fn->ret.kind == UV_FFI_AGGREGATE && fn->ret.desc) {
+      *ofdesc = fn->ret.desc; *ofbind = bnd;
+    }
+    return true;
+  }
+  if (atom_eq(head, "lib.open")) {
+    if (len != 3) return bfail(b, op, "invalid lib.open");
+    const char *sname = NULL;
+    if (!cstr_operand(f, it[2], &sname) || !ensure_rt_decl(b, "dlopen")) return false;
+    char *v = new_val(f);
+    em(f, "  %s = call ptr @dlopen(ptr %s, i32 2)", v, sname);
+    *ot = "ptr"; *ov = v; return true;
+  }
+  if (atom_eq(head, "lib.symbol")) {
+    if (len != 5 || !is_atom(it[3]) || !is_atom(it[4]))
+      return bfail(b, op, "invalid lib.symbol");
+    char *lty = NULL, *lval = NULL;
+    if (!resolve_operand(f, it[2], &lty, &lval, NULL)) return false;
+    const uv_ffi_binding *bnd = lookup_bind(f, it[3]);
+    if (!bnd) return false;
+    const uv_ffi_function *fn = uv_ffi_find_function(bnd, it[4]->as.atom.data,
+                                                     it[4]->as.atom.len);
+    if (!fn) return bfail(b, it[4], "unknown FFI function");
+    const char *sym = fn->symbol_len ? fn->symbol : fn->name;
+    size_t syml = fn->symbol_len ? fn->symbol_len : fn->name_len;
+    char *sn = add_cstring(b, sym, syml);
+    if (!sn || !ensure_rt_decl(b, "dlsym")) return false;
+    char *v = new_val(f);
+    em(f, "  %s = call ptr @dlsym(ptr %s, ptr %s)", v, lval, sn);
+    *ot = "ptr"; *ov = v; *offn = fn; *ofbind = bnd; return true;
+  }
+  if (atom_eq(head, "lib.close")) {
+    if (len != 2) return bfail(b, op, "invalid lib.close");
+    char *lty = NULL, *lval = NULL;
+    if (!resolve_operand(f, it[1], &lty, &lval, NULL)) return false;
+    if (!ensure_rt_decl(b, "dlclose")) return false;
+    em(f, "  call i32 @dlclose(ptr %s)", lval);
+    return true;
+  }
+  if (atom_eq(head, "export.fnptr")) {
+    if (len != 2 || !is_atom(it[1])) return bfail(b, op, "invalid export.fnptr");
+    *ot = "ptr";
+    *ov = afmt(b, "@%.*s", (int)it[1]->as.atom.len, it[1]->as.atom.data);
+    return *ov != NULL;
+  }
+  if (atom_eq(head, "extern.global.get")) {
+    if (len != 3 || !is_atom(it[1]) || !is_atom(it[2]))
+      return bfail(b, op, "invalid extern.global.get");
+    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    if (!bnd) return false;
+    const uv_ffi_global *g = uv_ffi_find_global(bnd, it[2]->as.atom.data,
+                                                it[2]->as.atom.len);
+    if (!g) return bfail(b, it[2], "unknown FFI global");
+    char *ty = ffi_ll(b, &g->type);
+    const char *sym = g->symbol_len ? g->symbol : g->name;
+    size_t syml = g->symbol_len ? g->symbol_len : g->name_len;
+    if (!ty || !add_global_decl(b, sym, syml, ty)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = load %s, ptr @\"%.*s\"", v, ty, (int)syml, sym);
+    *ot = ty; *ov = v;
+    if (g->type.kind == UV_FFI_AGGREGATE && g->type.desc) {
+      *ofdesc = g->type.desc; *ofbind = bnd;
+    }
+    return true;
+  }
+  if (atom_eq(head, "extern.global.set")) {
+    if (len != 4 || !is_atom(it[1]) || !is_atom(it[2]))
+      return bfail(b, op, "invalid extern.global.set");
+    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    if (!bnd) return false;
+    const uv_ffi_global *g = uv_ffi_find_global(bnd, it[2]->as.atom.data,
+                                                it[2]->as.atom.len);
+    if (!g) return bfail(b, it[2], "unknown FFI global");
+    char *ty = ffi_ll(b, &g->type);
+    char *vty = NULL, *val = NULL;
+    if (!ty || !resolve_operand(f, it[3], &vty, &val, NULL)) return false;
+    const char *sym = g->symbol_len ? g->symbol : g->name;
+    size_t syml = g->symbol_len ? g->symbol_len : g->name_len;
+    if (!add_global_decl(b, sym, syml, ty)) return false;
+    em(f, "  store %s %s, ptr @\"%.*s\"", ty, val, (int)syml, sym);
+    return true;
+  }
+  if (atom_eq(head, "ffi.make")) {
+    if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
+      return bfail(b, op, "invalid ffi.make");
+    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    if (!bnd) return false;
+    const uv_ffi_type_desc *desc = uv_ffi_find_type_desc(
+        bnd, it[2]->as.atom.data, it[2]->as.atom.len);
+    uv_ffi_type info;
+    if (!desc || !uv_ffi_type_desc_info(desc, &info))
+      return bfail(b, it[2], "unknown FFI aggregate type");
+    char *aggty = ffi_ll(b, &info);
+    if (!aggty) return false;
+    char *prev = "undef";
+    size_t fc = uv_ffi_type_desc_field_count(desc);
+    for (size_t i = 3; i < len; ++i) {
+      const uv_sexpr *fld = it[i];
+      if (!form_is(fld, "field") || fld->as.list.len != 3 ||
+          !is_atom(fld->as.list.items[1]))
+        return bfail(b, fld, "invalid ffi.make field");
+      const uv_sexpr *fnm = fld->as.list.items[1];
+      size_t fidx = 0; const uv_ffi_field_info *fi = NULL;
+      for (size_t k = 0; k < fc; ++k) {
+        const uv_ffi_field_info *cand = uv_ffi_type_desc_field(desc, k);
+        if (cand && cand->name_len == fnm->as.atom.len &&
+            memcmp(cand->name, fnm->as.atom.data, cand->name_len) == 0) {
+          fi = cand; fidx = k; break;
+        }
+      }
+      if (!fi) return bfail(b, fnm, "unknown FFI field");
+      char *fty = ffi_ll(b, &fi->type);
+      char *vty = NULL, *val = NULL;
+      if (!fty || !resolve_operand(f, fld->as.list.items[2], &vty, &val, NULL))
+        return false;
+      char *nv = new_val(f);
+      em(f, "  %s = insertvalue %s %s, %s %s, %zu", nv, aggty, prev, fty, val, fidx);
+      prev = nv;
+    }
+    *ot = aggty; *ov = prev; *ofdesc = desc; *ofbind = bnd; return true;
+  }
+  if (atom_eq(head, "ffi.get")) {
+    if (len != 3 || !is_atom(it[2])) return bfail(b, op, "invalid ffi.get");
+    size_t ai = 0;
+    if (!temp_index(it[1], &ai) || f->temp_ffi_desc[ai] == NULL)
+      return bfail(b, it[1], "ffi.get requires an FFI aggregate temporary");
+    const uv_ffi_type_desc *desc = f->temp_ffi_desc[ai];
+    const uv_ffi_binding *bnd = f->temp_ffi_bind[ai];
+    const uv_sexpr *fnm = it[2];
+    size_t fc = uv_ffi_type_desc_field_count(desc);
+    size_t fidx = 0; const uv_ffi_field_info *fi = NULL;
+    for (size_t k = 0; k < fc; ++k) {
+      const uv_ffi_field_info *cand = uv_ffi_type_desc_field(desc, k);
+      if (cand && cand->name_len == fnm->as.atom.len &&
+          memcmp(cand->name, fnm->as.atom.data, cand->name_len) == 0) {
+        fi = cand; fidx = k; break;
+      }
+    }
+    if (!fi) return bfail(b, fnm, "unknown FFI field");
+    char *vty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &vty, &val, NULL)) return false;
+    char *fty = ffi_ll(b, &fi->type);
+    if (!fty) return false;
+    char *v = new_val(f);
+    em(f, "  %s = extractvalue %s %s, %zu", v, vty, val, fidx);
+    *ot = fty; *ov = v;
+    if (fi->type.kind == UV_FFI_AGGREGATE && fi->type.desc) {
+      *ofdesc = fi->type.desc; *ofbind = bnd;
+    }
+    return true;
+  }
+  return bfail(b, op, "unsupported Core instruction in LLVM backend");
+}
+
+static char *label_target(bctx *b, const uv_sexpr *lab) {
+  if (!is_atom(lab) || lab->as.atom.len < 2 || lab->as.atom.data[0] != '@')
+    return NULL;
+  return afmt(b, "%%bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
+}
+
+static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
+  bctx *b = f->b;
+  *done = false;
+  const uv_sexpr **it = (const uv_sexpr **)t->as.list.items;
+  size_t len = t->as.list.len;
+  if (atom_eq(it[0], "br")) {
+    if (len != 2) return bfail(b, t, "invalid br");
+    char *l = label_target(b, it[1]);
+    if (!l) return bfail(b, t, "invalid branch label");
+    em(f, "  br label %s", l);
+    *done = true; return true;
+  }
+  if (atom_eq(it[0], "return")) {
+    if (len == 1) {
+      if (!atom_eq(f->ret_type, "unit"))
+        return bfail(b, t, "non-unit function requires a return value");
+      if (f->is_main) em(f, "  call void @uv_str_cleanup()");
+      em(f, "  ret i8 0");
+      *done = true; return true;
+    }
+    if (len != 2) return bfail(b, t, "invalid return");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    char *rty = lltype(b, f->ret_type);
+    if (!rty) return false;
+    if (f->is_main) em(f, "  call void @uv_str_cleanup()");
+    if (atom_eq(f->ret_type, "unit")) em(f, "  ret i8 0");
+    else em(f, "  ret %s %s", rty, val);
+    *done = true; return true;
+  }
+  if (atom_eq(it[0], "abort")) {
+    em(f, "  call void @uv_str_cleanup()");
+    em(f, "  call void @abort()");
+    em(f, "  unreachable");
+    *done = true; return true;
+  }
+  if (atom_eq(it[0], "switch")) {
+    if (len < 3) return bfail(b, t, "invalid switch");
+    char *ty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
+    if (strcmp(ty, "i1") == 0) {
+      char *tt = NULL, *tf = NULL;
+      for (size_t i = 2; i < len; ++i) {
+        const uv_sexpr *c = it[i];
+        if (!is_list(c) || c->as.list.len < 2) continue;
+        if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3) {
+          char *lab = label_target(b, c->as.list.items[2]);
+          if (atom_eq(c->as.list.items[1], "true")) tt = lab;
+          else tf = lab;
+        } else if (atom_eq(c->as.list.items[0], "default") && c->as.list.len == 2) {
+          char *lab = label_target(b, c->as.list.items[1]);
+          if (!tt) tt = lab;
+          if (!tf) tf = lab;
+        }
+      }
+      if (!tt || !tf) return bfail(b, t, "bool switch needs both branches");
+      em(f, "  br i1 %s, label %s, label %s", val, tt, tf);
+      *done = true; return true;
+    }
+    char *def = "%bb_uv_unreachable";
+    uv_buf cases; uv_buf_init(&cases);
+    for (size_t i = 2; i < len; ++i) {
+      const uv_sexpr *c = it[i];
+      if (!is_list(c) || c->as.list.len < 2) continue;
+      if (atom_eq(c->as.list.items[0], "default") && c->as.list.len == 2) {
+        def = label_target(b, c->as.list.items[1]);
+      } else if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3) {
+        char *lab = label_target(b, c->as.list.items[2]);
+        if (!lab) { uv_buf_free(&cases); return bfail(b, c, "invalid switch case"); }
+        if (!b_append(b, &cases, "\n    %s %.*s, label %s", ty,
+                      (int)c->as.list.items[1]->as.atom.len,
+                      c->as.list.items[1]->as.atom.data, lab)) {
+          uv_buf_free(&cases); return false;
+        }
+      }
+    }
+    em(f, "  switch %s %s, label %s [%.*s\n  ]", ty, val, def,
+       (int)cases.len, cases.data ? (char *)cases.data : "");
+    uv_buf_free(&cases);
+    *done = true; return true;
+  }
+  return true;
+}
+
+static bool emit_block(bfn *f, const uv_sexpr *block) {
+  bctx *b = f->b;
+  if (!is_list(block) || block->as.list.len < 2 || !is_atom(block->as.list.items[1]))
+    return bfail(b, block, "invalid block");
+  char *l = label_target(b, block->as.list.items[1]);
+  if (!l) return bfail(b, block, "invalid block label");
+  em(f, "%s:", l + 1);
+  for (size_t i = 2; i < block->as.list.len; ++i) {
+    const uv_sexpr *op = block->as.list.items[i];
+    if (!is_list(op) || op->as.list.len == 0) return bfail(b, op, "invalid block item");
+    const uv_sexpr *h = op->as.list.items[0];
+    if (atom_eq(h, "return") || atom_eq(h, "br") || atom_eq(h, "switch") ||
+        atom_eq(h, "abort")) {
+      bool done = false;
+      if (!emit_terminator(f, op, &done) || !done) return false;
+      break;
+    }
+    if (atom_eq(h, "let")) {
+      if (op->as.list.len != 3) return bfail(b, op, "invalid let");
+      size_t ti = 0;
+      if (!temp_index(op->as.list.items[1], &ti))
+        return bfail(b, op, "invalid temporary index");
+      char *ty = NULL, *val = NULL;
+      const uv_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
+      const uv_ffi_type_desc *fdesc = NULL;
+      const uv_ffi_binding *fbind = NULL;
+      const uv_ffi_function *ffn = NULL;
+      if (!lower_op(f, op->as.list.items[2], &ty, &val, &cty, &deref, &pay, &payd,
+                    &fdesc, &fbind, &ffn))
+        return false;
+      if (ty == NULL || val == NULL) return bfail(b, op, "instruction produced no value");
+      f->temp_type[ti] = ty;
+      f->temp_value[ti] = val;
+      f->temp_ctype[ti] = cty;
+      f->temp_deref[ti] = deref;
+      f->temp_payload[ti] = pay;
+      f->temp_payload_deref[ti] = payd;
+      f->temp_ffi_desc[ti] = fdesc;
+      f->temp_ffi_bind[ti] = fbind;
+      f->temp_ffi_fn[ti] = ffn;
+    } else {
+      char *ty = NULL, *val = NULL;
+      const uv_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
+      const uv_ffi_type_desc *fdesc = NULL;
+      const uv_ffi_binding *fbind = NULL;
+      const uv_ffi_function *ffn = NULL;
+      if (!lower_op(f, op, &ty, &val, &cty, &deref, &pay, &payd, &fdesc, &fbind, &ffn))
+        return false;
+    }
+  }
+  return true;
+}
+
+static bool add_local_entry(bfn *f, const uv_sexpr *pair, size_t *out_index) {
+  if (!is_list(pair) || pair->as.list.len != 2 || !is_atom(pair->as.list.items[0]) ||
+      (!is_list(pair->as.list.items[1]) && !is_atom(pair->as.list.items[1])))
+    return bfail(f->b, pair, "invalid local declaration");
+  if (f->local_count >= 256) return bfail(f->b, pair, "too many locals");
+  blocal *loc = &f->locals[f->local_count];
+  loc->name = pair->as.list.items[0];
+  loc->type = pair->as.list.items[1];
+  loc->lltype = lltype(f->b, loc->type);
+  if (!loc->lltype) return false;
+  loc->slot = afmt(f->b, "%%slot_%.*s", (int)loc->name->as.atom.len,
+                   loc->name->as.atom.data);
+  if (!loc->slot) return false;
+  *out_index = f->local_count++;
+  return true;
+}
+
+static bool emit_function(bctx *b, const uv_sexpr *fn, uv_buf *out) {
+  if (fn->as.list.len < 2 || !is_atom(fn->as.list.items[1]))
+    return bfail(b, fn, "invalid function declaration");
+  const uv_sexpr *params = fn_part(fn, "params");
+  const uv_sexpr *ret = fn_part(fn, "ret");
+  const uv_sexpr *locals = fn_part(fn, "locals");
+  const uv_sexpr *blocks = fn_part(fn, "blocks");
+  if (!params || !ret || ret->as.list.len != 2)
+    return bfail(b, fn, "invalid function signature");
+  if (!blocks) return true; /* declaration only */
+  bfn f;
+  memset(&f, 0, sizeof(f));
+  f.b = b;
+  f.decl = fn;
+  f.is_main = atom_eq(fn->as.list.items[1], "main");
+  f.ret_type = ret->as.list.items[1];
+  uv_buf_init(&f.body);
+  uv_buf sig; uv_buf_init(&sig);
+  size_t pc = 0;
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    size_t idx = 0;
+    if (!add_local_entry(&f, params->as.list.items[i], &idx)) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+    blocal *loc = &f.locals[idx];
+    char argname[32];
+    snprintf(argname, sizeof(argname), "%%arg%zu", pc);
+    if (!b_append(b, &sig, "%s%s %s", pc == 0 ? "" : ", ", loc->lltype, argname)) {
+      uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+    }
+    pc += 1;
+  }
+  if (locals) {
+    for (size_t i = 1; i < locals->as.list.len; ++i) {
+      size_t idx = 0;
+      if (!add_local_entry(&f, locals->as.list.items[i], &idx)) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+    }
+  }
+  if (f.is_main) {
+    if (!b_append(b, &sig, "%si32 %%uv_argc, ptr %%uv_argv", sig.len > 0 ? ", " : "")) {
+      uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+    }
+  }
+  char *rty = lltype(b, f.ret_type);
+  if (!rty) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+  const bool is_main = atom_eq(fn->as.list.items[1], "main");
+  const bool is_export = fn_part(fn, "export") != NULL;
+  if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind {\n",
+                (is_main || is_export) ? "define dso_local" : "define internal dso_local",
+                rty,
+                (int)fn->as.list.items[1]->as.atom.len,
+                fn->as.list.items[1]->as.atom.data,
+                (int)sig.len, sig.data ? (char *)sig.data : "")) {
+    uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+  }
+  uv_buf_free(&sig);
+  ssa_prepare(&f, blocks, pc);
+  em(&f, "entry:");
+  if (f.is_main) {
+    em(&f, "  %%uv_ac = sub i32 %%uv_argc, 1");
+    em(&f, "  %%uv_ac64 = sext i32 %%uv_ac to i64");
+    em(&f, "  store i64 %%uv_ac64, ptr @uv_argc");
+    em(&f, "  %%uv_av = getelementptr ptr, ptr %%uv_argv, i64 1");
+    em(&f, "  store ptr %%uv_av, ptr @uv_argv");
+  }
+  for (size_t i = 0; i < pc; ++i) {
+    if (f.use_ssa && f.ssa_slot[i] >= 0) continue;
+    em(&f, "  %s = alloca %s", f.locals[i].slot, f.locals[i].lltype);
+    em(&f, "  store %s %%arg%zu, ptr %s", f.locals[i].lltype, i, f.locals[i].slot);
+  }
+  for (size_t i = pc; i < f.local_count; ++i) {
+    if (f.use_ssa && f.ssa_slot[i] >= 0) continue;
+    em(&f, "  %s = alloca %s", f.locals[i].slot, f.locals[i].lltype);
+  }
+  em(&f, "  br label %%bb_entry");
+  for (size_t i = 1; i < blocks->as.list.len; ++i) {
+    size_t bi = i - 1u;
+    ssa_begin_block(&f, bi);
+    if (!emit_block(&f, blocks->as.list.items[i])) {
+      uv_buf_free(&f.body); return false;
+    }
+    ssa_end_block(&f, bi);
+  }
+  if (!ssa_insert_phis(&f)) { uv_buf_free(&f.body); return false; }
+  em(&f, "bb_uv_unreachable:");
+  em(&f, "  unreachable");
+  if (!uv_buf_append(out, f.body.data, f.body.len)) b->oom = true;
+  uv_buf_free(&f.body);
+  if (!b_append(b, out, "}\n\n")) return false;
+  return !b->oom && !b->failed;
+}
+
+static const char k_uv_str_join[] =
+"define internal dso_local { ptr, i64 } @uv_str_join(ptr %parts, i64 %count, ptr %sepdata, i64 %seplen) nounwind {\n"
+"entry:\n"
+"  %total = alloca i64\n"
+"  %i = alloca i64\n"
+"  %pos = alloca i64\n"
+"  store i64 0, ptr %total\n"
+"  store i64 0, ptr %i\n"
+"  br label %calc\n"
+"calc:\n"
+"  %ci = load i64, ptr %i\n"
+"  %cc = icmp ult i64 %ci, %count\n"
+"  br i1 %cc, label %calc_body, label %alloc\n"
+"calc_body:\n"
+"  %coff = mul i64 %ci, 16\n"
+"  %cp = getelementptr i8, ptr %parts, i64 %coff\n"
+"  %clp = getelementptr i8, ptr %cp, i64 8\n"
+"  %cl = load i64, ptr %clp\n"
+"  %ct = load i64, ptr %total\n"
+"  %ct1 = add i64 %ct, %cl\n"
+"  %ov1 = icmp ult i64 %ct1, %ct\n"
+"  %cgt = icmp ugt i64 %ci, 0\n"
+"  %csep = select i1 %cgt, i64 %seplen, i64 0\n"
+"  %ct2 = add i64 %ct1, %csep\n"
+"  %ov2 = icmp ult i64 %ct2, %ct1\n"
+"  %cov = or i1 %ov1, %ov2\n"
+"  br i1 %cov, label %calc_fail, label %calc_ok\n"
+"calc_fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"calc_ok:\n"
+"  store i64 %ct2, ptr %total\n"
+"  %cnext = add i64 %ci, 1\n"
+"  store i64 %cnext, ptr %i\n"
+"  br label %calc\n"
+"alloc:\n"
+"  %tot = load i64, ptr %total\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %tot)\n"
+"  store i64 0, ptr %i\n"
+"  store i64 0, ptr %pos\n"
+"  br label %copy\n"
+"copy:\n"
+"  %ii = load i64, ptr %i\n"
+"  %ic = icmp ult i64 %ii, %count\n"
+"  br i1 %ic, label %copy_body, label %done\n"
+"copy_body:\n"
+"  %igt = icmp ugt i64 %ii, 0\n"
+"  br i1 %igt, label %sep, label %part\n"
+"sep:\n"
+"  %spos = load i64, ptr %pos\n"
+"  %sdst = getelementptr i8, ptr %buf, i64 %spos\n"
+"  %sm = call ptr @memcpy(ptr %sdst, ptr %sepdata, i64 %seplen)\n"
+"  %spos2 = add i64 %spos, %seplen\n"
+"  store i64 %spos2, ptr %pos\n"
+"  br label %part\n"
+"part:\n"
+"  %ioff = mul i64 %ii, 16\n"
+"  %ip = getelementptr i8, ptr %parts, i64 %ioff\n"
+"  %iplp = getelementptr i8, ptr %ip, i64 8\n"
+"  %ipl = load i64, ptr %iplp\n"
+"  %ipd = load ptr, ptr %ip\n"
+"  %ppos = load i64, ptr %pos\n"
+"  %pdst = getelementptr i8, ptr %buf, i64 %ppos\n"
+"  %pm = call ptr @memcpy(ptr %pdst, ptr %ipd, i64 %ipl)\n"
+"  %ppos2 = add i64 %ppos, %ipl\n"
+"  store i64 %ppos2, ptr %pos\n"
+"  %inext = add i64 %ii, 1\n"
+"  store i64 %inext, ptr %i\n"
+"  br label %copy\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %tot, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_replace[] =
+"define internal dso_local { ptr, i64 } @uv_str_replace(ptr %data, i64 %len, ptr %fdata, i64 %flen, ptr %tdata, i64 %tlen) nounwind {\n"
+"entry:\n"
+"  %zero = icmp eq i64 %flen, 0\n"
+"  br i1 %zero, label %same, label %scan_init\n"
+"same:\n"
+"  %sr1 = insertvalue { ptr, i64 } undef, ptr %data, 0\n"
+"  %sr2 = insertvalue { ptr, i64 } %sr1, i64 %len, 1\n"
+"  ret { ptr, i64 } %sr2\n"
+"scan_init:\n"
+"  %cnt = alloca i64\n"
+"  %i = alloca i64\n"
+"  %pos = alloca i64\n"
+"  %outl = alloca i64\n"
+"  store i64 0, ptr %cnt\n"
+"  store i64 0, ptr %i\n"
+"  br label %scan\n"
+"scan:\n"
+"  %si = load i64, ptr %i\n"
+"  %srem = sub i64 %len, %si\n"
+"  %scan_ok = icmp uge i64 %srem, %flen\n"
+"  br i1 %scan_ok, label %scan_body, label %scan_done\n"
+"scan_body:\n"
+"  %sptr = getelementptr i8, ptr %data, i64 %si\n"
+"  %scmp = call i32 @memcmp(ptr %sptr, ptr %fdata, i64 %flen)\n"
+"  %seq = icmp eq i32 %scmp, 0\n"
+"  br i1 %seq, label %scan_match, label %scan_next\n"
+"scan_match:\n"
+"  %c1 = load i64, ptr %cnt\n"
+"  %c2 = add i64 %c1, 1\n"
+"  store i64 %c2, ptr %cnt\n"
+"  %si1 = add i64 %si, %flen\n"
+"  store i64 %si1, ptr %i\n"
+"  br label %scan\n"
+"scan_next:\n"
+"  %si2 = add i64 %si, 1\n"
+"  store i64 %si2, ptr %i\n"
+"  br label %scan\n"
+"scan_done:\n"
+"  %cntv = load i64, ptr %cnt\n"
+"  %grow = icmp uge i64 %tlen, %flen\n"
+"  br i1 %grow, label %grow_blk, label %shrink_blk\n"
+"grow_blk:\n"
+"  %diff = sub i64 %tlen, %flen\n"
+"  %mul = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %cntv, i64 %diff)\n"
+"  %extra = extractvalue { i64, i1 } %mul, 0\n"
+"  %mov = extractvalue { i64, i1 } %mul, 1\n"
+"  %sum = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %len, i64 %extra)\n"
+"  %outlen = extractvalue { i64, i1 } %sum, 0\n"
+"  %aov = extractvalue { i64, i1 } %sum, 1\n"
+"  %ov = or i1 %mov, %aov\n"
+"  br i1 %ov, label %fail, label %galloc\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"galloc:\n"
+"  store i64 %outlen, ptr %outl\n"
+"  br label %alloc\n"
+"shrink_blk:\n"
+"  %sdiff = sub i64 %flen, %tlen\n"
+"  %sm = mul i64 %cntv, %sdiff\n"
+"  %sout = sub i64 %len, %sm\n"
+"  store i64 %sout, ptr %outl\n"
+"  br label %alloc\n"
+"alloc:\n"
+"  %ol = load i64, ptr %outl\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %ol)\n"
+"  store i64 0, ptr %i\n"
+"  store i64 0, ptr %pos\n"
+"  br label %build_loop\n"
+"build_loop:\n"
+"  %bi = load i64, ptr %i\n"
+"  %bcond = icmp ult i64 %bi, %len\n"
+"  br i1 %bcond, label %build_body, label %build_done\n"
+"build_body:\n"
+"  %brem = sub i64 %len, %bi\n"
+"  %can = icmp uge i64 %brem, %flen\n"
+"  br i1 %can, label %try, label %one\n"
+"try:\n"
+"  %bptr = getelementptr i8, ptr %data, i64 %bi\n"
+"  %bcmp = call i32 @memcmp(ptr %bptr, ptr %fdata, i64 %flen)\n"
+"  %beq = icmp eq i32 %bcmp, 0\n"
+"  br i1 %beq, label %replace, label %one\n"
+"replace:\n"
+"  %rpos = load i64, ptr %pos\n"
+"  %rdst = getelementptr i8, ptr %buf, i64 %rpos\n"
+"  %rm = call ptr @memcpy(ptr %rdst, ptr %tdata, i64 %tlen)\n"
+"  %rpos2 = add i64 %rpos, %tlen\n"
+"  store i64 %rpos2, ptr %pos\n"
+"  %rinext = add i64 %bi, %flen\n"
+"  store i64 %rinext, ptr %i\n"
+"  br label %build_loop\n"
+"one:\n"
+"  %opos = load i64, ptr %pos\n"
+"  %odst = getelementptr i8, ptr %buf, i64 %opos\n"
+"  %osrc = getelementptr i8, ptr %data, i64 %bi\n"
+"  %omn = call ptr @memcpy(ptr %odst, ptr %osrc, i64 1)\n"
+"  %opos2 = add i64 %opos, 1\n"
+"  store i64 %opos2, ptr %pos\n"
+"  %oinext = add i64 %bi, 1\n"
+"  store i64 %oinext, ptr %i\n"
+"  br label %build_loop\n"
+"build_done:\n"
+"  %or1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %or2 = insertvalue { ptr, i64 } %or1, i64 %ol, 1\n"
+"  ret { ptr, i64 } %or2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_concat[] =
+"define internal dso_local { ptr, i64 } @uv_str_concat(ptr %a, i64 %al, ptr %b, i64 %bl) nounwind {\n"
+"entry:\n"
+"  %m = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %al, i64 %bl)\n"
+"  %tot = extractvalue { i64, i1 } %m, 0\n"
+"  %ov = extractvalue { i64, i1 } %m, 1\n"
+"  br i1 %ov, label %fail, label %alloc\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %tot)\n"
+"  %m1 = call ptr @memcpy(ptr %buf, ptr %a, i64 %al)\n"
+"  %off = getelementptr i8, ptr %buf, i64 %al\n"
+"  %m2 = call ptr @memcpy(ptr %off, ptr %b, i64 %bl)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %tot, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_slice_helpers[] =
+"define internal dso_local i64 @uv_slice_sum_u32(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n"
+"  %acc = phi i64 [ 0, %entry ], [ %acc2, %body ]\n"
+"  %cmp = icmp ult i64 %i, %len\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %z = zext i32 %v to i64\n"
+"  %acc2 = add i64 %acc, %z\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret i64 %acc\n"
+"}\n"
+"define internal dso_local i64 @uv_slice_count_u32(ptr %data, i64 %len, i32 %val) nounwind {\n"
+"entry:\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n"
+"  %acc = phi i64 [ 0, %entry ], [ %acc2, %body ]\n"
+"  %cmp = icmp ult i64 %i, %len\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %eq = icmp eq i32 %v, %val\n"
+"  %inc = zext i1 %eq to i64\n"
+"  %acc2 = add i64 %acc, %inc\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret i64 %acc\n"
+"}\n"
+"define internal dso_local i32 @uv_slice_max_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
+"entry:\n"
+"  %empty = icmp eq i64 %len, 0\n"
+"  br i1 %empty, label %retfb, label %start\n"
+"retfb:\n"
+"  ret i32 %fallback\n"
+"start:\n"
+"  %first = load i32, ptr %data\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 1, %start ], [ %next, %body ]\n"
+"  %best = phi i32 [ %first, %start ], [ %best2, %body ]\n"
+"  %cmp = icmp ult i64 %i, %len\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %gt = icmp ugt i32 %v, %best\n"
+"  %best2 = select i1 %gt, i32 %v, i32 %best\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret i32 %best\n"
+"}\n"
+"define internal dso_local i32 @uv_slice_min_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
+"entry:\n"
+"  %empty = icmp eq i64 %len, 0\n"
+"  br i1 %empty, label %retfb, label %start\n"
+"retfb:\n"
+"  ret i32 %fallback\n"
+"start:\n"
+"  %first = load i32, ptr %data\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 1, %start ], [ %next, %body ]\n"
+"  %best = phi i32 [ %first, %start ], [ %best2, %body ]\n"
+"  %cmp = icmp ult i64 %i, %len\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %lt = icmp ult i32 %v, %best\n"
+"  %best2 = select i1 %lt, i32 %v, i32 %best\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret i32 %best\n"
+"}\n"
+"define internal dso_local void @uv_slice_fill_u32(ptr %data, i64 %len, i64 %n, i32 %val) nounwind {\n"
+"entry:\n"
+"  %uc = icmp ult i64 %n, %len\n"
+"  %limit = select i1 %uc, i64 %n, i64 %len\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n"
+"  %cmp = icmp ult i64 %i, %limit\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %val, ptr %p\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local i1 @uv_slice_set_u32(ptr %data, i64 %len, i64 %idx, i32 %val) nounwind {\n"
+"entry:\n"
+"  %ok = icmp ult i64 %idx, %len\n"
+"  br i1 %ok, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %idx, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %val, ptr %p\n"
+"  br label %done\n"
+"done:\n"
+"  ret i1 %ok\n"
+"}\n"
+"define internal dso_local void @uv_slice_copy_u32(ptr %dst, i64 %dlen, ptr %src, i64 %slen, i64 %n) nounwind {\n"
+"entry:\n"
+"  %c1 = icmp ult i64 %n, %dlen\n"
+"  %l1 = select i1 %c1, i64 %n, i64 %dlen\n"
+"  %c2 = icmp ult i64 %l1, %slen\n"
+"  %limit = select i1 %c2, i64 %l1, i64 %slen\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n"
+"  %cmp = icmp ult i64 %i, %limit\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %i, 4\n"
+"  %sp = getelementptr i8, ptr %src, i64 %off\n"
+"  %dp = getelementptr i8, ptr %dst, i64 %off\n"
+"  %v = load i32, ptr %sp\n"
+"  store i32 %v, ptr %dp\n"
+"  %next = add i64 %i, 1\n"
+"  br label %loop\n"
+"done:\n"
+"  ret void\n"
+"}\n\n";
+
+static const char k_uv_str_repeat[] =
+"define internal dso_local { ptr, i64 } @uv_str_repeat(ptr %data, i64 %len, i64 %count) nounwind {\n"
+"entry:\n"
+"  %mul = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %len, i64 %count)\n"
+"  %total = extractvalue { i64, i1 } %mul, 0\n"
+"  %ov = extractvalue { i64, i1 } %mul, 1\n"
+"  br i1 %ov, label %ovf, label %alloc\n"
+"ovf:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %total)\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %c = icmp ult i64 %iv, %count\n"
+"  br i1 %c, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %iv, %len\n"
+"  %dst = getelementptr i8, ptr %buf, i64 %off\n"
+"  %m = call ptr @memcpy(ptr %dst, ptr %data, i64 %len)\n"
+"  %nxt = add i64 %iv, 1\n"
+"  store i64 %nxt, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %total, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n\n";
+
+static const char k_uv_str_trim[] =
+"define internal dso_local { ptr, i64 } @uv_str_trim(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %s = alloca i64\n"
+"  %e = alloca i64\n"
+"  store i64 0, ptr %s\n"
+"  store i64 %len, ptr %e\n"
+"  br label %start\n"
+"start:\n"
+"  %sv = load i64, ptr %s\n"
+"  %sc = icmp ult i64 %sv, %len\n"
+"  br i1 %sc, label %start_body, label %start_done\n"
+"start_body:\n"
+"  %sp = getelementptr i8, ptr %data, i64 %sv\n"
+"  %ch = load i8, ptr %sp\n"
+"  %ws = icmp ule i8 %ch, 32\n"
+"  br i1 %ws, label %start_inc, label %start_done\n"
+"start_inc:\n"
+"  %sn = add i64 %sv, 1\n"
+"  store i64 %sn, ptr %s\n"
+"  br label %start\n"
+"start_done:\n"
+"  %s0 = load i64, ptr %s\n"
+"  br label %end\n"
+"end:\n"
+"  %ev = load i64, ptr %e\n"
+"  %ec = icmp ugt i64 %ev, %s0\n"
+"  br i1 %ec, label %end_body, label %end_done\n"
+"end_body:\n"
+"  %ep = sub i64 %ev, 1\n"
+"  %pp = getelementptr i8, ptr %data, i64 %ep\n"
+"  %ch2 = load i8, ptr %pp\n"
+"  %ws2 = icmp ule i8 %ch2, 32\n"
+"  br i1 %ws2, label %end_dec, label %end_done\n"
+"end_dec:\n"
+"  store i64 %ep, ptr %e\n"
+"  br label %end\n"
+"end_done:\n"
+"  %s1 = load i64, ptr %s\n"
+"  %e1 = load i64, ptr %e\n"
+"  %dif = sub i64 %e1, %s1\n"
+"  %np = getelementptr i8, ptr %data, i64 %s1\n"
+"  %ir1 = insertvalue { ptr, i64 } undef, ptr %np, 0\n"
+"  %ir2 = insertvalue { ptr, i64 } %ir1, i64 %dif, 1\n"
+"  ret { ptr, i64 } %ir2\n"
+"}\n\n";
+
+static const char k_uv_slice_helpers2[] =
+"define internal dso_local i1 @uv_slice_swap_u32(ptr %data, i64 %len, i64 %i, i64 %j) nounwind {\n"
+"entry:\n"
+"  %o1 = icmp ult i64 %i, %len\n"
+"  %o2 = icmp ult i64 %j, %len\n"
+"  %ok = and i1 %o1, %o2\n"
+"  br i1 %ok, label %body, label %done\n"
+"body:\n"
+"  %oi = mul i64 %i, 4\n"
+"  %pi = getelementptr i8, ptr %data, i64 %oi\n"
+"  %oj = mul i64 %j, 4\n"
+"  %pj = getelementptr i8, ptr %data, i64 %oj\n"
+"  %vi = load i32, ptr %pi\n"
+"  %vj = load i32, ptr %pj\n"
+"  store i32 %vj, ptr %pi\n"
+"  store i32 %vi, ptr %pj\n"
+"  br label %done\n"
+"done:\n"
+"  ret i1 %ok\n"
+"}\n"
+"define internal dso_local void @uv_slice_reverse_u32(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %i = alloca i64\n"
+"  %j = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  store i64 %len, ptr %j\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %jv = load i64, ptr %j\n"
+"  %cmp = icmp ult i64 %iv, %jv\n"
+"  br i1 %cmp, label %body, label %done\n"
+"body:\n"
+"  %j1 = sub i64 %jv, 1\n"
+"  %oj = mul i64 %j1, 4\n"
+"  %pj = getelementptr i8, ptr %data, i64 %oj\n"
+"  %oi = mul i64 %iv, 4\n"
+"  %pi = getelementptr i8, ptr %data, i64 %oi\n"
+"  %vi = load i32, ptr %pi\n"
+"  %vj = load i32, ptr %pj\n"
+"  store i32 %vj, ptr %pi\n"
+"  store i32 %vi, ptr %pj\n"
+"  %i2 = add i64 %iv, 1\n"
+"  store i64 %i2, ptr %i\n"
+"  store i64 %j1, ptr %j\n"
+"  br label %loop\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local void @uv_slice_sort_u32(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %i = alloca i64\n"
+"  %j = alloca i64\n"
+"  %key = alloca i32\n"
+"  store i64 1, ptr %i\n"
+"  br label %outer\n"
+"outer:\n"
+"  %iv = load i64, ptr %i\n"
+"  %oc = icmp ult i64 %iv, %len\n"
+"  br i1 %oc, label %body, label %done\n"
+"body:\n"
+"  %oi = mul i64 %iv, 4\n"
+"  %pi = getelementptr i8, ptr %data, i64 %oi\n"
+"  %kv = load i32, ptr %pi\n"
+"  store i32 %kv, ptr %key\n"
+"  %j0 = sub i64 %iv, 1\n"
+"  store i64 %j0, ptr %j\n"
+"  br label %inner\n"
+"inner:\n"
+"  %jv = load i64, ptr %j\n"
+"  %jok = icmp sge i64 %jv, 0\n"
+"  br i1 %jok, label %inner_body, label %inner_done\n"
+"inner_body:\n"
+"  %oj = mul i64 %jv, 4\n"
+"  %pj = getelementptr i8, ptr %data, i64 %oj\n"
+"  %vj = load i32, ptr %pj\n"
+"  %keyv = load i32, ptr %key\n"
+"  %gt = icmp ugt i32 %vj, %keyv\n"
+"  br i1 %gt, label %shift, label %inner_done\n"
+"shift:\n"
+"  %jn = add i64 %jv, 1\n"
+"  %ojn = mul i64 %jn, 4\n"
+"  %pjn = getelementptr i8, ptr %data, i64 %ojn\n"
+"  store i32 %vj, ptr %pjn\n"
+"  %jm = sub i64 %jv, 1\n"
+"  store i64 %jm, ptr %j\n"
+"  br label %inner\n"
+"inner_done:\n"
+"  %keyf = load i32, ptr %key\n"
+"  %jf = load i64, ptr %j\n"
+"  %jp = add i64 %jf, 1\n"
+"  %ojp = mul i64 %jp, 4\n"
+"  %pjp = getelementptr i8, ptr %data, i64 %ojp\n"
+"  store i32 %keyf, ptr %pjp\n"
+"  %in = add i64 %iv, 1\n"
+"  store i64 %in, ptr %i\n"
+"  br label %outer\n"
+"done:\n"
+"  ret void\n"
+"}\n\n";
+
+static const char k_uv_str_extra1[] =
+"define internal dso_local { ptr, i64 } @uv_str_trim_start(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %s = alloca i64\n"
+"  store i64 0, ptr %s\n"
+"  br label %loop\n"
+"loop:\n"
+"  %sv = load i64, ptr %s\n"
+"  %c = icmp ult i64 %sv, %len\n"
+"  br i1 %c, label %body, label %done\n"
+"body:\n"
+"  %p = getelementptr i8, ptr %data, i64 %sv\n"
+"  %ch = load i8, ptr %p\n"
+"  %ws = icmp ule i8 %ch, 32\n"
+"  br i1 %ws, label %inc, label %done\n"
+"inc:\n"
+"  %sn = add i64 %sv, 1\n"
+"  store i64 %sn, ptr %s\n"
+"  br label %loop\n"
+"done:\n"
+"  %s0 = load i64, ptr %s\n"
+"  %n = sub i64 %len, %s0\n"
+"  %np = getelementptr i8, ptr %data, i64 %s0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %np, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_str_trim_end(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %e = alloca i64\n"
+"  store i64 %len, ptr %e\n"
+"  br label %loop\n"
+"loop:\n"
+"  %ev = load i64, ptr %e\n"
+"  %c = icmp ugt i64 %ev, 0\n"
+"  br i1 %c, label %body, label %done\n"
+"body:\n"
+"  %ep = sub i64 %ev, 1\n"
+"  %p = getelementptr i8, ptr %data, i64 %ep\n"
+"  %ch = load i8, ptr %p\n"
+"  %ws = icmp ule i8 %ch, 32\n"
+"  br i1 %ws, label %dec, label %done\n"
+"dec:\n"
+"  store i64 %ep, ptr %e\n"
+"  br label %loop\n"
+"done:\n"
+"  %e0 = load i64, ptr %e\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %data, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %e0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_str_case(ptr %data, i64 %len, i32 %upper) nounwind {\n"
+"entry:\n"
+"  %z = icmp eq i64 %len, 0\n"
+"  %sz = select i1 %z, i64 1, i64 %len\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %sz)\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %c = icmp ult i64 %iv, %len\n"
+"  br i1 %c, label %body, label %done\n"
+"body:\n"
+"  %ip = getelementptr i8, ptr %data, i64 %iv\n"
+"  %ch = load i8, ptr %ip\n"
+"  %isup = icmp ne i32 %upper, 0\n"
+"  %ge_a = icmp uge i8 %ch, 97\n"
+"  %le_z = icmp ule i8 %ch, 122\n"
+"  %islower = and i1 %ge_a, %le_z\n"
+"  %sub = sub i8 %ch, 32\n"
+"  %u1 = select i1 %islower, i8 %sub, i8 %ch\n"
+"  %ge_A = icmp uge i8 %ch, 65\n"
+"  %le_Z = icmp ule i8 %ch, 90\n"
+"  %isupper = and i1 %ge_A, %le_Z\n"
+"  %add = add i8 %ch, 32\n"
+"  %l1 = select i1 %isupper, i8 %add, i8 %ch\n"
+"  %res = select i1 %isup, i8 %u1, i8 %l1\n"
+"  %op = getelementptr i8, ptr %buf, i64 %iv\n"
+"  store i8 %res, ptr %op\n"
+"  %in = add i64 %iv, 1\n"
+"  store i64 %in, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+;
+
+static const char k_uv_str_extra2[] =
+"define internal dso_local i32 @uv_str_compare(ptr %a, i64 %alen, ptr %b, i64 %blen) nounwind {\n"
+"entry:\n"
+"  %min = icmp ult i64 %alen, %blen\n"
+"  %m = select i1 %min, i64 %alen, i64 %blen\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %c = icmp ult i64 %iv, %m\n"
+"  br i1 %c, label %body, label %done\n"
+"body:\n"
+"  %pa = getelementptr i8, ptr %a, i64 %iv\n"
+"  %pb = getelementptr i8, ptr %b, i64 %iv\n"
+"  %ca = load i8, ptr %pa\n"
+"  %cb = load i8, ptr %pb\n"
+"  %eq = icmp eq i8 %ca, %cb\n"
+"  br i1 %eq, label %next, label %diff\n"
+"diff:\n"
+"  %lt = icmp ult i8 %ca, %cb\n"
+"  %r = select i1 %lt, i32 -1, i32 1\n"
+"  ret i32 %r\n"
+"next:\n"
+"  %in = add i64 %iv, 1\n"
+"  store i64 %in, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  %l1 = icmp ult i64 %alen, %blen\n"
+"  %l2 = icmp ugt i64 %alen, %blen\n"
+"  %r1 = select i1 %l1, i32 -1, i32 0\n"
+"  %r2 = select i1 %l2, i32 1, i32 %r1\n"
+"  ret i32 %r2\n"
+"}\n"
+"define internal dso_local i64 @uv_str_rfind(ptr %data, i64 %len, ptr %nd, i64 %nl, i64 %start) nounwind {\n"
+"entry:\n"
+"  %z = icmp eq i64 %nl, 0\n"
+"  br i1 %z, label %empty, label %prep\n"
+"empty:\n"
+"  %ok = icmp ule i64 %start, %len\n"
+"  %ev = select i1 %ok, i64 %start, i64 %len\n"
+"  ret i64 %ev\n"
+"prep:\n"
+"  %too = icmp ugt i64 %nl, %len\n"
+"  br i1 %too, label %none, label %startblk\n"
+"none:\n"
+"  ret i64 -1\n"
+"startblk:\n"
+"  %maxs = sub i64 %len, %nl\n"
+"  %cl = icmp ule i64 %start, %maxs\n"
+"  %s0 = select i1 %cl, i64 %start, i64 %maxs\n"
+"  %i = alloca i64\n"
+"  store i64 %s0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %p = getelementptr i8, ptr %data, i64 %iv\n"
+"  %m = call i32 @memcmp(ptr %p, ptr %nd, i64 %nl)\n"
+"  %eq = icmp eq i32 %m, 0\n"
+"  br i1 %eq, label %found, label %dec\n"
+"found:\n"
+"  ret i64 %iv\n"
+"dec:\n"
+"  %zero = icmp eq i64 %iv, 0\n"
+"  br i1 %zero, label %retnone, label %dec2\n"
+"retnone:\n"
+"  ret i64 -1\n"
+"dec2:\n"
+"  %in = sub i64 %iv, 1\n"
+"  store i64 %in, ptr %i\n"
+"  br label %loop\n"
+"}\n"
+"define internal dso_local i8 @uv_str_byte_at(ptr %data, i64 %len, i64 %idx) nounwind {\n"
+"entry:\n"
+"  %ok = icmp ult i64 %idx, %len\n"
+"  br i1 %ok, label %body, label %zero\n"
+"body:\n"
+"  %p = getelementptr i8, ptr %data, i64 %idx\n"
+"  %v = load i8, ptr %p\n"
+"  ret i8 %v\n"
+"zero:\n"
+"  ret i8 0\n"
+"}\n"
+"\n"
+;
+
+
+static const char k_uv_slice_search[] =
+"define internal dso_local i64 @uv_slice_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+"entry:\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %c = icmp ult i64 %iv, %len\n"
+"  br i1 %c, label %body, label %none\n"
+"body:\n"
+"  %off = mul i64 %iv, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %eq = icmp eq i32 %v, %key\n"
+"  br i1 %eq, label %found, label %next\n"
+"found:\n"
+"  ret i64 %iv\n"
+"next:\n"
+"  %in = add i64 %iv, 1\n"
+"  store i64 %in, ptr %i\n"
+"  br label %loop\n"
+"none:\n"
+"  ret i64 -1\n"
+"}\n"
+"define internal dso_local i64 @uv_slice_last_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+"entry:\n"
+"  %i = alloca i64\n"
+"  store i64 %len, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %c = icmp ugt i64 %iv, 0\n"
+"  br i1 %c, label %body, label %none\n"
+"body:\n"
+"  %ip = sub i64 %iv, 1\n"
+"  %off = mul i64 %ip, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %eq = icmp eq i32 %v, %key\n"
+"  br i1 %eq, label %found, label %next\n"
+"found:\n"
+"  ret i64 %ip\n"
+"next:\n"
+"  store i64 %ip, ptr %i\n"
+"  br label %loop\n"
+"none:\n"
+"  ret i64 -1\n"
+"}\n"
+"define internal dso_local i64 @uv_slice_binary_search_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+"entry:\n"
+"  %lo = alloca i64\n"
+"  %hi = alloca i64\n"
+"  store i64 0, ptr %lo\n"
+"  store i64 %len, ptr %hi\n"
+"  br label %loop\n"
+"loop:\n"
+"  %lv = load i64, ptr %lo\n"
+"  %hv = load i64, ptr %hi\n"
+"  %c = icmp ult i64 %lv, %hv\n"
+"  br i1 %c, label %body, label %none\n"
+"body:\n"
+"  %sum = add i64 %lv, %hv\n"
+"  %mid = lshr i64 %sum, 1\n"
+"  %off = mul i64 %mid, 4\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %p\n"
+"  %eq = icmp eq i32 %v, %key\n"
+"  br i1 %eq, label %found, label %cont\n"
+"found:\n"
+"  ret i64 %mid\n"
+"cont:\n"
+"  %lt = icmp ult i32 %v, %key\n"
+"  br i1 %lt, label %lower, label %higher\n"
+"lower:\n"
+"  %nlo = add i64 %mid, 1\n"
+"  store i64 %nlo, ptr %lo\n"
+"  br label %loop\n"
+"higher:\n"
+"  store i64 %mid, ptr %hi\n"
+"  br label %loop\n"
+"none:\n"
+"  ret i64 -1\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_from_u64[] =
+"define internal dso_local { ptr, i64 } @uv_str_from_u64(i64 %value) nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 20)\n"
+"  %pos = alloca i64\n"
+"  store i64 20, ptr %pos\n"
+"  %zero = icmp eq i64 %value, 0\n"
+"  br i1 %zero, label %zcase, label %loop\n"
+"zcase:\n"
+"  %zpos = sub i64 20, 1\n"
+"  %zp = getelementptr i8, ptr %buf, i64 %zpos\n"
+"  store i8 48, ptr %zp\n"
+"  %zr1 = insertvalue { ptr, i64 } undef, ptr %zp, 0\n"
+"  %zr2 = insertvalue { ptr, i64 } %zr1, i64 1, 1\n"
+"  ret { ptr, i64 } %zr2\n"
+"loop:\n"
+"  %v = phi i64 [ %value, %entry ], [ %vn, %loop ]\n"
+"  %p0 = load i64, ptr %pos\n"
+"  %d = urem i64 %v, 10\n"
+"  %d64 = add i64 %d, 48\n"
+"  %d8 = trunc i64 %d64 to i8\n"
+"  %p1 = sub i64 %p0, 1\n"
+"  store i64 %p1, ptr %pos\n"
+"  %pp = getelementptr i8, ptr %buf, i64 %p1\n"
+"  store i8 %d8, ptr %pp\n"
+"  %vn = udiv i64 %v, 10\n"
+"  %more = icmp ne i64 %vn, 0\n"
+"  br i1 %more, label %loop, label %done\n"
+"done:\n"
+"  %pf = load i64, ptr %pos\n"
+"  %ptr = getelementptr i8, ptr %buf, i64 %pf\n"
+"  %len = sub i64 20, %pf\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %ptr, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_slice_rotate[] =
+"define internal dso_local void @uv_slice_rotate_left_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
+"entry:\n"
+"  %zlen = icmp eq i64 %len, 0\n"
+"  br i1 %zlen, label %done, label %prep\n"
+"prep:\n"
+"  %k0 = urem i64 %k, %len\n"
+"  %z = icmp eq i64 %k0, 0\n"
+"  br i1 %z, label %done, label %body\n"
+"body:\n"
+"  call void @uv_slice_reverse_u32(ptr %data, i64 %k0)\n"
+"  %off = mul i64 %k0, 4\n"
+"  %rp = getelementptr i8, ptr %data, i64 %off\n"
+"  %rest = sub i64 %len, %k0\n"
+"  call void @uv_slice_reverse_u32(ptr %rp, i64 %rest)\n"
+"  call void @uv_slice_reverse_u32(ptr %data, i64 %len)\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local void @uv_slice_rotate_right_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
+"entry:\n"
+"  %zlen = icmp eq i64 %len, 0\n"
+"  br i1 %zlen, label %done, label %prep\n"
+"prep:\n"
+"  %k0 = urem i64 %k, %len\n"
+"  %z = icmp eq i64 %k0, 0\n"
+"  br i1 %z, label %done, label %body\n"
+"body:\n"
+"  %l = sub i64 %len, %k0\n"
+"  call void @uv_slice_reverse_u32(ptr %data, i64 %l)\n"
+"  %off = mul i64 %l, 4\n"
+"  %rp = getelementptr i8, ptr %data, i64 %off\n"
+"  call void @uv_slice_reverse_u32(ptr %rp, i64 %k0)\n"
+"  call void @uv_slice_reverse_u32(ptr %data, i64 %len)\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_alloc_helper[] =
+"@uv_str_head = internal global ptr null\n"
+"@uv_argc = internal global i64 0\n"
+"@uv_argv = internal global ptr null\n"
+"define internal ptr @uv_alloc_or_abort(i64 %size) nounwind {\n"
+"entry:\n"
+"  %z = icmp eq i64 %size, 0\n"
+"  %sz0 = select i1 %z, i64 1, i64 %size\n"
+"  %sz = add i64 %sz0, 16\n"
+"  %ov = icmp ult i64 %sz, %sz0\n"
+"  br i1 %ov, label %fail, label %alloc\n"
+"alloc:\n"
+"  %raw = call ptr @malloc(i64 %sz)\n"
+"  %null = icmp eq ptr %raw, null\n"
+"  br i1 %null, label %fail, label %ok\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"ok:\n"
+"  %old = load ptr, ptr @uv_str_head\n"
+"  store ptr %old, ptr %raw\n"
+"  store ptr %raw, ptr @uv_str_head\n"
+"  %p = getelementptr i8, ptr %raw, i64 16\n"
+"  ret ptr %p\n"
+"}\n"
+"define internal dso_local void @uv_str_cleanup() nounwind {\n"
+"entry:\n"
+"  %h = load ptr, ptr @uv_str_head\n"
+"  br label %loop\n"
+"loop:\n"
+"  %p = phi ptr [ %h, %entry ], [ %next, %body ]\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %done, label %body\n"
+"body:\n"
+"  %next = load ptr, ptr %p\n"
+"  call void @free(ptr %p)\n"
+"  br label %loop\n"
+"done:\n"
+"  store ptr null, ptr @uv_str_head\n"
+"  ret void\n"
+"}\n\n"
+"define internal dso_local ptr @uv_cell_alloc(i64 %size) nounwind {\n"
+"entry:\n"
+"  %z = icmp eq i64 %size, 0\n"
+"  %sz = select i1 %z, i64 1, i64 %size\n"
+"  %p = call ptr @malloc(i64 %sz)\n"
+"  %n = icmp eq ptr %p, null\n"
+"  br i1 %n, label %fail, label %ok\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"ok:\n"
+"  ret ptr %p\n"
+"}\n"
+"define internal dso_local void @uv_cell_free(ptr %p) nounwind {\n"
+"entry:\n"
+"  call void @free(ptr %p)\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local ptr @uv_shared_alloc(i64 %size) nounwind {\n"
+"entry:\n"
+"  %tot = add i64 %size, 8\n"
+"  %base = call ptr @uv_cell_alloc(i64 %tot)\n"
+"  store i64 1, ptr %base\n"
+"  %p = getelementptr i8, ptr %base, i64 8\n"
+"  ret ptr %p\n"
+"}\n"
+"define internal dso_local void @uv_shared_retain(ptr %p) nounwind {\n"
+"entry:\n"
+"  %base = getelementptr i8, ptr %p, i64 -8\n"
+"  %c = load i64, ptr %base\n"
+"  %c2 = add i64 %c, 1\n"
+"  store i64 %c2, ptr %base\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local void @uv_shared_release(ptr %p) nounwind {\n"
+"entry:\n"
+"  %base = getelementptr i8, ptr %p, i64 -8\n"
+"  %c = load i64, ptr %base\n"
+"  %c2 = sub i64 %c, 1\n"
+"  store i64 %c2, ptr %base\n"
+"  %z = icmp sle i64 %c2, 0\n"
+"  br i1 %z, label %freeit, label %done\n"
+"freeit:\n"
+"  call void @uv_cell_free(ptr %base)\n"
+"  br label %done\n""done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local ptr @uv_region_push(ptr %headp, i64 %size) nounwind {\n"
+"entry:\n"
+"  %tot = add i64 %size, 16\n"
+"  %base = call ptr @uv_cell_alloc(i64 %tot)\n"
+"  %old = load ptr, ptr %headp\n"
+"  store ptr %old, ptr %base\n"
+"  store ptr %base, ptr %headp\n"
+"  %p = getelementptr i8, ptr %base, i64 16\n"
+"  ret ptr %p\n"
+"}\n"
+"define internal dso_local void @uv_region_free_slot(ptr %headp) nounwind {\n"
+"entry:\n"
+"  %head = load ptr, ptr %headp\n"
+"  br label %loop\n"
+"loop:\n"
+"  %p = phi ptr [ %head, %entry ], [ %next, %body ]\n"
+"  %isn = icmp eq ptr %p, null\n"
+"  br i1 %isn, label %done, label %body\n"
+"body:\n"
+"  %next = load ptr, ptr %p\n"
+"  call void @uv_cell_free(ptr %p)\n"
+"  br label %loop\n"
+"done:\n"
+"  store ptr null, ptr %headp\n"
+"  ret void\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_from_i64[] =
+"define internal dso_local { ptr, i64 } @uv_str_from_i64(i64 %value) nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 21)\n"
+"  %pos = alloca i64\n"
+"  store i64 21, ptr %pos\n"
+"  %neg = icmp slt i64 %value, 0\n"
+"  %zero_sub = sub i64 0, %value\n"
+"  %mag = select i1 %neg, i64 %zero_sub, i64 %value\n"
+"  %iszero = icmp eq i64 %mag, 0\n"
+"  br i1 %iszero, label %zcase, label %loop\n"
+"zcase:\n"
+"  %zpos = sub i64 21, 1\n"
+"  %zp = getelementptr i8, ptr %buf, i64 %zpos\n"
+"  store i8 48, ptr %zp\n"
+"  store i64 %zpos, ptr %pos\n"
+"  br label %signblock\n"
+"loop:\n"
+"  %v = phi i64 [ %mag, %entry ], [ %vn, %loop ]\n"
+"  %p0 = load i64, ptr %pos\n"
+"  %d = urem i64 %v, 10\n"
+"  %d64 = add i64 %d, 48\n"
+"  %d8 = trunc i64 %d64 to i8\n"
+"  %p1 = sub i64 %p0, 1\n"
+"  store i64 %p1, ptr %pos\n"
+"  %pp = getelementptr i8, ptr %buf, i64 %p1\n"
+"  store i8 %d8, ptr %pp\n"
+"  %vn = udiv i64 %v, 10\n"
+"  %more = icmp ne i64 %vn, 0\n"
+"  br i1 %more, label %loop, label %signblock\n"
+"signblock:\n"
+"  %pf0 = load i64, ptr %pos\n"
+"  br i1 %neg, label %addsign, label %finish\n"
+"addsign:\n"
+"  %ps = sub i64 %pf0, 1\n"
+"  store i64 %ps, ptr %pos\n"
+"  %psp = getelementptr i8, ptr %buf, i64 %ps\n"
+"  store i8 45, ptr %psp\n"
+"  br label %finish\n"
+"finish:\n"
+"  %pf = load i64, ptr %pos\n"
+"  %ptr = getelementptr i8, ptr %buf, i64 %pf\n"
+"  %len = sub i64 21, %pf\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %ptr, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_from_u64_hex[] =
+"define internal dso_local { ptr, i64 } @uv_str_from_u64_hex(i64 %value) nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 16)\n"
+"  %pos = alloca i64\n"
+"  store i64 16, ptr %pos\n"
+"  %zero = icmp eq i64 %value, 0\n"
+"  br i1 %zero, label %zcase, label %loop\n"
+"zcase:\n"
+"  %zpos = sub i64 16, 1\n"
+"  %zp = getelementptr i8, ptr %buf, i64 %zpos\n"
+"  store i8 48, ptr %zp\n"
+"  %zr1 = insertvalue { ptr, i64 } undef, ptr %zp, 0\n"
+"  %zr2 = insertvalue { ptr, i64 } %zr1, i64 1, 1\n"
+"  ret { ptr, i64 } %zr2\n"
+"loop:\n"
+"  %v = phi i64 [ %value, %entry ], [ %vn, %loop ]\n"
+"  %p0 = load i64, ptr %pos\n"
+"  %d = urem i64 %v, 16\n"
+"  %isdig = icmp ult i64 %d, 10\n"
+"  %d0 = add i64 %d, 48\n"
+"  %d1 = add i64 %d, 87\n"
+"  %dc = select i1 %isdig, i64 %d0, i64 %d1\n"
+"  %d8 = trunc i64 %dc to i8\n"
+"  %p1 = sub i64 %p0, 1\n"
+"  store i64 %p1, ptr %pos\n"
+"  %pp = getelementptr i8, ptr %buf, i64 %p1\n"
+"  store i8 %d8, ptr %pp\n"
+"  %vn = udiv i64 %v, 16\n"
+"  %more = icmp ne i64 %vn, 0\n"
+"  br i1 %more, label %loop, label %done\n"
+"done:\n"
+"  %pf = load i64, ptr %pos\n"
+"  %ptr = getelementptr i8, ptr %buf, i64 %pf\n"
+"  %len = sub i64 16, %pf\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %ptr, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_str_from_f64[] =
+"define internal dso_local { ptr, i64 } @uv_str_from_f64(double %value, i32 %prec, ptr %fmt) nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %n = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 127, ptr %fmt, i32 %prec, double %value)\n"
+"  %neg = icmp slt i32 %n, 0\n"
+"  %n64 = sext i32 %n to i64\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n64\n"
+"  %big = icmp sgt i64 %n0, 127\n"
+"  %len = select i1 %big, i64 127, i64 %n0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_file_io1[] =
+"define internal dso_local i64 @uv_file_open(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
+"  %isnull = icmp eq ptr %fp, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %v = ptrtoint ptr %fp to i64\n"
+"  ret i64 %v\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_file_read(i64 %fd, i64 %n) nounwind {\n"
+"entry:\n"
+"  %bad = icmp slt i64 %fd, 0\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %anybad = or i1 %bad, %neg\n"
+"  br i1 %anybad, label %empty, label %read\n"
+"empty:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"read:\n"
+"  %fp = inttoptr i64 %fd to ptr\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %got = call i64 @fread(ptr %buf, i64 1, i64 %n, ptr %fp)\n"
+"  %gneg = icmp slt i64 %got, 0\n"
+"  %glen = select i1 %gneg, i64 0, i64 %got\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %glen, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local i64 @uv_file_write(i64 %fd, ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %bad = icmp slt i64 %fd, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %fp = inttoptr i64 %fd to ptr\n"
+"  %w = call i64 @fwrite(ptr %data, i64 1, i64 %len, ptr %fp)\n"
+"  %neg = icmp slt i64 %w, 0\n"
+"  %r = select i1 %neg, i64 -1, i64 %w\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_file_flush(i64 %fd) nounwind {\n"
+"entry:\n"
+"  %bad = icmp slt i64 %fd, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %fp = inttoptr i64 %fd to ptr\n"
+"  %rc = call i32 @fflush(ptr %fp)\n"
+"  %good = icmp eq i32 %rc, 0\n"
+"  %r = select i1 %good, i64 0, i64 -1\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_file_close(i64 %fd) nounwind {\n"
+"entry:\n"
+"  %bad = icmp slt i64 %fd, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %fp = inttoptr i64 %fd to ptr\n"
+"  %rc = call i32 @fclose(ptr %fp)\n"
+"  %good = icmp eq i32 %rc, 0\n"
+"  %r = select i1 %good, i64 0, i64 -1\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_file_seek(i64 %fd, i64 %off, i32 %whence) nounwind {\n"
+"entry:\n"
+"  %bad = icmp slt i64 %fd, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %fp = inttoptr i64 %fd to ptr\n"
+"  %rc = call i32 @fseek(ptr %fp, i64 %off, i32 %whence)\n"
+"  %good = icmp eq i32 %rc, 0\n"
+"  br i1 %good, label %pos, label %fail2\n"
+"fail2:\n"
+"  ret i64 -1\n"
+"pos:\n"
+"  %p = call i64 @ftell(ptr %fp)\n"
+"  ret i64 %p\n"
+"}\n";
+
+static const char k_uv_file_io2[] =
+"define internal dso_local { ptr, i64 } @uv_file_read_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
+"  %isnull = icmp eq ptr %fp, null\n"
+"  br i1 %isnull, label %fail, label %open_ok\n"
+"fail:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"open_ok:\n"
+"  %sr = call i32 @fseek(ptr %fp, i64 0, i32 2)\n"
+"  %ferr = icmp ne i32 %sr, 0\n"
+"  br i1 %ferr, label %close_fail, label %size_ok\n"
+"close_fail:\n"
+"  %cf = call i32 @fclose(ptr %fp)\n"
+"  %eb2 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er3 = insertvalue { ptr, i64 } undef, ptr %eb2, 0\n"
+"  %er4 = insertvalue { ptr, i64 } %er3, i64 0, 1\n"
+"  ret { ptr, i64 } %er4\n"
+"size_ok:\n"
+"  %sz = call i64 @ftell(ptr %fp)\n"
+"  %szneg = icmp slt i64 %sz, 0\n"
+"  br i1 %szneg, label %close_fail2, label %do_read\n"
+"close_fail2:\n"
+"  %cf2 = call i32 @fclose(ptr %fp)\n"
+"  %eb3 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er5 = insertvalue { ptr, i64 } undef, ptr %eb3, 0\n"
+"  %er6 = insertvalue { ptr, i64 } %er5, i64 0, 1\n"
+"  ret { ptr, i64 } %er6\n"
+"do_read:\n"
+"  %rw = call i32 @fseek(ptr %fp, i64 0, i32 0)\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %sz)\n"
+"  %got = call i64 @fread(ptr %buf, i64 1, i64 %sz, ptr %fp)\n"
+"  %cf3 = call i32 @fclose(ptr %fp)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %got, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local i1 @uv_file_write_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen, ptr %data, i64 %dlen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
+"  %isnull = icmp eq ptr %fp, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %w = call i64 @fwrite(ptr %data, i64 1, i64 %dlen, ptr %fp)\n"
+"  %cl = call i32 @fclose(ptr %fp)\n"
+"  %wok = icmp eq i64 %w, %dlen\n"
+"  %cok = icmp eq i32 %cl, 0\n"
+"  %res = and i1 %wok, %cok\n"
+"  ret i1 %res\n"
+"}\n"
+"define internal dso_local i1 @uv_file_exists(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
+"  %isnull = icmp eq ptr %fp, null\n"
+"  br i1 %isnull, label %no, label %yes\n"
+"no:\n"
+"  ret i1 false\n"
+"yes:\n"
+"  %cl = call i32 @fclose(ptr %fp)\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_stdin_read(i64 %n) nounwind {\n"
+"entry:\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  br i1 %neg, label %empty, label %read\n"
+"empty:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"read:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %in = load ptr, ptr @stdin\n"
+"  %got = call i64 @fread(ptr %buf, i64 1, i64 %n, ptr %in)\n";
+
+static const char k_uv_file_io3[] =
+"  %gneg = icmp slt i64 %got, 0\n"
+"  %glen = select i1 %gneg, i64 0, i64 %got\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %glen, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_stdin_read_line() nounwind {\n"
+"entry:\n"
+"  %lp = alloca ptr\n"
+"  %cap = alloca i64\n"
+"  store ptr null, ptr %lp\n"
+"  store i64 0, ptr %cap\n"
+"  %in = load ptr, ptr @stdin\n"
+"  %n = call i64 @getline(ptr %lp, ptr %cap, ptr %in)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  br i1 %neg, label %eof, label %got\n"
+"eof:\n"
+"  %p0 = load ptr, ptr %lp\n"
+"  %nullp = icmp eq ptr %p0, null\n"
+"  br i1 %nullp, label %eof2, label %eoffree\n"
+"eoffree:\n"
+"  call void @free(ptr %p0)\n"
+"  br label %eof2\n"
+"eof2:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"got:\n"
+"  %line = load ptr, ptr %lp\n"
+"  %gt0 = icmp sgt i64 %n, 0\n"
+"  br i1 %gt0, label %stripnl, label %copy\n"
+"stripnl:\n"
+"  %i1 = sub i64 %n, 1\n"
+"  %p1 = getelementptr i8, ptr %line, i64 %i1\n"
+"  %c1 = load i8, ptr %p1\n"
+"  %isnl = icmp eq i8 %c1, 10\n"
+"  %n1 = select i1 %isnl, i64 %i1, i64 %n\n"
+"  br label %checkcr\n"
+"copy:\n"
+"  br label %final\n"
+"checkcr:\n"
+"  %gt1 = icmp sgt i64 %n1, 0\n"
+"  br i1 %gt1, label %stripcr, label %finaln\n"
+"stripcr:\n"
+"  %i2 = sub i64 %n1, 1\n"
+"  %p2 = getelementptr i8, ptr %line, i64 %i2\n"
+"  %c2 = load i8, ptr %p2\n"
+"  %iscr = icmp eq i8 %c2, 13\n"
+"  %n2 = select i1 %iscr, i64 %i2, i64 %n1\n"
+"  br label %final\n"
+"finaln:\n"
+"  br label %final\n"
+"final:\n"
+"  %fn = phi i64 [ %n, %copy ], [ %n1, %finaln ], [ %n2, %stripcr ]\n"
+"  %out = call ptr @uv_alloc_or_abort(i64 %fn)\n"
+"  %cp = call ptr @memcpy(ptr %out, ptr %line, i64 %fn)\n"
+"  call void @free(ptr %line)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %fn, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_stdin_read_all() nounwind {\n"
+"entry:\n"
+"  %cap = alloca i64\n"
+"  %len = alloca i64\n"
+"  %buf = alloca ptr\n"
+"  store i64 4096, ptr %cap\n"
+"  store i64 0, ptr %len\n"
+"  %raw = call ptr @malloc(i64 4096)\n"
+"  %rawz = icmp eq ptr %raw, null\n"
+"  br i1 %rawz, label %oom, label %init\n"
+"oom:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"init:\n"
+"  store ptr %raw, ptr %buf\n"
+"  br label %loop\n"
+"loop:\n"
+"  %l = load i64, ptr %len\n"
+"  %c = load i64, ptr %cap\n"
+"  %full = icmp uge i64 %l, %c\n"
+"  br i1 %full, label %grow, label %read\n"
+"grow:\n"
+"  %c2 = mul i64 %c, 2\n"
+"  %b = load ptr, ptr %buf\n"
+"  %nb = call ptr @realloc(ptr %b, i64 %c2)\n"
+"  %nbz = icmp eq ptr %nb, null\n"
+"  br i1 %nbz, label %oom2, label %growok\n"
+"oom2:\n"
+"  %b2 = load ptr, ptr %buf\n"
+"  call void @free(ptr %b2)\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"growok:\n"
+"  store i64 %c2, ptr %cap\n"
+"  store ptr %nb, ptr %buf\n"
+"  br label %loop\n"
+"read:\n"
+"  %l2 = load i64, ptr %len\n"
+"  %c3 = load i64, ptr %cap\n"
+"  %b3 = load ptr, ptr %buf\n"
+"  %ptr = getelementptr i8, ptr %b3, i64 %l2\n"
+"  %rem = sub i64 %c3, %l2\n"
+"  %in = load ptr, ptr @stdin\n";
+
+static const char k_uv_file_io4[] =
+"  %got = call i64 @fread(ptr %ptr, i64 1, i64 %rem, ptr %in)\n"
+"  %l3 = add i64 %l2, %got\n"
+"  store i64 %l3, ptr %len\n"
+"  %z = icmp eq i64 %got, 0\n"
+"  br i1 %z, label %done, label %loop\n"
+"done:\n"
+"  %lf = load i64, ptr %len\n"
+"  %bf = load ptr, ptr %buf\n"
+"  %out = call ptr @uv_alloc_or_abort(i64 %lf)\n"
+"  %cp = call ptr @memcpy(ptr %out, ptr %bf, i64 %lf)\n"
+"  call void @free(ptr %bf)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %lf, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n";
+
+static const char k_uv_io_common[] =
+"define internal dso_local ptr @uv_cstr(ptr %data, i64 %len) nounwind {\n"
+"entry:\n"
+"  %n = add i64 %len, 1\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %nz = icmp eq i64 %len, 0\n"
+"  br i1 %nz, label %term, label %copy\n"
+"copy:\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %data, i64 %len)\n"
+"  br label %term\n"
+"term:\n"
+"  %end = getelementptr i8, ptr %buf, i64 %len\n"
+"  store i8 0, ptr %end\n"
+"  ret ptr %buf\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_args_env[] =
+"define internal dso_local i64 @uv_args_count() nounwind {\n"
+"entry:\n"
+"  %c = load i64, ptr @uv_argc\n"
+"  ret i64 %c\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_args_get(i64 %idx) nounwind {\n"
+"entry:\n"
+"  %c = load i64, ptr @uv_argc\n"
+"  %neg = icmp slt i64 %idx, 0\n"
+"  br i1 %neg, label %empty, label %chk\n"
+"chk:\n"
+"  %oob = icmp uge i64 %idx, %c\n"
+"  br i1 %oob, label %empty2, label %ok\n"
+"empty:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"empty2:\n"
+"  %eb2 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er3 = insertvalue { ptr, i64 } undef, ptr %eb2, 0\n"
+"  %er4 = insertvalue { ptr, i64 } %er3, i64 0, 1\n"
+"  ret { ptr, i64 } %er4\n"
+"ok:\n"
+"  %av = load ptr, ptr @uv_argv\n"
+"  %pp = getelementptr ptr, ptr %av, i64 %idx\n"
+"  %sp = load ptr, ptr %pp\n"
+"  %isn = icmp eq ptr %sp, null\n"
+"  br i1 %isn, label %empty3, label %len\n"
+"empty3:\n"
+"  %eb3 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er5 = insertvalue { ptr, i64 } undef, ptr %eb3, 0\n"
+"  %er6 = insertvalue { ptr, i64 } %er5, i64 0, 1\n"
+"  ret { ptr, i64 } %er6\n"
+"len:\n"
+"  %n = call i64 @strlen(ptr %sp)\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %nz = icmp eq i64 %n, 0\n"
+"  br i1 %nz, label %done, label %copy\n"
+"copy:\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %sp, i64 %n)\n"
+"  br label %done\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_env_get(ptr %name, i64 %nlen) nounwind {\n"
+"entry:\n"
+"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %v = call ptr @getenv(ptr %nc)\n"
+"  %isn = icmp eq ptr %v, null\n"
+"  br i1 %isn, label %empty, label %got\n"
+"empty:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"got:\n"
+"  %n = call i64 @strlen(ptr %v)\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %nz = icmp eq i64 %n, 0\n"
+"  br i1 %nz, label %done, label %copy\n"
+"copy:\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %v, i64 %n)\n"
+"  br label %done\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local i1 @uv_env_has(ptr %name, i64 %nlen) nounwind {\n"
+"entry:\n"
+"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %v = call ptr @getenv(ptr %nc)\n"
+"  %isn = icmp eq ptr %v, null\n"
+"  br i1 %isn, label %no, label %yes\n"
+"no:\n"
+"  ret i1 false\n"
+"yes:\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i1 @uv_env_set(ptr %name, i64 %nlen, ptr %val, i64 %vlen) nounwind {\n"
+"entry:\n"
+"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %vc = call ptr @uv_cstr(ptr %val, i64 %vlen)\n"
+"  %rc = call i32 @setenv(ptr %nc, ptr %vc, i32 1)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_file_io5[] =
+"define internal dso_local i1 @uv_file_remove(ptr %path, i64 %plen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %rc = call i32 @remove(ptr %pc)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"define internal dso_local i1 @uv_file_rename(ptr %oldp, i64 %olen, ptr %newp, i64 %nlen) nounwind {\n"
+"entry:\n"
+"  %oc = call ptr @uv_cstr(ptr %oldp, i64 %olen)\n"
+"  %nc = call ptr @uv_cstr(ptr %newp, i64 %nlen)\n"
+"  %rc = call i32 @rename(ptr %oc, ptr %nc)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"define internal dso_local i64 @uv_file_size(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
+"  %isnull = icmp eq ptr %fp, null\n"
+"  br i1 %isnull, label %fail, label %open_ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"open_ok:\n"
+"  %sr = call i32 @fseek(ptr %fp, i64 0, i32 2)\n"
+"  %ferr = icmp ne i32 %sr, 0\n"
+"  br i1 %ferr, label %fail2, label %size_ok\n"
+"fail2:\n"
+"  %cf = call i32 @fclose(ptr %fp)\n"
+"  ret i64 -1\n"
+"size_ok:\n"
+"  %sz = call i64 @ftell(ptr %fp)\n"
+"  %cf2 = call i32 @fclose(ptr %fp)\n"
+"  %neg = icmp slt i64 %sz, 0\n"
+"  %r = select i1 %neg, i64 -1, i64 %sz\n"
+"  ret i64 %r\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_vec[] =
+"define internal dso_local i64 @uv_vec_new(i64 %cap) nounwind {\n"
+"entry:\n"
+"  %z = icmp sle i64 %cap, 0\n"
+"  %c0 = select i1 %z, i64 4, i64 %cap\n"
+"  %bytes = mul i64 %c0, 4\n"
+"  %data = call ptr @uv_cell_alloc(i64 %bytes)\n"
+"  %hdr = call ptr @uv_cell_alloc(i64 24)\n"
+"  store ptr %data, ptr %hdr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  store i64 0, ptr %lenp\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  store i64 %c0, ptr %capp\n"
+"  %h = ptrtoint ptr %hdr to i64\n"
+"  ret i64 %h\n"
+"}\n"
+"define internal dso_local i1 @uv_vec_push(i64 %h, i32 %val) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %len = load i64, ptr %lenp\n"
+"  %cap = load i64, ptr %capp\n"
+"  %need = icmp uge i64 %len, %cap\n"
+"  br i1 %need, label %grow, label %push\n"
+"grow:\n"
+"  %nc = mul i64 %cap, 2\n"
+"  %old = load ptr, ptr %hdr\n"
+"  %bytes = mul i64 %nc, 4\n"
+"  %nd = call ptr @realloc(ptr %old, i64 %bytes)\n"
+"  %nnull = icmp eq ptr %nd, null\n"
+"  br i1 %nnull, label %fail2, label %growok\n"
+"fail2:\n"
+"  ret i1 false\n"
+"growok:\n"
+"  store ptr %nd, ptr %hdr\n"
+"  store i64 %nc, ptr %capp\n"
+"  br label %push\n"
+"push:\n"
+"  %len2 = load i64, ptr %lenp\n"
+"  %data2 = load ptr, ptr %hdr\n"
+"  %off = mul i64 %len2, 4\n"
+"  %ep = getelementptr i8, ptr %data2, i64 %off\n"
+"  store i32 %val, ptr %ep\n"
+"  %len3 = add i64 %len2, 1\n"
+"  store i64 %len3, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i64 @uv_vec_len(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %zero, label %ok\n"
+"zero:\n"
+"  ret i64 0\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  ret i64 %len\n"
+"}\n"
+"define internal dso_local i32 @uv_vec_get(i64 %h, i64 %idx, i32 %fallback) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fb, label %ok\n"
+"fb:\n"
+"  ret i32 %fallback\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %neg = icmp slt i64 %idx, 0\n"
+"  %oob = icmp uge i64 %idx, %len\n"
+"  %badidx = or i1 %neg, %oob\n"
+"  br i1 %badidx, label %fb2, label %get\n"
+"fb2:\n"
+"  ret i32 %fallback\n"
+"get:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = mul i64 %idx, 4\n"
+"  %ep = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %ep\n"
+"  ret i32 %v\n"
+"}\n"
+"define internal dso_local i1 @uv_vec_set(i64 %h, i64 %idx, i32 %val) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %neg = icmp slt i64 %idx, 0\n"
+"  %oob = icmp uge i64 %idx, %len\n"
+"  %badidx = or i1 %neg, %oob\n"
+"  br i1 %badidx, label %fail2, label %set\n"
+"fail2:\n"
+"  ret i1 false\n"
+"set:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = mul i64 %idx, 4\n"
+"  %ep = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %val, ptr %ep\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local void @uv_vec_free(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %done, label %ok\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %data = load ptr, ptr %hdr\n"
+"  call void @uv_cell_free(ptr %data)\n"
+"  call void @uv_cell_free(ptr %hdr)\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_vec_ext[] =
+"define internal dso_local i32 @uv_vec_pop(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %zero, label %ok\n"
+"zero:\n"
+"  ret i32 0\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %empty = icmp eq i64 %len, 0\n"
+"  br i1 %empty, label %zero2, label %pop\n"
+"zero2:\n"
+"  ret i32 0\n"
+"pop:\n"
+"  %nl = sub i64 %len, 1\n"
+"  store i64 %nl, ptr %lenp\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = mul i64 %nl, 4\n"
+"  %ep = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i32, ptr %ep\n"
+"  ret i32 %v\n"
+"}\n"
+"define internal dso_local void @uv_vec_clear(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %done, label %ok\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  store i64 0, ptr %lenp\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local i1 @uv_vec_reserve(i64 %h, i64 %want) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %cap = load i64, ptr %capp\n"
+"  %enough = icmp ule i64 %want, %cap\n"
+"  br i1 %enough, label %yes, label %grow\n"
+"yes:\n"
+"  ret i1 true\n"
+"grow:\n"
+"  %bytes = mul i64 %want, 4\n"
+"  %old = load ptr, ptr %hdr\n"
+"  %nd = call ptr @realloc(ptr %old, i64 %bytes)\n"
+"  %nnull = icmp eq ptr %nd, null\n"
+"  br i1 %nnull, label %fail2, label %growok\n"
+"fail2:\n"
+"  ret i1 false\n"
+"growok:\n"
+"  store ptr %nd, ptr %hdr\n"
+"  store i64 %want, ptr %capp\n"
+"  ret i1 true\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_vec_tostr[] =
+"define internal dso_local { ptr, i64 } @uv_vec_to_string(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %empty, label %ok\n"
+"empty:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %n = load i64, ptr %lenp\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %out = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %ii = load i64, ptr %i\n"
+"  %more = icmp ult i64 %ii, %n\n"
+"  br i1 %more, label %body, label %done\n"
+"body:\n"
+"  %off = mul i64 %ii, 4\n"
+"  %sp = getelementptr i8, ptr %data, i64 %off\n"
+"  %v32 = load i32, ptr %sp\n"
+"  %v8 = trunc i32 %v32 to i8\n"
+"  %dp = getelementptr i8, ptr %out, i64 %ii\n"
+"  store i8 %v8, ptr %dp\n"
+"  %ni = add i64 %ii, 1\n"
+"  store i64 %ni, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_file_io6[] =
+"define internal dso_local i1 @uv_file_mkdir(ptr %path, i64 %plen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %rc = call i32 @mkdir(ptr %pc, i32 493)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"define internal dso_local i1 @uv_file_rmdir(ptr %path, i64 %plen) nounwind {\n"
+"entry:\n"
+"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %rc = call i32 @rmdir(ptr %pc)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_env_unset[] =
+"define internal dso_local i1 @uv_env_unset(ptr %name, i64 %nlen) nounwind {\n"
+"entry:\n"
+"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %rc = call i32 @unsetenv(ptr %nc)\n"
+"  %ok = icmp eq i32 %rc, 0\n"
+"  ret i1 %ok\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_time[] =
+"define internal dso_local i64 @uv_time_unix_s() nounwind {\n"
+"entry:\n"
+"  %t = call i64 @time(ptr null)\n"
+"  ret i64 %t\n"
+"}\n"
+"define internal dso_local i64 @uv_time_monotonic_ns() nounwind {\n"
+"entry:\n"
+"  %ts = alloca [2 x i64]\n"
+"  %ts0 = getelementptr i64, ptr %ts, i64 0\n"
+"  %rc = call i32 @clock_gettime(i32 1, ptr %ts)\n"
+"  %sec = load i64, ptr %ts0\n"
+"  %ns0 = getelementptr i64, ptr %ts, i64 1\n"
+"  %nsec = load i64, ptr %ns0\n"
+"  %a = mul i64 %sec, 1000000000\n"
+"  %r = add i64 %a, %nsec\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local void @uv_time_sleep_ms(i64 %ms) nounwind {\n"
+"entry:\n"
+"  %ts = alloca [2 x i64]\n"
+"  %s = udiv i64 %ms, 1000\n"
+"  %rem = urem i64 %ms, 1000\n"
+"  %ns = mul i64 %rem, 1000000\n"
+"  %ts0 = getelementptr i64, ptr %ts, i64 0\n"
+"  store i64 %s, ptr %ts0\n"
+"  %ts1 = getelementptr i64, ptr %ts, i64 1\n"
+"  store i64 %ns, ptr %ts1\n"
+"  %rc = call i32 @nanosleep(ptr %ts, ptr null)\n"
+"  ret void\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_process[] =
+"define internal dso_local i64 @uv_process_run(ptr %cmd, i64 %len) nounwind {\n"
+"entry:\n"
+"  %c = call ptr @uv_cstr(ptr %cmd, i64 %len)\n"
+"  %rc = call i32 @system(ptr %c)\n"
+"  %neg = icmp slt i32 %rc, 0\n"
+"  br i1 %neg, label %fail, label %chk\n"
+"fail:\n"
+"  ret i64 -1\n"
+"chk:\n"
+"  %low = and i32 %rc, 127\n"
+"  %exited = icmp eq i32 %low, 0\n"
+"  br i1 %exited, label %ok, label %fail2\n"
+"fail2:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %s = ashr i32 %rc, 8\n"
+"  %s2 = and i32 %s, 255\n"
+"  %r = sext i32 %s2 to i64\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_process_pid() nounwind {\n"
+"entry:\n"
+"  %p = call i32 @getpid()\n"
+"  %r = sext i32 %p to i64\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @uv_process_cwd() nounwind {\n"
+"entry:\n"
+"  %buf = alloca [4096 x i8]\n"
+"  %p = call ptr @getcwd(ptr %buf, i64 4096)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"fail:\n"
+"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"ok:\n"
+"  %n = call i64 @strlen(ptr %p)\n"
+"  %out = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %cp = call ptr @memcpy(ptr %out, ptr %p, i64 %n)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_file_errno[] =
+"define internal dso_local i64 @uv_file_last_error() nounwind {\n"
+"entry:\n"
+"  %p = call ptr @__errno_location()\n"
+"  %v = load i32, ptr %p\n"
+"  %r = sext i32 %v to i64\n"
+"  ret i64 %r\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_bit_ops[] =
+"define internal dso_local i32 @uv_bit_popcount32(i32 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i32 @llvm.ctpop.i32(i32 %x)\n"
+"  ret i32 %r\n"
+"}\n"
+"define internal dso_local i32 @uv_bit_clz32(i32 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i32 @llvm.ctlz.i32(i32 %x, i1 false)\n"
+"  ret i32 %r\n"
+"}\n"
+"define internal dso_local i32 @uv_bit_ctz32(i32 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i32 @llvm.cttz.i32(i32 %x, i1 false)\n"
+"  ret i32 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_bit_popcount64(i64 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i64 @llvm.ctpop.i64(i64 %x)\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_bit_clz64(i64 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i64 @llvm.ctlz.i64(i64 %x, i1 false)\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @uv_bit_ctz64(i64 %x) nounwind {\n"
+"entry:\n"
+"  %r = call i64 @llvm.cttz.i64(i64 %x, i1 false)\n"
+"  ret i64 %r\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_vec_more[] =
+"define internal dso_local i64 @uv_vec_capacity(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %zero, label %ok\n"
+"zero:\n"
+"  ret i64 0\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %cap = load i64, ptr %capp\n"
+"  ret i64 %cap\n"
+"}\n"
+"define internal dso_local i1 @uv_vec_shrink(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %len = load i64, ptr %lenp\n"
+"  %cap = load i64, ptr %capp\n"
+"  %big = icmp ugt i64 %len, 4\n"
+"  %want = select i1 %big, i64 %len, i64 4\n"
+"  %nochange = icmp uge i64 %want, %cap\n"
+"  br i1 %nochange, label %yes, label %grow\n"
+"yes:\n"
+"  ret i1 true\n"
+"grow:\n"
+"  %bytes = mul i64 %want, 4\n"
+"  %old = load ptr, ptr %hdr\n"
+"  %nd = call ptr @realloc(ptr %old, i64 %bytes)\n"
+"  %nnull = icmp eq ptr %nd, null\n"
+"  br i1 %nnull, label %fail2, label %growok\n"
+"fail2:\n"
+"  ret i1 false\n"
+"growok:\n"
+"  store ptr %nd, ptr %hdr\n"
+"  store i64 %want, ptr %capp\n"
+"  ret i1 true\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_json_path_str[] =
+"define internal dso_local { ptr, i64 } @uv_json_path_string(ptr %h, ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %lenp = alloca i64\n"
+"  %sp = call ptr @uv_json_path_cstr(ptr %h, ptr %path, i64 %plen, ptr %lenp)\n"
+"  %got = load i64, ptr %lenp\n"
+"  %bad = icmp slt i64 %got, 0\n"
+"  br i1 %bad, label %fallback, label %copy_ok\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"copy_ok:\n"
+"  %obuf = call ptr @uv_alloc_or_abort(i64 %got)\n"
+"  %ocp = call ptr @memcpy(ptr %obuf, ptr %sp, i64 %got)\n"
+"  %or1 = insertvalue { ptr, i64 } undef, ptr %obuf, 0\n"
+"  %or2 = insertvalue { ptr, i64 } %or1, i64 %got, 1\n"
+"  ret { ptr, i64 } %or2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_zlib_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_zlib_compress_string(ptr %data, i64 %len, i64 %level, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_zlib_compress(ptr %data, i64 %len, i64 %level, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_zlib_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_zlib_decompress_string(ptr %data, i64 %len, i64 %maxout, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_zlib_decompress(ptr %data, i64 %len, i64 %maxout, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_zlib_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_crypto_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_crypto_sha256_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 65\n"
+"  %rc = call i64 @uv_crypto_sha256_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 64)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 64, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_crypto_hmac_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 65\n"
+"  %rc = call i64 @uv_crypto_hmac_sha256_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 64)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 64, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_crypto_random_string(i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %neg = icmp slt i64 %len, 0\n"
+"  %big = icmp ugt i64 %len, 16777216\n"
+"  %bad0 = or i1 %neg, %big\n"
+"  br i1 %bad0, label %fallback, label %checkzero\n"
+"checkzero:\n"
+"  %zero = icmp eq i64 %len, 0\n"
+"  br i1 %zero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %len)\n"
+"  %rc = call i64 @uv_crypto_random(ptr %buf, i64 %len)\n"
+"  %fail = icmp eq i64 %rc, 0\n"
+"  br i1 %fail, label %fallback, label %done\n"
+"done:\n"
+"  %d1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %d2 = insertvalue { ptr, i64 } %d1, i64 %len, 1\n"
+"  ret { ptr, i64 } %d2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_backend_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_backend_name_string(ptr %prov, i64 %plen) nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
+"  %rc = call i64 @uv_backend_name_copy(ptr %prov, i64 %plen, ptr %buf, i64 64)\n"
+"  %bad = icmp slt i64 %rc, 0\n"
+"  %len = select i1 %bad, i64 0, i64 %rc\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_net_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_net_recv_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
+"  br i1 %toolarge, label %fallback, label %checkzero\n"
+"checkzero:\n"
+"  %iszero = icmp eq i64 %maxlen, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @uv_net_recv(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
+"  %bad = icmp slt i64 %n, 0\n"
+"  br i1 %bad, label %fallback, label %done\n"
+"done:\n"
+"  %d1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
+"  ret { ptr, i64 } %d2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_fs_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_file_list_dir_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_fs_list_dir(ptr %path, i64 %plen, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_fs_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_file_realpath_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_fs_realpath(ptr %path, i64 %plen, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_fs_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_net_resolve_helpers[] =
+"define internal dso_local { ptr, i64 } @uv_net_resolve_string(ptr %host, i64 %hlen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %buf = alloca i8, i64 64\n"
+"  %n = call i64 @uv_net_resolve(ptr %host, i64 %hlen, ptr %buf, i64 64)\n"
+"  %good = icmp sgt i64 %n, 0\n"
+"  br i1 %good, label %ok, label %fallback\n"
+"ok:\n"
+"  %dst = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %cp = call ptr @memcpy(ptr %dst, ptr %buf, i64 %n)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_vec_swap_helper[] =
+"define internal dso_local i1 @uv_vec_swap(i64 %a, i64 %b) nounwind {\n"
+"entry:\n"
+"  %bad1 = icmp sle i64 %a, 0\n"
+"  %bad2 = icmp sle i64 %b, 0\n"
+"  %bad = or i1 %bad1, %bad2\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %ha = inttoptr i64 %a to ptr\n"
+"  %hb = inttoptr i64 %b to ptr\n"
+"  %da = load ptr, ptr %ha\n"
+"  %db = load ptr, ptr %hb\n"
+"  %la = getelementptr i8, ptr %ha, i64 8\n"
+"  %lb = getelementptr i8, ptr %hb, i64 8\n"
+"  %lva = load i64, ptr %la\n"
+"  %lvb = load i64, ptr %lb\n"
+"  %ca = getelementptr i8, ptr %ha, i64 16\n"
+"  %cb = getelementptr i8, ptr %hb, i64 16\n"
+"  %cva = load i64, ptr %ca\n"
+"  %cvb = load i64, ptr %cb\n"
+"  store ptr %db, ptr %ha\n"
+"  store ptr %da, ptr %hb\n"
+"  store i64 %lvb, ptr %la\n"
+"  store i64 %lva, ptr %lb\n"
+"  store i64 %cvb, ptr %ca\n"
+"  store i64 %cva, ptr %cb\n"
+"  ret i1 true\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_crypto_more[] =
+"define internal dso_local { ptr, i64 } @uv_crypto_sha512_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 129\n"
+"  %rc = call i64 @uv_crypto_sha512_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 128)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 128, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_crypto_sha384_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 97\n"
+"  %rc = call i64 @uv_crypto_sha384_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 96)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 96)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 96, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_crypto_hmac512_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 129\n"
+"  %rc = call i64 @uv_crypto_hmac_sha512_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 128)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 128, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_fs_walk_helper[] =
+"define internal dso_local { ptr, i64 } @uv_file_walk_string(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_fs_walk(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_fs_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_crypto_aead[] =
+"define internal dso_local { ptr, i64 } @uv_crypto_aes_gcm_encrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_crypto_aes256_gcm_encrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_crypto_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @uv_crypto_aes_gcm_decrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @uv_crypto_aes256_gcm_decrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @uv_crypto_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_net_udp_helper[] =
+"define internal dso_local { ptr, i64 } @uv_net_udp_recvfrom_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
+"  br i1 %toolarge, label %fallback, label %checkzero\n"
+"checkzero:\n"
+"  %iszero = icmp eq i64 %maxlen, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @uv_net_udp_recvfrom(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
+"  %bad = icmp slt i64 %n, 0\n"
+"  br i1 %bad, label %fallback, label %done\n"
+"done:\n"
+"  %d1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
+"  ret { ptr, i64 } %d2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_crypto_pbkdf2[] =
+"define internal dso_local { ptr, i64 } @uv_crypto_pbkdf2_string(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 129\n"
+"  %rc = call i64 @uv_crypto_pbkdf2_sha256_hex(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %hexlen = mul i64 %olen, 2\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %hexlen)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 %hexlen)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %hexlen, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_tls_helper[] =
+"define internal dso_local { ptr, i64 } @uv_tls_recv_string(ptr %h, i64 %maxlen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
+"  br i1 %toolarge, label %fallback, label %checkzero\n"
+"checkzero:\n"
+"  %iszero = icmp eq i64 %maxlen, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @uv_tls_recv(ptr %h, ptr %buf, i64 %maxlen)\n"
+"  %bad = icmp slt i64 %n, 0\n"
+"  br i1 %bad, label %fallback, label %done\n"
+"done:\n"
+"  %d1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
+"  ret { ptr, i64 } %d2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static const char k_uv_time_iso_helper[] =
+"define internal dso_local { ptr, i64 } @uv_time_iso8601_string(i64 %ts, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %buf = alloca i8, i64 33\n"
+"  %n = call i64 @uv_time_format_utc(i64 %ts, ptr %buf, i64 33)\n"
+"  %good = icmp sge i64 %n, 0\n"
+"  br i1 %good, label %ok, label %fallback\n"
+"ok:\n"
+"  %dst = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %cp = call ptr @memcpy(ptr %dst, ptr %buf, i64 %n)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
+static uv_status llvm_emit_impl(uv_arena *arena, const uv_core_module *module,
+                                const uv_ffi_env *ffi, uv_buf *out,
+                                uv_diag_list *diags) {
+  if (!arena || !module || !out) return UV_ERR_INVALID_ARGUMENT;
+  bctx b;
+  memset(&b, 0, sizeof(b));
+  b.arena = arena;
+  b.diags = diags;
+  b.module = module;
+  b.ffi = ffi;
+  uv_buf_init(&b.globals);
+  uv_buf_init(&b.declares);
+  out->len = 0;
+  if (!b_append(&b, out, "; anlang LLVM IR v1\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n")) return UV_ERR_OOM;
+  if (is_list(module->types)) {
+    for (size_t i = 1; i < module->types->as.list.len; ++i) {
+      const uv_sexpr *t = module->types->as.list.items[i];
+      if (!form_is(t, "type") || t->as.list.len < 3) continue;
+      if (atom_eq(t->as.list.items[1], "enum")) {
+        size_t po = 0, pb = 0, ea = 0, tot = 0;
+        if (!enum_layout(&b, t, &po, &pb, &ea, &tot)) return UV_ERR_CHECK;
+        size_t arrlen = (po - 4u) + pb;
+        if (arrlen == 0) arrlen = 1;
+        if (!b_append(&b, out, "%%enum.%.*s = type { i32, [%zu x i8] }\n",
+                      (int)t->as.list.items[2]->as.atom.len,
+                      t->as.list.items[2]->as.atom.data, arrlen)) return UV_ERR_OOM;
+        continue;
+      }
+      if (!atom_eq(t->as.list.items[1], "struct")) {
+        bfail(&b, t, "opaque types are not supported by LLVM backend yet");
+        return UV_ERR_CHECK;
+      }
+      if (!b_append(&b, out, "%%struct.%.*s = type { ",
+                    (int)t->as.list.items[2]->as.atom.len,
+                    t->as.list.items[2]->as.atom.data)) return UV_ERR_OOM;
+      bool first = true;
+      for (size_t j = 3; j < t->as.list.len; ++j) {
+        const uv_sexpr *fl = t->as.list.items[j];
+        if (!form_is(fl, "field") || fl->as.list.len != 3) continue;
+        char *fty = lltype(&b, fl->as.list.items[2]);
+        if (!fty) return UV_ERR_CHECK;
+        if (!b_append(&b, out, "%s%s", first ? "" : ", ", fty)) return UV_ERR_OOM;
+        first = false;
+      }
+      if (!b_append(&b, out, " }\n")) return UV_ERR_OOM;
+    }
+    if (!b_append(&b, out, "\n")) return UV_ERR_OOM;
+  }
+  if (is_list(module->functions)) {
+    for (size_t i = 1; i < module->functions->as.list.len; ++i) {
+      if (!emit_function(&b, module->functions->as.list.items[i], out))
+        return b.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    }
+  }
+  if (b.need_str_join)
+    if (!uv_buf_append(out, k_uv_str_join, strlen(k_uv_str_join))) return UV_ERR_OOM;
+  if (b.need_str_replace)
+    if (!uv_buf_append(out, k_uv_str_replace, strlen(k_uv_str_replace))) return UV_ERR_OOM;
+  if (b.need_str_concat)
+    if (!uv_buf_append(out, k_uv_str_concat, strlen(k_uv_str_concat))) return UV_ERR_OOM;
+  if (b.need_slice_ops) {
+    if (!uv_buf_append(out, k_uv_slice_helpers, strlen(k_uv_slice_helpers))) return UV_ERR_OOM;
+    if (!uv_buf_append(out, k_uv_slice_helpers2, strlen(k_uv_slice_helpers2))) return UV_ERR_OOM;
+    if (!uv_buf_append(out, k_uv_slice_search, strlen(k_uv_slice_search)) ||
+        !uv_buf_append(out, k_uv_slice_rotate, strlen(k_uv_slice_rotate))) return UV_ERR_OOM;
+  }
+  if (b.need_str_repeat)
+    if (!uv_buf_append(out, k_uv_str_repeat, strlen(k_uv_str_repeat))) return UV_ERR_OOM;
+  if (b.need_str_trim)
+    if (!uv_buf_append(out, k_uv_str_trim, strlen(k_uv_str_trim))) return UV_ERR_OOM;
+  if (b.need_file_io || b.need_args_env) {
+    if (!uv_buf_append(out, k_uv_io_common, strlen(k_uv_io_common))) return UV_ERR_OOM;
+  }
+  if (b.need_args_env) {
+    if (!uv_buf_append(out, k_uv_args_env, strlen(k_uv_args_env)) ||
+        !uv_buf_append(out, k_uv_env_unset, strlen(k_uv_env_unset))) return UV_ERR_OOM;
+  }
+  if (b.need_json) {
+    if (!uv_buf_append(out, k_uv_json_path_str, strlen(k_uv_json_path_str))) return UV_ERR_OOM;
+  }
+  if (b.need_zlib) {
+    if (!uv_buf_append(out, k_uv_zlib_helpers, strlen(k_uv_zlib_helpers))) return UV_ERR_OOM;
+  }
+  if (b.need_crypto) {
+    if (!uv_buf_append(out, k_uv_crypto_helpers, strlen(k_uv_crypto_helpers)) ||
+        !uv_buf_append(out, k_uv_crypto_more, strlen(k_uv_crypto_more)) ||
+        !uv_buf_append(out, k_uv_crypto_aead, strlen(k_uv_crypto_aead)) ||
+        !uv_buf_append(out, k_uv_crypto_pbkdf2, strlen(k_uv_crypto_pbkdf2))) return UV_ERR_OOM;
+  }
+  if (b.need_backend) {
+    if (!uv_buf_append(out, k_uv_backend_helpers, strlen(k_uv_backend_helpers))) return UV_ERR_OOM;
+  }
+  if (b.need_net) {
+    if (!uv_buf_append(out, k_uv_net_helpers, strlen(k_uv_net_helpers)) ||
+        !uv_buf_append(out, k_uv_net_resolve_helpers, strlen(k_uv_net_resolve_helpers)) ||
+        !uv_buf_append(out, k_uv_net_udp_helper, strlen(k_uv_net_udp_helper)) ||
+        !uv_buf_append(out, k_uv_tls_helper, strlen(k_uv_tls_helper)) ||
+        !uv_buf_append(out, k_uv_time_iso_helper, strlen(k_uv_time_iso_helper))) return UV_ERR_OOM;
+  }
+  if (b.need_fs) {
+    if (!uv_buf_append(out, k_uv_fs_helpers, strlen(k_uv_fs_helpers)) ||
+        !uv_buf_append(out, k_uv_fs_walk_helper, strlen(k_uv_fs_walk_helper))) return UV_ERR_OOM;
+  }
+  if (b.need_bit_ops) {
+    if (!uv_buf_append(out, k_uv_bit_ops, strlen(k_uv_bit_ops))) return UV_ERR_OOM;
+  }
+  if (b.need_process) {
+    if (!uv_buf_append(out, k_uv_process, strlen(k_uv_process))) return UV_ERR_OOM;
+  }
+  if (b.need_time) {
+    if (!uv_buf_append(out, k_uv_time, strlen(k_uv_time))) return UV_ERR_OOM;
+  }
+  if (b.need_vec) {
+    if (!uv_buf_append(out, k_uv_vec, strlen(k_uv_vec)) ||
+        !uv_buf_append(out, k_uv_vec_ext, strlen(k_uv_vec_ext)) ||
+        !uv_buf_append(out, k_uv_vec_tostr, strlen(k_uv_vec_tostr)) ||
+        !uv_buf_append(out, k_uv_vec_more, strlen(k_uv_vec_more)) ||
+        !uv_buf_append(out, k_uv_vec_swap_helper, strlen(k_uv_vec_swap_helper))) return UV_ERR_OOM;
+  }
+  if (b.need_file_io) {
+    if (!uv_buf_append(out, k_uv_file_io1, strlen(k_uv_file_io1)) ||
+        !uv_buf_append(out, k_uv_file_io2, strlen(k_uv_file_io2)) ||
+        !uv_buf_append(out, k_uv_file_io3, strlen(k_uv_file_io3)) ||
+        !uv_buf_append(out, k_uv_file_io4, strlen(k_uv_file_io4)) ||
+        !uv_buf_append(out, k_uv_file_io5, strlen(k_uv_file_io5)) ||
+        !uv_buf_append(out, k_uv_file_io6, strlen(k_uv_file_io6)) ||
+        !uv_buf_append(out, k_uv_file_errno, strlen(k_uv_file_errno))) return UV_ERR_OOM;
+  }
+  if (b.need_str_extra) {
+    if (!uv_buf_append(out, k_uv_str_extra1, strlen(k_uv_str_extra1)) ||
+        !uv_buf_append(out, k_uv_str_extra2, strlen(k_uv_str_extra2)) ||
+        !uv_buf_append(out, k_uv_str_from_u64, strlen(k_uv_str_from_u64)) ||
+        !uv_buf_append(out, k_uv_str_from_i64, strlen(k_uv_str_from_i64)) ||
+        !uv_buf_append(out, k_uv_str_from_u64_hex, strlen(k_uv_str_from_u64_hex)) ||
+        !uv_buf_append(out, k_uv_str_from_f64, strlen(k_uv_str_from_f64))) return UV_ERR_OOM;
+    if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
+        !ensure_plain_decl(&b, "R:memcmp", "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind") ||
+        !ensure_plain_decl(&b, "R:snprintf", "declare i32 @snprintf(ptr, i64, ptr, ...)"))
+      return UV_ERR_OOM;
+  }
+  if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
+      !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return UV_ERR_OOM;
+  if (!uv_buf_append(out, k_uv_alloc_helper, strlen(k_uv_alloc_helper))) return UV_ERR_OOM;
+  if (!b_append(&b, out, "declare void @abort()\n")) return UV_ERR_OOM;
+  if (b.globals.len > 0 && !uv_buf_append(out, b.globals.data, b.globals.len))
+    return UV_ERR_OOM;
+  if (b.declares.len > 0 && !uv_buf_append(out, b.declares.data, b.declares.len))
+    return UV_ERR_OOM;
+  uv_buf_free(&b.globals);
+  uv_buf_free(&b.declares);
+  if (b.failed) return UV_ERR_CHECK;
+  return b.oom ? UV_ERR_OOM : UV_OK;
+}
+
+uv_status uv_llvm_emit(uv_arena *arena, const uv_core_module *module,
+                      uv_buf *out, uv_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, out, diags);
+}
+
+uv_status uv_llvm_emit_ffi(uv_arena *arena, const uv_core_module *module,
+                           const uv_ffi_env *ffi, uv_buf *out,
+                           uv_diag_list *diags) {
+  return llvm_emit_impl(arena, module, ffi, out, diags);
+}

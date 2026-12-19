@@ -1,0 +1,11 @@
+(anl 1
+  (module bench.loop)
+  (fn main (params) (ret u32) (effects io)
+    (let i (const u64 0))
+    (let n (const u64 20000000))
+    (let s (const u64 0))
+    (while (lt i n) (do
+      (set s (add s i))
+      (set i (add i (const u64 1)))))
+    (println s)
+    (return (const u32 0))))

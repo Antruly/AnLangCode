@@ -1,0 +1,9 @@
+(anl 1
+  (module example.hello)
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let a (const u32 2))
+    (let b (const u32 3))
+    (return (add a b))))

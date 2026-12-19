@@ -1,0 +1,48 @@
+---
+name: AnLang
+description: Write, inspect, validate, execute and optimize AnLang programs (.anl/.anlir) using anlangc CLI and the AnLang MCP server. Use for any task involving AnLang syntax, standard library, FFI, diagnostics, formatting, native builds or benchmarks.
+---
+# AnLang coding skill for AI agents
+
+AnLang is an AI-first systems language. The canonical surface is `.anl` S-expressions, lowered to `.anlir` Core IR, statically checked/validated, then run by the interpreter or compiled to native code with LLVM/clang.
+
+## Rules for generating AnLang
+
+1. Always write `.anl` when possible; keep types, effects, ownership and `unsafe` explicit.
+2. Validate before trusting code: run `anlangc check <file>` or MCP `anlang_check`.
+3. Prefer standard library modules via `(import "...")` with `(only ...)` selective imports. Import paths are relative to the importing file.
+4. Inside a module use `(call F arg...)`, not `(F arg...)`. Qualified imported functions use `module.id.name` after `(import "file.anl")`; selective imports expose short names.
+5. Use `(doc "...")` on functions for machine-readable docs; use `;` line and `#| ... |#` block comments sparingly.
+6. Respect ownership: non-Copy values move on read; use `let`/`set`/`drop`; `Copy` scalar/string/ref/slice can be copied. Borrow only with `with-borrow`/`with-borrow-mut`; never escape loan/region.
+7. Safe code stays memory-safe; FFI, dynamic libraries and raw unsafe operations must be inside `(unsafe ...)`. Never remove `unsafe`.
+8. Hot paths: use stdlib builtins (`std.array.sum_u32`, `slice.fill_u32`, `str.join`, `str.replace`, `str.repeat`, `str.trim`) rather than manual per-element `with-index` loops or repeated `str.concat`.
+9. For loops over mutable slices prefer `std.array` functions; use native builtins where available. Avoid string concatenation in tight loops (each concat allocates); use join/replace helpers.
+10. Print with `(print x)` / `(println x)` (strings, bool, int, float) or `std.io`; use `(eprint ...)` for stderr.
+11. Standard library discovery: `std.io`, `std.math`, `std.bit`, `std.string`, `std.array`, `std.fmt`, `std.fs`, `std.args`, `std.env`, `std.testing`. Use `std.fs` for file I/O, `std.args`/`std.env` for CLI/env, `std.fmt` for precision/width formatting.
+
+## Canonical workflow
+
+```sh
+anlangc check file.anl             # parse + type + ownership + effects
+anlangc run file.anl               # interpreter
+anlangc run file.anl -- arg1 arg2  # interpreter with program args
+anlangc native-run file.anl arg1   # native build + execute with args
+anlangc build file.anl -o app      # native executable
+anlangc fmt -w file.anl            # canonical format
+anlangc summary file.anl [symbol]  # JSON module summary
+anlangc uvi file.anl [out.uvi]     # machine-readable interface JSON
+anlangc --json check file.anl      # JSON diagnostics
+make test && make consistency-test && make mcp-test   # repo verification
+```
+Inspect relevant docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEND.md`, `docs/C_FFI.md`, `docs/BENCHMARKS.md`.
+
+## AI tooling
+
+The project `.mcp.json` exposes `mcp/anlang_mcp.py` with tools:
+`anlang_check`, `anlang_run`, `anlang_native_run`, `anlang_build`, `anlang_emit_llvm`, `anlang_fmt`, `anlang_summary`, `anlang_uvi`, `anlang_deps`, `anlang_stdlib`, `anlang_tests`, `anlang_bench`, `anlang_consistency`, `anlang_backend_test`, `anlang_io_test`, `anlang_sync_test`.
+Use `anlang_stdlib` to discover standard library APIs before writing code instead of rereading all stdlib sources.
+Resources: `AnLang://docs/anl`, `AnLang://docs/stdlib`, `AnLang://docs/llvm`, `AnLang://docs/benchmarks`, `AnLang://docs/ffi`.
+
+## Fix loop
+
+When a diagnostic appears, map it back to the `.anl` line (diagnostics include JSON code/rule/line/column), fix the offending construct, rerun `anlang_check`, then run/native-run and relevant tests. Keep changes minimal and canonical; run `anlangc fmt` after edits.

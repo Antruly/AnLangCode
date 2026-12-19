@@ -1,0 +1,926 @@
+#include "anlangc/anl_imports.h"
+#include <stdarg.h>
+#include "anlangc/sexpr.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define IMP_MAX_MODULES 64u
+#define IMP_MAX_IMPORTS 32u
+#define IMP_MAX_SYMS 128u
+
+typedef struct imp_module {
+  char *id;
+  bool mangled;
+  bool in_progress;
+  bool done;
+  char *types[IMP_MAX_SYMS];
+  size_t type_count;
+  char *fns[IMP_MAX_SYMS];
+  size_t fn_count;
+} imp_module;
+
+typedef struct imp_import {
+  imp_module *target;
+  bool selective;
+  char *orig[IMP_MAX_SYMS];
+  char *alias[IMP_MAX_SYMS];
+  size_t count;
+} imp_import;
+
+typedef struct imp_ctx {
+  uv_arena *arena;
+  uv_diag_list *diags;
+  uv_buf decls;
+  imp_module modules[IMP_MAX_MODULES];
+  size_t module_count;
+  char *root_id;
+  uv_buf root_module_form;
+  bool oom;
+} imp_ctx;
+
+typedef struct imp_rew {
+  imp_ctx *ctx;
+  imp_module *mod;
+  imp_import imports[IMP_MAX_IMPORTS];
+  size_t import_count;
+} imp_rew;
+
+static bool is_list(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_LIST; }
+static bool is_atom(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_ATOM; }
+static bool atom_is(const uv_sexpr *e, const char *t) {
+  size_t n = strlen(t);
+  return is_atom(e) && e->as.atom.len == n && memcmp(e->as.atom.data, t, n) == 0;
+}
+static bool form_is(const uv_sexpr *e, const char *t) {
+  return is_list(e) && e->as.list.len > 0 && atom_is(e->as.list.items[0], t);
+}
+static bool append(imp_ctx *ctx, uv_buf *b, const char *p, size_t n) {
+  if (!uv_buf_append(b, p, n)) { ctx->oom = true; return false; }
+  return true;
+}
+static bool append_s(imp_ctx *ctx, uv_buf *b, const char *s) {
+  return append(ctx, b, s, strlen(s));
+}
+static char *dup_str(imp_ctx *ctx, const char *p, size_t n) {
+  char *s = (char *)uv_arena_alloc(ctx->arena, n + 1u, 1);
+  if (!s) { ctx->oom = true; return NULL; }
+  memcpy(s, p, n);
+  s[n] = '\0';
+  return s;
+}
+static bool fail(imp_ctx *ctx, const char *msg) {
+  uv_diag d = {.code = UV_DIAG_FORMAT, .rule = "ANL-IMPORT",
+               .node = (size_t)-1, .span = {0, 0}, .message = msg};
+  if (ctx->diags) uv_diag_list_push(ctx->diags, d);
+  return false;
+}
+static char *mangle(imp_ctx *ctx, const char *mod, const char *name) {
+  size_t ml = strlen(mod), nl = strlen(name);
+  uv_buf b; uv_buf_init(&b);
+  for (size_t i = 0; i < ml; ++i) {
+    char c = mod[i];
+    if (c == '.') { if (!append(ctx, &b, "__", 2)) { uv_buf_free(&b); return NULL; } }
+    else if (!append(ctx, &b, &c, 1)) { uv_buf_free(&b); return NULL; }
+  }
+  if (!append(ctx, &b, "__", 2) || !append(ctx, &b, name, nl)) {
+    uv_buf_free(&b); return NULL;
+  }
+  char *r = dup_str(ctx, (const char *)b.data, b.len);
+  uv_buf_free(&b);
+  return r;
+}
+static bool list_has(char **items, size_t n, const char *s, size_t sl) {
+  for (size_t i = 0; i < n; ++i)
+    if (strlen(items[i]) == sl && memcmp(items[i], s, sl) == 0) return true;
+  return false;
+}
+static bool export_has(imp_module *m, const char *s, size_t sl, bool is_type) {
+  return is_type ? list_has(m->types, m->type_count, s, sl)
+                 : list_has(m->fns, m->fn_count, s, sl);
+}
+static imp_module *find_module(imp_ctx *ctx, const char *id) {
+  for (size_t i = 0; i < ctx->module_count; ++i)
+    if (strcmp(ctx->modules[i].id, id) == 0) return &ctx->modules[i];
+  return NULL;
+}
+static bool read_all(const char *path, uv_buf *out) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  char buf[4096];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    if (!uv_buf_append(out, buf, n)) { fclose(f); return false; }
+  }
+  fclose(f);
+  return true;
+}
+
+static const char *resolve_name(imp_rew *rw, const char *s, size_t sl,
+                                bool is_type, size_t *out_len) {
+  imp_ctx *ctx = rw->ctx;
+  /* Qualified reference: module.namespace.name */
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_module *t = rw->imports[i].target;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      size_t rl = sl - idl - 1u;
+      if (export_has(t, rest, rl, is_type)) {
+        char *restz = dup_str(ctx, rest, rl);
+        if (!restz) return NULL;
+        char *m = t->mangled ? mangle(ctx, t->id, restz) : dup_str(ctx, rest, rl);
+        if (!m) return NULL;
+        *out_len = strlen(m);
+        return m;
+      }
+    }
+  }
+  /* Own declaration. */
+  bool own = is_type ? list_has(rw->mod->types, rw->mod->type_count, s, sl)
+                     : list_has(rw->mod->fns, rw->mod->fn_count, s, sl);
+  if (own) {
+    if (!rw->mod->mangled) { *out_len = sl; return s; }
+    char *nm = dup_str(ctx, s, sl);
+    if (!nm) return NULL;
+    char *m = mangle(ctx, rw->mod->id, nm);
+    if (!m) return NULL;
+    *out_len = strlen(m);
+    return m;
+  }
+  /* Selective import alias. */
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al != sl || memcmp(im->alias[j], s, sl) != 0) continue;
+      const char *orig = im->orig[j];
+      if (!export_has(im->target, orig, strlen(orig), is_type)) continue;
+      char *m = mangle(ctx, im->target->id, orig);
+      if (!m) return NULL;
+      *out_len = strlen(m);
+      return m;
+    }
+  }
+  /* Primitive type, region, literal, binding id, etc. */
+  *out_len = sl;
+  return s;
+}
+
+static bool write_type(imp_rew *rw, uv_buf *out, const uv_sexpr *e) {
+  imp_ctx *ctx = rw->ctx;
+  if (is_atom(e)) {
+    size_t nl = 0;
+    const char *nm = resolve_name(rw, e->as.atom.data, e->as.atom.len, true, &nl);
+    if (!nm) return false;
+    return append(ctx, out, nm, nl);
+  }
+  if (!is_list(e)) return true;
+  if (e->as.list.len == 0) return append_s(ctx, out, "()");
+  if (atom_is(e->as.list.items[0], "ffi")) {
+    if (!append_s(ctx, out, "(")) return false;
+    for (size_t i = 0; i < e->as.list.len; ++i) {
+      const uv_sexpr *it = e->as.list.items[i];
+      if (i > 0 && !append_s(ctx, out, " ")) return false;
+      if (is_atom(it)) { if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false; }
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (!append_s(ctx, out, "(")) return false;
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0 && !append_s(ctx, out, " ")) return false;
+    const uv_sexpr *it = e->as.list.items[i];
+    if (i == 0 || (atom_is(e->as.list.items[0], "array") && i == 2)) {
+      if (is_atom(it)) { if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false; }
+      else if (!write_type(rw, out, it)) return false;
+    } else if (!write_type(rw, out, it)) return false;
+  }
+  return append_s(ctx, out, ")");
+}
+
+static bool write_atom_raw(imp_ctx *ctx, uv_buf *out, const uv_sexpr *e) {
+  if (is_atom(e)) return append(ctx, out, e->as.atom.data, e->as.atom.len);
+  if (e->kind == UV_SEXPR_STRING) {
+    if (!append_s(ctx, out, "\"")) return false;
+    for (size_t i = 0; i < e->as.string.len; ++i) {
+      unsigned char c = (unsigned char)e->as.string.data[i];
+      if (c == '"' || c == '\\') {
+        if (!append_s(ctx, out, "\\") || !append(ctx, out, (const char *)&c, 1)) return false;
+      } else if (c == '\n') {
+        if (!append_s(ctx, out, "\\n")) return false;
+      } else if (c == '\r') {
+        if (!append_s(ctx, out, "\\r")) return false;
+      } else if (c == '\t') {
+        if (!append_s(ctx, out, "\\t")) return false;
+      } else if (c < 0x20u) {
+        static const char hex[] = "0123456789abcdef";
+        char esc[6] = {'\\', 'u', '0', '0', hex[(c >> 4) & 15u], hex[c & 15u]};
+        if (!append(ctx, out, esc, 6)) return false;
+      } else if (!append(ctx, out, (const char *)&c, 1)) return false;
+    }
+    return append_s(ctx, out, "\"");
+  }
+  return false;
+}
+
+static bool write_sym(imp_rew *rw, uv_buf *out, const uv_sexpr *e, bool is_type) {
+  if (!is_atom(e)) return fail(rw->ctx, "expected symbol atom");
+  size_t nl = 0;
+  const char *nm = resolve_name(rw, e->as.atom.data, e->as.atom.len, is_type, &nl);
+  if (!nm) return false;
+  return append(rw->ctx, out, nm, nl);
+}
+
+static bool write_expr(imp_rew *rw, uv_buf *out, const uv_sexpr *e) {
+  imp_ctx *ctx = rw->ctx;
+  if (is_atom(e)) return append(ctx, out, e->as.atom.data, e->as.atom.len);
+  if (e->kind == UV_SEXPR_STRING) return write_atom_raw(ctx, out, e);
+  if (!is_list(e)) return true;
+  if (e->as.list.len == 0) return append_s(ctx, out, "()");
+  const uv_sexpr *head = e->as.list.items[0];
+  if (atom_is(head, "call") && e->as.list.len >= 2) {
+    if (!append_s(ctx, out, "(call ") ||
+        !write_sym(rw, out, e->as.list.items[1], false)) return false;
+    for (size_t i = 2; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "export.fnptr") && e->as.list.len == 2) {
+    return append_s(ctx, out, "(export.fnptr ") &&
+           write_sym(rw, out, e->as.list.items[1], false) &&
+           append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "const") && e->as.list.len >= 2) {
+    if (!append_s(ctx, out, "(const ") || !write_type(rw, out, e->as.list.items[1]))
+      return false;
+    for (size_t i = 2; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_atom_raw(ctx, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "array") && e->as.list.len >= 2) {
+    if (!append_s(ctx, out, "(array ") || !write_type(rw, out, e->as.list.items[1]))
+      return false;
+    for (size_t i = 2; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "make") && e->as.list.len >= 2) {
+    if (!append_s(ctx, out, "(make ") || !write_sym(rw, out, e->as.list.items[1], true))
+      return false;
+    for (size_t i = 2; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (!append_s(ctx, out, "(")) return false;
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0 && !append_s(ctx, out, " ")) return false;
+    if (!write_expr(rw, out, e->as.list.items[i])) return false;
+  }
+  return append_s(ctx, out, ")");
+}
+
+static bool appendf(imp_ctx *ctx, uv_buf *out, const char *fmt, ...) {
+  char buf[256];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(buf)) return fail(ctx, "generated coroutine text too long");
+  return append(ctx, out, buf, (size_t)n);
+}
+
+static bool write_gen_name(imp_rew *rw, uv_buf *out, const uv_sexpr *name, const char *suffix) {
+  if (!is_atom(name)) return fail(rw->ctx, "invalid coroutine name");
+  uv_buf nm; uv_buf_init(&nm);
+  bool ok = append(rw->ctx, &nm, name->as.atom.data, name->as.atom.len) &&
+            append_s(rw->ctx, &nm, suffix);
+  if (!ok) { uv_buf_free(&nm); return false; }
+  char *nz = dup_str(rw->ctx, (const char *)nm.data, nm.len);
+  uv_buf_free(&nm);
+  if (!nz) return false;
+  if (rw->mod->mangled) {
+    char *mg = mangle(rw->ctx, rw->mod->id, nz);
+    if (!mg) return false;
+    bool rok = append_s(rw->ctx, out, mg);
+    return rok;
+  }
+  return append_s(rw->ctx, out, nz);
+}
+
+typedef struct coro_local {
+  const uv_sexpr *name;
+  size_t slot;
+} coro_local;
+
+static bool coro_atom_same(const uv_sexpr *a, const uv_sexpr *b) {
+  return a && b && a->kind == UV_SEXPR_ATOM && b->kind == UV_SEXPR_ATOM &&
+         a->as.atom.len == b->as.atom.len &&
+         memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
+}
+
+static int coro_find_local(const coro_local *locals, size_t n, const uv_sexpr *name) {
+  for (size_t i = 0; i < n; ++i)
+    if (coro_atom_same(locals[i].name, name)) return (int)i;
+  return -1;
+}
+
+static bool coro_store_slot(imp_rew *rw, uv_buf *out, size_t slot, const uv_sexpr *var) {
+  imp_ctx *ctx = rw->ctx;
+  return append_s(ctx, out, "(if (coro.slot_set h (const u32 ") && appendf(ctx, out, "%zu", slot) &&
+         append_s(ctx, out, ") ") && write_atom_raw(ctx, out, var) && append_s(ctx, out, ") (do) (do)) ");
+}
+
+static bool coro_is_do_block(const uv_sexpr *e) {
+  return is_list(e) && e->as.list.len >= 1 && atom_is(e->as.list.items[0], "do");
+}
+
+typedef enum coro_skind {
+  CORO_SK_LET, CORO_SK_SET, CORO_SK_IF, CORO_SK_YIELD, CORO_SK_RETURN, CORO_SK_GOTO, CORO_SK_FALLBACK
+} coro_skind;
+
+typedef struct coro_state {
+  coro_skind kind;
+  const uv_sexpr *expr;
+  const uv_sexpr *var;
+  size_t next;
+  size_t tstate;
+  size_t estate;
+} coro_state;
+
+typedef struct coro_builder {
+  imp_rew *rw;
+  const uv_sexpr *effects;
+  coro_local *locals;
+  size_t local_count;
+  size_t param_count;
+  coro_state states[512];
+  size_t state_count;
+} coro_builder;
+
+static int coro_add_state(coro_builder *b, coro_skind kind, const uv_sexpr *expr,
+                          const uv_sexpr *var, size_t next, size_t ts, size_t es) {
+  if (b->state_count >= 512u) return -1;
+  size_t id = b->state_count++;
+  coro_state *st = &b->states[id];
+  st->kind = kind; st->expr = expr; st->var = var; st->next = next; st->tstate = ts; st->estate = es;
+  return (int)id;
+}
+
+static bool coro_compile_list(coro_builder *b, const uv_sexpr *const *items, size_t lo, size_t hi,
+                              size_t succ, size_t brk, size_t cont, size_t *out_entry);
+
+static bool coro_compile_stmt(coro_builder *b, const uv_sexpr *st, size_t succ, size_t brk, size_t cont, size_t *out_entry) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!is_list(st) || st->as.list.len < 1 || !is_atom(st->as.list.items[0]))
+    return fail(ctx, "unsupported statement inside coro");
+  const uv_sexpr *head = st->as.list.items[0];
+  if (atom_is(head, "let") || atom_is(head, "set")) {
+    if (st->as.list.len != 3 || !is_atom(st->as.list.items[1]))
+      return fail(ctx, "coro let/set expects (let NAME EXPR)");
+    int li = coro_find_local(b->locals, b->local_count, st->as.list.items[1]);
+    if (li < 0) return fail(ctx, "coro local must be declared with let");
+    int id = coro_add_state(b, atom_is(head, "let") ? CORO_SK_LET : CORO_SK_SET,
+                            st->as.list.items[2], st->as.list.items[1], succ, 0, 0);
+    if (id < 0) return fail(ctx, "too many coro states");
+    *out_entry = (size_t)id; return true;
+  }
+  if (atom_is(head, "yield")) {
+    if (st->as.list.len != 2) return fail(ctx, "yield takes one expression");
+    int id = coro_add_state(b, CORO_SK_YIELD, st->as.list.items[1], NULL, succ, 0, 0);
+    if (id < 0) return fail(ctx, "too many coro states");
+    *out_entry = (size_t)id; return true;
+  }
+  if (atom_is(head, "return")) {
+    if (st->as.list.len != 2) return fail(ctx, "return takes one expression");
+    int id = coro_add_state(b, CORO_SK_RETURN, st->as.list.items[1], NULL, succ, 0, 0);
+    if (id < 0) return fail(ctx, "too many coro states");
+    *out_entry = (size_t)id; return true;
+  }
+  if (atom_is(head, "if")) {
+    if (st->as.list.len != 3 && st->as.list.len != 4) return fail(ctx, "coro if expects (if COND (do ...) [(do ...)])");
+    if (!coro_is_do_block(st->as.list.items[2])) return fail(ctx, "coro if then branch must be (do ...)");
+    size_t then_entry = succ;
+    const uv_sexpr *tb = st->as.list.items[2];
+    if (!coro_compile_list(b, (const uv_sexpr *const *)tb->as.list.items, 1, tb->as.list.len, succ, brk, cont, &then_entry)) return false;
+    size_t else_entry = succ;
+    if (st->as.list.len == 4) {
+      if (!coro_is_do_block(st->as.list.items[3])) return fail(ctx, "coro if else branch must be (do ...)");
+      const uv_sexpr *eb = st->as.list.items[3];
+      if (!coro_compile_list(b, (const uv_sexpr *const *)eb->as.list.items, 1, eb->as.list.len, succ, brk, cont, &else_entry)) return false;
+    }
+    int id = coro_add_state(b, CORO_SK_IF, st->as.list.items[1], NULL, 0, then_entry, else_entry);
+    if (id < 0) return fail(ctx, "too many coro states");
+    *out_entry = (size_t)id; return true;
+  }
+  if (atom_is(head, "while")) {
+    if (st->as.list.len != 3 || !coro_is_do_block(st->as.list.items[2]))
+      return fail(ctx, "coro while expects (while COND (do ...))");
+    int hid = coro_add_state(b, CORO_SK_IF, st->as.list.items[1], NULL, 0, 0, succ);
+    if (hid < 0) return fail(ctx, "too many coro states");
+    size_t body_entry = (size_t)hid;
+    const uv_sexpr *bb = st->as.list.items[2];
+    if (!coro_compile_list(b, (const uv_sexpr *const *)bb->as.list.items, 1, bb->as.list.len, (size_t)hid, succ, (size_t)hid, &body_entry)) return false;
+    b->states[hid].tstate = body_entry;
+    *out_entry = (size_t)hid; return true;
+  }
+  if (atom_is(head, "break") || atom_is(head, "continue")) {
+    if (st->as.list.len != 1) return fail(ctx, "break/continue take no arguments");
+    size_t target = atom_is(head, "break") ? brk : cont;
+    if (target == (size_t)-1) return fail(ctx, "break/continue outside coroutine while loop");
+    int id = coro_add_state(b, CORO_SK_GOTO, NULL, NULL, target, 0, 0);
+    if (id < 0) return fail(ctx, "too many coro states");
+    *out_entry = (size_t)id; return true;
+  }
+  return fail(ctx, "coro currently supports let/set/if/while/yield/return/break/continue statements");
+}
+
+static bool coro_compile_list(coro_builder *b, const uv_sexpr *const *items, size_t lo, size_t hi,
+                              size_t succ, size_t brk, size_t cont, size_t *out_entry) {
+  size_t cur = succ;
+  for (size_t i = hi; i > lo; --i) {
+    size_t entry = cur;
+    if (!coro_compile_stmt(b, items[i - 1u], cur, brk, cont, &entry)) return false;
+    cur = entry;
+  }
+  *out_entry = cur;
+  return true;
+}
+
+static bool coro_scan_locals(coro_builder *b, const uv_sexpr *st) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!is_list(st) || st->as.list.len < 1 || !is_atom(st->as.list.items[0]))
+    return fail(ctx, "unsupported statement inside coro");
+  const uv_sexpr *head = st->as.list.items[0];
+  if (atom_is(head, "let")) {
+    if (st->as.list.len != 3 || !is_atom(st->as.list.items[1]))
+      return fail(ctx, "coro let expects (let NAME EXPR)");
+    if (coro_find_local(b->locals, b->local_count, st->as.list.items[1]) < 0) {
+      if (b->local_count >= 64u) return fail(ctx, "too many coro locals");
+      b->locals[b->local_count].name = st->as.list.items[1];
+      b->locals[b->local_count].slot = b->param_count + b->local_count;
+      b->local_count++;
+    }
+    return true;
+  }
+  if (atom_is(head, "if")) {
+    if (st->as.list.len < 3) return fail(ctx, "coro if expects condition and branch");
+    for (size_t k = 2; k < st->as.list.len; ++k) {
+      const uv_sexpr *blk = st->as.list.items[k];
+      if (!coro_is_do_block(blk)) return fail(ctx, "coro if branch must be (do ...)");
+      for (size_t j = 1; j < blk->as.list.len; ++j)
+        if (!coro_scan_locals(b, blk->as.list.items[j])) return false;
+    }
+    return true;
+  }
+  if (atom_is(head, "while")) {
+    if (st->as.list.len != 3 || !coro_is_do_block(st->as.list.items[2]))
+      return fail(ctx, "coro while expects (while COND (do ...))");
+    const uv_sexpr *blk = st->as.list.items[2];
+    for (size_t j = 1; j < blk->as.list.len; ++j)
+      if (!coro_scan_locals(b, blk->as.list.items[j])) return false;
+    return true;
+  }
+  return true;
+}
+
+static bool write_coro_decl(imp_rew *rw, const uv_sexpr *decl) {
+  imp_ctx *ctx = rw->ctx;
+  uv_buf *out = &ctx->decls;
+  if (decl->as.list.len < 7 || !is_atom(decl->as.list.items[1]))
+    return fail(ctx, "coro must be (coro NAME (params ...) (ret i64) (yield i64) (effects ...) BODY...)");
+  const uv_sexpr *name = decl->as.list.items[1];
+  size_t base = 2;
+  while (base < decl->as.list.len &&
+         (form_is(decl->as.list.items[base], "private") || form_is(decl->as.list.items[base], "pub"))) base++;
+  if (base < decl->as.list.len && form_is(decl->as.list.items[base], "doc")) base++;
+  if (decl->as.list.len < base + 5u) return fail(ctx, "coro signature incomplete");
+  const uv_sexpr *params = decl->as.list.items[base];
+  const uv_sexpr *ret = decl->as.list.items[base + 1u];
+  const uv_sexpr *yield = decl->as.list.items[base + 2u];
+  const uv_sexpr *effects = decl->as.list.items[base + 3u];
+  size_t body_start = base + 4u;
+  if (!form_is(params, "params") || !form_is(ret, "ret") || !form_is(yield, "yield") || !form_is(effects, "effects"))
+    return fail(ctx, "coro signature must be params/ret/yield/effects");
+  if (ret->as.list.len != 2 || !is_atom(ret->as.list.items[1]) || !atom_is(ret->as.list.items[1], "i64") ||
+      yield->as.list.len != 2 || !is_atom(yield->as.list.items[1]) || !atom_is(yield->as.list.items[1], "i64"))
+    return fail(ctx, "coro yield syntax currently supports i64 ret/yield");
+  size_t param_count = params->as.list.len - 1u;
+  if (param_count > 32u) return fail(ctx, "too many coro params");
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    const uv_sexpr *p = params->as.list.items[i];
+    if (!is_list(p) || p->as.list.len != 2 || !is_atom(p->as.list.items[0]) ||
+        !is_atom(p->as.list.items[1]) || !atom_is(p->as.list.items[1], "i64"))
+      return fail(ctx, "coro currently supports i64 params only");
+  }
+  coro_builder b;
+  memset(&b, 0, sizeof(b));
+  b.rw = rw; b.effects = effects; b.param_count = param_count;
+  b.locals = (coro_local *)calloc(64u, sizeof(coro_local));
+  if (!b.locals) return false;
+  for (size_t i = body_start; i < decl->as.list.len; ++i) {
+    if (!coro_scan_locals(&b, decl->as.list.items[i])) { free(b.locals); return false; }
+  }
+  if (param_count + b.local_count > 256u) { free(b.locals); return fail(ctx, "too many coro slots"); }
+  int fb = coro_add_state(&b, CORO_SK_FALLBACK, NULL, NULL, 0, 0, 0);
+  if (fb < 0) { free(b.locals); return fail(ctx, "too many coro states"); }
+  size_t entry = (size_t)fb;
+  if (!coro_compile_list(&b, (const uv_sexpr *const *)decl->as.list.items, body_start, decl->as.list.len, (size_t)fb, (size_t)-1, (size_t)-1, &entry)) {
+    free(b.locals); return false;
+  }
+  const size_t total_slots = param_count + b.local_count;
+
+  /* Factory: NAME_new */
+  if (!append_s(ctx, out, "    (fn ") || !write_gen_name(rw, out, name, "_new") ||
+      !append_s(ctx, out, "\n      ") || !write_expr(rw, out, params) ||
+      !append_s(ctx, out, "\n      (ret i64)\n      ") || !write_expr(rw, out, effects) ||
+      !append_s(ctx, out, "\n      (let h (coro.new (const i64 ") || !appendf(ctx, out, "%zu", entry) ||
+      !append_s(ctx, out, ") (const u32 ") || !appendf(ctx, out, "%zu", total_slots) ||
+      !append_s(ctx, out, "))) "))
+    { free(b.locals); return false; }
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    if (!append_s(ctx, out, "(if (coro.slot_set h (const u32 ") || !appendf(ctx, out, "%zu", i - 1u) ||
+        !append_s(ctx, out, ") ") || !write_atom_raw(ctx, out, params->as.list.items[i]->as.list.items[0]) ||
+        !append_s(ctx, out, ") (do) (do)) "))
+      { free(b.locals); return false; }
+  }
+  if (!append_s(ctx, out, "(return h))\n")) { free(b.locals); return false; }
+
+  /* Resume: NAME_next */
+  if (!append_s(ctx, out, "    (fn ") || !write_gen_name(rw, out, name, "_next") ||
+      !append_s(ctx, out, "\n      (params (h i64))\n      (ret i64)\n      ") || !write_expr(rw, out, effects) ||
+      !append_s(ctx, out, "\n      (let st (coro.state h)) "))
+    { free(b.locals); return false; }
+  for (size_t pi = 1; pi < params->as.list.len; ++pi) {
+    const uv_sexpr *pn = params->as.list.items[pi]->as.list.items[0];
+    if (!append_s(ctx, out, "(let ") || !write_atom_raw(ctx, out, pn) ||
+        !append_s(ctx, out, " (coro.slot_get h (const u32 ") || !appendf(ctx, out, "%zu", pi - 1u) ||
+        !append_s(ctx, out, "))) ")) { free(b.locals); return false; }
+  }
+  for (size_t li = 0; li < b.local_count; ++li) {
+    if (!append_s(ctx, out, "(let ") || !write_atom_raw(ctx, out, b.locals[li].name) ||
+        !append_s(ctx, out, " (coro.slot_get h (const u32 ") || !appendf(ctx, out, "%zu", b.locals[li].slot) ||
+        !append_s(ctx, out, "))) ")) { free(b.locals); return false; }
+  }
+  if (!append_s(ctx, out, "(while (const bool true) (do "))
+    { free(b.locals); return false; }
+  for (size_t si = 0; si < b.state_count; ++si) {
+    const coro_state *st = &b.states[si];
+    if (!append_s(ctx, out, "(if (eq st (const i64 ") || !appendf(ctx, out, "%zu", si) ||
+        !append_s(ctx, out, ")) (do ")) { free(b.locals); return false; }
+    if (st->kind == CORO_SK_LET || st->kind == CORO_SK_SET) {
+      int li = coro_find_local(b.locals, b.local_count, st->var);
+      if (li < 0) { free(b.locals); return fail(ctx, "coro local not found"); }
+      if (!append_s(ctx, out, st->kind == CORO_SK_LET ? "(set " : "(set ") ||
+          !write_atom_raw(ctx, out, st->var) || !append_s(ctx, out, " ") ||
+          !write_expr(rw, out, st->expr) || !append_s(ctx, out, ") "))
+        { free(b.locals); return false; }
+      if (!coro_store_slot(rw, out, b.locals[li].slot, st->var)) { free(b.locals); return false; }
+      if (!append_s(ctx, out, "(set st (const i64 ") || !appendf(ctx, out, "%zu", st->next) ||
+          !append_s(ctx, out, ")) ")) { free(b.locals); return false; }
+    } else if (st->kind == CORO_SK_IF) {
+      if (!append_s(ctx, out, "(if ") || !write_expr(rw, out, st->expr) ||
+          !append_s(ctx, out, " (do (set st (const i64 ") || !appendf(ctx, out, "%zu", st->tstate) ||
+          !append_s(ctx, out, "))) (do (set st (const i64 ") || !appendf(ctx, out, "%zu", st->estate) ||
+          !append_s(ctx, out, ")))) ")) { free(b.locals); return false; }
+    } else if (st->kind == CORO_SK_YIELD) {
+      if (!append_s(ctx, out, "(coro.set_state h (const i64 ") || !appendf(ctx, out, "%zu", st->next) ||
+          !append_s(ctx, out, ")) (return ") || !write_expr(rw, out, st->expr) ||
+          !append_s(ctx, out, ") ")) { free(b.locals); return false; }
+    } else if (st->kind == CORO_SK_RETURN) {
+      if (!append_s(ctx, out, "(coro.set_done h (const bool true)) (return ") ||
+          !write_expr(rw, out, st->expr) || !append_s(ctx, out, ") ")) { free(b.locals); return false; }
+    } else if (st->kind == CORO_SK_GOTO) {
+      if (!append_s(ctx, out, "(set st (const i64 ") || !appendf(ctx, out, "%zu", st->next) ||
+          !append_s(ctx, out, ")) ")) { free(b.locals); return false; }
+    } else {
+      if (!append_s(ctx, out, "(coro.set_done h (const bool true)) (return (const i64 0)) "))
+        { free(b.locals); return false; }
+    }
+    if (!append_s(ctx, out, ") (do)) ")) { free(b.locals); return false; }
+  }
+  if (!append_s(ctx, out, ")) (return (const i64 0)))\n")) { free(b.locals); return false; }
+
+  /* Done/free helpers */
+  if (!append_s(ctx, out, "    (fn ") || !write_gen_name(rw, out, name, "_done") ||
+      !append_s(ctx, out, "\n      (params (h i64))\n      (ret bool)\n      ") || !write_expr(rw, out, effects) ||
+      !append_s(ctx, out, " (return (coro.done h)))\n")) { free(b.locals); return false; }
+  if (!append_s(ctx, out, "    (fn ") || !write_gen_name(rw, out, name, "_free") ||
+      !append_s(ctx, out, "\n      (params (h i64))\n      (ret unit)\n      ") || !write_expr(rw, out, effects) ||
+      !append_s(ctx, out, " (coro.free h) (return (const unit)))\n")) { free(b.locals); return false; }
+  free(b.locals);
+  return true;
+}
+
+static bool write_decl(imp_rew *rw, const uv_sexpr *decl) {
+  imp_ctx *ctx = rw->ctx;
+  uv_buf *out = &ctx->decls;
+  if (form_is(decl, "coro")) return write_coro_decl(rw, decl);
+  if (form_is(decl, "type") && decl->as.list.len >= 3) {
+    if (!append_s(ctx, out, "    (type ") ||
+        !write_atom_raw(ctx, out, decl->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_sym(rw, out, decl->as.list.items[2], true)) return false;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const uv_sexpr *part = decl->as.list.items[i];
+      if (form_is(part, "private") || form_is(part, "pub")) continue;
+      if (!append_s(ctx, out, " ") || !write_type(rw, out, part))
+        return false;
+    }
+    return append_s(ctx, out, ")\n");
+  }
+  if (form_is(decl, "fn") && decl->as.list.len >= 5) {
+    if (!append_s(ctx, out, "    (fn ") ||
+        !write_sym(rw, out, decl->as.list.items[1], false) ||
+        !append_s(ctx, out, "\n      ")) return false;
+    size_t base = 2;
+    while (base < decl->as.list.len &&
+           (form_is(decl->as.list.items[base], "private") ||
+            form_is(decl->as.list.items[base], "pub"))) base += 1;
+    const uv_sexpr *doc_attr = NULL;
+    if (base < decl->as.list.len && form_is(decl->as.list.items[base], "doc")) {
+      doc_attr = decl->as.list.items[base];
+      base += 1;
+    }
+    const uv_sexpr *params = decl->as.list.items[base];
+    if (!form_is(params, "params")) return fail(ctx, "invalid fn params");
+    if (doc_attr != NULL) {
+      if (!write_expr(rw, out, doc_attr) || !append_s(ctx, out, "\n      ")) return false;
+    }
+    if (!append_s(ctx, out, "(params")) return false;
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      const uv_sexpr *p = params->as.list.items[i];
+      if (!is_list(p) || p->as.list.len != 2) return fail(ctx, "invalid param");
+      if (!append_s(ctx, out, " (") ||
+          !write_atom_raw(ctx, out, p->as.list.items[0]) ||
+          !append_s(ctx, out, " ") ||
+          !write_type(rw, out, p->as.list.items[1]) ||
+          !append_s(ctx, out, ")")) return false;
+    }
+    if (!append_s(ctx, out, ")\n      ")) return false;
+    const uv_sexpr *ret = decl->as.list.items[base + 1u];
+    if (!form_is(ret, "ret") || ret->as.list.len != 2) return fail(ctx, "invalid ret");
+    if (!append_s(ctx, out, "(ret ") || !write_type(rw, out, ret->as.list.items[1]) ||
+        !append_s(ctx, out, ")\n      ")) return false;
+    if (!write_expr(rw, out, decl->as.list.items[base + 2u]) ||
+        !append_s(ctx, out, "\n")) return false;
+    size_t idx = base + 3u;
+    if (decl->as.list.len > idx && form_is(decl->as.list.items[idx], "export")) {
+      if (!append_s(ctx, out, "      ") || !write_expr(rw, out, decl->as.list.items[idx]) ||
+          !append_s(ctx, out, "\n")) return false;
+      idx += 1u;
+    }
+    if (!append_s(ctx, out, "      ")) return false;
+    for (size_t i = idx; i < decl->as.list.len; ++i) {
+      if (i > idx && !append_s(ctx, out, " ")) return false;
+      if (!write_expr(rw, out, decl->as.list.items[i])) return false;
+    }
+    return append_s(ctx, out, ")\n");
+  }
+  return fail(ctx, "unsupported top-level declaration");
+}
+
+static bool item_is_private(const uv_sexpr *item) {
+  if (!is_list(item)) return false;
+  for (size_t i = 2; i < item->as.list.len; ++i)
+    if (form_is(item->as.list.items[i], "private")) return true;
+  return false;
+}
+static uv_status process_file(imp_ctx *ctx, const char *path, bool is_root,
+                              imp_module **out_mod);
+
+static uv_status process_file(imp_ctx *ctx, const char *path, bool is_root,
+                              imp_module **out_mod) {
+  uv_buf raw; uv_buf_init(&raw);
+  if (!read_all(path, &raw)) {
+    fail(ctx, "cannot read imported file");
+    uv_buf_free(&raw);
+    return UV_ERR_IO;
+  }
+  const size_t text_len = raw.len;
+  char *text = dup_str(ctx, raw.data ? (const char *)raw.data : "", raw.len);
+  uv_buf_free(&raw);
+  if (text == NULL) return UV_ERR_OOM;
+  uv_sexpr *root = NULL;
+  uv_status status = uv_sexpr_parse_comments(ctx->arena, text, text_len, &root, ctx->diags);
+  if (status != UV_OK) return status;
+  if (!is_list(root) || root->as.list.len < 2 ||
+      !atom_is(root->as.list.items[0], "anl") ||
+      !atom_is(root->as.list.items[1], "1")) {
+    fail(ctx, "expected (anl 1 ...)");
+    return UV_ERR_FORMAT;
+  }
+  const uv_sexpr *module_form = NULL;
+  for (size_t i = 2; i < root->as.list.len; ++i)
+    if (form_is(root->as.list.items[i], "module")) module_form = root->as.list.items[i];
+  if (!module_form || module_form->as.list.len != 2 ||
+      !is_atom(module_form->as.list.items[1])) {
+    fail(ctx, "missing module declaration");
+    return UV_ERR_FORMAT;
+  }
+  const uv_sexpr *mid = module_form->as.list.items[1];
+  char *id = dup_str(ctx, mid->as.atom.data, mid->as.atom.len);
+  if (!id) return UV_ERR_OOM;
+  imp_module *m = find_module(ctx, id);
+  if (m && m->done) { *out_mod = m; return UV_OK; }
+  if (m && m->in_progress) {
+    fail(ctx, "cyclic module import");
+    return UV_ERR_CHECK;
+  }
+  if (!m) {
+    if (ctx->module_count >= IMP_MAX_MODULES) {
+      fail(ctx, "too many modules");
+      return UV_ERR_CHECK;
+    }
+    m = &ctx->modules[ctx->module_count++];
+    memset(m, 0, sizeof(*m));
+    m->id = id;
+  }
+  m->mangled = !is_root;
+  m->in_progress = true;
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const uv_sexpr *item = root->as.list.items[i];
+    if (form_is(item, "type") && item->as.list.len >= 3 && is_atom(item->as.list.items[2])) {
+      if (item_is_private(item)) continue;
+      if (m->type_count >= IMP_MAX_SYMS) { fail(ctx, "too many type exports"); return UV_ERR_CHECK; }
+      const uv_sexpr *nm = item->as.list.items[2];
+      m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    } else if (form_is(item, "fn") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
+      if (item_is_private(item)) continue;
+      if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return UV_ERR_CHECK; }
+      const uv_sexpr *nm = item->as.list.items[1];
+      m->fns[m->fn_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    } else if (form_is(item, "coro") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
+      if (item_is_private(item)) continue;
+      const char *suffixes[4] = {"_new", "_next", "_done", "_free"};
+      for (size_t si = 0; si < 4u; ++si) {
+        if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return UV_ERR_CHECK; }
+        uv_buf nm; uv_buf_init(&nm);
+        const uv_sexpr *cn = item->as.list.items[1];
+        bool ok = append(ctx, &nm, cn->as.atom.data, cn->as.atom.len) && append_s(ctx, &nm, suffixes[si]);
+        if (!ok) { uv_buf_free(&nm); return UV_ERR_OOM; }
+        m->fns[m->fn_count++] = dup_str(ctx, (const char *)nm.data, nm.len);
+        uv_buf_free(&nm);
+      }
+    }
+  }
+  if (is_root) {
+    ctx->root_id = id;
+    imp_rew root_rw;
+    memset(&root_rw, 0, sizeof(root_rw));
+    root_rw.ctx = ctx;
+    root_rw.mod = m;
+    if (!write_expr(&root_rw, &ctx->root_module_form, module_form))
+      return UV_ERR_OOM;
+  }
+  imp_rew rw;
+  memset(&rw, 0, sizeof(rw));
+  rw.ctx = ctx;
+  rw.mod = m;
+  /* Resolve directory relative to the current path. */
+  char dir[1024];
+  size_t pl = strlen(path);
+  size_t cut = pl;
+  for (size_t i = pl; i > 0; --i) if (path[i - 1] == '/') { cut = i; break; }
+  if (cut >= sizeof(dir)) { fail(ctx, "path too long"); return UV_ERR_IO; }
+  memcpy(dir, path, cut);
+  dir[cut] = '\0';
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const uv_sexpr *item = root->as.list.items[i];
+    if (!form_is(item, "import")) continue;
+    if (item->as.list.len < 2 || item->as.list.len > 3 ||
+        item->as.list.items[1]->kind != UV_SEXPR_STRING)
+      return UV_ERR_FORMAT;
+    const uv_sexpr *str = item->as.list.items[1];
+    char ipath[1024];
+    if (str->as.string.len > 0 && str->as.string.data[0] == '/') {
+      if (str->as.string.len + 1u > sizeof(ipath)) return UV_ERR_IO;
+      memcpy(ipath, str->as.string.data, str->as.string.len);
+      ipath[str->as.string.len] = '\0';
+    } else {
+      if (cut + str->as.string.len + 1u > sizeof(ipath)) return UV_ERR_IO;
+      memcpy(ipath, dir, cut);
+      memcpy(ipath + cut, str->as.string.data, str->as.string.len);
+      ipath[cut + str->as.string.len] = '\0';
+    }
+    imp_module *target = NULL;
+    status = process_file(ctx, ipath, false, &target);
+    if (status != UV_OK) return status;
+    if (rw.import_count >= IMP_MAX_IMPORTS) return UV_ERR_CHECK;
+    imp_import *im = &rw.imports[rw.import_count++];
+    memset(im, 0, sizeof(*im));
+    im->target = target;
+    if (item->as.list.len == 3) {
+      const uv_sexpr *spec = item->as.list.items[2];
+      if (!form_is(spec, "only")) {
+        fail(ctx, "import specification must be (only ...)");
+        return UV_ERR_FORMAT;
+      }
+      im->selective = true;
+      for (size_t j = 1; j < spec->as.list.len; ++j) {
+        const uv_sexpr *ent = spec->as.list.items[j];
+        const uv_sexpr *orig = NULL;
+        const uv_sexpr *alias = NULL;
+        if (is_atom(ent)) { orig = ent; alias = ent; }
+        else if (is_list(ent) && ent->as.list.len == 2 &&
+                 is_atom(ent->as.list.items[0]) && is_atom(ent->as.list.items[1])) {
+          orig = ent->as.list.items[0]; alias = ent->as.list.items[1];
+        } else {
+          fail(ctx, "only entry must be NAME or (NAME ALIAS)");
+          return UV_ERR_FORMAT;
+        }
+        bool is_type = export_has(target, orig->as.atom.data, orig->as.atom.len, true);
+        bool is_fn = export_has(target, orig->as.atom.data, orig->as.atom.len, false);
+        if (!is_type && !is_fn) {
+          fail(ctx, "imported name is not exported by target module");
+          return UV_ERR_CHECK;
+        }
+        if (im->count >= IMP_MAX_SYMS) return UV_ERR_CHECK;
+        im->orig[im->count] = dup_str(ctx, orig->as.atom.data, orig->as.atom.len);
+        im->alias[im->count] = dup_str(ctx, alias->as.atom.data, alias->as.atom.len);
+        /* Reject alias collisions with own declarations or earlier aliases. */
+        for (size_t k = 0; k < rw.import_count - 1u; ++k) {
+          imp_import *prev = &rw.imports[k];
+          if (!prev->selective) continue;
+          for (size_t q = 0; q < prev->count; ++q)
+            if (strcmp(prev->alias[q], im->alias[im->count]) == 0) {
+              fail(ctx, "duplicate selective import alias");
+              return UV_ERR_CHECK;
+            }
+        }
+        if (list_has(m->types, m->type_count, im->alias[im->count], strlen(im->alias[im->count])) ||
+            list_has(m->fns, m->fn_count, im->alias[im->count], strlen(im->alias[im->count]))) {
+          fail(ctx, "selective import alias collides with module declaration");
+          return UV_ERR_CHECK;
+        }
+        im->count += 1;
+      }
+    }
+  }
+  /* Rewrite own declarations. */
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const uv_sexpr *item = root->as.list.items[i];
+    if (form_is(item, "type") || form_is(item, "fn") || form_is(item, "coro")) {
+      if (!write_decl(&rw, item)) return ctx->oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    }
+  }
+  m->in_progress = false;
+  m->done = true;
+  *out_mod = m;
+  return UV_OK;
+}
+
+uv_status uv_anl_expand_file(uv_arena *arena, const char *path, uv_buf *out,
+                             uv_diag_list *diags) {
+  /* Preserve the original source bytes (positions, comments) when there are
+     no imports to resolve. */
+  uv_buf raw; uv_buf_init(&raw);
+  if (read_all(path, &raw)) {
+    char *copy = (char *)uv_arena_alloc(arena, raw.len > 0 ? raw.len : 1u, 1);
+    if (copy) memcpy(copy, raw.data ? (const char *)raw.data : "", raw.len);
+    if (!copy) { uv_buf_free(&raw); return UV_ERR_OOM; }
+    uv_sexpr *root = NULL;
+    uv_status pst = uv_sexpr_parse_comments(arena, copy, raw.len, &root, diags);
+    if (pst == UV_OK && is_list(root)) {
+      bool has_import = false;
+      for (size_t i = 2; i < root->as.list.len; ++i)
+        if (form_is(root->as.list.items[i], "import")) has_import = true;
+      if (!has_import) {
+        if (!uv_buf_append(out, copy, raw.len)) { uv_buf_free(&raw); return UV_ERR_OOM; }
+        uv_buf_free(&raw);
+        return UV_OK;
+      }
+    }
+    uv_buf_free(&raw);
+    if (pst != UV_OK) return pst;
+  }
+  imp_ctx ctx;
+  memset(&ctx, 0, sizeof(ctx));
+  ctx.arena = arena;
+  ctx.diags = diags;
+  uv_buf_init(&ctx.decls);
+  uv_buf_init(&ctx.root_module_form);
+  imp_module *root = NULL;
+  uv_status status = process_file(&ctx, path, true, &root);
+  if (status == UV_OK) {
+    if (!append_s(&ctx, out, "(anl 1\n  ") ||
+        !uv_buf_append(out, ctx.root_module_form.data, ctx.root_module_form.len) ||
+        !append_s(&ctx, out, "\n") ||
+        !uv_buf_append(out, ctx.decls.data, ctx.decls.len) ||
+        !append_s(&ctx, out, ")\n"))
+      status = UV_ERR_OOM;
+  }
+  if (ctx.oom) status = UV_ERR_OOM;
+  uv_buf_free(&ctx.decls);
+  uv_buf_free(&ctx.root_module_form);
+  return status;
+}

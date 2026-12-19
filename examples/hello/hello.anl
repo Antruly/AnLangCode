@@ -1,0 +1,9 @@
+(anl 1
+  (module example.hello)
+  (fn main
+    (doc "print Hello, World! using built-in println")
+    (params)
+    (ret u32)
+    (effects io)
+    (println "Hello, World!")
+    (return (const u32 0))))
