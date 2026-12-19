@@ -257,6 +257,9 @@ fs-result-test: all
 path-test: all
 	python3 tests/path_normalize_smoke.py
 
+glob-test: all
+	python3 tests/path_glob_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 

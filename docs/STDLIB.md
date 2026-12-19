@@ -240,7 +240,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `is_absolute(path) -> bool`：是否以 `/` 开头；
 - `normalize_or(path, fallback) -> string`：纯词法路径规范化（合并重复 `/`、去掉 `.` 段、用 `..` 消去前一个普通段，绝对路径的 `..` 停在根，相对路径开头的 `..` 保留，不保留末尾 `/` 但保留根 `/`）；空输入或含 NUL 返回 fallback，结果为空时返回 `"."`；
 - `normalize(path) -> string`：`normalize_or(path, "")` 的便捷封装，失败（空输入或含 NUL）返回空串；
-- `is_normalized(path) -> bool`：路径非空且等于 `normalize_or(path, "")` 时返回 true，空串或含 NUL 返回 false。
+- `is_normalized(path) -> bool`：路径非空且等于 `normalize_or(path, "")` 时返回 true，空串或含 NUL 返回 false；
+- `glob_match(pattern, name) -> bool`：按字节做词法通配符匹配（`*` 匹配零个或多个不含 `/` 的字节，`?` 匹配恰好一个不等于 `/` 的字节，其余字节为字面量，不支持 `[...]` 字符类和 `\` 转义）；空 pattern 只匹配空 name，连续 `*` 等价于单个 `*`；含 NUL 的 pattern 或 name 返回 false。
 
 ## `std.utf8`
 
