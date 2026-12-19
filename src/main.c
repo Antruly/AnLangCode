@@ -22,6 +22,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -37,7 +38,7 @@ static void print_usage(FILE *stream) {
         "                 print generated Core text for a .anl file\n"
         "  emit-llvm <file> [out.ll]\n"
         "                 emit textual LLVM IR\n"
-        "  build <file> [-o output] [--debug|-O0|-O2]\n"
+        "  build <file> [-o output] [--debug|-O0|-O2] [--force]\n"
         "                 compile a native executable with clang\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
@@ -580,6 +581,314 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
   return rc;
 }
 
+/* --- incremental build cache ------------------------------------------- */
+
+typedef struct sha256_ctx {
+  uint32_t state[8];
+  uint64_t bitlen;
+  uint8_t data[64];
+  size_t datalen;
+} sha256_ctx;
+
+static uint32_t sha256_rotr(uint32_t x, unsigned n) {
+  return (x >> n) | (x << (32u - n));
+}
+
+static void sha256_transform(sha256_ctx *ctx, const uint8_t block[64]) {
+  static const uint32_t k[64] = {
+      0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u,
+      0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
+      0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u,
+      0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
+      0xe49b69c1u, 0xefbe4786u, 0x0fc19dc6u, 0x240ca1ccu,
+      0x2de92c6fu, 0x4a7484aau, 0x5cb0a9dcu, 0x76f988dau,
+      0x983e5152u, 0xa831c66du, 0xb00327c8u, 0xbf597fc7u,
+      0xc6e00bf3u, 0xd5a79147u, 0x06ca6351u, 0x14292967u,
+      0x27b70a85u, 0x2e1b2138u, 0x4d2c6dfcu, 0x53380d13u,
+      0x650a7354u, 0x766a0abbu, 0x81c2c92eu, 0x92722c85u,
+      0xa2bfe8a1u, 0xa81a664bu, 0xc24b8b70u, 0xc76c51a3u,
+      0xd192e819u, 0xd6990624u, 0xf40e3585u, 0x106aa070u,
+      0x19a4c116u, 0x1e376c08u, 0x2748774cu, 0x34b0bcb5u,
+      0x391c0cb3u, 0x4ed8aa4au, 0x5b9cca4fu, 0x682e6ff3u,
+      0x748f82eeu, 0x78a5636fu, 0x84c87814u, 0x8cc70208u,
+      0x90befffau, 0xa4506cebu, 0xbef9a3f7u, 0xc67178f2u};
+  uint32_t w[64];
+  for (size_t i = 0; i < 16; ++i) {
+    w[i] = ((uint32_t)block[i * 4u] << 24) |
+           ((uint32_t)block[i * 4u + 1u] << 16) |
+           ((uint32_t)block[i * 4u + 2u] << 8) |
+           (uint32_t)block[i * 4u + 3u];
+  }
+  for (size_t i = 16; i < 64; ++i) {
+    uint32_t s0 = sha256_rotr(w[i - 15u], 7) ^
+                  sha256_rotr(w[i - 15u], 18) ^ (w[i - 15u] >> 3);
+    uint32_t s1 = sha256_rotr(w[i - 2u], 17) ^
+                  sha256_rotr(w[i - 2u], 19) ^ (w[i - 2u] >> 10);
+    w[i] = w[i - 16u] + s0 + w[i - 7u] + s1;
+  }
+  uint32_t a = ctx->state[0], b = ctx->state[1], c = ctx->state[2],
+           d = ctx->state[3], e = ctx->state[4], f = ctx->state[5],
+           g = ctx->state[6], h = ctx->state[7];
+  for (size_t i = 0; i < 64; ++i) {
+    uint32_t s1 = sha256_rotr(e, 6) ^ sha256_rotr(e, 11) ^ sha256_rotr(e, 25);
+    uint32_t ch = (e & f) ^ (~e & g);
+    uint32_t t1 = h + s1 + ch + k[i] + w[i];
+    uint32_t s0 = sha256_rotr(a, 2) ^ sha256_rotr(a, 13) ^ sha256_rotr(a, 22);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+    uint32_t t2 = s0 + maj;
+    h = g; g = f; f = e; e = d + t1;
+    d = c; c = b; b = a; a = t1 + t2;
+  }
+  ctx->state[0] += a; ctx->state[1] += b; ctx->state[2] += c;
+  ctx->state[3] += d; ctx->state[4] += e; ctx->state[5] += f;
+  ctx->state[6] += g; ctx->state[7] += h;
+}
+
+static void sha256_init(sha256_ctx *ctx) {
+  ctx->state[0] = 0x6a09e667u; ctx->state[1] = 0xbb67ae85u;
+  ctx->state[2] = 0x3c6ef372u; ctx->state[3] = 0xa54ff53au;
+  ctx->state[4] = 0x510e527fu; ctx->state[5] = 0x9b05688cu;
+  ctx->state[6] = 0x1f83d9abu; ctx->state[7] = 0x5be0cd19u;
+  ctx->bitlen = 0;
+  ctx->datalen = 0;
+}
+
+static void sha256_update(sha256_ctx *ctx, const uint8_t *data, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    ctx->data[ctx->datalen++] = data[i];
+    if (ctx->datalen == 64u) {
+      sha256_transform(ctx, ctx->data);
+      ctx->datalen = 0;
+    }
+  }
+  ctx->bitlen += (uint64_t)len * 8u;
+}
+
+static void sha256_final_hex(sha256_ctx *ctx, char out[65]) {
+  uint64_t bitlen = ctx->bitlen;
+  size_t i = ctx->datalen;
+  ctx->data[i++] = 0x80u;
+  if (i > 56u) {
+    while (i < 64u) ctx->data[i++] = 0;
+    sha256_transform(ctx, ctx->data);
+    i = 0;
+  }
+  while (i < 56u) ctx->data[i++] = 0;
+  for (size_t j = 0; j < 8u; ++j) {
+    ctx->data[56u + j] = (uint8_t)(bitlen >> (56u - 8u * (unsigned)j));
+  }
+  sha256_transform(ctx, ctx->data);
+  static const char hex[] = "0123456789abcdef";
+  for (size_t j = 0; j < 8u; ++j) {
+    uint32_t v = ctx->state[j];
+    for (size_t b = 0; b < 4u; ++b) {
+      uint8_t byte = (uint8_t)(v >> (24u - 8u * (unsigned)b));
+      out[(j * 4u + b) * 2u] = hex[byte >> 4];
+      out[(j * 4u + b) * 2u + 1u] = hex[byte & 0x0fu];
+    }
+  }
+  out[64] = '\0';
+}
+
+static void hash_field(sha256_ctx *ctx, const char *label,
+                       const void *data, size_t len) {
+  sha256_update(ctx, (const uint8_t *)label, strlen(label));
+  sha256_update(ctx, (const uint8_t *)"\n", 1);
+  char lenbuf[32];
+  int n = snprintf(lenbuf, sizeof lenbuf, "%zu\n", len);
+  if (n > 0) sha256_update(ctx, (const uint8_t *)lenbuf, (size_t)n);
+  if (len > 0) sha256_update(ctx, (const uint8_t *)data, len);
+  sha256_update(ctx, (const uint8_t *)"\n", 1);
+}
+
+static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
+  char *rp = realpath(cmd, NULL);
+  if (rp != NULL) {
+    if (strlen(rp) < cap) snprintf(out, cap, "%s", rp);
+    else snprintf(out, cap, "%s", cmd);
+    free(rp);
+    return;
+  }
+  if (strchr(cmd, '/') == NULL) {
+    const char *path_env = getenv("PATH");
+    if (path_env != NULL) {
+      const char *p = path_env;
+      const size_t cmdlen = strlen(cmd);
+      while (*p != '\0') {
+        const char *colon = strchr(p, ':');
+        size_t seglen = colon != NULL ? (size_t)(colon - p) : strlen(p);
+        if (seglen > 0 && seglen + 1u + cmdlen + 1u < 4096u) {
+          char cand[4096];
+          memcpy(cand, p, seglen);
+          cand[seglen] = '/';
+          memcpy(cand + seglen + 1u, cmd, cmdlen + 1u);
+          if (access(cand, X_OK) == 0) {
+            rp = realpath(cand, NULL);
+            if (rp != NULL) {
+              if (strlen(rp) < cap) snprintf(out, cap, "%s", rp);
+              else snprintf(out, cap, "%s", cmd);
+              free(rp);
+              return;
+            }
+          }
+        }
+        if (colon == NULL) break;
+        p = colon + 1;
+      }
+    }
+  }
+  snprintf(out, cap, "%s", cmd);
+}
+
+static bool build_fingerprint(const char *input, bool debug, char out_hex[65]) {
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf expanded;
+  anl_buf_init(&expanded);
+  anl_buf raw;
+  anl_buf_init(&raw);
+  const char *src = "";
+  size_t src_len = 0;
+  bool ok = true;
+  if (path_has_suffix(input, ".anl")) {
+    if (anl_anl_expand_file(&arena, input, &expanded, &diags) != ANL_OK) {
+      ok = false;
+    } else {
+      src = expanded.data != NULL ? (const char *)expanded.data : "";
+      src_len = expanded.len;
+    }
+  } else if (read_file(input, &raw) == ANL_OK) {
+    src = raw.data != NULL ? (const char *)raw.data : "";
+    src_len = raw.len;
+  } else {
+    ok = false;
+  }
+  if (ok) {
+    char *abs = realpath(input, NULL);
+    const char *abs_path = abs != NULL ? abs : input;
+    char clang_path[4096];
+    resolve_executable_path(clang_command(), clang_path, sizeof clang_path);
+    char clang_stat[128] = "";
+    struct stat cst;
+    if (stat(clang_path, &cst) == 0) {
+      snprintf(clang_stat, sizeof clang_stat, "%lld|%lld.%ld|%llu",
+               (long long)cst.st_size,
+               (long long)cst.st_mtim.tv_sec, (long)cst.st_mtim.tv_nsec,
+               (unsigned long long)cst.st_ino);
+    }
+    sha256_ctx ctx;
+    sha256_init(&ctx);
+    hash_field(&ctx, "version", ANLANG_VERSION_STRING,
+               strlen(ANLANG_VERSION_STRING));
+    hash_field(&ctx, "mode", debug ? "debug" : "release",
+               debug ? 5u : 7u);
+    hash_field(&ctx, "input", abs_path, strlen(abs_path));
+    hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
+    hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
+    hash_field(&ctx, "source", src, src_len);
+    sha256_final_hex(&ctx, out_hex);
+    free(abs);
+  }
+  anl_buf_free(&expanded);
+  anl_buf_free(&raw);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  return ok;
+}
+
+#define ANLCACHE_MAX_BYTES 8192u
+
+static bool hex64_valid(const char *s, size_t len) {
+  if (len != 64u) return false;
+  for (size_t i = 0; i < len; ++i) {
+    char c = s[i];
+    bool d = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+             (c >= 'A' && c <= 'F');
+    if (!d) return false;
+  }
+  return true;
+}
+
+static bool cache_is_fresh(const char *cache_path, const char *output,
+                           const char *fingerprint) {
+  struct stat cst;
+  if (lstat(cache_path, &cst) != 0 || !S_ISREG(cst.st_mode)) return false;
+  if (cst.st_size < 0 || (uintmax_t)cst.st_size > ANLCACHE_MAX_BYTES)
+    return false;
+  FILE *f = fopen(cache_path, "rb");
+  if (f == NULL) return false;
+  char buf[ANLCACHE_MAX_BYTES + 1u];
+  size_t n = fread(buf, 1, ANLCACHE_MAX_BYTES + 1u, f);
+  int extra = fgetc(f);
+  fclose(f);
+  if (extra != EOF || n > ANLCACHE_MAX_BYTES) return false;
+  if (memchr(buf, '\0', n) != NULL) return false;
+  bool have_fp = false, have_ver = false, fp_match = false;
+  size_t pos = 0;
+  while (pos < n) {
+    size_t end = pos;
+    while (end < n && buf[end] != '\n') ++end;
+    size_t len = end - pos;
+    if (len > 0 && buf[pos + len - 1u] == '\r') len -= 1u;
+    if (len >= 12u && memcmp(buf + pos, "fingerprint=", 12u) == 0) {
+      if (have_fp) return false;
+      have_fp = true;
+      if (hex64_valid(buf + pos + 12u, len - 12u))
+        fp_match = memcmp(buf + pos + 12u, fingerprint, 64u) == 0;
+    } else if (len >= 8u && memcmp(buf + pos, "version=", 8u) == 0) {
+      have_ver = true;
+      char ver[128];
+      if (len - 8u >= sizeof ver) return false;
+      memcpy(ver, buf + pos + 8u, len - 8u);
+      ver[len - 8u] = '\0';
+      if (strcmp(ver, ANLANG_VERSION_STRING) != 0) have_ver = false;
+    }
+    pos = end + 1u;
+  }
+  if (!have_fp || !have_ver || !fp_match) return false;
+  struct stat ost;
+  if (stat(output, &ost) != 0 || !S_ISREG(ost.st_mode)) return false;
+  if ((ost.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0) return false;
+  if (access(output, X_OK) != 0) return false;
+  return true;
+}
+
+static void write_cache_file(const char *cache_path, const char *fingerprint) {
+  FILE *f = fopen(cache_path, "wb");
+  if (f == NULL) return;
+  fputs("anlangc-build-cache 1\n", f);
+  fprintf(f, "version=%s\n", ANLANG_VERSION_STRING);
+  fprintf(f, "fingerprint=%s\n", fingerprint);
+  if (fclose(f) != 0) return;
+}
+
+static int build_native_file_cached(const char *input, const char *output,
+                                    bool debug, bool force) {
+  char fingerprint[65];
+  bool have_fp = build_fingerprint(input, debug, fingerprint);
+  const size_t olen = strlen(output);
+  const size_t clen = olen + 10u;
+  char *cache_path = (char *)malloc(clen);
+  if (cache_path != NULL) {
+    memcpy(cache_path, output, olen);
+    memcpy(cache_path + olen, ".anlcache", 10u);
+  }
+  if (cache_path != NULL && have_fp && !force &&
+      cache_is_fresh(cache_path, output, fingerprint)) {
+    fprintf(stderr, "anlangc: up to date (%s)\n", output);
+    free(cache_path);
+    return 0;
+  }
+  int rc = build_native_file_opt(input, output, debug);
+  if (rc == 0 && cache_path != NULL && have_fp) {
+    write_cache_file(cache_path, fingerprint);
+  }
+  free(cache_path);
+  return rc;
+}
+
 static int build_native_file(const char *input, const char *output) {
   return build_native_file_opt(input, output, false);
 }
@@ -1093,7 +1402,7 @@ int main(int argc, char **argv) {
   }
   if (argc >= 3 && strcmp(argv[1], "build") == 0) {
     const char *in = NULL, *out = "a.out";
-    bool debug = false;
+    bool debug = false, force = false;
     for (int i = 2; i < argc; ++i) {
       if (strcmp(argv[i], "-o") == 0) {
         if (i + 1 >= argc) { fprintf(stderr, "anlangc: -o requires output path\n"); return 2; }
@@ -1102,6 +1411,8 @@ int main(int argc, char **argv) {
         debug = true;
       } else if (strcmp(argv[i], "--release") == 0 || strcmp(argv[i], "-O2") == 0) {
         debug = false;
+      } else if (strcmp(argv[i], "--force") == 0) {
+        force = true;
       } else if (!in) {
         in = argv[i];
       } else {
@@ -1109,7 +1420,7 @@ int main(int argc, char **argv) {
       }
     }
     if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
-    return build_native_file_opt(in, out, debug);
+    return build_native_file_cached(in, out, debug, force);
   }
   if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
                     strcmp(argv[1], "run-native") == 0)) {

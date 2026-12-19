@@ -173,6 +173,10 @@ backend-test: all
 debug-test: all
 	python3 tests/debug_line_smoke.py
 	python3 tests/debug_import_smoke.py
+	python3 tests/incremental_smoke.py
+
+incremental-test: all
+	python3 tests/incremental_smoke.py
 
 consistency-test: all
 	python3 tests/consistency.py

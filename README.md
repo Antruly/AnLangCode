@@ -36,8 +36,15 @@ make
 anlangc check file.anl
 anlangc run file.anl
 anlangc build file.anl -o program
+anlangc build file.anl -o program --force
 anlangc emit-llvm file.anl out.ll
 ```
+
+`anlangc build` records an expanded-source fingerprint next to the output in
+`<output>.anlcache`. When nothing that affects the build changed, it skips clang
+and prints `anlangc: up to date (<output>)`; pass `--force` to rebuild
+unconditionally. Debug and release builds should use separate output paths so
+each has its own cache file.
 
 ## Full test coverage
 
