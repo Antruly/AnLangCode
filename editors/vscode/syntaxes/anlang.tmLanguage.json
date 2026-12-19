@@ -45,7 +45,7 @@
     },
     "core-ops": {
       "patterns": [
-        {"name": "support.function.builtin.anlang", "match": "\\b(?:json|crypto|tls|net|async|coro|zlib|regex|file|stdin|process|args|env|time|bit|math|str|vec|backend|slice|region|own|shared|result|ffi|lib)\.[A-Za-z_][A-Za-z0-9_]*\\b"}
+        {"name": "support.function.builtin.anlang", "match": "\\b(?:json|crypto|tls|net|async|coro|zlib|regex|file|stdin|process|args|env|time|bit|math|str|vec|backend|slice|region|own|shared|result|ffi|lib)\\.[A-Za-z_][A-Za-z0-9_]*\\b"}
       ]
     },
     "keywords": {
