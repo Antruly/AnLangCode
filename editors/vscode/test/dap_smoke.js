@@ -11,6 +11,7 @@ const { AnlangDebugAdapter } = require('../dap.js');
 const ROOT = path.resolve(__dirname, '../../..');
 const PROGRAM = path.join(ROOT, 'build/debug/debug_demo');
 const SOURCE = path.join(ROOT, 'tests/cases/debug_demo.anl');
+const HELLO_PROGRAM = '/tmp/hello_dbg';
 
 let nextSeq = 1;
 
@@ -19,11 +20,12 @@ function log(...a) {
 }
 
 class FakeClient {
-  constructor() {
+  constructor(onEvent) {
     this.messages = [];
     this.pending = new Map();
     this.eventBacklog = [];
     this.eventWaiters = [];
+    this.onEvent = typeof onEvent === 'function' ? onEvent : null;
     this.adapter = new AnlangDebugAdapter((msg) => this._onMessage(msg));
   }
 
@@ -39,16 +41,21 @@ class FakeClient {
       return;
     }
     if (msg.type === 'event') {
+      const body = msg.body || {};
+      if (this.onEvent) this.onEvent(msg);
       for (let i = 0; i < this.eventWaiters.length; i++) {
         const w = this.eventWaiters[i];
-        if (w.event === msg.event && (!w.predicate || w.predicate(msg.body || {}))) {
+        const ok = w.any
+          ? w.names.includes(msg.event)
+          : (w.event === msg.event && (!w.predicate || w.predicate(body)));
+        if (ok) {
           this.eventWaiters.splice(i, 1);
           clearTimeout(w.timer);
-          w.resolve(msg.body || {});
+          w.resolve(w.any ? { event: msg.event, body } : body);
           return;
         }
       }
-      this.eventBacklog.push({ event: msg.event, body: msg.body || {}, consumed: false });
+      this.eventBacklog.push({ event: msg.event, body, consumed: false });
     }
   }
 
@@ -80,6 +87,25 @@ class FakeClient {
     return resp;
   }
 
+  waitAnyEvent(names, timeoutMs = 10000) {
+    for (const item of this.eventBacklog) {
+      if (!item.consumed && names.includes(item.event)) {
+        item.consumed = true;
+        return Promise.resolve({ event: item.event, body: item.body });
+      }
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = { any: true, names, resolve };
+      waiter.timer = setTimeout(() => {
+        const idx = this.eventWaiters.indexOf(waiter);
+        if (idx >= 0) this.eventWaiters.splice(idx, 1);
+        reject(new Error(`timeout waiting for events ${names.join('/')}`));
+      }, timeoutMs);
+      if (waiter.timer.unref) waiter.timer.unref();
+      this.eventWaiters.push(waiter);
+    });
+  }
+
   waitEvent(event, predicate, timeoutMs = 10000) {
     for (const item of this.eventBacklog) {
       if (item.consumed || item.event !== event) continue;
@@ -99,6 +125,67 @@ class FakeClient {
       this.eventWaiters.push(waiter);
     });
   }
+}
+
+async function scenarioA() {
+  if (!fs.existsSync(HELLO_PROGRAM)) {
+    throw new Error(
+      `missing ${HELLO_PROGRAM}; build it first with ./build/anlangc build examples/hello/hello.anl -o /tmp/hello_dbg --debug`
+    );
+  }
+  const extraRequests = [];
+  let disconnectPromise = null;
+  let disconnectResult = null;
+  let disconnectElapsed = null;
+  const events = [];
+  const client = new FakeClient((msg) => {
+    if (msg.type !== 'event') return;
+    events.push(msg.event);
+    if (msg.event === 'stopped') {
+      // Simulate VS Code requesting threads/stackTrace immediately on stopped.
+      extraRequests.push(client.sendRaw('threads', {}));
+      extraRequests.push(client.sendRaw('stackTrace', { threadId: 1 }));
+    }
+    if (msg.event === 'exited') {
+      // Simulate VS Code disconnecting immediately on exited.
+      const started = Date.now();
+      disconnectPromise = client.sendRaw('disconnect', {}).then((resp) => {
+        disconnectElapsed = Date.now() - started;
+        disconnectResult = resp;
+        return resp;
+      });
+      extraRequests.push(disconnectPromise);
+    }
+  });
+
+  await client.request('initialize', {
+    adapterID: 'anlang',
+    linesStartAt1: true,
+    columnsStartAt1: true,
+  });
+  await client.request('launch', { program: HELLO_PROGRAM, cwd: ROOT });
+  await client.request('configurationDone', {});
+  const exited = await client.waitEvent('exited');
+  const terminated = await client.waitEvent('terminated');
+  if (disconnectPromise) await disconnectPromise;
+  await Promise.allSettled(extraRequests);
+
+  const stoppedEvents = client.messages.filter((m) => m.type === 'event' && m.event === 'stopped');
+  assert.strictEqual(stoppedEvents.length, 0, `unexpected stopped events: ${JSON.stringify(stoppedEvents)}`);
+  assert.ok(events.includes('exited'), `missing exited event in ${JSON.stringify(events)}`);
+  assert.ok(events.includes('terminated'), `missing terminated event in ${JSON.stringify(events)}`);
+  assert.ok(exited && typeof exited.exitCode === 'number', `bad exited body: ${JSON.stringify(exited)}`);
+  const responses = client.messages.filter((m) => m.type === 'response');
+  const failed = responses.filter((m) => !m.success);
+  assert.strictEqual(failed.length, 0, `failed responses: ${JSON.stringify(failed)}`);
+  const unexpected = responses.filter(
+    (m) => typeof m.message === 'string' && m.message.includes('gdb exited unexpectedly')
+  );
+  assert.strictEqual(unexpected.length, 0, `leaked adapter error: ${JSON.stringify(unexpected)}`);
+  assert.ok(disconnectResult, 'disconnect request must be sent on exited');
+  assert.strictEqual(disconnectResult.success, true, `disconnect failed: ${JSON.stringify(disconnectResult)}`);
+  assert.ok(disconnectElapsed !== null && disconnectElapsed < 2000, `disconnect took ${disconnectElapsed}ms`);
+  log(`scenario A ok: events=${events.join(',')} responses=${responses.length} disconnectMs=${disconnectElapsed}`);
 }
 
 async function main() {
@@ -220,22 +307,25 @@ async function main() {
     log('stackTrace after continue top:', JSON.stringify(st3.body.stackFrames[0]));
     assert.strictEqual(st3.body.stackFrames[0].line, 18);
 
-    // 12. continue until exit
-    let exitStop = null;
+    // 12. continue until exit (program exit must not emit a stopped event)
+    let exitedInfo = null;
     for (let iter = 0; iter < 250; iter++) {
       await client.request('continue', { threadId: tid });
-      const s = await client.waitEvent('stopped');
-      if (s.reason === 'exit') {
-        exitStop = s;
+      const ev = await client.waitAnyEvent(['stopped', 'exited']);
+      if (ev.event === 'exited') {
+        exitedInfo = ev.body;
         break;
       }
+      assert.strictEqual(ev.body.reason, 'breakpoint');
     }
-    assert.ok(exitStop, 'program never exited');
-    log('stopped#exit:', JSON.stringify(exitStop));
-    const exited = await client.waitEvent('exited');
+    assert.ok(exitedInfo, 'program never exited');
     const terminated = await client.waitEvent('terminated');
-    log('exited:', JSON.stringify(exited), 'terminated:', JSON.stringify(terminated));
-    assert.strictEqual(exited.exitCode, 0);
+    log('exited:', JSON.stringify(exitedInfo), 'terminated:', JSON.stringify(terminated));
+    assert.strictEqual(exitedInfo.exitCode, 0);
+    const exitStops = client.messages.filter(
+      (m) => m.type === 'event' && m.event === 'stopped' && m.body && m.body.reason === 'exit'
+    );
+    assert.strictEqual(exitStops.length, 0, `unexpected exit stopped events: ${JSON.stringify(exitStops)}`);
 
     // 13. disconnect
     const disc = await client.request('disconnect', {});
@@ -246,6 +336,7 @@ async function main() {
     const failed = responses.filter((m) => !m.success);
     assert.strictEqual(failed.length, 0, `failed responses: ${JSON.stringify(failed)}`);
     log(`responses=${responses.length} all success`);
+    await scenarioA();
     log('dap smoke ok');
   } catch (err) {
     console.error('SMOKE TEST FAILED:', err && err.stack ? err.stack : err);

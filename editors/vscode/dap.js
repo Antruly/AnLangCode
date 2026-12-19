@@ -161,6 +161,7 @@ class AnlangDebugAdapter {
     this._running = false;
     this._disconnected = false;
     this._exitEmitted = false;
+    this._inferiorExited = false;
     this._stopOnEntry = false;
     this._seenFirstStop = false;
     this._currentThreadId = 1;
@@ -192,7 +193,18 @@ class AnlangDebugAdapter {
 
   _sendError(req, err) {
     const message = err && err.message ? err.message : String(err);
-    this._sendResponse(req, { error: { id: 1, format: message, showUser: true } }, false, message);
+    const showUser = !(err && err.quiet);
+    this._sendResponse(req, { error: { id: 1, format: message, showUser } }, false, message);
+  }
+
+  _quietError(message) {
+    const err = new Error(message);
+    err.quiet = true;
+    return err;
+  }
+
+  _sessionEnded() {
+    return this._disconnected || this._inferiorExited || !this._alive;
   }
 
   _sendEvent(event, body) {
@@ -309,11 +321,7 @@ class AnlangDebugAdapter {
       const code = body['exit-code'] !== undefined
         ? Number(body['exit-code'])
         : 0;
-      this._sendEvent('stopped', {
-        reason: 'exit',
-        threadId,
-        allThreadsStopped: true,
-      });
+      this._inferiorExited = true;
       this._emitExit(Number.isFinite(code) ? code : 0);
       return;
     }
@@ -373,16 +381,16 @@ class AnlangDebugAdapter {
   _onChildClose(code, signal) {
     this._alive = false;
     this._running = false;
-    const err = new Error(`gdb exited unexpectedly (code=${code}, signal=${signal || 'none'})`);
-    this._failAllPending(err);
-    if (!this._disconnected && this._launched) {
-      this._sendEvent('output', {
-        category: 'console',
-        output: `gdb exited (code=${code}, signal=${signal || 'none'})\n`,
-      });
-      if (!this._exitEmitted) {
-        this._sendEvent('terminated', {});
-      }
+    if (this._disconnected || this._exitEmitted) {
+      this._failAllPending(this._quietError('debug session ended'));
+      return;
+    }
+    const detail = `gdb exit code=${code}, signal=${signal || 'none'}`;
+    this._failAllPending(this._quietError(`debug session ended (${detail})`));
+    if (this._launched) {
+      this._inferiorExited = true;
+      this._exitEmitted = true;
+      this._sendEvent('terminated', {});
     }
   }
 
@@ -400,6 +408,16 @@ class AnlangDebugAdapter {
 
   async _dispatch(req) {
     const args = req.arguments || {};
+    if (this._sessionEnded()) {
+      switch (req.command) {
+        case 'threads': return { threads: [{ id: 1, name: 'Thread 1' }] };
+        case 'stackTrace': return { stackFrames: [], totalFrames: 0 };
+        case 'scopes': return this._scopes(args);
+        case 'variables': return { variables: [] };
+        case 'evaluate': return { result: '', variablesReference: 0 };
+        default: break;
+      }
+    }
     switch (req.command) {
       case 'initialize': return this._initialize();
       case 'launch': return await this._launch(args);
@@ -489,6 +507,7 @@ class AnlangDebugAdapter {
     this._stopOnEntry = !!args.stopOnEntry;
     this._exitEmitted = false;
     this._disconnected = false;
+    this._inferiorExited = false;
     this._seenFirstStop = false;
 
     await new Promise((resolve, reject) => {
@@ -662,6 +681,7 @@ class AnlangDebugAdapter {
   }
 
   async _threads() {
+    if (this._sessionEnded()) return { threads: [{ id: 1, name: 'Thread 1' }] };
     let threads = [];
     try {
       const r = await this._mi('-thread-info');
@@ -682,6 +702,7 @@ class AnlangDebugAdapter {
   }
 
   async _stackTrace(args) {
+    if (this._sessionEnded()) return { stackFrames: [], totalFrames: 0 };
     const r = await this._mi('-stack-list-frames');
     const rawFrames = listValues(r.stack)
       .map((item) => {
@@ -732,6 +753,7 @@ class AnlangDebugAdapter {
   }
 
   async _variables(args) {
+    if (this._sessionEnded()) return { variables: [] };
     const ref = Number(args.variablesReference) || 0;
     if (ref < LOCALS_REF_BASE) return { variables: [] };
     const frame = ref - LOCALS_REF_BASE;
@@ -754,6 +776,7 @@ class AnlangDebugAdapter {
   }
 
   async _evaluate(args) {
+    if (this._sessionEnded()) return { result: '', variablesReference: 0 };
     const expr = args.expression;
     if (typeof expr !== 'string' || expr.length === 0) {
       throw new Error('evaluate requires a non-empty expression');
@@ -910,17 +933,15 @@ class AnlangDebugAdapter {
   async _disconnect(isDisconnect) {
     if (this._disconnected) return {};
     this._disconnected = true;
+    this._inferiorExited = true;
+    this._running = false;
     const child = this._child;
     if (child && this._alive) {
-      try { await this._mi('-gdb-exit', 2000); } catch (_) { /* gdb may close first */ }
+      try { await this._mi('-gdb-exit', 800); } catch (_) { /* gdb may close first */ }
     }
-    if (isDisconnect) {
-      await this._killChild();
-    } else {
-      await this._killChild();
-      if (this._launched && !this._exitEmitted) this._emitExit(0);
-    }
-    this._failAllPending(new Error('debug session disconnected'));
+    await this._killChild();
+    if (!isDisconnect && this._launched && !this._exitEmitted) this._emitExit(0);
+    this._failAllPending(this._quietError('debug session ended'));
     this._child = null;
     this._alive = false;
     return {};
