@@ -251,6 +251,9 @@ process-test: all
 fs-result-test: all
 	python3 tests/fs_result_smoke.py
 
+path-test: all
+	python3 tests/path_normalize_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 

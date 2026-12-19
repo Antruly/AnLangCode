@@ -237,7 +237,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `dirname(path) -> string`：目录部分（无目录返回 `"."`，根目录返回 `"/"`）；
 - `extension(path) -> string`：去点扩展名（无扩展名返回空串）；
 - `join(a, b) -> string`：连接路径分量，自动补 `/`；
-- `is_absolute(path) -> bool`：是否以 `/` 开头。
+- `is_absolute(path) -> bool`：是否以 `/` 开头；
+- `normalize_or(path, fallback) -> string`：纯词法路径规范化（合并重复 `/`、去掉 `.` 段、用 `..` 消去前一个普通段，绝对路径的 `..` 停在根，相对路径开头的 `..` 保留，不保留末尾 `/` 但保留根 `/`）；空输入或含 NUL 返回 fallback，结果为空时返回 `"."`；
+- `normalize(path) -> string`：`normalize_or(path, "")` 的便捷封装，失败（空输入或含 NUL）返回空串；
+- `is_normalized(path) -> bool`：路径非空且等于 `normalize_or(path, "")` 时返回 true，空串或含 NUL 返回 false。
 
 ## `std.utf8`
 
