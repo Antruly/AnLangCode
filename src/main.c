@@ -116,6 +116,8 @@ static bool path_has_suffix(const char *path, const char *suffix) {
 }
 
 static anl_anl_line_map g_map;
+static anl_expand_origin *g_exp_origins = NULL;
+static size_t g_exp_origin_count = 0;
 static bool g_json_diags = false;
 static const char *g_diag_file = "";
 static const char *g_map_src = NULL;
@@ -233,6 +235,7 @@ static anl_status load_core_source(const char *path, anl_arena *arena,
   g_diag_file = path;
   g_map.count = 0; g_map.entries = NULL; g_map_src = NULL; g_map_src_len = 0;
   g_map_core = NULL; g_map_core_len = 0;
+  g_exp_origins = NULL; g_exp_origin_count = 0;
   anl_status status = read_file(path, raw);
   if (status != ANL_OK) {
     return status;
@@ -242,7 +245,8 @@ static anl_status load_core_source(const char *path, anl_arena *arena,
   if (path_has_suffix(path, ".anl")) {
     anl_buf expanded;
     anl_buf_init(&expanded);
-    status = anl_anl_expand_file(arena, path, &expanded, diags);
+    status = anl_anl_expand_file_mapped(arena, path, &expanded, &g_exp_origins,
+                                         &g_exp_origin_count, diags);
     anl_anl_line_map lmap;
     lmap.entries = NULL;
     lmap.count = 0;
@@ -921,6 +925,8 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug) {
     dbg.core_len = text_len;
     dbg.map_entries = g_map.entries;
     dbg.map_count = g_map.count;
+    dbg.origins = g_exp_origins;
+    dbg.origin_count = g_exp_origin_count;
     status = anl_llvm_emit_debug(&arena, &module, &dbg, &ll, &diagnostics);
   } else if (status == ANL_OK) {
     status = anl_llvm_emit(&arena, &module, &ll, &diagnostics);

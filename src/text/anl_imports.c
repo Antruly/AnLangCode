@@ -9,6 +9,14 @@
 #define IMP_MAX_MODULES 64u
 #define IMP_MAX_IMPORTS 32u
 #define IMP_MAX_SYMS 128u
+#define IMP_MAX_ORIGINS 200000u
+
+typedef struct imp_origin {
+  size_t out_start, out_end;
+  size_t line, col;
+  const char *file;
+  int which; /* 0 = root_module_form, 1 = decls */
+} imp_origin;
 
 typedef struct imp_module {
   char *id;
@@ -38,6 +46,17 @@ typedef struct imp_ctx {
   char *root_id;
   anl_buf root_module_form;
   bool oom;
+  bool track_origins;
+  /* Origin tracking for the file currently being rewritten. */
+  const char *cur_file;
+  const char *cur_text;
+  size_t cur_len;
+  size_t last_off;
+  size_t last_line;
+  imp_origin *origins;
+  size_t origin_count;
+  size_t origin_cap;
+  size_t pending_origin;
 } imp_ctx;
 
 typedef struct imp_rew {
@@ -75,6 +94,58 @@ static bool fail(imp_ctx *ctx, const char *msg) {
                .node = (size_t)-1, .span = {0, 0}, .message = msg};
   if (ctx->diags) anl_diag_list_push(ctx->diags, d);
   return false;
+}
+static bool note_origin(imp_ctx *ctx, anl_buf *out, const anl_sexpr *node,
+                        size_t out_start) {
+  if (!ctx->track_origins) return false;
+  if (node == NULL || ctx->cur_text == NULL || ctx->cur_file == NULL) return false;
+  if (out != &ctx->decls && out != &ctx->root_module_form) return false;
+  size_t s = node->span.start, e = node->span.end;
+  if (s >= e || e > ctx->cur_len) return false;
+  if (ctx->origin_count >= IMP_MAX_ORIGINS) return false;
+  if (ctx->origin_count == ctx->origin_cap) {
+    size_t nc = ctx->origin_cap ? ctx->origin_cap * 2u : 256u;
+    if (nc > IMP_MAX_ORIGINS) nc = IMP_MAX_ORIGINS;
+    imp_origin *np = (imp_origin *)realloc(ctx->origins, nc * sizeof(*np));
+    if (np == NULL) { ctx->oom = true; return false; }
+    ctx->origins = np;
+    ctx->origin_cap = nc;
+  }
+  size_t line;
+  if (s >= ctx->last_off) {
+    line = ctx->last_line;
+    for (size_t i = ctx->last_off; i < s; ++i)
+      if (ctx->cur_text[i] == '\n') line += 1;
+  } else {
+    line = 1;
+    for (size_t i = 0; i < s; ++i)
+      if (ctx->cur_text[i] == '\n') line += 1;
+  }
+  ctx->last_off = s;
+  ctx->last_line = line;
+  size_t ls = s;
+  while (ls > 0 && ctx->cur_text[ls - 1] != '\n') ls -= 1;
+  imp_origin *o = &ctx->origins[ctx->origin_count];
+  o->out_start = out_start;
+  o->out_end = out_start;
+  o->line = line;
+  o->col = s - ls + 1u;
+  o->file = ctx->cur_file;
+  o->which = (out == &ctx->decls) ? 1 : 0;
+  ctx->pending_origin = ctx->origin_count;
+  ctx->origin_count += 1u;
+  return true;
+}
+static void finish_origin(imp_ctx *ctx, anl_buf *out, bool recorded) {
+  if (!recorded) return;
+  if (ctx->pending_origin < ctx->origin_count) {
+    imp_origin *o = &ctx->origins[ctx->pending_origin];
+    o->out_end = out->len;
+    if (ctx->pending_origin + 1u == ctx->origin_count &&
+        o->out_end <= o->out_start)
+      ctx->origin_count -= 1u;
+  }
+  ctx->pending_origin = (size_t)-1;
 }
 static char *mangle(imp_ctx *ctx, const char *mod, const char *name) {
   size_t ml = strlen(mod), nl = strlen(name);
@@ -200,7 +271,7 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   return append_s(ctx, out, ")");
 }
 
-static bool write_atom_raw(imp_ctx *ctx, anl_buf *out, const anl_sexpr *e) {
+static bool write_atom_raw_impl(imp_ctx *ctx, anl_buf *out, const anl_sexpr *e) {
   if (is_atom(e)) return append(ctx, out, e->as.atom.data, e->as.atom.len);
   if (e->kind == ANL_SEXPR_STRING) {
     if (!append_s(ctx, out, "\"")) return false;
@@ -225,17 +296,35 @@ static bool write_atom_raw(imp_ctx *ctx, anl_buf *out, const anl_sexpr *e) {
   return false;
 }
 
+static bool write_atom_raw(imp_ctx *ctx, anl_buf *out, const anl_sexpr *e) {
+  size_t start = out->len;
+  bool rec = note_origin(ctx, out, e, start);
+  bool ok = write_atom_raw_impl(ctx, out, e);
+  finish_origin(ctx, out, rec);
+  return ok;
+}
+
 static bool write_sym(imp_rew *rw, anl_buf *out, const anl_sexpr *e, bool is_type) {
   if (!is_atom(e)) return fail(rw->ctx, "expected symbol atom");
   size_t nl = 0;
   const char *nm = resolve_name(rw, e->as.atom.data, e->as.atom.len, is_type, &nl);
   if (!nm) return false;
-  return append(rw->ctx, out, nm, nl);
+  size_t start = out->len;
+  bool rec = note_origin(rw->ctx, out, e, start);
+  bool ok = append(rw->ctx, out, nm, nl);
+  finish_origin(rw->ctx, out, rec);
+  return ok;
 }
 
 static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   imp_ctx *ctx = rw->ctx;
-  if (is_atom(e)) return append(ctx, out, e->as.atom.data, e->as.atom.len);
+  if (is_atom(e)) {
+    size_t start = out->len;
+    bool rec = note_origin(ctx, out, e, start);
+    bool ok = append(ctx, out, e->as.atom.data, e->as.atom.len);
+    finish_origin(ctx, out, rec);
+    return ok;
+  }
   if (e->kind == ANL_SEXPR_STRING) return write_atom_raw(ctx, out, e);
   if (!is_list(e)) return true;
   if (e->as.list.len == 0) return append_s(ctx, out, "()");
@@ -695,11 +784,27 @@ static bool item_is_private(const anl_sexpr *item) {
     if (form_is(item->as.list.items[i], "private")) return true;
   return false;
 }
-static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
-                              imp_module **out_mod);
+static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
+                                    imp_module **out_mod);
 
 static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
-                              imp_module **out_mod) {
+                               imp_module **out_mod) {
+  const char *saved_file = ctx->cur_file;
+  const char *saved_text = ctx->cur_text;
+  size_t saved_len = ctx->cur_len;
+  size_t saved_off = ctx->last_off;
+  size_t saved_line = ctx->last_line;
+  anl_status st = process_file_impl(ctx, path, is_root, out_mod);
+  ctx->cur_file = saved_file;
+  ctx->cur_text = saved_text;
+  ctx->cur_len = saved_len;
+  ctx->last_off = saved_off;
+  ctx->last_line = saved_line;
+  return st;
+}
+
+static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
+                                    imp_module **out_mod) {
   anl_buf raw; anl_buf_init(&raw);
   if (!read_all(path, &raw)) {
     fail(ctx, "cannot read imported file");
@@ -710,6 +815,12 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
   char *text = dup_str(ctx, raw.data ? (const char *)raw.data : "", raw.len);
   anl_buf_free(&raw);
   if (text == NULL) return ANL_ERR_OOM;
+  ctx->cur_file = dup_str(ctx, path, strlen(path));
+  if (ctx->cur_file == NULL) return ANL_ERR_OOM;
+  ctx->cur_text = text;
+  ctx->cur_len = text_len;
+  ctx->last_off = 0;
+  ctx->last_line = 1;
   anl_sexpr *root = NULL;
   anl_status status = anl_sexpr_parse_comments(ctx->arena, text, text_len, &root, ctx->diags);
   if (status != ANL_OK) return status;
@@ -906,8 +1017,19 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
   return ANL_OK;
 }
 
-anl_status anl_anl_expand_file(anl_arena *arena, const char *path, anl_buf *out,
-                             anl_diag_list *diags) {
+static int origin_cmp(const void *a, const void *b) {
+  const anl_expand_origin *x = (const anl_expand_origin *)a;
+  const anl_expand_origin *y = (const anl_expand_origin *)b;
+  if (x->out_start < y->out_start) return -1;
+  if (x->out_start > y->out_start) return 1;
+  return 0;
+}
+
+anl_status anl_anl_expand_file_mapped(anl_arena *arena, const char *path, anl_buf *out,
+                                      anl_expand_origin **origins, size_t *origin_count,
+                                      anl_diag_list *diags) {
+  if (origins != NULL) *origins = NULL;
+  if (origin_count != NULL) *origin_count = 0;
   /* Preserve the original source bytes (positions, comments) when there are
      no imports to resolve. */
   anl_buf raw; anl_buf_init(&raw);
@@ -934,6 +1056,9 @@ anl_status anl_anl_expand_file(anl_arena *arena, const char *path, anl_buf *out,
   memset(&ctx, 0, sizeof(ctx));
   ctx.arena = arena;
   ctx.diags = diags;
+  ctx.track_origins = origins != NULL && origin_count != NULL;
+  ctx.pending_origin = (size_t)-1;
+  ctx.last_line = 1;
   anl_buf_init(&ctx.decls);
   anl_buf_init(&ctx.root_module_form);
   imp_module *root = NULL;
@@ -946,8 +1071,39 @@ anl_status anl_anl_expand_file(anl_arena *arena, const char *path, anl_buf *out,
         !append_s(&ctx, out, ")\n"))
       status = ANL_ERR_OOM;
   }
+  if (status == ANL_OK && ctx.track_origins && ctx.origin_count > 0) {
+    const size_t prefix = strlen("(anl 1\n  ");
+    const size_t decl_base = prefix + ctx.root_module_form.len + 1u;
+    anl_expand_origin *arr = (anl_expand_origin *)anl_arena_alloc(
+        arena, ctx.origin_count * sizeof(*arr), 1);
+    if (arr == NULL) {
+      status = ANL_ERR_OOM;
+    } else {
+      size_t n = 0;
+      for (size_t i = 0; i < ctx.origin_count; ++i) {
+        const imp_origin *o = &ctx.origins[i];
+        if (o->out_end <= o->out_start) continue;
+        size_t base = o->which == 0 ? prefix : decl_base;
+        arr[n].out_start = o->out_start + base;
+        arr[n].out_end = o->out_end + base;
+        arr[n].line = o->line;
+        arr[n].col = o->col;
+        arr[n].file = o->file;
+        n += 1u;
+      }
+      if (n > 1u) qsort(arr, n, sizeof(*arr), origin_cmp);
+      *origins = arr;
+      *origin_count = n;
+    }
+  }
   if (ctx.oom) status = ANL_ERR_OOM;
+  free(ctx.origins);
   anl_buf_free(&ctx.decls);
   anl_buf_free(&ctx.root_module_form);
   return status;
+}
+
+anl_status anl_anl_expand_file(anl_arena *arena, const char *path, anl_buf *out,
+                             anl_diag_list *diags) {
+  return anl_anl_expand_file_mapped(arena, path, out, NULL, NULL, diags);
 }

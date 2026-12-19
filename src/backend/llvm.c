@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define DBG_MAX_FILES 32u
+
 typedef struct bctx {
   anl_arena *arena;
   anl_diag_list *diags;
@@ -45,6 +47,9 @@ typedef struct bctx {
   size_t cu_md;
   size_t flag1_md;
   size_t flag2_md;
+  const char *dbg_file_paths[DBG_MAX_FILES];
+  size_t dbg_file_mds[DBG_MAX_FILES];
+  size_t dbg_file_count;
 } bctx;
 
 typedef struct blocal {
@@ -96,6 +101,7 @@ typedef struct bfn {
   char *region_slots[16];
   size_t region_count;
   size_t sub_md;
+  size_t sub_file_md;
   size_t local_var_md[256];
   size_t ssa_var_md[64];
   size_t fn_line;
@@ -213,7 +219,7 @@ static size_t dbg_col_at(const char *text, size_t len, size_t off) {
   return off - start + 1;
 }
 static bool dbg_map_node(const anl_llvm_debug *d, const anl_sexpr *node,
-                         size_t *line, size_t *col) {
+                         size_t *line, size_t *col, const char **out_file) {
   if (d == NULL || node == NULL) return false;
   size_t off = node->span.start;
   size_t cline = dbg_line_at(d->core_text, d->core_len, off);
@@ -221,8 +227,23 @@ static bool dbg_map_node(const anl_llvm_debug *d, const anl_sexpr *node,
     for (size_t i = 0; i < d->map_count; ++i) {
       if (d->map_entries[i].core_line == cline) {
         size_t soff = d->map_entries[i].src_start;
+        if (d->origins != NULL && d->origin_count > 0) {
+          size_t lo = 0, hi = d->origin_count;
+          while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2u;
+            if (d->origins[mid].out_end > soff) hi = mid;
+            else lo = mid + 1u;
+          }
+          if (lo < d->origin_count) {
+            *line = d->origins[lo].line != 0 ? d->origins[lo].line : 1;
+            *col = d->origins[lo].col != 0 ? d->origins[lo].col : 1;
+            if (out_file != NULL) *out_file = d->origins[lo].file;
+            return true;
+          }
+        }
         *line = dbg_line_at(d->src_text, d->src_len, soff);
         *col = dbg_col_at(d->src_text, d->src_len, soff);
+        if (out_file != NULL) *out_file = NULL;
         return true;
       }
     }
@@ -230,11 +251,12 @@ static bool dbg_map_node(const anl_llvm_debug *d, const anl_sexpr *node,
   }
   *line = dbg_line_at(d->core_text, d->core_len, off);
   *col = dbg_col_at(d->core_text, d->core_len, off);
+  if (out_file != NULL) *out_file = NULL;
   return true;
 }
 static bool dbg_fn_line(const anl_llvm_debug *d, const anl_sexpr *fn,
-                        size_t *line, size_t *col) {
-  if (dbg_map_node(d, fn, line, col)) return true;
+                        size_t *line, size_t *col, const char **out_file) {
+  if (dbg_map_node(d, fn, line, col, out_file)) return true;
   const anl_sexpr *blocks = fn_part(fn, "blocks");
   if (is_list(blocks)) {
     for (size_t i = 1; i < blocks->as.list.len; ++i) {
@@ -242,12 +264,13 @@ static bool dbg_fn_line(const anl_llvm_debug *d, const anl_sexpr *fn,
       if (!is_list(blk)) continue;
       for (size_t j = 2; j < blk->as.list.len; ++j) {
         const anl_sexpr *op = blk->as.list.items[j];
-        if (is_list(op) && dbg_map_node(d, op, line, col)) return true;
+        if (is_list(op) && dbg_map_node(d, op, line, col, out_file)) return true;
       }
     }
   }
   *line = 1;
   *col = 1;
+  if (out_file != NULL) *out_file = NULL;
   return false;
 }
 static bool md_quote_buf(anl_buf *o, const char *s) {
@@ -274,6 +297,40 @@ static bool dbg_md_line(bctx *b, const char *fmt, ...) {
   }
   return true;
 }
+static size_t dbg_difile(bctx *b, const char *path) {
+  if (b == NULL || b->dbg == NULL) return 0;
+  if (path == NULL || path[0] == '\0') return b->file_md;
+  for (size_t i = 0; i < b->dbg_file_count; ++i)
+    if (strcmp(b->dbg_file_paths[i], path) == 0) return b->dbg_file_mds[i];
+  if (b->dbg_file_count >= DBG_MAX_FILES) return b->file_md;
+  const char *slash = strrchr(path, '/');
+  const char *base = slash != NULL ? slash + 1 : path;
+  const char *dir = ".";
+  if (slash != NULL) {
+    if (slash == path) dir = "/";
+    else {
+      char *dirc = afmt(b, "%.*s", (int)(slash - path), path);
+      if (dirc == NULL) return 0;
+      dir = dirc;
+    }
+  }
+  size_t id = b->next_md++;
+  char tmp[64];
+  int n = snprintf(tmp, sizeof(tmp), "!%zu = !DIFile(filename: ", id);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return 0; }
+  if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n) ||
+      !md_quote_buf(&b->dbg_md, base) ||
+      !anl_buf_append(&b->dbg_md, ", directory: ", 13) ||
+      !md_quote_buf(&b->dbg_md, dir) ||
+      !anl_buf_append(&b->dbg_md, ")\n", 2)) {
+    b->oom = true;
+    return 0;
+  }
+  b->dbg_file_paths[b->dbg_file_count] = path;
+  b->dbg_file_mds[b->dbg_file_count] = id;
+  b->dbg_file_count += 1u;
+  return id;
+}
 static size_t dbg_loc_id(bfn *f, size_t line, size_t col) {
   if (line == 0) line = 1;
   if (col == 0) col = 1;
@@ -292,7 +349,7 @@ static void dbg_set_node(bfn *f, const anl_sexpr *node) {
   if (f->b->dbg == NULL || f->sub_md == 0 || node == NULL) return;
   size_t line = f->fn_line;
   size_t col = f->fn_col;
-  if (!dbg_map_node(f->b->dbg, node, &line, &col)) {
+  if (!dbg_map_node(f->b->dbg, node, &line, &col, NULL)) {
     line = f->fn_line;
     col = f->fn_col;
   }
@@ -301,7 +358,7 @@ static void dbg_set_node(bfn *f, const anl_sexpr *node) {
   f->cur_loc_md = dbg_loc_id(f, line, col);
 }
 static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
-                           size_t line, size_t types_md) {
+                           size_t line, size_t types_md, size_t file_md) {
   char tmp[128];
   int n = snprintf(tmp, sizeof(tmp), "!%zu = distinct !DISubprogram(name: ",
                    sub_md);
@@ -312,7 +369,7 @@ static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
   n = snprintf(tmp, sizeof(tmp),
                ", scope: !%zu, file: !%zu, line: %zu, type: !%zu, "
                "scopeLine: %zu, spFlags: DISPFlagDefinition, unit: !%zu)",
-               b->file_md, b->file_md, line, types_md, line, b->cu_md);
+               file_md, file_md, line, types_md, line, b->cu_md);
   if (n > 0 && (size_t)n < sizeof(tmp)) {
     if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n)) { b->oom = true; return false; }
   } else {
@@ -389,7 +446,7 @@ static size_t dbg_local_md(bfn *f, size_t idx, size_t argno) {
   size_t line = f->fn_line;
   size_t col = f->fn_col;
   if (loc->decl != NULL &&
-      !dbg_map_node(b->dbg, loc->decl, &line, &col)) {
+      !dbg_map_node(b->dbg, loc->decl, &line, &col, NULL)) {
     line = f->fn_line;
     col = f->fn_col;
   }
@@ -411,7 +468,7 @@ static size_t dbg_local_md(bfn *f, size_t idx, size_t argno) {
   else argbuf[0] = '\0';
   if (!dbg_md_line(b,
           "!%zu = !DILocalVariable(name: \"%s\",%s scope: !%zu, file: !%zu, line: %zu, type: !%zu)",
-          id, name, argbuf, f->sub_md, b->file_md, line, tmd))
+          id, name, argbuf, f->sub_md, f->sub_file_md, line, tmd))
     return 0;
   return id;
 }
@@ -4193,11 +4250,17 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
   if (b->dbg != NULL) {
-    if (!dbg_fn_line(b->dbg, fn, &f.fn_line, &f.fn_col)) {
+    const char *fn_file = NULL;
+    if (!dbg_fn_line(b->dbg, fn, &f.fn_line, &f.fn_col, &fn_file)) {
       /* keep the first-statement fallback or line 1 */
     }
     if (f.fn_line == 0) f.fn_line = 1;
     if (f.fn_col == 0) f.fn_col = 1;
+    f.sub_file_md = b->file_md;
+    if (fn_file != NULL) {
+      size_t fmd = dbg_difile(b, fn_file);
+      if (fmd != 0) f.sub_file_md = fmd;
+    }
     f.sub_md = b->next_md++;
     size_t types_md = b->next_md++;
     size_t arglist_md = b->next_md++;
@@ -4207,7 +4270,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
         !dbg_md_line(b, "!%zu = !DISubroutineType(types: !%zu)",
                      types_md, arglist_md) ||
         !dbg_md_line(b, "!%zu = !{null}", arglist_md) ||
-        !dbg_subprogram(b, f.sub_md, fnname, f.fn_line, types_md)) {
+        !dbg_subprogram(b, f.sub_md, fnname, f.fn_line, types_md, f.sub_file_md)) {
       anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
     for (size_t i = 0; i < f.local_count; ++i) {

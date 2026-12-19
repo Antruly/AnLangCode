@@ -751,7 +751,7 @@ static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
   bool ok = anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) &&
             anl_buf_append(&g->blocks[g->current_block].code, line->data,
                           line->len) &&
-            anl_buf_append_byte(&g->blocks[g->current_block].code, '\n');
+            block_line_end(g);
   anl_buf_free(line);
   if (!ok) {
     g->ctx->oom = true;

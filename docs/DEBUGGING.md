@@ -45,7 +45,7 @@ gdb -q -batch -ex "break debug_demo.anl:8" -ex run \
 - 支持 `info args`、`info locals`、`print <变量>`、`ptype <变量>`，单步后 SSA 变量值会更新。
 - 类型支持：`i8`/`i16`/`i32`/`i64`/`u8`/`u16`/`u32`/`u64` 映射为有符号/无符号基础类型，`bool` 为布尔类型，`f32`/`f64` 为浮点类型；指针/`ref`/`own`/`shared`/`slice`/`string` 以 64 位指针类型展示。
 - 结构体、数组、枚举等聚合类型目前仅以等宽的整数基础类型回退展示，**不支持**展开字段或索引元素；`slice`/`string` 仅显示其指针字，不显示长度或内容。表达式求值、DAP/VS Code 调试器适配不在当前范围内。
-- 行号映射来自 AnLang→Core 的行映射表：不含 `import` 的文件可精确映射到原始 `.anl` 文件；含 `import` 的文件会被展开重排，部分行可能回退到函数起始行，但不会影响编译与运行。
+- 行号映射来自 AnLang→Core 的行映射表与展开阶段的 token 级来源映射：含 `import` 的工程会按每个 token 映射回它所属的原始 `.anl` 文件与原始行/列（每个函数的 `DISubprogram` 与局部变量指向对应源文件的 `DIFile`），因此 `main.anl` 与导入的 `util.anl` 都能按原始行号下断点。
 - 后端内建的运行时辅助函数（如字符串拼接、IO 辅助）不附带源码行号。
 
 ## VS Code 调试入口
