@@ -348,8 +348,32 @@ function workspaceRoot() {
   return wf && wf.length ? wf[0].uri.fsPath : null;
 }
 
+function findProjectRoot() {
+  const active = activeAnlFile();
+  const folders = (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath);
+  const candidates = [];
+  if (active) {
+    let d = path.dirname(active);
+    for (let i = 0; i < 8; i++) {
+      candidates.push(d);
+      const up = path.dirname(d);
+      if (up === d) break;
+      d = up;
+    }
+  }
+  for (const f of folders) candidates.push(f);
+  for (const c of candidates) {
+    try { if (fs.existsSync(path.join(c, 'anlang.toml'))) return c; } catch (_) {}
+  }
+  if (active) {
+    for (const f of folders) if (active === f || active.startsWith(f + path.sep)) return f;
+    return path.dirname(active);
+  }
+  return folders[0] || process.cwd();
+}
+
 function projectConfig() {
-  const root = workspaceRoot() || process.cwd();
+  const root = findProjectRoot() || process.cwd();
   const cfg = vscode.workspace.getConfiguration('anlang');
   const res = {
     root,
@@ -442,7 +466,8 @@ function createTask(def) {
   const cmd = findAnlangc();
   let args, label, file = def.file;
   if (def.task === 'buildProject') {
-    const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    let entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    if (!fs.existsSync(entry) && activeAnlFile()) entry = activeAnlFile();
     const out = path.isAbsolute(cfg.out) ? cfg.out : path.join(root, cfg.out);
     label = 'AnLang: Build Project';
     args = ['build', entry, '-o', out];
@@ -553,10 +578,17 @@ function activate(context) {
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProject', () => {
     const info = collectProjectInfo();
-    const root = info.root;
-    const entry = info.entry;
+    let root = info.root;
+    let entry = info.entry;
     if (!fs.existsSync(entry)) {
-      vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)}`);
+      const active = activeAnlFile();
+      if (active && fs.existsSync(active)) {
+        entry = active;
+        root = findProjectRoot();
+      }
+    }
+    if (!fs.existsSync(entry)) {
+      vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)} (root: ${root}). Open a project with anlang.toml or an .anl file.`);
       return;
     }
     const out = path.isAbsolute(info.cfg.out) ? info.cfg.out : path.join(root, info.cfg.out);

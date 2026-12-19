@@ -62,8 +62,7 @@ prints the full dependency report to the AnLang output channel.
 The extension also acts as an IDE front-end for `anlangc`:
 
 - `AnLang: New Project` — scaffolds `anlang.toml`, `src/main.anl`, `include/`, `build/`, `dist/`
-- `AnLang: Build Project` — reads `anlang.toml` (`name`, `entry`, optional `out`/`[build] out`),
-  compiles the entry with `anlangc build`, creates `build/` if needed, reports output/errors
+- `AnLang: Build Project` — finds the nearest project root (`anlang.toml` from active `.anl` ancestors or workspace folders), reads `name`/`entry`/`out`, falls back to the active `.anl` file if the manifest entry is absent, compiles with `anlangc build`, creates `build/` if needed, reports output/errors
 - `AnLang: Build Current File` — compiles the active `.anl` to `build/<stem>`
 - `AnLang: Run Current File (Interpreter)` — runs `anlangc run <file>` in the AnLang output channel
 - `AnLang: Build and Run (Native)` — opens an AnLang terminal and executes `anlangc native-run <file>`
