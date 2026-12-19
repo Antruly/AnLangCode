@@ -97,3 +97,9 @@ out = "build/myproject"
 - Go to Definition (`F12`): resolves `(import "...")` strings (relative + includeDirs/libraryDirs) and function/coroutine/type names across project files
 - Outline / Symbols (`Ctrl+Shift+O`): lists functions, coroutines, enums, structs and types
 - Build options: Release `-O2` vs Debug `-O0 -g`; debug command builds an unoptimized binary and launches `gdb` in the AnLang terminal when available
+
+## Debugging status
+
+- **Debug build only**: `AnLang: Build Current File (Debug -O0 -g)` / `Build Project (Debug)` and `AnLang: Build and Debug (No Optimization)` always use `anlangc build --debug` (`-O0 -g`). Release builds (`-O2`) intentionally have no debug information.
+- Currently debug launch runs `gdb` in the AnLang terminal; function breakpoints (e.g. `break main`), registers and memory (`info registers`, `x/16xb`) can be inspected.
+- Source-line red-dot breakpoints, variables panel and memory view via VS Code DAP require DWARF line/variable metadata + a debug adapter; tracked in AnLangCode issue for debugging support.
