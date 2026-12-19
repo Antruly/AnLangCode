@@ -130,6 +130,137 @@ function scheduleCheck(document, collection) {
   checkTimer = setTimeout(() => checkDocument(document, collection), 300);
 }
 
+const SKIP_DIRS = new Set(['build', 'dist', '.git', 'node_modules', 'third_party', '.anlang', 'target']);
+
+function listAnlFiles(root) {
+  const out = [];
+  const walk = (dir, depth) => {
+    if (depth > 8) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
+    for (const ent of entries) {
+      if (ent.isSymbolicLink()) continue;
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (SKIP_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
+        walk(full, depth + 1);
+      } else if (ent.isFile() && ent.name.endsWith('.anl')) {
+        out.push(full);
+      }
+    }
+  };
+  walk(root, 0);
+  out.sort((a, b) => a.localeCompare(b));
+  return out;
+}
+
+function scanImports(file) {
+  const edges = [];
+  const missing = [];
+  let text = '';
+  try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return { edges, missing }; }
+  const dir = path.dirname(file);
+  const re = /\(import\s+"([^"]+)"/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const spec = m[1];
+    const resolved = path.isAbsolute(spec) ? spec : path.resolve(dir, spec);
+    if (fs.existsSync(resolved)) edges.push({ spec, resolved });
+    else missing.push({ spec, resolved });
+  }
+  return { edges, missing };
+}
+
+function collectProjectInfo() {
+  const cfg = projectConfig();
+  const root = cfg.root;
+  const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+  const files = listAnlFiles(root);
+  const graph = {};
+  const missing = [];
+  for (const f of files) {
+    const scan = scanImports(f);
+    graph[f] = scan.edges.map(e => e.resolved);
+    for (const m of scan.missing) {
+      missing.push({ file: f, spec: m.spec, resolved: m.resolved });
+    }
+  }
+  // Compute transitive dependencies of the entry file (BFS).
+  const deps = [];
+  const seen = new Set();
+  const queue = [entry];
+  while (queue.length) {
+    const cur = queue.shift();
+    if (seen.has(cur)) continue;
+    seen.add(cur);
+    for (const nxt of graph[cur] || []) {
+      if (!seen.has(nxt)) { deps.push(nxt); queue.push(nxt); }
+    }
+  }
+  return { cfg, root, entry, files, graph, missing, deps };
+}
+
+class AnlangProjectTreeProvider {
+  constructor() { this._onDidChange = new vscode.EventEmitter(); this.onDidChangeTreeData = this._onDidChange.event; }
+  refresh() { this._onDidChange.fire(); }
+  getTreeItem(element) { return element; }
+  getChildren(element) {
+    const info = collectProjectInfo();
+    if (!element) {
+      const items = [];
+      const build = new vscode.TreeItem('Build Project (anlangc)', vscode.TreeItemCollapsibleState.None);
+      build.iconPath = new vscode.ThemeIcon('play');
+      build.command = { command: 'anlang.buildProject', title: 'Build Project' };
+      build.tooltip = `Build ${info.cfg.entry} -> ${info.cfg.out}`;
+      items.push(build);
+      const entryItem = new vscode.TreeItem(`Entry: ${path.relative(info.root, info.entry)}`, vscode.TreeItemCollapsibleState.None);
+      entryItem.iconPath = new vscode.ThemeIcon('file-code');
+      if (fs.existsSync(info.entry)) entryItem.command = { command: 'vscode.open', title: 'Open Entry', arguments: [vscode.Uri.file(info.entry)] };
+      items.push(entryItem);
+      const sources = new vscode.TreeItem(`Source Files (${info.files.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+      sources.iconPath = new vscode.ThemeIcon('files');
+      sources.contextValue = 'anlang-sources';
+      items.push(sources);
+      const depItem = new vscode.TreeItem(`Dependencies (${info.deps.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+      depItem.iconPath = new vscode.ThemeIcon('references');
+      depItem.contextValue = 'anlang-deps';
+      items.push(depItem);
+      if (info.missing.length) {
+        const mis = new vscode.TreeItem(`Missing Imports (${info.missing.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+        mis.iconPath = new vscode.ThemeIcon('error');
+        mis.contextValue = 'anlang-missing';
+        items.push(mis);
+      }
+      return items;
+    }
+    if (element.contextValue === 'anlang-sources') {
+      return info.files.map(f => this.fileItem(f, info.root));
+    }
+    if (element.contextValue === 'anlang-deps') {
+      return info.deps.map(f => this.fileItem(f, info.root));
+    }
+    if (element.contextValue === 'anlang-missing') {
+      return info.missing.map(m => {
+        const it = new vscode.TreeItem(`${path.relative(info.root, m.file)} -> ${m.spec}`, vscode.TreeItemCollapsibleState.None);
+        it.iconPath = new vscode.ThemeIcon('warning');
+        it.tooltip = `Missing imported file: ${m.resolved}`;
+        return it;
+      });
+    }
+    return [];
+  }
+  fileItem(f, root) {
+    const rel = path.relative(root, f);
+    const it = new vscode.TreeItem(rel, vscode.TreeItemCollapsibleState.None);
+    it.iconPath = new vscode.ThemeIcon('file-code');
+    it.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(f)] };
+    it.tooltip = f;
+    return it;
+  }
+}
+
+let projectTree = null;
+
 function workspaceRoot() {
   const wf = vscode.workspace.workspaceFolders;
   return wf && wf.length ? wf[0].uri.fsPath : null;
@@ -279,6 +410,9 @@ function newProjectCommand() {
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('anlang');
   context.subscriptions.push(diagnostics);
+  projectTree = new AnlangProjectTreeProvider();
+  context.subscriptions.push(vscode.window.registerTreeDataProvider('anlang.project', projectTree));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.refreshProject', () => projectTree.refresh()));
   const selector = [{ language: 'anlang' }, { language: 'anlir' }];
   const provider = vscode.languages.registerDocumentFormattingEditProvider(selector, {
     provideDocumentFormattingEdits(document) {
@@ -327,16 +461,37 @@ function activate(context) {
     terminalRun(['native-run', file]);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProject', () => {
-    const cfg = projectConfig();
-    const root = cfg.root;
-    const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    const info = collectProjectInfo();
+    const root = info.root;
+    const entry = info.entry;
     if (!fs.existsSync(entry)) {
       vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)}`);
       return;
     }
-    const out = path.isAbsolute(cfg.out) ? cfg.out : path.join(root, cfg.out);
-    buildFile(entry, diagnostics, out);
+    const out = path.isAbsolute(info.cfg.out) ? info.cfg.out : path.join(root, info.cfg.out);
+    const depLines = info.deps.map(d => '  - ' + path.relative(root, d)).join('\n') || '  (no imports)';
+    showOutput('AnLang project', `Project: ${info.cfg.name}\nRoot: ${root}\nEntry: ${path.relative(root, entry)}\nSource files: ${info.files.length}\nDependencies (${info.deps.length}):\n${depLines}${info.missing.length ? '\nMissing imports: ' + info.missing.length : ''}`);
+    const result = buildFile(entry, diagnostics, out);
+    if (result) projectTree && projectTree.refresh();
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.showDependencies', () => {
+    const info = collectProjectInfo();
+    const lines = [`Project: ${info.cfg.name}`, `Root: ${info.root}`, `Entry: ${path.relative(info.root, info.entry)}`, `Source files (${info.files.length}):`];
+    for (const f of info.files) lines.push('  ' + path.relative(info.root, f));
+    lines.push(`Transitive dependencies (${info.deps.length}):`);
+    for (const d of info.deps) lines.push('  ' + path.relative(info.root, d));
+    if (info.missing.length) {
+      lines.push(`Missing imports (${info.missing.length}):`);
+      for (const m of info.missing) lines.push(`  ${path.relative(info.root, m.file)} -> ${m.spec}`);
+    }
+    showOutput('AnLang dependencies', lines.join('\n'));
+  }));
+  const watcher = vscode.workspace.createFileSystemWatcher('**/*.anl');
+  context.subscriptions.push(watcher);
+  context.subscriptions.push(watcher.onDidCreate(() => projectTree && projectTree.refresh()));
+  context.subscriptions.push(watcher.onDidDelete(() => projectTree && projectTree.refresh()));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('anlang')) projectTree && projectTree.refresh(); }));
+  projectTree.refresh();
   context.subscriptions.push(vscode.commands.registerCommand('anlang.newProject', newProjectCommand()));
   context.subscriptions.push(vscode.tasks.registerTaskProvider('anlang', {
     provideTasks() {

@@ -24,6 +24,21 @@ The formatter searches the configured `anlang.format.command` (default `anlangc`
 
 Format Document (`Shift+Alt+F`) or run command `AnLang: Format Document`.
 
+## Project tree
+
+The AnLang activity-bar view reads `anlang.toml` (or defaults to `src/main.anl`), scans all
+`.anl` files under the workspace (skipping `build/`, `dist/`, `.git`, `node_modules`,
+`third_party/`), parses `(import "...")` declarations, and shows:
+
+- `Build Project (anlangc)` one-click build action
+- project entry file
+- all source files
+- resolved transitive dependencies of the entry
+- any missing imports (warning icon with exact file -> import path)
+
+The tree refreshes on file create/delete and configuration changes; `AnLang: Show Project Dependencies`
+prints the full dependency report to the AnLang output channel.
+
 ## Project workflow
 
 The extension also acts as an IDE front-end for `anlangc`:

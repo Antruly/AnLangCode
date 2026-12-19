@@ -80,14 +80,38 @@
       {
         "command": "anlang.newProject",
         "title": "AnLang: New Project"
+      },
+      {
+        "command": "anlang.showDependencies",
+        "title": "AnLang: Show Project Dependencies"
+      },
+      {
+        "command": "anlang.refreshProject",
+        "title": "AnLang: Refresh Project"
       }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        {"id": "anlang", "title": "AnLang", "icon": "media/anlang.svg"}
+      ]
+    },
+    "views": {
+      "anlang": [
+        {"id": "anlang.project", "name": "Project", "type": "tree"}
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {"command": "anlang.refreshProject", "when": "view == anlang.project", "group": "navigation"},
+        {"command": "anlang.buildProject", "when": "view == anlang.project", "group": "navigation"}
+      ]
+    },
     "taskDefinitions": [
       {
         "type": "anlang",
         "required": ["task"],
         "properties": {
-          "task": {"type": "string", "enum": ["buildProject", "build", "run", "native-run", "check"], "description": "AnLang task type"},
+          "task": {"type": "string", "enum": ["buildProject", "build", "run", "native-run", "check", "deps"], "description": "AnLang task type"},
           "file": {"type": "string", "description": "Optional .anl file path"}
         }
       }
