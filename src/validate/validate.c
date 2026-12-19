@@ -2768,7 +2768,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "regex.free") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
-  if ((atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) && len == 4) {
+  if ((atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or") || atom_is(head, "zlib.gzip_compress_or") || atom_is(head, "zlib.gzip_decompress_or")) && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);

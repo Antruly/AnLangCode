@@ -3732,7 +3732,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_regex_free((void *)(intptr_t)raw_signed(hv->as.integer, 64));
     return val_unit(ev);
   }
-  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
+  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or") || atom_is(head, "zlib.gzip_compress_or") || atom_is(head, "zlib.gzip_decompress_or")) {
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid zlib op"); return NULL; }
     anl_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
     anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
@@ -3742,13 +3742,19 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     long outlen = -1;
     unsigned char *out = NULL;
-    if (atom_is(head, "zlib.compress_or")) {
+    if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.gzip_compress_or")) {
       int64_t level = raw_signed(pv->as.integer, 64);
-      out = anl_zlib_compress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)level, &outlen);
+      if (atom_is(head, "zlib.gzip_compress_or"))
+        out = anl_gzip_compress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)level, &outlen);
+      else
+        out = anl_zlib_compress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)level, &outlen);
     } else {
       uint64_t max_out = pv->as.integer;
       long mo = max_out > (uint64_t)INT64_MAX ? INT64_MAX : (long)max_out;
-      out = anl_zlib_decompress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, mo, &outlen);
+      if (atom_is(head, "zlib.gzip_decompress_or"))
+        out = anl_gzip_decompress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, mo, &outlen);
+      else
+        out = anl_zlib_decompress((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, mo, &outlen);
     }
     if (out == NULL || outlen < 0) {
       if (out) anl_zlib_free(out);

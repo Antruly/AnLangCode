@@ -3155,13 +3155,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
-  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
+  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or") || atom_is(head, "zlib.gzip_compress_or") || atom_is(head, "zlib.gzip_decompress_or")) {
     if (len != 4) return fail(g->ctx, expr, "zlib op takes data, param, fallback");
     const anl_sexpr *dt = NULL, *pt = NULL, *ft = NULL; size_t dv = 0, pv = 0, fv = 0;
     if (!lower_expr(g, items[1], &dt, &dv) || !lower_expr(g, items[2], &pt, &pv) || !lower_expr(g, items[3], &ft, &fv)) return false;
     if (!atom_is(dt, "string") || !atom_is(ft, "string")) return fail(g->ctx, expr, "zlib op requires string data and fallback");
-    const char *op = atom_is(head, "zlib.compress_or") ? "zlib.compress_or" : "zlib.decompress_or";
-    const char *want = atom_is(head, "zlib.compress_or") ? "i64" : "u64";
+    const char *op = (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.gzip_compress_or")) ? (atom_is(head, "zlib.gzip_compress_or") ? "zlib.gzip_compress_or" : "zlib.compress_or") : (atom_is(head, "zlib.gzip_decompress_or") ? "zlib.gzip_decompress_or" : "zlib.decompress_or");
+    const char *want = (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.gzip_compress_or")) ? "i64" : "u64";
     if (!atom_is(pt, want)) return fail(g->ctx, expr, "zlib op param type mismatch");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, dv, pv, fv)) return false;

@@ -534,7 +534,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "json.path_u64", "json.path_i64",
       "json.path_f64", "json.path_bool", "json.path_string",
       "regex.compile", "regex.match", "regex.free",
-      "zlib.compress_or", "zlib.decompress_or",
+      "zlib.compress_or", "zlib.decompress_or", "zlib.gzip_compress_or", "zlib.gzip_decompress_or",
       "crypto.sha256_hex_or", "crypto.hmac_sha256_hex_or", "crypto.random_bytes_or",
       "crypto.sha512_hex_or", "crypto.sha384_hex_or", "crypto.hmac_sha512_hex_or",
       "crypto.aes_gcm_encrypt_or", "crypto.aes_gcm_decrypt_or", "crypto.pbkdf2_sha256_hex_or",

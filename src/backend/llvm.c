@@ -985,6 +985,8 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_zlib_compress", "declare ptr @anl_zlib_compress(ptr, i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_zlib_decompress", "declare ptr @anl_zlib_decompress(ptr, i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_zlib_free", "declare void @anl_zlib_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_gzip_compress", "declare ptr @anl_gzip_compress(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_gzip_decompress", "declare ptr @anl_gzip_decompress(ptr, i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_crypto_sha256_hex", "declare i64 @anl_crypto_sha256_hex(ptr, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_crypto_hmac_sha256_hex", "declare i64 @anl_crypto_hmac_sha256_hex(ptr, i64, ptr, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_crypto_random", "declare i64 @anl_crypto_random(ptr, i64)") &&
@@ -3006,7 +3008,7 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  call void @anl_regex_free(ptr %s)", p);
     b->need_json = true; return true;
   }
-  if (atom_eq(head, "zlib.compress_or") || atom_eq(head, "zlib.decompress_or")) {
+  if (atom_eq(head, "zlib.compress_or") || atom_eq(head, "zlib.decompress_or") || atom_eq(head, "zlib.gzip_compress_or") || atom_eq(head, "zlib.gzip_decompress_or")) {
     if (len != 4) return bfail(b, op, "zlib op takes data, param, fallback");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
@@ -3019,6 +3021,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
     if (atom_eq(head, "zlib.compress_or")) {
       em(f, "  %s = call { ptr, i64 } @anl_zlib_compress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+    } else if (atom_eq(head, "zlib.gzip_compress_or")) {
+      em(f, "  %s = call { ptr, i64 } @anl_gzip_compress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+    } else if (atom_eq(head, "zlib.gzip_decompress_or")) {
+      em(f, "  %s = call { ptr, i64 } @anl_gzip_decompress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
     } else {
       em(f, "  %s = call { ptr, i64 } @anl_zlib_decompress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
     }
@@ -6517,6 +6523,57 @@ static const char k_anl_time_iso_helper[] =
 "\n"
 ;
 
+static const char k_anl_gzip_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_gzip_compress_string(ptr %data, i64 %len, i64 %level, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @anl_gzip_compress(ptr %data, i64 %len, i64 %level, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @anl_zlib_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_gzip_decompress_string(ptr %data, i64 %len, i64 %maxout, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %outlen = alloca i64\n"
+"  %p = call ptr @anl_gzip_decompress(ptr %data, i64 %len, i64 %maxout, ptr %outlen)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  %l0 = load i64, ptr %outlen\n"
+"  %neg = icmp slt i64 %l0, 0\n"
+"  %bad = or i1 %isnull, %neg\n"
+"  br i1 %bad, label %fb_label, label %ok\n"
+"fb_label:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %fr2\n"
+"ok:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
+"  call void @anl_zlib_free(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
                                 const anl_ffi_env *ffi, anl_buf *out,
                                 anl_diag_list *diags) {
@@ -6598,7 +6655,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     if (!anl_buf_append(out, k_anl_json_path_str, strlen(k_anl_json_path_str))) return ANL_ERR_OOM;
   }
   if (b.need_zlib) {
-    if (!anl_buf_append(out, k_anl_zlib_helpers, strlen(k_anl_zlib_helpers))) return ANL_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_zlib_helpers, strlen(k_anl_zlib_helpers)) ||
+        !anl_buf_append(out, k_anl_gzip_helpers, strlen(k_anl_gzip_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_crypto) {
     if (!anl_buf_append(out, k_anl_crypto_helpers, strlen(k_anl_crypto_helpers)) ||

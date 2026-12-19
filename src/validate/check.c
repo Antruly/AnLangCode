@@ -3668,13 +3668,13 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "regex.free requires i64 handle");
     *produces = false; return true;
   }
-  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
+  if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or") || atom_is(head, "zlib.gzip_compress_or") || atom_is(head, "zlib.gzip_decompress_or")) {
     if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "zlib op takes data, param, fallback");
     anl_sem_type *d = NULL, *p = NULL, *f = NULL;
     if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &f) ||
         d->kind != ANL_SEM_STRING || f->kind != ANL_SEM_STRING || p->kind != ANL_SEM_INT)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "zlib op requires string data, int param, string fallback");
-    if (atom_is(head, "zlib.compress_or")) {
+    if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.gzip_compress_or")) {
       if (p->bits != 64 || !p->is_signed)
         return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "zlib.compress_or requires i64 level");
     } else if (p->bits != 64 || p->is_signed) {
