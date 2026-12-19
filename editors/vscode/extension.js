@@ -89,6 +89,7 @@ function runFormat(text, isAnl) {
 }
 
 let diagnostics = null;
+let outputChannel = null;
 let checkTimer = null;
 let tmpSeq = 0;
 
