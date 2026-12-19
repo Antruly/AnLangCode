@@ -1,5 +1,7 @@
 # AnLangCode
 
+![AnLangCode banner](docs/assets/banner.png)
+
 **AnLangCode** is the compiler toolchain for [AnLang](https://github.com/Antruly/AnLang):
 frontend, Core IR (`anlir`) lowering, static ownership/effect validator, reference interpreter,
 LLVM backend, FFI, MCP server, tests and benchmarks.
@@ -29,6 +31,18 @@ git clone --recurse-submodules https://github.com/Antruly/AnLangCode.git
 cd AnLangCode
 make
 ```
+
+## Overview
+
+![AnLangCode architecture](docs/assets/architecture.png)
+
+**VS Code debugging** — debug builds (`-O0 -g`) carry DWARF line/variable tables; release builds (`-O2`) are intentionally not debuggable:
+
+![VS Code debugging](docs/assets/debug-ide.png)
+
+**Cross-language benchmark** (Intel Core i7-14700K, Linux x86_64; data: `docs/BENCHMARKS.md` / `tests/bench/baseline.json`):
+
+![Benchmark](docs/assets/benchmark.png)
 
 ## Usage
 

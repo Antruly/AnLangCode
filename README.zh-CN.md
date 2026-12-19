@@ -1,5 +1,7 @@
 # AnLangCode
 
+![AnLangCode 横幅](docs/assets/banner.png)
+
 **AnLangCode** 是 [AnLang](https://github.com/Antruly/AnLang) 的编译器工具链：
 前端、Core IR（`anlir`）降级、静态所有权/effect 验证器、参考解释器、LLVM 后端、FFI、
 MCP 服务器、测试与基准。
@@ -28,6 +30,18 @@ git clone --recurse-submodules https://github.com/Antruly/AnLangCode.git
 cd AnLangCode
 make
 ```
+
+## 项目图示
+
+![AnLangCode 架构](docs/assets/architecture.png)
+
+**VS Code 调试** —— Debug 构建（`-O0 -g`）带 DWARF 行号/变量调试信息，Release 构建（`-O2`）明确不可调试：
+
+![VS Code 调试](docs/assets/debug-ide.png)
+
+**跨语言性能基准**（Intel Core i7-14700K，Linux x86_64；数据来源：`docs/BENCHMARKS.md` / `tests/bench/baseline.json`）：
+
+![性能基准](docs/assets/benchmark.png)
 
 ## 用法
 
