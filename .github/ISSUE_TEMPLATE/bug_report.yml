@@ -1,0 +1,128 @@
+name: Bug report
+description: Report a problem in AnLangCode with observations or source evidence
+title: "[Bug] "
+labels:
+  - bug
+  - triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report one primary behaviour per issue. Keep answers concise and grounded
+        in evidence you actually have. Distinguish observed behaviour,
+        source-derived reasoning, and suspected causes; do not claim a
+        reproduction you did not run.
+
+        If an answer is not known, write `NOT_ENOUGH_INFO` and describe what is
+        missing. Do not include credentials, private paths, or unintended personal
+        data.
+
+  - type: checkboxes
+    id: before-submitting
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open and closed issues for a related report.
+          required: true
+        - label: I removed credentials, tokens, private paths, and sensitive data.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Frontend / parser / formatter
+        - Core IR lowering
+        - Ownership / effect / type validator
+        - Reference interpreter
+        - LLVM backend / native builds
+        - Standard-library module or sync check
+        - Runtime provider (JSON, regex, zlib, crypto, TLS, net, async, coro, fs)
+        - Incremental build cache or .anh module interfaces
+        - VS Code extension or debug adapter
+        - MCP server or agent skills
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed-behavior
+    attributes:
+      label: Observed behavior
+      description: Describe the actual result, including the exact command or editor action and the relevant output. Label source-only findings instead of claiming execution.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Give the shortest steps you actually ran. Include a minimal `.anl` program when relevant. If reproduction is unavailable, say so and provide what you have.
+      placeholder: |
+        1. anlangc check repro.anl
+        2. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: State the expected result or contract. Cite the documentation, the source, or a known-good version when available; mark an unverified expectation clearly.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Execution mode
+      options:
+        - anlangc run (reference interpreter)
+        - anlangc build (release, -O2)
+        - anlangc build --debug (-O0 -g)
+        - VS Code extension (editor features)
+        - VS Code debugging / DAP
+        - MCP server
+        - Build or tests (make)
+        - Not applicable / unknown
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: AnLangCode version
+      description: Use `anlangc --version` or give the source revision. For the extension, include the installed version.
+      placeholder: Exact version output or commit SHA
+    validations:
+      required: true
+
+  - type: input
+    id: runtime
+    attributes:
+      label: Environment
+      description: Include OS, architecture, C compiler, clang/LLVM, Node.js and gdb versions when relevant.
+      placeholder: Ubuntu 24.04 x64; clang 18.1; cc gcc 13.3; Node 22; gdb 15
+    validations:
+      required: true
+
+  - type: textarea
+    id: relevant-evidence
+    attributes:
+      label: Relevant output or evidence
+      description: Include the smallest useful output, error, diagnostic JSON, screenshot, or exact source reference. Say how it was obtained and which claim it supports. If unavailable, write NOT_ENOUGH_INFO.
+      placeholder: |
+        Command actually run:
+        Relevant result or error:
+        For source-only findings, link the file and revision:
+        Remaining uncertainty:
+    validations:
+      required: true
+
+  - type: textarea
+    id: analysis
+    attributes:
+      label: Analysis or suspected cause
+      description: Optional. Link supporting source and distinguish source-derived reasoning from a hypothesis. A root-cause analysis or proposed fix is not required.

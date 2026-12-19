@@ -1,0 +1,72 @@
+name: Design discussion
+description: Discuss a language, Core IR, validator, safety, or architecture change before implementation
+title: "[Design] "
+labels:
+  - design
+  - discussion
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for changes that need direction agreed before code:
+        new syntax, Core IR or validator rules, ownership/effects/`unsafe`
+        boundary changes, new providers or dependencies, benchmark baseline
+        changes, or breaking compatibility.
+
+        Language-level proposals may be better placed in
+        [Antruly/AnLang](https://github.com/Antruly/AnLang); cross-repository
+        changes should link both discussions. This is a discussion, not an
+        approval request; the maintainer records the decision and its reasoning.
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of change
+      options:
+        - Language syntax or semantics
+        - Core IR instruction or format
+        - Validator or ownership/effect rule
+        - unsafe / FFI trust boundary
+        - Compiler architecture or backend
+        - Runtime provider or external dependency
+        - Debug format or debugging protocol
+        - MCP / editor contract
+        - Release or benchmark policy
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: What problem does this solve, for whom, and why is the current behaviour insufficient?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Describe the change and the observable contract. Include examples (`.anl` snippets, CLI output, DAP messages) where useful.
+    validations:
+      required: true
+
+  - type: textarea
+    id: safety
+    attributes:
+      label: Safety and compatibility impact
+      description: Does it touch memory safety, ownership, effects, unsafe/FFI, persistence formats, benchmarks, or existing programs? What migration is required?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+      description: Other options considered, and what would change your mind.
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence or prototype
+      description: Optional. Link measurements, prototypes, or prior issues. Mark unverified claims clearly.

@@ -1,0 +1,45 @@
+name: Documentation issue
+description: Report inaccurate, missing, or unclear documentation
+title: "[Docs] "
+labels:
+  - documentation
+  - triage
+body:
+  - type: dropdown
+    id: location
+    attributes:
+      label: Where is the problem?
+      options:
+        - README.md / README.zh-CN.md
+        - docs/ compiler or backend docs
+        - docs/DEBUGGING.md
+        - docs/BENCHMARKS.md
+        - docs/AI_TOOLING.md or MCP docs
+        - editors/vscode/README.md
+        - CONTRIBUTING.md / GOVERNANCE.md / SECURITY.md
+        - CHANGELOG.md
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: input
+    id: page
+    attributes:
+      label: Page or section
+      description: Link the file and section, or quote the sentence.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong or missing?
+      description: Describe the inaccuracy, ambiguity, or omission, with the observed behaviour or source reference that contradicts or clarifies it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggested
+    attributes:
+      label: Suggested correction
+      description: Optional. A replacement sentence or outline is welcome.

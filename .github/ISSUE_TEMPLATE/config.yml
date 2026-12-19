@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Contribution scope and integration requirements
+    url: https://github.com/Antruly/AnLangCode/blob/main/CONTRIBUTING.md
+    about: Read the contribution scope, PR ownership and validation expectations before proposing a change.
+  - name: AnLang language design and standard library
+    url: https://github.com/Antruly/AnLang
+    about: Language syntax, Core IR, validator design and stdlib proposals belong in the AnLang repository.
+  - name: Security vulnerability
+    url: https://github.com/Antruly/AnLangCode/security/advisories/new
+    about: Report security problems privately through the Security tab; do not open a public issue.

@@ -1,0 +1,76 @@
+name: Feature request
+description: Propose a focused improvement to AnLangCode
+title: "[Feature] "
+labels:
+  - enhancement
+  - triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe one problem and the outcome you would like. Short answers are
+        welcome — you do not need code, a finished design, or a test plan to
+        propose an idea. Choose "Not sure yet" wherever that is honest.
+
+        Language syntax, Core IR, and standard-library design proposals belong in
+        [Antruly/AnLang](https://github.com/Antruly/AnLang). Use this form for
+        compiler, runtime, editor, MCP, and tooling improvements.
+
+  - type: checkboxes
+    id: before-submitting
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open and closed issues and pull requests for a related proposal.
+          required: true
+        - label: I understand the contribution scope must be reviewed before integration; open questions are welcome here.
+          required: true
+        - label: This request does not include credentials, private paths, or sensitive data.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Compiler CLI or build workflow
+        - Diagnostics, checker, or validator
+        - LLVM backend or native builds
+        - Standard-library module or provider backend
+        - Incremental cache or .anh module interfaces
+        - Debug information or DWARF
+        - VS Code extension or debug adapter
+        - MCP server or agent skills
+        - Documentation
+        - Other
+        - Not sure yet
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what makes it hard or impossible today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed-outcome
+    attributes:
+      label: Proposed outcome
+      description: Describe the observable result you would like, not necessarily the implementation.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Optional. Existing workarounds, related flags, or other approaches.
+
+  - type: textarea
+    id: scope
+    attributes:
+      label: Scope and compatibility
+      description: Optional. Does this affect existing programs, benchmarks, provider selection, or cross-repository AnLang stdlib changes?

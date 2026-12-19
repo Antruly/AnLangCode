@@ -1,16 +1,85 @@
 name: CI
 
+# Lanes are split by what a change can break:
+#
+#   - build-test builds the compiler with the real clang toolchain, runs the
+#     functional suite, ASan/UBSan, C17 fallback, DWARF/debugger, incremental
+#     cache and .anh interface gates, and the VS Code extension smoke tests.
+#   - gates runs the standard-library, provider, MCP, sync, fuzz, property and
+#     safety suites that do not need sanitizers.
+#   - bench compares this revision against the checked-in performance baseline
+#     with a 3x tolerance.
+#   - extension packages the VS Code extension to prove the manifest and file
+#     set are complete.
+#
+# The checkout step initialises submodules: the standard library lives in
+# Antruly/AnLang and the stdlib tests fail without it.
+
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main, "release/*"]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || 'feedback' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  docs:
+    name: Documentation and repository files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y clang build-essential python3
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify required repository files and links
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          root = Path(".")
+          for name in ["LICENSE", "README.md", "README.zh-CN.md", "CONTRIBUTING.md",
+                       "SECURITY.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md",
+                       "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"]:
+              assert (root / name).is_file() and (root / name).stat().st_size > 0, f"missing {name}"
+          for md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")) + list((root / "editors/vscode").glob("*.md")):
+              text = md.read_text()
+              for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  if target.startswith("../../") and md.parent.name == "vscode":
+                      base = md.parent
+                  else:
+                      base = md.parent
+                  path = (base / target).resolve()
+                  if not path.exists():
+                      print(f"broken link in {md}: {target}")
+                      sys.exit(1)
+          print("docs and repository files ok")
+          PY
+
+  build-test:
+
+    name: Build, functional tests and sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev zip unzip
       - name: Build
         run: make
       - name: Functional tests
@@ -19,27 +88,125 @@ jobs:
         run: make sanitize
       - name: C17 compatibility
         run: make CSTD=c17 test
-      - name: MCP, sync, .uvi, and fuzz checks
-        run: make mcp-test && make sync-test && make uvi-test && make fuzz-test && make visibility-test && make diag-test && make vec-test && make strbuf-test && make set-test && make hash-test && make map-test && make for-test && make safety-test && make deps-test && make property-test && make codec-test && make random-test && make json-test && make json-query-test && make regex-test && make zlib-test && make crypto-test && make aead-test && make tls-test && make tls-server-test && make provider-test && make backends-test && make net-test && make net-resolve-test && make net-udp-test && make net-udp-server-test && make async-test && make async-timer-test && make coro-test && make coro-yield-test && make time-test && make process-test && make fs-result-test && make fs-list-test && make fs-stat-test && make fs-walk-test && make utf8-test
-      - name: File/stdin/args/env smoke test
-        run: make io-test
+      - name: Debug line, import, incremental and .anh gates
+        run: make debug-test
       - name: Backend regression and leak test
         run: make backend-test
-      - name: Debug line table test
-        run: make debug-test
-      - name: Module interface (.anh) test
-        run: make anh-test
       - name: Interpreter/native consistency test
         run: make consistency-test
       - name: Memory leak smoke test
         run: make mem-test
+      - name: VS Code extension smoke test
+        run: node editors/vscode/test/extension_smoke.js
+      - name: VS Code debug adapter smoke test
+        run: node editors/vscode/test/dap_smoke.js
+
+  gates:
+    name: Stdlib, provider, MCP and sync gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+      - name: Build
+        run: make
+      - name: Provider conformance
+        run: make provider-test
+      - name: MCP, sync, .uvi and fuzz checks
+        run: |
+          make mcp-test
+          make sync-test
+          make uvi-test
+          make fuzz-test
+          make visibility-test
+          make diag-test
+          make vec-test
+          make strbuf-test
+          make set-test
+          make hash-test
+          make map-test
+          make for-test
+          make safety-test
+          make deps-test
+          make property-test
+          make codec-test
+          make random-test
+          make json-test
+          make json-query-test
+          make regex-test
+          make zlib-test
+          make crypto-test
+          make aead-test
+          make tls-test
+          make tls-server-test
+          make backends-test
+          make net-test
+          make net-resolve-test
+          make net-udp-test
+          make net-udp-server-test
+          make async-test
+          make async-timer-test
+          make coro-test
+          make coro-yield-test
+          make time-test
+          make process-test
+          make fs-result-test
+          make fs-list-test
+          make fs-stat-test
+          make fs-walk-test
+          make fs-link-test
+          make utf8-test
+          make math-f64-test
+          make parse-f64-test
+          make hash-crc-test
+      - name: File/stdin/args/env smoke test
+        run: make io-test
+
+  bench:
+    name: Benchmark baseline gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential python3
       - name: Benchmark baseline gate
         run: make bench
 
-      - run: make math-f64-test
-
-      - run: make parse-f64-test
-
-      - run: make hash-crc-test
-
-      - run: make fs-link-test
+  extension:
+    name: VS Code extension package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Package the extension
+        run: python3 scripts/package_vsix.py
+      - name: Verify the package manifest and entry points
+        run: |
+          python3 - <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          ext = Path("editors/vscode")
+          pkg = json.loads((ext / "package.json").read_text())
+          vsix = ext / f"anlang-{pkg['version']}.vsix"
+          assert vsix.exists(), f"missing {vsix}"
+          with zipfile.ZipFile(vsix) as z:
+              names = set(z.namelist())
+              for required in ["extension/package.json", "extension/extension.js", "extension/dap.js"]:
+                  assert required in names, f"{required} missing from {vsix.name}"
+          print(f"vsix ok: {vsix.name} ({len(names)} files)")
+          PY
