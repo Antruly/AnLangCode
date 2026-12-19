@@ -244,7 +244,16 @@ function listProjectFiles(root) {
 }
 
 function listAnlFiles(root) {
-  return listProjectFiles(root).filter(f => f.endsWith('.anl') || f.endsWith('.anh') || f.endsWith('.anlir'));
+  return listProjectFiles(root).filter(f => f.endsWith('.anl') || f.endsWith('.anh'));
+}
+
+function isArtifactFile(file) {
+  const lower = file.toLowerCase();
+  if (lower.endsWith('.anlir') || lower.endsWith('.anlo') || lower.endsWith('.anla') ||
+      lower.endsWith('.anl.so') || lower.endsWith('.anl.dylib') || lower.endsWith('.anl.dll') ||
+      lower.endsWith('.anl.lib') || lower.endsWith('.anlpkg') || lower.endsWith('.uvc')) return true;
+  try { const st = fs.statSync(file); if ((st.mode & 0o111) !== 0) return true; } catch (_) {}
+  return false;
 }
 
 function fileKindInfo(file) {
@@ -294,7 +303,11 @@ function collectProjectInfo() {
   const root = cfg.root;
   const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
   const files = listAnlFiles(root);
-  const projectFiles = listProjectFiles(root);
+  const allFiles = listProjectFiles(root);
+  const artifacts = allFiles.filter(f => isArtifactFile(f));
+  const remaining = allFiles.filter(f => !artifacts.includes(f));
+  const projectFiles = remaining.filter(f => !files.includes(f));
+  const otherFiles = projectFiles.filter(f => !/\.(md|toml|lock|json|yaml|yml|txt|gitkeep)$/i.test(f) && path.basename(f) !== 'anlang.toml' && path.basename(f) !== 'anlang.lock');
   const graph = {};
   const missing = [];
   for (const f of files) {
@@ -316,7 +329,7 @@ function collectProjectInfo() {
       if (!seen.has(nxt)) { deps.push(nxt); queue.push(nxt); }
     }
   }
-  return { cfg, root, entry, files, projectFiles, graph, missing, deps };
+  return { cfg, root, entry, files, projectFiles, artifacts, otherFiles, graph, missing, deps };
 }
 
 class AnlangProjectTreeProvider {
@@ -338,14 +351,28 @@ class AnlangProjectTreeProvider {
       entryItem.description = 'project entry';
       if (fs.existsSync(info.entry)) entryItem.command = { command: 'vscode.open', title: 'Open Entry', arguments: [vscode.Uri.file(info.entry)] };
       items.push(entryItem);
-      const projFiles = new vscode.TreeItem(`Project Files (${info.projectFiles.length})`, vscode.TreeItemCollapsibleState.Collapsed);
-      projFiles.iconPath = new vscode.ThemeIcon('files', new vscode.ThemeColor('charts.blue'));
-      projFiles.contextValue = 'anlang-projfiles';
-      items.push(projFiles);
       const sources = new vscode.TreeItem(`Source Files (${info.files.length})`, vscode.TreeItemCollapsibleState.Collapsed);
       sources.iconPath = new vscode.ThemeIcon('file-code', new vscode.ThemeColor('charts.cyan'));
+      sources.description = '.anl / .anh';
       sources.contextValue = 'anlang-sources';
       items.push(sources);
+      const projFiles = new vscode.TreeItem(`Project Files (${info.projectFiles.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+      projFiles.iconPath = new vscode.ThemeIcon('settings-gear', new vscode.ThemeColor('charts.orange'));
+      projFiles.description = 'manifest / config / docs';
+      projFiles.contextValue = 'anlang-projfiles';
+      items.push(projFiles);
+      const artFiles = new vscode.TreeItem(`Build Artifacts (${info.artifacts.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+      artFiles.iconPath = new vscode.ThemeIcon('package', new vscode.ThemeColor('charts.purple'));
+      artFiles.description = '.anlir / .anlo / .anla / libs / executables';
+      artFiles.contextValue = 'anlang-artifacts';
+      items.push(artFiles);
+      if (info.otherFiles.length) {
+        const other = new vscode.TreeItem(`Other Files (${info.otherFiles.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+        other.iconPath = new vscode.ThemeIcon('file', new vscode.ThemeColor('descriptionForeground'));
+        other.description = 'other formats';
+        other.contextValue = 'anlang-otherfiles';
+        items.push(other);
+      }
       const depItem = new vscode.TreeItem(`Dependencies (${info.deps.length})`, vscode.TreeItemCollapsibleState.Collapsed);
       depItem.iconPath = new vscode.ThemeIcon('references', new vscode.ThemeColor('charts.yellow'));
       depItem.contextValue = 'anlang-deps';
@@ -358,11 +385,17 @@ class AnlangProjectTreeProvider {
       }
       return items;
     }
+    if (element.contextValue === 'anlang-sources') {
+      return info.files.map(f => this.fileItem(f, info.root, false, 'source'));
+    }
     if (element.contextValue === 'anlang-projfiles') {
       return info.projectFiles.map(f => this.fileItem(f, info.root, true));
     }
-    if (element.contextValue === 'anlang-sources') {
-      return info.files.map(f => this.fileItem(f, info.root, false));
+    if (element.contextValue === 'anlang-artifacts') {
+      return info.artifacts.map(f => this.fileItem(f, info.root, true, 'artifact'));
+    }
+    if (element.contextValue === 'anlang-otherfiles') {
+      return info.otherFiles.map(f => this.fileItem(f, info.root, true));
     }
     if (element.contextValue === 'anlang-deps') {
       return info.deps.map(f => this.fileItem(f, info.root, false, 'dependency'));

@@ -50,7 +50,7 @@ The AnLang activity-bar view reads `anlang.toml` (or defaults to `src/main.anl`)
 
 - `Build Project (anlangc)` one-click build action
 - project entry file
-- all source files
+- Source Files (`.anl` / `.anh`) separated from Project Files (manifest/config/docs), Build Artifacts (`.anlir`/`.anlo`/`.anla`/shared/static libs/executables) and Other Files — each category has its own folder, icon, color and description
 - resolved transitive dependencies of the entry
 - any missing imports (warning icon with exact file -> import path)
 
