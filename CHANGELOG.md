@@ -8,6 +8,10 @@ conventional commit subjects.
 
 ## [Unreleased]
 
+### Added
+
+- Official static website in `website/` published to GitHub Pages (`https://antruly.github.io/AnLangCode/`), with 3D code carousel, AI-led neural field animation, bilingual toggle and same-conditions benchmark charts.
+
 ## [0.1.0] - 2026-12-20
 
 Initial public source release.

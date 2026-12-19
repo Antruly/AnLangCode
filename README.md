@@ -4,7 +4,7 @@
   <img src="docs/assets/anlang-logo.svg" alt="AnLang" width="88">
 </p>
 
-**English** · [简体中文](README.zh-CN.md) · [AnLang language](https://github.com/Antruly/AnLang) · [Standard library](https://github.com/Antruly/AnLang/tree/main/lib/std)
+**English** · [简体中文](README.zh-CN.md) · [Website](https://antruly.github.io/AnLangCode/) · [AnLang language](https://antruly.github.io/AnLang/) · [Standard library](https://github.com/Antruly/AnLang/tree/main/lib/std)
 
 # AnLangCode: the compiler toolchain for AnLang
 
@@ -13,6 +13,7 @@
 **Write an AI-native systems language with C-like speed, C++-class build times, Rust-grade safety checks and first-class agent integration.**
 
 [![MIT license](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![Website](https://img.shields.io/badge/website-live-22d3ee?style=flat-square)](https://antruly.github.io/AnLangCode/)
 [![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
 [![Compiler](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#requirements)
 [![LLVM backend](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#how-anlangcode-works)

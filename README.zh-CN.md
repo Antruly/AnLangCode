@@ -4,7 +4,7 @@
   <img src="docs/assets/anlang-logo.svg" alt="AnLang" width="88">
 </p>
 
-[English](README.md) · **简体中文** · [AnLang 语言仓库](https://github.com/Antruly/AnLang) · [标准库](https://github.com/Antruly/AnLang/tree/main/lib/std)
+[English](README.md) · **简体中文** · [官网](https://antruly.github.io/AnLangCode/) · [AnLang 语言官网](https://antruly.github.io/AnLang/) · [标准库](https://github.com/Antruly/AnLang/tree/main/lib/std)
 
 # AnLangCode：AnLang 语言的编译器工具链
 
@@ -13,6 +13,7 @@
 **为 AI 原生系统级语言提供接近 C 的性能、C++ 级的编译速度、Rust 级的安全检查与一流的 Agent 集成。**
 
 [![MIT 许可证](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![官网](https://img.shields.io/badge/website-live-22d3ee?style=flat-square)](https://antruly.github.io/AnLangCode/)
 [![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
 [![编译器](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#环境要求)
 [![LLVM 后端](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#anlangcode-如何工作)
