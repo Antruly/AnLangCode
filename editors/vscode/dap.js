@@ -390,7 +390,7 @@ class AnlangDebugAdapter {
       this._inShutdownNoise = false;
     }
     if (!trimmed) return true;
-    if (trimmed.includes('warning: .debug_names not created by gdb')) return true;
+    if (trimmed.includes('.debug_names not created by gdb')) return true;
     const shutdownMarker =
       trimmed === 'Exception ignored on threading shutdown:' ||
       trimmed === 'Traceback (most recent call last):' ||
