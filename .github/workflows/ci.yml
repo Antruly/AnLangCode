@@ -27,6 +27,8 @@ jobs:
         run: make backend-test
       - name: Debug line table test
         run: make debug-test
+      - name: Module interface (.anh) test
+        run: make anh-test
       - name: Interpreter/native consistency test
         run: make consistency-test
       - name: Memory leak smoke test

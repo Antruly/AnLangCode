@@ -174,6 +174,7 @@ debug-test: all
 	python3 tests/debug_line_smoke.py
 	python3 tests/debug_import_smoke.py
 	python3 tests/incremental_smoke.py
+	python3 tests/anh_smoke.py
 
 incremental-test: all
 	python3 tests/incremental_smoke.py
@@ -186,6 +187,9 @@ sync-test:
 
 uvi-test: all
 	python3 tests/uvi_smoke.py
+
+anh-test: all
+	python3 tests/anh_smoke.py
 
 fuzz-test: all
 	python3 tests/fuzz_smoke.py
