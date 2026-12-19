@@ -6,7 +6,7 @@ Language support for AnLang `.anl` / `.anh` / `.anlir` files:
 - language configuration (`;` line comments, nested `#| ... |#` block comments, bracket pairs)
 - snippets for modules, functions, coroutines and std imports
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
-- live diagnostics: runs `anlangc check --json` on open/save and publishes errors/warnings to VS Code Problems panel and editor squiggles (source `anlangc`, code/rule, line/column mapped)
+- live diagnostics: runs `anlangc check --json` on open/change (debounced)/save and publishes errors/warnings to Problems panel and editor squiggles (source `anlangc`, code/rule, line/column mapped; missing/extra parenthesis hints such as "missing closing ')'")
 - `AnLang: Check Document` command for manual check with notification summary
 
 ## Development / install

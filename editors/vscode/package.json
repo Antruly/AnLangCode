@@ -63,7 +63,12 @@
         "anlang.format.command": {
           "type": "string",
           "default": "anlangc",
-          "description": "anlangc executable path/name used for formatting (supports build/anlangc auto-discovery)"
+          "description": "anlangc executable path/name used for formatting/checking (supports build/anlangc auto-discovery)"
+        },
+        "anlang.diagnostics.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run anlangc check --json on open/change/save and publish diagnostics to Problems/squiggles"
         }
       }
     }

@@ -40,6 +40,14 @@ function runFormat(text, isAnl) {
 
 let diagnostics = null;
 let checkTimer = null;
+let tmpSeq = 0;
+
+function hintMessage(msg) {
+  const m = String(msg || '');
+  if (/unterminated list/i.test(m)) return m + " (hint: missing closing ')')";
+  if (/unexpected .*\)|unexpected \)|unmatched/i.test(m)) return m + " (hint: extra or misplaced ')')";
+  return m;
+}
 
 function parseDiagnostics(text) {
   const out = [];
@@ -63,11 +71,34 @@ function parseDiagnostics(text) {
 }
 
 function checkDocument(document, collection) {
-  if (!document || document.uri.scheme !== 'file') return;
+  if (!document) return;
   if (!['anlang', 'anlir'].includes(document.languageId)) return;
+  const cfg = vscode.workspace.getConfiguration('anlang');
+  if (cfg.get('diagnostics.enable', true) === false) {
+    collection.delete(document.uri);
+    return;
+  }
   const cmd = findAnlangc();
-  const file = document.uri.fsPath;
-  const r = cp.spawnSync(cmd, ['check', '--json', file], { encoding: 'utf8' });
+  let file = document.uri.scheme === 'file' ? document.uri.fsPath : null;
+  let tmp = null;
+  if (!file || document.isDirty) {
+    let dir = file ? path.dirname(file) : (vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.tmpdir());
+    try {
+      tmp = path.join(dir, `.anlang-live-${process.pid}-${++tmpSeq}.${document.languageId === 'anlir' ? 'anlir' : 'anl'}`);
+      fs.writeFileSync(tmp, document.getText(), 'utf8');
+      file = tmp;
+    } catch (_) {
+      tmp = path.join(os.tmpdir(), `anlang-live-${process.pid}-${++tmpSeq}.anl`);
+      fs.writeFileSync(tmp, document.getText(), 'utf8');
+      file = tmp;
+    }
+  }
+  let r;
+  try {
+    r = cp.spawnSync(cmd, ['check', '--json', file], { encoding: 'utf8' });
+  } finally {
+    if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} }
+  }
   const diags = [];
   const parsed = parseDiagnostics((r.stdout || '') + '\n' + (r.stderr || ''));
   for (const d of parsed) {
@@ -92,11 +123,10 @@ function checkDocument(document, collection) {
 }
 
 function scheduleCheck(document, collection) {
-  if (!document || document.uri.scheme !== 'file') return;
+  if (!document) return;
   if (!['anlang', 'anlir'].includes(document.languageId)) return;
-  if (document.isDirty) return;
   if (checkTimer) clearTimeout(checkTimer);
-  checkTimer = setTimeout(() => checkDocument(document, collection), 250);
+  checkTimer = setTimeout(() => checkDocument(document, collection), 300);
 }
 
 function activate(context) {
@@ -135,6 +165,7 @@ function activate(context) {
   }));
   context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => scheduleCheck(doc, diagnostics)));
   context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => checkDocument(doc, diagnostics)));
+  context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(ev => scheduleCheck(ev.document, diagnostics)));
   context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(doc => diagnostics.delete(doc.uri)));
   for (const doc of vscode.workspace.textDocuments) scheduleCheck(doc, diagnostics);
 }
