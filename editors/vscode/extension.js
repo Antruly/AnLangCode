@@ -128,7 +128,7 @@ function parseDiagnostics(text) {
         severity: String(d.severity || 'error').toLowerCase(),
         code: d.code || d.rule || 'DIAG',
         rule: d.rule || d.code || 'DIAG',
-        message: d.message || 'diagnostic'
+        message: hintMessage(d.code || d.rule || 'DIAG', d.message || 'diagnostic', line0, col0)
       });
     } catch (_) {}
   }
