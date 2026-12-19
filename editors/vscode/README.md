@@ -24,6 +24,24 @@ The formatter searches the configured `anlang.format.command` (default `anlangc`
 
 Format Document (`Shift+Alt+F`) or run command `AnLang: Format Document`.
 
+## Colors and icons
+
+- The extension contributes **AnLang Dark** color theme: comments are dark green (`#6A9955`, italic),
+  keywords/strings/numbers/types/builtins/parentheses have dedicated colors similar to C++/VS Code Dark+.
+  Select `AnLang Dark` via `Preferences: Color Theme` (Ctrl+K Ctrl+T) for the intended palette.
+- Project tree uses distinct icons/colors and descriptions by file type:
+  - project manifest `anlang.toml` — gear icon, orange; lockfile `anlang.lock` — lock icon, yellow
+  - `.anl` source — blue file-code icon, description `source`
+  - `.anh` interface — purple interface icon, description `interface`
+  - `.anlir` IR — yellow namespace icon, description `IR`
+  - `.anlo` object — orange binary icon, description `object`
+  - `.anla` / `.anl.so` / `.anl.dylib` / `.anl.dll` / `.anl.lib` — purple library icon, description `static/shared library`
+  - `.anlpkg` package — orange package icon; docs `.md` green book icon; `.json/.toml` config icons
+  - executable binaries — green terminal icon
+  - missing imports — red warning icon with `file:line -> spec` description
+- Each file item has a description tag (source/interface/IR/object/library/package/config/dependency/entry)
+  so project files, sources, dependencies and other formats are visually distinguishable.
+
 ## Project tree
 
 The AnLang activity-bar view reads `anlang.toml` (or defaults to `src/main.anl`), scans all

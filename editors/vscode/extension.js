@@ -170,26 +170,55 @@ function scheduleCheck(document, collection) {
 
 const SKIP_DIRS = new Set(['build', 'dist', '.git', 'node_modules', 'third_party', '.anlang', 'target']);
 
-function listAnlFiles(root) {
+function listProjectFiles(root) {
   const out = [];
+  const limit = 500;
   const walk = (dir, depth) => {
-    if (depth > 8) return;
+    if (depth > 6 || out.length >= limit) return;
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const ent of entries) {
       if (ent.isSymbolicLink()) continue;
+      if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === 'third_party' || ent.name === 'anlang' || ent.name === '.vscode' || ent.name === '.anlang') continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
-        if (SKIP_DIRS.has(ent.name) || ent.name.startsWith('.')) continue;
         walk(full, depth + 1);
-      } else if (ent.isFile() && ent.name.endsWith('.anl')) {
-        out.push(full);
+      } else if (ent.isFile()) {
+        if (out.length < limit) out.push(full);
       }
     }
   };
   walk(root, 0);
   out.sort((a, b) => a.localeCompare(b));
   return out;
+}
+
+function listAnlFiles(root) {
+  return listProjectFiles(root).filter(f => f.endsWith('.anl') || f.endsWith('.anh') || f.endsWith('.anlir'));
+}
+
+function fileKindInfo(file) {
+  const base = path.basename(file);
+  const lower = base.toLowerCase();
+  let executable = false;
+  try { const st = fs.statSync(file); executable = (st.mode & 0o111) !== 0; } catch (_) {}
+  if (base === 'anlang.toml') return { type: 'manifest', icon: 'settings-gear', color: 'charts.orange' };
+  if (base === 'anlang.lock') return { type: 'lockfile', icon: 'lock', color: 'charts.yellow' };
+  if (lower.endsWith('.anl.so') || lower.endsWith('.anl.dylib') || lower.endsWith('.anl.dll') || lower.endsWith('.anl.lib'))
+    return { type: 'shared library', icon: 'library', color: 'charts.purple' };
+  if (lower.endsWith('.anlpkg')) return { type: 'package', icon: 'package', color: 'charts.orange' };
+  if (lower.endsWith('.anlir')) return { type: 'IR', icon: 'symbol-namespace', color: 'charts.yellow' };
+  if (lower.endsWith('.anlo')) return { type: 'object', icon: 'file-binary', color: 'charts.orange' };
+  if (lower.endsWith('.anla')) return { type: 'static library', icon: 'library', color: 'charts.purple' };
+  if (lower.endsWith('.anh')) return { type: 'interface', icon: 'symbol-interface', color: 'charts.purple' };
+  if (lower.endsWith('.anl')) return { type: 'source', icon: 'file-code', color: 'charts.blue' };
+  if (lower.endsWith('.md')) return { type: 'documentation', icon: 'book', color: 'charts.green' };
+  if (lower.endsWith('.json')) return { type: 'config/data', icon: 'json', color: 'charts.yellow' };
+  if (lower.endsWith('.toml')) return { type: 'config', icon: 'settings-gear', color: 'charts.orange' };
+  if (lower.endsWith('.c') || lower.endsWith('.h') || lower.endsWith('.cpp')) return { type: 'C/C++ source', icon: 'file-code', color: 'charts.blue' };
+  if (lower.endsWith('.rs') || lower.endsWith('.go') || lower.endsWith('.py')) return { type: 'source', icon: 'file-code', color: 'charts.cyan' };
+  if (executable) return { type: 'executable', icon: 'terminal', color: 'charts.green' };
+  return { type: 'other', icon: 'file', color: 'descriptionForeground' };
 }
 
 function scanImports(file) {
@@ -203,8 +232,9 @@ function scanImports(file) {
   while ((m = re.exec(text)) !== null) {
     const spec = m[1];
     const resolved = path.isAbsolute(spec) ? spec : path.resolve(dir, spec);
-    if (fs.existsSync(resolved)) edges.push({ spec, resolved });
-    else missing.push({ spec, resolved });
+    const line = text.slice(0, m.index).split(/\r?\n/).length;
+    if (fs.existsSync(resolved)) edges.push({ spec, resolved, line });
+    else missing.push({ spec, resolved, line });
   }
   return { edges, missing };
 }
@@ -214,6 +244,7 @@ function collectProjectInfo() {
   const root = cfg.root;
   const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
   const files = listAnlFiles(root);
+  const projectFiles = listProjectFiles(root);
   const graph = {};
   const missing = [];
   for (const f of files) {
@@ -235,7 +266,7 @@ function collectProjectInfo() {
       if (!seen.has(nxt)) { deps.push(nxt); queue.push(nxt); }
     }
   }
-  return { cfg, root, entry, files, graph, missing, deps };
+  return { cfg, root, entry, files, projectFiles, graph, missing, deps };
 }
 
 class AnlangProjectTreeProvider {
@@ -247,52 +278,65 @@ class AnlangProjectTreeProvider {
     if (!element) {
       const items = [];
       const build = new vscode.TreeItem('Build Project (anlangc)', vscode.TreeItemCollapsibleState.None);
-      build.iconPath = new vscode.ThemeIcon('play');
+      build.iconPath = new vscode.ThemeIcon('play', new vscode.ThemeColor('charts.green'));
+      build.description = info.cfg.out;
       build.command = { command: 'anlang.buildProject', title: 'Build Project' };
       build.tooltip = `Build ${info.cfg.entry} -> ${info.cfg.out}`;
       items.push(build);
       const entryItem = new vscode.TreeItem(`Entry: ${path.relative(info.root, info.entry)}`, vscode.TreeItemCollapsibleState.None);
-      entryItem.iconPath = new vscode.ThemeIcon('file-code');
+      entryItem.iconPath = new vscode.ThemeIcon('debug-start', new vscode.ThemeColor('charts.green'));
+      entryItem.description = 'project entry';
       if (fs.existsSync(info.entry)) entryItem.command = { command: 'vscode.open', title: 'Open Entry', arguments: [vscode.Uri.file(info.entry)] };
       items.push(entryItem);
+      const projFiles = new vscode.TreeItem(`Project Files (${info.projectFiles.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+      projFiles.iconPath = new vscode.ThemeIcon('files', new vscode.ThemeColor('charts.blue'));
+      projFiles.contextValue = 'anlang-projfiles';
+      items.push(projFiles);
       const sources = new vscode.TreeItem(`Source Files (${info.files.length})`, vscode.TreeItemCollapsibleState.Collapsed);
-      sources.iconPath = new vscode.ThemeIcon('files');
+      sources.iconPath = new vscode.ThemeIcon('file-code', new vscode.ThemeColor('charts.cyan'));
       sources.contextValue = 'anlang-sources';
       items.push(sources);
       const depItem = new vscode.TreeItem(`Dependencies (${info.deps.length})`, vscode.TreeItemCollapsibleState.Collapsed);
-      depItem.iconPath = new vscode.ThemeIcon('references');
+      depItem.iconPath = new vscode.ThemeIcon('references', new vscode.ThemeColor('charts.yellow'));
       depItem.contextValue = 'anlang-deps';
       items.push(depItem);
       if (info.missing.length) {
         const mis = new vscode.TreeItem(`Missing Imports (${info.missing.length})`, vscode.TreeItemCollapsibleState.Collapsed);
-        mis.iconPath = new vscode.ThemeIcon('error');
+        mis.iconPath = new vscode.ThemeIcon('error', new vscode.ThemeColor('charts.red'));
         mis.contextValue = 'anlang-missing';
         items.push(mis);
       }
       return items;
     }
+    if (element.contextValue === 'anlang-projfiles') {
+      return info.projectFiles.map(f => this.fileItem(f, info.root, true));
+    }
     if (element.contextValue === 'anlang-sources') {
-      return info.files.map(f => this.fileItem(f, info.root));
+      return info.files.map(f => this.fileItem(f, info.root, false));
     }
     if (element.contextValue === 'anlang-deps') {
-      return info.deps.map(f => this.fileItem(f, info.root));
+      return info.deps.map(f => this.fileItem(f, info.root, false, 'dependency'));
     }
     if (element.contextValue === 'anlang-missing') {
       return info.missing.map(m => {
-        const it = new vscode.TreeItem(`${path.relative(info.root, m.file)} -> ${m.spec}`, vscode.TreeItemCollapsibleState.None);
-        it.iconPath = new vscode.ThemeIcon('warning');
-        it.tooltip = `Missing imported file: ${m.resolved}`;
+        const it = new vscode.TreeItem(`${path.relative(info.root, m.file)}:${m.line} -> ${m.spec}`, vscode.TreeItemCollapsibleState.None);
+        it.iconPath = new vscode.ThemeIcon('warning', new vscode.ThemeColor('charts.red'));
+        it.description = 'missing import';
+        it.tooltip = `${path.relative(info.root, m.file)} line ${m.line}: missing import ${m.spec} (${m.resolved})`;
+        it.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(m.file)] };
         return it;
       });
     }
     return [];
   }
-  fileItem(f, root) {
+  fileItem(f, root, showKind, role) {
     const rel = path.relative(root, f);
+    const kind = fileKindInfo(f);
     const it = new vscode.TreeItem(rel, vscode.TreeItemCollapsibleState.None);
-    it.iconPath = new vscode.ThemeIcon('file-code');
+    it.iconPath = new vscode.ThemeIcon(kind.icon, new vscode.ThemeColor(kind.color));
+    it.description = role ? `${role} · ${kind.type}` : kind.type;
     it.command = { command: 'vscode.open', title: 'Open', arguments: [vscode.Uri.file(f)] };
-    it.tooltip = f;
+    it.tooltip = `${f}\nkind: ${kind.type}`;
     return it;
   }
 }

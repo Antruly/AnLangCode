@@ -34,6 +34,13 @@
         "configuration": "./language-configuration.json"
       }
     ],
+    "themes": [
+      {
+        "label": "AnLang Dark",
+        "uiTheme": "vs-dark",
+        "path": "./themes/anlang-dark-color-theme.json"
+      }
+    ],
     "grammars": [
       {
         "language": "anlang",
