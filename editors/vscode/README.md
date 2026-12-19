@@ -26,6 +26,7 @@ Format Document (`Shift+Alt+F`) or run command `AnLang: Format Document`.
 
 ## Colors and icons
 
+- Comments are also forced to dark green (`#6A9955`, italic) through editor decorations, so they stay dark green regardless of the active theme.
 - The extension contributes **AnLang Dark** color theme: comments are dark green (`#6A9955`, italic),
   keywords/strings/numbers/types/builtins/parentheses have dedicated colors similar to C++/VS Code Dark+.
   Select `AnLang Dark` via `Preferences: Color Theme` (Ctrl+K Ctrl+T) for the intended palette.

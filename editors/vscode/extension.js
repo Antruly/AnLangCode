@@ -433,6 +433,53 @@ class AnlangProjectTreeProvider {
 }
 
 let projectTree = null;
+let commentDecoration = null;
+
+function scanCommentRanges(document) {
+  const text = document.getText();
+  const n = text.length;
+  const out = [];
+  let i = 0, inStr = false, block = 0, blockStart = -1;
+  while (i < n) {
+    const c = text[i], nx = i + 1 < n ? text[i + 1] : '';
+    if (block > 0) {
+      if (c === '#' && nx === '|') { block++; i += 2; continue; }
+      if (c === '|' && nx === '#') {
+        block--;
+        if (block === 0 && blockStart >= 0) {
+          out.push(new vscode.Range(document.positionAt(blockStart), document.positionAt(i + 2)));
+          blockStart = -1;
+        }
+        i += 2; continue;
+      }
+      i++; continue;
+    }
+    if (inStr) {
+      if (c === '\\') { i += 2; continue; }
+      if (c === '"') inStr = false;
+      i++; continue;
+    }
+    if (c === '"') { inStr = true; i++; continue; }
+    if (c === ';') {
+      let j = i;
+      while (j < n && text[j] !== '\n') j++;
+      out.push(new vscode.Range(document.positionAt(i), document.positionAt(j)));
+      i = j; continue;
+    }
+    if (c === '#' && nx === '|') { block = 1; blockStart = i; i += 2; continue; }
+    i++;
+  }
+  if (block > 0 && blockStart >= 0)
+    out.push(new vscode.Range(document.positionAt(blockStart), document.positionAt(n)));
+  return out;
+}
+
+function updateCommentDecorations(editor) {
+  if (!commentDecoration || !editor || !['anlang', 'anlir'].includes(editor.document.languageId)) return;
+  editor.setDecorations(commentDecoration, scanCommentRanges(editor.document));
+}
+
+
 
 function workspaceRoot() {
   const wf = vscode.workspace.workspaceFolders;
@@ -646,6 +693,14 @@ function newProjectCommand() {
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('anlang');
   context.subscriptions.push(diagnostics);
+  commentDecoration = vscode.window.createTextEditorDecorationType({ color: '#6A9955', fontStyle: 'italic' });
+  context.subscriptions.push(commentDecoration);
+  context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(updateCommentDecorations));
+  context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(editors => editors.forEach(updateCommentDecorations)));
+  context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(ev => {
+    for (const ed of vscode.window.visibleTextEditors) if (ed.document === ev.document) updateCommentDecorations(ed);
+  }));
+  for (const ed of vscode.window.visibleTextEditors) updateCommentDecorations(ed);
   projectTree = new AnlangProjectTreeProvider();
   context.subscriptions.push(vscode.window.registerTreeDataProvider('anlang.project', projectTree));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.refreshProject', () => projectTree.refresh()));
