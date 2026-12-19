@@ -5,7 +5,7 @@
 #include "anlangc/diag.h"
 #include "anlangc/status.h"
 #include <stdbool.h>
-uv_status uv_sexpr_format(uv_arena *arena, const char *source, size_t length,
-                          bool allow_comments, uv_buf *out,
-                          uv_diag_list *diags);
+anl_status anl_sexpr_format(anl_arena *arena, const char *source, size_t length,
+                          bool allow_comments, anl_buf *out,
+                          anl_diag_list *diags);
 #endif

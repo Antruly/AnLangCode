@@ -4,30 +4,30 @@
 #include <stdint.h>
 #include <limits.h>
 
-typedef struct uv_json_handle {
+typedef struct anl_json_handle {
   yyjson_doc *doc;
   yyjson_val *root;
-} uv_json_handle;
+} anl_json_handle;
 
-long uv_json_is_valid(const char *data, long len) {
+long anl_json_is_valid(const char *data, long len) {
   yyjson_doc *d = yyjson_read(data, (size_t)len, 0);
   if (!d) return 0;
   yyjson_doc_free(d);
   return 1;
 }
 
-void *uv_json_parse(const char *data, long len) {
+void *anl_json_parse(const char *data, long len) {
   yyjson_doc *d = yyjson_read(data, (size_t)len, 0);
   if (!d) return NULL;
-  uv_json_handle *h = (uv_json_handle *)malloc(sizeof(*h));
+  anl_json_handle *h = (anl_json_handle *)malloc(sizeof(*h));
   if (!h) { yyjson_doc_free(d); return NULL; }
   h->doc = d;
   h->root = yyjson_doc_get_root(d);
   return h;
 }
 
-void uv_json_free(void *handle) {
-  uv_json_handle *h = (uv_json_handle *)handle;
+void anl_json_free(void *handle) {
+  anl_json_handle *h = (anl_json_handle *)handle;
   if (!h) return;
   if (h->doc) yyjson_doc_free(h->doc);
   free(h);
@@ -45,13 +45,13 @@ static long type_of(yyjson_val *v) {
   return 0;
 }
 
-long uv_json_type(void *handle) {
-  uv_json_handle *h = (uv_json_handle *)handle;
+long anl_json_type(void *handle) {
+  anl_json_handle *h = (anl_json_handle *)handle;
   return h ? type_of(h->root) : 0;
 }
 
 static yyjson_val *path_get(void *handle, const char *path, long plen) {
-  uv_json_handle *h = (uv_json_handle *)handle;
+  anl_json_handle *h = (anl_json_handle *)handle;
   if (!h) return NULL;
   yyjson_val *v = h->root;
   if (!path || plen <= 0) return v;
@@ -80,11 +80,11 @@ static yyjson_val *path_get(void *handle, const char *path, long plen) {
   return v;
 }
 
-long uv_json_path_type(void *handle, const char *path, long plen) {
+long anl_json_path_type(void *handle, const char *path, long plen) {
   return type_of(path_get(handle, path, plen));
 }
 
-long uv_json_path_u64(void *handle, const char *path, long plen, long fallback) {
+long anl_json_path_u64(void *handle, const char *path, long plen, long fallback) {
   yyjson_val *v = path_get(handle, path, plen);
   if (v && yyjson_is_uint(v)) return (long)yyjson_get_uint(v);
   if (v && yyjson_is_sint(v)) {
@@ -94,7 +94,7 @@ long uv_json_path_u64(void *handle, const char *path, long plen, long fallback) 
   return fallback;
 }
 
-long uv_json_path_i64(void *handle, const char *path, long plen, long fallback) {
+long anl_json_path_i64(void *handle, const char *path, long plen, long fallback) {
   yyjson_val *v = path_get(handle, path, plen);
   if (v && yyjson_is_sint(v)) return (long)yyjson_get_sint(v);
   if (v && yyjson_is_uint(v)) {
@@ -104,7 +104,7 @@ long uv_json_path_i64(void *handle, const char *path, long plen, long fallback) 
   return fallback;
 }
 
-double uv_json_path_f64(void *handle, const char *path, long plen, double fallback) {
+double anl_json_path_f64(void *handle, const char *path, long plen, double fallback) {
   yyjson_val *v = path_get(handle, path, plen);
   if (v && yyjson_is_real(v)) return yyjson_get_real(v);
   if (v && yyjson_is_sint(v)) return (double)yyjson_get_sint(v);
@@ -112,13 +112,13 @@ double uv_json_path_f64(void *handle, const char *path, long plen, double fallba
   return fallback;
 }
 
-long uv_json_path_bool(void *handle, const char *path, long plen, long fallback) {
+long anl_json_path_bool(void *handle, const char *path, long plen, long fallback) {
   yyjson_val *v = path_get(handle, path, plen);
   if (v && yyjson_is_bool(v)) return yyjson_get_bool(v) ? 1 : 0;
   return fallback;
 }
 
-const char *uv_json_path_cstr(void *handle, const char *path, long plen, long *outlen) {
+const char *anl_json_path_cstr(void *handle, const char *path, long plen, long *outlen) {
   yyjson_val *v = path_get(handle, path, plen);
   if (!v || !yyjson_is_str(v)) { if (outlen) *outlen = -1; return NULL; }
   size_t l = yyjson_get_len(v);
@@ -126,7 +126,7 @@ const char *uv_json_path_cstr(void *handle, const char *path, long plen, long *o
   return yyjson_get_str(v);
 }
 
-long uv_json_path_len(void *handle, const char *path, long plen) {
+long anl_json_path_len(void *handle, const char *path, long plen) {
   yyjson_val *v = path_get(handle, path, plen);
   if (!v) return -1;
   if (yyjson_is_arr(v)) return (long)yyjson_arr_size(v);

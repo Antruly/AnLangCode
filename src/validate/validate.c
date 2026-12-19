@@ -8,123 +8,123 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum uv_place_state {
-  UV_PLACE_INHERIT = 0,
-  UV_PLACE_UNINIT,
-  UV_PLACE_INIT,
-  UV_PLACE_MOVED,
-  UV_PLACE_CONFLICT
-} uv_place_state;
+typedef enum anl_place_state {
+  ANL_PLACE_INHERIT = 0,
+  ANL_PLACE_UNINIT,
+  ANL_PLACE_INIT,
+  ANL_PLACE_MOVED,
+  ANL_PLACE_CONFLICT
+} anl_place_state;
 
-typedef enum uv_loan_status {
-  UV_LOAN_INACTIVE = 0,
-  UV_LOAN_ACTIVE,
-  UV_LOAN_MAYBE
-} uv_loan_status;
+typedef enum anl_loan_status {
+  ANL_LOAN_INACTIVE = 0,
+  ANL_LOAN_ACTIVE,
+  ANL_LOAN_MAYBE
+} anl_loan_status;
 
-typedef enum uv_temp_status {
-  UV_TEMP_ABSENT = 0,
-  UV_TEMP_LIVE,
-  UV_TEMP_CONSUMED,
-  UV_TEMP_MAYBE
-} uv_temp_status;
+typedef enum anl_temp_status {
+  ANL_TEMP_ABSENT = 0,
+  ANL_TEMP_LIVE,
+  ANL_TEMP_CONSUMED,
+  ANL_TEMP_MAYBE
+} anl_temp_status;
 
-typedef enum uv_region_status {
-  UV_REGION_NOT_OPEN = 0,
-  UV_REGION_OPEN,
-  UV_REGION_CLOSED,
-  UV_REGION_CONFLICT
-} uv_region_status;
+typedef enum anl_region_status {
+  ANL_REGION_NOT_OPEN = 0,
+  ANL_REGION_OPEN,
+  ANL_REGION_CLOSED,
+  ANL_REGION_CONFLICT
+} anl_region_status;
 
-typedef struct uv_validator {
-  uv_type_checker *checker;
-  uv_diag_list *diags;
+typedef struct anl_validator {
+  anl_type_checker *checker;
+  anl_diag_list *diags;
   bool failed;
   bool oom;
-} uv_validator;
+} anl_validator;
 
-typedef struct uv_val_local {
-  const uv_sexpr *name;
-  uv_sem_type *type;
+typedef struct anl_val_local {
+  const anl_sexpr *name;
+  anl_sem_type *type;
   bool is_param;
-} uv_val_local;
+} anl_val_local;
 
-typedef struct uv_loan_info {
-  const uv_sexpr *id;
+typedef struct anl_loan_info {
+  const anl_sexpr *id;
   bool is_mut;
-  const uv_sexpr *region;
+  const anl_sexpr *region;
   const char *key;
   size_t key_len;
   size_t parent_loan;
-} uv_loan_info;
+} anl_loan_info;
 
-typedef struct uv_region_info {
-  const uv_sexpr *name;
-} uv_region_info;
+typedef struct anl_region_info {
+  const anl_sexpr *name;
+} anl_region_info;
 
-typedef enum uv_cmp_op {
-  UV_CMP_EQ = 0,
-  UV_CMP_NE,
-  UV_CMP_LT,
-  UV_CMP_LE,
-  UV_CMP_GT,
-  UV_CMP_GE
-} uv_cmp_op;
+typedef enum anl_cmp_op {
+  ANL_CMP_EQ = 0,
+  ANL_CMP_NE,
+  ANL_CMP_LT,
+  ANL_CMP_LE,
+  ANL_CMP_GT,
+  ANL_CMP_GE
+} anl_cmp_op;
 
-typedef struct uv_cmp_info {
-  uv_cmp_op op;
+typedef struct anl_cmp_info {
+  anl_cmp_op op;
   size_t a;
   size_t b;
   size_t result_temp;
-  uv_sem_type *type;
-} uv_cmp_info;
+  anl_sem_type *type;
+} anl_cmp_info;
 
-typedef struct uv_temp_info {
-  const uv_sexpr *name;
-  uv_sem_type *type;
+typedef struct anl_temp_info {
+  const anl_sexpr *name;
+  anl_sem_type *type;
   size_t origin_loan;
-  const uv_sexpr *token_region;
+  const anl_sexpr *token_region;
   bool has_const;
   int64_t const_sval;
   uint64_t const_uval;
   size_t cmp_index;
-} uv_temp_info;
+} anl_temp_info;
 
-typedef struct uv_place_info {
+typedef struct anl_place_info {
   const char *key;
   size_t len;
-} uv_place_info;
+} anl_place_info;
 
-typedef struct uv_place_node {
+typedef struct anl_place_node {
   const char *key;
   size_t len;
-  struct uv_place_node *next;
-} uv_place_node;
+  struct anl_place_node *next;
+} anl_place_node;
 
-typedef struct uv_val_state {
-  uv_place_state *places;
+typedef struct anl_val_state {
+  anl_place_state *places;
   uint8_t *loans;
   uint8_t *regions;
   uint8_t *temps;
   uint64_t *facts_true;
   uint64_t *facts_false;
-} uv_val_state;
+} anl_val_state;
 
-typedef struct uv_fn_val {
-  uv_validator *validator;
-  uv_fn_ctx *fc;
-  uv_val_local *locals;
+typedef struct anl_fn_val {
+  anl_validator *validator;
+  anl_fn_ctx *fc;
+  anl_val_local *locals;
   size_t local_count;
-  uv_loan_info *loans;
+  anl_loan_info *loans;
   size_t loan_count;
-  uv_region_info *regions;
+  anl_region_info *regions;
   size_t region_count;
-  uv_temp_info *temps;
+  anl_temp_info *temps;
   size_t temp_count;
-  uv_cmp_info *cmps;
+  anl_cmp_info *cmps;
   size_t cmp_count;
   size_t fact_words;
-  uv_place_info *places;
+  anl_place_info *places;
   size_t place_count;
   size_t *root_places;
   size_t live_words;
@@ -132,19 +132,19 @@ typedef struct uv_fn_val {
   uint64_t *live_out;
   uint64_t *block_use;
   uint64_t *block_def;
-  uv_val_state **in_states;
-} uv_fn_val;
+  anl_val_state **in_states;
+} anl_fn_val;
 
-static bool val_fail(uv_validator *val, const uv_sexpr *at,
-                     uv_diag_code code, const char *rule,
+static bool val_fail(anl_validator *val, const anl_sexpr *at,
+                     anl_diag_code code, const char *rule,
                      const char *message) {
   if (!val->failed && val->diags != NULL) {
-    uv_diag diag = {.code = code,
+    anl_diag diag = {.code = code,
                     .rule = rule,
                     .node = (size_t)-1,
                     .span = at->span,
                     .message = message};
-    if (!uv_diag_list_push(val->diags, diag)) {
+    if (!anl_diag_list_push(val->diags, diag)) {
       val->oom = true;
     }
   }
@@ -152,37 +152,37 @@ static bool val_fail(uv_validator *val, const uv_sexpr *at,
   return false;
 }
 
-static void val_oom(uv_validator *val) {
+static void val_oom(anl_validator *val) {
   val->failed = true;
   val->oom = true;
 }
 
-static void *val_alloc(uv_validator *val, size_t count, size_t size,
+static void *val_alloc(anl_validator *val, size_t count, size_t size,
                        size_t alignment) {
   size_t bytes = 0;
-  if (!uv_size_mul(count, size, &bytes)) {
+  if (!anl_size_mul(count, size, &bytes)) {
     val_oom(val);
     return NULL;
   }
   if (bytes == 0) {
     bytes = 1;
   }
-  void *memory = uv_arena_alloc(val->checker->arena, bytes, alignment);
+  void *memory = anl_arena_alloc(val->checker->arena, bytes, alignment);
   if (memory == NULL) {
     val_oom(val);
   }
   return memory;
 }
 
-static bool is_list(const uv_sexpr *expr) {
-  return expr != NULL && expr->kind == UV_SEXPR_LIST;
+static bool is_list(const anl_sexpr *expr) {
+  return expr != NULL && expr->kind == ANL_SEXPR_LIST;
 }
 
-static bool is_atom(const uv_sexpr *expr) {
-  return expr != NULL && expr->kind == UV_SEXPR_ATOM;
+static bool is_atom(const anl_sexpr *expr) {
+  return expr != NULL && expr->kind == ANL_SEXPR_ATOM;
 }
 
-static bool atom_is(const uv_sexpr *expr, const char *text) {
+static bool atom_is(const anl_sexpr *expr, const char *text) {
   if (!is_atom(expr)) {
     return false;
   }
@@ -191,17 +191,17 @@ static bool atom_is(const uv_sexpr *expr, const char *text) {
          memcmp(expr->as.atom.data, text, length) == 0;
 }
 
-static bool atoms_equal(const uv_sexpr *a, const uv_sexpr *b) {
+static bool atoms_equal(const anl_sexpr *a, const anl_sexpr *b) {
   return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
          memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
 }
 
-static bool is_form(const uv_sexpr *expr, const char *name) {
+static bool is_form(const anl_sexpr *expr, const char *name) {
   return is_list(expr) && expr->as.list.len > 0 &&
          atom_is(expr->as.list.items[0], name);
 }
 
-static bool is_temp_atom(const uv_sexpr *expr) {
+static bool is_temp_atom(const anl_sexpr *expr) {
   if (!is_atom(expr) || expr->as.atom.len < 2 ||
       expr->as.atom.data[0] != '%') {
     return false;
@@ -215,12 +215,12 @@ static bool is_temp_atom(const uv_sexpr *expr) {
   return true;
 }
 
-static const uv_sexpr *find_fn_field(const uv_sexpr *fn, const char *name) {
+static const anl_sexpr *find_fn_field(const anl_sexpr *fn, const char *name) {
   if (!is_list(fn)) {
     return NULL;
   }
   for (size_t i = 2; i < fn->as.list.len; ++i) {
-    const uv_sexpr *item = fn->as.list.items[i];
+    const anl_sexpr *item = fn->as.list.items[i];
     if (is_form(item, name)) {
       return item;
     }
@@ -228,7 +228,7 @@ static const uv_sexpr *find_fn_field(const uv_sexpr *fn, const char *name) {
   return NULL;
 }
 
-static const uv_sexpr *instruction_op_form(const uv_sexpr *form) {
+static const anl_sexpr *instruction_op_form(const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0) {
     return form;
   }
@@ -243,7 +243,7 @@ static const uv_sexpr *instruction_op_form(const uv_sexpr *form) {
   return form;
 }
 
-static size_t find_loan_index(const uv_fn_val *fnv, const uv_sexpr *id) {
+static size_t find_loan_index(const anl_fn_val *fnv, const anl_sexpr *id) {
   for (size_t i = 0; i < fnv->loan_count; ++i) {
     if (atoms_equal(fnv->loans[i].id, id)) {
       return i;
@@ -252,7 +252,7 @@ static size_t find_loan_index(const uv_fn_val *fnv, const uv_sexpr *id) {
   return (size_t)-1;
 }
 
-static size_t find_region_index(const uv_fn_val *fnv, const uv_sexpr *name) {
+static size_t find_region_index(const anl_fn_val *fnv, const anl_sexpr *name) {
   for (size_t i = 0; i < fnv->region_count; ++i) {
     if (atoms_equal(fnv->regions[i].name, name)) {
       return i;
@@ -261,7 +261,7 @@ static size_t find_region_index(const uv_fn_val *fnv, const uv_sexpr *name) {
   return (size_t)-1;
 }
 
-static size_t find_temp_info(const uv_fn_val *fnv, const uv_sexpr *name) {
+static size_t find_temp_info(const anl_fn_val *fnv, const anl_sexpr *name) {
   for (size_t i = 0; i < fnv->temp_count; ++i) {
     if (atoms_equal(fnv->temps[i].name, name)) {
       return i;
@@ -270,32 +270,32 @@ static size_t find_temp_info(const uv_fn_val *fnv, const uv_sexpr *name) {
   return (size_t)-1;
 }
 
-static uv_place_state place_effective(const uv_fn_val *fnv,
-                                      const uv_val_state *state, size_t index);
-static bool place_fully_initialized(const uv_fn_val *fnv,
-                                    const uv_val_state *state, size_t index);
+static anl_place_state place_effective(const anl_fn_val *fnv,
+                                      const anl_val_state *state, size_t index);
+static bool place_fully_initialized(const anl_fn_val *fnv,
+                                    const anl_val_state *state, size_t index);
 
-static bool type_is_owned_temp(const uv_sem_type *type) {
+static bool type_is_owned_temp(const anl_sem_type *type) {
   if (type == NULL) {
     return false;
   }
   switch (type->kind) {
-    case UV_SEM_OWN:
-    case UV_SEM_SHARED:
-    case UV_SEM_ARRAY:
-    case UV_SEM_RESULT:
-    case UV_SEM_LIBRARY:
-    case UV_SEM_FFI_AGG:
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_ARRAY:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_LIBRARY:
+    case ANL_SEM_FFI_AGG:
       return true;
-    case UV_SEM_NAMED:
-      return type->named->kind != UV_NAMED_OPAQUE;
+    case ANL_SEM_NAMED:
+      return type->named->kind != ANL_NAMED_OPAQUE;
     default:
       return false;
   }
 }
 
-static bool consume_temp_operand(uv_fn_val *fnv, uv_val_state *state,
-                                 const uv_sexpr *atom, bool report) {
+static bool consume_temp_operand(anl_fn_val *fnv, anl_val_state *state,
+                                 const anl_sexpr *atom, bool report) {
   if (!is_atom(atom) || !is_temp_atom(atom)) {
     return true;
   }
@@ -305,49 +305,49 @@ static bool consume_temp_operand(uv_fn_val *fnv, uv_val_state *state,
     return true;
   }
   const uint8_t status = state->temps[index];
-  if (status == (uint8_t)UV_TEMP_LIVE) {
-    state->temps[index] = (uint8_t)UV_TEMP_CONSUMED;
+  if (status == (uint8_t)ANL_TEMP_LIVE) {
+    state->temps[index] = (uint8_t)ANL_TEMP_CONSUMED;
     return true;
   }
   if (report) {
-    if (status == (uint8_t)UV_TEMP_CONSUMED) {
-      val_fail(fnv->validator, atom, UV_DIAG_E_INIT_READ, "V2",
+    if (status == (uint8_t)ANL_TEMP_CONSUMED) {
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
                "temporary is already consumed");
-    } else if (status == (uint8_t)UV_TEMP_MAYBE) {
-      val_fail(fnv->validator, atom, UV_DIAG_E_INIT_READ, "V2",
+    } else if (status == (uint8_t)ANL_TEMP_MAYBE) {
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
                "temporary is consumed on only some paths");
     } else {
-      val_fail(fnv->validator, atom, UV_DIAG_E_INIT_READ, "V2",
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
                "temporary is not available");
     }
   }
   return false;
 }
 
-static bool require_place_initialized(uv_fn_val *fnv, const uv_sexpr *place,
-                                      const uv_val_state *state, size_t index) {
+static bool require_place_initialized(anl_fn_val *fnv, const anl_sexpr *place,
+                                      const anl_val_state *state, size_t index) {
   if (place_fully_initialized(fnv, state, index)) {
     return true;
   }
-  const uv_place_state effective = place_effective(fnv, state, index);
-  if (effective == UV_PLACE_INIT) {
-    return val_fail(fnv->validator, place, UV_DIAG_E_PARTIAL_MOVE, "V1",
+  const anl_place_state effective = place_effective(fnv, state, index);
+  if (effective == ANL_PLACE_INIT) {
+    return val_fail(fnv->validator, place, ANL_DIAG_E_PARTIAL_MOVE, "V1",
                     "place is only partially initialized");
   }
-  if (effective == UV_PLACE_CONFLICT) {
-    return val_fail(fnv->validator, place, UV_DIAG_E_PARTIAL_MOVE, "V1",
+  if (effective == ANL_PLACE_CONFLICT) {
+    return val_fail(fnv->validator, place, ANL_DIAG_E_PARTIAL_MOVE, "V1",
                     "place is initialized on only some paths");
   }
-  const char *message = effective == UV_PLACE_MOVED
+  const char *message = effective == ANL_PLACE_MOVED
                             ? "use of moved local"
                             : "read of uninitialized local";
-  return val_fail(fnv->validator, place, UV_DIAG_E_INIT_READ, "V1", message);
+  return val_fail(fnv->validator, place, ANL_DIAG_E_INIT_READ, "V1", message);
 }
 
-static bool drop_type_ok(uv_fn_val *fnv, const uv_sexpr *at,
-                         const uv_sem_type *type) {
-  if (!uv_sem_type_droppable(type)) {
-    return val_fail(fnv->validator, at, UV_DIAG_E_LINEAR_DROP, "V4",
+static bool drop_type_ok(anl_fn_val *fnv, const anl_sexpr *at,
+                         const anl_sem_type *type) {
+  if (!anl_sem_type_droppable(type)) {
+    return val_fail(fnv->validator, at, ANL_DIAG_E_LINEAR_DROP, "V4",
                     "value cannot be dropped");
   }
   return true;
@@ -355,20 +355,20 @@ static bool drop_type_ok(uv_fn_val *fnv, const uv_sexpr *at,
 
 /* Place keys and loan conflict helpers. */
 
-static bool key_append_atom(uv_fn_val *fnv, uv_buf *buf,
-                            const uv_sexpr *atom) {
+static bool key_append_atom(anl_fn_val *fnv, anl_buf *buf,
+                            const anl_sexpr *atom) {
   if (!is_atom(atom)) {
     return false;
   }
-  if (!uv_buf_append(buf, atom->as.atom.data, atom->as.atom.len)) {
+  if (!anl_buf_append(buf, atom->as.atom.data, atom->as.atom.len)) {
     val_oom(fnv->validator);
     return false;
   }
   return true;
 }
 
-static bool build_place_key(uv_fn_val *fnv, const uv_sexpr *expr,
-                            uv_buf *buf) {
+static bool build_place_key(anl_fn_val *fnv, const anl_sexpr *expr,
+                            anl_buf *buf) {
   if (is_atom(expr)) {
     if (expr->as.atom.len < 2 || expr->as.atom.data[0] != '$') {
       return false;
@@ -379,84 +379,84 @@ static bool build_place_key(uv_fn_val *fnv, const uv_sexpr *expr,
       !is_atom(expr->as.list.items[0])) {
     return false;
   }
-  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
   if (atom_is(items[0], "field") && len == 3) {
     if (!build_place_key(fnv, items[1], buf)) {
       return false;
     }
-    return uv_buf_append_byte(buf, (unsigned char)'.') &&
+    return anl_buf_append_byte(buf, (unsigned char)'.') &&
            key_append_atom(fnv, buf, items[2]);
   }
   if (atom_is(items[0], "index") && len == 3) {
     if (!build_place_key(fnv, items[1], buf)) {
       return false;
     }
-    return uv_buf_append_byte(buf, (unsigned char)'[') &&
+    return anl_buf_append_byte(buf, (unsigned char)'[') &&
            key_append_atom(fnv, buf, items[2]) &&
-           uv_buf_append_byte(buf, (unsigned char)']');
+           anl_buf_append_byte(buf, (unsigned char)']');
   }
   if (atom_is(items[0], "variant") && len == 4) {
     if (!build_place_key(fnv, items[1], buf)) {
       return false;
     }
-    return uv_buf_append_byte(buf, (unsigned char)'?') &&
+    return anl_buf_append_byte(buf, (unsigned char)'?') &&
            key_append_atom(fnv, buf, items[2]) &&
-           uv_buf_append_byte(buf, (unsigned char)'.') &&
+           anl_buf_append_byte(buf, (unsigned char)'.') &&
            key_append_atom(fnv, buf, items[3]);
   }
   return false;
 }
 
-static bool place_key_copy(uv_fn_val *fnv, const uv_sexpr *expr,
+static bool place_key_copy(anl_fn_val *fnv, const anl_sexpr *expr,
                            const char **out, size_t *out_len) {
-  uv_buf buf;
-  uv_buf_init(&buf);
+  anl_buf buf;
+  anl_buf_init(&buf);
   bool ok = build_place_key(fnv, expr, &buf);
   if (!ok) {
-    uv_buf_free(&buf);
+    anl_buf_free(&buf);
     return false;
   }
   const size_t len = buf.len;
-  char *copy = (char *)uv_arena_alloc(fnv->validator->checker->arena,
+  char *copy = (char *)anl_arena_alloc(fnv->validator->checker->arena,
                                       len == 0 ? 1 : len, 1);
   if (copy == NULL) {
-    uv_buf_free(&buf);
+    anl_buf_free(&buf);
     val_oom(fnv->validator);
     return false;
   }
   if (len > 0) {
     memcpy(copy, buf.data, len);
   }
-  uv_buf_free(&buf);
+  anl_buf_free(&buf);
   *out = copy;
   *out_len = len;
   return true;
 }
 
-static bool key_copy_text(uv_fn_val *fnv, const char *prefix,
-                          const uv_sexpr *atom, const char **out,
+static bool key_copy_text(anl_fn_val *fnv, const char *prefix,
+                          const anl_sexpr *atom, const char **out,
                           size_t *out_len) {
-  uv_buf buf;
-  uv_buf_init(&buf);
+  anl_buf buf;
+  anl_buf_init(&buf);
   const size_t prefix_len = strlen(prefix);
-  bool ok = uv_buf_append(&buf, prefix, prefix_len) &&
+  bool ok = anl_buf_append(&buf, prefix, prefix_len) &&
             key_append_atom(fnv, &buf, atom);
   if (!ok) {
-    uv_buf_free(&buf);
+    anl_buf_free(&buf);
     val_oom(fnv->validator);
     return false;
   }
-  char *copy = (char *)uv_arena_alloc(fnv->validator->checker->arena,
+  char *copy = (char *)anl_arena_alloc(fnv->validator->checker->arena,
                                       buf.len == 0 ? 1 : buf.len, 1);
   if (copy == NULL) {
-    uv_buf_free(&buf);
+    anl_buf_free(&buf);
     val_oom(fnv->validator);
     return false;
   }
   memcpy(copy, buf.data, buf.len);
   *out_len = buf.len;
-  uv_buf_free(&buf);
+  anl_buf_free(&buf);
   *out = copy;
   return true;
 }
@@ -486,7 +486,7 @@ static bool key_is_prefix(const char *prefix, size_t prefix_len,
          key[prefix_len] == '?';
 }
 
-static size_t find_place_index(const uv_fn_val *fnv, const char *key,
+static size_t find_place_index(const anl_fn_val *fnv, const char *key,
                                size_t len) {
   for (size_t i = 0; i < fnv->place_count; ++i) {
     if (fnv->places[i].len == len &&
@@ -497,27 +497,27 @@ static size_t find_place_index(const uv_fn_val *fnv, const char *key,
   return (size_t)-1;
 }
 
-static size_t place_key_index(uv_fn_val *fnv, const uv_sexpr *expr) {
-  uv_buf buf;
-  uv_buf_init(&buf);
+static size_t place_key_index(anl_fn_val *fnv, const anl_sexpr *expr) {
+  anl_buf buf;
+  anl_buf_init(&buf);
   if (!build_place_key(fnv, expr, &buf)) {
-    uv_buf_free(&buf);
+    anl_buf_free(&buf);
     return (size_t)-1;
   }
   const size_t index = find_place_index(
       fnv, (const char *)buf.data, buf.len);
-  uv_buf_free(&buf);
+  anl_buf_free(&buf);
   return index;
 }
 
-static uv_place_state place_effective(const uv_fn_val *fnv,
-                                      const uv_val_state *state,
+static anl_place_state place_effective(const anl_fn_val *fnv,
+                                      const anl_val_state *state,
                                       size_t index) {
   size_t best_len = 0;
   bool found = false;
-  uint8_t best = (uint8_t)UV_PLACE_UNINIT;
+  uint8_t best = (uint8_t)ANL_PLACE_UNINIT;
   for (size_t j = 0; j < fnv->place_count; ++j) {
-    if (state->places[j] == (uint8_t)UV_PLACE_INHERIT) {
+    if (state->places[j] == (uint8_t)ANL_PLACE_INHERIT) {
       continue;
     }
     if (!key_is_prefix(fnv->places[j].key, fnv->places[j].len,
@@ -530,13 +530,13 @@ static uv_place_state place_effective(const uv_fn_val *fnv,
       best_len = fnv->places[j].len;
     }
   }
-  return (uv_place_state)best;
+  return (anl_place_state)best;
 }
 
-static bool place_fully_initialized(const uv_fn_val *fnv,
-                                    const uv_val_state *state,
+static bool place_fully_initialized(const anl_fn_val *fnv,
+                                    const anl_val_state *state,
                                     size_t index) {
-  if (place_effective(fnv, state, index) != UV_PLACE_INIT) {
+  if (place_effective(fnv, state, index) != ANL_PLACE_INIT) {
     return false;
   }
   for (size_t j = 0; j < fnv->place_count; ++j) {
@@ -546,17 +546,17 @@ static bool place_fully_initialized(const uv_fn_val *fnv,
                                      fnv->places[j].len)) {
       continue;
     }
-    if (place_effective(fnv, state, j) != UV_PLACE_INIT) {
+    if (place_effective(fnv, state, j) != ANL_PLACE_INIT) {
       return false;
     }
   }
   return true;
 }
 
-static bool place_can_store(const uv_fn_val *fnv, const uv_val_state *state,
+static bool place_can_store(const anl_fn_val *fnv, const anl_val_state *state,
                             size_t index) {
-  const uv_place_state current = place_effective(fnv, state, index);
-  if (current == UV_PLACE_INIT || current == UV_PLACE_CONFLICT) {
+  const anl_place_state current = place_effective(fnv, state, index);
+  if (current == ANL_PLACE_INIT || current == ANL_PLACE_CONFLICT) {
     return false;
   }
   for (size_t j = 0; j < fnv->place_count; ++j) {
@@ -566,35 +566,35 @@ static bool place_can_store(const uv_fn_val *fnv, const uv_val_state *state,
                                      fnv->places[j].len)) {
       continue;
     }
-    const uv_place_state descendant = place_effective(fnv, state, j);
-    if (descendant == UV_PLACE_INIT || descendant == UV_PLACE_CONFLICT) {
+    const anl_place_state descendant = place_effective(fnv, state, j);
+    if (descendant == ANL_PLACE_INIT || descendant == ANL_PLACE_CONFLICT) {
       return false;
     }
   }
   return true;
 }
 
-static void place_set_subtree(uv_fn_val *fnv, uv_val_state *state,
-                              size_t index, uv_place_state value) {
+static void place_set_subtree(anl_fn_val *fnv, anl_val_state *state,
+                              size_t index, anl_place_state value) {
   for (size_t j = 0; j < fnv->place_count; ++j) {
     if (j == index) {
       state->places[j] = (uint8_t)value;
     } else if (key_is_prefix(fnv->places[index].key, fnv->places[index].len,
                              fnv->places[j].key, fnv->places[j].len)) {
-      state->places[j] = (uint8_t)UV_PLACE_INHERIT;
+      state->places[j] = (uint8_t)ANL_PLACE_INHERIT;
     }
   }
 }
 
-static bool register_place_node(uv_fn_val *fnv, const char *key, size_t len,
-                                uv_place_node **head, size_t *count) {
-  for (uv_place_node *node = *head; node != NULL; node = node->next) {
+static bool register_place_node(anl_fn_val *fnv, const char *key, size_t len,
+                                anl_place_node **head, size_t *count) {
+  for (anl_place_node *node = *head; node != NULL; node = node->next) {
     if (node->len == len && memcmp(node->key, key, len) == 0) {
       return true;
     }
   }
-  uv_place_node *node = (uv_place_node *)val_alloc(
-      fnv->validator, 1, sizeof(uv_place_node), _Alignof(uv_place_node));
+  anl_place_node *node = (anl_place_node *)val_alloc(
+      fnv->validator, 1, sizeof(anl_place_node), _Alignof(anl_place_node));
   if (node == NULL) {
     return false;
   }
@@ -606,8 +606,8 @@ static bool register_place_node(uv_fn_val *fnv, const char *key, size_t len,
   return true;
 }
 
-static bool collect_place_operand(uv_fn_val *fnv, const uv_sexpr *place,
-                                  uv_place_node **head, size_t *count) {
+static bool collect_place_operand(anl_fn_val *fnv, const anl_sexpr *place,
+                                  anl_place_node **head, size_t *count) {
   const char *key = NULL;
   size_t len = 0;
   if (!place_key_copy(fnv, place, &key, &len)) {
@@ -616,8 +616,8 @@ static bool collect_place_operand(uv_fn_val *fnv, const uv_sexpr *place,
   return register_place_node(fnv, key, len, head, count);
 }
 
-static bool build_place_infos(uv_fn_val *fnv) {
-  uv_place_node *head = NULL;
+static bool build_place_infos(anl_fn_val *fnv) {
+  anl_place_node *head = NULL;
   size_t count = 0;
   for (size_t i = 0; i < fnv->local_count; ++i) {
     const char *key = NULL;
@@ -628,20 +628,20 @@ static bool build_place_infos(uv_fn_val *fnv) {
     }
   }
 
-  const uv_fn_ctx *fc = fnv->fc;
+  const anl_fn_ctx *fc = fnv->fc;
   for (size_t oi = 0; oi < fc->order_count; ++oi) {
-    const uv_sexpr *block = fc->blocks[fc->order[oi]].form;
+    const anl_sexpr *block = fc->blocks[fc->order[oi]].form;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const uv_sexpr *instr = block->as.list.items[j];
-      const uv_sexpr *op = instruction_op_form(instr);
+      const anl_sexpr *instr = block->as.list.items[j];
+      const anl_sexpr *op = instruction_op_form(instr);
       if (!is_list(op) || op->as.list.len == 0 ||
           !is_atom(op->as.list.items[0])) {
         continue;
       }
-      const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+      const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
       const size_t op_len = op->as.list.len;
-      const uv_sexpr *head_atom = items[0];
+      const anl_sexpr *head_atom = items[0];
       if ((atom_is(head_atom, "copy") || atom_is(head_atom, "move") ||
            atom_is(head_atom, "store")) && op_len >= 2) {
         if (!collect_place_operand(fnv, items[1], &head, &count)) {
@@ -669,14 +669,14 @@ static bool build_place_infos(uv_fn_val *fnv) {
 
   fnv->place_count = count;
   if (count > 0) {
-    fnv->places = (uv_place_info *)val_alloc(fnv->validator, count,
-                                             sizeof(uv_place_info),
-                                             _Alignof(uv_place_info));
+    fnv->places = (anl_place_info *)val_alloc(fnv->validator, count,
+                                             sizeof(anl_place_info),
+                                             _Alignof(anl_place_info));
     if (fnv->places == NULL) {
       return false;
     }
     size_t idx = 0;
-    for (uv_place_node *node = head; node != NULL; node = node->next) {
+    for (anl_place_node *node = head; node != NULL; node = node->next) {
       fnv->places[idx].key = node->key;
       fnv->places[idx].len = node->len;
       idx += 1;
@@ -702,52 +702,52 @@ static bool build_place_infos(uv_fn_val *fnv) {
 }
 
 static bool loan_is_live(uint8_t status) {
-  return status == (uint8_t)UV_LOAN_ACTIVE || status == (uint8_t)UV_LOAN_MAYBE;
+  return status == (uint8_t)ANL_LOAN_ACTIVE || status == (uint8_t)ANL_LOAN_MAYBE;
 }
 
-static bool loan_is_mut(const uv_fn_val *fnv, size_t loan_index) {
+static bool loan_is_mut(const anl_fn_val *fnv, size_t loan_index) {
   return fnv->loans[loan_index].is_mut;
 }
 
 /* Forward declarations for state helpers used by transfer. */
-static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
-                            const uv_sexpr *expr, bool report);
-static bool check_access_conflict(uv_fn_val *fnv, const uv_val_state *state,
-                                  const uv_sexpr *place, bool is_write,
+static bool check_temp_uses(anl_fn_val *fnv, const anl_val_state *state,
+                            const anl_sexpr *expr, bool report);
+static bool check_access_conflict(anl_fn_val *fnv, const anl_val_state *state,
+                                  const anl_sexpr *place, bool is_write,
                                   bool report);
-static bool check_region_usable(uv_fn_val *fnv, const uv_val_state *state,
-                                const uv_sexpr *region, bool report,
-                                const uv_sexpr *at);
+static bool check_region_usable(anl_fn_val *fnv, const anl_val_state *state,
+                                const anl_sexpr *region, bool report,
+                                const anl_sexpr *at);
 
-static bool loan_region_matches(const uv_fn_val *fnv, size_t loan_index,
-                                const uv_sexpr *region) {
+static bool loan_region_matches(const anl_fn_val *fnv, size_t loan_index,
+                                const anl_sexpr *region) {
   return fnv->loans[loan_index].region != NULL &&
          atoms_equal(fnv->loans[loan_index].region, region);
 }
 
-static bool check_region_usable(uv_fn_val *fnv, const uv_val_state *state,
-                                const uv_sexpr *region, bool report,
-                                const uv_sexpr *at) {
+static bool check_region_usable(anl_fn_val *fnv, const anl_val_state *state,
+                                const anl_sexpr *region, bool report,
+                                const anl_sexpr *at) {
   const size_t idx = find_region_index(fnv, region);
   if (idx == (size_t)-1) {
     return true;
   }
-  if (state->regions[idx] == (uint8_t)UV_REGION_OPEN) {
+  if (state->regions[idx] == (uint8_t)ANL_REGION_OPEN) {
     return true;
   }
   if (report) {
-    val_fail(fnv->validator, at, UV_DIAG_E_LOAN_OUTLIVES_REGION, "V7",
+    val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_OUTLIVES_REGION, "V7",
              "region is not live at this point");
   }
   return false;
 }
 
-static bool check_region_close(uv_fn_val *fnv, const uv_val_state *state,
-                               const uv_sexpr *token, bool report,
-                               const uv_sexpr *at) {
+static bool check_region_close(anl_fn_val *fnv, const anl_val_state *state,
+                               const anl_sexpr *token, bool report,
+                               const anl_sexpr *at) {
   if (!is_atom(token) || !is_temp_atom(token)) {
     if (report) {
-      val_fail(fnv->validator, at, UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+      val_fail(fnv->validator, at, ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                "region.close requires a region token temporary");
     }
     return false;
@@ -755,23 +755,23 @@ static bool check_region_close(uv_fn_val *fnv, const uv_val_state *state,
   const size_t temp_idx = find_temp_info(fnv, token);
   if (temp_idx == (size_t)-1 || fnv->temps[temp_idx].token_region == NULL) {
     if (report) {
-      val_fail(fnv->validator, at, UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+      val_fail(fnv->validator, at, ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                "region.close requires a region token temporary");
     }
     return false;
   }
-  const uv_sexpr *region = fnv->temps[temp_idx].token_region;
+  const anl_sexpr *region = fnv->temps[temp_idx].token_region;
   const size_t region_idx = find_region_index(fnv, region);
   if (region_idx == (size_t)-1) {
     if (report) {
-      val_fail(fnv->validator, at, UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+      val_fail(fnv->validator, at, ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                "region token does not name a dynamic region");
     }
     return false;
   }
-  if (state->regions[region_idx] != (uint8_t)UV_REGION_OPEN) {
+  if (state->regions[region_idx] != (uint8_t)ANL_REGION_OPEN) {
     if (report) {
-      val_fail(fnv->validator, at, UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+      val_fail(fnv->validator, at, ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                "region is not open on every path");
     }
     return false;
@@ -780,7 +780,7 @@ static bool check_region_close(uv_fn_val *fnv, const uv_val_state *state,
     if (loan_is_live(state->loans[i]) &&
         loan_region_matches(fnv, i, region)) {
       if (report) {
-        val_fail(fnv->validator, at, UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+        val_fail(fnv->validator, at, ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                  "cannot close region while a loan is still active");
       }
       return false;
@@ -789,8 +789,8 @@ static bool check_region_close(uv_fn_val *fnv, const uv_val_state *state,
   return true;
 }
 
-static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
-                            const uv_sexpr *expr, bool report) {
+static bool check_temp_uses(anl_fn_val *fnv, const anl_val_state *state,
+                            const anl_sexpr *expr, bool report) {
   if (is_atom(expr)) {
     if (!is_temp_atom(expr)) {
       return true;
@@ -799,11 +799,11 @@ static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
     if (idx == (size_t)-1) {
       return true;
     }
-    const uv_temp_info *info = &fnv->temps[idx];
+    const anl_temp_info *info = &fnv->temps[idx];
     if (info->origin_loan != (size_t)-1 &&
-        state->loans[info->origin_loan] != (uint8_t)UV_LOAN_ACTIVE) {
+        state->loans[info->origin_loan] != (uint8_t)ANL_LOAN_ACTIVE) {
       if (report) {
-        val_fail(fnv->validator, expr, UV_DIAG_E_LOAN_AFTER_END, "V6",
+        val_fail(fnv->validator, expr, ANL_DIAG_E_LOAN_AFTER_END, "V6",
                  "reference used after its loan ended or on a non-active path");
       }
       return false;
@@ -813,7 +813,7 @@ static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
         if (fnv->loans[ci].parent_loan == info->origin_loan &&
             loan_is_live(state->loans[ci])) {
           if (report) {
-            val_fail(fnv->validator, expr, UV_DIAG_E_LOAN_CONFLICT, "V6",
+            val_fail(fnv->validator, expr, ANL_DIAG_E_LOAN_CONFLICT, "V6",
                      "parent reference used while a child loan is active");
           }
           return false;
@@ -821,20 +821,20 @@ static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
       }
     }
     if (info->type != NULL) {
-      uv_sem_kind kind = info->type->kind;
-      if (kind == UV_SEM_REF || kind == UV_SEM_REF_MUT ||
-          kind == UV_SEM_SLICE || kind == UV_SEM_SLICE_MUT ||
-          kind == UV_SEM_LIBRARY || kind == UV_SEM_EXTERN_FN) {
-        const uv_sexpr *region = info->type->region;
+      anl_sem_kind kind = info->type->kind;
+      if (kind == ANL_SEM_REF || kind == ANL_SEM_REF_MUT ||
+          kind == ANL_SEM_SLICE || kind == ANL_SEM_SLICE_MUT ||
+          kind == ANL_SEM_LIBRARY || kind == ANL_SEM_EXTERN_FN) {
+        const anl_sexpr *region = info->type->region;
         const size_t region_idx = find_region_index(fnv, region);
         if (region_idx != (size_t)-1 &&
-            state->regions[region_idx] != (uint8_t)UV_REGION_OPEN) {
+            state->regions[region_idx] != (uint8_t)ANL_REGION_OPEN) {
           if (report) {
             const bool library =
-                kind == UV_SEM_LIBRARY || kind == UV_SEM_EXTERN_FN;
+                kind == ANL_SEM_LIBRARY || kind == ANL_SEM_EXTERN_FN;
             val_fail(fnv->validator, expr,
-                     library ? UV_DIAG_E_LIBRARY_CLOSE_LIVE
-                             : UV_DIAG_E_REGION_CLOSE_LIVE,
+                     library ? ANL_DIAG_E_LIBRARY_CLOSE_LIVE
+                             : ANL_DIAG_E_REGION_CLOSE_LIVE,
                      library ? "V16" : "V9",
                      library ? "library value used after its region closed"
                              : "reference used after its region closed");
@@ -856,8 +856,8 @@ static bool check_temp_uses(uv_fn_val *fnv, const uv_val_state *state,
   return true;
 }
 
-static bool check_access_conflict(uv_fn_val *fnv, const uv_val_state *state,
-                                  const uv_sexpr *place, bool is_write,
+static bool check_access_conflict(anl_fn_val *fnv, const anl_val_state *state,
+                                  const anl_sexpr *place, bool is_write,
                                   bool report) {
   const char *key = NULL;
   size_t key_len = 0;
@@ -874,7 +874,7 @@ static bool check_access_conflict(uv_fn_val *fnv, const uv_val_state *state,
     }
     if (is_write || loan_is_mut(fnv, i)) {
       if (report) {
-        val_fail(fnv->validator, place, UV_DIAG_E_LOAN_CONFLICT, "V5",
+        val_fail(fnv->validator, place, ANL_DIAG_E_LOAN_CONFLICT, "V5",
                  "place conflicts with an active loan");
       }
       return false;
@@ -883,11 +883,11 @@ static bool check_access_conflict(uv_fn_val *fnv, const uv_val_state *state,
   return true;
 }
 
-static bool check_loan_key_conflict(uv_fn_val *fnv,
-                                    const uv_val_state *state,
+static bool check_loan_key_conflict(anl_fn_val *fnv,
+                                    const anl_val_state *state,
                                     const char *key, size_t key_len,
                                     bool is_mut, size_t skip_index,
-                                    bool report, const uv_sexpr *at) {
+                                    bool report, const anl_sexpr *at) {
   for (size_t i = 0; i < fnv->loan_count; ++i) {
     if (i == skip_index || !loan_is_live(state->loans[i])) {
       continue;
@@ -898,7 +898,7 @@ static bool check_loan_key_conflict(uv_fn_val *fnv,
     }
     if (is_mut || loan_is_mut(fnv, i)) {
       if (report) {
-        val_fail(fnv->validator, at, UV_DIAG_E_LOAN_CONFLICT, "V5",
+        val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
                  "new loan conflicts with an active loan");
       }
       return false;
@@ -907,10 +907,10 @@ static bool check_loan_key_conflict(uv_fn_val *fnv,
   return true;
 }
 
-static bool check_new_loan_conflict(uv_fn_val *fnv,
-                                    const uv_val_state *state,
-                                    const uv_sexpr *place, bool is_mut,
-                                    bool report, const uv_sexpr *at) {
+static bool check_new_loan_conflict(anl_fn_val *fnv,
+                                    const anl_val_state *state,
+                                    const anl_sexpr *place, bool is_mut,
+                                    bool report, const anl_sexpr *at) {
   const char *key = NULL;
   size_t key_len = 0;
   if (!place_key_copy(fnv, place, &key, &key_len)) {
@@ -926,7 +926,7 @@ static bool check_new_loan_conflict(uv_fn_val *fnv,
     }
     if (is_mut || loan_is_mut(fnv, i)) {
       if (report) {
-        val_fail(fnv->validator, at, UV_DIAG_E_LOAN_CONFLICT, "V5",
+        val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
                  "new loan conflicts with an active loan");
       }
       return false;
@@ -935,11 +935,11 @@ static bool check_new_loan_conflict(uv_fn_val *fnv,
   return true;
 }
 
-static bool parse_integer_literal(const uv_sexpr *atom,
-                                  const uv_sem_type *type,
+static bool parse_integer_literal(const anl_sexpr *atom,
+                                  const anl_sem_type *type,
                                   int64_t *signed_out, uint64_t *unsigned_out) {
   if (!is_atom(atom) || atom->as.atom.len == 0 || type == NULL ||
-      type->kind != UV_SEM_INT || type->bits > 64) {
+      type->kind != ANL_SEM_INT || type->bits > 64) {
     return false;
   }
   const char *text = atom->as.atom.data;
@@ -987,31 +987,31 @@ static bool parse_integer_literal(const uv_sexpr *atom,
   return true;
 }
 
-static bool cmp_op_from_atom(const uv_sexpr *atom, uv_cmp_op *out) {
+static bool cmp_op_from_atom(const anl_sexpr *atom, anl_cmp_op *out) {
   if (atom_is(atom, "eq")) {
-    *out = UV_CMP_EQ;
+    *out = ANL_CMP_EQ;
   } else if (atom_is(atom, "ne")) {
-    *out = UV_CMP_NE;
+    *out = ANL_CMP_NE;
   } else if (atom_is(atom, "lt")) {
-    *out = UV_CMP_LT;
+    *out = ANL_CMP_LT;
   } else if (atom_is(atom, "le")) {
-    *out = UV_CMP_LE;
+    *out = ANL_CMP_LE;
   } else if (atom_is(atom, "gt")) {
-    *out = UV_CMP_GT;
+    *out = ANL_CMP_GT;
   } else if (atom_is(atom, "ge")) {
-    *out = UV_CMP_GE;
+    *out = ANL_CMP_GE;
   } else {
     return false;
   }
   return true;
 }
 
-static bool prepare_proof_info(uv_fn_val *fnv) {
-  const uv_fn_ctx *fc = fnv->fc;
+static bool prepare_proof_info(anl_fn_val *fnv) {
+  const anl_fn_ctx *fc = fnv->fc;
   if (fnv->temp_count > 0) {
-    fnv->cmps = (uv_cmp_info *)val_alloc(fnv->validator, fnv->temp_count,
-                                         sizeof(uv_cmp_info),
-                                         _Alignof(uv_cmp_info));
+    fnv->cmps = (anl_cmp_info *)val_alloc(fnv->validator, fnv->temp_count,
+                                         sizeof(anl_cmp_info),
+                                         _Alignof(anl_cmp_info));
     if (fnv->cmps == NULL) {
       return false;
     }
@@ -1019,26 +1019,26 @@ static bool prepare_proof_info(uv_fn_val *fnv) {
   fnv->cmp_count = 0;
 
   for (size_t oi = 0; oi < fc->order_count; ++oi) {
-    const uv_sexpr *block = fc->blocks[fc->order[oi]].form;
+    const anl_sexpr *block = fc->blocks[fc->order[oi]].form;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const uv_sexpr *instr = block->as.list.items[j];
-      const uv_sexpr *op = instruction_op_form(instr);
+      const anl_sexpr *instr = block->as.list.items[j];
+      const anl_sexpr *op = instruction_op_form(instr);
       if (!is_list(op) || op->as.list.len == 0 ||
           !is_atom(op->as.list.items[0]) ||
           !is_form(instr, "let") || instr->as.list.len != 3 ||
           !is_temp_atom(instr->as.list.items[1])) {
         continue;
       }
-      const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
-      const uv_sexpr *head = items[0];
+      const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+      const anl_sexpr *head = items[0];
       const size_t ti = find_temp_info(fnv, instr->as.list.items[1]);
       if (ti == (size_t)-1) {
         continue;
       }
       if (atom_is(head, "const") && op->as.list.len == 3) {
-        uv_sem_type *type = fnv->temps[ti].type;
-        if (type != NULL && type->kind == UV_SEM_INT && type->bits <= 64) {
+        anl_sem_type *type = fnv->temps[ti].type;
+        if (type != NULL && type->kind == ANL_SEM_INT && type->bits <= 64) {
           int64_t sval = 0;
           uint64_t uval = 0;
           if (parse_integer_literal(items[2], type, &sval, &uval)) {
@@ -1049,12 +1049,12 @@ static bool prepare_proof_info(uv_fn_val *fnv) {
         }
       } else if (atom_is(head, "cmp") && op->as.list.len == 5 &&
                  is_atom(items[1])) {
-        uv_cmp_op cmp_op;
+        anl_cmp_op cmp_op;
         const size_t a = find_temp_info(fnv, items[3]);
         const size_t b = find_temp_info(fnv, items[4]);
         if (cmp_op_from_atom(items[1], &cmp_op) && a != (size_t)-1 &&
             b != (size_t)-1 && fnv->temps[a].type != NULL &&
-            fnv->temps[a].type->kind == UV_SEM_INT &&
+            fnv->temps[a].type->kind == ANL_SEM_INT &&
             fnv->temps[a].type->bits <= 64) {
           const size_t ci = fnv->cmp_count;
           fnv->cmps[ci].op = cmp_op;
@@ -1072,49 +1072,49 @@ static bool prepare_proof_info(uv_fn_val *fnv) {
   return true;
 }
 
-static bool region_escapes(uv_fn_val *fnv, const uv_sexpr *region) {
+static bool region_escapes(anl_fn_val *fnv, const anl_sexpr *region) {
   return atom_is(region, "frame") ||
          find_region_index(fnv, region) != (size_t)-1;
 }
 
-static bool type_escapes_rec(uv_fn_val *fnv, const uv_sem_type *type,
-                             const uv_named_type **visited, size_t depth) {
+static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
+                             const anl_named_type **visited, size_t depth) {
   if (type == NULL || depth > 16) {
     return false;
   }
   switch (type->kind) {
-    case UV_SEM_UNIT:
-    case UV_SEM_BOOL:
-    case UV_SEM_INT:
-    case UV_SEM_FLOAT:
-    case UV_SEM_STRING:
-    case UV_SEM_REGION_TOKEN:
+    case ANL_SEM_UNIT:
+    case ANL_SEM_BOOL:
+    case ANL_SEM_INT:
+    case ANL_SEM_FLOAT:
+    case ANL_SEM_STRING:
+    case ANL_SEM_REGION_TOKEN:
       return false;
-    case UV_SEM_REF:
-    case UV_SEM_REF_MUT:
-    case UV_SEM_SLICE:
-    case UV_SEM_SLICE_MUT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
       if (region_escapes(fnv, type->region)) {
         return true;
       }
       return type_escapes_rec(fnv, type->inner, visited, depth + 1);
-    case UV_SEM_OWN:
-    case UV_SEM_SHARED:
-    case UV_SEM_RESULT:
-    case UV_SEM_PTR:
-    case UV_SEM_PTR_MUT:
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
       return type_escapes_rec(fnv, type->inner, visited, depth + 1);
-    case UV_SEM_LIBRARY:
-    case UV_SEM_EXTERN_FN:
+    case ANL_SEM_LIBRARY:
+    case ANL_SEM_EXTERN_FN:
       return region_escapes(fnv, type->region);
-    case UV_SEM_FFI_AGG:
-    case UV_SEM_CALLBACK_FN:
+    case ANL_SEM_FFI_AGG:
+    case ANL_SEM_CALLBACK_FN:
       return false;
-    case UV_SEM_ARRAY:
+    case ANL_SEM_ARRAY:
       return type_escapes_rec(fnv, type->element, visited, depth + 1);
-    case UV_SEM_NAMED: {
-      const uv_named_type *named = type->named;
-      if (named == NULL || named->kind == UV_NAMED_OPAQUE) {
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
         return false;
       }
       for (size_t i = 0; i < depth && i < 16; ++i) {
@@ -1125,17 +1125,17 @@ static bool type_escapes_rec(uv_fn_val *fnv, const uv_sem_type *type,
       if (depth >= 16) {
         return false;
       }
-      const uv_named_type *next_visited[16];
+      const anl_named_type *next_visited[16];
       for (size_t i = 0; i < depth; ++i) {
         next_visited[i] = visited[i];
       }
       next_visited[depth] = named;
-      const uv_sexpr *decl = named->decl;
-      if (named->kind == UV_NAMED_STRUCT) {
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
         for (size_t i = 3; i < decl->as.list.len; ++i) {
-          const uv_sexpr *field = decl->as.list.items[i];
-          uv_sem_type *field_type = NULL;
-          if (uv_check_resolve_unscoped_type(fnv->validator->checker,
+          const anl_sexpr *field = decl->as.list.items[i];
+          anl_sem_type *field_type = NULL;
+          if (anl_check_resolve_unscoped_type(fnv->validator->checker,
                                              field->as.list.items[2],
                                              &field_type) &&
               type_escapes_rec(fnv, field_type, next_visited, depth + 1)) {
@@ -1144,11 +1144,11 @@ static bool type_escapes_rec(uv_fn_val *fnv, const uv_sem_type *type,
         }
       } else {
         for (size_t i = 3; i < decl->as.list.len; ++i) {
-          const uv_sexpr *variant = decl->as.list.items[i];
+          const anl_sexpr *variant = decl->as.list.items[i];
           for (size_t j = 2; j < variant->as.list.len; ++j) {
-            const uv_sexpr *field = variant->as.list.items[j];
-            uv_sem_type *field_type = NULL;
-            if (uv_check_resolve_unscoped_type(fnv->validator->checker,
+            const anl_sexpr *field = variant->as.list.items[j];
+            anl_sem_type *field_type = NULL;
+            if (anl_check_resolve_unscoped_type(fnv->validator->checker,
                                                field->as.list.items[2],
                                                &field_type) &&
                 type_escapes_rec(fnv, field_type, next_visited, depth + 1)) {
@@ -1163,30 +1163,30 @@ static bool type_escapes_rec(uv_fn_val *fnv, const uv_sem_type *type,
   return false;
 }
 
-static bool type_contains_escaping_region(uv_fn_val *fnv,
-                                          const uv_sem_type *type) {
-  const uv_named_type *visited[16] = {NULL};
+static bool type_contains_escaping_region(anl_fn_val *fnv,
+                                          const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
   return type_escapes_rec(fnv, type, visited, 0);
 }
 
-static bool check_return_region(uv_fn_val *fnv, const uv_sexpr *term) {
+static bool check_return_region(anl_fn_val *fnv, const anl_sexpr *term) {
   if (!is_form(term, "return") || term->as.list.len != 2) {
     return true;
   }
-  const uv_sexpr *value = term->as.list.items[1];
+  const anl_sexpr *value = term->as.list.items[1];
   const size_t idx = find_temp_info(fnv, value);
   if (idx == (size_t)-1 || fnv->temps[idx].type == NULL) {
     return true;
   }
   if (type_contains_escaping_region(fnv, fnv->temps[idx].type)) {
-    return val_fail(fnv->validator, value, UV_DIAG_E_REGION_ESCAPE, "V8",
+    return val_fail(fnv->validator, value, ANL_DIAG_E_REGION_ESCAPE, "V8",
                     "reference to frame or dynamic region escapes by return");
   }
   return true;
 }
 
-static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
-                        size_t instr_index, uv_val_state *state, bool report);
+static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
+                        size_t instr_index, anl_val_state *state, bool report);
 
 static void temp_bitset_set(uint64_t *bits, size_t index) {
   bits[index / 64] |= (uint64_t)1 << (index % 64);
@@ -1200,7 +1200,7 @@ static bool temp_bitset_test(const uint64_t *bits, size_t index) {
   return (bits[index / 64] & ((uint64_t)1 << (index % 64))) != 0;
 }
 
-static void collect_temp_tokens(uv_fn_val *fnv, const uv_sexpr *expr,
+static void collect_temp_tokens(anl_fn_val *fnv, const anl_sexpr *expr,
                                 uint64_t *bits) {
   if (is_atom(expr)) {
     if (is_temp_atom(expr)) {
@@ -1219,8 +1219,8 @@ static void collect_temp_tokens(uv_fn_val *fnv, const uv_sexpr *expr,
   }
 }
 
-static bool compute_temp_liveness(uv_fn_val *fnv) {
-  const uv_fn_ctx *fc = fnv->fc;
+static bool compute_temp_liveness(anl_fn_val *fnv) {
+  const anl_fn_ctx *fc = fnv->fc;
   if (fnv->temp_count == 0) {
     return true;
   }
@@ -1250,13 +1250,13 @@ static bool compute_temp_liveness(uv_fn_val *fnv) {
   memset(fnv->live_out, 0, total * sizeof(uint64_t));
 
   for (size_t b = 0; b < n; ++b) {
-    const uv_sexpr *block = fc->blocks[b].form;
+    const anl_sexpr *block = fc->blocks[b].form;
     const size_t len = block->as.list.len;
     uint64_t *uses = fnv->block_use + b * words;
     uint64_t *defs = fnv->block_def + b * words;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const uv_sexpr *instr = block->as.list.items[j];
-      const uv_sexpr *op = instruction_op_form(instr);
+      const anl_sexpr *instr = block->as.list.items[j];
+      const anl_sexpr *op = instruction_op_form(instr);
       collect_temp_tokens(fnv, op, uses);
       if (is_form(instr, "let") && instr->as.list.len == 3 &&
           is_temp_atom(instr->as.list.items[1])) {
@@ -1304,12 +1304,12 @@ static bool compute_temp_liveness(uv_fn_val *fnv) {
   return true;
 }
 
-static bool temp_live_after(uv_fn_val *fnv, size_t block, size_t instr_index,
+static bool temp_live_after(anl_fn_val *fnv, size_t block, size_t instr_index,
                             size_t temp_index) {
   if (fnv->temp_count == 0) {
     return false;
   }
-  const uv_fn_ctx *fc = fnv->fc;
+  const anl_fn_ctx *fc = fnv->fc;
   const size_t words = fnv->live_words;
   uint64_t *live = (uint64_t *)val_alloc(fnv->validator, words,
                                          sizeof(uint64_t),
@@ -1318,12 +1318,12 @@ static bool temp_live_after(uv_fn_val *fnv, size_t block, size_t instr_index,
     return false;
   }
   memcpy(live, fnv->live_out + block * words, words * sizeof(uint64_t));
-  const uv_sexpr *block_form = fc->blocks[block].form;
+  const anl_sexpr *block_form = fc->blocks[block].form;
   const size_t len = block_form->as.list.len;
   collect_temp_tokens(fnv, block_form->as.list.items[len - 1], live);
   for (size_t k = len - 2; k > instr_index; --k) {
-    const uv_sexpr *instr = block_form->as.list.items[k];
-    const uv_sexpr *op = instruction_op_form(instr);
+    const anl_sexpr *instr = block_form->as.list.items[k];
+    const anl_sexpr *op = instruction_op_form(instr);
     collect_temp_tokens(fnv, op, live);
     if (is_form(instr, "let") && instr->as.list.len == 3 &&
         is_temp_atom(instr->as.list.items[1])) {
@@ -1336,11 +1336,11 @@ static bool temp_live_after(uv_fn_val *fnv, size_t block, size_t instr_index,
   return temp_bitset_test(live, temp_index);
 }
 
-static bool fact_is_true(const uv_val_state *state, size_t cmp_index) {
+static bool fact_is_true(const anl_val_state *state, size_t cmp_index) {
   return temp_bitset_test(state->facts_true, cmp_index);
 }
 
-static void set_cmp_fact(uv_fn_val *fnv, uv_val_state *state,
+static void set_cmp_fact(anl_fn_val *fnv, anl_val_state *state,
                          size_t cmp_index, bool truth) {
   if (cmp_index >= fnv->cmp_count) {
     return;
@@ -1355,15 +1355,15 @@ static void set_cmp_fact(uv_fn_val *fnv, uv_val_state *state,
   }
 }
 
-static bool temp_const_info(const uv_fn_val *fnv, size_t ti,
+static bool temp_const_info(const anl_fn_val *fnv, size_t ti,
                             bool *is_signed, int64_t *sval,
                             uint64_t *uval) {
   if (ti == (size_t)-1 || ti >= fnv->temp_count ||
       !fnv->temps[ti].has_const || fnv->temps[ti].type == NULL) {
     return false;
   }
-  const uv_sem_type *type = fnv->temps[ti].type;
-  if (type->kind != UV_SEM_INT || type->bits > 64) {
+  const anl_sem_type *type = fnv->temps[ti].type;
+  if (type->kind != ANL_SEM_INT || type->bits > 64) {
     return false;
   }
   *is_signed = type->is_signed;
@@ -1372,22 +1372,22 @@ static bool temp_const_info(const uv_fn_val *fnv, size_t ti,
   return true;
 }
 
-static bool cmp_other_const(const uv_fn_val *fnv, const uv_cmp_info *ci,
+static bool cmp_other_const(const anl_fn_val *fnv, const anl_cmp_info *ci,
                             size_t ti, bool *is_signed, int64_t *sval,
                             uint64_t *uval) {
   const size_t other = ci->a == ti ? ci->b : ci->a;
   return temp_const_info(fnv, other, is_signed, sval, uval);
 }
 
-static bool prove_less(const uv_fn_val *fnv, const uv_val_state *state,
+static bool prove_less(const anl_fn_val *fnv, const anl_val_state *state,
                        size_t ti, size_t bound) {
   if (ti == (size_t)-1 || ti >= fnv->temp_count ||
       fnv->temps[ti].type == NULL ||
-      fnv->temps[ti].type->kind != UV_SEM_INT ||
+      fnv->temps[ti].type->kind != ANL_SEM_INT ||
       fnv->temps[ti].type->bits > 64) {
     return false;
   }
-  const uv_sem_type *type = fnv->temps[ti].type;
+  const anl_sem_type *type = fnv->temps[ti].type;
   if (type->is_signed) {
     if (bound > (size_t)INT64_MAX) {
       return false;
@@ -1404,10 +1404,10 @@ static bool prove_less(const uv_fn_val *fnv, const uv_val_state *state,
   }
   for (size_t i = 0; i < fnv->cmp_count; ++i) {
     if (!fact_is_true(state, i) ||
-        !uv_sem_type_equal(fnv->cmps[i].type, type)) {
+        !anl_sem_type_equal(fnv->cmps[i].type, type)) {
       continue;
     }
-    const uv_cmp_info *ci = &fnv->cmps[i];
+    const anl_cmp_info *ci = &fnv->cmps[i];
     bool other_signed = false;
     int64_t other_s = 0;
     uint64_t other_u = 0;
@@ -1416,33 +1416,33 @@ static bool prove_less(const uv_fn_val *fnv, const uv_val_state *state,
     }
     if (ci->a == ti) {
       if (type->is_signed) {
-        if (ci->op == UV_CMP_LT && other_s <= (int64_t)bound) {
+        if (ci->op == ANL_CMP_LT && other_s <= (int64_t)bound) {
           return true;
         }
-        if (ci->op == UV_CMP_LE && other_s < (int64_t)bound) {
+        if (ci->op == ANL_CMP_LE && other_s < (int64_t)bound) {
           return true;
         }
       } else {
-        if (ci->op == UV_CMP_LT && other_u <= (uint64_t)bound) {
+        if (ci->op == ANL_CMP_LT && other_u <= (uint64_t)bound) {
           return true;
         }
-        if (ci->op == UV_CMP_LE && other_u < (uint64_t)bound) {
+        if (ci->op == ANL_CMP_LE && other_u < (uint64_t)bound) {
           return true;
         }
       }
     } else if (ci->b == ti) {
       if (type->is_signed) {
-        if (ci->op == UV_CMP_GT && other_s <= (int64_t)bound) {
+        if (ci->op == ANL_CMP_GT && other_s <= (int64_t)bound) {
           return true;
         }
-        if (ci->op == UV_CMP_GE && other_s < (int64_t)bound) {
+        if (ci->op == ANL_CMP_GE && other_s < (int64_t)bound) {
           return true;
         }
       } else {
-        if (ci->op == UV_CMP_GT && other_u <= (uint64_t)bound) {
+        if (ci->op == ANL_CMP_GT && other_u <= (uint64_t)bound) {
           return true;
         }
-        if (ci->op == UV_CMP_GE && other_u < (uint64_t)bound) {
+        if (ci->op == ANL_CMP_GE && other_u < (uint64_t)bound) {
           return true;
         }
       }
@@ -1451,15 +1451,15 @@ static bool prove_less(const uv_fn_val *fnv, const uv_val_state *state,
   return false;
 }
 
-static bool prove_nonnegative(const uv_fn_val *fnv,
-                              const uv_val_state *state, size_t ti) {
+static bool prove_nonnegative(const anl_fn_val *fnv,
+                              const anl_val_state *state, size_t ti) {
   if (ti == (size_t)-1 || ti >= fnv->temp_count ||
       fnv->temps[ti].type == NULL ||
-      fnv->temps[ti].type->kind != UV_SEM_INT ||
+      fnv->temps[ti].type->kind != ANL_SEM_INT ||
       fnv->temps[ti].type->bits > 64) {
     return false;
   }
-  const uv_sem_type *type = fnv->temps[ti].type;
+  const anl_sem_type *type = fnv->temps[ti].type;
   if (!type->is_signed) {
     return true;
   }
@@ -1471,31 +1471,31 @@ static bool prove_nonnegative(const uv_fn_val *fnv,
   }
   for (size_t i = 0; i < fnv->cmp_count; ++i) {
     if (!fact_is_true(state, i) ||
-        !uv_sem_type_equal(fnv->cmps[i].type, type)) {
+        !anl_sem_type_equal(fnv->cmps[i].type, type)) {
       continue;
     }
-    const uv_cmp_info *ci = &fnv->cmps[i];
+    const anl_cmp_info *ci = &fnv->cmps[i];
     bool other_signed = false;
     int64_t other_s = 0;
     uint64_t other_u = 0;
     if (!cmp_other_const(fnv, ci, ti, &other_signed, &other_s, &other_u)) {
       continue;
     }
-    if (ci->op == UV_CMP_GE && other_s >= 0) {
+    if (ci->op == ANL_CMP_GE && other_s >= 0) {
       return true;
     }
-    if (ci->op == UV_CMP_GT && other_s >= -1) {
+    if (ci->op == ANL_CMP_GT && other_s >= -1) {
       return true;
     }
   }
   return false;
 }
 
-static bool prove_nonzero_facts(const uv_fn_val *fnv,
-                                const uv_val_state *state, size_t ti) {
+static bool prove_nonzero_facts(const anl_fn_val *fnv,
+                                const anl_val_state *state, size_t ti) {
   if (ti == (size_t)-1 || ti >= fnv->temp_count ||
       fnv->temps[ti].type == NULL ||
-      fnv->temps[ti].type->kind != UV_SEM_INT) {
+      fnv->temps[ti].type->kind != ANL_SEM_INT) {
     return false;
   }
   if (fnv->temps[ti].has_const) {
@@ -1503,13 +1503,13 @@ static bool prove_nonzero_facts(const uv_fn_val *fnv,
                ? fnv->temps[ti].const_sval != 0
                : fnv->temps[ti].const_uval != 0;
   }
-  const uv_sem_type *type = fnv->temps[ti].type;
+  const anl_sem_type *type = fnv->temps[ti].type;
   for (size_t i = 0; i < fnv->cmp_count; ++i) {
     if (!fact_is_true(state, i) ||
-        !uv_sem_type_equal(fnv->cmps[i].type, type)) {
+        !anl_sem_type_equal(fnv->cmps[i].type, type)) {
       continue;
     }
-    const uv_cmp_info *ci = &fnv->cmps[i];
+    const anl_cmp_info *ci = &fnv->cmps[i];
     bool other_signed = false;
     int64_t other_s = 0;
     uint64_t other_u = 0;
@@ -1518,32 +1518,32 @@ static bool prove_nonzero_facts(const uv_fn_val *fnv,
     }
     const bool other_is_zero = type->is_signed ? other_s == 0 : other_u == 0;
     if (other_is_zero &&
-        (ci->op == UV_CMP_NE || ci->op == UV_CMP_LT || ci->op == UV_CMP_GT)) {
+        (ci->op == ANL_CMP_NE || ci->op == ANL_CMP_LT || ci->op == ANL_CMP_GT)) {
       return true;
     }
   }
   return false;
 }
 
-static bool prove_not_signed_value(const uv_fn_val *fnv,
-                                   const uv_val_state *state, size_t ti,
+static bool prove_not_signed_value(const anl_fn_val *fnv,
+                                   const anl_val_state *state, size_t ti,
                                    int64_t value) {
   if (ti == (size_t)-1 || ti >= fnv->temp_count ||
       fnv->temps[ti].type == NULL ||
-      fnv->temps[ti].type->kind != UV_SEM_INT ||
+      fnv->temps[ti].type->kind != ANL_SEM_INT ||
       !fnv->temps[ti].type->is_signed) {
     return false;
   }
-  const uv_sem_type *type = fnv->temps[ti].type;
+  const anl_sem_type *type = fnv->temps[ti].type;
   if (fnv->temps[ti].has_const) {
     return fnv->temps[ti].const_sval != value;
   }
   for (size_t i = 0; i < fnv->cmp_count; ++i) {
     if (!fact_is_true(state, i) ||
-        !uv_sem_type_equal(fnv->cmps[i].type, type)) {
+        !anl_sem_type_equal(fnv->cmps[i].type, type)) {
       continue;
     }
-    const uv_cmp_info *ci = &fnv->cmps[i];
+    const anl_cmp_info *ci = &fnv->cmps[i];
     bool other_signed = false;
     int64_t other_s = 0;
     uint64_t other_u = 0;
@@ -1551,13 +1551,13 @@ static bool prove_not_signed_value(const uv_fn_val *fnv,
       continue;
     }
     if (other_s == value &&
-        (ci->op == UV_CMP_NE || ci->op == UV_CMP_LT || ci->op == UV_CMP_GT)) {
+        (ci->op == ANL_CMP_NE || ci->op == ANL_CMP_LT || ci->op == ANL_CMP_GT)) {
       return true;
     }
-    if (value < 0 && ci->a == ti && ci->op == UV_CMP_GE && other_s >= 0) {
+    if (value < 0 && ci->a == ti && ci->op == ANL_CMP_GE && other_s >= 0) {
       return true;
     }
-    if (value < 0 && ci->b == ti && ci->op == UV_CMP_LE && other_s >= 0) {
+    if (value < 0 && ci->b == ti && ci->op == ANL_CMP_LE && other_s >= 0) {
       return true;
     }
   }
@@ -1571,33 +1571,33 @@ static int64_t signed_min_for_bits(unsigned bits) {
   return -((int64_t)1 << (bits - 1u));
 }
 
-typedef struct uv_int_range {
+typedef struct anl_int_range {
   bool is_signed;
   int64_t slo;
   int64_t shi;
   uint64_t ulo;
   uint64_t uhi;
-} uv_int_range;
+} anl_int_range;
 
-static uv_cmp_op flip_cmp_op(uv_cmp_op op) {
+static anl_cmp_op flip_cmp_op(anl_cmp_op op) {
   switch (op) {
-    case UV_CMP_LT:
-      return UV_CMP_GT;
-    case UV_CMP_LE:
-      return UV_CMP_GE;
-    case UV_CMP_GT:
-      return UV_CMP_LT;
-    case UV_CMP_GE:
-      return UV_CMP_LE;
+    case ANL_CMP_LT:
+      return ANL_CMP_GT;
+    case ANL_CMP_LE:
+      return ANL_CMP_GE;
+    case ANL_CMP_GT:
+      return ANL_CMP_LT;
+    case ANL_CMP_GE:
+      return ANL_CMP_LE;
     default:
       return op;
   }
 }
 
-static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
-                           const uv_sem_type *type, size_t ti,
-                           uv_int_range *out) {
-  if (type == NULL || type->kind != UV_SEM_INT || type->bits > 32) {
+static bool range_for_temp(const anl_fn_val *fnv, const anl_val_state *state,
+                           const anl_sem_type *type, size_t ti,
+                           anl_int_range *out) {
+  if (type == NULL || type->kind != ANL_SEM_INT || type->bits > 32) {
     return false;
   }
   out->is_signed = type->is_signed;
@@ -1626,23 +1626,23 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
   }
   for (size_t i = 0; i < fnv->cmp_count; ++i) {
     if (!fact_is_true(state, i) ||
-        !uv_sem_type_equal(fnv->cmps[i].type, type)) {
+        !anl_sem_type_equal(fnv->cmps[i].type, type)) {
       continue;
     }
-    const uv_cmp_info *ci = &fnv->cmps[i];
+    const anl_cmp_info *ci = &fnv->cmps[i];
     bool other_signed = false;
     int64_t other_s = 0;
     uint64_t other_u = 0;
     if (!cmp_other_const(fnv, ci, ti, &other_signed, &other_s, &other_u)) {
       continue;
     }
-    uv_cmp_op op = ci->op;
+    anl_cmp_op op = ci->op;
     if (ci->b == ti) {
       op = flip_cmp_op(op);
     }
     if (type->is_signed) {
       switch (op) {
-        case UV_CMP_EQ:
+        case ANL_CMP_EQ:
           if (other_s > out->slo) {
             out->slo = other_s;
           }
@@ -1650,7 +1650,7 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->shi = other_s;
           }
           break;
-        case UV_CMP_LT:
+        case ANL_CMP_LT:
           if (other_s == INT64_MIN) {
             return false;
           }
@@ -1658,12 +1658,12 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->shi = other_s - 1;
           }
           break;
-        case UV_CMP_LE:
+        case ANL_CMP_LE:
           if (other_s < out->shi) {
             out->shi = other_s;
           }
           break;
-        case UV_CMP_GT:
+        case ANL_CMP_GT:
           if (other_s == INT64_MAX) {
             return false;
           }
@@ -1671,7 +1671,7 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->slo = other_s + 1;
           }
           break;
-        case UV_CMP_GE:
+        case ANL_CMP_GE:
           if (other_s > out->slo) {
             out->slo = other_s;
           }
@@ -1681,7 +1681,7 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
       }
     } else {
       switch (op) {
-        case UV_CMP_EQ:
+        case ANL_CMP_EQ:
           if (other_u > out->ulo) {
             out->ulo = other_u;
           }
@@ -1689,7 +1689,7 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->uhi = other_u;
           }
           break;
-        case UV_CMP_LT:
+        case ANL_CMP_LT:
           if (other_u == 0) {
             return false;
           }
@@ -1697,12 +1697,12 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->uhi = other_u - 1;
           }
           break;
-        case UV_CMP_LE:
+        case ANL_CMP_LE:
           if (other_u < out->uhi) {
             out->uhi = other_u;
           }
           break;
-        case UV_CMP_GT:
+        case ANL_CMP_GT:
           if (other_u == UINT64_MAX) {
             return false;
           }
@@ -1710,7 +1710,7 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
             out->ulo = other_u + 1;
           }
           break;
-        case UV_CMP_GE:
+        case ANL_CMP_GE:
           if (other_u > out->ulo) {
             out->ulo = other_u;
           }
@@ -1726,12 +1726,12 @@ static bool range_for_temp(const uv_fn_val *fnv, const uv_val_state *state,
   return true;
 }
 
-static bool prove_range_arith(const uv_fn_val *fnv,
-                              const uv_val_state *state,
-                              const uv_sem_type *type, const uv_sexpr *op,
+static bool prove_range_arith(const anl_fn_val *fnv,
+                              const anl_val_state *state,
+                              const anl_sem_type *type, const anl_sexpr *op,
                               size_t a_ti, size_t b_ti) {
-  uv_int_range a;
-  uv_int_range b;
+  anl_int_range a;
+  anl_int_range b;
   if (!range_for_temp(fnv, state, type, a_ti, &a) ||
       !range_for_temp(fnv, state, type, b_ti, &b)) {
     return false;
@@ -1814,8 +1814,8 @@ static bool prove_range_arith(const uv_fn_val *fnv,
   return false;
 }
 
-static bool prove_div_proven(const uv_fn_val *fnv, const uv_val_state *state,
-                             const uv_sem_type *type, size_t a_ti,
+static bool prove_div_proven(const anl_fn_val *fnv, const anl_val_state *state,
+                             const anl_sem_type *type, size_t a_ti,
                              size_t b_ti) {
   if (!prove_nonzero_facts(fnv, state, b_ti)) {
     return false;
@@ -1828,11 +1828,11 @@ static bool prove_div_proven(const uv_fn_val *fnv, const uv_val_state *state,
          prove_not_signed_value(fnv, state, a_ti, min);
 }
 
-static bool prove_arith_op(uv_fn_val *fnv, const uv_val_state *state,
-                           const uv_sexpr *op, const uv_sem_type *type,
+static bool prove_arith_op(anl_fn_val *fnv, const anl_val_state *state,
+                           const anl_sexpr *op, const anl_sem_type *type,
                            size_t a_ti, size_t b_ti) {
-  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
-  const uv_sexpr *op_atom = items[2];
+  const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+  const anl_sexpr *op_atom = items[2];
   if (atom_is(op_atom, "add") || atom_is(op_atom, "sub") ||
       atom_is(op_atom, "mul")) {
     return prove_range_arith(fnv, state, type, op_atom, a_ti, b_ti);
@@ -1843,9 +1843,9 @@ static bool prove_arith_op(uv_fn_val *fnv, const uv_val_state *state,
   return false;
 }
 
-static bool prove_shift(uv_fn_val *fnv, const uv_val_state *state,
-                        const uv_sem_type *type, size_t shift_ti) {
-  if (type == NULL || type->kind != UV_SEM_INT || type->bits == 0) {
+static bool prove_shift(anl_fn_val *fnv, const anl_val_state *state,
+                        const anl_sem_type *type, size_t shift_ti) {
+  if (type == NULL || type->kind != ANL_SEM_INT || type->bits == 0) {
     return false;
   }
   if (type->is_signed && !prove_nonnegative(fnv, state, shift_ti)) {
@@ -1854,16 +1854,16 @@ static bool prove_shift(uv_fn_val *fnv, const uv_val_state *state,
   return prove_less(fnv, state, shift_ti, type->bits);
 }
 
-static bool prove_index_place(uv_fn_val *fnv, const uv_val_state *state,
-                              const uv_sexpr *place, size_t index_ti) {
-  uv_sem_type *place_type = NULL;
-  if (!uv_check_resolve_place(fnv->fc, place, &place_type) ||
-      place_type == NULL || place_type->kind != UV_SEM_ARRAY) {
+static bool prove_index_place(anl_fn_val *fnv, const anl_val_state *state,
+                              const anl_sexpr *place, size_t index_ti) {
+  anl_sem_type *place_type = NULL;
+  if (!anl_check_resolve_place(fnv->fc, place, &place_type) ||
+      place_type == NULL || place_type->kind != ANL_SEM_ARRAY) {
     return false;
   }
   const size_t length = place_type->length;
-  const uv_sem_type *index_type = fnv->temps[index_ti].type;
-  if (index_type == NULL || index_type->kind != UV_SEM_INT ||
+  const anl_sem_type *index_type = fnv->temps[index_ti].type;
+  if (index_type == NULL || index_type->kind != ANL_SEM_INT ||
       index_type->bits > 64) {
     return false;
   }
@@ -1874,14 +1874,14 @@ static bool prove_index_place(uv_fn_val *fnv, const uv_val_state *state,
   return prove_less(fnv, state, index_ti, length);
 }
 
-static bool edge_bool_fact(uv_fn_val *fnv, size_t from, size_t to,
+static bool edge_bool_fact(anl_fn_val *fnv, size_t from, size_t to,
                            size_t *cmp_index, bool *truth) {
-  const uv_sexpr *block = fnv->fc->blocks[from].form;
-  const uv_sexpr *term = block->as.list.items[block->as.list.len - 1];
+  const anl_sexpr *block = fnv->fc->blocks[from].form;
+  const anl_sexpr *term = block->as.list.items[block->as.list.len - 1];
   if (!is_form(term, "switch") || term->as.list.len < 3) {
     return false;
   }
-  const uv_sexpr *scrutinee = term->as.list.items[1];
+  const anl_sexpr *scrutinee = term->as.list.items[1];
   if (!is_temp_atom(scrutinee)) {
     return false;
   }
@@ -1891,14 +1891,14 @@ static bool edge_bool_fact(uv_fn_val *fnv, size_t from, size_t to,
   }
   bool seen_true = false;
   bool seen_false = false;
-  const uv_sexpr *target_label = fnv->fc->blocks[to].label;
+  const anl_sexpr *target_label = fnv->fc->blocks[to].label;
   for (size_t i = 2; i < term->as.list.len; ++i) {
-    const uv_sexpr *branch = term->as.list.items[i];
+    const anl_sexpr *branch = term->as.list.items[i];
     if (!is_list(branch) || branch->as.list.len == 0 ||
         !is_atom(branch->as.list.items[0])) {
       continue;
     }
-    const uv_sexpr **b = (const uv_sexpr **)branch->as.list.items;
+    const anl_sexpr **b = (const anl_sexpr **)branch->as.list.items;
     if (atom_is(b[0], "case") && branch->as.list.len == 3 &&
         atoms_equal(b[2], target_label)) {
       if (atom_is(b[1], "true")) {
@@ -1916,22 +1916,22 @@ static bool edge_bool_fact(uv_fn_val *fnv, size_t from, size_t to,
   return true;
 }
 
-static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
-                        size_t instr_index, uv_val_state *state, bool report) {
-  const uv_sexpr *op = instruction_op_form(form);
+static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
+                        size_t instr_index, anl_val_state *state, bool report) {
+  const anl_sexpr *op = instruction_op_form(form);
   if (!is_list(op) || op->as.list.len == 0 ||
       !is_atom(op->as.list.items[0])) {
     return true;
   }
-  const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+  const anl_sexpr *head = items[0];
   const size_t len = op->as.list.len;
 
   if (is_form(form, "let") && form->as.list.len == 3 &&
       is_temp_atom(form->as.list.items[1])) {
     const size_t ti = find_temp_info(fnv, form->as.list.items[1]);
     if (ti != (size_t)-1 && type_is_owned_temp(fnv->temps[ti].type)) {
-      state->temps[ti] = (uint8_t)UV_TEMP_LIVE;
+      state->temps[ti] = (uint8_t)ANL_TEMP_LIVE;
     }
   }
 
@@ -1939,14 +1939,14 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       len == 6 && atom_is(items[1], "proven")) {
     const size_t a_ti = find_temp_info(fnv, items[4]);
     const size_t b_ti = find_temp_info(fnv, items[5]);
-    const uv_sem_type *type =
+    const anl_sem_type *type =
         a_ti != (size_t)-1 ? fnv->temps[a_ti].type : NULL;
     const bool proven =
         atom_is(head, "shift")
             ? prove_shift(fnv, state, type, b_ti)
             : prove_arith_op(fnv, state, op, type, a_ti, b_ti);
     if (!proven) {
-      val_fail(fnv->validator, op, UV_DIAG_E_ARITH_PROOF_MISSING, "V13",
+      val_fail(fnv->validator, op, ANL_DIAG_E_ARITH_PROOF_MISSING, "V13",
                "arithmetic proof obligation not discharged");
       return false;
     }
@@ -1954,16 +1954,16 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
   if (report && atom_is(head, "unary") && len == 5 &&
       atom_is(items[1], "neg") && atom_is(items[2], "proven")) {
     const size_t a_ti = find_temp_info(fnv, items[4]);
-    const uv_sem_type *type =
+    const anl_sem_type *type =
         a_ti != (size_t)-1 ? fnv->temps[a_ti].type : NULL;
     bool proven = false;
-    if (type != NULL && type->kind == UV_SEM_INT && type->is_signed) {
+    if (type != NULL && type->kind == ANL_SEM_INT && type->is_signed) {
       proven =
           prove_not_signed_value(fnv, state, a_ti,
                                  signed_min_for_bits(type->bits));
     }
     if (!proven) {
-      val_fail(fnv->validator, op, UV_DIAG_E_ARITH_PROOF_MISSING, "V13",
+      val_fail(fnv->validator, op, ANL_DIAG_E_ARITH_PROOF_MISSING, "V13",
                "negation proof obligation not discharged");
       return false;
     }
@@ -2005,7 +2005,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     const size_t index = place_key_index(fnv, items[1]);
     if (index == (size_t)-1) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_UNSUPPORTED, "V1",
+        val_fail(fnv->validator, items[1], ANL_DIAG_UNSUPPORTED, "V1",
                  "move through a reference is not validated yet");
       }
       return false;
@@ -2016,7 +2016,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       }
       return false;
     }
-    place_set_subtree(fnv, state, index, UV_PLACE_MOVED);
+    place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
     return true;
   }
 
@@ -2034,22 +2034,22 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
         return consume_temp_operand(fnv, state, items[2], report);
       }
       if (report) {
-        val_fail(fnv->validator, op, UV_DIAG_UNSUPPORTED, "V3",
+        val_fail(fnv->validator, op, ANL_DIAG_UNSUPPORTED, "V3",
                  "store through an unsupported place is not validated");
       }
       return false;
     }
     if (!place_can_store(fnv, state, index)) {
       if (report) {
-        const uv_place_state current = place_effective(fnv, state, index);
-        if (current == UV_PLACE_INIT) {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_STORE_INITIALIZED, "V3",
+        const anl_place_state current = place_effective(fnv, state, index);
+        if (current == ANL_PLACE_INIT) {
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_STORE_INITIALIZED, "V3",
                    "store overwrites an initialized local");
-        } else if (current == UV_PLACE_CONFLICT) {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_INIT_READ, "V3",
+        } else if (current == ANL_PLACE_CONFLICT) {
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_INIT_READ, "V3",
                    "store target is initialized on only some paths");
         } else {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_STORE_INITIALIZED, "V3",
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_STORE_INITIALIZED, "V3",
                    "store overwrites an initialized subplace");
         }
       }
@@ -2058,7 +2058,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     if (!consume_temp_operand(fnv, state, items[2], report)) {
       return false;
     }
-    place_set_subtree(fnv, state, index, UV_PLACE_INIT);
+    place_set_subtree(fnv, state, index, ANL_PLACE_INIT);
     return true;
   }
 
@@ -2066,11 +2066,11 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     if (len != 2) {
       return true;
     }
-    const uv_sexpr *operand = items[1];
+    const anl_sexpr *operand = items[1];
     if (is_atom(operand) && operand->as.atom.len >= 2 &&
         operand->as.atom.data[0] == '%') {
-      uv_sem_type *type = NULL;
-      if (!uv_check_lookup_temp(fnv->fc, operand, &type)) {
+      anl_sem_type *type = NULL;
+      if (!anl_check_lookup_temp(fnv->fc, operand, &type)) {
         if (report) {
           fnv->validator->failed = true;
         }
@@ -2087,7 +2087,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     const size_t index = place_key_index(fnv, operand);
     if (index == (size_t)-1) {
       if (report) {
-        val_fail(fnv->validator, operand, UV_DIAG_UNSUPPORTED, "V4",
+        val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "V4",
                  "drop through a reference is not validated yet");
       }
       return false;
@@ -2096,16 +2096,16 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       /* Dropping a partially moved aggregate is allowed when the remaining
          state is definite (no conflicting initialization paths); it consumes
          the aggregate and drops its remaining fields. */
-      const uv_place_state eff = place_effective(fnv, state, index);
-      bool conflict = (eff == UV_PLACE_CONFLICT);
+      const anl_place_state eff = place_effective(fnv, state, index);
+      bool conflict = (eff == ANL_PLACE_CONFLICT);
       for (size_t j = 0; !conflict && j < fnv->place_count; ++j) {
         if (j != index &&
             key_is_prefix(fnv->places[index].key, fnv->places[index].len,
                           fnv->places[j].key, fnv->places[j].len) &&
-            place_effective(fnv, state, j) == UV_PLACE_CONFLICT)
+            place_effective(fnv, state, j) == ANL_PLACE_CONFLICT)
           conflict = true;
       }
-      if (eff != UV_PLACE_INIT || conflict) {
+      if (eff != ANL_PLACE_INIT || conflict) {
         if (report) {
           (void)require_place_initialized(fnv, operand, state, index);
         }
@@ -2113,13 +2113,13 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       }
     }
     if (report) {
-      uv_sem_type *type = NULL;
-      if (!uv_check_resolve_place(fnv->fc, operand, &type) ||
+      anl_sem_type *type = NULL;
+      if (!anl_check_resolve_place(fnv->fc, operand, &type) ||
           !drop_type_ok(fnv, operand, type)) {
         return false;
       }
     }
-    place_set_subtree(fnv, state, index, UV_PLACE_MOVED);
+    place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
     return true;
   }
 
@@ -2143,7 +2143,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     }
     const size_t loan_idx = find_loan_index(fnv, items[1]);
     if (loan_idx != (size_t)-1) {
-      state->loans[loan_idx] = (uint8_t)UV_LOAN_ACTIVE;
+      state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
     }
     return true;
   }
@@ -2165,7 +2165,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       return false;
     }
     if (loan_idx != (size_t)-1) {
-      state->loans[loan_idx] = (uint8_t)UV_LOAN_ACTIVE;
+      state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
     }
     return true;
   }
@@ -2177,14 +2177,14 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     const size_t idx = find_loan_index(fnv, items[1]);
     if (idx == (size_t)-1) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_UNKNOWN_NAME, "NAME",
+        val_fail(fnv->validator, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
                  "unknown loan id");
       }
       return false;
     }
-    if (state->loans[idx] != (uint8_t)UV_LOAN_ACTIVE) {
+    if (state->loans[idx] != (uint8_t)ANL_LOAN_ACTIVE) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_E_LOAN_AFTER_END, "V6",
+        val_fail(fnv->validator, items[1], ANL_DIAG_E_LOAN_AFTER_END, "V6",
                  "loan is not active on every path");
       }
       return false;
@@ -2194,7 +2194,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
         if (ci != idx && fnv->loans[ci].parent_loan == idx &&
             loan_is_live(state->loans[ci])) {
           return val_fail(fnv->validator, items[1],
-                          UV_DIAG_E_LOAN_END_LIVE_REF, "V6",
+                          ANL_DIAG_E_LOAN_END_LIVE_REF, "V6",
                           "loan ends while a child loan is still active");
         }
       }
@@ -2202,12 +2202,12 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
         if (fnv->temps[i].origin_loan == idx &&
             temp_live_after(fnv, fnv->fc->current_block, instr_index, i)) {
           return val_fail(fnv->validator, items[1],
-                          UV_DIAG_E_LOAN_END_LIVE_REF, "V6",
+                          ANL_DIAG_E_LOAN_END_LIVE_REF, "V6",
                           "loan ends while a derived reference is still live");
         }
       }
     }
-    state->loans[idx] = (uint8_t)UV_LOAN_INACTIVE;
+    state->loans[idx] = (uint8_t)ANL_LOAN_INACTIVE;
     return true;
   }
 
@@ -2220,19 +2220,19 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       const size_t idx = find_region_index(fnv, items[1]);
       if (idx == (size_t)-1) {
         if (report) {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                    "unknown dynamic region");
         }
         return false;
       }
-      if (state->regions[idx] != (uint8_t)UV_REGION_NOT_OPEN) {
+      if (state->regions[idx] != (uint8_t)ANL_REGION_NOT_OPEN) {
         if (report) {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                    "region is opened more than once or on conflicting paths");
         }
         return false;
       }
-      state->regions[idx] = (uint8_t)UV_REGION_OPEN;
+      state->regions[idx] = (uint8_t)ANL_REGION_OPEN;
       return true;
     }
     if (atom_is(head, "region.alloc")) {
@@ -2253,26 +2253,26 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       }
       const size_t temp_idx = find_temp_info(fnv, items[1]);
       if (temp_idx != (size_t)-1) {
-        const uv_sexpr *region = fnv->temps[temp_idx].token_region;
+        const anl_sexpr *region = fnv->temps[temp_idx].token_region;
         const size_t region_idx = find_region_index(fnv, region);
         if (report && region_idx != (size_t)-1) {
           for (size_t i = 0; i < fnv->temp_count; ++i) {
-            const uv_sem_type *type = fnv->temps[i].type;
+            const anl_sem_type *type = fnv->temps[i].type;
             if (type != NULL &&
-                (type->kind == UV_SEM_REF || type->kind == UV_SEM_REF_MUT ||
-                 type->kind == UV_SEM_SLICE ||
-                 type->kind == UV_SEM_SLICE_MUT) &&
+                (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT ||
+                 type->kind == ANL_SEM_SLICE ||
+                 type->kind == ANL_SEM_SLICE_MUT) &&
                 type->region != NULL &&
                 atoms_equal(type->region, region) &&
                 temp_live_after(fnv, fnv->fc->current_block, instr_index, i)) {
               return val_fail(fnv->validator, items[1],
-                              UV_DIAG_E_REGION_CLOSE_LIVE, "V9",
+                              ANL_DIAG_E_REGION_CLOSE_LIVE, "V9",
                               "region closes while a reference is still live");
             }
           }
         }
         if (region_idx != (size_t)-1) {
-          state->regions[region_idx] = (uint8_t)UV_REGION_CLOSED;
+          state->regions[region_idx] = (uint8_t)ANL_REGION_CLOSED;
         }
       }
       return true;
@@ -2294,7 +2294,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       const size_t index_ti = find_temp_info(fnv, items[4]);
       if (index_ti == (size_t)-1 ||
           !prove_index_place(fnv, state, items[3], index_ti)) {
-        val_fail(fnv->validator, op, UV_DIAG_E_BOUNDS_PROOF_MISSING, "V13",
+        val_fail(fnv->validator, op, ANL_DIAG_E_BOUNDS_PROOF_MISSING, "V13",
                  "bounds proof obligation not discharged");
         return false;
       }
@@ -2306,7 +2306,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     }
     const size_t loan_idx = find_loan_index(fnv, items[2]);
     if (loan_idx != (size_t)-1) {
-      state->loans[loan_idx] = (uint8_t)UV_LOAN_ACTIVE;
+      state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
     }
     return true;
   }
@@ -2331,7 +2331,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     }
     const size_t loan_idx = find_loan_index(fnv, items[2]);
     if (loan_idx != (size_t)-1) {
-      state->loans[loan_idx] = (uint8_t)UV_LOAN_ACTIVE;
+      state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
     }
     return true;
   }
@@ -2343,19 +2343,19 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     const size_t region_idx = find_region_index(fnv, items[1]);
     if (region_idx == (size_t)-1) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
+        val_fail(fnv->validator, items[1], ANL_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
                  "unknown dynamic library region");
       }
       return false;
     }
-    if (state->regions[region_idx] != (uint8_t)UV_REGION_NOT_OPEN) {
+    if (state->regions[region_idx] != (uint8_t)ANL_REGION_NOT_OPEN) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
+        val_fail(fnv->validator, items[1], ANL_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
                  "library region is already opened or closed");
       }
       return false;
     }
-    state->regions[region_idx] = (uint8_t)UV_REGION_OPEN;
+    state->regions[region_idx] = (uint8_t)ANL_REGION_OPEN;
     return true;
   }
 
@@ -2373,19 +2373,19 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     const size_t handle_idx = find_temp_info(fnv, items[1]);
     if (handle_idx == (size_t)-1 ||
         fnv->temps[handle_idx].type == NULL ||
-        fnv->temps[handle_idx].type->kind != UV_SEM_LIBRARY) {
+        fnv->temps[handle_idx].type->kind != ANL_SEM_LIBRARY) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
+        val_fail(fnv->validator, items[1], ANL_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
                  "lib.close requires a library handle");
       }
       return false;
     }
-    const uv_sexpr *region = fnv->temps[handle_idx].type->region;
+    const anl_sexpr *region = fnv->temps[handle_idx].type->region;
     const size_t region_idx = find_region_index(fnv, region);
     if (region_idx == (size_t)-1 ||
-        state->regions[region_idx] != (uint8_t)UV_REGION_OPEN) {
+        state->regions[region_idx] != (uint8_t)ANL_REGION_OPEN) {
       if (report) {
-        val_fail(fnv->validator, items[1], UV_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
+        val_fail(fnv->validator, items[1], ANL_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
                  "library region is not open at lib.close");
       }
       return false;
@@ -2394,7 +2394,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
       if (loan_is_live(state->loans[li]) &&
           loan_region_matches(fnv, li, region)) {
         if (report) {
-          val_fail(fnv->validator, items[1], UV_DIAG_E_REGION_CLOSE_LIVE, "V16",
+          val_fail(fnv->validator, items[1], ANL_DIAG_E_REGION_CLOSE_LIVE, "V16",
                    "cannot close library while a loan in its region is active");
         }
         return false;
@@ -2402,12 +2402,12 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     }
     if (report) {
       for (size_t ti = 0; ti < fnv->temp_count; ++ti) {
-        const uv_sem_type *type = fnv->temps[ti].type;
-        if (type != NULL && type->kind == UV_SEM_EXTERN_FN &&
+        const anl_sem_type *type = fnv->temps[ti].type;
+        if (type != NULL && type->kind == ANL_SEM_EXTERN_FN &&
             type->region != NULL && atoms_equal(type->region, region) &&
             temp_live_after(fnv, fnv->fc->current_block, instr_index, ti)) {
           return val_fail(fnv->validator, items[1],
-                          UV_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
+                          ANL_DIAG_E_LIBRARY_CLOSE_LIVE, "V16",
                           "library closes while a function pointer is still live");
         }
       }
@@ -2415,7 +2415,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
     if (!consume_temp_operand(fnv, state, items[1], report)) {
       return false;
     }
-    state->regions[region_idx] = (uint8_t)UV_REGION_CLOSED;
+    state->regions[region_idx] = (uint8_t)ANL_REGION_CLOSED;
     return true;
   }
 
@@ -2438,7 +2438,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
   if (atom_is(head, "make.struct") || atom_is(head, "make.enum")) {
     const size_t start = atom_is(head, "make.struct") ? 2u : 3u;
     for (size_t i = start; i < len; ++i) {
-      const uv_sexpr *field = items[i];
+      const anl_sexpr *field = items[i];
       if (is_list(field) && field->as.list.len == 3 &&
           !consume_temp_operand(fnv, state, field->as.list.items[2],
                                 report)) {
@@ -2829,7 +2829,7 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
   }
   if (atom_is(head, "ffi.make")) {
     for (size_t i = 3; i < len; ++i) {
-      const uv_sexpr *field = items[i];
+      const anl_sexpr *field = items[i];
       if (is_list(field) && field->as.list.len == 3 &&
           !consume_temp_operand(fnv, state, field->as.list.items[2],
                                 report)) {
@@ -2842,9 +2842,9 @@ static bool transfer_op(uv_fn_val *fnv, const uv_sexpr *form,
   return true;
 }
 
-static bool transfer_block(uv_fn_val *fnv, size_t block_index,
-                           uv_val_state *state, bool report) {
-  const uv_sexpr *block = fnv->fc->blocks[block_index].form;
+static bool transfer_block(anl_fn_val *fnv, size_t block_index,
+                           anl_val_state *state, bool report) {
+  const anl_sexpr *block = fnv->fc->blocks[block_index].form;
   const size_t len = block->as.list.len;
   for (size_t j = 2; j + 1 < len; ++j) {
     if (!transfer_op(fnv, block->as.list.items[j], j, state, report)) {
@@ -2854,17 +2854,17 @@ static bool transfer_block(uv_fn_val *fnv, size_t block_index,
   return true;
 }
 
-static uv_val_state *state_alloc(uv_fn_val *fnv) {
-  uv_val_state *state = (uv_val_state *)val_alloc(
-      fnv->validator, 1, sizeof(uv_val_state), _Alignof(uv_val_state));
+static anl_val_state *state_alloc(anl_fn_val *fnv) {
+  anl_val_state *state = (anl_val_state *)val_alloc(
+      fnv->validator, 1, sizeof(anl_val_state), _Alignof(anl_val_state));
   if (state == NULL) {
     return NULL;
   }
   memset(state, 0, sizeof(*state));
   if (fnv->place_count > 0) {
-    state->places = (uv_place_state *)val_alloc(
-        fnv->validator, fnv->place_count, sizeof(uv_place_state),
-        _Alignof(uv_place_state));
+    state->places = (anl_place_state *)val_alloc(
+        fnv->validator, fnv->place_count, sizeof(anl_place_state),
+        _Alignof(anl_place_state));
   }
   if (fnv->loan_count > 0) {
     state->loans = (uint8_t *)val_alloc(fnv->validator, fnv->loan_count, 1, 1);
@@ -2896,14 +2896,14 @@ static uv_val_state *state_alloc(uv_fn_val *fnv) {
   return state;
 }
 
-static uv_val_state *state_copy(uv_fn_val *fnv, const uv_val_state *source) {
-  uv_val_state *copy = state_alloc(fnv);
+static anl_val_state *state_copy(anl_fn_val *fnv, const anl_val_state *source) {
+  anl_val_state *copy = state_alloc(fnv);
   if (copy == NULL) {
     return NULL;
   }
   if (fnv->place_count > 0) {
     memcpy(copy->places, source->places,
-           fnv->place_count * sizeof(uv_place_state));
+           fnv->place_count * sizeof(anl_place_state));
   }
   if (fnv->loan_count > 0) {
     memcpy(copy->loans, source->loans, fnv->loan_count);
@@ -2923,8 +2923,8 @@ static uv_val_state *state_copy(uv_fn_val *fnv, const uv_val_state *source) {
   return copy;
 }
 
-static bool state_join_into(uv_fn_val *const fnv, uv_val_state *destination,
-                            const uv_val_state *source) {
+static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
+                            const anl_val_state *source) {
   bool changed = false;
   if (fnv->place_count > 0) {
     uint8_t *joined = (uint8_t *)val_alloc(fnv->validator, fnv->place_count,
@@ -2933,13 +2933,13 @@ static bool state_join_into(uv_fn_val *const fnv, uv_val_state *destination,
       return false;
     }
     for (size_t i = 0; i < fnv->place_count; ++i) {
-      uv_place_state a = place_effective(fnv, destination, i);
-      uv_place_state b = place_effective(fnv, source, i);
+      anl_place_state a = place_effective(fnv, destination, i);
+      anl_place_state b = place_effective(fnv, source, i);
       if (a == b) joined[i] = (uint8_t)a;
-      else if ((a == UV_PLACE_UNINIT && b == UV_PLACE_MOVED) ||
-               (a == UV_PLACE_MOVED && b == UV_PLACE_UNINIT))
-        joined[i] = (uint8_t)UV_PLACE_MOVED;
-      else joined[i] = (uint8_t)UV_PLACE_CONFLICT;
+      else if ((a == ANL_PLACE_UNINIT && b == ANL_PLACE_MOVED) ||
+               (a == ANL_PLACE_MOVED && b == ANL_PLACE_UNINIT))
+        joined[i] = (uint8_t)ANL_PLACE_MOVED;
+      else joined[i] = (uint8_t)ANL_PLACE_CONFLICT;
     }
     for (size_t i = 0; i < fnv->place_count; ++i) {
       if (destination->places[i] != joined[i]) {
@@ -2952,14 +2952,14 @@ static bool state_join_into(uv_fn_val *const fnv, uv_val_state *destination,
     if (destination->loans[i] == source->loans[i]) {
       continue;
     }
-    if (destination->loans[i] != (uint8_t)UV_LOAN_MAYBE) {
-      destination->loans[i] = (uint8_t)UV_LOAN_MAYBE;
+    if (destination->loans[i] != (uint8_t)ANL_LOAN_MAYBE) {
+      destination->loans[i] = (uint8_t)ANL_LOAN_MAYBE;
       changed = true;
     }
   }
   for (size_t i = 0; i < fnv->region_count; ++i) {
     if (destination->regions[i] != source->regions[i]) {
-      destination->regions[i] = (uint8_t)UV_REGION_CONFLICT;
+      destination->regions[i] = (uint8_t)ANL_REGION_CONFLICT;
       changed = true;
     }
   }
@@ -2969,14 +2969,14 @@ static bool state_join_into(uv_fn_val *const fnv, uv_val_state *destination,
     if (a == b) {
       continue;
     }
-    uint8_t joined = (uint8_t)UV_TEMP_MAYBE;
-    const bool a_live = a == (uint8_t)UV_TEMP_LIVE || a == (uint8_t)UV_TEMP_MAYBE;
-    const bool b_live = b == (uint8_t)UV_TEMP_LIVE || b == (uint8_t)UV_TEMP_MAYBE;
+    uint8_t joined = (uint8_t)ANL_TEMP_MAYBE;
+    const bool a_live = a == (uint8_t)ANL_TEMP_LIVE || a == (uint8_t)ANL_TEMP_MAYBE;
+    const bool b_live = b == (uint8_t)ANL_TEMP_LIVE || b == (uint8_t)ANL_TEMP_MAYBE;
     if (!a_live && !b_live) {
-      joined = (a == (uint8_t)UV_TEMP_CONSUMED ||
-                b == (uint8_t)UV_TEMP_CONSUMED)
-                   ? (uint8_t)UV_TEMP_CONSUMED
-                   : (uint8_t)UV_TEMP_ABSENT;
+      joined = (a == (uint8_t)ANL_TEMP_CONSUMED ||
+                b == (uint8_t)ANL_TEMP_CONSUMED)
+                   ? (uint8_t)ANL_TEMP_CONSUMED
+                   : (uint8_t)ANL_TEMP_ABSENT;
     }
     if (destination->temps[i] != joined) {
       destination->temps[i] = joined;
@@ -2996,36 +2996,36 @@ static bool state_join_into(uv_fn_val *const fnv, uv_val_state *destination,
   return changed;
 }
 
-static bool cleanup_ok(uv_fn_val *fnv, const uv_sexpr *term,
-                       const uv_val_state *state) {
+static bool cleanup_ok(anl_fn_val *fnv, const anl_sexpr *term,
+                       const anl_val_state *state) {
   (void)term;
   for (size_t i = 0; i < fnv->local_count; ++i) {
-    if (!uv_sem_type_requires_consumption(fnv->locals[i].type)) {
+    if (!anl_sem_type_requires_consumption(fnv->locals[i].type)) {
       continue;
     }
     if (fnv->root_places == NULL) {
       continue;
     }
     const size_t root = fnv->root_places[i];
-    const uv_place_state root_state = place_effective(fnv, state, root);
-    if (root_state == UV_PLACE_INIT || root_state == UV_PLACE_CONFLICT) {
+    const anl_place_state root_state = place_effective(fnv, state, root);
+    if (root_state == ANL_PLACE_INIT || root_state == ANL_PLACE_CONFLICT) {
       return val_fail(fnv->validator, fnv->locals[i].name,
-                      UV_DIAG_E_UNCONSUMED_VALUE, "V4",
+                      ANL_DIAG_E_UNCONSUMED_VALUE, "V4",
                       "owned local is not consumed before return");
     }
   }
   for (size_t i = 0; i < fnv->loan_count; ++i) {
     if (loan_is_live(state->loans[i])) {
-      return val_fail(fnv->validator, fnv->fc->fn, UV_DIAG_E_LOAN_END_LIVE_REF,
+      return val_fail(fnv->validator, fnv->fc->fn, ANL_DIAG_E_LOAN_END_LIVE_REF,
                       "V6", "loan is still active at return");
     }
   }
   for (size_t i = 0; i < fnv->region_count; ++i) {
     uint8_t status = state->regions[i];
-    if (status == (uint8_t)UV_REGION_OPEN ||
-        status == (uint8_t)UV_REGION_CONFLICT) {
+    if (status == (uint8_t)ANL_REGION_OPEN ||
+        status == (uint8_t)ANL_REGION_CONFLICT) {
       return val_fail(fnv->validator, fnv->regions[i].name,
-                      UV_DIAG_E_UNCONSUMED_VALUE, "V15",
+                      ANL_DIAG_E_UNCONSUMED_VALUE, "V15",
                       "dynamic region is not closed before return");
     }
   }
@@ -3034,38 +3034,38 @@ static bool cleanup_ok(uv_fn_val *fnv, const uv_sexpr *term,
       continue;
     }
     const uint8_t status = state->temps[i];
-    if (status == (uint8_t)UV_TEMP_LIVE || status == (uint8_t)UV_TEMP_MAYBE) {
+    if (status == (uint8_t)ANL_TEMP_LIVE || status == (uint8_t)ANL_TEMP_MAYBE) {
       return val_fail(fnv->validator, fnv->temps[i].name,
-                      UV_DIAG_E_UNCONSUMED_VALUE, "V4",
+                      ANL_DIAG_E_UNCONSUMED_VALUE, "V4",
                       "owned temporary is not consumed before return");
     }
   }
   return true;
 }
 
-static uv_val_state *initial_state(uv_fn_val *fnv) {
-  uv_val_state *state = state_alloc(fnv);
+static anl_val_state *initial_state(anl_fn_val *fnv) {
+  anl_val_state *state = state_alloc(fnv);
   if (state == NULL) {
     return NULL;
   }
   if (fnv->place_count > 0) {
-    memset(state->places, (int)UV_PLACE_INHERIT,
-           fnv->place_count * sizeof(uv_place_state));
+    memset(state->places, (int)ANL_PLACE_INHERIT,
+           fnv->place_count * sizeof(anl_place_state));
     for (size_t i = 0; i < fnv->local_count; ++i) {
       const size_t root = fnv->root_places[i];
       state->places[root] =
-          fnv->locals[i].is_param ? (uint8_t)UV_PLACE_INIT
-                                  : (uint8_t)UV_PLACE_UNINIT;
+          fnv->locals[i].is_param ? (uint8_t)ANL_PLACE_INIT
+                                  : (uint8_t)ANL_PLACE_UNINIT;
     }
   }
   if (fnv->loan_count > 0) {
-    memset(state->loans, (int)UV_LOAN_INACTIVE, fnv->loan_count);
+    memset(state->loans, (int)ANL_LOAN_INACTIVE, fnv->loan_count);
   }
   if (fnv->region_count > 0) {
-    memset(state->regions, (int)UV_REGION_NOT_OPEN, fnv->region_count);
+    memset(state->regions, (int)ANL_REGION_NOT_OPEN, fnv->region_count);
   }
   if (fnv->temp_count > 0) {
-    memset(state->temps, (int)UV_TEMP_ABSENT, fnv->temp_count);
+    memset(state->temps, (int)ANL_TEMP_ABSENT, fnv->temp_count);
   }
   if (fnv->fact_words > 0) {
     memset(state->facts_true, 0, fnv->fact_words * sizeof(uint64_t));
@@ -3074,25 +3074,25 @@ static uv_val_state *initial_state(uv_fn_val *fnv) {
   return state;
 }
 
-static bool build_fn_infos(uv_validator *val, uv_fn_ctx *fc,
-                           uv_fn_val *fnv) {
+static bool build_fn_infos(anl_validator *val, anl_fn_ctx *fc,
+                           anl_fn_val *fnv) {
   fnv->validator = val;
   fnv->fc = fc;
 
   size_t count = 0;
-  for (const uv_local_binding *l = fc->locals; l != NULL; l = l->next) {
+  for (const anl_local_binding *l = fc->locals; l != NULL; l = l->next) {
     count += 1;
   }
   fnv->local_count = count;
   if (count > 0) {
-    fnv->locals = (uv_val_local *)val_alloc(val, count, sizeof(uv_val_local),
-                                            _Alignof(uv_val_local));
+    fnv->locals = (anl_val_local *)val_alloc(val, count, sizeof(anl_val_local),
+                                            _Alignof(anl_val_local));
     if (fnv->locals == NULL) {
       return false;
     }
   }
   size_t idx = 0;
-  for (const uv_local_binding *l = fc->locals; l != NULL; l = l->next) {
+  for (const anl_local_binding *l = fc->locals; l != NULL; l = l->next) {
     fnv->locals[idx].name = l->name;
     fnv->locals[idx].type = l->type;
     fnv->locals[idx].is_param = l->is_param;
@@ -3100,20 +3100,20 @@ static bool build_fn_infos(uv_validator *val, uv_fn_ctx *fc,
   }
 
   count = 0;
-  for (const uv_loan_binding *loan = fc->loans; loan != NULL;
+  for (const anl_loan_binding *loan = fc->loans; loan != NULL;
        loan = loan->next) {
     count += 1;
   }
   fnv->loan_count = count;
   if (count > 0) {
-    fnv->loans = (uv_loan_info *)val_alloc(val, count, sizeof(uv_loan_info),
-                                           _Alignof(uv_loan_info));
+    fnv->loans = (anl_loan_info *)val_alloc(val, count, sizeof(anl_loan_info),
+                                           _Alignof(anl_loan_info));
     if (fnv->loans == NULL) {
       return false;
     }
-    memset(fnv->loans, 0, count * sizeof(uv_loan_info));
+    memset(fnv->loans, 0, count * sizeof(anl_loan_info));
     idx = 0;
-    for (const uv_loan_binding *loan = fc->loans; loan != NULL;
+    for (const anl_loan_binding *loan = fc->loans; loan != NULL;
          loan = loan->next) {
       fnv->loans[idx].id = loan->name;
       fnv->loans[idx].key = "";
@@ -3123,19 +3123,19 @@ static bool build_fn_infos(uv_validator *val, uv_fn_ctx *fc,
   }
 
   count = 0;
-  for (const uv_region_binding *r = fc->scope.extra; r != NULL; r = r->next) {
+  for (const anl_region_binding *r = fc->scope.extra; r != NULL; r = r->next) {
     count += 1;
   }
   fnv->region_count = count;
   if (count > 0) {
-    fnv->regions = (uv_region_info *)val_alloc(val, count,
-                                               sizeof(uv_region_info),
-                                               _Alignof(uv_region_info));
+    fnv->regions = (anl_region_info *)val_alloc(val, count,
+                                               sizeof(anl_region_info),
+                                               _Alignof(anl_region_info));
     if (fnv->regions == NULL) {
       return false;
     }
     idx = 0;
-    for (const uv_region_binding *r = fc->scope.extra; r != NULL;
+    for (const anl_region_binding *r = fc->scope.extra; r != NULL;
          r = r->next) {
       fnv->regions[idx].name = r->name;
       idx += 1;
@@ -3143,19 +3143,19 @@ static bool build_fn_infos(uv_validator *val, uv_fn_ctx *fc,
   }
 
   count = 0;
-  for (const uv_temp_binding *t = fc->temps; t != NULL; t = t->next) {
+  for (const anl_temp_binding *t = fc->temps; t != NULL; t = t->next) {
     count += 1;
   }
   fnv->temp_count = count;
   if (count > 0) {
-    fnv->temps = (uv_temp_info *)val_alloc(val, count, sizeof(uv_temp_info),
-                                           _Alignof(uv_temp_info));
+    fnv->temps = (anl_temp_info *)val_alloc(val, count, sizeof(anl_temp_info),
+                                           _Alignof(anl_temp_info));
     if (fnv->temps == NULL) {
       return false;
     }
-    memset(fnv->temps, 0, count * sizeof(uv_temp_info));
+    memset(fnv->temps, 0, count * sizeof(anl_temp_info));
     idx = 0;
-    for (const uv_temp_binding *t = fc->temps; t != NULL; t = t->next) {
+    for (const anl_temp_binding *t = fc->temps; t != NULL; t = t->next) {
       fnv->temps[idx].name = t->name;
       fnv->temps[idx].type = t->type;
       fnv->temps[idx].origin_loan = (size_t)-1;
@@ -3166,7 +3166,7 @@ static bool build_fn_infos(uv_validator *val, uv_fn_ctx *fc,
   return true;
 }
 
-static bool is_loan_creation(const uv_sexpr *head) {
+static bool is_loan_creation(const anl_sexpr *head) {
   return atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut") ||
          atom_is(head, "reborrow.shared") || atom_is(head, "reborrow.mut") ||
          atom_is(head, "shared.borrow") ||
@@ -3178,29 +3178,29 @@ static bool is_loan_creation(const uv_sexpr *head) {
          atom_is(head, "slice.from.mut");
 }
 
-static bool loan_is_mut_head(const uv_sexpr *head) {
+static bool loan_is_mut_head(const anl_sexpr *head) {
   return atom_is(head, "borrow.mut") || atom_is(head, "reborrow.mut") ||
          atom_is(head, "index.checked.mut") ||
          atom_is(head, "index.proven.mut") ||
          atom_is(head, "slice.from.mut");
 }
 
-static bool prepare_loan_and_temp_info(uv_fn_val *fnv) {
+static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
   for (size_t oi = 0; oi < fnv->fc->order_count; ++oi) {
     const size_t b = fnv->fc->order[oi];
-    const uv_sexpr *block = fnv->fc->blocks[b].form;
+    const anl_sexpr *block = fnv->fc->blocks[b].form;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const uv_sexpr *instr = block->as.list.items[j];
-      const uv_sexpr *op = instruction_op_form(instr);
+      const anl_sexpr *instr = block->as.list.items[j];
+      const anl_sexpr *op = instruction_op_form(instr);
       if (!is_list(op) || op->as.list.len == 0 ||
           !is_atom(op->as.list.items[0])) {
         continue;
       }
-      const uv_sexpr **items = (const uv_sexpr **)op->as.list.items;
+      const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
       const size_t op_len = op->as.list.len;
-      const uv_sexpr *head = items[0];
-      const uv_sexpr *result_temp = NULL;
+      const anl_sexpr *head = items[0];
+      const anl_sexpr *result_temp = NULL;
       if (is_form(instr, "let") && instr->as.list.len == 3 &&
           is_temp_atom(instr->as.list.items[1])) {
         result_temp = instr->as.list.items[1];
@@ -3223,8 +3223,8 @@ static bool prepare_loan_and_temp_info(uv_fn_val *fnv) {
                             atom_is(head, "index.proven.mut") ||
                             atom_is(head, "slice.from.shared") ||
                             atom_is(head, "slice.from.mut");
-      const uv_sexpr *loan_atom = index_op ? items[2] : items[1];
-      const uv_sexpr *region_atom = index_op ? items[1] : items[2];
+      const anl_sexpr *loan_atom = index_op ? items[2] : items[1];
+      const anl_sexpr *region_atom = index_op ? items[1] : items[2];
       const size_t loan_idx = find_loan_index(fnv, loan_atom);
       if (loan_idx != (size_t)-1) {
         fnv->loans[loan_idx].is_mut = loan_is_mut_head(head);
@@ -3275,19 +3275,19 @@ static bool prepare_loan_and_temp_info(uv_fn_val *fnv) {
   return true;
 }
 
-static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
+static bool validate_ownership(anl_validator *val, anl_fn_ctx *fc) {
   const size_t n = fc->block_count;
-  uv_fn_val fnv;
+  anl_fn_val fnv;
   memset(&fnv, 0, sizeof(fnv));
   if (!build_fn_infos(val, fc, &fnv) || !build_place_infos(&fnv) ||
       !prepare_loan_and_temp_info(&fnv) || !prepare_proof_info(&fnv) ||
       !compute_temp_liveness(&fnv)) {
     return false;
   }
-  fnv.in_states = (uv_val_state **)val_alloc(val, n,
-                                             sizeof(uv_val_state *),
-                                             _Alignof(uv_val_state *));
-  uv_val_state *entry = initial_state(&fnv);
+  fnv.in_states = (anl_val_state **)val_alloc(val, n,
+                                             sizeof(anl_val_state *),
+                                             _Alignof(anl_val_state *));
+  anl_val_state *entry = initial_state(&fnv);
   size_t *queue = (size_t *)val_alloc(val, n, sizeof(size_t),
                                       _Alignof(size_t));
   bool *in_queue = (bool *)val_alloc(val, n, sizeof(bool), _Alignof(bool));
@@ -3295,7 +3295,7 @@ static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
       in_queue == NULL) {
     return false;
   }
-  memset(fnv.in_states, 0, n * sizeof(uv_val_state *));
+  memset(fnv.in_states, 0, n * sizeof(anl_val_state *));
   memset(in_queue, 0, n * sizeof(bool));
   fnv.in_states[0] = entry;
   size_t queue_head = 0;
@@ -3309,7 +3309,7 @@ static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
     queue_count -= 1;
     in_queue[block] = false;
     fc->current_block = block;
-    uv_val_state *out = state_copy(&fnv, fnv.in_states[block]);
+    anl_val_state *out = state_copy(&fnv, fnv.in_states[block]);
     if (out == NULL) {
       return false;
     }
@@ -3318,7 +3318,7 @@ static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
       if (fc->edges[block * n + to] == 0) {
         continue;
       }
-      uv_val_state *edge_state = out;
+      anl_val_state *edge_state = out;
       size_t cmp_index = 0;
       bool truth = false;
       if (edge_bool_fact(&fnv, block, to, &cmp_index, &truth)) {
@@ -3350,15 +3350,15 @@ static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
   for (size_t oi = 0; oi < fc->order_count; ++oi) {
     const size_t block = fc->order[oi];
     fc->current_block = block;
-    uv_val_state *state = state_copy(&fnv, fnv.in_states[block]);
+    anl_val_state *state = state_copy(&fnv, fnv.in_states[block]);
     if (state == NULL) {
       return false;
     }
     if (!transfer_block(&fnv, block, state, true)) {
       return false;
     }
-    const uv_sexpr *block_form = fc->blocks[block].form;
-    const uv_sexpr *term =
+    const anl_sexpr *block_form = fc->blocks[block].form;
+    const anl_sexpr *term =
         block_form->as.list.items[block_form->as.list.len - 1];
     if (is_form(term, "return")) {
       if (!check_return_region(&fnv, term)) {
@@ -3379,13 +3379,13 @@ static bool validate_ownership(uv_validator *val, uv_fn_ctx *fc) {
   return true;
 }
 
-static unsigned effect_mask_from_form(const uv_sexpr *effects_form) {
+static unsigned effect_mask_from_form(const anl_sexpr *effects_form) {
   unsigned mask = 0;
   if (effects_form == NULL) {
     return 0;
   }
   for (size_t i = 1; i < effects_form->as.list.len; ++i) {
-    const uv_sexpr *effect = effects_form->as.list.items[i];
+    const anl_sexpr *effect = effects_form->as.list.items[i];
     if (atom_is(effect, "io")) {
       mask |= 1u;
     } else if (atom_is(effect, "alloc")) {
@@ -3399,9 +3399,9 @@ static unsigned effect_mask_from_form(const uv_sexpr *effects_form) {
   return mask;
 }
 
-static uv_fn_entry *find_function_entry(uv_type_checker *chk,
-                                        const uv_sexpr *name) {
-  for (uv_fn_entry *entry = chk->functions; entry != NULL;
+static anl_fn_entry *find_function_entry(anl_type_checker *chk,
+                                        const anl_sexpr *name) {
+  for (anl_fn_entry *entry = chk->functions; entry != NULL;
        entry = entry->next) {
     if (atoms_equal(entry->name, name)) {
       return entry;
@@ -3410,18 +3410,18 @@ static uv_fn_entry *find_function_entry(uv_type_checker *chk,
   return NULL;
 }
 
-static bool check_effect(uv_validator *val, const uv_sexpr *at,
+static bool check_effect(anl_validator *val, const anl_sexpr *at,
                          unsigned declared, unsigned needed) {
   if ((needed & ~declared) != 0) {
-    return val_fail(val, at, UV_DIAG_E_EFFECT_MISMATCH, "V11",
+    return val_fail(val, at, ANL_DIAG_E_EFFECT_MISMATCH, "V11",
                     "operation effect is not allowed by function declaration");
   }
   return true;
 }
 
-static const uv_sem_type *fn_ctx_temp_type(const uv_fn_ctx *fc,
-                                           const uv_sexpr *name) {
-  for (const uv_temp_binding *t = fc->temps; t != NULL; t = t->next) {
+static const anl_sem_type *fn_ctx_temp_type(const anl_fn_ctx *fc,
+                                           const anl_sexpr *name) {
+  for (const anl_temp_binding *t = fc->temps; t != NULL; t = t->next) {
     if (atoms_equal(t->name, name)) {
       return t->type;
     }
@@ -3429,20 +3429,20 @@ static const uv_sem_type *fn_ctx_temp_type(const uv_fn_ctx *fc,
   return NULL;
 }
 
-static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
+static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
   const unsigned declared =
       effect_mask_from_form(find_fn_field(fc->fn, "effects"));
   for (size_t oi = 0; oi < fc->order_count; ++oi) {
     const size_t b = fc->order[oi];
-    const uv_sexpr *block = fc->blocks[b].form;
+    const anl_sexpr *block = fc->blocks[b].form;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const uv_sexpr *op = instruction_op_form(block->as.list.items[j]);
+      const anl_sexpr *op = instruction_op_form(block->as.list.items[j]);
       if (!is_list(op) || op->as.list.len == 0 ||
           !is_atom(op->as.list.items[0])) {
         continue;
       }
-      const uv_sexpr *head = op->as.list.items[0];
+      const anl_sexpr *head = op->as.list.items[0];
       unsigned needed = 0;
       bool is_foreign = false;
       if (atom_is(head, "own.new") || atom_is(head, "shared.new") ||
@@ -3505,15 +3505,15 @@ static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
         needed = 1u;
         is_foreign = true;
       } else if (atom_is(head, "call.fnptr") && op->as.list.len >= 2) {
-        const uv_sem_type *fn_type =
+        const anl_sem_type *fn_type =
             fn_ctx_temp_type(fc, op->as.list.items[1]);
-        if (fn_type != NULL && fn_type->kind == UV_SEM_EXTERN_FN &&
+        if (fn_type != NULL && fn_type->kind == ANL_SEM_EXTERN_FN &&
             fn_type->ffi_fn != NULL) {
           needed = (unsigned)fn_type->ffi_fn->effects;
           is_foreign = true;
         }
       } else if (atom_is(head, "call") && op->as.list.len >= 2) {
-        uv_fn_entry *entry =
+        anl_fn_entry *entry =
             find_function_entry(val->checker, op->as.list.items[1]);
         if (entry != NULL) {
           needed =
@@ -3522,11 +3522,11 @@ static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
       } else if (atom_is(head, "call.extern") && op->as.list.len >= 3 &&
                  val->checker->ffi != NULL && is_atom(op->as.list.items[1]) &&
                  is_atom(op->as.list.items[2])) {
-        const uv_ffi_binding *binding = uv_ffi_find_binding(
+        const anl_ffi_binding *binding = anl_ffi_find_binding(
             val->checker->ffi, op->as.list.items[1]->as.atom.data,
             op->as.list.items[1]->as.atom.len);
-        const uv_ffi_function *ffi_fn =
-            uv_ffi_find_function(binding, op->as.list.items[2]->as.atom.data,
+        const anl_ffi_function *ffi_fn =
+            anl_ffi_find_function(binding, op->as.list.items[2]->as.atom.data,
                                  op->as.list.items[2]->as.atom.len);
         if (ffi_fn != NULL) {
           needed = ffi_fn->effects;
@@ -3536,7 +3536,7 @@ static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
       if (needed != 0) {
         if (is_foreign) {
           if ((needed & ~declared) != 0) {
-            return val_fail(val, op, UV_DIAG_E_FFI_EFFECT, "V16",
+            return val_fail(val, op, ANL_DIAG_E_FFI_EFFECT, "V16",
                             "foreign call effect is not allowed by function declaration");
           }
         } else if (!check_effect(val, op, declared, needed)) {
@@ -3544,7 +3544,7 @@ static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
         }
       }
     }
-    const uv_sexpr *term = block->as.list.items[len - 1];
+    const anl_sexpr *term = block->as.list.items[len - 1];
     if (is_form(term, "abort") && !check_effect(val, term, declared, 4u)) {
       return false;
     }
@@ -3552,21 +3552,21 @@ static bool validate_effects(uv_validator *val, uv_fn_ctx *fc) {
   return true;
 }
 
-uv_status uv_core_validate(const uv_checked_program *program,
-                           uv_diag_list *diags) {
+anl_status anl_core_validate(const anl_checked_program *program,
+                           anl_diag_list *diags) {
   if (program == NULL || program->checker == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
-  uv_validator val;
+  anl_validator val;
   memset(&val, 0, sizeof(val));
   val.checker = program->checker;
   val.diags = diags;
 
-  for (uv_fn_ctx *fc = val.checker->checked_functions; fc != NULL;
+  for (anl_fn_ctx *fc = val.checker->checked_functions; fc != NULL;
        fc = fc->next_checked) {
     if (!validate_ownership(&val, fc) || !validate_effects(&val, fc)) {
-      return val.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      return val.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
-  return UV_OK;
+  return ANL_OK;
 }

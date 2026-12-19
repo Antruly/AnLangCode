@@ -9,12 +9,12 @@
 #include "anlangc/status.h"
 
 /* Emit textual LLVM IR for a parsed, validated Core module. */
-uv_status uv_llvm_emit(uv_arena *arena, const uv_core_module *module,
-                      uv_buf *out, uv_diag_list *diags);
+anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
+                      anl_buf *out, anl_diag_list *diags);
 
 /* Emit LLVM IR with a binding environment for FFI and dynamic library ops. */
-uv_status uv_llvm_emit_ffi(uv_arena *arena, const uv_core_module *module,
-                           const uv_ffi_env *ffi, uv_buf *out,
-                           uv_diag_list *diags);
+anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
+                           const anl_ffi_env *ffi, anl_buf *out,
+                           anl_diag_list *diags);
 
 #endif

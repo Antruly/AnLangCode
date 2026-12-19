@@ -3,12 +3,12 @@
 #include <string.h>
 #include <stdint.h>
 
-typedef struct uv_regex_handle {
+typedef struct anl_regex_handle {
   regex_t re;
   int magic;
-} uv_regex_handle;
+} anl_regex_handle;
 
-void *uv_regex_compile(const char *pat, long len) {
+void *anl_regex_compile(const char *pat, long len) {
   if (!pat || len < 0) return NULL;
   char *p = (char *)malloc((size_t)len + 1u);
   if (!p) return NULL;
@@ -18,15 +18,15 @@ void *uv_regex_compile(const char *pat, long len) {
   int rc = regcomp(&re, p, REG_EXTENDED | REG_NOSUB);
   free(p);
   if (rc != 0) return NULL;
-  uv_regex_handle *h = (uv_regex_handle *)malloc(sizeof(*h));
+  anl_regex_handle *h = (anl_regex_handle *)malloc(sizeof(*h));
   if (!h) { regfree(&re); return NULL; }
   h->re = re;
   h->magic = 0x55565258;
   return h;
 }
 
-void uv_regex_free(void *handle) {
-  uv_regex_handle *h = (uv_regex_handle *)handle;
+void anl_regex_free(void *handle) {
+  anl_regex_handle *h = (anl_regex_handle *)handle;
   if (!h) return;
   if (h->magic != 0x55565258) return;
   h->magic = 0;
@@ -34,8 +34,8 @@ void uv_regex_free(void *handle) {
   free(h);
 }
 
-long uv_regex_match(void *handle, const char *text, long len) {
-  uv_regex_handle *h = (uv_regex_handle *)handle;
+long anl_regex_match(void *handle, const char *text, long len) {
+  anl_regex_handle *h = (anl_regex_handle *)handle;
   if (!h || h->magic != 0x55565258 || !text || len < 0) return 0;
   char *t = (char *)malloc((size_t)len + 1u);
   if (!t) return 0;

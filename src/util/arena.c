@@ -5,22 +5,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define UV_ARENA_DEFAULT_BLOCK_SIZE ((size_t)4096)
+#define ANL_ARENA_DEFAULT_BLOCK_SIZE ((size_t)4096)
 
-struct uv_arena_block {
-  uv_arena_block *next;
+struct anl_arena_block {
+  anl_arena_block *next;
   size_t capacity;
   size_t used;
   max_align_t data[];
 };
 
-static uv_arena_block *uv_arena_block_new(size_t capacity) {
-  const size_t header_size = offsetof(uv_arena_block, data);
+static anl_arena_block *anl_arena_block_new(size_t capacity) {
+  const size_t header_size = offsetof(anl_arena_block, data);
   size_t total = 0;
-  if (!uv_size_add(header_size, capacity, &total)) {
+  if (!anl_size_add(header_size, capacity, &total)) {
     return NULL;
   }
-  uv_arena_block *block = (uv_arena_block *)malloc(total);
+  anl_arena_block *block = (anl_arena_block *)malloc(total);
   if (block == NULL) {
     return NULL;
   }
@@ -30,29 +30,29 @@ static uv_arena_block *uv_arena_block_new(size_t capacity) {
   return block;
 }
 
-void uv_arena_init(uv_arena *arena, size_t block_size) {
+void anl_arena_init(anl_arena *arena, size_t block_size) {
   if (arena == NULL) {
     return;
   }
   arena->head = NULL;
-  arena->block_size = block_size == 0 ? UV_ARENA_DEFAULT_BLOCK_SIZE : block_size;
+  arena->block_size = block_size == 0 ? ANL_ARENA_DEFAULT_BLOCK_SIZE : block_size;
 }
 
-void uv_arena_destroy(uv_arena *arena) {
+void anl_arena_destroy(anl_arena *arena) {
   if (arena == NULL) {
     return;
   }
-  uv_arena_block *block = arena->head;
+  anl_arena_block *block = arena->head;
   while (block != NULL) {
-    uv_arena_block *next = block->next;
+    anl_arena_block *next = block->next;
     free(block);
     block = next;
   }
   arena->head = NULL;
 }
 
-void *uv_arena_alloc(uv_arena *arena, size_t size, size_t alignment) {
-  if (arena == NULL || !uv_is_power_of_two(alignment) ||
+void *anl_arena_alloc(anl_arena *arena, size_t size, size_t alignment) {
+  if (arena == NULL || !anl_is_power_of_two(alignment) ||
       alignment > _Alignof(max_align_t)) {
     return NULL;
   }
@@ -60,11 +60,11 @@ void *uv_arena_alloc(uv_arena *arena, size_t size, size_t alignment) {
     size = 1;
   }
 
-  for (uv_arena_block *block = arena->head; block != NULL; block = block->next) {
+  for (anl_arena_block *block = arena->head; block != NULL; block = block->next) {
     size_t aligned = 0;
     size_t end = 0;
-    if (!uv_size_align_up(block->used, alignment, &aligned) ||
-        !uv_size_add(aligned, size, &end)) {
+    if (!anl_size_align_up(block->used, alignment, &aligned) ||
+        !anl_size_add(aligned, size, &end)) {
       continue;
     }
     if (end <= block->capacity) {
@@ -75,7 +75,7 @@ void *uv_arena_alloc(uv_arena *arena, size_t size, size_t alignment) {
   }
 
   size_t capacity = size > arena->block_size ? size : arena->block_size;
-  uv_arena_block *block = uv_arena_block_new(capacity);
+  anl_arena_block *block = anl_arena_block_new(capacity);
   if (block == NULL) {
     return NULL;
   }
@@ -85,15 +85,15 @@ void *uv_arena_alloc(uv_arena *arena, size_t size, size_t alignment) {
   return (void *)block->data;
 }
 
-char *uv_arena_strndup(uv_arena *arena, const char *text, size_t length) {
+char *anl_arena_strndup(anl_arena *arena, const char *text, size_t length) {
   if (arena == NULL || text == NULL) {
     return NULL;
   }
   size_t bytes = 0;
-  if (!uv_size_add(length, 1, &bytes)) {
+  if (!anl_size_add(length, 1, &bytes)) {
     return NULL;
   }
-  char *copy = (char *)uv_arena_alloc(arena, bytes, 1);
+  char *copy = (char *)anl_arena_alloc(arena, bytes, 1);
   if (copy == NULL) {
     return NULL;
   }

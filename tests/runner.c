@@ -33,114 +33,114 @@ static unsigned g_failures = 0;
 static void test_checked_math(void) {
   size_t out = 0;
 
-  CHECK(uv_size_add(2, 3, &out));
+  CHECK(anl_size_add(2, 3, &out));
   CHECK(out == 5);
-  CHECK(!uv_size_add(SIZE_MAX, 1, &out));
-  CHECK(!uv_size_add(1, 2, NULL));
+  CHECK(!anl_size_add(SIZE_MAX, 1, &out));
+  CHECK(!anl_size_add(1, 2, NULL));
 
-  CHECK(uv_size_mul(6, 7, &out));
+  CHECK(anl_size_mul(6, 7, &out));
   CHECK(out == 42);
-  CHECK(!uv_size_mul(SIZE_MAX, 2, &out));
-  CHECK(uv_size_mul(0, SIZE_MAX, &out));
+  CHECK(!anl_size_mul(SIZE_MAX, 2, &out));
+  CHECK(anl_size_mul(0, SIZE_MAX, &out));
   CHECK(out == 0);
 
-  CHECK(uv_is_power_of_two(1));
-  CHECK(uv_is_power_of_two(16));
-  CHECK(!uv_is_power_of_two(0));
-  CHECK(!uv_is_power_of_two(3));
+  CHECK(anl_is_power_of_two(1));
+  CHECK(anl_is_power_of_two(16));
+  CHECK(!anl_is_power_of_two(0));
+  CHECK(!anl_is_power_of_two(3));
 
-  CHECK(uv_size_align_up(5, 8, &out));
+  CHECK(anl_size_align_up(5, 8, &out));
   CHECK(out == 8);
-  CHECK(uv_size_align_up(8, 8, &out));
+  CHECK(anl_size_align_up(8, 8, &out));
   CHECK(out == 8);
-  CHECK(!uv_size_align_up(5, 3, &out));
-  CHECK(!uv_size_align_up(5, 0, &out));
-  CHECK(!uv_size_align_up(SIZE_MAX, 8, &out));
+  CHECK(!anl_size_align_up(5, 3, &out));
+  CHECK(!anl_size_align_up(5, 0, &out));
+  CHECK(!anl_size_align_up(SIZE_MAX, 8, &out));
 }
 
 static void test_arena(void) {
-  uv_arena arena;
-  uv_arena_init(&arena, 64);
+  anl_arena arena;
+  anl_arena_init(&arena, 64);
   CHECK(arena.head == NULL);
 
-  void *one = uv_arena_alloc(&arena, 1, 1);
+  void *one = anl_arena_alloc(&arena, 1, 1);
   CHECK(one != NULL);
 
-  void *zero = uv_arena_alloc(&arena, 0, 1);
+  void *zero = anl_arena_alloc(&arena, 0, 1);
   CHECK(zero != NULL);
 
-  void *aligned = uv_arena_alloc(&arena, 24, 8);
+  void *aligned = anl_arena_alloc(&arena, 24, 8);
   CHECK(aligned != NULL);
   CHECK(((uintptr_t)aligned % (uintptr_t)8) == 0);
 
   const size_t max_align = _Alignof(max_align_t);
-  void *large = uv_arena_alloc(&arena, 4096, max_align);
+  void *large = anl_arena_alloc(&arena, 4096, max_align);
   CHECK(large != NULL);
   CHECK(((uintptr_t)large % (uintptr_t)max_align) == 0);
 
-  char *copy = uv_arena_strndup(&arena, "anlang", 6);
+  char *copy = anl_arena_strndup(&arena, "anlang", 6);
   CHECK(copy != NULL);
   CHECK(strcmp(copy, "anlang") == 0);
 
-  CHECK(uv_arena_alloc(&arena, 8, 3) == NULL);
-  CHECK(uv_arena_alloc(&arena, 8, 0) == NULL);
-  CHECK(uv_arena_alloc(&arena, 8, max_align * 2) == NULL);
+  CHECK(anl_arena_alloc(&arena, 8, 3) == NULL);
+  CHECK(anl_arena_alloc(&arena, 8, 0) == NULL);
+  CHECK(anl_arena_alloc(&arena, 8, max_align * 2) == NULL);
 
-  uv_arena_destroy(&arena);
+  anl_arena_destroy(&arena);
   CHECK(arena.head == NULL);
 }
 
 static void test_buf(void) {
-  uv_buf buf;
-  uv_buf_init(&buf);
+  anl_buf buf;
+  anl_buf_init(&buf);
   CHECK(buf.data == NULL);
   CHECK(buf.len == 0);
   CHECK(buf.cap == 0);
 
-  CHECK(uv_buf_append(&buf, "uv", 2));
+  CHECK(anl_buf_append(&buf, "uv", 2));
   CHECK(buf.len == 2);
   CHECK(memcmp(buf.data, "uv", 2) == 0);
 
-  CHECK(uv_buf_append_byte(&buf, (unsigned char)'!'));
+  CHECK(anl_buf_append_byte(&buf, (unsigned char)'!'));
   CHECK(buf.len == 3);
   CHECK(buf.data[2] == (unsigned char)'!');
 
   for (size_t i = 0; i < 1000u; ++i) {
-    CHECK(uv_buf_append_byte(&buf, (unsigned char)'a'));
+    CHECK(anl_buf_append_byte(&buf, (unsigned char)'a'));
   }
   CHECK(buf.len == 1003u);
 
-  CHECK(!uv_buf_append(&buf, "x", SIZE_MAX));
+  CHECK(!anl_buf_append(&buf, "x", SIZE_MAX));
   CHECK(buf.len == 1003u);
 
-  uv_buf_free(&buf);
+  anl_buf_free(&buf);
   CHECK(buf.data == NULL);
   CHECK(buf.len == 0);
   CHECK(buf.cap == 0);
 }
 
 static void test_diag(void) {
-  uv_diag_list list;
-  uv_diag_list_init(&list);
+  anl_diag_list list;
+  anl_diag_list_init(&list);
 
-  uv_diag diag = {.code = UV_DIAG_E_LOAN_CONFLICT,
+  anl_diag diag = {.code = ANL_DIAG_E_LOAN_CONFLICT,
                   .rule = "V5",
                   .node = (size_t)42,
                   .span = {.start = (size_t)10, .end = (size_t)20},
                   .message = "loan conflict"};
-  CHECK(uv_diag_list_push(&list, diag));
+  CHECK(anl_diag_list_push(&list, diag));
   CHECK(list.len == 1);
   CHECK(list.items[0].node == 42u);
-  CHECK(strcmp(uv_diag_code_name(diag.code), "E_LOAN_CONFLICT") == 0);
-  CHECK(strcmp(uv_status_name(UV_OK), "OK") == 0);
+  CHECK(strcmp(anl_diag_code_name(diag.code), "E_LOAN_CONFLICT") == 0);
+  CHECK(strcmp(anl_status_name(ANL_OK), "OK") == 0);
 
   for (size_t i = 0; i < 32u; ++i) {
-    CHECK(uv_diag_list_push(&list, diag));
+    CHECK(anl_diag_list_push(&list, diag));
   }
   CHECK(list.len == 33);
   CHECK(list.cap >= list.len);
 
-  uv_diag_list_free(&list);
+  anl_diag_list_free(&list);
   CHECK(list.items == NULL);
   CHECK(list.len == 0);
   CHECK(list.cap == 0);
@@ -156,63 +156,63 @@ typedef struct invalid_parse_case {
 } invalid_parse_case;
 
 static bool expect_reject(const invalid_parse_case *test_case) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_core_module module;
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_core_module module;
 
   const size_t length = strlen(test_case->source);
-  uv_status status = uv_core_parse(&arena, test_case->source, length, &module,
+  anl_status status = anl_core_parse(&arena, test_case->source, length, &module,
                                    &diags);
-  bool ok = status == UV_ERR_FORMAT && diags.len == 1 &&
+  bool ok = status == ANL_ERR_FORMAT && diags.len == 1 &&
             diags.items[0].message != NULL &&
             strstr(diags.items[0].message, test_case->message_part) != NULL;
   if (!ok) {
     fprintf(stderr,
             "  case '%s': status=%s diagnostics=%zu message=%s\n",
-            test_case->name, uv_status_name(status), diags.len,
+            test_case->name, anl_status_name(status), diags.len,
             diags.len > 0 && diags.items[0].message != NULL
                 ? diags.items[0].message
                 : "<none>");
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
 static void test_sexpr(void) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_sexpr *node = NULL;
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_sexpr *node = NULL;
 
   const char *encoded = "\"A\\u{42}\\n\"";
-  uv_status status = uv_sexpr_parse(&arena, encoded, strlen(encoded), &node,
+  anl_status status = anl_sexpr_parse(&arena, encoded, strlen(encoded), &node,
                                    &diags);
-  CHECK(status == UV_OK);
+  CHECK(status == ANL_OK);
   CHECK(node != NULL);
-  CHECK(node->kind == UV_SEXPR_STRING);
+  CHECK(node->kind == ANL_SEXPR_STRING);
   CHECK(node->as.string.len == 3);
   CHECK(memcmp(node->as.string.data, "AB\n", 3) == 0);
   CHECK(node->as.string.data[3] == '\0');
 
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
-  uv_arena_init(&arena, 0);
-  uv_diag_list_init(&diags);
+  anl_arena_init(&arena, 0);
+  anl_diag_list_init(&diags);
   const char *unterminated = "(a \"oops";
-  status = uv_sexpr_parse(&arena, unterminated, strlen(unterminated), &node,
+  status = anl_sexpr_parse(&arena, unterminated, strlen(unterminated), &node,
                           &diags);
-  CHECK(status == UV_ERR_FORMAT);
+  CHECK(status == ANL_ERR_FORMAT);
   CHECK(node == NULL);
   CHECK(diags.len == 1);
   CHECK(strstr(diags.items[0].message, "unterminated string") != NULL);
 
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 static const char k_smoke_source[] =
@@ -261,15 +261,15 @@ static const char k_regions_source[] =
     "          (abort))))))\n";
 
 static void test_parse_accepts(void) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_core_module module;
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_core_module module;
 
-  uv_status status = uv_core_parse(&arena, k_smoke_source,
+  anl_status status = anl_core_parse(&arena, k_smoke_source,
                                    strlen(k_smoke_source), &module, &diags);
-  CHECK(status == UV_OK);
+  CHECK(status == ANL_OK);
   CHECK(diags.len == 0);
   CHECK(module.id_len == strlen("example.smoke"));
   CHECK(memcmp(module.id, "example.smoke", module.id_len) == 0);
@@ -277,20 +277,20 @@ static void test_parse_accepts(void) {
   CHECK(module.imports == NULL);
   CHECK(module.functions != NULL);
 
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
-  uv_arena_init(&arena, 0);
-  uv_diag_list_init(&diags);
-  status = uv_core_parse(&arena, k_regions_source, strlen(k_regions_source),
+  anl_arena_init(&arena, 0);
+  anl_diag_list_init(&diags);
+  status = anl_core_parse(&arena, k_regions_source, strlen(k_regions_source),
                          &module, &diags);
-  CHECK(status == UV_OK);
+  CHECK(status == ANL_OK);
   CHECK(diags.len == 0);
   CHECK(module.imports != NULL);
   CHECK(module.types == NULL);
 
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 static void test_parse_rejects(void) {
@@ -445,41 +445,41 @@ static const char k_types_source[] =
     "          (let %5 (const u32 0))\n"
     "          (return %5))))))\n";
 
-static bool run_check(const char *source, uv_arena *arena,
-                      uv_diag_list *diags, uv_status *out_status) {
-  uv_arena_init(arena, 0);
-  uv_diag_list_init(diags);
-  uv_core_module module;
+static bool run_check(const char *source, anl_arena *arena,
+                      anl_diag_list *diags, anl_status *out_status) {
+  anl_arena_init(arena, 0);
+  anl_diag_list_init(diags);
+  anl_core_module module;
   const size_t length = strlen(source);
-  uv_status status = uv_core_parse(arena, source, length, &module, diags);
-  if (status != UV_OK) {
+  anl_status status = anl_core_parse(arena, source, length, &module, diags);
+  if (status != ANL_OK) {
     *out_status = status;
     return false;
   }
-  status = uv_core_check_names_types(arena, &module, diags);
+  status = anl_core_check_names_types(arena, &module, diags);
   *out_status = status;
-  return status == UV_OK;
+  return status == ANL_OK;
 }
 
 static void test_check_accepts(void) {
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = UV_OK;
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = ANL_OK;
 
   CHECK(run_check(k_smoke_source, &arena, &diags, &status));
   CHECK(diags.len == 0);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   CHECK(run_check(k_regions_source, &arena, &diags, &status));
   CHECK(diags.len == 0);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   CHECK(run_check(k_types_source, &arena, &diags, &status));
   CHECK(diags.len == 0);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 typedef struct invalid_check_case {
@@ -490,27 +490,27 @@ typedef struct invalid_check_case {
 } invalid_check_case;
 
 static bool expect_check_reject(const invalid_check_case *test_case) {
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = UV_OK;
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = ANL_OK;
   bool accepted = run_check(test_case->source, &arena, &diags, &status);
-  bool ok = !accepted && status == UV_ERR_CHECK && diags.len == 1 &&
-            strcmp(uv_diag_code_name(diags.items[0].code), test_case->code) ==
+  bool ok = !accepted && status == ANL_ERR_CHECK && diags.len == 1 &&
+            strcmp(anl_diag_code_name(diags.items[0].code), test_case->code) ==
                 0 &&
             diags.items[0].message != NULL &&
             strstr(diags.items[0].message, test_case->message_part) != NULL;
   if (!ok) {
     fprintf(stderr, "  check case '%s': status=%s accepted=%d diagnostics=%zu "
                     "code=%s message=%s\n",
-            test_case->name, uv_status_name(status), accepted ? 1 : 0,
+            test_case->name, anl_status_name(status), accepted ? 1 : 0,
             diags.len,
-            diags.len > 0 ? uv_diag_code_name(diags.items[0].code) : "<none>",
+            diags.len > 0 ? anl_diag_code_name(diags.items[0].code) : "<none>",
             diags.len > 0 && diags.items[0].message != NULL
                 ? diags.items[0].message
                 : "<none>");
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
@@ -635,44 +635,44 @@ static void test_check_rejects(void) {
   }
 }
 
-static bool run_full_check(const char *source, uv_arena *arena,
-                           uv_diag_list *diags, uv_status *out_status) {
-  uv_arena_init(arena, 0);
-  uv_diag_list_init(diags);
-  uv_core_module module;
-  uv_status status =
-      uv_core_parse(arena, source, strlen(source), &module, diags);
-  if (status != UV_OK) {
+static bool run_full_check(const char *source, anl_arena *arena,
+                           anl_diag_list *diags, anl_status *out_status) {
+  anl_arena_init(arena, 0);
+  anl_diag_list_init(diags);
+  anl_core_module module;
+  anl_status status =
+      anl_core_parse(arena, source, strlen(source), &module, diags);
+  if (status != ANL_OK) {
     *out_status = status;
     return false;
   }
-  uv_checked_program *program = NULL;
-  status = uv_core_check_program(arena, &module, diags, &program);
-  if (status != UV_OK) {
+  anl_checked_program *program = NULL;
+  status = anl_core_check_program(arena, &module, diags, &program);
+  if (status != ANL_OK) {
     *out_status = status;
     return false;
   }
-  status = uv_core_validate(program, diags);
+  status = anl_core_validate(program, diags);
   *out_status = status;
-  return status == UV_OK;
+  return status == ANL_OK;
 }
 
 static void test_validate_accepts(void) {
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = UV_OK;
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = ANL_OK;
 
   CHECK(run_full_check(k_smoke_source, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   CHECK(run_full_check(k_types_source, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   CHECK(run_full_check(k_regions_source, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char k_cond_init_ok[] =
       "(anlir 1 (module a.b) (functions (fn f "
@@ -683,8 +683,8 @@ static void test_validate_accepts(void) {
       "(block @no (store $x %1) (br @join)) "
       "(block @join (let %2 (copy $x)) (return))))))";
   CHECK(run_full_check(k_cond_init_ok, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 typedef struct invalid_validate_case {
@@ -695,12 +695,12 @@ typedef struct invalid_validate_case {
 } invalid_validate_case;
 
 static bool expect_validate_reject(const invalid_validate_case *test_case) {
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = UV_OK;
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = ANL_OK;
   bool accepted = run_full_check(test_case->source, &arena, &diags, &status);
-  bool ok = !accepted && status == UV_ERR_CHECK && diags.len == 1 &&
-            strcmp(uv_diag_code_name(diags.items[0].code), test_case->code) ==
+  bool ok = !accepted && status == ANL_ERR_CHECK && diags.len == 1 &&
+            strcmp(anl_diag_code_name(diags.items[0].code), test_case->code) ==
                 0 &&
             diags.items[0].message != NULL &&
             strstr(diags.items[0].message, test_case->message_part) != NULL;
@@ -708,15 +708,15 @@ static bool expect_validate_reject(const invalid_validate_case *test_case) {
     fprintf(stderr,
             "  validate case '%s': status=%s accepted=%d diagnostics=%zu "
             "code=%s message=%s\n",
-            test_case->name, uv_status_name(status), accepted ? 1 : 0,
+            test_case->name, anl_status_name(status), accepted ? 1 : 0,
             diags.len,
-            diags.len > 0 ? uv_diag_code_name(diags.items[0].code) : "<none>",
+            diags.len > 0 ? anl_diag_code_name(diags.items[0].code) : "<none>",
             diags.len > 0 && diags.items[0].message != NULL
                 ? diags.items[0].message
                 : "<none>");
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
@@ -821,19 +821,19 @@ static void test_validate_loans_regions(void) {
       shared_shared, disjoint_fields, reborrow, region_ok, reuse_after_end};
   const size_t valid_count = sizeof(valid_sources) / sizeof(valid_sources[0]);
   for (size_t i = 0; i < valid_count; ++i) {
-    uv_arena arena;
-    uv_diag_list diags;
-    uv_status status = UV_OK;
+    anl_arena arena;
+    anl_diag_list diags;
+    anl_status status = ANL_OK;
     bool ok = run_full_check(valid_sources[i], &arena, &diags, &status);
     if (!ok) {
       fprintf(stderr, "loan/region valid case %zu: %s %s\n", i,
-              uv_status_name(status),
+              anl_status_name(status),
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
                   : "<none>");
     }
-    uv_diag_list_free(&diags);
-    uv_arena_destroy(&arena);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
     CHECK(ok);
   }
 
@@ -935,12 +935,12 @@ static void test_validate_places_and_proofs(void) {
       "(store $s %2) (let %3 (move (field $s a))) "
       "(let %4 (copy (field $s b))) (store (field $s a) %3) "
       "(drop $s) (return))))))";
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = UV_OK;
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = ANL_OK;
   CHECK(run_full_check(partial_ok, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char owned_temp_ok[] =
       "(anlir 1 (module a.b) (functions (fn f (params) (ret unit) "
@@ -948,8 +948,8 @@ static void test_validate_places_and_proofs(void) {
       "(let %0 (const u32 1)) (let %1 (own.new %0)) "
       "(drop %1) (return))))))";
   CHECK(run_full_check(owned_temp_ok, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char proven_index_fact[] =
       "(anlir 1 (module a.b) (functions (fn f (params (i u32)) (ret unit) "
@@ -961,8 +961,8 @@ static void test_validate_places_and_proofs(void) {
       "(loan.end !a) (return)) "
       "(block @bad (return))))))";
   CHECK(run_full_check(proven_index_fact, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char proven_const_arith[] =
       "(anlir 1 (module a.b) (functions (fn f (params) (ret unit) "
@@ -970,8 +970,8 @@ static void test_validate_places_and_proofs(void) {
       "(let %1 (const u32 2)) "
       "(let %2 (arith proven add u32 %0 %1)) (return))))))";
   CHECK(run_full_check(proven_const_arith, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char proven_div_fact[] =
       "(anlir 1 (module a.b) (functions (fn f (params (a u32) (b u32)) "
@@ -982,8 +982,8 @@ static void test_validate_places_and_proofs(void) {
       "(block @ok (let %4 (arith proven div u32 %0 %1)) (return)) "
       "(block @bad (return))))))";
   CHECK(run_full_check(proven_div_fact, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char proven_range_add[] =
       "(anlir 1 (module a.b) (functions (fn f (params (x u32) (y u32)) "
@@ -997,8 +997,8 @@ static void test_validate_places_and_proofs(void) {
       "(block @ok (let %6 (arith proven add u32 %0 %1)) (return)) "
       "(block @bad (return))))))";
   CHECK(run_full_check(proven_range_add, &arena, &diags, &status));
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const invalid_validate_case cases[] = {
       {"move parent with moved field",
@@ -1107,19 +1107,19 @@ static void test_region_calls(void) {
   };
   const size_t valid_count = sizeof(valid_sources) / sizeof(valid_sources[0]);
   for (size_t i = 0; i < valid_count; ++i) {
-    uv_arena arena;
-    uv_diag_list diags;
-    uv_status status = UV_OK;
+    anl_arena arena;
+    anl_diag_list diags;
+    anl_status status = ANL_OK;
     bool ok = run_check(valid_sources[i], &arena, &diags, &status);
     if (!ok) {
       fprintf(stderr, "region call valid case %zu: %s %s\n", i,
-              uv_status_name(status),
+              anl_status_name(status),
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
                   : "<none>");
     }
-    uv_diag_list_free(&diags);
-    uv_arena_destroy(&arena);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
     CHECK(ok);
   }
 
@@ -1225,81 +1225,81 @@ static const char k_binding_math[] =
     "(global max_scale (symbol \"max_scale\") (type c-int) (mutable true)) "
     "(global version_id (symbol \"version_id\") (type c-int) (mutable false))))";
 
-static uv_status run_ffi_check(const char *core_source,
-                               const char *binding_source, uv_diag_list *diags,
-                               uv_arena *arena) {
-  uv_arena_init(arena, 0);
-  uv_diag_list_init(diags);
-  uv_ffi_target *target = NULL;
-  uv_status status = uv_ffi_target_parse(
+static anl_status run_ffi_check(const char *core_source,
+                               const char *binding_source, anl_diag_list *diags,
+                               anl_arena *arena) {
+  anl_arena_init(arena, 0);
+  anl_diag_list_init(diags);
+  anl_ffi_target *target = NULL;
+  anl_status status = anl_ffi_target_parse(
       arena, k_target_abi, strlen(k_target_abi), &target, diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_ffi_env *env = NULL;
-  status = uv_ffi_env_create(arena, target, &env, diags);
-  if (status != UV_OK) {
+  anl_ffi_env *env = NULL;
+  status = anl_ffi_env_create(arena, target, &env, diags);
+  if (status != ANL_OK) {
     return status;
   }
-  status = uv_ffi_binding_parse(arena, env, binding_source,
+  status = anl_ffi_binding_parse(arena, env, binding_source,
                                 strlen(binding_source), diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_core_module module;
-  status = uv_core_parse(arena, core_source, strlen(core_source), &module,
+  anl_core_module module;
+  status = anl_core_parse(arena, core_source, strlen(core_source), &module,
                          diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_checked_program *program = NULL;
-  status = uv_core_check_program_ffi(arena, &module, env, diags, &program);
-  if (status != UV_OK) {
+  anl_checked_program *program = NULL;
+  status = anl_core_check_program_ffi(arena, &module, env, diags, &program);
+  if (status != ANL_OK) {
     return status;
   }
-  return uv_core_validate(program, diags);
+  return anl_core_validate(program, diags);
 }
 
-static uv_status run_ffi_check_uvd(const char *core_source,
+static anl_status run_ffi_check_uvd(const char *core_source,
                                    const char *binding_source,
                                    const char *uvd_source,
-                                   uv_diag_list *diags, uv_arena *arena) {
-  uv_arena_init(arena, 0);
-  uv_diag_list_init(diags);
-  uv_ffi_target *target = NULL;
-  uv_status status = uv_ffi_target_parse(
+                                   anl_diag_list *diags, anl_arena *arena) {
+  anl_arena_init(arena, 0);
+  anl_diag_list_init(diags);
+  anl_ffi_target *target = NULL;
+  anl_status status = anl_ffi_target_parse(
       arena, k_target_abi, strlen(k_target_abi), &target, diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_ffi_env *env = NULL;
-  status = uv_ffi_env_create(arena, target, &env, diags);
-  if (status != UV_OK) {
+  anl_ffi_env *env = NULL;
+  status = anl_ffi_env_create(arena, target, &env, diags);
+  if (status != ANL_OK) {
     return status;
   }
   if (uvd_source != NULL) {
-    status = uv_uvd_apply(arena, env, uvd_source, strlen(uvd_source), diags);
-    if (status != UV_OK) {
+    status = anl_uvd_apply(arena, env, uvd_source, strlen(uvd_source), diags);
+    if (status != ANL_OK) {
       return status;
     }
   }
-  status = uv_ffi_binding_parse(arena, env, binding_source,
+  status = anl_ffi_binding_parse(arena, env, binding_source,
                                 strlen(binding_source), diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_core_module module;
-  status = uv_core_parse(arena, core_source, strlen(core_source), &module,
+  anl_core_module module;
+  status = anl_core_parse(arena, core_source, strlen(core_source), &module,
                          diags);
-  if (status != UV_OK) {
+  if (status != ANL_OK) {
     return status;
   }
-  uv_checked_program *program = NULL;
-  status = uv_core_check_program_ffi(arena, &module, env, diags, &program);
-  if (status != UV_OK) {
+  anl_checked_program *program = NULL;
+  status = anl_core_check_program_ffi(arena, &module, env, diags, &program);
+  if (status != ANL_OK) {
     return status;
   }
-  return uv_core_validate(program, diags);
+  return anl_core_validate(program, diags);
 }
 
 static void test_ffi_call_checks(void) {
@@ -1309,12 +1309,12 @@ static void test_ffi_call_checks(void) {
       "(let %0 (copy $a)) (let %1 (copy $b)) "
       "(let %2 (unsafe (call.extern example.math add_i %0 %1))) "
       "(return %2))))))";
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = run_ffi_check(valid_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = run_ffi_check(valid_core, k_binding_math, &diags, &arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char runtime_core[] =
       "(anlir 1 (module a.b) (functions (fn f (params (a i32) (b i32)) "
@@ -1325,9 +1325,9 @@ static void test_ffi_call_checks(void) {
       "(let %4 (unsafe (call.fnptr %3 %0 %1))) "
       "(unsafe (lib.close %2)) (return %4))))))";
   status = run_ffi_check(runtime_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char globals_core[] =
       "(anlir 1 (module a.b) (functions (fn f (params (x i32)) (ret i32) "
@@ -1336,9 +1336,9 @@ static void test_ffi_call_checks(void) {
       "(let %1 (unsafe (extern.global.get example.math max_scale))) "
       "(return %1))))))";
   status = run_ffi_check(globals_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char by_value_core[] =
       "(anlir 1 (module a.b) (functions (fn f (params (x i32) (y i32)) "
@@ -1348,9 +1348,9 @@ static void test_ffi_call_checks(void) {
       "(let %3 (unsafe (call.extern example.math point_sum %2))) "
       "(return %3))))))";
   status = run_ffi_check(by_value_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char aggregate_ops_core[] =
       "(anlir 1 (module a.b) (functions (fn f (params (x i32) (y i32)) "
@@ -1359,9 +1359,9 @@ static void test_ffi_call_checks(void) {
       "(let %2 (ffi.make example.math point (field x %0) (field y %1))) "
       "(let %3 (ffi.get %2 y)) (drop %2) (return %3))))))";
   status = run_ffi_check(aggregate_ops_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const char callback_core[] =
       "(anlir 1 (module a.b) (functions "
@@ -1374,9 +1374,9 @@ static void test_ffi_call_checks(void) {
       "(let %3 (unsafe (call.extern example.math apply_cb %2 %0 %1))) "
       "(return %3))))))";
   status = run_ffi_check(callback_core, k_binding_math, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const struct {
     const char *name;
@@ -1477,21 +1477,21 @@ static void test_ffi_call_checks(void) {
     const char *binding =
         invalid[i].binding != NULL ? invalid[i].binding : k_binding_math;
     status = run_ffi_check(invalid[i].core, binding, &diags, &arena);
-    bool ok = status == UV_ERR_CHECK && diags.len == 1 &&
-              strcmp(uv_diag_code_name(diags.items[0].code),
+    bool ok = status == ANL_ERR_CHECK && diags.len == 1 &&
+              strcmp(anl_diag_code_name(diags.items[0].code),
                      invalid[i].code) == 0 &&
               diags.items[0].message != NULL &&
               strstr(diags.items[0].message, invalid[i].message) != NULL;
     if (!ok) {
       fprintf(stderr, "ffi case %s: status=%s len=%zu code=%s msg=%s\n",
-              invalid[i].name, uv_status_name(status), diags.len,
-              diags.len > 0 ? uv_diag_code_name(diags.items[0].code) : "-",
+              invalid[i].name, anl_status_name(status), diags.len,
+              diags.len > 0 ? anl_diag_code_name(diags.items[0].code) : "-",
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
                   : "-");
     }
-    uv_diag_list_free(&diags);
-    uv_arena_destroy(&arena);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
     CHECK(ok);
   }
 }
@@ -1516,18 +1516,18 @@ static void test_ffi_layout_validation(void) {
       "(anlir 1 (module a.b) (functions (fn f (params) (ret unit) "
       "(effects) (blocks (block @entry (return))))))";
 
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status = run_ffi_check(minimal_core, valid_binding, &diags, &arena);
-  if (status != UV_OK) {
-    fprintf(stderr, "valid layout binding: %s %s\n", uv_status_name(status),
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status = run_ffi_check(minimal_core, valid_binding, &diags, &arena);
+  if (status != ANL_OK) {
+    fprintf(stderr, "valid layout binding: %s %s\n", anl_status_name(status),
             diags.len > 0 && diags.items[0].message != NULL
                 ? diags.items[0].message
                 : "<none>");
   }
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const struct {
     const char *name;
@@ -1563,18 +1563,18 @@ static void test_ffi_layout_validation(void) {
   const size_t count = sizeof(invalid) / sizeof(invalid[0]);
   for (size_t i = 0; i < count; ++i) {
     status = run_ffi_check(minimal_core, invalid[i].binding, &diags, &arena);
-    bool ok = status == UV_ERR_CHECK && diags.len == 1 &&
+    bool ok = status == ANL_ERR_CHECK && diags.len == 1 &&
               diags.items[0].message != NULL &&
               strstr(diags.items[0].message, invalid[i].message) != NULL;
     if (!ok) {
       fprintf(stderr, "ffi layout case %s: status=%s len=%zu msg=%s\n",
-              invalid[i].name, uv_status_name(status), diags.len,
+              invalid[i].name, anl_status_name(status), diags.len,
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
                   : "-");
     }
-    uv_diag_list_free(&diags);
-    uv_arena_destroy(&arena);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
     CHECK(ok);
   }
 }
@@ -1592,13 +1592,13 @@ static void test_uvd_policy(void) {
       "(uvd 1 (package example.app) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(ffi (allow-library \"libm.so.6\")))";
-  uv_arena arena;
-  uv_diag_list diags;
-  uv_status status =
+  anl_arena arena;
+  anl_diag_list diags;
+  anl_status status =
       run_ffi_check_uvd(runtime_core, k_binding_math, allow_ok, &diags, &arena);
-  CHECK(status == UV_OK);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  CHECK(status == ANL_OK);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 
   static const struct {
     const char *uvd;
@@ -1616,255 +1616,255 @@ static void test_uvd_policy(void) {
   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
     status = run_ffi_check_uvd(runtime_core, k_binding_math, invalid[i].uvd,
                                &diags, &arena);
-    bool ok = status == UV_ERR_CHECK && diags.len == 1 &&
+    bool ok = status == ANL_ERR_CHECK && diags.len == 1 &&
               diags.items[0].message != NULL &&
               strstr(diags.items[0].message, invalid[i].message) != NULL;
     if (!ok) {
       fprintf(stderr, "uvd case %zu: status=%s len=%zu msg=%s\n", i,
-              uv_status_name(status), diags.len,
+              anl_status_name(status), diags.len,
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
                   : "-");
     }
-    uv_diag_list_free(&diags);
-    uv_arena_destroy(&arena);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
     CHECK(ok);
   }
 }
 
 static bool eval_u64_args(const char *source, const char *entry,
-                          const uv_eval_arg *args, size_t arg_count,
+                          const anl_eval_arg *args, size_t arg_count,
                           uint64_t *out) {
-  uv_arena compile_arena;
-  uv_arena_init(&compile_arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_core_module module;
-  uv_status status = uv_core_parse(&compile_arena, source, strlen(source),
+  anl_arena compile_arena;
+  anl_arena_init(&compile_arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_core_module module;
+  anl_status status = anl_core_parse(&compile_arena, source, strlen(source),
                                    &module, &diags);
-  uv_checked_program *program = NULL;
-  if (status == UV_OK) {
-    status = uv_core_check_program(&compile_arena, &module, &diags, &program);
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK) {
+    status = anl_core_check_program(&compile_arena, &module, &diags, &program);
   }
-  if (status == UV_OK) {
-    status = uv_core_validate(program, &diags);
+  if (status == ANL_OK) {
+    status = anl_core_validate(program, &diags);
   }
   bool ok = false;
-  if (status == UV_OK) {
-    uv_arena runtime_arena;
-    uv_arena_init(&runtime_arena, 0);
-    uv_eval_value *value = NULL;
-    status = uv_core_eval_args(program, entry, strlen(entry), args, arg_count,
+  if (status == ANL_OK) {
+    anl_arena runtime_arena;
+    anl_arena_init(&runtime_arena, 0);
+    anl_eval_value *value = NULL;
+    status = anl_core_eval_args(program, entry, strlen(entry), args, arg_count,
                                &runtime_arena, &value, &diags);
-    if (status == UV_OK && value != NULL &&
-        uv_eval_value_as_u64(value, out)) {
+    if (status == ANL_OK && value != NULL &&
+        anl_eval_value_as_u64(value, out)) {
       ok = true;
     }
-    uv_arena_destroy(&runtime_arena);
+    anl_arena_destroy(&runtime_arena);
   }
   if (!ok && diags.len > 0 && diags.items[0].message != NULL) {
     fprintf(stderr, "eval failed: %s\n", diags.items[0].message);
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&compile_arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&compile_arena);
   return ok;
 }
 
 static bool eval_u64(const char *source, const char *entry, uint64_t *out) {
-  uv_arena compile_arena;
-  uv_arena_init(&compile_arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_core_module module;
-  uv_status status = uv_core_parse(&compile_arena, source, strlen(source),
+  anl_arena compile_arena;
+  anl_arena_init(&compile_arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_core_module module;
+  anl_status status = anl_core_parse(&compile_arena, source, strlen(source),
                                    &module, &diags);
-  uv_checked_program *program = NULL;
-  if (status == UV_OK) {
-    status = uv_core_check_program(&compile_arena, &module, &diags, &program);
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK) {
+    status = anl_core_check_program(&compile_arena, &module, &diags, &program);
   }
-  if (status == UV_OK) {
-    status = uv_core_validate(program, &diags);
+  if (status == ANL_OK) {
+    status = anl_core_validate(program, &diags);
   }
   bool ok = false;
-  if (status == UV_OK) {
-    uv_arena runtime_arena;
-    uv_arena_init(&runtime_arena, 0);
-    uv_eval_value *value = NULL;
-    status = uv_core_eval(program, entry, strlen(entry), &runtime_arena,
+  if (status == ANL_OK) {
+    anl_arena runtime_arena;
+    anl_arena_init(&runtime_arena, 0);
+    anl_eval_value *value = NULL;
+    status = anl_core_eval(program, entry, strlen(entry), &runtime_arena,
                           &value, &diags);
-    if (status == UV_OK && value != NULL &&
-        uv_eval_value_as_u64(value, out)) {
+    if (status == ANL_OK && value != NULL &&
+        anl_eval_value_as_u64(value, out)) {
       ok = true;
     }
-    uv_arena_destroy(&runtime_arena);
+    anl_arena_destroy(&runtime_arena);
   }
   if (!ok && diags.len > 0 && diags.items[0].message != NULL) {
     fprintf(stderr, "eval failed: %s\n", diags.items[0].message);
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&compile_arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&compile_arena);
   return ok;
 }
 
 static bool eval_ffi_u64(const char *binding_source, const char *core_source,
                          uint64_t *out) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_ffi_target *target = NULL;
-  uv_ffi_env *env = NULL;
-  uv_status status = uv_ffi_target_parse(
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_ffi_target *target = NULL;
+  anl_ffi_env *env = NULL;
+  anl_status status = anl_ffi_target_parse(
       &arena, k_target_abi, strlen(k_target_abi), &target, &diags);
-  if (status == UV_OK) {
-    status = uv_ffi_env_create(&arena, target, &env, &diags);
+  if (status == ANL_OK) {
+    status = anl_ffi_env_create(&arena, target, &env, &diags);
   }
-  if (status == UV_OK) {
-    status = uv_ffi_binding_parse(&arena, env, binding_source,
+  if (status == ANL_OK) {
+    status = anl_ffi_binding_parse(&arena, env, binding_source,
                                   strlen(binding_source), &diags);
   }
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  if (status == UV_OK) {
-    status = uv_core_parse(&arena, core_source, strlen(core_source), &module,
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK) {
+    status = anl_core_parse(&arena, core_source, strlen(core_source), &module,
                            &diags);
   }
-  if (status == UV_OK) {
-    status = uv_core_check_program_ffi(&arena, &module, env, &diags, &program);
+  if (status == ANL_OK) {
+    status = anl_core_check_program_ffi(&arena, &module, env, &diags, &program);
   }
-  if (status == UV_OK) {
-    status = uv_core_validate(program, &diags);
+  if (status == ANL_OK) {
+    status = anl_core_validate(program, &diags);
   }
   bool ok = false;
-  if (status == UV_OK) {
-    uv_arena runtime_arena;
-    uv_arena_init(&runtime_arena, 0);
-    uv_eval_value *value = NULL;
-    status = uv_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
-    if (status == UV_OK && value != NULL) {
+  if (status == ANL_OK) {
+    anl_arena runtime_arena;
+    anl_arena_init(&runtime_arena, 0);
+    anl_eval_value *value = NULL;
+    status = anl_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
+    if (status == ANL_OK && value != NULL) {
       uint64_t unsigned_value = 0;
       int64_t signed_value = 0;
-      if (uv_eval_value_as_u64(value, &unsigned_value)) {
+      if (anl_eval_value_as_u64(value, &unsigned_value)) {
         *out = unsigned_value;
         ok = true;
-      } else if (uv_eval_value_as_i64(value, &signed_value) &&
+      } else if (anl_eval_value_as_i64(value, &signed_value) &&
                  signed_value >= 0) {
         *out = (uint64_t)signed_value;
         ok = true;
       }
     }
-    uv_arena_destroy(&runtime_arena);
+    anl_arena_destroy(&runtime_arena);
   }
   if (!ok && diags.len > 0 && diags.items[0].message != NULL) {
     fprintf(stderr, "ffi eval failed: %s\n", diags.items[0].message);
   }
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
 static bool eval_anl_ffi_u64(const char *binding_source,
                              const char *anl_source, uint64_t *out) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_ffi_target *target = NULL;
-  uv_ffi_env *env = NULL;
-  uv_status status = uv_ffi_target_parse(
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_ffi_target *target = NULL;
+  anl_ffi_env *env = NULL;
+  anl_status status = anl_ffi_target_parse(
       &arena, k_target_abi, strlen(k_target_abi), &target, &diags);
-  if (status == UV_OK)
-    status = uv_ffi_env_create(&arena, target, &env, &diags);
-  if (status == UV_OK)
-    status = uv_ffi_binding_parse(&arena, env, binding_source,
+  if (status == ANL_OK)
+    status = anl_ffi_env_create(&arena, target, &env, &diags);
+  if (status == ANL_OK)
+    status = anl_ffi_binding_parse(&arena, env, binding_source,
                                   strlen(binding_source), &diags);
-  uv_buf core_buf;
-  uv_buf_init(&core_buf);
-  if (status == UV_OK)
-    status = uv_anl_lower_ffi(&arena, env, anl_source, strlen(anl_source),
+  anl_buf core_buf;
+  anl_buf_init(&core_buf);
+  if (status == ANL_OK)
+    status = anl_anl_lower_ffi(&arena, env, anl_source, strlen(anl_source),
                               &core_buf, &diags);
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  if (status == UV_OK)
-    status = uv_core_parse(&arena, (const char *)core_buf.data, core_buf.len,
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK)
+    status = anl_core_parse(&arena, (const char *)core_buf.data, core_buf.len,
                            &module, &diags);
-  if (status == UV_OK)
-    status = uv_core_check_program_ffi(&arena, &module, env, &diags, &program);
-  if (status == UV_OK)
-    status = uv_core_validate(program, &diags);
+  if (status == ANL_OK)
+    status = anl_core_check_program_ffi(&arena, &module, env, &diags, &program);
+  if (status == ANL_OK)
+    status = anl_core_validate(program, &diags);
   bool ok = false;
-  if (status == UV_OK) {
-    uv_arena runtime_arena;
-    uv_arena_init(&runtime_arena, 0);
-    uv_eval_value *value = NULL;
-    status = uv_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
-    if (status == UV_OK && value != NULL) {
+  if (status == ANL_OK) {
+    anl_arena runtime_arena;
+    anl_arena_init(&runtime_arena, 0);
+    anl_eval_value *value = NULL;
+    status = anl_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
+    if (status == ANL_OK && value != NULL) {
       int64_t sv = 0;
-      if (uv_eval_value_as_u64(value, out) ||
-          (uv_eval_value_as_i64(value, &sv) && sv >= 0 &&
+      if (anl_eval_value_as_u64(value, out) ||
+          (anl_eval_value_as_i64(value, &sv) && sv >= 0 &&
            ((*out = (uint64_t)sv), true))) {
         ok = true;
       }
     }
-    uv_arena_destroy(&runtime_arena);
+    anl_arena_destroy(&runtime_arena);
   }
   if (!ok && diags.len > 0 && diags.items[0].message != NULL)
     fprintf(stderr, "anl ffi failed: %s\n", diags.items[0].message);
-  uv_buf_free(&core_buf);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_buf_free(&core_buf);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
 static bool eval_anl_u64(const char *source, const char *entry, uint64_t *out) {
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_buf core_buf;
-  uv_buf_init(&core_buf);
-  uv_status status =
-      uv_anl_lower(&arena, source, strlen(source), &core_buf, &diags);
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  if (status == UV_OK) {
-    status = uv_core_parse(&arena, (const char *)core_buf.data, core_buf.len,
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf core_buf;
+  anl_buf_init(&core_buf);
+  anl_status status =
+      anl_anl_lower(&arena, source, strlen(source), &core_buf, &diags);
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK) {
+    status = anl_core_parse(&arena, (const char *)core_buf.data, core_buf.len,
                            &module, &diags);
   }
-  if (status == UV_OK) {
-    status = uv_core_check_program(&arena, &module, &diags, &program);
+  if (status == ANL_OK) {
+    status = anl_core_check_program(&arena, &module, &diags, &program);
   }
-  if (status == UV_OK) {
-    status = uv_core_validate(program, &diags);
+  if (status == ANL_OK) {
+    status = anl_core_validate(program, &diags);
   }
   bool ok = false;
-  if (status == UV_OK) {
-    uv_arena runtime_arena;
-    uv_arena_init(&runtime_arena, 0);
-    uv_eval_value *value = NULL;
-    status = uv_core_eval(program, entry, strlen(entry), &runtime_arena,
+  if (status == ANL_OK) {
+    anl_arena runtime_arena;
+    anl_arena_init(&runtime_arena, 0);
+    anl_eval_value *value = NULL;
+    status = anl_core_eval(program, entry, strlen(entry), &runtime_arena,
                           &value, &diags);
-    if (status == UV_OK && value != NULL &&
-        uv_eval_value_as_u64(value, out)) {
+    if (status == ANL_OK && value != NULL &&
+        anl_eval_value_as_u64(value, out)) {
       ok = true;
     }
-    uv_arena_destroy(&runtime_arena);
+    anl_arena_destroy(&runtime_arena);
   }
   if (!ok) {
     if (diags.len > 0 && diags.items[0].message != NULL) {
       fprintf(stderr, "anl eval failed: %s\n", diags.items[0].message);
     }
     if (core_buf.len > 0) {
-      uv_buf shown;
-      uv_buf_init(&shown);
+      anl_buf shown;
+      anl_buf_init(&shown);
       fprintf(stderr, "generated core:\n%.*s\n", (int)core_buf.len,
               (const char *)core_buf.data);
-      uv_buf_free(&shown);
+      anl_buf_free(&shown);
     }
   }
-  uv_buf_free(&core_buf);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_buf_free(&core_buf);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
   return ok;
 }
 
@@ -1917,7 +1917,7 @@ static void test_eval(void) {
       "(ret u32) (effects) (blocks (block @entry (let %0 (copy $a)) "
       "(let %1 (copy $b)) (let %2 (arith wrap add u32 %0 %1)) "
       "(return %2))))))";
-  uv_eval_arg args[2];
+  anl_eval_arg args[2];
   memset(args, 0, sizeof(args));
   args[0].integer = 7;
   args[1].integer = 8;
@@ -1959,8 +1959,8 @@ static void test_eval(void) {
       "(uvb 1 (id example.cb) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) "
-      "(library (runtime-name \"" UV_TEST_FFI_LIB "\")) "
-      "(functions (fn apply_cb (symbol \"uv_test_apply_cb\") "
+      "(library (runtime-name \"" ANL_TEST_FFI_LIB "\")) "
+      "(functions (fn apply_cb (symbol \"anl_test_apply_cb\") "
       "(params (cb (fnptr (params c-int c-int) (ret c-int))) "
       "(a c-int) (b c-int)) (ret c-int) "
       "(effects pure) (unwind none))))";
@@ -1971,7 +1971,7 @@ static void test_eval(void) {
       "(let %2 (arith wrap add i32 %0 %1)) (return %2)))) "
       "(fn main (params) (ret i32) (effects alloc io) (blocks (block @entry "
       "(let %0 (const i32 4)) (let %1 (const i32 6)) "
-      "(let %2 (unsafe (lib.open d0 \"" UV_TEST_FFI_LIB "\"))) "
+      "(let %2 (unsafe (lib.open d0 \"" ANL_TEST_FFI_LIB "\"))) "
       "(let %3 (unsafe (lib.symbol d0 %2 example.cb apply_cb))) "
       "(let %4 (unsafe (export.fnptr add_cb))) "
       "(let %5 (unsafe (call.fnptr %3 %4 %0 %1))) "
@@ -2136,26 +2136,26 @@ static void test_llvm_backend(void) {
       "(let %1 (const u32 3)) (store $b %1) "
       "(let %2 (copy $a)) (let %3 (copy $b)) "
       "(let %4 (arith wrap add u32 %2 %3)) (return %4))))))";
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  uv_status status = uv_core_parse(&arena, source, strlen(source), &module, &diags);
-  if (status == UV_OK)
-    status = uv_core_check_program(&arena, &module, &diags, &program);
-  if (status == UV_OK) status = uv_core_validate(program, &diags);
-  uv_buf out;
-  uv_buf_init(&out);
-  if (status == UV_OK)
-    status = uv_llvm_emit(&arena, &module, &out, &diags);
-  CHECK(status == UV_OK);
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  anl_status status = anl_core_parse(&arena, source, strlen(source), &module, &diags);
+  if (status == ANL_OK)
+    status = anl_core_check_program(&arena, &module, &diags, &program);
+  if (status == ANL_OK) status = anl_core_validate(program, &diags);
+  anl_buf out;
+  anl_buf_init(&out);
+  if (status == ANL_OK)
+    status = anl_llvm_emit(&arena, &module, &out, &diags);
+  CHECK(status == ANL_OK);
   CHECK(out.len > 0);
-  CHECK(uv_buf_append_byte(&out, 0));
-  CHECK(strstr((const char *)out.data, "define dso_local i32 @main(i32 %uv_argc, ptr %uv_argv) nounwind {") != NULL);
+  CHECK(anl_buf_append_byte(&out, 0));
+  CHECK(strstr((const char *)out.data, "define dso_local i32 @main(i32 %anl_argc, ptr %anl_argv) nounwind {") != NULL);
   CHECK(strstr((const char *)out.data, "add i32") != NULL);
-  uv_buf_free(&out);
+  anl_buf_free(&out);
   static const char binding[] =
       "(uvb 1 (id example.c) (target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) (library (runtime-name \"libc.so.6\")) "
@@ -2165,57 +2165,57 @@ static void test_llvm_backend(void) {
       "(anlir 1 (module a.b) (functions (fn main (params) (ret i32) "
       "(effects io) (blocks (block @entry (let %0 (const i32 -5)) "
       "(let %1 (unsafe (call.extern example.c abs %0))) (return %1))))))";
-  uv_ffi_target *target = NULL; uv_ffi_env *env = NULL;
-  uv_core_module fmod; uv_checked_program *fprog = NULL;
-  status = uv_ffi_target_parse(&arena, k_target_abi, strlen(k_target_abi),
+  anl_ffi_target *target = NULL; anl_ffi_env *env = NULL;
+  anl_core_module fmod; anl_checked_program *fprog = NULL;
+  status = anl_ffi_target_parse(&arena, k_target_abi, strlen(k_target_abi),
                                &target, &diags);
-  if (status == UV_OK) status = uv_ffi_env_create(&arena, target, &env, &diags);
-  if (status == UV_OK)
-    status = uv_ffi_binding_parse(&arena, env, binding, strlen(binding), &diags);
-  if (status == UV_OK)
-    status = uv_core_parse(&arena, ffi_core, strlen(ffi_core), &fmod, &diags);
-  if (status == UV_OK)
-    status = uv_core_check_program_ffi(&arena, &fmod, env, &diags, &fprog);
-  if (status == UV_OK) status = uv_core_validate(fprog, &diags);
-  uv_buf fout; uv_buf_init(&fout);
-  if (status == UV_OK)
-    status = uv_llvm_emit_ffi(&arena, &fmod, env, &fout, &diags);
-  CHECK(status == UV_OK);
-  CHECK(uv_buf_append_byte(&fout, 0));
+  if (status == ANL_OK) status = anl_ffi_env_create(&arena, target, &env, &diags);
+  if (status == ANL_OK)
+    status = anl_ffi_binding_parse(&arena, env, binding, strlen(binding), &diags);
+  if (status == ANL_OK)
+    status = anl_core_parse(&arena, ffi_core, strlen(ffi_core), &fmod, &diags);
+  if (status == ANL_OK)
+    status = anl_core_check_program_ffi(&arena, &fmod, env, &diags, &fprog);
+  if (status == ANL_OK) status = anl_core_validate(fprog, &diags);
+  anl_buf fout; anl_buf_init(&fout);
+  if (status == ANL_OK)
+    status = anl_llvm_emit_ffi(&arena, &fmod, env, &fout, &diags);
+  CHECK(status == ANL_OK);
+  CHECK(anl_buf_append_byte(&fout, 0));
   CHECK(strstr((const char *)fout.data, "call i32 @\"abs\"") != NULL);
   CHECK(strstr((const char *)fout.data, "declare i32 \"abs\"") == NULL || 1);
   CHECK(strstr((const char *)fout.data, "declare i32 @\"abs\"") != NULL);
-  uv_buf_free(&fout);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_buf_free(&fout);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 static void test_stdlib_demo(void) {
   static const char expected[] = "stdlib demo\n6\n5\ntrue\n8\nanlang\n6\ntrue\nHello, anlang\nanlang\n7\ntrue\ntrue\ntrue\nHello, anlang-lang\n3\nbeta\n3\nalpha-beta-gamma\n6\n1\n1\ntrue\ntrue\n13\n21\n";
-  uv_arena arena;
-  uv_arena_init(&arena, 0);
-  uv_diag_list diags;
-  uv_diag_list_init(&diags);
-  uv_buf expanded;
-  uv_buf_init(&expanded);
-  uv_status status = uv_anl_expand_file(&arena, "examples/stdlib/demo.anl",
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf expanded;
+  anl_buf_init(&expanded);
+  anl_status status = anl_anl_expand_file(&arena, "examples/stdlib/demo.anl",
                                         &expanded, &diags);
-  uv_buf core;
-  uv_buf_init(&core);
-  if (status == UV_OK) {
-    status = uv_anl_lower(&arena,
+  anl_buf core;
+  anl_buf_init(&core);
+  if (status == ANL_OK) {
+    status = anl_anl_lower(&arena,
                           expanded.data ? (const char *)expanded.data : "",
                           expanded.len, &core, &diags);
   }
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  if (status == UV_OK)
-    status = uv_core_parse(&arena, (const char *)core.data, core.len,
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK)
+    status = anl_core_parse(&arena, (const char *)core.data, core.len,
                            &module, &diags);
-  if (status == UV_OK)
-    status = uv_core_check_program(&arena, &module, &diags, &program);
-  if (status == UV_OK) status = uv_core_validate(program, &diags);
-  CHECK(status == UV_OK);
+  if (status == ANL_OK)
+    status = anl_core_check_program(&arena, &module, &diags, &program);
+  if (status == ANL_OK) status = anl_core_validate(program, &diags);
+  CHECK(status == ANL_OK);
   fflush(stdout);
   int fds[2];
   CHECK(pipe(fds) == 0);
@@ -2223,11 +2223,11 @@ static void test_stdlib_demo(void) {
   CHECK(saved >= 0);
   CHECK(dup2(fds[1], STDOUT_FILENO) >= 0);
   close(fds[1]);
-  uv_arena runtime_arena;
-  uv_arena_init(&runtime_arena, 0);
-  uv_eval_value *value = NULL;
-  if (status == UV_OK)
-    status = uv_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
+  anl_arena runtime_arena;
+  anl_arena_init(&runtime_arena, 0);
+  anl_eval_value *value = NULL;
+  if (status == ANL_OK)
+    status = anl_core_eval(program, "main", 4, &runtime_arena, &value, &diags);
   fflush(stdout);
   CHECK(dup2(saved, STDOUT_FILENO) >= 0);
   close(saved);
@@ -2238,35 +2238,35 @@ static void test_stdlib_demo(void) {
     got += (size_t)n;
   close(fds[0]);
   captured[got] = '\0';
-  CHECK(status == UV_OK);
+  CHECK(status == ANL_OK);
   uint64_t ret = 1;
-  CHECK(value != NULL && uv_eval_value_as_u64(value, &ret) && ret == 0);
+  CHECK(value != NULL && anl_eval_value_as_u64(value, &ret) && ret == 0);
   CHECK(strcmp(captured, expected) == 0);
-  uv_arena_destroy(&runtime_arena);
-  uv_buf_free(&core);
-  uv_buf_free(&expanded);
-  uv_diag_list_free(&diags);
-  uv_arena_destroy(&arena);
+  anl_arena_destroy(&runtime_arena);
+  anl_buf_free(&core);
+  anl_buf_free(&expanded);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
 }
 
 static bool eval_anl_file_output(const char *path, const char *expected) {
-  uv_arena arena; uv_arena_init(&arena, 0);
-  uv_diag_list diags; uv_diag_list_init(&diags);
-  uv_buf expanded; uv_buf_init(&expanded);
-  uv_status status = uv_anl_expand_file(&arena, path, &expanded, &diags);
-  uv_buf core; uv_buf_init(&core);
-  if (status == UV_OK)
-    status = uv_anl_lower(&arena,
+  anl_arena arena; anl_arena_init(&arena, 0);
+  anl_diag_list diags; anl_diag_list_init(&diags);
+  anl_buf expanded; anl_buf_init(&expanded);
+  anl_status status = anl_anl_expand_file(&arena, path, &expanded, &diags);
+  anl_buf core; anl_buf_init(&core);
+  if (status == ANL_OK)
+    status = anl_anl_lower(&arena,
                           expanded.data ? (const char *)expanded.data : "",
                           expanded.len, &core, &diags);
-  uv_core_module module;
-  uv_checked_program *program = NULL;
-  if (status == UV_OK)
-    status = uv_core_parse(&arena, (const char *)core.data, core.len, &module, &diags);
-  if (status == UV_OK)
-    status = uv_core_check_program(&arena, &module, &diags, &program);
-  if (status == UV_OK) status = uv_core_validate(program, &diags);
-  bool ok = status == UV_OK;
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK)
+    status = anl_core_parse(&arena, (const char *)core.data, core.len, &module, &diags);
+  if (status == ANL_OK)
+    status = anl_core_check_program(&arena, &module, &diags, &program);
+  if (status == ANL_OK) status = anl_core_validate(program, &diags);
+  bool ok = status == ANL_OK;
   if (ok) {
     fflush(stdout);
     int fds[2];
@@ -2275,9 +2275,9 @@ static bool eval_anl_file_output(const char *path, const char *expected) {
       int saved = dup(STDOUT_FILENO);
       if (saved < 0 || dup2(fds[1], STDOUT_FILENO) < 0) ok = false;
       close(fds[1]);
-      uv_arena rt; uv_arena_init(&rt, 0);
-      uv_eval_value *value = NULL;
-      if (ok) status = uv_core_eval(program, "main", 4, &rt, &value, &diags);
+      anl_arena rt; anl_arena_init(&rt, 0);
+      anl_eval_value *value = NULL;
+      if (ok) status = anl_core_eval(program, "main", 4, &rt, &value, &diags);
       fflush(stdout);
       if (saved >= 0) { dup2(saved, STDOUT_FILENO); close(saved); }
       char captured[1024]; size_t got = 0; ssize_t n;
@@ -2285,13 +2285,13 @@ static bool eval_anl_file_output(const char *path, const char *expected) {
         got += (size_t)n;
       close(fds[0]); captured[got] = '\0';
       uint64_t ret = 1;
-      if (status != UV_OK || value == NULL || !uv_eval_value_as_u64(value, &ret) || ret != 0 ||
+      if (status != ANL_OK || value == NULL || !anl_eval_value_as_u64(value, &ret) || ret != 0 ||
           strcmp(captured, expected) != 0) ok = false;
-      uv_arena_destroy(&rt);
+      anl_arena_destroy(&rt);
     }
   }
-  uv_buf_free(&core); uv_buf_free(&expanded);
-  uv_diag_list_free(&diags); uv_arena_destroy(&arena);
+  anl_buf_free(&core); anl_buf_free(&expanded);
+  anl_diag_list_free(&diags); anl_arena_destroy(&arena);
   return ok;
 }
 
@@ -2312,14 +2312,14 @@ static void test_advanced_demo(void) {
   CHECK(eval_anl_file_output("examples/advanced/demo.anl", expected));
 }
 
-typedef void (*uv_test_fn)(void);
+typedef void (*anl_test_fn)(void);
 
-typedef struct uv_test_case {
+typedef struct anl_test_case {
   const char *name;
-  uv_test_fn fn;
-} uv_test_case;
+  anl_test_fn fn;
+} anl_test_case;
 
-static const uv_test_case k_tests[] = {
+static const anl_test_case k_tests[] = {
     {"checked_math", test_checked_math},
     {"arena", test_arena},
     {"buf", test_buf},

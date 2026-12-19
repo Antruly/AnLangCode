@@ -21,7 +21,7 @@ static int cmp_names(const void *a, const void *b) {
   return strcmp(sa, sb);
 }
 
-char *uv_fs_list_dir(const char *path, long plen, long *outlen) {
+char *anl_fs_list_dir(const char *path, long plen, long *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen) return NULL;
   char *p = fs_dup(path, plen);
@@ -70,7 +70,7 @@ char *uv_fs_list_dir(const char *path, long plen, long *outlen) {
   return out;
 }
 
-char *uv_fs_realpath(const char *path, long plen, long *outlen) {
+char *anl_fs_realpath(const char *path, long plen, long *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen) return NULL;
   char *p = fs_dup(path, plen);
@@ -82,9 +82,9 @@ char *uv_fs_realpath(const char *path, long plen, long *outlen) {
   return rp;
 }
 
-void uv_fs_free(void *p) { free(p); }
+void anl_fs_free(void *p) { free(p); }
 
-long uv_fs_kind(const char *path, long plen) {
+long anl_fs_kind(const char *path, long plen) {
   char *p = fs_dup(path, plen);
   if (!p) return 0;
   struct stat st;
@@ -97,7 +97,7 @@ long uv_fs_kind(const char *path, long plen) {
   return 4;
 }
 
-long uv_fs_mtime(const char *path, long plen) {
+long anl_fs_mtime(const char *path, long plen) {
   char *p = fs_dup(path, plen);
   if (!p) return -1;
   struct stat st;
@@ -107,7 +107,7 @@ long uv_fs_mtime(const char *path, long plen) {
   return (long)st.st_mtime;
 }
 
-long uv_fs_mode(const char *path, long plen) {
+long anl_fs_mode(const char *path, long plen) {
   char *p = fs_dup(path, plen);
   if (!p) return -1;
   struct stat st;
@@ -163,7 +163,7 @@ static void walk_dir(walk_ctx *w, const char *base_abs, const char *rel_prefix, 
   closedir(d);
 }
 
-char *uv_fs_walk(const char *path, long plen, long max_depth, long max_entries, long *outlen) {
+char *anl_fs_walk(const char *path, long plen, long max_depth, long max_entries, long *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen || max_entries <= 0 || max_entries > 100000 || max_depth < 0 || max_depth > 64) return NULL;
   char *root = fs_dup(path, plen);

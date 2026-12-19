@@ -5,21 +5,21 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct uv_core_parser {
-  uv_diag_list *diags;
+typedef struct anl_core_parser {
+  anl_diag_list *diags;
   bool failed;
   bool oom;
-} uv_core_parser;
+} anl_core_parser;
 
-static bool core_fail_span(uv_core_parser *p, uv_span span,
+static bool core_fail_span(anl_core_parser *p, anl_span span,
                            const char *message) {
   if (!p->failed && p->diags != NULL) {
-    uv_diag diag = {.code = UV_DIAG_FORMAT,
+    anl_diag diag = {.code = ANL_DIAG_FORMAT,
                     .rule = "SYNTAX",
                     .node = (size_t)-1,
                     .span = span,
                     .message = message};
-    if (!uv_diag_list_push(p->diags, diag)) {
+    if (!anl_diag_list_push(p->diags, diag)) {
       p->oom = true;
     }
   }
@@ -27,34 +27,34 @@ static bool core_fail_span(uv_core_parser *p, uv_span span,
   return false;
 }
 
-static bool core_fail(uv_core_parser *p, const uv_sexpr *expr,
+static bool core_fail(anl_core_parser *p, const anl_sexpr *expr,
                       const char *message) {
   return core_fail_span(p, expr->span, message);
 }
 
-static bool is_list(const uv_sexpr *expr) {
-  return expr != NULL && expr->kind == UV_SEXPR_LIST;
+static bool is_list(const anl_sexpr *expr) {
+  return expr != NULL && expr->kind == ANL_SEXPR_LIST;
 }
 
-static bool is_atom(const uv_sexpr *expr) {
-  return expr != NULL && expr->kind == UV_SEXPR_ATOM;
+static bool is_atom(const anl_sexpr *expr) {
+  return expr != NULL && expr->kind == ANL_SEXPR_ATOM;
 }
 
-static bool atom_eq_n(const uv_sexpr *expr, const char *text, size_t length) {
+static bool atom_eq_n(const anl_sexpr *expr, const char *text, size_t length) {
   return is_atom(expr) && expr->as.atom.len == length &&
          memcmp(expr->as.atom.data, text, length) == 0;
 }
 
-static bool atom_is(const uv_sexpr *expr, const char *text) {
+static bool atom_is(const anl_sexpr *expr, const char *text) {
   return atom_eq_n(expr, text, strlen(text));
 }
 
-static bool atoms_equal(const uv_sexpr *a, const uv_sexpr *b) {
+static bool atoms_equal(const anl_sexpr *a, const anl_sexpr *b) {
   return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
          memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
 }
 
-static bool is_form(const uv_sexpr *expr, const char *name) {
+static bool is_form(const anl_sexpr *expr, const char *name) {
   return is_list(expr) && expr->as.list.len > 0 &&
          atom_is(expr->as.list.items[0], name);
 }
@@ -80,11 +80,11 @@ static bool is_ident_n(const char *text, size_t length) {
   return true;
 }
 
-static bool is_ident_atom(const uv_sexpr *expr) {
+static bool is_ident_atom(const anl_sexpr *expr) {
   return is_atom(expr) && is_ident_n(expr->as.atom.data, expr->as.atom.len);
 }
 
-static bool is_qname_atom(const uv_sexpr *expr) {
+static bool is_qname_atom(const anl_sexpr *expr) {
   if (!is_atom(expr) || expr->as.atom.len == 0) {
     return false;
   }
@@ -102,7 +102,7 @@ static bool is_qname_atom(const uv_sexpr *expr) {
   return true;
 }
 
-static bool is_temp_atom(const uv_sexpr *expr) {
+static bool is_temp_atom(const anl_sexpr *expr) {
   if (!is_atom(expr) || expr->as.atom.len < 2) {
     return false;
   }
@@ -118,7 +118,7 @@ static bool is_temp_atom(const uv_sexpr *expr) {
   return true;
 }
 
-static bool is_block_label_atom(const uv_sexpr *expr) {
+static bool is_block_label_atom(const anl_sexpr *expr) {
   if (!is_atom(expr) || expr->as.atom.len < 2) {
     return false;
   }
@@ -129,7 +129,7 @@ static bool is_block_label_atom(const uv_sexpr *expr) {
   return is_ident_n(text + 1, expr->as.atom.len - 1);
 }
 
-static bool parse_positive_size_atom(const uv_sexpr *expr, size_t *out) {
+static bool parse_positive_size_atom(const anl_sexpr *expr, size_t *out) {
   if (!is_atom(expr) || expr->as.atom.len == 0) {
     return false;
   }
@@ -141,8 +141,8 @@ static bool parse_positive_size_atom(const uv_sexpr *expr, size_t *out) {
     }
     size_t multiplied = 0;
     size_t next = 0;
-    if (!uv_size_mul(value, 10, &multiplied) ||
-        !uv_size_add(multiplied, (size_t)(c - '0'), &next)) {
+    if (!anl_size_mul(value, 10, &multiplied) ||
+        !anl_size_add(multiplied, (size_t)(c - '0'), &next)) {
       return false;
     }
     value = next;
@@ -154,7 +154,7 @@ static bool parse_positive_size_atom(const uv_sexpr *expr, size_t *out) {
   return true;
 }
 
-static bool is_primitive_type_atom(const uv_sexpr *expr) {
+static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
       "u8",   "u16",      "u32",  "u64", "u128", "f32", "f64",
@@ -168,7 +168,7 @@ static bool is_primitive_type_atom(const uv_sexpr *expr) {
   return false;
 }
 
-static bool validate_type(uv_core_parser *p, const uv_sexpr *expr) {
+static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
   if (is_atom(expr)) {
     if (is_primitive_type_atom(expr) || is_ident_atom(expr)) {
       return true;
@@ -179,9 +179,9 @@ static bool validate_type(uv_core_parser *p, const uv_sexpr *expr) {
     return core_fail(p, expr, "invalid type expression");
   }
 
-  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr *head = items[0];
   if (!is_atom(head)) {
     return core_fail(p, expr, "type form must start with an atom");
   }
@@ -232,7 +232,7 @@ static bool validate_type(uv_core_parser *p, const uv_sexpr *expr) {
   return core_fail(p, expr, "unknown type form");
 }
 
-static bool validate_field(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_field(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len != 3 ||
       !atom_is(form->as.list.items[0], "field")) {
     return core_fail(p, form, "field must be (field NAME TYPE)");
@@ -243,12 +243,12 @@ static bool validate_field(uv_core_parser *p, const uv_sexpr *form) {
   return validate_type(p, form->as.list.items[2]);
 }
 
-static bool fields_have_duplicate_name(const uv_sexpr *const *fields,
+static bool fields_have_duplicate_name(const anl_sexpr *const *fields,
                                        size_t count) {
   for (size_t i = 0; i < count; ++i) {
-    const uv_sexpr *a = fields[i]->as.list.items[1];
+    const anl_sexpr *a = fields[i]->as.list.items[1];
     for (size_t j = 0; j < i; ++j) {
-      const uv_sexpr *b = fields[j]->as.list.items[1];
+      const anl_sexpr *b = fields[j]->as.list.items[1];
       if (atoms_equal(a, b)) {
         return true;
       }
@@ -257,16 +257,16 @@ static bool fields_have_duplicate_name(const uv_sexpr *const *fields,
   return false;
 }
 
-static bool validate_type_body(uv_core_parser *p, const uv_sexpr *decl) {
-  const uv_sexpr **items = (const uv_sexpr **)decl->as.list.items;
+static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
+  const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
   const size_t len = decl->as.list.len;
-  const uv_sexpr *kind = items[1];
+  const anl_sexpr *kind = items[1];
 
   if (atom_is(kind, "struct")) {
     if (len < 4) {
       return core_fail(p, decl, "struct needs at least one field");
     }
-    const uv_sexpr **fields = items + 3;
+    const anl_sexpr **fields = items + 3;
     const size_t field_count = len - 3;
     for (size_t i = 0; i < field_count; ++i) {
       if (!validate_field(p, fields[i])) {
@@ -284,7 +284,7 @@ static bool validate_type_body(uv_core_parser *p, const uv_sexpr *decl) {
       return core_fail(p, decl, "enum needs at least one variant");
     }
     for (size_t i = 3; i < len; ++i) {
-      const uv_sexpr *variant = items[i];
+      const anl_sexpr *variant = items[i];
       if (!is_list(variant) || variant->as.list.len < 2 ||
           !atom_is(variant->as.list.items[0], "variant")) {
         return core_fail(p, variant, "variant must be (variant NAME ...)");
@@ -294,13 +294,13 @@ static bool validate_type_body(uv_core_parser *p, const uv_sexpr *decl) {
                          "invalid variant name");
       }
       for (size_t j = 3; j < i; ++j) {
-        const uv_sexpr *previous = items[j];
+        const anl_sexpr *previous = items[j];
         if (atoms_equal(variant->as.list.items[1],
                         previous->as.list.items[1])) {
           return core_fail(p, variant, "duplicate variant name in enum");
         }
       }
-      const uv_sexpr **fields = (const uv_sexpr **)variant->as.list.items + 2;
+      const anl_sexpr **fields = (const anl_sexpr **)variant->as.list.items + 2;
       const size_t field_count = variant->as.list.len - 2;
       for (size_t j = 0; j < field_count; ++j) {
         if (!validate_field(p, fields[j])) {
@@ -324,25 +324,25 @@ static bool validate_type_body(uv_core_parser *p, const uv_sexpr *decl) {
   return core_fail(p, items[1], "unknown type kind");
 }
 
-static bool validate_types_section(uv_core_parser *p, const uv_sexpr *section) {
+static bool validate_types_section(anl_core_parser *p, const anl_sexpr *section) {
   if (!is_form(section, "types")) {
     return core_fail(p, section, "expected (types ...)");
   }
-  const uv_sexpr **items = (const uv_sexpr **)section->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)section->as.list.items;
   const size_t len = section->as.list.len;
 
   for (size_t i = 1; i < len; ++i) {
-    const uv_sexpr *decl = items[i];
+    const anl_sexpr *decl = items[i];
     if (!is_list(decl) || decl->as.list.len < 3 ||
         !atom_is(decl->as.list.items[0], "type")) {
       return core_fail(p, decl, "type declaration must be (type ...)");
     }
-    const uv_sexpr *name = decl->as.list.items[2];
+    const anl_sexpr *name = decl->as.list.items[2];
     if (!is_ident_atom(name)) {
       return core_fail(p, name, "invalid type name");
     }
     for (size_t j = 1; j < i; ++j) {
-      const uv_sexpr *previous = items[j];
+      const anl_sexpr *previous = items[j];
       if (atoms_equal(name, previous->as.list.items[2])) {
         return core_fail(p, name, "duplicate type name");
       }
@@ -354,8 +354,8 @@ static bool validate_types_section(uv_core_parser *p, const uv_sexpr *section) {
   return true;
 }
 
-static bool regions_contain_name(const uv_sexpr *regions_form,
-                                 const uv_sexpr *name) {
+static bool regions_contain_name(const anl_sexpr *regions_form,
+                                 const anl_sexpr *name) {
   if (regions_form == NULL) {
     return false;
   }
@@ -367,13 +367,13 @@ static bool regions_contain_name(const uv_sexpr *regions_form,
   return false;
 }
 
-static bool params_contain_name(const uv_sexpr *params_form,
-                                const uv_sexpr *name) {
+static bool params_contain_name(const anl_sexpr *params_form,
+                                const anl_sexpr *name) {
   if (params_form == NULL) {
     return false;
   }
   for (size_t i = 1; i < params_form->as.list.len; ++i) {
-    const uv_sexpr *param = params_form->as.list.items[i];
+    const anl_sexpr *param = params_form->as.list.items[i];
     if (is_list(param) && param->as.list.len == 2 &&
         atoms_equal(param->as.list.items[0], name)) {
       return true;
@@ -382,12 +382,12 @@ static bool params_contain_name(const uv_sexpr *params_form,
   return false;
 }
 
-static bool validate_regions_field(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_regions_field(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !atom_is(form->as.list.items[0], "regions")) {
     return core_fail(p, form, "malformed regions field");
   }
-  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
   for (size_t i = 1; i < len; ++i) {
     if (!is_ident_atom(items[i]) || atom_is(items[i], "frame") ||
@@ -403,7 +403,7 @@ static bool validate_regions_field(uv_core_parser *p, const uv_sexpr *form) {
   return true;
 }
 
-static bool validate_outlives_field(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_outlives_field(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len != 3 ||
       !atom_is(form->as.list.items[0], "outlives")) {
     return core_fail(p, form, "outlives must be (outlives LONGER SHORTER)");
@@ -415,19 +415,19 @@ static bool validate_outlives_field(uv_core_parser *p, const uv_sexpr *form) {
   return true;
 }
 
-static bool validate_binding_items(uv_core_parser *p, const uv_sexpr *form,
-                                   const uv_sexpr *regions_form,
-                                   const uv_sexpr *params_form,
+static bool validate_binding_items(anl_core_parser *p, const anl_sexpr *form,
+                                   const anl_sexpr *regions_form,
+                                   const anl_sexpr *params_form,
                                    bool is_locals) {
-  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
   for (size_t i = 1; i < len; ++i) {
-    const uv_sexpr *binding = items[i];
+    const anl_sexpr *binding = items[i];
     if (!is_list(binding) || binding->as.list.len != 2 ||
         !is_ident_atom(binding->as.list.items[0])) {
       return core_fail(p, binding, "binding must be (NAME TYPE)");
     }
-    const uv_sexpr *name = binding->as.list.items[0];
+    const anl_sexpr *name = binding->as.list.items[0];
     if (regions_contain_name(regions_form, name)) {
       return core_fail(p, name, "name collides with a region parameter");
     }
@@ -435,7 +435,7 @@ static bool validate_binding_items(uv_core_parser *p, const uv_sexpr *form,
       return core_fail(p, name, "local name collides with a parameter");
     }
     for (size_t j = 1; j < i; ++j) {
-      const uv_sexpr *previous = items[j];
+      const anl_sexpr *previous = items[j];
       if (is_list(previous) && previous->as.list.len == 2 &&
           atoms_equal(name, previous->as.list.items[0])) {
         if (is_locals) {
@@ -451,8 +451,8 @@ static bool validate_binding_items(uv_core_parser *p, const uv_sexpr *form,
   return true;
 }
 
-static bool validate_effects_field(uv_core_parser *p,
-                                   const uv_sexpr *form) {
+static bool validate_effects_field(anl_core_parser *p,
+                                   const anl_sexpr *form) {
   static const char *const allowed[] = {"io", "alloc", "abort", "task"};
   const size_t allowed_count = sizeof(allowed) / sizeof(allowed[0]);
 
@@ -460,7 +460,7 @@ static bool validate_effects_field(uv_core_parser *p,
       !atom_is(form->as.list.items[0], "effects")) {
     return core_fail(p, form, "malformed effects field");
   }
-  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
   for (size_t i = 1; i < len; ++i) {
     if (!is_atom(items[i])) {
@@ -485,29 +485,29 @@ static bool validate_effects_field(uv_core_parser *p,
   return true;
 }
 
-static bool validate_safety_field(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_safety_field(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len != 2 ||
       !atom_is(form->as.list.items[0], "safety")) {
     return core_fail(p, form, "safety must be (safety safe|unsafe)");
   }
-  const uv_sexpr *value = form->as.list.items[1];
+  const anl_sexpr *value = form->as.list.items[1];
   if (!atom_is(value, "safe") && !atom_is(value, "unsafe")) {
     return core_fail(p, value, "safety must be safe or unsafe");
   }
   return true;
 }
 
-static bool is_terminator_head(const uv_sexpr *form) {
+static bool is_terminator_head(const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !is_atom(form->as.list.items[0])) {
     return false;
   }
-  const uv_sexpr *head = form->as.list.items[0];
+  const anl_sexpr *head = form->as.list.items[0];
   return atom_is(head, "br") || atom_is(head, "switch") ||
          atom_is(head, "return") || atom_is(head, "abort");
 }
 
-static bool is_known_opcode(const uv_sexpr *head) {
+static bool is_known_opcode(const anl_sexpr *head) {
   static const char *const opcodes[] = {
       "const", "copy", "move", "store", "drop",
       "arith", "shift", "bit", "unary", "float", "cmp", "cast", "select",
@@ -570,13 +570,13 @@ static bool is_known_opcode(const uv_sexpr *head) {
   return false;
 }
 
-static bool validate_op(uv_core_parser *p, const uv_sexpr *form,
+static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                         bool allow_unsafe) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !is_atom(form->as.list.items[0])) {
     return core_fail(p, form, "instruction must start with an opcode");
   }
-  const uv_sexpr *head = form->as.list.items[0];
+  const anl_sexpr *head = form->as.list.items[0];
 
   if (atom_is(head, "unsafe")) {
     if (!allow_unsafe) {
@@ -599,12 +599,12 @@ static bool validate_op(uv_core_parser *p, const uv_sexpr *form,
   return true;
 }
 
-static bool validate_instruction(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_instruction(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !is_atom(form->as.list.items[0])) {
     return core_fail(p, form, "instruction must be a list");
   }
-  const uv_sexpr *head = form->as.list.items[0];
+  const anl_sexpr *head = form->as.list.items[0];
   if (atom_is(head, "let")) {
     if (form->as.list.len != 3) {
       return core_fail(p, form, "let must be (let %TEMP (OP ...))");
@@ -622,10 +622,10 @@ static bool validate_instruction(uv_core_parser *p, const uv_sexpr *form) {
   return validate_op(p, form, true);
 }
 
-static bool blocks_have_label(const uv_sexpr *blocks_form,
-                              const uv_sexpr *label) {
+static bool blocks_have_label(const anl_sexpr *blocks_form,
+                              const anl_sexpr *label) {
   for (size_t i = 1; i < blocks_form->as.list.len; ++i) {
-    const uv_sexpr *block = blocks_form->as.list.items[i];
+    const anl_sexpr *block = blocks_form->as.list.items[i];
     if (is_list(block) && block->as.list.len >= 2 &&
         atoms_equal(block->as.list.items[1], label)) {
       return true;
@@ -634,8 +634,8 @@ static bool blocks_have_label(const uv_sexpr *blocks_form,
   return false;
 }
 
-static bool validate_target_label(uv_core_parser *p, const uv_sexpr *label,
-                                  const uv_sexpr *blocks_form) {
+static bool validate_target_label(anl_core_parser *p, const anl_sexpr *label,
+                                  const anl_sexpr *blocks_form) {
   if (!is_block_label_atom(label)) {
     return core_fail(p, label, "expected a block label");
   }
@@ -645,15 +645,15 @@ static bool validate_target_label(uv_core_parser *p, const uv_sexpr *label,
   return true;
 }
 
-static bool validate_terminator(uv_core_parser *p, const uv_sexpr *form,
-                                const uv_sexpr *blocks_form) {
+static bool validate_terminator(anl_core_parser *p, const anl_sexpr *form,
+                                const anl_sexpr *blocks_form) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !is_atom(form->as.list.items[0])) {
     return core_fail(p, form, "expected a terminator");
   }
-  const uv_sexpr **items = (const uv_sexpr **)form->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr *head = items[0];
 
   if (atom_is(head, "br")) {
     if (len != 2) {
@@ -686,12 +686,12 @@ static bool validate_terminator(uv_core_parser *p, const uv_sexpr *form,
     }
     bool seen_default = false;
     for (size_t i = 2; i < len; ++i) {
-      const uv_sexpr *branch = items[i];
+      const anl_sexpr *branch = items[i];
       if (!is_list(branch) || branch->as.list.len == 0 ||
           !is_atom(branch->as.list.items[0])) {
         return core_fail(p, branch, "switch branch must be a list");
       }
-      const uv_sexpr *branch_head = branch->as.list.items[0];
+      const anl_sexpr *branch_head = branch->as.list.items[0];
       if (atom_is(branch_head, "case")) {
         if (seen_default) {
           return core_fail(p, branch, "default branch must be last");
@@ -727,20 +727,20 @@ static bool validate_terminator(uv_core_parser *p, const uv_sexpr *form,
   return core_fail(p, form, "unknown terminator");
 }
 
-static bool validate_blocks_field(uv_core_parser *p, const uv_sexpr *form) {
+static bool validate_blocks_field(anl_core_parser *p, const anl_sexpr *form) {
   if (!is_form(form, "blocks") || form->as.list.len < 2) {
     return core_fail(p, form, "blocks must contain at least one block");
   }
-  const uv_sexpr **blocks = (const uv_sexpr **)form->as.list.items;
+  const anl_sexpr **blocks = (const anl_sexpr **)form->as.list.items;
 
   for (size_t i = 1; i < form->as.list.len; ++i) {
-    const uv_sexpr *block = blocks[i];
+    const anl_sexpr *block = blocks[i];
     if (!is_list(block) || block->as.list.len < 3 ||
         !atom_is(block->as.list.items[0], "block")) {
       return core_fail(p, block,
                        "block must be (block @LABEL INSTR... TERMINATOR)");
     }
-    const uv_sexpr *label = block->as.list.items[1];
+    const anl_sexpr *label = block->as.list.items[1];
     if (!is_block_label_atom(label)) {
       return core_fail(p, label, "invalid block label");
     }
@@ -748,7 +748,7 @@ static bool validate_blocks_field(uv_core_parser *p, const uv_sexpr *form) {
       return core_fail(p, label, "first block must be @entry");
     }
     for (size_t j = 1; j < i; ++j) {
-      const uv_sexpr *previous = blocks[j];
+      const anl_sexpr *previous = blocks[j];
       if (atoms_equal(label, previous->as.list.items[1])) {
         return core_fail(p, label, "duplicate block label");
       }
@@ -756,8 +756,8 @@ static bool validate_blocks_field(uv_core_parser *p, const uv_sexpr *form) {
   }
 
   for (size_t i = 1; i < form->as.list.len; ++i) {
-    const uv_sexpr *block = blocks[i];
-    const uv_sexpr **items = (const uv_sexpr **)block->as.list.items;
+    const anl_sexpr *block = blocks[i];
+    const anl_sexpr **items = (const anl_sexpr **)block->as.list.items;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
       if (!validate_instruction(p, items[j])) {
@@ -771,13 +771,13 @@ static bool validate_blocks_field(uv_core_parser *p, const uv_sexpr *form) {
   return true;
 }
 
-static bool validate_function(uv_core_parser *p, const uv_sexpr *fn,
+static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
                               bool is_import) {
-  const uv_sexpr **items = (const uv_sexpr **)fn->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)fn->as.list.items;
   const size_t len = fn->as.list.len;
   size_t pos = 2;
 
-  const uv_sexpr *regions_form = NULL;
+  const anl_sexpr *regions_form = NULL;
   if (pos < len && is_form(items[pos], "regions")) {
     if (!validate_regions_field(p, items[pos])) {
       return false;
@@ -800,7 +800,7 @@ static bool validate_function(uv_core_parser *p, const uv_sexpr *fn,
       !atom_is(items[pos]->as.list.items[0], "params")) {
     return core_fail(p, items[pos], "expected params");
   }
-  const uv_sexpr *params_form = items[pos];
+  const anl_sexpr *params_form = items[pos];
   if (!validate_binding_items(p, params_form, regions_form, NULL, false)) {
     return false;
   }
@@ -825,7 +825,7 @@ static bool validate_function(uv_core_parser *p, const uv_sexpr *fn,
 
   if (pos < len && is_form(items[pos], "doc")) {
     if (items[pos]->as.list.len != 2 ||
-        items[pos]->as.list.items[1]->kind != UV_SEXPR_STRING) {
+        items[pos]->as.list.items[1]->kind != ANL_SEXPR_STRING) {
       return core_fail(p, items[pos], "doc must be (doc \"text\")");
     }
     pos += 1;
@@ -839,7 +839,7 @@ static bool validate_function(uv_core_parser *p, const uv_sexpr *fn,
   }
 
   if (pos < len && is_form(items[pos], "export")) {
-    const uv_sexpr *form = items[pos];
+    const anl_sexpr *form = items[pos];
     if (form->as.list.len != 2 || !atom_is(form->as.list.items[1], "c")) {
       return core_fail(p, form, "export must be (export c)");
     }
@@ -875,19 +875,19 @@ static bool validate_function(uv_core_parser *p, const uv_sexpr *fn,
   return true;
 }
 
-static bool function_names_equal(const uv_sexpr *a, const uv_sexpr *b) {
+static bool function_names_equal(const anl_sexpr *a, const anl_sexpr *b) {
   return is_list(a) && is_list(b) && a->as.list.len >= 2 &&
          b->as.list.len >= 2 &&
          atoms_equal(a->as.list.items[1], b->as.list.items[1]);
 }
 
-static bool section_has_function_name(const uv_sexpr *section,
-                                      const uv_sexpr *name) {
+static bool section_has_function_name(const anl_sexpr *section,
+                                      const anl_sexpr *name) {
   if (section == NULL) {
     return false;
   }
   for (size_t i = 1; i < section->as.list.len; ++i) {
-    const uv_sexpr *fn = section->as.list.items[i];
+    const anl_sexpr *fn = section->as.list.items[i];
     if (is_list(fn) && fn->as.list.len >= 2 &&
         atoms_equal(fn->as.list.items[1], name)) {
       return true;
@@ -896,19 +896,19 @@ static bool section_has_function_name(const uv_sexpr *section,
   return false;
 }
 
-static bool validate_imports_section(uv_core_parser *p,
-                                     const uv_sexpr *section) {
+static bool validate_imports_section(anl_core_parser *p,
+                                     const anl_sexpr *section) {
   if (!is_form(section, "imports")) {
     return core_fail(p, section, "expected (imports ...)");
   }
   for (size_t i = 1; i < section->as.list.len; ++i) {
-    const uv_sexpr *fn = section->as.list.items[i];
+    const anl_sexpr *fn = section->as.list.items[i];
     if (!is_form(fn, "fn") || fn->as.list.len < 2 ||
         !is_ident_atom(fn->as.list.items[1])) {
       return core_fail(p, fn, "import must be (fn NAME ...)");
     }
     for (size_t j = 1; j < i; ++j) {
-      const uv_sexpr *previous = section->as.list.items[j];
+      const anl_sexpr *previous = section->as.list.items[j];
       if (atoms_equal(fn->as.list.items[1], previous->as.list.items[1])) {
         return core_fail(p, fn->as.list.items[1],
                          "duplicate imported function name");
@@ -921,24 +921,24 @@ static bool validate_imports_section(uv_core_parser *p,
   return true;
 }
 
-static bool validate_functions_section(uv_core_parser *p,
-                                       const uv_sexpr *section,
-                                       const uv_sexpr *imports_section) {
+static bool validate_functions_section(anl_core_parser *p,
+                                       const anl_sexpr *section,
+                                       const anl_sexpr *imports_section) {
   if (!is_form(section, "functions") || section->as.list.len < 2) {
     return core_fail(p, section, "functions must contain at least one fn");
   }
   for (size_t i = 1; i < section->as.list.len; ++i) {
-    const uv_sexpr *fn = section->as.list.items[i];
+    const anl_sexpr *fn = section->as.list.items[i];
     if (!is_form(fn, "fn") || fn->as.list.len < 2 ||
         !is_ident_atom(fn->as.list.items[1])) {
       return core_fail(p, fn, "function must be (fn NAME ...)");
     }
-    const uv_sexpr *name = fn->as.list.items[1];
+    const anl_sexpr *name = fn->as.list.items[1];
     if (section_has_function_name(imports_section, name)) {
       return core_fail(p, name, "function name collides with import");
     }
     for (size_t j = 1; j < i; ++j) {
-      const uv_sexpr *previous = section->as.list.items[j];
+      const anl_sexpr *previous = section->as.list.items[j];
       if (function_names_equal(fn, previous)) {
         return core_fail(p, name, "duplicate function name");
       }
@@ -950,12 +950,12 @@ static bool validate_functions_section(uv_core_parser *p,
   return true;
 }
 
-static bool validate_module(uv_core_parser *p, uv_sexpr *root,
-                            uv_core_module *module) {
+static bool validate_module(anl_core_parser *p, anl_sexpr *root,
+                            anl_core_module *module) {
   if (!is_list(root) || root->as.list.len < 4) {
     return core_fail(p, root, "expected (anlir 1 (module ...) ...)");
   }
-  uv_sexpr **items = root->as.list.items;
+  anl_sexpr **items = root->as.list.items;
   const size_t len = root->as.list.len;
 
   if (!atom_is(items[0], "anlir") || !atom_is(items[1], "1")) {
@@ -1006,10 +1006,10 @@ static bool validate_module(uv_core_parser *p, uv_sexpr *root,
   return true;
 }
 
-uv_status uv_core_parse(uv_arena *arena, const char *source, size_t length,
-                        uv_core_module *out, uv_diag_list *diags) {
+anl_status anl_core_parse(anl_arena *arena, const char *source, size_t length,
+                        anl_core_module *out, anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
   out->span.start = 0;
   out->span.end = 0;
@@ -1019,18 +1019,18 @@ uv_status uv_core_parse(uv_arena *arena, const char *source, size_t length,
   out->imports = NULL;
   out->functions = NULL;
 
-  uv_sexpr *root = NULL;
-  uv_status status = uv_sexpr_parse(arena, source, length, &root, diags);
-  if (status != UV_OK) {
+  anl_sexpr *root = NULL;
+  anl_status status = anl_sexpr_parse(arena, source, length, &root, diags);
+  if (status != ANL_OK) {
     return status;
   }
 
-  uv_core_parser parser;
+  anl_core_parser parser;
   parser.diags = diags;
   parser.failed = false;
   parser.oom = false;
 
-  uv_core_module module;
+  anl_core_module module;
   module.span.start = 0;
   module.span.end = 0;
   module.id = NULL;
@@ -1040,8 +1040,8 @@ uv_status uv_core_parse(uv_arena *arena, const char *source, size_t length,
   module.functions = NULL;
 
   if (!validate_module(&parser, root, &module)) {
-    return parser.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+    return parser.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   }
   *out = module;
-  return UV_OK;
+  return ANL_OK;
 }

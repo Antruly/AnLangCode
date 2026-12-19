@@ -6,28 +6,28 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define UV_SEXPR_MAX_DEPTH ((size_t)256)
+#define ANL_SEXPR_MAX_DEPTH ((size_t)256)
 
-typedef struct uv_sexpr_parser {
-  uv_arena *arena;
+typedef struct anl_sexpr_parser {
+  anl_arena *arena;
   const char *source;
   size_t length;
   size_t pos;
-  uv_diag_list *diags;
+  anl_diag_list *diags;
   bool failed;
   bool oom;
   bool comments;
-} uv_sexpr_parser;
+} anl_sexpr_parser;
 
-static bool parser_fail(uv_sexpr_parser *p, size_t start, size_t end,
+static bool parser_fail(anl_sexpr_parser *p, size_t start, size_t end,
                         const char *message) {
   if (!p->failed && p->diags != NULL) {
-    uv_diag diag = {.code = UV_DIAG_FORMAT,
+    anl_diag diag = {.code = ANL_DIAG_FORMAT,
                     .rule = "FORMAT",
                     .node = (size_t)-1,
                     .span = {.start = start, .end = end},
                     .message = message};
-    if (!uv_diag_list_push(p->diags, diag)) {
+    if (!anl_diag_list_push(p->diags, diag)) {
       p->oom = true;
     }
   }
@@ -35,7 +35,7 @@ static bool parser_fail(uv_sexpr_parser *p, size_t start, size_t end,
   return false;
 }
 
-static void parser_oom(uv_sexpr_parser *p) {
+static void parser_oom(anl_sexpr_parser *p) {
   p->oom = true;
   p->failed = true;
 }
@@ -50,7 +50,7 @@ static bool is_atom_char(unsigned char c) {
          c == '@' || c == '!' || c == '.' || c == '+' || c == '-';
 }
 
-static bool skip_space(uv_sexpr_parser *p) {
+static bool skip_space(anl_sexpr_parser *p) {
   for (;;) {
     while (p->pos < p->length &&
            is_space((unsigned char)p->source[p->pos])) p->pos += 1;
@@ -78,10 +78,10 @@ static bool skip_space(uv_sexpr_parser *p) {
   }
 }
 
-static uv_sexpr *new_node(uv_sexpr_parser *p, uv_sexpr_kind kind,
+static anl_sexpr *new_node(anl_sexpr_parser *p, anl_sexpr_kind kind,
                           size_t start, size_t end) {
-  uv_sexpr *node =
-      (uv_sexpr *)uv_arena_alloc(p->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
+  anl_sexpr *node =
+      (anl_sexpr *)anl_arena_alloc(p->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
   if (node == NULL) {
     parser_oom(p);
     return NULL;
@@ -94,15 +94,15 @@ static uv_sexpr *new_node(uv_sexpr_parser *p, uv_sexpr_kind kind,
   return node;
 }
 
-static uv_sexpr *parse_expr(uv_sexpr_parser *p, size_t depth);
+static anl_sexpr *parse_expr(anl_sexpr_parser *p, size_t depth);
 
-static uv_sexpr *parse_atom(uv_sexpr_parser *p) {
+static anl_sexpr *parse_atom(anl_sexpr_parser *p) {
   const size_t start = p->pos;
   while (p->pos < p->length &&
          is_atom_char((unsigned char)p->source[p->pos])) {
     p->pos += 1;
   }
-  uv_sexpr *node = new_node(p, UV_SEXPR_ATOM, start, p->pos);
+  anl_sexpr *node = new_node(p, ANL_SEXPR_ATOM, start, p->pos);
   if (node == NULL) {
     return NULL;
   }
@@ -124,15 +124,15 @@ static int hex_value(unsigned char c) {
   return -1;
 }
 
-static bool append_byte(uv_sexpr_parser *p, uv_buf *out, unsigned char byte) {
-  if (!uv_buf_append_byte(out, byte)) {
+static bool append_byte(anl_sexpr_parser *p, anl_buf *out, unsigned char byte) {
+  if (!anl_buf_append_byte(out, byte)) {
     parser_oom(p);
     return false;
   }
   return true;
 }
 
-static bool parse_unicode_escape(uv_sexpr_parser *p, uv_buf *out,
+static bool parse_unicode_escape(anl_sexpr_parser *p, anl_buf *out,
                                  size_t escape_start) {
   if (p->pos >= p->length || p->source[p->pos] != '{') {
     return parser_fail(p, escape_start, p->pos, "expected '{' after \\u");
@@ -185,12 +185,12 @@ static bool parse_unicode_escape(uv_sexpr_parser *p, uv_buf *out,
          append_byte(p, out, b2) && append_byte(p, out, b3);
 }
 
-static uv_sexpr *parse_string(uv_sexpr_parser *p) {
+static anl_sexpr *parse_string(anl_sexpr_parser *p) {
   const size_t start = p->pos;
   p->pos += 1; /* opening quote */
 
-  uv_buf decoded;
-  uv_buf_init(&decoded);
+  anl_buf decoded;
+  anl_buf_init(&decoded);
   bool closed = false;
 
   while (p->pos < p->length) {
@@ -201,13 +201,13 @@ static uv_sexpr *parse_string(uv_sexpr_parser *p) {
       break;
     }
     if (c < 0x20u) {
-      uv_buf_free(&decoded);
+      anl_buf_free(&decoded);
       parser_fail(p, p->pos, p->pos + 1, "control character in string");
       return NULL;
     }
     if (c != '\\') {
       if (!append_byte(p, &decoded, c)) {
-        uv_buf_free(&decoded);
+        anl_buf_free(&decoded);
         return NULL;
       }
       p->pos += 1;
@@ -217,7 +217,7 @@ static uv_sexpr *parse_string(uv_sexpr_parser *p) {
     const size_t escape_start = p->pos;
     p->pos += 1;
     if (p->pos >= p->length) {
-      uv_buf_free(&decoded);
+      anl_buf_free(&decoded);
       parser_fail(p, escape_start, p->length, "unterminated escape");
       return NULL;
     }
@@ -244,36 +244,36 @@ static uv_sexpr *parse_string(uv_sexpr_parser *p) {
       case 'u':
         simple = false;
         if (!parse_unicode_escape(p, &decoded, escape_start)) {
-          uv_buf_free(&decoded);
+          anl_buf_free(&decoded);
           return NULL;
         }
         break;
       default:
-        uv_buf_free(&decoded);
+        anl_buf_free(&decoded);
         parser_fail(p, escape_start, p->pos, "unsupported string escape");
         return NULL;
     }
     if (simple && !append_byte(p, &decoded, value)) {
-      uv_buf_free(&decoded);
+      anl_buf_free(&decoded);
       return NULL;
     }
   }
 
   if (!closed) {
-    uv_buf_free(&decoded);
+    anl_buf_free(&decoded);
     parser_fail(p, start, p->length, "unterminated string");
     return NULL;
   }
 
   size_t bytes = 0;
-  if (!uv_size_add(decoded.len, 1, &bytes)) {
-    uv_buf_free(&decoded);
+  if (!anl_size_add(decoded.len, 1, &bytes)) {
+    anl_buf_free(&decoded);
     parser_oom(p);
     return NULL;
   }
-  char *text = (char *)uv_arena_alloc(p->arena, bytes, 1);
+  char *text = (char *)anl_arena_alloc(p->arena, bytes, 1);
   if (text == NULL) {
-    uv_buf_free(&decoded);
+    anl_buf_free(&decoded);
     parser_oom(p);
     return NULL;
   }
@@ -282,28 +282,28 @@ static uv_sexpr *parse_string(uv_sexpr_parser *p) {
   }
   text[decoded.len] = '\0';
 
-  uv_sexpr *node = new_node(p, UV_SEXPR_STRING, start, p->pos);
+  anl_sexpr *node = new_node(p, ANL_SEXPR_STRING, start, p->pos);
   if (node == NULL) {
-    uv_buf_free(&decoded);
+    anl_buf_free(&decoded);
     return NULL;
   }
   node->as.string.data = text;
   node->as.string.len = decoded.len;
-  uv_buf_free(&decoded);
+  anl_buf_free(&decoded);
   return node;
 }
 
-static uv_sexpr *parse_list(uv_sexpr_parser *p, size_t depth) {
+static anl_sexpr *parse_list(anl_sexpr_parser *p, size_t depth) {
   const size_t start = p->pos;
   p->pos += 1; /* '(' */
 
-  uv_buf children;
-  uv_buf_init(&children);
+  anl_buf children;
+  anl_buf_init(&children);
 
   for (;;) {
-    if (!skip_space(p)) { uv_buf_free(&children); return NULL; }
+    if (!skip_space(p)) { anl_buf_free(&children); return NULL; }
     if (p->pos >= p->length) {
-      uv_buf_free(&children);
+      anl_buf_free(&children);
       parser_fail(p, start, p->length, "unterminated list");
       return NULL;
     }
@@ -311,39 +311,39 @@ static uv_sexpr *parse_list(uv_sexpr_parser *p, size_t depth) {
       p->pos += 1;
       break;
     }
-    uv_sexpr *child = parse_expr(p, depth + 1);
+    anl_sexpr *child = parse_expr(p, depth + 1);
     if (child == NULL) {
-      uv_buf_free(&children);
+      anl_buf_free(&children);
       return NULL;
     }
-    if (!uv_buf_append(&children, &child, sizeof child)) {
-      uv_buf_free(&children);
+    if (!anl_buf_append(&children, &child, sizeof child)) {
+      anl_buf_free(&children);
       parser_oom(p);
       return NULL;
     }
   }
 
-  const size_t count = children.len / sizeof(uv_sexpr *);
-  uv_sexpr **items = NULL;
+  const size_t count = children.len / sizeof(anl_sexpr *);
+  anl_sexpr **items = NULL;
   if (count > 0) {
     size_t bytes = 0;
-    if (!uv_size_mul(count, sizeof(uv_sexpr *), &bytes)) {
-      uv_buf_free(&children);
+    if (!anl_size_mul(count, sizeof(anl_sexpr *), &bytes)) {
+      anl_buf_free(&children);
       parser_oom(p);
       return NULL;
     }
-    items = (uv_sexpr **)uv_arena_alloc(p->arena, bytes,
-                                        _Alignof(uv_sexpr *));
+    items = (anl_sexpr **)anl_arena_alloc(p->arena, bytes,
+                                        _Alignof(anl_sexpr *));
     if (items == NULL) {
-      uv_buf_free(&children);
+      anl_buf_free(&children);
       parser_oom(p);
       return NULL;
     }
     memcpy(items, children.data, bytes);
   }
-  uv_buf_free(&children);
+  anl_buf_free(&children);
 
-  uv_sexpr *node = new_node(p, UV_SEXPR_LIST, start, p->pos);
+  anl_sexpr *node = new_node(p, ANL_SEXPR_LIST, start, p->pos);
   if (node == NULL) {
     return NULL;
   }
@@ -352,9 +352,9 @@ static uv_sexpr *parse_list(uv_sexpr_parser *p, size_t depth) {
   return node;
 }
 
-static uv_sexpr *parse_expr(uv_sexpr_parser *p, size_t depth) {
+static anl_sexpr *parse_expr(anl_sexpr_parser *p, size_t depth) {
   if (!skip_space(p)) return NULL;
-  if (depth > UV_SEXPR_MAX_DEPTH) {
+  if (depth > ANL_SEXPR_MAX_DEPTH) {
     parser_fail(p, p->pos, p->pos, "S-expression nesting is too deep");
     return NULL;
   }
@@ -385,14 +385,14 @@ static uv_sexpr *parse_expr(uv_sexpr_parser *p, size_t depth) {
   return parse_atom(p);
 }
 
-static uv_status sexpr_parse_impl(uv_arena *arena, const char *source,
+static anl_status sexpr_parse_impl(anl_arena *arena, const char *source,
                                   size_t length, bool comments,
-                                  uv_sexpr **out, uv_diag_list *diags) {
+                                  anl_sexpr **out, anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
   *out = NULL;
-  uv_sexpr_parser parser;
+  anl_sexpr_parser parser;
   parser.arena = arena;
   parser.source = source;
   parser.length = length;
@@ -402,29 +402,29 @@ static uv_status sexpr_parse_impl(uv_arena *arena, const char *source,
   parser.oom = false;
   parser.comments = comments;
 
-  uv_sexpr *root = parse_expr(&parser, 0);
+  anl_sexpr *root = parse_expr(&parser, 0);
   if (root == NULL) {
-    return parser.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+    return parser.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   }
 
-  if (!skip_space(&parser)) return parser.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+  if (!skip_space(&parser)) return parser.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   if (parser.pos != parser.length) {
     parser_fail(&parser, parser.pos, parser.pos + 1,
                 "trailing data after top-level form");
-    return parser.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+    return parser.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   }
 
   *out = root;
-  return UV_OK;
+  return ANL_OK;
 }
 
-uv_status uv_sexpr_parse(uv_arena *arena, const char *source, size_t length,
-                        uv_sexpr **out, uv_diag_list *diags) {
+anl_status anl_sexpr_parse(anl_arena *arena, const char *source, size_t length,
+                        anl_sexpr **out, anl_diag_list *diags) {
   return sexpr_parse_impl(arena, source, length, false, out, diags);
 }
 
-uv_status uv_sexpr_parse_comments(uv_arena *arena, const char *source,
-                                  size_t length, uv_sexpr **out,
-                                  uv_diag_list *diags) {
+anl_status anl_sexpr_parse_comments(anl_arena *arena, const char *source,
+                                  size_t length, anl_sexpr **out,
+                                  anl_diag_list *diags) {
   return sexpr_parse_impl(arena, source, length, true, out, diags);
 }

@@ -12,20 +12,20 @@
  * Structural view of a parsed .anlir fixture. Sections point into the
  * S-expression tree; semantic validation and lowering live in later stages.
  */
-typedef struct uv_core_module {
-  uv_span span;
+typedef struct anl_core_module {
+  anl_span span;
   const char *id;
   size_t id_len;
-  uv_sexpr *types;
-  uv_sexpr *imports;
-  uv_sexpr *functions;
-} uv_core_module;
+  anl_sexpr *types;
+  anl_sexpr *imports;
+  anl_sexpr *functions;
+} anl_core_module;
 
 /*
  * Parse and structurally check a .anlir source. The source buffer must
  * outlive the arena. On failure *out is zeroed and diagnostics are appended.
  */
-uv_status uv_core_parse(uv_arena *arena, const char *source, size_t length,
-                        uv_core_module *out, uv_diag_list *diags);
+anl_status anl_core_parse(anl_arena *arena, const char *source, size_t length,
+                        anl_core_module *out, anl_diag_list *diags);
 
 #endif

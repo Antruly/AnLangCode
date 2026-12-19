@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdint.h>
 
-unsigned char *uv_zlib_compress(const unsigned char *in, long len, long level, long *outlen) {
+unsigned char *anl_zlib_compress(const unsigned char *in, long len, long level, long *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len < 0 || !outlen) return NULL;
   int lvl = (int)level;
@@ -19,7 +19,7 @@ unsigned char *uv_zlib_compress(const unsigned char *in, long len, long level, l
   return dst;
 }
 
-unsigned char *uv_zlib_decompress(const unsigned char *in, long len, long max_out, long *outlen) {
+unsigned char *anl_zlib_decompress(const unsigned char *in, long len, long max_out, long *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len <= 0 || max_out <= 0 || !outlen) return NULL;
   z_stream s;
@@ -58,4 +58,4 @@ unsigned char *uv_zlib_decompress(const unsigned char *in, long len, long max_ou
   }
 }
 
-void uv_zlib_free(void *p) { free(p); }
+void anl_zlib_free(void *p) { free(p); }

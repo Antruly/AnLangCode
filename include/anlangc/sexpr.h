@@ -7,31 +7,31 @@
 
 #include <stddef.h>
 
-typedef enum uv_sexpr_kind {
-  UV_SEXPR_ATOM = 0,
-  UV_SEXPR_STRING,
-  UV_SEXPR_LIST
-} uv_sexpr_kind;
+typedef enum anl_sexpr_kind {
+  ANL_SEXPR_ATOM = 0,
+  ANL_SEXPR_STRING,
+  ANL_SEXPR_LIST
+} anl_sexpr_kind;
 
-typedef struct uv_sexpr uv_sexpr;
+typedef struct anl_sexpr anl_sexpr;
 
-typedef struct uv_sexpr_pair {
+typedef struct anl_sexpr_pair {
   const char *data;
   size_t len;
-} uv_sexpr_pair;
+} anl_sexpr_pair;
 
-typedef struct uv_sexpr_list {
-  uv_sexpr **items;
+typedef struct anl_sexpr_list {
+  anl_sexpr **items;
   size_t len;
-} uv_sexpr_list;
+} anl_sexpr_list;
 
-struct uv_sexpr {
-  uv_sexpr_kind kind;
-  uv_span span;
+struct anl_sexpr {
+  anl_sexpr_kind kind;
+  anl_span span;
   union {
-    uv_sexpr_pair atom;
-    uv_sexpr_pair string;
-    uv_sexpr_list list;
+    anl_sexpr_pair atom;
+    anl_sexpr_pair string;
+    anl_sexpr_list list;
   } as;
 };
 
@@ -42,12 +42,12 @@ struct uv_sexpr {
  * String nodes contain decoded, arena-allocated bytes and a trailing NUL.
  * On failure *out is set to NULL and at most one diagnostic is appended.
  */
-uv_status uv_sexpr_parse(uv_arena *arena, const char *source, size_t length,
-                        uv_sexpr **out, uv_diag_list *diags);
+anl_status anl_sexpr_parse(anl_arena *arena, const char *source, size_t length,
+                        anl_sexpr **out, anl_diag_list *diags);
 
 /* Parse S-expression with ; line and #| ... |# block comments enabled. */
-uv_status uv_sexpr_parse_comments(uv_arena *arena, const char *source,
-                                  size_t length, uv_sexpr **out,
-                                  uv_diag_list *diags);
+anl_status anl_sexpr_parse_comments(anl_arena *arena, const char *source,
+                                  size_t length, anl_sexpr **out,
+                                  anl_diag_list *diags);
 
 #endif

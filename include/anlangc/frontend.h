@@ -11,29 +11,29 @@
 
 /*
  * Translate high-level .anl source into canonical Core text.
- * The produced text can be fed to uv_core_parse and the normal pipeline.
+ * The produced text can be fed to anl_core_parse and the normal pipeline.
  */
-uv_status uv_anl_lower(uv_arena *arena, const char *source, size_t length,
-                      uv_buf *out_core, uv_diag_list *diags);
+anl_status anl_anl_lower(anl_arena *arena, const char *source, size_t length,
+                      anl_buf *out_core, anl_diag_list *diags);
 
 /* Same lowering with an FFI binding environment for extern/C ABI forms. */
-uv_status uv_anl_lower_ffi(uv_arena *arena, const uv_ffi_env *ffi,
+anl_status anl_anl_lower_ffi(anl_arena *arena, const anl_ffi_env *ffi,
                            const char *source, size_t length,
-                           uv_buf *out_core, uv_diag_list *diags);
+                           anl_buf *out_core, anl_diag_list *diags);
 
-typedef struct uv_anl_map_entry {
+typedef struct anl_anl_map_entry {
   size_t core_line;
   size_t src_start;
   size_t src_end;
-} uv_anl_map_entry;
+} anl_anl_map_entry;
 
-typedef struct uv_anl_line_map {
-  uv_anl_map_entry *entries;
+typedef struct anl_anl_line_map {
+  anl_anl_map_entry *entries;
   size_t count;
-} uv_anl_line_map;
+} anl_anl_line_map;
 
-uv_status uv_anl_lower_mapped(uv_arena *arena, const char *source,
-                              size_t length, uv_buf *out_core,
-                              uv_anl_line_map *map, uv_diag_list *diags);
+anl_status anl_anl_lower_mapped(anl_arena *arena, const char *source,
+                              size_t length, anl_buf *out_core,
+                              anl_anl_line_map *map, anl_diag_list *diags);
 
 #endif

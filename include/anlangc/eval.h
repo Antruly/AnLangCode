@@ -10,13 +10,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-typedef struct uv_eval_value uv_eval_value;
+typedef struct anl_eval_value anl_eval_value;
 
-typedef struct uv_eval_arg {
+typedef struct anl_eval_arg {
   bool is_bool;
   bool boolean;
   uint64_t integer;
-} uv_eval_arg;
+} anl_eval_arg;
 
 /*
  * Execute a Core function in the reference interpreter.
@@ -24,23 +24,23 @@ typedef struct uv_eval_arg {
  * for integer/pointer signatures supported by the host bridge; others report
  * unsupported execution.
  */
-void uv_eval_set_command_args(int count, const char *const *args);
+void anl_eval_set_command_args(int count, const char *const *args);
 
-uv_status uv_core_eval(const uv_checked_program *program,
+anl_status anl_core_eval(const anl_checked_program *program,
                        const char *function_name, size_t function_name_len,
-                       uv_arena *runtime_arena, uv_eval_value **out,
-                       uv_diag_list *diags);
+                       anl_arena *runtime_arena, anl_eval_value **out,
+                       anl_diag_list *diags);
 
-uv_status uv_core_eval_args(const uv_checked_program *program,
+anl_status anl_core_eval_args(const anl_checked_program *program,
                             const char *function_name,
                             size_t function_name_len,
-                            const uv_eval_arg *args, size_t arg_count,
-                            uv_arena *runtime_arena, uv_eval_value **out,
-                            uv_diag_list *diags);
+                            const anl_eval_arg *args, size_t arg_count,
+                            anl_arena *runtime_arena, anl_eval_value **out,
+                            anl_diag_list *diags);
 
-bool uv_eval_value_is_unit(const uv_eval_value *value);
-bool uv_eval_value_as_bool(const uv_eval_value *value, bool *out);
-bool uv_eval_value_as_i64(const uv_eval_value *value, int64_t *out);
-bool uv_eval_value_as_u64(const uv_eval_value *value, uint64_t *out);
+bool anl_eval_value_is_unit(const anl_eval_value *value);
+bool anl_eval_value_as_bool(const anl_eval_value *value, bool *out);
+bool anl_eval_value_as_i64(const anl_eval_value *value, int64_t *out);
+bool anl_eval_value_as_u64(const anl_eval_value *value, uint64_t *out);
 
 #endif

@@ -12,20 +12,20 @@
 #define ANL_MAX_BLOCKS 128u
 
 typedef struct anl_fn_info {
-  const uv_sexpr *decl;
-  const uv_sexpr *name;
-  const uv_sexpr *params;
-  const uv_sexpr *ret_form;
-  const uv_sexpr *effects;
-  const uv_sexpr *doc_form;
-  const uv_sexpr *export_form;
+  const anl_sexpr *decl;
+  const anl_sexpr *name;
+  const anl_sexpr *params;
+  const anl_sexpr *ret_form;
+  const anl_sexpr *effects;
+  const anl_sexpr *doc_form;
+  const anl_sexpr *export_form;
   size_t body_start;
 } anl_fn_info;
 
 typedef struct anl_var {
-  const uv_sexpr *name;
-  const uv_sexpr *core_name;
-  const uv_sexpr *type;
+  const anl_sexpr *name;
+  const anl_sexpr *core_name;
+  const anl_sexpr *type;
   bool is_temp;
   size_t temp_id;
   bool auto_drop;
@@ -33,25 +33,25 @@ typedef struct anl_var {
 } anl_var;
 
 typedef struct anl_local {
-  const uv_sexpr *name;
-  const uv_sexpr *type;
+  const anl_sexpr *name;
+  const anl_sexpr *type;
 } anl_local;
 
 typedef struct anl_block {
   char label[32];
-  uv_buf code;
-  uv_span spans[256];
+  anl_buf code;
+  anl_span spans[256];
   size_t span_count;
 } anl_block;
 
 typedef struct anl_ctx {
-  uv_arena *arena;
-  uv_diag_list *diags;
+  anl_arena *arena;
+  anl_diag_list *diags;
   bool failed;
   bool oom;
-  const uv_sexpr *module;
-  const uv_ffi_env *ffi;
-  uv_anl_map_entry maps[4096];
+  const anl_sexpr *module;
+  const anl_ffi_env *ffi;
+  anl_anl_map_entry maps[4096];
   size_t map_count;
   anl_fn_info fns[ANL_MAX_FUNCS];
   size_t fn_count;
@@ -78,17 +78,17 @@ typedef struct anl_fn_gen {
   size_t loop_ids[16];
   bool loop_is_for[16];
   size_t loop_depth;
-  const uv_sexpr *cur_src;
+  const anl_sexpr *cur_src;
 } anl_fn_gen;
 
-static bool fail(anl_ctx *ctx, const uv_sexpr *at, const char *message) {
+static bool fail(anl_ctx *ctx, const anl_sexpr *at, const char *message) {
   if (!ctx->failed && ctx->diags != NULL) {
-    uv_diag diag = {.code = UV_DIAG_TYPE_INVALID,
+    anl_diag diag = {.code = ANL_DIAG_TYPE_INVALID,
                     .rule = "ANL",
                     .node = (size_t)-1,
-                    .span = at != NULL ? at->span : (uv_span){0, 0},
+                    .span = at != NULL ? at->span : (anl_span){0, 0},
                     .message = message};
-    if (!uv_diag_list_push(ctx->diags, diag)) {
+    if (!anl_diag_list_push(ctx->diags, diag)) {
       ctx->oom = true;
     }
   }
@@ -96,28 +96,28 @@ static bool fail(anl_ctx *ctx, const uv_sexpr *at, const char *message) {
   return false;
 }
 
-static bool is_list(const uv_sexpr *e) {
-  return e != NULL && e->kind == UV_SEXPR_LIST;
+static bool is_list(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_LIST;
 }
-static bool is_atom(const uv_sexpr *e) {
-  return e != NULL && e->kind == UV_SEXPR_ATOM;
+static bool is_atom(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_ATOM;
 }
-static bool atom_is(const uv_sexpr *e, const char *text) {
+static bool atom_is(const anl_sexpr *e, const char *text) {
   if (!is_atom(e)) {
     return false;
   }
   const size_t n = strlen(text);
   return e->as.atom.len == n && memcmp(e->as.atom.data, text, n) == 0;
 }
-static bool atoms_equal(const uv_sexpr *a, const uv_sexpr *b) {
+static bool atoms_equal(const anl_sexpr *a, const anl_sexpr *b) {
   return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
          memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
 }
-static bool is_form(const uv_sexpr *e, const char *name) {
+static bool is_form(const anl_sexpr *e, const char *name) {
   return is_list(e) && e->as.list.len > 0 &&
          atom_is(e->as.list.items[0], name);
 }
-static bool is_ident_atom(const uv_sexpr *e) {
+static bool is_ident_atom(const anl_sexpr *e) {
   if (!is_atom(e) || e->as.atom.len == 0 ||
       e->as.atom.data[0] < 'a' || e->as.atom.data[0] > 'z') {
     return false;
@@ -130,7 +130,7 @@ static bool is_ident_atom(const uv_sexpr *e) {
   }
   return true;
 }
-static bool is_qname_atom(const uv_sexpr *e) {
+static bool is_qname_atom(const anl_sexpr *e) {
   if (!is_atom(e) || e->as.atom.len == 0) {
     return false;
   }
@@ -157,9 +157,9 @@ static bool is_qname_atom(const uv_sexpr *e) {
   return true;
 }
 
-static bool emit_append(anl_ctx *ctx, uv_buf *buf, const char *text,
+static bool emit_append(anl_ctx *ctx, anl_buf *buf, const char *text,
                         size_t length) {
-  if (!uv_buf_append(buf, text, length)) {
+  if (!anl_buf_append(buf, text, length)) {
     ctx->oom = true;
     ctx->failed = true;
     return false;
@@ -167,11 +167,11 @@ static bool emit_append(anl_ctx *ctx, uv_buf *buf, const char *text,
   return true;
 }
 
-static bool emit_str(anl_ctx *ctx, uv_buf *buf, const char *text) {
+static bool emit_str(anl_ctx *ctx, anl_buf *buf, const char *text) {
   return emit_append(ctx, buf, text, strlen(text));
 }
 
-static bool emitf(anl_ctx *ctx, uv_buf *buf, const char *fmt, ...) {
+static bool emitf(anl_ctx *ctx, anl_buf *buf, const char *fmt, ...) {
   char tmp[1024];
   va_list args;
   va_start(args, fmt);
@@ -185,11 +185,11 @@ static bool emitf(anl_ctx *ctx, uv_buf *buf, const char *fmt, ...) {
   return emit_append(ctx, buf, tmp, (size_t)written);
 }
 
-static bool write_sexpr(anl_ctx *ctx, uv_buf *buf, const uv_sexpr *expr) {
+static bool write_sexpr(anl_ctx *ctx, anl_buf *buf, const anl_sexpr *expr) {
   if (is_atom(expr)) {
     return emit_append(ctx, buf, expr->as.atom.data, expr->as.atom.len);
   }
-  if (expr->kind == UV_SEXPR_STRING) {
+  if (expr->kind == ANL_SEXPR_STRING) {
     if (!emit_append(ctx, buf, "\"", 1)) {
       return false;
     }
@@ -243,14 +243,14 @@ static bool write_sexpr(anl_ctx *ctx, uv_buf *buf, const uv_sexpr *expr) {
   return emit_append(ctx, buf, ")", 1);
 }
 
-static bool sexpr_equal(const uv_sexpr *a, const uv_sexpr *b) {
+static bool sexpr_equal(const anl_sexpr *a, const anl_sexpr *b) {
   if (a->kind != b->kind) {
     return false;
   }
   if (is_atom(a)) {
     return atoms_equal(a, b);
   }
-  if (a->kind == UV_SEXPR_STRING) {
+  if (a->kind == ANL_SEXPR_STRING) {
     return a->as.string.len == b->as.string.len &&
            memcmp(a->as.string.data, b->as.string.data,
                   a->as.string.len) == 0;
@@ -266,7 +266,7 @@ static bool sexpr_equal(const uv_sexpr *a, const uv_sexpr *b) {
   return true;
 }
 
-static bool type_is_copy_expr(const uv_sexpr *t) {
+static bool type_is_copy_expr(const anl_sexpr *t) {
   if (is_atom(t)) {
     if (atom_is(t, "unit") || atom_is(t, "bool") || atom_is(t, "string")) {
       return true;
@@ -288,7 +288,7 @@ static bool type_is_copy_expr(const uv_sexpr *t) {
   return false;
 }
 
-static bool type_is_int_expr(const uv_sexpr *t) {
+static bool type_is_int_expr(const anl_sexpr *t) {
   if (!is_atom(t) || t->as.atom.len < 2) {
     return false;
   }
@@ -303,31 +303,31 @@ static bool type_is_int_expr(const uv_sexpr *t) {
   }
   return true;
 }
-static bool type_is_u32_slice(const uv_sexpr *t, bool require_mut) {
+static bool type_is_u32_slice(const anl_sexpr *t, bool require_mut) {
   if (!is_list(t) || t->as.list.len != 3) return false;
-  const uv_sexpr *h = t->as.list.items[0];
+  const anl_sexpr *h = t->as.list.items[0];
   bool ok = require_mut ? atom_is(h, "slice-mut")
                         : (atom_is(h, "slice") || atom_is(h, "slice-mut"));
   return ok && atom_is(t->as.list.items[2], "u32");
 }
-static bool type_is_bool_expr(const uv_sexpr *t) { return atom_is(t, "bool"); }
-static bool type_is_unit_expr(const uv_sexpr *t) { return atom_is(t, "unit"); }
+static bool type_is_bool_expr(const anl_sexpr *t) { return atom_is(t, "bool"); }
+static bool type_is_unit_expr(const anl_sexpr *t) { return atom_is(t, "unit"); }
 
-static const uv_sexpr *find_enum_decl(anl_ctx *ctx, const uv_sexpr *name) {
+static const anl_sexpr *find_enum_decl(anl_ctx *ctx, const anl_sexpr *name) {
   if (!is_list(ctx->module)) return NULL;
   for (size_t i = 2; i < ctx->module->as.list.len; ++i) {
-    const uv_sexpr *item = ctx->module->as.list.items[i];
+    const anl_sexpr *item = ctx->module->as.list.items[i];
     if (is_form(item, "type") && item->as.list.len >= 3 &&
         atom_is(item->as.list.items[1], "enum") &&
         atoms_equal(item->as.list.items[2], name)) return item;
   }
   return NULL;
 }
-static bool find_enum_variant(const uv_sexpr *decl, const uv_sexpr *name,
-                              size_t *idx, const uv_sexpr **out) {
+static bool find_enum_variant(const anl_sexpr *decl, const anl_sexpr *name,
+                              size_t *idx, const anl_sexpr **out) {
   size_t k = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *v = decl->as.list.items[i];
+    const anl_sexpr *v = decl->as.list.items[i];
     if (!is_form(v, "variant") || v->as.list.len < 2 || !is_atom(v->as.list.items[1])) continue;
     if (atoms_equal(v->as.list.items[1], name)) { *idx = k; *out = v; return true; }
     k += 1;
@@ -335,12 +335,12 @@ static bool find_enum_variant(const uv_sexpr *decl, const uv_sexpr *name,
   return false;
 }
 
-static const uv_sexpr *find_type_decl(anl_ctx *ctx, const uv_sexpr *name) {
+static const anl_sexpr *find_type_decl(anl_ctx *ctx, const anl_sexpr *name) {
   if (!is_list(ctx->module)) {
     return NULL;
   }
   for (size_t i = 2; i < ctx->module->as.list.len; ++i) {
-    const uv_sexpr *item = ctx->module->as.list.items[i];
+    const anl_sexpr *item = ctx->module->as.list.items[i];
     if (is_form(item, "type") && item->as.list.len >= 3 &&
         atom_is(item->as.list.items[1], "struct") &&
         atoms_equal(item->as.list.items[2], name)) {
@@ -350,11 +350,11 @@ static const uv_sexpr *find_type_decl(anl_ctx *ctx, const uv_sexpr *name) {
   return NULL;
 }
 
-static bool find_type_field(const uv_sexpr *decl, const uv_sexpr *name,
-                            const uv_sexpr **out_type, size_t *out_index) {
+static bool find_type_field(const anl_sexpr *decl, const anl_sexpr *name,
+                            const anl_sexpr **out_type, size_t *out_index) {
   size_t idx = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *field = decl->as.list.items[i];
+    const anl_sexpr *field = decl->as.list.items[i];
     if (!is_form(field, "field")) {
       continue;
     }
@@ -368,7 +368,7 @@ static bool find_type_field(const uv_sexpr *decl, const uv_sexpr *name,
   return false;
 }
 
-static anl_fn_info *find_fn_info(anl_ctx *ctx, const uv_sexpr *name) {
+static anl_fn_info *find_fn_info(anl_ctx *ctx, const anl_sexpr *name) {
   for (size_t i = 0; i < ctx->fn_count; ++i) {
     if (atoms_equal(ctx->fns[i].name, name)) {
       return &ctx->fns[i];
@@ -377,7 +377,7 @@ static anl_fn_info *find_fn_info(anl_ctx *ctx, const uv_sexpr *name) {
   return NULL;
 }
 
-static anl_var *find_var(anl_fn_gen *g, const uv_sexpr *name) {
+static anl_var *find_var(anl_fn_gen *g, const anl_sexpr *name) {
   for (size_t i = 0; i < g->var_count; ++i) {
     if (atoms_equal(g->vars[i].name, name)) {
       return &g->vars[i];
@@ -386,7 +386,7 @@ static anl_var *find_var(anl_fn_gen *g, const uv_sexpr *name) {
   return NULL;
 }
 
-static bool name_is_local(anl_fn_gen *g, const uv_sexpr *name) {
+static bool name_is_local(anl_fn_gen *g, const anl_sexpr *name) {
   if (find_var(g, name) != NULL) {
     return true;
   }
@@ -398,7 +398,7 @@ static bool name_is_local(anl_fn_gen *g, const uv_sexpr *name) {
   return false;
 }
 
-static bool add_var(anl_fn_gen *g, const uv_sexpr *name, const uv_sexpr *type) {
+static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type) {
   if (g->var_count >= ANL_MAX_VARS || !is_ident_atom(name)) {
     return fail(g->ctx, name, "invalid or too many variables");
   }
@@ -416,8 +416,8 @@ static bool add_var(anl_fn_gen *g, const uv_sexpr *name, const uv_sexpr *type) {
   return true;
 }
 
-static bool add_temp_var(anl_fn_gen *g, const uv_sexpr *name,
-                         const uv_sexpr *type, size_t temp_id) {
+static bool add_temp_var(anl_fn_gen *g, const anl_sexpr *name,
+                         const anl_sexpr *type, size_t temp_id) {
   if (g->var_count >= ANL_MAX_VARS || !is_ident_atom(name)) {
     return fail(g->ctx, name, "invalid or too many variables");
   }
@@ -435,8 +435,8 @@ static bool add_temp_var(anl_fn_gen *g, const uv_sexpr *name,
   return true;
 }
 
-static bool add_local_decl(anl_fn_gen *g, const uv_sexpr *name,
-                           const uv_sexpr *type) {
+static bool add_local_decl(anl_fn_gen *g, const anl_sexpr *name,
+                           const anl_sexpr *type) {
   if (g->local_count >= ANL_MAX_LOCALS) {
     return fail(g->ctx, name, "too many locals");
   }
@@ -446,10 +446,10 @@ static bool add_local_decl(anl_fn_gen *g, const uv_sexpr *name,
   return true;
 }
 
-static const uv_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
+static const anl_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
                                      size_t len);
-static bool add_local_decl_unique(anl_fn_gen *g, const uv_sexpr *name,
-                                  const uv_sexpr *type, const uv_sexpr **out_core) {
+static bool add_local_decl_unique(anl_fn_gen *g, const anl_sexpr *name,
+                                  const anl_sexpr *type, const anl_sexpr **out_core) {
   for (size_t attempt = 0; attempt < 256u; ++attempt) {
     char buf[160];
     int n;
@@ -460,12 +460,12 @@ static bool add_local_decl_unique(anl_fn_gen *g, const uv_sexpr *name,
     if (n < 0 || (size_t)n >= sizeof(buf)) return fail(g->ctx, name, "variable name too long");
     bool clash = false;
     for (size_t i = 0; i < g->local_count; ++i) {
-      const uv_sexpr *ln = g->locals[i].name;
-      if (ln->kind == UV_SEXPR_ATOM && ln->as.atom.len == (size_t)n &&
+      const anl_sexpr *ln = g->locals[i].name;
+      if (ln->kind == ANL_SEXPR_ATOM && ln->as.atom.len == (size_t)n &&
           memcmp(ln->as.atom.data, buf, (size_t)n) == 0) { clash = true; break; }
     }
     if (clash) continue;
-    const uv_sexpr *core = make_atom_copy(g, buf, (size_t)n);
+    const anl_sexpr *core = make_atom_copy(g, buf, (size_t)n);
     if (!core) return false;
     if (!add_local_decl(g, core, type)) return false;
     *out_core = core;
@@ -477,10 +477,10 @@ static bool add_local_decl_unique(anl_fn_gen *g, const uv_sexpr *name,
 static bool block_line_end(anl_fn_gen *g) {
   anl_block *blk = &g->blocks[g->current_block];
   if (blk->span_count < 256u) {
-    blk->spans[blk->span_count] = g->cur_src ? g->cur_src->span : (uv_span){0, 0};
+    blk->spans[blk->span_count] = g->cur_src ? g->cur_src->span : (anl_span){0, 0};
   }
   blk->span_count += 1u;
-  return uv_buf_append_byte(&blk->code, '\n');
+  return anl_buf_append_byte(&blk->code, '\n');
 }
 
 static bool emit_block_line(anl_fn_gen *g, const char *fmt, ...) {
@@ -494,8 +494,8 @@ static bool emit_block_line(anl_fn_gen *g, const char *fmt, ...) {
     g->ctx->failed = true;
     return false;
   }
-  if (!uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-      !uv_buf_append(&g->blocks[g->current_block].code, tmp, (size_t)n) ||
+  if (!anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+      !anl_buf_append(&g->blocks[g->current_block].code, tmp, (size_t)n) ||
       !block_line_end(g)) {
     g->ctx->oom = true;
     g->ctx->failed = true;
@@ -519,14 +519,14 @@ static bool start_block(anl_fn_gen *g, const char *fmt, ...) {
   anl_block *block = &g->blocks[g->block_count];
   memset(block, 0, sizeof(*block));
   memcpy(block->label, tmp, (size_t)n + 1u);
-  uv_buf_init(&block->code);
+  anl_buf_init(&block->code);
   g->current_block = g->block_count;
   g->block_count += 1;
   return true;
 }
 
-static const uv_sexpr *make_type_atom(const char *text) {
-  static uv_sexpr atoms[32];
+static const anl_sexpr *make_type_atom(const char *text) {
+  static anl_sexpr atoms[32];
   static bool init = false;
   static size_t index = 0;
   if (!init) {
@@ -542,50 +542,50 @@ static const uv_sexpr *make_type_atom(const char *text) {
   if (index >= 32) {
     return NULL;
   }
-  uv_sexpr *a = &atoms[index++];
-  a->kind = UV_SEXPR_ATOM;
+  anl_sexpr *a = &atoms[index++];
+  a->kind = ANL_SEXPR_ATOM;
   a->as.atom.data = text;
   a->as.atom.len = strlen(text);
   return a;
 }
 
-static const uv_sexpr *make_type_list(anl_fn_gen *g, const char *head_text,
-                                      const uv_sexpr *a, const uv_sexpr *b,
+static const anl_sexpr *make_type_list(anl_fn_gen *g, const char *head_text,
+                                      const anl_sexpr *a, const anl_sexpr *b,
                                       size_t arity) {
-  const uv_sexpr *head = make_type_atom(head_text);
+  const anl_sexpr *head = make_type_atom(head_text);
   if (head == NULL) {
     fail(g->ctx, g->info->decl, "type atom table exhausted");
     return NULL;
   }
-  uv_sexpr *type = (uv_sexpr *)uv_arena_alloc(
-      g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
-  uv_sexpr **items = (uv_sexpr **)uv_arena_alloc(
-      g->ctx->arena, arity * sizeof(uv_sexpr *), _Alignof(uv_sexpr *));
+  anl_sexpr *type = (anl_sexpr *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  anl_sexpr **items = (anl_sexpr **)anl_arena_alloc(
+      g->ctx->arena, arity * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
   if (type == NULL || items == NULL) {
     g->ctx->oom = true;
     g->ctx->failed = true;
     return NULL;
   }
   memset(type, 0, sizeof(*type));
-  type->kind = UV_SEXPR_LIST;
+  type->kind = ANL_SEXPR_LIST;
   type->as.list.items = items;
   type->as.list.len = arity;
-  items[0] = (uv_sexpr *)head;
+  items[0] = (anl_sexpr *)head;
   if (arity > 1) {
-    items[1] = (uv_sexpr *)a;
+    items[1] = (anl_sexpr *)a;
   }
   if (arity > 2) {
-    items[2] = (uv_sexpr *)b;
+    items[2] = (anl_sexpr *)b;
   }
   return type;
 }
 
-static bool type_is_synthetic(const uv_sexpr *t) {
+static bool type_is_synthetic(const anl_sexpr *t) {
   if (is_atom(t) && atom_is(t, "__callback")) {
     return true;
   }
   if (is_list(t) && t->as.list.len >= 1) {
-    const uv_sexpr *h = t->as.list.items[0];
+    const anl_sexpr *h = t->as.list.items[0];
     if (atom_is(h, "anl-lib") || atom_is(h, "anl-fn")) {
       return true;
     }
@@ -593,7 +593,7 @@ static bool type_is_synthetic(const uv_sexpr *t) {
   return false;
 }
 
-static const uv_sexpr *make_int_atom(anl_fn_gen *g, size_t value) {
+static const anl_sexpr *make_int_atom(anl_fn_gen *g, size_t value) {
   char tmp[32];
   int n = snprintf(tmp, sizeof(tmp), "%zu", value);
   if (n < 0 || (size_t)n >= sizeof(tmp)) {
@@ -601,9 +601,9 @@ static const uv_sexpr *make_int_atom(anl_fn_gen *g, size_t value) {
     g->ctx->failed = true;
     return NULL;
   }
-  char *copy = (char *)uv_arena_alloc(g->ctx->arena, (size_t)n + 1u, 1);
-  uv_sexpr *atom = (uv_sexpr *)uv_arena_alloc(
-      g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
+  char *copy = (char *)anl_arena_alloc(g->ctx->arena, (size_t)n + 1u, 1);
+  anl_sexpr *atom = (anl_sexpr *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
   if (copy == NULL || atom == NULL) {
     g->ctx->oom = true;
     g->ctx->failed = true;
@@ -611,51 +611,51 @@ static const uv_sexpr *make_int_atom(anl_fn_gen *g, size_t value) {
   }
   memcpy(copy, tmp, (size_t)n + 1u);
   memset(atom, 0, sizeof(*atom));
-  atom->kind = UV_SEXPR_ATOM;
+  atom->kind = ANL_SEXPR_ATOM;
   atom->as.atom.data = copy;
   atom->as.atom.len = (size_t)n;
   return atom;
 }
 
-static const uv_sexpr *make_result_type(anl_fn_gen *g, const uv_sexpr *inner) {
-  const uv_sexpr *head = make_type_atom("result");
+static const anl_sexpr *make_result_type(anl_fn_gen *g, const anl_sexpr *inner) {
+  const anl_sexpr *head = make_type_atom("result");
   if (head == NULL) {
     fail(g->ctx, g->info->decl, "type atom table exhausted");
     return NULL;
   }
-  uv_sexpr *type = (uv_sexpr *)uv_arena_alloc(
-      g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
-  uv_sexpr **items = (uv_sexpr **)uv_arena_alloc(
-      g->ctx->arena, 2u * sizeof(uv_sexpr *), _Alignof(uv_sexpr *));
+  anl_sexpr *type = (anl_sexpr *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  anl_sexpr **items = (anl_sexpr **)anl_arena_alloc(
+      g->ctx->arena, 2u * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
   if (type == NULL || items == NULL) {
     g->ctx->oom = true;
     g->ctx->failed = true;
     return NULL;
   }
   memset(type, 0, sizeof(*type));
-  type->kind = UV_SEXPR_LIST;
+  type->kind = ANL_SEXPR_LIST;
   type->as.list.items = items;
   type->as.list.len = 2;
-  items[0] = (uv_sexpr *)head;
-  items[1] = (uv_sexpr *)inner;
+  items[0] = (anl_sexpr *)head;
+  items[1] = (anl_sexpr *)inner;
   return type;
 }
 
-static bool type_is_result_expr(const uv_sexpr *t) {
+static bool type_is_result_expr(const anl_sexpr *t) {
   return is_list(t) && t->as.list.len == 2 &&
          atom_is(t->as.list.items[0], "result");
 }
 
 static void free_gen_blocks(anl_fn_gen *g);
 
-static bool lower_expr(anl_fn_gen *g, const uv_sexpr *expr,
-                       const uv_sexpr **out_type, size_t *out_temp);
-static bool lower_stmt(anl_fn_gen *g, const uv_sexpr *stmt, bool *terminated);
+static bool lower_expr(anl_fn_gen *g, const anl_sexpr *expr,
+                       const anl_sexpr **out_type, size_t *out_temp);
+static bool lower_stmt(anl_fn_gen *g, const anl_sexpr *stmt, bool *terminated);
 
-static bool lower_call(anl_fn_gen *g, const uv_sexpr *expr,
-                       const uv_sexpr **out_type, size_t *out_temp,
+static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
+                       const anl_sexpr **out_type, size_t *out_temp,
                        bool as_statement) {
-  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
   if (len < 2 || !is_atom(items[1])) {
     return fail(g->ctx, expr, "call must name a function");
@@ -664,12 +664,12 @@ static bool lower_call(anl_fn_gen *g, const uv_sexpr *expr,
   if (info == NULL) {
     return fail(g->ctx, items[1], "unknown function");
   }
-  const uv_sexpr *params = info->params;
+  const anl_sexpr *params = info->params;
   const size_t param_count = params->as.list.len - 1u;
   if (len - 2 != param_count) {
     return fail(g->ctx, expr, "call argument count mismatch");
   }
-  const uv_sexpr *ret_type = info->ret_form->as.list.items[1];
+  const anl_sexpr *ret_type = info->ret_form->as.list.items[1];
   if (as_statement && !type_is_unit_expr(ret_type)) {
     return fail(g->ctx, expr, "non-unit call result must be used");
   }
@@ -681,18 +681,18 @@ static bool lower_call(anl_fn_gen *g, const uv_sexpr *expr,
   }
   size_t temps[32];
   for (size_t i = 0; i < param_count; ++i) {
-    const uv_sexpr *arg_type = NULL;
+    const anl_sexpr *arg_type = NULL;
     if (!lower_expr(g, items[i + 2], &arg_type, &temps[i])) {
       return false;
     }
-    const uv_sexpr *param_type =
+    const anl_sexpr *param_type =
         params->as.list.items[i + 1]->as.list.items[1];
     if (!sexpr_equal(arg_type, param_type)) {
       return fail(g->ctx, items[i + 2], "call argument type mismatch");
     }
   }
-  uv_buf line;
-  uv_buf_init(&line);
+  anl_buf line;
+  anl_buf_init(&line);
   bool ok = true;
   if (as_statement) {
     ok = emit_append(g->ctx, &line, "(call ", 6) &&
@@ -715,24 +715,24 @@ static bool lower_call(anl_fn_gen *g, const uv_sexpr *expr,
     }
   }
   if (!ok ||
-      !uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-      !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+      !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+      !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                      line.len) ||
       !block_line_end(g)) {
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     g->ctx->oom = true;
     g->ctx->failed = true;
     return false;
   }
-  uv_buf_free(&line);
+  anl_buf_free(&line);
   return true;
 }
 
-static const uv_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
+static const anl_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
                                       size_t len) {
-  char *copy = (char *)uv_arena_alloc(g->ctx->arena, len + 1u, 1);
-  uv_sexpr *atom = (uv_sexpr *)uv_arena_alloc(
-      g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
+  char *copy = (char *)anl_arena_alloc(g->ctx->arena, len + 1u, 1);
+  anl_sexpr *atom = (anl_sexpr *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
   if (copy == NULL || atom == NULL) {
     g->ctx->oom = true;
     g->ctx->failed = true;
@@ -741,18 +741,18 @@ static const uv_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
   memcpy(copy, text, len);
   copy[len] = '\0';
   memset(atom, 0, sizeof(*atom));
-  atom->kind = UV_SEXPR_ATOM;
+  atom->kind = ANL_SEXPR_ATOM;
   atom->as.atom.data = copy;
   atom->as.atom.len = len;
   return atom;
 }
 
-static bool emit_line_buf(anl_fn_gen *g, uv_buf *line) {
-  bool ok = uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) &&
-            uv_buf_append(&g->blocks[g->current_block].code, line->data,
+static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
+  bool ok = anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) &&
+            anl_buf_append(&g->blocks[g->current_block].code, line->data,
                           line->len) &&
-            uv_buf_append_byte(&g->blocks[g->current_block].code, '\n');
-  uv_buf_free(line);
+            anl_buf_append_byte(&g->blocks[g->current_block].code, '\n');
+  anl_buf_free(line);
   if (!ok) {
     g->ctx->oom = true;
     g->ctx->failed = true;
@@ -760,19 +760,19 @@ static bool emit_line_buf(anl_fn_gen *g, uv_buf *line) {
   return ok;
 }
 
-static const uv_sexpr *ffi_surface_type(anl_fn_gen *g,
-                                        const uv_ffi_type *ffi) {
+static const anl_sexpr *ffi_surface_type(anl_fn_gen *g,
+                                        const anl_ffi_type *ffi) {
   switch (ffi->kind) {
-    case UV_FFI_VOID: return make_type_atom("unit");
-    case UV_FFI_BOOL: return make_type_atom("bool");
-    case UV_FFI_FLOAT: return make_type_atom(ffi->bits == 32 ? "f32" : "f64");
-    case UV_FFI_INT:
+    case ANL_FFI_VOID: return make_type_atom("unit");
+    case ANL_FFI_BOOL: return make_type_atom("bool");
+    case ANL_FFI_FLOAT: return make_type_atom(ffi->bits == 32 ? "f32" : "f64");
+    case ANL_FFI_INT:
       if (ffi->bits == 8) return make_type_atom(ffi->is_signed ? "i8" : "u8");
       if (ffi->bits == 16) return make_type_atom(ffi->is_signed ? "i16" : "u16");
       if (ffi->bits == 32) return make_type_atom(ffi->is_signed ? "i32" : "u32");
       if (ffi->bits == 64) return make_type_atom(ffi->is_signed ? "i64" : "u64");
       return NULL;
-    case UV_FFI_POINTER:
+    case ANL_FFI_POINTER:
       if (ffi->sig != NULL) return make_type_atom("__callback");
       return make_type_list(g, "ptr", make_type_atom("unit"), NULL, 2);
     default:
@@ -780,28 +780,28 @@ static const uv_sexpr *ffi_surface_type(anl_fn_gen *g,
   }
 }
 
-static bool lower_ffi_call(anl_fn_gen *g, const uv_sexpr *expr,
-                           const uv_ffi_function *fn,
-                           const uv_sexpr *binding_atom,
-                           const uv_sexpr *fn_atom, size_t arg_start,
+static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
+                           const anl_ffi_function *fn,
+                           const anl_sexpr *binding_atom,
+                           const anl_sexpr *fn_atom, size_t arg_start,
                            bool fnptr, size_t fn_temp,
-                           const uv_sexpr **out_type, size_t *out_temp) {
+                           const anl_sexpr **out_type, size_t *out_temp) {
   if (expr->as.list.len - arg_start != fn->param_count)
     return fail(g->ctx, expr, "FFI argument count mismatch");
   if (fn->param_count > 32u)
     return fail(g->ctx, expr, "too many FFI arguments");
   size_t atemps[32];
   for (size_t i = 0; i < fn->param_count; ++i) {
-    const uv_sexpr *atype = NULL;
+    const anl_sexpr *atype = NULL;
     if (!lower_expr(g, expr->as.list.items[arg_start + i], &atype, &atemps[i]))
       return false;
   }
-  const uv_sexpr *ret = ffi_surface_type(g, &fn->ret);
+  const anl_sexpr *ret = ffi_surface_type(g, &fn->ret);
   if (ret == NULL)
     return fail(g->ctx, expr, "FFI aggregate return type not supported in .anl");
-  const bool is_void = fn->ret.kind == UV_FFI_VOID;
-  uv_buf line;
-  uv_buf_init(&line);
+  const bool is_void = fn->ret.kind == ANL_FFI_VOID;
+  anl_buf line;
+  anl_buf_init(&line);
   const size_t t = g->temp_counter++;
   bool ok = true;
   if (!is_void) ok = emitf(g->ctx, &line, "(let %%%zu (unsafe (call.", t);
@@ -816,7 +816,7 @@ static bool lower_ffi_call(anl_fn_gen *g, const uv_sexpr *expr,
   for (size_t i = 0; ok && i < fn->param_count; ++i)
     ok = emitf(g->ctx, &line, " %%%zu", atemps[i]);
   ok = ok && emit_str(g->ctx, &line, is_void ? "))" : ")))");
-  if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+  if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
   if (is_void) {
     const size_t ut = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (const unit))", ut)) return false;
@@ -829,12 +829,12 @@ static bool lower_ffi_call(anl_fn_gen *g, const uv_sexpr *expr,
   return true;
 }
 
-static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
-                             const uv_sexpr **out_type, size_t *out_temp);
+static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
+                             const anl_sexpr **out_type, size_t *out_temp);
 
-static bool lower_expr(anl_fn_gen *g, const uv_sexpr *expr,
-                       const uv_sexpr **out_type, size_t *out_temp) {
-  const uv_sexpr *saved = g->cur_src;
+static bool lower_expr(anl_fn_gen *g, const anl_sexpr *expr,
+                       const anl_sexpr **out_type, size_t *out_temp) {
+  const anl_sexpr *saved = g->cur_src;
   g->cur_src = expr;
   const bool ok = lower_expr_inner(g, expr, out_type, out_temp);
   g->cur_src = saved;
@@ -849,8 +849,8 @@ static bool emit_bool_const(anl_fn_gen *g, bool value, size_t *out) {
   return true;
 }
 
-static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
-                             const uv_sexpr **out_type, size_t *out_temp) {
+static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
+                             const anl_sexpr **out_type, size_t *out_temp) {
   if (is_atom(expr)) {
     anl_var *var = find_var(g, expr);
     if (var == NULL) {
@@ -874,13 +874,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     *out_temp = t;
     return true;
   }
-  if (expr->kind == UV_SEXPR_STRING) {
+  if (expr->kind == ANL_SEXPR_STRING) {
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (string ", t) &&
                write_sexpr(g->ctx, &line, expr) &&
                emit_str(g->ctx, &line, "))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = make_type_atom("string");
     *out_temp = t;
     return true;
@@ -888,43 +888,43 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (!is_list(expr) || expr->as.list.len == 0 || !is_atom(expr->as.list.items[0])) {
     return fail(g->ctx, expr, "invalid expression");
   }
-  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr *head = items[0];
 
   if (atom_is(head, "const")) {
     if (len < 2) {
       return fail(g->ctx, expr, "const requires a type");
     }
     const size_t t = g->temp_counter++;
-    uv_buf line;
-    uv_buf_init(&line);
+    anl_buf line;
+    anl_buf_init(&line);
     if (!emitf(g->ctx, &line, "(let %%%zu (const ", t) ||
         !write_sexpr(g->ctx, &line, items[1])) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
     for (size_t i = 2; i < len; ++i) {
       if (!emit_append(g->ctx, &line, " ", 1) ||
           !write_sexpr(g->ctx, &line, items[i])) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return false;
       }
     }
     if (!emit_append(g->ctx, &line, "))", 2)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
-    if (!uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+    if (!anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+        !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
         !block_line_end(g)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     *out_type = items[1];
     *out_temp = t;
     return true;
@@ -934,8 +934,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len != 3) {
       return fail(g->ctx, expr, "arithmetic takes two operands");
     }
-    const uv_sexpr *ta = NULL;
-    const uv_sexpr *tb = NULL;
+    const anl_sexpr *ta = NULL;
+    const anl_sexpr *tb = NULL;
     size_t a = 0;
     size_t b = 0;
     if (!lower_expr(g, items[1], &ta, &a) ||
@@ -946,25 +946,25 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "arithmetic operands must have the same integer type");
     }
     const size_t t = g->temp_counter++;
-    uv_buf line;
-    uv_buf_init(&line);
+    anl_buf line;
+    anl_buf_init(&line);
     if (!emitf(g->ctx, &line, "(let %%%zu (arith wrap %.*s ", t,
                (int)head->as.atom.len, head->as.atom.data) ||
         !write_sexpr(g->ctx, &line, ta) ||
         !emitf(g->ctx, &line, " %%%zu %%%zu))", a, b)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
-    if (!uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+    if (!anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+        !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
         !block_line_end(g)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     *out_type = ta;
     *out_temp = t;
     return true;
@@ -975,8 +975,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len != 3) {
       return fail(g->ctx, expr, "comparison takes two operands");
     }
-    const uv_sexpr *ta = NULL;
-    const uv_sexpr *tb = NULL;
+    const anl_sexpr *ta = NULL;
+    const anl_sexpr *tb = NULL;
     size_t a = 0;
     size_t b = 0;
     if (!lower_expr(g, items[1], &ta, &a) ||
@@ -987,33 +987,33 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "comparison operands must have the same type");
     }
     const size_t t = g->temp_counter++;
-    uv_buf line;
-    uv_buf_init(&line);
+    anl_buf line;
+    anl_buf_init(&line);
     if (!emitf(g->ctx, &line, "(let %%%zu (cmp %.*s ", t,
                (int)head->as.atom.len, head->as.atom.data) ||
         !write_sexpr(g->ctx, &line, ta) ||
         !emitf(g->ctx, &line, " %%%zu %%%zu))", a, b)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
-    if (!uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+    if (!anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+        !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
         !block_line_end(g)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     /* build a bool type expression from the module's form pool via a tiny
        atom copy is not available; use the constant parser by storing the
        atom in the function info? Instead use a static atom-like value. */
-    static uv_sexpr bool_type;
+    static anl_sexpr bool_type;
     static bool bool_init = false;
     if (!bool_init) {
       memset(&bool_type, 0, sizeof(bool_type));
-      bool_type.kind = UV_SEXPR_ATOM;
+      bool_type.kind = ANL_SEXPR_ATOM;
       bool_type.as.atom.data = "bool";
       bool_type.as.atom.len = 4;
       bool_init = true;
@@ -1027,7 +1027,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len != 4) {
       return fail(g->ctx, expr, "if takes condition, then, else");
     }
-    const uv_sexpr *cond_type = NULL;
+    const anl_sexpr *cond_type = NULL;
     size_t cond_temp = 0;
     if (!lower_expr(g, items[1], &cond_type, &cond_temp)) {
       return false;
@@ -1063,14 +1063,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (!start_block(g, "if_then%zu", id)) {
       return false;
     }
-    const uv_sexpr *then_type = NULL;
+    const anl_sexpr *then_type = NULL;
     size_t then_temp = 0;
     if (!lower_expr(g, items[2], &then_type, &then_temp)) {
       return false;
     }
     /* Build a synthetic atom with a stable arena copy of the hidden name. */
     const size_t hidden_len = strlen(hidden);
-    char *hidden_copy = (char *)uv_arena_alloc(
+    char *hidden_copy = (char *)anl_arena_alloc(
         g->ctx->arena, hidden_len + 1u, 1);
     if (hidden_copy == NULL) {
       g->ctx->oom = true;
@@ -1078,15 +1078,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return false;
     }
     memcpy(hidden_copy, hidden, hidden_len + 1u);
-    uv_sexpr *name_atom = (uv_sexpr *)uv_arena_alloc(
-        g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
+    anl_sexpr *name_atom = (anl_sexpr *)anl_arena_alloc(
+        g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
     if (name_atom == NULL) {
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
     memset(name_atom, 0, sizeof(*name_atom));
-    name_atom->kind = UV_SEXPR_ATOM;
+    name_atom->kind = ANL_SEXPR_ATOM;
     name_atom->as.atom.data = hidden_copy;
     name_atom->as.atom.len = hidden_len;
     if (!add_local_decl(g, name_atom, then_type)) {
@@ -1099,7 +1099,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (!start_block(g, "if_else%zu", id)) {
       return false;
     }
-    const uv_sexpr *else_type = NULL;
+    const anl_sexpr *else_type = NULL;
     size_t else_temp = 0;
     if (!lower_expr(g, items[3], &else_type, &else_temp)) {
       return false;
@@ -1134,8 +1134,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
                      atom_is(head, "sub.checked") ? "sub" :
                      atom_is(head, "mul.checked") ? "mul" :
                      (atom_is(head, "div.checked") || atom_is(head, "div")) ? "div" : "rem";
-    const uv_sexpr *ta = NULL;
-    const uv_sexpr *tb = NULL;
+    const anl_sexpr *ta = NULL;
+    const anl_sexpr *tb = NULL;
     size_t a = 0;
     size_t b = 0;
     if (!lower_expr(g, items[1], &ta, &a) ||
@@ -1153,7 +1153,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
                          b)) {
       return false;
     }
-    const uv_sexpr *rtype = make_result_type(g, ta);
+    const anl_sexpr *rtype = make_result_type(g, ta);
     if (rtype == NULL) {
       return false;
     }
@@ -1164,28 +1164,28 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
 
   if (atom_is(head, "match")) {
     if (len < 4) return fail(g->ctx, expr, "match requires a scrutinee and branches");
-    const uv_sexpr *cond_type = NULL;
+    const anl_sexpr *cond_type = NULL;
     size_t result_temp = 0;
     if (!lower_expr(g, items[1], &cond_type, &result_temp)) return false;
     if (is_atom(cond_type)) {
-      const uv_sexpr *edecl = find_enum_decl(g->ctx, cond_type);
+      const anl_sexpr *edecl = find_enum_decl(g->ctx, cond_type);
       if (edecl != NULL) {
-        const uv_sexpr *vdecls[64];
+        const anl_sexpr *vdecls[64];
         size_t vc = 0;
         for (size_t i = 3; i < edecl->as.list.len && vc < 64u; ++i)
           if (is_form(edecl->as.list.items[i], "variant")) vdecls[vc++] = edecl->as.list.items[i];
         if ((len - 2u) % 2u != 0 || (len - 2u) / 2u != vc)
           return fail(g->ctx, expr, "enum match must cover every variant");
-        const uv_sexpr *branch_expr[64];
-        const uv_sexpr *pat_vars[64][8];
+        const anl_sexpr *branch_expr[64];
+        const anl_sexpr *pat_vars[64][8];
         bool seen[64];
         memset(branch_expr, 0, sizeof(branch_expr));
         memset(seen, 0, sizeof(seen));
         for (size_t j = 0; j < vc; ++j) {
-          const uv_sexpr *pat = items[2u + j * 2u];
+          const anl_sexpr *pat = items[2u + j * 2u];
           if (!is_list(pat) || pat->as.list.len < 1 || !is_atom(pat->as.list.items[0]))
             return fail(g->ctx, pat, "match pattern must be (VARIANT bindings...)");
-          size_t idx = 0; const uv_sexpr *vv = NULL;
+          size_t idx = 0; const anl_sexpr *vv = NULL;
           if (!find_enum_variant(edecl, pat->as.list.items[0], &idx, &vv))
             return fail(g->ctx, pat, "unknown enum variant in pattern");
           if (idx >= vc || seen[idx]) return fail(g->ctx, pat, "duplicate enum branch");
@@ -1203,50 +1203,50 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
         for (size_t j = 0; j < vc; ++j) if (!seen[j]) return fail(g->ctx, expr, "missing enum branch");
         const size_t id = g->match_counter++;
         char slot[32]; snprintf(slot, sizeof(slot), "enum_tmp%zu", id);
-        const uv_sexpr *slot_atom = make_atom_copy(g, slot, strlen(slot));
+        const anl_sexpr *slot_atom = make_atom_copy(g, slot, strlen(slot));
         if (slot_atom == NULL || !add_local_decl(g, slot_atom, cond_type)) return false;
         if (!emit_block_line(g, "(store $%s %%%zu)", slot, result_temp)) return false;
         const size_t tag_temp = g->temp_counter++;
-        uv_buf tline; uv_buf_init(&tline);
+        anl_buf tline; anl_buf_init(&tline);
         bool tok = emitf(g->ctx, &tline, "(let %%%zu (tag ", tag_temp) &&
                    write_sexpr(g->ctx, &tline, cond_type) &&
                    emitf(g->ctx, &tline, " $%s))", slot);
-        if (!tok || !emit_line_buf(g, &tline)) { uv_buf_free(&tline); return false; }
-        uv_buf sw; uv_buf_init(&sw);
+        if (!tok || !emit_line_buf(g, &tline)) { anl_buf_free(&tline); return false; }
+        anl_buf sw; anl_buf_init(&sw);
         bool sok = emitf(g->ctx, &sw, "(switch %%%zu", tag_temp);
         for (size_t j = 0; sok && j < vc; ++j)
           sok = emitf(g->ctx, &sw, " (case %zu @ematch%zu_%zu)", j, id, j);
         sok = sok && emit_str(g->ctx, &sw, ")");
-        if (!sok || !emit_line_buf(g, &sw)) { uv_buf_free(&sw); return false; }
+        if (!sok || !emit_line_buf(g, &sw)) { anl_buf_free(&sw); return false; }
         char hname[32]; snprintf(hname, sizeof(hname), "ematch_tmp%zu", id);
-        const uv_sexpr *hidden_atom = make_atom_copy(g, hname, strlen(hname));
+        const anl_sexpr *hidden_atom = make_atom_copy(g, hname, strlen(hname));
         if (hidden_atom == NULL) return false;
         bool hidden_added = false;
-        const uv_sexpr *result_type = NULL;
+        const anl_sexpr *result_type = NULL;
         for (size_t idx = 0; idx < vc; ++idx) {
           if (!start_block(g, "ematch%zu_%zu", id, idx)) return false;
-          const uv_sexpr *vv = vdecls[idx];
-          const uv_sexpr *vname = vv->as.list.items[1];
+          const anl_sexpr *vv = vdecls[idx];
+          const anl_sexpr *vname = vv->as.list.items[1];
           const size_t saved_vars = g->var_count;
           for (size_t k = 0; k + 2u < vv->as.list.len; ++k) {
-            const uv_sexpr *fld = vv->as.list.items[2u + k];
+            const anl_sexpr *fld = vv->as.list.items[2u + k];
             if (!is_list(fld) || fld->as.list.len != 3 || !is_atom(fld->as.list.items[1]))
               return fail(g->ctx, vv, "invalid enum field declaration");
-            const uv_sexpr *fname = fld->as.list.items[1];
-            const uv_sexpr *ftype = fld->as.list.items[2];
+            const anl_sexpr *fname = fld->as.list.items[1];
+            const anl_sexpr *ftype = fld->as.list.items[2];
             const bool copy = type_is_copy_expr(ftype);
             const size_t pt = g->temp_counter++;
-            uv_buf pline; uv_buf_init(&pline);
+            anl_buf pline; anl_buf_init(&pline);
             bool pok = emitf(g->ctx, &pline, "(let %%%zu (%s (variant $%s ",
                              pt, copy ? "copy" : "move", slot) &&
                        write_sexpr(g->ctx, &pline, vname) &&
                        emit_str(g->ctx, &pline, " ") &&
                        write_sexpr(g->ctx, &pline, fname) &&
                        emit_str(g->ctx, &pline, ")))");
-            if (!pok || !emit_line_buf(g, &pline)) { uv_buf_free(&pline); return false; }
-            const uv_sexpr *pv = pat_vars[idx][k];
+            if (!pok || !emit_line_buf(g, &pline)) { anl_buf_free(&pline); return false; }
+            const anl_sexpr *pv = pat_vars[idx][k];
             if (!add_var(g, pv, ftype)) return false;
-            const uv_sexpr *core = NULL;
+            const anl_sexpr *core = NULL;
             if (!add_local_decl_unique(g, pv, ftype, &core)) return false;
             g->vars[g->var_count - 1u].core_name = core;
             if (!emit_block_line(g, "(store $%.*s %%%zu)",
@@ -1254,7 +1254,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
               return false;
             }
           }
-          const uv_sexpr *btype = NULL; size_t btemp = 0;
+          const anl_sexpr *btype = NULL; size_t btemp = 0;
           if (!lower_expr(g, branch_expr[idx], &btype, &btemp)) return false;
           if (!hidden_added) {
             if (!add_local_decl(g, hidden_atom, btype)) return false;
@@ -1290,15 +1290,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr,
                   "result match must be (match RESULT (ok NAME) THEN (err) ELSE)");
     }
-    const uv_sexpr *ok_pattern = items[2];
-    const uv_sexpr *err_pattern = items[4];
+    const anl_sexpr *ok_pattern = items[2];
+    const anl_sexpr *err_pattern = items[4];
     if (!is_form(ok_pattern, "ok") || ok_pattern->as.list.len != 2 ||
         !is_atom(ok_pattern->as.list.items[1]) ||
         !is_form(err_pattern, "err") || err_pattern->as.list.len != 1) {
       return fail(g->ctx, expr,
                   "match patterns must be (ok NAME) and (err)");
     }
-    const uv_sexpr *inner_type = cond_type->as.list.items[1];
+    const anl_sexpr *inner_type = cond_type->as.list.items[1];
     const size_t id = g->match_counter++;
     const size_t ok_temp = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (result.is-ok %%%zu))", ok_temp,
@@ -1321,7 +1321,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       free_gen_blocks(g);
       return false;
     }
-    const uv_sexpr *ok_type = NULL;
+    const anl_sexpr *ok_type = NULL;
     size_t ok_expr = 0;
     if (!lower_expr(g, items[3], &ok_type, &ok_expr)) {
       free_gen_blocks(g);
@@ -1330,10 +1330,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     char hidden[32];
     snprintf(hidden, sizeof(hidden), "match_tmp%zu", id);
     const size_t hidden_len = strlen(hidden);
-    char *hidden_copy = (char *)uv_arena_alloc(g->ctx->arena,
+    char *hidden_copy = (char *)anl_arena_alloc(g->ctx->arena,
                                                hidden_len + 1u, 1);
-    uv_sexpr *hidden_atom = (uv_sexpr *)uv_arena_alloc(
-        g->ctx->arena, sizeof(uv_sexpr), _Alignof(uv_sexpr));
+    anl_sexpr *hidden_atom = (anl_sexpr *)anl_arena_alloc(
+        g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
     if (hidden_copy == NULL || hidden_atom == NULL) {
       free_gen_blocks(g);
       g->ctx->oom = true;
@@ -1342,7 +1342,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     }
     memcpy(hidden_copy, hidden, hidden_len + 1u);
     memset(hidden_atom, 0, sizeof(*hidden_atom));
-    hidden_atom->kind = UV_SEXPR_ATOM;
+    hidden_atom->kind = ANL_SEXPR_ATOM;
     hidden_atom->as.atom.data = hidden_copy;
     hidden_atom->as.atom.len = hidden_len;
     if (!add_local_decl(g, hidden_atom, ok_type) ||
@@ -1358,7 +1358,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (!emit_block_line(g, "(result.take-err %%%zu)", result_temp)) {
       return false;
     }
-    const uv_sexpr *err_type = NULL;
+    const anl_sexpr *err_type = NULL;
     size_t err_expr = 0;
     if (!lower_expr(g, items[5], &err_type, &err_expr)) {
       free_gen_blocks(g);
@@ -1405,13 +1405,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
                          var->core_name->as.atom.data)) {
       return false;
     }
-    const uv_sexpr *frame = make_type_atom("frame");
-    const uv_sexpr *ref_type = make_type_list(
+    const anl_sexpr *frame = make_type_atom("frame");
+    const anl_sexpr *ref_type = make_type_list(
         g, is_mut ? "ref-mut" : "ref", frame, var->type, 3);
     if (ref_type == NULL || !add_temp_var(g, items[2], ref_type, ref_temp)) {
       return false;
     }
-    const uv_sexpr *body_type = NULL;
+    const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[3], &body_type, &body_temp)) {
       return false;
@@ -1436,7 +1436,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
         !atom_is(var->type->as.list.items[0], "array")) {
       return fail(g->ctx, items[1], "slice requires an array variable");
     }
-    const uv_sexpr *elem = var->type->as.list.items[1];
+    const anl_sexpr *elem = var->type->as.list.items[1];
     const bool is_mut = atom_is(head, "with-slice-mut");
     const size_t loan_id = g->loan_counter++;
     const size_t slice_temp = g->temp_counter++;
@@ -1450,8 +1450,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
                          items[3]->as.atom.data)) {
       return false;
     }
-    const uv_sexpr *frame = make_type_atom("frame");
-    const uv_sexpr *slice_type = make_type_list(
+    const anl_sexpr *frame = make_type_atom("frame");
+    const anl_sexpr *slice_type = make_type_list(
         g, is_mut ? "slice-mut" : "slice", frame, elem, 3);
     if (slice_type == NULL ||
         !add_var(g, items[4], slice_type) ||
@@ -1462,7 +1462,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return false;
     }
     anl_var *slice_var = &g->vars[g->var_count - 1u];
-    const uv_sexpr *body_type = NULL;
+    const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[5], &body_type, &body_temp)) {
       return false;
@@ -1485,7 +1485,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len != 2) {
       return fail(g->ctx, expr, "len takes one slice expression");
     }
-    const uv_sexpr *stype = NULL;
+    const anl_sexpr *stype = NULL;
     size_t stemp = 0;
     if (!lower_expr(g, items[1], &stype, &stemp)) {
       return false;
@@ -1508,7 +1508,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len != 2) {
       return fail(g->ctx, expr, "deref takes one reference expression");
     }
-    const uv_sexpr *rtype = NULL;
+    const anl_sexpr *rtype = NULL;
     size_t rtemp = 0;
     if (!lower_expr(g, items[1], &rtype, &rtemp)) {
       return false;
@@ -1518,7 +1518,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
          !atom_is(rtype->as.list.items[0], "ref-mut"))) {
       return fail(g->ctx, expr, "deref requires a reference");
     }
-    const uv_sexpr *inner = rtype->as.list.items[2];
+    const anl_sexpr *inner = rtype->as.list.items[2];
     if (!type_is_copy_expr(inner)) {
       return fail(g->ctx, expr, "deref of non-Copy values is not supported");
     }
@@ -1535,14 +1535,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len < 2) {
       return fail(g->ctx, expr, "array requires an element type");
     }
-    const uv_sexpr *elem = items[1];
+    const anl_sexpr *elem = items[1];
     const size_t count = len - 2u;
     size_t temps[64];
     if (count > 64u) {
       return fail(g->ctx, expr, "array literal too long");
     }
     for (size_t i = 0; i < count; ++i) {
-      const uv_sexpr *etype = NULL;
+      const anl_sexpr *etype = NULL;
       if (!lower_expr(g, items[i + 2], &etype, &temps[i])) {
         return false;
       }
@@ -1550,18 +1550,18 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
         return fail(g->ctx, items[i + 2], "array element type mismatch");
       }
     }
-    const uv_sexpr *len_atom = make_int_atom(g, count);
+    const anl_sexpr *len_atom = make_int_atom(g, count);
     if (len_atom == NULL) {
       return false;
     }
-    const uv_sexpr *array_type =
+    const anl_sexpr *array_type =
         make_type_list(g, "array", elem, len_atom, 3);
     if (array_type == NULL) {
       return false;
     }
     const size_t t = g->temp_counter++;
-    uv_buf line;
-    uv_buf_init(&line);
+    anl_buf line;
+    anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (make.array ", t) &&
                write_sexpr(g->ctx, &line, array_type);
     for (size_t i = 0; ok && i < count; ++i) {
@@ -1569,16 +1569,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     }
     ok = ok && emit_append(g->ctx, &line, "))", 2);
     if (!ok ||
-        !uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+        !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+        !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
         !block_line_end(g)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     *out_type = array_type;
     *out_temp = t;
     return true;
@@ -1594,7 +1594,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
         !atom_is(ref->type->as.list.items[0], "ref-mut")) {
       return fail(g->ctx, items[1], "write requires a mutable reference");
     }
-    const uv_sexpr *value_type = NULL;
+    const anl_sexpr *value_type = NULL;
     size_t value_temp = 0;
     if (!lower_expr(g, items[2], &value_type, &value_temp)) {
       return false;
@@ -1623,7 +1623,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     return ok;
   }
   if (atom_is(head, "lib.open")) {
-    if (len != 2 || items[1]->kind != UV_SEXPR_STRING)
+    if (len != 2 || items[1]->kind != ANL_SEXPR_STRING)
       return fail(g->ctx, expr, "lib.open takes a library name string");
     if (g->unsafe_depth == 0)
       return fail(g->ctx, expr, "lib.open requires an unsafe block");
@@ -1631,16 +1631,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "lib.open requires an FFI binding environment");
     char region[32];
     snprintf(region, sizeof(region), "libreg%zu", g->region_counter++);
-    const uv_sexpr *region_atom = make_atom_copy(g, region, strlen(region));
-    uv_buf line;
-    uv_buf_init(&line);
+    const anl_sexpr *region_atom = make_atom_copy(g, region, strlen(region));
+    anl_buf line;
+    anl_buf_init(&line);
     const size_t t = g->temp_counter++;
     bool ok = emitf(g->ctx, &line, "(let %%%zu (unsafe (lib.open ", t) &&
                write_sexpr(g->ctx, &line, region_atom) &&
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, items[1]) &&
                emit_str(g->ctx, &line, ")))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = make_type_list(g, "anl-lib", region_atom, NULL, 2);
     *out_temp = t;
     return *out_type != NULL;
@@ -1653,9 +1653,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
         handle->type->as.list.len != 2 ||
         !atom_is(handle->type->as.list.items[0], "anl-lib"))
       return fail(g->ctx, items[1], "lib.symbol requires a library handle");
-    const uv_sexpr *region_atom = handle->type->as.list.items[1];
-    uv_buf line;
-    uv_buf_init(&line);
+    const anl_sexpr *region_atom = handle->type->as.list.items[1];
+    anl_buf line;
+    anl_buf_init(&line);
     const size_t t = g->temp_counter++;
     bool ok = emitf(g->ctx, &line, "(let %%%zu (unsafe (lib.symbol ", t) &&
                write_sexpr(g->ctx, &line, region_atom) &&
@@ -1664,7 +1664,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, items[3]) &&
                emit_str(g->ctx, &line, ")))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = make_type_list(g, "anl-fn", items[2], items[3], 3);
     *out_temp = t;
     return *out_type != NULL;
@@ -1677,10 +1677,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "call.extern requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "call.extern requires an FFI environment");
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         g->ctx->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
     if (binding == NULL) return fail(g->ctx, items[1], "unknown FFI binding");
-    const uv_ffi_function *fn = uv_ffi_find_function(
+    const anl_ffi_function *fn = anl_ffi_find_function(
         binding, items[2]->as.atom.data, items[2]->as.atom.len);
     if (fn == NULL) return fail(g->ctx, items[2], "unknown FFI function");
     return lower_ffi_call(g, expr, fn, items[1], items[2], 3, false, 0,
@@ -1693,18 +1693,18 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "call.fnptr requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "call.fnptr requires an FFI environment");
-    const uv_sexpr *ftype = NULL;
+    const anl_sexpr *ftype = NULL;
     size_t ftemp = 0;
     if (!lower_expr(g, items[1], &ftype, &ftemp)) return false;
     if (!is_list(ftype) || ftype->as.list.len != 3 ||
         !atom_is(ftype->as.list.items[0], "anl-fn"))
       return fail(g->ctx, items[1], "call.fnptr requires a foreign function");
-    const uv_sexpr *b_atom = ftype->as.list.items[1];
-    const uv_sexpr *f_atom = ftype->as.list.items[2];
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_sexpr *b_atom = ftype->as.list.items[1];
+    const anl_sexpr *f_atom = ftype->as.list.items[2];
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         g->ctx->ffi, b_atom->as.atom.data, b_atom->as.atom.len);
     if (binding == NULL) return fail(g->ctx, b_atom, "unknown FFI binding");
-    const uv_ffi_function *fn = uv_ffi_find_function(
+    const anl_ffi_function *fn = anl_ffi_find_function(
         binding, f_atom->as.atom.data, f_atom->as.atom.len);
     if (fn == NULL) return fail(g->ctx, f_atom, "unknown FFI function");
     return lower_ffi_call(g, expr, fn, b_atom, f_atom, 2, true, ftemp,
@@ -1733,11 +1733,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (g->unsafe_depth == 0)
       return fail(g->ctx, expr, "export.fnptr requires an unsafe block");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (unsafe (export.fnptr ", t) &&
                write_sexpr(g->ctx, &line, items[1]) &&
                emit_str(g->ctx, &line, ")))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = make_type_atom("__callback");
     *out_temp = t;
     return true;
@@ -1749,23 +1749,23 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "extern.global.get requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "extern.global.get requires an FFI environment");
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         g->ctx->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
     if (binding == NULL) return fail(g->ctx, items[1], "unknown FFI binding");
-    const uv_ffi_global *glob = uv_ffi_find_global(
+    const anl_ffi_global *glob = anl_ffi_find_global(
         binding, items[2]->as.atom.data, items[2]->as.atom.len);
     if (glob == NULL) return fail(g->ctx, items[2], "unknown FFI global");
-    const uv_sexpr *rtype = ffi_surface_type(g, &glob->type);
+    const anl_sexpr *rtype = ffi_surface_type(g, &glob->type);
     if (rtype == NULL)
       return fail(g->ctx, expr, "unsupported FFI global type in .anl");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (unsafe (extern.global.get ", t) &&
                write_sexpr(g->ctx, &line, items[1]) &&
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, items[2]) &&
                emit_str(g->ctx, &line, ")))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = rtype;
     *out_temp = t;
     return true;
@@ -1777,22 +1777,22 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "extern.global.set requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "extern.global.set requires an FFI environment");
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         g->ctx->ffi, items[1]->as.atom.data, items[1]->as.atom.len);
     if (binding == NULL) return fail(g->ctx, items[1], "unknown FFI binding");
-    const uv_ffi_global *glob = uv_ffi_find_global(
+    const anl_ffi_global *glob = anl_ffi_find_global(
         binding, items[2]->as.atom.data, items[2]->as.atom.len);
     if (glob == NULL) return fail(g->ctx, items[2], "unknown FFI global");
-    const uv_sexpr *vtype = NULL;
+    const anl_sexpr *vtype = NULL;
     size_t vtemp = 0;
     if (!lower_expr(g, items[3], &vtype, &vtemp)) return false;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emit_str(g->ctx, &line, "(unsafe (extern.global.set ") &&
                write_sexpr(g->ctx, &line, items[1]) &&
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, items[2]) &&
                emitf(g->ctx, &line, " %%%zu))", vtemp);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     const size_t ut = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (const unit))", ut)) return false;
     *out_type = make_type_atom("unit");
@@ -1810,13 +1810,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     anl_var *svar = find_var(g, items[1]);
     if (svar == NULL || svar->is_temp)
       return fail(g->ctx, items[1], "with-index requires a slice variable");
-    const uv_sexpr *stype = svar->type;
+    const anl_sexpr *stype = svar->type;
     if (!is_list(stype) || stype->as.list.len != 3 ||
         (!atom_is(stype->as.list.items[0], "slice") &&
          !atom_is(stype->as.list.items[0], "slice-mut")))
       return fail(g->ctx, items[1], "with-index requires a slice");
-    const uv_sexpr *elem = stype->as.list.items[2];
-    const uv_sexpr *itype = NULL;
+    const anl_sexpr *elem = stype->as.list.items[2];
+    const anl_sexpr *itype = NULL;
     size_t itemp = 0;
     if (!lower_expr(g, items[2], &itype, &itemp)) return false;
     const size_t id = g->match_counter++;
@@ -1836,24 +1836,24 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     const size_t ref_temp = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (result.take-ok %%%zu))", ref_temp,
                          res_temp)) return false;
-    const uv_sexpr *ref_type = make_type_list(
+    const anl_sexpr *ref_type = make_type_list(
         g, is_mut ? "ref-mut" : "ref", make_type_atom("frame"), elem, 3);
     const size_t saved_vars = g->var_count;
     if (ref_type == NULL || !add_temp_var(g, items[3], ref_type, ref_temp))
       return false;
-    const uv_sexpr *body_type = NULL;
+    const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[4], &body_type, &body_temp)) return false;
     char hidden[32];
     snprintf(hidden, sizeof(hidden), "idx_tmp%zu", id);
-    const uv_sexpr *hidden_atom = make_atom_copy(g, hidden, strlen(hidden));
+    const anl_sexpr *hidden_atom = make_atom_copy(g, hidden, strlen(hidden));
     if (hidden_atom == NULL || !add_local_decl(g, hidden_atom, body_type))
       return false;
     if (!emit_block_line(g, "(store $%s %%%zu)", hidden, body_temp) ||
         !emit_block_line(g, "(br @idx_join%zu)", id) ||
         !start_block(g, "idx_err%zu", id) ||
         !emit_block_line(g, "(result.take-err %%%zu)", res_temp)) return false;
-    const uv_sexpr *fb_type = NULL;
+    const anl_sexpr *fb_type = NULL;
     size_t fb_temp = 0;
     if (!lower_expr(g, items[5], &fb_type, &fb_temp)) return false;
     if (!sexpr_equal(body_type, fb_type))
@@ -1874,33 +1874,33 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "ffi.make")) {
     if (len < 3 || !is_atom(items[1]) || !is_atom(items[2]))
       return fail(g->ctx, expr, "ffi.make takes BINDING TYPE and fields");
-    const uv_sexpr *ftype = make_type_list(g, "ffi", items[1], items[2], 3);
+    const anl_sexpr *ftype = make_type_list(g, "ffi", items[1], items[2], 3);
     if (ftype == NULL) return false;
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (ffi.make ", t) &&
                write_sexpr(g->ctx, &line, items[1]) &&
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, items[2]);
     for (size_t i = 3; ok && i < len; ++i) {
-      const uv_sexpr *fld = items[i];
+      const anl_sexpr *fld = items[i];
       if (!is_list(fld) || fld->as.list.len != 3 ||
           !atom_is(fld->as.list.items[0], "field") ||
           !is_atom(fld->as.list.items[1])) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return fail(g->ctx, fld, "ffi.make field must be (field NAME EXPR)");
       }
-      const uv_sexpr *vtype = NULL;
+      const anl_sexpr *vtype = NULL;
       size_t vtemp = 0;
       if (!lower_expr(g, fld->as.list.items[2], &vtype, &vtemp)) {
-        uv_buf_free(&line); return false;
+        anl_buf_free(&line); return false;
       }
       ok = emit_str(g->ctx, &line, " (field ") &&
            write_sexpr(g->ctx, &line, fld->as.list.items[1]) &&
            emitf(g->ctx, &line, " %%%zu)", vtemp);
     }
     ok = ok && emit_str(g->ctx, &line, "))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ftype;
     *out_temp = t;
     return true;
@@ -1908,7 +1908,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "ffi.get")) {
     if (len != 3 || !is_atom(items[2]))
       return fail(g->ctx, expr, "ffi.get takes AGG and FIELD");
-    const uv_sexpr *atype = NULL;
+    const anl_sexpr *atype = NULL;
     size_t atemp = 0;
     if (!lower_expr(g, items[1], &atype, &atemp)) return false;
     if (!is_list(atype) || atype->as.list.len != 3 ||
@@ -1916,18 +1916,18 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, items[1], "ffi.get requires an FFI aggregate");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "ffi.get requires an FFI environment");
-    const uv_sexpr *batom = atype->as.list.items[1];
-    const uv_sexpr *tatom = atype->as.list.items[2];
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_sexpr *batom = atype->as.list.items[1];
+    const anl_sexpr *tatom = atype->as.list.items[2];
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         g->ctx->ffi, batom->as.atom.data, batom->as.atom.len);
     if (binding == NULL) return fail(g->ctx, batom, "unknown FFI binding");
-    const uv_ffi_type_desc *desc = uv_ffi_find_type_desc(
+    const anl_ffi_type_desc *desc = anl_ffi_find_type_desc(
         binding, tatom->as.atom.data, tatom->as.atom.len);
     if (desc == NULL) return fail(g->ctx, tatom, "unknown FFI type");
-    const uv_sexpr *field_type = NULL;
-    const size_t fc = uv_ffi_type_desc_field_count(desc);
+    const anl_sexpr *field_type = NULL;
+    const size_t fc = anl_ffi_type_desc_field_count(desc);
     for (size_t i = 0; i < fc; ++i) {
-      const uv_ffi_field_info *fi = uv_ffi_type_desc_field(desc, i);
+      const anl_ffi_field_info *fi = anl_ffi_type_desc_field(desc, i);
       if (fi != NULL && fi->name_len == items[2]->as.atom.len &&
           memcmp(fi->name, items[2]->as.atom.data, fi->name_len) == 0) {
         field_type = ffi_surface_type(g, &fi->type);
@@ -1937,11 +1937,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (field_type == NULL)
       return fail(g->ctx, items[2], "unknown or unsupported FFI field");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (ffi.get %%%zu ", t, atemp) &&
                write_sexpr(g->ctx, &line, items[2]) &&
                emit_str(g->ctx, &line, "))");
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     if (!emit_block_line(g, "(drop %%%zu)", atemp)) return false;
     *out_type = field_type;
     *out_temp = t;
@@ -1951,7 +1951,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "not") || atom_is(head, "and") || atom_is(head, "or")) {
     if (len != (atom_is(head, "not") ? 2u : 3u))
       return fail(g->ctx, expr, "invalid boolean operation");
-    const uv_sexpr *at = NULL, *bt = NULL;
+    const anl_sexpr *at = NULL, *bt = NULL;
     size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &at, &a) ||
         (!atom_is(head, "not") && !lower_expr(g, items[2], &bt, &b)))
@@ -1981,7 +1981,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "band") || atom_is(head, "bor") || atom_is(head, "bxor")) {
     if (len != 3) return fail(g->ctx, expr, "bit op takes two operands");
-    const uv_sexpr *ta = NULL, *tb = NULL;
+    const anl_sexpr *ta = NULL, *tb = NULL;
     size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
@@ -1989,62 +1989,62 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       return fail(g->ctx, expr, "bit operands must have the same integer type");
     const char *op = atom_is(head, "band") ? "and" : atom_is(head, "bor") ? "or" : "xor";
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (bit %s ", t, op) &&
                write_sexpr(g->ctx, &line, ta) &&
                emitf(g->ctx, &line, " %%%zu %%%zu))", a, b);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ta; *out_temp = t; return true;
   }
   if (atom_is(head, "bitnot")) {
     if (len != 2) return fail(g->ctx, expr, "bitnot takes one operand");
-    const uv_sexpr *ta = NULL; size_t a = 0;
+    const anl_sexpr *ta = NULL; size_t a = 0;
     if (!lower_expr(g, items[1], &ta, &a)) return false;
     if (!type_is_int_expr(ta)) return fail(g->ctx, expr, "bitnot requires integer");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (unary bitnot ", t) &&
                write_sexpr(g->ctx, &line, ta) &&
                emitf(g->ctx, &line, " %%%zu))", a);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ta; *out_temp = t; return true;
   }
   if (atom_is(head, "shl") || atom_is(head, "shr")) {
     if (len != 3) return fail(g->ctx, expr, "shift takes two operands");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!sexpr_equal(ta, tb) || !type_is_int_expr(ta))
       return fail(g->ctx, expr, "shift operands must have the same integer type");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (shift wrap %s ", t,
                     atom_is(head, "shl") ? "shl" : "shr") &&
                write_sexpr(g->ctx, &line, ta) &&
                emitf(g->ctx, &line, " %%%zu %%%zu))", a, b);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ta; *out_temp = t; return true;
   }
   if (atom_is(head, "add.sat") || atom_is(head, "sub.sat") || atom_is(head, "mul.sat")) {
     if (len != 3) return fail(g->ctx, expr, "sat arithmetic takes two operands");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!sexpr_equal(ta, tb) || !type_is_int_expr(ta))
       return fail(g->ctx, expr, "sat operands must have the same integer type");
     const char *op = atom_is(head, "add.sat") ? "add" : atom_is(head, "sub.sat") ? "sub" : "mul";
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (arith sat %s ", t, op) &&
                write_sexpr(g->ctx, &line, ta) &&
                emitf(g->ctx, &line, " %%%zu %%%zu))", a, b);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ta; *out_temp = t; return true;
   }
   if (atom_is(head, "fadd") || atom_is(head, "fsub") ||
       atom_is(head, "fmul") || atom_is(head, "fdiv")) {
     if (len != 3) return fail(g->ctx, expr, "float op takes two operands");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!sexpr_equal(ta, tb) ||
@@ -2053,16 +2053,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     const char *op = atom_is(head, "fadd") ? "add" : atom_is(head, "fsub") ? "sub" :
                      atom_is(head, "fmul") ? "mul" : "div";
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (float %s ", t, op) &&
                write_sexpr(g->ctx, &line, ta) &&
                emitf(g->ctx, &line, " %%%zu %%%zu))", a, b);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = ta; *out_temp = t; return true;
   }
   if (atom_is(head, "select")) {
     if (len != 4) return fail(g->ctx, expr, "select takes condition, a, b");
-    const uv_sexpr *ct = NULL, *at = NULL, *bt = NULL;
+    const anl_sexpr *ct = NULL, *at = NULL, *bt = NULL;
     size_t c = 0, a = 0, b = 0;
     if (!lower_expr(g, items[1], &ct, &c) ||
         !lower_expr(g, items[2], &at, &a) ||
@@ -2070,34 +2070,34 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (!type_is_bool_expr(ct) || !sexpr_equal(at, bt))
       return fail(g->ctx, expr, "invalid select operands");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (select ", t) &&
                write_sexpr(g->ctx, &line, at) &&
                emitf(g->ctx, &line, " %%%zu %%%zu %%%zu))", c, a, b);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     *out_type = at; *out_temp = t; return true;
   }
   if (atom_is(head, "cast")) {
     if (len != 4 || !is_atom(items[1]))
       return fail(g->ctx, expr, "cast must be (cast MODE TYPE EXPR)");
-    const uv_sexpr *to = items[2];
-    const uv_sexpr *from = NULL; size_t a = 0;
+    const anl_sexpr *to = items[2];
+    const anl_sexpr *from = NULL; size_t a = 0;
     if (!lower_expr(g, items[3], &from, &a)) return false;
     const char *mode = items[1]->as.atom.data;
     if (!(atom_is(items[1], "wrap") || atom_is(items[1], "bits") ||
           atom_is(items[1], "checked")))
       return fail(g->ctx, items[1], "cast mode must be wrap, bits, or checked");
     const size_t t = g->temp_counter++;
-    uv_buf line; uv_buf_init(&line);
+    anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (cast %.*s ", t,
                     (int)items[1]->as.atom.len, mode) &&
                write_sexpr(g->ctx, &line, from) &&
                emit_str(g->ctx, &line, " ") &&
                write_sexpr(g->ctx, &line, to) &&
                emitf(g->ctx, &line, " %%%zu))", a);
-    if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+    if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     if (atom_is(items[1], "checked")) {
-      const uv_sexpr *rtype = make_result_type(g, to);
+      const anl_sexpr *rtype = make_result_type(g, to);
       if (!rtype) return false;
       *out_type = rtype;
     } else *out_type = to;
@@ -2112,7 +2112,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       ok = lower_stmt(g, items[i], &term);
       if (ok && term) { fail(g->ctx, items[i], "return/break/continue not allowed inside do expression"); ok = false; }
     }
-    const uv_sexpr *body_type = NULL;
+    const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (ok) ok = lower_expr(g, items[len - 1u], &body_type, &body_temp);
     if (ok) {
@@ -2133,7 +2133,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
 
   if (atom_is(head, "str.len")) {
     if (len != 2) return fail(g->ctx, expr, "str.len takes one string");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv)) return false;
     if (!atom_is(st, "string")) return fail(g->ctx, expr, "str.len requires a string");
     const size_t t = g->temp_counter++;
@@ -2144,7 +2144,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.eq")) {
     if (len != 3) return fail(g->ctx, expr, "str.eq takes two strings");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!atom_is(ta, "string") || !atom_is(tb, "string"))
@@ -2159,7 +2159,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
 
   if (atom_is(head, "str.concat")) {
     if (len != 3) return fail(g->ctx, expr, "str.concat takes two strings");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!atom_is(ta, "string") || !atom_is(tb, "string"))
@@ -2173,7 +2173,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.slice")) {
     if (len != 4) return fail(g->ctx, expr, "str.slice takes string, start, len");
-    const uv_sexpr *st = NULL, *tt = NULL, *lt = NULL;
+    const anl_sexpr *st = NULL, *tt = NULL, *lt = NULL;
     size_t s = 0, start = 0, lenv = 0;
     if (!lower_expr(g, items[1], &st, &s) ||
         !lower_expr(g, items[2], &tt, &start) ||
@@ -2190,7 +2190,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
 
   if (atom_is(head, "str.find")) {
     if (len != 4) return fail(g->ctx, expr, "str.find takes string, needle, start");
-    const uv_sexpr *st = NULL, *nt = NULL, *it = NULL;
+    const anl_sexpr *st = NULL, *nt = NULL, *it = NULL;
     size_t sv = 0, nv = 0, iv = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &nt, &nv) ||
@@ -2207,7 +2207,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
 
   if (atom_is(head, "str.join")) {
     if (len != 3) return fail(g->ctx, expr, "str.join takes parts and separator");
-    const uv_sexpr *pt = NULL, *st = NULL; size_t pv = 0, sv = 0;
+    const anl_sexpr *pt = NULL, *st = NULL; size_t pv = 0, sv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &st, &sv))
       return false;
     if (!is_list(pt) || pt->as.list.len != 3 ||
@@ -2224,7 +2224,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.replace")) {
     if (len != 4) return fail(g->ctx, expr, "str.replace takes string, from, to");
-    const uv_sexpr *ta = NULL, *tb = NULL, *tc = NULL;
+    const anl_sexpr *ta = NULL, *tb = NULL, *tc = NULL;
     size_t a = 0, b = 0, c = 0;
     if (!lower_expr(g, items[1], &ta, &a) ||
         !lower_expr(g, items[2], &tb, &b) ||
@@ -2240,7 +2240,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.sum_u32")) {
     if (len != 2) return fail(g->ctx, expr, "slice.sum_u32 takes one slice");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv)) return false;
     if (!type_is_u32_slice(st, false))
       return fail(g->ctx, expr, "slice.sum_u32 requires slice of u32");
@@ -2250,7 +2250,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.count_u32")) {
     if (len != 3) return fail(g->ctx, expr, "slice.count_u32 takes slice and value");
-    const uv_sexpr *st = NULL, *vt = NULL; size_t sv = 0, vv = 0;
+    const anl_sexpr *st = NULL, *vt = NULL; size_t sv = 0, vv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &vt, &vv))
       return false;
     if (!type_is_u32_slice(st, false) || !atom_is(vt, "u32"))
@@ -2263,7 +2263,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "slice.max_u32") || atom_is(head, "slice.min_u32")) {
     const bool is_min = atom_is(head, "slice.min_u32");
     if (len != 3) return fail(g->ctx, expr, "slice min/max takes slice and fallback");
-    const uv_sexpr *st = NULL, *vt = NULL; size_t sv = 0, vv = 0;
+    const anl_sexpr *st = NULL, *vt = NULL; size_t sv = 0, vv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &vt, &vv))
       return false;
     if (!type_is_u32_slice(st, false) || !atom_is(vt, "u32"))
@@ -2275,7 +2275,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.fill_u32")) {
     if (len != 4) return fail(g->ctx, expr, "slice.fill_u32 takes slice, n and value");
-    const uv_sexpr *st = NULL, *nt = NULL, *vt = NULL;
+    const anl_sexpr *st = NULL, *nt = NULL, *vt = NULL;
     size_t sv = 0, nv = 0, vv = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &nt, &nv) ||
@@ -2290,7 +2290,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.set_u32")) {
     if (len != 4) return fail(g->ctx, expr, "slice.set_u32 takes slice, idx and value");
-    const uv_sexpr *st = NULL, *it = NULL, *vt = NULL;
+    const anl_sexpr *st = NULL, *it = NULL, *vt = NULL;
     size_t sv = 0, iv = 0, vv = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &it, &iv) ||
@@ -2304,7 +2304,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.copy_u32")) {
     if (len != 4) return fail(g->ctx, expr, "slice.copy_u32 takes dst, src, n");
-    const uv_sexpr *dt = NULL, *st = NULL, *nt = NULL;
+    const anl_sexpr *dt = NULL, *st = NULL, *nt = NULL;
     size_t dv = 0, sv = 0, nv = 0;
     if (!lower_expr(g, items[1], &dt, &dv) ||
         !lower_expr(g, items[2], &st, &sv) ||
@@ -2319,7 +2319,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.swap_u32")) {
     if (len != 4) return fail(g->ctx, expr, "slice.swap_u32 takes slice, i, j");
-    const uv_sexpr *st = NULL, *at = NULL, *bt = NULL;
+    const anl_sexpr *st = NULL, *at = NULL, *bt = NULL;
     size_t sv = 0, a = 0, b = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &at, &a) ||
@@ -2333,7 +2333,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.reverse_u32") || atom_is(head, "slice.sort_u32")) {
     if (len != 2) return fail(g->ctx, expr, "slice mutation takes one slice");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv)) return false;
     if (!type_is_u32_slice(st, true))
       return fail(g->ctx, expr, "slice mutation requires slice-mut of u32");
@@ -2347,7 +2347,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.repeat")) {
     if (len != 3) return fail(g->ctx, expr, "str.repeat takes string and u64");
-    const uv_sexpr *st = NULL, *nt = NULL; size_t sv = 0, nv = 0;
+    const anl_sexpr *st = NULL, *nt = NULL; size_t sv = 0, nv = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &nt, &nv)) return false;
     if (!atom_is(st, "string") || !atom_is(nt, "u64"))
@@ -2359,7 +2359,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.trim")) {
     if (len != 2) return fail(g->ctx, expr, "str.trim takes one string");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv)) return false;
     if (!atom_is(st, "string")) return fail(g->ctx, expr, "str.trim requires string");
     const size_t t = g->temp_counter++;
@@ -2369,7 +2369,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "str.trim_start") || atom_is(head, "str.trim_end") ||
       atom_is(head, "str.to_upper") || atom_is(head, "str.to_lower")) {
     if (len != 2) return fail(g->ctx, expr, "string transform takes one string");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv)) return false;
     if (!atom_is(st, "string")) return fail(g->ctx, expr, "string transform requires string");
     const size_t t = g->temp_counter++;
@@ -2381,7 +2381,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.compare")) {
     if (len != 3) return fail(g->ctx, expr, "str.compare takes two strings");
-    const uv_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL; size_t a = 0, b = 0;
     if (!lower_expr(g, items[1], &ta, &a) || !lower_expr(g, items[2], &tb, &b))
       return false;
     if (!atom_is(ta, "string") || !atom_is(tb, "string"))
@@ -2393,7 +2393,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.rfind")) {
     if (len != 4) return fail(g->ctx, expr, "str.rfind takes string, needle, start");
-    const uv_sexpr *ta = NULL, *tb = NULL, *tc = NULL; size_t a = 0, b = 0, c = 0;
+    const anl_sexpr *ta = NULL, *tb = NULL, *tc = NULL; size_t a = 0, b = 0, c = 0;
     if (!lower_expr(g, items[1], &ta, &a) ||
         !lower_expr(g, items[2], &tb, &b) ||
         !lower_expr(g, items[3], &tc, &c)) return false;
@@ -2406,7 +2406,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.byte_at")) {
     if (len != 3) return fail(g->ctx, expr, "str.byte_at takes string and u64");
-    const uv_sexpr *st = NULL, *it = NULL; size_t sv = 0, iv = 0;
+    const anl_sexpr *st = NULL, *it = NULL; size_t sv = 0, iv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &it, &iv))
       return false;
     if (!atom_is(st, "string") || !atom_is(it, "u64"))
@@ -2419,7 +2419,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "slice.index_of_u32") || atom_is(head, "slice.last_index_of_u32") ||
       atom_is(head, "slice.binary_search_u32")) {
     if (len != 3) return fail(g->ctx, expr, "slice search takes slice and key");
-    const uv_sexpr *st = NULL, *kt = NULL; size_t sv = 0, kv = 0;
+    const anl_sexpr *st = NULL, *kt = NULL; size_t sv = 0, kv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &kt, &kv))
       return false;
     if (!type_is_u32_slice(st, false) || !atom_is(kt, "u32"))
@@ -2434,7 +2434,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.from_u64")) {
     if (len != 2) return fail(g->ctx, expr, "str.from_u64 takes one u64");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv)) return false;
     if (!atom_is(nt, "u64")) return fail(g->ctx, expr, "str.from_u64 requires u64");
     const size_t t = g->temp_counter++;
@@ -2443,7 +2443,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.from_f64")) {
     if (len != 3) return fail(g->ctx, expr, "str.from_f64 takes f64 and u32 precision");
-    const uv_sexpr *ft = NULL, *pt = NULL; size_t fv = 0, pv = 0;
+    const anl_sexpr *ft = NULL, *pt = NULL; size_t fv = 0, pv = 0;
     if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &pt, &pv)) return false;
     if (!atom_is(ft, "f64") || !atom_is(pt, "u32")) return fail(g->ctx, expr, "str.from_f64 requires f64 and u32");
     const size_t t = g->temp_counter++;
@@ -2452,7 +2452,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.from_u64_hex")) {
     if (len != 2) return fail(g->ctx, expr, "str.from_u64_hex takes one u64");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv)) return false;
     if (!atom_is(nt, "u64")) return fail(g->ctx, expr, "str.from_u64_hex requires u64");
     const size_t t = g->temp_counter++;
@@ -2461,7 +2461,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "str.from_i64")) {
     if (len != 2) return fail(g->ctx, expr, "str.from_i64 takes one i64");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv)) return false;
     if (!atom_is(nt, "i64")) return fail(g->ctx, expr, "str.from_i64 requires i64");
     const size_t t = g->temp_counter++;
@@ -2470,7 +2470,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "slice.rotate_left_u32") || atom_is(head, "slice.rotate_right_u32")) {
     if (len != 3) return fail(g->ctx, expr, "slice rotate takes slice and u64");
-    const uv_sexpr *st = NULL, *nt = NULL; size_t sv = 0, nv = 0;
+    const anl_sexpr *st = NULL, *nt = NULL; size_t sv = 0, nv = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &nt, &nv)) return false;
     if (!type_is_u32_slice(st, true) || !atom_is(nt, "u64"))
@@ -2485,7 +2485,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "vec.new_u32 requires u64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.new_u32 %%%zu))", t, nv)) return false;
@@ -2493,7 +2493,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.push_u32")) {
     if (len != 3) return fail(g->ctx, expr, "vec.push_u32 takes handle and u32");
-    const uv_sexpr *ht = NULL, *vt = NULL; size_t hv = 0, vv = 0;
+    const anl_sexpr *ht = NULL, *vt = NULL; size_t hv = 0, vv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &vt, &vv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(vt, "u32")) return fail(g->ctx, expr, "vec.push_u32 requires i64 and u32");
     const size_t t = g->temp_counter++;
@@ -2502,7 +2502,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.len_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.len_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.len_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.len_u32 %%%zu))", t, hv)) return false;
@@ -2510,7 +2510,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.get_u32")) {
     if (len != 4) return fail(g->ctx, expr, "vec.get_u32 takes handle, u64, u32");
-    const uv_sexpr *ht = NULL, *it = NULL, *ft = NULL; size_t hv = 0, iv = 0, fv = 0;
+    const anl_sexpr *ht = NULL, *it = NULL, *ft = NULL; size_t hv = 0, iv = 0, fv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) || !lower_expr(g, items[3], &ft, &fv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(ft, "u32")) return fail(g->ctx, expr, "vec.get_u32 types mismatch");
     const size_t t = g->temp_counter++;
@@ -2519,7 +2519,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.set_u32")) {
     if (len != 4) return fail(g->ctx, expr, "vec.set_u32 takes handle, u64, u32");
-    const uv_sexpr *ht = NULL, *it = NULL, *vt = NULL; size_t hv = 0, iv = 0, vv = 0;
+    const anl_sexpr *ht = NULL, *it = NULL, *vt = NULL; size_t hv = 0, iv = 0, vv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) || !lower_expr(g, items[3], &vt, &vv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(vt, "u32")) return fail(g->ctx, expr, "vec.set_u32 types mismatch");
     const size_t t = g->temp_counter++;
@@ -2528,7 +2528,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.pop_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.pop_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.pop_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.pop_u32 %%%zu))", t, hv)) return false;
@@ -2536,7 +2536,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.clear_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.clear_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.clear_u32 requires i64");
     if (!emit_block_line(g, "(vec.clear_u32 %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -2545,7 +2545,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.reserve_u32")) {
     if (len != 3) return fail(g->ctx, expr, "vec.reserve_u32 takes handle and capacity");
-    const uv_sexpr *ht = NULL, *ct = NULL; size_t hv = 0, cv = 0;
+    const anl_sexpr *ht = NULL, *ct = NULL; size_t hv = 0, cv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ct, &cv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(ct, "u64")) return fail(g->ctx, expr, "vec.reserve_u32 requires i64 and u64");
     const size_t t = g->temp_counter++;
@@ -2554,7 +2554,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.swap_u32")) {
     if (len != 3) return fail(g->ctx, expr, "vec.swap_u32 takes two handles");
-    const uv_sexpr *at=NULL,*bt=NULL; size_t av=0,bv=0;
+    const anl_sexpr *at=NULL,*bt=NULL; size_t av=0,bv=0;
     if (!lower_expr(g,items[1],&at,&av) || !lower_expr(g,items[2],&bt,&bv) ||
         !atom_is(at,"i64") || !atom_is(bt,"i64")) return fail(g->ctx, expr, "vec.swap_u32 requires i64");
     const size_t t = g->temp_counter++;
@@ -2563,7 +2563,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.capacity_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.capacity_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.capacity_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.capacity_u32 %%%zu))", t, hv)) return false;
@@ -2571,7 +2571,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.shrink_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.shrink_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.shrink_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.shrink_u32 %%%zu))", t, hv)) return false;
@@ -2579,7 +2579,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.to_string_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.to_string_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.to_string_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.to_string_u32 %%%zu))", t, hv)) return false;
@@ -2587,7 +2587,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "vec.free_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.free_u32 takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.free_u32 requires i64");
     if (!emit_block_line(g, "(vec.free_u32 %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -2596,7 +2596,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "process.run")) {
     if (len != 2) return fail(g->ctx, expr, "process.run takes string command");
-    const uv_sexpr *ct = NULL; size_t cv = 0;
+    const anl_sexpr *ct = NULL; size_t cv = 0;
     if (!lower_expr(g, items[1], &ct, &cv) || !atom_is(ct, "string")) return fail(g->ctx, expr, "process.run requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (process.run %%%zu))", t, cv)) return false;
@@ -2616,7 +2616,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) return fail(g->ctx, expr, "bit intrinsic takes u32");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u32")) return fail(g->ctx, expr, "bit intrinsic requires u32");
     const char *op = atom_is(head, "bit.popcount_u32") ? "bit.popcount_u32" :
                      atom_is(head, "bit.clz_u32") ? "bit.clz_u32" : "bit.ctz_u32";
@@ -2626,7 +2626,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "bit.popcount_u64") || atom_is(head, "bit.clz_u64") || atom_is(head, "bit.ctz_u64")) {
     if (len != 2) return fail(g->ctx, expr, "bit intrinsic takes u64");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "bit intrinsic requires u64");
     const char *op = atom_is(head, "bit.popcount_u64") ? "bit.popcount_u64" :
                      atom_is(head, "bit.clz_u64") ? "bit.clz_u64" : "bit.ctz_u64";
@@ -2636,7 +2636,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "json.type")) {
     if (len != 2) return fail(g->ctx, expr, "json.type takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "json.type requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (json.type %%%zu))", t, hv)) return false;
@@ -2644,7 +2644,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) {
     if (len != 3) return fail(g->ctx, expr, "json path query takes handle and path");
-    const uv_sexpr *ht = NULL, *pt = NULL; size_t hv = 0, pv = 0;
+    const anl_sexpr *ht = NULL, *pt = NULL; size_t hv = 0, pv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &pt, &pv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(pt, "string")) return fail(g->ctx, expr, "json path query requires i64 and string");
     const char *op = atom_is(head, "json.path_type") ? "json.path_type" : "json.path_len";
@@ -2655,7 +2655,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "coro.new")) {
     if (len != 3) return fail(g->ctx, expr, "coro.new takes state and slots");
-    const uv_sexpr *st=NULL,*nt=NULL; size_t sv=0,nv=0;
+    const anl_sexpr *st=NULL,*nt=NULL; size_t sv=0,nv=0;
     if (!lower_expr(g,items[1],&st,&sv) || !lower_expr(g,items[2],&nt,&nv) || !atom_is(st,"i64") || !atom_is(nt,"u32"))
       return fail(g->ctx, expr, "coro.new requires i64 state and u32 slots");
     const size_t t = g->temp_counter++;
@@ -2666,7 +2666,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     const bool set_s = atom_is(head, "coro.set_state");
     const bool set_d = atom_is(head, "coro.set_done");
     if (len != (set_s || set_d ? 3u : 2u)) return fail(g->ctx, expr, "invalid coro statement");
-    const uv_sexpr *ht=NULL,*vt=NULL; size_t hv=0,vv=0;
+    const anl_sexpr *ht=NULL,*vt=NULL; size_t hv=0,vv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "coro statement requires i64 handle");
     if (set_s) {
       if (!lower_expr(g,items[2],&vt,&vv) || !atom_is(vt,"i64")) return fail(g->ctx, expr, "coro.set_state requires i64");
@@ -2683,7 +2683,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "coro.state") || atom_is(head, "coro.done")) {
     if (len != 2) return fail(g->ctx, expr, "coro query takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "coro query requires i64");
     const size_t t = g->temp_counter++;
     const bool dn = atom_is(head, "coro.done");
@@ -2693,7 +2693,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_set")) {
     const bool setop = atom_is(head, "coro.slot_set");
     if (len != (setop ? 4u : 3u)) return fail(g->ctx, expr, "invalid coro slot op");
-    const uv_sexpr *ht=NULL,*it=NULL,*vt=NULL; size_t hv=0,iv=0,vv=0;
+    const anl_sexpr *ht=NULL,*it=NULL,*vt=NULL; size_t hv=0,iv=0,vv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&it,&iv) || !atom_is(ht,"i64") || !atom_is(it,"u32"))
       return fail(g->ctx, expr, "coro slot op requires i64 handle and u32 index");
     const size_t t = g->temp_counter++;
@@ -2709,7 +2709,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "async.timer_new")) {
     if (len != 3) return fail(g->ctx, expr, "async.timer_new takes delay and interval");
-    const uv_sexpr *at=NULL,*bt=NULL; size_t av=0,bv=0;
+    const anl_sexpr *at=NULL,*bt=NULL; size_t av=0,bv=0;
     if (!lower_expr(g,items[1],&at,&av) || !lower_expr(g,items[2],&bt,&bv) || !atom_is(at,"i64") || !atom_is(bt,"i64"))
       return fail(g->ctx, expr, "async.timer_new requires i64 args");
     const size_t t = g->temp_counter++;
@@ -2718,7 +2718,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "async.timer_read")) {
     if (len != 2) return fail(g->ctx, expr, "async.timer_read takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "async.timer_read requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (async.timer_read %%%zu))", t, hv)) return false;
@@ -2726,7 +2726,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "async.timer_close")) {
     if (len != 2) return fail(g->ctx, expr, "async.timer_close takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "async.timer_close requires i64");
     if (!emit_block_line(g, "(async.timer_close %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -2741,7 +2741,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "async.add")) {
     if (len != 4) return fail(g->ctx, expr, "async.add takes loop, handle, events");
-    const uv_sexpr *lt=NULL,*ht=NULL,*et=NULL; size_t lv=0,hv=0,ev=0;
+    const anl_sexpr *lt=NULL,*ht=NULL,*et=NULL; size_t lv=0,hv=0,ev=0;
     if (!lower_expr(g,items[1],&lt,&lv) || !lower_expr(g,items[2],&ht,&hv) || !lower_expr(g,items[3],&et,&ev) ||
         !atom_is(lt,"i64") || !atom_is(ht,"i64") || !atom_is(et,"u32"))
       return fail(g->ctx, expr, "async.add requires i64, i64, u32");
@@ -2752,7 +2752,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "async.remove") || atom_is(head, "async.wait") ||
       atom_is(head, "async.ready_handle") || atom_is(head, "async.ready_events")) {
     if (len != 3) return fail(g->ctx, expr, "async op takes loop and i64");
-    const uv_sexpr *lt=NULL,*xt=NULL; size_t lv=0,xv=0;
+    const anl_sexpr *lt=NULL,*xt=NULL; size_t lv=0,xv=0;
     if (!lower_expr(g,items[1],&lt,&lv) || !lower_expr(g,items[2],&xt,&xv) || !atom_is(lt,"i64") || !atom_is(xt,"i64"))
       return fail(g->ctx, expr, "async op requires i64 args");
     const char *op = atom_is(head,"async.remove") ? "async.remove" :
@@ -2765,7 +2765,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "async.close")) {
     if (len != 2) return fail(g->ctx, expr, "async.close takes loop");
-    const uv_sexpr *lt=NULL; size_t lv=0;
+    const anl_sexpr *lt=NULL; size_t lv=0;
     if (!lower_expr(g,items[1],&lt,&lv) || !atom_is(lt,"i64")) return fail(g->ctx, expr, "async.close requires i64");
     if (!emit_block_line(g, "(async.close %%%zu)", lv)) return false;
     const size_t t = g->temp_counter++;
@@ -2774,7 +2774,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.walk_or")) {
     if (len != 5) return fail(g->ctx, expr, "file.walk_or takes root, max_depth, max_entries, fallback");
-    const uv_sexpr *rt=NULL,*dt=NULL,*et=NULL,*ft=NULL; size_t rv=0,dv=0,ev=0,fv=0;
+    const anl_sexpr *rt=NULL,*dt=NULL,*et=NULL,*ft=NULL; size_t rv=0,dv=0,ev=0,fv=0;
     if (!lower_expr(g,items[1],&rt,&rv) || !lower_expr(g,items[2],&dt,&dv) || !lower_expr(g,items[3],&et,&ev) || !lower_expr(g,items[4],&ft,&fv) ||
         !atom_is(rt,"string") || !atom_is(dt,"u32") || !atom_is(et,"u32") || !atom_is(ft,"string"))
       return fail(g->ctx, expr, "file.walk_or requires string, u32, u32, string");
@@ -2784,7 +2784,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode")) {
     if (len != 2) return fail(g->ctx, expr, "file metadata op takes path");
-    const uv_sexpr *pt=NULL; size_t pv=0;
+    const anl_sexpr *pt=NULL; size_t pv=0;
     if (!lower_expr(g,items[1],&pt,&pv) || !atom_is(pt,"string")) return fail(g->ctx, expr, "file metadata op requires string");
     const char *op = atom_is(head, "file.kind") ? "file.kind" : atom_is(head, "file.mtime") ? "file.mtime" : "file.mode";
     const size_t t = g->temp_counter++;
@@ -2793,7 +2793,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or")) {
     if (len != 3) return fail(g->ctx, expr, "file path query takes path and fallback");
-    const uv_sexpr *pt=NULL,*ft=NULL; size_t pv=0,fv=0;
+    const anl_sexpr *pt=NULL,*ft=NULL; size_t pv=0,fv=0;
     if (!lower_expr(g,items[1],&pt,&pv) || !lower_expr(g,items[2],&ft,&fv) ||
         !atom_is(pt,"string") || !atom_is(ft,"string")) return fail(g->ctx, expr, "file path query requires strings");
     const size_t t = g->temp_counter++;
@@ -2803,7 +2803,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.udp_bind")) {
     if (len != 3) return fail(g->ctx, expr, "net.udp_bind takes host and port");
-    const uv_sexpr *ht=NULL,*pt=NULL; size_t hv=0,pv=0;
+    const anl_sexpr *ht=NULL,*pt=NULL; size_t hv=0,pv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&pt,&pv) || !atom_is(ht,"string") || !atom_is(pt,"u32"))
       return fail(g->ctx, expr, "net.udp_bind requires string and u32");
     const size_t t = g->temp_counter++;
@@ -2812,7 +2812,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.udp_send_last")) {
     if (len != 4) return fail(g->ctx, expr, "net.udp_send_last takes handle, data, timeout");
-    const uv_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
+    const anl_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) || !lower_expr(g,items[3],&tt,&tv) ||
         !atom_is(ht,"i64") || !atom_is(dt,"string") || !atom_is(tt,"i64"))
       return fail(g->ctx, expr, "net.udp_send_last requires i64, string, i64");
@@ -2822,7 +2822,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.udp_recvfrom_or")) {
     if (len != 5) return fail(g->ctx, expr, "net.udp_recvfrom_or takes handle, max_len, timeout, fallback");
-    const uv_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
+    const anl_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&mt,&mv) || !lower_expr(g,items[3],&tt,&tv) || !lower_expr(g,items[4],&ft,&fv) ||
         !atom_is(ht,"i64") || !atom_is(mt,"u64") || !atom_is(tt,"i64") || !atom_is(ft,"string"))
       return fail(g->ctx, expr, "net.udp_recvfrom_or requires i64, u64, i64, string");
@@ -2832,7 +2832,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.udp_connect")) {
     if (len != 3) return fail(g->ctx, expr, "net.udp_connect takes host and port");
-    const uv_sexpr *ht=NULL,*pt=NULL; size_t hv=0,pv=0;
+    const anl_sexpr *ht=NULL,*pt=NULL; size_t hv=0,pv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&pt,&pv) || !atom_is(ht,"string") || !atom_is(pt,"u32"))
       return fail(g->ctx, expr, "net.udp_connect requires string and u32");
     const size_t t = g->temp_counter++;
@@ -2841,7 +2841,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.resolve_or")) {
     if (len != 3) return fail(g->ctx, expr, "net.resolve_or takes host and fallback");
-    const uv_sexpr *ht=NULL,*ft=NULL; size_t hv=0,fv=0;
+    const anl_sexpr *ht=NULL,*ft=NULL; size_t hv=0,fv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&ft,&fv) ||
         !atom_is(ht,"string") || !atom_is(ft,"string")) return fail(g->ctx, expr, "net.resolve_or requires strings");
     const size_t t = g->temp_counter++;
@@ -2850,7 +2850,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.listen")) {
     if (len != 6) return fail(g->ctx, expr, "tls.listen takes host, port, backlog, cert, key");
-    const uv_sexpr *ts[5]; size_t vs[5];
+    const anl_sexpr *ts[5]; size_t vs[5];
     for (size_t i = 0; i < 5; ++i) {
       if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
     }
@@ -2862,7 +2862,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.accept")) {
     if (len != 3) return fail(g->ctx, expr, "tls.accept takes listener and timeout");
-    const uv_sexpr *lt=NULL,*tt=NULL; size_t lv=0,tv=0;
+    const anl_sexpr *lt=NULL,*tt=NULL; size_t lv=0,tv=0;
     if (!lower_expr(g,items[1],&lt,&lv) || !lower_expr(g,items[2],&tt,&tv) || !atom_is(lt,"i64") || !atom_is(tt,"i64"))
       return fail(g->ctx, expr, "tls.accept requires i64");
     const size_t t = g->temp_counter++;
@@ -2871,7 +2871,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) return fail(g->ctx, expr, "time.iso8601_utc_or takes unix seconds and fallback");
-    const uv_sexpr *tt=NULL,*ft=NULL; size_t tv=0,fv=0;
+    const anl_sexpr *tt=NULL,*ft=NULL; size_t tv=0,fv=0;
     if (!lower_expr(g,items[1],&tt,&tv) || !lower_expr(g,items[2],&ft,&fv) || !atom_is(tt,"i64") || !atom_is(ft,"string"))
       return fail(g->ctx, expr, "time.iso8601_utc_or requires i64 and string");
     const size_t t = g->temp_counter++;
@@ -2880,7 +2880,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.connect")) {
     if (len != 6) return fail(g->ctx, expr, "tls.connect takes host, port, timeout, ca_file, verify");
-    const uv_sexpr *ht=NULL,*pt=NULL,*tt=NULL,*ct=NULL,*vt=NULL; size_t hv=0,pv=0,tv=0,cv=0,vv=0;
+    const anl_sexpr *ht=NULL,*pt=NULL,*tt=NULL,*ct=NULL,*vt=NULL; size_t hv=0,pv=0,tv=0,cv=0,vv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&pt,&pv) || !lower_expr(g,items[3],&tt,&tv) ||
         !lower_expr(g,items[4],&ct,&cv) || !lower_expr(g,items[5],&vt,&vv) ||
         !atom_is(ht,"string") || !atom_is(pt,"u32") || !atom_is(tt,"i64") || !atom_is(ct,"string") || !atom_is(vt,"bool"))
@@ -2891,7 +2891,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.send")) {
     if (len != 4) return fail(g->ctx, expr, "tls.send takes handle, data, timeout");
-    const uv_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
+    const anl_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) || !lower_expr(g,items[3],&tt,&tv) ||
         !atom_is(ht,"i64") || !atom_is(dt,"string") || !atom_is(tt,"i64"))
       return fail(g->ctx, expr, "tls.send requires i64, string, i64");
@@ -2901,7 +2901,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.recv_or")) {
     if (len != 5) return fail(g->ctx, expr, "tls.recv_or takes handle, max_len, timeout, fallback");
-    const uv_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
+    const anl_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&mt,&mv) || !lower_expr(g,items[3],&tt,&tv) || !lower_expr(g,items[4],&ft,&fv) ||
         !atom_is(ht,"i64") || !atom_is(mt,"u64") || !atom_is(tt,"i64") || !atom_is(ft,"string"))
       return fail(g->ctx, expr, "tls.recv_or requires i64, u64, i64, string");
@@ -2911,7 +2911,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "tls.close")) {
     if (len != 2) return fail(g->ctx, expr, "tls.close takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "tls.close requires i64");
     if (!emit_block_line(g, "(tls.close %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -2921,7 +2921,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
     if (len != 2) return fail(g->ctx, expr, "math op takes f64");
-    const uv_sexpr *xt=NULL; size_t xv=0;
+    const anl_sexpr *xt=NULL; size_t xv=0;
     if (!lower_expr(g,items[1],&xt,&xv) || !atom_is(xt,"f64")) return fail(g->ctx, expr, "math op requires f64");
     const char *op = atom_is(head,"math.sin") ? "math.sin" : atom_is(head,"math.cos") ? "math.cos" :
                      atom_is(head,"math.tan") ? "math.tan" : atom_is(head,"math.exp") ? "math.exp" :
@@ -2932,7 +2932,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "math.atan2") || atom_is(head, "math.pow")) {
     if (len != 3) return fail(g->ctx, expr, "math binary op takes two f64");
-    const uv_sexpr *xt=NULL,*yt=NULL; size_t xv=0,yv=0;
+    const anl_sexpr *xt=NULL,*yt=NULL; size_t xv=0,yv=0;
     if (!lower_expr(g,items[1],&xt,&xv) || !lower_expr(g,items[2],&yt,&yv) || !atom_is(xt,"f64") || !atom_is(yt,"f64"))
       return fail(g->ctx, expr, "math binary op requires f64");
     const char *op = atom_is(head,"math.atan2") ? "math.atan2" : "math.pow";
@@ -2943,7 +2943,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen")) {
     const bool listen = atom_is(head, "net.tcp_listen");
     if (len != 4) return fail(g->ctx, expr, "net endpoint op takes 3 args");
-    const uv_sexpr *ht=NULL,*pt=NULL,*tt=NULL; size_t hv=0,pv=0,tv=0;
+    const anl_sexpr *ht=NULL,*pt=NULL,*tt=NULL; size_t hv=0,pv=0,tv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&pt,&pv) || !lower_expr(g,items[3],&tt,&tv) ||
         !atom_is(ht,"string") || !atom_is(pt,"u32") || !atom_is(tt, listen ? "u32" : "i64"))
       return fail(g->ctx, expr, "bad net endpoint arguments");
@@ -2954,7 +2954,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   if (atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port")) {
     if (atom_is(head, "net.tcp_accept")) {
       if (len != 3) return fail(g->ctx, expr, "net.tcp_accept takes handle and timeout");
-      const uv_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
+      const anl_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
       if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&tt,&tv) || !atom_is(ht,"i64") || !atom_is(tt,"i64"))
         return fail(g->ctx, expr, "net.tcp_accept requires i64 handle and timeout");
       const size_t t = g->temp_counter++;
@@ -2962,7 +2962,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       *out_type = make_type_atom("i64"); *out_temp = t; return true;
     }
     if (len != 2) return fail(g->ctx, expr, "net.local_port takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "net.local_port requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (net.local_port %%%zu))", t, hv)) return false;
@@ -2970,7 +2970,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.send")) {
     if (len != 4) return fail(g->ctx, expr, "net.send takes handle, data, timeout");
-    const uv_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
+    const anl_sexpr *ht=NULL,*dt=NULL,*tt=NULL; size_t hv=0,dv=0,tv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) || !lower_expr(g,items[3],&tt,&tv) ||
         !atom_is(ht,"i64") || !atom_is(dt,"string") || !atom_is(tt,"i64"))
       return fail(g->ctx, expr, "net.send requires i64, string, i64");
@@ -2980,7 +2980,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.recv_or")) {
     if (len != 5) return fail(g->ctx, expr, "net.recv_or takes handle, max_len, timeout, fallback");
-    const uv_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
+    const anl_sexpr *ht=NULL,*mt=NULL,*tt=NULL,*ft=NULL; size_t hv=0,mv=0,tv=0,fv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&mt,&mv) || !lower_expr(g,items[3],&tt,&tv) || !lower_expr(g,items[4],&ft,&fv) ||
         !atom_is(ht,"i64") || !atom_is(mt,"u64") || !atom_is(tt,"i64") || !atom_is(ft,"string"))
       return fail(g->ctx, expr, "net.recv_or requires i64, u64, i64, string");
@@ -2990,7 +2990,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write")) {
     if (len != 3) return fail(g->ctx, expr, "net.wait takes handle and timeout");
-    const uv_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
+    const anl_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&tt,&tv) || !atom_is(ht,"i64") || !atom_is(tt,"i64"))
       return fail(g->ctx, expr, "net.wait requires i64 handle and timeout");
     const size_t t = g->temp_counter++;
@@ -2999,7 +2999,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "net.close")) {
     if (len != 2) return fail(g->ctx, expr, "net.close takes handle");
-    const uv_sexpr *ht=NULL; size_t hv=0;
+    const anl_sexpr *ht=NULL; size_t hv=0;
     if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "net.close requires i64");
     if (!emit_block_line(g, "(net.close %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -3008,7 +3008,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "backend.name")) {
     if (len != 2) return fail(g->ctx, expr, "backend.name takes provider");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "backend.name requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (backend.name %%%zu))", t, pv)) return false;
@@ -3016,7 +3016,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "backend.is")) {
     if (len != 3) return fail(g->ctx, expr, "backend.is takes provider and name");
-    const uv_sexpr *pt = NULL, *nt = NULL; size_t pv = 0, nv = 0;
+    const anl_sexpr *pt = NULL, *nt = NULL; size_t pv = 0, nv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &nt, &nv) ||
         !atom_is(pt, "string") || !atom_is(nt, "string")) return fail(g->ctx, expr, "backend.is requires strings");
     const size_t t = g->temp_counter++;
@@ -3025,7 +3025,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.pbkdf2_sha256_hex_or")) {
     if (len != 6) return fail(g->ctx, expr, "crypto.pbkdf2_sha256_hex_or takes password, salt, iterations, out_len, fallback");
-    const uv_sexpr *pt=NULL,*st=NULL,*it=NULL,*ot=NULL,*ft=NULL; size_t pv=0,sv=0,iv=0,ov=0,fv=0;
+    const anl_sexpr *pt=NULL,*st=NULL,*it=NULL,*ot=NULL,*ft=NULL; size_t pv=0,sv=0,iv=0,ov=0,fv=0;
     if (!lower_expr(g,items[1],&pt,&pv) || !lower_expr(g,items[2],&st,&sv) || !lower_expr(g,items[3],&it,&iv) ||
         !lower_expr(g,items[4],&ot,&ov) || !lower_expr(g,items[5],&ft,&fv) ||
         !atom_is(pt,"string") || !atom_is(st,"string") || !atom_is(it,"u32") || !atom_is(ot,"u32") || !atom_is(ft,"string"))
@@ -3036,7 +3036,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.aes_gcm_encrypt_or") || atom_is(head, "crypto.aes_gcm_decrypt_or")) {
     if (len != 6) return fail(g->ctx, expr, "crypto aead op takes key, nonce, data, aad, fallback");
-    const uv_sexpr *ts[5]; size_t vs[5];
+    const anl_sexpr *ts[5]; size_t vs[5];
     for (size_t i = 0; i < 5; ++i) {
       if (!lower_expr(g, items[i + 1], &ts[i], &vs[i]) || !atom_is(ts[i], "string"))
         return fail(g->ctx, expr, "crypto aead op requires strings");
@@ -3048,7 +3048,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.sha512_hex_or") || atom_is(head, "crypto.sha384_hex_or")) {
     if (len != 3) return fail(g->ctx, expr, "crypto digest op takes data and fallback");
-    const uv_sexpr *dt=NULL,*ft=NULL; size_t dv=0,fv=0;
+    const anl_sexpr *dt=NULL,*ft=NULL; size_t dv=0,fv=0;
     if (!lower_expr(g,items[1],&dt,&dv) || !lower_expr(g,items[2],&ft,&fv) ||
         !atom_is(dt,"string") || !atom_is(ft,"string")) return fail(g->ctx, expr, "crypto digest op requires strings");
     const size_t t = g->temp_counter++;
@@ -3058,7 +3058,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.hmac_sha512_hex_or")) {
     if (len != 4) return fail(g->ctx, expr, "crypto hmac op takes key, message, fallback");
-    const uv_sexpr *kt=NULL,*mt=NULL,*ft=NULL; size_t kv=0,mv=0,fv=0;
+    const anl_sexpr *kt=NULL,*mt=NULL,*ft=NULL; size_t kv=0,mv=0,fv=0;
     if (!lower_expr(g,items[1],&kt,&kv) || !lower_expr(g,items[2],&mt,&mv) || !lower_expr(g,items[3],&ft,&fv) ||
         !atom_is(kt,"string") || !atom_is(mt,"string") || !atom_is(ft,"string")) return fail(g->ctx, expr, "crypto hmac op requires strings");
     const size_t t = g->temp_counter++;
@@ -3067,7 +3067,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.sha256_hex_or")) {
     if (len != 3) return fail(g->ctx, expr, "crypto.sha256_hex_or takes data and fallback");
-    const uv_sexpr *dt = NULL, *ft = NULL; size_t dv = 0, fv = 0;
+    const anl_sexpr *dt = NULL, *ft = NULL; size_t dv = 0, fv = 0;
     if (!lower_expr(g, items[1], &dt, &dv) || !lower_expr(g, items[2], &ft, &fv) ||
         !atom_is(dt, "string") || !atom_is(ft, "string")) return fail(g->ctx, expr, "crypto.sha256_hex_or requires strings");
     const size_t t = g->temp_counter++;
@@ -3076,7 +3076,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.hmac_sha256_hex_or")) {
     if (len != 4) return fail(g->ctx, expr, "crypto.hmac_sha256_hex_or takes key, message, fallback");
-    const uv_sexpr *kt = NULL, *mt = NULL, *ft = NULL; size_t kv = 0, mv = 0, fv = 0;
+    const anl_sexpr *kt = NULL, *mt = NULL, *ft = NULL; size_t kv = 0, mv = 0, fv = 0;
     if (!lower_expr(g, items[1], &kt, &kv) || !lower_expr(g, items[2], &mt, &mv) || !lower_expr(g, items[3], &ft, &fv) ||
         !atom_is(kt, "string") || !atom_is(mt, "string") || !atom_is(ft, "string"))
       return fail(g->ctx, expr, "crypto.hmac_sha256_hex_or requires strings");
@@ -3086,7 +3086,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "crypto.random_bytes_or")) {
     if (len != 3) return fail(g->ctx, expr, "crypto.random_bytes_or takes len and fallback");
-    const uv_sexpr *nt = NULL, *ft = NULL; size_t nv = 0, fv = 0;
+    const anl_sexpr *nt = NULL, *ft = NULL; size_t nv = 0, fv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !lower_expr(g, items[2], &ft, &fv) || !atom_is(nt, "u64") || !atom_is(ft, "string"))
       return fail(g->ctx, expr, "crypto.random_bytes_or requires u64 and string");
     const size_t t = g->temp_counter++;
@@ -3095,7 +3095,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) return fail(g->ctx, expr, "regex.compile takes string");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "regex.compile requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (regex.compile %%%zu))", t, pv)) return false;
@@ -3103,7 +3103,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "regex.match")) {
     if (len != 3) return fail(g->ctx, expr, "regex.match takes handle and string");
-    const uv_sexpr *ht = NULL, *st = NULL; size_t hv = 0, sv = 0;
+    const anl_sexpr *ht = NULL, *st = NULL; size_t hv = 0, sv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
         !atom_is(ht, "i64") || !atom_is(st, "string")) return fail(g->ctx, expr, "regex.match requires i64 and string");
     const size_t t = g->temp_counter++;
@@ -3112,7 +3112,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "regex.free")) {
     if (len != 2) return fail(g->ctx, expr, "regex.free takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "regex.free requires i64");
     if (!emit_block_line(g, "(regex.free %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -3121,7 +3121,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or")) {
     if (len != 4) return fail(g->ctx, expr, "zlib op takes data, param, fallback");
-    const uv_sexpr *dt = NULL, *pt = NULL, *ft = NULL; size_t dv = 0, pv = 0, fv = 0;
+    const anl_sexpr *dt = NULL, *pt = NULL, *ft = NULL; size_t dv = 0, pv = 0, fv = 0;
     if (!lower_expr(g, items[1], &dt, &dv) || !lower_expr(g, items[2], &pt, &pv) || !lower_expr(g, items[3], &ft, &fv)) return false;
     if (!atom_is(dt, "string") || !atom_is(ft, "string")) return fail(g->ctx, expr, "zlib op requires string data and fallback");
     const char *op = atom_is(head, "zlib.compress_or") ? "zlib.compress_or" : "zlib.decompress_or";
@@ -3133,7 +3133,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "json.is_valid")) {
     if (len != 2) return fail(g->ctx, expr, "json.is_valid takes string");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string")) return fail(g->ctx, expr, "json.is_valid requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (json.is_valid %%%zu))", t, sv)) return false;
@@ -3141,7 +3141,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "json.parse")) {
     if (len != 2) return fail(g->ctx, expr, "json.parse takes string");
-    const uv_sexpr *st = NULL; size_t sv = 0;
+    const anl_sexpr *st = NULL; size_t sv = 0;
     if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string")) return fail(g->ctx, expr, "json.parse requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (json.parse %%%zu))", t, sv)) return false;
@@ -3149,7 +3149,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "json.free")) {
     if (len != 2) return fail(g->ctx, expr, "json.free takes handle");
-    const uv_sexpr *ht = NULL; size_t hv = 0;
+    const anl_sexpr *ht = NULL; size_t hv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "json.free requires i64");
     if (!emit_block_line(g, "(json.free %%%zu)", hv)) return false;
     const size_t t = g->temp_counter++;
@@ -3160,7 +3160,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
        atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
        atom_is(head, "json.path_string"))) {
     if (len != 4) return fail(g->ctx, expr, "json path query takes handle, path, fallback");
-    const uv_sexpr *ht = NULL, *pt = NULL, *ft = NULL; size_t hv = 0, pv = 0, fv = 0;
+    const anl_sexpr *ht = NULL, *pt = NULL, *ft = NULL; size_t hv = 0, pv = 0, fv = 0;
     if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &pt, &pv) || !lower_expr(g, items[3], &ft, &fv)) return false;
     if (!atom_is(ht, "i64") || !atom_is(pt, "string")) return fail(g->ctx, expr, "json path query requires i64 handle and string path");
     const char *op = atom_is(head, "json.path_u64") ? "json.path_u64" :
@@ -3190,7 +3190,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "time.sleep_ms")) {
     if (len != 2) return fail(g->ctx, expr, "time.sleep_ms takes u64");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "time.sleep_ms requires u64");
     if (!emit_block_line(g, "(time.sleep_ms %%%zu)", nv)) return false;
     const size_t t = g->temp_counter++;
@@ -3205,7 +3205,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "args.get")) {
     if (len != 2) return fail(g->ctx, expr, "args.get takes u64 index");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "args.get requires u64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (args.get %%%zu))", t, nv)) return false;
@@ -3213,7 +3213,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "env.get")) {
     if (len != 2) return fail(g->ctx, expr, "env.get takes string name");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "string")) return fail(g->ctx, expr, "env.get requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (env.get %%%zu))", t, nv)) return false;
@@ -3221,7 +3221,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "env.has")) {
     if (len != 2) return fail(g->ctx, expr, "env.has takes string name");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "string")) return fail(g->ctx, expr, "env.has requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (env.has %%%zu))", t, nv)) return false;
@@ -3229,7 +3229,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "env.unset")) {
     if (len != 2) return fail(g->ctx, expr, "env.unset takes string name");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "string")) return fail(g->ctx, expr, "env.unset requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (env.unset %%%zu))", t, nv)) return false;
@@ -3237,7 +3237,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "env.set")) {
     if (len != 3) return fail(g->ctx, expr, "env.set takes name and value");
-    const uv_sexpr *nt = NULL, *vt = NULL; size_t nv = 0, vv = 0;
+    const anl_sexpr *nt = NULL, *vt = NULL; size_t nv = 0, vv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !lower_expr(g, items[2], &vt, &vv)) return false;
     if (!atom_is(nt, "string") || !atom_is(vt, "string")) return fail(g->ctx, expr, "env.set requires strings");
     const size_t t = g->temp_counter++;
@@ -3246,7 +3246,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.open")) {
     if (len != 3) return fail(g->ctx, expr, "file.open takes path and mode");
-    const uv_sexpr *pt = NULL, *mt = NULL; size_t pv = 0, mv = 0;
+    const anl_sexpr *pt = NULL, *mt = NULL; size_t pv = 0, mv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &mt, &mv)) return false;
     if (!atom_is(pt, "string") || !atom_is(mt, "string")) return fail(g->ctx, expr, "file.open requires strings");
     const size_t t = g->temp_counter++;
@@ -3255,7 +3255,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.read")) {
     if (len != 3) return fail(g->ctx, expr, "file.read takes fd and count");
-    const uv_sexpr *ft = NULL, *nt = NULL; size_t fv = 0, nv = 0;
+    const anl_sexpr *ft = NULL, *nt = NULL; size_t fv = 0, nv = 0;
     if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &nt, &nv)) return false;
     if (!atom_is(ft, "i64") || !atom_is(nt, "u64")) return fail(g->ctx, expr, "file.read requires i64 fd and u64 count");
     const size_t t = g->temp_counter++;
@@ -3264,7 +3264,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.write")) {
     if (len != 3) return fail(g->ctx, expr, "file.write takes fd and data");
-    const uv_sexpr *ft = NULL, *dt = NULL; size_t fv = 0, dv = 0;
+    const anl_sexpr *ft = NULL, *dt = NULL; size_t fv = 0, dv = 0;
     if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &dt, &dv)) return false;
     if (!atom_is(ft, "i64") || !atom_is(dt, "string")) return fail(g->ctx, expr, "file.write requires i64 fd and string");
     const size_t t = g->temp_counter++;
@@ -3273,7 +3273,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.flush") || atom_is(head, "file.close")) {
     if (len != 2) return fail(g->ctx, expr, "file.flush/close takes fd");
-    const uv_sexpr *ft = NULL; size_t fv = 0;
+    const anl_sexpr *ft = NULL; size_t fv = 0;
     if (!lower_expr(g, items[1], &ft, &fv)) return false;
     if (!atom_is(ft, "i64")) return fail(g->ctx, expr, "file.flush/close requires i64 fd");
     const size_t t = g->temp_counter++;
@@ -3282,7 +3282,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.seek")) {
     if (len != 4) return fail(g->ctx, expr, "file.seek takes fd, offset, whence");
-    const uv_sexpr *ft = NULL, *ot = NULL, *wt = NULL; size_t fv = 0, ov = 0, wv = 0;
+    const anl_sexpr *ft = NULL, *ot = NULL, *wt = NULL; size_t fv = 0, ov = 0, wv = 0;
     if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) || !lower_expr(g, items[3], &wt, &wv)) return false;
     if (!atom_is(ft, "i64") || !atom_is(ot, "i64") || !atom_is(wt, "u32"))
       return fail(g->ctx, expr, "file.seek requires i64 fd, i64 offset, u32 whence");
@@ -3292,7 +3292,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.read_all")) {
     if (len != 2) return fail(g->ctx, expr, "file.read_all takes path");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv)) return false;
     if (!atom_is(pt, "string")) return fail(g->ctx, expr, "file.read_all requires string");
     const size_t t = g->temp_counter++;
@@ -3301,7 +3301,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.write_all") || atom_is(head, "file.append_all")) {
     if (len != 3) return fail(g->ctx, expr, "file write_all takes path and data");
-    const uv_sexpr *pt = NULL, *dt = NULL; size_t pv = 0, dv = 0;
+    const anl_sexpr *pt = NULL, *dt = NULL; size_t pv = 0, dv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &dt, &dv)) return false;
     if (!atom_is(pt, "string") || !atom_is(dt, "string")) return fail(g->ctx, expr, "file write_all requires strings");
     const size_t t = g->temp_counter++;
@@ -3316,7 +3316,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.mkdir") || atom_is(head, "file.rmdir")) {
     if (len != 2) return fail(g->ctx, expr, "file.mkdir/rmdir takes path");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "file.mkdir/rmdir requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
@@ -3325,7 +3325,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.remove")) {
     if (len != 2) return fail(g->ctx, expr, "file.remove takes path");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "file.remove requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (file.remove %%%zu))", t, pv)) return false;
@@ -3333,7 +3333,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.rename")) {
     if (len != 3) return fail(g->ctx, expr, "file.rename takes old and new path");
-    const uv_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
+    const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
     if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &bt, &bv)) return false;
     if (!atom_is(at, "string") || !atom_is(bt, "string")) return fail(g->ctx, expr, "file.rename requires strings");
     const size_t t = g->temp_counter++;
@@ -3342,7 +3342,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.size")) {
     if (len != 2) return fail(g->ctx, expr, "file.size takes path");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "file.size requires string");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (file.size %%%zu))", t, pv)) return false;
@@ -3350,7 +3350,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "file.exists")) {
     if (len != 2) return fail(g->ctx, expr, "file.exists takes path");
-    const uv_sexpr *pt = NULL; size_t pv = 0;
+    const anl_sexpr *pt = NULL; size_t pv = 0;
     if (!lower_expr(g, items[1], &pt, &pv)) return false;
     if (!atom_is(pt, "string")) return fail(g->ctx, expr, "file.exists requires string");
     const size_t t = g->temp_counter++;
@@ -3359,7 +3359,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
   }
   if (atom_is(head, "stdin.read")) {
     if (len != 2) return fail(g->ctx, expr, "stdin.read takes count");
-    const uv_sexpr *nt = NULL; size_t nv = 0;
+    const anl_sexpr *nt = NULL; size_t nv = 0;
     if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "stdin.read requires u64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (stdin.read %%%zu))", t, nv)) return false;
@@ -3375,14 +3375,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
       atom_is(head, "eprint") || atom_is(head, "eprintln")) {
     if (len != 2) return fail(g->ctx, expr, "print/println/eprint/eprintln requires one operand");
     const bool is_err = atom_is(head, "eprint") || atom_is(head, "eprintln");
-    if (items[1]->kind == UV_SEXPR_STRING) {
-      uv_buf line; uv_buf_init(&line);
+    if (items[1]->kind == ANL_SEXPR_STRING) {
+      anl_buf line; anl_buf_init(&line);
       bool ok = emit_str(g->ctx, &line, is_err ? "(eprint " : "(print ") &&
                  write_sexpr(g->ctx, &line, items[1]) &&
                  emit_str(g->ctx, &line, ")");
-      if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+      if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     } else {
-      const uv_sexpr *ptype = NULL; size_t ptemp = 0;
+      const anl_sexpr *ptype = NULL; size_t ptemp = 0;
       if (!lower_expr(g, items[1], &ptype, &ptemp)) return false;
       if (!emit_block_line(g, is_err ? "(eprint %%%zu)" : "(print %%%zu)", ptemp)) return false;
     }
@@ -3404,11 +3404,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (var == NULL || !is_atom(var->type)) {
       return fail(g->ctx, expr, "get requires a struct variable");
     }
-    const uv_sexpr *decl = find_type_decl(g->ctx, var->type);
+    const anl_sexpr *decl = find_type_decl(g->ctx, var->type);
     if (decl == NULL) {
       return fail(g->ctx, expr, "get requires a struct variable");
     }
-    const uv_sexpr *field_type = NULL;
+    const anl_sexpr *field_type = NULL;
     size_t field_index = 0;
     if (!find_type_field(decl, items[2], &field_type, &field_index)) {
       return fail(g->ctx, items[2], "unknown struct field");
@@ -3434,107 +3434,107 @@ static bool lower_expr_inner(anl_fn_gen *g, const uv_sexpr *expr,
     if (len < 2 || !is_atom(items[1])) {
       return fail(g->ctx, expr, "make takes a type name");
     }
-    const uv_sexpr *edecl = find_enum_decl(g->ctx, items[1]);
+    const anl_sexpr *edecl = find_enum_decl(g->ctx, items[1]);
     if (edecl != NULL) {
       if (len < 3 || !is_atom(items[2]))
         return fail(g->ctx, expr, "enum make needs a variant name");
-      size_t vidx = 0; const uv_sexpr *variant = NULL;
+      size_t vidx = 0; const anl_sexpr *variant = NULL;
       if (!find_enum_variant(edecl, items[2], &vidx, &variant))
         return fail(g->ctx, items[2], "unknown enum variant");
       size_t vfields = variant->as.list.len - 2u;
       if (len - 3u != vfields)
         return fail(g->ctx, expr, "enum variant field count mismatch");
       const size_t t = g->temp_counter++;
-      uv_buf line; uv_buf_init(&line);
+      anl_buf line; anl_buf_init(&line);
       bool ok = emitf(g->ctx, &line, "(let %%%zu (make.enum ", t) &&
                  write_sexpr(g->ctx, &line, items[1]) &&
                  emit_str(g->ctx, &line, " ") &&
                  write_sexpr(g->ctx, &line, items[2]);
       for (size_t i = 3; ok && i < len; ++i) {
-        const uv_sexpr *f = items[i];
+        const anl_sexpr *f = items[i];
         if (!is_list(f) || f->as.list.len != 3 ||
             !atom_is(f->as.list.items[0], "field") ||
             !is_atom(f->as.list.items[1])) {
-          uv_buf_free(&line);
+          anl_buf_free(&line);
           return fail(g->ctx, f, "enum field must be (field NAME EXPR)");
         }
         bool exists = false;
         for (size_t j = 2; j < variant->as.list.len; ++j) {
-          const uv_sexpr *vf = variant->as.list.items[j];
+          const anl_sexpr *vf = variant->as.list.items[j];
           if (is_list(vf) && vf->as.list.len == 3 &&
               atoms_equal(vf->as.list.items[1], f->as.list.items[1])) exists = true;
         }
-        if (!exists) { uv_buf_free(&line); return fail(g->ctx, f->as.list.items[1], "unknown enum field"); }
-        const uv_sexpr *vt = NULL; size_t vtemp = 0;
-        if (!lower_expr(g, f->as.list.items[2], &vt, &vtemp)) { uv_buf_free(&line); return false; }
+        if (!exists) { anl_buf_free(&line); return fail(g->ctx, f->as.list.items[1], "unknown enum field"); }
+        const anl_sexpr *vt = NULL; size_t vtemp = 0;
+        if (!lower_expr(g, f->as.list.items[2], &vt, &vtemp)) { anl_buf_free(&line); return false; }
         ok = emit_str(g->ctx, &line, " (field ") &&
              write_sexpr(g->ctx, &line, f->as.list.items[1]) &&
              emitf(g->ctx, &line, " %%%zu)", vtemp);
       }
       ok = ok && emit_str(g->ctx, &line, "))");
-      if (!ok || !emit_line_buf(g, &line)) { uv_buf_free(&line); return false; }
+      if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
       *out_type = items[1];
       *out_temp = t;
       return true;
     }
-    const uv_sexpr *decl = find_type_decl(g->ctx, items[1]);
+    const anl_sexpr *decl = find_type_decl(g->ctx, items[1]);
     if (decl == NULL) {
       return fail(g->ctx, items[1], "unknown struct type");
     }
     const size_t result_temp = g->temp_counter++;
-    uv_buf line;
-    uv_buf_init(&line);
+    anl_buf line;
+    anl_buf_init(&line);
     if (!emitf(g->ctx, &line, "(let %%%zu (make.struct ", result_temp)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
     if (!write_sexpr(g->ctx, &line, items[1])) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       return false;
     }
     for (size_t i = 2; i < len; ++i) {
-      const uv_sexpr *field = items[i];
+      const anl_sexpr *field = items[i];
       if (!is_list(field) || field->as.list.len != 3 ||
           !is_atom(field->as.list.items[1])) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return fail(g->ctx, field, "make field must be (field NAME EXPR)");
       }
-      const uv_sexpr *field_type = NULL;
+      const anl_sexpr *field_type = NULL;
       size_t field_index = 0;
       if (!find_type_field(decl, field->as.list.items[1], &field_type,
                            &field_index)) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return fail(g->ctx, field->as.list.items[1], "unknown struct field");
       }
       (void)field_index;
-      const uv_sexpr *value_type = NULL;
+      const anl_sexpr *value_type = NULL;
       size_t value_temp = 0;
       if (!lower_expr(g, field->as.list.items[2], &value_type, &value_temp)) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return false;
       }
       if (!sexpr_equal(field_type, value_type)) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return fail(g->ctx, field, "field value type mismatch");
       }
       if (!emitf(g->ctx, &line, " (field %.*s %%%zu)",
                  (int)field->as.list.items[1]->as.atom.len,
                  field->as.list.items[1]->as.atom.data, value_temp)) {
-        uv_buf_free(&line);
+        anl_buf_free(&line);
         return false;
       }
     }
     if (!emit_append(g->ctx, &line, "))", 2) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
-        !uv_buf_append(&g->blocks[g->current_block].code, line.data,
+        !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
+        !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
         !block_line_end(g)) {
-      uv_buf_free(&line);
+      anl_buf_free(&line);
       g->ctx->oom = true;
       g->ctx->failed = true;
       return false;
     }
-    uv_buf_free(&line);
+    anl_buf_free(&line);
     *out_type = items[1];
     *out_temp = result_temp;
     return true;
@@ -3559,27 +3559,27 @@ static bool emit_auto_drops(anl_fn_gen *g) {
   return true;
 }
 
-static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
+static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                              bool *terminated);
 
-static bool lower_stmt(anl_fn_gen *g, const uv_sexpr *stmt, bool *terminated) {
-  const uv_sexpr *saved = g->cur_src;
+static bool lower_stmt(anl_fn_gen *g, const anl_sexpr *stmt, bool *terminated) {
+  const anl_sexpr *saved = g->cur_src;
   g->cur_src = stmt;
   const bool ok = lower_stmt_inner(g, stmt, terminated);
   g->cur_src = saved;
   return ok;
 }
 
-static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
+static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                              bool *terminated) {
   *terminated = false;
   if (!is_list(stmt) || stmt->as.list.len == 0 ||
       !is_atom(stmt->as.list.items[0])) {
     return fail(g->ctx, stmt, "invalid statement");
   }
-  const uv_sexpr **items = (const uv_sexpr **)stmt->as.list.items;
+  const anl_sexpr **items = (const anl_sexpr **)stmt->as.list.items;
   const size_t len = stmt->as.list.len;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr *head = items[0];
   if (atom_is(head, "let")) {
     if (len != 3 || !is_atom(items[1])) {
       return fail(g->ctx, stmt, "let must be (let NAME EXPR)");
@@ -3587,7 +3587,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     if (name_is_local(g, items[1])) {
       return fail(g->ctx, items[1], "duplicate local name");
     }
-    const uv_sexpr *type = NULL;
+    const anl_sexpr *type = NULL;
     size_t temp = 0;
     if (!lower_expr(g, items[2], &type, &temp)) {
       return false;
@@ -3630,7 +3630,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     if (len != 2) {
       return fail(g->ctx, stmt, "invalid return");
     }
-    const uv_sexpr *type = NULL;
+    const anl_sexpr *type = NULL;
     size_t temp = 0;
     if (!lower_expr(g, items[1], &type, &temp)) {
       return false;
@@ -3655,7 +3655,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
         !atom_is(ref->type->as.list.items[0], "ref-mut")) {
       return fail(g->ctx, items[1], "write requires a mutable reference");
     }
-    const uv_sexpr *value_type = NULL;
+    const anl_sexpr *value_type = NULL;
     size_t value_temp = 0;
     if (!lower_expr(g, items[2], &value_type, &value_temp)) {
       return false;
@@ -3678,7 +3678,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     if (var == NULL) {
       return fail(g->ctx, items[1], "unknown variable");
     }
-    const uv_sexpr *value_type = NULL;
+    const anl_sexpr *value_type = NULL;
     size_t value_temp = 0;
     if (!lower_expr(g, items[2], &value_type, &value_temp)) {
       return false;
@@ -3708,7 +3708,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
         !start_block(g, "while_head%zu", id)) {
       return false;
     }
-    const uv_sexpr *cond_type = NULL;
+    const anl_sexpr *cond_type = NULL;
     size_t cond_temp = 0;
     if (!lower_expr(g, items[1], &cond_type, &cond_temp)) {
       free_gen_blocks(g);
@@ -3798,7 +3798,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     if (len != 5 || !is_atom(items[1]) || !is_form(items[4], "do")) {
       return fail(g->ctx, stmt, "for must be (for VAR START END (do ...))");
     }
-    const uv_sexpr *st = NULL, *et = NULL;
+    const anl_sexpr *st = NULL, *et = NULL;
     size_t sv = 0, ev = 0;
     if (!lower_expr(g, items[2], &st, &sv) || !lower_expr(g, items[3], &et, &ev)) return false;
     if (!is_atom(st) || (!atom_is(st, "u32") && !atom_is(st, "u64"))) {
@@ -3862,7 +3862,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     return true;
   }
   if (atom_is(head, "call")) {
-    const uv_sexpr *type = NULL;
+    const anl_sexpr *type = NULL;
     size_t temp = 0;
     if (!lower_call(g, stmt, &type, &temp, true)) {
       return false;
@@ -3873,7 +3873,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
   if (atom_is(head, "if")) {
     if (len != 4 || !is_form(items[2], "do") || !is_form(items[3], "do"))
       return fail(g->ctx, stmt, "statement if must be (if COND (do ...) (do ...))");
-    const uv_sexpr *ct = NULL; size_t c = 0;
+    const anl_sexpr *ct = NULL; size_t c = 0;
     if (!lower_expr(g, items[1], &ct, &c)) return false;
     if (!type_is_bool_expr(ct))
       return fail(g->ctx, items[1], "if condition must have type bool");
@@ -3923,7 +3923,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
     return true;
   }
   {
-    const uv_sexpr *type = NULL;
+    const anl_sexpr *type = NULL;
     size_t temp = 0;
     if (!lower_expr(g, stmt, &type, &temp)) {
       return false;
@@ -3937,7 +3937,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const uv_sexpr *stmt,
   }
 }
 
-static bool parse_fn_info(anl_ctx *ctx, const uv_sexpr *fn) {
+static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   if (!is_form(fn, "fn") || fn->as.list.len < 5 ||
       !is_atom(fn->as.list.items[1])) {
     return fail(ctx, fn, "function must be (fn NAME (params ...) (ret T) (effects ...) BODY)");
@@ -3953,22 +3953,22 @@ static bool parse_fn_info(anl_ctx *ctx, const uv_sexpr *fn) {
       return fail(ctx, fn->as.list.items[pos], "visibility annotation takes no arguments");
     pos += 1;
   }
-  const uv_sexpr *doc_form = NULL;
+  const anl_sexpr *doc_form = NULL;
   if (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "doc")) {
     doc_form = fn->as.list.items[pos];
     pos += 1;
   }
   if (fn->as.list.len < pos + 3u)
     return fail(ctx, fn, "function signature must start with params, ret, effects");
-  const uv_sexpr *params = fn->as.list.items[pos];
-  const uv_sexpr *ret = fn->as.list.items[pos + 1u];
-  const uv_sexpr *effects = fn->as.list.items[pos + 2u];
+  const anl_sexpr *params = fn->as.list.items[pos];
+  const anl_sexpr *ret = fn->as.list.items[pos + 1u];
+  const anl_sexpr *effects = fn->as.list.items[pos + 2u];
   if (!is_form(params, "params") || !is_form(ret, "ret") ||
       ret->as.list.len != 2 || !is_form(effects, "effects")) {
     return fail(ctx, fn, "function signature must start with params, ret, effects");
   }
   for (size_t i = 1; i < params->as.list.len; ++i) {
-    const uv_sexpr *param = params->as.list.items[i];
+    const anl_sexpr *param = params->as.list.items[i];
     if (!is_list(param) || param->as.list.len != 2 ||
         !is_atom(param->as.list.items[0])) {
       return fail(ctx, param, "parameter must be (NAME TYPE)");
@@ -3993,7 +3993,7 @@ static bool parse_fn_info(anl_ctx *ctx, const uv_sexpr *fn) {
 
 static void free_gen_blocks(anl_fn_gen *g) {
   for (size_t i = 0; i < g->block_count; ++i) {
-    uv_buf_free(&g->blocks[i].code);
+    anl_buf_free(&g->blocks[i].code);
   }
 }
 
@@ -4004,7 +4004,7 @@ static size_t count_newlines(const char *data, size_t len) {
   return n;
 }
 
-static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
+static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   anl_fn_gen g;
   memset(&g, 0, sizeof(g));
   g.ctx = ctx;
@@ -4013,7 +4013,7 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
     return false;
   }
   for (size_t i = 1; i < info->params->as.list.len; ++i) {
-    const uv_sexpr *param = info->params->as.list.items[i];
+    const anl_sexpr *param = info->params->as.list.items[i];
     if (!add_var(&g, param->as.list.items[0], param->as.list.items[1])) {
       free_gen_blocks(&g);
       return false;
@@ -4042,8 +4042,8 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
     }
   }
 
-  uv_buf fn_buf;
-  uv_buf_init(&fn_buf);
+  anl_buf fn_buf;
+  anl_buf_init(&fn_buf);
   bool ok = emit_str(ctx, &fn_buf, "    (fn ") &&
             write_sexpr(ctx, &fn_buf, info->name) &&
             emit_str(ctx, &fn_buf, "\n      ") &&
@@ -4074,7 +4074,7 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
   }
   ok = ok && emit_str(ctx, &fn_buf, "      (blocks\n");
   size_t rel_maps[4096];
-  uv_span rel_spans[4096];
+  anl_span rel_spans[4096];
   size_t rel_count = 0;
   for (size_t i = 0; ok && i < g.block_count; ++i) {
     ok = emitf(ctx, &fn_buf, "        (block @%s\n", g.blocks[i].label);
@@ -4087,7 +4087,7 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
         rel_spans[rel_count] = g.blocks[i].spans[k];
         rel_count += 1u;
       }
-      ok = uv_buf_append(&fn_buf, g.blocks[i].code.data, g.blocks[i].code.len) &&
+      ok = anl_buf_append(&fn_buf, g.blocks[i].code.data, g.blocks[i].code.len) &&
            emit_str(ctx, &fn_buf, "        )\n");
     }
   }
@@ -4100,9 +4100,9 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
       ctx->maps[ctx->map_count].src_end = rel_spans[i].end;
       ctx->map_count += 1u;
     }
-    ok = uv_buf_append(out, fn_buf.data, fn_buf.len);
+    ok = anl_buf_append(out, fn_buf.data, fn_buf.len);
   }
-  uv_buf_free(&fn_buf);
+  anl_buf_free(&fn_buf);
   free_gen_blocks(&g);
   if (!ok) {
     ctx->oom = true;
@@ -4111,16 +4111,16 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, uv_buf *out) {
   return ok;
 }
 
-static uv_status anl_lower_impl(uv_arena *arena, const uv_ffi_env *ffi,
+static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
                                 const char *source, size_t length,
-                                uv_buf *out_core, uv_anl_line_map *map_out,
-                                uv_diag_list *diags) {
+                                anl_buf *out_core, anl_anl_line_map *map_out,
+                                anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out_core == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
-  uv_sexpr *root = NULL;
-  uv_status status = uv_sexpr_parse_comments(arena, source, length, &root, diags);
-  if (status != UV_OK) {
+  anl_sexpr *root = NULL;
+  anl_status status = anl_sexpr_parse_comments(arena, source, length, &root, diags);
+  if (status != ANL_OK) {
     return status;
   }
   anl_ctx ctx;
@@ -4133,102 +4133,102 @@ static uv_status anl_lower_impl(uv_arena *arena, const uv_ffi_env *ffi,
       !atom_is(root->as.list.items[0], "anl") ||
       !atom_is(root->as.list.items[1], "1")) {
     fail(&ctx, root, "expected (anl 1 ...)");
-    return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
-  const uv_sexpr *module_name = NULL;
+  const anl_sexpr *module_name = NULL;
   size_t type_count = 0;
   for (size_t i = 2; i < root->as.list.len; ++i) {
-    const uv_sexpr *item = root->as.list.items[i];
+    const anl_sexpr *item = root->as.list.items[i];
     if (is_form(item, "module")) {
       if (module_name != NULL || item->as.list.len != 2 ||
           !is_qname_atom(item->as.list.items[1])) {
         fail(&ctx, item, "invalid or duplicate module declaration");
-        return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       module_name = item->as.list.items[1];
     } else if (is_form(item, "type")) {
       type_count += 1;
     } else if (is_form(item, "fn")) {
       if (!parse_fn_info(&ctx, item)) {
-        return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     } else if (is_form(item, "doc")) {
       /* documentation attribute: consumed by tools, not lowered to Core */
     } else {
       fail(&ctx, item, "unknown top-level anl item");
-      return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
   if (module_name == NULL || ctx.fn_count == 0) {
     fail(&ctx, root, "anl requires a module and at least one function");
-    return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   out_core->len = 0;
   if (!emit_str(&ctx, out_core, "(anlir 1\n  (module ") ||
       !write_sexpr(&ctx, out_core, module_name) ||
       !emit_append(&ctx, out_core, ")\n", 2)) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   if (type_count > 0) {
     if (!emit_append(&ctx, out_core, "  (types\n", 9)) {
-      return UV_ERR_OOM;
+      return ANL_ERR_OOM;
     }
     for (size_t i = 2; i < root->as.list.len; ++i) {
-      const uv_sexpr *item = root->as.list.items[i];
+      const anl_sexpr *item = root->as.list.items[i];
       if (is_form(item, "type")) {
-        if (!emit_append(&ctx, out_core, "    (type", 9)) return UV_ERR_OOM;
+        if (!emit_append(&ctx, out_core, "    (type", 9)) return ANL_ERR_OOM;
         for (size_t j = 1; j < item->as.list.len; ++j) {
-          const uv_sexpr *part = item->as.list.items[j];
+          const anl_sexpr *part = item->as.list.items[j];
           if (is_form(part, "private") || is_form(part, "pub")) continue;
           if (!emit_append(&ctx, out_core, " ", 1) ||
-              !write_sexpr(&ctx, out_core, part)) return UV_ERR_OOM;
+              !write_sexpr(&ctx, out_core, part)) return ANL_ERR_OOM;
         }
-        if (!emit_append(&ctx, out_core, ")\n", 2)) return UV_ERR_OOM;
+        if (!emit_append(&ctx, out_core, ")\n", 2)) return ANL_ERR_OOM;
       }
     }
     if (!emit_append(&ctx, out_core, "  )\n", 4)) {
-      return UV_ERR_OOM;
+      return ANL_ERR_OOM;
     }
   }
   if (!emit_append(&ctx, out_core, "  (functions\n", 13)) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   for (size_t i = 0; i < ctx.fn_count; ++i) {
     if (!lower_one_function(&ctx, &ctx.fns[i], out_core)) {
-      return ctx.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
   if (!emit_append(&ctx, out_core, "  ))\n", 5)) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   if (map_out != NULL) {
     map_out->count = ctx.map_count;
     map_out->entries = NULL;
     if (ctx.map_count > 0) {
-      map_out->entries = (uv_anl_map_entry *)uv_arena_alloc(
-          arena, ctx.map_count * sizeof(uv_anl_map_entry),
-          _Alignof(uv_anl_map_entry));
-      if (map_out->entries == NULL) { ctx.oom = true; return UV_ERR_OOM; }
+      map_out->entries = (anl_anl_map_entry *)anl_arena_alloc(
+          arena, ctx.map_count * sizeof(anl_anl_map_entry),
+          _Alignof(anl_anl_map_entry));
+      if (map_out->entries == NULL) { ctx.oom = true; return ANL_ERR_OOM; }
       memcpy(map_out->entries, ctx.maps,
-             ctx.map_count * sizeof(uv_anl_map_entry));
+             ctx.map_count * sizeof(anl_anl_map_entry));
     }
   }
-  return UV_OK;
+  return ANL_OK;
 }
 
-uv_status uv_anl_lower(uv_arena *arena, const char *source, size_t length,
-                       uv_buf *out_core, uv_diag_list *diags) {
+anl_status anl_anl_lower(anl_arena *arena, const char *source, size_t length,
+                       anl_buf *out_core, anl_diag_list *diags) {
   return anl_lower_impl(arena, NULL, source, length, out_core, NULL, diags);
 }
 
-uv_status uv_anl_lower_ffi(uv_arena *arena, const uv_ffi_env *ffi,
+anl_status anl_anl_lower_ffi(anl_arena *arena, const anl_ffi_env *ffi,
                            const char *source, size_t length,
-                           uv_buf *out_core, uv_diag_list *diags) {
+                           anl_buf *out_core, anl_diag_list *diags) {
   return anl_lower_impl(arena, ffi, source, length, out_core, NULL, diags);
 }
 
-uv_status uv_anl_lower_mapped(uv_arena *arena, const char *source,
-                              size_t length, uv_buf *out_core,
-                              uv_anl_line_map *map, uv_diag_list *diags) {
+anl_status anl_anl_lower_mapped(anl_arena *arena, const char *source,
+                              size_t length, anl_buf *out_core,
+                              anl_anl_line_map *map, anl_diag_list *diags) {
   return anl_lower_impl(arena, NULL, source, length, out_core, map, diags);
 }

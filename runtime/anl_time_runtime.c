@@ -2,7 +2,7 @@
 #include <stdio.h>
 #include <time.h>
 
-long uv_time_format_utc(long unix_s, char *out, long cap) {
+long anl_time_format_utc(long unix_s, char *out, long cap) {
   if (!out || cap <= 0) return -1;
   time_t t = (time_t)unix_s;
   struct tm tm;

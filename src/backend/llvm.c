@@ -8,12 +8,12 @@
 #include <string.h>
 
 typedef struct bctx {
-  uv_arena *arena;
-  uv_diag_list *diags;
-  const uv_core_module *module;
-  const uv_ffi_env *ffi;
-  uv_buf globals;
-  uv_buf declares;
+  anl_arena *arena;
+  anl_diag_list *diags;
+  const anl_core_module *module;
+  const anl_ffi_env *ffi;
+  anl_buf globals;
+  anl_buf declares;
   char *decl_names[256];
   size_t decl_count;
   size_t str_counter;
@@ -41,29 +41,29 @@ typedef struct bctx {
 } bctx;
 
 typedef struct blocal {
-  const uv_sexpr *name;
-  const uv_sexpr *type;
+  const anl_sexpr *name;
+  const anl_sexpr *type;
   char *lltype;
   char *slot;
 } blocal;
 
 typedef struct bfn {
   bctx *b;
-  const uv_sexpr *decl;
-  const uv_sexpr *ret_type;
-  uv_buf body;
+  const anl_sexpr *decl;
+  const anl_sexpr *ret_type;
+  anl_buf body;
   size_t vcounter;
   blocal locals[256];
   size_t local_count;
   char *temp_type[2048];
   char *temp_value[2048];
-  const uv_sexpr *temp_ctype[2048];
-  const uv_sexpr *temp_deref[2048];
-  const uv_sexpr *temp_payload[2048];
-  const uv_sexpr *temp_payload_deref[2048];
-  const uv_ffi_type_desc *temp_ffi_desc[2048];
-  const uv_ffi_binding *temp_ffi_bind[2048];
-  const uv_ffi_function *temp_ffi_fn[2048];
+  const anl_sexpr *temp_ctype[2048];
+  const anl_sexpr *temp_deref[2048];
+  const anl_sexpr *temp_payload[2048];
+  const anl_sexpr *temp_payload_deref[2048];
+  const anl_ffi_type_desc *temp_ffi_desc[2048];
+  const anl_ffi_binding *temp_ffi_bind[2048];
+  const anl_ffi_function *temp_ffi_fn[2048];
   /* Direct SSA promotion of scalar locals */
   bool use_ssa;
   int ssa_slot[256];
@@ -84,30 +84,30 @@ typedef struct bfn {
   char *ssa_fixed_val[64];
   bool is_main;
   size_t cc_label;
-  const uv_sexpr *region_names[16];
+  const anl_sexpr *region_names[16];
   char *region_slots[16];
   size_t region_count;
 } bfn;
 
-static bool is_list(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_LIST; }
-static bool is_atom(const uv_sexpr *e) { return e && e->kind == UV_SEXPR_ATOM; }
-static bool atom_eq(const uv_sexpr *e, const char *t) {
+static bool is_list(const anl_sexpr *e) { return e && e->kind == ANL_SEXPR_LIST; }
+static bool is_atom(const anl_sexpr *e) { return e && e->kind == ANL_SEXPR_ATOM; }
+static bool atom_eq(const anl_sexpr *e, const char *t) {
   size_t n = strlen(t);
   return is_atom(e) && e->as.atom.len == n && memcmp(e->as.atom.data, t, n) == 0;
 }
-static const uv_sexpr *btype_atom(const char *s) {
-  static uv_sexpr atoms[16];
+static const anl_sexpr *btype_atom(const char *s) {
+  static anl_sexpr atoms[16];
   static size_t count = 0;
   for (size_t i = 0; i < count; ++i)
     if (strcmp(atoms[i].as.atom.data, s) == 0) return &atoms[i];
   if (count >= 16) return NULL;
-  uv_sexpr *a = &atoms[count++];
-  a->kind = UV_SEXPR_ATOM;
+  anl_sexpr *a = &atoms[count++];
+  a->kind = ANL_SEXPR_ATOM;
   a->as.atom.data = s;
   a->as.atom.len = strlen(s);
   return a;
 }
-static bool form_is(const uv_sexpr *e, const char *t) {
+static bool form_is(const anl_sexpr *e, const char *t) {
   return is_list(e) && e->as.list.len > 0 && atom_eq(e->as.list.items[0], t);
 }
 static char *afmt(bctx *b, const char *fmt, ...) {
@@ -117,17 +117,17 @@ static char *afmt(bctx *b, const char *fmt, ...) {
   int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return NULL; }
-  char *s = (char *)uv_arena_alloc(b->arena, (size_t)n + 1u, 1);
+  char *s = (char *)anl_arena_alloc(b->arena, (size_t)n + 1u, 1);
   if (!s) { b->oom = true; return NULL; }
   memcpy(s, tmp, (size_t)n + 1u);
   return s;
 }
-static bool bfail(bctx *b, const uv_sexpr *at, const char *msg) {
+static bool bfail(bctx *b, const anl_sexpr *at, const char *msg) {
   if (!b->failed && b->diags) {
-    uv_diag d = {.code = UV_DIAG_UNSUPPORTED, .rule = "LLVM",
+    anl_diag d = {.code = ANL_DIAG_UNSUPPORTED, .rule = "LLVM",
                  .node = (size_t)-1,
-                 .span = at ? at->span : (uv_span){0, 0}, .message = msg};
-    uv_diag_list_push(b->diags, d);
+                 .span = at ? at->span : (anl_span){0, 0}, .message = msg};
+    anl_diag_list_push(b->diags, d);
   }
   b->failed = true;
   return false;
@@ -139,18 +139,18 @@ static void em(bfn *f, const char *fmt, ...) {
   int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { f->b->oom = true; return; }
-  if (!uv_buf_append(&f->body, tmp, (size_t)n) ||
-      !uv_buf_append_byte(&f->body, '\n')) f->b->oom = true;
+  if (!anl_buf_append(&f->body, tmp, (size_t)n) ||
+      !anl_buf_append_byte(&f->body, '\n')) f->b->oom = true;
 }
 static char *new_val(bfn *f) { return afmt(f->b, "%%v%zu", f->vcounter++); }
 
-static const uv_sexpr *find_fn_decl(bctx *b, const uv_sexpr *name, bool *import) {
-  const uv_sexpr *lists[2] = {b->module->functions, b->module->imports};
+static const anl_sexpr *find_fn_decl(bctx *b, const anl_sexpr *name, bool *import) {
+  const anl_sexpr *lists[2] = {b->module->functions, b->module->imports};
   for (int k = 0; k < 2; ++k) {
-    const uv_sexpr *l = lists[k];
+    const anl_sexpr *l = lists[k];
     if (!is_list(l)) continue;
     for (size_t i = 1; i < l->as.list.len; ++i) {
-      const uv_sexpr *fn = l->as.list.items[i];
+      const anl_sexpr *fn = l->as.list.items[i];
       if (form_is(fn, "fn") && fn->as.list.len >= 2 &&
           is_atom(fn->as.list.items[1]) &&
           fn->as.list.items[1]->as.atom.len == name->as.atom.len &&
@@ -163,16 +163,16 @@ static const uv_sexpr *find_fn_decl(bctx *b, const uv_sexpr *name, bool *import)
   }
   return NULL;
 }
-static const uv_sexpr *fn_part(const uv_sexpr *fn, const char *head) {
+static const anl_sexpr *fn_part(const anl_sexpr *fn, const char *head) {
   for (size_t i = 2; i < fn->as.list.len; ++i)
     if (form_is(fn->as.list.items[i], head)) return fn->as.list.items[i];
   return NULL;
 }
-static const uv_sexpr *find_struct_decl(bctx *b, const uv_sexpr *name) {
-  const uv_sexpr *types = b->module->types;
+static const anl_sexpr *find_struct_decl(bctx *b, const anl_sexpr *name) {
+  const anl_sexpr *types = b->module->types;
   if (!is_list(types)) return NULL;
   for (size_t i = 1; i < types->as.list.len; ++i) {
-    const uv_sexpr *t = types->as.list.items[i];
+    const anl_sexpr *t = types->as.list.items[i];
     if (form_is(t, "type") && t->as.list.len >= 3 &&
         atom_eq(t->as.list.items[1], "struct") &&
         is_atom(t->as.list.items[2]) &&
@@ -183,12 +183,12 @@ static const uv_sexpr *find_struct_decl(bctx *b, const uv_sexpr *name) {
   }
   return NULL;
 }
-static bool int_bits(const uv_sexpr *t, unsigned *bits, bool *signed_);
-static const uv_sexpr *find_enum_decl_ll(bctx *b, const uv_sexpr *name) {
-  const uv_sexpr *types = b->module->types;
+static bool int_bits(const anl_sexpr *t, unsigned *bits, bool *signed_);
+static const anl_sexpr *find_enum_decl_ll(bctx *b, const anl_sexpr *name) {
+  const anl_sexpr *types = b->module->types;
   if (!is_list(types) || !is_atom(name)) return NULL;
   for (size_t i = 1; i < types->as.list.len; ++i) {
-    const uv_sexpr *t = types->as.list.items[i];
+    const anl_sexpr *t = types->as.list.items[i];
     if (form_is(t, "type") && t->as.list.len >= 3 && atom_eq(t->as.list.items[1], "enum") &&
         is_atom(t->as.list.items[2]) && t->as.list.items[2]->as.atom.len == name->as.atom.len &&
         memcmp(t->as.list.items[2]->as.atom.data, name->as.atom.data, name->as.atom.len) == 0)
@@ -197,16 +197,16 @@ static const uv_sexpr *find_enum_decl_ll(bctx *b, const uv_sexpr *name) {
   return NULL;
 }
 static size_t align_up_sz(size_t v, size_t a) { return a > 0 ? (v + a - 1u) / a * a : v; }
-static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al);
-static bool enum_layout(bctx *b, const uv_sexpr *decl, size_t *payload_off,
+static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al);
+static bool enum_layout(bctx *b, const anl_sexpr *decl, size_t *payload_off,
                         size_t *payload_bytes, size_t *enum_align, size_t *total) {
   size_t max_payload = 0, max_align = 4;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *v = decl->as.list.items[i];
+    const anl_sexpr *v = decl->as.list.items[i];
     if (!form_is(v, "variant")) continue;
     size_t off = 0;
     for (size_t j = 2; j < v->as.list.len; ++j) {
-      const uv_sexpr *f = v->as.list.items[j];
+      const anl_sexpr *f = v->as.list.items[j];
       if (!form_is(f, "field") || f->as.list.len != 3) continue;
       size_t fs = 1, fa = 1;
       if (!type_size_align(b, f->as.list.items[2], &fs, &fa)) return false;
@@ -220,7 +220,7 @@ static bool enum_layout(bctx *b, const uv_sexpr *decl, size_t *payload_off,
   *total = po + max_payload;
   return true;
 }
-static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) {
+static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al) {
   if (atom_eq(t, "bool")) { *sz = 1; *al = 1; return true; }
   if (atom_eq(t, "unit")) { *sz = 1; *al = 1; return true; }
   if (atom_eq(t, "region-token")) { *sz = 8; *al = 8; return true; }
@@ -233,7 +233,7 @@ static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) 
     *sz = bsz; *al = bsz; return true;
   }
   if (is_list(t) && t->as.list.len >= 1) {
-    const uv_sexpr *h = t->as.list.items[0];
+    const anl_sexpr *h = t->as.list.items[0];
     if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
         atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut")) {
       *sz = 8; *al = 8; return true;
@@ -254,11 +254,11 @@ static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) 
     }
   }
   if (is_atom(t)) {
-    const uv_sexpr *sd = find_struct_decl(b, t);
+    const anl_sexpr *sd = find_struct_decl(b, t);
     if (sd) {
       size_t off = 0, ma = 1;
       for (size_t i = 3; i < sd->as.list.len; ++i) {
-        const uv_sexpr *f = sd->as.list.items[i];
+        const anl_sexpr *f = sd->as.list.items[i];
         if (!form_is(f, "field") || f->as.list.len != 3) continue;
         size_t fs = 0, fa = 1;
         if (!type_size_align(b, f->as.list.items[2], &fs, &fa)) return false;
@@ -266,7 +266,7 @@ static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) 
       }
       *sz = align_up_sz(off, ma); *al = ma; return true;
     }
-    const uv_sexpr *ed = find_enum_decl_ll(b, t);
+    const anl_sexpr *ed = find_enum_decl_ll(b, t);
     if (ed) {
       size_t po = 0, pb = 0, ea = 1, tot = 0;
       if (!enum_layout(b, ed, &po, &pb, &ea, &tot)) return false;
@@ -276,11 +276,11 @@ static bool type_size_align(bctx *b, const uv_sexpr *t, size_t *sz, size_t *al) 
   return false;
 }
 
-static bool find_enum_variant_ll(const uv_sexpr *decl, const uv_sexpr *name,
-                                 size_t *idx, const uv_sexpr **out) {
+static bool find_enum_variant_ll(const anl_sexpr *decl, const anl_sexpr *name,
+                                 size_t *idx, const anl_sexpr **out) {
   size_t k = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *v = decl->as.list.items[i];
+    const anl_sexpr *v = decl->as.list.items[i];
     if (!form_is(v, "variant") || v->as.list.len < 2 || !is_atom(v->as.list.items[1])) continue;
     if (v->as.list.items[1]->as.atom.len == name->as.atom.len &&
         memcmp(v->as.list.items[1]->as.atom.data, name->as.atom.data, name->as.atom.len) == 0) {
@@ -290,11 +290,11 @@ static bool find_enum_variant_ll(const uv_sexpr *decl, const uv_sexpr *name,
   }
   return false;
 }
-static bool variant_field_layout(bctx *b, const uv_sexpr *v, const uv_sexpr *fname,
-                                 size_t *off, const uv_sexpr **ftype) {
+static bool variant_field_layout(bctx *b, const anl_sexpr *v, const anl_sexpr *fname,
+                                 size_t *off, const anl_sexpr **ftype) {
   size_t cur = 0;
   for (size_t j = 2; j < v->as.list.len; ++j) {
-    const uv_sexpr *f = v->as.list.items[j];
+    const anl_sexpr *f = v->as.list.items[j];
     if (!form_is(f, "field") || f->as.list.len != 3) continue;
     size_t fs = 0, fa = 1;
     if (!type_size_align(b, f->as.list.items[2], &fs, &fa))
@@ -309,11 +309,11 @@ static bool variant_field_layout(bctx *b, const uv_sexpr *v, const uv_sexpr *fna
   return bfail(b, fname, "unknown enum field");
 }
 
-static bool struct_field(bctx *b, const uv_sexpr *decl, const uv_sexpr *fname,
-                         size_t *out_idx, const uv_sexpr **out_type) {
+static bool struct_field(bctx *b, const anl_sexpr *decl, const anl_sexpr *fname,
+                         size_t *out_idx, const anl_sexpr **out_type) {
   size_t idx = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *f = decl->as.list.items[i];
+    const anl_sexpr *f = decl->as.list.items[i];
     if (!form_is(f, "field") || f->as.list.len != 3 || !is_atom(f->as.list.items[1]))
       continue;
     if (f->as.list.items[1]->as.atom.len == fname->as.atom.len &&
@@ -327,7 +327,7 @@ static bool struct_field(bctx *b, const uv_sexpr *decl, const uv_sexpr *fname,
   }
   return bfail(b, fname, "unknown struct field");
 }
-static bool int_bits(const uv_sexpr *t, unsigned *bits, bool *signed_) {
+static bool int_bits(const anl_sexpr *t, unsigned *bits, bool *signed_) {
   if (!is_atom(t) || t->as.atom.len < 2) return false;
   char c = t->as.atom.data[0];
   if (c != 'i' && c != 'u') return false;
@@ -341,83 +341,83 @@ static bool int_bits(const uv_sexpr *t, unsigned *bits, bool *signed_) {
   *signed_ = (c == 'i');
   return true;
 }
-static bool ffi_type_put(bctx *b, const uv_ffi_type *ft, uv_buf *o);
+static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o);
 
-static bool tput(bctx *b, const uv_sexpr *t, uv_buf *o) {
+static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
   if (is_atom(t)) {
-    if (atom_eq(t, "bool")) return uv_buf_append(o, "i1", 2);
-    if (atom_eq(t, "unit")) return uv_buf_append(o, "i8", 2);
-    if (atom_eq(t, "f32")) return uv_buf_append(o, "float", 5);
-    if (atom_eq(t, "f64")) return uv_buf_append(o, "double", 6);
-    if (atom_eq(t, "string")) return uv_buf_append(o, "{ ptr, i64 }", 12);
-    if (atom_eq(t, "region-token")) return uv_buf_append(o, "ptr", 3);
+    if (atom_eq(t, "bool")) return anl_buf_append(o, "i1", 2);
+    if (atom_eq(t, "unit")) return anl_buf_append(o, "i8", 2);
+    if (atom_eq(t, "f32")) return anl_buf_append(o, "float", 5);
+    if (atom_eq(t, "f64")) return anl_buf_append(o, "double", 6);
+    if (atom_eq(t, "string")) return anl_buf_append(o, "{ ptr, i64 }", 12);
+    if (atom_eq(t, "region-token")) return anl_buf_append(o, "ptr", 3);
     unsigned bits = 0; bool sg = false;
     if (int_bits(t, &bits, &sg)) {
       char tmp[32];
       int n = snprintf(tmp, sizeof(tmp), "i%u", bits);
-      return uv_buf_append(o, tmp, (size_t)n);
+      return anl_buf_append(o, tmp, (size_t)n);
     }
-    const uv_sexpr *decl = find_struct_decl(b, t);
+    const anl_sexpr *decl = find_struct_decl(b, t);
     if (decl) {
-      if (!uv_buf_append(o, "%struct.", 8)) return false;
-      return uv_buf_append(o, t->as.atom.data, t->as.atom.len);
+      if (!anl_buf_append(o, "%struct.", 8)) return false;
+      return anl_buf_append(o, t->as.atom.data, t->as.atom.len);
     }
-    const uv_sexpr *ed = find_enum_decl_ll(b, t);
+    const anl_sexpr *ed = find_enum_decl_ll(b, t);
     if (ed) {
-      if (!uv_buf_append(o, "%enum.", 6)) return false;
-      return uv_buf_append(o, t->as.atom.data, t->as.atom.len);
+      if (!anl_buf_append(o, "%enum.", 6)) return false;
+      return anl_buf_append(o, t->as.atom.data, t->as.atom.len);
     }
     return bfail(b, t, "unknown type in LLVM backend");
   }
   if (!is_list(t) || t->as.list.len == 0) return bfail(b, t, "invalid type");
-  const uv_sexpr *h = t->as.list.items[0];
+  const anl_sexpr *h = t->as.list.items[0];
   if (atom_eq(h, "array") && t->as.list.len == 3) {
-    if (!uv_buf_append_byte(o, '[')) return false;
-    if (!uv_buf_append(o, t->as.list.items[2]->as.atom.data,
+    if (!anl_buf_append_byte(o, '[')) return false;
+    if (!anl_buf_append(o, t->as.list.items[2]->as.atom.data,
                        t->as.list.items[2]->as.atom.len)) return false;
-    if (!uv_buf_append(o, " x ", 3)) return false;
+    if (!anl_buf_append(o, " x ", 3)) return false;
     if (!tput(b, t->as.list.items[1], o)) return false;
-    return uv_buf_append_byte(o, ']');
+    return anl_buf_append_byte(o, ']');
   }
   if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
       atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut"))
-    return uv_buf_append(o, "ptr", 3);
+    return anl_buf_append(o, "ptr", 3);
   if (atom_eq(h, "slice") || atom_eq(h, "slice-mut"))
-    return uv_buf_append(o, "{ ptr, i64 }", 12);
+    return anl_buf_append(o, "{ ptr, i64 }", 12);
   if (atom_eq(h, "result") && t->as.list.len == 2) {
-    if (!uv_buf_append(o, "{ i1, ", 6)) return false;
+    if (!anl_buf_append(o, "{ i1, ", 6)) return false;
     if (!tput(b, t->as.list.items[1], o)) return false;
-    return uv_buf_append(o, " }", 2);
+    return anl_buf_append(o, " }", 2);
   }
   if (atom_eq(h, "ffi") && t->as.list.len == 3 && b->ffi) {
-    const uv_ffi_binding *binding = uv_ffi_find_binding(
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
         b->ffi, t->as.list.items[1]->as.atom.data,
         t->as.list.items[1]->as.atom.len);
-    const uv_ffi_type_desc *desc = binding ? uv_ffi_find_type_desc(
+    const anl_ffi_type_desc *desc = binding ? anl_ffi_find_type_desc(
         binding, t->as.list.items[2]->as.atom.data,
         t->as.list.items[2]->as.atom.len) : NULL;
-    uv_ffi_type info;
-    if (!desc || !uv_ffi_type_desc_info(desc, &info))
+    anl_ffi_type info;
+    if (!desc || !anl_ffi_type_desc_info(desc, &info))
       return bfail(b, t, "unknown FFI aggregate type");
     return ffi_type_put(b, &info, o);
   }
   return bfail(b, t, "unsupported type in LLVM backend");
 }
-static char *lltype(bctx *b, const uv_sexpr *t) {
-  uv_buf o;
-  uv_buf_init(&o);
-  if (!tput(b, t, &o)) { uv_buf_free(&o); return NULL; }
+static char *lltype(bctx *b, const anl_sexpr *t) {
+  anl_buf o;
+  anl_buf_init(&o);
+  if (!tput(b, t, &o)) { anl_buf_free(&o); return NULL; }
   char *s = afmt(b, "%.*s", (int)o.len, o.data ? (char *)o.data : "");
-  uv_buf_free(&o);
+  anl_buf_free(&o);
   return s;
 }
-static blocal *find_local(bfn *f, const uv_sexpr *ref) {
+static blocal *find_local(bfn *f, const anl_sexpr *ref) {
   if (!is_atom(ref) || ref->as.atom.len < 2 || ref->as.atom.data[0] != '$')
     return NULL;
   const char *s = ref->as.atom.data + 1;
   size_t sl = ref->as.atom.len - 1u;
   for (size_t i = 0; i < f->local_count; ++i) {
-    const uv_sexpr *n = f->locals[i].name;
+    const anl_sexpr *n = f->locals[i].name;
     const char *ns = n->as.atom.data;
     size_t nl = n->as.atom.len;
     if (nl > 0 && ns[0] == '$') { ns += 1; nl -= 1u; }
@@ -425,7 +425,7 @@ static blocal *find_local(bfn *f, const uv_sexpr *ref) {
   }
   return NULL;
 }
-static bool temp_index(const uv_sexpr *e, size_t *out) {
+static bool temp_index(const anl_sexpr *e, size_t *out) {
   if (!is_atom(e) || e->as.atom.len < 2 || e->as.atom.data[0] != '%') return false;
   size_t v = 0;
   for (size_t i = 1; i < e->as.atom.len; ++i) {
@@ -437,14 +437,14 @@ static bool temp_index(const uv_sexpr *e, size_t *out) {
   *out = v;
   return true;
 }
-static bool ssa_scalar_type(const uv_sexpr *t) {
+static bool ssa_scalar_type(const anl_sexpr *t) {
   if (!is_atom(t)) return false;
   if (atom_eq(t, "unit") || atom_eq(t, "bool") ||
       atom_eq(t, "f32") || atom_eq(t, "f64")) return true;
   unsigned bits = 0; bool sgn = false;
   return int_bits(t, &bits, &sgn);
 }
-static bool ssa_place_head(const uv_sexpr *head) {
+static bool ssa_place_head(const anl_sexpr *head) {
   return atom_eq(head, "field") || atom_eq(head, "index") ||
          atom_eq(head, "variant") || atom_eq(head, "borrow.shared") ||
          atom_eq(head, "borrow.mut") || atom_eq(head, "reborrow.shared") ||
@@ -453,7 +453,7 @@ static bool ssa_place_head(const uv_sexpr *head) {
          atom_eq(head, "index.checked.mut") || atom_eq(head, "index.proven.shared") ||
          atom_eq(head, "index.proven.mut");
 }
-static void ssa_mark_in(bfn *f, bool taken[256], const uv_sexpr *e) {
+static void ssa_mark_in(bfn *f, bool taken[256], const anl_sexpr *e) {
   if (is_atom(e)) {
     blocal *loc = find_local(f, e);
     if (loc != NULL) {
@@ -466,9 +466,9 @@ static void ssa_mark_in(bfn *f, bool taken[256], const uv_sexpr *e) {
   for (size_t i = 0; i < e->as.list.len; ++i)
     ssa_mark_in(f, taken, e->as.list.items[i]);
 }
-static void ssa_scan_addr(bfn *f, bool taken[256], const uv_sexpr *e) {
+static void ssa_scan_addr(bfn *f, bool taken[256], const anl_sexpr *e) {
   if (!is_list(e) || e->as.list.len == 0) return;
-  const uv_sexpr *h = e->as.list.items[0];
+  const anl_sexpr *h = e->as.list.items[0];
   if (is_atom(h) && ssa_place_head(h)) {
     ssa_mark_in(f, taken, e);
     return;
@@ -476,7 +476,7 @@ static void ssa_scan_addr(bfn *f, bool taken[256], const uv_sexpr *e) {
   for (size_t i = 0; i < e->as.list.len; ++i)
     ssa_scan_addr(f, taken, e->as.list.items[i]);
 }
-static int ssa_label_idx(bfn *f, const uv_sexpr *lab) {
+static int ssa_label_idx(bfn *f, const anl_sexpr *lab) {
   if (!is_atom(lab) || lab->as.atom.len < 2 || lab->as.atom.data[0] != '@') return -1;
   const char *s = lab->as.atom.data + 1;
   size_t sl = lab->as.atom.len - 1u;
@@ -488,7 +488,7 @@ static int ssa_label_idx(bfn *f, const uv_sexpr *lab) {
   }
   return -1;
 }
-static void ssa_add_edge(bfn *f, size_t from, const uv_sexpr *lab) {
+static void ssa_add_edge(bfn *f, size_t from, const anl_sexpr *lab) {
   int ti = ssa_label_idx(f, lab);
   if (ti < 0) return;
   size_t t = (size_t)ti;
@@ -497,7 +497,7 @@ static void ssa_add_edge(bfn *f, size_t from, const uv_sexpr *lab) {
   if (f->ssa_pred_count[t] < 128u)
     f->ssa_preds[t][f->ssa_pred_count[t]++] = from;
 }
-static void ssa_scan_stores(bfn *f, bool modified[256], const uv_sexpr *e) {
+static void ssa_scan_stores(bfn *f, bool modified[256], const anl_sexpr *e) {
   if (!is_list(e) || e->as.list.len == 0) return;
   if (atom_eq(e->as.list.items[0], "store") && e->as.list.len == 3) {
     blocal *loc = find_local(f, e->as.list.items[1]);
@@ -509,7 +509,7 @@ static void ssa_scan_stores(bfn *f, bool modified[256], const uv_sexpr *e) {
   for (size_t i = 0; i < e->as.list.len; ++i)
     ssa_scan_stores(f, modified, e->as.list.items[i]);
 }
-static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
+static void ssa_prepare(bfn *f, const anl_sexpr *blocks, size_t pc) {
   f->use_ssa = false;
   for (size_t i = 0; i < 256u; ++i) f->ssa_slot[i] = -1;
   if (!is_list(blocks) || blocks->as.list.len <= 1u) return;
@@ -517,10 +517,10 @@ static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
   if (n > 128u) return;
   f->ssa_block_count = n;
   for (size_t i = 0; i < n; ++i) {
-    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    const anl_sexpr *blk = blocks->as.list.items[i + 1u];
     if (!is_list(blk) || blk->as.list.len < 2 || !is_atom(blk->as.list.items[1]))
       return;
-    const uv_sexpr *lab = blk->as.list.items[1];
+    const anl_sexpr *lab = blk->as.list.items[1];
     if (lab->as.atom.len < 2) return;
     char *pl = afmt(f->b, "%%bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
     char *nl = afmt(f->b, "bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
@@ -531,16 +531,16 @@ static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
   }
   /* collect edges from each block's final terminator */
   for (size_t i = 0; i < n; ++i) {
-    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    const anl_sexpr *blk = blocks->as.list.items[i + 1u];
     if (blk->as.list.len < 3) continue;
-    const uv_sexpr *term = blk->as.list.items[blk->as.list.len - 1u];
+    const anl_sexpr *term = blk->as.list.items[blk->as.list.len - 1u];
     if (!is_list(term) || term->as.list.len < 2) continue;
-    const uv_sexpr *h = term->as.list.items[0];
+    const anl_sexpr *h = term->as.list.items[0];
     if (atom_eq(h, "br") && term->as.list.len == 2) {
       ssa_add_edge(f, i, term->as.list.items[1]);
     } else if (atom_eq(h, "switch")) {
       for (size_t k = 2; k < term->as.list.len; ++k) {
-        const uv_sexpr *c = term->as.list.items[k];
+        const anl_sexpr *c = term->as.list.items[k];
         if (!is_list(c) || c->as.list.len < 2) continue;
         if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3)
           ssa_add_edge(f, i, c->as.list.items[2]);
@@ -555,7 +555,7 @@ static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
   bool taken[256];
   memset(taken, 0, sizeof(taken));
   for (size_t i = 0; i < n; ++i) {
-    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    const anl_sexpr *blk = blocks->as.list.items[i + 1u];
     for (size_t k = 2; k < blk->as.list.len; ++k)
       ssa_scan_addr(f, taken, blk->as.list.items[k]);
   }
@@ -570,7 +570,7 @@ static void ssa_prepare(bfn *f, const uv_sexpr *blocks, size_t pc) {
   bool modified[256];
   memset(modified, 0, sizeof(modified));
   for (size_t i = 0; i < n; ++i) {
-    const uv_sexpr *blk = blocks->as.list.items[i + 1u];
+    const anl_sexpr *blk = blocks->as.list.items[i + 1u];
     for (size_t k = 2; k < blk->as.list.len; ++k)
       ssa_scan_stores(f, modified, blk->as.list.items[k]);
   }
@@ -633,8 +633,8 @@ static void ssa_end_block(bfn *f, size_t bi) {
 }
 static bool ssa_insert_phis(bfn *f) {
   if (!f->use_ssa) return true;
-  uv_buf out;
-  uv_buf_init(&out);
+  anl_buf out;
+  anl_buf_init(&out);
   const char *p = f->body.data ? (const char *)f->body.data : "";
   size_t len = f->body.len;
   size_t pos = 0;
@@ -643,8 +643,8 @@ static bool ssa_insert_phis(bfn *f) {
     size_t end = pos;
     while (end < len && p[end] != '\n') end += 1;
     size_t line_len = end - pos;
-    if (!uv_buf_append(&out, p + pos, line_len) ||
-        !uv_buf_append_byte(&out, '\n')) { ok = false; break; }
+    if (!anl_buf_append(&out, p + pos, line_len) ||
+        !anl_buf_append_byte(&out, '\n')) { ok = false; break; }
     /* find matching block label line */
     for (size_t bi = 0; bi < f->ssa_block_count && ok; ++bi) {
       size_t ll = strlen(f->ssa_block_label[bi]);
@@ -658,17 +658,17 @@ static bool ssa_insert_phis(bfn *f) {
             if (f->ssa_slot[q] == (int)s) { li = q; break; }
           char *phline = afmt(f->b, "  %s = phi %s ", f->ssa_phi_name[bi][s], f->locals[li].lltype);
           if (!phline) { ok = false; break; }
-          if (!uv_buf_append(&out, phline, strlen(phline))) { ok = false; break; }
+          if (!anl_buf_append(&out, phline, strlen(phline))) { ok = false; break; }
           for (size_t k = 0; k < f->ssa_pred_count[bi]; ++k) {
             size_t pr = f->ssa_preds[bi][k];
             const char *iv = f->ssa_exit[pr][s] ? f->ssa_exit[pr][s] : "undef";
-            if (!uv_buf_append(&out, k ? ", [ " : "[ ", k ? 3 : 2)) { ok = false; break; }
-            if (!uv_buf_append(&out, iv, strlen(iv)) ||
-                !uv_buf_append(&out, ", ", 2) ||
-                !uv_buf_append(&out, f->ssa_block_plabel[pr], strlen(f->ssa_block_plabel[pr])) ||
-                !uv_buf_append(&out, " ]", 2)) { ok = false; break; }
+            if (!anl_buf_append(&out, k ? ", [ " : "[ ", k ? 3 : 2)) { ok = false; break; }
+            if (!anl_buf_append(&out, iv, strlen(iv)) ||
+                !anl_buf_append(&out, ", ", 2) ||
+                !anl_buf_append(&out, f->ssa_block_plabel[pr], strlen(f->ssa_block_plabel[pr])) ||
+                !anl_buf_append(&out, " ]", 2)) { ok = false; break; }
           }
-          if (!uv_buf_append(&out, "\n", 1)) { ok = false; break; }
+          if (!anl_buf_append(&out, "\n", 1)) { ok = false; break; }
         }
         break;
       }
@@ -676,19 +676,19 @@ static bool ssa_insert_phis(bfn *f) {
     pos = end < len ? end + 1u : len;
   }
   if (ok) {
-    uv_buf_free(&f->body);
+    anl_buf_free(&f->body);
     f->body = out;
-  } else uv_buf_free(&out);
+  } else anl_buf_free(&out);
   return ok;
 }
 
-static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
-                            char **out_val, const uv_sexpr **out_cty);
-static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
+static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
+                            char **out_val, const anl_sexpr **out_cty);
+static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
                       char **out_ptr);
 
-static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
-                            char **out_val, const uv_sexpr **out_cty) {
+static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
+                            char **out_val, const anl_sexpr **out_cty) {
   size_t ti = 0;
   if (temp_index(e, &ti)) {
     if (f->temp_type[ti] == NULL || f->temp_value[ti] == NULL)
@@ -716,7 +716,7 @@ static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
     return true;
   }
   if (is_list(e)) {
-    const uv_sexpr *cty = NULL;
+    const anl_sexpr *cty = NULL;
     char *ptr = NULL;
     if (!place_ptr(f, e, &cty, &ptr)) return false;
     char *ty = lltype(f->b, cty);
@@ -732,7 +732,7 @@ static bool resolve_operand(bfn *f, const uv_sexpr *e, char **out_ty,
   return bfail(f->b, e, "unsupported operand in LLVM backend");
 }
 
-static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
+static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
                       char **out_ptr) {
   blocal *loc = find_local(f, e);
   if (loc) {
@@ -744,16 +744,16 @@ static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
     return true;
   }
   if (!is_list(e) || e->as.list.len == 0) return bfail(f->b, e, "invalid place");
-  const uv_sexpr *h = e->as.list.items[0];
+  const anl_sexpr *h = e->as.list.items[0];
   if (atom_eq(h, "field") && e->as.list.len == 3) {
-    const uv_sexpr *bty = NULL;
+    const anl_sexpr *bty = NULL;
     char *base = NULL;
     if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
     if (!is_atom(bty)) return bfail(f->b, e, "field base must be a struct place");
-    const uv_sexpr *decl = find_struct_decl(f->b, bty);
+    const anl_sexpr *decl = find_struct_decl(f->b, bty);
     if (!decl) return bfail(f->b, e, "field base is not a struct");
     size_t idx = 0;
-    const uv_sexpr *fty = NULL;
+    const anl_sexpr *fty = NULL;
     if (!struct_field(f->b, decl, e->as.list.items[2], &idx, &fty)) return false;
     char *v = new_val(f);
     if (!v) return false;
@@ -764,7 +764,7 @@ static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
     return true;
   }
   if (atom_eq(h, "index") && e->as.list.len == 3) {
-    const uv_sexpr *bty = NULL;
+    const anl_sexpr *bty = NULL;
     char *base = NULL;
     if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
     if (!is_list(bty) || bty->as.list.len != 3 || !atom_eq(bty->as.list.items[0], "array"))
@@ -792,18 +792,18 @@ static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
     return true;
   }
   if (atom_eq(h, "variant") && e->as.list.len == 4) {
-    const uv_sexpr *ety = NULL;
+    const anl_sexpr *ety = NULL;
     char *base = NULL;
     if (!place_ptr(f, e->as.list.items[1], &ety, &base)) return false;
     if (!is_atom(ety)) return bfail(f->b, e, "variant base must be an enum place");
-    const uv_sexpr *ed = find_enum_decl_ll(f->b, ety);
+    const anl_sexpr *ed = find_enum_decl_ll(f->b, ety);
     if (!ed) return bfail(f->b, e, "variant base is not an enum");
     size_t po = 0, pb = 0, ea = 0, tot = 0;
     if (!enum_layout(f->b, ed, &po, &pb, &ea, &tot)) return false;
-    size_t vidx = 0; const uv_sexpr *vform = NULL;
+    size_t vidx = 0; const anl_sexpr *vform = NULL;
     if (!find_enum_variant_ll(ed, e->as.list.items[2], &vidx, &vform) || vform == NULL)
       return bfail(f->b, e, "unknown enum variant");
-    size_t foff = 0; const uv_sexpr *fty = NULL;
+    size_t foff = 0; const anl_sexpr *fty = NULL;
     if (!variant_field_layout(f->b, vform, e->as.list.items[3], &foff, &fty))
       return false;
     char *v = new_val(f);
@@ -816,46 +816,46 @@ static bool place_ptr(bfn *f, const uv_sexpr *e, const uv_sexpr **out_cty,
   return bfail(f->b, e, "unsupported place in LLVM backend");
 }
 
-static bool b_append(bctx *b, uv_buf *o, const char *fmt, ...) {
+static bool b_append(bctx *b, anl_buf *o, const char *fmt, ...) {
   char tmp[512];
   va_list ap; va_start(ap, fmt);
   int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
-  return uv_buf_append(o, tmp, (size_t)n);
+  return anl_buf_append(o, tmp, (size_t)n);
 }
-static bool ffi_type_put(bctx *b, const uv_ffi_type *ft, uv_buf *o) {
+static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o) {
   char tmp[64];
   switch (ft->kind) {
-    case UV_FFI_VOID: return uv_buf_append(o, "i8", 2);
-    case UV_FFI_BOOL: return uv_buf_append(o, "i1", 2);
-    case UV_FFI_INT: {
+    case ANL_FFI_VOID: return anl_buf_append(o, "i8", 2);
+    case ANL_FFI_BOOL: return anl_buf_append(o, "i1", 2);
+    case ANL_FFI_INT: {
       int n = snprintf(tmp, sizeof(tmp), "i%u", ft->bits);
-      return uv_buf_append(o, tmp, (size_t)n);
+      return anl_buf_append(o, tmp, (size_t)n);
     }
-    case UV_FFI_FLOAT:
-      return uv_buf_append(o, ft->bits == 32 ? "float" : "double", ft->bits == 32 ? 5 : 6);
-    case UV_FFI_POINTER: return uv_buf_append(o, "ptr", 3);
-    case UV_FFI_AGGREGATE: {
+    case ANL_FFI_FLOAT:
+      return anl_buf_append(o, ft->bits == 32 ? "float" : "double", ft->bits == 32 ? 5 : 6);
+    case ANL_FFI_POINTER: return anl_buf_append(o, "ptr", 3);
+    case ANL_FFI_AGGREGATE: {
       if (!ft->desc) return false;
-      if (!uv_buf_append(o, "{ ", 2)) return false;
-      size_t fc = uv_ffi_type_desc_field_count(ft->desc);
+      if (!anl_buf_append(o, "{ ", 2)) return false;
+      size_t fc = anl_ffi_type_desc_field_count(ft->desc);
       for (size_t i = 0; i < fc; ++i) {
-        const uv_ffi_field_info *fi = uv_ffi_type_desc_field(ft->desc, i);
-        if (i > 0 && !uv_buf_append(o, ", ", 2)) return false;
+        const anl_ffi_field_info *fi = anl_ffi_type_desc_field(ft->desc, i);
+        if (i > 0 && !anl_buf_append(o, ", ", 2)) return false;
         if (!fi || !ffi_type_put(b, &fi->type, o)) return false;
       }
-      return uv_buf_append(o, " }", 2);
+      return anl_buf_append(o, " }", 2);
     }
   }
   return false;
 }
-static char *ffi_ll(bctx *b, const uv_ffi_type *ft) {
-  uv_buf o;
-  uv_buf_init(&o);
-  if (!ffi_type_put(b, ft, &o)) { uv_buf_free(&o); bfail(b, NULL, "unsupported FFI type"); return NULL; }
+static char *ffi_ll(bctx *b, const anl_ffi_type *ft) {
+  anl_buf o;
+  anl_buf_init(&o);
+  if (!ffi_type_put(b, ft, &o)) { anl_buf_free(&o); bfail(b, NULL, "unsupported FFI type"); return NULL; }
   char *r = afmt(b, "%.*s", (int)o.len, o.data ? (char *)o.data : "");
-  uv_buf_free(&o);
+  anl_buf_free(&o);
   return r;
 }
 static bool decl_exists(bctx *b, const char *key) {
@@ -898,7 +898,7 @@ static char *add_cstring(bctx *b, const char *s, size_t len) {
   return name;
 }
 static bool add_func_decl(bctx *b, const char *sym, size_t slen, const char *ret,
-                          const uv_buf *ptypes) {
+                          const anl_buf *ptypes) {
   char key[256];
   snprintf(key, sizeof(key), "F:%.*s", (int)slen, sym);
   if (decl_exists(b, key)) return true;
@@ -968,80 +968,80 @@ static bool ensure_process_decls(bctx *b) {
 }
 static bool ensure_json_decls(bctx *b) {
   return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_is_valid", "declare i64 @uv_json_is_valid(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_parse", "declare ptr @uv_json_parse(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_free", "declare void @uv_json_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_json_path_u64", "declare i64 @uv_json_path_u64(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_path_i64", "declare i64 @uv_json_path_i64(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_path_f64", "declare double @uv_json_path_f64(ptr, ptr, i64, double)") &&
-         ensure_plain_decl(b, "R:uv_json_path_bool", "declare i64 @uv_json_path_bool(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_path_cstr", "declare ptr @uv_json_path_cstr(ptr, ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_json_type", "declare i64 @uv_json_type(ptr)") &&
-         ensure_plain_decl(b, "R:uv_json_path_type", "declare i64 @uv_json_path_type(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_json_path_len", "declare i64 @uv_json_path_len(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_regex_compile", "declare ptr @uv_regex_compile(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_regex_free", "declare void @uv_regex_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_regex_match", "declare i64 @uv_regex_match(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_zlib_compress", "declare ptr @uv_zlib_compress(ptr, i64, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_zlib_decompress", "declare ptr @uv_zlib_decompress(ptr, i64, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_zlib_free", "declare void @uv_zlib_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_sha256_hex", "declare i64 @uv_crypto_sha256_hex(ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_hmac_sha256_hex", "declare i64 @uv_crypto_hmac_sha256_hex(ptr, i64, ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_random", "declare i64 @uv_crypto_random(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_crypto_sha512_hex", "declare i64 @uv_crypto_sha512_hex(ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_sha384_hex", "declare i64 @uv_crypto_sha384_hex(ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_hmac_sha512_hex", "declare i64 @uv_crypto_hmac_sha512_hex(ptr, i64, ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_aes256_gcm_encrypt", "declare ptr @uv_crypto_aes256_gcm_encrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_aes256_gcm_decrypt", "declare ptr @uv_crypto_aes256_gcm_decrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_free", "declare void @uv_crypto_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_crypto_pbkdf2_sha256_hex", "declare i64 @uv_crypto_pbkdf2_sha256_hex(ptr, i64, ptr, i64, i64, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_backend_name_copy", "declare i64 @uv_backend_name_copy(ptr, i64, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_backend_is", "declare i64 @uv_backend_is(ptr, i64, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_tcp_connect", "declare ptr @uv_net_tcp_connect(ptr, i64, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_tcp_listen", "declare ptr @uv_net_tcp_listen(ptr, i64, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_udp_connect", "declare ptr @uv_net_udp_connect(ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_udp_bind", "declare ptr @uv_net_udp_bind(ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_udp_recvfrom", "declare i64 @uv_net_udp_recvfrom(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_udp_send_last", "declare i64 @uv_net_udp_send_last(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_local_port", "declare i64 @uv_net_local_port(ptr)") &&
-         ensure_plain_decl(b, "R:uv_net_tcp_accept", "declare ptr @uv_net_tcp_accept(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_send", "declare i64 @uv_net_send(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_recv", "declare i64 @uv_net_recv(ptr, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_wait", "declare i64 @uv_net_wait(ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_close", "declare void @uv_net_close(ptr)") &&
-         ensure_plain_decl(b, "R:uv_tls_connect", "declare ptr @uv_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_tls_listen", "declare ptr @uv_tls_listen(ptr, i64, i64, i64, ptr, i64, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_tls_accept", "declare ptr @uv_tls_accept(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_tls_send", "declare i64 @uv_tls_send(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_tls_recv", "declare i64 @uv_tls_recv(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_tls_close", "declare void @uv_tls_close(ptr)") &&
-         ensure_plain_decl(b, "R:uv_time_format_utc", "declare i64 @uv_time_format_utc(i64, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_net_resolve", "declare i64 @uv_net_resolve(ptr, i64, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_async_new", "declare ptr @uv_async_new()") &&
-         ensure_plain_decl(b, "R:uv_async_close", "declare void @uv_async_close(ptr)") &&
-         ensure_plain_decl(b, "R:uv_async_add", "declare i64 @uv_async_add(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_async_remove", "declare i64 @uv_async_remove(ptr, ptr)") &&
-         ensure_plain_decl(b, "R:uv_async_wait", "declare i64 @uv_async_wait(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_async_ready_handle", "declare i64 @uv_async_ready_handle(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_async_ready_events", "declare i64 @uv_async_ready_events(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_timer_new", "declare ptr @uv_timer_new(i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_timer_read", "declare i64 @uv_timer_read(ptr)") &&
-         ensure_plain_decl(b, "R:uv_timer_close", "declare void @uv_timer_close(ptr)") &&
-         ensure_plain_decl(b, "R:uv_coro_new", "declare ptr @uv_coro_new(i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_coro_free", "declare void @uv_coro_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_coro_get_state", "declare i64 @uv_coro_get_state(ptr)") &&
-         ensure_plain_decl(b, "R:uv_coro_set_state", "declare void @uv_coro_set_state(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_coro_slot_get", "declare i64 @uv_coro_slot_get(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_coro_slot_set", "declare i64 @uv_coro_slot_set(ptr, i64, i64)") &&
-         ensure_plain_decl(b, "R:uv_coro_get_done", "declare i64 @uv_coro_get_done(ptr)") &&
-         ensure_plain_decl(b, "R:uv_coro_set_done", "declare void @uv_coro_set_done(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_fs_list_dir", "declare ptr @uv_fs_list_dir(ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_fs_realpath", "declare ptr @uv_fs_realpath(ptr, i64, ptr)") &&
-         ensure_plain_decl(b, "R:uv_fs_free", "declare void @uv_fs_free(ptr)") &&
-         ensure_plain_decl(b, "R:uv_fs_kind", "declare i64 @uv_fs_kind(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_fs_mtime", "declare i64 @uv_fs_mtime(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_fs_mode", "declare i64 @uv_fs_mode(ptr, i64)") &&
-         ensure_plain_decl(b, "R:uv_fs_walk", "declare ptr @uv_fs_walk(ptr, i64, i64, i64, ptr)");
+         ensure_plain_decl(b, "R:anl_json_is_valid", "declare i64 @anl_json_is_valid(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_parse", "declare ptr @anl_json_parse(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_free", "declare void @anl_json_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_json_path_u64", "declare i64 @anl_json_path_u64(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_path_i64", "declare i64 @anl_json_path_i64(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_path_f64", "declare double @anl_json_path_f64(ptr, ptr, i64, double)") &&
+         ensure_plain_decl(b, "R:anl_json_path_bool", "declare i64 @anl_json_path_bool(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_path_cstr", "declare ptr @anl_json_path_cstr(ptr, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_json_type", "declare i64 @anl_json_type(ptr)") &&
+         ensure_plain_decl(b, "R:anl_json_path_type", "declare i64 @anl_json_path_type(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_json_path_len", "declare i64 @anl_json_path_len(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_regex_compile", "declare ptr @anl_regex_compile(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_regex_free", "declare void @anl_regex_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_regex_match", "declare i64 @anl_regex_match(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_zlib_compress", "declare ptr @anl_zlib_compress(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_zlib_decompress", "declare ptr @anl_zlib_decompress(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_zlib_free", "declare void @anl_zlib_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_sha256_hex", "declare i64 @anl_crypto_sha256_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_hmac_sha256_hex", "declare i64 @anl_crypto_hmac_sha256_hex(ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_random", "declare i64 @anl_crypto_random(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_crypto_sha512_hex", "declare i64 @anl_crypto_sha512_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_sha384_hex", "declare i64 @anl_crypto_sha384_hex(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_hmac_sha512_hex", "declare i64 @anl_crypto_hmac_sha512_hex(ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_aes256_gcm_encrypt", "declare ptr @anl_crypto_aes256_gcm_encrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_aes256_gcm_decrypt", "declare ptr @anl_crypto_aes256_gcm_decrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_free", "declare void @anl_crypto_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_pbkdf2_sha256_hex", "declare i64 @anl_crypto_pbkdf2_sha256_hex(ptr, i64, ptr, i64, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_backend_name_copy", "declare i64 @anl_backend_name_copy(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_backend_is", "declare i64 @anl_backend_is(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_tcp_connect", "declare ptr @anl_net_tcp_connect(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_tcp_listen", "declare ptr @anl_net_tcp_listen(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_udp_connect", "declare ptr @anl_net_udp_connect(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_udp_bind", "declare ptr @anl_net_udp_bind(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_udp_recvfrom", "declare i64 @anl_net_udp_recvfrom(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_udp_send_last", "declare i64 @anl_net_udp_send_last(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_local_port", "declare i64 @anl_net_local_port(ptr)") &&
+         ensure_plain_decl(b, "R:anl_net_tcp_accept", "declare ptr @anl_net_tcp_accept(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_send", "declare i64 @anl_net_send(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_recv", "declare i64 @anl_net_recv(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_wait", "declare i64 @anl_net_wait(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_close", "declare void @anl_net_close(ptr)") &&
+         ensure_plain_decl(b, "R:anl_tls_connect", "declare ptr @anl_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_listen", "declare ptr @anl_tls_listen(ptr, i64, i64, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_accept", "declare ptr @anl_tls_accept(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_send", "declare i64 @anl_tls_send(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_recv", "declare i64 @anl_tls_recv(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_close", "declare void @anl_tls_close(ptr)") &&
+         ensure_plain_decl(b, "R:anl_time_format_utc", "declare i64 @anl_time_format_utc(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_resolve", "declare i64 @anl_net_resolve(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_async_new", "declare ptr @anl_async_new()") &&
+         ensure_plain_decl(b, "R:anl_async_close", "declare void @anl_async_close(ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_add", "declare i64 @anl_async_add(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_async_remove", "declare i64 @anl_async_remove(ptr, ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_wait", "declare i64 @anl_async_wait(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_async_ready_handle", "declare i64 @anl_async_ready_handle(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_async_ready_events", "declare i64 @anl_async_ready_events(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_timer_new", "declare ptr @anl_timer_new(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_timer_read", "declare i64 @anl_timer_read(ptr)") &&
+         ensure_plain_decl(b, "R:anl_timer_close", "declare void @anl_timer_close(ptr)") &&
+         ensure_plain_decl(b, "R:anl_coro_new", "declare ptr @anl_coro_new(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_free", "declare void @anl_coro_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_coro_get_state", "declare i64 @anl_coro_get_state(ptr)") &&
+         ensure_plain_decl(b, "R:anl_coro_set_state", "declare void @anl_coro_set_state(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_get", "declare i64 @anl_coro_slot_get(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_set", "declare i64 @anl_coro_slot_set(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_get_done", "declare i64 @anl_coro_get_done(ptr)") &&
+         ensure_plain_decl(b, "R:anl_coro_set_done", "declare void @anl_coro_set_done(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_fs_list_dir", "declare ptr @anl_fs_list_dir(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_fs_realpath", "declare ptr @anl_fs_realpath(ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_fs_free", "declare void @anl_fs_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_fs_kind", "declare i64 @anl_fs_kind(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_fs_mtime", "declare i64 @anl_fs_mtime(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_fs_mode", "declare i64 @anl_fs_mode(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_fs_walk", "declare ptr @anl_fs_walk(ptr, i64, i64, i64, ptr)");
 }
 static bool ensure_time_decls(bctx *b) {
   return ensure_plain_decl(b, "R:time", "declare i64 @time(ptr)") &&
@@ -1051,39 +1051,39 @@ static bool ensure_time_decls(bctx *b) {
 static bool ensure_vec_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
 }
-static bool cstr_operand(bfn *f, const uv_sexpr *s, const char **name) {
-  if (!s || s->kind != UV_SEXPR_STRING) return bfail(f->b, s, "expected string literal");
+static bool cstr_operand(bfn *f, const anl_sexpr *s, const char **name) {
+  if (!s || s->kind != ANL_SEXPR_STRING) return bfail(f->b, s, "expected string literal");
   char *n = add_cstring(f->b, s->as.string.data, s->as.string.len);
   if (!n) return false;
   *name = n;
   return true;
 }
-static const uv_ffi_binding *lookup_bind(bfn *f, const uv_sexpr *id) {
+static const anl_ffi_binding *lookup_bind(bfn *f, const anl_sexpr *id) {
   if (!f->b->ffi || !is_atom(id)) { bfail(f->b, id, "FFI environment required"); return NULL; }
-  const uv_ffi_binding *bnd = uv_ffi_find_binding(f->b->ffi, id->as.atom.data, id->as.atom.len);
+  const anl_ffi_binding *bnd = anl_ffi_find_binding(f->b->ffi, id->as.atom.data, id->as.atom.len);
   if (!bnd) bfail(f->b, id, "unknown FFI binding");
   return bnd;
 }
 
-static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
-                     const uv_sexpr **oct, const uv_sexpr **oderef,
-                     const uv_sexpr **opay, const uv_sexpr **opayd,
-                     const uv_ffi_type_desc **ofdesc,
-                     const uv_ffi_binding **ofbind,
-                     const uv_ffi_function **offn) {
+static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
+                     const anl_sexpr **oct, const anl_sexpr **oderef,
+                     const anl_sexpr **opay, const anl_sexpr **opayd,
+                     const anl_ffi_type_desc **ofdesc,
+                     const anl_ffi_binding **ofbind,
+                     const anl_ffi_function **offn) {
   bctx *b = f->b;
   *ot = NULL; *ov = NULL; *oct = NULL; *oderef = NULL; *opay = NULL; *opayd = NULL;
   *ofdesc = NULL; *ofbind = NULL; *offn = NULL;
   if (!is_list(op) || op->as.list.len == 0 || !is_atom(op->as.list.items[0]))
     return bfail(b, op, "invalid Core instruction");
-  const uv_sexpr **it = (const uv_sexpr **)op->as.list.items;
+  const anl_sexpr **it = (const anl_sexpr **)op->as.list.items;
   size_t len = op->as.list.len;
-  const uv_sexpr *head = it[0];
+  const anl_sexpr *head = it[0];
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
     return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind, offn);
   if (atom_eq(head, "const")) {
     if (len < 2) return bfail(b, op, "const requires a type");
-    const uv_sexpr *t = it[1];
+    const anl_sexpr *t = it[1];
     char *ty = lltype(b, t);
     if (!ty) return false;
     char *val;
@@ -1099,7 +1099,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "copy") || atom_eq(head, "move")) {
     if (len != 2) return bfail(b, op, "copy/move takes one place");
     *ot = *ov = NULL;
-    const uv_sexpr *e = it[1];
+    const anl_sexpr *e = it[1];
     return resolve_operand(f, e, ot, ov, oct);
   }
   if (atom_eq(head, "store")) {
@@ -1116,7 +1116,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
         }
       }
     }
-    const uv_sexpr *cty = NULL;
+    const anl_sexpr *cty = NULL;
     char *ptr = NULL;
     if (!place_ptr(f, it[1], &cty, &ptr)) return false;
     char *vty = NULL, *val = NULL;
@@ -1135,7 +1135,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     size_t id = f->cc_label++;
     em(f, "  br i1 %s, label %%bb_check_ok_%zu, label %%bb_check_fail_%zu", v, id, id);
     em(f, "bb_check_fail_%zu:", id);
-    em(f, "  call void @uv_str_cleanup()");
+    em(f, "  call void @anl_str_cleanup()");
     em(f, "  call void @abort()");
     em(f, "  unreachable");
     em(f, "bb_check_ok_%zu:", id);
@@ -1156,48 +1156,48 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (len != 2) return bfail(b, op, "region.close takes token");
     char *t=NULL,*v=NULL;
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @uv_region_free_slot(ptr %s)", v);
+    em(f, "  call void @anl_region_free_slot(ptr %s)", v);
     return true;
   }
   if (atom_eq(head, "region.alloc")) {
     if (len != 3 || !is_atom(it[1])) return bfail(b, op, "region.alloc takes region and value");
     char *slot = NULL;
     for (size_t k = 0; k < f->region_count; ++k) {
-      const uv_sexpr *rn = f->region_names[k];
+      const anl_sexpr *rn = f->region_names[k];
       if (rn && is_atom(rn) && rn->as.atom.len == it[1]->as.atom.len &&
           memcmp(rn->as.atom.data, it[1]->as.atom.data, rn->as.atom.len) == 0) {
         slot = f->region_slots[k]; break;
       }
     }
     if (!slot) return bfail(b, op, "unknown dynamic region");
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[2], &t, &v, &cty)) return false;
     size_t sz=1, al=1;
     if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
     char *cell = new_val(f);
-    em(f, "  %s = call ptr @uv_region_push(ptr %s, i64 %zu)", cell, slot, sz);
+    em(f, "  %s = call ptr @anl_region_push(ptr %s, i64 %zu)", cell, slot, sz);
     em(f, "  store %s %s, ptr %s", t, v, cell);
     *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
   }
   if (atom_eq(head, "own.new") || atom_eq(head, "shared.new")) {
     if (len != 2) return bfail(b, op, "own/shared new takes one value");
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
     size_t sz=1, al=1;
     if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
     char *cell = new_val(f);
     if (atom_eq(head, "own.new"))
-      em(f, "  %s = call ptr @uv_cell_alloc(i64 %zu)", cell, sz);
+      em(f, "  %s = call ptr @anl_cell_alloc(i64 %zu)", cell, sz);
     else
-      em(f, "  %s = call ptr @uv_shared_alloc(i64 %zu)", cell, sz);
+      em(f, "  %s = call ptr @anl_shared_alloc(i64 %zu)", cell, sz);
     em(f, "  store %s %s, ptr %s", t, v, cell);
     *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
   }
   if (atom_eq(head, "own.take")) {
     if (len != 2) return bfail(b, op, "own.take takes handle");
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
-    const uv_sexpr *inner = cty;
+    const anl_sexpr *inner = cty;
     if (cty && is_list(cty) && cty->as.list.len >= 2 &&
         (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
       inner = cty->as.list.items[1];
@@ -1205,35 +1205,35 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ity) return false;
     char *val = new_val(f);
     em(f, "  %s = load %s, ptr %s", val, ity, v);
-    em(f, "  call void @uv_cell_free(ptr %s)", v);
+    em(f, "  call void @anl_cell_free(ptr %s)", v);
     *ot = ity; *ov = val; *oct = inner; return true;
   }
   if (atom_eq(head, "own.drop")) {
     if (len != 2) return bfail(b, op, "own.drop takes handle");
     char *t=NULL,*v=NULL;
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @uv_cell_free(ptr %s)", v);
+    em(f, "  call void @anl_cell_free(ptr %s)", v);
     return true;
   }
   if (atom_eq(head, "shared.clone")) {
     if (len != 2) return bfail(b, op, "shared.clone takes handle");
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
-    em(f, "  call void @uv_shared_retain(ptr %s)", v);
+    em(f, "  call void @anl_shared_retain(ptr %s)", v);
     *ot = "ptr"; *ov = v; *oct = cty; *oderef = cty; return true;
   }
   if (atom_eq(head, "shared.drop")) {
     if (len != 2) return bfail(b, op, "shared.drop takes handle");
     char *t=NULL,*v=NULL;
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @uv_shared_release(ptr %s)", v);
+    em(f, "  call void @anl_shared_release(ptr %s)", v);
     return true;
   }
   if (atom_eq(head, "shared.borrow")) {
     if (len != 4) return bfail(b, op, "invalid shared.borrow");
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
-    const uv_sexpr *inner = cty;
+    const anl_sexpr *inner = cty;
     if (cty && is_list(cty) && cty->as.list.len >= 2 &&
         (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
       inner = cty->as.list.items[1];
@@ -1242,16 +1242,16 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "reborrow.shared") || atom_eq(head, "reborrow.mut")) {
     if (len != 4) return bfail(b, op, "invalid reborrow");
     size_t ri = 0;
-    char *t=NULL,*v=NULL; const uv_sexpr *cty=NULL;
+    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
     if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
-    const uv_sexpr *inner = NULL;
+    const anl_sexpr *inner = NULL;
     if (temp_index(it[3], &ri)) inner = f->temp_deref[ri];
     if (!inner) inner = cty;
     *ot = "ptr"; *ov = v; *oderef = inner; return true;
   }
   if (atom_eq(head, "borrow.shared") || atom_eq(head, "borrow.mut")) {
     if (len != 4) return bfail(b, op, "invalid borrow");
-    const uv_sexpr *cty = NULL;
+    const anl_sexpr *cty = NULL;
     char *ptr = NULL;
     if (!place_ptr(f, it[3], &cty, &ptr)) return false;
     *ot = "ptr";
@@ -1261,7 +1261,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "arith")) {
     if (len != 6) return bfail(b, op, "invalid arith");
-    const uv_sexpr *mode = it[1], *aop = it[2], *t = it[3];
+    const anl_sexpr *mode = it[1], *aop = it[2], *t = it[3];
     char *ty = lltype(b, t);
     if (!ty) return false;
     char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
@@ -1319,7 +1319,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "shift")) {
     if (len != 6) return bfail(b, op, "invalid shift");
-    const uv_sexpr *mode = it[1], *sop = it[2], *t = it[3];
+    const anl_sexpr *mode = it[1], *sop = it[2], *t = it[3];
     char *ty = lltype(b, t); if (!ty) return false;
     char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
     if (!resolve_operand(f, it[4], &aty, &av, NULL) || !resolve_operand(f, it[5], &bty, &bv, NULL))
@@ -1340,7 +1340,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "bit")) {
     if (len != 5) return bfail(b, op, "invalid bit");
     const char *llop = atom_eq(it[1], "and") ? "and" : atom_eq(it[1], "or") ? "or" : "xor";
-    const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+    const anl_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
     char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
     if (!resolve_operand(f, it[3], &aty, &av, NULL) || !resolve_operand(f, it[4], &bty, &bv, NULL))
       return false;
@@ -1350,7 +1350,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "unary")) {
     if (len >= 2 && atom_eq(it[1], "bitnot") && len == 4) {
-      const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+      const anl_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
       char *aty = NULL, *av = NULL;
       if (!resolve_operand(f, it[3], &aty, &av, NULL)) return false;
       char *v = new_val(f);
@@ -1358,7 +1358,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       *ot = ty; *ov = v; *oct = t; return true;
     }
     if (len >= 2 && atom_eq(it[1], "fneg") && len == 4) {
-      const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+      const anl_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
       char *aty = NULL, *av = NULL;
       if (!resolve_operand(f, it[3], &aty, &av, NULL)) return false;
       char *v = new_val(f);
@@ -1366,7 +1366,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       *ot = ty; *ov = v; *oct = t; return true;
     }
     if (len == 5 && atom_eq(it[1], "neg")) {
-      const uv_sexpr *mode = it[2], *t = it[3];
+      const anl_sexpr *mode = it[2], *t = it[3];
       char *ty = lltype(b, t); if (!ty) return false;
       char *aty = NULL, *av = NULL;
       if (!resolve_operand(f, it[4], &aty, &av, NULL)) return false;
@@ -1400,7 +1400,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "float")) {
     if (len != 5) return bfail(b, op, "invalid float op");
-    const uv_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
+    const anl_sexpr *t = it[2]; char *ty = lltype(b, t); if (!ty) return false;
     const char *llop = atom_eq(it[1], "add") ? "fadd" : atom_eq(it[1], "sub") ? "fsub" :
                        atom_eq(it[1], "mul") ? "fmul" : "fdiv";
     char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
@@ -1412,7 +1412,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "cmp")) {
     if (len != 5) return bfail(b, op, "invalid cmp");
-    const uv_sexpr *opn = it[1], *t = it[2];
+    const anl_sexpr *opn = it[1], *t = it[2];
     char *ty = lltype(b, t); if (!ty) return false;
     char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
     if (!resolve_operand(f, it[3], &aty, &av, NULL) || !resolve_operand(f, it[4], &bty, &bv, NULL))
@@ -1439,7 +1439,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "select")) {
     if (len != 5) return bfail(b, op, "invalid select");
-    const uv_sexpr *t = it[1]; char *ty = lltype(b, t); if (!ty) return false;
+    const anl_sexpr *t = it[1]; char *ty = lltype(b, t); if (!ty) return false;
     char *cty = NULL, *cv = NULL, *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
     if (!resolve_operand(f, it[2], &cty, &cv, NULL) || !resolve_operand(f, it[3], &aty, &av, NULL) ||
         !resolve_operand(f, it[4], &bty, &bv, NULL)) return false;
@@ -1449,7 +1449,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "cast")) {
     if (len != 5) return bfail(b, op, "invalid cast");
-    const uv_sexpr *mode = it[1], *from = it[2], *to = it[3];
+    const anl_sexpr *mode = it[1], *from = it[2], *to = it[3];
     char *fty = lltype(b, from), *tty = lltype(b, to);
     if (!fty || !tty) return false;
     char *aty = NULL, *av = NULL;
@@ -1480,15 +1480,15 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "make.struct")) {
     if (len < 2 || !is_atom(it[1])) return bfail(b, op, "invalid make.struct");
-    const uv_sexpr *decl = find_struct_decl(b, it[1]);
+    const anl_sexpr *decl = find_struct_decl(b, it[1]);
     if (!decl) return bfail(b, it[1], "unknown struct type");
     char *ty = lltype(b, it[1]); if (!ty) return false;
     char *prev = "undef";
     for (size_t i = 2; i < len; ++i) {
-      const uv_sexpr *fld = it[i];
+      const anl_sexpr *fld = it[i];
       if (!form_is(fld, "field") || fld->as.list.len != 3)
         return bfail(b, fld, "invalid struct field init");
-      size_t idx = 0; const uv_sexpr *fty = NULL;
+      size_t idx = 0; const anl_sexpr *fty = NULL;
       if (!struct_field(b, decl, fld->as.list.items[1], &idx, &fty)) return false;
       char *fll = lltype(b, fty); if (!fll) return false;
       char *vty = NULL, *val = NULL;
@@ -1501,7 +1501,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "make.array")) {
     if (len < 2) return bfail(b, op, "invalid make.array");
-    const uv_sexpr *aty = it[1];
+    const anl_sexpr *aty = it[1];
     char *ty = lltype(b, aty); if (!ty) return false;
     if (!is_list(aty) || aty->as.list.len != 3) return bfail(b, aty, "invalid array type");
     char *ety = lltype(b, aty->as.list.items[1]); if (!ety) return false;
@@ -1517,28 +1517,28 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "call")) {
     if (len < 2 || !is_atom(it[1])) return bfail(b, op, "invalid call");
-    const uv_sexpr *decl = find_fn_decl(b, it[1], NULL);
+    const anl_sexpr *decl = find_fn_decl(b, it[1], NULL);
     if (!decl) return bfail(b, it[1], "unknown function in call");
-    const uv_sexpr *retp = fn_part(decl, "ret");
-    const uv_sexpr *pp = fn_part(decl, "params");
+    const anl_sexpr *retp = fn_part(decl, "ret");
+    const anl_sexpr *pp = fn_part(decl, "params");
     if (!retp || retp->as.list.len != 2 || !pp) return bfail(b, op, "invalid callee");
     char *rty = lltype(b, retp->as.list.items[1]); if (!rty) return false;
-    uv_buf args; uv_buf_init(&args);
+    anl_buf args; anl_buf_init(&args);
     for (size_t i = 2; i < len; ++i) {
-      const uv_sexpr *p = pp->as.list.items[i - 1u];
+      const anl_sexpr *p = pp->as.list.items[i - 1u];
       if (!is_list(p) || p->as.list.len != 2) return bfail(b, op, "bad call arg");
       char *pty = lltype(b, p->as.list.items[1]); if (!pty) return false;
       char *aty = NULL, *av = NULL;
       if (!resolve_operand(f, it[i], &aty, &av, NULL)) return false;
       if (!b_append(b, &args, "%s%s %s", i == 2 ? "" : ", ", pty, av)) {
-        uv_buf_free(&args); return false;
+        anl_buf_free(&args); return false;
       }
     }
     char *v = new_val(f);
     em(f, "  %s = call %s @%.*s(%.*s)", v, rty,
        (int)it[1]->as.atom.len, it[1]->as.atom.data,
        (int)args.len, args.data ? (char *)args.data : "");
-    uv_buf_free(&args);
+    anl_buf_free(&args);
     *ot = rty; *ov = v; *oct = retp->as.list.items[1]; return true;
   }
   if (atom_eq(head, "result.is-ok")) {
@@ -1578,7 +1578,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "slice.from.shared") || atom_eq(head, "slice.from.mut")) {
     if (len != 6) return bfail(b, op, "invalid slice.from");
-    const uv_sexpr *cty = NULL; char *base = NULL;
+    const anl_sexpr *cty = NULL; char *base = NULL;
     if (!place_ptr(f, it[3], &cty, &base)) return false;
     if (!is_list(cty) || cty->as.list.len != 3 || !atom_eq(cty->as.list.items[0], "array"))
       return bfail(b, op, "slice.from requires an array place");
@@ -1597,7 +1597,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     bool checked = atom_eq(head, "index.checked.shared") || atom_eq(head, "index.checked.mut");
     if (len != 5) return bfail(b, op, "invalid index instruction");
     /* Resolve place to a base pointer and element/len info. */
-    const uv_sexpr *cty = NULL; char *base_ptr = NULL;
+    const anl_sexpr *cty = NULL; char *base_ptr = NULL;
     bool is_slice = is_atom(it[3]) && find_local(f, it[3]) &&
                     is_list(find_local(f, it[3])->type) &&
                     find_local(f, it[3])->type->as.list.len == 3 &&
@@ -1605,7 +1605,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
                      atom_eq(find_local(f, it[3])->type->as.list.items[0], "slice-mut"));
     char *data = NULL;
     char *len_val = NULL;
-    const uv_sexpr *elem = NULL;
+    const anl_sexpr *elem = NULL;
     if (is_slice) {
       blocal *loc = find_local(f, it[3]);
       elem = loc->type->as.list.items[2];
@@ -1650,9 +1650,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "make.enum")) {
     if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
       return bfail(b, op, "invalid make.enum");
-    const uv_sexpr *ed = find_enum_decl_ll(b, it[1]);
+    const anl_sexpr *ed = find_enum_decl_ll(b, it[1]);
     if (!ed) return bfail(b, it[1], "unknown enum type");
-    size_t vidx = 0; const uv_sexpr *vform = NULL;
+    size_t vidx = 0; const anl_sexpr *vform = NULL;
     if (!find_enum_variant_ll(ed, it[2], &vidx, &vform))
       return bfail(b, it[2], "unknown enum variant");
     char *ety = lltype(b, it[1]); if (!ety) return false;
@@ -1663,10 +1663,10 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  store %s zeroinitializer, ptr %s", ety, slot);
     em(f, "  store i32 %zu, ptr %s", vidx, slot);
     for (size_t i = 3; i < len; ++i) {
-      const uv_sexpr *fld = it[i];
+      const anl_sexpr *fld = it[i];
       if (!form_is(fld, "field") || fld->as.list.len != 3 || !is_atom(fld->as.list.items[1]))
         return bfail(b, fld, "invalid enum field init");
-      size_t foff = 0; const uv_sexpr *fty = NULL;
+      size_t foff = 0; const anl_sexpr *fty = NULL;
       if (!variant_field_layout(b, vform, fld->as.list.items[1], &foff, &fty)) return false;
       char *fll = lltype(b, fty); if (!fll) return false;
       char *vty = NULL, *val = NULL;
@@ -1689,7 +1689,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     *ot = "i32"; *ov = v; return true;
   }
   if (atom_eq(head, "string")) {
-    if (len != 2 || it[1]->kind != UV_SEXPR_STRING)
+    if (len != 2 || it[1]->kind != ANL_SEXPR_STRING)
       return bfail(b, op, "string instruction requires a literal");
     char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
     if (!cn) return false;
@@ -1741,7 +1741,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pb, vb);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", lb, vb);
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_concat(ptr %s, i64 %s, ptr %s, i64 %s)",
+    em(f, "  %s = call { ptr, i64 } @anl_str_concat(ptr %s, i64 %s, ptr %s, i64 %s)",
        r, pa, la, pb, lb);
     b->need_str_concat = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
@@ -1813,7 +1813,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     const bool is_set = atom_eq(head, "slice.set_u32");
     size_t arity = is_sum ? 2u : ((is_fill || is_set || atom_eq(head, "slice.copy_u32")) ? 4u : 3u);
     if (len != arity) return bfail(b, op, "invalid slice op arity");
-    char *t1 = NULL, *v1 = NULL; const uv_sexpr *c1 = NULL;
+    char *t1 = NULL, *v1 = NULL; const anl_sexpr *c1 = NULL;
     if (!resolve_operand(f, it[1], &t1, &v1, &c1)) return false;
     char *data = new_val(f), *cnt = new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
@@ -1821,21 +1821,21 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     b->need_slice_ops = true;
     if (is_sum) {
       char *r = new_val(f);
-      em(f, "  %s = call i64 @uv_slice_sum_u32(ptr %s, i64 %s)", r, data, cnt);
+      em(f, "  %s = call i64 @anl_slice_sum_u32(ptr %s, i64 %s)", r, data, cnt);
       *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
     }
     if (is_count) {
-      char *t2 = NULL, *v2 = NULL; const uv_sexpr *c2 = NULL;
+      char *t2 = NULL, *v2 = NULL; const anl_sexpr *c2 = NULL;
       if (!resolve_operand(f, it[2], &t2, &v2, &c2)) return false;
       char *r = new_val(f);
-      em(f, "  %s = call i64 @uv_slice_count_u32(ptr %s, i64 %s, i32 %s)", r, data, cnt, v2);
+      em(f, "  %s = call i64 @anl_slice_count_u32(ptr %s, i64 %s, i32 %s)", r, data, cnt, v2);
       *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
     }
     if (is_max || is_min) {
-      char *t2 = NULL, *v2 = NULL; const uv_sexpr *c2 = NULL;
+      char *t2 = NULL, *v2 = NULL; const anl_sexpr *c2 = NULL;
       if (!resolve_operand(f, it[2], &t2, &v2, &c2)) return false;
       char *r = new_val(f);
-      em(f, "  %s = call i32 @uv_slice_%s_u32(ptr %s, i64 %s, i32 %s)", r,
+      em(f, "  %s = call i32 @anl_slice_%s_u32(ptr %s, i64 %s, i32 %s)", r,
          is_min ? "min" : "max", data, cnt, v2);
       *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
     }
@@ -1843,7 +1843,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       char *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
       if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
           !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
-      em(f, "  call void @uv_slice_fill_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
+      em(f, "  call void @anl_slice_fill_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
          data, cnt, v2, v3);
       return true;
     }
@@ -1852,7 +1852,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
           !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
       char *r = new_val(f);
-      em(f, "  %s = call i1 @uv_slice_set_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
+      em(f, "  %s = call i1 @anl_slice_set_u32(ptr %s, i64 %s, i64 %s, i32 %s)",
          r, data, cnt, v2, v3);
       *ot = "i1"; *ov = r; *oct = btype_atom("bool"); return true;
     }
@@ -1863,7 +1863,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *sd = new_val(f), *sn = new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sn, v2);
-    em(f, "  call void @uv_slice_copy_u32(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+    em(f, "  call void @anl_slice_copy_u32(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
        data, cnt, sd, sn, v3);
     return true;
   }
@@ -1884,11 +1884,11 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       if (!resolve_operand(f, it[2], &t2, &v2, NULL) ||
           !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
       char *r = new_val(f);
-      em(f, "  %s = call i1 @uv_slice_swap_u32(ptr %s, i64 %s, i64 %s, i64 %s)",
+      em(f, "  %s = call i1 @anl_slice_swap_u32(ptr %s, i64 %s, i64 %s, i64 %s)",
          r, data, cnt, v2, v3);
       *ot = "i1"; *ov = r; *oct = btype_atom("bool"); return true;
     }
-    em(f, "  call void @uv_slice_%s_u32(ptr %s, i64 %s)",
+    em(f, "  call void @anl_slice_%s_u32(ptr %s, i64 %s)",
        is_reverse ? "reverse" : "sort", data, cnt);
     return true;
   }
@@ -1901,9 +1901,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *data = new_val(f), *cnt = new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
-    const char *helper = atom_eq(head, "slice.index_of_u32") ? "uv_slice_index_of_u32" :
-                         atom_eq(head, "slice.last_index_of_u32") ? "uv_slice_last_index_of_u32" :
-                         "uv_slice_binary_search_u32";
+    const char *helper = atom_eq(head, "slice.index_of_u32") ? "anl_slice_index_of_u32" :
+                         atom_eq(head, "slice.last_index_of_u32") ? "anl_slice_last_index_of_u32" :
+                         "anl_slice_binary_search_u32";
     char *r = new_val(f);
     em(f, "  %s = call i64 @%s(ptr %s, i64 %s, i32 %s)", r, helper, data, cnt, v2);
     b->need_slice_ops = true;
@@ -1922,7 +1922,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       em(f, "  %s = fpext float %s to double", dv, vf);
     }
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_from_f64(double %s, i32 %s, ptr %s)", r, dv, vp, fmt);
+    em(f, "  %s = call { ptr, i64 } @anl_str_from_f64(double %s, i32 %s, ptr %s)", r, dv, vp, fmt);
     b->need_str_extra = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
   }
@@ -1932,7 +1932,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
     if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_from_u64_hex(i64 %s)", r, v);
+    em(f, "  %s = call { ptr, i64 } @anl_str_from_u64_hex(i64 %s)", r, v);
     b->need_str_extra = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
   }
@@ -1942,7 +1942,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
     if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_from_i64(i64 %s)", r, v);
+    em(f, "  %s = call { ptr, i64 } @anl_str_from_i64(i64 %s)", r, v);
     b->need_str_extra = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
   }
@@ -1952,7 +1952,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
     if (!ensure_plain_decl(b, "R:malloc", "declare ptr @malloc(i64)")) return false;
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_from_u64(i64 %s)", r, v);
+    em(f, "  %s = call { ptr, i64 } @anl_str_from_u64(i64 %s)", r, v);
     b->need_str_extra = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
   }
@@ -1964,7 +1964,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *data = new_val(f), *cnt = new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", data, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cnt, v1);
-    em(f, "  call void @uv_slice_%s_u32(ptr %s, i64 %s, i64 %s)",
+    em(f, "  call void @anl_slice_%s_u32(ptr %s, i64 %s, i64 %s)",
        atom_eq(head, "slice.rotate_left_u32") ? "rotate_left" : "rotate_right",
        data, cnt, v2);
     b->need_slice_ops = true;
@@ -1980,12 +1980,12 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
     char *r = new_val(f);
     if (atom_eq(head, "str.trim_start")) {
-      em(f, "  %s = call { ptr, i64 } @uv_str_trim_start(ptr %s, i64 %s)", r, pd, pl);
+      em(f, "  %s = call { ptr, i64 } @anl_str_trim_start(ptr %s, i64 %s)", r, pd, pl);
     } else if (atom_eq(head, "str.trim_end")) {
-      em(f, "  %s = call { ptr, i64 } @uv_str_trim_end(ptr %s, i64 %s)", r, pd, pl);
+      em(f, "  %s = call { ptr, i64 } @anl_str_trim_end(ptr %s, i64 %s)", r, pd, pl);
     } else {
       int upper = atom_eq(head, "str.to_upper") ? 1 : 0;
-      em(f, "  %s = call { ptr, i64 } @uv_str_case(ptr %s, i64 %s, i32 %d)",
+      em(f, "  %s = call { ptr, i64 } @anl_str_case(ptr %s, i64 %s, i32 %d)",
          r, pd, pl, upper);
     }
     b->need_str_extra = true;
@@ -2002,7 +2002,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", bd, vb);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", bl, vb);
     char *r = new_val(f);
-    em(f, "  %s = call i32 @uv_str_compare(ptr %s, i64 %s, ptr %s, i64 %s)",
+    em(f, "  %s = call i32 @anl_str_compare(ptr %s, i64 %s, ptr %s, i64 %s)",
        r, ad, al, bd, bl);
     b->need_str_extra = true;
     *ot = "i32"; *ov = r; *oct = btype_atom("i32"); return true;
@@ -2022,7 +2022,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", nd, vb);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", nl, vb);
     char *r = new_val(f);
-    em(f, "  %s = call i64 @uv_str_rfind(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+    em(f, "  %s = call i64 @anl_str_rfind(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
        r, sd, sl, nd, nl, vc);
     b->need_str_extra = true;
     *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
@@ -2036,7 +2036,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
     char *r = new_val(f);
-    em(f, "  %s = call i8 @uv_str_byte_at(ptr %s, i64 %s, i64 %s)", r, sd, sl, vi);
+    em(f, "  %s = call i8 @anl_str_byte_at(ptr %s, i64 %s, i64 %s)", r, sd, sl, vi);
     b->need_str_extra = true;
     *ot = "i8"; *ov = r; *oct = btype_atom("u8"); return true;
   }
@@ -2052,7 +2052,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_repeat(ptr %s, i64 %s, i64 %s)",
+    em(f, "  %s = call { ptr, i64 } @anl_str_repeat(ptr %s, i64 %s, i64 %s)",
        r, pd, pl, vn);
     b->need_str_repeat = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
@@ -2065,7 +2065,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, va);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, va);
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_trim(ptr %s, i64 %s)", r, pd, pl);
+    em(f, "  %s = call { ptr, i64 } @anl_str_trim(ptr %s, i64 %s)", r, pd, pl);
     b->need_str_trim = true;
     *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
   }
@@ -2087,7 +2087,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     /* parts slice value contains pointer to string elements; each element is
        { ptr, i64 } laid out consecutively. */
     char *v = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_join(ptr %s, i64 %s, ptr %s, i64 %s)",
+    em(f, "  %s = call { ptr, i64 } @anl_str_join(ptr %s, i64 %s, ptr %s, i64 %s)",
        v, pd, pn, sd, sl);
     b->need_str_join = true;
     *ot = "{ ptr, i64 }"; *ov = v; *oct = btype_atom("string"); return true;
@@ -2112,7 +2112,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", td, vc);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", tl, vc);
     char *v = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_str_replace(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+    em(f, "  %s = call { ptr, i64 } @anl_str_replace(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
        v, pd, pl, fd, fl, td, tl);
     b->need_str_replace = true;
     *ot = "{ ptr, i64 }"; *ov = v; *oct = btype_atom("string"); return true;
@@ -2123,7 +2123,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_vec_new(i64 %s)", r, v);
+    em(f, "  %s = call i64 @anl_vec_new(i64 %s)", r, v);
     b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "vec.push_u32")) {
@@ -2132,7 +2132,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i1 @uv_vec_push(i64 %s, i32 %s)", r, v1, v2);
+    em(f, "  %s = call i1 @anl_vec_push(i64 %s, i32 %s)", r, v1, v2);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.len_u32")) {
@@ -2141,7 +2141,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_vec_len(i64 %s)", r, v1);
+    em(f, "  %s = call i64 @anl_vec_len(i64 %s)", r, v1);
     b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "vec.get_u32")) {
@@ -2150,7 +2150,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i32 @uv_vec_get(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
+    em(f, "  %s = call i32 @anl_vec_get(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
     b->need_vec = true; *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
   }
   if (atom_eq(head, "vec.set_u32")) {
@@ -2159,7 +2159,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i1 @uv_vec_set(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
+    em(f, "  %s = call i1 @anl_vec_set(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.pop_u32")) {
@@ -2168,7 +2168,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i32 @uv_vec_pop(i64 %s)", r, v1);
+    em(f, "  %s = call i32 @anl_vec_pop(i64 %s)", r, v1);
     b->need_vec = true; *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
   }
   if (atom_eq(head, "vec.clear_u32")) {
@@ -2176,7 +2176,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *t1=NULL,*v1=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
-    em(f, "  call void @uv_vec_clear(i64 %s)", v1);
+    em(f, "  call void @anl_vec_clear(i64 %s)", v1);
     b->need_vec = true; return true;
   }
   if (atom_eq(head, "vec.reserve_u32")) {
@@ -2185,7 +2185,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i1 @uv_vec_reserve(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = call i1 @anl_vec_reserve(i64 %s, i64 %s)", r, v1, v2);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.swap_u32")) {
@@ -2194,7 +2194,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i1 @uv_vec_swap(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = call i1 @anl_vec_swap(i64 %s, i64 %s)", r, v1, v2);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.capacity_u32")) {
@@ -2203,7 +2203,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_vec_capacity(i64 %s)", r, v1);
+    em(f, "  %s = call i64 @anl_vec_capacity(i64 %s)", r, v1);
     b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "vec.shrink_u32")) {
@@ -2212,7 +2212,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i1 @uv_vec_shrink(i64 %s)", r, v1);
+    em(f, "  %s = call i1 @anl_vec_shrink(i64 %s)", r, v1);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.to_string_u32")) {
@@ -2221,7 +2221,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_vec_to_string(i64 %s)", r, v1);
+    em(f, "  %s = call { ptr, i64 } @anl_vec_to_string(i64 %s)", r, v1);
     b->need_vec = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "vec.free_u32")) {
@@ -2229,7 +2229,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *t1=NULL,*v1=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     if (!ensure_vec_decls(b)) return false;
-    em(f, "  call void @uv_vec_free(i64 %s)", v1);
+    em(f, "  call void @anl_vec_free(i64 %s)", v1);
     b->need_vec = true; return true;
   }
   if (atom_eq(head, "process.run")) {
@@ -2240,21 +2240,21 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call i64 @uv_process_run(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = call i64 @anl_process_run(ptr %s, i64 %s)", r, p, l);
     b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "process.pid")) {
     if (len != 1) return bfail(b, op, "process.pid takes no operands");
     if (!ensure_process_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_process_pid()", r);
+    em(f, "  %s = call i64 @anl_process_pid()", r);
     b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "process.cwd")) {
     if (len != 1) return bfail(b, op, "process.cwd takes no operands");
     if (!ensure_process_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_process_cwd()", r);
+    em(f, "  %s = call { ptr, i64 } @anl_process_cwd()", r);
     b->need_process = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "bit.popcount_u32") || atom_eq(head, "bit.clz_u32") || atom_eq(head, "bit.ctz_u32") ||
@@ -2263,11 +2263,11 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *t=NULL,*v=NULL;
     if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
     char *r=new_val(f);
-    const char *fn = atom_eq(head, "bit.popcount_u32") ? "uv_bit_popcount32" :
-                     atom_eq(head, "bit.clz_u32") ? "uv_bit_clz32" :
-                     atom_eq(head, "bit.ctz_u32") ? "uv_bit_ctz32" :
-                     atom_eq(head, "bit.popcount_u64") ? "uv_bit_popcount64" :
-                     atom_eq(head, "bit.clz_u64") ? "uv_bit_clz64" : "uv_bit_ctz64";
+    const char *fn = atom_eq(head, "bit.popcount_u32") ? "anl_bit_popcount32" :
+                     atom_eq(head, "bit.clz_u32") ? "anl_bit_clz32" :
+                     atom_eq(head, "bit.ctz_u32") ? "anl_bit_ctz32" :
+                     atom_eq(head, "bit.popcount_u64") ? "anl_bit_popcount64" :
+                     atom_eq(head, "bit.clz_u64") ? "anl_bit_clz64" : "anl_bit_ctz64";
     const bool w64 = atom_eq(head, "bit.popcount_u64") || atom_eq(head, "bit.clz_u64") || atom_eq(head, "bit.ctz_u64");
     em(f, "  %s = call %s @%s(%s %s)", r, w64 ? "i64" : "i32", fn, w64 ? "i64" : "i32", v);
     b->need_bit_ops = true;
@@ -2280,7 +2280,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*r=new_val(f),*r32=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v);
-    em(f, "  %s = call i64 @uv_json_type(ptr %s)", r, hp);
+    em(f, "  %s = call i64 @anl_json_type(ptr %s)", r, hp);
     em(f, "  %s = trunc i64 %s to i32", r32, r);
     b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
   }
@@ -2295,11 +2295,11 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
     if (atom_eq(head, "json.path_type")) {
       char *r32=new_val(f);
-      em(f, "  %s = call i64 @uv_json_path_type(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+      em(f, "  %s = call i64 @anl_json_path_type(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
       em(f, "  %s = trunc i64 %s to i32", r32, r);
       b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
     }
-    em(f, "  %s = call i64 @uv_json_path_len(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+    em(f, "  %s = call i64 @anl_json_path_len(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "coro.new")) {
@@ -2309,7 +2309,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *s64=new_val(f),*hp=new_val(f),*r=new_val(f);
     em(f, "  %s = zext i32 %s to i64", s64, v2);
-    em(f, "  %s = call ptr @uv_coro_new(i64 %s, i64 %s)", hp, v1, s64);
+    em(f, "  %s = call ptr @anl_coro_new(i64 %s, i64 %s)", hp, v1, s64);
     em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2320,7 +2320,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  call void @uv_coro_free(ptr %s)", hp);
+    em(f, "  call void @anl_coro_free(ptr %s)", hp);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "coro.state") || atom_eq(head, "coro.done")) {
@@ -2331,10 +2331,10 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *hp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     if (atom_eq(head, "coro.state")) {
-      em(f, "  %s = call i64 @uv_coro_get_state(ptr %s)", r, hp);
+      em(f, "  %s = call i64 @anl_coro_get_state(ptr %s)", r, hp);
       b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
     }
-    em(f, "  %s = call i64 @uv_coro_get_done(ptr %s)", r, hp);
+    em(f, "  %s = call i64 @anl_coro_get_done(ptr %s)", r, hp);
     char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2345,8 +2345,8 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    if (atom_eq(head, "coro.set_state")) em(f, "  call void @uv_coro_set_state(ptr %s, i64 %s)", hp, v2);
-    else { char *z=new_val(f); em(f, "  %s = zext i1 %s to i64", z, v2); em(f, "  call void @uv_coro_set_done(ptr %s, i64 %s)", hp, z); }
+    if (atom_eq(head, "coro.set_state")) em(f, "  call void @anl_coro_set_state(ptr %s, i64 %s)", hp, v2);
+    else { char *z=new_val(f); em(f, "  %s = zext i1 %s to i64", z, v2); em(f, "  call void @anl_coro_set_done(ptr %s, i64 %s)", hp, z); }
     b->need_json = true; return true;
   }
   if (atom_eq(head, "coro.slot_get") || atom_eq(head, "coro.slot_set")) {
@@ -2360,11 +2360,11 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = zext i32 %s to i64", i64v, v2);
     if (setop) {
-      em(f, "  %s = call i64 @uv_coro_slot_set(ptr %s, i64 %s, i64 %s)", r, hp, i64v, v3);
+      em(f, "  %s = call i64 @anl_coro_slot_set(ptr %s, i64 %s, i64 %s)", r, hp, i64v, v3);
       char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
       b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
     }
-    em(f, "  %s = call i64 @uv_coro_slot_get(ptr %s, i64 %s)", r, hp, i64v);
+    em(f, "  %s = call i64 @anl_coro_slot_get(ptr %s, i64 %s)", r, hp, i64v);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "async.timer_new")) {
@@ -2373,7 +2373,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
     if (!ensure_json_decls(b)) return false;
     char *rh=new_val(f),*r=new_val(f);
-    em(f, "  %s = call ptr @uv_timer_new(i64 %s, i64 %s)", rh, v1, v2);
+    em(f, "  %s = call ptr @anl_timer_new(i64 %s, i64 %s)", rh, v1, v2);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2384,7 +2384,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  %s = call i64 @uv_timer_read(ptr %s)", r, hp);
+    em(f, "  %s = call i64 @anl_timer_read(ptr %s)", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "async.timer_close")) {
@@ -2394,14 +2394,14 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  call void @uv_timer_close(ptr %s)", hp);
+    em(f, "  call void @anl_timer_close(ptr %s)", hp);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "async.new")) {
     if (len != 1) return bfail(b, op, "async.new takes no args");
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*r=new_val(f);
-    em(f, "  %s = call ptr @uv_async_new()", hp);
+    em(f, "  %s = call ptr @anl_async_new()", hp);
     em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2414,7 +2414,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v2);
     em(f, "  %s = zext i32 %s to i64", e64, v3);
-    em(f, "  %s = call i64 @uv_async_add(ptr %s, ptr %s, i64 %s)", r, lp, hp, e64);
+    em(f, "  %s = call i64 @anl_async_add(ptr %s, ptr %s, i64 %s)", r, lp, hp, e64);
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2426,7 +2426,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *lp=new_val(f),*hp=new_val(f),*r=new_val(f),*c=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v2);
-    em(f, "  %s = call i64 @uv_async_remove(ptr %s, ptr %s)", r, lp, hp);
+    em(f, "  %s = call i64 @anl_async_remove(ptr %s, ptr %s)", r, lp, hp);
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2437,8 +2437,8 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *lp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
-    if (atom_eq(head, "async.wait")) em(f, "  %s = call i64 @uv_async_wait(ptr %s, i64 %s)", r, lp, v2);
-    else em(f, "  %s = call i64 @uv_async_ready_%s(ptr %s, i64 %s)", r, atom_eq(head, "async.ready_handle") ? "handle" : "events", lp, v2);
+    if (atom_eq(head, "async.wait")) em(f, "  %s = call i64 @anl_async_wait(ptr %s, i64 %s)", r, lp, v2);
+    else em(f, "  %s = call i64 @anl_async_ready_%s(ptr %s, i64 %s)", r, atom_eq(head, "async.ready_handle") ? "handle" : "events", lp, v2);
     if (atom_eq(head, "async.ready_events")) {
       char *r32=new_val(f); em(f, "  %s = trunc i64 %s to i32", r32, r);
       b->need_json = true; *ot="i32"; *ov=r32; *oct=btype_atom("u32"); return true;
@@ -2452,7 +2452,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *lp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
-    em(f, "  call void @uv_async_close(ptr %s)", lp);
+    em(f, "  call void @anl_async_close(ptr %s)", lp);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "file.walk_or")) {
@@ -2468,7 +2468,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = zext i32 %s to i64", e64, v3);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
-    em(f, "  %s = call { ptr, i64 } @uv_file_walk_string(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, d64, e64, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_file_walk_string(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, d64, e64, fp, fl);
     b->need_json = true; b->need_fs = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2480,7 +2480,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
-    const char *fn = atom_eq(head, "file.kind") ? "uv_fs_kind" : atom_eq(head, "file.mtime") ? "uv_fs_mtime" : "uv_fs_mode";
+    const char *fn = atom_eq(head, "file.kind") ? "anl_fs_kind" : atom_eq(head, "file.mtime") ? "anl_fs_mtime" : "anl_fs_mode";
     em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2495,7 +2495,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
     em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s)", r,
-       atom_eq(head, "file.list_dir_or") ? "uv_file_list_dir_string" : "uv_file_realpath_string", pp, pl, fp, fl);
+       atom_eq(head, "file.list_dir_or") ? "anl_file_list_dir_string" : "anl_file_realpath_string", pp, pl, fp, fl);
     b->need_json = true; b->need_fs = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2508,7 +2508,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
     em(f, "  %s = zext i32 %s to i64", p64, v2);
-    em(f, "  %s = call ptr @uv_net_udp_bind(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
+    em(f, "  %s = call ptr @anl_net_udp_bind(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2521,7 +2521,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
-    em(f, "  %s = call i64 @uv_net_udp_send_last(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
+    em(f, "  %s = call i64 @anl_net_udp_send_last(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "net.udp_recvfrom_or")) {
@@ -2534,7 +2534,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
-    em(f, "  %s = call { ptr, i64 } @uv_net_udp_recvfrom_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_net_udp_recvfrom_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2547,7 +2547,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
     em(f, "  %s = zext i32 %s to i64", p64, v2);
-    em(f, "  %s = call ptr @uv_net_udp_connect(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
+    em(f, "  %s = call ptr @anl_net_udp_connect(ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2561,7 +2561,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
-    em(f, "  %s = call { ptr, i64 } @uv_net_resolve_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, hl, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_net_resolve_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, hl, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2581,7 +2581,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v5);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v5);
-    em(f, "  %s = call ptr @uv_tls_listen(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", rh, hp, hl, p64, b64, cp, cl, kp, kl);
+    em(f, "  %s = call ptr @anl_tls_listen(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", rh, hp, hl, p64, b64, cp, cl, kp, kl);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2592,7 +2592,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
     char *hp=new_val(f),*rh=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  %s = call ptr @uv_tls_accept(ptr %s, i64 %s)", rh, hp, v2);
+    em(f, "  %s = call ptr @anl_tls_accept(ptr %s, i64 %s)", rh, hp, v2);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2604,7 +2604,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *fp=new_val(f),*fl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
-    em(f, "  %s = call { ptr, i64 } @uv_time_iso8601_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_time_iso8601_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2622,7 +2622,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v4);
     em(f, "  %s = zext i1 %s to i64", v64, v5);
-    em(f, "  %s = call ptr @uv_tls_connect(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64, v3, cp, cl, v64);
+    em(f, "  %s = call ptr @anl_tls_connect(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s)", rh, hp, hl, p64, v3, cp, cl, v64);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2635,7 +2635,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
-    em(f, "  %s = call i64 @uv_tls_send(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
+    em(f, "  %s = call i64 @anl_tls_send(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "tls.recv_or")) {
@@ -2648,7 +2648,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
-    em(f, "  %s = call { ptr, i64 } @uv_tls_recv_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_tls_recv_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2659,7 +2659,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
     char *hp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  call void @uv_tls_close(ptr %s)", hp);
+    em(f, "  call void @anl_tls_close(ptr %s)", hp);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "math.sin") || atom_eq(head, "math.cos") || atom_eq(head, "math.tan") ||
@@ -2702,7 +2702,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = zext i32 %s to i64", p64, v2);
     if (listen) em(f, "  %s = zext i32 %s to i64", a64, v3);
     else em(f, "  %s = add i64 %s, 0", a64, v3);
-    em(f, "  %s = call ptr @%s(ptr %s, i64 %s, i64 %s, i64 %s)", rh, listen ? "uv_net_tcp_listen" : "uv_net_tcp_connect", hp, hl, p64, a64);
+    em(f, "  %s = call ptr @%s(ptr %s, i64 %s, i64 %s, i64 %s)", rh, listen ? "anl_net_tcp_listen" : "anl_net_tcp_connect", hp, hl, p64, a64);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2713,7 +2713,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*rh=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  %s = call ptr @uv_net_tcp_accept(ptr %s, i64 %s)", rh, hp, v2);
+    em(f, "  %s = call ptr @anl_net_tcp_accept(ptr %s, i64 %s)", rh, hp, v2);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2724,7 +2724,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  %s = call i64 @uv_net_local_port(ptr %s)", r, hp);
+    em(f, "  %s = call i64 @anl_net_local_port(ptr %s)", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "net.send")) {
@@ -2736,7 +2736,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
-    em(f, "  %s = call i64 @uv_net_send(ptr %s, ptr %s, i64 %s, i64 %s)", r, hp, dp, dl, v3);
+    em(f, "  %s = call i64 @anl_net_send(ptr %s, ptr %s, i64 %s, i64 %s)", r, hp, dp, dl, v3);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "net.recv_or")) {
@@ -2749,7 +2749,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
-    em(f, "  %s = call { ptr, i64 } @uv_net_recv_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_net_recv_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2760,7 +2760,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f),*r=new_val(f),*c=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  %s = call i64 @uv_net_wait(ptr %s, i64 %s, i64 %s)", r, hp, v2, atom_eq(head, "net.wait_write") ? "1" : "0");
+    em(f, "  %s = call i64 @anl_net_wait(ptr %s, i64 %s, i64 %s)", r, hp, v2, atom_eq(head, "net.wait_write") ? "1" : "0");
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2771,7 +2771,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *hp=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
-    em(f, "  call void @uv_net_close(ptr %s)", hp);
+    em(f, "  call void @anl_net_close(ptr %s)", hp);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "backend.name")) {
@@ -2782,7 +2782,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v);
-    em(f, "  %s = call { ptr, i64 } @uv_backend_name_string(ptr %s, i64 %s)", r, pp, pl);
+    em(f, "  %s = call { ptr, i64 } @anl_backend_name_string(ptr %s, i64 %s)", r, pp, pl);
     b->need_json = true; b->need_backend = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2796,7 +2796,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", np, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", nl, v2);
-    em(f, "  %s = call i64 @uv_backend_is(ptr %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, np, nl);
+    em(f, "  %s = call i64 @anl_backend_is(ptr %s, i64 %s, ptr %s, i64 %s)", r, pp, pl, np, nl);
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2817,7 +2817,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fbl, fb);
     em(f, "  %s = zext i32 %s to i64", it64, iv);
     em(f, "  %s = zext i32 %s to i64", o64, olen);
-    em(f, "  %s = call { ptr, i64 } @uv_crypto_pbkdf2_string(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+    em(f, "  %s = call { ptr, i64 } @anl_crypto_pbkdf2_string(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
        r, pwp, pwl, stp, stl, it64, o64, fbp, fbl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
@@ -2834,7 +2834,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ll[i], vv);
     }
     char *r=new_val(f);
-    const char *fn = atom_eq(head, "crypto.aes_gcm_encrypt_or") ? "uv_crypto_aes_gcm_encrypt_string" : "uv_crypto_aes_gcm_decrypt_string";
+    const char *fn = atom_eq(head, "crypto.aes_gcm_encrypt_or") ? "anl_crypto_aes_gcm_encrypt_string" : "anl_crypto_aes_gcm_decrypt_string";
     em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
        r, fn, pp[0], ll[0], pp[1], ll[1], pp[2], ll[2], pp[3], ll[3], pp[4], ll[4]);
     b->need_json = true; b->need_crypto = true;
@@ -2851,7 +2851,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
     em(f, "  %s = call { ptr, i64 } @%s(ptr %s, i64 %s, ptr %s, i64 %s)", r,
-       atom_eq(head, "crypto.sha512_hex_or") ? "uv_crypto_sha512_string" : "uv_crypto_sha384_string", dp, dl, fp, fl);
+       atom_eq(head, "crypto.sha512_hex_or") ? "anl_crypto_sha512_string" : "anl_crypto_sha384_string", dp, dl, fp, fl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2868,7 +2868,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
-    em(f, "  %s = call { ptr, i64 } @uv_crypto_hmac512_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_crypto_hmac512_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2882,7 +2882,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
-    em(f, "  %s = call { ptr, i64 } @uv_crypto_sha256_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, dp, dl, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_crypto_sha256_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, dp, dl, fp, fl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2899,7 +2899,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
-    em(f, "  %s = call { ptr, i64 } @uv_crypto_hmac_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_crypto_hmac_string(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r, kp, kl, mp, ml, fp, fl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2911,7 +2911,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *fp=new_val(f),*fl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
-    em(f, "  %s = call { ptr, i64 } @uv_crypto_random_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_crypto_random_string(i64 %s, ptr %s, i64 %s)", r, v1, fp, fl);
     b->need_json = true; b->need_crypto = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -2923,7 +2923,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*h=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call ptr @uv_regex_compile(ptr %s, i64 %s)", h, p, l);
+    em(f, "  %s = call ptr @anl_regex_compile(ptr %s, i64 %s)", h, p, l);
     em(f, "  %s = ptrtoint ptr %s to i64", r, h);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -2936,7 +2936,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
-    em(f, "  %s = call i64 @uv_regex_match(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
+    em(f, "  %s = call i64 @anl_regex_match(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
@@ -2947,7 +2947,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *p=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", p, v);
-    em(f, "  call void @uv_regex_free(ptr %s)", p);
+    em(f, "  call void @anl_regex_free(ptr %s)", p);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "zlib.compress_or") || atom_eq(head, "zlib.decompress_or")) {
@@ -2962,9 +2962,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
     if (atom_eq(head, "zlib.compress_or")) {
-      em(f, "  %s = call { ptr, i64 } @uv_zlib_compress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+      em(f, "  %s = call { ptr, i64 } @anl_zlib_compress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
     } else {
-      em(f, "  %s = call { ptr, i64 } @uv_zlib_decompress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
+      em(f, "  %s = call { ptr, i64 } @anl_zlib_decompress_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", hres, dp, dl, v2, fp, fl);
     }
     b->need_json = true; b->need_zlib = true;
     *ot="{ ptr, i64 }"; *ov=hres; *oct=btype_atom("string"); return true;
@@ -2977,7 +2977,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call i64 @uv_json_is_valid(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = call i64 @anl_json_is_valid(ptr %s, i64 %s)", r, p, l);
     char *b1=new_val(f);
     em(f, "  %s = icmp ne i64 %s, 0", b1, r);
     b->need_json = true; *ot="i1"; *ov=b1; *oct=btype_atom("bool"); return true;
@@ -2990,7 +2990,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*h=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call ptr @uv_json_parse(ptr %s, i64 %s)", h, p, l);
+    em(f, "  %s = call ptr @anl_json_parse(ptr %s, i64 %s)", h, p, l);
     em(f, "  %s = ptrtoint ptr %s to i64", r, h);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
@@ -3001,7 +3001,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!ensure_json_decls(b)) return false;
     char *p=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", p, v);
-    em(f, "  call void @uv_json_free(ptr %s)", p);
+    em(f, "  call void @anl_json_free(ptr %s)", p);
     b->need_json = true; return true;
   }
   if (atom_eq(head, "json.path_u64") || atom_eq(head, "json.path_i64") ||
@@ -3022,15 +3022,15 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
         fbarg = new_val(f);
         em(f, "  %s = zext i1 %s to i64", fbarg, v3);
       }
-      em(f, "  %s = call i64 @uv_json_path_%s(ptr %s, ptr %s, i64 %s, i64 %s)", r,
+      em(f, "  %s = call i64 @anl_json_path_%s(ptr %s, ptr %s, i64 %s, i64 %s)", r,
          atom_eq(head, "json.path_u64") ? "u64" : atom_eq(head, "json.path_i64") ? "i64" : "bool", hp, pp, pl, fbarg);
     } else if (atom_eq(head, "json.path_f64")) {
-      em(f, "  %s = call double @uv_json_path_f64(ptr %s, ptr %s, i64 %s, double %s)", r, hp, pp, pl, v3);
+      em(f, "  %s = call double @anl_json_path_f64(ptr %s, ptr %s, i64 %s, double %s)", r, hp, pp, pl, v3);
     } else {
       char *fp=new_val(f),*fl=new_val(f),*hres=new_val(f);
       em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
       em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
-      em(f, "  %s = call { ptr, i64 } @uv_json_path_string(ptr %s, ptr %s, i64 %s, ptr %s, i64 %s)", hres, hp, pp, pl, fp, fl);
+      em(f, "  %s = call { ptr, i64 } @anl_json_path_string(ptr %s, ptr %s, i64 %s, ptr %s, i64 %s)", hres, hp, pp, pl, fp, fl);
       b->need_json = true; *ot="{ ptr, i64 }"; *ov=hres; *oct=btype_atom("string"); return true;
     }
     b->need_json = true;
@@ -3044,14 +3044,14 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (len != 1) return bfail(b, op, "time.unix_s takes no operands");
     if (!ensure_time_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_time_unix_s()", r);
+    em(f, "  %s = call i64 @anl_time_unix_s()", r);
     b->need_time = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "time.monotonic_ns")) {
     if (len != 1) return bfail(b, op, "time.monotonic_ns takes no operands");
     if (!ensure_time_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_time_monotonic_ns()", r);
+    em(f, "  %s = call i64 @anl_time_monotonic_ns()", r);
     b->need_time = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "time.sleep_ms")) {
@@ -3059,14 +3059,14 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *t=NULL,*v=NULL;
     if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
     if (!ensure_time_decls(b)) return false;
-    em(f, "  call void @uv_time_sleep_ms(i64 %s)", v);
+    em(f, "  call void @anl_time_sleep_ms(i64 %s)", v);
     b->need_time = true; return true;
   }
   if (atom_eq(head, "args.count")) {
     if (len != 1) return bfail(b, op, "args.count takes no operands");
     if (!ensure_args_decls(b)) return false;
     char *r = new_val(f);
-    em(f, "  %s = call i64 @uv_args_count()", r);
+    em(f, "  %s = call i64 @anl_args_count()", r);
     b->need_args_env = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "args.get")) {
@@ -3075,7 +3075,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
     if (!ensure_args_decls(b)) return false;
     char *r = new_val(f);
-    em(f, "  %s = call { ptr, i64 } @uv_args_get(i64 %s)", r, v);
+    em(f, "  %s = call { ptr, i64 } @anl_args_get(i64 %s)", r, v);
     b->need_args_env = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "env.get")) {
@@ -3086,7 +3086,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call { ptr, i64 } @uv_env_get(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = call { ptr, i64 } @anl_env_get(ptr %s, i64 %s)", r, p, l);
     b->need_args_env = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "env.has")) {
@@ -3097,7 +3097,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call i1 @uv_env_has(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = call i1 @anl_env_has(ptr %s, i64 %s)", r, p, l);
     b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "env.unset")) {
@@ -3108,7 +3108,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *p=new_val(f),*l=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
-    em(f, "  %s = call i1 @uv_env_unset(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = call i1 @anl_env_unset(ptr %s, i64 %s)", r, p, l);
     b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "env.set")) {
@@ -3121,7 +3121,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l1, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p2, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
-    em(f, "  %s = call i1 @uv_env_set(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
+    em(f, "  %s = call i1 @anl_env_set(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
     b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.open")) {
@@ -3134,7 +3134,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",l1,v1);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 0",p2,v2);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",l2,v2);
-    em(f,"  %s = call i64 @uv_file_open(ptr %s, i64 %s, ptr %s, i64 %s)",r,p1,l1,p2,l2);
+    em(f,"  %s = call i64 @anl_file_open(ptr %s, i64 %s, ptr %s, i64 %s)",r,p1,l1,p2,l2);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.read")) {
@@ -3143,7 +3143,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&tf,&vf,NULL) || !resolve_operand(f,it[2],&tn,&vn,NULL)) return false;
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f,"  %s = call { ptr, i64 } @uv_file_read(i64 %s, i64 %s)",r,vf,vn);
+    em(f,"  %s = call { ptr, i64 } @anl_file_read(i64 %s, i64 %s)",r,vf,vn);
     b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "file.write")) {
@@ -3154,7 +3154,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *dp=new_val(f),*dl=new_val(f),*r=new_val(f);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 0",dp,vd);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",dl,vd);
-    em(f,"  %s = call i64 @uv_file_write(i64 %s, ptr %s, i64 %s)",r,vf,dp,dl);
+    em(f,"  %s = call i64 @anl_file_write(i64 %s, ptr %s, i64 %s)",r,vf,dp,dl);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.flush") || atom_eq(head, "file.close")) {
@@ -3163,7 +3163,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&tf,&vf,NULL)) return false;
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f,"  %s = call i64 @uv_file_%s(i64 %s)",r,atom_eq(head,"file.flush")?"flush":"close",vf);
+    em(f,"  %s = call i64 @anl_file_%s(i64 %s)",r,atom_eq(head,"file.flush")?"flush":"close",vf);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.seek")) {
@@ -3172,7 +3172,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) || !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f,"  %s = call i64 @uv_file_seek(i64 %s, i64 %s, i32 %s)",r,v1,v2,v3);
+    em(f,"  %s = call i64 @anl_file_seek(i64 %s, i64 %s, i32 %s)",r,v1,v2,v3);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.read_all")) {
@@ -3184,7 +3184,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!mode) return false;
     em(f,"  %s = extractvalue { ptr, i64 } %s, 0",pp,vp);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,vp);
-    em(f,"  %s = call { ptr, i64 } @uv_file_read_all(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
+    em(f,"  %s = call { ptr, i64 } @anl_file_read_all(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
     b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "file.write_all") || atom_eq(head, "file.append_all")) {
@@ -3200,14 +3200,14 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,v1);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 0",dp,v2);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",dl,v2);
-    em(f,"  %s = call i1 @uv_file_write_all(ptr %s, i64 %s, ptr %s, i64 2, ptr %s, i64 %s)",r,pp,pl,mode,dp,dl);
+    em(f,"  %s = call i1 @anl_file_write_all(ptr %s, i64 %s, ptr %s, i64 2, ptr %s, i64 %s)",r,pp,pl,mode,dp,dl);
     b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.last_error")) {
     if (len != 1) return bfail(b, op, "file.last_error takes no operands");
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f, "  %s = call i64 @uv_file_last_error()", r);
+    em(f, "  %s = call i64 @anl_file_last_error()", r);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.mkdir") || atom_eq(head, "file.rmdir")) {
@@ -3218,7 +3218,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
-    em(f, "  %s = call i1 @uv_file_%s(ptr %s, i64 %s)", r,
+    em(f, "  %s = call i1 @anl_file_%s(ptr %s, i64 %s)", r,
        atom_eq(head, "file.mkdir") ? "mkdir" : "rmdir", pp, pl);
     b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
@@ -3230,7 +3230,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
-    em(f, "  %s = call i1 @uv_file_remove(ptr %s, i64 %s)", r, pp, pl);
+    em(f, "  %s = call i1 @anl_file_remove(ptr %s, i64 %s)", r, pp, pl);
     b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.rename")) {
@@ -3243,7 +3243,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l1, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p2, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
-    em(f, "  %s = call i1 @uv_file_rename(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
+    em(f, "  %s = call i1 @anl_file_rename(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
     b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.size")) {
@@ -3255,7 +3255,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!mode) return false;
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, vp);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vp);
-    em(f, "  %s = call i64 @uv_file_size(ptr %s, i64 %s, ptr %s, i64 2)", r, pp, pl, mode);
+    em(f, "  %s = call i64 @anl_file_size(ptr %s, i64 %s, ptr %s, i64 2)", r, pp, pl, mode);
     b->need_file_io = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "file.exists")) {
@@ -3267,7 +3267,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!mode) return false;
     em(f,"  %s = extractvalue { ptr, i64 } %s, 0",pp,vp);
     em(f,"  %s = extractvalue { ptr, i64 } %s, 1",pl,vp);
-    em(f,"  %s = call i1 @uv_file_exists(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
+    em(f,"  %s = call i1 @anl_file_exists(ptr %s, i64 %s, ptr %s, i64 2)",r,pp,pl,mode);
     b->need_file_io = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "stdin.read")) {
@@ -3276,19 +3276,19 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     if (!resolve_operand(f,it[1],&tn,&vn,NULL)) return false;
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f,"  %s = call { ptr, i64 } @uv_stdin_read(i64 %s)",r,vn);
+    em(f,"  %s = call { ptr, i64 } @anl_stdin_read(i64 %s)",r,vn);
     b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "stdin.read_line") || atom_eq(head, "stdin.read_all")) {
     if (len != 1) return bfail(b, op, "stdin read takes no operands");
     if (!ensure_file_decls(b)) return false;
     char *r=new_val(f);
-    em(f,"  %s = call { ptr, i64 } @uv_%s()",r,atom_eq(head,"stdin.read_line")?"stdin_read_line":"stdin_read_all");
+    em(f,"  %s = call { ptr, i64 } @anl_%s()",r,atom_eq(head,"stdin.read_line")?"stdin_read_line":"stdin_read_all");
     b->need_file_io = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "print")) {
     if (len != 2) return bfail(b, op, "print takes one operand");
-    if (it[1]->kind == UV_SEXPR_STRING) {
+    if (it[1]->kind == ANL_SEXPR_STRING) {
       char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
       char *fmt = add_cstring(b, "%s", 2);
       if (!cn || !fmt ||
@@ -3299,7 +3299,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       return true;
     }
     char *oty = NULL, *oval = NULL;
-    const uv_sexpr *opty = NULL;
+    const anl_sexpr *opty = NULL;
     if (!resolve_operand(f, it[1], &oty, &oval, &opty)) return false;
     if (!ensure_plain_decl(b, "R:printf", "declare i32 @printf(ptr, ...)"))
       return false;
@@ -3357,7 +3357,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "eprint")) {
     if (len != 2) return bfail(b, op, "eprint takes one operand");
-    if (it[1]->kind == UV_SEXPR_STRING) {
+    if (it[1]->kind == ANL_SEXPR_STRING) {
       char *cn = add_cstring(b, it[1]->as.string.data, it[1]->as.string.len);
       char *fmt = add_cstring(b, "%s", 2);
       if (!cn || !fmt ||
@@ -3368,7 +3368,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       return true;
     }
     char *oty = NULL, *oval = NULL;
-    const uv_sexpr *opty = NULL;
+    const anl_sexpr *opty = NULL;
     if (!resolve_operand(f, it[1], &oty, &oval, &opty)) return false;
     if (!ensure_plain_decl(b, "R:dprintf", "declare i32 @dprintf(i32, ptr, ...)"))
       return false;
@@ -3427,47 +3427,47 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "call.extern")) {
     if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
       return bfail(b, op, "invalid call.extern");
-    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    const anl_ffi_binding *bnd = lookup_bind(f, it[1]);
     if (!bnd) return false;
-    const uv_ffi_function *fn = uv_ffi_find_function(bnd, it[2]->as.atom.data,
+    const anl_ffi_function *fn = anl_ffi_find_function(bnd, it[2]->as.atom.data,
                                                      it[2]->as.atom.len);
     if (!fn) return bfail(b, it[2], "unknown FFI function");
     if (len - 3u != fn->param_count) return bfail(b, op, "FFI call argument count");
-    uv_buf pts, args;
-    uv_buf_init(&pts); uv_buf_init(&args);
+    anl_buf pts, args;
+    anl_buf_init(&pts); anl_buf_init(&args);
     for (size_t i = 0; i < fn->param_count; ++i) {
       char *pt = ffi_ll(b, &fn->params[i]);
-      if (!pt) { uv_buf_free(&pts); uv_buf_free(&args); return false; }
+      if (!pt) { anl_buf_free(&pts); anl_buf_free(&args); return false; }
       char *vty = NULL, *val = NULL;
       if (!resolve_operand(f, it[3 + i], &vty, &val, NULL)) {
-        uv_buf_free(&pts); uv_buf_free(&args); return false;
+        anl_buf_free(&pts); anl_buf_free(&args); return false;
       }
       if (!b_append(b, &pts, "%s%s", i ? ", " : "", pt) ||
           !b_append(b, &args, "%s%s %s", i ? ", " : "", pt, val)) {
-        uv_buf_free(&pts); uv_buf_free(&args); return false;
+        anl_buf_free(&pts); anl_buf_free(&args); return false;
       }
     }
     const char *sym = fn->symbol_len ? fn->symbol : fn->name;
     size_t syml = fn->symbol_len ? fn->symbol_len : fn->name_len;
-    if (fn->ret.kind == UV_FFI_VOID) {
+    if (fn->ret.kind == ANL_FFI_VOID) {
       if (!add_func_decl(b, sym, syml, "void", &pts)) {
-        uv_buf_free(&pts); uv_buf_free(&args); return false;
+        anl_buf_free(&pts); anl_buf_free(&args); return false;
       }
       em(f, "  call void @\"%.*s\"(%.*s)", (int)syml, sym,
          (int)args.len, args.data ? (char *)args.data : "");
-      uv_buf_free(&pts); uv_buf_free(&args);
+      anl_buf_free(&pts); anl_buf_free(&args);
       return true;
     }
     char *rt = ffi_ll(b, &fn->ret);
     if (!rt || !add_func_decl(b, sym, syml, rt, &pts)) {
-      uv_buf_free(&pts); uv_buf_free(&args); return false;
+      anl_buf_free(&pts); anl_buf_free(&args); return false;
     }
     char *v = new_val(f);
     em(f, "  %s = call %s @\"%.*s\"(%.*s)", v, rt, (int)syml, sym,
        (int)args.len, args.data ? (char *)args.data : "");
-    uv_buf_free(&pts); uv_buf_free(&args);
+    anl_buf_free(&pts); anl_buf_free(&args);
     *ot = rt; *ov = v;
-    if (fn->ret.kind == UV_FFI_AGGREGATE && fn->ret.desc) {
+    if (fn->ret.kind == ANL_FFI_AGGREGATE && fn->ret.desc) {
       *ofdesc = fn->ret.desc; *ofbind = bnd;
     }
     return true;
@@ -3477,35 +3477,35 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     size_t fi = 0;
     if (!temp_index(it[1], &fi) || f->temp_ffi_fn[fi] == NULL)
       return bfail(b, it[1], "call.fnptr requires a library function temporary");
-    const uv_ffi_function *fn = f->temp_ffi_fn[fi];
-    const uv_ffi_binding *bnd = f->temp_ffi_bind[fi];
+    const anl_ffi_function *fn = f->temp_ffi_fn[fi];
+    const anl_ffi_binding *bnd = f->temp_ffi_bind[fi];
     char *vty = NULL, *fnval = NULL;
     if (!resolve_operand(f, it[1], &vty, &fnval, NULL)) return false;
     if (len - 2u != fn->param_count) return bfail(b, op, "fnptr argument count");
-    uv_buf args; uv_buf_init(&args);
+    anl_buf args; anl_buf_init(&args);
     for (size_t i = 0; i < fn->param_count; ++i) {
       char *pt = ffi_ll(b, &fn->params[i]);
-      if (!pt) { uv_buf_free(&args); return false; }
+      if (!pt) { anl_buf_free(&args); return false; }
       char *aty = NULL, *av = NULL;
-      if (!resolve_operand(f, it[2 + i], &aty, &av, NULL)) { uv_buf_free(&args); return false; }
+      if (!resolve_operand(f, it[2 + i], &aty, &av, NULL)) { anl_buf_free(&args); return false; }
       if (!b_append(b, &args, "%s%s %s", i ? ", " : "", pt, av)) {
-        uv_buf_free(&args); return false;
+        anl_buf_free(&args); return false;
       }
     }
-    if (fn->ret.kind == UV_FFI_VOID) {
+    if (fn->ret.kind == ANL_FFI_VOID) {
       em(f, "  call void %s(%.*s)", fnval, (int)args.len,
          args.data ? (char *)args.data : "");
-      uv_buf_free(&args);
+      anl_buf_free(&args);
       return true;
     }
     char *rt = ffi_ll(b, &fn->ret);
-    if (!rt) { uv_buf_free(&args); return false; }
+    if (!rt) { anl_buf_free(&args); return false; }
     char *v = new_val(f);
     em(f, "  %s = call %s %s(%.*s)", v, rt, fnval, (int)args.len,
        args.data ? (char *)args.data : "");
-    uv_buf_free(&args);
+    anl_buf_free(&args);
     *ot = rt; *ov = v;
-    if (fn->ret.kind == UV_FFI_AGGREGATE && fn->ret.desc) {
+    if (fn->ret.kind == ANL_FFI_AGGREGATE && fn->ret.desc) {
       *ofdesc = fn->ret.desc; *ofbind = bnd;
     }
     return true;
@@ -3523,9 +3523,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
       return bfail(b, op, "invalid lib.symbol");
     char *lty = NULL, *lval = NULL;
     if (!resolve_operand(f, it[2], &lty, &lval, NULL)) return false;
-    const uv_ffi_binding *bnd = lookup_bind(f, it[3]);
+    const anl_ffi_binding *bnd = lookup_bind(f, it[3]);
     if (!bnd) return false;
-    const uv_ffi_function *fn = uv_ffi_find_function(bnd, it[4]->as.atom.data,
+    const anl_ffi_function *fn = anl_ffi_find_function(bnd, it[4]->as.atom.data,
                                                      it[4]->as.atom.len);
     if (!fn) return bfail(b, it[4], "unknown FFI function");
     const char *sym = fn->symbol_len ? fn->symbol : fn->name;
@@ -3553,9 +3553,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "extern.global.get")) {
     if (len != 3 || !is_atom(it[1]) || !is_atom(it[2]))
       return bfail(b, op, "invalid extern.global.get");
-    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    const anl_ffi_binding *bnd = lookup_bind(f, it[1]);
     if (!bnd) return false;
-    const uv_ffi_global *g = uv_ffi_find_global(bnd, it[2]->as.atom.data,
+    const anl_ffi_global *g = anl_ffi_find_global(bnd, it[2]->as.atom.data,
                                                 it[2]->as.atom.len);
     if (!g) return bfail(b, it[2], "unknown FFI global");
     char *ty = ffi_ll(b, &g->type);
@@ -3565,7 +3565,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *v = new_val(f);
     em(f, "  %s = load %s, ptr @\"%.*s\"", v, ty, (int)syml, sym);
     *ot = ty; *ov = v;
-    if (g->type.kind == UV_FFI_AGGREGATE && g->type.desc) {
+    if (g->type.kind == ANL_FFI_AGGREGATE && g->type.desc) {
       *ofdesc = g->type.desc; *ofbind = bnd;
     }
     return true;
@@ -3573,9 +3573,9 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "extern.global.set")) {
     if (len != 4 || !is_atom(it[1]) || !is_atom(it[2]))
       return bfail(b, op, "invalid extern.global.set");
-    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    const anl_ffi_binding *bnd = lookup_bind(f, it[1]);
     if (!bnd) return false;
-    const uv_ffi_global *g = uv_ffi_find_global(bnd, it[2]->as.atom.data,
+    const anl_ffi_global *g = anl_ffi_find_global(bnd, it[2]->as.atom.data,
                                                 it[2]->as.atom.len);
     if (!g) return bfail(b, it[2], "unknown FFI global");
     char *ty = ffi_ll(b, &g->type);
@@ -3590,26 +3590,26 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "ffi.make")) {
     if (len < 3 || !is_atom(it[1]) || !is_atom(it[2]))
       return bfail(b, op, "invalid ffi.make");
-    const uv_ffi_binding *bnd = lookup_bind(f, it[1]);
+    const anl_ffi_binding *bnd = lookup_bind(f, it[1]);
     if (!bnd) return false;
-    const uv_ffi_type_desc *desc = uv_ffi_find_type_desc(
+    const anl_ffi_type_desc *desc = anl_ffi_find_type_desc(
         bnd, it[2]->as.atom.data, it[2]->as.atom.len);
-    uv_ffi_type info;
-    if (!desc || !uv_ffi_type_desc_info(desc, &info))
+    anl_ffi_type info;
+    if (!desc || !anl_ffi_type_desc_info(desc, &info))
       return bfail(b, it[2], "unknown FFI aggregate type");
     char *aggty = ffi_ll(b, &info);
     if (!aggty) return false;
     char *prev = "undef";
-    size_t fc = uv_ffi_type_desc_field_count(desc);
+    size_t fc = anl_ffi_type_desc_field_count(desc);
     for (size_t i = 3; i < len; ++i) {
-      const uv_sexpr *fld = it[i];
+      const anl_sexpr *fld = it[i];
       if (!form_is(fld, "field") || fld->as.list.len != 3 ||
           !is_atom(fld->as.list.items[1]))
         return bfail(b, fld, "invalid ffi.make field");
-      const uv_sexpr *fnm = fld->as.list.items[1];
-      size_t fidx = 0; const uv_ffi_field_info *fi = NULL;
+      const anl_sexpr *fnm = fld->as.list.items[1];
+      size_t fidx = 0; const anl_ffi_field_info *fi = NULL;
       for (size_t k = 0; k < fc; ++k) {
-        const uv_ffi_field_info *cand = uv_ffi_type_desc_field(desc, k);
+        const anl_ffi_field_info *cand = anl_ffi_type_desc_field(desc, k);
         if (cand && cand->name_len == fnm->as.atom.len &&
             memcmp(cand->name, fnm->as.atom.data, cand->name_len) == 0) {
           fi = cand; fidx = k; break;
@@ -3631,13 +3631,13 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     size_t ai = 0;
     if (!temp_index(it[1], &ai) || f->temp_ffi_desc[ai] == NULL)
       return bfail(b, it[1], "ffi.get requires an FFI aggregate temporary");
-    const uv_ffi_type_desc *desc = f->temp_ffi_desc[ai];
-    const uv_ffi_binding *bnd = f->temp_ffi_bind[ai];
-    const uv_sexpr *fnm = it[2];
-    size_t fc = uv_ffi_type_desc_field_count(desc);
-    size_t fidx = 0; const uv_ffi_field_info *fi = NULL;
+    const anl_ffi_type_desc *desc = f->temp_ffi_desc[ai];
+    const anl_ffi_binding *bnd = f->temp_ffi_bind[ai];
+    const anl_sexpr *fnm = it[2];
+    size_t fc = anl_ffi_type_desc_field_count(desc);
+    size_t fidx = 0; const anl_ffi_field_info *fi = NULL;
     for (size_t k = 0; k < fc; ++k) {
-      const uv_ffi_field_info *cand = uv_ffi_type_desc_field(desc, k);
+      const anl_ffi_field_info *cand = anl_ffi_type_desc_field(desc, k);
       if (cand && cand->name_len == fnm->as.atom.len &&
           memcmp(cand->name, fnm->as.atom.data, cand->name_len) == 0) {
         fi = cand; fidx = k; break;
@@ -3651,7 +3651,7 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
     char *v = new_val(f);
     em(f, "  %s = extractvalue %s %s, %zu", v, vty, val, fidx);
     *ot = fty; *ov = v;
-    if (fi->type.kind == UV_FFI_AGGREGATE && fi->type.desc) {
+    if (fi->type.kind == ANL_FFI_AGGREGATE && fi->type.desc) {
       *ofdesc = fi->type.desc; *ofbind = bnd;
     }
     return true;
@@ -3659,16 +3659,16 @@ static bool lower_op(bfn *f, const uv_sexpr *op, char **ot, char **ov,
   return bfail(b, op, "unsupported Core instruction in LLVM backend");
 }
 
-static char *label_target(bctx *b, const uv_sexpr *lab) {
+static char *label_target(bctx *b, const anl_sexpr *lab) {
   if (!is_atom(lab) || lab->as.atom.len < 2 || lab->as.atom.data[0] != '@')
     return NULL;
   return afmt(b, "%%bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
 }
 
-static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
+static bool emit_terminator(bfn *f, const anl_sexpr *t, bool *done) {
   bctx *b = f->b;
   *done = false;
-  const uv_sexpr **it = (const uv_sexpr **)t->as.list.items;
+  const anl_sexpr **it = (const anl_sexpr **)t->as.list.items;
   size_t len = t->as.list.len;
   if (atom_eq(it[0], "br")) {
     if (len != 2) return bfail(b, t, "invalid br");
@@ -3681,7 +3681,7 @@ static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
     if (len == 1) {
       if (!atom_eq(f->ret_type, "unit"))
         return bfail(b, t, "non-unit function requires a return value");
-      if (f->is_main) em(f, "  call void @uv_str_cleanup()");
+      if (f->is_main) em(f, "  call void @anl_str_cleanup()");
       em(f, "  ret i8 0");
       *done = true; return true;
     }
@@ -3690,13 +3690,13 @@ static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
     if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
     char *rty = lltype(b, f->ret_type);
     if (!rty) return false;
-    if (f->is_main) em(f, "  call void @uv_str_cleanup()");
+    if (f->is_main) em(f, "  call void @anl_str_cleanup()");
     if (atom_eq(f->ret_type, "unit")) em(f, "  ret i8 0");
     else em(f, "  ret %s %s", rty, val);
     *done = true; return true;
   }
   if (atom_eq(it[0], "abort")) {
-    em(f, "  call void @uv_str_cleanup()");
+    em(f, "  call void @anl_str_cleanup()");
     em(f, "  call void @abort()");
     em(f, "  unreachable");
     *done = true; return true;
@@ -3708,7 +3708,7 @@ static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
     if (strcmp(ty, "i1") == 0) {
       char *tt = NULL, *tf = NULL;
       for (size_t i = 2; i < len; ++i) {
-        const uv_sexpr *c = it[i];
+        const anl_sexpr *c = it[i];
         if (!is_list(c) || c->as.list.len < 2) continue;
         if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3) {
           char *lab = label_target(b, c->as.list.items[2]);
@@ -3724,32 +3724,32 @@ static bool emit_terminator(bfn *f, const uv_sexpr *t, bool *done) {
       em(f, "  br i1 %s, label %s, label %s", val, tt, tf);
       *done = true; return true;
     }
-    char *def = "%bb_uv_unreachable";
-    uv_buf cases; uv_buf_init(&cases);
+    char *def = "%bb_anl_unreachable";
+    anl_buf cases; anl_buf_init(&cases);
     for (size_t i = 2; i < len; ++i) {
-      const uv_sexpr *c = it[i];
+      const anl_sexpr *c = it[i];
       if (!is_list(c) || c->as.list.len < 2) continue;
       if (atom_eq(c->as.list.items[0], "default") && c->as.list.len == 2) {
         def = label_target(b, c->as.list.items[1]);
       } else if (atom_eq(c->as.list.items[0], "case") && c->as.list.len == 3) {
         char *lab = label_target(b, c->as.list.items[2]);
-        if (!lab) { uv_buf_free(&cases); return bfail(b, c, "invalid switch case"); }
+        if (!lab) { anl_buf_free(&cases); return bfail(b, c, "invalid switch case"); }
         if (!b_append(b, &cases, "\n    %s %.*s, label %s", ty,
                       (int)c->as.list.items[1]->as.atom.len,
                       c->as.list.items[1]->as.atom.data, lab)) {
-          uv_buf_free(&cases); return false;
+          anl_buf_free(&cases); return false;
         }
       }
     }
     em(f, "  switch %s %s, label %s [%.*s\n  ]", ty, val, def,
        (int)cases.len, cases.data ? (char *)cases.data : "");
-    uv_buf_free(&cases);
+    anl_buf_free(&cases);
     *done = true; return true;
   }
   return true;
 }
 
-static bool emit_block(bfn *f, const uv_sexpr *block) {
+static bool emit_block(bfn *f, const anl_sexpr *block) {
   bctx *b = f->b;
   if (!is_list(block) || block->as.list.len < 2 || !is_atom(block->as.list.items[1]))
     return bfail(b, block, "invalid block");
@@ -3757,9 +3757,9 @@ static bool emit_block(bfn *f, const uv_sexpr *block) {
   if (!l) return bfail(b, block, "invalid block label");
   em(f, "%s:", l + 1);
   for (size_t i = 2; i < block->as.list.len; ++i) {
-    const uv_sexpr *op = block->as.list.items[i];
+    const anl_sexpr *op = block->as.list.items[i];
     if (!is_list(op) || op->as.list.len == 0) return bfail(b, op, "invalid block item");
-    const uv_sexpr *h = op->as.list.items[0];
+    const anl_sexpr *h = op->as.list.items[0];
     if (atom_eq(h, "return") || atom_eq(h, "br") || atom_eq(h, "switch") ||
         atom_eq(h, "abort")) {
       bool done = false;
@@ -3772,10 +3772,10 @@ static bool emit_block(bfn *f, const uv_sexpr *block) {
       if (!temp_index(op->as.list.items[1], &ti))
         return bfail(b, op, "invalid temporary index");
       char *ty = NULL, *val = NULL;
-      const uv_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
-      const uv_ffi_type_desc *fdesc = NULL;
-      const uv_ffi_binding *fbind = NULL;
-      const uv_ffi_function *ffn = NULL;
+      const anl_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
+      const anl_ffi_type_desc *fdesc = NULL;
+      const anl_ffi_binding *fbind = NULL;
+      const anl_ffi_function *ffn = NULL;
       if (!lower_op(f, op->as.list.items[2], &ty, &val, &cty, &deref, &pay, &payd,
                     &fdesc, &fbind, &ffn))
         return false;
@@ -3791,10 +3791,10 @@ static bool emit_block(bfn *f, const uv_sexpr *block) {
       f->temp_ffi_fn[ti] = ffn;
     } else {
       char *ty = NULL, *val = NULL;
-      const uv_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
-      const uv_ffi_type_desc *fdesc = NULL;
-      const uv_ffi_binding *fbind = NULL;
-      const uv_ffi_function *ffn = NULL;
+      const anl_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
+      const anl_ffi_type_desc *fdesc = NULL;
+      const anl_ffi_binding *fbind = NULL;
+      const anl_ffi_function *ffn = NULL;
       if (!lower_op(f, op, &ty, &val, &cty, &deref, &pay, &payd, &fdesc, &fbind, &ffn))
         return false;
     }
@@ -3802,7 +3802,7 @@ static bool emit_block(bfn *f, const uv_sexpr *block) {
   return true;
 }
 
-static bool add_local_entry(bfn *f, const uv_sexpr *pair, size_t *out_index) {
+static bool add_local_entry(bfn *f, const anl_sexpr *pair, size_t *out_index) {
   if (!is_list(pair) || pair->as.list.len != 2 || !is_atom(pair->as.list.items[0]) ||
       (!is_list(pair->as.list.items[1]) && !is_atom(pair->as.list.items[1])))
     return bfail(f->b, pair, "invalid local declaration");
@@ -3819,13 +3819,13 @@ static bool add_local_entry(bfn *f, const uv_sexpr *pair, size_t *out_index) {
   return true;
 }
 
-static bool emit_function(bctx *b, const uv_sexpr *fn, uv_buf *out) {
+static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (fn->as.list.len < 2 || !is_atom(fn->as.list.items[1]))
     return bfail(b, fn, "invalid function declaration");
-  const uv_sexpr *params = fn_part(fn, "params");
-  const uv_sexpr *ret = fn_part(fn, "ret");
-  const uv_sexpr *locals = fn_part(fn, "locals");
-  const uv_sexpr *blocks = fn_part(fn, "blocks");
+  const anl_sexpr *params = fn_part(fn, "params");
+  const anl_sexpr *ret = fn_part(fn, "ret");
+  const anl_sexpr *locals = fn_part(fn, "locals");
+  const anl_sexpr *blocks = fn_part(fn, "blocks");
   if (!params || !ret || ret->as.list.len != 2)
     return bfail(b, fn, "invalid function signature");
   if (!blocks) return true; /* declaration only */
@@ -3835,33 +3835,33 @@ static bool emit_function(bctx *b, const uv_sexpr *fn, uv_buf *out) {
   f.decl = fn;
   f.is_main = atom_eq(fn->as.list.items[1], "main");
   f.ret_type = ret->as.list.items[1];
-  uv_buf_init(&f.body);
-  uv_buf sig; uv_buf_init(&sig);
+  anl_buf_init(&f.body);
+  anl_buf sig; anl_buf_init(&sig);
   size_t pc = 0;
   for (size_t i = 1; i < params->as.list.len; ++i) {
     size_t idx = 0;
-    if (!add_local_entry(&f, params->as.list.items[i], &idx)) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+    if (!add_local_entry(&f, params->as.list.items[i], &idx)) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
     blocal *loc = &f.locals[idx];
     char argname[32];
     snprintf(argname, sizeof(argname), "%%arg%zu", pc);
     if (!b_append(b, &sig, "%s%s %s", pc == 0 ? "" : ", ", loc->lltype, argname)) {
-      uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
     pc += 1;
   }
   if (locals) {
     for (size_t i = 1; i < locals->as.list.len; ++i) {
       size_t idx = 0;
-      if (!add_local_entry(&f, locals->as.list.items[i], &idx)) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+      if (!add_local_entry(&f, locals->as.list.items[i], &idx)) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
     }
   }
   if (f.is_main) {
-    if (!b_append(b, &sig, "%si32 %%uv_argc, ptr %%uv_argv", sig.len > 0 ? ", " : "")) {
-      uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+    if (!b_append(b, &sig, "%si32 %%anl_argc, ptr %%anl_argv", sig.len > 0 ? ", " : "")) {
+      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
   }
   char *rty = lltype(b, f.ret_type);
-  if (!rty) { uv_buf_free(&f.body); uv_buf_free(&sig); return false; }
+  if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
   if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind {\n",
@@ -3870,17 +3870,17 @@ static bool emit_function(bctx *b, const uv_sexpr *fn, uv_buf *out) {
                 (int)fn->as.list.items[1]->as.atom.len,
                 fn->as.list.items[1]->as.atom.data,
                 (int)sig.len, sig.data ? (char *)sig.data : "")) {
-    uv_buf_free(&f.body); uv_buf_free(&sig); return false;
+    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
-  uv_buf_free(&sig);
+  anl_buf_free(&sig);
   ssa_prepare(&f, blocks, pc);
   em(&f, "entry:");
   if (f.is_main) {
-    em(&f, "  %%uv_ac = sub i32 %%uv_argc, 1");
-    em(&f, "  %%uv_ac64 = sext i32 %%uv_ac to i64");
-    em(&f, "  store i64 %%uv_ac64, ptr @uv_argc");
-    em(&f, "  %%uv_av = getelementptr ptr, ptr %%uv_argv, i64 1");
-    em(&f, "  store ptr %%uv_av, ptr @uv_argv");
+    em(&f, "  %%anl_ac = sub i32 %%anl_argc, 1");
+    em(&f, "  %%anl_ac64 = sext i32 %%anl_ac to i64");
+    em(&f, "  store i64 %%anl_ac64, ptr @anl_argc");
+    em(&f, "  %%anl_av = getelementptr ptr, ptr %%anl_argv, i64 1");
+    em(&f, "  store ptr %%anl_av, ptr @anl_argv");
   }
   for (size_t i = 0; i < pc; ++i) {
     if (f.use_ssa && f.ssa_slot[i] >= 0) continue;
@@ -3896,21 +3896,21 @@ static bool emit_function(bctx *b, const uv_sexpr *fn, uv_buf *out) {
     size_t bi = i - 1u;
     ssa_begin_block(&f, bi);
     if (!emit_block(&f, blocks->as.list.items[i])) {
-      uv_buf_free(&f.body); return false;
+      anl_buf_free(&f.body); return false;
     }
     ssa_end_block(&f, bi);
   }
-  if (!ssa_insert_phis(&f)) { uv_buf_free(&f.body); return false; }
-  em(&f, "bb_uv_unreachable:");
+  if (!ssa_insert_phis(&f)) { anl_buf_free(&f.body); return false; }
+  em(&f, "bb_anl_unreachable:");
   em(&f, "  unreachable");
-  if (!uv_buf_append(out, f.body.data, f.body.len)) b->oom = true;
-  uv_buf_free(&f.body);
+  if (!anl_buf_append(out, f.body.data, f.body.len)) b->oom = true;
+  anl_buf_free(&f.body);
   if (!b_append(b, out, "}\n\n")) return false;
   return !b->oom && !b->failed;
 }
 
-static const char k_uv_str_join[] =
-"define internal dso_local { ptr, i64 } @uv_str_join(ptr %parts, i64 %count, ptr %sepdata, i64 %seplen) nounwind {\n"
+static const char k_anl_str_join[] =
+"define internal dso_local { ptr, i64 } @anl_str_join(ptr %parts, i64 %count, ptr %sepdata, i64 %seplen) nounwind {\n"
 "entry:\n"
 "  %total = alloca i64\n"
 "  %i = alloca i64\n"
@@ -3946,7 +3946,7 @@ static const char k_uv_str_join[] =
 "  br label %calc\n"
 "alloc:\n"
 "  %tot = load i64, ptr %total\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %tot)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %tot)\n"
 "  store i64 0, ptr %i\n"
 "  store i64 0, ptr %pos\n"
 "  br label %copy\n"
@@ -3986,8 +3986,8 @@ static const char k_uv_str_join[] =
 "\n"
 ;
 
-static const char k_uv_str_replace[] =
-"define internal dso_local { ptr, i64 } @uv_str_replace(ptr %data, i64 %len, ptr %fdata, i64 %flen, ptr %tdata, i64 %tlen) nounwind {\n"
+static const char k_anl_str_replace[] =
+"define internal dso_local { ptr, i64 } @anl_str_replace(ptr %data, i64 %len, ptr %fdata, i64 %flen, ptr %tdata, i64 %tlen) nounwind {\n"
 "entry:\n"
 "  %zero = icmp eq i64 %flen, 0\n"
 "  br i1 %zero, label %same, label %scan_init\n"
@@ -4052,7 +4052,7 @@ static const char k_uv_str_replace[] =
 "  br label %alloc\n"
 "alloc:\n"
 "  %ol = load i64, ptr %outl\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %ol)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %ol)\n"
 "  store i64 0, ptr %i\n"
 "  store i64 0, ptr %pos\n"
 "  br label %build_loop\n"
@@ -4096,8 +4096,8 @@ static const char k_uv_str_replace[] =
 "\n"
 ;
 
-static const char k_uv_str_concat[] =
-"define internal dso_local { ptr, i64 } @uv_str_concat(ptr %a, i64 %al, ptr %b, i64 %bl) nounwind {\n"
+static const char k_anl_str_concat[] =
+"define internal dso_local { ptr, i64 } @anl_str_concat(ptr %a, i64 %al, ptr %b, i64 %bl) nounwind {\n"
 "entry:\n"
 "  %m = call { i64, i1 } @llvm.uadd.with.overflow.i64(i64 %al, i64 %bl)\n"
 "  %tot = extractvalue { i64, i1 } %m, 0\n"
@@ -4107,7 +4107,7 @@ static const char k_uv_str_concat[] =
 "  call void @abort()\n"
 "  unreachable\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %tot)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %tot)\n"
 "  %m1 = call ptr @memcpy(ptr %buf, ptr %a, i64 %al)\n"
 "  %off = getelementptr i8, ptr %buf, i64 %al\n"
 "  %m2 = call ptr @memcpy(ptr %off, ptr %b, i64 %bl)\n"
@@ -4118,8 +4118,8 @@ static const char k_uv_str_concat[] =
 "\n"
 ;
 
-static const char k_uv_slice_helpers[] =
-"define internal dso_local i64 @uv_slice_sum_u32(ptr %data, i64 %len) nounwind {\n"
+static const char k_anl_slice_helpers[] =
+"define internal dso_local i64 @anl_slice_sum_u32(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  br label %loop\n"
 "loop:\n"
@@ -4138,7 +4138,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret i64 %acc\n"
 "}\n"
-"define internal dso_local i64 @uv_slice_count_u32(ptr %data, i64 %len, i32 %val) nounwind {\n"
+"define internal dso_local i64 @anl_slice_count_u32(ptr %data, i64 %len, i32 %val) nounwind {\n"
 "entry:\n"
 "  br label %loop\n"
 "loop:\n"
@@ -4158,7 +4158,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret i64 %acc\n"
 "}\n"
-"define internal dso_local i32 @uv_slice_max_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
+"define internal dso_local i32 @anl_slice_max_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
 "entry:\n"
 "  %empty = icmp eq i64 %len, 0\n"
 "  br i1 %empty, label %retfb, label %start\n"
@@ -4183,7 +4183,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret i32 %best\n"
 "}\n"
-"define internal dso_local i32 @uv_slice_min_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
+"define internal dso_local i32 @anl_slice_min_u32(ptr %data, i64 %len, i32 %fallback) nounwind {\n"
 "entry:\n"
 "  %empty = icmp eq i64 %len, 0\n"
 "  br i1 %empty, label %retfb, label %start\n"
@@ -4208,7 +4208,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret i32 %best\n"
 "}\n"
-"define internal dso_local void @uv_slice_fill_u32(ptr %data, i64 %len, i64 %n, i32 %val) nounwind {\n"
+"define internal dso_local void @anl_slice_fill_u32(ptr %data, i64 %len, i64 %n, i32 %val) nounwind {\n"
 "entry:\n"
 "  %uc = icmp ult i64 %n, %len\n"
 "  %limit = select i1 %uc, i64 %n, i64 %len\n"
@@ -4226,7 +4226,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local i1 @uv_slice_set_u32(ptr %data, i64 %len, i64 %idx, i32 %val) nounwind {\n"
+"define internal dso_local i1 @anl_slice_set_u32(ptr %data, i64 %len, i64 %idx, i32 %val) nounwind {\n"
 "entry:\n"
 "  %ok = icmp ult i64 %idx, %len\n"
 "  br i1 %ok, label %body, label %done\n"
@@ -4238,7 +4238,7 @@ static const char k_uv_slice_helpers[] =
 "done:\n"
 "  ret i1 %ok\n"
 "}\n"
-"define internal dso_local void @uv_slice_copy_u32(ptr %dst, i64 %dlen, ptr %src, i64 %slen, i64 %n) nounwind {\n"
+"define internal dso_local void @anl_slice_copy_u32(ptr %dst, i64 %dlen, ptr %src, i64 %slen, i64 %n) nounwind {\n"
 "entry:\n"
 "  %c1 = icmp ult i64 %n, %dlen\n"
 "  %l1 = select i1 %c1, i64 %n, i64 %dlen\n"
@@ -4261,8 +4261,8 @@ static const char k_uv_slice_helpers[] =
 "  ret void\n"
 "}\n\n";
 
-static const char k_uv_str_repeat[] =
-"define internal dso_local { ptr, i64 } @uv_str_repeat(ptr %data, i64 %len, i64 %count) nounwind {\n"
+static const char k_anl_str_repeat[] =
+"define internal dso_local { ptr, i64 } @anl_str_repeat(ptr %data, i64 %len, i64 %count) nounwind {\n"
 "entry:\n"
 "  %mul = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %len, i64 %count)\n"
 "  %total = extractvalue { i64, i1 } %mul, 0\n"
@@ -4272,7 +4272,7 @@ static const char k_uv_str_repeat[] =
 "  call void @abort()\n"
 "  unreachable\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %total)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %total)\n"
 "  %i = alloca i64\n"
 "  store i64 0, ptr %i\n"
 "  br label %loop\n"
@@ -4293,8 +4293,8 @@ static const char k_uv_str_repeat[] =
 "  ret { ptr, i64 } %r2\n"
 "}\n\n";
 
-static const char k_uv_str_trim[] =
-"define internal dso_local { ptr, i64 } @uv_str_trim(ptr %data, i64 %len) nounwind {\n"
+static const char k_anl_str_trim[] =
+"define internal dso_local { ptr, i64 } @anl_str_trim(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %s = alloca i64\n"
 "  %e = alloca i64\n"
@@ -4340,8 +4340,8 @@ static const char k_uv_str_trim[] =
 "  ret { ptr, i64 } %ir2\n"
 "}\n\n";
 
-static const char k_uv_slice_helpers2[] =
-"define internal dso_local i1 @uv_slice_swap_u32(ptr %data, i64 %len, i64 %i, i64 %j) nounwind {\n"
+static const char k_anl_slice_helpers2[] =
+"define internal dso_local i1 @anl_slice_swap_u32(ptr %data, i64 %len, i64 %i, i64 %j) nounwind {\n"
 "entry:\n"
 "  %o1 = icmp ult i64 %i, %len\n"
 "  %o2 = icmp ult i64 %j, %len\n"
@@ -4360,7 +4360,7 @@ static const char k_uv_slice_helpers2[] =
 "done:\n"
 "  ret i1 %ok\n"
 "}\n"
-"define internal dso_local void @uv_slice_reverse_u32(ptr %data, i64 %len) nounwind {\n"
+"define internal dso_local void @anl_slice_reverse_u32(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %i = alloca i64\n"
 "  %j = alloca i64\n"
@@ -4389,7 +4389,7 @@ static const char k_uv_slice_helpers2[] =
 "done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local void @uv_slice_sort_u32(ptr %data, i64 %len) nounwind {\n"
+"define internal dso_local void @anl_slice_sort_u32(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %i = alloca i64\n"
 "  %j = alloca i64\n"
@@ -4441,8 +4441,8 @@ static const char k_uv_slice_helpers2[] =
 "  ret void\n"
 "}\n\n";
 
-static const char k_uv_str_extra1[] =
-"define internal dso_local { ptr, i64 } @uv_str_trim_start(ptr %data, i64 %len) nounwind {\n"
+static const char k_anl_str_extra1[] =
+"define internal dso_local { ptr, i64 } @anl_str_trim_start(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %s = alloca i64\n"
 "  store i64 0, ptr %s\n"
@@ -4468,7 +4468,7 @@ static const char k_uv_str_extra1[] =
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_str_trim_end(ptr %data, i64 %len) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_str_trim_end(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %e = alloca i64\n"
 "  store i64 %len, ptr %e\n"
@@ -4492,11 +4492,11 @@ static const char k_uv_str_extra1[] =
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %e0, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_str_case(ptr %data, i64 %len, i32 %upper) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_str_case(ptr %data, i64 %len, i32 %upper) nounwind {\n"
 "entry:\n"
 "  %z = icmp eq i64 %len, 0\n"
 "  %sz = select i1 %z, i64 1, i64 %len\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %sz)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %sz)\n"
 "  %i = alloca i64\n"
 "  store i64 0, ptr %i\n"
 "  br label %loop\n"
@@ -4531,8 +4531,8 @@ static const char k_uv_str_extra1[] =
 "}\n"
 ;
 
-static const char k_uv_str_extra2[] =
-"define internal dso_local i32 @uv_str_compare(ptr %a, i64 %alen, ptr %b, i64 %blen) nounwind {\n"
+static const char k_anl_str_extra2[] =
+"define internal dso_local i32 @anl_str_compare(ptr %a, i64 %alen, ptr %b, i64 %blen) nounwind {\n"
 "entry:\n"
 "  %min = icmp ult i64 %alen, %blen\n"
 "  %m = select i1 %min, i64 %alen, i64 %blen\n"
@@ -4565,7 +4565,7 @@ static const char k_uv_str_extra2[] =
 "  %r2 = select i1 %l2, i32 1, i32 %r1\n"
 "  ret i32 %r2\n"
 "}\n"
-"define internal dso_local i64 @uv_str_rfind(ptr %data, i64 %len, ptr %nd, i64 %nl, i64 %start) nounwind {\n"
+"define internal dso_local i64 @anl_str_rfind(ptr %data, i64 %len, ptr %nd, i64 %nl, i64 %start) nounwind {\n"
 "entry:\n"
 "  %z = icmp eq i64 %nl, 0\n"
 "  br i1 %z, label %empty, label %prep\n"
@@ -4603,7 +4603,7 @@ static const char k_uv_str_extra2[] =
 "  store i64 %in, ptr %i\n"
 "  br label %loop\n"
 "}\n"
-"define internal dso_local i8 @uv_str_byte_at(ptr %data, i64 %len, i64 %idx) nounwind {\n"
+"define internal dso_local i8 @anl_str_byte_at(ptr %data, i64 %len, i64 %idx) nounwind {\n"
 "entry:\n"
 "  %ok = icmp ult i64 %idx, %len\n"
 "  br i1 %ok, label %body, label %zero\n"
@@ -4618,8 +4618,8 @@ static const char k_uv_str_extra2[] =
 ;
 
 
-static const char k_uv_slice_search[] =
-"define internal dso_local i64 @uv_slice_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+static const char k_anl_slice_search[] =
+"define internal dso_local i64 @anl_slice_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
 "entry:\n"
 "  %i = alloca i64\n"
 "  store i64 0, ptr %i\n"
@@ -4643,7 +4643,7 @@ static const char k_uv_slice_search[] =
 "none:\n"
 "  ret i64 -1\n"
 "}\n"
-"define internal dso_local i64 @uv_slice_last_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+"define internal dso_local i64 @anl_slice_last_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
 "entry:\n"
 "  %i = alloca i64\n"
 "  store i64 %len, ptr %i\n"
@@ -4667,7 +4667,7 @@ static const char k_uv_slice_search[] =
 "none:\n"
 "  ret i64 -1\n"
 "}\n"
-"define internal dso_local i64 @uv_slice_binary_search_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
+"define internal dso_local i64 @anl_slice_binary_search_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
 "entry:\n"
 "  %lo = alloca i64\n"
 "  %hi = alloca i64\n"
@@ -4705,10 +4705,10 @@ static const char k_uv_slice_search[] =
 "\n"
 ;
 
-static const char k_uv_str_from_u64[] =
-"define internal dso_local { ptr, i64 } @uv_str_from_u64(i64 %value) nounwind {\n"
+static const char k_anl_str_from_u64[] =
+"define internal dso_local { ptr, i64 } @anl_str_from_u64(i64 %value) nounwind {\n"
 "entry:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 20)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 20)\n"
 "  %pos = alloca i64\n"
 "  store i64 20, ptr %pos\n"
 "  %zero = icmp eq i64 %value, 0\n"
@@ -4744,8 +4744,8 @@ static const char k_uv_str_from_u64[] =
 "\n"
 ;
 
-static const char k_uv_slice_rotate[] =
-"define internal dso_local void @uv_slice_rotate_left_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
+static const char k_anl_slice_rotate[] =
+"define internal dso_local void @anl_slice_rotate_left_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
 "entry:\n"
 "  %zlen = icmp eq i64 %len, 0\n"
 "  br i1 %zlen, label %done, label %prep\n"
@@ -4754,17 +4754,17 @@ static const char k_uv_slice_rotate[] =
 "  %z = icmp eq i64 %k0, 0\n"
 "  br i1 %z, label %done, label %body\n"
 "body:\n"
-"  call void @uv_slice_reverse_u32(ptr %data, i64 %k0)\n"
+"  call void @anl_slice_reverse_u32(ptr %data, i64 %k0)\n"
 "  %off = mul i64 %k0, 4\n"
 "  %rp = getelementptr i8, ptr %data, i64 %off\n"
 "  %rest = sub i64 %len, %k0\n"
-"  call void @uv_slice_reverse_u32(ptr %rp, i64 %rest)\n"
-"  call void @uv_slice_reverse_u32(ptr %data, i64 %len)\n"
+"  call void @anl_slice_reverse_u32(ptr %rp, i64 %rest)\n"
+"  call void @anl_slice_reverse_u32(ptr %data, i64 %len)\n"
 "  br label %done\n"
 "done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local void @uv_slice_rotate_right_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
+"define internal dso_local void @anl_slice_rotate_right_u32(ptr %data, i64 %len, i64 %k) nounwind {\n"
 "entry:\n"
 "  %zlen = icmp eq i64 %len, 0\n"
 "  br i1 %zlen, label %done, label %prep\n"
@@ -4774,11 +4774,11 @@ static const char k_uv_slice_rotate[] =
 "  br i1 %z, label %done, label %body\n"
 "body:\n"
 "  %l = sub i64 %len, %k0\n"
-"  call void @uv_slice_reverse_u32(ptr %data, i64 %l)\n"
+"  call void @anl_slice_reverse_u32(ptr %data, i64 %l)\n"
 "  %off = mul i64 %l, 4\n"
 "  %rp = getelementptr i8, ptr %data, i64 %off\n"
-"  call void @uv_slice_reverse_u32(ptr %rp, i64 %k0)\n"
-"  call void @uv_slice_reverse_u32(ptr %data, i64 %len)\n"
+"  call void @anl_slice_reverse_u32(ptr %rp, i64 %k0)\n"
+"  call void @anl_slice_reverse_u32(ptr %data, i64 %len)\n"
 "  br label %done\n"
 "done:\n"
 "  ret void\n"
@@ -4786,11 +4786,11 @@ static const char k_uv_slice_rotate[] =
 "\n"
 ;
 
-static const char k_uv_alloc_helper[] =
-"@uv_str_head = internal global ptr null\n"
-"@uv_argc = internal global i64 0\n"
-"@uv_argv = internal global ptr null\n"
-"define internal ptr @uv_alloc_or_abort(i64 %size) nounwind {\n"
+static const char k_anl_alloc_helper[] =
+"@anl_str_head = internal global ptr null\n"
+"@anl_argc = internal global i64 0\n"
+"@anl_argv = internal global ptr null\n"
+"define internal ptr @anl_alloc_or_abort(i64 %size) nounwind {\n"
 "entry:\n"
 "  %z = icmp eq i64 %size, 0\n"
 "  %sz0 = select i1 %z, i64 1, i64 %size\n"
@@ -4805,15 +4805,15 @@ static const char k_uv_alloc_helper[] =
 "  call void @abort()\n"
 "  unreachable\n"
 "ok:\n"
-"  %old = load ptr, ptr @uv_str_head\n"
+"  %old = load ptr, ptr @anl_str_head\n"
 "  store ptr %old, ptr %raw\n"
-"  store ptr %raw, ptr @uv_str_head\n"
+"  store ptr %raw, ptr @anl_str_head\n"
 "  %p = getelementptr i8, ptr %raw, i64 16\n"
 "  ret ptr %p\n"
 "}\n"
-"define internal dso_local void @uv_str_cleanup() nounwind {\n"
+"define internal dso_local void @anl_str_cleanup() nounwind {\n"
 "entry:\n"
-"  %h = load ptr, ptr @uv_str_head\n"
+"  %h = load ptr, ptr @anl_str_head\n"
 "  br label %loop\n"
 "loop:\n"
 "  %p = phi ptr [ %h, %entry ], [ %next, %body ]\n"
@@ -4824,10 +4824,10 @@ static const char k_uv_alloc_helper[] =
 "  call void @free(ptr %p)\n"
 "  br label %loop\n"
 "done:\n"
-"  store ptr null, ptr @uv_str_head\n"
+"  store ptr null, ptr @anl_str_head\n"
 "  ret void\n"
 "}\n\n"
-"define internal dso_local ptr @uv_cell_alloc(i64 %size) nounwind {\n"
+"define internal dso_local ptr @anl_cell_alloc(i64 %size) nounwind {\n"
 "entry:\n"
 "  %z = icmp eq i64 %size, 0\n"
 "  %sz = select i1 %z, i64 1, i64 %size\n"
@@ -4840,20 +4840,20 @@ static const char k_uv_alloc_helper[] =
 "ok:\n"
 "  ret ptr %p\n"
 "}\n"
-"define internal dso_local void @uv_cell_free(ptr %p) nounwind {\n"
+"define internal dso_local void @anl_cell_free(ptr %p) nounwind {\n"
 "entry:\n"
 "  call void @free(ptr %p)\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local ptr @uv_shared_alloc(i64 %size) nounwind {\n"
+"define internal dso_local ptr @anl_shared_alloc(i64 %size) nounwind {\n"
 "entry:\n"
 "  %tot = add i64 %size, 8\n"
-"  %base = call ptr @uv_cell_alloc(i64 %tot)\n"
+"  %base = call ptr @anl_cell_alloc(i64 %tot)\n"
 "  store i64 1, ptr %base\n"
 "  %p = getelementptr i8, ptr %base, i64 8\n"
 "  ret ptr %p\n"
 "}\n"
-"define internal dso_local void @uv_shared_retain(ptr %p) nounwind {\n"
+"define internal dso_local void @anl_shared_retain(ptr %p) nounwind {\n"
 "entry:\n"
 "  %base = getelementptr i8, ptr %p, i64 -8\n"
 "  %c = load i64, ptr %base\n"
@@ -4861,7 +4861,7 @@ static const char k_uv_alloc_helper[] =
 "  store i64 %c2, ptr %base\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local void @uv_shared_release(ptr %p) nounwind {\n"
+"define internal dso_local void @anl_shared_release(ptr %p) nounwind {\n"
 "entry:\n"
 "  %base = getelementptr i8, ptr %p, i64 -8\n"
 "  %c = load i64, ptr %base\n"
@@ -4870,21 +4870,21 @@ static const char k_uv_alloc_helper[] =
 "  %z = icmp sle i64 %c2, 0\n"
 "  br i1 %z, label %freeit, label %done\n"
 "freeit:\n"
-"  call void @uv_cell_free(ptr %base)\n"
+"  call void @anl_cell_free(ptr %base)\n"
 "  br label %done\n""done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local ptr @uv_region_push(ptr %headp, i64 %size) nounwind {\n"
+"define internal dso_local ptr @anl_region_push(ptr %headp, i64 %size) nounwind {\n"
 "entry:\n"
 "  %tot = add i64 %size, 16\n"
-"  %base = call ptr @uv_cell_alloc(i64 %tot)\n"
+"  %base = call ptr @anl_cell_alloc(i64 %tot)\n"
 "  %old = load ptr, ptr %headp\n"
 "  store ptr %old, ptr %base\n"
 "  store ptr %base, ptr %headp\n"
 "  %p = getelementptr i8, ptr %base, i64 16\n"
 "  ret ptr %p\n"
 "}\n"
-"define internal dso_local void @uv_region_free_slot(ptr %headp) nounwind {\n"
+"define internal dso_local void @anl_region_free_slot(ptr %headp) nounwind {\n"
 "entry:\n"
 "  %head = load ptr, ptr %headp\n"
 "  br label %loop\n"
@@ -4894,7 +4894,7 @@ static const char k_uv_alloc_helper[] =
 "  br i1 %isn, label %done, label %body\n"
 "body:\n"
 "  %next = load ptr, ptr %p\n"
-"  call void @uv_cell_free(ptr %p)\n"
+"  call void @anl_cell_free(ptr %p)\n"
 "  br label %loop\n"
 "done:\n"
 "  store ptr null, ptr %headp\n"
@@ -4903,10 +4903,10 @@ static const char k_uv_alloc_helper[] =
 "\n"
 ;
 
-static const char k_uv_str_from_i64[] =
-"define internal dso_local { ptr, i64 } @uv_str_from_i64(i64 %value) nounwind {\n"
+static const char k_anl_str_from_i64[] =
+"define internal dso_local { ptr, i64 } @anl_str_from_i64(i64 %value) nounwind {\n"
 "entry:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 21)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 21)\n"
 "  %pos = alloca i64\n"
 "  store i64 21, ptr %pos\n"
 "  %neg = icmp slt i64 %value, 0\n"
@@ -4953,10 +4953,10 @@ static const char k_uv_str_from_i64[] =
 "\n"
 ;
 
-static const char k_uv_str_from_u64_hex[] =
-"define internal dso_local { ptr, i64 } @uv_str_from_u64_hex(i64 %value) nounwind {\n"
+static const char k_anl_str_from_u64_hex[] =
+"define internal dso_local { ptr, i64 } @anl_str_from_u64_hex(i64 %value) nounwind {\n"
 "entry:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 16)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 16)\n"
 "  %pos = alloca i64\n"
 "  store i64 16, ptr %pos\n"
 "  %zero = icmp eq i64 %value, 0\n"
@@ -4995,10 +4995,10 @@ static const char k_uv_str_from_u64_hex[] =
 "\n"
 ;
 
-static const char k_uv_str_from_f64[] =
-"define internal dso_local { ptr, i64 } @uv_str_from_f64(double %value, i32 %prec, ptr %fmt) nounwind {\n"
+static const char k_anl_str_from_f64[] =
+"define internal dso_local { ptr, i64 } @anl_str_from_f64(double %value, i32 %prec, ptr %fmt) nounwind {\n"
 "entry:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 128)\n"
 "  %n = call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 127, ptr %fmt, i32 %prec, double %value)\n"
 "  %neg = icmp slt i32 %n, 0\n"
 "  %n64 = sext i32 %n to i64\n"
@@ -5012,11 +5012,11 @@ static const char k_uv_str_from_f64[] =
 "\n"
 ;
 
-static const char k_uv_file_io1[] =
-"define internal dso_local i64 @uv_file_open(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+static const char k_anl_file_io1[] =
+"define internal dso_local i64 @anl_file_open(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
-"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @anl_cstr(ptr %mode, i64 %mlen)\n"
 "  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
 "  %isnull = icmp eq ptr %fp, null\n"
 "  br i1 %isnull, label %fail, label %ok\n"
@@ -5026,20 +5026,20 @@ static const char k_uv_file_io1[] =
 "  %v = ptrtoint ptr %fp to i64\n"
 "  ret i64 %v\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_file_read(i64 %fd, i64 %n) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_file_read(i64 %fd, i64 %n) nounwind {\n"
 "entry:\n"
 "  %bad = icmp slt i64 %fd, 0\n"
 "  %neg = icmp slt i64 %n, 0\n"
 "  %anybad = or i1 %bad, %neg\n"
 "  br i1 %anybad, label %empty, label %read\n"
 "empty:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
 "read:\n"
 "  %fp = inttoptr i64 %fd to ptr\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %got = call i64 @fread(ptr %buf, i64 1, i64 %n, ptr %fp)\n"
 "  %gneg = icmp slt i64 %got, 0\n"
 "  %glen = select i1 %gneg, i64 0, i64 %got\n"
@@ -5047,7 +5047,7 @@ static const char k_uv_file_io1[] =
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %glen, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local i64 @uv_file_write(i64 %fd, ptr %data, i64 %len) nounwind {\n"
+"define internal dso_local i64 @anl_file_write(i64 %fd, ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %bad = icmp slt i64 %fd, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5060,7 +5060,7 @@ static const char k_uv_file_io1[] =
 "  %r = select i1 %neg, i64 -1, i64 %w\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_file_flush(i64 %fd) nounwind {\n"
+"define internal dso_local i64 @anl_file_flush(i64 %fd) nounwind {\n"
 "entry:\n"
 "  %bad = icmp slt i64 %fd, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5073,7 +5073,7 @@ static const char k_uv_file_io1[] =
 "  %r = select i1 %good, i64 0, i64 -1\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_file_close(i64 %fd) nounwind {\n"
+"define internal dso_local i64 @anl_file_close(i64 %fd) nounwind {\n"
 "entry:\n"
 "  %bad = icmp slt i64 %fd, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5086,7 +5086,7 @@ static const char k_uv_file_io1[] =
 "  %r = select i1 %good, i64 0, i64 -1\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_file_seek(i64 %fd, i64 %off, i32 %whence) nounwind {\n"
+"define internal dso_local i64 @anl_file_seek(i64 %fd, i64 %off, i32 %whence) nounwind {\n"
 "entry:\n"
 "  %bad = icmp slt i64 %fd, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5104,16 +5104,16 @@ static const char k_uv_file_io1[] =
 "  ret i64 %p\n"
 "}\n";
 
-static const char k_uv_file_io2[] =
-"define internal dso_local { ptr, i64 } @uv_file_read_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+static const char k_anl_file_io2[] =
+"define internal dso_local { ptr, i64 } @anl_file_read_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
-"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @anl_cstr(ptr %mode, i64 %mlen)\n"
 "  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
 "  %isnull = icmp eq ptr %fp, null\n"
 "  br i1 %isnull, label %fail, label %open_ok\n"
 "fail:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
@@ -5123,7 +5123,7 @@ static const char k_uv_file_io2[] =
 "  br i1 %ferr, label %close_fail, label %size_ok\n"
 "close_fail:\n"
 "  %cf = call i32 @fclose(ptr %fp)\n"
-"  %eb2 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb2 = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er3 = insertvalue { ptr, i64 } undef, ptr %eb2, 0\n"
 "  %er4 = insertvalue { ptr, i64 } %er3, i64 0, 1\n"
 "  ret { ptr, i64 } %er4\n"
@@ -5133,23 +5133,23 @@ static const char k_uv_file_io2[] =
 "  br i1 %szneg, label %close_fail2, label %do_read\n"
 "close_fail2:\n"
 "  %cf2 = call i32 @fclose(ptr %fp)\n"
-"  %eb3 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb3 = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er5 = insertvalue { ptr, i64 } undef, ptr %eb3, 0\n"
 "  %er6 = insertvalue { ptr, i64 } %er5, i64 0, 1\n"
 "  ret { ptr, i64 } %er6\n"
 "do_read:\n"
 "  %rw = call i32 @fseek(ptr %fp, i64 0, i32 0)\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %sz)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %sz)\n"
 "  %got = call i64 @fread(ptr %buf, i64 1, i64 %sz, ptr %fp)\n"
 "  %cf3 = call i32 @fclose(ptr %fp)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %got, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local i1 @uv_file_write_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen, ptr %data, i64 %dlen) nounwind {\n"
+"define internal dso_local i1 @anl_file_write_all(ptr %path, i64 %plen, ptr %mode, i64 %mlen, ptr %data, i64 %dlen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
-"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @anl_cstr(ptr %mode, i64 %mlen)\n"
 "  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
 "  %isnull = icmp eq ptr %fp, null\n"
 "  br i1 %isnull, label %fail, label %ok\n"
@@ -5163,10 +5163,10 @@ static const char k_uv_file_io2[] =
 "  %res = and i1 %wok, %cok\n"
 "  ret i1 %res\n"
 "}\n"
-"define internal dso_local i1 @uv_file_exists(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"define internal dso_local i1 @anl_file_exists(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
-"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @anl_cstr(ptr %mode, i64 %mlen)\n"
 "  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
 "  %isnull = icmp eq ptr %fp, null\n"
 "  br i1 %isnull, label %no, label %yes\n"
@@ -5176,28 +5176,28 @@ static const char k_uv_file_io2[] =
 "  %cl = call i32 @fclose(ptr %fp)\n"
 "  ret i1 true\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_stdin_read(i64 %n) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_stdin_read(i64 %n) nounwind {\n"
 "entry:\n"
 "  %neg = icmp slt i64 %n, 0\n"
 "  br i1 %neg, label %empty, label %read\n"
 "empty:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
 "read:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %in = load ptr, ptr @stdin\n"
 "  %got = call i64 @fread(ptr %buf, i64 1, i64 %n, ptr %in)\n";
 
-static const char k_uv_file_io3[] =
+static const char k_anl_file_io3[] =
 "  %gneg = icmp slt i64 %got, 0\n"
 "  %glen = select i1 %gneg, i64 0, i64 %got\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %glen, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_stdin_read_line() nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_stdin_read_line() nounwind {\n"
 "entry:\n"
 "  %lp = alloca ptr\n"
 "  %cap = alloca i64\n"
@@ -5215,7 +5215,7 @@ static const char k_uv_file_io3[] =
 "  call void @free(ptr %p0)\n"
 "  br label %eof2\n"
 "eof2:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
@@ -5246,14 +5246,14 @@ static const char k_uv_file_io3[] =
 "  br label %final\n"
 "final:\n"
 "  %fn = phi i64 [ %n, %copy ], [ %n1, %finaln ], [ %n2, %stripcr ]\n"
-"  %out = call ptr @uv_alloc_or_abort(i64 %fn)\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %fn)\n"
 "  %cp = call ptr @memcpy(ptr %out, ptr %line, i64 %fn)\n"
 "  call void @free(ptr %line)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %fn, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_stdin_read_all() nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_stdin_read_all() nounwind {\n"
 "entry:\n"
 "  %cap = alloca i64\n"
 "  %len = alloca i64\n"
@@ -5297,7 +5297,7 @@ static const char k_uv_file_io3[] =
 "  %rem = sub i64 %c3, %l2\n"
 "  %in = load ptr, ptr @stdin\n";
 
-static const char k_uv_file_io4[] =
+static const char k_anl_file_io4[] =
 "  %got = call i64 @fread(ptr %ptr, i64 1, i64 %rem, ptr %in)\n"
 "  %l3 = add i64 %l2, %got\n"
 "  store i64 %l3, ptr %len\n"
@@ -5306,7 +5306,7 @@ static const char k_uv_file_io4[] =
 "done:\n"
 "  %lf = load i64, ptr %len\n"
 "  %bf = load ptr, ptr %buf\n"
-"  %out = call ptr @uv_alloc_or_abort(i64 %lf)\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %lf)\n"
 "  %cp = call ptr @memcpy(ptr %out, ptr %bf, i64 %lf)\n"
 "  call void @free(ptr %bf)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
@@ -5315,11 +5315,11 @@ static const char k_uv_file_io4[] =
 "}\n"
 "\n";
 
-static const char k_uv_io_common[] =
-"define internal dso_local ptr @uv_cstr(ptr %data, i64 %len) nounwind {\n"
+static const char k_anl_io_common[] =
+"define internal dso_local ptr @anl_cstr(ptr %data, i64 %len) nounwind {\n"
 "entry:\n"
 "  %n = add i64 %len, 1\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %nz = icmp eq i64 %len, 0\n"
 "  br i1 %nz, label %term, label %copy\n"
 "copy:\n"
@@ -5333,44 +5333,44 @@ static const char k_uv_io_common[] =
 "\n"
 ;
 
-static const char k_uv_args_env[] =
-"define internal dso_local i64 @uv_args_count() nounwind {\n"
+static const char k_anl_args_env[] =
+"define internal dso_local i64 @anl_args_count() nounwind {\n"
 "entry:\n"
-"  %c = load i64, ptr @uv_argc\n"
+"  %c = load i64, ptr @anl_argc\n"
 "  ret i64 %c\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_args_get(i64 %idx) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_args_get(i64 %idx) nounwind {\n"
 "entry:\n"
-"  %c = load i64, ptr @uv_argc\n"
+"  %c = load i64, ptr @anl_argc\n"
 "  %neg = icmp slt i64 %idx, 0\n"
 "  br i1 %neg, label %empty, label %chk\n"
 "chk:\n"
 "  %oob = icmp uge i64 %idx, %c\n"
 "  br i1 %oob, label %empty2, label %ok\n"
 "empty:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
 "empty2:\n"
-"  %eb2 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb2 = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er3 = insertvalue { ptr, i64 } undef, ptr %eb2, 0\n"
 "  %er4 = insertvalue { ptr, i64 } %er3, i64 0, 1\n"
 "  ret { ptr, i64 } %er4\n"
 "ok:\n"
-"  %av = load ptr, ptr @uv_argv\n"
+"  %av = load ptr, ptr @anl_argv\n"
 "  %pp = getelementptr ptr, ptr %av, i64 %idx\n"
 "  %sp = load ptr, ptr %pp\n"
 "  %isn = icmp eq ptr %sp, null\n"
 "  br i1 %isn, label %empty3, label %len\n"
 "empty3:\n"
-"  %eb3 = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb3 = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er5 = insertvalue { ptr, i64 } undef, ptr %eb3, 0\n"
 "  %er6 = insertvalue { ptr, i64 } %er5, i64 0, 1\n"
 "  ret { ptr, i64 } %er6\n"
 "len:\n"
 "  %n = call i64 @strlen(ptr %sp)\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %nz = icmp eq i64 %n, 0\n"
 "  br i1 %nz, label %done, label %copy\n"
 "copy:\n"
@@ -5381,20 +5381,20 @@ static const char k_uv_args_env[] =
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_env_get(ptr %name, i64 %nlen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_env_get(ptr %name, i64 %nlen) nounwind {\n"
 "entry:\n"
-"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %nc = call ptr @anl_cstr(ptr %name, i64 %nlen)\n"
 "  %v = call ptr @getenv(ptr %nc)\n"
 "  %isn = icmp eq ptr %v, null\n"
 "  br i1 %isn, label %empty, label %got\n"
 "empty:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
 "got:\n"
 "  %n = call i64 @strlen(ptr %v)\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %nz = icmp eq i64 %n, 0\n"
 "  br i1 %nz, label %done, label %copy\n"
 "copy:\n"
@@ -5405,9 +5405,9 @@ static const char k_uv_args_env[] =
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
-"define internal dso_local i1 @uv_env_has(ptr %name, i64 %nlen) nounwind {\n"
+"define internal dso_local i1 @anl_env_has(ptr %name, i64 %nlen) nounwind {\n"
 "entry:\n"
-"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %nc = call ptr @anl_cstr(ptr %name, i64 %nlen)\n"
 "  %v = call ptr @getenv(ptr %nc)\n"
 "  %isn = icmp eq ptr %v, null\n"
 "  br i1 %isn, label %no, label %yes\n"
@@ -5416,10 +5416,10 @@ static const char k_uv_args_env[] =
 "yes:\n"
 "  ret i1 true\n"
 "}\n"
-"define internal dso_local i1 @uv_env_set(ptr %name, i64 %nlen, ptr %val, i64 %vlen) nounwind {\n"
+"define internal dso_local i1 @anl_env_set(ptr %name, i64 %nlen, ptr %val, i64 %vlen) nounwind {\n"
 "entry:\n"
-"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
-"  %vc = call ptr @uv_cstr(ptr %val, i64 %vlen)\n"
+"  %nc = call ptr @anl_cstr(ptr %name, i64 %nlen)\n"
+"  %vc = call ptr @anl_cstr(ptr %val, i64 %vlen)\n"
 "  %rc = call i32 @setenv(ptr %nc, ptr %vc, i32 1)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
@@ -5427,26 +5427,26 @@ static const char k_uv_args_env[] =
 "\n"
 ;
 
-static const char k_uv_file_io5[] =
-"define internal dso_local i1 @uv_file_remove(ptr %path, i64 %plen) nounwind {\n"
+static const char k_anl_file_io5[] =
+"define internal dso_local i1 @anl_file_remove(ptr %path, i64 %plen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
 "  %rc = call i32 @remove(ptr %pc)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
 "}\n"
-"define internal dso_local i1 @uv_file_rename(ptr %oldp, i64 %olen, ptr %newp, i64 %nlen) nounwind {\n"
+"define internal dso_local i1 @anl_file_rename(ptr %oldp, i64 %olen, ptr %newp, i64 %nlen) nounwind {\n"
 "entry:\n"
-"  %oc = call ptr @uv_cstr(ptr %oldp, i64 %olen)\n"
-"  %nc = call ptr @uv_cstr(ptr %newp, i64 %nlen)\n"
+"  %oc = call ptr @anl_cstr(ptr %oldp, i64 %olen)\n"
+"  %nc = call ptr @anl_cstr(ptr %newp, i64 %nlen)\n"
 "  %rc = call i32 @rename(ptr %oc, ptr %nc)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
 "}\n"
-"define internal dso_local i64 @uv_file_size(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
+"define internal dso_local i64 @anl_file_size(ptr %path, i64 %plen, ptr %mode, i64 %mlen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
-"  %mc = call ptr @uv_cstr(ptr %mode, i64 %mlen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
+"  %mc = call ptr @anl_cstr(ptr %mode, i64 %mlen)\n"
 "  %fp = call ptr @fopen(ptr %pc, ptr %mc)\n"
 "  %isnull = icmp eq ptr %fp, null\n"
 "  br i1 %isnull, label %fail, label %open_ok\n"
@@ -5469,14 +5469,14 @@ static const char k_uv_file_io5[] =
 "\n"
 ;
 
-static const char k_uv_vec[] =
-"define internal dso_local i64 @uv_vec_new(i64 %cap) nounwind {\n"
+static const char k_anl_vec[] =
+"define internal dso_local i64 @anl_vec_new(i64 %cap) nounwind {\n"
 "entry:\n"
 "  %z = icmp sle i64 %cap, 0\n"
 "  %c0 = select i1 %z, i64 4, i64 %cap\n"
 "  %bytes = mul i64 %c0, 4\n"
-"  %data = call ptr @uv_cell_alloc(i64 %bytes)\n"
-"  %hdr = call ptr @uv_cell_alloc(i64 24)\n"
+"  %data = call ptr @anl_cell_alloc(i64 %bytes)\n"
+"  %hdr = call ptr @anl_cell_alloc(i64 24)\n"
 "  store ptr %data, ptr %hdr\n"
 "  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
 "  store i64 0, ptr %lenp\n"
@@ -5485,7 +5485,7 @@ static const char k_uv_vec[] =
 "  %h = ptrtoint ptr %hdr to i64\n"
 "  ret i64 %h\n"
 "}\n"
-"define internal dso_local i1 @uv_vec_push(i64 %h, i32 %val) nounwind {\n"
+"define internal dso_local i1 @anl_vec_push(i64 %h, i32 %val) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5522,7 +5522,7 @@ static const char k_uv_vec[] =
 "  store i64 %len3, ptr %lenp\n"
 "  ret i1 true\n"
 "}\n"
-"define internal dso_local i64 @uv_vec_len(i64 %h) nounwind {\n"
+"define internal dso_local i64 @anl_vec_len(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %zero, label %ok\n"
@@ -5534,7 +5534,7 @@ static const char k_uv_vec[] =
 "  %len = load i64, ptr %lenp\n"
 "  ret i64 %len\n"
 "}\n"
-"define internal dso_local i32 @uv_vec_get(i64 %h, i64 %idx, i32 %fallback) nounwind {\n"
+"define internal dso_local i32 @anl_vec_get(i64 %h, i64 %idx, i32 %fallback) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %fb, label %ok\n"
@@ -5557,7 +5557,7 @@ static const char k_uv_vec[] =
 "  %v = load i32, ptr %ep\n"
 "  ret i32 %v\n"
 "}\n"
-"define internal dso_local i1 @uv_vec_set(i64 %h, i64 %idx, i32 %val) nounwind {\n"
+"define internal dso_local i1 @anl_vec_set(i64 %h, i64 %idx, i32 %val) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5580,15 +5580,15 @@ static const char k_uv_vec[] =
 "  store i32 %val, ptr %ep\n"
 "  ret i1 true\n"
 "}\n"
-"define internal dso_local void @uv_vec_free(i64 %h) nounwind {\n"
+"define internal dso_local void @anl_vec_free(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %done, label %ok\n"
 "ok:\n"
 "  %hdr = inttoptr i64 %h to ptr\n"
 "  %data = load ptr, ptr %hdr\n"
-"  call void @uv_cell_free(ptr %data)\n"
-"  call void @uv_cell_free(ptr %hdr)\n"
+"  call void @anl_cell_free(ptr %data)\n"
+"  call void @anl_cell_free(ptr %hdr)\n"
 "  br label %done\n"
 "done:\n"
 "  ret void\n"
@@ -5596,8 +5596,8 @@ static const char k_uv_vec[] =
 "\n"
 ;
 
-static const char k_uv_vec_ext[] =
-"define internal dso_local i32 @uv_vec_pop(i64 %h) nounwind {\n"
+static const char k_anl_vec_ext[] =
+"define internal dso_local i32 @anl_vec_pop(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %zero, label %ok\n"
@@ -5620,7 +5620,7 @@ static const char k_uv_vec_ext[] =
 "  %v = load i32, ptr %ep\n"
 "  ret i32 %v\n"
 "}\n"
-"define internal dso_local void @uv_vec_clear(i64 %h) nounwind {\n"
+"define internal dso_local void @anl_vec_clear(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %done, label %ok\n"
@@ -5632,7 +5632,7 @@ static const char k_uv_vec_ext[] =
 "done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local i1 @uv_vec_reserve(i64 %h, i64 %want) nounwind {\n"
+"define internal dso_local i1 @anl_vec_reserve(i64 %h, i64 %want) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5662,13 +5662,13 @@ static const char k_uv_vec_ext[] =
 "\n"
 ;
 
-static const char k_uv_vec_tostr[] =
-"define internal dso_local { ptr, i64 } @uv_vec_to_string(i64 %h) nounwind {\n"
+static const char k_anl_vec_tostr[] =
+"define internal dso_local { ptr, i64 } @anl_vec_to_string(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %empty, label %ok\n"
 "empty:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
@@ -5677,7 +5677,7 @@ static const char k_uv_vec_tostr[] =
 "  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
 "  %n = load i64, ptr %lenp\n"
 "  %data = load ptr, ptr %hdr\n"
-"  %out = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %i = alloca i64\n"
 "  store i64 0, ptr %i\n"
 "  br label %loop\n"
@@ -5703,17 +5703,17 @@ static const char k_uv_vec_tostr[] =
 "\n"
 ;
 
-static const char k_uv_file_io6[] =
-"define internal dso_local i1 @uv_file_mkdir(ptr %path, i64 %plen) nounwind {\n"
+static const char k_anl_file_io6[] =
+"define internal dso_local i1 @anl_file_mkdir(ptr %path, i64 %plen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
 "  %rc = call i32 @mkdir(ptr %pc, i32 493)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
 "}\n"
-"define internal dso_local i1 @uv_file_rmdir(ptr %path, i64 %plen) nounwind {\n"
+"define internal dso_local i1 @anl_file_rmdir(ptr %path, i64 %plen) nounwind {\n"
 "entry:\n"
-"  %pc = call ptr @uv_cstr(ptr %path, i64 %plen)\n"
+"  %pc = call ptr @anl_cstr(ptr %path, i64 %plen)\n"
 "  %rc = call i32 @rmdir(ptr %pc)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
@@ -5721,10 +5721,10 @@ static const char k_uv_file_io6[] =
 "\n"
 ;
 
-static const char k_uv_env_unset[] =
-"define internal dso_local i1 @uv_env_unset(ptr %name, i64 %nlen) nounwind {\n"
+static const char k_anl_env_unset[] =
+"define internal dso_local i1 @anl_env_unset(ptr %name, i64 %nlen) nounwind {\n"
 "entry:\n"
-"  %nc = call ptr @uv_cstr(ptr %name, i64 %nlen)\n"
+"  %nc = call ptr @anl_cstr(ptr %name, i64 %nlen)\n"
 "  %rc = call i32 @unsetenv(ptr %nc)\n"
 "  %ok = icmp eq i32 %rc, 0\n"
 "  ret i1 %ok\n"
@@ -5732,13 +5732,13 @@ static const char k_uv_env_unset[] =
 "\n"
 ;
 
-static const char k_uv_time[] =
-"define internal dso_local i64 @uv_time_unix_s() nounwind {\n"
+static const char k_anl_time[] =
+"define internal dso_local i64 @anl_time_unix_s() nounwind {\n"
 "entry:\n"
 "  %t = call i64 @time(ptr null)\n"
 "  ret i64 %t\n"
 "}\n"
-"define internal dso_local i64 @uv_time_monotonic_ns() nounwind {\n"
+"define internal dso_local i64 @anl_time_monotonic_ns() nounwind {\n"
 "entry:\n"
 "  %ts = alloca [2 x i64]\n"
 "  %ts0 = getelementptr i64, ptr %ts, i64 0\n"
@@ -5750,7 +5750,7 @@ static const char k_uv_time[] =
 "  %r = add i64 %a, %nsec\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local void @uv_time_sleep_ms(i64 %ms) nounwind {\n"
+"define internal dso_local void @anl_time_sleep_ms(i64 %ms) nounwind {\n"
 "entry:\n"
 "  %ts = alloca [2 x i64]\n"
 "  %s = udiv i64 %ms, 1000\n"
@@ -5766,10 +5766,10 @@ static const char k_uv_time[] =
 "\n"
 ;
 
-static const char k_uv_process[] =
-"define internal dso_local i64 @uv_process_run(ptr %cmd, i64 %len) nounwind {\n"
+static const char k_anl_process[] =
+"define internal dso_local i64 @anl_process_run(ptr %cmd, i64 %len) nounwind {\n"
 "entry:\n"
-"  %c = call ptr @uv_cstr(ptr %cmd, i64 %len)\n"
+"  %c = call ptr @anl_cstr(ptr %cmd, i64 %len)\n"
 "  %rc = call i32 @system(ptr %c)\n"
 "  %neg = icmp slt i32 %rc, 0\n"
 "  br i1 %neg, label %fail, label %chk\n"
@@ -5787,26 +5787,26 @@ static const char k_uv_process[] =
 "  %r = sext i32 %s2 to i64\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_process_pid() nounwind {\n"
+"define internal dso_local i64 @anl_process_pid() nounwind {\n"
 "entry:\n"
 "  %p = call i32 @getpid()\n"
 "  %r = sext i32 %p to i64\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local { ptr, i64 } @uv_process_cwd() nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_process_cwd() nounwind {\n"
 "entry:\n"
 "  %buf = alloca [4096 x i8]\n"
 "  %p = call ptr @getcwd(ptr %buf, i64 4096)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  br i1 %isnull, label %fail, label %ok\n"
 "fail:\n"
-"  %eb = call ptr @uv_alloc_or_abort(i64 0)\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
 "  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
 "  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
 "  ret { ptr, i64 } %er2\n"
 "ok:\n"
 "  %n = call i64 @strlen(ptr %p)\n"
-"  %out = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %cp = call ptr @memcpy(ptr %out, ptr %p, i64 %n)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
@@ -5815,8 +5815,8 @@ static const char k_uv_process[] =
 "\n"
 ;
 
-static const char k_uv_file_errno[] =
-"define internal dso_local i64 @uv_file_last_error() nounwind {\n"
+static const char k_anl_file_errno[] =
+"define internal dso_local i64 @anl_file_last_error() nounwind {\n"
 "entry:\n"
 "  %p = call ptr @__errno_location()\n"
 "  %v = load i32, ptr %p\n"
@@ -5826,33 +5826,33 @@ static const char k_uv_file_errno[] =
 "\n"
 ;
 
-static const char k_uv_bit_ops[] =
-"define internal dso_local i32 @uv_bit_popcount32(i32 %x) nounwind {\n"
+static const char k_anl_bit_ops[] =
+"define internal dso_local i32 @anl_bit_popcount32(i32 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i32 @llvm.ctpop.i32(i32 %x)\n"
 "  ret i32 %r\n"
 "}\n"
-"define internal dso_local i32 @uv_bit_clz32(i32 %x) nounwind {\n"
+"define internal dso_local i32 @anl_bit_clz32(i32 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i32 @llvm.ctlz.i32(i32 %x, i1 false)\n"
 "  ret i32 %r\n"
 "}\n"
-"define internal dso_local i32 @uv_bit_ctz32(i32 %x) nounwind {\n"
+"define internal dso_local i32 @anl_bit_ctz32(i32 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i32 @llvm.cttz.i32(i32 %x, i1 false)\n"
 "  ret i32 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_bit_popcount64(i64 %x) nounwind {\n"
+"define internal dso_local i64 @anl_bit_popcount64(i64 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i64 @llvm.ctpop.i64(i64 %x)\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_bit_clz64(i64 %x) nounwind {\n"
+"define internal dso_local i64 @anl_bit_clz64(i64 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i64 @llvm.ctlz.i64(i64 %x, i1 false)\n"
 "  ret i64 %r\n"
 "}\n"
-"define internal dso_local i64 @uv_bit_ctz64(i64 %x) nounwind {\n"
+"define internal dso_local i64 @anl_bit_ctz64(i64 %x) nounwind {\n"
 "entry:\n"
 "  %r = call i64 @llvm.cttz.i64(i64 %x, i1 false)\n"
 "  ret i64 %r\n"
@@ -5860,8 +5860,8 @@ static const char k_uv_bit_ops[] =
 "\n"
 ;
 
-static const char k_uv_vec_more[] =
-"define internal dso_local i64 @uv_vec_capacity(i64 %h) nounwind {\n"
+static const char k_anl_vec_more[] =
+"define internal dso_local i64 @anl_vec_capacity(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %zero, label %ok\n"
@@ -5873,7 +5873,7 @@ static const char k_uv_vec_more[] =
 "  %cap = load i64, ptr %capp\n"
 "  ret i64 %cap\n"
 "}\n"
-"define internal dso_local i1 @uv_vec_shrink(i64 %h) nounwind {\n"
+"define internal dso_local i1 @anl_vec_shrink(i64 %h) nounwind {\n"
 "entry:\n"
 "  %bad = icmp sle i64 %h, 0\n"
 "  br i1 %bad, label %fail, label %ok\n"
@@ -5907,22 +5907,22 @@ static const char k_uv_vec_more[] =
 "\n"
 ;
 
-static const char k_uv_json_path_str[] =
-"define internal dso_local { ptr, i64 } @uv_json_path_string(ptr %h, ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_json_path_str[] =
+"define internal dso_local { ptr, i64 } @anl_json_path_string(ptr %h, ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %lenp = alloca i64\n"
-"  %sp = call ptr @uv_json_path_cstr(ptr %h, ptr %path, i64 %plen, ptr %lenp)\n"
+"  %sp = call ptr @anl_json_path_cstr(ptr %h, ptr %path, i64 %plen, ptr %lenp)\n"
 "  %got = load i64, ptr %lenp\n"
 "  %bad = icmp slt i64 %got, 0\n"
 "  br i1 %bad, label %fallback, label %copy_ok\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "copy_ok:\n"
-"  %obuf = call ptr @uv_alloc_or_abort(i64 %got)\n"
+"  %obuf = call ptr @anl_alloc_or_abort(i64 %got)\n"
 "  %ocp = call ptr @memcpy(ptr %obuf, ptr %sp, i64 %got)\n"
 "  %or1 = insertvalue { ptr, i64 } undef, ptr %obuf, 0\n"
 "  %or2 = insertvalue { ptr, i64 } %or1, i64 %got, 1\n"
@@ -5931,50 +5931,50 @@ static const char k_uv_json_path_str[] =
 "\n"
 ;
 
-static const char k_uv_zlib_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_zlib_compress_string(ptr %data, i64 %len, i64 %level, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_zlib_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_zlib_compress_string(ptr %data, i64 %len, i64 %level, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_zlib_compress(ptr %data, i64 %len, i64 %level, ptr %outlen)\n"
+"  %p = call ptr @anl_zlib_compress(ptr %data, i64 %len, i64 %level, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_zlib_free(ptr %p)\n"
+"  call void @anl_zlib_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_zlib_decompress_string(ptr %data, i64 %len, i64 %maxout, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_zlib_decompress_string(ptr %data, i64 %len, i64 %maxout, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_zlib_decompress(ptr %data, i64 %len, i64 %maxout, ptr %outlen)\n"
+"  %p = call ptr @anl_zlib_decompress(ptr %data, i64 %len, i64 %maxout, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_zlib_free(ptr %p)\n"
+"  call void @anl_zlib_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
@@ -5982,48 +5982,48 @@ static const char k_uv_zlib_helpers[] =
 "\n"
 ;
 
-static const char k_uv_crypto_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_crypto_sha256_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_crypto_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_crypto_sha256_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 65\n"
-"  %rc = call i64 @uv_crypto_sha256_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_sha256_hex(ptr %data, i64 %len, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 64)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 64)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 64, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %f2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_crypto_hmac_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_hmac_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 65\n"
-"  %rc = call i64 @uv_crypto_hmac_sha256_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_hmac_sha256_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 64)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 64)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 64, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %f2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_crypto_random_string(i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_random_string(i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %neg = icmp slt i64 %len, 0\n"
 "  %big = icmp ugt i64 %len, 16777216\n"
@@ -6033,13 +6033,13 @@ static const char k_uv_crypto_helpers[] =
 "  %zero = icmp eq i64 %len, 0\n"
 "  br i1 %zero, label %empty, label %alloc\n"
 "empty:\n"
-"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
 "  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
 "  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
 "  ret { ptr, i64 } %z2\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %len)\n"
-"  %rc = call i64 @uv_crypto_random(ptr %buf, i64 %len)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %len)\n"
+"  %rc = call i64 @anl_crypto_random(ptr %buf, i64 %len)\n"
 "  %fail = icmp eq i64 %rc, 0\n"
 "  br i1 %fail, label %fallback, label %done\n"
 "done:\n"
@@ -6047,7 +6047,7 @@ static const char k_uv_crypto_helpers[] =
 "  %d2 = insertvalue { ptr, i64 } %d1, i64 %len, 1\n"
 "  ret { ptr, i64 } %d2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6056,11 +6056,11 @@ static const char k_uv_crypto_helpers[] =
 "\n"
 ;
 
-static const char k_uv_backend_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_backend_name_string(ptr %prov, i64 %plen) nounwind {\n"
+static const char k_anl_backend_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_backend_name_string(ptr %prov, i64 %plen) nounwind {\n"
 "entry:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 64)\n"
-"  %rc = call i64 @uv_backend_name_copy(ptr %prov, i64 %plen, ptr %buf, i64 64)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 64)\n"
+"  %rc = call i64 @anl_backend_name_copy(ptr %prov, i64 %plen, ptr %buf, i64 64)\n"
 "  %bad = icmp slt i64 %rc, 0\n"
 "  %len = select i1 %bad, i64 0, i64 %rc\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
@@ -6070,8 +6070,8 @@ static const char k_uv_backend_helpers[] =
 "\n"
 ;
 
-static const char k_uv_net_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_net_recv_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_net_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_net_recv_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
 "  br i1 %toolarge, label %fallback, label %checkzero\n"
@@ -6079,13 +6079,13 @@ static const char k_uv_net_helpers[] =
 "  %iszero = icmp eq i64 %maxlen, 0\n"
 "  br i1 %iszero, label %empty, label %alloc\n"
 "empty:\n"
-"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
 "  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
 "  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
 "  ret { ptr, i64 } %z2\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
-"  %n = call i64 @uv_net_recv(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @anl_net_recv(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
 "  %bad = icmp slt i64 %n, 0\n"
 "  br i1 %bad, label %fallback, label %done\n"
 "done:\n"
@@ -6093,7 +6093,7 @@ static const char k_uv_net_helpers[] =
 "  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
 "  ret { ptr, i64 } %d2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6102,50 +6102,50 @@ static const char k_uv_net_helpers[] =
 "\n"
 ;
 
-static const char k_uv_fs_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_file_list_dir_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_fs_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_file_list_dir_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_fs_list_dir(ptr %path, i64 %plen, ptr %outlen)\n"
+"  %p = call ptr @anl_fs_list_dir(ptr %path, i64 %plen, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_fs_free(ptr %p)\n"
+"  call void @anl_fs_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_file_realpath_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_file_realpath_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_fs_realpath(ptr %path, i64 %plen, ptr %outlen)\n"
+"  %p = call ptr @anl_fs_realpath(ptr %path, i64 %plen, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_fs_free(ptr %p)\n"
+"  call void @anl_fs_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
@@ -6153,21 +6153,21 @@ static const char k_uv_fs_helpers[] =
 "\n"
 ;
 
-static const char k_uv_net_resolve_helpers[] =
-"define internal dso_local { ptr, i64 } @uv_net_resolve_string(ptr %host, i64 %hlen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_net_resolve_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_net_resolve_string(ptr %host, i64 %hlen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %buf = alloca i8, i64 64\n"
-"  %n = call i64 @uv_net_resolve(ptr %host, i64 %hlen, ptr %buf, i64 64)\n"
+"  %n = call i64 @anl_net_resolve(ptr %host, i64 %hlen, ptr %buf, i64 64)\n"
 "  %good = icmp sgt i64 %n, 0\n"
 "  br i1 %good, label %ok, label %fallback\n"
 "ok:\n"
-"  %dst = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %dst = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %cp = call ptr @memcpy(ptr %dst, ptr %buf, i64 %n)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6176,8 +6176,8 @@ static const char k_uv_net_resolve_helpers[] =
 "\n"
 ;
 
-static const char k_uv_vec_swap_helper[] =
-"define internal dso_local i1 @uv_vec_swap(i64 %a, i64 %b) nounwind {\n"
+static const char k_anl_vec_swap_helper[] =
+"define internal dso_local i1 @anl_vec_swap(i64 %a, i64 %b) nounwind {\n"
 "entry:\n"
 "  %bad1 = icmp sle i64 %a, 0\n"
 "  %bad2 = icmp sle i64 %b, 0\n"
@@ -6209,61 +6209,61 @@ static const char k_uv_vec_swap_helper[] =
 "\n"
 ;
 
-static const char k_uv_crypto_more[] =
-"define internal dso_local { ptr, i64 } @uv_crypto_sha512_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_crypto_more[] =
+"define internal dso_local { ptr, i64 } @anl_crypto_sha512_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 129\n"
-"  %rc = call i64 @uv_crypto_sha512_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_sha512_hex(ptr %data, i64 %len, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 128)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 128)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 128, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %f2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_crypto_sha384_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_sha384_string(ptr %data, i64 %len, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 97\n"
-"  %rc = call i64 @uv_crypto_sha384_hex(ptr %data, i64 %len, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_sha384_hex(ptr %data, i64 %len, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 96)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 96)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 96)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 96, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %f2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_crypto_hmac512_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_hmac512_string(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 129\n"
-"  %rc = call i64 @uv_crypto_hmac_sha512_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_hmac_sha512_hex(ptr %key, i64 %klen, ptr %msg, i64 %mlen, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 128)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 128)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 128)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 128, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6272,26 +6272,26 @@ static const char k_uv_crypto_more[] =
 "\n"
 ;
 
-static const char k_uv_fs_walk_helper[] =
-"define internal dso_local { ptr, i64 } @uv_file_walk_string(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_fs_walk_helper[] =
+"define internal dso_local { ptr, i64 } @anl_file_walk_string(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_fs_walk(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %outlen)\n"
+"  %p = call ptr @anl_fs_walk(ptr %path, i64 %plen, i64 %depth, i64 %entries, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_fs_free(ptr %p)\n"
+"  call void @anl_fs_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
@@ -6299,50 +6299,50 @@ static const char k_uv_fs_walk_helper[] =
 "\n"
 ;
 
-static const char k_uv_crypto_aead[] =
-"define internal dso_local { ptr, i64 } @uv_crypto_aes_gcm_encrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_crypto_aead[] =
+"define internal dso_local { ptr, i64 } @anl_crypto_aes_gcm_encrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_crypto_aes256_gcm_encrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
+"  %p = call ptr @anl_crypto_aes256_gcm_encrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_crypto_free(ptr %p)\n"
+"  call void @anl_crypto_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
 "\n"
-"define internal dso_local { ptr, i64 } @uv_crypto_aes_gcm_decrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_aes_gcm_decrypt_string(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %outlen = alloca i64\n"
-"  %p = call ptr @uv_crypto_aes256_gcm_decrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
+"  %p = call ptr @anl_crypto_aes256_gcm_decrypt(ptr %key, i64 %klen, ptr %nonce, i64 %nlen, ptr %data, i64 %dlen, ptr %aad, i64 %alen, ptr %outlen)\n"
 "  %isnull = icmp eq ptr %p, null\n"
 "  %l0 = load i64, ptr %outlen\n"
 "  %neg = icmp slt i64 %l0, 0\n"
 "  %bad = or i1 %isnull, %neg\n"
 "  br i1 %bad, label %fb_label, label %ok\n"
 "fb_label:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %fr1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %fr2 = insertvalue { ptr, i64 } %fr1, i64 %fblen, 1\n"
 "  ret { ptr, i64 } %fr2\n"
 "ok:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %l0)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %l0)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %p, i64 %l0)\n"
-"  call void @uv_crypto_free(ptr %p)\n"
+"  call void @anl_crypto_free(ptr %p)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %l0, 1\n"
 "  ret { ptr, i64 } %r2\n"
@@ -6350,8 +6350,8 @@ static const char k_uv_crypto_aead[] =
 "\n"
 ;
 
-static const char k_uv_net_udp_helper[] =
-"define internal dso_local { ptr, i64 } @uv_net_udp_recvfrom_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_net_udp_helper[] =
+"define internal dso_local { ptr, i64 } @anl_net_udp_recvfrom_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
 "  br i1 %toolarge, label %fallback, label %checkzero\n"
@@ -6359,13 +6359,13 @@ static const char k_uv_net_udp_helper[] =
 "  %iszero = icmp eq i64 %maxlen, 0\n"
 "  br i1 %iszero, label %empty, label %alloc\n"
 "empty:\n"
-"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
 "  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
 "  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
 "  ret { ptr, i64 } %z2\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
-"  %n = call i64 @uv_net_udp_recvfrom(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @anl_net_udp_recvfrom(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
 "  %bad = icmp slt i64 %n, 0\n"
 "  br i1 %bad, label %fallback, label %done\n"
 "done:\n"
@@ -6373,7 +6373,7 @@ static const char k_uv_net_udp_helper[] =
 "  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
 "  ret { ptr, i64 } %d2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6382,22 +6382,22 @@ static const char k_uv_net_udp_helper[] =
 "\n"
 ;
 
-static const char k_uv_crypto_pbkdf2[] =
-"define internal dso_local { ptr, i64 } @uv_crypto_pbkdf2_string(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_crypto_pbkdf2[] =
+"define internal dso_local { ptr, i64 } @anl_crypto_pbkdf2_string(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %out = alloca i8, i64 129\n"
-"  %rc = call i64 @uv_crypto_pbkdf2_sha256_hex(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %out)\n"
+"  %rc = call i64 @anl_crypto_pbkdf2_sha256_hex(ptr %pass, i64 %plen, ptr %salt, i64 %slen, i64 %iter, i64 %olen, ptr %out)\n"
 "  %ok = icmp ne i64 %rc, 0\n"
 "  br i1 %ok, label %good, label %fallback\n"
 "good:\n"
 "  %hexlen = mul i64 %olen, 2\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %hexlen)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %hexlen)\n"
 "  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 %hexlen)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %hexlen, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6406,8 +6406,8 @@ static const char k_uv_crypto_pbkdf2[] =
 "\n"
 ;
 
-static const char k_uv_tls_helper[] =
-"define internal dso_local { ptr, i64 } @uv_tls_recv_string(ptr %h, i64 %maxlen, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_tls_helper[] =
+"define internal dso_local { ptr, i64 } @anl_tls_recv_string(ptr %h, i64 %maxlen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
 "  br i1 %toolarge, label %fallback, label %checkzero\n"
@@ -6415,13 +6415,13 @@ static const char k_uv_tls_helper[] =
 "  %iszero = icmp eq i64 %maxlen, 0\n"
 "  br i1 %iszero, label %empty, label %alloc\n"
 "empty:\n"
-"  %zbuf = call ptr @uv_alloc_or_abort(i64 1)\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
 "  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
 "  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
 "  ret { ptr, i64 } %z2\n"
 "alloc:\n"
-"  %buf = call ptr @uv_alloc_or_abort(i64 %maxlen)\n"
-"  %n = call i64 @uv_tls_recv(ptr %h, ptr %buf, i64 %maxlen)\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %maxlen)\n"
+"  %n = call i64 @anl_tls_recv(ptr %h, ptr %buf, i64 %maxlen)\n"
 "  %bad = icmp slt i64 %n, 0\n"
 "  br i1 %bad, label %fallback, label %done\n"
 "done:\n"
@@ -6429,7 +6429,7 @@ static const char k_uv_tls_helper[] =
 "  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
 "  ret { ptr, i64 } %d2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6438,21 +6438,21 @@ static const char k_uv_tls_helper[] =
 "\n"
 ;
 
-static const char k_uv_time_iso_helper[] =
-"define internal dso_local { ptr, i64 } @uv_time_iso8601_string(i64 %ts, ptr %fb, i64 %fblen) nounwind {\n"
+static const char k_anl_time_iso_helper[] =
+"define internal dso_local { ptr, i64 } @anl_time_iso8601_string(i64 %ts, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %buf = alloca i8, i64 33\n"
-"  %n = call i64 @uv_time_format_utc(i64 %ts, ptr %buf, i64 33)\n"
+"  %n = call i64 @anl_time_format_utc(i64 %ts, ptr %buf, i64 33)\n"
 "  %good = icmp sge i64 %n, 0\n"
 "  br i1 %good, label %ok, label %fallback\n"
 "ok:\n"
-"  %dst = call ptr @uv_alloc_or_abort(i64 %n)\n"
+"  %dst = call ptr @anl_alloc_or_abort(i64 %n)\n"
 "  %cp = call ptr @memcpy(ptr %dst, ptr %buf, i64 %n)\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "fallback:\n"
-"  %fbuf = call ptr @uv_alloc_or_abort(i64 %fblen)\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
 "  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
 "  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
@@ -6461,167 +6461,167 @@ static const char k_uv_time_iso_helper[] =
 "\n"
 ;
 
-static uv_status llvm_emit_impl(uv_arena *arena, const uv_core_module *module,
-                                const uv_ffi_env *ffi, uv_buf *out,
-                                uv_diag_list *diags) {
-  if (!arena || !module || !out) return UV_ERR_INVALID_ARGUMENT;
+static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
+                                const anl_ffi_env *ffi, anl_buf *out,
+                                anl_diag_list *diags) {
+  if (!arena || !module || !out) return ANL_ERR_INVALID_ARGUMENT;
   bctx b;
   memset(&b, 0, sizeof(b));
   b.arena = arena;
   b.diags = diags;
   b.module = module;
   b.ffi = ffi;
-  uv_buf_init(&b.globals);
-  uv_buf_init(&b.declares);
+  anl_buf_init(&b.globals);
+  anl_buf_init(&b.declares);
   out->len = 0;
-  if (!b_append(&b, out, "; anlang LLVM IR v1\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n")) return UV_ERR_OOM;
+  if (!b_append(&b, out, "; anlang LLVM IR v1\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n")) return ANL_ERR_OOM;
   if (is_list(module->types)) {
     for (size_t i = 1; i < module->types->as.list.len; ++i) {
-      const uv_sexpr *t = module->types->as.list.items[i];
+      const anl_sexpr *t = module->types->as.list.items[i];
       if (!form_is(t, "type") || t->as.list.len < 3) continue;
       if (atom_eq(t->as.list.items[1], "enum")) {
         size_t po = 0, pb = 0, ea = 0, tot = 0;
-        if (!enum_layout(&b, t, &po, &pb, &ea, &tot)) return UV_ERR_CHECK;
+        if (!enum_layout(&b, t, &po, &pb, &ea, &tot)) return ANL_ERR_CHECK;
         size_t arrlen = (po - 4u) + pb;
         if (arrlen == 0) arrlen = 1;
         if (!b_append(&b, out, "%%enum.%.*s = type { i32, [%zu x i8] }\n",
                       (int)t->as.list.items[2]->as.atom.len,
-                      t->as.list.items[2]->as.atom.data, arrlen)) return UV_ERR_OOM;
+                      t->as.list.items[2]->as.atom.data, arrlen)) return ANL_ERR_OOM;
         continue;
       }
       if (!atom_eq(t->as.list.items[1], "struct")) {
         bfail(&b, t, "opaque types are not supported by LLVM backend yet");
-        return UV_ERR_CHECK;
+        return ANL_ERR_CHECK;
       }
       if (!b_append(&b, out, "%%struct.%.*s = type { ",
                     (int)t->as.list.items[2]->as.atom.len,
-                    t->as.list.items[2]->as.atom.data)) return UV_ERR_OOM;
+                    t->as.list.items[2]->as.atom.data)) return ANL_ERR_OOM;
       bool first = true;
       for (size_t j = 3; j < t->as.list.len; ++j) {
-        const uv_sexpr *fl = t->as.list.items[j];
+        const anl_sexpr *fl = t->as.list.items[j];
         if (!form_is(fl, "field") || fl->as.list.len != 3) continue;
         char *fty = lltype(&b, fl->as.list.items[2]);
-        if (!fty) return UV_ERR_CHECK;
-        if (!b_append(&b, out, "%s%s", first ? "" : ", ", fty)) return UV_ERR_OOM;
+        if (!fty) return ANL_ERR_CHECK;
+        if (!b_append(&b, out, "%s%s", first ? "" : ", ", fty)) return ANL_ERR_OOM;
         first = false;
       }
-      if (!b_append(&b, out, " }\n")) return UV_ERR_OOM;
+      if (!b_append(&b, out, " }\n")) return ANL_ERR_OOM;
     }
-    if (!b_append(&b, out, "\n")) return UV_ERR_OOM;
+    if (!b_append(&b, out, "\n")) return ANL_ERR_OOM;
   }
   if (is_list(module->functions)) {
     for (size_t i = 1; i < module->functions->as.list.len; ++i) {
       if (!emit_function(&b, module->functions->as.list.items[i], out))
-        return b.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return b.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
   if (b.need_str_join)
-    if (!uv_buf_append(out, k_uv_str_join, strlen(k_uv_str_join))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_join, strlen(k_anl_str_join))) return ANL_ERR_OOM;
   if (b.need_str_replace)
-    if (!uv_buf_append(out, k_uv_str_replace, strlen(k_uv_str_replace))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_replace, strlen(k_anl_str_replace))) return ANL_ERR_OOM;
   if (b.need_str_concat)
-    if (!uv_buf_append(out, k_uv_str_concat, strlen(k_uv_str_concat))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_concat, strlen(k_anl_str_concat))) return ANL_ERR_OOM;
   if (b.need_slice_ops) {
-    if (!uv_buf_append(out, k_uv_slice_helpers, strlen(k_uv_slice_helpers))) return UV_ERR_OOM;
-    if (!uv_buf_append(out, k_uv_slice_helpers2, strlen(k_uv_slice_helpers2))) return UV_ERR_OOM;
-    if (!uv_buf_append(out, k_uv_slice_search, strlen(k_uv_slice_search)) ||
-        !uv_buf_append(out, k_uv_slice_rotate, strlen(k_uv_slice_rotate))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_slice_helpers, strlen(k_anl_slice_helpers))) return ANL_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_slice_helpers2, strlen(k_anl_slice_helpers2))) return ANL_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_slice_search, strlen(k_anl_slice_search)) ||
+        !anl_buf_append(out, k_anl_slice_rotate, strlen(k_anl_slice_rotate))) return ANL_ERR_OOM;
   }
   if (b.need_str_repeat)
-    if (!uv_buf_append(out, k_uv_str_repeat, strlen(k_uv_str_repeat))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_repeat, strlen(k_anl_str_repeat))) return ANL_ERR_OOM;
   if (b.need_str_trim)
-    if (!uv_buf_append(out, k_uv_str_trim, strlen(k_uv_str_trim))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_trim, strlen(k_anl_str_trim))) return ANL_ERR_OOM;
   if (b.need_file_io || b.need_args_env) {
-    if (!uv_buf_append(out, k_uv_io_common, strlen(k_uv_io_common))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_io_common, strlen(k_anl_io_common))) return ANL_ERR_OOM;
   }
   if (b.need_args_env) {
-    if (!uv_buf_append(out, k_uv_args_env, strlen(k_uv_args_env)) ||
-        !uv_buf_append(out, k_uv_env_unset, strlen(k_uv_env_unset))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_args_env, strlen(k_anl_args_env)) ||
+        !anl_buf_append(out, k_anl_env_unset, strlen(k_anl_env_unset))) return ANL_ERR_OOM;
   }
   if (b.need_json) {
-    if (!uv_buf_append(out, k_uv_json_path_str, strlen(k_uv_json_path_str))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_json_path_str, strlen(k_anl_json_path_str))) return ANL_ERR_OOM;
   }
   if (b.need_zlib) {
-    if (!uv_buf_append(out, k_uv_zlib_helpers, strlen(k_uv_zlib_helpers))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_zlib_helpers, strlen(k_anl_zlib_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_crypto) {
-    if (!uv_buf_append(out, k_uv_crypto_helpers, strlen(k_uv_crypto_helpers)) ||
-        !uv_buf_append(out, k_uv_crypto_more, strlen(k_uv_crypto_more)) ||
-        !uv_buf_append(out, k_uv_crypto_aead, strlen(k_uv_crypto_aead)) ||
-        !uv_buf_append(out, k_uv_crypto_pbkdf2, strlen(k_uv_crypto_pbkdf2))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_crypto_helpers, strlen(k_anl_crypto_helpers)) ||
+        !anl_buf_append(out, k_anl_crypto_more, strlen(k_anl_crypto_more)) ||
+        !anl_buf_append(out, k_anl_crypto_aead, strlen(k_anl_crypto_aead)) ||
+        !anl_buf_append(out, k_anl_crypto_pbkdf2, strlen(k_anl_crypto_pbkdf2))) return ANL_ERR_OOM;
   }
   if (b.need_backend) {
-    if (!uv_buf_append(out, k_uv_backend_helpers, strlen(k_uv_backend_helpers))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_backend_helpers, strlen(k_anl_backend_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_net) {
-    if (!uv_buf_append(out, k_uv_net_helpers, strlen(k_uv_net_helpers)) ||
-        !uv_buf_append(out, k_uv_net_resolve_helpers, strlen(k_uv_net_resolve_helpers)) ||
-        !uv_buf_append(out, k_uv_net_udp_helper, strlen(k_uv_net_udp_helper)) ||
-        !uv_buf_append(out, k_uv_tls_helper, strlen(k_uv_tls_helper)) ||
-        !uv_buf_append(out, k_uv_time_iso_helper, strlen(k_uv_time_iso_helper))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_net_helpers, strlen(k_anl_net_helpers)) ||
+        !anl_buf_append(out, k_anl_net_resolve_helpers, strlen(k_anl_net_resolve_helpers)) ||
+        !anl_buf_append(out, k_anl_net_udp_helper, strlen(k_anl_net_udp_helper)) ||
+        !anl_buf_append(out, k_anl_tls_helper, strlen(k_anl_tls_helper)) ||
+        !anl_buf_append(out, k_anl_time_iso_helper, strlen(k_anl_time_iso_helper))) return ANL_ERR_OOM;
   }
   if (b.need_fs) {
-    if (!uv_buf_append(out, k_uv_fs_helpers, strlen(k_uv_fs_helpers)) ||
-        !uv_buf_append(out, k_uv_fs_walk_helper, strlen(k_uv_fs_walk_helper))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_fs_helpers, strlen(k_anl_fs_helpers)) ||
+        !anl_buf_append(out, k_anl_fs_walk_helper, strlen(k_anl_fs_walk_helper))) return ANL_ERR_OOM;
   }
   if (b.need_bit_ops) {
-    if (!uv_buf_append(out, k_uv_bit_ops, strlen(k_uv_bit_ops))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_bit_ops, strlen(k_anl_bit_ops))) return ANL_ERR_OOM;
   }
   if (b.need_process) {
-    if (!uv_buf_append(out, k_uv_process, strlen(k_uv_process))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_process, strlen(k_anl_process))) return ANL_ERR_OOM;
   }
   if (b.need_time) {
-    if (!uv_buf_append(out, k_uv_time, strlen(k_uv_time))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_time, strlen(k_anl_time))) return ANL_ERR_OOM;
   }
   if (b.need_vec) {
-    if (!uv_buf_append(out, k_uv_vec, strlen(k_uv_vec)) ||
-        !uv_buf_append(out, k_uv_vec_ext, strlen(k_uv_vec_ext)) ||
-        !uv_buf_append(out, k_uv_vec_tostr, strlen(k_uv_vec_tostr)) ||
-        !uv_buf_append(out, k_uv_vec_more, strlen(k_uv_vec_more)) ||
-        !uv_buf_append(out, k_uv_vec_swap_helper, strlen(k_uv_vec_swap_helper))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_vec, strlen(k_anl_vec)) ||
+        !anl_buf_append(out, k_anl_vec_ext, strlen(k_anl_vec_ext)) ||
+        !anl_buf_append(out, k_anl_vec_tostr, strlen(k_anl_vec_tostr)) ||
+        !anl_buf_append(out, k_anl_vec_more, strlen(k_anl_vec_more)) ||
+        !anl_buf_append(out, k_anl_vec_swap_helper, strlen(k_anl_vec_swap_helper))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
-    if (!uv_buf_append(out, k_uv_file_io1, strlen(k_uv_file_io1)) ||
-        !uv_buf_append(out, k_uv_file_io2, strlen(k_uv_file_io2)) ||
-        !uv_buf_append(out, k_uv_file_io3, strlen(k_uv_file_io3)) ||
-        !uv_buf_append(out, k_uv_file_io4, strlen(k_uv_file_io4)) ||
-        !uv_buf_append(out, k_uv_file_io5, strlen(k_uv_file_io5)) ||
-        !uv_buf_append(out, k_uv_file_io6, strlen(k_uv_file_io6)) ||
-        !uv_buf_append(out, k_uv_file_errno, strlen(k_uv_file_errno))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_file_io1, strlen(k_anl_file_io1)) ||
+        !anl_buf_append(out, k_anl_file_io2, strlen(k_anl_file_io2)) ||
+        !anl_buf_append(out, k_anl_file_io3, strlen(k_anl_file_io3)) ||
+        !anl_buf_append(out, k_anl_file_io4, strlen(k_anl_file_io4)) ||
+        !anl_buf_append(out, k_anl_file_io5, strlen(k_anl_file_io5)) ||
+        !anl_buf_append(out, k_anl_file_io6, strlen(k_anl_file_io6)) ||
+        !anl_buf_append(out, k_anl_file_errno, strlen(k_anl_file_errno))) return ANL_ERR_OOM;
   }
   if (b.need_str_extra) {
-    if (!uv_buf_append(out, k_uv_str_extra1, strlen(k_uv_str_extra1)) ||
-        !uv_buf_append(out, k_uv_str_extra2, strlen(k_uv_str_extra2)) ||
-        !uv_buf_append(out, k_uv_str_from_u64, strlen(k_uv_str_from_u64)) ||
-        !uv_buf_append(out, k_uv_str_from_i64, strlen(k_uv_str_from_i64)) ||
-        !uv_buf_append(out, k_uv_str_from_u64_hex, strlen(k_uv_str_from_u64_hex)) ||
-        !uv_buf_append(out, k_uv_str_from_f64, strlen(k_uv_str_from_f64))) return UV_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_str_extra1, strlen(k_anl_str_extra1)) ||
+        !anl_buf_append(out, k_anl_str_extra2, strlen(k_anl_str_extra2)) ||
+        !anl_buf_append(out, k_anl_str_from_u64, strlen(k_anl_str_from_u64)) ||
+        !anl_buf_append(out, k_anl_str_from_i64, strlen(k_anl_str_from_i64)) ||
+        !anl_buf_append(out, k_anl_str_from_u64_hex, strlen(k_anl_str_from_u64_hex)) ||
+        !anl_buf_append(out, k_anl_str_from_f64, strlen(k_anl_str_from_f64))) return ANL_ERR_OOM;
     if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
         !ensure_plain_decl(&b, "R:memcmp", "declare i32 @memcmp(ptr, ptr, i64) readonly nounwind") ||
         !ensure_plain_decl(&b, "R:snprintf", "declare i32 @snprintf(ptr, i64, ptr, ...)"))
-      return UV_ERR_OOM;
+      return ANL_ERR_OOM;
   }
   if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
-      !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return UV_ERR_OOM;
-  if (!uv_buf_append(out, k_uv_alloc_helper, strlen(k_uv_alloc_helper))) return UV_ERR_OOM;
-  if (!b_append(&b, out, "declare void @abort()\n")) return UV_ERR_OOM;
-  if (b.globals.len > 0 && !uv_buf_append(out, b.globals.data, b.globals.len))
-    return UV_ERR_OOM;
-  if (b.declares.len > 0 && !uv_buf_append(out, b.declares.data, b.declares.len))
-    return UV_ERR_OOM;
-  uv_buf_free(&b.globals);
-  uv_buf_free(&b.declares);
-  if (b.failed) return UV_ERR_CHECK;
-  return b.oom ? UV_ERR_OOM : UV_OK;
+      !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return ANL_ERR_OOM;
+  if (!anl_buf_append(out, k_anl_alloc_helper, strlen(k_anl_alloc_helper))) return ANL_ERR_OOM;
+  if (!b_append(&b, out, "declare void @abort()\n")) return ANL_ERR_OOM;
+  if (b.globals.len > 0 && !anl_buf_append(out, b.globals.data, b.globals.len))
+    return ANL_ERR_OOM;
+  if (b.declares.len > 0 && !anl_buf_append(out, b.declares.data, b.declares.len))
+    return ANL_ERR_OOM;
+  anl_buf_free(&b.globals);
+  anl_buf_free(&b.declares);
+  if (b.failed) return ANL_ERR_CHECK;
+  return b.oom ? ANL_ERR_OOM : ANL_OK;
 }
 
-uv_status uv_llvm_emit(uv_arena *arena, const uv_core_module *module,
-                      uv_buf *out, uv_diag_list *diags) {
+anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
+                      anl_buf *out, anl_diag_list *diags) {
   return llvm_emit_impl(arena, module, NULL, out, diags);
 }
 
-uv_status uv_llvm_emit_ffi(uv_arena *arena, const uv_core_module *module,
-                           const uv_ffi_env *ffi, uv_buf *out,
-                           uv_diag_list *diags) {
+anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
+                           const anl_ffi_env *ffi, anl_buf *out,
+                           anl_diag_list *diags) {
   return llvm_emit_impl(arena, module, ffi, out, diags);
 }

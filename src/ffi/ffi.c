@@ -5,42 +5,42 @@
 #include <stdint.h>
 #include <string.h>
 
-#define UV_FFI_MAX_SCALARS 40u
+#define ANL_FFI_MAX_SCALARS 40u
 
-typedef struct uv_ffi_scalar_entry {
+typedef struct anl_ffi_scalar_entry {
   const char *name;
   size_t name_len;
-  uv_ffi_type type;
-} uv_ffi_scalar_entry;
+  anl_ffi_type type;
+} anl_ffi_scalar_entry;
 
-struct uv_ffi_target {
+struct anl_ffi_target {
   const char *target;
   size_t target_len;
   const char *c_abi;
   size_t c_abi_len;
   size_t pointer_size;
   size_t pointer_align;
-  uv_ffi_scalar_entry scalars[UV_FFI_MAX_SCALARS];
+  anl_ffi_scalar_entry scalars[ANL_FFI_MAX_SCALARS];
   size_t scalar_count;
 };
 
-typedef struct uv_ffi_parser {
-  uv_arena *arena;
-  uv_diag_list *diags;
+typedef struct anl_ffi_parser {
+  anl_arena *arena;
+  anl_diag_list *diags;
   bool failed;
   bool oom;
-} uv_ffi_parser;
+} anl_ffi_parser;
 
-static bool ffi_fail(uv_ffi_parser *p, const uv_sexpr *at,
-                     uv_diag_code code, const char *rule,
+static bool ffi_fail(anl_ffi_parser *p, const anl_sexpr *at,
+                     anl_diag_code code, const char *rule,
                      const char *message) {
   if (!p->failed && p->diags != NULL) {
-    uv_diag diag = {.code = code,
+    anl_diag diag = {.code = code,
                     .rule = rule,
                     .node = (size_t)-1,
                     .span = at->span,
                     .message = message};
-    if (!uv_diag_list_push(p->diags, diag)) {
+    if (!anl_diag_list_push(p->diags, diag)) {
       p->oom = true;
     }
   }
@@ -48,19 +48,19 @@ static bool ffi_fail(uv_ffi_parser *p, const uv_sexpr *at,
   return false;
 }
 
-static bool is_list(const uv_sexpr *e) {
-  return e != NULL && e->kind == UV_SEXPR_LIST;
+static bool is_list(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_LIST;
 }
 
-static bool is_atom(const uv_sexpr *e) {
-  return e != NULL && e->kind == UV_SEXPR_ATOM;
+static bool is_atom(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_ATOM;
 }
 
-static bool is_string(const uv_sexpr *e) {
-  return e != NULL && e->kind == UV_SEXPR_STRING;
+static bool is_string(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_STRING;
 }
 
-static bool atom_is(const uv_sexpr *e, const char *s) {
+static bool atom_is(const anl_sexpr *e, const char *s) {
   if (!is_atom(e)) {
     return false;
   }
@@ -68,7 +68,7 @@ static bool atom_is(const uv_sexpr *e, const char *s) {
   return e->as.atom.len == n && memcmp(e->as.atom.data, s, n) == 0;
 }
 
-static bool text_is(const uv_sexpr *e, const char *s) {
+static bool text_is(const anl_sexpr *e, const char *s) {
   if (!is_atom(e) && !is_string(e)) {
     return false;
   }
@@ -78,12 +78,12 @@ static bool text_is(const uv_sexpr *e, const char *s) {
   return len == n && memcmp(data, s, n) == 0;
 }
 
-static bool is_form(const uv_sexpr *e, const char *name) {
+static bool is_form(const anl_sexpr *e, const char *name) {
   return is_list(e) && e->as.list.len > 0 &&
          atom_is(e->as.list.items[0], name);
 }
 
-static bool parse_nonnegative_atom(const uv_sexpr *e, size_t *out) {
+static bool parse_nonnegative_atom(const anl_sexpr *e, size_t *out) {
   if (!is_atom(e) || e->as.atom.len == 0) {
     return false;
   }
@@ -103,7 +103,7 @@ static bool parse_nonnegative_atom(const uv_sexpr *e, size_t *out) {
   return true;
 }
 
-static bool parse_size_atom(const uv_sexpr *e, size_t *out) {
+static bool parse_size_atom(const anl_sexpr *e, size_t *out) {
   size_t value = 0;
   if (!parse_nonnegative_atom(e, &value) || value == 0) {
     return false;
@@ -112,7 +112,7 @@ static bool parse_size_atom(const uv_sexpr *e, size_t *out) {
   return true;
 }
 
-static const uv_ffi_scalar_entry *target_scalar(const uv_ffi_target *target,
+static const anl_ffi_scalar_entry *target_scalar(const anl_ffi_target *target,
                                                 const char *name,
                                                 size_t len) {
   for (size_t i = 0; i < target->scalar_count; ++i) {
@@ -124,13 +124,13 @@ static const uv_ffi_scalar_entry *target_scalar(const uv_ffi_target *target,
   return NULL;
 }
 
-static bool add_scalar(uv_ffi_parser *p, uv_ffi_target *target,
-                       const char *name, size_t name_len, uv_ffi_type type) {
-  if (target->scalar_count >= UV_FFI_MAX_SCALARS ||
+static bool add_scalar(anl_ffi_parser *p, anl_ffi_target *target,
+                       const char *name, size_t name_len, anl_ffi_type type) {
+  if (target->scalar_count >= ANL_FFI_MAX_SCALARS ||
       target_scalar(target, name, name_len) != NULL) {
     return false;
   }
-  uv_ffi_scalar_entry *entry = &target->scalars[target->scalar_count++];
+  anl_ffi_scalar_entry *entry = &target->scalars[target->scalar_count++];
   entry->name = name;
   entry->name_len = name_len;
   entry->type = type;
@@ -138,14 +138,14 @@ static bool add_scalar(uv_ffi_parser *p, uv_ffi_target *target,
   return true;
 }
 
-static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
-                               const uv_sexpr *field) {
+static bool parse_target_field(anl_ffi_parser *p, anl_ffi_target *target,
+                               const anl_sexpr *field) {
   if (!is_list(field) || field->as.list.len == 0 ||
       !is_atom(field->as.list.items[0])) {
-    return ffi_fail(p, field, UV_DIAG_FORMAT, "FFI",
+    return ffi_fail(p, field, ANL_DIAG_FORMAT, "FFI",
                     "malformed target ABI field");
   }
-  const uv_sexpr *head = field->as.list.items[0];
+  const anl_sexpr *head = field->as.list.items[0];
   if (atom_is(head, "target") && field->as.list.len == 2 &&
       is_string(field->as.list.items[1])) {
     target->target = field->as.list.items[1]->as.string.data;
@@ -160,15 +160,15 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
   }
   if (atom_is(head, "pointer")) {
     for (size_t i = 1; i < field->as.list.len; ++i) {
-      const uv_sexpr *sub = field->as.list.items[i];
+      const anl_sexpr *sub = field->as.list.items[i];
       if (is_form(sub, "size") && sub->as.list.len == 2) {
         if (!parse_size_atom(sub->as.list.items[1], &target->pointer_size)) {
-          return ffi_fail(p, sub, UV_DIAG_FORMAT, "FFI",
+          return ffi_fail(p, sub, ANL_DIAG_FORMAT, "FFI",
                           "invalid pointer size");
         }
       } else if (is_form(sub, "align") && sub->as.list.len == 2) {
         if (!parse_size_atom(sub->as.list.items[1], &target->pointer_align)) {
-          return ffi_fail(p, sub, UV_DIAG_FORMAT, "FFI",
+          return ffi_fail(p, sub, ANL_DIAG_FORMAT, "FFI",
                           "invalid pointer alignment");
         }
       }
@@ -177,20 +177,20 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
   }
   if (atom_is(head, "scalars")) {
     for (size_t i = 1; i < field->as.list.len; ++i) {
-      const uv_sexpr *entry = field->as.list.items[i];
+      const anl_sexpr *entry = field->as.list.items[i];
       if (!is_list(entry) || entry->as.list.len < 2 ||
           !is_atom(entry->as.list.items[0])) {
-        return ffi_fail(p, entry, UV_DIAG_FORMAT, "FFI",
+        return ffi_fail(p, entry, ANL_DIAG_FORMAT, "FFI",
                         "malformed scalar entry");
       }
-      const uv_sexpr *name = entry->as.list.items[0];
+      const anl_sexpr *name = entry->as.list.items[0];
       size_t size = 0;
       size_t align = 0;
       bool have_size = false;
       bool have_align = false;
       bool char_signed = false;
       for (size_t j = 1; j < entry->as.list.len; ++j) {
-        const uv_sexpr *sub = entry->as.list.items[j];
+        const anl_sexpr *sub = entry->as.list.items[j];
         if (is_form(sub, "size") && sub->as.list.len == 2 &&
             parse_size_atom(sub->as.list.items[1], &size)) {
           have_size = true;
@@ -201,19 +201,19 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
           if (text_is(sub->as.list.items[1], "true")) {
             char_signed = true;
           } else if (!text_is(sub->as.list.items[1], "false")) {
-            return ffi_fail(p, sub, UV_DIAG_FORMAT, "FFI",
+            return ffi_fail(p, sub, ANL_DIAG_FORMAT, "FFI",
                             "signed must be true or false");
           }
         }
       }
       if (!have_size || !have_align ||
           (align & (align - 1u)) != 0) {
-        return ffi_fail(p, entry, UV_DIAG_FORMAT, "FFI",
+        return ffi_fail(p, entry, ANL_DIAG_FORMAT, "FFI",
                         "scalar entry requires valid size and align");
       }
-      uv_ffi_type type;
+      anl_ffi_type type;
       memset(&type, 0, sizeof(type));
-      type.kind = UV_FFI_INT;
+      type.kind = ANL_FFI_INT;
       type.bits = (unsigned)(size * 8u);
       type.is_signed = false;
       type.size = size;
@@ -226,17 +226,17 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
                  atom_is(name, "c-ptrdiff")) {
         type.is_signed = true;
       } else if (atom_is(name, "c-float")) {
-        type.kind = UV_FFI_FLOAT;
+        type.kind = ANL_FFI_FLOAT;
         type.bits = 32;
       } else if (atom_is(name, "c-double")) {
-        type.kind = UV_FFI_FLOAT;
+        type.kind = ANL_FFI_FLOAT;
         type.bits = 64;
       } else if (atom_is(name, "c-bool")) {
-        type.kind = UV_FFI_BOOL;
+        type.kind = ANL_FFI_BOOL;
       }
       if (!add_scalar(p, target, name->as.atom.data, name->as.atom.len,
                       type)) {
-        return ffi_fail(p, name, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, name, ANL_DIAG_E_FFI_ABI, "FFI",
                         "invalid or duplicate scalar entry");
       }
     }
@@ -244,21 +244,21 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
   }
   if (atom_is(head, "aliases")) {
     for (size_t i = 1; i < field->as.list.len; ++i) {
-      const uv_sexpr *entry = field->as.list.items[i];
+      const anl_sexpr *entry = field->as.list.items[i];
       if (!is_list(entry) || entry->as.list.len != 2 ||
           !is_atom(entry->as.list.items[0]) ||
           !is_atom(entry->as.list.items[1])) {
-        return ffi_fail(p, entry, UV_DIAG_FORMAT, "FFI",
+        return ffi_fail(p, entry, ANL_DIAG_FORMAT, "FFI",
                         "alias must be (alias base)");
       }
-      const uv_sexpr *alias = entry->as.list.items[0];
-      const uv_sexpr *base = entry->as.list.items[1];
-      const uv_ffi_scalar_entry *found =
+      const anl_sexpr *alias = entry->as.list.items[0];
+      const anl_sexpr *base = entry->as.list.items[1];
+      const anl_ffi_scalar_entry *found =
           target_scalar(target, base->as.atom.data, base->as.atom.len);
       if (found == NULL ||
           !add_scalar(p, target, alias->as.atom.data, alias->as.atom.len,
                       found->type)) {
-        return ffi_fail(p, entry, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, entry, ANL_DIAG_E_FFI_ABI, "FFI",
                         "unknown or duplicate scalar alias");
       }
     }
@@ -267,46 +267,46 @@ static bool parse_target_field(uv_ffi_parser *p, uv_ffi_target *target,
   return true;
 }
 
-uv_status uv_ffi_target_parse(uv_arena *arena, const char *source,
-                              size_t length, uv_ffi_target **out,
-                              uv_diag_list *diags) {
+anl_status anl_ffi_target_parse(anl_arena *arena, const char *source,
+                              size_t length, anl_ffi_target **out,
+                              anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
   *out = NULL;
-  uv_sexpr *root = NULL;
-  uv_status status = uv_sexpr_parse(arena, source, length, &root, diags);
-  if (status != UV_OK) {
+  anl_sexpr *root = NULL;
+  anl_status status = anl_sexpr_parse(arena, source, length, &root, diags);
+  if (status != ANL_OK) {
     return status;
   }
-  uv_ffi_parser p = {.arena = arena, .diags = diags, .failed = false, .oom = false};
+  anl_ffi_parser p = {.arena = arena, .diags = diags, .failed = false, .oom = false};
   if (!is_list(root) || root->as.list.len < 2 ||
       !atom_is(root->as.list.items[0], "target-abi") ||
       !atom_is(root->as.list.items[1], "1")) {
-    return ffi_fail(&p, root, UV_DIAG_FORMAT, "FFI",
+    return ffi_fail(&p, root, ANL_DIAG_FORMAT, "FFI",
                     "expected (target-abi 1 ...)"),
-           UV_ERR_FORMAT;
+           ANL_ERR_FORMAT;
   }
-  uv_ffi_target *target = (uv_ffi_target *)uv_arena_alloc(
-      arena, sizeof(uv_ffi_target), _Alignof(uv_ffi_target));
+  anl_ffi_target *target = (anl_ffi_target *)anl_arena_alloc(
+      arena, sizeof(anl_ffi_target), _Alignof(anl_ffi_target));
   if (target == NULL) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   memset(target, 0, sizeof(*target));
   for (size_t i = 2; i < root->as.list.len; ++i) {
     if (!parse_target_field(&p, target, root->as.list.items[i])) {
-      return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+      return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
     }
   }
   if (target->target == NULL || target->c_abi == NULL ||
       target->scalar_count == 0 || target->pointer_size == 0 ||
       target->pointer_align == 0) {
-    ffi_fail(&p, root, UV_DIAG_E_FFI_ABI, "FFI",
+    ffi_fail(&p, root, ANL_DIAG_E_FFI_ABI, "FFI",
              "target ABI is missing target, c-abi, scalars, or pointer size");
-    return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   *out = target;
-  return UV_OK;
+  return ANL_OK;
 }
 
 typedef enum ffi_named_kind {
@@ -316,18 +316,18 @@ typedef enum ffi_named_kind {
   FFI_NAMED_ENUM
 } ffi_named_kind;
 
-struct uv_ffi_type_desc {
-  const uv_sexpr *name;
-  const uv_sexpr *decl;
+struct anl_ffi_type_desc {
+  const anl_sexpr *name;
+  const anl_sexpr *decl;
   ffi_named_kind kind;
   int state;
-  uv_ffi_type type;
-  uv_ffi_field_info *fields;
+  anl_ffi_type type;
+  anl_ffi_field_info *fields;
   size_t field_count;
 };
 
 typedef struct ffi_type_table {
-  uv_ffi_type_desc *items;
+  anl_ffi_type_desc *items;
   size_t count;
 } ffi_type_table;
 
@@ -340,8 +340,8 @@ static bool ffi_align_up(size_t value, size_t alignment, size_t *out) {
   return true;
 }
 
-static uv_ffi_type_desc *ffi_find_named(const ffi_type_table *table,
-                                      const uv_sexpr *name) {
+static anl_ffi_type_desc *ffi_find_named(const ffi_type_table *table,
+                                      const anl_sexpr *name) {
   for (size_t i = 0; i < table->count; ++i) {
     if (table->items[i].name == NULL) {
       continue;
@@ -355,14 +355,14 @@ static uv_ffi_type_desc *ffi_find_named(const ffi_type_table *table,
   return NULL;
 }
 
-static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
-                             ffi_type_table *table, uv_ffi_type_desc *named,
-                             uv_ffi_type *out);
-static bool ffi_parse_type(uv_ffi_parser *p, const uv_ffi_target *target,
-                           ffi_type_table *table, const uv_sexpr *expr,
-                           uv_ffi_type *out);
+static bool ffi_layout_named(anl_ffi_parser *p, const anl_ffi_target *target,
+                             ffi_type_table *table, anl_ffi_type_desc *named,
+                             anl_ffi_type *out);
+static bool ffi_parse_type(anl_ffi_parser *p, const anl_ffi_target *target,
+                           ffi_type_table *table, const anl_sexpr *expr,
+                           anl_ffi_type *out);
 
-static uv_sexpr *ffi_find_subform(const uv_sexpr *decl, const char *name) {
+static anl_sexpr *ffi_find_subform(const anl_sexpr *decl, const char *name) {
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     if (is_form(decl->as.list.items[i], name)) {
       return decl->as.list.items[i];
@@ -371,7 +371,7 @@ static uv_sexpr *ffi_find_subform(const uv_sexpr *decl, const char *name) {
   return NULL;
 }
 
-static size_t ffi_count_fields(const uv_sexpr *decl) {
+static size_t ffi_count_fields(const anl_sexpr *decl) {
   size_t count = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
     if (is_form(decl->as.list.items[i], "field")) {
@@ -381,49 +381,49 @@ static size_t ffi_count_fields(const uv_sexpr *decl) {
   return count;
 }
 
-static bool ffi_validate_layout_check(uv_ffi_parser *p, const uv_sexpr *decl,
-                                      const uv_ffi_type *computed,
+static bool ffi_validate_layout_check(anl_ffi_parser *p, const anl_sexpr *decl,
+                                      const anl_ffi_type *computed,
                                       const size_t *offsets,
                                       size_t field_count) {
-  const uv_sexpr *check = ffi_find_subform(decl, "layout-check");
+  const anl_sexpr *check = ffi_find_subform(decl, "layout-check");
   if (check == NULL) {
     return true;
   }
   for (size_t i = 1; i < check->as.list.len; ++i) {
-    const uv_sexpr *item = check->as.list.items[i];
+    const anl_sexpr *item = check->as.list.items[i];
     if (!is_list(item) || item->as.list.len == 0 ||
         !is_atom(item->as.list.items[0])) {
-      return ffi_fail(p, item, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
                       "malformed layout check");
     }
-    const uv_sexpr *head = item->as.list.items[0];
+    const anl_sexpr *head = item->as.list.items[0];
     if (atom_is(head, "size") && item->as.list.len == 2) {
       size_t size = 0;
       if (!parse_size_atom(item->as.list.items[1], &size) ||
           size != computed->size) {
-        return ffi_fail(p, item, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
                         "layout-check size mismatch");
       }
     } else if (atom_is(head, "align") && item->as.list.len == 2) {
       size_t align = 0;
       if (!parse_size_atom(item->as.list.items[1], &align) ||
           align != computed->align) {
-        return ffi_fail(p, item, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
                         "layout-check align mismatch");
       }
     } else if (atom_is(head, "offset") && item->as.list.len == 3 &&
                is_atom(item->as.list.items[1])) {
       size_t offset = 0;
       if (!parse_nonnegative_atom(item->as.list.items[2], &offset)) {
-        return ffi_fail(p, item, UV_DIAG_FORMAT, "FFI",
+        return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
                         "invalid layout offset");
       }
-      const uv_sexpr *field_atom = item->as.list.items[1];
+      const anl_sexpr *field_atom = item->as.list.items[1];
       size_t pos = 0;
       bool found = false;
       size_t field_index = 0;
       for (size_t j = 3; j < decl->as.list.len; ++j) {
-        const uv_sexpr *field = decl->as.list.items[j];
+        const anl_sexpr *field = decl->as.list.items[j];
         if (!is_form(field, "field")) {
           continue;
         }
@@ -440,47 +440,47 @@ static bool ffi_validate_layout_check(uv_ffi_parser *p, const uv_sexpr *decl,
       }
       if (!found || offsets == NULL || pos >= field_count ||
           offsets[pos] != offset) {
-        return ffi_fail(p, item, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, item, ANL_DIAG_E_FFI_ABI, "FFI",
                         "layout-check field offset mismatch");
       }
     } else {
-      return ffi_fail(p, item, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, item, ANL_DIAG_FORMAT, "FFI",
                       "invalid layout-check entry");
     }
   }
   return true;
 }
 
-static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
-                             ffi_type_table *table, uv_ffi_type_desc *named,
-                             uv_ffi_type *out) {
+static bool ffi_layout_named(anl_ffi_parser *p, const anl_ffi_target *target,
+                             ffi_type_table *table, anl_ffi_type_desc *named,
+                             anl_ffi_type *out) {
   if (named->state == 2) {
     *out = named->type;
     return true;
   }
   if (named->state == 1) {
-    return ffi_fail(p, named->decl, UV_DIAG_E_FFI_ABI, "FFI",
+    return ffi_fail(p, named->decl, ANL_DIAG_E_FFI_ABI, "FFI",
                     "recursive by-value FFI type");
   }
   named->state = 1;
-  const uv_sexpr *decl = named->decl;
+  const anl_sexpr *decl = named->decl;
   if (named->kind == FFI_NAMED_OPAQUE) {
-    uv_ffi_type type;
+    anl_ffi_type type;
     memset(&type, 0, sizeof(type));
-    type.kind = UV_FFI_AGGREGATE;
+    type.kind = ANL_FFI_AGGREGATE;
     named->type = type;
     named->state = 2;
     *out = type;
     return true;
   }
   if (named->kind == FFI_NAMED_ENUM) {
-    const uv_sexpr *underlying = ffi_find_subform(decl, "underlying");
+    const anl_sexpr *underlying = ffi_find_subform(decl, "underlying");
     if (underlying == NULL || underlying->as.list.len != 2 ||
         !is_atom(underlying->as.list.items[1])) {
-      return ffi_fail(p, decl, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, decl, ANL_DIAG_FORMAT, "FFI",
                       "enum requires an underlying scalar type");
     }
-    const uv_ffi_scalar_entry *scalar = target_scalar(
+    const anl_ffi_scalar_entry *scalar = target_scalar(
         target, underlying->as.list.items[1]->as.atom.data,
         underlying->as.list.items[1]->as.atom.len);
     if (scalar == NULL ||
@@ -495,40 +495,40 @@ static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
 
   const size_t field_count = ffi_count_fields(decl);
   if (field_count == 0) {
-    return ffi_fail(p, decl, UV_DIAG_FORMAT, "FFI",
+    return ffi_fail(p, decl, ANL_DIAG_FORMAT, "FFI",
                     "aggregate requires at least one field");
   }
-  size_t *offsets = (size_t *)uv_arena_alloc(
+  size_t *offsets = (size_t *)anl_arena_alloc(
       p->arena, field_count * sizeof(size_t), _Alignof(size_t));
-  uv_ffi_field_info *fields = (uv_ffi_field_info *)uv_arena_alloc(
-      p->arena, field_count * sizeof(uv_ffi_field_info),
-      _Alignof(uv_ffi_field_info));
+  anl_ffi_field_info *fields = (anl_ffi_field_info *)anl_arena_alloc(
+      p->arena, field_count * sizeof(anl_ffi_field_info),
+      _Alignof(anl_ffi_field_info));
   if (offsets == NULL || fields == NULL) {
     p->oom = true;
     return false;
   }
-  memset(fields, 0, field_count * sizeof(uv_ffi_field_info));
+  memset(fields, 0, field_count * sizeof(anl_ffi_field_info));
   size_t current = 0;
   size_t max_size = 0;
   size_t max_align = 1;
   const bool is_union = named->kind == FFI_NAMED_UNION;
   size_t field_index = 0;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
-    const uv_sexpr *field = decl->as.list.items[i];
+    const anl_sexpr *field = decl->as.list.items[i];
     if (!is_form(field, "field")) {
       continue;
     }
     if (field->as.list.len != 3 || !is_atom(field->as.list.items[1])) {
-      return ffi_fail(p, field, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, field, ANL_DIAG_FORMAT, "FFI",
                       "malformed field declaration");
     }
-    uv_ffi_type field_type;
+    anl_ffi_type field_type;
     if (!ffi_parse_type(p, target, table, field->as.list.items[2],
                         &field_type)) {
       return false;
     }
     if (field_type.size == 0 || field_type.align == 0) {
-      return ffi_fail(p, field, UV_DIAG_E_FFI_ABI, "FFI",
+      return ffi_fail(p, field, ANL_DIAG_E_FFI_ABI, "FFI",
                       "field type is incomplete by value");
     }
     if (field_type.align > max_align) {
@@ -543,7 +543,7 @@ static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
       size_t aligned = 0;
       if (!ffi_align_up(current, field_type.align, &aligned) ||
           field_type.size > SIZE_MAX - aligned) {
-        return ffi_fail(p, field, UV_DIAG_E_FFI_ABI, "FFI",
+        return ffi_fail(p, field, ANL_DIAG_E_FFI_ABI, "FFI",
                         "aggregate layout overflow");
       }
       offsets[field_index] = aligned;
@@ -558,12 +558,12 @@ static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
   const size_t raw_size = is_union ? max_size : current;
   size_t size = 0;
   if (!ffi_align_up(raw_size, max_align, &size) || size == 0) {
-    return ffi_fail(p, decl, UV_DIAG_E_FFI_ABI, "FFI",
+    return ffi_fail(p, decl, ANL_DIAG_E_FFI_ABI, "FFI",
                     "aggregate layout overflow");
   }
-  uv_ffi_type type;
+  anl_ffi_type type;
   memset(&type, 0, sizeof(type));
-  type.kind = UV_FFI_AGGREGATE;
+  type.kind = ANL_FFI_AGGREGATE;
   type.size = size;
   type.align = max_align;
   type.desc = named;
@@ -578,48 +578,48 @@ static bool ffi_layout_named(uv_ffi_parser *p, const uv_ffi_target *target,
   return true;
 }
 
-static bool ffi_parse_type(uv_ffi_parser *p, const uv_ffi_target *target,
-                           ffi_type_table *table, const uv_sexpr *expr,
-                           uv_ffi_type *out) {
+static bool ffi_parse_type(anl_ffi_parser *p, const anl_ffi_target *target,
+                           ffi_type_table *table, const anl_sexpr *expr,
+                           anl_ffi_type *out) {
   memset(out, 0, sizeof(*out));
   if (is_atom(expr)) {
     if (atom_is(expr, "c-void")) {
-      out->kind = UV_FFI_VOID;
+      out->kind = ANL_FFI_VOID;
       return true;
     }
-    const uv_ffi_scalar_entry *scalar =
+    const anl_ffi_scalar_entry *scalar =
         target_scalar(target, expr->as.atom.data, expr->as.atom.len);
     if (scalar != NULL) {
       *out = scalar->type;
       return true;
     }
-    uv_ffi_type_desc *named = ffi_find_named(table, expr);
+    anl_ffi_type_desc *named = ffi_find_named(table, expr);
     if (named == NULL) {
-      return ffi_fail(p, expr, UV_DIAG_E_FFI_ABI, "FFI",
+      return ffi_fail(p, expr, ANL_DIAG_E_FFI_ABI, "FFI",
                       "unknown FFI type name");
     }
     if (named->kind == FFI_NAMED_OPAQUE) {
-      out->kind = UV_FFI_AGGREGATE;
+      out->kind = ANL_FFI_AGGREGATE;
       return true;
     }
     return ffi_layout_named(p, target, table, named, out);
   }
   if (!is_list(expr) || expr->as.list.len == 0 ||
       !is_atom(expr->as.list.items[0])) {
-    return ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI", "malformed FFI type");
+    return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI", "malformed FFI type");
   }
-  const uv_sexpr **items = (const uv_sexpr **)expr->as.list.items;
-  const uv_sexpr *head = items[0];
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const anl_sexpr *head = items[0];
   if (atom_is(head, "ptr") || atom_is(head, "ptr-const")) {
     if (expr->as.list.len != 2) {
-      return ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI",
                       "pointer type takes one argument");
     }
-    uv_ffi_type inner;
+    anl_ffi_type inner;
     if (!ffi_parse_type(p, target, table, items[1], &inner)) {
       return false;
     }
-    out->kind = UV_FFI_POINTER;
+    out->kind = ANL_FFI_POINTER;
     out->size = target->pointer_size;
     out->align = target->pointer_align;
     return true;
@@ -627,26 +627,26 @@ static bool ffi_parse_type(uv_ffi_parser *p, const uv_ffi_target *target,
   if (atom_is(head, "fnptr")) {
     if (expr->as.list.len != 3 || !is_form(items[1], "params") ||
         !is_form(items[2], "ret") || items[2]->as.list.len != 2) {
-      return ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI",
                       "fnptr must be (fnptr (params ...) (ret ...))");
     }
     const size_t param_count = items[1]->as.list.len - 1u;
-    uv_ffi_sig *sig = (uv_ffi_sig *)uv_arena_alloc(
-        p->arena, sizeof(uv_ffi_sig), _Alignof(uv_ffi_sig));
+    anl_ffi_sig *sig = (anl_ffi_sig *)anl_arena_alloc(
+        p->arena, sizeof(anl_ffi_sig), _Alignof(anl_ffi_sig));
     if (sig == NULL) {
       p->oom = true;
       return false;
     }
     memset(sig, 0, sizeof(*sig));
     if (param_count > 0) {
-      sig->params = (uv_ffi_type *)uv_arena_alloc(
-          p->arena, param_count * sizeof(uv_ffi_type),
-          _Alignof(uv_ffi_type));
+      sig->params = (anl_ffi_type *)anl_arena_alloc(
+          p->arena, param_count * sizeof(anl_ffi_type),
+          _Alignof(anl_ffi_type));
       if (sig->params == NULL) {
         p->oom = true;
         return false;
       }
-      memset(sig->params, 0, param_count * sizeof(uv_ffi_type));
+      memset(sig->params, 0, param_count * sizeof(anl_ffi_type));
     }
     sig->param_count = param_count;
     for (size_t i = 1; i < items[1]->as.list.len; ++i) {
@@ -659,7 +659,7 @@ static bool ffi_parse_type(uv_ffi_parser *p, const uv_ffi_target *target,
                         &sig->ret)) {
       return false;
     }
-    out->kind = UV_FFI_POINTER;
+    out->kind = ANL_FFI_POINTER;
     out->size = target->pointer_size;
     out->align = target->pointer_align;
     out->sig = sig;
@@ -667,33 +667,33 @@ static bool ffi_parse_type(uv_ffi_parser *p, const uv_ffi_target *target,
   }
   if (atom_is(head, "array")) {
     if (expr->as.list.len != 3) {
-      return ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI",
                       "array type takes element type and length");
     }
-    uv_ffi_type element;
+    anl_ffi_type element;
     size_t count = 0;
     if (!ffi_parse_type(p, target, table, items[1], &element) ||
         !parse_size_atom(items[2], &count)) {
       if (!p->failed) {
-        ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI", "invalid array type");
+        ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI", "invalid array type");
       }
       return false;
     }
     if (element.size == 0 || element.size > SIZE_MAX / count) {
-      return ffi_fail(p, expr, UV_DIAG_E_FFI_ABI, "FFI",
+      return ffi_fail(p, expr, ANL_DIAG_E_FFI_ABI, "FFI",
                       "array layout overflow or incomplete element");
     }
-    out->kind = UV_FFI_AGGREGATE;
+    out->kind = ANL_FFI_AGGREGATE;
     out->size = element.size * count;
     out->align = element.align;
     return true;
   }
-  return ffi_fail(p, expr, UV_DIAG_FORMAT, "FFI", "unknown FFI type form");
+  return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI", "unknown FFI type form");
 }
 
-static bool ffi_validate_binding_types(uv_ffi_parser *p,
-                                       const uv_ffi_target *target,
-                                       const uv_sexpr *types_section,
+static bool ffi_validate_binding_types(anl_ffi_parser *p,
+                                       const anl_ffi_target *target,
+                                       const anl_sexpr *types_section,
                                        ffi_type_table *out_table) {
   memset(out_table, 0, sizeof(*out_table));
   if (types_section == NULL) {
@@ -704,25 +704,25 @@ static bool ffi_validate_binding_types(uv_ffi_parser *p,
   table.items = NULL;
   table.count = count;
   if (count > 0) {
-    table.items = (uv_ffi_type_desc *)uv_arena_alloc(
-        p->arena, count * sizeof(uv_ffi_type_desc), _Alignof(uv_ffi_type_desc));
+    table.items = (anl_ffi_type_desc *)anl_arena_alloc(
+        p->arena, count * sizeof(anl_ffi_type_desc), _Alignof(anl_ffi_type_desc));
     if (table.items == NULL) {
       p->oom = true;
       return false;
     }
-    memset(table.items, 0, count * sizeof(uv_ffi_type_desc));
+    memset(table.items, 0, count * sizeof(anl_ffi_type_desc));
   }
   for (size_t i = 1; i < types_section->as.list.len; ++i) {
-    const uv_sexpr *decl = types_section->as.list.items[i];
+    const anl_sexpr *decl = types_section->as.list.items[i];
     if (!is_form(decl, "type") || decl->as.list.len < 3 ||
         !is_atom(decl->as.list.items[1]) ||
         !is_atom(decl->as.list.items[2])) {
-      return ffi_fail(p, decl, UV_DIAG_FORMAT, "FFI",
+      return ffi_fail(p, decl, ANL_DIAG_FORMAT, "FFI",
                       "malformed type declaration");
     }
-    const uv_sexpr *kind = decl->as.list.items[1];
-    const uv_sexpr *name = decl->as.list.items[2];
-    uv_ffi_type_desc *named = &table.items[i - 1u];
+    const anl_sexpr *kind = decl->as.list.items[1];
+    const anl_sexpr *name = decl->as.list.items[2];
+    anl_ffi_type_desc *named = &table.items[i - 1u];
     if (atom_is(kind, "opaque")) {
       named->kind = FFI_NAMED_OPAQUE;
     } else if (atom_is(kind, "struct")) {
@@ -732,17 +732,17 @@ static bool ffi_validate_binding_types(uv_ffi_parser *p,
     } else if (atom_is(kind, "enum")) {
       named->kind = FFI_NAMED_ENUM;
     } else {
-      return ffi_fail(p, kind, UV_DIAG_FORMAT, "FFI", "unknown type kind");
+      return ffi_fail(p, kind, ANL_DIAG_FORMAT, "FFI", "unknown type kind");
     }
     named->name = name;
     named->decl = decl;
     if (ffi_find_named(&table, name) != named) {
-      return ffi_fail(p, name, UV_DIAG_E_FFI_ABI, "FFI",
+      return ffi_fail(p, name, ANL_DIAG_E_FFI_ABI, "FFI",
                       "duplicate FFI type name");
     }
   }
   for (size_t i = 0; i < count; ++i) {
-    uv_ffi_type laid_out;
+    anl_ffi_type laid_out;
     if (!ffi_layout_named(p, target, &table, &table.items[i], &laid_out)) {
       return false;
     }
@@ -751,10 +751,10 @@ static bool ffi_validate_binding_types(uv_ffi_parser *p,
   return true;
 }
 
-static bool parse_effects(uv_ffi_parser *p, const uv_sexpr *form,
+static bool parse_effects(anl_ffi_parser *p, const anl_sexpr *form,
                           unsigned *mask) {
   if (!is_form(form, "effects")) {
-    return ffi_fail(p, form, UV_DIAG_E_FFI_ABI, "FFI",
+    return ffi_fail(p, form, ANL_DIAG_E_FFI_ABI, "FFI",
                     "expected effects list");
   }
   if (form->as.list.len == 2 && text_is(form->as.list.items[1], "pure")) {
@@ -767,7 +767,7 @@ static bool parse_effects(uv_ffi_parser *p, const uv_sexpr *form,
   }
   unsigned value = 0;
   for (size_t i = 1; i < form->as.list.len; ++i) {
-    const uv_sexpr *atom = form->as.list.items[i];
+    const anl_sexpr *atom = form->as.list.items[i];
     if (atom_is(atom, "io")) {
       value |= 1u;
     } else if (atom_is(atom, "alloc")) {
@@ -777,7 +777,7 @@ static bool parse_effects(uv_ffi_parser *p, const uv_sexpr *form,
     } else if (atom_is(atom, "task")) {
       value |= 8u;
     } else {
-      return ffi_fail(p, atom, UV_DIAG_E_FFI_EFFECT, "FFI",
+      return ffi_fail(p, atom, ANL_DIAG_E_FFI_EFFECT, "FFI",
                       "unknown FFI effect");
     }
   }
@@ -785,16 +785,16 @@ static bool parse_effects(uv_ffi_parser *p, const uv_sexpr *form,
   return true;
 }
 
-uv_status uv_ffi_env_create(uv_arena *arena, const uv_ffi_target *target,
-                            uv_ffi_env **out, uv_diag_list *diags) {
+anl_status anl_ffi_env_create(anl_arena *arena, const anl_ffi_target *target,
+                            anl_ffi_env **out, anl_diag_list *diags) {
   (void)diags;
   if (arena == NULL || target == NULL || out == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
-  uv_ffi_env *env = (uv_ffi_env *)uv_arena_alloc(
-      arena, sizeof(uv_ffi_env), _Alignof(uv_ffi_env));
+  anl_ffi_env *env = (anl_ffi_env *)anl_arena_alloc(
+      arena, sizeof(anl_ffi_env), _Alignof(anl_ffi_env));
   if (env == NULL) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   env->arena = arena;
   env->target = target;
@@ -802,44 +802,44 @@ uv_status uv_ffi_env_create(uv_arena *arena, const uv_ffi_target *target,
   env->restrict_libraries = false;
   env->allowed_libraries = NULL;
   *out = env;
-  return UV_OK;
+  return ANL_OK;
 }
 
-uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
+anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
                                const char *source, size_t length,
-                               uv_diag_list *diags) {
+                               anl_diag_list *diags) {
   if (arena == NULL || env == NULL || source == NULL) {
-    return UV_ERR_INVALID_ARGUMENT;
+    return ANL_ERR_INVALID_ARGUMENT;
   }
-  uv_sexpr *root = NULL;
-  uv_status status = uv_sexpr_parse(arena, source, length, &root, diags);
-  if (status != UV_OK) {
+  anl_sexpr *root = NULL;
+  anl_status status = anl_sexpr_parse(arena, source, length, &root, diags);
+  if (status != ANL_OK) {
     return status;
   }
-  uv_ffi_parser p = {.arena = arena, .diags = diags, .failed = false, .oom = false};
+  anl_ffi_parser p = {.arena = arena, .diags = diags, .failed = false, .oom = false};
   if (!is_list(root) || root->as.list.len < 2 ||
       !atom_is(root->as.list.items[0], "uvb") ||
       !atom_is(root->as.list.items[1], "1")) {
-    ffi_fail(&p, root, UV_DIAG_FORMAT, "FFI", "expected (uvb 1 ...)");
-    return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+    ffi_fail(&p, root, ANL_DIAG_FORMAT, "FFI", "expected (uvb 1 ...)");
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   }
-  uv_ffi_binding *binding = (uv_ffi_binding *)uv_arena_alloc(
-      arena, sizeof(uv_ffi_binding), _Alignof(uv_ffi_binding));
+  anl_ffi_binding *binding = (anl_ffi_binding *)anl_arena_alloc(
+      arena, sizeof(anl_ffi_binding), _Alignof(anl_ffi_binding));
   if (binding == NULL) {
-    return UV_ERR_OOM;
+    return ANL_ERR_OOM;
   }
   memset(binding, 0, sizeof(*binding));
-  const uv_sexpr *functions_section = NULL;
-  const uv_sexpr *types_section = NULL;
-  const uv_sexpr *globals_section = NULL;
+  const anl_sexpr *functions_section = NULL;
+  const anl_sexpr *types_section = NULL;
+  const anl_sexpr *globals_section = NULL;
   for (size_t i = 2; i < root->as.list.len; ++i) {
-    const uv_sexpr *field = root->as.list.items[i];
+    const anl_sexpr *field = root->as.list.items[i];
     if (!is_list(field) || field->as.list.len == 0 ||
         !is_atom(field->as.list.items[0])) {
-      ffi_fail(&p, field, UV_DIAG_FORMAT, "FFI", "malformed uvb field");
-      return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+      ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI", "malformed uvb field");
+      return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
     }
-    const uv_sexpr *head = field->as.list.items[0];
+    const anl_sexpr *head = field->as.list.items[0];
     if (atom_is(head, "id") && field->as.list.len == 2 &&
         is_atom(field->as.list.items[1])) {
       binding->id = field->as.list.items[1]->as.atom.data;
@@ -860,7 +860,7 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
       globals_section = field;
     } else if (atom_is(head, "library")) {
       for (size_t j = 1; j < field->as.list.len; ++j) {
-        const uv_sexpr *sub = field->as.list.items[j];
+        const anl_sexpr *sub = field->as.list.items[j];
         if (is_form(sub, "runtime-name") && sub->as.list.len == 2 &&
             is_string(sub->as.list.items[1])) {
           binding->runtime_name = sub->as.list.items[1]->as.string.data;
@@ -871,53 +871,53 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
   }
   if (binding->id == NULL || binding->target == NULL ||
       binding->c_abi == NULL || binding->runtime_name == NULL) {
-    ffi_fail(&p, root, UV_DIAG_E_FFI_ABI, "FFI",
+    ffi_fail(&p, root, ANL_DIAG_E_FFI_ABI, "FFI",
              "binding is missing id, target, c-abi, or runtime-name");
-    return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   if (binding->target_len != env->target->target_len ||
       memcmp(binding->target, env->target->target,
              binding->target_len) != 0 ||
       binding->c_abi_len != env->target->c_abi_len ||
       memcmp(binding->c_abi, env->target->c_abi, binding->c_abi_len) != 0) {
-    ffi_fail(&p, root, UV_DIAG_E_FFI_ABI, "FFI",
+    ffi_fail(&p, root, ANL_DIAG_E_FFI_ABI, "FFI",
              "binding target does not match loaded target ABI");
-    return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   ffi_type_table table;
   if (!ffi_validate_binding_types(&p, env->target, types_section, &table)) {
-    return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+    return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   binding->types = table.items;
   binding->type_count = table.count;
   if (globals_section != NULL) {
     for (size_t i = 1; i < globals_section->as.list.len; ++i) {
-      const uv_sexpr *global_form = globals_section->as.list.items[i];
+      const anl_sexpr *global_form = globals_section->as.list.items[i];
       if (!is_form(global_form, "global") || global_form->as.list.len < 2 ||
           !is_atom(global_form->as.list.items[1])) {
-        ffi_fail(&p, global_form, UV_DIAG_FORMAT, "FFI",
+        ffi_fail(&p, global_form, ANL_DIAG_FORMAT, "FFI",
                  "malformed global binding");
-        return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+        return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
       }
-      uv_ffi_global *global = (uv_ffi_global *)uv_arena_alloc(
-          arena, sizeof(uv_ffi_global), _Alignof(uv_ffi_global));
+      anl_ffi_global *global = (anl_ffi_global *)anl_arena_alloc(
+          arena, sizeof(anl_ffi_global), _Alignof(anl_ffi_global));
       if (global == NULL) {
-        return UV_ERR_OOM;
+        return ANL_ERR_OOM;
       }
       memset(global, 0, sizeof(*global));
       global->name = global_form->as.list.items[1]->as.atom.data;
       global->name_len = global_form->as.list.items[1]->as.atom.len;
-      const uv_sexpr *type_section = NULL;
+      const anl_sexpr *type_section = NULL;
       bool have_mutable = false;
       for (size_t j = 2; j < global_form->as.list.len; ++j) {
-        const uv_sexpr *field = global_form->as.list.items[j];
+        const anl_sexpr *field = global_form->as.list.items[j];
         if (!is_list(field) || field->as.list.len == 0 ||
             !is_atom(field->as.list.items[0])) {
-          ffi_fail(&p, field, UV_DIAG_FORMAT, "FFI",
+          ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI",
                    "malformed global field");
-          return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
         }
-        const uv_sexpr *head = field->as.list.items[0];
+        const anl_sexpr *head = field->as.list.items[0];
         if (atom_is(head, "symbol") && field->as.list.len == 2 &&
             is_string(field->as.list.items[1])) {
           global->symbol = field->as.list.items[1]->as.string.data;
@@ -943,19 +943,19 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
           !ffi_parse_type(&p, env->target, &table,
                           type_section->as.list.items[1], &global->type) ||
           global->type.size == 0) {
-        ffi_fail(&p, global_form, UV_DIAG_E_FFI_ABI, "FFI",
+        ffi_fail(&p, global_form, ANL_DIAG_E_FFI_ABI, "FFI",
                  "global binding is missing or has an invalid type");
-        return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
-      for (uv_ffi_global *existing = binding->globals; existing != NULL;
+      for (anl_ffi_global *existing = binding->globals; existing != NULL;
            existing = existing->next) {
         if ((existing->name_len == global->name_len &&
              memcmp(existing->name, global->name, global->name_len) == 0) ||
             (existing->symbol_len == global->symbol_len &&
              memcmp(existing->symbol, global->symbol, global->symbol_len) == 0)) {
-          ffi_fail(&p, global_form, UV_DIAG_E_FFI_ABI, "FFI",
+          ffi_fail(&p, global_form, ANL_DIAG_E_FFI_ABI, "FFI",
                    "duplicate global name or symbol");
-          return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
         }
       }
       global->next = binding->globals;
@@ -964,32 +964,32 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
   }
   if (functions_section != NULL) {
     for (size_t i = 1; i < functions_section->as.list.len; ++i) {
-      const uv_sexpr *fn_form = functions_section->as.list.items[i];
+      const anl_sexpr *fn_form = functions_section->as.list.items[i];
       if (!is_form(fn_form, "fn") || fn_form->as.list.len < 2 ||
           !is_atom(fn_form->as.list.items[1])) {
-        ffi_fail(&p, fn_form, UV_DIAG_FORMAT, "FFI", "malformed fn binding");
-        return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+        ffi_fail(&p, fn_form, ANL_DIAG_FORMAT, "FFI", "malformed fn binding");
+        return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
       }
-      uv_ffi_function *fn = (uv_ffi_function *)uv_arena_alloc(
-          arena, sizeof(uv_ffi_function), _Alignof(uv_ffi_function));
+      anl_ffi_function *fn = (anl_ffi_function *)anl_arena_alloc(
+          arena, sizeof(anl_ffi_function), _Alignof(anl_ffi_function));
       if (fn == NULL) {
-        return UV_ERR_OOM;
+        return ANL_ERR_OOM;
       }
       memset(fn, 0, sizeof(*fn));
       fn->name = fn_form->as.list.items[1]->as.atom.data;
       fn->name_len = fn_form->as.list.items[1]->as.atom.len;
-      const uv_sexpr *params_section = NULL;
-      const uv_sexpr *ret_section = NULL;
-      const uv_sexpr *effects_section = NULL;
+      const anl_sexpr *params_section = NULL;
+      const anl_sexpr *ret_section = NULL;
+      const anl_sexpr *effects_section = NULL;
       bool unwind_ok = false;
       for (size_t j = 2; j < fn_form->as.list.len; ++j) {
-        const uv_sexpr *field = fn_form->as.list.items[j];
+        const anl_sexpr *field = fn_form->as.list.items[j];
         if (!is_list(field) || field->as.list.len == 0 ||
             !is_atom(field->as.list.items[0])) {
-          ffi_fail(&p, field, UV_DIAG_FORMAT, "FFI", "malformed fn field");
-          return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+          ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI", "malformed fn field");
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
         }
-        const uv_sexpr *head = field->as.list.items[0];
+        const anl_sexpr *head = field->as.list.items[0];
         if (atom_is(head, "symbol") && field->as.list.len == 2 &&
             is_string(field->as.list.items[1])) {
           fn->symbol = field->as.list.items[1]->as.string.data;
@@ -1012,52 +1012,52 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
       }
       if (fn->symbol == NULL || params_section == NULL || ret_section == NULL ||
           effects_section == NULL || !unwind_ok) {
-        ffi_fail(&p, fn_form, UV_DIAG_E_FFI_ABI, "FFI",
+        ffi_fail(&p, fn_form, ANL_DIAG_E_FFI_ABI, "FFI",
                  "fn binding is missing required fields");
-        return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       const size_t param_count = params_section->as.list.len - 1u;
       if (param_count > 0) {
-        fn->params = (uv_ffi_type *)uv_arena_alloc(
-            arena, param_count * sizeof(uv_ffi_type), _Alignof(uv_ffi_type));
+        fn->params = (anl_ffi_type *)anl_arena_alloc(
+            arena, param_count * sizeof(anl_ffi_type), _Alignof(anl_ffi_type));
         if (fn->params == NULL) {
-          return UV_ERR_OOM;
+          return ANL_ERR_OOM;
         }
       }
       fn->param_count = param_count;
       for (size_t j = 0; j < param_count; ++j) {
-        const uv_sexpr *param = params_section->as.list.items[j + 1];
+        const anl_sexpr *param = params_section->as.list.items[j + 1];
         if (!is_list(param) || param->as.list.len != 2 ||
             !is_atom(param->as.list.items[0]) ||
             !ffi_parse_type(&p, env->target, &table, param->as.list.items[1],
                             &fn->params[j])) {
-          ffi_fail(&p, param, UV_DIAG_FORMAT, "FFI",
+          ffi_fail(&p, param, ANL_DIAG_FORMAT, "FFI",
                    "malformed binding parameter");
-          return p.oom ? UV_ERR_OOM : UV_ERR_FORMAT;
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
         }
       }
       if (!ffi_parse_type(&p, env->target, &table, ret_section->as.list.items[1],
                           &fn->ret) ||
           !parse_effects(&p, effects_section, &fn->effects)) {
-        return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+        return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
-      for (uv_ffi_function *existing = binding->functions; existing != NULL;
+      for (anl_ffi_function *existing = binding->functions; existing != NULL;
            existing = existing->next) {
         if ((existing->name_len == fn->name_len &&
              memcmp(existing->name, fn->name, fn->name_len) == 0) ||
             (existing->symbol_len == fn->symbol_len &&
              memcmp(existing->symbol, fn->symbol, fn->symbol_len) == 0)) {
-          ffi_fail(&p, fn_form, UV_DIAG_E_FFI_ABI, "FFI",
+          ffi_fail(&p, fn_form, ANL_DIAG_E_FFI_ABI, "FFI",
                    "duplicate function name or symbol in binding");
-          return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
         }
       }
-      for (const uv_ffi_global *g = binding->globals; g != NULL; g = g->next) {
+      for (const anl_ffi_global *g = binding->globals; g != NULL; g = g->next) {
         if (g->symbol_len == fn->symbol_len &&
             memcmp(g->symbol, fn->symbol, fn->symbol_len) == 0) {
-          ffi_fail(&p, fn_form, UV_DIAG_E_FFI_ABI, "FFI",
+          ffi_fail(&p, fn_form, ANL_DIAG_E_FFI_ABI, "FFI",
                    "function symbol collides with global symbol");
-          return p.oom ? UV_ERR_OOM : UV_ERR_CHECK;
+          return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
         }
       }
       fn->next = binding->functions;
@@ -1066,15 +1066,15 @@ uv_status uv_ffi_binding_parse(uv_arena *arena, uv_ffi_env *env,
   }
   binding->next = env->bindings;
   env->bindings = binding;
-  return UV_OK;
+  return ANL_OK;
 }
 
-const uv_ffi_binding *uv_ffi_find_binding(const uv_ffi_env *env,
+const anl_ffi_binding *anl_ffi_find_binding(const anl_ffi_env *env,
                                           const char *id, size_t id_len) {
   if (env == NULL || id == NULL) {
     return NULL;
   }
-  for (const uv_ffi_binding *b = env->bindings; b != NULL; b = b->next) {
+  for (const anl_ffi_binding *b = env->bindings; b != NULL; b = b->next) {
     if (b->id_len == id_len && memcmp(b->id, id, id_len) == 0) {
       return b;
     }
@@ -1082,12 +1082,12 @@ const uv_ffi_binding *uv_ffi_find_binding(const uv_ffi_env *env,
   return NULL;
 }
 
-const uv_ffi_function *uv_ffi_find_function(const uv_ffi_binding *binding,
+const anl_ffi_function *anl_ffi_find_function(const anl_ffi_binding *binding,
                                             const char *name, size_t name_len) {
   if (binding == NULL || name == NULL) {
     return NULL;
   }
-  for (const uv_ffi_function *f = binding->functions; f != NULL; f = f->next) {
+  for (const anl_ffi_function *f = binding->functions; f != NULL; f = f->next) {
     if (f->name_len == name_len && memcmp(f->name, name, name_len) == 0) {
       return f;
     }
@@ -1095,12 +1095,12 @@ const uv_ffi_function *uv_ffi_find_function(const uv_ffi_binding *binding,
   return NULL;
 }
 
-const uv_ffi_global *uv_ffi_find_global(const uv_ffi_binding *binding,
+const anl_ffi_global *anl_ffi_find_global(const anl_ffi_binding *binding,
                                         const char *name, size_t name_len) {
   if (binding == NULL || name == NULL) {
     return NULL;
   }
-  for (const uv_ffi_global *g = binding->globals; g != NULL; g = g->next) {
+  for (const anl_ffi_global *g = binding->globals; g != NULL; g = g->next) {
     if (g->name_len == name_len && memcmp(g->name, name, name_len) == 0) {
       return g;
     }
@@ -1108,7 +1108,7 @@ const uv_ffi_global *uv_ffi_find_global(const uv_ffi_binding *binding,
   return NULL;
 }
 
-bool uv_ffi_library_allowed(const uv_ffi_env *env, const char *name,
+bool anl_ffi_library_allowed(const anl_ffi_env *env, const char *name,
                             size_t name_len) {
   if (env == NULL || name == NULL) {
     return false;
@@ -1116,7 +1116,7 @@ bool uv_ffi_library_allowed(const uv_ffi_env *env, const char *name,
   if (!env->restrict_libraries) {
     return true;
   }
-  for (const uv_ffi_allowed_library *lib = env->allowed_libraries;
+  for (const anl_ffi_allowed_library *lib = env->allowed_libraries;
        lib != NULL; lib = lib->next) {
     if (lib->name_len == name_len &&
         memcmp(lib->name, name, name_len) == 0) {
@@ -1126,7 +1126,7 @@ bool uv_ffi_library_allowed(const uv_ffi_env *env, const char *name,
   return false;
 }
 
-bool uv_ffi_target_matches(const uv_ffi_env *env, const char *target,
+bool anl_ffi_target_matches(const anl_ffi_env *env, const char *target,
                            size_t target_len) {
   if (env == NULL || env->target == NULL || target == NULL) {
     return false;
@@ -1135,14 +1135,14 @@ bool uv_ffi_target_matches(const uv_ffi_env *env, const char *target,
          memcmp(env->target->target, target, target_len) == 0;
 }
 
-const uv_ffi_type_desc *uv_ffi_find_type_desc(const uv_ffi_binding *binding,
+const anl_ffi_type_desc *anl_ffi_find_type_desc(const anl_ffi_binding *binding,
                                               const char *name,
                                               size_t name_len) {
   if (binding == NULL || name == NULL) {
     return NULL;
   }
   for (size_t i = 0; i < binding->type_count; ++i) {
-    const uv_ffi_type_desc *desc = &binding->types[i];
+    const anl_ffi_type_desc *desc = &binding->types[i];
     if (desc->name != NULL && desc->name->as.atom.len == name_len &&
         memcmp(desc->name->as.atom.data, name, name_len) == 0) {
       return desc;
@@ -1151,7 +1151,7 @@ const uv_ffi_type_desc *uv_ffi_find_type_desc(const uv_ffi_binding *binding,
   return NULL;
 }
 
-bool uv_ffi_type_desc_info(const uv_ffi_type_desc *desc, uv_ffi_type *out) {
+bool anl_ffi_type_desc_info(const anl_ffi_type_desc *desc, anl_ffi_type *out) {
   if (desc == NULL || out == NULL) {
     return false;
   }
@@ -1159,11 +1159,11 @@ bool uv_ffi_type_desc_info(const uv_ffi_type_desc *desc, uv_ffi_type *out) {
   return true;
 }
 
-size_t uv_ffi_type_desc_field_count(const uv_ffi_type_desc *desc) {
+size_t anl_ffi_type_desc_field_count(const anl_ffi_type_desc *desc) {
   return desc != NULL ? desc->field_count : 0;
 }
 
-const uv_ffi_field_info *uv_ffi_type_desc_field(const uv_ffi_type_desc *desc,
+const anl_ffi_field_info *anl_ffi_type_desc_field(const anl_ffi_type_desc *desc,
                                                 size_t index) {
   if (desc == NULL || index >= desc->field_count) {
     return NULL;

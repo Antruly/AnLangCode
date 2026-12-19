@@ -10,7 +10,7 @@
  * name-and-type-checked program. Further borrowing, region and FFI rules
  * are added incrementally.
  */
-uv_status uv_core_validate(const uv_checked_program *program,
-                           uv_diag_list *diags);
+anl_status anl_core_validate(const anl_checked_program *program,
+                           anl_diag_list *diags);
 
 #endif

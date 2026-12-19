@@ -4,9 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define UV_BUF_INITIAL_CAPACITY ((size_t)64)
+#define ANL_BUF_INITIAL_CAPACITY ((size_t)64)
 
-void uv_buf_init(uv_buf *buf) {
+void anl_buf_init(anl_buf *buf) {
   if (buf == NULL) {
     return;
   }
@@ -15,7 +15,7 @@ void uv_buf_init(uv_buf *buf) {
   buf->cap = 0;
 }
 
-void uv_buf_free(uv_buf *buf) {
+void anl_buf_free(anl_buf *buf) {
   if (buf == NULL) {
     return;
   }
@@ -25,22 +25,22 @@ void uv_buf_free(uv_buf *buf) {
   buf->cap = 0;
 }
 
-bool uv_buf_reserve(uv_buf *buf, size_t extra) {
+bool anl_buf_reserve(anl_buf *buf, size_t extra) {
   if (buf == NULL) {
     return false;
   }
   size_t needed = 0;
-  if (!uv_size_add(buf->len, extra, &needed)) {
+  if (!anl_size_add(buf->len, extra, &needed)) {
     return false;
   }
   if (needed <= buf->cap) {
     return true;
   }
 
-  size_t new_cap = buf->cap == 0 ? UV_BUF_INITIAL_CAPACITY : buf->cap;
+  size_t new_cap = buf->cap == 0 ? ANL_BUF_INITIAL_CAPACITY : buf->cap;
   while (new_cap < needed) {
     size_t doubled = 0;
-    if (!uv_size_mul(new_cap, 2, &doubled)) {
+    if (!anl_size_mul(new_cap, 2, &doubled)) {
       new_cap = needed;
       break;
     }
@@ -56,14 +56,14 @@ bool uv_buf_reserve(uv_buf *buf, size_t extra) {
   return true;
 }
 
-bool uv_buf_append(uv_buf *buf, const void *data, size_t length) {
+bool anl_buf_append(anl_buf *buf, const void *data, size_t length) {
   if (buf == NULL) {
     return false;
   }
   if (length == 0) {
     return true;
   }
-  if (data == NULL || !uv_buf_reserve(buf, length)) {
+  if (data == NULL || !anl_buf_reserve(buf, length)) {
     return false;
   }
   memcpy(buf->data + buf->len, data, length);
@@ -71,6 +71,6 @@ bool uv_buf_append(uv_buf *buf, const void *data, size_t length) {
   return true;
 }
 
-bool uv_buf_append_byte(uv_buf *buf, unsigned char byte) {
-  return uv_buf_append(buf, &byte, 1);
+bool anl_buf_append_byte(anl_buf *buf, unsigned char byte) {
+  return anl_buf_append(buf, &byte, 1);
 }

@@ -1,17 +1,17 @@
 #ifndef ANLANG_STATUS_H
 #define ANLANG_STATUS_H
 
-typedef enum uv_status {
-  UV_OK = 0,
-  UV_ERR_INVALID_ARGUMENT,
-  UV_ERR_OOM,
-  UV_ERR_IO,
-  UV_ERR_FORMAT,
-  UV_ERR_CHECK,
-  UV_ERR_NOT_IMPLEMENTED,
-  UV_ERR_INTERNAL
-} uv_status;
+typedef enum anl_status {
+  ANL_OK = 0,
+  ANL_ERR_INVALID_ARGUMENT,
+  ANL_ERR_OOM,
+  ANL_ERR_IO,
+  ANL_ERR_FORMAT,
+  ANL_ERR_CHECK,
+  ANL_ERR_NOT_IMPLEMENTED,
+  ANL_ERR_INTERNAL
+} anl_status;
 
-const char *uv_status_name(uv_status status);
+const char *anl_status_name(anl_status status);
 
 #endif

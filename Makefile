@@ -37,23 +37,23 @@ APP_OBJ := $(patsubst src/%.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
 TEST_OBJ := $(patsubst tests/%.c,$(BUILD_DIR)/testobj/%.o,$(TEST_SRC))
 
 LIB := $(BUILD_DIR)/libanlangc.a
-JSON_LIB := $(BUILD_DIR)/libuvjson.a
-JSON_OBJ := $(BUILD_DIR)/jsonobj/yyjson.o $(BUILD_DIR)/jsonobj/uv_json_runtime.o \
-            $(BUILD_DIR)/jsonobj/uv_regex_runtime.o $(BUILD_DIR)/jsonobj/uv_zlib_runtime.o \
-            $(BUILD_DIR)/jsonobj/uv_crypto_runtime.o $(BUILD_DIR)/jsonobj/uv_backends.o \
+JSON_LIB := $(BUILD_DIR)/libanlangrt.a
+JSON_OBJ := $(BUILD_DIR)/jsonobj/yyjson.o $(BUILD_DIR)/jsonobj/anl_json_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o $(BUILD_DIR)/jsonobj/anl_backends.o \
             $(BUILD_DIR)/jsonobj/mt_md.o $(BUILD_DIR)/jsonobj/mt_sha256.o \
             $(BUILD_DIR)/jsonobj/mt_sha1.o $(BUILD_DIR)/jsonobj/mt_sha512.o \
             $(BUILD_DIR)/jsonobj/mt_md5.o $(BUILD_DIR)/jsonobj/mt_md2.o \
             $(BUILD_DIR)/jsonobj/mt_md4.o $(BUILD_DIR)/jsonobj/mt_ripemd160.o \
             $(BUILD_DIR)/jsonobj/mt_platform_util.o $(BUILD_DIR)/jsonobj/mt_entropy.o \
             $(BUILD_DIR)/jsonobj/mt_entropy_poll.o $(BUILD_DIR)/jsonobj/mt_timing.o $(BUILD_DIR)/jsonobj/mt_pkcs5.o \
-            $(BUILD_DIR)/jsonobj/uv_net_runtime.o $(BUILD_DIR)/jsonobj/uv_async_runtime.o \
-            $(BUILD_DIR)/jsonobj/uv_coro_runtime.o $(BUILD_DIR)/jsonobj/uv_fs_runtime.o $(BUILD_DIR)/jsonobj/uv_tls_runtime.o \
-            $(BUILD_DIR)/jsonobj/uv_time_runtime.o
+            $(BUILD_DIR)/jsonobj/anl_net_runtime.o $(BUILD_DIR)/jsonobj/anl_async_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_time_runtime.o
 TARGET := $(BUILD_DIR)/anlangc
 TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
-TEST_DEFS := -DUV_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
+TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
 .PHONY: all test sanitize clean
 
@@ -72,47 +72,47 @@ $(BUILD_DIR)/jsonobj/yyjson.o: third_party/yyjson/yyjson.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Ithird_party/yyjson -w -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_json_runtime.o: runtime/uv_json_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_json_runtime.o: runtime/anl_json_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Ithird_party/yyjson -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_regex_runtime.o: runtime/uv_regex_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_regex_runtime.o: runtime/anl_regex_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_zlib_runtime.o: runtime/uv_zlib_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_zlib_runtime.o: runtime/anl_zlib_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_crypto_runtime.o: runtime/uv_crypto_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_crypto_runtime.o: runtime/anl_crypto_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Ithird_party/mbedtls/include -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_backends.o: runtime/uv_backends.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_backends.o: runtime/anl_backends.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_net_runtime.o: runtime/uv_net_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_net_runtime.o: runtime/anl_net_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_async_runtime.o: runtime/uv_async_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_async_runtime.o: runtime/anl_async_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_coro_runtime.o: runtime/uv_coro_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_coro_runtime.o: runtime/anl_coro_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_fs_runtime.o: runtime/uv_fs_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_fs_runtime.o: runtime/anl_fs_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_tls_runtime.o: runtime/uv_tls_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_tls_runtime.o: runtime/anl_tls_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
-$(BUILD_DIR)/jsonobj/uv_time_runtime.o: runtime/uv_time_runtime.c | $(BUILD_DIR)
+$(BUILD_DIR)/jsonobj/anl_time_runtime.o: runtime/anl_time_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 

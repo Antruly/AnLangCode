@@ -7,7 +7,7 @@
 ## 1. 管线
 
 ```
-.anl / .anlir -> parse -> check -> validate -> uv_llvm_emit -> textual LLVM IR
+.anl / .anlir -> parse -> check -> validate -> anl_llvm_emit -> textual LLVM IR
 ```
 
 后端只接受已通过解析、类型检查和验证的 Core 模块；生成标准文本 LLVM IR，可由 `clang`、`llc` 或 LLVM C API 继续优化、汇编和链接。

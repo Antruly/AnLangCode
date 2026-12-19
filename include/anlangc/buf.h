@@ -5,18 +5,18 @@
 #include <stddef.h>
 
 /* Contiguous byte buffer used by future lexer, parser, and serializer code. */
-typedef struct uv_buf {
+typedef struct anl_buf {
   unsigned char *data;
   size_t len;
   size_t cap;
-} uv_buf;
+} anl_buf;
 
-void uv_buf_init(uv_buf *buf);
-void uv_buf_free(uv_buf *buf);
+void anl_buf_init(anl_buf *buf);
+void anl_buf_free(anl_buf *buf);
 
 /* Ensure space for len + extra bytes. False means overflow or allocation failure. */
-bool uv_buf_reserve(uv_buf *buf, size_t extra);
-bool uv_buf_append(uv_buf *buf, const void *data, size_t length);
-bool uv_buf_append_byte(uv_buf *buf, unsigned char byte);
+bool anl_buf_reserve(anl_buf *buf, size_t extra);
+bool anl_buf_append(anl_buf *buf, const void *data, size_t length);
+bool anl_buf_append_byte(anl_buf *buf, unsigned char byte);
 
 #endif

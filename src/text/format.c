@@ -2,17 +2,17 @@
 #include "anlangc/sexpr.h"
 #include <string.h>
 
-static bool put_str(uv_buf *o, const char *s, size_t n) {
-  return uv_buf_append(o, s, n);
+static bool put_str(anl_buf *o, const char *s, size_t n) {
+  return anl_buf_append(o, s, n);
 }
-static bool put_indent(uv_buf *o, size_t n) {
+static bool put_indent(anl_buf *o, size_t n) {
   for (size_t i = 0; i < n; ++i)
-    if (!uv_buf_append(o, " ", 1)) return false;
+    if (!anl_buf_append(o, " ", 1)) return false;
   return true;
 }
-static bool write_sexpr(uv_buf *o, const uv_sexpr *e) {
-  if (e->kind == UV_SEXPR_ATOM) return put_str(o, e->as.atom.data, e->as.atom.len);
-  if (e->kind == UV_SEXPR_STRING) {
+static bool write_sexpr(anl_buf *o, const anl_sexpr *e) {
+  if (e->kind == ANL_SEXPR_ATOM) return put_str(o, e->as.atom.data, e->as.atom.len);
+  if (e->kind == ANL_SEXPR_STRING) {
     if (!put_str(o, "\"", 1)) return false;
     for (size_t i = 0; i < e->as.string.len; ++i) {
       unsigned char c = (unsigned char)e->as.string.data[i];
@@ -33,40 +33,40 @@ static bool write_sexpr(uv_buf *o, const uv_sexpr *e) {
   }
   return put_str(o, ")", 1);
 }
-static bool has_list_child(const uv_sexpr *e) {
-  if (e->kind != UV_SEXPR_LIST) return false;
+static bool has_list_child(const anl_sexpr *e) {
+  if (e->kind != ANL_SEXPR_LIST) return false;
   for (size_t i = 0; i < e->as.list.len; ++i)
-    if (e->as.list.items[i]->kind == UV_SEXPR_LIST) return true;
+    if (e->as.list.items[i]->kind == ANL_SEXPR_LIST) return true;
   return false;
 }
-static bool pretty(uv_buf *o, const uv_sexpr *e, size_t indent) {
-  if (e->kind != UV_SEXPR_LIST) return write_sexpr(o, e);
+static bool pretty(anl_buf *o, const anl_sexpr *e, size_t indent) {
+  if (e->kind != ANL_SEXPR_LIST) return write_sexpr(o, e);
   if (!has_list_child(e)) return write_sexpr(o, e);
   if (!put_str(o, "(", 1)) return false;
   size_t i = 0;
-  while (i < e->as.list.len && e->as.list.items[i]->kind != UV_SEXPR_LIST) {
+  while (i < e->as.list.len && e->as.list.items[i]->kind != ANL_SEXPR_LIST) {
     if (i > 0 && !put_str(o, " ", 1)) return false;
     if (!write_sexpr(o, e->as.list.items[i])) return false;
     i += 1;
   }
   for (; i < e->as.list.len; ++i) {
-    if (!uv_buf_append_byte(o, '\n') || !put_indent(o, indent + 2u) ||
+    if (!anl_buf_append_byte(o, '\n') || !put_indent(o, indent + 2u) ||
         !pretty(o, e->as.list.items[i], indent + 2u)) return false;
   }
-  if (!uv_buf_append_byte(o, '\n') || !put_indent(o, indent) ||
+  if (!anl_buf_append_byte(o, '\n') || !put_indent(o, indent) ||
       !put_str(o, ")", 1)) return false;
   return true;
 }
-uv_status uv_sexpr_format(uv_arena *arena, const char *source, size_t length,
-                          bool allow_comments, uv_buf *out,
-                          uv_diag_list *diags) {
-  if (!arena || !source || !out) return UV_ERR_INVALID_ARGUMENT;
-  uv_sexpr *root = NULL;
-  uv_status st = allow_comments
-      ? uv_sexpr_parse_comments(arena, source, length, &root, diags)
-      : uv_sexpr_parse(arena, source, length, &root, diags);
-  if (st != UV_OK) return st;
+anl_status anl_sexpr_format(anl_arena *arena, const char *source, size_t length,
+                          bool allow_comments, anl_buf *out,
+                          anl_diag_list *diags) {
+  if (!arena || !source || !out) return ANL_ERR_INVALID_ARGUMENT;
+  anl_sexpr *root = NULL;
+  anl_status st = allow_comments
+      ? anl_sexpr_parse_comments(arena, source, length, &root, diags)
+      : anl_sexpr_parse(arena, source, length, &root, diags);
+  if (st != ANL_OK) return st;
   out->len = 0;
-  if (!pretty(out, root, 0) || !uv_buf_append_byte(out, '\n')) return UV_ERR_OOM;
-  return UV_OK;
+  if (!pretty(out, root, 0) || !anl_buf_append_byte(out, '\n')) return ANL_ERR_OOM;
+  return ANL_OK;
 }

@@ -3,9 +3,9 @@
 #include <string.h>
 #include <ctype.h>
 
-#define UV_BACKEND_MAX 64
-typedef struct uv_backend_slot { const char *provider; const char *env; const char *fallback; char value[UV_BACKEND_MAX]; } uv_backend_slot;
-static uv_backend_slot g_slots[] = {
+#define ANL_BACKEND_MAX 64
+typedef struct anl_backend_slot { const char *provider; const char *env; const char *fallback; char value[ANL_BACKEND_MAX]; } anl_backend_slot;
+static anl_backend_slot g_slots[] = {
   {"json", "ANLANG_JSON_BACKEND", "yyjson", {0}},
   {"crypto", "ANLANG_CRYPTO_BACKEND", "openssl", {0}},
   {"regex", "ANLANG_REGEX_BACKEND", "posix", {0}},
@@ -68,7 +68,7 @@ static void load_backends(void) {
   }
 }
 
-long uv_backend_name_copy(const char *provider, long plen, char *out, long cap) {
+long anl_backend_name_copy(const char *provider, long plen, char *out, long cap) {
   if (!provider || plen < 0 || !out || cap <= 0) return -1;
   load_backends();
   for (size_t i = 0; i < sizeof(g_slots)/sizeof(g_slots[0]); ++i) {
@@ -83,7 +83,7 @@ long uv_backend_name_copy(const char *provider, long plen, char *out, long cap) 
   return -1;
 }
 
-long uv_backend_is(const char *provider, long plen, const char *name, long nlen) {
+long anl_backend_is(const char *provider, long plen, const char *name, long nlen) {
   if (!provider || !name || plen < 0 || nlen < 0) return 0;
   load_backends();
   for (size_t i = 0; i < sizeof(g_slots)/sizeof(g_slots[0]); ++i) {

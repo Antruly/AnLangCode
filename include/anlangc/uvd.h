@@ -13,7 +13,7 @@
  * the environment target. If the descriptor has an ffi section, runtime
  * library loading is restricted to the listed allow-library names.
  */
-uv_status uv_uvd_apply(uv_arena *arena, uv_ffi_env *env, const char *source,
-                       size_t length, uv_diag_list *diags);
+anl_status anl_uvd_apply(anl_arena *arena, anl_ffi_env *env, const char *source,
+                       size_t length, anl_diag_list *diags);
 
 #endif

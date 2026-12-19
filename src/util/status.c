@@ -1,22 +1,22 @@
 #include "anlangc/status.h"
 
-const char *uv_status_name(uv_status status) {
+const char *anl_status_name(anl_status status) {
   switch (status) {
-    case UV_OK:
+    case ANL_OK:
       return "OK";
-    case UV_ERR_INVALID_ARGUMENT:
+    case ANL_ERR_INVALID_ARGUMENT:
       return "INVALID_ARGUMENT";
-    case UV_ERR_OOM:
+    case ANL_ERR_OOM:
       return "OUT_OF_MEMORY";
-    case UV_ERR_IO:
+    case ANL_ERR_IO:
       return "IO";
-    case UV_ERR_FORMAT:
+    case ANL_ERR_FORMAT:
       return "FORMAT";
-    case UV_ERR_CHECK:
+    case ANL_ERR_CHECK:
       return "CHECK";
-    case UV_ERR_NOT_IMPLEMENTED:
+    case ANL_ERR_NOT_IMPLEMENTED:
       return "NOT_IMPLEMENTED";
-    case UV_ERR_INTERNAL:
+    case ANL_ERR_INTERNAL:
       return "INTERNAL";
   }
   return "UNKNOWN";

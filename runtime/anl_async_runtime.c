@@ -8,30 +8,30 @@
 #include <unistd.h>
 #include <sys/timerfd.h>
 #endif
-#include "uv_net_runtime.h"
+#include "anl_net_runtime.h"
 
-#define UV_ASYNC_MAGIC 0x55415359
-#define UV_ASYNC_MAX_READY 64
+#define ANL_ASYNC_MAGIC 0x55415359
+#define ANL_ASYNC_MAX_READY 64
 
-typedef struct uv_async_event { void *net; unsigned events; } uv_async_event;
-typedef struct uv_timer_handle {
+typedef struct anl_async_event { void *net; unsigned events; } anl_async_event;
+typedef struct anl_timer_handle {
   int fd;
   int magic;
-} uv_timer_handle;
-#define UV_TIMER_MAGIC 0x5554494d
+} anl_timer_handle;
+#define ANL_TIMER_MAGIC 0x5554494d
 
-static uv_timer_handle *timer_check(void *h) {
-  uv_timer_handle *t = (uv_timer_handle *)h;
-  if (!t || t->magic != UV_TIMER_MAGIC || t->fd < 0) return NULL;
+static anl_timer_handle *timer_check(void *h) {
+  anl_timer_handle *t = (anl_timer_handle *)h;
+  if (!t || t->magic != ANL_TIMER_MAGIC || t->fd < 0) return NULL;
   return t;
 }
 
-int uv_timer_fd(void *h) {
-  uv_timer_handle *t = timer_check(h);
+int anl_timer_fd(void *h) {
+  anl_timer_handle *t = timer_check(h);
   return t ? t->fd : -1;
 }
 
-void *uv_timer_new(long delay_ms, long interval_ms) {
+void *anl_timer_new(long delay_ms, long interval_ms) {
 #ifdef __linux__
   if (delay_ms < 0) delay_ms = 0;
   if (interval_ms < 0) interval_ms = 0;
@@ -47,17 +47,17 @@ void *uv_timer_new(long delay_ms, long interval_ms) {
     its.it_interval.tv_nsec = (interval_ms % 1000) * 1000000L;
   }
   if (timerfd_settime(fd, 0, &its, NULL) != 0) { close(fd); return NULL; }
-  uv_timer_handle *t = (uv_timer_handle *)malloc(sizeof(*t));
+  anl_timer_handle *t = (anl_timer_handle *)malloc(sizeof(*t));
   if (!t) { close(fd); return NULL; }
-  t->fd = fd; t->magic = UV_TIMER_MAGIC;
+  t->fd = fd; t->magic = ANL_TIMER_MAGIC;
   return t;
 #else
   (void)delay_ms; (void)interval_ms; return NULL;
 #endif
 }
 
-long uv_timer_read(void *h) {
-  uv_timer_handle *t = timer_check(h);
+long anl_timer_read(void *h) {
+  anl_timer_handle *t = timer_check(h);
   if (!t) return -1;
 #ifdef __linux__
   uint64_t v = 0;
@@ -70,44 +70,44 @@ long uv_timer_read(void *h) {
 #endif
 }
 
-void uv_timer_close(void *h) {
-  uv_timer_handle *t = (uv_timer_handle *)h;
-  if (!t || t->magic != UV_TIMER_MAGIC) return;
+void anl_timer_close(void *h) {
+  anl_timer_handle *t = (anl_timer_handle *)h;
+  if (!t || t->magic != ANL_TIMER_MAGIC) return;
   t->magic = 0;
   if (t->fd >= 0) close(t->fd);
   t->fd = -1;
   free(t);
 }
 
-typedef struct uv_async_loop {
+typedef struct anl_async_loop {
   int epfd;
   int magic;
   int count;
-  uv_async_event ready[UV_ASYNC_MAX_READY];
-} uv_async_loop;
+  anl_async_event ready[ANL_ASYNC_MAX_READY];
+} anl_async_loop;
 
-static uv_async_loop *async_check(void *h) {
-  uv_async_loop *l = (uv_async_loop *)h;
-  if (!l || l->magic != UV_ASYNC_MAGIC || l->epfd < 0) return NULL;
+static anl_async_loop *async_check(void *h) {
+  anl_async_loop *l = (anl_async_loop *)h;
+  if (!l || l->magic != ANL_ASYNC_MAGIC || l->epfd < 0) return NULL;
   return l;
 }
 
-void *uv_async_new(void) {
+void *anl_async_new(void) {
 #ifdef __linux__
   int ep = epoll_create1(EPOLL_CLOEXEC);
   if (ep < 0) return NULL;
-  uv_async_loop *l = (uv_async_loop *)malloc(sizeof(*l));
+  anl_async_loop *l = (anl_async_loop *)malloc(sizeof(*l));
   if (!l) { close(ep); return NULL; }
-  l->epfd = ep; l->magic = UV_ASYNC_MAGIC; l->count = 0;
+  l->epfd = ep; l->magic = ANL_ASYNC_MAGIC; l->count = 0;
   return l;
 #else
   return NULL;
 #endif
 }
 
-void uv_async_close(void *handle) {
-  uv_async_loop *l = (uv_async_loop *)handle;
-  if (!l || l->magic != UV_ASYNC_MAGIC) return;
+void anl_async_close(void *handle) {
+  anl_async_loop *l = (anl_async_loop *)handle;
+  if (!l || l->magic != ANL_ASYNC_MAGIC) return;
   l->magic = 0;
 #ifdef __linux__
   if (l->epfd >= 0) close(l->epfd);
@@ -116,10 +116,10 @@ void uv_async_close(void *handle) {
   free(l);
 }
 
-long uv_async_add(void *handle, void *net, long events) {
-  uv_async_loop *l = async_check(handle);
-  int fd = uv_net_fd(net);
-  if (fd < 0) fd = uv_timer_fd(net);
+long anl_async_add(void *handle, void *net, long events) {
+  anl_async_loop *l = async_check(handle);
+  int fd = anl_net_fd(net);
+  if (fd < 0) fd = anl_timer_fd(net);
   if (!l || fd < 0) return 0;
 #ifdef __linux__
   struct epoll_event ev;
@@ -134,10 +134,10 @@ long uv_async_add(void *handle, void *net, long events) {
 #endif
 }
 
-long uv_async_remove(void *handle, void *net) {
-  uv_async_loop *l = async_check(handle);
-  int fd = uv_net_fd(net);
-  if (fd < 0) fd = uv_timer_fd(net);
+long anl_async_remove(void *handle, void *net) {
+  anl_async_loop *l = async_check(handle);
+  int fd = anl_net_fd(net);
+  if (fd < 0) fd = anl_timer_fd(net);
   if (!l || fd < 0) return 0;
 #ifdef __linux__
   return epoll_ctl(l->epfd, EPOLL_CTL_DEL, fd, NULL) == 0 ? 1 : 0;
@@ -146,14 +146,14 @@ long uv_async_remove(void *handle, void *net) {
 #endif
 }
 
-long uv_async_wait(void *handle, long timeout_ms) {
-  uv_async_loop *l = async_check(handle);
+long anl_async_wait(void *handle, long timeout_ms) {
+  anl_async_loop *l = async_check(handle);
   if (!l) return -1;
 #ifdef __linux__
-  struct epoll_event evs[UV_ASYNC_MAX_READY];
+  struct epoll_event evs[ANL_ASYNC_MAX_READY];
   int timeout = timeout_ms < 0 ? -1 : (timeout_ms > 1000000 ? 1000000 : (int)timeout_ms);
   int n;
-  do { n = epoll_wait(l->epfd, evs, UV_ASYNC_MAX_READY, timeout); } while (n < 0 && errno == EINTR);
+  do { n = epoll_wait(l->epfd, evs, ANL_ASYNC_MAX_READY, timeout); } while (n < 0 && errno == EINTR);
   if (n < 0) return -1;
   l->count = n;
   for (int i = 0; i < n; ++i) {
@@ -169,14 +169,14 @@ long uv_async_wait(void *handle, long timeout_ms) {
 #endif
 }
 
-long uv_async_ready_handle(void *handle, long index) {
-  uv_async_loop *l = async_check(handle);
+long anl_async_ready_handle(void *handle, long index) {
+  anl_async_loop *l = async_check(handle);
   if (!l || index < 0 || index >= l->count) return 0;
   return (long)(intptr_t)l->ready[index].net;
 }
 
-long uv_async_ready_events(void *handle, long index) {
-  uv_async_loop *l = async_check(handle);
+long anl_async_ready_events(void *handle, long index) {
+  anl_async_loop *l = async_check(handle);
   if (!l || index < 0 || index >= l->count) return 0;
   return (long)l->ready[index].events;
 }

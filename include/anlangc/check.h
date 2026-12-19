@@ -13,25 +13,25 @@
  * This stage checks type declarations, function signatures, locals, regions,
  * blocks, temporaries, loans, instructions, and terminators. Ownership,
  * initialization, borrowing conflicts and effects belong to the later
- * validator. The first error is reported and UV_ERR_CHECK is returned.
+ * validator. The first error is reported and ANL_ERR_CHECK is returned.
  */
-uv_status uv_core_check_names_types(uv_arena *arena,
-                                    const uv_core_module *module,
-                                    uv_diag_list *diags);
+anl_status anl_core_check_names_types(anl_arena *arena,
+                                    const anl_core_module *module,
+                                    anl_diag_list *diags);
 
-typedef struct uv_checked_program uv_checked_program;
+typedef struct anl_checked_program anl_checked_program;
 
 /* Same check, but retains checked function contexts for later validation. */
-uv_status uv_core_check_program(uv_arena *arena,
-                                const uv_core_module *module,
-                                uv_diag_list *diags,
-                                uv_checked_program **out);
+anl_status anl_core_check_program(anl_arena *arena,
+                                const anl_core_module *module,
+                                anl_diag_list *diags,
+                                anl_checked_program **out);
 
 /* Same check with an optional FFI binding environment for call.extern. */
-uv_status uv_core_check_program_ffi(uv_arena *arena,
-                                    const uv_core_module *module,
-                                    const uv_ffi_env *ffi,
-                                    uv_diag_list *diags,
-                                    uv_checked_program **out);
+anl_status anl_core_check_program_ffi(anl_arena *arena,
+                                    const anl_core_module *module,
+                                    const anl_ffi_env *ffi,
+                                    anl_diag_list *diags,
+                                    anl_checked_program **out);
 
 #endif
