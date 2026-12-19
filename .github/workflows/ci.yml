@@ -35,3 +35,5 @@ jobs:
       - run: make math-f64-test
 
       - run: make parse-f64-test
+
+      - run: make hash-crc-test

@@ -306,3 +306,6 @@ tls-server-test: all
 
 parse-f64-test: all
 	python3 tests/parse_f64_smoke.py
+
+hash-crc-test: all
+	python3 tests/hash_crc_smoke.py
