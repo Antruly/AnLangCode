@@ -136,6 +136,31 @@ function checkDocument(document, collection) {
   collection.set(document.uri, diags);
 }
 
+function checkFile(file, collection) {
+  const abs = path.resolve(file);
+  const r = runCompiler(['check', '--json', abs]);
+  const parsed = parseDiagnostics((r.stdout || '') + '\n' + (r.stderr || ''));
+  let text = '';
+  try { text = fs.readFileSync(abs, 'utf8'); } catch (_) {}
+  const lines = text.split(/\r?\n/);
+  const diags = [];
+  for (const d of parsed) {
+    const line = Math.min(d.line, Math.max(0, lines.length - 1));
+    const lineText = lines[line] || '';
+    const col = Math.min(d.col, lineText.length);
+    const range = new vscode.Range(line, col, line, Math.min(lineText.length, col + 1));
+    const severity = d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning
+      : d.severity === 'info' ? vscode.DiagnosticSeverity.Information
+      : vscode.DiagnosticSeverity.Error;
+    const diag = new vscode.Diagnostic(range, d.message, severity);
+    diag.source = 'anlangc';
+    diag.code = d.code;
+    diags.push(diag);
+  }
+  collection.set(vscode.Uri.file(abs), diags);
+  return diags;
+}
+
 function scheduleCheck(document, collection) {
   if (!document) return;
   if (!['anlang', 'anlir'].includes(document.languageId)) return;
@@ -341,8 +366,12 @@ function buildFile(file, collection, outputOverride) {
   const r = runCompiler(['build', file, '-o', out], root);
   showOutput('AnLang build', r.out);
   if (r.status !== 0) {
-    vscode.window.showErrorMessage(`AnLang build failed: ${r.out.trim().split('\n').slice(-1)[0] || 'error'}`);
+    const diags = checkFile(file, collection);
     refreshOpenDiagnostics(collection);
+    const detail = diags.map(d => `${file}:${d.range.start.line + 1}:${d.range.start.character + 1} [${d.code}] ${d.message}`).join('\n');
+    showOutput('AnLang build', `${r.out}${detail ? '\n' + detail : ''}`.trim());
+    const first = diags.length ? diags[0].message : (r.out.trim().split('\n').slice(-1)[0] || 'build error');
+    vscode.window.showErrorMessage(`AnLang build failed: ${first}`);
     return null;
   }
   vscode.window.showInformationMessage(`AnLang: built ${path.relative(root, out)}`);
@@ -503,6 +532,15 @@ function activate(context) {
       for (const m of info.missing) lines.push(`  ${path.relative(info.root, m.file)} -> ${m.spec}`);
     }
     showOutput('AnLang dependencies', lines.join('\n'));
+  }));
+  context.subscriptions.push(vscode.tasks.onDidEndTaskProcess(e => {
+    if (e.execution && e.execution.task && e.execution.task.definition &&
+        e.execution.task.definition.type === 'anlang' && e.exitCode !== 0) {
+      refreshOpenDiagnostics(diagnostics);
+      const info = collectProjectInfo();
+      if (fs.existsSync(info.entry)) checkFile(info.entry, diagnostics);
+      vscode.window.showErrorMessage(`AnLang task failed (exit ${e.exitCode}); see Problems/output`);
+    }
   }));
   const watcher = vscode.workspace.createFileSystemWatcher('**/*.anl');
   context.subscriptions.push(watcher);

@@ -52,7 +52,7 @@ The extension also acts as an IDE front-end for `anlangc`:
 - `AnLang: Check Document` — runs `anlangc check --json`, updates Problems panel and red squiggles
 - Task provider (`type: "anlang"`): `Build Project`, `Build Current File`, `Run`, `Native Run`, `Check`
   available from `Tasks: Run Task`; default build group is wired for `Ctrl+Shift+B`
-- Build/run failures refresh diagnostics so syntax errors appear as red squiggles at exact line/column
+- Build/run failures refresh diagnostics (including `Tasks: Run Task` / `Ctrl+Shift+B` task failures) so compiler errors appear as **red squiggles** at exact line/column in Problems/output, with `(line X, col Y)`, error code, message and `reason: ...`
 
 Example `anlang.toml`:
 
