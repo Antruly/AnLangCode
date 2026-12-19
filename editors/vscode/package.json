@@ -4,6 +4,7 @@
   "description": "AnLang (.anl/.anlir) language support: syntax highlighting, snippets and one-click formatting via anlangc.",
   "version": "0.1.0",
   "publisher": "Antruly",
+  "icon": "media/icon.png",
   "license": "MIT",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages", "Formatters"],
@@ -99,7 +100,7 @@
     ],
     "viewsContainers": {
       "activitybar": [
-        {"id": "anlang", "title": "AnLang", "icon": "media/anlang.svg"}
+        {"id": "anlang", "title": "AnLang", "icon": "media/anlang-activity.svg"}
       ]
     },
     "views": {
