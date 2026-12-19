@@ -17,5 +17,8 @@
   "cmd.copyPath": "AnLang: Copy Path",
   "cmd.copyRelativePath": "AnLang: Copy Relative Path",
   "cmd.openSettings": "AnLang: Open Settings",
-  "cmd.inspectMemory": "AnLang: Inspect Memory (Debug Session)"
+  "cmd.inspectMemory": "AnLang: Inspect Memory (Debug Session)",
+  "cmd.breakpoints.removeAll": "AnLang: Remove All Breakpoints",
+  "cmd.breakpoints.disableAll": "AnLang: Disable All Breakpoints",
+  "cmd.breakpoints.enableAll": "AnLang: Enable All Breakpoints"
 }

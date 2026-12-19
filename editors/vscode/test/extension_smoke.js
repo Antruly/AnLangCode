@@ -88,12 +88,128 @@ function main() {
   assert.ok(msg.includes('--debug'), `message missing --debug: ${msg}`);
   console.log('release rejected:', msg);
 
-  // 3. package.json debugger contribution.
+  // 3. package.json debugger and breakpoint contributions.
   const pkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
+  assert.strictEqual(pkg.version, '0.1.3');
   assert.ok(Array.isArray(pkg.contributes.debuggers) && pkg.contributes.debuggers.length > 0);
   assert.strictEqual(pkg.contributes.debuggers[0].type, 'anlang');
-  assert.ok(pkg.contributes.debuggers[0].breakpoints.some((b) => b.language === 'anlang'));
+  assert.strictEqual(pkg.contributes.debuggers[0].breakpoints, undefined,
+    'debuggers[0].breakpoints is not a valid contribution');
+  assert.ok(Array.isArray(pkg.contributes.breakpoints) &&
+    pkg.contributes.breakpoints.some((b) => b.language === 'anlang'),
+    'top-level contributes.breakpoints must declare language anlang');
   assert.ok(pkg.contributes.commands.some((c) => c.command === 'anlang.inspectMemory'));
+  for (const id of ['anlang.breakpoints.removeAll', 'anlang.breakpoints.disableAll', 'anlang.breakpoints.enableAll']) {
+    assert.ok(pkg.contributes.commands.some((c) => c.command === id), `missing command ${id}`);
+    assert.ok(Array.isArray(pkg.activationEvents) && pkg.activationEvents.includes(`onCommand:${id}`),
+      `missing activationEvent onCommand:${id}`);
+  }
+  assert.ok(pkg.contributes.menus['debug/breakpoints/context'].some((m) => m.command === 'anlang.breakpoints.removeAll'));
+
+  // 4. Breakpoint helpers and command logic with a stub API.
+  class FakeSourceBreakpoint {
+    constructor(location, enabled = true, condition, hitCondition, logMessage) {
+      this.location = location;
+      this.enabled = enabled;
+      this.condition = condition;
+      this.hitCondition = hitCondition;
+      this.logMessage = logMessage;
+      this.__id = ++FakeSourceBreakpoint.nextId;
+    }
+  }
+  FakeSourceBreakpoint.nextId = 0;
+  class FakeFunctionBreakpoint {
+    constructor(functionName, enabled = true, condition, hitCondition, logMessage) {
+      this.functionName = functionName;
+      this.enabled = enabled;
+      this.condition = condition;
+      this.hitCondition = hitCondition;
+      this.logMessage = logMessage;
+      this.__id = ++FakeFunctionBreakpoint.nextId;
+    }
+  }
+  FakeFunctionBreakpoint.nextId = 1000;
+
+  let store = [
+    new FakeSourceBreakpoint({ file: 'a.anl', line: 1 }, true, 'x > 0', '3', undefined),
+    new FakeSourceBreakpoint({ file: 'a.anl', line: 5 }, true, undefined, undefined, 'log {x}'),
+    new FakeFunctionBreakpoint('main', false, 'y', '2', 'fn log')
+  ];
+  const calls = { add: 0, remove: 0, added: [], removed: [], order: [] };
+  const api = {
+    SourceBreakpoint: FakeSourceBreakpoint,
+    FunctionBreakpoint: FakeFunctionBreakpoint,
+    debug: {
+      addBreakpoints(list) {
+        calls.add++;
+        calls.order.push('add');
+        calls.added.push(list.slice());
+        const known = new Set(store.map((b) => b.__id));
+        for (const b of list) if (!known.has(b.__id)) store.push(b);
+      },
+      removeBreakpoints(list) {
+        calls.remove++;
+        calls.order.push('remove');
+        calls.removed.push(list.slice());
+        const ids = new Set(list.map((b) => b.__id));
+        store = store.filter((b) => !ids.has(b.__id));
+      }
+    }
+  };
+
+  assert.strictEqual(ext.cloneBreakpointEnabled(store[0], true, api), store[0],
+    'unchanged breakpoint should return original instance');
+  assert.strictEqual(ext.cloneBreakpointEnabled({ enabled: true }, false, api), null,
+    'unsupported breakpoint type should return null');
+  const cloned = ext.cloneBreakpointEnabled(store[0], false, api);
+  assert.notStrictEqual(cloned, store[0]);
+  assert.strictEqual(cloned.enabled, false);
+  assert.strictEqual(cloned.condition, 'x > 0');
+  assert.strictEqual(cloned.hitCondition, '3');
+
+  // disableAll: 2 enabled source + 1 disabled function -> only 2 changed.
+  const disableRes = ext.applyBreakpointEnableAll(store, false, api);
+  assert.strictEqual(disableRes.added.length, 2);
+  assert.strictEqual(disableRes.removed.length, 2);
+  assert.strictEqual(store.length, 3);
+  assert.ok(store.every((b) => b.enabled === false), 'all breakpoints must be disabled');
+  assert.strictEqual(calls.add, 1);
+  assert.strictEqual(calls.remove, 1);
+  assert.strictEqual(calls.added[0].length, 2);
+  assert.strictEqual(calls.removed[0].length, 2);
+  assert.deepStrictEqual(calls.order.slice(0, 2), ['add', 'remove'], 'add must precede remove');
+  const line1 = store.find((b) => b.location && b.location.line === 1);
+  const line5 = store.find((b) => b.location && b.location.line === 5);
+  const fnMain = store.find((b) => b.functionName === 'main');
+  assert.strictEqual(line1.condition, 'x > 0');
+  assert.strictEqual(line1.hitCondition, '3');
+  assert.strictEqual(line5.logMessage, 'log {x}');
+  assert.strictEqual(fnMain.condition, 'y');
+  assert.strictEqual(fnMain.hitCondition, '2');
+  assert.strictEqual(fnMain.logMessage, 'fn log');
+
+  // disableAll again: already in target state -> no API calls.
+  const noopRes = ext.applyBreakpointEnableAll(store, false, api);
+  assert.strictEqual(noopRes.added.length, 0);
+  assert.strictEqual(noopRes.removed.length, 0);
+  assert.strictEqual(calls.add, 1);
+  assert.strictEqual(calls.remove, 1);
+
+  // enableAll: all 3 change.
+  const enableRes = ext.applyBreakpointEnableAll(store, true, api);
+  assert.strictEqual(enableRes.added.length, 3);
+  assert.strictEqual(enableRes.removed.length, 3);
+  assert.ok(store.every((b) => b.enabled === true), 'all breakpoints must be enabled');
+  assert.strictEqual(calls.add, 2);
+  assert.strictEqual(calls.remove, 2);
+
+  // removeAll passes all N breakpoints.
+  const before = store.length;
+  const removedAll = ext.applyRemoveAllBreakpoints(store, api);
+  assert.strictEqual(removedAll.length, before);
+  assert.strictEqual(calls.remove, 3);
+  assert.strictEqual(calls.removed[2].length, before);
+  assert.strictEqual(store.length, 0);
 
   console.log('extension smoke ok');
 }

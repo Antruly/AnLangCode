@@ -1066,6 +1066,50 @@ function newProjectCommand() {
   })();
 }
 
+// Pure helpers for breakpoint management (take the vscode API object so they
+// can be tested without the vscode singleton).
+function cloneBreakpointEnabled(bp, enabled, vscodeApi) {
+  if (!bp) return null;
+  if (bp.enabled === enabled) return bp;
+  const api = vscodeApi || vscode;
+  if (typeof api.SourceBreakpoint === 'function' && bp instanceof api.SourceBreakpoint) {
+    return new api.SourceBreakpoint(bp.location, enabled, bp.condition, bp.hitCondition, bp.logMessage);
+  }
+  if (typeof api.FunctionBreakpoint === 'function' && bp instanceof api.FunctionBreakpoint) {
+    return new api.FunctionBreakpoint(bp.functionName, enabled, bp.condition, bp.hitCondition, bp.logMessage);
+  }
+  return null;
+}
+
+// VS Code assigns a new id to each SourceBreakpoint/FunctionBreakpoint added
+// through the API, so adding the clones first and then removing the old
+// instances avoids a window where the breakpoints are absent. Both calls are
+// synchronous, and VS Code pushes the complete breakpoint set to sessions.
+function applyBreakpointEnableAll(bps, enabled, api) {
+  const vscodeApi = api || vscode;
+  const list = Array.isArray(bps) ? bps : [];
+  const added = [];
+  const removed = [];
+  for (const bp of list) {
+    const next = cloneBreakpointEnabled(bp, enabled, vscodeApi);
+    if (!next || next === bp) continue;
+    added.push(next);
+    removed.push(bp);
+  }
+  if (added.length > 0) {
+    vscodeApi.debug.addBreakpoints(added);
+    vscodeApi.debug.removeBreakpoints(removed);
+  }
+  return { added, removed };
+}
+
+function applyRemoveAllBreakpoints(bps, api) {
+  const vscodeApi = api || vscode;
+  const list = Array.isArray(bps) ? [...bps] : [];
+  if (list.length > 0) vscodeApi.debug.removeBreakpoints(list);
+  return list;
+}
+
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('anlang');
   context.subscriptions.push(diagnostics);
@@ -1143,6 +1187,44 @@ function activate(context) {
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.debugRun', (uri) => debugRun(uri)));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.inspectMemory', () => inspectMemoryCommand()));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.breakpoints.removeAll', () => {
+    try {
+      const all = vscode.debug.breakpoints || [];
+      if (!all.length) {
+        vscode.window.showInformationMessage(L('AnLang: no breakpoints to remove', 'AnLang: 没有断点'));
+        return;
+      }
+      const removed = applyRemoveAllBreakpoints(all, vscode);
+      vscode.window.showInformationMessage(L(
+        `AnLang: removed ${removed.length} breakpoint(s)`,
+        `AnLang: 已删除 ${removed.length} 个断点`));
+    } catch (err) {
+      vscode.window.showErrorMessage(`AnLang: failed to remove breakpoints: ${(err && err.message) || err}`);
+    }
+  }));
+  const setAllBreakpointsEnabled = (enabled) => {
+    try {
+      const all = vscode.debug.breakpoints || [];
+      if (!all.length) {
+        vscode.window.showInformationMessage(L('AnLang: no breakpoints', 'AnLang: 没有断点'));
+        return;
+      }
+      const res = applyBreakpointEnableAll(all, enabled, vscode);
+      if (!res.added.length) {
+        vscode.window.showInformationMessage(L(
+          'AnLang: all breakpoints already in target state; nothing to change',
+          'AnLang: 所有断点已处于目标状态，无需更改'));
+        return;
+      }
+      vscode.window.showInformationMessage(enabled
+        ? L(`AnLang: enabled ${res.added.length} breakpoint(s)`, `AnLang: 已启用 ${res.added.length} 个断点`)
+        : L(`AnLang: disabled ${res.added.length} breakpoint(s)`, `AnLang: 已停用 ${res.added.length} 个断点`));
+    } catch (err) {
+      vscode.window.showErrorMessage(`AnLang: failed to update breakpoints: ${(err && err.message) || err}`);
+    }
+  };
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.breakpoints.disableAll', () => setAllBreakpointsEnabled(false)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.breakpoints.enableAll', () => setAllBreakpointsEnabled(true)));
   context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('anlang', {
     createDebugAdapterDescriptor() {
       const emitter = new vscode.EventEmitter();
@@ -1280,4 +1362,12 @@ function activate(context) {
 }
 function deactivate() {}
 
-module.exports = { activate, deactivate, resolveAnlangDebugConfiguration, renderMemoryHtml };
+module.exports = {
+  activate,
+  deactivate,
+  resolveAnlangDebugConfiguration,
+  renderMemoryHtml,
+  cloneBreakpointEnabled,
+  applyBreakpointEnableAll,
+  applyRemoveAllBreakpoints
+};

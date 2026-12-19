@@ -17,5 +17,8 @@
   "cmd.copyPath": "AnLang: 复制路径",
   "cmd.copyRelativePath": "AnLang: 复制相对路径",
   "cmd.openSettings": "AnLang: 打开设置",
-  "cmd.inspectMemory": "AnLang: 查看内存（调试会话）"
+  "cmd.inspectMemory": "AnLang: 查看内存（调试会话）",
+  "cmd.breakpoints.removeAll": "AnLang: 删除全部断点",
+  "cmd.breakpoints.disableAll": "AnLang: 停用全部断点",
+  "cmd.breakpoints.enableAll": "AnLang: 启用全部断点"
 }

@@ -2,7 +2,7 @@
   "name": "anlang",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "publisher": "Antruly",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -15,6 +15,9 @@
   ],
   "activationEvents": [
     "onCommand:anlang.build",
+    "onCommand:anlang.breakpoints.disableAll",
+    "onCommand:anlang.breakpoints.enableAll",
+    "onCommand:anlang.breakpoints.removeAll",
     "onCommand:anlang.buildDebug",
     "onCommand:anlang.buildProject",
     "onCommand:anlang.buildProjectDebug",
@@ -61,6 +64,11 @@
           ".anlir"
         ],
         "configuration": "./language-configuration.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "anlang"
       }
     ],
     "themes": [
@@ -173,6 +181,21 @@
         "command": "anlang.inspectMemory",
         "title": "%cmd.inspectMemory%",
         "icon": "$(eye)"
+      },
+      {
+        "command": "anlang.breakpoints.removeAll",
+        "title": "%cmd.breakpoints.removeAll%",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "anlang.breakpoints.disableAll",
+        "title": "%cmd.breakpoints.disableAll%",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "anlang.breakpoints.enableAll",
+        "title": "%cmd.breakpoints.enableAll%",
+        "icon": "$(debug-start)"
       }
     ],
     "viewsContainers": {
@@ -273,6 +296,35 @@
           "command": "anlang.openSettings",
           "when": "view == anlang.project",
           "group": "navigation@3"
+        },
+        {
+          "command": "anlang.breakpoints.removeAll",
+          "when": "view == workbench.debug.breakPointsView",
+          "group": "navigation@10"
+        },
+        {
+          "command": "anlang.breakpoints.disableAll",
+          "when": "view == workbench.debug.breakPointsView",
+          "group": "navigation@11"
+        },
+        {
+          "command": "anlang.breakpoints.enableAll",
+          "when": "view == workbench.debug.breakPointsView",
+          "group": "navigation@12"
+        }
+      ],
+      "debug/breakpoints/context": [
+        {
+          "command": "anlang.breakpoints.removeAll",
+          "group": "anlang@1"
+        },
+        {
+          "command": "anlang.breakpoints.disableAll",
+          "group": "anlang@2"
+        },
+        {
+          "command": "anlang.breakpoints.enableAll",
+          "group": "anlang@3"
         }
       ]
     },
@@ -442,11 +494,6 @@
               "name": "AnLang: Debug current file",
               "program": "${file}"
             }
-          }
-        ],
-        "breakpoints": [
-          {
-            "language": "anlang"
           }
         ]
       }
