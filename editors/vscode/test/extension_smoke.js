@@ -125,12 +125,17 @@ async function main() {
   // 3b. Module interface helper and command execution against a temp project copy.
   assert.strictEqual(ext.interfaceOutputPath('/x/a/util.anl'), '/x/a/util.anh');
   assert.strictEqual(ext.interfaceOutputPath('/x/a/util.anlr'), null);
-  const demoRoot = path.join(process.env.HOME || '/home/zwy', 'anlang_demo');
   const tmpRoot = fs.mkdtempSync(path.join(require('os').tmpdir(), 'anlang_iface_'));
   fs.mkdirSync(path.join(tmpRoot, 'src'), { recursive: true });
-  fs.copyFileSync(path.join(demoRoot, 'anlang.toml'), path.join(tmpRoot, 'anlang.toml'));
+  fs.writeFileSync(path.join(tmpRoot, 'anlang.toml'),
+    'name = "anlang_demo"\nentry = "src/main.anl"\n\n[build]\nout = "build/anlang_demo"\n');
   const tmpUtil = path.join(tmpRoot, 'src/util.anl');
-  fs.copyFileSync(path.join(demoRoot, 'src/util.anl'), tmpUtil);
+  fs.writeFileSync(tmpUtil,
+    '(anl 1\n' +
+    '  (module anlang_demo.util)\n' +
+    '  (fn add_two\n' +
+    '    (params (x u32)) (ret u32) (effects)\n' +
+    '    (return (add x (const u32 2)))))\n');
   const savedAnlangc = process.env.ANLANGC;
   const savedFolders = vscodeStub.workspace.workspaceFolders;
   process.env.ANLANGC = ANLANGC;
