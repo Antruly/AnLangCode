@@ -494,7 +494,7 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   return exit_code;
 }
 
-static int emit_llvm_file(const char *path, const char *out_path);
+static int emit_llvm_file(const char *path, const char *out_path, bool debug);
 
 static int run_process(char *const argv[]) {
   pid_t pid = fork();
@@ -548,7 +548,7 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     return 1;
   }
   close(fd);
-  int rc = emit_llvm_file(input, tmpl);
+  int rc = emit_llvm_file(input, tmpl, debug);
   if (rc == 0) {
     char *argv[16];
     int ai = 0;
@@ -864,7 +864,26 @@ static int deps_file(const char *path) {
   return 0;
 }
 
-static int emit_llvm_file(const char *path, const char *out_path) {
+static void split_debug_path(const char *path, char *dir, size_t dir_size,
+                             char *name, size_t name_size) {
+  char resolved[4096];
+  const char *src = path;
+  if (realpath(path, resolved) != NULL) src = resolved;
+  const char *slash = strrchr(src, '/');
+  if (slash != NULL) {
+    size_t dl = (size_t)(slash - src);
+    if (dl == 0) dl = 1;
+    if (dl >= dir_size) dl = dir_size - 1u;
+    memcpy(dir, src, dl);
+    dir[dl] = '\0';
+    snprintf(name, name_size, "%s", slash + 1);
+  } else {
+    snprintf(dir, dir_size, ".");
+    snprintf(name, name_size, "%s", src);
+  }
+}
+
+static int emit_llvm_file(const char *path, const char *out_path, bool debug) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diagnostics;
@@ -888,8 +907,24 @@ static int emit_llvm_file(const char *path, const char *out_path) {
     status = anl_core_validate(program, &diagnostics);
   anl_buf ll;
   anl_buf_init(&ll);
-  if (status == ANL_OK)
+  char dbg_dir[4096];
+  char dbg_name[4096];
+  anl_llvm_debug dbg;
+  memset(&dbg, 0, sizeof(dbg));
+  if (status == ANL_OK && debug) {
+    split_debug_path(path, dbg_dir, sizeof(dbg_dir), dbg_name, sizeof(dbg_name));
+    dbg.filename = dbg_name;
+    dbg.directory = dbg_dir;
+    dbg.src_text = g_map_src != NULL ? g_map_src : text;
+    dbg.src_len = g_map_src != NULL ? g_map_src_len : text_len;
+    dbg.core_text = text;
+    dbg.core_len = text_len;
+    dbg.map_entries = g_map.entries;
+    dbg.map_count = g_map.count;
+    status = anl_llvm_emit_debug(&arena, &module, &dbg, &ll, &diagnostics);
+  } else if (status == ANL_OK) {
     status = anl_llvm_emit(&arena, &module, &ll, &diagnostics);
+  }
   int exit_code = 0;
   if (status != ANL_OK) {
     report_diags(stderr, diag_text, diag_len, &diagnostics, "llvm failed",
@@ -1048,7 +1083,7 @@ int main(int argc, char **argv) {
     return lower_file(argv[2]);
   }
   if ((argc == 3 || argc == 4) && strcmp(argv[1], "emit-llvm") == 0) {
-    return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL);
+    return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL, false);
   }
   if (argc >= 3 && strcmp(argv[1], "build") == 0) {
     const char *in = NULL, *out = "a.out";

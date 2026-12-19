@@ -25,6 +25,8 @@ jobs:
         run: make io-test
       - name: Backend regression and leak test
         run: make backend-test
+      - name: Debug line table test
+        run: make debug-test
       - name: Interpreter/native consistency test
         run: make consistency-test
       - name: Memory leak smoke test

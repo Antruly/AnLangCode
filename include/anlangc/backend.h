@@ -6,7 +6,19 @@
 #include "anlangc/core.h"
 #include "anlangc/diag.h"
 #include "anlangc/ffi.h"
+#include "anlangc/frontend.h"
 #include "anlangc/status.h"
+
+typedef struct anl_llvm_debug {
+  const char *filename;
+  const char *directory;
+  const char *src_text;
+  size_t src_len;
+  const char *core_text;
+  size_t core_len;
+  const anl_anl_map_entry *map_entries;
+  size_t map_count;
+} anl_llvm_debug;
 
 /* Emit textual LLVM IR for a parsed, validated Core module. */
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
@@ -16,5 +28,10 @@ anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
                            anl_diag_list *diags);
+
+/* Emit LLVM IR with DWARF line-table metadata from the debug context. */
+anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
+                               const anl_llvm_debug *dbg, anl_buf *out,
+                               anl_diag_list *diags);
 
 #endif

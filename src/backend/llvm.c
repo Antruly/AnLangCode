@@ -38,6 +38,13 @@ typedef struct bctx {
   bool need_str_concat;
   bool failed;
   bool oom;
+  const anl_llvm_debug *dbg;
+  size_t next_md;
+  anl_buf dbg_md;
+  size_t file_md;
+  size_t cu_md;
+  size_t flag1_md;
+  size_t flag2_md;
 } bctx;
 
 typedef struct blocal {
@@ -87,6 +94,15 @@ typedef struct bfn {
   const anl_sexpr *region_names[16];
   char *region_slots[16];
   size_t region_count;
+  size_t sub_md;
+  size_t fn_line;
+  size_t fn_col;
+  size_t cur_line;
+  size_t cur_col;
+  size_t cur_loc_md;
+  size_t last_line;
+  size_t last_col;
+  size_t last_loc_md;
 } bfn;
 
 static bool is_list(const anl_sexpr *e) { return e && e->kind == ANL_SEXPR_LIST; }
@@ -139,8 +155,18 @@ static void em(bfn *f, const char *fmt, ...) {
   int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { f->b->oom = true; return; }
-  if (!anl_buf_append(&f->body, tmp, (size_t)n) ||
-      !anl_buf_append_byte(&f->body, '\n')) f->b->oom = true;
+  if (!anl_buf_append(&f->body, tmp, (size_t)n)) { f->b->oom = true; return; }
+  if (f->b->dbg != NULL && f->sub_md != 0 && f->cur_loc_md != 0 &&
+      n >= 2 && tmp[0] == ' ' && tmp[1] == ' ') {
+    char suffix[64];
+    int m = snprintf(suffix, sizeof(suffix), ", !dbg !%zu", f->cur_loc_md);
+    if (m > 0 && (size_t)m < sizeof(suffix) &&
+        !anl_buf_append(&f->body, suffix, (size_t)m)) {
+      f->b->oom = true;
+      return;
+    }
+  }
+  if (!anl_buf_append_byte(&f->body, '\n')) f->b->oom = true;
 }
 static char *new_val(bfn *f) { return afmt(f->b, "%%v%zu", f->vcounter++); }
 
@@ -167,6 +193,131 @@ static const anl_sexpr *fn_part(const anl_sexpr *fn, const char *head) {
   for (size_t i = 2; i < fn->as.list.len; ++i)
     if (form_is(fn->as.list.items[i], head)) return fn->as.list.items[i];
   return NULL;
+}
+static size_t dbg_line_at(const char *text, size_t len, size_t off) {
+  size_t line = 1;
+  if (text == NULL) return 1;
+  if (off > len) off = len;
+  for (size_t i = 0; i < off; ++i)
+    if (text[i] == '\n') line += 1;
+  return line;
+}
+static size_t dbg_col_at(const char *text, size_t len, size_t off) {
+  if (text == NULL) return 1;
+  if (off > len) off = len;
+  size_t start = off;
+  while (start > 0 && text[start - 1] != '\n') start -= 1;
+  return off - start + 1;
+}
+static bool dbg_map_node(const anl_llvm_debug *d, const anl_sexpr *node,
+                         size_t *line, size_t *col) {
+  if (d == NULL || node == NULL) return false;
+  size_t off = node->span.start;
+  size_t cline = dbg_line_at(d->core_text, d->core_len, off);
+  if (d->map_entries != NULL && d->map_count > 0) {
+    for (size_t i = 0; i < d->map_count; ++i) {
+      if (d->map_entries[i].core_line == cline) {
+        size_t soff = d->map_entries[i].src_start;
+        *line = dbg_line_at(d->src_text, d->src_len, soff);
+        *col = dbg_col_at(d->src_text, d->src_len, soff);
+        return true;
+      }
+    }
+    return false;
+  }
+  *line = dbg_line_at(d->core_text, d->core_len, off);
+  *col = dbg_col_at(d->core_text, d->core_len, off);
+  return true;
+}
+static bool dbg_fn_line(const anl_llvm_debug *d, const anl_sexpr *fn,
+                        size_t *line, size_t *col) {
+  if (dbg_map_node(d, fn, line, col)) return true;
+  const anl_sexpr *blocks = fn_part(fn, "blocks");
+  if (is_list(blocks)) {
+    for (size_t i = 1; i < blocks->as.list.len; ++i) {
+      const anl_sexpr *blk = blocks->as.list.items[i];
+      if (!is_list(blk)) continue;
+      for (size_t j = 2; j < blk->as.list.len; ++j) {
+        const anl_sexpr *op = blk->as.list.items[j];
+        if (is_list(op) && dbg_map_node(d, op, line, col)) return true;
+      }
+    }
+  }
+  *line = 1;
+  *col = 1;
+  return false;
+}
+static bool md_quote_buf(anl_buf *o, const char *s) {
+  if (!anl_buf_append_byte(o, '"')) return false;
+  for (const char *p = s != NULL ? s : ""; *p != '\0'; ++p) {
+    if (*p == '"' || *p == '\\') {
+      if (!anl_buf_append_byte(o, '\\')) return false;
+    }
+    if (!anl_buf_append_byte(o, (unsigned char)*p)) return false;
+  }
+  return anl_buf_append_byte(o, '"');
+}
+static bool dbg_md_line(bctx *b, const char *fmt, ...) {
+  char tmp[2048];
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(tmp, sizeof(tmp), fmt, ap);
+  va_end(ap);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
+  if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n) ||
+      !anl_buf_append_byte(&b->dbg_md, '\n')) {
+    b->oom = true;
+    return false;
+  }
+  return true;
+}
+static size_t dbg_loc_id(bfn *f, size_t line, size_t col) {
+  if (line == 0) line = 1;
+  if (col == 0) col = 1;
+  if (f->last_loc_md != 0 && f->last_line == line && f->last_col == col)
+    return f->last_loc_md;
+  bctx *b = f->b;
+  size_t id = b->next_md++;
+  dbg_md_line(b, "!%zu = !DILocation(line: %zu, column: %zu, scope: !%zu)",
+              id, line, col, f->sub_md);
+  f->last_loc_md = id;
+  f->last_line = line;
+  f->last_col = col;
+  return id;
+}
+static void dbg_set_node(bfn *f, const anl_sexpr *node) {
+  if (f->b->dbg == NULL || f->sub_md == 0 || node == NULL) return;
+  size_t line = f->fn_line;
+  size_t col = f->fn_col;
+  if (!dbg_map_node(f->b->dbg, node, &line, &col)) {
+    line = f->fn_line;
+    col = f->fn_col;
+  }
+  f->cur_line = line;
+  f->cur_col = col;
+  f->cur_loc_md = dbg_loc_id(f, line, col);
+}
+static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
+                           size_t line, size_t types_md) {
+  char tmp[128];
+  int n = snprintf(tmp, sizeof(tmp), "!%zu = distinct !DISubprogram(name: ",
+                   sub_md);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
+  if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n) ||
+      !md_quote_buf(&b->dbg_md, name))
+    { b->oom = true; return false; }
+  n = snprintf(tmp, sizeof(tmp),
+               ", scope: !%zu, file: !%zu, line: %zu, type: !%zu, "
+               "scopeLine: %zu, spFlags: DISPFlagDefinition, unit: !%zu)",
+               b->file_md, b->file_md, line, types_md, line, b->cu_md);
+  if (n > 0 && (size_t)n < sizeof(tmp)) {
+    if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n)) { b->oom = true; return false; }
+  } else {
+    b->oom = true;
+    return false;
+  }
+  if (!anl_buf_append_byte(&b->dbg_md, '\n')) { b->oom = true; return false; }
+  return true;
 }
 static const anl_sexpr *find_struct_decl(bctx *b, const anl_sexpr *name) {
   const anl_sexpr *types = b->module->types;
@@ -3821,6 +3972,7 @@ static bool emit_block(bfn *f, const anl_sexpr *block) {
   for (size_t i = 2; i < block->as.list.len; ++i) {
     const anl_sexpr *op = block->as.list.items[i];
     if (!is_list(op) || op->as.list.len == 0) return bfail(b, op, "invalid block item");
+    dbg_set_node(f, op);
     const anl_sexpr *h = op->as.list.items[0];
     if (atom_eq(h, "return") || atom_eq(h, "br") || atom_eq(h, "switch") ||
         atom_eq(h, "abort")) {
@@ -3926,12 +4078,40 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
-  if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind {\n",
+  if (b->dbg != NULL) {
+    if (!dbg_fn_line(b->dbg, fn, &f.fn_line, &f.fn_col)) {
+      /* keep the first-statement fallback or line 1 */
+    }
+    if (f.fn_line == 0) f.fn_line = 1;
+    if (f.fn_col == 0) f.fn_col = 1;
+    f.sub_md = b->next_md++;
+    size_t types_md = b->next_md++;
+    size_t arglist_md = b->next_md++;
+    char *fnname = afmt(b, "%.*s", (int)fn->as.list.items[1]->as.atom.len,
+                        fn->as.list.items[1]->as.atom.data);
+    if (!fnname ||
+        !dbg_md_line(b, "!%zu = !DISubroutineType(types: !%zu)",
+                     types_md, arglist_md) ||
+        !dbg_md_line(b, "!%zu = !{null}", arglist_md) ||
+        !dbg_subprogram(b, f.sub_md, fnname, f.fn_line, types_md)) {
+      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+    }
+    f.cur_line = f.fn_line;
+    f.cur_col = f.fn_col;
+    f.cur_loc_md = dbg_loc_id(&f, f.fn_line, f.fn_col);
+  }
+  if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind",
                 (is_main || is_export) ? "define dso_local" : "define internal dso_local",
                 rty,
                 (int)fn->as.list.items[1]->as.atom.len,
                 fn->as.list.items[1]->as.atom.data,
                 (int)sig.len, sig.data ? (char *)sig.data : "")) {
+    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+  }
+  if (b->dbg != NULL && !b_append(b, out, " !dbg !%zu", f.sub_md)) {
+    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+  }
+  if (!b_append(b, out, " {\n")) {
     anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   anl_buf_free(&sig);
@@ -3963,6 +4143,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     ssa_end_block(&f, bi);
   }
   if (!ssa_insert_phis(&f)) { anl_buf_free(&f.body); return false; }
+  dbg_set_node(&f, fn);
   em(&f, "bb_anl_unreachable:");
   em(&f, "  unreachable");
   if (!anl_buf_append(out, f.body.data, f.body.len)) b->oom = true;
@@ -6575,8 +6756,8 @@ static const char k_anl_gzip_helpers[] =
 ;
 
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
-                                const anl_ffi_env *ffi, anl_buf *out,
-                                anl_diag_list *diags) {
+                                const anl_ffi_env *ffi, const anl_llvm_debug *dbg,
+                                anl_buf *out, anl_diag_list *diags) {
   if (!arena || !module || !out) return ANL_ERR_INVALID_ARGUMENT;
   bctx b;
   memset(&b, 0, sizeof(b));
@@ -6584,9 +6765,40 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   b.diags = diags;
   b.module = module;
   b.ffi = ffi;
+  b.dbg = dbg;
   anl_buf_init(&b.globals);
   anl_buf_init(&b.declares);
+  anl_buf_init(&b.dbg_md);
+  if (dbg != NULL) {
+    b.next_md = 1;
+    b.file_md = b.next_md++;
+    b.cu_md = b.next_md++;
+    b.flag1_md = b.next_md++;
+    b.flag2_md = b.next_md++;
+    if (!anl_buf_append(&b.dbg_md, "!", 1)) return ANL_ERR_OOM;
+    char tmp[128];
+    int n = snprintf(tmp, sizeof(tmp), "%zu = !DIFile(filename: ", b.file_md);
+    if (n < 0 || (size_t)n >= sizeof(tmp) ||
+        !anl_buf_append(&b.dbg_md, tmp, (size_t)n) ||
+        !md_quote_buf(&b.dbg_md, dbg->filename != NULL ? dbg->filename : "") ||
+        !anl_buf_append(&b.dbg_md, ", directory: ", 13) ||
+        !md_quote_buf(&b.dbg_md, dbg->directory != NULL ? dbg->directory : ".") ||
+        !anl_buf_append(&b.dbg_md, ")\n", 2)) return ANL_ERR_OOM;
+    if (!dbg_md_line(&b,
+            "!%zu = distinct !DICompileUnit(language: DW_LANG_C11, file: !%zu, "
+            "producer: \"anlangc\", isOptimized: false, emissionKind: FullDebug)",
+            b.cu_md, b.file_md)) return ANL_ERR_OOM;
+    if (!dbg_md_line(&b, "!%zu = !{i32 7, !\"Dwarf Version\", i32 5}",
+                     b.flag1_md) ||
+        !dbg_md_line(&b, "!%zu = !{i32 2, !\"Debug Info Version\", i32 3}",
+                     b.flag2_md)) return ANL_ERR_OOM;
+  }
   out->len = 0;
+  if (dbg != NULL) {
+    if (!anl_buf_append(out, "source_filename = ", 18) ||
+        !md_quote_buf(out, dbg->filename != NULL ? dbg->filename : "") ||
+        !anl_buf_append(out, "\n", 1)) return ANL_ERR_OOM;
+  }
   if (!b_append(&b, out, "; anlang LLVM IR v1\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n")) return ANL_ERR_OOM;
   if (is_list(module->types)) {
     for (size_t i = 1; i < module->types->as.list.len; ++i) {
@@ -6723,19 +6935,33 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     return ANL_ERR_OOM;
   if (b.declares.len > 0 && !anl_buf_append(out, b.declares.data, b.declares.len))
     return ANL_ERR_OOM;
+  if (dbg != NULL) {
+    if (!dbg_md_line(&b, "!llvm.dbg.cu = !{!%zu}", b.cu_md) ||
+        !dbg_md_line(&b, "!llvm.module.flags = !{!%zu, !%zu}",
+                     b.flag1_md, b.flag2_md)) return ANL_ERR_OOM;
+    if (b.dbg_md.len > 0 && !anl_buf_append(out, b.dbg_md.data, b.dbg_md.len))
+      return ANL_ERR_OOM;
+  }
   anl_buf_free(&b.globals);
   anl_buf_free(&b.declares);
+  anl_buf_free(&b.dbg_md);
   if (b.failed) return ANL_ERR_CHECK;
   return b.oom ? ANL_ERR_OOM : ANL_OK;
 }
 
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
                       anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
                            anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, ffi, out, diags);
+  return llvm_emit_impl(arena, module, ffi, NULL, out, diags);
+}
+
+anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
+                               const anl_llvm_debug *dbg, anl_buf *out,
+                               anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, dbg, out, diags);
 }

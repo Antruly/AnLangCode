@@ -1,0 +1,21 @@
+(anl 1
+  (module example.debug_demo)
+  (fn add2
+    (params (a u32) (b u32))
+    (ret u32)
+    (effects)
+    (let s (add a b))
+    (return s))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let i (const u32 0))
+    (let acc (const u32 0))
+    (while (lt i (const u32 5))
+      (do
+        (set acc (add acc (call add2 i i)))
+        (set i (add i (const u32 1)))))
+    (println acc)
+    (return (const u32 0))))

@@ -170,6 +170,9 @@ io-test: all
 backend-test: all
 	python3 tests/backend_smoke.py
 
+debug-test: all
+	python3 tests/debug_line_smoke.py
+
 consistency-test: all
 	python3 tests/consistency.py
 
