@@ -41,7 +41,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 - `anlang://docs/backends`
 - `anlang://docs/memory`
 
-## Claude Skills
+## Agent Skills
 
 - `.claude/skills/anlang/SKILL.md`：写、检查、运行和优化 AnLang 程序的 AI 操作规范。
 - `.claude/skills/anlang-dev/SKILL.md`：修改编译器、验证器、LLVM 后端、标准库、基准和 AI 工具的工程规范。

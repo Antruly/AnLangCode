@@ -1,85 +1,168 @@
-# AnLangCode
+<div align="center">
+
+<p>
+  <img src="docs/assets/anlang-logo.svg" alt="AnLang" width="88">
+</p>
+
+[English](README.md) · **简体中文** · [AnLang 语言仓库](https://github.com/Antruly/AnLang) · [标准库](https://github.com/Antruly/AnLang/tree/main/lib/std)
+
+# AnLangCode：AnLang 语言的编译器工具链
+
+### 一个 `anlangc` 集成原生 LLVM 编译、静态安全验证、真正的调试器与 AI 工具链。
+
+**为 AI 原生系统级语言提供接近 C 的性能、C++ 级的编译速度、Rust 级的安全检查与一流的 Agent 集成。**
+
+[![MIT 许可证](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
+[![编译器](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#环境要求)
+[![LLVM 后端](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#anlangcode-如何工作)
+[![VS Code 扩展](https://img.shields.io/badge/VS%20Code-0.1.5-007acc?style=flat-square)](editors/vscode)
+[![状态](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#当前状态)
+
+[快速开始](#快速开始) · [AnLangCode 如何工作](#anlangcode-如何工作) · [能做什么](#anlangcode-能做什么) · [调试](#vs-code-调试) · [性能基准](#性能基准) · [当前状态](#当前状态) · [文档](#文档)
+
+<code>make && ./build/anlangc build examples/hello/hello.anl -o hello && ./hello</code>
+
+</div>
+
+> [!IMPORTANT]
+> AnLangCode 在 [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode) 开发，
+> 并通过 `anlang` submodule 使用 [Antruly/AnLang](https://github.com/Antruly/AnLang)
+> 的标准库。仅凭仓库名相似或 README 雷同，并不能证明某个下载来源是官方渠道。
 
 ![AnLangCode 横幅](docs/assets/banner.png)
 
+---
+
 **AnLangCode** 是 [AnLang](https://github.com/Antruly/AnLang) 的编译器工具链：
-前端、Core IR（`anlir`）降级、静态所有权/effect 验证器、参考解释器、LLVM 后端、FFI、
-MCP 服务器、测试与基准。
+S-表达式前端、Core IR（`anlir`）降级、静态所有权/effect 验证器、参考解释器、
+经由 `clang` 的文本 LLVM IR 后端、安全运行时 provider、MCP 服务器、Agent 技能、
+测试与基准。命令行工具为 **`anlangc`**。
 
-[English](README.md)
+AnLang 面向由 AI Agent 编写和维护的程序，同时不放弃系统级语言的关键性质：
+语法小且统一、类型与副作用全部显式标注、内存安全静态检查、显式的 `unsafe`
+边界保证与 C 库对接诚实可控。AnLangCode 是完整工具链：把 `.anl` 程序变成原生
+二进制，完成检查、调试，并把同样的能力开放给编辑器与 Agent。
 
-命令行工具为 **`anlangc`**。
+## 快速开始
 
-## 构建
+### 环境要求
 
-依赖：支持 C23 的编译器（兼容 C17 子集）、GNU Make、用于原生构建的 `clang`，
-以及 provider 适配器使用的系统运行库（zlib、POSIX、OpenSSL 运行库用于 crypto/TLS dlopen）。
+- Linux x86_64（已验证平台）、GNU Make 与 C 编译器（`clang` 或 `cc`；默认 C23，
+  可用 `make CSTD=c17` 走 C17 回退）。
+- 原生构建需要 `clang` 与 LLVM，`zlib` 头文件，测试与 MCP 服务器需要 Python 3。
+- 调试器测试需要 `gdb`，VS Code 扩展 smoke 测试需要 Node.js。
+- 运行时可选：OpenSSL（`libcrypto`/`libssl`），由 `crypto`/`tls` provider 动态加载。
 
-```sh
-make                 # 生成 build/anlangc
-make test            # 24 组编译器/验证器/标准库测试
-make sanitize        # ASan/UBSan 测试
-make provider-test   # 全 provider 一致性 smoke 测试
-make bench           # 通用基准
-```
-
-标准库位于独立的 [AnLang](https://github.com/Antruly/AnLang) 仓库。用 submodule 克隆：
+### 构建并运行
 
 ```sh
 git clone --recurse-submodules https://github.com/Antruly/AnLangCode.git
 cd AnLangCode
-make
+make                     # 生成 build/anlangc
+make test                # 24 组编译器/验证器/标准库测试
+make sanitize            # ASan + UBSan
+make provider-test       # provider 一致性 smoke 测试
+make bench               # 跨语言基准与基线门禁
 ```
 
-## 项目图示
+标准库位于独立的 [AnLang](https://github.com/Antruly/AnLang) 仓库，检出到
+`anlang/` 并链接为 `lib/std`。使用 `--recurse-submodules` 克隆，或在克隆后执行
+`git submodule update --init`。
 
-![AnLangCode 架构](docs/assets/architecture.png)
-
-**VS Code 调试** —— Debug 构建（`-O0 -g`）带 DWARF 行号/变量调试信息，Release 构建（`-O2`）明确不可调试：
-
-![VS Code 调试](docs/assets/debug-ide.png)
-
-**跨语言性能基准**（Intel Core i7-14700K，Linux x86_64；数据来源：`docs/BENCHMARKS.md` / `tests/bench/baseline.json`）：
-
-![性能基准](docs/assets/benchmark.png)
-
-## 用法
+### 编译、运行、检查
 
 ```sh
 anlangc check file.anl
 anlangc run file.anl
 anlangc build file.anl -o program
+anlangc build file.anl -o program --debug   # -O0 -g 带 DWARF，输出到 build/debug
+anlangc build file.anl -o program --force   # 忽略增量缓存强制重建
 anlangc emit-llvm file.anl out.ll
+anlangc anh file.anl -o file.anh            # 生成模块接口
+anlangc anh --check file.anh                # 校验接口文件
 ```
 
-## 全量测试覆盖
+`anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的
+输入未变化，则跳过 clang 并打印 `anlangc: up to date (<output>)`；加 `--force`
+强制重建。Debug 与 Release 构建应使用不同的输出路径以各自维护缓存。
 
-当前仓库在 Linux 上全部测试目标通过（编译器、验证器、解释器、LLVM 原生后端、标准库与 provider 一致性）：
+## AnLangCode 如何工作
 
-```text
-make test                -> 24 groups passed
-make sanitize            -> passed（ASan/UBSan）
-make CSTD=c17 test       -> passed
-make mcp-test            -> mcp smoke ok
-make sync-test           -> sync ok（18 MCP tools, 7 resources, 31 stdlib modules）
-make provider-test       -> provider conformance ok
-```
+![AnLangCode 架构](docs/assets/architecture.png)
 
-额外 smoke/安全/provider 目标（全部通过）：`mem-test`、`io-test`、`backend-test`、`consistency-test`、
-`uvi-test`、`fuzz-test`、`visibility-test`、`diag-test`、`vec-test`、`strbuf-test`、`set-test`、
-`map-test`、`hash-test`、`for-test`、`safety-test`、`deps-test`、`property-test`、`random-test`、
-`json-test`、`json-query-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
-`fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、`regex-test`、
-`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、`tls-server-test`、`net-test`、
-`net-resolve-test`、`net-udp-test`、`net-udp-server-test`、`async-test`、`async-timer-test`、
-`coro-test`、`coro-yield-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、`backends-test`。
+1. **解析** 规范的 `.anl` S-表达式源码为统一的文本 AST。
+2. **展开 import** 并保留 token 级来源映射，使诊断和调试行号表跨模块指向原始
+   文件与行号。
+3. **降级到 Core IR**（`anlir`），解释器与原生后端共享的类型化中间表示。
+4. **检查与验证** 类型、所有权与移动、借用/region、effect、`unsafe` 边界与
+   FFI 声明。
+5. **执行**：参考解释器（`run`）或 **输出文本 LLVM IR** 并调用 `clang` 生成
+   原生二进制（`build`）。
+6. **同一套能力** 通过 VS Code 扩展开放给编辑器，通过 MCP 服务器与技能开放给
+   Agent。
 
-## 跨语言编译 + 运行基准
+## AnLangCode 能做什么
 
-`make bench` 使用同一套功能覆盖程序（`tests/bench/all.anl`）与 C/C++/Rust/Go/Python/C#/Java 对比，
-所有实现输出一致：
+### 编译器与安全
 
-| Toolchain | LOC | Compile ms | Startup ms | Run ms | Compute ms | CPU% | RSS KB | Bin KB |
+- 规范 S-表达式语法，类型、effect、所有权与 `unsafe` 全部显式；每种构造只有
+  一种直白写法。
+- 执行前完成静态所有权、借用/region 与 effect 验证。
+- 参考解释器与原生 LLVM 后端由一致性测试套件保证行为一致。
+- 对 C 库的安全封装（`zlib`、OpenSSL/mbedTLS 加密、JSON、正则、网络、异步、
+  协程、文件系统等），底层 provider 可通过环境变量或 `.anlang/backends.conf` 替换。
+- 增量构建缓存（`.anlcache`，输入与工具链身份的 SHA-256）与 `.anh` 模块接口，
+  在构建时检测 import 接口不一致。
+- 结构化诊断（`check --json`）：精确行列、错误码、消息与可读 `reason`。
+
+### VS Code 调试
+
+Debug 构建（`--debug`，`-O0 -g`）生成 DWARF 行号表与参数/局部变量调试信息；
+Release 构建（`-O2`）刻意不包含调试信息，插件会明确拒绝调试：
+
+![VS Code 调试](docs/assets/debug-ide.png)
+
+- 行断点/函数断点绑定到 `.anl` 原始源码，包括通过 `import` 引入的多文件。
+- Variables / Locals / Watch / Evaluate、Call Stack、next/step in/step out/continue。
+- 内存查看（`readMemory` 与 `anlang/readMemory`）。
+- 独立的 gdb/MI Debug Adapter（`editors/vscode/dap.js`），不依赖编辑器调试库，
+  由 `editors/vscode/test/dap_smoke.js` 覆盖测试。
+
+完整调试指南见 [docs/DEBUGGING.md](docs/DEBUGGING.md)。
+
+### AI 工具链
+
+- **MCP 服务器**（`mcp/anlang_mcp.py`，stdio）：检查、格式化、运行、构建、
+  查看 Core IR 与标准库元数据、查询工作区状态。
+- **Agent 技能**：`.claude/skills/anlang/`（编写与优化 `.anl`）与
+  `.claude/skills/anlang-dev/`（修改编译器与工具链）。
+- **同步门禁**（`make sync-test`）保证 MCP 工具/资源、技能、文档、Makefile
+  目标与标准库模块清单保持一致。
+
+详见 [docs/AI_TOOLING.md](docs/AI_TOOLING.md)。
+
+### 仓库结构
+
+- `src/` — 词法/S-表达式、前端、import 展开、检查器、验证器、求值器、LLVM 后端
+- `include/anlangc/` — 编译器内部头文件
+- `runtime/` — 安全 provider 运行时（FFI、网络、异步、协程、TLS、FS、时间、文件辅助）
+- `third_party/` — 内置 yyjson 与 mbedTLS 加密子集（含许可证，见
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
+- `tests/` — 编译器测试、smoke 测试、provider 一致性、property/fuzz 检查与基准
+- `editors/vscode/` — VS Code 扩展、Debug Adapter、主题、代码片段与 smoke 测试
+- `mcp/`、`.claude/skills/` — AI 工具集成
+- `docs/` — 编译器实现文档与同步的标准库/AI 文档
+
+## 性能基准
+
+`make bench` 用同一份覆盖主要特性的负载（`tests/bench/all.anl`）对比 C、C++、
+Rust、Go、Python、C#、Java，所有实现输出一致。Intel Core i7-14700K，Linux x86_64
+实测（数据来源：`docs/BENCHMARKS.md` 与 `tests/bench/baseline.json`）：
+
+![性能基准](docs/assets/benchmark.png)
+
+| 工具链 | LOC | 编译 ms | 启动 ms | 运行 ms | 计算 ms | CPU% | RSS KB | 产物 KB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | AnLang / clang | 86 | 84.6 | 0.40 | 4.52 | 4.12 | 98.4% | 2592 | 16.0 |
 | C / clang | 69 | 51.4 | 0.43 | 3.69 | 3.27 | 98.6% | 1764 | 15.7 |
@@ -92,58 +175,130 @@ make provider-test       -> provider conformance ok
 | C# / mono | 45 | 240.3 | 15.3 | 89.5 | 74.1 | 99.8% | 18056 | 5.5 |
 | Java / javac | 43 | 251.0 | 14.4 | 47.7 | 33.3 | 191% | 48532 | 1.7 |
 
-结论：AnLang 原生运行性能接近 C（约慢 26%），二进制大小接近 C/C++（16KB），启动时间接近 C；
-编译速度慢于 C/Go/Python，但快于 C++/Rust/C#/Java。Go/Python/Java/C# 仍有更成熟的生态/运行时/库。
+结论：AnLang 原生运行时间与 C 相差约 26% 以内，二进制大小接近 C/C++（16 KB），
+启动时间接近 C，编译速度快于 C++/Rust/C#/Java。Go/Python 编译仍更快；
+Go/Python/Java/C# 生态与运行时更成熟。
 
-## JSON 校验基准（34KB × 100）
+### JSON 校验基准（34 KB × 100）
 
-| Toolchain | Run ms | 工作内容 |
+| 工具链 | 运行 ms | 工作内容 |
 |---|---:|---|
-| yyjson | 2.24 | 构建 DOM |
+| yyjson | 2.24 | DOM 解析 |
 | AnLang | 2.98 | 仅严格校验 |
-| C++ / g++ 手写校验 | 3.81 | 校验 |
-| C / gcc 手写校验 | 4.51 | 校验 |
-| Rust 手写校验 | 5.34 | 校验 |
-| C / clang 手写校验 | 5.63 | 校验 |
+| C++ / g++ 手写校验器 | 3.81 | 校验 |
+| C / gcc 手写校验器 | 4.51 | 校验 |
+| Rust 手写校验器 | 5.34 | 校验 |
+| C / clang 手写校验器 | 5.63 | 校验 |
 | Go encoding/json.Valid | 6.20 | 校验 |
-| nlohmann/json | 27.67 | 构建 DOM |
-| Python json.loads | 32.14 | 构建 DOM |
-| jsoncpp | 49.97 | 构建 DOM |
+| nlohmann/json | 27.67 | DOM 解析 |
+| Python json.loads | 32.14 | DOM 解析 |
+| jsoncpp | 49.97 | DOM 解析 |
 
-注意：AnLang/C/Rust/Go 为仅校验，yyjson/jsoncpp/nlohmann/Python 会构造完整 DOM。
+说明：AnLang/C/Rust/Go 只做语法校验；yyjson/jsoncpp/nlohmann/Python 构建 DOM。
 
-## 与其他语言的差距
+### 与其他语言的差距（诚实视角）
 
-- **vs C/C++**：运行/二进制接近，但缺少成熟工具链、ABI/生态、模板/STL 与多平台打包。
-- **vs Rust**：编译更快、二进制更小，但缺泛型/trait/闭包/宏、Cargo/crates 生态与成熟并发。
-- **vs Go**：计算更快、二进制/启动更小，但 Go 编译更快，且有 goroutine/GC/庞大 stdlib 与工具链。
-- **vs Python**：计算约快 100 倍、无解释器启动开销，但生态、REPL、动态工具链与包注册表差距很大。
-- **vs Java/C#**：启动、内存、原生二进制与计算都更快，但生态/运行时/IDE/并发模型成熟度差距很大。
-- **AnLang 专属核心缺口**：Agent-Native 语言原语（typed tool/capability、permission policy、memory、collaboration、deterministic replay、model provider）仍在 `Antruly/AnLang` Issue #18 规划中。
+- **vs C/C++**：运行时与二进制相当；缺少成熟工具链、ABI/生态、模板/STL 与多平台打包。
+- **vs Rust**：编译快得多、二进制更小；缺少完整泛型/trait/闭包/宏、Cargo/crates 生态与成熟并发。
+- **vs Go**：计算更快、二进制与启动更小；Go 编译更快，goroutine/GC、标准库与工具链更成熟。
+- **vs Python**：计算快约 100× 且无解释器启动开销；生态、REPL、动态工具与包仓库差距仍然很大。
+- **vs Java/C#**：启动/内存/原生二进制优势明显；生态、IDE、GC/运行时库与并发模型成熟。
+- **AnLang 尚缺的核心**：Agent-Native 语言原语（类型化工具/能力、权限策略、记忆、
+  协作、确定性重放、模型 provider 抽象）仍计划中，见
+  [Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18)。
 
-## VS Code 插件
+## 当前状态
 
-语言支持插件位于 `editors/vscode/`：
+Pre-1.0，活跃开发中。编译器、验证器、解释器、原生 LLVM 后端、运行时 provider、
+标准库同步与 VS Code 调试器已可用并有测试覆盖；当前验证平台为 Linux x86_64，
+标准库仍在持续补齐。进度见
+[issues](https://github.com/Antruly/AnLangCode/issues) 与
+[标准库设计文档](https://github.com/Antruly/AnLang/tree/main/docs)。
+
+全量测试当前在 Linux 上通过（编译器、验证器、解释器、原生 LLVM 后端、标准库与
+provider 一致性）：
+
+```text
+make test                -> 24 groups passed
+make sanitize            -> passed (ASan/UBSan)
+make CSTD=c17 test       -> passed
+make mcp-test            -> mcp smoke ok
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 31 stdlib modules
+make provider-test       -> provider conformance ok
+make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
+```
+
+其余 smoke/安全/provider 目标（全部通过）：`mem-test`、`io-test`、`backend-test`、
+`consistency-test`、`uvi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
+`vec-test`、`strbuf-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
+`safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
+`json-query-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
+`fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、
+`regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、
+`tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
+`net-udp-server-test`、`async-test`、`async-timer-test`、`coro-test`、
+`coro-yield-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
+`backends-test`。
+
+## VS Code 扩展
+
+语言支持扩展位于 `editors/vscode/`：
 
 - `.anl`/`.anh` 与 `.anlir` 语法高亮
-- 注释/括号配置、模块/函数/协程 snippets
+- 注释/括号配置，模块/函数/协程代码片段
 - 通过 `anlangc fmt` 一键格式化（Format Document / `AnLang: Format Document`）
-- 打开/修改/保存及编译/任务失败后自动运行检查，把错误/警告映射到 Problems 面板与编辑器红色波浪线，包含精确行列、错误码、错误信息及可读 `reason`（如缺 `(`、多余 `)`、类型/effect/所有权/越界/导入原因），并提供 `AnLang: Check Document` 手动检查
-- 直接集成编译器：`AnLang: New Project`、`Build Project`（Release `-O2` / Debug `-O0 -g`）、`Build Current File`、`Run Current File`、`Build and Run (Native)`、`Build and Debug（不优化，优先 gdb）`、Task Provider（`type: anlang`）、状态栏 Build/Run 按钮
-- 编辑器/资源管理器集成：编辑区标题栏 Build/Run/Debug/Format/设置按钮、Open File Location、复制路径/相对路径、定义跳转（F12，import 路径与函数/类型）、Outline 符号、include/library 目录设置（`ANLANG_INCLUDE_PATH`）、中英文界面切换、设置齿轮按钮
-- AnLang Dark 主题 + 强制暗绿色斜体注释装饰（`#6A9955`，不切换主题也生效）
-- AnLang Project 侧边栏：读取 `anlang.toml`，按类型以不同图标/颜色/描述区分项目文件（manifest/lock/.anl/.anh/.anlir/.anlo/.anla/.anl.so/.anlpkg/可执行文件/文档/配置），解析 `(import ...)` 传递依赖与缺失导入，支持一键 Build Project
+- 打开/修改/保存及编译失败后的诊断：Problems 面板/红色波浪线，精确行列、错误码、
+  消息与可读 `reason`，以及 `AnLang: Check Document`
+- 编译集成：`AnLang: New Project`、`Build Project`（Release `-O2` / Debug `-O0 -g`）、
+  `Build Current File`、`Run Current File`、`Build and Run (Native)`、
+  `Build and Debug (No Optimization)`（gdb）、`Generate Module Interface (.anh)`、
+  任务提供器（`type: anlang`）、状态栏 Build/Run 按钮
+- 调试集成：F5 调试、行/函数断点、Variables、Watch/Evaluate、Call Stack、
+  单步控制、内存面板，以及批量断点命令（全部删除/停用/启用）
+- 编辑器/资源管理器集成：标题栏 Build/Run/Debug/Format/Settings 按钮、
+  Open File Location（`revealFileInOS`）、Copy Path / Copy Relative Path、
+  Go to Definition（`F12`）跳转 import/函数/类型、Outline 符号、
+  包含/库目录设置（`ANLANG_INCLUDE_PATH`）、界面语言切换（`en`/`zh-CN`）、设置按钮
+- AnLang Dark 主题 + 强制墨绿色斜体注释装饰（`#6A9955`，不切主题也生效）
+- AnLang Project 活动栏树视图：读取 `anlang.toml`，扫描项目文件/源码/接口/IR/
+  对象/库/包/可执行文件并显示不同图标与描述，解析 `(import ...)` 传递依赖与
+  缺失 import，支持一键 Build Project
 
 ```sh
+# 从源码打包并安装 VSIX
+python3 scripts/package_vsix.py
+code --install-extension editors/vscode/anlang-0.1.5.vsix
+
+# 或以源码方式在 Extension Development Host 运行
 code --extensionDevelopmentPath=editors/vscode
 ```
 
-## 目录结构
+## 文档
 
-- `src/` — sexpr/lexer、前端、导入展开、类型检查、验证器、解释器、LLVM 后端
-- `include/anlangc/` — 编译器内部头文件
-- `runtime/` — 安全 provider 运行时（FFI、网络、异步、协程、TLS、文件系统、时间等）
-- `third_party/` — vendored yyjson 与 mbedTLS 精简子集（含 MIT/Apache-2.0 许可证）
-- `tests/` — 编译器测试、smoke、provider conformance、属性/fuzz 检查
-- `mcp/`、`.claude/skills/` — AI 工具集成
-- `docs/` — 编译器实现文档（以及同步的标准库/AI 文档）
+- [docs/COMPILER.md](docs/COMPILER.md) — 编译器管线与内部实现
+- [docs/DEBUGGING.md](docs/DEBUGGING.md) — Debug 构建、DWARF、gdb 与 VS Code 调试器
+- [docs/LLVM_BACKEND.md](docs/LLVM_BACKEND.md) — 后端降级与 ABI
+- [docs/CORE_IR.md](docs/CORE_IR.md)、[docs/CORE_TEXT.md](docs/CORE_TEXT.md) — Core IR
+- [docs/VALIDATOR.md](docs/VALIDATOR.md)、[docs/VALIDATION_TESTS.md](docs/VALIDATION_TESTS.md) — 静态检查
+- [docs/MEMORY.md](docs/MEMORY.md) — 所有权、借用与运行时模型
+- [docs/C_FFI.md](docs/C_FFI.md) — C 库互操作
+- [docs/BACKENDS.md](docs/BACKENDS.md)、[docs/STDLIB.md](docs/STDLIB.md)、
+  [docs/STDLIB_DESIGN.md](docs/STDLIB_DESIGN.md) — provider 与标准库
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — 基准方法与结果
+- [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP 服务器、Agent 技能与同步检查
+- [docs/TARGET_ABI.md](docs/TARGET_ABI.md)、[docs/UVB_FORMAT.md](docs/UVB_FORMAT.md)、
+  [docs/UVD_FORMAT.md](docs/UVD_FORMAT.md) — ABI 与二进制格式
+- [AnLang 语言文档](https://github.com/Antruly/AnLang#语言文档) — 源码格式、命名、
+  内存与标准库设计
+
+## 参与贡献
+
+欢迎贡献 —— 阅读 [CONTRIBUTING.md](CONTRIBUTING.md) 了解范围、开发环境、
+Conventional Commits、验证要求与人工负责人 readiness 模型；
+[GOVERNANCE.md](GOVERNANCE.md) 说明决策流程。安全问题请按 [SECURITY.md](SECURITY.md)
+私下报告，不要开公开 issue。
+
+## 许可证
+
+[MIT](LICENSE) © 2026 Antruly。内置第三方组件保留各自许可证，见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

@@ -1,57 +1,94 @@
-# AnLangCode
+<div align="center">
+
+<p>
+  <img src="docs/assets/anlang-logo.svg" alt="AnLang" width="88">
+</p>
+
+**English** · [简体中文](README.zh-CN.md) · [AnLang language](https://github.com/Antruly/AnLang) · [Standard library](https://github.com/Antruly/AnLang/tree/main/lib/std)
+
+# AnLangCode: the compiler toolchain for AnLang
+
+### Native LLVM compilation, static safety validation, a real debugger and AI tooling in one `anlangc`.
+
+**Write an AI-native systems language with C-like speed, C++-class build times, Rust-grade safety checks and first-class agent integration.**
+
+[![MIT license](https://img.shields.io/badge/license-MIT-f4c430?style=flat-square)](LICENSE)
+[![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
+[![Compiler](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#requirements)
+[![LLVM backend](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#how-anlangcode-works)
+[![VS Code extension](https://img.shields.io/badge/VS%20Code-0.1.5-007acc?style=flat-square)](editors/vscode)
+[![Status](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#current-status)
+
+[Quick start](#quick-start) · [How AnLangCode works](#how-anlangcode-works) · [What it can do](#what-anlangcode-can-do) · [Debugging](#debugging-in-vs-code) · [Benchmarks](#benchmarks) · [Current status](#current-status) · [Documentation](#documentation)
+
+<code>make && ./build/anlangc build examples/hello/hello.anl -o hello && ./hello</code>
+
+</div>
+
+> [!IMPORTANT]
+> AnLangCode is developed in [Antruly/AnLangCode](https://github.com/Antruly/AnLangCode)
+> and consumes the standard library from
+> [Antruly/AnLang](https://github.com/Antruly/AnLang) as its `anlang` submodule.
+> A similar repository name or a copied README does not establish that a download
+> is official.
 
 ![AnLangCode banner](docs/assets/banner.png)
 
+---
+
 **AnLangCode** is the compiler toolchain for [AnLang](https://github.com/Antruly/AnLang):
-frontend, Core IR (`anlir`) lowering, static ownership/effect validator, reference interpreter,
-LLVM backend, FFI, MCP server, tests and benchmarks.
+an S-expression frontend, Core IR (`anlir`) lowering, a static ownership/effect
+validator, a reference interpreter, a textual LLVM IR backend driven through
+`clang`, safe runtime providers, an MCP server, agent skills, tests and
+benchmarks. The CLI binary is **`anlangc`**.
 
-[中文文档](README.zh-CN.md)
+AnLang is designed to be written and maintained by AI agents without giving up
+systems-level properties: the syntax is small and uniform, every type and effect
+is explicit, memory safety is checked statically, and the explicit `unsafe`
+boundary keeps C-library interop honest. AnLangCode is the complete toolchain
+that turns those `.anl` programs into native binaries, checks and debugs them,
+and exposes the same operations to editors and agents.
 
-The CLI binary is **`anlangc`**.
+## Quick start
 
-## Build
+### Requirements
 
-Requirements: C23 compiler (C17 subset supported), GNU Make, `clang` for native builds and the
-runtime libraries used by provider adapters (zlib, POSIX, OpenSSL runtime for crypto/TLS via dlopen).
+- Linux x86_64 (verified platform), GNU Make and a C compiler (`clang` or `cc`;
+  C23 default, C17 fallback via `make CSTD=c17`).
+- `clang` and LLVM for native builds, `zlib` headers, Python 3 for the test
+  harness and MCP server.
+- `gdb` for debugger tests, Node.js for the VS Code extension smoke tests.
+- Optional at runtime: OpenSSL (`libcrypto`/`libssl`) for the `crypto`/`tls`
+  providers, loaded dynamically.
 
-```sh
-make                 # builds build/anlangc
-make test            # 24 compiler/validator/stdlib test groups
-make sanitize        # ASan/UBSan test run
-make provider-test   # all provider conformance smoke tests
-make bench           # general benchmarks
-```
-
-The standard library lives in the separate [AnLang](https://github.com/Antruly/AnLang) repository.
-Clone with submodules so `lib/std` is available:
+### Build and run
 
 ```sh
 git clone --recurse-submodules https://github.com/Antruly/AnLangCode.git
 cd AnLangCode
-make
+make                     # builds build/anlangc
+make test                # 24 compiler / validator / stdlib test groups
+make sanitize            # ASan + UBSan run
+make provider-test       # provider conformance smoke tests
+make bench               # cross-language benchmarks and baseline gate
 ```
 
-## Overview
+The standard library lives in the separate
+[AnLang](https://github.com/Antruly/AnLang) repository and is checked out under
+`anlang/` (linked as `lib/std`). Clone with `--recurse-submodules`, or run
+`git submodule update --init` after cloning.
 
-![AnLangCode architecture](docs/assets/architecture.png)
-
-**VS Code debugging** — debug builds (`-O0 -g`) carry DWARF line/variable tables; release builds (`-O2`) are intentionally not debuggable:
-
-![VS Code debugging](docs/assets/debug-ide.png)
-
-**Cross-language benchmark** (Intel Core i7-14700K, Linux x86_64; data: `docs/BENCHMARKS.md` / `tests/bench/baseline.json`):
-
-![Benchmark](docs/assets/benchmark.png)
-
-## Usage
+### Compile, run, check
 
 ```sh
 anlangc check file.anl
 anlangc run file.anl
 anlangc build file.anl -o program
-anlangc build file.anl -o program --force
+anlangc build file.anl -o program --debug   # -O0 -g with DWARF, output under build/debug
+anlangc build file.anl -o program --force   # ignore incremental cache
 anlangc emit-llvm file.anl out.ll
+anlangc anh file.anl -o file.anh            # emit a module interface
+anlangc anh --check file.anh                # validate an interface file
 ```
 
 `anlangc build` records an expanded-source fingerprint next to the output in
@@ -60,34 +97,91 @@ and prints `anlangc: up to date (<output>)`; pass `--force` to rebuild
 unconditionally. Debug and release builds should use separate output paths so
 each has its own cache file.
 
-## Full test coverage
+## How AnLangCode works
 
-All test targets in the repository pass on Linux (compiler, validator, interpreter, native LLVM backend,
-stdlib and provider conformance):
+![AnLangCode architecture](docs/assets/architecture.png)
 
-```text
-make test                -> 24 groups passed
-make sanitize            -> passed (ASan/UBSan)
-make CSTD=c17 test       -> passed
-make mcp-test            -> mcp smoke ok
-make sync-test           -> sync ok (18 MCP tools, 7 resources, 31 stdlib modules)
-make provider-test       -> provider conformance ok
-```
+1. **Parse** the canonical `.anl` S-expression source into a uniform textual AST.
+2. **Expand imports** with token-level source mapping so diagnostics and debug
+   line tables point at the original file and line across modules.
+3. **Lower to Core IR** (`anlir`), the typed intermediate representation shared
+   by the interpreter and the native backend.
+4. **Check and validate** types, ownership and moves, borrow/region rules,
+   effects, `unsafe` boundaries and FFI declarations.
+5. **Execute** with the reference interpreter (`run`) or **emit textual LLVM IR**
+   and invoke `clang` to produce a native binary (`build`).
+6. **Expose the same operations** to editors through the VS Code extension and
+   to agents through the MCP server and skills.
 
-Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`, `backend-test`,
-`consistency-test`, `uvi-test`, `fuzz-test`, `visibility-test`, `diag-test`, `vec-test`,
-`strbuf-test`, `set-test`, `map-test`, `hash-test`, `for-test`, `safety-test`, `deps-test`,
-`property-test`, `random-test`, `json-test`, `json-query-test`, `time-test`, `codec-test`,
-`process-test`, `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`,
-`utf8-test`, `regex-test`, `zlib-test`, `crypto-test`, `aead-test`, `tls-test`, `tls-server-test`,
-`net-test`, `net-resolve-test`, `net-udp-test`, `net-udp-server-test`, `async-test`,
-`async-timer-test`, `coro-test`, `coro-yield-test`, `math-f64-test`, `parse-f64-test`,
-`hash-crc-test`, `backends-test`.
+## What AnLangCode can do
 
-## Cross-language benchmark (compile + run)
+### Compiler and safety
 
-`make bench` runs the same feature-covering workload (`tests/bench/all.anl`) against C/C++/Rust/Go/Python/C#/Java;
-all implementations produce the expected output.
+- Canonical S-expression surface with explicit types, effects, ownership and
+  `unsafe`; one obvious way to write each construct.
+- Static ownership, borrow/region and effect validation before execution.
+- Reference interpreter and native LLVM backend kept consistent by a dedicated
+  consistency test suite.
+- Safe wrappers over C libraries (`zlib`, OpenSSL/mbedTLS crypto, JSON, regex,
+  networking, async, coroutines, filesystem) with replaceable provider backends
+  selected by environment or `.anlang/backends.conf`.
+- Incremental build cache (`.anlcache`, SHA-256 of inputs + toolchain identity)
+  and `.anh` module interfaces with import-time mismatch detection.
+- Clear, structured diagnostics (`check --json`) with exact line/column, error
+  code, message and a human-readable reason.
+
+### Debugging in VS Code
+
+Debug builds (`--debug`, `-O0 -g`) carry DWARF line tables and parameter/local
+variable metadata; release builds (`-O2`) intentionally carry none and the
+extension refuses to debug them:
+
+![VS Code debugging](docs/assets/debug-ide.png)
+
+- Line and function breakpoints bound to the original `.anl` source, including
+  files pulled in through `import`.
+- Variables, locals, watch/evaluate, call stack, step over/in/out, continue.
+- Memory view (`readMemory` and `anlang/readMemory`).
+- A standalone gdb/MI Debug Adapter (`editors/vscode/dap.js`) with no dependency
+  on the editor's debug libraries, tested by `editors/vscode/test/dap_smoke.js`.
+
+See [docs/DEBUGGING.md](docs/DEBUGGING.md) for the full debugging guide.
+
+### AI tooling
+
+- **MCP server** (`mcp/anlang_mcp.py`, stdio) for checking, formatting, running,
+  building, inspecting Core IR and stdlib metadata, and querying workspace state.
+- **Agent skills** in `.claude/skills/anlang/` (writing and optimizing `.anl`)
+  and `.claude/skills/anlang-dev/` (changing the compiler and toolchain).
+- **Sync gate** (`make sync-test`) keeps MCP tools/resources, skills, docs,
+  Makefile targets and the stdlib module list aligned.
+
+See [docs/AI_TOOLING.md](docs/AI_TOOLING.md).
+
+### Repository layout
+
+- `src/` — lexer/sexpr, frontend, import expander, checker, validator,
+  evaluator, LLVM backend
+- `include/anlangc/` — internal compiler headers
+- `runtime/` — safe provider runtimes (FFI, network, async, coroutine, TLS, FS,
+  time, file helpers)
+- `third_party/` — vendored yyjson and mbedTLS crypto subset (licences included,
+  see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
+- `tests/` — compiler tests, smoke tests, provider conformance, property/fuzz
+  checks, benchmarks
+- `editors/vscode/` — VS Code extension, Debug Adapter, theme, snippets, smoke tests
+- `mcp/`, `.claude/skills/` — AI tooling integration
+- `docs/` — compiler implementation docs and synced stdlib/AI docs
+
+## Benchmarks
+
+`make bench` runs the same feature-covering workload (`tests/bench/all.anl`)
+against C, C++, Rust, Go, Python, C# and Java; all implementations produce the
+expected output. Results on Intel Core i7-14700K, Linux x86_64 (source:
+`docs/BENCHMARKS.md` and `tests/bench/baseline.json`; the second run of the same
+suite is recorded here to show variance):
+
+![Benchmark](docs/assets/benchmark.png)
 
 | Toolchain | LOC | Compile ms | Startup ms | Run ms | Compute ms | CPU% | RSS KB | Bin KB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -102,11 +196,12 @@ all implementations produce the expected output.
 | C# / mono | 45 | 240.3 | 15.3 | 89.5 | 74.1 | 99.8% | 18056 | 5.5 |
 | Java / javac | 43 | 251.0 | 14.4 | 47.7 | 33.3 | 191% | 48532 | 1.7 |
 
-Key takeaway: AnLang native runtime is within ~26% of C, binary size is close to C/C++ (16KB),
-startup is close to C, while compile time is faster than C++/Rust/C#/Java. Go/Python still compile
-faster; Go/Python/Java/C# have much larger ecosystems and runtimes.
+Key takeaway: AnLang native runtime is within ~26% of C, binary size is close to
+C/C++ (16 KB), startup is close to C, while compile time is faster than
+C++/Rust/C#/Java. Go/Python still compile faster; Go/Python/Java/C# have much
+larger ecosystems and runtimes.
 
-## JSON validation benchmark (34KB × 100)
+### JSON validation benchmark (34 KB × 100)
 
 | Toolchain | Run ms | Work |
 |---|---:|---|
@@ -121,16 +216,59 @@ faster; Go/Python/Java/C# have much larger ecosystems and runtimes.
 | Python json.loads | 32.14 | DOM parse |
 | jsoncpp | 49.97 | DOM parse |
 
-Caveat: AnLang/C/Rust/Go rows validate syntax only; yyjson/jsoncpp/nlohmann/Python construct a DOM.
+Caveat: AnLang/C/Rust/Go rows validate syntax only; yyjson/jsoncpp/nlohmann/Python
+construct a DOM.
 
-## Gaps vs other languages (honest view)
+### Gaps vs other languages (honest view)
 
-- **vs C/C++**: comparable runtime/binary; missing mature toolchains, ABI/ecosystem, templates/STL, and multi-platform packaging.
-- **vs Rust**: much faster compile and smaller binaries, but missing full generics/traits/closures/macros, Cargo/crates ecosystem, and mature concurrency.
-- **vs Go**: faster compute and much smaller binary/startup, but Go has much faster compilation, goroutines/GC, huge stdlib and tooling.
-- **vs Python**: ~100x faster compute and no interpreter startup, but nowhere near Python's ecosystem, REPL, dynamic tooling or package registry.
-- **vs Java/C#**: much faster startup/memory/native binary, but ecosystems, IDEs, GC/runtime libraries and concurrency models are mature.
-- **AnLang-specific missing core**: Agent-Native language primitives (typed tools/capabilities, permission policies, memory, collaboration, deterministic replay, model provider abstraction) are still planned in `Antruly/AnLang` Issue #18.
+- **vs C/C++**: comparable runtime/binary; missing mature toolchains, ABI/ecosystem,
+  templates/STL, and multi-platform packaging.
+- **vs Rust**: much faster compile and smaller binaries, but missing full
+  generics/traits/closures/macros, Cargo/crates ecosystem, and mature concurrency.
+- **vs Go**: faster compute and much smaller binary/startup, but Go has much faster
+  compilation, goroutines/GC, huge stdlib and tooling.
+- **vs Python**: ~100× faster compute and no interpreter startup, but nowhere near
+  Python's ecosystem, REPL, dynamic tooling or package registry.
+- **vs Java/C#**: much faster startup/memory/native binary, but ecosystems, IDEs,
+  GC/runtime libraries and concurrency models are mature.
+- **AnLang-specific missing core**: Agent-Native language primitives (typed
+  tools/capabilities, permission policies, memory, collaboration, deterministic
+  replay, model provider abstraction) are still planned in
+  [Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18).
+
+## Current status
+
+Pre-1.0 and under active development. The compiler, validator, interpreter,
+native LLVM backend, runtime providers, standard library sync and VS Code
+debugger are usable and covered by tests; platform coverage is currently Linux
+x86_64, and the standard library is still growing. Track work in the
+[issues](https://github.com/Antruly/AnLangCode/issues) and the
+[25 standard-library design docs](https://github.com/Antruly/AnLang/tree/main/docs).
+
+The test suite covers compiler, validator, interpreter, native LLVM backend,
+stdlib and provider conformance:
+
+```text
+make test                -> 24 groups passed
+make sanitize            -> passed (ASan/UBSan)
+make CSTD=c17 test       -> passed
+make mcp-test            -> mcp smoke ok
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 31 stdlib modules
+make provider-test       -> provider conformance ok
+make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
+```
+
+Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
+`backend-test`, `consistency-test`, `uvi-test`, `fuzz-test`, `visibility-test`,
+`diag-test`, `vec-test`, `strbuf-test`, `set-test`, `map-test`, `hash-test`,
+`for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
+`json-test`, `json-query-test`, `time-test`, `codec-test`, `process-test`,
+`fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`,
+`utf8-test`, `regex-test`, `zlib-test`, `crypto-test`, `aead-test`, `tls-test`,
+`tls-server-test`, `net-test`, `net-resolve-test`, `net-udp-test`,
+`net-udp-server-test`, `async-test`, `async-timer-test`, `coro-test`,
+`coro-yield-test`, `math-f64-test`, `parse-f64-test`, `hash-crc-test`,
+`backends-test`.
 
 ## VS Code extension
 
@@ -139,22 +277,64 @@ The language support extension lives in `editors/vscode/`:
 - syntax highlighting for `.anl`/`.anh` and `.anlir`
 - comment/bracket configuration, snippets for modules/functions/coroutines
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
-- diagnostics on open/change/save and after compiler build/task failures, shown as Problems panel/red squiggles with exact line/column, error code, message and human-readable `reason`, plus `AnLang: Check Document`
-- compiler integration: `AnLang: New Project`, `Build Project` (Release `-O2` / Debug `-O0 -g`), `Build Current File`, `Run Current File`, `Build and Run (Native)`, `Build and Debug (No Optimization)` (gdb when available), task provider (`type: anlang`), status bar Build/Run buttons
-- editor/explorer integration: editor title Build/Run/Debug/Format/Settings buttons, Open File Location (`revealFileInOS`), Copy Path / Copy Relative Path, Go to Definition (`F12`) for imports/functions/types, Outline symbols, include/library dir settings (`ANLANG_INCLUDE_PATH`), UI language switch (`en`/`zh-CN`), settings gear button
-- AnLang Dark theme + forced dark-green italic comment decorations (`#6A9955`, works even without switching theme)
-- AnLang Project activity-bar tree: reads `anlang.toml`, scans project files/source/interface/IR/object/library/package/executable formats with distinct icons/colors/descriptions, resolves `(import ...)` transitive dependencies and missing imports, and offers one-click Build Project
+- diagnostics on open/change/save and after compiler build/task failures, shown as
+  Problems panel/red squiggles with exact line/column, error code, message and
+  human-readable `reason`, plus `AnLang: Check Document`
+- compiler integration: `AnLang: New Project`, `Build Project` (Release `-O2` /
+  Debug `-O0 -g`), `Build Current File`, `Run Current File`, `Build and Run
+  (Native)`, `Build and Debug (No Optimization)` (gdb), `Generate Module Interface
+  (.anh)`, task provider (`type: anlang`), status bar Build/Run buttons
+- debugger integration: F5 debugging with line/function breakpoints, Variables,
+  Watch/Evaluate, Call Stack, step controls, Memory View, and bulk breakpoint
+  commands (`Remove All`, `Disable All`, `Enable All`)
+- editor/explorer integration: editor title Build/Run/Debug/Format/Settings
+  buttons, Open File Location (`revealFileInOS`), Copy Path / Copy Relative Path,
+  Go to Definition (`F12`) for imports/functions/types, Outline symbols,
+  include/library dir settings (`ANLANG_INCLUDE_PATH`), UI language switch
+  (`en`/`zh-CN`), settings gear button
+- AnLang Dark theme + forced dark-green italic comment decorations (`#6A9955`,
+  works even without switching theme)
+- AnLang Project activity-bar tree: reads `anlang.toml`, scans project
+  files/source/interface/IR/object/library/package/executable formats with
+  distinct icons/colors/descriptions, resolves `(import ...)` transitive
+  dependencies and missing imports, and offers one-click Build Project
 
 ```sh
+# package and install a VSIX built from source
+python3 scripts/package_vsix.py
+code --install-extension editors/vscode/anlang-0.1.5.vsix
+
+# or run from source in an Extension Development Host
 code --extensionDevelopmentPath=editors/vscode
 ```
 
-## Repository layout
+## Documentation
 
-- `src/` — lexer/sexpr, frontend, import expander, checker, validator, evaluator, LLVM backend
-- `include/anlangc/` — internal compiler headers
-- `runtime/` — safe provider runtimes (FFI/network/async/coro/TLS/FS/time/file helpers)
-- `third_party/` — vendored yyjson and mbedTLS crypto subset (MIT/Apache-2.0 licenses included)
-- `tests/` — compiler tests, smoke tests, provider conformance, property/fuzz checks
-- `mcp/`, `.claude/skills/` — AI tooling integration
-- `docs/` — compiler implementation docs (and synced stdlib/AI docs)
+- [docs/COMPILER.md](docs/COMPILER.md) — compiler pipeline and internals
+- [docs/DEBUGGING.md](docs/DEBUGGING.md) — debug builds, DWARF, gdb and the VS Code debugger
+- [docs/LLVM_BACKEND.md](docs/LLVM_BACKEND.md) — backend lowering and ABI
+- [docs/CORE_IR.md](docs/CORE_IR.md), [docs/CORE_TEXT.md](docs/CORE_TEXT.md) — Core IR
+- [docs/VALIDATOR.md](docs/VALIDATOR.md), [docs/VALIDATION_TESTS.md](docs/VALIDATION_TESTS.md) — static checks
+- [docs/MEMORY.md](docs/MEMORY.md) — ownership, borrow and runtime model
+- [docs/C_FFI.md](docs/C_FFI.md) — C library interoperation
+- [docs/BACKENDS.md](docs/BACKENDS.md), [docs/STDLIB.md](docs/STDLIB.md),
+  [docs/STDLIB_DESIGN.md](docs/STDLIB_DESIGN.md) — providers and standard library
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — benchmark methodology and results
+- [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP server, agent skills and sync checks
+- [docs/TARGET_ABI.md](docs/TARGET_ABI.md), [docs/UVB_FORMAT.md](docs/UVB_FORMAT.md),
+  [docs/UVD_FORMAT.md](docs/UVD_FORMAT.md) — ABI and binary formats
+- [AnLang language docs](https://github.com/Antruly/AnLang#language-documentation) —
+  language format, naming, memory and stdlib design in the language repository
+
+## Contributing
+
+Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for scope,
+development setup, conventional commits, validation expectations and the
+human-owner readiness model, and [GOVERNANCE.md](GOVERNANCE.md) for how decisions
+are made. Security reports go through the private process in
+[SECURITY.md](SECURITY.md), not a public issue.
+
+## License
+
+[MIT](LICENSE) © 2026 Antruly. Vendored components keep their own licences; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
