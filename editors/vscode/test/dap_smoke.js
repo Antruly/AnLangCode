@@ -6,12 +6,15 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const cp = require('child_process');
 const { AnlangDebugAdapter } = require('../dap.js');
 
 const ROOT = path.resolve(__dirname, '../../..');
 const PROGRAM = path.join(ROOT, 'build/debug/debug_demo');
 const SOURCE = path.join(ROOT, 'tests/cases/debug_demo.anl');
-const HELLO_PROGRAM = '/tmp/hello_dbg';
+const HELLO_PROGRAM = path.join(os.tmpdir(), `anlang_hello_debug_fixture_${process.pid}`);
+const ANLANGC = path.join(ROOT, 'build', 'anlangc');
 
 let nextSeq = 1;
 
@@ -128,11 +131,11 @@ class FakeClient {
 }
 
 async function scenarioA() {
-  if (!fs.existsSync(HELLO_PROGRAM)) {
-    throw new Error(
-      `missing ${HELLO_PROGRAM}; build it first with ./build/anlangc build examples/hello/hello.anl -o /tmp/hello_dbg --debug`
-    );
-  }
+  const build = cp.spawnSync(ANLANGC, ['build', 'examples/hello/hello.anl', '-o', HELLO_PROGRAM, '--debug'], {
+    cwd: ROOT, encoding: 'utf8',
+  });
+  assert.strictEqual(build.status, 0, `debug fixture build failed: ${build.stderr}`);
+  assert.ok(fs.existsSync(HELLO_PROGRAM), `missing ${HELLO_PROGRAM}`);
   const extraRequests = [];
   let disconnectPromise = null;
   let disconnectResult = null;

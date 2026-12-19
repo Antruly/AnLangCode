@@ -13,7 +13,8 @@ const ROOT = path.resolve(__dirname, '../../..');
 const EXT_DIR = path.join(ROOT, 'editors/vscode');
 const SOURCE = path.join(ROOT, 'tests/cases/debug_demo.anl');
 const ANLANGC = path.join(ROOT, 'build/anlangc');
-const RELEASE_BIN = '/tmp/hello_rel';
+const os = require('os');
+const RELEASE_BIN = path.join(os.tmpdir(), `anlang_release_fixture_${process.pid}`);
 
 // Minimal vscode stub so extension.js can be required from plain Node.
 const vscodeStub = new Proxy({
@@ -78,6 +79,10 @@ async function main() {
   console.log('resolved program:', resolved.program);
 
   // 2. Release binary: must be rejected with an explicit message.
+  const releaseBuild = cp.spawnSync(ANLANGC, ['build', 'examples/hello/hello.anl', '-o', RELEASE_BIN], {
+    cwd: ROOT, encoding: 'utf8',
+  });
+  assert.strictEqual(releaseBuild.status, 0, `release fixture build failed: ${releaseBuild.stderr}`);
   assert.ok(fs.existsSync(RELEASE_BIN), `missing release fixture ${RELEASE_BIN}`);
   let thrown = null;
   try {
