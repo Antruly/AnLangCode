@@ -259,6 +259,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `quote(s) -> string`：输出带双引号的 JSON 字符串字面量；
 - `u64_literal`、`i64_literal`、`bool_literal`、`null_literal`；
 - `validate(s) -> i64`：纯 AnLang 递归下降校验，合法返回 0，非法返回 1-based 错误字节偏移；
+- `minify_or(text, fallback) -> string`：校验通过后删除 JSON 字符串外的全部无意义空白并返回；无效输入返回 fallback；
+- `pretty_or(text, indent u32, fallback) -> string`：校验通过后按每层 `indent` 个空格（0..8）重新排版；空对象/空数组保持 `{}`/`[]`，字符串内部字节（含转义、UTF-8、花括号与空白）原样保留；`indent` 超过 8 或无效输入返回 fallback；
 - `valid(s) -> bool`：快速校验路径，使用 vendored yyjson 运行时；
 - `parse_result(s) -> doc_result`：yyjson 解析为不透明句柄；成功 `ok(handle)`，失败 `err(offset)`；
 - `free_handle(h)`、`path_u64/i64/f64/bool/string(h, path, fallback)`：按 `/` 分隔路径读取字段或数组元素，失败返回 fallback；

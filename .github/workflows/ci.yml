@@ -143,6 +143,7 @@ jobs:
           make codec-test
           make random-test
           make json-test
+          make json-writer-test
           make json-query-test
           make regex-test
           make zlib-test

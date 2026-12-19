@@ -231,6 +231,10 @@ random-test: all
 json-test: all
 	python3 tests/json_smoke.py
 	python3 tests/json_corpus.py
+	python3 tests/json_writer_smoke.py
+
+json-writer-test: all
+	python3 tests/json_writer_smoke.py
 
 time-test: all
 	python3 tests/time_smoke.py
