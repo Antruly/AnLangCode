@@ -526,7 +526,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "lib.open", "lib.symbol", "lib.close", "print", "eprint",
       "file.open", "file.read", "file.write", "file.flush", "file.close",
       "file.seek", "file.read_all", "file.write_all", "file.append_all",
-      "file.exists", "file.remove", "file.mkdir", "file.rmdir", "file.rename", "file.size", "file.last_error", "file.list_dir_or", "file.realpath_or", "file.kind", "file.mtime", "file.mode", "file.walk_or", "stdin.read", "stdin.read_line", "stdin.read_all",
+      "file.exists", "file.remove", "file.mkdir", "file.rmdir", "file.rename", "file.size", "file.last_error", "file.list_dir_or", "file.realpath_or", "file.kind", "file.mtime", "file.mode", "file.walk_or", "file.chmod", "file.symlink", "stdin.read", "stdin.read_line", "stdin.read_all",
       "args.count", "args.get", "env.get", "env.has", "env.set", "env.unset",
       "time.unix_s", "time.monotonic_ns", "time.sleep_ms",
       "bit.popcount_u32", "bit.clz_u32", "bit.ctz_u32",

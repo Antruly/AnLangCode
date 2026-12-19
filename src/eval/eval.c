@@ -3209,6 +3209,22 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_async_close((void *)(intptr_t)raw_signed(lv->as.integer, 64));
     return val_unit(ev);
   }
+  if (atom_is(head, "file.chmod")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid file.chmod"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || mv == NULL || pv->type->kind != ANL_SEM_STRING || mv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "file.chmod requires path and mode"); return NULL; }
+    long r = anl_fs_chmod(pv->as.string_value.data, (long)pv->as.string_value.len, (long)(mv->as.integer & 0xffffffffu));
+    return val_bool(ev, r != 0);
+  }
+  if (atom_is(head, "file.symlink")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid file.symlink"); return NULL; }
+    anl_eval_value *tv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (tv == NULL || pv == NULL || tv->type->kind != ANL_SEM_STRING || pv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "file.symlink requires strings"); return NULL; }
+    long r = anl_fs_symlink(tv->as.string_value.data, (long)tv->as.string_value.len, pv->as.string_value.data, (long)pv->as.string_value.len);
+    return val_bool(ev, r != 0);
+  }
   if (atom_is(head, "file.walk_or")) {
     if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid file.walk_or"); return NULL; }
     anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);

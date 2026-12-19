@@ -309,3 +309,6 @@ parse-f64-test: all
 
 hash-crc-test: all
 	python3 tests/hash_crc_smoke.py
+
+fs-link-test: all
+	python3 tests/fs_link_smoke.py

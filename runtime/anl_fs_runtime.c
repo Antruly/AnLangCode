@@ -3,6 +3,7 @@
 #include <limits.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -201,4 +202,21 @@ char *anl_fs_walk(const char *path, long plen, long max_depth, long max_entries,
   out[pos] = '\0';
   *outlen = (long)pos;
   return out;
+}
+
+long anl_fs_chmod(const char *path, long plen, long mode) {
+  char *p = fs_dup(path, plen);
+  if (!p) return 0;
+  int rc = chmod(p, (mode_t)(mode & 07777));
+  free(p);
+  return rc == 0 ? 1 : 0;
+}
+
+long anl_fs_symlink(const char *target, long tlen, const char *path, long plen) {
+  char *t = fs_dup(target, tlen);
+  char *p = fs_dup(path, plen);
+  if (!t || !p) { free(t); free(p); return 0; }
+  int rc = symlink(t, p);
+  free(t); free(p);
+  return rc == 0 ? 1 : 0;
 }

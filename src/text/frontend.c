@@ -2772,6 +2772,24 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "file.chmod")) {
+    if (len != 3) return fail(g->ctx, expr, "file.chmod takes path and mode");
+    const anl_sexpr *pt=NULL,*mt=NULL; size_t pv=0,mv=0;
+    if (!lower_expr(g,items[1],&pt,&pv) || !lower_expr(g,items[2],&mt,&mv) || !atom_is(pt,"string") || !atom_is(mt,"u32"))
+      return fail(g->ctx, expr, "file.chmod requires string and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (file.chmod %%%zu %%%zu))", t, pv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "file.symlink")) {
+    if (len != 3) return fail(g->ctx, expr, "file.symlink takes target and link path");
+    const anl_sexpr *tt=NULL,*pt=NULL; size_t tv=0,pv=0;
+    if (!lower_expr(g,items[1],&tt,&tv) || !lower_expr(g,items[2],&pt,&pv) || !atom_is(tt,"string") || !atom_is(pt,"string"))
+      return fail(g->ctx, expr, "file.symlink requires strings");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (file.symlink %%%zu %%%zu))", t, tv, pv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "file.walk_or")) {
     if (len != 5) return fail(g->ctx, expr, "file.walk_or takes root, max_depth, max_entries, fallback");
     const anl_sexpr *rt=NULL,*dt=NULL,*et=NULL,*ft=NULL; size_t rv=0,dv=0,ev=0,fv=0;

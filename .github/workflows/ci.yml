@@ -37,3 +37,5 @@ jobs:
       - run: make parse-f64-test
 
       - run: make hash-crc-test
+
+      - run: make fs-link-test

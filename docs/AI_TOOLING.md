@@ -113,3 +113,5 @@ make math-f64-test     # libm 浮点函数双后端测试
 make parse-f64-test    # f64 字符串解析双后端测试
 
 make hash-crc-test     # CRC-32 向量双后端测试
+
+make fs-link-test      # chmod/symlink 双后端测试

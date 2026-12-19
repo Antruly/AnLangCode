@@ -2541,6 +2541,14 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "file.chmod") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "file.symlink") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
   if (atom_is(head, "file.walk_or") && len == 5) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -3467,7 +3475,7 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "file.size") || atom_is(head, "file.last_error") ||
                  atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or") ||
                  atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode") ||
-                 atom_is(head, "file.walk_or") ||
+                 atom_is(head, "file.walk_or") || atom_is(head, "file.chmod") || atom_is(head, "file.symlink") ||
                  atom_is(head, "stdin.read") || atom_is(head, "stdin.read_line") ||
                  atom_is(head, "stdin.read_all")) {
         needed = 1u;

@@ -3518,6 +3518,24 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "file.chmod")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "file.chmod takes path and mode");
+    anl_sem_type *p = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &m) ||
+        p->kind != ANL_SEM_STRING || m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "file.chmod requires string and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "file.symlink")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "file.symlink takes target and link path");
+    anl_sem_type *t = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &t) || !lookup_temp(fc, items[2], &p) ||
+        t->kind != ANL_SEM_STRING || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "file.symlink requires strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "file metadata op takes path");
     anl_sem_type *p = NULL;

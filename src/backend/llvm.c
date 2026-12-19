@@ -1042,7 +1042,9 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_fs_kind", "declare i64 @anl_fs_kind(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_fs_mtime", "declare i64 @anl_fs_mtime(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_fs_mode", "declare i64 @anl_fs_mode(ptr, i64)") &&
-         ensure_plain_decl(b, "R:anl_fs_walk", "declare ptr @anl_fs_walk(ptr, i64, i64, i64, ptr)");
+         ensure_plain_decl(b, "R:anl_fs_walk", "declare ptr @anl_fs_walk(ptr, i64, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_fs_chmod", "declare i64 @anl_fs_chmod(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_fs_symlink", "declare i64 @anl_fs_symlink(ptr, i64, ptr, i64)");
 }
 static bool ensure_time_decls(bctx *b) {
   return ensure_plain_decl(b, "R:time", "declare i64 @time(ptr)") &&
@@ -2455,6 +2457,33 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
     em(f, "  call void @anl_async_close(ptr %s)", lp);
     b->need_json = true; return true;
+  }
+  if (atom_eq(head, "file.chmod")) {
+    if (len != 3) return bfail(b, op, "file.chmod takes path and mode");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*m64=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = zext i32 %s to i64", m64, v2);
+    em(f, "  %s = call i64 @anl_fs_chmod(ptr %s, i64 %s, i64 %s)", r, pp, pl, m64);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "file.symlink")) {
+    if (len != 3) return bfail(b, op, "file.symlink takes target and link path");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *tp=new_val(f),*tl=new_val(f),*lp=new_val(f),*ll=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", tp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", tl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", lp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ll, v2);
+    em(f, "  %s = call i64 @anl_fs_symlink(ptr %s, i64 %s, ptr %s, i64 %s)", r, tp, tl, lp, ll);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.walk_or")) {
     if (len != 5) return bfail(b, op, "file.walk_or takes root, depth, entries, fallback");
