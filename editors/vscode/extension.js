@@ -514,23 +514,52 @@ function refreshOpenDiagnostics(collection) {
   for (const d of vscode.workspace.textDocuments) scheduleCheck(d, collection);
 }
 
+function hasMainFunction(file) {
+  try {
+    const text = fs.readFileSync(file, 'utf8');
+    return /\(fn\s+main\b/.test(text);
+  } catch (_) { return false; }
+}
+
+function explainBuildFailure(output) {
+  const text = String(output || '');
+  if (/undefined reference to [`']?main['`]?/.test(text) || /undefined symbol: _?main/.test(text)) {
+    return 'undefined reference to main — reason: this source file has no (fn main ...); build the project entry (e.g. src/main.anl) instead of a library/module file';
+  }
+  const lines = text.split(/\r?\n/).map(x => x.trim()).filter(x => x && !/^clang: error: linker command failed/.test(x));
+  return lines.length ? lines.slice(0, 2).join(' | ') : (text.trim() || 'build failed');
+}
+
 function buildFile(file, collection, outputOverride) {
   if (!file) { vscode.window.showErrorMessage('AnLang: no active .anl file'); return; }
-  const root = workspaceRoot() || path.dirname(file);
+  const root = findProjectRoot() || path.dirname(file);
+  if ((file.endsWith('.anl') || file.endsWith('.anh')) && !hasMainFunction(file)) {
+    const msg = `AnLang: build skipped for ${path.relative(root, file)} — reason: no (fn main ...) in this file (it is a library/module, not an executable entry). Build the project entry (e.g. src/main.anl) instead.`;
+    showOutput('AnLang build', msg);
+    vscode.window.showWarningMessage(msg);
+    return null;
+  }
   const stem = path.basename(file, path.extname(file));
   const out = outputOverride || path.join(root, 'build', stem);
   fs.mkdirSync(path.dirname(out), { recursive: true });
   const r = runCompiler(['build', file, '-o', out], root);
-  showOutput('AnLang build', r.out);
   if (r.status !== 0) {
     const diags = checkFile(file, collection);
     refreshOpenDiagnostics(collection);
     const detail = diags.map(d => `${file}:${d.range.start.line + 1}:${d.range.start.character + 1} [${d.code}] ${d.message}`).join('\n');
-    showOutput('AnLang build', `${r.out}${detail ? '\n' + detail : ''}`.trim());
-    const first = diags.length ? diags[0].message : (r.out.trim().split('\n').slice(-1)[0] || 'build error');
+    const reason = explainBuildFailure(r.out);
+    showOutput('AnLang build', `${r.out}${detail ? '\n' + detail : ''}\nreason: ${reason}`.trim());
+    if (diags.length === 0) {
+      const msg = `clang/link failed (line 1, col 1) — ${reason}`;
+      const fake = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 1), msg, vscode.DiagnosticSeverity.Error);
+      fake.source = 'anlangc'; fake.code = 'BUILD';
+      collection.set(vscode.Uri.file(file), [fake]);
+    }
+    const first = diags.length ? diags[0].message : reason;
     vscode.window.showErrorMessage(`AnLang build failed: ${first}`);
     return null;
   }
+  showOutput('AnLang build', r.out || `built ${path.relative(root, out)}`);
   vscode.window.showInformationMessage(`AnLang: built ${path.relative(root, out)}`);
   return out;
 }
@@ -556,7 +585,7 @@ function createTask(def) {
   let args, label, file = def.file;
   if (def.task === 'buildProject') {
     let entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
-    if (!fs.existsSync(entry) && activeAnlFile()) entry = activeAnlFile();
+    if (!fs.existsSync(entry) && activeAnlFile() && hasMainFunction(activeAnlFile())) entry = activeAnlFile();
     const out = path.isAbsolute(cfg.out) ? cfg.out : path.join(root, cfg.out);
     label = 'AnLang: Build Project';
     args = ['build', entry, '-o', out];
@@ -669,15 +698,15 @@ function activate(context) {
     const info = collectProjectInfo();
     let root = info.root;
     let entry = info.entry;
-    if (!fs.existsSync(entry)) {
+    const hasManifest = fs.existsSync(path.join(root, 'anlang.toml'));
+    if (!fs.existsSync(entry) && !hasManifest) {
       const active = activeAnlFile();
-      if (active && fs.existsSync(active)) {
+      if (active && fs.existsSync(active) && hasMainFunction(active) && active.startsWith(root + path.sep)) {
         entry = active;
-        root = findProjectRoot();
       }
     }
     if (!fs.existsSync(entry)) {
-      vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)} (root: ${root}). Open a project with anlang.toml or an .anl file.`);
+      vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)} (root: ${root}). Open an AnLang project folder containing anlang.toml + src/main.anl.`);
       return;
     }
     const out = path.isAbsolute(info.cfg.out) ? info.cfg.out : path.join(root, info.cfg.out);
