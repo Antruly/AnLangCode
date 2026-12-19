@@ -8,6 +8,7 @@ Language support for AnLang `.anl` / `.anh` / `.anlir` files:
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
 - live diagnostics: runs `anlangc check --json` on open/change (debounced)/save and publishes errors/warnings to Problems panel and editor squiggles (source `anlangc`, code/rule, line/column mapped; missing/extra parenthesis hints such as "missing closing ')'")
 - `AnLang: Check Document` command for manual check with notification summary
+- syntax errors (missing/extra parentheses, unterminated forms) are reported as **red squiggles** at the exact line/column in the editor and in the Problems panel; diagnostics include row/column in the message location
 
 ## Development / install
 

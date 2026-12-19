@@ -46,6 +46,7 @@ function hintMessage(msg) {
   const m = String(msg || '');
   if (/unterminated list/i.test(m)) return m + " (hint: missing closing ')')";
   if (/unexpected .*\)|unexpected \)|unmatched/i.test(m)) return m + " (hint: extra or misplaced ')')";
+  if (/trailing data/i.test(m)) return m + " (hint: extra ')' or stray top-level form)";
   return m;
 }
 
