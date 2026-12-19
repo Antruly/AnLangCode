@@ -11,7 +11,12 @@
     "onLanguage:anlang",
     "onLanguage:anlir",
     "onCommand:anlang.format",
-    "onCommand:anlang.check"
+    "onCommand:anlang.check",
+    "onCommand:anlang.build",
+    "onCommand:anlang.run",
+    "onCommand:anlang.nativeRun",
+    "onCommand:anlang.buildProject",
+    "onCommand:anlang.newProject"
   ],
   "main": "./extension.js",
   "contributes": {
@@ -55,6 +60,36 @@
       {
         "command": "anlang.check",
         "title": "AnLang: Check Document"
+      },
+      {
+        "command": "anlang.build",
+        "title": "AnLang: Build Current File"
+      },
+      {
+        "command": "anlang.run",
+        "title": "AnLang: Run Current File (Interpreter)"
+      },
+      {
+        "command": "anlang.nativeRun",
+        "title": "AnLang: Build and Run (Native)"
+      },
+      {
+        "command": "anlang.buildProject",
+        "title": "AnLang: Build Project"
+      },
+      {
+        "command": "anlang.newProject",
+        "title": "AnLang: New Project"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "anlang",
+        "required": ["task"],
+        "properties": {
+          "task": {"type": "string", "enum": ["buildProject", "build", "run", "native-run", "check"], "description": "AnLang task type"},
+          "file": {"type": "string", "description": "Optional .anl file path"}
+        }
       }
     ],
     "configuration": {
@@ -69,6 +104,16 @@
           "type": "boolean",
           "default": true,
           "description": "Run anlangc check --json on open/change/save and publish diagnostics to Problems/squiggles"
+        },
+        "anlang.project.entry": {
+          "type": "string",
+          "default": "src/main.anl",
+          "description": "Default project entry file when anlang.toml is absent"
+        },
+        "anlang.build.output": {
+          "type": "string",
+          "default": "",
+          "description": "Optional output override for project builds (default build/<project-name>)"
         }
       }
     }

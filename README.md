@@ -118,7 +118,8 @@ The language support extension lives in `editors/vscode/`:
 - syntax highlighting for `.anl`/`.anh` and `.anlir`
 - comment/bracket configuration, snippets for modules/functions/coroutines
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
-- diagnostics on open/save via `anlangc check --json` with Problems panel/squiggle mapping and `AnLang: Check Document`
+- diagnostics on open/change/save via `anlangc check --json` with Problems panel/red squiggle mapping and `AnLang: Check Document`
+- compiler integration: `AnLang: New Project`, `Build Project`, `Build Current File`, `Run Current File`, `Build and Run (Native)`, plus VS Code task provider (`type: anlang`) and default build task support
 
 ```sh
 code --extensionDevelopmentPath=editors/vscode

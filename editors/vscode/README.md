@@ -23,3 +23,28 @@ The formatter searches the configured `anlang.format.command` (default `anlangc`
 `<workspace>/../AnLangCode/build/anlangc`.
 
 Format Document (`Shift+Alt+F`) or run command `AnLang: Format Document`.
+
+## Project workflow
+
+The extension also acts as an IDE front-end for `anlangc`:
+
+- `AnLang: New Project` — scaffolds `anlang.toml`, `src/main.anl`, `include/`, `build/`, `dist/`
+- `AnLang: Build Project` — reads `anlang.toml` (`name`, `entry`, optional `out`/`[build] out`),
+  compiles the entry with `anlangc build`, creates `build/` if needed, reports output/errors
+- `AnLang: Build Current File` — compiles the active `.anl` to `build/<stem>`
+- `AnLang: Run Current File (Interpreter)` — runs `anlangc run <file>` in the AnLang output channel
+- `AnLang: Build and Run (Native)` — opens an AnLang terminal and executes `anlangc native-run <file>`
+- `AnLang: Check Document` — runs `anlangc check --json`, updates Problems panel and red squiggles
+- Task provider (`type: "anlang"`): `Build Project`, `Build Current File`, `Run`, `Native Run`, `Check`
+  available from `Tasks: Run Task`; default build group is wired for `Ctrl+Shift+B`
+- Build/run failures refresh diagnostics so syntax errors appear as red squiggles at exact line/column
+
+Example `anlang.toml`:
+
+```toml
+name = "myproject"
+entry = "src/main.anl"
+
+[build]
+out = "build/myproject"
+```

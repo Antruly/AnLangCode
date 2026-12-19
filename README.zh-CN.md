@@ -114,7 +114,8 @@ make provider-test       -> provider conformance ok
 - `.anl`/`.anh` 与 `.anlir` 语法高亮
 - 注释/括号配置、模块/函数/协程 snippets
 - 通过 `anlangc fmt` 一键格式化（Format Document / `AnLang: Format Document`）
-- 打开/保存时自动运行 `anlangc check --json`，把错误/警告映射到 Problems 面板与编辑器波浪线（source/code/line/column），并提供 `AnLang: Check Document` 手动检查
+- 打开/修改/保存时自动运行 `anlangc check --json`，把错误/警告映射到 Problems 面板与编辑器红色波浪线（source/code/line/column），并提供 `AnLang: Check Document` 手动检查
+- 直接集成编译器：`AnLang: New Project`、`Build Project`、`Build Current File`、`Run Current File`、`Build and Run (Native)`，以及 VS Code Task Provider（`type: anlang`，支持默认构建任务）
 
 ```sh
 code --extensionDevelopmentPath=editors/vscode
