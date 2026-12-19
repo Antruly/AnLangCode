@@ -115,7 +115,8 @@ make provider-test       -> provider conformance ok
 - 注释/括号配置、模块/函数/协程 snippets
 - 通过 `anlangc fmt` 一键格式化（Format Document / `AnLang: Format Document`）
 - 打开/修改/保存及编译/任务失败后自动运行检查，把错误/警告映射到 Problems 面板与编辑器红色波浪线，包含精确行列、错误码、错误信息及可读 `reason`（如缺 `(`、多余 `)`、类型/effect/所有权/越界/导入原因），并提供 `AnLang: Check Document` 手动检查
-- 直接集成编译器：`AnLang: New Project`、`Build Project`、`Build Current File`、`Run Current File`、`Build and Run (Native)`，以及 VS Code Task Provider（`type: anlang`，支持默认构建任务）
+- 直接集成编译器：`AnLang: New Project`、`Build Project`（Release `-O2` / Debug `-O0 -g`）、`Build Current File`、`Run Current File`、`Build and Run (Native)`、`Build and Debug（不优化，优先 gdb）`、Task Provider（`type: anlang`）、状态栏 Build/Run 按钮
+- 编辑器/资源管理器集成：编辑区标题栏 Build/Run/Debug/Format/设置按钮、Open File Location、复制路径/相对路径、定义跳转（F12，import 路径与函数/类型）、Outline 符号、include/library 目录设置（`ANLANG_INCLUDE_PATH`）、中英文界面切换、设置齿轮按钮
 - AnLang Dark 主题 + 强制暗绿色斜体注释装饰（`#6A9955`，不切换主题也生效）
 - AnLang Project 侧边栏：读取 `anlang.toml`，按类型以不同图标/颜色/描述区分项目文件（manifest/lock/.anl/.anh/.anlir/.anlo/.anla/.anl.so/.anlpkg/可执行文件/文档/配置），解析 `(import ...)` 传递依赖与缺失导入，支持一键 Build Project
 

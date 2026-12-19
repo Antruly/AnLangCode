@@ -1,0 +1,20 @@
+{
+  "displayName": "AnLang",
+  "description": "AnLang (.anl/.anlir) language support: syntax highlighting, diagnostics, formatting, project tree, build/run/debug and compiler tasks.",
+  "cmd.format": "AnLang: Format Document",
+  "cmd.check": "AnLang: Check Document",
+  "cmd.build": "AnLang: Build Current File (Release)",
+  "cmd.buildDebug": "AnLang: Build Current File (Debug -O0 -g)",
+  "cmd.run": "AnLang: Run Current File (Interpreter)",
+  "cmd.nativeRun": "AnLang: Build and Run (Native)",
+  "cmd.debugRun": "AnLang: Build and Debug (No Optimization)",
+  "cmd.buildProject": "AnLang: Build Project",
+  "cmd.buildProjectDebug": "AnLang: Build Project (Debug -O0 -g)",
+  "cmd.newProject": "AnLang: New Project",
+  "cmd.showDependencies": "AnLang: Show Project Dependencies",
+  "cmd.refreshProject": "AnLang: Refresh Project",
+  "cmd.revealInOS": "AnLang: Open File Location",
+  "cmd.copyPath": "AnLang: Copy Path",
+  "cmd.copyRelativePath": "AnLang: Copy Relative Path",
+  "cmd.openSettings": "AnLang: Open Settings"
+}

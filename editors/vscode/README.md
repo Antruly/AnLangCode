@@ -82,3 +82,18 @@ entry = "src/main.anl"
 [build]
 out = "build/myproject"
 ```
+
+## Settings, language and IDE features
+
+- `anlang.uiLanguage`: `auto` / `en` / `zh-CN` (command titles also follow VS Code display language via `package.nls`/`package.nls.zh-cn.json`)
+- `anlang.includeDirs`, `anlang.libraryDirs`: import search paths exported as `ANLANG_INCLUDE_PATH` for check/build/run
+- `anlang.optimization`: `release` (`-O2`) or `debug` (`-O0 -g`)
+- `anlang.comments.color`, `anlang.comments.italic`: comment decoration style (default dark green `#6A9955` italic)
+- `anlang.diagnostics.enable`, `anlang.diagnostics.delayMs`, `anlang.format.command`, `anlang.project.entry`, `anlang.build.output`
+- Gear button / `AnLang: Open Settings` opens VS Code settings filtered to `anlang`
+- Editor title buttons: Build (release), Build Debug (`-O0 -g`), Run (interpreter), Debug (unoptimized + gdb when available), Format, Settings
+- Status bar buttons: `$(tools) AnLang Build`, `$(play) AnLang Run`
+- Explorer context menu: Open File Location (`revealFileInOS`), Copy Path, Copy Relative Path, Build / Run / Debug selected `.anl`
+- Go to Definition (`F12`): resolves `(import "...")` strings (relative + includeDirs/libraryDirs) and function/coroutine/type names across project files
+- Outline / Symbols (`Ctrl+Shift+O`): lists functions, coroutines, enums, structs and types
+- Build options: Release `-O2` vs Debug `-O0 -g`; debug command builds an unoptimized binary and launches `gdb` in the AnLang terminal when available

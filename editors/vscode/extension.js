@@ -71,6 +71,45 @@ function findAnlangc() {
   return cfg;
 }
 
+function useZh() {
+  const cfg = vscode.workspace.getConfiguration('anlang').get('uiLanguage', 'auto');
+  if (cfg === 'zh-CN') return true;
+  if (cfg === 'en') return false;
+  return String(vscode.env.language || '').toLowerCase().startsWith('zh');
+}
+
+function L(en, zh) { return useZh() ? zh : en; }
+
+function includeSearchPath(rootOverride) {
+  const root = rootOverride || findProjectRoot() || workspaceRoot() || process.cwd();
+  const cfg = vscode.workspace.getConfiguration('anlang');
+  const dirs = [];
+  const inc = cfg.get('includeDirs', ['lib', 'include']) || [];
+  const libs = cfg.get('libraryDirs', ['lib']) || [];
+  for (const d of [].concat(inc, libs)) {
+    if (typeof d === 'string' && d.trim()) dirs.push(path.isAbsolute(d) ? d : path.join(root, d));
+  }
+  if (process.env.ANLANG_INCLUDE_PATH) dirs.push(process.env.ANLANG_INCLUDE_PATH);
+  return [...new Set(dirs)].join(path.delimiter);
+}
+
+function compilerEnv(rootOverride) {
+  const env = { ...process.env };
+  const p = includeSearchPath(rootOverride);
+  if (p) env.ANLANG_INCLUDE_PATH = p;
+  return env;
+}
+
+function runInTerminal(argv, cwd) {
+  const term = vscode.window.createTerminal({
+    name: 'AnLang',
+    cwd: cwd || findProjectRoot() || workspaceRoot() || undefined,
+    env: compilerEnv(cwd)
+  });
+  term.show();
+  term.sendText(argv.map(x => /[\s"'$`\\]/.test(x) ? `"${String(x).replace(/"/g, '\\"')}"` : x).join(' '));
+}
+
 function runFormat(text, isAnl) {
   const cmd = findAnlangc();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anlang-vscode-'));
@@ -551,9 +590,12 @@ function showOutput(title, text) {
   outputChannel.show(true);
 }
 
-function runCompiler(args, cwd) {
+function runCompiler(args, cwd, extraEnv) {
   const cmd = findAnlangc();
-  const r = cp.spawnSync(cmd, args, { cwd: cwd || workspaceRoot() || process.cwd(), encoding: 'utf8' });
+  const root = cwd || findProjectRoot() || workspaceRoot() || process.cwd();
+  const env = compilerEnv(root);
+  if (extraEnv) Object.assign(env, extraEnv);
+  const r = cp.spawnSync(cmd, args, { cwd: root, encoding: 'utf8', env });
   const out = `${r.stdout || ''}${r.stderr || ''}`;
   if (r.error) {
     const hint = r.error.code === 'ENOENT'
@@ -584,8 +626,8 @@ function explainBuildFailure(output) {
   return lines.length ? lines.slice(0, 2).join(' | ') : (text.trim() || 'build failed');
 }
 
-function buildFile(file, collection, outputOverride) {
-  if (!file) { vscode.window.showErrorMessage('AnLang: no active .anl file'); return; }
+function buildFile(file, collection, outputOverride, debug) {
+  if (!file) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
   const root = findProjectRoot() || path.dirname(file);
   if ((file.endsWith('.anl') || file.endsWith('.anh')) && !hasMainFunction(file)) {
     const msg = `AnLang: build skipped for ${path.relative(root, file)} — reason: no (fn main ...) in this file (it is a library/module, not an executable entry). Build the project entry (e.g. src/main.anl) instead.`;
@@ -594,9 +636,12 @@ function buildFile(file, collection, outputOverride) {
     return null;
   }
   const stem = path.basename(file, path.extname(file));
-  const out = outputOverride || path.join(root, 'build', stem);
+  let out = outputOverride || path.join(root, 'build', stem);
+  if (debug) out = path.join(root, 'build', 'debug', path.basename(out));
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const r = runCompiler(['build', file, '-o', out], root);
+  const args = ['build', file, '-o', out];
+  if (debug) args.push('--debug');
+  const r = runCompiler(args, root);
   if (r.status !== 0) {
     const diags = checkFile(file, collection);
     refreshOpenDiagnostics(collection);
@@ -614,22 +659,33 @@ function buildFile(file, collection, outputOverride) {
     return null;
   }
   showOutput('AnLang build', r.out || `built ${path.relative(root, out)}`);
-  vscode.window.showInformationMessage(`AnLang: built ${path.relative(root, out)}`);
+  vscode.window.showInformationMessage(L(`AnLang: built ${path.relative(root, out)}`, `AnLang: 已编译 ${path.relative(root, out)}`));
   return out;
 }
 
 function runInterpreter(file) {
-  if (!file) { vscode.window.showErrorMessage('AnLang: no active .anl file'); return; }
-  const r = runCompiler(['run', file]);
-  showOutput('AnLang run', r.out);
-  if (r.status !== 0) vscode.window.showErrorMessage(`AnLang run failed (exit ${r.status})`);
+  const f = pickFile(file);
+  if (!f) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
+  terminalRun(['run', f]);
+}
+
+function debugRun(file) {
+  const f = pickFile(file);
+  if (!f) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
+  const out = buildFile(f, diagnostics, null, true);
+  if (!out) return;
+  const gdb = findInPath('gdb');
+  if (gdb) {
+    runInTerminal([gdb, '-q', '-ex', 'run', '--args', out], findProjectRoot() || workspaceRoot() || path.dirname(out));
+    vscode.window.showInformationMessage(L('AnLang debug: launched gdb with unoptimized build (-O0 -g)', 'AnLang 调试: 已用不优化版本 (-O0 -g) 启动 gdb'));
+  } else {
+    runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
+    vscode.window.showInformationMessage(L('AnLang debug: gdb not found, ran unoptimized build (-O0 -g)', 'AnLang 调试: 未找到 gdb，已运行不优化版本 (-O0 -g)'));
+  }
 }
 
 function terminalRun(args) {
-  const cmd = findAnlangc();
-  const term = vscode.window.createTerminal({ name: 'AnLang' });
-  term.show();
-  term.sendText([cmd, ...args].map(x => /\s/.test(x) ? `"${x}"` : x).join(' '));
+  runInTerminal([findAnlangc(), ...args], findProjectRoot() || workspaceRoot() || process.cwd());
 }
 
 function createTask(def) {
@@ -637,17 +693,21 @@ function createTask(def) {
   const cfg = projectConfig();
   const cmd = findAnlangc();
   let args, label, file = def.file;
-  if (def.task === 'buildProject') {
+  if (def.task === 'buildProject' || def.task === 'buildProjectDebug') {
     let entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
     if (!fs.existsSync(entry) && activeAnlFile() && hasMainFunction(activeAnlFile())) entry = activeAnlFile();
-    const out = path.isAbsolute(cfg.out) ? cfg.out : path.join(root, cfg.out);
-    label = 'AnLang: Build Project';
+    let out = path.isAbsolute(cfg.out) ? cfg.out : path.join(root, cfg.out);
+    if (def.task === 'buildProjectDebug') out = path.join(root, 'build', 'debug', path.basename(out));
+    label = def.task === 'buildProjectDebug' ? 'AnLang: Build Project (Debug)' : 'AnLang: Build Project';
     args = ['build', entry, '-o', out];
-  } else if (def.task === 'build') {
+    if (def.task === 'buildProjectDebug') args.push('--debug');
+  } else if (def.task === 'build' || def.task === 'buildDebug') {
     file = file || activeAnlFile() || path.join(root, cfg.entry);
-    const out = path.join(root, 'build', path.basename(file, path.extname(file)));
-    label = 'AnLang: Build Current File';
+    let out = path.join(root, 'build', path.basename(file, path.extname(file)));
+    if (def.task === 'buildDebug') out = path.join(root, 'build', 'debug', path.basename(file, path.extname(file)));
+    label = def.task === 'buildDebug' ? 'AnLang: Build Current File (Debug)' : 'AnLang: Build Current File';
     args = ['build', file, '-o', out];
+    if (def.task === 'buildDebug') args.push('--debug');
   } else if (def.task === 'run') {
     file = file || activeAnlFile() || path.join(root, cfg.entry);
     label = 'AnLang: Run Current File';
@@ -656,15 +716,141 @@ function createTask(def) {
     file = file || activeAnlFile() || path.join(root, cfg.entry);
     label = 'AnLang: Native Run Current File';
     args = ['native-run', file];
+  } else if (def.task === 'debug-run') {
+    file = file || activeAnlFile() || path.join(root, cfg.entry);
+    label = 'AnLang: Build and Debug (No Optimization)';
+    args = ['build', file, '-o', path.join(root, 'build', 'debug', path.basename(file, path.extname(file))), '--debug'];
+  } else if (def.task === 'deps') {
+    file = file || activeAnlFile() || path.join(root, cfg.entry);
+    label = 'AnLang: Show Dependencies';
+    args = ['deps', file];
   } else {
     file = file || activeAnlFile() || path.join(root, cfg.entry);
     label = 'AnLang: Check Current File';
     args = ['check', file];
   }
-  const exec = new vscode.ShellExecution(cmd, args, { cwd: root });
+  const exec = new vscode.ShellExecution(cmd, args, { cwd: root, env: compilerEnv(root) });
   const task = new vscode.Task(def, vscode.TaskScope.Workspace, label, 'anlang', exec);
-  if (def.task === 'buildProject' || def.task === 'build') task.group = vscode.TaskGroup.Build;
+  if (def.task === 'buildProject' || def.task === 'build' || def.task === 'buildProjectDebug' || def.task === 'buildDebug') task.group = vscode.TaskGroup.Build;
   return task;
+}
+
+function pickFile(arg) {
+  if (arg && arg.fsPath) return arg.fsPath;
+  if (arg && arg.filePath) return arg.filePath;
+  if (arg && arg.resourceUri && arg.resourceUri.fsPath) return arg.resourceUri.fsPath;
+  return activeAnlFile();
+}
+
+function resolveImportSpec(spec, fromFile) {
+  let cand = path.isAbsolute(spec) ? spec : path.resolve(path.dirname(fromFile), spec);
+  if (fs.existsSync(cand)) return cand;
+  const root = findProjectRoot() || workspaceRoot() || path.dirname(fromFile);
+  for (const d of includeSearchPath(root).split(path.delimiter)) {
+    if (!d) continue;
+    cand = path.resolve(d, spec);
+    if (fs.existsSync(cand)) return cand;
+  }
+  return null;
+}
+
+function findDefinitionInText(text, name) {
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('\\((?:fn|coro)\\s+' + esc + '\\b|\\(type\\s+(?:enum|struct|opaque\\s+)?' + esc + '\\b');
+  const m = re.exec(text);
+  if (!m) return null;
+  const before = text.slice(0, m.index);
+  const line = before.split(/\r?\n/).length - 1;
+  const lineStart = text.lastIndexOf('\n', m.index - 1) + 1;
+  const rel = m[0].lastIndexOf(name);
+  const col = m.index - lineStart + Math.max(0, rel);
+  return { line, col };
+}
+
+function provideDefinition(document, position) {
+  const lineText = document.lineAt(position.line).text;
+  const imp = lineText.match(/\(import\s+"([^"]+)"/);
+  if (imp) {
+    const q = lineText.indexOf('"');
+    const q2 = lineText.indexOf('"', q + 1);
+    if (q >= 0 && q2 >= 0 && position.character >= q + 1 && position.character <= q2) {
+      const resolved = resolveImportSpec(imp[1], document.uri.fsPath);
+      if (resolved) return new vscode.Location(vscode.Uri.file(resolved), new vscode.Position(0, 0));
+    }
+  }
+  const wr = document.getWordRangeAtPosition(position, /[A-Za-z_][A-Za-z0-9_.-]*/);
+  if (!wr) return null;
+  const word = document.getText(wr);
+  const names = [word];
+  const last = word.split('.').pop();
+  if (last && last !== word) names.push(last);
+  const files = [document.uri.fsPath];
+  try { for (const f of collectProjectInfo().files) if (!files.includes(f)) files.push(f); } catch (_) {}
+  for (const name of names) {
+    for (const f of files) {
+      let text = '';
+      try { text = fs.readFileSync(f, 'utf8'); } catch (_) { continue; }
+      const loc = findDefinitionInText(text, name);
+      if (loc) return new vscode.Location(vscode.Uri.file(f), new vscode.Position(loc.line, loc.col));
+    }
+  }
+  return null;
+}
+
+function provideDocumentSymbols(document) {
+  const out = [];
+  for (let i = 0; i < document.lineCount; i++) {
+    const text = document.lineAt(i).text;
+    const fnm = text.match(/\(fn\s+([A-Za-z_][A-Za-z0-9_.-]*)/);
+    if (fnm) {
+      const col = text.indexOf(fnm[1], text.indexOf('fn') + 2);
+      const range = new vscode.Range(i, 0, i, text.length);
+      const sel = new vscode.Range(i, Math.max(0, col), i, Math.max(0, col) + fnm[1].length);
+      out.push(new vscode.DocumentSymbol(fnm[1], 'fn', vscode.SymbolKind.Function, range, sel));
+      continue;
+    }
+    const cm = text.match(/\(coro\s+([A-Za-z_][A-Za-z0-9_.-]*)/);
+    if (cm) {
+      const col = text.indexOf(cm[1], text.indexOf('coro') + 4);
+      const range = new vscode.Range(i, 0, i, text.length);
+      const sel = new vscode.Range(i, Math.max(0, col), i, Math.max(0, col) + cm[1].length);
+      out.push(new vscode.DocumentSymbol(cm[1], 'coroutine', vscode.SymbolKind.Function, range, sel));
+      continue;
+    }
+    const tm = text.match(/\(type\s+(?:enum\s+|struct\s+|opaque\s+)?([A-Za-z_][A-Za-z0-9_.-]*)/);
+    if (tm) {
+      const kind = /\(type\s+enum/.test(text) ? vscode.SymbolKind.Enum : /\(type\s+struct/.test(text) ? vscode.SymbolKind.Struct : vscode.SymbolKind.Class;
+      const col = text.indexOf(tm[1]);
+      const range = new vscode.Range(i, 0, i, text.length);
+      const sel = new vscode.Range(i, Math.max(0, col), i, Math.max(0, col) + tm[1].length);
+      out.push(new vscode.DocumentSymbol(tm[1], 'type', kind, range, sel));
+    }
+  }
+  return out;
+}
+
+function buildProjectFlow(debug) {
+  const info = collectProjectInfo();
+  let root = info.root;
+  let entry = info.entry;
+  const hasManifest = fs.existsSync(path.join(root, 'anlang.toml'));
+  if (!fs.existsSync(entry) && !hasManifest) {
+    const active = activeAnlFile();
+    if (active && fs.existsSync(active) && hasMainFunction(active) && active.startsWith(root + path.sep)) entry = active;
+  }
+  if (!fs.existsSync(entry)) {
+    vscode.window.showErrorMessage(L(
+      `AnLang: project entry not found: ${path.relative(root, entry)} (root: ${root}). Open an AnLang project folder containing anlang.toml + src/main.anl.`,
+      `AnLang: 找不到项目入口 ${path.relative(root, entry)}（根目录: ${root}）。请打开包含 anlang.toml + src/main.anl 的 AnLang 项目文件夹。`));
+    return null;
+  }
+  let out = path.isAbsolute(info.cfg.out) ? info.cfg.out : path.join(root, info.cfg.out);
+  if (debug) out = path.join(root, 'build', 'debug', path.basename(out));
+  const depLines = info.deps.map(d => '  - ' + path.relative(root, d)).join('\\n') || '  (no imports)';
+  showOutput('AnLang project', `Project: ${info.cfg.name}\\nRoot: ${root}\\nEntry: ${path.relative(root, entry)}\\nSource files: ${info.files.length}\\nDependencies (${info.deps.length}):\\n${depLines}${info.missing.length ? '\\nMissing imports: ' + info.missing.length : ''}\\nMode: ${debug ? 'debug (-O0 -g)' : 'release (-O2)'}`);
+  const result = buildFile(entry, diagnostics, out, debug);
+  if (result && projectTree) projectTree.refresh();
+  return result;
 }
 
 function newProjectCommand() {
@@ -693,7 +879,11 @@ function newProjectCommand() {
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection('anlang');
   context.subscriptions.push(diagnostics);
-  commentDecoration = vscode.window.createTextEditorDecorationType({ color: '#6A9955', fontStyle: 'italic' });
+  const cfg0 = vscode.workspace.getConfiguration('anlang');
+  commentDecoration = vscode.window.createTextEditorDecorationType({
+    color: cfg0.get('comments.color', '#6A9955'),
+    fontStyle: cfg0.get('comments.italic', true) ? 'italic' : ''
+  });
   context.subscriptions.push(commentDecoration);
   context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor(updateCommentDecorations));
   context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(editors => editors.forEach(updateCommentDecorations)));
@@ -740,43 +930,52 @@ function activate(context) {
       vscode.window.showWarningMessage(`AnLang check: ${list.length} diagnostic(s) — see Problems panel/output`);
     }
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('anlang.build', async () => {
-    const file = activeAnlFile();
-    if (!file) { vscode.window.showErrorMessage('AnLang: open an .anl file first'); return; }
-    const root = workspaceRoot() || path.dirname(file);
-    buildFile(file, diagnostics, path.join(root, 'build', path.basename(file, path.extname(file))));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.build', async (uri) => {
+    const file = pickFile(uri);
+    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
+    buildFile(file, diagnostics, null, false);
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('anlang.run', () => {
-    const file = activeAnlFile();
-    if (!file) { vscode.window.showErrorMessage('AnLang: open an .anl file first'); return; }
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.buildDebug', async (uri) => {
+    const file = pickFile(uri);
+    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
+    buildFile(file, diagnostics, null, true);
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.run', (uri) => {
+    const file = pickFile(uri);
+    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
     runInterpreter(file);
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('anlang.nativeRun', () => {
-    const file = activeAnlFile();
-    if (!file) { vscode.window.showErrorMessage('AnLang: open an .anl file first'); return; }
-    terminalRun(['native-run', file]);
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.nativeRun', (uri) => {
+    const file = pickFile(uri);
+    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
+    const out = buildFile(file, diagnostics, null, false);
+    if (out) runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
   }));
-  context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProject', () => {
-    const info = collectProjectInfo();
-    let root = info.root;
-    let entry = info.entry;
-    const hasManifest = fs.existsSync(path.join(root, 'anlang.toml'));
-    if (!fs.existsSync(entry) && !hasManifest) {
-      const active = activeAnlFile();
-      if (active && fs.existsSync(active) && hasMainFunction(active) && active.startsWith(root + path.sep)) {
-        entry = active;
-      }
-    }
-    if (!fs.existsSync(entry)) {
-      vscode.window.showErrorMessage(`AnLang: project entry not found: ${path.relative(root, entry)} (root: ${root}). Open an AnLang project folder containing anlang.toml + src/main.anl.`);
-      return;
-    }
-    const out = path.isAbsolute(info.cfg.out) ? info.cfg.out : path.join(root, info.cfg.out);
-    const depLines = info.deps.map(d => '  - ' + path.relative(root, d)).join('\n') || '  (no imports)';
-    showOutput('AnLang project', `Project: ${info.cfg.name}\nRoot: ${root}\nEntry: ${path.relative(root, entry)}\nSource files: ${info.files.length}\nDependencies (${info.deps.length}):\n${depLines}${info.missing.length ? '\nMissing imports: ' + info.missing.length : ''}`);
-    const result = buildFile(entry, diagnostics, out);
-    if (result) projectTree && projectTree.refresh();
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.debugRun', (uri) => debugRun(uri)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProject', () => buildProjectFlow(false)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProjectDebug', () => buildProjectFlow(true)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.revealInOS', (arg) => {
+    const file = pickFile(arg);
+    if (file && fs.existsSync(file)) vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(file));
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.copyPath', async (arg) => {
+    const file = pickFile(arg);
+    if (!file) return;
+    await vscode.env.clipboard.writeText(file);
+    vscode.window.showInformationMessage(L(`Copied path: ${file}`, `已复制路径: ${file}`));
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.copyRelativePath', async (arg) => {
+    const file = pickFile(arg);
+    if (!file) return;
+    const root = findProjectRoot() || workspaceRoot() || path.dirname(file);
+    const rel = path.relative(root, file);
+    await vscode.env.clipboard.writeText(rel);
+    vscode.window.showInformationMessage(L(`Copied relative path: ${rel}`, `已复制相对路径: ${rel}`));
+  }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.openSettings', () =>
+    vscode.commands.executeCommand('workbench.action.openSettings', 'anlang')));
+  context.subscriptions.push(vscode.languages.registerDefinitionProvider(selector, { provideDefinition }));
+  context.subscriptions.push(vscode.languages.registerDocumentSymbolProvider(selector, { provideDocumentSymbols }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.showDependencies', () => {
     const info = collectProjectInfo();
     const lines = [`Project: ${info.cfg.name}`, `Root: ${info.root}`, `Entry: ${path.relative(info.root, info.entry)}`, `Source files (${info.files.length}):`];
@@ -802,12 +1001,35 @@ function activate(context) {
   context.subscriptions.push(watcher);
   context.subscriptions.push(watcher.onDidCreate(() => projectTree && projectTree.refresh()));
   context.subscriptions.push(watcher.onDidDelete(() => projectTree && projectTree.refresh()));
-  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('anlang')) projectTree && projectTree.refresh(); }));
+  context.subscriptions.push(vscode.workspace.onDidChangeConfiguration(e => {
+    if (e.affectsConfiguration('anlang')) {
+      if (e.affectsConfiguration('anlang.comments')) {
+        try { commentDecoration.dispose(); } catch (_) {}
+        const c = vscode.workspace.getConfiguration('anlang');
+        commentDecoration = vscode.window.createTextEditorDecorationType({ color: c.get('comments.color', '#6A9955'), fontStyle: c.get('comments.italic', true) ? 'italic' : '' });
+        for (const ed of vscode.window.visibleTextEditors) updateCommentDecorations(ed);
+      }
+      if (projectTree) projectTree.refresh();
+      refreshOpenDiagnostics(diagnostics);
+    }
+  }));
+  const statusBuild = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
+  statusBuild.text = '$(tools) AnLang Build';
+  statusBuild.tooltip = 'AnLang: Build Project';
+  statusBuild.command = 'anlang.buildProject';
+  statusBuild.show();
+  context.subscriptions.push(statusBuild);
+  const statusRun = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 89);
+  statusRun.text = '$(play) AnLang Run';
+  statusRun.tooltip = 'AnLang: Run Current File (Interpreter)';
+  statusRun.command = 'anlang.run';
+  statusRun.show();
+  context.subscriptions.push(statusRun);
   projectTree.refresh();
   context.subscriptions.push(vscode.commands.registerCommand('anlang.newProject', newProjectCommand()));
   context.subscriptions.push(vscode.tasks.registerTaskProvider('anlang', {
     provideTasks() {
-      return ['buildProject', 'build', 'run', 'native-run', 'check'].map(t => createTask({ type: 'anlang', task: t }));
+      return ['buildProject', 'buildProjectDebug', 'build', 'buildDebug', 'run', 'native-run', 'debug-run', 'deps', 'check'].map(t => createTask({ type: 'anlang', task: t }));
     },
     resolveTask(task) {
       const def = task.definition;

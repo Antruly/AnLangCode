@@ -1,37 +1,62 @@
 {
   "name": "anlang",
-  "displayName": "AnLang",
-  "description": "AnLang (.anl/.anlir) language support: syntax highlighting, snippets and one-click formatting via anlangc.",
+  "displayName": "%displayName%",
+  "description": "%description%",
   "version": "0.1.0",
   "publisher": "Antruly",
   "icon": "media/icon.png",
   "license": "MIT",
-  "engines": { "vscode": "^1.75.0" },
-  "categories": ["Programming Languages", "Formatters"],
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
   "activationEvents": [
-    "onLanguage:anlang",
-    "onLanguage:anlir",
-    "onCommand:anlang.format",
-    "onCommand:anlang.check",
     "onCommand:anlang.build",
-    "onCommand:anlang.run",
-    "onCommand:anlang.nativeRun",
+    "onCommand:anlang.buildDebug",
     "onCommand:anlang.buildProject",
-    "onCommand:anlang.newProject"
+    "onCommand:anlang.buildProjectDebug",
+    "onCommand:anlang.check",
+    "onCommand:anlang.copyPath",
+    "onCommand:anlang.copyRelativePath",
+    "onCommand:anlang.debugRun",
+    "onCommand:anlang.format",
+    "onCommand:anlang.nativeRun",
+    "onCommand:anlang.newProject",
+    "onCommand:anlang.openSettings",
+    "onCommand:anlang.refreshProject",
+    "onCommand:anlang.revealInOS",
+    "onCommand:anlang.run",
+    "onCommand:anlang.showDependencies",
+    "onLanguage:anlang",
+    "onLanguage:anlir"
   ],
   "main": "./extension.js",
   "contributes": {
     "languages": [
       {
         "id": "anlang",
-        "aliases": ["AnLang", "anlang"],
-        "extensions": [".anl", ".anh"],
+        "aliases": [
+          "AnLang",
+          "anlang"
+        ],
+        "extensions": [
+          ".anl",
+          ".anh"
+        ],
         "configuration": "./language-configuration.json"
       },
       {
         "id": "anlir",
-        "aliases": ["AnLang IR", "anlir"],
-        "extensions": [".anlir"],
+        "aliases": [
+          "AnLang IR",
+          "anlir"
+        ],
+        "extensions": [
+          ".anlir"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -63,64 +88,212 @@
     "commands": [
       {
         "command": "anlang.format",
-        "title": "AnLang: Format Document"
+        "title": "%cmd.format%",
+        "icon": "$(code)"
       },
       {
         "command": "anlang.check",
-        "title": "AnLang: Check Document"
+        "title": "%cmd.check%",
+        "icon": "$(check)"
       },
       {
         "command": "anlang.build",
-        "title": "AnLang: Build Current File"
+        "title": "%cmd.build%",
+        "icon": "$(tools)"
       },
       {
         "command": "anlang.run",
-        "title": "AnLang: Run Current File (Interpreter)"
+        "title": "%cmd.run%",
+        "icon": "$(play)"
       },
       {
         "command": "anlang.nativeRun",
-        "title": "AnLang: Build and Run (Native)"
+        "title": "%cmd.nativeRun%",
+        "icon": "$(run-all)"
       },
       {
         "command": "anlang.buildProject",
-        "title": "AnLang: Build Project"
+        "title": "%cmd.buildProject%",
+        "icon": "$(tools)"
       },
       {
         "command": "anlang.newProject",
-        "title": "AnLang: New Project"
+        "title": "%cmd.newProject%",
+        "icon": "$(new-folder)"
       },
       {
         "command": "anlang.showDependencies",
-        "title": "AnLang: Show Project Dependencies"
+        "title": "%cmd.showDependencies%",
+        "icon": "$(references)"
       },
       {
         "command": "anlang.refreshProject",
-        "title": "AnLang: Refresh Project"
+        "title": "%cmd.refreshProject%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "anlang.buildDebug",
+        "title": "%cmd.buildDebug%",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "anlang.debugRun",
+        "title": "%cmd.debugRun%",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "anlang.buildProjectDebug",
+        "title": "%cmd.buildProjectDebug%",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "anlang.revealInOS",
+        "title": "%cmd.revealInOS%",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "anlang.copyPath",
+        "title": "%cmd.copyPath%",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "anlang.copyRelativePath",
+        "title": "%cmd.copyRelativePath%",
+        "icon": "$(copy)"
+      },
+      {
+        "command": "anlang.openSettings",
+        "title": "%cmd.openSettings%",
+        "icon": "$(gear)"
       }
     ],
     "viewsContainers": {
       "activitybar": [
-        {"id": "anlang", "title": "AnLang", "icon": "media/anlang-activity.svg"}
+        {
+          "id": "anlang",
+          "title": "AnLang",
+          "icon": "media/anlang-activity.svg"
+        }
       ]
     },
     "views": {
       "anlang": [
-        {"id": "anlang.project", "name": "Project", "type": "tree"}
+        {
+          "id": "anlang.project",
+          "name": "Project",
+          "type": "tree"
+        }
       ]
     },
     "menus": {
+      "editor/title": [
+        {
+          "command": "anlang.build",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anlang.buildDebug",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anlang.run",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@3"
+        },
+        {
+          "command": "anlang.debugRun",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@4"
+        },
+        {
+          "command": "anlang.format",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@5"
+        },
+        {
+          "command": "anlang.openSettings",
+          "when": "resourceLangId == anlang || resourceLangId == anlir",
+          "group": "navigation@6"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "anlang.revealInOS",
+          "when": "resourceScheme == file",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anlang.copyPath",
+          "when": "resourceScheme == file",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anlang.copyRelativePath",
+          "when": "resourceScheme == file",
+          "group": "navigation@3"
+        },
+        {
+          "command": "anlang.build",
+          "when": "resourceExtname == .anl",
+          "group": "anlang@1"
+        },
+        {
+          "command": "anlang.run",
+          "when": "resourceExtname == .anl",
+          "group": "anlang@2"
+        },
+        {
+          "command": "anlang.debugRun",
+          "when": "resourceExtname == .anl",
+          "group": "anlang@3"
+        }
+      ],
       "view/title": [
-        {"command": "anlang.refreshProject", "when": "view == anlang.project", "group": "navigation"},
-        {"command": "anlang.buildProject", "when": "view == anlang.project", "group": "navigation"}
+        {
+          "command": "anlang.refreshProject",
+          "when": "view == anlang.project",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anlang.buildProject",
+          "when": "view == anlang.project",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anlang.openSettings",
+          "when": "view == anlang.project",
+          "group": "navigation@3"
+        }
       ]
     },
     "taskDefinitions": [
       {
         "type": "anlang",
-        "required": ["task"],
+        "required": [
+          "task"
+        ],
         "properties": {
-          "task": {"type": "string", "enum": ["buildProject", "build", "run", "native-run", "check", "deps"], "description": "AnLang task type"},
-          "file": {"type": "string", "description": "Optional .anl file path"}
+          "task": {
+            "type": "string",
+            "enum": [
+              "buildProject",
+              "buildProjectDebug",
+              "build",
+              "buildDebug",
+              "run",
+              "native-run",
+              "debug-run",
+              "check",
+              "deps"
+            ],
+            "description": "AnLang task type"
+          },
+          "file": {
+            "type": "string",
+            "description": "Optional .anl file path"
+          }
         }
       }
     ],
@@ -146,6 +319,63 @@
           "type": "string",
           "default": "",
           "description": "Optional output override for project builds (default build/<project-name>)"
+        },
+        "anlang.includeDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lib",
+            "include"
+          ],
+          "description": "Additional directories searched for relative (import \"...\") paths (passed via ANLANG_INCLUDE_PATH)."
+        },
+        "anlang.libraryDirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "lib"
+          ],
+          "description": "Library directories searched for imports (also passed via ANLANG_INCLUDE_PATH)."
+        },
+        "anlang.optimization": {
+          "type": "string",
+          "enum": [
+            "release",
+            "debug"
+          ],
+          "default": "release",
+          "description": "Default build optimization: release (-O2) or debug (-O0 -g)."
+        },
+        "anlang.uiLanguage": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "en",
+            "zh-CN"
+          ],
+          "default": "auto",
+          "description": "Extension UI language: auto follows VS Code, or en / zh-CN."
+        },
+        "anlang.comments.color": {
+          "type": "string",
+          "default": "#6A9955",
+          "description": "Color used by the forced comment decoration (dark green like C++ by default)."
+        },
+        "anlang.comments.italic": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use italic font style for comment decorations."
+        },
+        "anlang.diagnostics.delayMs": {
+          "type": "number",
+          "default": 300,
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "Debounce delay in milliseconds before checking the document."
         }
       }
     }

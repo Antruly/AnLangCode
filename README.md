@@ -119,7 +119,8 @@ The language support extension lives in `editors/vscode/`:
 - comment/bracket configuration, snippets for modules/functions/coroutines
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
 - diagnostics on open/change/save and after compiler build/task failures, shown as Problems panel/red squiggles with exact line/column, error code, message and human-readable `reason`, plus `AnLang: Check Document`
-- compiler integration: `AnLang: New Project`, `Build Project`, `Build Current File`, `Run Current File`, `Build and Run (Native)`, plus VS Code task provider (`type: anlang`) and default build task support
+- compiler integration: `AnLang: New Project`, `Build Project` (Release `-O2` / Debug `-O0 -g`), `Build Current File`, `Run Current File`, `Build and Run (Native)`, `Build and Debug (No Optimization)` (gdb when available), task provider (`type: anlang`), status bar Build/Run buttons
+- editor/explorer integration: editor title Build/Run/Debug/Format/Settings buttons, Open File Location (`revealFileInOS`), Copy Path / Copy Relative Path, Go to Definition (`F12`) for imports/functions/types, Outline symbols, include/library dir settings (`ANLANG_INCLUDE_PATH`), UI language switch (`en`/`zh-CN`), settings gear button
 - AnLang Dark theme + forced dark-green italic comment decorations (`#6A9955`, works even without switching theme)
 - AnLang Project activity-bar tree: reads `anlang.toml`, scans project files/source/interface/IR/object/library/package/executable formats with distinct icons/colors/descriptions, resolves `(import ...)` transitive dependencies and missing imports, and offers one-click Build Project
 
