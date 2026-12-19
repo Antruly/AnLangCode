@@ -28,6 +28,8 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_backend_test` | 运行原生后端 own/shared/region/reborrow/check.cond 回归（`make backend-test`） |
 | `anlang_io_test` | 运行文件/stdin/args/env 双后端 smoke test（`make io-test`） |
 | `anlang_sync_test` | 校验 Skill/MCP/文档/标准库/Makefile 同步（`make sync-test`） |
+| `anlang_provider_test` | 跨 provider 一致性安全门禁（`make provider-test`） |
+| `anlang_security_test` | 安全/属性/fuzz 测试入口（`make safety-test`） |
 
 ### 资源
 
@@ -36,6 +38,8 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 - `anlang://docs/llvm`
 - `anlang://docs/benchmarks`
 - `anlang://docs/ffi`
+- `anlang://docs/backends`
+- `anlang://docs/memory`
 
 ## Claude Skills
 

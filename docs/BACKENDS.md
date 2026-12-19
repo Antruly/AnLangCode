@@ -1,0 +1,68 @@
+# AnLang Backend Provider Selection
+
+AnLang's upper-level standard-library ABI stays fixed; implementations under it are replaceable.
+
+## Configuration
+
+Priority: environment variable > `.anlode/backends.conf` > built-in default.
+`ANLANG_BACKENDS_FILE=/path/to/backends.conf` selects an explicit config file.
+
+| Provider | Env var | Default | Available now | Future/replacement |
+|---|---|---|---|---|
+| json | `ANLANG_JSON_BACKEND` | `yyjson` | `yyjson`, `native` (pure AnLang validate) | custom DOM/parser providers |
+| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset) | community providers |
+| regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
+| zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
+| tls | `ANLANG_TLS_BACKEND` | `openssl` | reserved | `openssl` / `mbedtls` (next) |
+| map | `ANLANG_MAP_BACKEND` | `native` | `native` (`std.map`, open-addressing hash table) | third-party |
+| set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
+| vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
+| net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll) | future async/community |
+| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop | kqueue / IOCP / io_uring providers |
+| coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
+
+The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application
+and library code can inspect the active provider. `std.json.valid` already dispatches between
+the pure AnLang validator (`native`) and yyjson (`yyjson`).
+
+## Safe-provider contract
+
+1. User-facing API remains anlang-native (`std.json`, `std.regex`, `std.zlib`, `std.crypto`, `std.map`, ...).
+2. Never expose raw C pointers; use opaque i64 handles or strings/values.
+3. Failures return explicit fallback/result values; no unchecked exceptions/aborts across FFI.
+4. Bounded sizes on input/output (e.g. zlib `max_out`, crypto random cap).
+5. Explicit free functions for handles; runtime validates magic before release.
+6. Every provider must pass the dual-backend interpreter/native smoke tests plus sanitizer/C17/mcp/sync suites.
+
+## Containers
+
+`std.map` / `std.set` / `std.vec` are the container abstraction layer. The provider keys `map`,
+`set`, and `vec` are reserved so a future implementation can replace the current anlang-native
+the current open-addressing hash-table containers with a third-party implementation without changing
+the upper API, error semantics, or tests.
+
+## Architecture: AnLang is the abstraction layer
+
+AnLang standard-library modules are thin, safe abstraction layers: they define
+the public types, effect annotations, result/fallback semantics, bounds checks,
+memory/lifetime rules, and backend-selection contract. They do not hard-code a
+single implementation.
+
+Concrete engines sit below that abstraction as replaceable provider adapters:
+
+- JSON: `yyjson` or pure AnLang `validate` (`native`)
+- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset
+- regex: POSIX ERE (`posix`)
+- compression: system `zlib`
+- network: POSIX sockets (`posix`)
+- async readiness: platform-native loop (`epoll` on Linux; future `kqueue`, IOCP, `io_uring`)
+- containers: `map`/`set`/`vec` native AnLang implementations, replaceable later
+
+Upper AnLang code only sees the abstraction layer; providers can be swapped via
+`ANLANG_<PROVIDER>_BACKEND` or `.anlode/backends.conf`, and each provider must
+uphold the safety contract (opaque handles, explicit fallback/result, bounded
+sizes, sanitizer/dual-backend tests).
+
+## Conformance gate
+
+Run `make provider-test` to execute all provider smoke tests plus malformed-config/unknown-provider fallback checks. CI runs this gate with sanitizer/C17/mcp/sync suites.

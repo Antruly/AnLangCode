@@ -125,3 +125,7 @@ JSON_LIBS_DIR=... python3 tests/bench/bench_json.py
 | jsoncpp | 55.229 | C++，构造 DOM |
 
 注意：anlang/C/Rust/Go 是验证器，而 yyjson/jsoncpp/nlohmann/Python 构造完整 DOM，二者工作量不同，仅作量级对比。
+
+## Latest full-suite cross-language results
+
+See README.md tables (AnLangCode): compile/run/CPU/RSS/binary across AnLang, C, C++, Rust, Go, Python, C#, Java, and JSON validation benchmark.

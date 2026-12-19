@@ -1,0 +1,27 @@
+{
+  "AnLang module": {
+    "prefix": "anlmod",
+    "body": ["(anl 1", "  (module ${1:example.name})", "", "  ${0})"],
+    "description": "New AnLang module header"
+  },
+  "AnLang main": {
+    "prefix": "anlmain",
+    "body": ["(fn main", "  (params)", "  (ret u32)", "  (effects io)", "  ${0}(return (const u32 0)))"],
+    "description": "AnLang main function"
+  },
+  "AnLang function": {
+    "prefix": "anlfn",
+    "body": ["(fn ${1:name}", "  (params (${2:x} ${3:u32}))", "  (ret ${4:u32})", "  (effects ${5:})", "  ${0}(return ${6:(const u32 0))})"],
+    "description": "AnLang function definition"
+  },
+  "AnLang coro generator": {
+    "prefix": "anlcoro",
+    "body": ["(coro ${1:gen}", "  (params (${2:n} i64))", "  (ret i64)", "  (yield i64)", "  (effects alloc)", "  ${0}(return (const i64 0)))"],
+    "description": "Stackless coroutine generator"
+  },
+  "AnLang imports": {
+    "prefix": "anlimport",
+    "body": ["(import \"lib/std/io.anl\" (only println_u32 println_bool))"],
+    "description": "Import std.io helpers"
+  }
+}

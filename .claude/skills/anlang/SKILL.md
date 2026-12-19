@@ -18,7 +18,7 @@ AnLang is an AI-first systems language. The canonical surface is `.anl` S-expres
 8. Hot paths: use stdlib builtins (`std.array.sum_u32`, `slice.fill_u32`, `str.join`, `str.replace`, `str.repeat`, `str.trim`) rather than manual per-element `with-index` loops or repeated `str.concat`.
 9. For loops over mutable slices prefer `std.array` functions; use native builtins where available. Avoid string concatenation in tight loops (each concat allocates); use join/replace helpers.
 10. Print with `(print x)` / `(println x)` (strings, bool, int, float) or `std.io`; use `(eprint ...)` for stderr.
-11. Standard library discovery: `std.io`, `std.math`, `std.bit`, `std.string`, `std.array`, `std.fmt`, `std.fs`, `std.args`, `std.env`, `std.testing`. Use `std.fs` for file I/O, `std.args`/`std.env` for CLI/env, `std.fmt` for precision/width formatting.
+11. Standard library discovery: `std.io`, `std.fmt`, `std.string`, `std.strbuf`, `std.array`, `std.vec`, `std.map`, `std.set`, `std.math`, `std.bit`, `std.testing`, `std.fs`, `std.path`, `std.args`, `std.env`, `std.errno`, `std.time`, `std.random`, `std.process`, `std.codec`, `std.hash`, `std.json`, `std.utf8`, `std.regex`, `std.zlib` (zlib+gzip), `std.crypto`, `std.tls`, `std.net`, `std.async`, `std.coro`, `std.backend`. Use `std.fs` for file I/O (list_dir/realpath/kind/mode/chmod/symlink/walk), `std.args`/`std.env` for CLI/env, `std.fmt` for formatting, `std.crypto`/`std.tls` for safe crypto, `std.net`/`std.async`/`std.coro` for network/async/coroutines, and `std.backend` to inspect provider selection. Use `std.http` only after the deferred HTTP design phase (Issue #105).
 
 ## Canonical workflow
 
@@ -39,9 +39,9 @@ Inspect relevant docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEN
 ## AI tooling
 
 The project `.mcp.json` exposes `mcp/anlang_mcp.py` with tools:
-`anlang_check`, `anlang_run`, `anlang_native_run`, `anlang_build`, `anlang_emit_llvm`, `anlang_fmt`, `anlang_summary`, `anlang_uvi`, `anlang_deps`, `anlang_stdlib`, `anlang_tests`, `anlang_bench`, `anlang_consistency`, `anlang_backend_test`, `anlang_io_test`, `anlang_sync_test`.
+`anlang_check`, `anlang_run`, `anlang_native_run`, `anlang_build`, `anlang_emit_llvm`, `anlang_fmt`, `anlang_summary`, `anlang_uvi`, `anlang_deps`, `anlang_stdlib`, `anlang_tests`, `anlang_bench`, `anlang_consistency`, `anlang_backend_test`, `anlang_io_test`, `anlang_sync_test`, `anlang_provider_test`, `anlang_security_test`.
 Use `anlang_stdlib` to discover standard library APIs before writing code instead of rereading all stdlib sources.
-Resources: `AnLang://docs/anl`, `AnLang://docs/stdlib`, `AnLang://docs/llvm`, `AnLang://docs/benchmarks`, `AnLang://docs/ffi`.
+Resources: `anlang://docs/anl`, `anlang://docs/stdlib`, `anlang://docs/llvm`, `anlang://docs/benchmarks`, `anlang://docs/ffi`, `anlang://docs/backends`, `anlang://docs/memory`.
 
 ## Fix loop
 

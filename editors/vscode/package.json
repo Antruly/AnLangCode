@@ -1,0 +1,66 @@
+{
+  "name": "anlang",
+  "displayName": "AnLang",
+  "description": "AnLang (.anl/.anlir) language support: syntax highlighting, snippets and one-click formatting via anlangc.",
+  "version": "0.1.0",
+  "publisher": "Antruly",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Formatters"],
+  "activationEvents": [
+    "onLanguage:anlang",
+    "onLanguage:anlir",
+    "onCommand:anlang.format"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "anlang",
+        "aliases": ["AnLang", "anlang"],
+        "extensions": [".anl", ".anh"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "anlir",
+        "aliases": ["AnLang IR", "anlir"],
+        "extensions": [".anlir"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "anlang",
+        "scopeName": "source.anlang",
+        "path": "./syntaxes/anlang.tmLanguage.json"
+      },
+      {
+        "language": "anlir",
+        "scopeName": "source.anlang.ir",
+        "path": "./syntaxes/anlir.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "anlang",
+        "path": "./snippets/anlang.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "anlang.format",
+        "title": "AnLang: Format Document"
+      }
+    ],
+    "configuration": {
+      "title": "AnLang",
+      "properties": {
+        "anlang.format.command": {
+          "type": "string",
+          "default": "anlangc",
+          "description": "anlangc executable path/name used for formatting (supports build/anlangc auto-discovery)"
+        }
+      }
+    }
+  }
+}

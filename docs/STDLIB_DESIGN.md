@@ -1,0 +1,49 @@
+# AnLang Standard Library Design & Style Guide
+
+## Identity first
+
+The AnLang standard library is written **in AnLang, for AnLang**. External
+open-source projects are references for **algorithmic ideas and performance
+characteristics only** — not for API shape, naming, data layout, error handling,
+comments, or code style.
+
+We do not port or transliterate code. Every module uses anlang-native idioms:
+
+- canonical S-expression APIs with explicit types and effects;
+- `(doc "...")` on public functions;
+- explicit ownership/borrowing and checked allocations;
+- `result`-style errors where the ABI allows (legacy bool/sentinel helpers stay
+  documented and backwards compatible);
+- module namespace `std.<area>`, function names as plain verbs/nouns
+  (`std.json.quote`, `std.string.trim_chars`, `std.vec.push`);
+- no hidden global mutable state unless explicitly modeled and documented.
+
+## How to use external references
+
+1. Study the algorithm, invariants and failure modes.
+2. Re-express the design in AnLang's type/effect/ownership model.
+3. Choose AnLang names and module boundaries independently.
+4. Add native AnLang tests (interpreter/native parity, ASan/LSAN, property
+   checks) and document limits.
+5. Never copy identifiers, comments, tables, or code structure verbatim.
+
+## Performance principles
+
+- Single-pass loops and single-allocation builders (`std.strbuf`) for hot paths.
+- Respect AnLang safety: bounds checks and ownership checks must not be removed
+  just to match another library's API.
+- Prefer reusable native Core builtins/LLVM helpers when a pattern is hot
+  (slice scans, string search/replace, vector growth), with interpreter/native
+  parity tests.
+- Document algorithmic complexity and allocation behavior for every public API.
+
+## Planned stdlib areas (see issues #53–#57)
+
+- `std.json`: anlang-native single-pass tokenizer/parser and writer, with
+  AnLang error codes and result semantics (inspired by yyjson's single-pass and
+  zero-copy ideas, not its API or implementation).
+- `std.time`, `std.process`: explicit-effect system calls.
+- `std.utf8` / Unicode: anlang-owned codepoint helpers.
+- `std.codec`, `std.alloc`, `std.mem`: anlang-native encoding/memory helpers.
+- High-performance `std.map`/`std.set`: open-addressing or chained hash tables
+  designed for AnLang's value semantics and explicit lifetimes.

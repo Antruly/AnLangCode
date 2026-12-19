@@ -1,0 +1,14 @@
+{
+  "name": "AnLang IR",
+  "scopeName": "source.anlang.ir",
+  "fileTypes": ["anlir"],
+  "patterns": [
+    {"include": "source.anlang#comments"},
+    {"include": "source.anlang#strings"},
+    {"include": "source.anlang#numbers"},
+    {"include": "source.anlang#constants"},
+    {"include": "source.anlang#types"},
+    {"include": "source.anlang#keywords"},
+    {"include": "source.anlang#parens"}
+  ]
+}

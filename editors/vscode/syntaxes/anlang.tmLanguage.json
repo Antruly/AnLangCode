@@ -1,0 +1,63 @@
+{
+  "name": "AnLang",
+  "scopeName": "source.anlang",
+  "fileTypes": ["anl", "anh"],
+  "patterns": [
+    {"include": "#comments"},
+    {"include": "#strings"},
+    {"include": "#numbers"},
+    {"include": "#constants"},
+    {"include": "#types"},
+    {"include": "#core-ops"},
+    {"include": "#keywords"},
+    {"include": "#parens"}
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {"name": "comment.line.semicolon.anlang", "match": ";.*$"},
+        {"name": "comment.block.anlang", "begin": "#\\|", "end": "\\|#", "contentName": "comment.block.anlang"}
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {"name": "string.quoted.double.anlang", "begin": "\"", "end": "\"", "patterns": [
+          {"name": "constant.character.escape.anlang", "match": "\\\\(?:[nrt\\\\\"']|u[0-9a-fA-F]{4})"}
+        ]}
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {"name": "constant.numeric.hex.anlang", "match": "\\b0x[0-9a-fA-F]+\\b"},
+        {"name": "constant.numeric.float.anlang", "match": "\\b[0-9]+\\.[0-9]+(?:[eE][+-]?[0-9]+)?\\b"},
+        {"name": "constant.numeric.integer.anlang", "match": "\\b[0-9]+\\b"}
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {"name": "constant.language.boolean.anlang", "match": "\\b(true|false|unit|null)\\b"}
+      ]
+    },
+    "types": {
+      "patterns": [
+        {"name": "support.type.primitive.anlang", "match": "\\b(u8|u16|u32|u64|u128|i8|i16|i32|i64|i128|f32|f64|bool|string|unit|result|void)\\b"}
+      ]
+    },
+    "core-ops": {
+      "patterns": [
+        {"name": "support.function.builtin.anlang", "match": "\\b(?:json|crypto|tls|net|async|coro|zlib|regex|file|stdin|process|args|env|time|bit|math|str|vec|backend|slice|region|own|shared|result|ffi|lib)\.[A-Za-z_][A-Za-z0-9_]*\\b"}
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {"name": "keyword.control.anlang", "match": "\\b(fn|coro|type|enum|struct|variant|field|params|ret|effects|yield|return|if|and|or|not|while|for|loop|match|do|break|continue|let|set|drop|move|copy|const|cast|call|unsafe|import|only|module|pub|private|doc|exports|extern|lib|symbol|refine|with-slice|with-slice-mut|with-borrow|with-borrow-mut|borrow|make\\.[A-Za-z_]+)\\b"}
+      ]
+    },
+    "parens": {
+      "patterns": [
+        {"name": "punctuation.section.parens.begin.anlang", "match": "\\("},
+        {"name": "punctuation.section.parens.end.anlang", "match": "\\)"}
+      ]
+    }
+  }
+}

@@ -39,6 +39,90 @@ anlangc build file.anl -o program
 anlangc emit-llvm file.anl out.ll
 ```
 
+## Full test coverage
+
+All test targets in the repository pass on Linux (compiler, validator, interpreter, native LLVM backend,
+stdlib and provider conformance):
+
+```text
+make test                -> 24 groups passed
+make sanitize            -> passed (ASan/UBSan)
+make CSTD=c17 test       -> passed
+make mcp-test            -> mcp smoke ok
+make sync-test           -> sync ok (18 MCP tools, 7 resources, 31 stdlib modules)
+make provider-test       -> provider conformance ok
+```
+
+Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`, `backend-test`,
+`consistency-test`, `uvi-test`, `fuzz-test`, `visibility-test`, `diag-test`, `vec-test`,
+`strbuf-test`, `set-test`, `map-test`, `hash-test`, `for-test`, `safety-test`, `deps-test`,
+`property-test`, `random-test`, `json-test`, `json-query-test`, `time-test`, `codec-test`,
+`process-test`, `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`,
+`utf8-test`, `regex-test`, `zlib-test`, `crypto-test`, `aead-test`, `tls-test`, `tls-server-test`,
+`net-test`, `net-resolve-test`, `net-udp-test`, `net-udp-server-test`, `async-test`,
+`async-timer-test`, `coro-test`, `coro-yield-test`, `math-f64-test`, `parse-f64-test`,
+`hash-crc-test`, `backends-test`.
+
+## Cross-language benchmark (compile + run)
+
+`make bench` runs the same feature-covering workload (`tests/bench/all.anl`) against C/C++/Rust/Go/Python/C#/Java;
+all implementations produce the expected output.
+
+| Toolchain | LOC | Compile ms | Startup ms | Run ms | Compute ms | CPU% | RSS KB | Bin KB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| AnLang / clang | 86 | 84.6 | 0.40 | 4.52 | 4.12 | 98.4% | 2592 | 16.0 |
+| C / clang | 69 | 51.4 | 0.43 | 3.69 | 3.27 | 98.6% | 1764 | 15.7 |
+| C / gcc | 69 | 52.5 | 0.39 | 3.66 | 3.27 | 98.0% | 1700 | 15.7 |
+| C++ / clang++ | 63 | 181.9 | 0.86 | 6.03 | 5.17 | 97.8% | 3980 | 16.5 |
+| C++ / g++ | 63 | 167.6 | 0.59 | 4.14 | 3.55 | 97.6% | 4380 | 16.5 |
+| Rust / rustc | 50 | 271.3 | 0.56 | 8.46 | 7.91 | 97.7% | 2196 | 9860.7 |
+| Go / go | 75 | 26.7 | 1.04 | 13.17 | 12.13 | 100% | 2880 | 2324.4 |
+| Python / python3 | 49 | 10.6 | 8.33 | 448.6 | 440.3 | 100% | 9848 | 1.1 |
+| C# / mono | 45 | 240.3 | 15.3 | 89.5 | 74.1 | 99.8% | 18056 | 5.5 |
+| Java / javac | 43 | 251.0 | 14.4 | 47.7 | 33.3 | 191% | 48532 | 1.7 |
+
+Key takeaway: AnLang native runtime is within ~26% of C, binary size is close to C/C++ (16KB),
+startup is close to C, while compile time is faster than C++/Rust/C#/Java. Go/Python still compile
+faster; Go/Python/Java/C# have much larger ecosystems and runtimes.
+
+## JSON validation benchmark (34KB × 100)
+
+| Toolchain | Run ms | Work |
+|---|---:|---|
+| yyjson | 2.24 | DOM parse |
+| AnLang | 2.98 | strict validation only |
+| C++ / g++ hand validator | 3.81 | validation |
+| C / gcc hand validator | 4.51 | validation |
+| Rust hand validator | 5.34 | validation |
+| C / clang hand validator | 5.63 | validation |
+| Go encoding/json.Valid | 6.20 | validation |
+| nlohmann/json | 27.67 | DOM parse |
+| Python json.loads | 32.14 | DOM parse |
+| jsoncpp | 49.97 | DOM parse |
+
+Caveat: AnLang/C/Rust/Go rows validate syntax only; yyjson/jsoncpp/nlohmann/Python construct a DOM.
+
+## Gaps vs other languages (honest view)
+
+- **vs C/C++**: comparable runtime/binary; missing mature toolchains, ABI/ecosystem, templates/STL, and multi-platform packaging.
+- **vs Rust**: much faster compile and smaller binaries, but missing full generics/traits/closures/macros, Cargo/crates ecosystem, and mature concurrency.
+- **vs Go**: faster compute and much smaller binary/startup, but Go has much faster compilation, goroutines/GC, huge stdlib and tooling.
+- **vs Python**: ~100x faster compute and no interpreter startup, but nowhere near Python's ecosystem, REPL, dynamic tooling or package registry.
+- **vs Java/C#**: much faster startup/memory/native binary, but ecosystems, IDEs, GC/runtime libraries and concurrency models are mature.
+- **AnLang-specific missing core**: Agent-Native language primitives (typed tools/capabilities, permission policies, memory, collaboration, deterministic replay, model provider abstraction) are still planned in `Antruly/AnLang` Issue #18.
+
+## VS Code extension
+
+The language support extension lives in `editors/vscode/`:
+
+- syntax highlighting for `.anl`/`.anh` and `.anlir`
+- comment/bracket configuration, snippets for modules/functions/coroutines
+- one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
+
+```sh
+code --extensionDevelopmentPath=editors/vscode
+```
+
 ## Repository layout
 
 - `src/` — lexer/sexpr, frontend, import expander, checker, validator, evaluator, LLVM backend

@@ -115,7 +115,7 @@ TOOLS = [
     },
     {
         "name": "anlang_stdlib",
-        "description": "List standard library modules and exported functions as JSON summaries.",
+        "description": "List 31 standard library modules and exported functions as JSON summaries (including provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -152,6 +152,16 @@ TOOLS = [
         "name": "anlang_sync_test",
         "description": "Verify Skills, MCP tools/resources, docs and Makefile test targets are synchronized (make sync-test).",
         "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_provider_test",
+        "description": "Run the cross-provider conformance gate (make provider-test): JSON, regex, zlib/gzip, crypto, net/UDP/DNS, async/timers, coroutines, fs, TLS, math, parse_f64 and malformed-config checks.",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "anlang_security_test",
+        "description": "Run safety, property/fuzz, sanitizer and consistency suites (make safety-test, property-test, fuzz-test, sanitize, consistency-test).",
+        "inputSchema": {"type": "object", "properties": {}}
     }
 ]
 
@@ -160,7 +170,9 @@ RESOURCES = [
     {"uri": "anlang://docs/stdlib", "name": "Standard library", "mimeType": "text/markdown", "description": "anlang standard library API", "path": "docs/STDLIB.md"},
     {"uri": "anlang://docs/llvm", "name": "LLVM backend", "mimeType": "text/markdown", "description": "LLVM backend design and limits", "path": "docs/LLVM_BACKEND.md"},
     {"uri": "anlang://docs/benchmarks", "name": "Benchmarks", "mimeType": "text/markdown", "description": "Benchmark methodology and comparisons", "path": "docs/BENCHMARKS.md"},
-    {"uri": "anlang://docs/ffi", "name": "FFI", "mimeType": "text/markdown", "description": "C FFI and dynamic library support", "path": "docs/C_FFI.md"}
+    {"uri": "anlang://docs/ffi", "name": "FFI", "mimeType": "text/markdown", "description": "C FFI and dynamic library support", "path": "docs/C_FFI.md"},
+    {"uri": "anlang://docs/backends", "name": "Backends/providers", "mimeType": "text/markdown", "description": "Replaceable provider architecture and safety contract", "path": "docs/BACKENDS.md"},
+    {"uri": "anlang://docs/memory", "name": "Memory model", "mimeType": "text/markdown", "description": "Ownership, borrowing, regions and lifetime rules", "path": "docs/MEMORY.md"}
 ]
 
 def run_cmd(args, timeout=120):
@@ -199,7 +211,9 @@ def tool_call(name, args):
                   "anlang_consistency": "consistency-test",
                   "anlang_backend_test": "backend-test",
                   "anlang_io_test": "io-test",
-                  "anlang_sync_test": "sync-test"}[name]
+                  "anlang_sync_test": "sync-test",
+                  "anlang_provider_test": "provider-test",
+                  "anlang_security_test": "safety-test"}[name]
         cmd = ["make", target]
         rc, out, err = run_cmd(cmd, timeout=180)
         return text_result((out + err).strip() or "(no output)", rc != 0)
