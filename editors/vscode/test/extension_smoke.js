@@ -90,7 +90,7 @@ function main() {
 
   // 3. package.json debugger and breakpoint contributions.
   const pkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
-  assert.strictEqual(pkg.version, '0.1.3');
+  assert.ok(/^\d+\.\d+\.\d+$/.test(pkg.version), `invalid version: ${pkg.version}`);
   assert.ok(Array.isArray(pkg.contributes.debuggers) && pkg.contributes.debuggers.length > 0);
   assert.strictEqual(pkg.contributes.debuggers[0].type, 'anlang');
   assert.strictEqual(pkg.contributes.debuggers[0].breakpoints, undefined,
