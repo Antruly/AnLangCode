@@ -70,6 +70,8 @@ jobs:
     name: Build, functional tests and sanitizers
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CC: clang
     steps:
       - name: Check out the repository with the standard-library submodule
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -105,6 +107,8 @@ jobs:
     name: Stdlib, provider, MCP and sync gates
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      CC: clang
     steps:
       - name: Check out the repository with the standard-library submodule
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -173,6 +177,8 @@ jobs:
     name: Benchmark baseline gate
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      CC: clang
     steps:
       - name: Check out the repository with the standard-library submodule
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
