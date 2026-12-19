@@ -3371,6 +3371,14 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     long ok = anl_parse_f64(sv->as.string_value.data, (long)sv->as.string_value.len, &out);
     return val_float(ev, rt_type_basic(ev, ANL_SEM_FLOAT, 64, false), ok ? out : fv->as.floating);
   }
+  if (atom_is(head, "time.utc_part")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid time.utc_part"); return NULL; }
+    anl_eval_value *tv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (tv == NULL || pv == NULL || tv->type->kind != ANL_SEM_INT || pv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "time.utc_part requires i64 and u32"); return NULL; }
+    long r = anl_time_utc_part((long)raw_signed(tv->as.integer, 64), (long)(pv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)r);
+  }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid time.iso8601_utc_or"); return NULL; }
     anl_eval_value *tv = frame_temp(ev, frame, items[1], items[1]);

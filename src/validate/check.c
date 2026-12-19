@@ -3381,6 +3381,16 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_FLOAT, 64, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "time.utc_part")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "time.utc_part takes unix seconds and part id");
+    anl_sem_type *t = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &t) || !lookup_temp(fc, items[2], &p) ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed ||
+        p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "time.utc_part requires i64 and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "time.iso8601_utc_or takes unix seconds and fallback");
     anl_sem_type *t = NULL, *f = NULL;

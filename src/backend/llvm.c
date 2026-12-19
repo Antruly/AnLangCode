@@ -1016,6 +1016,7 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_tls_recv", "declare i64 @anl_tls_recv(ptr, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_close", "declare void @anl_tls_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_time_format_utc", "declare i64 @anl_time_format_utc(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_time_utc_part", "declare i64 @anl_time_utc_part(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_parse_f64", "declare i64 @anl_parse_f64(ptr, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_net_resolve", "declare i64 @anl_net_resolve(ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_async_new", "declare ptr @anl_async_new()") &&
@@ -2640,6 +2641,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = load double, ptr %s", dv, outp);
     em(f, "  %s = select i1 %s, double %s, double %s", r, ok, dv, v2);
     b->need_json = true; *ot="double"; *ov=r; *oct=btype_atom("f64"); return true;
+  }
+  if (atom_eq(head, "time.utc_part")) {
+    if (len != 3) return bfail(b, op, "time.utc_part takes unix seconds and part id");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *p64=new_val(f),*r=new_val(f);
+    em(f, "  %s = zext i32 %s to i64", p64, v2);
+    em(f, "  %s = call i64 @anl_time_utc_part(i64 %s, i64 %s)", r, v1, p64);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "time.iso8601_utc_or")) {
     if (len != 3) return bfail(b, op, "time.iso8601_utc_or takes unix seconds and fallback");

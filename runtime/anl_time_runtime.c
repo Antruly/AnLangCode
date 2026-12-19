@@ -13,3 +13,20 @@ long anl_time_format_utc(long unix_s, char *out, long cap) {
   if (n < 0 || n >= cap) return -1;
   return (long)n;
 }
+
+long anl_time_utc_part(long unix_s, long part) {
+  time_t t = (time_t)unix_s;
+  struct tm tm;
+  if (gmtime_r(&t, &tm) == NULL) return -1;
+  switch (part) {
+    case 0: return (long)tm.tm_year + 1900;
+    case 1: return (long)tm.tm_mon + 1;
+    case 2: return (long)tm.tm_mday;
+    case 3: return (long)tm.tm_hour;
+    case 4: return (long)tm.tm_min;
+    case 5: return (long)tm.tm_sec;
+    case 6: return (long)tm.tm_wday;
+    case 7: return (long)tm.tm_yday + 1;
+    default: return -1;
+  }
+}

@@ -9,8 +9,8 @@ if not ANLANG.exists():
 tmp = Path(tempfile.mkdtemp(prefix="uvtime-"))
 src = tmp / "time.anl"
 src.write_text(f'''(anl 1 (module timetest)
-  (import "{ROOT}/lib/std/time.anl" (only unix_seconds monotonic_ns monotonic_ms sleep_ms iso8601_utc iso8601_utc_or))
-  (import "{ROOT}/lib/std/io.anl" (only println_bool))
+  (import "{ROOT}/lib/std/time.anl" (only unix_seconds monotonic_ns monotonic_ms sleep_ms iso8601_utc iso8601_utc_or utc_year utc_month utc_day utc_hour utc_minute utc_second utc_weekday utc_day_of_year))
+  (import "{ROOT}/lib/std/io.anl" (only println_bool println_i64))
   (import "{ROOT}/lib/std/string.anl" (only println_string))
   (fn main (params) (ret u32) (effects io alloc)
     (let u (call unix_seconds))
@@ -25,9 +25,17 @@ src.write_text(f'''(anl 1 (module timetest)
     (call println_string (call iso8601_utc (const i64 1700000000)))
     (call println_string (call iso8601_utc (const i64 -1)))
     (call println_string (call iso8601_utc_or (const i64 0) "fb"))
+    (call println_i64 (call utc_year (const i64 1700000000)))
+    (call println_i64 (call utc_month (const i64 1700000000)))
+    (call println_i64 (call utc_day (const i64 1700000000)))
+    (call println_i64 (call utc_hour (const i64 1700000000)))
+    (call println_i64 (call utc_minute (const i64 1700000000)))
+    (call println_i64 (call utc_second (const i64 1700000000)))
+    (call println_i64 (call utc_weekday (const i64 1700000000)))
+    (call println_i64 (call utc_day_of_year (const i64 1700000000)))
     (return (const u32 0))))
 ''')
-expected = b"true\ntrue\ntrue\n1970-01-01T00:00:00Z\n2023-11-14T22:13:20Z\n1969-12-31T23:59:59Z\n1970-01-01T00:00:00Z\n"
+expected = b"true\ntrue\ntrue\n1970-01-01T00:00:00Z\n2023-11-14T22:13:20Z\n1969-12-31T23:59:59Z\n1970-01-01T00:00:00Z\n2023\n11\n14\n22\n13\n20\n2\n318\n"
 ri = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 out = ri.stdout
 if out == expected + b"0\n": out = expected
