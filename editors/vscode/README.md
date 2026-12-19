@@ -48,9 +48,10 @@ The AnLang activity-bar view reads `anlang.toml` (or defaults to `src/main.anl`)
 `.anl` files under the workspace (skipping `build/`, `dist/`, `.git`, `node_modules`,
 `third_party/`), parses `(import "...")` declarations, and shows:
 
+- `Project: <name>` with root path tooltip
 - `Build Project (anlangc)` one-click build action
 - project entry file
-- Source Files (`.anl` / `.anh`) separated from Project Files (manifest/config/docs), Build Artifacts (`.anlir`/`.anlo`/`.anla`/shared/static libs/executables) and Other Files — each category has its own folder, icon, color and description
+- Source Files (`.anl` / `.anh`) separated from Project Files (manifest/config/docs incl. `.vscode` config), Build Artifacts (`.anlir`/`.anlo`/`.anla`/shared/static libs/executables) and Other Files — each category has its own folder, icon, color and description; empty groups show an explanatory placeholder
 - resolved transitive dependencies of the entry
 - any missing imports (warning icon with exact file -> import path)
 

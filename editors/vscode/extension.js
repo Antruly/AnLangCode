@@ -230,7 +230,7 @@ function listProjectFiles(root) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return; }
     for (const ent of entries) {
       if (ent.isSymbolicLink()) continue;
-      if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === 'third_party' || ent.name === 'anlang' || ent.name === '.vscode' || ent.name === '.anlang') continue;
+      if (ent.name === '.git' || ent.name === 'node_modules' || ent.name === 'third_party' || ent.name === 'anlang' || ent.name === '.anlang') continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) {
         walk(full, depth + 1);
@@ -341,6 +341,11 @@ class AnlangProjectTreeProvider {
     const info = collectProjectInfo();
     if (!element) {
       const items = [];
+      const proj = new vscode.TreeItem(`Project: ${info.cfg.name}`, vscode.TreeItemCollapsibleState.None);
+      proj.iconPath = new vscode.ThemeIcon('root-folder', new vscode.ThemeColor('charts.blue'));
+      proj.description = info.root;
+      proj.tooltip = `AnLang project root: ${info.root}`;
+      items.push(proj);
       const build = new vscode.TreeItem('Build Project (anlangc)', vscode.TreeItemCollapsibleState.None);
       build.iconPath = new vscode.ThemeIcon('play', new vscode.ThemeColor('charts.green'));
       build.description = info.cfg.out;
@@ -390,9 +395,11 @@ class AnlangProjectTreeProvider {
       return info.files.map(f => this.fileItem(f, info.root, false, 'source'));
     }
     if (element.contextValue === 'anlang-projfiles') {
+      if (!info.projectFiles.length) return [new vscode.TreeItem('No manifest/config/docs files')];
       return info.projectFiles.map(f => this.fileItem(f, info.root, true));
     }
     if (element.contextValue === 'anlang-artifacts') {
+      if (!info.artifacts.length) return [new vscode.TreeItem('No build artifacts yet')];
       return info.artifacts.map(f => this.fileItem(f, info.root, true, 'artifact'));
     }
     if (element.contextValue === 'anlang-otherfiles') {
