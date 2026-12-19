@@ -2869,6 +2869,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (tls.accept %%%zu %%%zu))", t, lv, tv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "str.parse_f64_or")) {
+    if (len != 3) return fail(g->ctx, expr, "str.parse_f64_or takes string and fallback");
+    const anl_sexpr *st=NULL,*ft=NULL; size_t sv=0,fv=0;
+    if (!lower_expr(g,items[1],&st,&sv) || !lower_expr(g,items[2],&ft,&fv) || !atom_is(st,"string") || !atom_is(ft,"f64"))
+      return fail(g->ctx, expr, "str.parse_f64_or requires string and f64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.parse_f64_or %%%zu %%%zu))", t, sv, fv)) return false;
+    *out_type = make_type_atom("f64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) return fail(g->ctx, expr, "time.iso8601_utc_or takes unix seconds and fallback");
     const anl_sexpr *tt=NULL,*ft=NULL; size_t tv=0,fv=0;

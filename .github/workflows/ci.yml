@@ -33,3 +33,5 @@ jobs:
         run: make bench
 
       - run: make math-f64-test
+
+      - run: make parse-f64-test

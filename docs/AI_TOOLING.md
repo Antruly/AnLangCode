@@ -109,3 +109,5 @@ make io-test           # 文件/stdin/args/env 双后端测试
 6. 运行 `make test`、`make sanitize`、`make CSTD=c17 test`、`make mcp-test`。
 
 make math-f64-test     # libm 浮点函数双后端测试
+
+make parse-f64-test    # f64 字符串解析双后端测试

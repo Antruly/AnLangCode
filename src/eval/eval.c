@@ -20,6 +20,7 @@
 #include "../../runtime/anl_fs_runtime.h"
 #include "../../runtime/anl_tls_runtime.h"
 #include "../../runtime/anl_time_runtime.h"
+#include "../../runtime/anl_parse_runtime.h"
 #include <stdlib.h>
 #include <string.h>
 #if defined(__unix__) || defined(__APPLE__)
@@ -3344,6 +3345,15 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (lv == NULL || tv == NULL || lv->type->kind != ANL_SEM_INT || tv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.accept requires i64"); return NULL; }
     void *h = anl_tls_accept((void *)(intptr_t)raw_signed(lv->as.integer, 64), (long)raw_signed(tv->as.integer, 64));
     return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "str.parse_f64_or")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.parse_f64_or"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || fv == NULL || sv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_FLOAT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.parse_f64_or requires string and f64"); return NULL; }
+    double out = fv->as.floating;
+    long ok = anl_parse_f64(sv->as.string_value.data, (long)sv->as.string_value.len, &out);
+    return val_float(ev, rt_type_basic(ev, ANL_SEM_FLOAT, 64, false), ok ? out : fv->as.floating);
   }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid time.iso8601_utc_or"); return NULL; }

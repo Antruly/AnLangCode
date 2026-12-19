@@ -3372,6 +3372,15 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "str.parse_f64_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.parse_f64_or takes string and fallback");
+    anl_sem_type *s = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &s) || !lookup_temp(fc, items[2], &f) ||
+        s->kind != ANL_SEM_STRING || f->kind != ANL_SEM_FLOAT)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.parse_f64_or requires string and f64");
+    *result_type = type_basic(fc->checker, ANL_SEM_FLOAT, 64, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "time.iso8601_utc_or")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "time.iso8601_utc_or takes unix seconds and fallback");
     anl_sem_type *t = NULL, *f = NULL;

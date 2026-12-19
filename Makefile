@@ -49,7 +49,7 @@ JSON_OBJ := $(BUILD_DIR)/jsonobj/yyjson.o $(BUILD_DIR)/jsonobj/anl_json_runtime.
             $(BUILD_DIR)/jsonobj/mt_entropy_poll.o $(BUILD_DIR)/jsonobj/mt_timing.o $(BUILD_DIR)/jsonobj/mt_pkcs5.o \
             $(BUILD_DIR)/jsonobj/anl_net_runtime.o $(BUILD_DIR)/jsonobj/anl_async_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_time_runtime.o
+            $(BUILD_DIR)/jsonobj/anl_time_runtime.o $(BUILD_DIR)/jsonobj/anl_parse_runtime.o
 TARGET := $(BUILD_DIR)/anlangc
 TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
@@ -113,6 +113,10 @@ $(BUILD_DIR)/jsonobj/anl_tls_runtime.o: runtime/anl_tls_runtime.c | $(BUILD_DIR)
 	$(CC) -O2 -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_time_runtime.o: runtime/anl_time_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_parse_runtime.o: runtime/anl_parse_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -c $< -o $@
 
@@ -299,3 +303,6 @@ tls-test: all
 
 tls-server-test: all
 	python3 tests/tls_server_smoke.py
+
+parse-f64-test: all
+	python3 tests/parse_f64_smoke.py
