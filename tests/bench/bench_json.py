@@ -54,10 +54,8 @@ def bench(name, compile_cmd, run_cmd, exe=None):
 bench("anlang", [str(ANLANG), "emit-llvm", str(BENCH / "bench.anl"), str(tmp / "uv.ll")], [str(tmp / "uv")], None) if False else None
 # anlang build
 def compile_uv():
-    d1, p1 = run([str(ANLANG), "emit-llvm", str(BENCH / "bench.anl"), str(tmp / "uv.ll")])
-    if p1.returncode != 0: return d1, p1.stdout + p1.stderr, p1.returncode
-    d2, p2 = run([clang, "-O2", str(tmp / "uv.ll"), "-o", str(tmp / "uv")])
-    return d1 + d2, p1.stdout + p2.stdout + p1.stderr + p2.stderr, p2.returncode
+    d, p = run([str(ANLANG), "build", str(BENCH / "bench.anl"), "-o", str(tmp / "uv")])
+    return d, p.stdout + p.stderr, p.returncode
 ct, cp, crc = compile_uv()
 if crc != 0:
     print("anlang compile failed:", cp.decode("utf-8", "replace")[:300])
