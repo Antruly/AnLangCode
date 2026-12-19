@@ -4,20 +4,70 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+function findInPath(name) {
+  const dirs = (process.env.PATH || '').split(path.delimiter);
+  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
+  for (const dir of dirs) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const p = path.join(dir, name + ext);
+      try { fs.accessSync(p, fs.constants.X_OK); return p; } catch (_) {}
+    }
+  }
+  return null;
+}
+
+function candidateRoots() {
+  const roots = [];
+  const active = activeAnlFile();
+  if (active) {
+    let d = path.dirname(active);
+    for (let i = 0; i < 8; i++) {
+      roots.push(d);
+      const up = path.dirname(d);
+      if (up === d) break;
+      d = up;
+    }
+  }
+  for (const f of (vscode.workspace.workspaceFolders || [])) roots.push(f.uri.fsPath);
+  try {
+    const editor = vscode.window.activeTextEditor;
+    if (editor && editor.document && editor.document.uri && editor.document.uri.scheme === 'file')
+      roots.push(path.dirname(editor.document.uri.fsPath));
+    if (editor && editor.document && editor.document.uri)
+      roots.push(path.dirname(editor.document.uri.fsPath));
+  } catch (_) {}
+  return [...new Set(roots)];
+}
+
 function findAnlangc() {
   const cfg = vscode.workspace.getConfiguration('anlang').get('format.command') || 'anlangc';
-  if (cfg !== 'anlangc') return cfg;
-  const folders = vscode.workspace.workspaceFolders || [];
-  for (const f of folders) {
+  if (cfg !== 'anlangc') {
+    if (cfg.includes('/') || cfg.includes('\\')) {
+      if (fs.existsSync(cfg)) return cfg;
+    } else {
+      const inPath = findInPath(cfg);
+      if (inPath) return inPath;
+    }
+    return cfg;
+  }
+  const envPath = process.env.ANLANGC || process.env.ANLANG_ANLANGC;
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  for (const root of candidateRoots()) {
     const candidates = [
-      path.join(f.uri.fsPath, 'build', 'anlangc'),
-      path.join(f.uri.fsPath, 'AnLangCode', 'build', 'anlangc'),
-      path.join(f.uri.fsPath, '..', 'AnLangCode', 'build', 'anlangc'),
+      path.join(root, 'build', 'anlangc'),
+      path.join(root, 'AnLangCode', 'build', 'anlangc'),
+      path.join(root, '..', 'AnLangCode', 'build', 'anlangc'),
+      path.join(root, '..', '..', 'AnLangCode', 'build', 'anlangc'),
     ];
     for (const c of candidates) {
       if (fs.existsSync(c)) return c;
     }
   }
+  const home = process.env.HOME ? path.join(process.env.HOME, 'AnLangCode', 'build', 'anlangc') : null;
+  if (home && fs.existsSync(home)) return home;
+  const inPath = findInPath('anlangc');
+  if (inPath) return inPath;
   return cfg;
 }
 
@@ -417,7 +467,12 @@ function runCompiler(args, cwd) {
   const cmd = findAnlangc();
   const r = cp.spawnSync(cmd, args, { cwd: cwd || workspaceRoot() || process.cwd(), encoding: 'utf8' });
   const out = `${r.stdout || ''}${r.stderr || ''}`;
-  if (r.error) return { status: 1, out: `failed to run ${cmd}: ${r.error.message}` };
+  if (r.error) {
+    const hint = r.error.code === 'ENOENT'
+      ? " (anlangc not found: set anlang.format.command to /home/zwy/AnLangCode/build/anlangc or add anlangc to PATH)"
+      : '';
+    return { status: 1, out: `failed to run ${cmd}: ${r.error.message}${hint}` };
+  }
   return { status: r.status === null ? 1 : r.status, out };
 }
 
