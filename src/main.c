@@ -37,7 +37,7 @@ static void print_usage(FILE *stream) {
         "                 print generated Core text for a .anl file\n"
         "  emit-llvm <file> [out.ll]\n"
         "                 emit textual LLVM IR\n"
-        "  build <file> [-o output]\n"
+        "  build <file> [-o output] [--debug|-O0|-O2]\n"
         "                 compile a native executable with clang\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
@@ -540,7 +540,7 @@ static bool runtime_archive_path(char *buf, size_t n) {
   return false;
 }
 
-static int build_native_file(const char *input, const char *output) {
+static int build_native_file_opt(const char *input, const char *output, bool debug) {
   char tmpl[] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
@@ -550,11 +550,12 @@ static int build_native_file(const char *input, const char *output) {
   close(fd);
   int rc = emit_llvm_file(input, tmpl);
   if (rc == 0) {
-    char *argv[14];
+    char *argv[16];
     int ai = 0;
     char lib[1024];
     argv[ai++] = (char *)clang_command();
-    argv[ai++] = "-O2";
+    argv[ai++] = debug ? "-O0" : "-O2";
+    if (debug) argv[ai++] = "-g";
     argv[ai++] = "-x";
     argv[ai++] = "ir";
     argv[ai++] = tmpl;
@@ -573,6 +574,10 @@ static int build_native_file(const char *input, const char *output) {
   }
   unlink(tmpl);
   return rc;
+}
+
+static int build_native_file(const char *input, const char *output) {
+  return build_native_file_opt(input, output, false);
 }
 
 static int native_run_file(const char *input, int extra_count, char **extra) {
@@ -1045,17 +1050,25 @@ int main(int argc, char **argv) {
   if ((argc == 3 || argc == 4) && strcmp(argv[1], "emit-llvm") == 0) {
     return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL);
   }
-  if (argc == 3 && strcmp(argv[1], "build") == 0) {
-    return build_native_file(argv[2], "a.out");
-  }
-  if (argc == 4 && strcmp(argv[1], "build") == 0) {
-    return build_native_file(argv[2], argv[3]);
-  }
-  if (argc == 5 && strcmp(argv[1], "build") == 0) {
-    if (strcmp(argv[2], "-o") == 0)
-      return build_native_file(argv[4], argv[3]);
-    if (strcmp(argv[3], "-o") == 0)
-      return build_native_file(argv[2], argv[4]);
+  if (argc >= 3 && strcmp(argv[1], "build") == 0) {
+    const char *in = NULL, *out = "a.out";
+    bool debug = false;
+    for (int i = 2; i < argc; ++i) {
+      if (strcmp(argv[i], "-o") == 0) {
+        if (i + 1 >= argc) { fprintf(stderr, "anlangc: -o requires output path\n"); return 2; }
+        out = argv[++i];
+      } else if (strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "-O0") == 0 || strcmp(argv[i], "-g") == 0) {
+        debug = true;
+      } else if (strcmp(argv[i], "--release") == 0 || strcmp(argv[i], "-O2") == 0) {
+        debug = false;
+      } else if (!in) {
+        in = argv[i];
+      } else {
+        fprintf(stderr, "anlangc: unexpected build argument: %s\n", argv[i]); return 2;
+      }
+    }
+    if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
+    return build_native_file_opt(in, out, debug);
   }
   if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
                     strcmp(argv[1], "run-native") == 0)) {

@@ -811,6 +811,33 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
       memcpy(ipath, dir, cut);
       memcpy(ipath + cut, str->as.string.data, str->as.string.len);
       ipath[cut + str->as.string.len] = '\0';
+      FILE *probe = fopen(ipath, "rb");
+      if (probe) fclose(probe);
+      else {
+        const char *inc_env = getenv("ANLANG_INCLUDE_PATH");
+        if (inc_env && inc_env[0]) {
+          const char *scan = inc_env;
+          while (*scan) {
+            const char *sep = strchr(scan, ':');
+            size_t dl = sep ? (size_t)(sep - scan) : strlen(scan);
+            if (dl > 0u) {
+              char cand[1024];
+              int written = snprintf(cand, sizeof(cand), "%.*s/%.*s", (int)dl, scan,
+                                     (int)str->as.string.len, str->as.string.data);
+              if (written > 0 && (size_t)written < sizeof(cand)) {
+                FILE *tryf = fopen(cand, "rb");
+                if (tryf) {
+                  fclose(tryf);
+                  memcpy(ipath, cand, (size_t)written + 1u);
+                  break;
+                }
+              }
+            }
+            if (!sep) break;
+            scan = sep + 1;
+          }
+        }
+      }
     }
     imp_module *target = NULL;
     status = process_file(ctx, ipath, false, &target);
