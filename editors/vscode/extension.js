@@ -38,7 +38,70 @@ function runFormat(text, isAnl) {
   }
 }
 
+let diagnostics = null;
+let checkTimer = null;
+
+function parseDiagnostics(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t || !t.startsWith('{')) continue;
+    try {
+      const d = JSON.parse(t);
+      const line0 = Math.max(0, (Number(d.line) || 1) - 1);
+      const col0 = Math.max(0, (Number(d.column) || 1) - 1);
+      out.push({
+        line: line0, col: col0,
+        severity: String(d.severity || 'error').toLowerCase(),
+        code: d.code || d.rule || 'DIAG',
+        rule: d.rule || d.code || 'DIAG',
+        message: d.message || 'diagnostic'
+      });
+    } catch (_) {}
+  }
+  return out;
+}
+
+function checkDocument(document, collection) {
+  if (!document || document.uri.scheme !== 'file') return;
+  if (!['anlang', 'anlir'].includes(document.languageId)) return;
+  const cmd = findAnlangc();
+  const file = document.uri.fsPath;
+  const r = cp.spawnSync(cmd, ['check', '--json', file], { encoding: 'utf8' });
+  const diags = [];
+  const parsed = parseDiagnostics((r.stdout || '') + '\n' + (r.stderr || ''));
+  for (const d of parsed) {
+    const line = Math.min(d.line, Math.max(0, document.lineCount - 1));
+    const lineObj = document.lineAt(line);
+    const col = Math.min(d.col, lineObj.text.length);
+    const endCol = Math.min(lineObj.text.length, col + 1);
+    const range = new vscode.Range(line, col, line, endCol);
+    const severity = d.severity === 'warning' ? vscode.DiagnosticSeverity.Warning
+      : d.severity === 'info' ? vscode.DiagnosticSeverity.Information
+      : vscode.DiagnosticSeverity.Error;
+    const diag = new vscode.Diagnostic(range, d.message, severity);
+    diag.source = 'anlangc';
+    diag.code = d.code;
+    diags.push(diag);
+  }
+  if (diags.length === 0 && r.error) {
+    diags.push(new vscode.Diagnostic(new vscode.Range(0, 0, 0, 1),
+      `failed to run ${cmd}: ${r.error.message}`, vscode.DiagnosticSeverity.Error));
+  }
+  collection.set(document.uri, diags);
+}
+
+function scheduleCheck(document, collection) {
+  if (!document || document.uri.scheme !== 'file') return;
+  if (!['anlang', 'anlir'].includes(document.languageId)) return;
+  if (document.isDirty) return;
+  if (checkTimer) clearTimeout(checkTimer);
+  checkTimer = setTimeout(() => checkDocument(document, collection), 250);
+}
+
 function activate(context) {
+  diagnostics = vscode.languages.createDiagnosticCollection('anlang');
+  context.subscriptions.push(diagnostics);
   const selector = [{ language: 'anlang' }, { language: 'anlir' }];
   const provider = vscode.languages.registerDocumentFormattingEditProvider(selector, {
     provideDocumentFormattingEdits(document) {
@@ -62,8 +125,19 @@ function activate(context) {
     if (!editor) return;
     await vscode.commands.executeCommand('editor.action.formatDocument');
   }));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.check', () => {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) return;
+    checkDocument(editor.document, diagnostics);
+    const n = diagnostics.get(editor.document.uri)?.length || 0;
+    if (n === 0) vscode.window.showInformationMessage('AnLang check: no diagnostics');
+    else vscode.window.showWarningMessage(`AnLang check: ${n} diagnostic(s) — see Problems panel`);
+  }));
+  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => scheduleCheck(doc, diagnostics)));
+  context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(doc => checkDocument(doc, diagnostics)));
+  context.subscriptions.push(vscode.workspace.onDidCloseTextDocument(doc => diagnostics.delete(doc.uri)));
+  for (const doc of vscode.workspace.textDocuments) scheduleCheck(doc, diagnostics);
 }
-
 function deactivate() {}
 
 module.exports = { activate, deactivate };

@@ -114,6 +114,7 @@ make provider-test       -> provider conformance ok
 - `.anl`/`.anh` 与 `.anlir` 语法高亮
 - 注释/括号配置、模块/函数/协程 snippets
 - 通过 `anlangc fmt` 一键格式化（Format Document / `AnLang: Format Document`）
+- 打开/保存时自动运行 `anlangc check --json`，把错误/警告映射到 Problems 面板与编辑器波浪线（source/code/line/column），并提供 `AnLang: Check Document` 手动检查
 
 ```sh
 code --extensionDevelopmentPath=editors/vscode
