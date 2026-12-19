@@ -42,12 +42,25 @@ let diagnostics = null;
 let checkTimer = null;
 let tmpSeq = 0;
 
-function hintMessage(msg) {
+function diagnosticReason(code, msg) {
+  const c = String(code || '').toUpperCase();
   const m = String(msg || '');
-  if (/unterminated list/i.test(m)) return m + " (hint: missing closing ')')";
-  if (/unexpected .*\)|unexpected \)|unmatched/i.test(m)) return m + " (hint: extra or misplaced ')')";
-  if (/trailing data/i.test(m)) return m + " (hint: extra ')' or stray top-level form)";
-  return m;
+  if (/unterminated list/i.test(m)) return "a '(' was never closed; add the matching ')' or remove the stray '('";
+  if (/unexpected .*\)|unexpected \)|unmatched/i.test(m)) return "an extra or misplaced ')' was found";
+  if (/trailing data/i.test(m)) return "extra ')' or stray top-level token after a complete form";
+  if (/unexpected|invalid token|unterminated string/i.test(m)) return "the token/literal does not match the current syntax context";
+  if (c.includes('TYPE') || c.includes('E_TYPE')) return "an expression, argument or return type does not match the expected type";
+  if (c.includes('V11') || c.includes('EFFECT')) return "the operation requires an effect (io/alloc/...) not declared by the function";
+  if (c.includes('V3') || c.includes('INIT')) return "ownership/initialization rule violated (moved, uninitialized or overwritten value)";
+  if (c.includes('V10') || c.includes('BOUND')) return "bounds or checked-arithmetic proof failed";
+  if (c.includes('IMPORT')) return "import path/name could not be resolved or is not exported";
+  return "see diagnostic message and source location";
+}
+
+function hintMessage(code, msg, line, col) {
+  const m = String(msg || '');
+  const reason = diagnosticReason(code, m);
+  return `${m} (line ${line + 1}, col ${col + 1}) — reason: ${reason}`;
 }
 
 function parseDiagnostics(text) {
@@ -440,9 +453,14 @@ function activate(context) {
     const editor = vscode.window.activeTextEditor;
     if (!editor) return;
     checkDocument(editor.document, diagnostics);
-    const n = diagnostics.get(editor.document.uri)?.length || 0;
-    if (n === 0) vscode.window.showInformationMessage('AnLang check: no diagnostics');
-    else vscode.window.showWarningMessage(`AnLang check: ${n} diagnostic(s) — see Problems panel`);
+    const list = diagnostics.get(editor.document.uri) || [];
+    if (list.length === 0) {
+      vscode.window.showInformationMessage('AnLang check: no diagnostics');
+    } else {
+      const lines = list.map(d => `${editor.document.uri.fsPath}:${d.range.start.line + 1}:${d.range.start.character + 1}: [${d.code}] ${d.message}`);
+      showOutput('AnLang diagnostics', lines.join('\n'));
+      vscode.window.showWarningMessage(`AnLang check: ${list.length} diagnostic(s) — see Problems panel/output`);
+    }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.build', async () => {
     const file = activeAnlFile();
