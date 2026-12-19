@@ -161,6 +161,7 @@ jobs:
           make coro-test
           make coro-yield-test
           make time-test
+          make time-parse-test
           make process-test
           make fs-result-test
           make fs-list-test

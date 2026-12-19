@@ -239,6 +239,9 @@ json-writer-test: all
 time-test: all
 	python3 tests/time_smoke.py
 
+time-parse-test: all
+	python3 tests/time_parse_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 

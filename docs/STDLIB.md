@@ -273,7 +273,11 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `unix_seconds() -> i64`：当前 Unix 秒时间戳；
 - `monotonic_ns() -> u64`、`monotonic_ms() -> u64`：单调时钟；
 - `sleep_ms(ms u64)`：休眠至少指定毫秒；
-- 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`。
+- `is_leap_year(year i64) -> bool`：判断 Gregorian 闰年；
+- `days_in_month(year i64, month i64) -> i64`：返回该年该月天数，非法月份返回 `0`；
+- `parse_iso8601_utc_or(text, fallback) -> i64`：严格解析 `YYYY-MM-DDTHH:MM:SSZ`（固定 20 字符，UTC，范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，无闰秒/时区偏移）为 Unix 秒；格式或日期非法返回 `fallback`；
+- `parse_iso8601_utc(text) -> i64`：同上便捷封装，失败返回 `0`（注意合法 `1970-01-01T00:00:00Z` 也为 `0`）；
+- 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
 
