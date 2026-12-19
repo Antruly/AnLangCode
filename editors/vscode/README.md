@@ -14,7 +14,7 @@ Language support for AnLang `.anl` / `.anh` / `.anlir` files:
 
 ```sh
 cd editors/vscode
-# copy or symlink into ~/.vscode/extensions/anlang-0.1.0 (or package with vsce)
+# copy or symlink into ~/.vscode/extensions/antruly.anlang-0.1.1 (or run python3 scripts/package_vsix.py)
 code --extensionDevelopmentPath="$(pwd)"
 ```
 
@@ -91,15 +91,49 @@ out = "build/myproject"
 - `anlang.comments.color`, `anlang.comments.italic`: comment decoration style (default dark green `#6A9955` italic)
 - `anlang.diagnostics.enable`, `anlang.diagnostics.delayMs`, `anlang.format.command`, `anlang.project.entry`, `anlang.build.output`
 - Gear button / `AnLang: Open Settings` opens VS Code settings filtered to `anlang`
-- Editor title buttons: Build (release), Build Debug (`-O0 -g`), Run (interpreter), Debug (unoptimized + gdb when available), Format, Settings
+- Editor title buttons: Build (release), Build Debug (`-O0 -g`), Run (interpreter), Debug (VS Code debugger), Format, Settings
 - Status bar buttons: `$(tools) AnLang Build`, `$(play) AnLang Run`
 - Explorer context menu: Open File Location (`revealFileInOS`), Copy Path, Copy Relative Path, Build / Run / Debug selected `.anl`
 - Go to Definition (`F12`): resolves `(import "...")` strings (relative + includeDirs/libraryDirs) and function/coroutine/type names across project files
 - Outline / Symbols (`Ctrl+Shift+O`): lists functions, coroutines, enums, structs and types
-- Build options: Release `-O2` vs Debug `-O0 -g`; debug command builds an unoptimized binary and launches `gdb` in the AnLang terminal when available
+- Build options: Release `-O2` vs Debug `-O0 -g`; the debug command launches the VS Code debugger and builds with `--debug` automatically
 
-## Debugging status
+## Debugging
 
-- **Debug build only**: `AnLang: Build Current File (Debug -O0 -g)` / `Build Project (Debug)` and `AnLang: Build and Debug (No Optimization)` always use `anlangc build --debug` (`-O0 -g`). Release builds (`-O2`) intentionally have no debug information.
-- Currently debug launch runs `gdb` in the AnLang terminal; function breakpoints (e.g. `break main`), registers and memory (`info registers`, `x/16xb`) can be inspected.
-- Source-line red-dot breakpoints, variables panel and memory view via VS Code DAP require DWARF line/variable metadata + a debug adapter; tracked in AnLangCode issue for debugging support.
+Debugging runs through the built-in VS Code debugger using the `anlang` debug adapter (gdb/MI backend). Only **Debug builds** (`anlangc build ... --debug`, i.e. `-O0 -g` with DWARF line tables and local variables) are debuggable; Release builds are rejected with `Release build is not debuggable ... --debug`.
+
+### Quick start
+
+- Open an `.anl` file with `(fn main ...)` and press **F5** (or click the editor title **Debug** button / run `AnLang: Debug Current File (Debug Build)`).
+- The extension builds the file to `build/debug/<stem>` with `--debug`, then starts a debug session automatically. No `launch.json` is required for the default workflow.
+
+### launch.json example
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "anlang",
+      "request": "launch",
+      "name": "AnLang: Debug current file",
+      "program": "${file}",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "stopOnEntry": false
+    }
+  ]
+}
+```
+
+`program` may be either an `.anl` source file (built automatically with `--debug` into `build/debug/<stem>`) or a prebuilt debug binary that contains `.debug_line` DWARF info. Launching a binary without DWARF info fails with `Release build is not debuggable` and a hint to rebuild with `--debug`.
+
+### Debugger features
+
+- **Line breakpoints**: click in the gutter of an `.anl` file; breakpoints are sent to gdb on the exact source line.
+- **Variables**: inspect locals and function parameters in the Run and Debug sidebar (DWARF local/parameter info).
+- **Watch / Evaluate**: evaluate variables and simple expressions in the Watch panel.
+- **Stepping**: Step Over, Step Into, Step Out, Pause and Continue.
+- **Memory view**: run `AnLang: Inspect Memory (Debug Session)` (`anlang.inspectMemory`) while an AnLang debug session is active. Enter an address or gdb expression (default `$sp`) and a byte count (1–256, default 64); the panel shows address, 16 bytes per line and the ASCII column, with a Refresh button.
+
+Release builds intentionally contain no debug information and are refused by the debugger.

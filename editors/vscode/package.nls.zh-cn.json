@@ -7,7 +7,7 @@
   "cmd.buildDebug": "AnLang: 编译当前文件（Debug -O0 -g）",
   "cmd.run": "AnLang: 运行当前文件（解释器）",
   "cmd.nativeRun": "AnLang: 编译并运行（原生）",
-  "cmd.debugRun": "AnLang: 编译并调试（不优化）",
+  "cmd.debugRun": "AnLang: 调试当前文件（Debug 构建）",
   "cmd.buildProject": "AnLang: 编译项目",
   "cmd.buildProjectDebug": "AnLang: 编译项目（Debug -O0 -g）",
   "cmd.newProject": "AnLang: 新建项目",
@@ -16,5 +16,6 @@
   "cmd.revealInOS": "AnLang: 打开文件所在位置",
   "cmd.copyPath": "AnLang: 复制路径",
   "cmd.copyRelativePath": "AnLang: 复制相对路径",
-  "cmd.openSettings": "AnLang: 打开设置"
+  "cmd.openSettings": "AnLang: 打开设置",
+  "cmd.inspectMemory": "AnLang: 查看内存（调试会话）"
 }

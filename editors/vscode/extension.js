@@ -3,6 +3,7 @@ const cp = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { AnlangDebugAdapter } = require('./dap.js');
 
 function findInPath(name) {
   const dirs = (process.env.PATH || '').split(path.delimiter);
@@ -669,19 +670,208 @@ function runInterpreter(file) {
   terminalRun(['run', f]);
 }
 
+function hasDwarfSections(binary) {
+  const bin = path.resolve(binary);
+  if (!fs.existsSync(bin)) return false;
+  const r = cp.spawnSync('readelf', ['-S', bin], { encoding: 'utf8' });
+  if (!r.error) return /\.debug_line\b/.test(r.stdout || '');
+  try { return fs.readFileSync(bin).includes(Buffer.from('.debug_line')); } catch (_) { return false; }
+}
+
+function projectRootForSource(source) {
+  let d = path.dirname(path.resolve(source));
+  for (;;) {
+    if (fs.existsSync(path.join(d, 'anlang.toml'))) return d;
+    const up = path.dirname(d);
+    if (up === d) break;
+    d = up;
+  }
+  return path.dirname(path.resolve(source));
+}
+
+// Pure helper (no vscode dependency) resolving an AnLang debug configuration.
+// opts: { workspaceRoot, activeFile, anlangc, env, build, hasDwarf }
+function resolveAnlangDebugConfiguration(config, opts) {
+  opts = opts || {};
+  const cfg = Object.assign({}, config || {});
+  const ws = opts.workspaceRoot || (opts.folder && opts.folder.uri && opts.folder.uri.fsPath) || null;
+  const activeFile = opts.activeFile || null;
+  if (!cfg.type) cfg.type = 'anlang';
+  if (!cfg.request) cfg.request = 'launch';
+  if (!cfg.name) cfg.name = 'AnLang Debug';
+  let program = typeof cfg.program === 'string' ? cfg.program.trim() : '';
+  if (program) {
+    program = program
+      .replace(/\$\{workspaceFolder\}/g, ws || '')
+      .replace(/\$\{file\}/g, activeFile || '')
+      .replace(/\$\{fileDirname\}/g, activeFile ? path.dirname(activeFile) : '')
+      .replace(/^['"]|['"]$/g, '');
+  }
+  if (!program || program === '${file}') program = activeFile || '';
+  if (!program) {
+    throw new Error('AnLang: no program configured and no active .anl file (set "program" in launch.json)');
+  }
+  const baseDir = ws || process.cwd();
+  const absProgram = path.isAbsolute(program) ? program : path.resolve(baseDir, program);
+  if (/\.(anl|anh)$/i.test(absProgram)) {
+    const source = path.resolve(absProgram);
+    if (!fs.existsSync(source)) throw new Error(`AnLang: source file not found: ${source}`);
+    const root = ws || projectRootForSource(source);
+    const stem = path.basename(source, path.extname(source));
+    const out = path.resolve(root, 'build', 'debug', stem);
+    if (typeof opts.build === 'function') {
+      const res = opts.build(source, out, root);
+      if (res && res.ok === false) {
+        throw new Error(`AnLang build failed: ${res.error || res.reason || 'unknown error'}`);
+      }
+    } else {
+      const anlangc = opts.anlangc || process.env.ANLANGC || process.env.ANLANG_ANLANGC || 'anlangc';
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      const env = Object.assign({}, process.env, opts.env || {});
+      const r = cp.spawnSync(anlangc, ['build', source, '-o', out, '--debug'], { cwd: root, encoding: 'utf8', env });
+      if (r.error) {
+        throw new Error(`AnLang build failed: failed to run ${anlangc}: ${r.error.message}`);
+      }
+      if (r.status !== 0) {
+        const text = `${r.stdout || ''}${r.stderr || ''}`.trim();
+        const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        const reason = lines.length ? lines.slice(0, 3).join(' | ') : `exit status ${r.status}`;
+        throw new Error(`AnLang build failed: ${reason}`);
+      }
+      if (!fs.existsSync(out)) throw new Error(`AnLang build failed: output not found: ${out}`);
+    }
+    cfg.program = path.resolve(out);
+    cfg.anlSource = source;
+    cfg.sourcePath = source;
+    cfg.source = { name: path.basename(source), path: source };
+  } else {
+    const bin = path.resolve(absProgram);
+    if (!fs.existsSync(bin)) throw new Error(`AnLang: program not found: ${bin}`);
+    const check = typeof opts.hasDwarf === 'function' ? opts.hasDwarf : hasDwarfSections;
+    if (!check(bin)) {
+      throw new Error(`Release build is not debuggable: ${bin} has no DWARF .debug_line section. Rebuild with --debug (anlangc build <file> -o <out> --debug).`);
+    }
+    cfg.program = bin;
+  }
+  if (!cfg.cwd || cfg.cwd === '${workspaceFolder}') cfg.cwd = ws || path.dirname(cfg.program);
+  if (!Array.isArray(cfg.args)) cfg.args = [];
+  if (cfg.stopOnEntry === undefined) cfg.stopOnEntry = false;
+  return cfg;
+}
+
 function debugRun(file) {
   const f = pickFile(file);
   if (!f) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
-  const out = buildFile(f, diagnostics, null, true);
-  if (!out) return;
-  const gdb = findInPath('gdb');
-  if (gdb) {
-    runInTerminal([gdb, '-q', '-ex', 'run', '--args', out], findProjectRoot() || workspaceRoot() || path.dirname(out));
-    vscode.window.showInformationMessage(L('AnLang debug: launched gdb with unoptimized build (-O0 -g)', 'AnLang 调试: 已用不优化版本 (-O0 -g) 启动 gdb'));
-  } else {
-    runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
-    vscode.window.showInformationMessage(L('AnLang debug: gdb not found, ran unoptimized build (-O0 -g)', 'AnLang 调试: 未找到 gdb，已运行不优化版本 (-O0 -g)'));
+  return vscode.debug.startDebugging(undefined, {
+    type: 'anlang',
+    request: 'launch',
+    name: 'AnLang Debug',
+    program: f,
+    stopOnEntry: false
+  });
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderMemoryHtml(res, errorText) {
+  let rows = '';
+  let summary = '';
+  if (errorText) {
+    rows = `<tr><td colspan="3" class="err">${escapeHtml(errorText)}</td></tr>`;
+  } else if (res) {
+    const hexParts = String(res.hex || '').trim() ? String(res.hex).trim().split(/\s+/) : [];
+    const ascii = String(res.ascii || '');
+    let base = null;
+    try { if (/^0x[0-9a-f]+$/i.test(String(res.address))) base = BigInt(res.address); } catch (_) {}
+    for (let off = 0; off < hexParts.length; off += 16) {
+      const chunk = hexParts.slice(off, off + 16);
+      const addrLabel = base !== null
+        ? '0x' + (base + BigInt(off)).toString(16).padStart(8, '0')
+        : `${res.address} + 0x${off.toString(16)}`;
+      const hexLine = chunk.join(' ').padEnd(16 * 3 - 1, ' ');
+      const asciiChunk = ascii.slice(off, off + 16)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      rows += `<tr><td class="addr">${escapeHtml(addrLabel)}</td><td class="hex">${escapeHtml(hexLine)}</td><td class="ascii">${asciiChunk}</td></tr>`;
+    }
+    summary = `${escapeHtml(String(res.address || ''))} · ${hexParts.length} byte(s)`;
   }
+  return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<style>
+  body { background:#1e1e1e; color:#d4d4d4; font-family:var(--vscode-editor-font-family, Consolas, 'Courier New', monospace); font-size:13px; margin:0; padding:12px; }
+  .bar { display:flex; align-items:center; gap:12px; margin-bottom:10px; }
+  .title { color:#cccccc; font-weight:600; }
+  .summary { color:#9cdcfe; }
+  button { background:#0e639c; color:#ffffff; border:none; padding:4px 10px; cursor:pointer; border-radius:2px; font-family:inherit; }
+  button:hover { background:#1177bb; }
+  table { border-collapse:collapse; width:100%; }
+  td { padding:1px 10px 1px 0; white-space:pre; vertical-align:top; }
+  .addr { color:#569cd6; }
+  .hex { color:#ce9178; }
+  .ascii { color:#b5cea8; border-left:1px solid #3c3c3c; padding-left:12px; }
+  .err { color:#f48771; }
+</style></head>
+<body>
+  <div class="bar">
+    <span class="title">AnLang Memory</span>
+    <span class="summary">${summary}</span>
+    <button id="refresh">Refresh</button>
+  </div>
+  <table><tbody>${rows}</tbody></table>
+  <script>
+    const vscodeApi = acquireVsCodeApi();
+    document.getElementById('refresh').addEventListener('click', () => vscodeApi.postMessage('refresh'));
+  </script>
+</body></html>`;
+}
+
+async function inspectMemoryCommand() {
+  const session = vscode.debug.activeDebugSession;
+  if (!session || session.type !== 'anlang') {
+    vscode.window.showWarningMessage(L('AnLang: start debugging before viewing memory', 'AnLang: 启动调试后再查看内存'));
+    return;
+  }
+  const address = await vscode.window.showInputBox({
+    prompt: L('Address or gdb expression', '地址或 gdb 表达式'),
+    value: '$sp'
+  });
+  if (address === undefined) return;
+  const lenStr = await vscode.window.showInputBox({
+    prompt: L('Number of bytes (1-256)', '字节数（1-256）'),
+    value: '64',
+    validateInput: (v) => {
+      const n = Number(v);
+      return Number.isInteger(n) && n >= 1 && n <= 256
+        ? null
+        : L('Enter an integer between 1 and 256', '请输入 1-256 之间的整数');
+    }
+  });
+  if (lenStr === undefined) return;
+  const length = Math.max(1, Math.min(256, Number(lenStr) || 64));
+  const panel = vscode.window.createWebviewPanel(
+    'anlang.memory', 'AnLang Memory', vscode.ViewColumn.Beside, { enableScripts: true }
+  );
+  let disposed = false;
+  const render = async () => {
+    if (disposed) return;
+    try {
+      const res = await session.customRequest('anlang/readMemory', {
+        address: String(address).trim() || '$sp',
+        length
+      });
+      if (!disposed) panel.webview.html = renderMemoryHtml(res);
+    } catch (err) {
+      if (!disposed) panel.webview.html = renderMemoryHtml(null, (err && err.message) || String(err));
+    }
+  };
+  panel.webview.onDidReceiveMessage((msg) => {
+    if (msg === 'refresh') render();
+  });
+  panel.onDidDispose(() => { disposed = true; });
+  await render();
 }
 
 function terminalRun(args) {
@@ -952,6 +1142,51 @@ function activate(context) {
     if (out) runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.debugRun', (uri) => debugRun(uri)));
+  context.subscriptions.push(vscode.commands.registerCommand('anlang.inspectMemory', () => inspectMemoryCommand()));
+  context.subscriptions.push(vscode.debug.registerDebugAdapterDescriptorFactory('anlang', {
+    createDebugAdapterDescriptor() {
+      const emitter = new vscode.EventEmitter();
+      let disposed = false;
+      const adapter = new AnlangDebugAdapter((msg) => {
+        if (disposed) return;
+        try { emitter.fire(msg); } catch (_) {}
+      });
+      const wrapper = {
+        onDidSendMessage: emitter.event,
+        handleMessage(msg) { return adapter.handleMessage(msg); },
+        dispose() {
+          disposed = true;
+          try {
+            if (typeof adapter.dispose === 'function') adapter.dispose();
+            else if (typeof adapter.handleMessage === 'function') {
+              Promise.resolve(adapter.handleMessage({ seq: 0, type: 'request', command: 'disconnect', arguments: {} })).catch(() => {});
+            }
+          } catch (_) {}
+          try { emitter.dispose(); } catch (_) {}
+        }
+      };
+      return new vscode.DebugAdapterInlineImplementation(wrapper);
+    }
+  }));
+  context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('anlang', {
+    resolveDebugConfiguration(folder, config) {
+      try {
+        const root = (folder && folder.uri && folder.uri.fsPath) || workspaceRoot() || undefined;
+        const opts = {
+          workspaceRoot: root,
+          folder,
+          activeFile: activeAnlFile(),
+          anlangc: findAnlangc(),
+          env: compilerEnv(root)
+        };
+        return resolveAnlangDebugConfiguration(config || {}, opts);
+      } catch (err) {
+        const msg = (err && err.message) || String(err);
+        vscode.window.showErrorMessage(msg);
+        return undefined;
+      }
+    }
+  }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProject', () => buildProjectFlow(false)));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.buildProjectDebug', () => buildProjectFlow(true)));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.revealInOS', (arg) => {
@@ -1045,4 +1280,4 @@ function activate(context) {
 }
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, resolveAnlangDebugConfiguration, renderMemoryHtml };

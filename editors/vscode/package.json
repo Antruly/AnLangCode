@@ -2,7 +2,7 @@
   "name": "anlang",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "Antruly",
   "icon": "media/icon.png",
   "license": "MIT",
@@ -23,6 +23,7 @@
     "onCommand:anlang.copyRelativePath",
     "onCommand:anlang.debugRun",
     "onCommand:anlang.format",
+    "onCommand:anlang.inspectMemory",
     "onCommand:anlang.nativeRun",
     "onCommand:anlang.newProject",
     "onCommand:anlang.openSettings",
@@ -30,6 +31,8 @@
     "onCommand:anlang.revealInOS",
     "onCommand:anlang.run",
     "onCommand:anlang.showDependencies",
+    "onDebug",
+    "onDebugResolve:anlang",
     "onLanguage:anlang",
     "onLanguage:anlir"
   ],
@@ -165,6 +168,11 @@
         "command": "anlang.openSettings",
         "title": "%cmd.openSettings%",
         "icon": "$(gear)"
+      },
+      {
+        "command": "anlang.inspectMemory",
+        "title": "%cmd.inspectMemory%",
+        "icon": "$(eye)"
       }
     ],
     "viewsContainers": {
@@ -378,6 +386,70 @@
           "description": "Debounce delay in milliseconds before checking the document."
         }
       }
-    }
+    },
+    "debuggers": [
+      {
+        "type": "anlang",
+        "label": "AnLang",
+        "languages": [
+          "anlang"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "AnLang source (.anl) or prebuilt debug binary",
+                "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "cwd": {
+                "type": "string",
+                "default": "${workspaceFolder}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "anlang",
+            "request": "launch",
+            "name": "AnLang: Debug current file",
+            "program": "${file}",
+            "stopOnEntry": false
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "AnLang: Debug current file",
+            "description": "Build with -O0 -g and debug with gdb",
+            "body": {
+              "type": "anlang",
+              "request": "launch",
+              "name": "AnLang: Debug current file",
+              "program": "${file}"
+            }
+          }
+        ],
+        "breakpoints": [
+          {
+            "language": "anlang"
+          }
+        ]
+      }
+    ]
   }
 }
