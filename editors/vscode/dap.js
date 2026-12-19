@@ -161,6 +161,8 @@ class AnlangDebugAdapter {
     this._running = false;
     this._disconnected = false;
     this._exitEmitted = false;
+    this._suppressGdbOutput = false;
+    this._inShutdownNoise = false;
     this._inferiorExited = false;
     this._stopOnEntry = false;
     this._seenFirstStop = false;
@@ -208,6 +210,8 @@ class AnlangDebugAdapter {
   }
 
   _sendEvent(event, body) {
+    if (this._disconnected && event === 'output') return;
+    if (this._suppressGdbOutput && event === 'output') return;
     this._send({ type: 'event', event, body: body || {} });
   }
 
@@ -295,7 +299,16 @@ class AnlangDebugAdapter {
     if (line[0] === '~' || line[0] === '&' || line[0] === '@') {
       const r = parseCString(line, 1);
       const category = line[0] === '~' ? 'stdout' : line[0] === '&' ? 'stderr' : 'console';
-      if (r.value) this._sendEvent('output', { category, output: r.value });
+      if (!r.value || this._suppressGdbOutput || this._disconnected) return;
+      if (category === 'stderr' && r.value.includes('\n')) {
+        for (const part of r.value.split('\n')) {
+          if (this._shouldSkipGdbLine(part)) continue;
+          this._sendEvent('output', { category, output: part + '\n' });
+        }
+        return;
+      }
+      if (category === 'stderr' && this._shouldSkipGdbLine(r.value.replace(/\n$/, ''))) return;
+      this._sendEvent('output', { category, output: r.value });
       return;
     }
   }
@@ -313,6 +326,7 @@ class AnlangDebugAdapter {
 
   _handleStopped(body) {
     this._running = false;
+    if (this._exitEmitted || this._disconnected) return;
     const rawReason = body.reason ? String(body.reason) : 'unknown';
     const threadId = Number(body['thread-id']) || this._currentThreadId || 1;
     this._currentThreadId = threadId;
@@ -361,10 +375,33 @@ class AnlangDebugAdapter {
   }
 
   _emitExit(exitCode) {
+    this._suppressGdbOutput = true;
     if (this._exitEmitted) return;
     this._exitEmitted = true;
     this._sendEvent('exited', { exitCode });
     this._sendEvent('terminated', {});
+  }
+
+  _shouldSkipGdbLine(line) {
+    const trimmed = line.trim();
+    if (this._inShutdownNoise) {
+      // Skip indented traceback/source lines that follow a shutdown marker.
+      if (/^\s+/.test(line) || !trimmed) return true;
+      this._inShutdownNoise = false;
+    }
+    if (!trimmed) return true;
+    if (trimmed.includes('warning: .debug_names not created by gdb')) return true;
+    const shutdownMarker =
+      trimmed === 'Exception ignored on threading shutdown:' ||
+      trimmed === 'Traceback (most recent call last):' ||
+      trimmed === 'KeyboardInterrupt:' ||
+      /^File ".*\/threading\.py"/.test(trimmed) ||
+      trimmed === 'def _shutdown():';
+    if (shutdownMarker) {
+      this._inShutdownNoise = true;
+      return true;
+    }
+    return false;
   }
 
   _onStderrData(chunk) {
@@ -374,7 +411,9 @@ class AnlangDebugAdapter {
       let line = this._stderrBuf.slice(0, idx);
       this._stderrBuf = this._stderrBuf.slice(idx + 1);
       if (line.endsWith('\r')) line = line.slice(0, -1);
-      if (line) this._sendEvent('output', { category: 'stderr', output: line + '\n' });
+      if (this._shouldSkipGdbLine(line)) continue;
+      if (this._suppressGdbOutput || this._disconnected) continue;
+      this._sendEvent('output', { category: 'stderr', output: line + '\n' });
     }
   }
 
@@ -506,6 +545,8 @@ class AnlangDebugAdapter {
     this._cwd = args.cwd ? path.resolve(args.cwd) : path.dirname(program);
     this._stopOnEntry = !!args.stopOnEntry;
     this._exitEmitted = false;
+    this._suppressGdbOutput = false;
+    this._inShutdownNoise = false;
     this._disconnected = false;
     this._inferiorExited = false;
     this._seenFirstStop = false;
@@ -931,6 +972,7 @@ class AnlangDebugAdapter {
   }
 
   async _disconnect(isDisconnect) {
+    this._suppressGdbOutput = true;
     if (this._disconnected) return {};
     this._disconnected = true;
     this._inferiorExited = true;

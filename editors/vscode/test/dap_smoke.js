@@ -176,6 +176,20 @@ async function scenarioA() {
   assert.ok(events.includes('terminated'), `missing terminated event in ${JSON.stringify(events)}`);
   assert.ok(exited && typeof exited.exitCode === 'number', `bad exited body: ${JSON.stringify(exited)}`);
   const responses = client.messages.filter((m) => m.type === 'response');
+  const outputs = client.messages.filter((m) => m.type === 'event' && m.event === 'output');
+  for (const forbidden of [
+    '.debug_names not created by gdb',
+    'Exception ignored on threading shutdown',
+    'Traceback (most recent call last)',
+    'KeyboardInterrupt',
+  ]) {
+    const bad = outputs.filter((m) => String((m.body && m.body.output) || '').includes(forbidden));
+    assert.strictEqual(bad.length, 0, `noisy gdb output leaked (${forbidden}): ${JSON.stringify(bad)}`);
+  }
+  const blankStderr = outputs.filter(
+    (m) => m.body && m.body.category === 'stderr' && !String(m.body.output || '').trim()
+  );
+  assert.strictEqual(blankStderr.length, 0, `blank stderr output events: ${JSON.stringify(blankStderr)}`);
   const failed = responses.filter((m) => !m.success);
   assert.strictEqual(failed.length, 0, `failed responses: ${JSON.stringify(failed)}`);
   const unexpected = responses.filter(
