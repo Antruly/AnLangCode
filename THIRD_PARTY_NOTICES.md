@@ -1,0 +1,50 @@
+# Third-party notices
+
+AnLangCode's own source is licensed under the [MIT License](LICENSE).
+Third-party components retain their own licences and terms; nothing in this
+repository relicenses them.
+
+This file is an inventory with pointers, not a substitute for a licence text.
+The authoritative licence for any dependency is the one distributed with it.
+
+## Vendored components
+
+| Component | Location | Licence | Used for |
+| --- | --- | --- | --- |
+| mbedTLS (crypto subset) | `third_party/mbedtls/` | Dual Apache-2.0 OR GPL-2.0-or-later | Built-in crypto provider primitives for SHA/HMAC/AES/PBKDF2 and TLS material |
+| yyjson | `third_party/yyjson/` | MIT | JSON parser used by the safe JSON runtime |
+
+Full texts ship next to each component:
+
+- `third_party/mbedtls/LICENSE`
+- `third_party/yyjson/LICENSE`
+
+## System libraries loaded at runtime
+
+These are not redistributed by this repository. Provider adapters link or load
+the system copy on the machine that builds or runs the program, and their
+licences attach to your binary and your distribution:
+
+| Library | Used by | Typical licence |
+| --- | --- | --- |
+| zlib | `std.json` zlib helpers, `std.zlib` runtime (`-lz`) | zlib licence |
+| OpenSSL (libcrypto / libssl) | optional `crypto` / `tls` provider via `dlopen` | Apache-2.0 |
+| libc, libm, libdl | every native build | glibc / musl / BSD |
+
+## Build and test tooling
+
+Not distributed with the compiler:
+
+| Tool | Used for | Licence |
+| --- | --- | --- |
+| LLVM / clang | native code generation path invoked by `anlangc build` | Apache-2.0 with LLVM exceptions / Apache-2.0 |
+| GNU Make, `cc` | building AnLangCode itself and running tests | GPL-3.0-or-later / GPL |
+| GNU gdb | debug testing and VS Code Debug Adapter backend | GPL-3.0-or-later |
+| Python 3 | test harness and MCP server (`mcp/anlang_mcp.py`) | PSF-2.0 |
+| Node.js | VS Code extension smoke tests | MIT |
+
+## Other reference toolchains in benchmarks
+
+`tests/bench/` includes small programs in C, C++, Rust, Go, Python, C#, and Java
+for comparative measurement. Those programs and the toolchains that build them
+remain under their respective licences; only the benchmark sources live here.
