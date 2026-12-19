@@ -50,6 +50,7 @@ typedef struct bctx {
 typedef struct blocal {
   const anl_sexpr *name;
   const anl_sexpr *type;
+  const anl_sexpr *decl;
   char *lltype;
   char *slot;
 } blocal;
@@ -95,6 +96,8 @@ typedef struct bfn {
   char *region_slots[16];
   size_t region_count;
   size_t sub_md;
+  size_t local_var_md[256];
+  size_t ssa_var_md[64];
   size_t fn_line;
   size_t fn_col;
   size_t cur_line;
@@ -318,6 +321,99 @@ static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
   }
   if (!anl_buf_append_byte(&b->dbg_md, '\n')) { b->oom = true; return false; }
   return true;
+}
+static bool dbg_tname_put(const anl_sexpr *t, anl_buf *o) {
+  if (is_atom(t)) return anl_buf_append(o, t->as.atom.data, t->as.atom.len);
+  if (!is_list(t) || t->as.list.len == 0) return anl_buf_append(o, "?", 1);
+  if (!anl_buf_append_byte(o, '(')) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (i && !anl_buf_append_byte(o, ' ')) return false;
+    if (!dbg_tname_put(t->as.list.items[i], o)) return false;
+  }
+  return anl_buf_append_byte(o, ')');
+}
+static bool int_bits(const anl_sexpr *t, unsigned *bits, bool *signed_);
+static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al);
+static size_t dbg_type_md(bctx *b, const anl_sexpr *t, const char *llt) {
+  if (b == NULL || b->dbg == NULL) return 0;
+  anl_buf nb;
+  anl_buf_init(&nb);
+  if (!dbg_tname_put(t, &nb)) { anl_buf_free(&nb); b->oom = true; return 0; }
+  char *name = afmt(b, "%.*s", (int)nb.len, nb.data ? (char *)nb.data : "");
+  anl_buf_free(&nb);
+  if (!name) { b->oom = true; return 0; }
+  bool is_ptr = false;
+  size_t size = 0;
+  const char *enc = "DW_ATE_unsigned";
+  unsigned bits = 0;
+  bool sg = false;
+  if (atom_eq(t, "bool")) { size = 8; enc = "DW_ATE_boolean"; }
+  else if (atom_eq(t, "f32")) { size = 32; enc = "DW_ATE_float"; }
+  else if (atom_eq(t, "f64")) { size = 64; enc = "DW_ATE_float"; }
+  else if (atom_eq(t, "unit")) { size = 8; }
+  else if (int_bits(t, &bits, &sg)) {
+    size = bits;
+    enc = sg ? "DW_ATE_signed" : "DW_ATE_unsigned";
+  } else if (llt != NULL && strcmp(llt, "ptr") == 0) {
+    is_ptr = true;
+  } else if (atom_eq(t, "string")) {
+    is_ptr = true;
+  } else if (is_list(t) && t->as.list.len > 0 &&
+             (atom_eq(t->as.list.items[0], "slice") ||
+              atom_eq(t->as.list.items[0], "slice-mut"))) {
+    is_ptr = true;
+  }
+  size_t id = b->next_md++;
+  if (is_ptr) {
+    size_t base = b->next_md++;
+    if (!dbg_md_line(b, "!%zu = !DIBasicType(name: \"u8\", size: 8, encoding: DW_ATE_unsigned)", base) ||
+        !dbg_md_line(b, "!%zu = !DIDerivedType(tag: DW_TAG_pointer_type, name: \"%s\", baseType: !%zu, size: 64)",
+                     id, name, base))
+      return 0;
+    return id;
+  }
+  if (size == 0) {
+    size_t sz = 8, al = 8;
+    if (type_size_align(b, t, &sz, &al)) size = sz * 8u;
+    if (size == 0) size = 64;
+  }
+  if (!dbg_md_line(b, "!%zu = !DIBasicType(name: \"%s\", size: %zu, encoding: %s)",
+                   id, name, size, enc))
+    return 0;
+  return id;
+}
+static size_t dbg_local_md(bfn *f, size_t idx, size_t argno) {
+  bctx *b = f->b;
+  if (b == NULL || b->dbg == NULL) return 0;
+  blocal *loc = &f->locals[idx];
+  size_t line = f->fn_line;
+  size_t col = f->fn_col;
+  if (loc->decl != NULL &&
+      !dbg_map_node(b->dbg, loc->decl, &line, &col)) {
+    line = f->fn_line;
+    col = f->fn_col;
+  }
+  if (line == 0) line = 1;
+  const char *ns = loc->name->as.atom.data;
+  size_t nl = loc->name->as.atom.len;
+  if (nl > 0 && ns[0] == '$') { ns += 1; nl -= 1u; }
+  char *name = afmt(b, "%.*s", (int)nl, ns);
+  if (!name) { b->oom = true; return 0; }
+  if (nl == 0) {
+    name = afmt(b, "_var%zu", idx);
+    if (!name) { b->oom = true; return 0; }
+  }
+  size_t tmd = dbg_type_md(b, loc->type, loc->lltype);
+  if (tmd == 0) return 0;
+  size_t id = b->next_md++;
+  char argbuf[32];
+  if (argno > 0) snprintf(argbuf, sizeof(argbuf), " arg: %zu,", argno);
+  else argbuf[0] = '\0';
+  if (!dbg_md_line(b,
+          "!%zu = !DILocalVariable(name: \"%s\",%s scope: !%zu, file: !%zu, line: %zu, type: !%zu)",
+          id, name, argbuf, f->sub_md, b->file_md, line, tmd))
+    return 0;
+  return id;
 }
 static const anl_sexpr *find_struct_decl(bctx *b, const anl_sexpr *name) {
   const anl_sexpr *types = b->module->types;
@@ -821,6 +917,20 @@ static bool ssa_insert_phis(bfn *f) {
           }
           if (!anl_buf_append(&out, "\n", 1)) { ok = false; break; }
         }
+        if (ok && f->b->dbg != NULL) {
+          size_t loc = dbg_loc_id(f, f->fn_line, f->fn_col);
+          for (size_t s = 0; s < f->ssa_count; ++s) {
+            if (!f->ssa_phi_needed[bi][s] || s >= 64u || f->ssa_var_md[s] == 0)
+              continue;
+            size_t li = 0;
+            for (size_t q = 0; q < f->local_count; ++q)
+              if (f->ssa_slot[q] == (int)s) { li = q; break; }
+            char *dline = afmt(f->b,
+                "  call void @llvm.dbg.value(metadata %s %s, metadata !%zu, metadata !DIExpression()), !dbg !%zu\n",
+                f->locals[li].lltype, f->ssa_phi_name[bi][s], f->ssa_var_md[s], loc);
+            if (!dline || !anl_buf_append(&out, dline, strlen(dline))) { ok = false; break; }
+          }
+        }
         break;
       }
     }
@@ -1269,6 +1379,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
           char *vty = NULL, *val = NULL;
           if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
           f->ssa_cur[f->ssa_slot[lidx]] = val;
+          if (b->dbg != NULL && f->ssa_var_md[f->ssa_slot[lidx]] != 0)
+            em(f, "  call void @llvm.dbg.value(metadata %s %s, metadata !%zu, metadata !DIExpression())",
+               loc->lltype, val, f->ssa_var_md[f->ssa_slot[lidx]]);
           return true;
         }
       }
@@ -4024,6 +4137,7 @@ static bool add_local_entry(bfn *f, const anl_sexpr *pair, size_t *out_index) {
   blocal *loc = &f->locals[f->local_count];
   loc->name = pair->as.list.items[0];
   loc->type = pair->as.list.items[1];
+  loc->decl = pair;
   loc->lltype = lltype(f->b, loc->type);
   if (!loc->lltype) return false;
   loc->slot = afmt(f->b, "%%slot_%.*s", (int)loc->name->as.atom.len,
@@ -4096,6 +4210,12 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
         !dbg_subprogram(b, f.sub_md, fnname, f.fn_line, types_md)) {
       anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
+    for (size_t i = 0; i < f.local_count; ++i) {
+      f.local_var_md[i] = dbg_local_md(&f, i, i < pc ? i + 1u : 0);
+      if (f.local_var_md[i] == 0) {
+        anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+      }
+    }
     f.cur_line = f.fn_line;
     f.cur_col = f.fn_col;
     f.cur_loc_md = dbg_loc_id(&f, f.fn_line, f.fn_col);
@@ -4116,6 +4236,12 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   }
   anl_buf_free(&sig);
   ssa_prepare(&f, blocks, pc);
+  if (b->dbg != NULL && f.use_ssa) {
+    for (size_t i = 0; i < f.local_count && i < 256u; ++i) {
+      int sl = f.ssa_slot[i];
+      if (sl >= 0 && (size_t)sl < 64u) f.ssa_var_md[sl] = f.local_var_md[i];
+    }
+  }
   em(&f, "entry:");
   if (f.is_main) {
     em(&f, "  %%anl_ac = sub i32 %%anl_argc, 1");
@@ -4128,10 +4254,25 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     if (f.use_ssa && f.ssa_slot[i] >= 0) continue;
     em(&f, "  %s = alloca %s", f.locals[i].slot, f.locals[i].lltype);
     em(&f, "  store %s %%arg%zu, ptr %s", f.locals[i].lltype, i, f.locals[i].slot);
+    if (b->dbg != NULL && f.local_var_md[i] != 0)
+      em(&f, "  call void @llvm.dbg.declare(metadata ptr %s, metadata !%zu, metadata !DIExpression())",
+         f.locals[i].slot, f.local_var_md[i]);
   }
   for (size_t i = pc; i < f.local_count; ++i) {
     if (f.use_ssa && f.ssa_slot[i] >= 0) continue;
     em(&f, "  %s = alloca %s", f.locals[i].slot, f.locals[i].lltype);
+    if (b->dbg != NULL && f.local_var_md[i] != 0)
+      em(&f, "  call void @llvm.dbg.declare(metadata ptr %s, metadata !%zu, metadata !DIExpression())",
+         f.locals[i].slot, f.local_var_md[i]);
+  }
+  if (b->dbg != NULL && f.use_ssa) {
+    for (size_t i = 0; i < f.local_count && i < 256u; ++i) {
+      int sl = f.ssa_slot[i];
+      if (sl < 0) continue;
+      const char *iv = f.ssa_entry[0][sl] ? f.ssa_entry[0][sl] : "undef";
+      em(&f, "  call void @llvm.dbg.value(metadata %s %s, metadata !%zu, metadata !DIExpression())",
+         f.locals[i].lltype, iv, f.local_var_md[i]);
+    }
   }
   em(&f, "  br label %%bb_entry");
   for (size_t i = 1; i < blocks->as.list.len; ++i) {
@@ -6931,6 +7072,11 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
       !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return ANL_ERR_OOM;
   if (!anl_buf_append(out, k_anl_alloc_helper, strlen(k_anl_alloc_helper))) return ANL_ERR_OOM;
   if (!b_append(&b, out, "declare void @abort()\n")) return ANL_ERR_OOM;
+  if (dbg != NULL &&
+      !b_append(&b, out,
+                "declare void @llvm.dbg.declare(metadata, metadata, metadata)\n"
+                "declare void @llvm.dbg.value(metadata, metadata, metadata)\n"))
+    return ANL_ERR_OOM;
   if (b.globals.len > 0 && !anl_buf_append(out, b.globals.data, b.globals.len))
     return ANL_ERR_OOM;
   if (b.declares.len > 0 && !anl_buf_append(out, b.declares.data, b.declares.len))

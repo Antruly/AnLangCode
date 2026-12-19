@@ -75,6 +75,37 @@ if shutil.which("gdb") is not None:
     if "hello.anl:8" not in gout or "No line 8" in gout:
         fail("hello gdb break failed", p)
 
+# e2: gdb shows parameters and locals with live values
+if shutil.which("gdb") is not None:
+    p = run(["gdb", "-q", "-batch",
+             "-ex", "break debug_demo.anl:18", "-ex", "run",
+             "-ex", "info locals", "-ex", "print i", "-ex", "print acc",
+             "-ex", "quit", str(demo)])
+    gout = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
+    if not re.search(r"\bi = 0\b", gout) or not re.search(r"\bacc = 0\b", gout):
+        fail("gdb info locals missing i/acc at line 18", p)
+    if len(re.findall(r"\$\d+ = 0\b", gout)) < 2:
+        fail("gdb print i/acc failed at line 18", p)
+
+    p = run(["gdb", "-q", "-batch",
+             "-ex", "break debug_demo.anl:19", "-ex", "run",
+             "-ex", "print i", "-ex", "next", "-ex", "print i",
+             "-ex", "quit", str(demo)])
+    gout = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
+    vals = re.findall(r"\$\d+ = (\d+)\b", gout)
+    if vals[:2] != ["0", "1"]:
+        fail(f"gdb i did not update 0 -> 1 after next: {vals}", p)
+
+    p = run(["gdb", "-q", "-batch",
+             "-ex", "break debug_demo.anl:8", "-ex", "run",
+             "-ex", "info args", "-ex", "print a", "-ex", "print b",
+             "-ex", "print s", "-ex", "ptype a", "-ex", "quit", str(demo)])
+    gout = p.stdout.decode(errors="replace") + p.stderr.decode(errors="replace")
+    if "No arguments" in gout or not re.search(r"a = \d+", gout) or not re.search(r"b = \d+", gout):
+        fail("gdb info args missing a/b in add2", p)
+    if not re.search(r"type = u32", gout):
+        fail("gdb ptype a did not report u32", p)
+
 # g: release build and default emit-llvm contain no debug metadata
 rel = Path(tempfile.mkdtemp(prefix="anlrel-")) / "hello_rel"
 p = run([str(CLI), "build", "examples/hello/hello.anl", "-o", str(rel)])
@@ -85,8 +116,8 @@ count = p.stdout.decode(errors="replace").count(".debug")
 if count != 0:
     fail(f"release binary has {count} .debug sections", p)
 p = run([str(CLI), "emit-llvm", "examples/hello/hello.anl"])
-if p.returncode != 0 or b"!dbg" in p.stdout:
-    fail("release emit-llvm contains !dbg", p)
+if p.returncode != 0 or re.search(rb"!dbg|dbg\.declare|dbg\.value", p.stdout):
+    fail("release emit-llvm contains debug metadata", p)
 
 # import-bearing source still builds with debug and runs
 adv = Path(tempfile.mkdtemp(prefix="anladv-")) / "adv_dbg"
