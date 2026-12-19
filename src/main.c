@@ -868,8 +868,14 @@ static void write_cache_file(const char *cache_path, const char *fingerprint) {
   if (fclose(f) != 0) return;
 }
 
+static int build_verify_interfaces(const char *input);
+
 static int build_native_file_cached(const char *input, const char *output,
                                     bool debug, bool force) {
+  if (path_has_suffix(input, ".anl")) {
+    int vrc = build_verify_interfaces(input);
+    if (vrc != 0) return vrc;
+  }
   char fingerprint[65];
   bool have_fp = build_fingerprint(input, debug, fingerprint);
   const size_t olen = strlen(output);
@@ -1675,7 +1681,8 @@ static int anh_file(const char *path, const char *out_path) {
   return rc;
 }
 
-static int anh_check_file(const char *iface_path, const char *src_path) {
+static int anh_check_impl(const char *iface_path, const char *src_path,
+                          bool for_build) {
   int rc = 1;
   anl_buf iface;
   anl_buf_init(&iface);
@@ -1696,20 +1703,32 @@ static int anh_check_file(const char *iface_path, const char *src_path) {
 
   anl_status st = read_file(iface_path, &iface);
   if (st != ANL_OK) {
-    fprintf(stderr, "anh check failed: cannot read interface '%s': %s\n",
-            iface_path, anl_status_name(st));
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: cannot read interface: %s\n",
+              iface_path, anl_status_name(st));
+    else
+      fprintf(stderr, "anh check failed: cannot read interface '%s': %s\n",
+              iface_path, anl_status_name(st));
     goto done;
   }
   if (iface.len > ((size_t)8u << 20)) {
-    fprintf(stderr, "anh check failed: interface file '%s' is too large\n",
-            iface_path);
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: interface file is too large\n",
+              iface_path);
+    else
+      fprintf(stderr, "anh check failed: interface file '%s' is too large\n",
+              iface_path);
     goto done;
   }
   const char *itext = iface.data ? (const char *)iface.data : "";
   anl_sexpr *root = NULL;
   st = anl_sexpr_parse_comments(&iarena, itext, iface.len, &root, &idiags);
   if (st != ANL_OK) {
-    fprintf(stderr, "anh check failed: invalid interface '%s'\n", iface_path);
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: invalid interface\n",
+              iface_path);
+    else
+      fprintf(stderr, "anh check failed: invalid interface '%s'\n", iface_path);
     report_diags(stderr, itext, iface.len, &idiags, "invalid interface", st);
     goto done;
   }
@@ -1717,8 +1736,12 @@ static int anh_check_file(const char *iface_path, const char *src_path) {
   const anl_sexpr *types = NULL;
   const anl_sexpr *fns = NULL;
   if (!anh_validate_root(root, &types, &fns, &mod_node)) {
-    fprintf(stderr, "anh check failed: invalid interface structure in '%s'\n",
-            iface_path);
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: invalid interface structure\n",
+              iface_path);
+    else
+      fprintf(stderr, "anh check failed: invalid interface structure in '%s'\n",
+              iface_path);
     goto done;
   }
 
@@ -1729,13 +1752,19 @@ static int anh_check_file(const char *iface_path, const char *src_path) {
                        &diag_len, &raw, &lowered);
   if (st == ANL_OK) st = anh_generate(&module, &expected);
   if (st != ANL_OK) {
-    report_diags(stderr, diag_text, diag_len, &sdiags, "anh check failed", st);
+    if (for_build) fprintf(stderr, "interface check failed: %s\n", iface_path);
+    report_diags(stderr, diag_text, diag_len, &sdiags,
+                 for_build ? "interface check failed" : "anh check failed", st);
     goto done;
   }
   if (anh_collect_expected(&module, &et, &ef) != ANL_OK ||
       !anh_collect_actual(types, fns, &at, &af)) {
-    fprintf(stderr, "anh check failed: cannot normalize interface '%s'\n",
-            iface_path);
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: cannot normalize interface\n",
+              iface_path);
+    else
+      fprintf(stderr, "anh check failed: cannot normalize interface '%s'\n",
+              iface_path);
     goto done;
   }
 
@@ -1744,12 +1773,17 @@ static int anh_check_file(const char *iface_path, const char *src_path) {
        memcmp(module.id, mod_node->as.atom.data, module.id_len) == 0);
   bool same_entries = anh_entries_equal(&et, &at) && anh_entries_equal(&ef, &af);
   if (same_module && same_entries) {
-    fputs("anh check ok: ", stdout);
-    if (module.id_len > 0) fwrite(module.id, 1, module.id_len, stdout);
-    fputc('\n', stdout);
+    if (!for_build) {
+      fputs("anh check ok: ", stdout);
+      if (module.id_len > 0) fwrite(module.id, 1, module.id_len, stdout);
+      fputc('\n', stdout);
+    }
     rc = 0;
   } else {
-    fputs("anh check failed:\n", stderr);
+    if (for_build)
+      fprintf(stderr, "interface mismatch: %s\n", iface_path);
+    else
+      fputs("anh check failed:\n", stderr);
     int diffs = 0;
     if (!same_module) {
       const char *exp_id = module.id ? module.id : "";
@@ -1776,6 +1810,195 @@ done:
   anl_diag_list_free(&idiags);
   anl_arena_destroy(&iarena);
   anl_buf_free(&iface);
+  return rc;
+}
+
+static int anh_check_file(const char *iface_path, const char *src_path) {
+  return anh_check_impl(iface_path, src_path, false);
+}
+
+/* --- build-time .anh verification for imported modules ------------------ */
+
+typedef struct build_path_list {
+  char **items;
+  size_t len;
+  size_t cap;
+} build_path_list;
+
+static bool build_path_list_has(const build_path_list *l, const char *p) {
+  for (size_t i = 0; i < l->len; ++i)
+    if (strcmp(l->items[i], p) == 0) return true;
+  return false;
+}
+
+static bool build_path_list_push(build_path_list *l, const char *p) {
+  if (l->len == l->cap) {
+    size_t ncap = l->cap ? l->cap * 2u : 8u;
+    char **grown = (char **)realloc(l->items, ncap * sizeof *grown);
+    if (grown == NULL) return false;
+    l->items = grown;
+    l->cap = ncap;
+  }
+  size_t n = strlen(p);
+  char *copy = (char *)malloc(n + 1u);
+  if (copy == NULL) return false;
+  memcpy(copy, p, n + 1u);
+  l->items[l->len++] = copy;
+  return true;
+}
+
+static void build_path_list_free(build_path_list *l) {
+  for (size_t i = 0; i < l->len; ++i) free(l->items[i]);
+  free(l->items);
+  l->items = NULL;
+  l->len = 0;
+  l->cap = 0;
+}
+
+static bool build_sexpr_form(const anl_sexpr *e, const char *h) {
+  return e != NULL && e->kind == ANL_SEXPR_LIST && e->as.list.len >= 1 &&
+         e->as.list.items[0]->kind == ANL_SEXPR_ATOM &&
+         e->as.list.items[0]->as.atom.len == strlen(h) &&
+         memcmp(e->as.list.items[0]->as.atom.data, h, strlen(h)) == 0;
+}
+
+static bool build_probe_readable(const char *p) {
+  FILE *f = fopen(p, "rb");
+  if (f != NULL) {
+    fclose(f);
+    return true;
+  }
+  return false;
+}
+
+static bool build_resolve_import(const char *cur_path, const char *imp,
+                                 size_t imp_len, char *out, size_t cap) {
+  if (imp_len > 0 && imp[0] == '/') {
+    if (imp_len + 1u > cap) return false;
+    memcpy(out, imp, imp_len);
+    out[imp_len] = '\0';
+    return true;
+  }
+  size_t cut = strlen(cur_path);
+  for (size_t i = cut; i > 0; --i) {
+    if (cur_path[i - 1] == '/') { cut = i; break; }
+  }
+  if (cut > 0 && cur_path[cut - 1] != '/') cut = 0;
+  if (cut + imp_len + 1u <= cap) {
+    memcpy(out, cur_path, cut);
+    memcpy(out + cut, imp, imp_len);
+    out[cut + imp_len] = '\0';
+    if (build_probe_readable(out)) return true;
+  }
+  const char *inc_env = getenv("ANLANG_INCLUDE_PATH");
+  if (inc_env != NULL && inc_env[0] != '\0') {
+    const char *scan = inc_env;
+    while (*scan != '\0') {
+      const char *sep = strchr(scan, ':');
+      size_t dl = sep != NULL ? (size_t)(sep - scan) : strlen(scan);
+      if (dl > 0u) {
+        if (dl + 1u + imp_len + 1u <= cap) {
+          memcpy(out, scan, dl);
+          out[dl] = '/';
+          memcpy(out + dl + 1u, imp, imp_len);
+          out[dl + 1u + imp_len] = '\0';
+          if (build_probe_readable(out)) return true;
+        }
+      }
+      if (sep == NULL) break;
+      scan = sep + 1;
+    }
+  }
+  return false;
+}
+
+static bool build_interface_path(const char *src, char *out, size_t cap) {
+  if (!path_has_suffix(src, ".anl")) return false;
+  size_t len = strlen(src);
+  if (len + 1u > cap) return false;
+  memcpy(out, src, len - 4u);
+  memcpy(out + len - 4u, ".anh", 5u);
+  return true;
+}
+
+static int build_verify_imports_rec(const char *path, int depth,
+                                    build_path_list *visited,
+                                    build_path_list *checked) {
+  if (depth >= 32) return 0;
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (read_file(path, &raw) != ANL_OK) {
+    anl_buf_free(&raw);
+    return 0;
+  }
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_sexpr *root = NULL;
+  const char *text = raw.data != NULL ? (const char *)raw.data : "";
+  anl_status st = anl_sexpr_parse_comments(&arena, text, raw.len, &root, &diags);
+  int rc = 0;
+  if (st != ANL_OK || root == NULL || root->kind != ANL_SEXPR_LIST) goto done;
+  for (size_t i = 2; i < root->as.list.len && rc == 0; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (!build_sexpr_form(item, "import") || item->as.list.len < 2 ||
+        item->as.list.len > 3)
+      continue;
+    const anl_sexpr *str = item->as.list.items[1];
+    if (str == NULL || str->kind != ANL_SEXPR_STRING) continue;
+    char resolved[4096];
+    if (!build_resolve_import(path, str->as.string.data, str->as.string.len,
+                              resolved, sizeof resolved))
+      continue;
+    char *canon = realpath(resolved, NULL);
+    if (canon == NULL) continue;
+    if (build_path_list_has(visited, canon)) {
+      free(canon);
+      continue;
+    }
+    if (!build_path_list_push(visited, canon) ||
+        !build_path_list_push(checked, canon)) {
+      free(canon);
+      rc = 1;
+      break;
+    }
+    if (path_has_suffix(canon, ".anl")) {
+      char iface[4096];
+      if (build_interface_path(canon, iface, sizeof iface)) {
+        struct stat ist;
+        if (stat(iface, &ist) == 0) {
+          if (anh_check_impl(iface, canon, true) != 0) {
+            free(canon);
+            rc = 1;
+            break;
+          }
+        }
+      }
+    }
+    rc = build_verify_imports_rec(canon, depth + 1, visited, checked);
+    free(canon);
+  }
+done:
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  anl_buf_free(&raw);
+  return rc;
+}
+
+static int build_verify_interfaces(const char *input) {
+  char *root_canon = realpath(input, NULL);
+  const char *root_path = root_canon != NULL ? root_canon : input;
+  build_path_list visited = {0}, checked = {0};
+  int rc = 0;
+  if (!build_path_list_push(&visited, root_path)) {
+    rc = 1;
+  } else {
+    rc = build_verify_imports_rec(root_path, 0, &visited, &checked);
+  }
+  build_path_list_free(&visited);
+  build_path_list_free(&checked);
+  free(root_canon);
   return rc;
 }
 

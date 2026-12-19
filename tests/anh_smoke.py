@@ -133,4 +133,96 @@ with tempfile.TemporaryDirectory() as td:
               r.stderr.decode(), bad_out.exists())
         sys.exit(1)
 
+    # Build verifies .anh interfaces for imported modules.
+    proj = tmp / "proj"
+    proj.mkdir()
+    main_src = proj / "main.anl"
+    util_src_path = proj / "util.anl"
+    util_iface = proj / "util.anh"
+    main_src.write_text(
+        "(anl 1\n"
+        "  (module proj.main)\n"
+        '  (import "util.anl" (only add_two))\n'
+        "  (fn main (params) (ret u32) (effects io)\n"
+        "    (println (call add_two (const u32 40)))\n"
+        "    (return (const u32 0))))\n"
+    )
+
+    def write_util(extra_param=False, body="2"):
+        params = "(x u32) (y u32)" if extra_param else "(x u32)"
+        expr = ("(add (add x y) (const u32 2))" if extra_param
+                else f"(add x (const u32 {body}))")
+        util_src_path.write_text(
+            "(anl 1\n"
+            "  (module proj.util)\n"
+            "  (fn add_two\n"
+            f"    (params {params}) (ret u32) (effects)\n"
+            f"    (return {expr})))"
+        )
+
+    write_util()
+    # No util.anh yet: build succeeds.
+    app0 = proj / "app0"
+    r = run(["build", main_src, "-o", app0])
+    if r.returncode != 0:
+        print("build without .anh failed:", r.returncode,
+              r.stdout.decode(), r.stderr.decode())
+        sys.exit(1)
+
+    # Generate util.anh, then build succeeds.
+    r = run(["anh", util_src_path, "-o", util_iface])
+    if r.returncode != 0 or not util_iface.exists():
+        print("generate proj util.anh failed:", r.stderr.decode())
+        sys.exit(1)
+    app1 = proj / "app1"
+    r = run(["build", main_src, "-o", app1])
+    if r.returncode != 0:
+        print("build with matching .anh failed:", r.returncode,
+              r.stdout.decode(), r.stderr.decode())
+        sys.exit(1)
+
+    # Signature change without updating util.anh fails and leaves no cache.
+    write_util(extra_param=True)
+    app2 = proj / "app2"
+    r = run(["build", main_src, "-o", app2])
+    err = r.stderr.decode()
+    if (r.returncode != 1 or "interface mismatch:" not in err or
+            "util.anh" not in err or "add_two" not in err or
+            Path(str(app2) + ".anlcache").exists()):
+        print("build signature mismatch handling failed:", r.returncode,
+              r.stdout.decode(), err, Path(str(app2) + ".anlcache").exists())
+        sys.exit(1)
+
+    # Body-only change keeps interface consistent and builds.
+    write_util(body="3")
+    app3 = proj / "app3"
+    r = run(["build", main_src, "-o", app3])
+    if r.returncode != 0:
+        print("build body-only change failed:", r.returncode,
+              r.stdout.decode(), r.stderr.decode())
+        sys.exit(1)
+
+    # Regenerated interface builds again.
+    r = run(["anh", util_src_path, "-o", util_iface])
+    if r.returncode != 0:
+        print("regenerate proj util.anh failed:", r.stderr.decode())
+        sys.exit(1)
+    app4 = proj / "app4"
+    r = run(["build", main_src, "-o", app4])
+    if r.returncode != 0:
+        print("build after regenerating .anh failed:", r.returncode,
+              r.stdout.decode(), r.stderr.decode())
+        sys.exit(1)
+
+    # Corrupt interface fails with a diagnostic.
+    util_iface.write_bytes(b"{{{")
+    app5 = proj / "app5"
+    r = run(["build", main_src, "-o", app5])
+    err = r.stderr.decode()
+    if (r.returncode != 1 or "interface check failed:" not in err or
+            "util.anh" not in err):
+        print("build corrupt .anh handling failed:", r.returncode,
+              r.stdout.decode(), err)
+        sys.exit(1)
+
 print("anh smoke ok")
