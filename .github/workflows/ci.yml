@@ -225,6 +225,7 @@ jobs:
           make math-next-prime-test
           make math-prev-prime-test
           make math-ceil-test
+          make math-nth-root-test
           make parse-f64-test
           make hash-crc-test
           make adler-test

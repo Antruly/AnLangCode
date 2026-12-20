@@ -474,6 +474,9 @@ math-prev-prime-test: all
 math-ceil-test: all
 	python3 tests/math_ceil_smoke.py
 
+math-nth-root-test: all
+	python3 tests/math_nth_root_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
