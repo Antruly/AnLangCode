@@ -545,3 +545,6 @@ zbase32-test: all
 
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py
+
+string-uuid-test: all
+	python3 tests/string_uuid_smoke.py

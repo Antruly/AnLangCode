@@ -90,6 +90,10 @@
 - `split_part(s string, sep string, index u64) -> string`（越界返回空串）
 - `split_into(s string, sep string, out (slice-mut frame string), cap u64) -> u64`（写入调用方数组，返回写入数量）
 - `join_parts(parts (slice frame string), sep string) -> string`
+- `uuid_is_valid(s string) -> bool`：严格校验 UUID 文本（36 字符 `8-4-4-4-12` 短横线规范形式或 32 字符无短横线十六进制形式，大小写均可，不接受花括号、`urn:uuid:` 前缀、冒号分隔或任何空白），合法返回 true；
+- `uuid_canonical_or(s string, fallback string) -> string`：同上口径校验合法 UUID 文本，返回小写 36 字符短横线规范形式，非法返回 fallback；
+- `uuid_format(hi u64, lo u64) -> string`：由大端 128 位两半（hi 为高 64 位、lo 为低 64 位）格式化小写短横线规范 UUID 文本；
+- `uuid_version_or(s string, fallback u64) -> u64`：合法 UUID 文本返回版本半字节（32 位十六进制串第 13 位，值 0..15），非法返回 fallback；
 - `print_string(s)` / `println_string(s)`
 
 对应表面表达式为 `(str.concat a b)`、`(str.slice s start len)`；字符串字面量和字符串变量都是 `string` 类型。
