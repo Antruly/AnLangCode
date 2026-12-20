@@ -142,6 +142,7 @@ jobs:
           make property-test
           make codec-test
           make base32-test
+          make base64-mime-test
           make base32hex-test
           make base45-test
           make ascii85-test

@@ -300,6 +300,9 @@ quoted-printable-test: all
 punycode-test: all
 	python3 tests/punycode_smoke.py
 
+base64-mime-test: all
+	python3 tests/base64_mime_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 
