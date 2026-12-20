@@ -33,8 +33,12 @@ We do not port or transliterate code. Every module uses anlang-native idioms:
 - Respect AnLang safety: bounds checks and ownership checks must not be removed
   just to match another library's API.
 - Prefer reusable native Core builtins/LLVM helpers when a pattern is hot
-  (slice scans, string search/replace, vector growth), with interpreter/native
-  parity tests.
+  (slice scans, string search/replace, vector growth, SIMD byte scanning and
+  in-place buffer copy/fill), with interpreter/native parity tests.
+- Vector helpers (`u8x16`/`u8x32`, `simd.shuffle_u8`) and bulk buffer
+  primitives (`vec.copy_within_u32`, `vec.fill_u32`) stay explicit and bounded;
+  target-specific instruction selection is a backend choice controlled by
+  `--cpu`, never a semantics change.
 - Document algorithmic complexity and allocation behavior for every public API.
 
 ## Planned stdlib areas (see issues #53–#57)

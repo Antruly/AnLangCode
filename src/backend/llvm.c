@@ -34,6 +34,9 @@ typedef struct bctx {
   bool need_process;
   bool need_bit_ops;
   bool need_simd;
+  bool need_simd_shuffle_scalar;
+  bool simd_ssse3;
+  bool simd_avx2;
   bool need_json;
   bool need_zlib;
   bool need_crypto;
@@ -535,6 +538,7 @@ static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al)
   if (atom_eq(t, "f64")) { *sz = 8; *al = 8; return true; }
   if (atom_eq(t, "string")) { *sz = 16; *al = 8; return true; }
   if (atom_eq(t, "u8x16")) { *sz = 16; *al = 16; return true; }
+  if (atom_eq(t, "u8x32")) { *sz = 32; *al = 32; return true; }
   unsigned bits = 0; bool sg = false;
   if (int_bits(t, &bits, &sg)) {
     size_t bsz = bits / 8u; if (bsz == 0) bsz = 1;
@@ -659,6 +663,7 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
     if (atom_eq(t, "f64")) return anl_buf_append(o, "double", 6);
     if (atom_eq(t, "string")) return anl_buf_append(o, "{ ptr, i64 }", 12);
     if (atom_eq(t, "u8x16")) return anl_buf_append(o, "<16 x i8>", 9);
+    if (atom_eq(t, "u8x32")) return anl_buf_append(o, "<32 x i8>", 9);
     if (atom_eq(t, "region-token")) return anl_buf_append(o, "ptr", 3);
     unsigned bits = 0; bool sg = false;
     if (int_bits(t, &bits, &sg)) {
@@ -2383,20 +2388,29 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     b->need_str_extra = true;
     *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
   }
-  if (atom_eq(head, "simd.splat_u8")) {
+  if (atom_eq(head, "simd.splat_u8") || atom_eq(head, "simd.splat_u8_32")) {
+    const bool wide = atom_eq(head, "simd.splat_u8_32");
     if (len != 2) return bfail(b, op, "simd.splat_u8 takes one u32 value");
     char *tx = NULL, *vx = NULL;
     if (!resolve_operand(f, it[1], &tx, &vx, NULL)) return false;
     char *b8 = new_val(f);
     em(f, "  %s = trunc i32 %s to i8", b8, vx);
     char *v0 = new_val(f);
-    em(f, "  %s = insertelement <16 x i8> undef, i8 %s, i32 0", v0, b8);
     char *r = new_val(f);
-    em(f, "  %s = shufflevector <16 x i8> %s, <16 x i8> undef, <16 x i32> zeroinitializer", r, v0);
-    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+    if (wide) {
+      em(f, "  %s = insertelement <32 x i8> undef, i8 %s, i32 0", v0, b8);
+      em(f, "  %s = shufflevector <32 x i8> %s, <32 x i8> undef, <32 x i32> zeroinitializer", r, v0);
+      *ot = "<32 x i8>"; *oct = btype_atom("u8x32");
+    } else {
+      em(f, "  %s = insertelement <16 x i8> undef, i8 %s, i32 0", v0, b8);
+      em(f, "  %s = shufflevector <16 x i8> %s, <16 x i8> undef, <16 x i32> zeroinitializer", r, v0);
+      *ot = "<16 x i8>"; *oct = btype_atom("u8x16");
+    }
+    *ov = r; return true;
   }
-  if (atom_eq(head, "simd.load_str16")) {
-    if (len != 3) return bfail(b, op, "simd.load_str16 takes string and u64 offset");
+  if (atom_eq(head, "simd.load_str16") || atom_eq(head, "simd.load_str32")) {
+    const bool wide = atom_eq(head, "simd.load_str32");
+    if (len != 3) return bfail(b, op, "simd.load_str16/load_str32 takes string and u64 offset");
     char *ts = NULL, *vs = NULL, *to = NULL, *vo = NULL;
     if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
         !resolve_operand(f, it[2], &to, &vo, NULL)) return false;
@@ -2404,63 +2418,140 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
     char *r = new_val(f);
-    em(f, "  %s = call <16 x i8> @anl_simd_load_str16(ptr %s, i64 %s, i64 %s)", r, sd, sl, vo);
+    if (wide) {
+      em(f, "  %s = call <32 x i8> @anl_simd_load_str32(ptr %s, i64 %s, i64 %s)", r, sd, sl, vo);
+      *ot = "<32 x i8>"; *oct = btype_atom("u8x32");
+    } else {
+      em(f, "  %s = call <16 x i8> @anl_simd_load_str16(ptr %s, i64 %s, i64 %s)", r, sd, sl, vo);
+      *ot = "<16 x i8>"; *oct = btype_atom("u8x16");
+    }
     b->need_simd = true;
-    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+    *ov = r; return true;
   }
   if (atom_eq(head, "simd.eq") || atom_eq(head, "simd.lt") ||
       atom_eq(head, "simd.gt") || atom_eq(head, "simd.and") ||
-      atom_eq(head, "simd.or") || atom_eq(head, "simd.xor")) {
-    if (len != 3) return bfail(b, op, "simd binary op takes two u8x16 operands");
+      atom_eq(head, "simd.or") || atom_eq(head, "simd.xor") ||
+      atom_eq(head, "simd.shuffle_u8")) {
+    if (len != 3) return bfail(b, op, "simd binary op takes two same-width vector operands");
     char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL;
-    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
-        !resolve_operand(f, it[2], &tb, &vb, NULL)) return false;
+    const anl_sexpr *cta = NULL, *ctb = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, &cta) ||
+        !resolve_operand(f, it[2], &tb, &vb, &ctb)) return false;
+    const bool awide = cta != NULL && atom_eq(cta, "u8x32");
+    const bool aok = cta != NULL && (atom_eq(cta, "u8x16") || atom_eq(cta, "u8x32"));
+    const bool bok = ctb != NULL && (awide ? atom_eq(ctb, "u8x32") : atom_eq(ctb, "u8x16"));
+    if (!aok || !bok)
+      return bfail(b, op, "simd binary op requires matching u8x16 or u8x32 operands");
+    const char *llty = awide ? "<32 x i8>" : "<16 x i8>";
     char *r = new_val(f);
-    if (atom_eq(head, "simd.and") || atom_eq(head, "simd.or") ||
-        atom_eq(head, "simd.xor")) {
+    if (atom_eq(head, "simd.shuffle_u8")) {
+      if (awide) {
+        if (b->simd_avx2) {
+          if (!ensure_plain_decl(b, "I:avx2_pshufb",
+                                 "declare <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8>, <32 x i8>)"))
+            return false;
+          em(f, "  %s = call <32 x i8> @llvm.x86.avx2.pshuf.b(<32 x i8> %s, <32 x i8> %s)", r, va, vb);
+        } else {
+          char *vlo = new_val(f), *vhi = new_val(f), *mlo = new_val(f), *mhi = new_val(f);
+          em(f, "  %s = shufflevector <32 x i8> %s, <32 x i8> undef, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>", vlo, va);
+          em(f, "  %s = shufflevector <32 x i8> %s, <32 x i8> undef, <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>", vhi, va);
+          em(f, "  %s = shufflevector <32 x i8> %s, <32 x i8> undef, <16 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>", mlo, vb);
+          em(f, "  %s = shufflevector <32 x i8> %s, <32 x i8> undef, <16 x i32> <i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>", mhi, vb);
+          char *rlo = new_val(f), *rhi = new_val(f);
+          if (b->simd_ssse3) {
+            if (!ensure_plain_decl(b, "I:ssse3_pshufb",
+                                   "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)"))
+              return false;
+            em(f, "  %s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)", rlo, vlo, mlo);
+            em(f, "  %s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)", rhi, vhi, mhi);
+          } else {
+            b->need_simd_shuffle_scalar = true;
+            em(f, "  %s = call <16 x i8> @anl_simd_shuffle16_scalar(<16 x i8> %s, <16 x i8> %s)", rlo, vlo, mlo);
+            em(f, "  %s = call <16 x i8> @anl_simd_shuffle16_scalar(<16 x i8> %s, <16 x i8> %s)", rhi, vhi, mhi);
+          }
+          em(f, "  %s = shufflevector <16 x i8> %s, <16 x i8> %s, <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 16, i32 17, i32 18, i32 19, i32 20, i32 21, i32 22, i32 23, i32 24, i32 25, i32 26, i32 27, i32 28, i32 29, i32 30, i32 31>", r, rlo, rhi);
+        }
+      } else {
+        if (b->simd_ssse3) {
+          if (!ensure_plain_decl(b, "I:ssse3_pshufb",
+                                 "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>)"))
+            return false;
+          em(f, "  %s = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %s, <16 x i8> %s)", r, va, vb);
+        } else {
+          b->need_simd_shuffle_scalar = true;
+          em(f, "  %s = call <16 x i8> @anl_simd_shuffle16_scalar(<16 x i8> %s, <16 x i8> %s)", r, va, vb);
+        }
+      }
+    } else if (atom_eq(head, "simd.and") || atom_eq(head, "simd.or") ||
+               atom_eq(head, "simd.xor")) {
       const char *opn = atom_eq(head, "simd.and") ? "and" :
                         atom_eq(head, "simd.or") ? "or" : "xor";
-      em(f, "  %s = %s <16 x i8> %s, %s", r, opn, va, vb);
+      em(f, "  %s = %s %s %s, %s", r, opn, llty, va, vb);
     } else {
       const char *pred = atom_eq(head, "simd.eq") ? "eq" :
                          atom_eq(head, "simd.lt") ? "ult" : "ugt";
       char *cmp = new_val(f);
-      em(f, "  %s = icmp %s <16 x i8> %s, %s", cmp, pred, va, vb);
-      em(f, "  %s = sext <16 x i1> %s to <16 x i8>", r, cmp);
+      em(f, "  %s = icmp %s %s %s, %s", cmp, pred, llty, va, vb);
+      em(f, "  %s = sext %s %s to %s", r, awide ? "<32 x i1>" : "<16 x i1>", cmp, llty);
     }
-    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+    *ot = awide ? "<32 x i8>" : "<16 x i8>"; *ov = r;
+    *oct = btype_atom(awide ? "u8x32" : "u8x16"); return true;
   }
   if (atom_eq(head, "simd.not")) {
-    if (len != 2) return bfail(b, op, "simd.not takes one u8x16 operand");
+    if (len != 2) return bfail(b, op, "simd.not takes one u8x16/u8x32 operand");
     char *tv = NULL, *vv = NULL;
-    if (!resolve_operand(f, it[1], &tv, &vv, NULL)) return false;
+    const anl_sexpr *ctv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, &ctv)) return false;
+    const bool wide = ctv != NULL && atom_eq(ctv, "u8x32");
+    if (ctv == NULL || !(atom_eq(ctv, "u8x16") || atom_eq(ctv, "u8x32")))
+      return bfail(b, op, "simd.not requires u8x16 or u8x32");
     char *r = new_val(f);
-    em(f, "  %s = xor <16 x i8> %s, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>", r, vv);
-    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+    if (wide) {
+      em(f, "  %s = xor <32 x i8> %s, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>", r, vv);
+      *ot = "<32 x i8>"; *oct = btype_atom("u8x32");
+    } else {
+      em(f, "  %s = xor <16 x i8> %s, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>", r, vv);
+      *ot = "<16 x i8>"; *oct = btype_atom("u8x16");
+    }
+    *ov = r; return true;
   }
   if (atom_eq(head, "simd.movemask")) {
-    if (len != 2) return bfail(b, op, "simd.movemask takes one u8x16 operand");
+    if (len != 2) return bfail(b, op, "simd.movemask takes one u8x16/u8x32 operand");
     char *tv = NULL, *vv = NULL;
-    if (!resolve_operand(f, it[1], &tv, &vv, NULL)) return false;
+    const anl_sexpr *ctv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, &ctv)) return false;
+    const bool wide = ctv != NULL && atom_eq(ctv, "u8x32");
+    if (ctv == NULL || !(atom_eq(ctv, "u8x16") || atom_eq(ctv, "u8x32")))
+      return bfail(b, op, "simd.movemask requires u8x16 or u8x32");
     char *cmp = new_val(f);
-    em(f, "  %s = icmp slt <16 x i8> %s, zeroinitializer", cmp, vv);
     char *bits = new_val(f);
-    em(f, "  %s = bitcast <16 x i1> %s to i16", bits, cmp);
     char *r = new_val(f);
-    em(f, "  %s = zext i16 %s to i32", r, bits);
+    if (wide) {
+      em(f, "  %s = icmp slt <32 x i8> %s, zeroinitializer", cmp, vv);
+      em(f, "  %s = bitcast <32 x i1> %s to i32", bits, cmp);
+      em(f, "  %s = or i32 %s, 0", r, bits);
+    } else {
+      em(f, "  %s = icmp slt <16 x i8> %s, zeroinitializer", cmp, vv);
+      em(f, "  %s = bitcast <16 x i1> %s to i16", bits, cmp);
+      em(f, "  %s = zext i16 %s to i32", r, bits);
+    }
     *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
   }
   if (atom_eq(head, "simd.extract")) {
-    if (len != 3) return bfail(b, op, "simd.extract takes u8x16 and u64 index");
+    if (len != 3) return bfail(b, op, "simd.extract takes u8x16/u8x32 and u64 index");
     char *tv = NULL, *vv = NULL, *ti = NULL, *vi = NULL;
-    if (!resolve_operand(f, it[1], &tv, &vv, NULL) ||
+    const anl_sexpr *ctv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, &ctv) ||
         !resolve_operand(f, it[2], &ti, &vi, NULL)) return false;
+    const bool wide = ctv != NULL && atom_eq(ctv, "u8x32");
+    if (ctv == NULL || !(atom_eq(ctv, "u8x16") || atom_eq(ctv, "u8x32")))
+      return bfail(b, op, "simd.extract requires u8x16/u8x32 and u64");
     char *ok = new_val(f);
-    em(f, "  %s = icmp ult i64 %s, 16", ok, vi);
+    em(f, "  %s = icmp ult i64 %s, %u", ok, vi, wide ? 32u : 16u);
     char *clamped = new_val(f);
     em(f, "  %s = select i1 %s, i64 %s, i64 0", clamped, ok, vi);
     char *el = new_val(f);
-    em(f, "  %s = extractelement <16 x i8> %s, i64 %s", el, vv, clamped);
+    em(f, "  %s = extractelement %s %s, i64 %s", el, wide ? "<32 x i8>" : "<16 x i8>", vv, clamped);
     char *z = new_val(f);
     em(f, "  %s = zext i8 %s to i32", z, el);
     char *r = new_val(f);
@@ -2741,6 +2832,27 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_vec_decls(b)) return false;
     char *r=new_val(f);
     em(f, "  %s = call i1 @anl_vec_shrink(i64 %s)", r, v1);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.copy_within_u32")) {
+    if (len != 5) return bfail(b, op, "vec.copy_within_u32 takes handle, dst, src, n");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    if (!ensure_plain_decl(b, "I:memmove", "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)")) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i1 @anl_vec_copy_within(i64 %s, i64 %s, i64 %s, i64 %s)", r, v1, v2, v3, v4);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.fill_u32")) {
+    if (len != 5) return bfail(b, op, "vec.fill_u32 takes handle, dst, value, n");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i1 @anl_vec_fill(i64 %s, i64 %s, i32 %s, i64 %s)", r, v1, v2, v3, v4);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.to_string_u32")) {
@@ -6052,6 +6164,73 @@ static const char k_anl_simd_helpers[] =
 "}\n"
 "\n";
 
+static const char k_anl_simd_load32[] =
+"define internal dso_local <32 x i8> @anl_simd_load_str32(ptr %data, i64 %len, i64 %off) nounwind {\n"
+"entry:\n"
+"  %lenok = icmp uge i64 %len, 32\n"
+"  %maxoff = sub i64 %len, 32\n"
+"  %inrange = icmp ule i64 %off, %maxoff\n"
+"  %fast = and i1 %lenok, %inrange\n"
+"  br i1 %fast, label %fast_block, label %slow\n"
+"fast_block:\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load <32 x i8>, ptr %p, align 1\n"
+"  ret <32 x i8> %v\n"
+"slow:\n"
+"  %buf = alloca [32 x i8], align 1\n"
+"  %offok = icmp ult i64 %off, %len\n"
+"  %rem = sub i64 %len, %off\n"
+"  %limit = select i1 %offok, i64 %rem, i64 0\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %slow ], [ %next, %store_done ]\n"
+"  %valid = icmp ult i64 %i, %limit\n"
+"  br i1 %valid, label %load_byte, label %zero_byte\n"
+"load_byte:\n"
+"  %idx = add i64 %off, %i\n"
+"  %bp = getelementptr i8, ptr %data, i64 %idx\n"
+"  %b = load i8, ptr %bp\n"
+"  br label %store_done\n"
+"zero_byte:\n"
+"  br label %store_done\n"
+"store_done:\n"
+"  %byte = phi i8 [ %b, %load_byte ], [ 0, %zero_byte ]\n"
+"  %dst = getelementptr i8, ptr %buf, i64 %i\n"
+"  store i8 %byte, ptr %dst\n"
+"  %next = add i64 %i, 1\n"
+"  %done = icmp eq i64 %next, 32\n"
+"  br i1 %done, label %finish, label %loop\n"
+"finish:\n"
+"  %res = load <32 x i8>, ptr %buf, align 1\n"
+"  ret <32 x i8> %res\n"
+"}\n"
+"\n";
+
+static const char k_anl_simd_shuffle_scalar[] =
+"define internal dso_local <16 x i8> @anl_simd_shuffle16_scalar(<16 x i8> %v, <16 x i8> %m) nounwind {\n"
+"entry:\n"
+"  %buf = alloca [16 x i8], align 1\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %loop ]\n"
+"  %mb = extractelement <16 x i8> %m, i64 %i\n"
+"  %hi = and i8 %mb, -128\n"
+"  %iszero = icmp ne i8 %hi, 0\n"
+"  %idx8 = and i8 %mb, 15\n"
+"  %idx = zext i8 %idx8 to i64\n"
+"  %vb = extractelement <16 x i8> %v, i64 %idx\n"
+"  %res = select i1 %iszero, i8 0, i8 %vb\n"
+"  %p = getelementptr i8, ptr %buf, i64 %i\n"
+"  store i8 %res, ptr %p\n"
+"  %next = add i64 %i, 1\n"
+"  %done = icmp eq i64 %next, 16\n"
+"  br i1 %done, label %finish, label %loop\n"
+"finish:\n"
+"  %r = load <16 x i8>, ptr %buf, align 1\n"
+"  ret <16 x i8> %r\n"
+"}\n"
+"\n";
+
 static const char k_anl_slice_search[] =
 "define internal dso_local i64 @anl_slice_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
 "entry:\n"
@@ -8636,6 +8815,80 @@ static const char k_anl_vec_slice[] =
 "}\n"
 ;
 
+static const char k_anl_vec_bulk[] =
+"define internal dso_local i1 @anl_vec_copy_within(i64 %h, i64 %dst, i64 %src, i64 %n) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %dok = icmp ule i64 %dst, %len\n"
+"  %sok = icmp ule i64 %src, %len\n"
+"  %remd = sub i64 %len, %dst\n"
+"  %rems = sub i64 %len, %src\n"
+"  %ndok = icmp ule i64 %n, %remd\n"
+"  %nsok = icmp ule i64 %n, %rems\n"
+"  %a1 = and i1 %dok, %sok\n"
+"  %a2 = and i1 %ndok, %nsok\n"
+"  %allok = and i1 %a1, %a2\n"
+"  br i1 %allok, label %copy, label %fail\n"
+"copy:\n"
+"  %zero = icmp eq i64 %n, 0\n"
+"  br i1 %zero, label %done, label %do_move\n"
+"do_move:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %doff = shl i64 %dst, 2\n"
+"  %soff = shl i64 %src, 2\n"
+"  %dp = getelementptr i8, ptr %data, i64 %doff\n"
+"  %sp = getelementptr i8, ptr %data, i64 %soff\n"
+"  %bytes = shl i64 %n, 2\n"
+"  call void @llvm.memmove.p0.p0.i64(ptr %dp, ptr %sp, i64 %bytes, i1 false)\n"
+"  br label %done\n"
+"done:\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i1 @anl_vec_fill(i64 %h, i64 %dst, i32 %val, i64 %n) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %dok = icmp ule i64 %dst, %len\n"
+"  %rem = sub i64 %len, %dst\n"
+"  %nok = icmp ule i64 %n, %rem\n"
+"  %allok = and i1 %dok, %nok\n"
+"  br i1 %allok, label %fill, label %fail\n"
+"fill:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %dst, 2\n"
+"  %base = getelementptr i8, ptr %data, i64 %off\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %iv = load i64, ptr %i\n"
+"  %more = icmp ult i64 %iv, %n\n"
+"  br i1 %more, label %body, label %done\n"
+"body:\n"
+"  %boff = shl i64 %iv, 2\n"
+"  %ep = getelementptr i8, ptr %base, i64 %boff\n"
+"  store i32 %val, ptr %ep\n"
+"  %next = add i64 %iv, 1\n"
+"  store i64 %next, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  ret i1 true\n"
+"}\n"
+"\n";
+
 static const char k_anl_vec_more[] =
 "define internal dso_local i64 @anl_vec_capacity(i64 %h) nounwind {\n"
 "entry:\n"
@@ -9267,6 +9520,7 @@ static const char k_anl_gzip_helpers[] =
 
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
                                 const anl_ffi_env *ffi, const anl_llvm_debug *dbg,
+                                const char *cpu,
                                 anl_buf *out, anl_diag_list *diags) {
   if (!arena || !module || !out) return ANL_ERR_INVALID_ARGUMENT;
   bctx b;
@@ -9276,6 +9530,15 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   b.module = module;
   b.ffi = ffi;
   b.dbg = dbg;
+  if (cpu != NULL && (strcmp(cpu, "x86-64-v2") == 0 ||
+                      strcmp(cpu, "x86-64-v3") == 0 ||
+                      strcmp(cpu, "native") == 0)) {
+    b.simd_ssse3 = true;
+  }
+  if (cpu != NULL && (strcmp(cpu, "x86-64-v3") == 0 ||
+                      strcmp(cpu, "native") == 0)) {
+    b.simd_avx2 = true;
+  }
   anl_buf_init(&b.globals);
   anl_buf_init(&b.declares);
   anl_buf_init(&b.dbg_md);
@@ -9403,7 +9666,12 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     if (!anl_buf_append(out, k_anl_bit_ops, strlen(k_anl_bit_ops))) return ANL_ERR_OOM;
   }
   if (b.need_simd) {
-    if (!anl_buf_append(out, k_anl_simd_helpers, strlen(k_anl_simd_helpers))) return ANL_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_simd_helpers, strlen(k_anl_simd_helpers)) ||
+        !anl_buf_append(out, k_anl_simd_load32, strlen(k_anl_simd_load32))) return ANL_ERR_OOM;
+  }
+  if (b.need_simd_shuffle_scalar) {
+    if (!anl_buf_append(out, k_anl_simd_shuffle_scalar,
+                        strlen(k_anl_simd_shuffle_scalar))) return ANL_ERR_OOM;
   }
   if (b.need_process) {
     if (!anl_buf_append(out, k_anl_process, strlen(k_anl_process))) return ANL_ERR_OOM;
@@ -9424,6 +9692,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_vec_ops2, strlen(k_anl_vec_ops2)) ||
         !anl_buf_append(out, k_anl_vec_bytes, strlen(k_anl_vec_bytes)) ||
         !anl_buf_append(out, k_anl_vec_slice, strlen(k_anl_vec_slice)) ||
+        !anl_buf_append(out, k_anl_vec_bulk, strlen(k_anl_vec_bulk)) ||
         !anl_buf_append(out, k_anl_vec_swap_helper, strlen(k_anl_vec_swap_helper))) return ANL_ERR_OOM;
   }
   if (b.need_bytes) {
@@ -9509,17 +9778,29 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
 
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
                       anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, NULL, out, diags);
+}
+
+anl_status anl_llvm_emit_cpu(anl_arena *arena, const anl_core_module *module,
+                             const char *cpu, anl_buf *out,
+                             anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, NULL, cpu, out, diags);
 }
 
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
                            anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, ffi, NULL, out, diags);
+  return llvm_emit_impl(arena, module, ffi, NULL, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
                                const anl_llvm_debug *dbg, anl_buf *out,
                                anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, NULL, out, diags);
+}
+
+anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,
+                                   const anl_llvm_debug *dbg, const char *cpu,
+                                   anl_buf *out, anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, out, diags);
 }

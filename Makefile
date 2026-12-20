@@ -201,14 +201,32 @@ diag-test: all
 vec-test: all
 	python3 tests/vec_smoke.py
 
+vec-bound-test: all
+	python3 tests/vec_bound_smoke.py
+
+vec-helpers-test: all
+	python3 tests/vec_remove_smoke.py
+
 strbuf-test: all
 	python3 tests/strbuf_smoke.py
+
+strbuf-hex-test: all
+	python3 tests/strbuf_hex_smoke.py
+
+strbuf-slice-test: all
+	python3 tests/strbuf_slice_smoke.py
 
 set-test: all
 	python3 tests/set_smoke.py
 
+set-ops-test: all
+	python3 tests/set_ops_smoke.py
+
 map-test: all
 	python3 tests/map_smoke.py
+
+map-helpers-test: all
+	python3 tests/map_helpers_smoke.py
 
 for-test: all
 	python3 tests/for_smoke.py
@@ -324,6 +342,9 @@ path-extension-test: all
 path-subpath-test: all
 	python3 tests/path_subpath_smoke.py
 
+path-components-test: all
+	python3 tests/path_components_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 
@@ -341,6 +362,12 @@ utf32le-test: all
 
 utf32be-test: all
 	python3 tests/utf8_utf32be_smoke.py
+
+utf8-truncate-test: all
+	python3 tests/utf8_truncate_smoke.py
+
+utf8-props-test: all
+	python3 tests/utf8_props_smoke.py
 
 bench-json: all
 	python3 tests/bench/bench_json.py
@@ -450,6 +477,9 @@ math-prev-prime-test: all
 math-ceil-test: all
 	python3 tests/math_ceil_smoke.py
 
+math-nth-root-test: all
+	python3 tests/math_nth_root_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
@@ -498,6 +528,12 @@ hash-crc32-bzip2-test: all
 hash-crc8-test: all
 	python3 tests/hash_crc8_smoke.py
 
+hash-crc8-dvb-sae-test: all
+	python3 tests/hash_crc8_dvb_sae_smoke.py
+
+hash-crc32-variants-test: all
+	python3 tests/hash_crc32_variants_smoke.py
+
 hash-murmur3-test: all
 	python3 tests/hash_murmur3_smoke.py
 
@@ -528,6 +564,9 @@ simd-test: all
 native-prims-test: all
 	python3 tests/native_prims_smoke.py
 
+simd32-test: all
+	python3 tests/simd32_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 
@@ -546,6 +585,9 @@ crockford32-test: all
 zbase32-test: all
 	python3 tests/codec_zbase32_smoke.py
 
+base62-test: all
+	python3 tests/codec_base62_smoke.py
+
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py
 
@@ -554,3 +596,9 @@ string-uuid-test: all
 
 string-strip-test: all
 	python3 tests/string_strip_smoke.py
+
+fmt-radix-test: all
+	python3 tests/fmt_radix_smoke.py
+
+fmt-grouped-test: all
+	python3 tests/fmt_grouped_smoke.py
