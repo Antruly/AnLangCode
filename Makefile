@@ -489,6 +489,9 @@ hash-crc16-x25-kermit-test: all
 hash-crc16-dnp-usb-test: all
 	python3 tests/hash_crc16_dnp_usb_smoke.py
 
+hash-crc16-t10-dect-test: all
+	python3 tests/hash_crc16_t10_dect_smoke.py
+
 hash-crc64-test: all
 	python3 tests/hash_crc64_smoke.py
 
