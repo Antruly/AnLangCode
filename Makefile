@@ -413,3 +413,6 @@ string-escape-test: all
 
 loop-let-test: all
 	python3 tests/loop_let_smoke.py
+
+simd-test: all
+	python3 tests/simd_smoke.py

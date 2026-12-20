@@ -37,7 +37,7 @@ v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值�
 ### 2.1 类型表达式
 
 ```text
-unit bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64
+unit bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 u8x16
 region-token
 named-type
 (array TYPE N)
@@ -55,6 +55,7 @@ named-type
 
 - `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
+- `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
 - 原始指针类型只在不安全操作中使用。函数值类型和外部函数类型由调用和 `lib.symbol` 指令推断，不写在局部声明中。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
 
@@ -250,6 +251,26 @@ place := $NAME
 - 整数字面量必须与目标整数类型匹配；浮点字面量和 `f32`/`f64` 的精度转换必须通过 `cast`。
 - `switch` 的 case 字面量必须属于 scrutinee 类型；重复 case 或缺少覆盖是验证错误。
 - 所有在指令中引用的局部、临时值、贷款、块标签、类型和导入函数都必须已声明或之前定义；区域可在 `region.open` 之后使用，`frame` 和 `static` 始终可用。
+
+### 4.9 SIMD 向量原语
+
+下列指令都是纯指令（不引入额外效果），操作数均为 `%TEMP` 临时值，结果类型由指令决定；`u8x16` 是 16 字节向量类型。
+
+| 形式 | 结果类型 | 说明 |
+|---|---|---|
+| `(simd.splat_u8 %x)` | `u8x16` | 把 `u32` 的低 8 位（`x & 0xFF`）广播到全部 16 字节 |
+| `(simd.load_str16 %s %off)` | `u8x16` | 从 `%s`（`string`）的 `u64` 偏移 `%off` 起读取 16 字节；`off + i >= len(s)` 的位置读作 `0`，越界安全且无 UB |
+| `(simd.eq %a %b)` | `u8x16` | 逐字节相等：真 `0xFF`，假 `0x00` |
+| `(simd.lt %a %b)` | `u8x16` | 逐字节无符号 `a < b`：真 `0xFF`，假 `0x00` |
+| `(simd.gt %a %b)` | `u8x16` | 逐字节无符号 `a > b`：真 `0xFF`，假 `0x00` |
+| `(simd.and %a %b)` / `(simd.or %a %b)` / `(simd.xor %a %b)` | `u8x16` | 逐位与/或/异或 |
+| `(simd.not %a)` | `u8x16` | 逐位取反 |
+| `(simd.movemask %v)` | `u32` | 第 `i` 位为字节 `i` 的最高位（`i=0..15`），高位清零 |
+| `(simd.extract %v %idx)` | `u32` | 取第 `idx` 字节（0..255）；`idx >= 16` 返回 0 |
+
+- `simd.eq/lt/gt` 在 LLVM 后端生成目标无关的 `<16 x i8>` 比较并扩展为 `0xFF/0x00`；`simd.movemask` 用 `icmp slt <16 x i8>` + `bitcast <16 x i1> to i16`，在 x86-64 上可优化为 `pcmpeqb`/`pmovmskb`。
+- `simd.load_str16` 在偏移完整落在串内时执行 `load <16 x i8>, align 1`，否则逐字节标量拼装并在末尾补 0；解释器与原生后端语义一致。
+- `u8x16` 值可以 `copy`/`move`/`store` 到局部槽，用于 `let` 绑定；不支持全局变量或结构体/枚举字段。
 
 ## 5. 完整示例
 

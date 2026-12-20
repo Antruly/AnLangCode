@@ -65,6 +65,7 @@ struct anl_eval_value {
       const char *data;
       size_t len;
     } string_value;
+    uint8_t vector_value[16];
     void *opaque_ptr;
     const void *callback_entry;
   } as;
@@ -239,6 +240,14 @@ static anl_eval_value *val_string(anl_eval_ctx *ev, const char *data, size_t len
   if (v != NULL) {
     v->as.string_value.data = data;
     v->as.string_value.len = len;
+  }
+  return v;
+}
+static anl_eval_value *val_vector(anl_eval_ctx *ev, const uint8_t bytes[16]) {
+  anl_sem_type *t = rt_type_basic(ev, ANL_SEM_VECTOR, 128, false);
+  anl_eval_value *v = val_new(ev, t);
+  if (v != NULL) {
+    memcpy(v->as.vector_value, bytes, 16u);
   }
   return v;
 }
@@ -2644,6 +2653,106 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     uint8_t b = idx < sv->as.string_value.len ? (uint8_t)sv->as.string_value.data[idx] : 0u;
     anl_sem_type *u8 = rt_type_basic(ev, ANL_SEM_INT, 8, false);
     return val_int(ev, u8, (uint64_t)b);
+  }
+  if (atom_is(head, "simd.splat_u8")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.splat_u8"); return NULL; }
+    anl_eval_value *xv = frame_temp(ev, frame, items[1], items[1]);
+    if (xv == NULL || xv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd.splat_u8 requires u32"); return NULL;
+    }
+    uint8_t bytes[16];
+    const uint8_t b = (uint8_t)(xv->as.integer & 0xFFu);
+    for (size_t i = 0; i < 16u; ++i) bytes[i] = b;
+    return val_vector(ev, bytes);
+  }
+  if (atom_is(head, "simd.load_str16")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.load_str16"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || ov == NULL || sv->type->kind != ANL_SEM_STRING ||
+        ov->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd.load_str16 requires string and u64");
+      return NULL;
+    }
+    const uint64_t off = ov->as.integer;
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    uint8_t bytes[16];
+    for (size_t i = 0; i < 16u; ++i) {
+      const uint64_t ii = (uint64_t)i;
+      if (off < slen && ii < slen - off) {
+        bytes[i] = (uint8_t)sv->as.string_value.data[(size_t)(off + ii)];
+      } else {
+        bytes[i] = 0u;
+      }
+    }
+    return val_vector(ev, bytes);
+  }
+  if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
+      atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
+      atom_is(head, "simd.or") || atom_is(head, "simd.xor")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd binary op"); return NULL; }
+    anl_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (av == NULL || bv == NULL || av->type->kind != ANL_SEM_VECTOR ||
+        bv->type->kind != ANL_SEM_VECTOR) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd binary op requires u8x16 operands");
+      return NULL;
+    }
+    const bool is_eq = atom_is(head, "simd.eq");
+    const bool is_lt = atom_is(head, "simd.lt");
+    const bool is_gt = atom_is(head, "simd.gt");
+    const bool is_and = atom_is(head, "simd.and");
+    const bool is_or = atom_is(head, "simd.or");
+    uint8_t out[16];
+    for (size_t i = 0; i < 16u; ++i) {
+      const uint8_t x = av->as.vector_value[i];
+      const uint8_t y = bv->as.vector_value[i];
+      uint8_t r = 0u;
+      if (is_eq) r = (x == y) ? 0xFFu : 0u;
+      else if (is_lt) r = (x < y) ? 0xFFu : 0u;
+      else if (is_gt) r = (x > y) ? 0xFFu : 0u;
+      else if (is_and) r = (uint8_t)(x & y);
+      else if (is_or) r = (uint8_t)(x | y);
+      else r = (uint8_t)(x ^ y);
+      out[i] = r;
+    }
+    return val_vector(ev, out);
+  }
+  if (atom_is(head, "simd.not")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.not"); return NULL; }
+    anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);
+    if (vv == NULL || vv->type->kind != ANL_SEM_VECTOR) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd.not requires u8x16"); return NULL;
+    }
+    uint8_t out[16];
+    for (size_t i = 0; i < 16u; ++i) out[i] = (uint8_t)(~vv->as.vector_value[i]);
+    return val_vector(ev, out);
+  }
+  if (atom_is(head, "simd.movemask")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.movemask"); return NULL; }
+    anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);
+    if (vv == NULL || vv->type->kind != ANL_SEM_VECTOR) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd.movemask requires u8x16"); return NULL;
+    }
+    uint32_t mask = 0u;
+    for (size_t i = 0; i < 16u; ++i) {
+      if ((vv->as.vector_value[i] & 0x80u) != 0u)
+        mask |= (uint32_t)1u << (unsigned)i;
+    }
+    return val_u32(ev, mask);
+  }
+  if (atom_is(head, "simd.extract")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.extract"); return NULL; }
+    anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (vv == NULL || iv == NULL || vv->type->kind != ANL_SEM_VECTOR ||
+        iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "simd.extract requires u8x16 and u64");
+      return NULL;
+    }
+    const uint64_t idx = iv->as.integer;
+    const uint32_t r = idx < 16u ? (uint32_t)vv->as.vector_value[(size_t)idx] : 0u;
+    return val_u32(ev, r);
   }
   if (atom_is(head, "slice.index_of_u32") || atom_is(head, "slice.last_index_of_u32") ||
       atom_is(head, "slice.binary_search_u32")) {

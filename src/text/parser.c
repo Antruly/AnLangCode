@@ -158,7 +158,7 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
       "u8",   "u16",      "u32",  "u64", "u128", "f32", "f64",
-      "region-token"};
+      "u8x16", "region-token"};
   const size_t count = sizeof(names) / sizeof(names[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(expr, names[i])) {
@@ -560,7 +560,10 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "slice.fill_u32", "slice.copy_u32", "slice.set_u32", "slice.swap_u32",
       "slice.reverse_u32", "slice.sort_u32",
       "slice.index_of_u32", "slice.last_index_of_u32", "slice.binary_search_u32",
-      "slice.rotate_left_u32", "slice.rotate_right_u32"};
+      "slice.rotate_left_u32", "slice.rotate_right_u32",
+      "simd.splat_u8", "simd.load_str16", "simd.eq", "simd.lt", "simd.gt",
+      "simd.and", "simd.or", "simd.xor", "simd.not", "simd.movemask",
+      "simd.extract"};
   const size_t count = sizeof(opcodes) / sizeof(opcodes[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(head, opcodes[i])) {

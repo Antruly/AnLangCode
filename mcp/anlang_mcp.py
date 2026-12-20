@@ -115,7 +115,7 @@ TOOLS = [
     },
     {
         "name": "anlang_stdlib",
-        "description": "List 31 standard library modules and exported functions as JSON summaries (including provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
+        "description": "List 32 standard library modules and exported functions as JSON summaries (including provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
         "inputSchema": {
             "type": "object",
             "properties": {

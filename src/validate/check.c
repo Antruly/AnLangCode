@@ -312,6 +312,8 @@ static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
              a->ffi_align == b->ffi_align;
     case ANL_SEM_CALLBACK_FN:
       return a->callback_fn == b->callback_fn;
+    case ANL_SEM_VECTOR:
+      return a->bits == b->bits;
   }
   return false;
 }
@@ -346,6 +348,7 @@ static bool type_is_copy(const anl_sem_type *type) {
     case ANL_SEM_SLICE:
     case ANL_SEM_PTR:
     case ANL_SEM_PTR_MUT:
+    case ANL_SEM_VECTOR:
       return true;
     default:
       return false;
@@ -494,6 +497,7 @@ static bool primitive_type_for_atom(anl_type_checker *chk,
       {"f32", ANL_SEM_FLOAT, 32, false},
       {"f64", ANL_SEM_FLOAT, 64, false},
       {"string", ANL_SEM_STRING, 0, false},
+      {"u8x16", ANL_SEM_VECTOR, 128, false},
       {"region-token", ANL_SEM_REGION_TOKEN, 0, false},
   };
   const size_t count = sizeof(primitives) / sizeof(primitives[0]);
@@ -528,6 +532,7 @@ static bool type_is_shareable_rec(anl_type_checker *chk,
     case ANL_SEM_INT:
     case ANL_SEM_FLOAT:
     case ANL_SEM_STRING:
+    case ANL_SEM_VECTOR:
       return true;
     case ANL_SEM_REGION_TOKEN:
     case ANL_SEM_REF:
@@ -831,7 +836,14 @@ static size_t variant_field_count(const anl_sexpr *variant) {
 static bool resolve_named_field_type(anl_type_checker *chk,
                                      const anl_sexpr *field,
                                      anl_sem_type **out) {
-  return resolve_type(chk, field_form_type(field), NULL, out);
+  if (!resolve_type(chk, field_form_type(field), NULL, out)) {
+    return false;
+  }
+  if (*out != NULL && (*out)->kind == ANL_SEM_VECTOR) {
+    return chk_fail(chk, field, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "u8x16 is not allowed as a struct or enum field type");
+  }
+  return true;
 }
 
 /* Module table construction. */
@@ -1385,6 +1397,8 @@ static bool type_match_regions(anl_fn_ctx *fc, const anl_sexpr *regions_form,
              formal->ffi_align == actual->ffi_align;
     case ANL_SEM_CALLBACK_FN:
       return formal->callback_fn == actual->callback_fn;
+    case ANL_SEM_VECTOR:
+      return formal->bits == actual->bits;
     case ANL_SEM_REF:
     case ANL_SEM_REF_MUT:
     case ANL_SEM_SLICE:
@@ -1427,6 +1441,7 @@ static bool type_substitute_regions(anl_type_checker *chk,
     case ANL_SEM_EXTERN_FN:
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
+    case ANL_SEM_VECTOR:
       *out = (anl_sem_type *)type;
       return true;
     case ANL_SEM_ARRAY: {
@@ -3923,6 +3938,80 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "simd.splat_u8")) {
+    if (len != 2)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "simd.splat_u8 takes one u32 value");
+    anl_sem_type *x = NULL;
+    if (!lookup_temp(fc, items[1], &x) || x->kind != ANL_SEM_INT ||
+        x->bits != 32 || x->is_signed)
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "simd.splat_u8 requires u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, 128, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "simd.load_str16")) {
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "simd.load_str16 takes string and u64 offset");
+    anl_sem_type *s = NULL, *off = NULL;
+    if (!lookup_temp(fc, items[1], &s) || s->kind != ANL_SEM_STRING ||
+        !lookup_temp(fc, items[2], &off) || off->kind != ANL_SEM_INT ||
+        off->bits != 64 || off->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "simd.load_str16 requires string and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, 128, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
+      atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
+      atom_is(head, "simd.or") || atom_is(head, "simd.xor")) {
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "simd binary op takes two u8x16 operands");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_VECTOR || a->bits != 128 ||
+        b->kind != ANL_SEM_VECTOR || b->bits != 128)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "simd binary op requires u8x16 operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, 128, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "simd.not") || atom_is(head, "simd.movemask")) {
+    const bool is_not = atom_is(head, "simd.not");
+    if (len != 2)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      is_not ? "simd.not takes one u8x16 operand"
+                             : "simd.movemask takes one u8x16 operand");
+    anl_sem_type *v = NULL;
+    if (!lookup_temp(fc, items[1], &v) || v->kind != ANL_SEM_VECTOR ||
+        v->bits != 128)
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      is_not ? "simd.not requires u8x16"
+                             : "simd.movemask requires u8x16");
+    *result_type = is_not ? type_basic(fc->checker, ANL_SEM_VECTOR, 128, false)
+                          : type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "simd.extract")) {
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "simd.extract takes u8x16 and u64 index");
+    anl_sem_type *v = NULL, *idx = NULL;
+    if (!lookup_temp(fc, items[1], &v) || v->kind != ANL_SEM_VECTOR ||
+        v->bits != 128 || !lookup_temp(fc, items[2], &idx) ||
+        idx->kind != ANL_SEM_INT || idx->bits != 64 || idx->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "simd.extract requires u8x16 and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
   if (atom_is(head, "print") || atom_is(head, "eprint")) {
     if (len != 2)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -5061,6 +5150,7 @@ bool anl_sem_type_droppable(const anl_sem_type *type) {
     case ANL_SEM_REF_MUT:
     case ANL_SEM_SLICE_MUT:
     case ANL_SEM_STRING:
+    case ANL_SEM_VECTOR:
       return true;
     case ANL_SEM_NAMED:
       return type->named->kind != ANL_NAMED_OPAQUE;

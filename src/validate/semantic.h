@@ -33,7 +33,8 @@ typedef enum anl_sem_kind {
   ANL_SEM_LIBRARY,
   ANL_SEM_EXTERN_FN,
   ANL_SEM_FFI_AGG,
-  ANL_SEM_CALLBACK_FN
+  ANL_SEM_CALLBACK_FN,
+  ANL_SEM_VECTOR
 } anl_sem_kind;
 
 typedef struct anl_sem_type anl_sem_type;

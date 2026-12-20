@@ -2718,6 +2718,72 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (process.cwd))", t)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
+  if (atom_is(head, "simd.splat_u8")) {
+    if (len != 2) return fail(g->ctx, expr, "simd.splat_u8 takes one u32 value");
+    const anl_sexpr *xt = NULL; size_t xv = 0;
+    if (!lower_expr(g, items[1], &xt, &xv) || !atom_is(xt, "u32"))
+      return fail(g->ctx, expr, "simd.splat_u8 requires u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (simd.splat_u8 %%%zu))", t, xv)) return false;
+    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.load_str16")) {
+    if (len != 3) return fail(g->ctx, expr, "simd.load_str16 takes string and u64 offset");
+    const anl_sexpr *st = NULL, *ot = NULL; size_t sv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &st, &sv) ||
+        !lower_expr(g, items[2], &ot, &ov)) return false;
+    if (!atom_is(st, "string") || !atom_is(ot, "u64"))
+      return fail(g->ctx, expr, "simd.load_str16 requires string and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (simd.load_str16 %%%zu %%%zu))", t, sv, ov))
+      return false;
+    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
+      atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
+      atom_is(head, "simd.or") || atom_is(head, "simd.xor")) {
+    if (len != 3) return fail(g->ctx, expr, "simd binary op takes two u8x16 operands");
+    const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &at, &av) ||
+        !lower_expr(g, items[2], &bt, &bv)) return false;
+    if (!atom_is(at, "u8x16") || !atom_is(bt, "u8x16"))
+      return fail(g->ctx, expr, "simd binary op requires u8x16 operands");
+    const char *op = atom_is(head, "simd.eq") ? "simd.eq" :
+                     atom_is(head, "simd.lt") ? "simd.lt" :
+                     atom_is(head, "simd.gt") ? "simd.gt" :
+                     atom_is(head, "simd.and") ? "simd.and" :
+                     atom_is(head, "simd.or") ? "simd.or" : "simd.xor";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, av, bv))
+      return false;
+    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.not") || atom_is(head, "simd.movemask")) {
+    const bool is_not = atom_is(head, "simd.not");
+    if (len != 2)
+      return fail(g->ctx, expr, is_not ? "simd.not takes one u8x16 operand"
+                                       : "simd.movemask takes one u8x16 operand");
+    const anl_sexpr *vt = NULL; size_t vv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) || !atom_is(vt, "u8x16"))
+      return fail(g->ctx, expr, is_not ? "simd.not requires u8x16"
+                                       : "simd.movemask requires u8x16");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
+                         is_not ? "simd.not" : "simd.movemask", vv)) return false;
+    *out_type = make_type_atom(is_not ? "u8x16" : "u32"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.extract")) {
+    if (len != 3) return fail(g->ctx, expr, "simd.extract takes u8x16 and u64 index");
+    const anl_sexpr *vt = NULL, *it = NULL; size_t vv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) ||
+        !lower_expr(g, items[2], &it, &iv)) return false;
+    if (!atom_is(vt, "u8x16") || !atom_is(it, "u64"))
+      return fail(g->ctx, expr, "simd.extract requires u8x16 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (simd.extract %%%zu %%%zu))", t, vv, iv))
+      return false;
+    *out_type = make_type_atom("u32"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) return fail(g->ctx, expr, "bit intrinsic takes u32");
     const anl_sexpr *nt = NULL; size_t nv = 0;

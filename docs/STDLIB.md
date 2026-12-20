@@ -80,6 +80,17 @@
 
 对应表面表达式为 `(str.concat a b)`、`(str.slice s start len)`；字符串字面量和字符串变量都是 `string` 类型。
 
+## `std.simd`
+
+`u8x16` 向量扫描助手（纯 AnLang 实现，底层使用 Core `simd.*` 原语）。所有函数标注 `(effects alloc)` 作为保守效果声明，当前实现不分配内存。
+
+- `find_any(s string, set string, from u64) -> u64`：从字节下标 `from` 起查找第一个属于 `set` 字节集合的位置；找不到、`from >= len(s)` 或 `set` 为空返回 `U64_MAX`。`set` 长度 1..8 时使用 16 字节块 SIMD 快路径（`load_str16` + 逐字节 `splat_u8`/`eq`/`or` 合并 + `movemask` + `ctz_u32`），尾部不足 16 字节走标量；`set` 长度大于 8 时回退 `scalar_find_any`。
+- `find_byte(s string, b u32, from u64) -> u64`：按单个字节值（只使用 `b & 0xFF`）查找首个位置；SIMD 块 + 标量尾部，找不到/`from >= len(s)` 返回 `U64_MAX`。
+- `count_byte(s string, b u32) -> u64`：统计字节 `b & 0xFF` 出现次数（SIMD 块用 `movemask` + `popcount_u32`，尾部标量）。
+- `scalar_find_any(s string, set string, from u64) -> u64`：纯标量参考实现，语义与 `find_any` 相同，供测试对照和基准比较。
+- `u8x16` 类型只允许被 Core `simd.*` 内建产出和消费；普通算术、比较、打印、`const` 以及结构体/枚举字段类型均会报类型错误（`E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
+- 示例：`(import "../../lib/std/simd.anl" (only find_any find_byte count_byte scalar_find_any))`。
+
 ## `std.testing`
 
 - `assert(cond bool)`：条件为假时 abort；
