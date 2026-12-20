@@ -176,6 +176,10 @@ mcp-test: all
 
 mem-test: all
 	python3 tests/mem_smoke.py
+	python3 tests/mem_arena_smoke.py
+
+mem-arena-test: all
+	python3 tests/mem_arena_smoke.py
 
 io-test: all
 	python3 tests/io_smoke.py
@@ -217,6 +221,9 @@ vec-test: all
 	python3 tests/vec_smoke.py
 
 containers-test: all
+	python3 tests/containers_smoke.py
+
+deque-test: all
 	python3 tests/containers_smoke.py
 
 strmap-test: all

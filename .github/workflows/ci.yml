@@ -138,6 +138,7 @@ jobs:
           containers-test
           strmap-test
           vec64-test
+          mem-arena-test
           rawptr-layout-test
           rawptr-ops-test
           sync-atomic-test
