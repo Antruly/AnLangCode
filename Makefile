@@ -393,6 +393,9 @@ ipv4-test: all
 ipv6-test: all
 	python3 tests/ipv6_smoke.py
 
+cidr-v4-range-test: all
+	python3 tests/cidr_v4_range_smoke.py
+
 math-f64-test: all
 	python3 tests/math_f64_smoke.py
 
