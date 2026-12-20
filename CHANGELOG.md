@@ -10,6 +10,13 @@ conventional commit subjects.
 
 ### Added
 
+- `anlangc build --static` builds C ABI static library archives (`.anla`) from
+  `(export c)` functions without requiring `main`: compiles IR to an object with
+  clang and merges it with the runtime archive `libanlangrt.a` via GNU `ar`,
+  defaults to `lib<stem>.anla` in the current directory, rejects combining
+  `--static` with `--shared` (exit 2), warns and packs only the module object if
+  the runtime archive is missing, and includes the static/shared/executable kind
+  in the `.anlcache` fingerprint. Tests: `make c-abi-test`.
 - `anlangc build --shared` builds Linux ELF C ABI shared libraries from
   `(export c)` functions without requiring `main`: passes `-shared -fPIC` to
   clang, keeps the runtime archive and system link flags, writes

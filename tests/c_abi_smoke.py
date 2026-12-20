@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test `anlangc build --shared` C ABI shared libraries and the
+"""Smoke-test `anlangc build --shared`/`--static` C ABI libraries and the
 bytes <-> raw pointer bridge exported to C."""
 import ctypes
 import shutil
@@ -186,6 +186,73 @@ try:
     dlib.add2.restype = ctypes.c_int32
     if dlib.add2(2, 40) != 42:
         fail("default-output library add2 mismatch")
+
+    # --static: C ABI static library archive that bundles the runtime.
+    static_lib = tmp / "libsample.anla"
+    run_ok([str(ANLANG), "build", "--static", str(src),
+            "-o", str(static_lib)], "static build")
+    if not static_lib.is_file():
+        fail(f"static output missing: {static_lib}")
+
+    members = run_ok(["ar", "t", str(static_lib)], "ar t static library")
+    member_names = [line for line in
+                    members.stdout.decode("utf-8", "replace").splitlines()
+                    if line.strip()]
+    if not member_names:
+        fail("ar t reported no members for static library")
+
+    nm_static = run_ok(["nm", "-g", "--defined-only", str(static_lib)],
+                       "nm static library")
+    static_exported = set()
+    for line in nm_static.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[-2] == "T":
+            static_exported.add(parts[-1])
+    for sym in ("add2", "dot", "scale", "fs_probe", "raw_bytes_eq"):
+        if sym not in static_exported:
+            fail(f"nm missing static symbol {sym}: {sorted(static_exported)}")
+
+    c_app = tmp / "app.c"
+    c_app.write_text("""#include <stdio.h>
+extern int add2(int a, int b);
+extern long long dot(const int *p, long long n);
+extern double scale(double x);
+extern int fs_probe(void);
+int main(void) {
+  int vals[4] = {1, 2, 3, 4};
+  printf("%d %lld %f %d\\n", add2(2, 40), dot(vals, 4), scale(2.5),
+         fs_probe());
+  return 0;
+}
+""")
+    app_path = tmp / "app"
+    run_ok(["cc", str(c_app), str(static_lib), "-lz", "-ldl", "-lm",
+            "-lpthread", "-o", str(app_path)],
+           "compile/link C program against static library")
+    app_run = run([str(app_path)])
+    if app_run.returncode != 0:
+        fail("C program linked against static library failed", app_run)
+    out = app_run.stdout.decode("utf-8", "replace").strip()
+    if out != "42 10 5.000000 1":
+        fail(f"C program output mismatch: {out!r}")
+
+    # Static rebuild hits the cache, and --static + --shared is rejected.
+    static_again = run_ok([str(ANLANG), "build", "--static", str(src),
+                           "-o", str(static_lib)], "static rebuild")
+    if b"up to date" not in static_again.stderr:
+        fail("static rebuild did not report up to date", static_again)
+    both = run([str(ANLANG), "build", "--static", "--shared", str(src),
+                "-o", str(tmp / "libboth.so")])
+    if both.returncode == 0:
+        fail("--static --shared unexpectedly succeeded", both)
+
+    # Default static output name: lib<stem>.anla in the current directory.
+    default_static_dir = tmp / "default_static_out"
+    default_static_dir.mkdir()
+    run_ok([str(ANLANG), "build", "--static", str(src)],
+           "static build default output", cwd=default_static_dir)
+    if not (default_static_dir / "libsample.anla").is_file():
+        fail(f"default static output missing: {default_static_dir / 'libsample.anla'}")
 
     # A file without `(export c)` still builds an (empty) shared library.
     empty_src = tmp / "empty.anl"

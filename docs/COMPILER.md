@@ -40,7 +40,7 @@
 - 不把契约检查当作形式化证明。`requires`、`ensures` 和不变量是义务和测试对象，不是已证明的定理。
 - 不承诺安全程序在所有基准上都快于优化后的 C++。性能是目标，必须用基准验证。
 - 不提供供人交互使用的错误 UI。诊断是数据，展示层由工具实现。
-- 不把 `.uvo` 当作可信安全证明。链接器无法重新证明生成它的编译器是正确的；供应链信任需要可复现构建和签名。
+- 不把 `.anlo` 当作可信安全证明。链接器无法重新证明生成它的编译器是正确的；供应链信任需要可复现构建和签名。
 
 ## 3. 分层与不变量
 
@@ -64,7 +64,7 @@
         └── LLVM 后端        发布构建
         │
         ▼
- .uvi / .uvo / 原生可执行文件
+ .uvi / .anlo / 原生可执行文件
 ```
 
 每层只承担一种职责：
@@ -206,7 +206,7 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 - 查询键包含编译器构建标识、内容哈希、目标平台、配置和相关接口哈希。缓存按内容寻址，命中时仍要校验格式、目标、版本和哈希。
 - 语法解析与目标无关；类型和效果检查依赖接口；布局和代码生成依赖目标平台。
 - 模块可并行检查。诊断最终按源版本、节点和错误码确定排序，不依赖线程调度顺序。
-- 契约哈希不变时，依赖模块直接复用旧结果；代码生成哈希不变时，复用已生成的 `.uvo`。
+- 契约哈希不变时，依赖模块直接复用旧结果；代码生成哈希不变时，复用已生成的 `.anlo`。
 - 泛型实例按需单态化并单独缓存，不对每个模块预先生成全部实例。
 - 默认不做跨模块优化，以保证模块级缓存稳定。链接时优化是显式构建配置，会扩大失效范围，不能作为默认发布路径。
 - 编译器本身是单个自包含发行包，包含前端、验证器、快速后端、LLVM 后端、链接器集成、目标描述和最小运行时。常驻服务模式只启动一次，避免每次编辑重新加载工具链。
@@ -255,10 +255,10 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 ## 10. 产物生成
 
-编译器只在验证通过后原子写出 `.uvi` 和 `.uvo`。
+编译器只在验证通过后原子写出 `.uvi` 和 `.anlo`。
 
 - `.uvi` 由已验证的公开接口生成，是文本可读的规范格式，附接口哈希和编译器格式版本。
-- `.uvo` 是目标相关的二进制对象，文件头包含格式版本、编译器 ABI、目标三元组、契约哈希、代码生成哈希、安全分类、能力需求和构建配置。相同输入、配置和工具链构建必须产生相同字节，不嵌入时间戳或机器绝对路径。使用链接时 C 动态库的模块还记录导入库、绑定 ID、符号版本和 ABI 目标，具体规则见 [C 互操作与动态库](C_FFI.md)。
+- `.anlo` 是目标相关的二进制对象，文件头包含格式版本、编译器 ABI、目标三元组、契约哈希、代码生成哈希、安全分类、能力需求和构建配置。相同输入、配置和工具链构建必须产生相同字节，不嵌入时间戳或机器绝对路径。使用链接时 C 动态库的模块还记录导入库、绑定 ID、符号版本和 ABI 目标，具体规则见 [C 互操作与动态库](C_FFI.md)。
 - 最终可执行文件使用平台原生格式。编译器调用随工具链分发的链接器或宿主链接器，不定义自定义可执行后缀。
 - `.uvr` 由运行时的记录模式生成，绑定确切的源与接口哈希、编译器版本、目标平台、输入标识、随机种子和调度；源码变化后旧记录不能被当作新版本的调试结果。记录中的值和外部输入可能含敏感信息，是否允许记录由能力和配置控制，脱敏会降低可调试性。
 
@@ -295,7 +295,7 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 实现最小 `.anl` 子集、类型和效果检查、所有权与区域降级、`.uvi` 生成和 LLVM 后端。目标平台先支持一个即可，跨平台目标随后加入。
 
-完成条件：示例程序经 `.anl → Core → 已验证 Core → LLVM → .uvo → 原生可执行文件` 运行；解释器与 LLVM 后端在测试集上结果一致；负向测试覆盖各类安全错误。
+完成条件：示例程序经 `.anl → Core → 已验证 Core → LLVM → .anlo → 原生可执行文件` 运行；解释器与 LLVM 后端在测试集上结果一致；负向测试覆盖各类安全错误。
 
 ### 阶段 2：增量和工具协议
 
@@ -341,4 +341,6 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 ## 15. 目标 CPU 配置（`--cpu`）
 
-`anlangc build`/`native-run`/`emit-llvm` 支持 `--cpu baseline|x86-64-v2|x86-64-v3|native`（默认 `baseline`）：`baseline` 不传 `-march`，其余透传 `-march=<profile>` 给 clang。该配置写入 LLVM 后端的选择（`u8x32` 的 `<32 x i8>` 比较/掩码以及 `simd.shuffle_u8` 的 `pshufb`/`vpshufb` intrinsic 与基线标量降级），并进入 `build_fingerprint`/`.anlcache` 缓存键，因此切换 `--cpu` 不能复用旧产物。`anlangc run`（参考解释器）与 `check` 接受同一选项但不改变语义；`anlangc --help` 与 `docs/LLVM_BACKEND.md` 记录支持值。`anlangc build --shared` 使用同一套 `--cpu`/`--debug` 规则向 clang 追加 `-shared -fPIC`，不需要 `main`，默认输出当前目录的 `lib<stem>.so`；shared/executable 模式也进入缓存指纹，避免复用错误产物（见 [C_FFI.md](C_FFI.md) 第 7 节）。
+`anlangc build`/`native-run`/`emit-llvm` 支持 `--cpu baseline|x86-64-v2|x86-64-v3|native`（默认 `baseline`）：`baseline` 不传 `-march`，其余透传 `-march=<profile>` 给 clang。该配置写入 LLVM 后端的选择（`u8x32` 的 `<32 x i8>` 比较/掩码以及 `simd.shuffle_u8` 的 `pshufb`/`vpshufb` intrinsic 与基线标量降级），并进入 `build_fingerprint`/`.anlcache` 缓存键，因此切换 `--cpu` 不能复用旧产物。`anlangc run`（参考解释器）与 `check` 接受同一选项但不改变语义；`anlangc --help` 与 `docs/LLVM_BACKEND.md` 记录支持值。`anlangc build --shared` 使用同一套 `--cpu`/`--debug` 规则向 clang 追加 `-shared -fPIC`，不需要 `main`，默认输出当前目录的 `lib<stem>.so`；`anlangc build --static` 则由同一套 `--cpu`/`--debug` 规则编译目标对象（`clang -c -x ir`），再用 GNU `ar` 把模块对象与 runtime 归档 `libanlangrt.a` 合并为当前目录默认命名的 `lib<stem>.anla`（`.anla` 静态库与 `.anlo` 对象文件命名见 `anlang/docs/NAMING.md`）。shared/executable/static 模式都进入缓存指纹，避免复用错误产物（见 [C_FFI.md](C_FFI.md) 第 7 节）。
+
+`anlangc build <file> [-o output] [--shared|--static] [--debug|-O0|-O2] [--cpu PROFILE] [--force]` 的产物：默认可执行文件 `a.out`（需要 `main`）、`--shared` 的 C ABI 动态库 `lib<stem>.so`、`--static` 的 C ABI 静态库归档 `lib<stem>.anla`（包含 `libanlangrt.a` 成员，C 侧用 `cc app.c lib<stem>.anla -lz -ldl -lm -lpthread` 链接即可）。`--shared` 与 `--static` 互斥，同时指定返回退出码 2。

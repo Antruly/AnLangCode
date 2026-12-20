@@ -152,7 +152,7 @@ C 调用 AnLang 需要显示导出的 C ABI 入口：
 
 ## 7. 构建、链接和运行
 
-**链接时动态库。** `.uvd` 为目标平台列出 `.uvb`、链接名和必要的搜索信息。编译器把外部符号作为动态重定位交给链接器，最终可执行文件使用原生动态依赖表；操作系统装载器负责在启动时加载。`.uvo` 记录导入的库名称、符号版本和 ABI 目标，链接时目标不匹配或缺少符号则失败。运行时库缺失由系统加载器报告，或以包装层启动检查给出错误。
+**链接时动态库。** `.uvd` 为目标平台列出 `.uvb`、链接名和必要的搜索信息。编译器把外部符号作为动态重定位交给链接器，最终可执行文件使用原生动态依赖表；操作系统装载器负责在启动时加载。`.anlo` 记录导入的库名称、符号版本和 ABI 目标，链接时目标不匹配或缺少符号则失败。运行时库缺失由系统加载器报告，或以包装层启动检查给出错误。
 
 **运行时加载。** `.uvd` 声明允许加载的库名或路径。默认策略是使用构建时确定的绝对路径或受信任目录，不接受裸文件名导致的当前工作目录搜索。实际加载的库路径、哈希和符号列表可写入 `.uvr`，便于复现和故障定位。加载库等价于把任意本地机器码引入当前进程，能力声明只是审计标签，不是沙箱。
 
@@ -176,7 +176,7 @@ anlangc build --shared lib.anl --cpu native       # 目标 CPU 配置同样生�
 anlangc build --shared lib.anl --force            # 忽略增量缓存
 ```
 
-未指定 `-o` 时输出当前目录的 `lib<输入文件名去掉 .anl>.so`；文件里没有任何 `(export c)` 函数也会成功产出空的导出库。`.anlcache` 指纹包含 shared/executable 模式，`--shared` 与可执行构建不会复用彼此的产物。导出的符号以普通全局定义发出，可用 `nm -D --defined-only` 检查，C 侧可以用 `dlopen`/`dlsym` 或直接链接该 `.so` 调用。
+未指定 `-o` 时输出当前目录的 `lib<输入文件名去掉 .anl>.so`；文件里没有任何 `(export c)` 函数也会成功产出空的导出库。`.anlcache` 指纹包含 shared/executable/static 模式，`--shared`、`--static` 与可执行构建不会复用彼此的产物。导出的符号以普通全局定义发出，可用 `nm -D --defined-only` 检查，C 侧可以用 `dlopen`/`dlsym` 或直接链接该 `.so` 调用。
 
 **所有者、释放与 string ↔ C 缓冲边界。** AnLang 的 `string` 不是 C `char *`（`(export c)` 也不接受 `string` 签名），因此跨边界统一按 `(ptr, len)` 传递内存，并用 Core 的原始内存桥接原语转换：
 
@@ -203,6 +203,26 @@ anlangc build --shared lib.anl --force            # 忽略增量缓存
 ```
 
 `std.http1`/`std.http3`/`std.json` 等依赖 runtime 的功能也会被静态链接进 `.so`，因此导出函数可以调用标准库并保持原有语义；动态符号只包含 `(export c)` 函数和 runtime 必要入口。
+
+### 从 AnLang 导出 C ABI 静态库
+
+`anlangc build --static` 同样不需要 `main`：先用 clang 以与可执行构建相同的 `-O0 -g`/`-O2` 与 `--cpu` 规则把模块 IR 编译成目标对象（`clang -c -x ir`，调试/优化选择与可执行构建一致），再用 GNU `ar` 的 MRI 脚本把模块对象和 runtime 归档 `build/libanlangrt.a` 的全部成员合并进单个归档，成员名互不冲突。默认输出当前目录的 `lib<输入文件名去掉 .anl>.anla`，`-o` 可覆盖；`--static` 与 `--shared` 同时给出会以退出码 2 报错。
+
+```sh
+anlangc check lib.anl
+anlangc build --static lib.anl -o libfoo.anla
+anlangc build --static lib.anl                    # 默认输出 ./lib<stem>.anla
+anlangc build --static lib.anl --cpu native       # 目标 CPU 配置同样生效
+anlangc build --static lib.anl --force            # 忽略增量缓存
+```
+
+归档已包含 runtime 对象，C 调用方无需显式链接 `libanlangrt.a`：
+
+```sh
+cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
+```
+
+若构建时找不到 `libanlangrt.a`，编译器会在 stderr 警告并仍把模块对象打进归档；此时 C 调用方需要自行链接 runtime 及 `-lz -ldl -lm -lpthread`。`.anlcache` 指纹包含 static/shared/executable 类型（`kind` 字段），三者不会复用彼此的产物；静态归档只要求输出是普通文件，不要求可执行位。归档成员可用 `ar t` 查看，导出符号可用 `nm -g --defined-only` 检查。`.anla` 的静态库命名与 `.anlo` 对象文件命名遵循仓库命名约定（见子模块 `anlang/docs/NAMING.md`）。
 
 ## 8. 实施顺序
 

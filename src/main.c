@@ -17,6 +17,7 @@
 #include "anlangc/version.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,10 +39,12 @@ static void print_usage(FILE *stream) {
         "                 print generated Core text for a .anl file\n"
         "  emit-llvm <file> [out.ll]\n"
         "                 emit textual LLVM IR\n"
-        "  build <file> [-o output] [--shared] [--debug|-O0|-O2] [--cpu PROFILE] [--force]\n"
+        "  build <file> [-o output] [--shared|--static] [--debug|-O0|-O2] [--cpu PROFILE] [--force]\n"
         "                 compile a native executable with clang\n"
         "                 (--shared: build a C ABI shared library; default output\n"
         "                  lib<stem>.so in the current directory)\n"
+        "                 (--static: build a C ABI static library archive; default\n"
+        "                  output lib<stem>.anla in the current directory)\n"
         "                 (--cpu: baseline|x86-64-v2|x86-64-v3|native; default baseline)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
@@ -555,8 +558,132 @@ static bool runtime_archive_path(char *buf, size_t n) {
   return false;
 }
 
+typedef enum {
+  BUILD_KIND_EXE = 0,
+  BUILD_KIND_SHARED = 1,
+  BUILD_KIND_STATIC = 2,
+} build_kind;
+
+static const char *build_kind_name(build_kind kind) {
+  switch (kind) {
+  case BUILD_KIND_SHARED: return "shared";
+  case BUILD_KIND_STATIC: return "static";
+  default: return "exe";
+  }
+}
+
+static int run_process_stdin(char *const argv[], const char *stdin_path) {
+  pid_t pid = fork();
+  if (pid < 0) {
+    fprintf(stderr, "anlangc: fork failed: %s\n", strerror(errno));
+    return 1;
+  }
+  if (pid == 0) {
+    int fd = open(stdin_path, O_RDONLY);
+    if (fd < 0) {
+      fprintf(stderr, "anlangc: cannot open '%s': %s\n", stdin_path,
+              strerror(errno));
+      _exit(127);
+    }
+    if (dup2(fd, STDIN_FILENO) < 0) {
+      fprintf(stderr, "anlangc: dup2 failed: %s\n", strerror(errno));
+      _exit(127);
+    }
+    close(fd);
+    execvp(argv[0], argv);
+    fprintf(stderr, "anlangc: exec '%s' failed: %s\n", argv[0], strerror(errno));
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) {
+    fprintf(stderr, "anlangc: waitpid failed: %s\n", strerror(errno));
+    return 1;
+  }
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+  return 1;
+}
+
+static int build_static_archive(const char *input, const char *output,
+                                bool debug, const char *cpu) {
+  char dir_tmpl[] = "/tmp/anlangc-static-XXXXXX";
+  char *dir = mkdtemp(dir_tmpl);
+  if (dir == NULL) {
+    fprintf(stderr, "anlangc: cannot create temporary directory: %s\n",
+            strerror(errno));
+    return 1;
+  }
+  char ir_path[1024];
+  char obj_path[1024];
+  char mri_path[1024];
+  snprintf(ir_path, sizeof ir_path, "%s/module.ll", dir);
+  snprintf(obj_path, sizeof obj_path, "%s/module.o", dir);
+  snprintf(mri_path, sizeof mri_path, "%s/link.mri", dir);
+  int rc = emit_llvm_file(input, ir_path, debug, cpu);
+  if (rc == 0) {
+    char *argv[24];
+    int ai = 0;
+    char march[64];
+    argv[ai++] = (char *)clang_command();
+    argv[ai++] = debug ? "-O0" : "-O2";
+    if (debug) argv[ai++] = "-g";
+    if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
+      snprintf(march, sizeof march, "-march=%s", cpu);
+      argv[ai++] = march;
+    }
+    argv[ai++] = "-c";
+    argv[ai++] = "-x";
+    argv[ai++] = "ir";
+    argv[ai++] = ir_path;
+    argv[ai++] = "-o";
+    argv[ai++] = obj_path;
+    argv[ai] = NULL;
+    rc = run_process(argv);
+  }
+  if (rc == 0) {
+    char runtime[1024];
+    bool have_runtime = runtime_archive_path(runtime, sizeof runtime);
+    if (!have_runtime) {
+      fprintf(stderr,
+              "anlangc: warning: libanlangrt.a not found; static library %s "
+              "will not include AnLang runtime objects\n",
+              output);
+    }
+    FILE *f = fopen(mri_path, "wb");
+    if (f == NULL) {
+      fprintf(stderr, "anlangc: cannot write MRI script: %s\n", strerror(errno));
+      rc = 1;
+    } else {
+      fprintf(f, "CREATE %s\n", output);
+      fprintf(f, "ADDMOD %s\n", obj_path);
+      if (have_runtime) fprintf(f, "ADDLIB %s\n", runtime);
+      fprintf(f, "SAVE\nEND\n");
+      if (fclose(f) != 0) {
+        fprintf(stderr, "anlangc: cannot write MRI script: %s\n", strerror(errno));
+        rc = 1;
+      }
+    }
+    if (rc == 0) {
+      unlink(output);
+      char *argv[5];
+      argv[0] = "ar";
+      argv[1] = "-M";
+      argv[2] = NULL;
+      rc = run_process_stdin(argv, mri_path);
+    }
+  }
+  unlink(ir_path);
+  unlink(obj_path);
+  unlink(mri_path);
+  rmdir(dir);
+  return rc;
+}
+
 static int build_native_file_opt(const char *input, const char *output, bool debug,
-                                 const char *cpu, bool shared) {
+                                 const char *cpu, build_kind kind) {
+  if (kind == BUILD_KIND_STATIC) {
+    return build_static_archive(input, output, debug, cpu);
+  }
   char tmpl[] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
@@ -573,7 +700,7 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     argv[ai++] = (char *)clang_command();
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
-    if (shared) {
+    if (kind == BUILD_KIND_SHARED) {
       argv[ai++] = "-shared";
       argv[ai++] = "-fPIC";
     }
@@ -763,7 +890,7 @@ static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
 }
 
 static bool build_fingerprint(const char *input, bool debug, const char *cpu,
-                              bool shared, char out_hex[65]) {
+                              build_kind kind, char out_hex[65]) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
@@ -807,8 +934,8 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
                strlen(ANLANG_VERSION_STRING));
     hash_field(&ctx, "mode", debug ? "debug" : "release",
                debug ? 5u : 7u);
-    hash_field(&ctx, "kind", shared ? "shared" : "exe",
-               shared ? 6u : 3u);
+    const char *kind_name = build_kind_name(kind);
+    hash_field(&ctx, "kind", kind_name, strlen(kind_name));
     hash_field(&ctx, "input", abs_path, strlen(abs_path));
     hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
     hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
@@ -839,7 +966,7 @@ static bool hex64_valid(const char *s, size_t len) {
 }
 
 static bool cache_is_fresh(const char *cache_path, const char *output,
-                           const char *fingerprint, bool shared) {
+                           const char *fingerprint, build_kind kind) {
   struct stat cst;
   if (lstat(cache_path, &cst) != 0 || !S_ISREG(cst.st_mode)) return false;
   if (cst.st_size < 0 || (uintmax_t)cst.st_size > ANLCACHE_MAX_BYTES)
@@ -877,7 +1004,7 @@ static bool cache_is_fresh(const char *cache_path, const char *output,
   if (!have_fp || !have_ver || !fp_match) return false;
   struct stat ost;
   if (stat(output, &ost) != 0 || !S_ISREG(ost.st_mode)) return false;
-  if (!shared) {
+  if (kind == BUILD_KIND_EXE) {
     if ((ost.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) == 0) return false;
     if (access(output, X_OK) != 0) return false;
   }
@@ -897,13 +1024,13 @@ static int build_verify_interfaces(const char *input);
 
 static int build_native_file_cached(const char *input, const char *output,
                                     bool debug, bool force, const char *cpu,
-                                    bool shared) {
+                                    build_kind kind) {
   if (path_has_suffix(input, ".anl")) {
     int vrc = build_verify_interfaces(input);
     if (vrc != 0) return vrc;
   }
   char fingerprint[65];
-  bool have_fp = build_fingerprint(input, debug, cpu, shared, fingerprint);
+  bool have_fp = build_fingerprint(input, debug, cpu, kind, fingerprint);
   const size_t olen = strlen(output);
   const size_t clen = olen + 10u;
   char *cache_path = (char *)malloc(clen);
@@ -912,12 +1039,12 @@ static int build_native_file_cached(const char *input, const char *output,
     memcpy(cache_path + olen, ".anlcache", 10u);
   }
   if (cache_path != NULL && have_fp && !force &&
-      cache_is_fresh(cache_path, output, fingerprint, shared)) {
+      cache_is_fresh(cache_path, output, fingerprint, kind)) {
     fprintf(stderr, "anlangc: up to date (%s)\n", output);
     free(cache_path);
     return 0;
   }
-  int rc = build_native_file_opt(input, output, debug, cpu, shared);
+  int rc = build_native_file_opt(input, output, debug, cpu, kind);
   if (rc == 0 && cache_path != NULL && have_fp) {
     write_cache_file(cache_path, fingerprint);
   }
@@ -927,7 +1054,7 @@ static int build_native_file_cached(const char *input, const char *output,
 
 static int build_native_file(const char *input, const char *output,
                              const char *cpu) {
-  return build_native_file_opt(input, output, false, cpu, false);
+  return build_native_file_opt(input, output, false, cpu, BUILD_KIND_EXE);
 }
 
 static int native_run_file(const char *input, int extra_count, char **extra,
@@ -2360,13 +2487,15 @@ int main(int argc, char **argv) {
   }
   if (argc >= 3 && strcmp(argv[1], "build") == 0) {
     const char *in = NULL, *out = NULL;
-    bool debug = false, force = false, shared = false;
+    bool debug = false, force = false, shared = false, static_lib = false;
     for (int i = 2; i < argc; ++i) {
       if (strcmp(argv[i], "-o") == 0) {
         if (i + 1 >= argc) { fprintf(stderr, "anlangc: -o requires output path\n"); return 2; }
         out = argv[++i];
       } else if (strcmp(argv[i], "--shared") == 0) {
         shared = true;
+      } else if (strcmp(argv[i], "--static") == 0) {
+        static_lib = true;
       } else if (strcmp(argv[i], "--debug") == 0 || strcmp(argv[i], "-O0") == 0 || strcmp(argv[i], "-g") == 0) {
         debug = true;
       } else if (strcmp(argv[i], "--release") == 0 || strcmp(argv[i], "-O2") == 0) {
@@ -2379,28 +2508,37 @@ int main(int argc, char **argv) {
         fprintf(stderr, "anlangc: unexpected build argument: %s\n", argv[i]); return 2;
       }
     }
+    if (shared && static_lib) {
+      fprintf(stderr, "anlangc: --shared and --static cannot be used together\n");
+      return 2;
+    }
     if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
+    build_kind kind = shared ? BUILD_KIND_SHARED
+                    : static_lib ? BUILD_KIND_STATIC
+                    : BUILD_KIND_EXE;
     char shared_out[4096];
     if (out == NULL) {
-      if (shared) {
+      if (kind != BUILD_KIND_EXE) {
         const char *base = strrchr(in, '/');
         base = base != NULL ? base + 1 : in;
         size_t stem_len = strlen(base);
         if (stem_len > 4u && strcmp(base + stem_len - 4u, ".anl") == 0)
           stem_len -= 4u;
-        if (stem_len + 7u >= sizeof shared_out) {
+        const char *ext = kind == BUILD_KIND_SHARED ? ".so" : ".anla";
+        const size_t ext_len = strlen(ext);
+        if (3u + stem_len + ext_len >= sizeof shared_out) {
           fprintf(stderr, "anlangc: input file name too long\n");
           return 2;
         }
         memcpy(shared_out, "lib", 3u);
         memcpy(shared_out + 3u, base, stem_len);
-        memcpy(shared_out + 3u + stem_len, ".so", 4u);
+        memcpy(shared_out + 3u + stem_len, ext, ext_len + 1u);
         out = shared_out;
       } else {
         out = "a.out";
       }
     }
-    return build_native_file_cached(in, out, debug, force, g_cpu, shared);
+    return build_native_file_cached(in, out, debug, force, g_cpu, kind);
   }
   if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
                     strcmp(argv[1], "run-native") == 0)) {

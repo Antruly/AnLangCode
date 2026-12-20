@@ -29,6 +29,7 @@ anlangc run file.anl -- arg1 arg2  # interpreter with program args
 anlangc native-run file.anl arg1   # native build + execute with args
 anlangc build file.anl -o app      # native executable
 anlangc build --shared lib.anl -o libfoo.so  # C ABI shared library from (export c), no main needed
+anlangc build --static lib.anl -o libfoo.anla  # C ABI static library archive (bundles runtime), no main needed
 anlangc build file.anl -o app --cpu native  # AVX2/ymm target profile (baseline|x86-64-v2|x86-64-v3|native)
 anlangc fmt -w file.anl            # canonical format
 anlangc summary file.anl [symbol]  # JSON module summary
