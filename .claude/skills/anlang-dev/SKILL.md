@@ -40,9 +40,11 @@ make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes d
 
 ## Standard library rules
 
-- Vendored protocol libraries (`lib/vendor/anhttp1/`, `lib/vendor/anhttp2/`) are
-  synced with `scripts/vendor_anhttp1.sh` / `scripts/vendor_anhttp2.sh`; after
-  syncing, regenerate `lib/std/http1.anl` / `http2.anl` with
+- Vendored protocol libraries (`lib/vendor/anhttp1/`, `lib/vendor/anhttp2/`,
+  `lib/vendor/anhttp3/`, `lib/vendor/angrpc/`) are synced with
+  `scripts/vendor_anhttp1.sh`, `scripts/vendor_anhttp2.sh`,
+  `scripts/vendor_anhttp3.sh` and `scripts/vendor_angrpc.sh`; after syncing,
+  regenerate `lib/std/http1.anl`, `http2.anl`, `http3.anl` and `grpc.anl` with
   `scripts/gen_std_adapter.py` instead of editing the wrappers by hand.
 
 - Prefer native optimized Core builtins/helpers for hot operations (slice sum/count/min/max/fill/copy/set, str.join/replace/repeat/trim, memmem/memcmp readonly, internal linkage) instead of per-element bounds-result branches or repeated concat allocations.

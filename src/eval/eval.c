@@ -4739,7 +4739,21 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     eval_pin_ref *pr = (eval_pin_ref *)malloc(sizeof(eval_pin_ref));
     if (pr == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    pr->data = sv->as.string_value.data;
+    /* Keep an owned copy of the bytes: the input string may be a zero-copy
+       view into bytes storage that is later modified or freed while the pin
+       handle is still live (for example the anhttp3 event queue pins slices
+       of stream staging buffers). */
+    char *owned = (char *)malloc(sv->as.string_value.len > 0
+                                     ? sv->as.string_value.len
+                                     : 1u);
+    if (owned == NULL) {
+      free(pr);
+      ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory");
+      return NULL;
+    }
+    if (sv->as.string_value.len > 0)
+      memcpy(owned, sv->as.string_value.data, sv->as.string_value.len);
+    pr->data = owned;
     pr->len = sv->as.string_value.len;
     return val_i64(ev, (intptr_t)pr);
   }
@@ -4750,7 +4764,10 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.unpin requires handle"); return NULL;
     }
     eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
-    if (pr != NULL) free(pr);
+    if (pr != NULL) {
+      free((void *)pr->data);
+      free(pr);
+    }
     return val_unit(ev);
   }
   if (atom_is(head, "str.pinned")) {
@@ -4761,7 +4778,16 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
     if (pr == NULL) return val_string(ev, "", 0);
-    return val_string(ev, pr->data, pr->len);
+    /* Return an arena-owned copy so callers may keep the string value after
+       str.unpin releases the pin handle (strings live for the whole program
+       in the interpreter model). */
+    char *copy = (char *)ev_alloc(ev, pr->len > 0 ? pr->len : 1u, 1);
+    if (copy == NULL) {
+      ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory");
+      return NULL;
+    }
+    if (pr->len > 0) memcpy(copy, pr->data, pr->len);
+    return val_string(ev, copy, pr->len);
   }
   if (atom_is(head, "str.find")) {
     if (form->as.list.len != 4) {

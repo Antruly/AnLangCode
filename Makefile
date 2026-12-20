@@ -462,8 +462,31 @@ std-http2-test: all
 	$(TARGET) build tests/std/http2_logic_test.anl -o $(BUILD_DIR)/std_http2_logic_test
 	./$(BUILD_DIR)/std_http2_logic_test
 
+std-http3-test: all
+	$(TARGET) check tests/std/http3_qpack_test.anl
+	$(TARGET) run tests/std/http3_qpack_test.anl
+	$(TARGET) build tests/std/http3_qpack_test.anl -o $(BUILD_DIR)/std_http3_qpack_test
+	./$(BUILD_DIR)/std_http3_qpack_test
+	$(TARGET) check tests/std/http3_frame_test.anl
+	$(TARGET) run tests/std/http3_frame_test.anl
+	$(TARGET) build tests/std/http3_frame_test.anl -o $(BUILD_DIR)/std_http3_frame_test
+	./$(BUILD_DIR)/std_http3_frame_test
+	$(TARGET) check tests/std/http3_conn_test.anl
+	$(TARGET) run tests/std/http3_conn_test.anl
+	$(TARGET) build tests/std/http3_conn_test.anl -o $(BUILD_DIR)/std_http3_conn_test
+	./$(BUILD_DIR)/std_http3_conn_test
+
+std-grpc-test: all
+	$(TARGET) check tests/std/grpc_logic_test.anl
+	$(TARGET) run tests/std/grpc_logic_test.anl
+	$(TARGET) build tests/std/grpc_logic_test.anl -o $(BUILD_DIR)/std_grpc_logic_test
+	./$(BUILD_DIR)/std_grpc_logic_test
+
 std-protocols-test: all
 	python3 tests/std_protocols_smoke.py
+
+std-protocols2-test: all
+	python3 tests/std_protocols2_smoke.py
 
 
 regex-test: all

@@ -1,0 +1,107 @@
+(anl 1
+  (module anhttp3.frame_test)
+
+  (import "../../lib/std/testing.anl" (only assert_eq_u64 assert_eq_i64 assert_eq_bool))
+  (import "../../lib/std/http3.anl"
+    (only
+      u64_result h3_frame err_h3_frame_error err_h3_settings_error role_client role_server
+      ft_settings ft_data varint_size varint_put varint_get frame_parse
+      settings_validate hex_decode hex_encode
+    ))
+
+  (fn vint
+    (params (v u64))
+    (ret unit)
+    (effects alloc abort)
+    (let hb (bytes.new (const u64 16)))
+    (let ok (call varint_put hb v))
+    (call assert_eq_bool ok (const bool true))
+    (let s (bytes.take_string hb))
+    (bytes.free hb)
+    (call assert_eq_u64 (str.len s) (call varint_size v))
+    (let r (call varint_get s (const u64 0) (str.len s)))
+    (call assert_eq_i64 (get r status) (const i64 1))
+    (call assert_eq_u64 (get r value) v)
+    (call assert_eq_u64 (get r pos) (str.len s))
+    (drop r)
+    (drop s)
+    (return (const unit)))
+
+  (fn test_varints (params) (ret unit) (effects alloc abort)
+    (call vint (const u64 0))
+    (call vint (const u64 1))
+    (call vint (const u64 63))
+    (call vint (const u64 64))
+    (call vint (const u64 16383))
+    (call vint (const u64 16384))
+    (call vint (const u64 1073741823))
+    (call vint (const u64 1073741824))
+    (call vint (const u64 4611686018427387903))
+    ;; incomplete varint
+    (let hb (bytes.new (const u64 8)))
+    (let a (bytes.append_u8 hb (const u32 192)))
+    (drop a)
+    (let s (bytes.take_string hb))
+    (bytes.free hb)
+    (let r (call varint_get s (const u64 0) (str.len s)))
+    (call assert_eq_i64 (get r status) (const i64 0))
+    (drop r)
+    (drop s)
+    (return (const unit)))
+
+  (fn test_frame_parse (params) (ret unit) (effects alloc abort)
+    (let hb (bytes.new (const u64 32)))
+    (let t (call varint_put hb (call ft_data)))
+    (let l (call varint_put hb (const u64 3)))
+    (let d (bytes.append_str hb "abc"))
+    (drop t) (drop l) (drop d)
+    (let s (bytes.take_string hb))
+    (bytes.free hb)
+    (let f (call frame_parse s (const u64 0) (str.len s)))
+    (call assert_eq_i64 (get f status) (const i64 1))
+    (call assert_eq_u64 (get f ftype) (call ft_data))
+    (call assert_eq_u64 (get f flen) (const u64 3))
+    (call assert_eq_u64 (get f payload_off) (const u64 2))
+    (drop f)
+    ;; incomplete payload
+    (let f2 (call frame_parse s (const u64 0) (const u64 3)))
+    (call assert_eq_i64 (get f2 status) (const i64 0))
+    (drop f2)
+    (drop s)
+    (return (const unit)))
+
+  (fn test_settings (params) (ret unit) (effects alloc abort)
+    ;; empty payload valid
+    (call assert_eq_u64 (call settings_validate "" (const u64 0) (const u64 0) (call role_server))
+      (const u64 0))
+    ;; QPACK_MAX_TABLE_CAPACITY=4096, unknown 0x21=7
+    (let s (call hex_decode "0150002121"))
+    (call assert_eq_u64 (call settings_validate s (const u64 0) (str.len s) (call role_server))
+      (const u64 0))
+    ;; duplicate id 1
+    (let dup (call hex_decode "01010101"))
+    (call assert_eq_u64 (call settings_validate dup (const u64 0) (str.len dup) (call role_server))
+      (call err_h3_settings_error))
+    ;; forbidden HTTP/2 setting 2
+    (let forb (call hex_decode "0201"))
+    (call assert_eq_u64 (call settings_validate forb (const u64 0) (str.len forb) (call role_server))
+      (call err_h3_settings_error))
+    ;; ENABLE_CONNECT_PROTOCOL=2: ignored on server side, rejected on client side
+    (let cbad (call hex_decode "0802"))
+    (call assert_eq_u64 (call settings_validate cbad (const u64 0) (str.len cbad) (call role_server))
+      (const u64 0))
+    (call assert_eq_u64 (call settings_validate cbad (const u64 0) (str.len cbad) (call role_client))
+      (call err_h3_settings_error))
+    ;; truncated payload
+    (let tr (call hex_decode "01"))
+    (call assert_eq_u64 (call settings_validate tr (const u64 0) (str.len tr) (call role_server))
+      (call err_h3_frame_error))
+    (return (const unit)))
+
+  (fn main (params) (ret u32) (effects io alloc abort)
+    (call test_varints)
+    (call test_frame_parse)
+    (call test_settings)
+    (println "frame_test: ALL OK")
+    (return (const u32 0)))
+)

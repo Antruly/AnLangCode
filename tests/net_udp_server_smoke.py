@@ -31,14 +31,20 @@ def run_case(use_native):
     else:
         cmd = [str(ANLANG), "run", str(src)]
     proc = subprocess.Popen(cmd, cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    time.sleep(0.1)
     cli = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    cli.settimeout(2.0)
-    cli.sendto(b"hello", ("127.0.0.1", port))
-    try:
-        data, _ = cli.recvfrom(64)
-    except socket.timeout:
-        data = b""
+    cli.settimeout(0.2)
+    deadline = time.time() + 4.0
+    data = b""
+    while time.time() < deadline and data != b"pong":
+        try:
+            cli.sendto(b"hello", ("127.0.0.1", port))
+        except OSError:
+            pass
+        try:
+            data, _ = cli.recvfrom(64)
+            break
+        except (socket.timeout, ConnectionRefusedError, OSError):
+            continue
     cli.close()
     out, err = proc.communicate(timeout=5)
     expected = b"true\nhello\n4\n"
