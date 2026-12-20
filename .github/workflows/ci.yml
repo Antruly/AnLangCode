@@ -177,6 +177,9 @@ jobs:
           json-unescape-test
           json-query-test
           json-pointer-test
+          std-http1-test
+          std-http2-test
+          std-protocols-test
           regex-test
           zlib-test
           crypto-test

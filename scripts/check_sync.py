@@ -36,7 +36,7 @@ for f in sorted((ROOT / "lib" / "std").glob("*.anl")):
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
-               "backend-test", "consistency-test", "sync-test", "uvi-test", "fuzz-test", "visibility-test", "diag-test", "vec-test", "strbuf-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "utf8-test", "json-query-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "bench"]:
+               "backend-test", "consistency-test", "sync-test", "uvi-test", "fuzz-test", "visibility-test", "diag-test", "vec-test", "strbuf-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "utf8-test", "json-query-test", "std-http1-test", "std-http2-test", "std-protocols-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "bench"]:
     if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
         errors.append(f"Makefile target missing: {target}")
 # bilingual README links
