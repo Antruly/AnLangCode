@@ -3330,7 +3330,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail(g->ctx, expr, "deref requires a reference");
     }
     const anl_sexpr *inner = rtype->as.list.items[2];
-    if (!type_is_copy_expr(inner)) {
+    /* Copy-ness of T is decided after monomorphization (GENERICS.md 4.2).
+     * Emit the copy and let the concrete instance check it. */
+    if (!type_is_copy_expr(inner) &&
+        !type_expr_mentions_params(inner, g->ctx->cur_type_params)) {
       return fail(g->ctx, expr, "deref of non-Copy values is not supported");
     }
     const size_t t = g->temp_counter++;

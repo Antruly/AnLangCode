@@ -220,6 +220,9 @@ generics-check-test: all
 generics-run-test: all
 	python3 tests/generics_run.py
 
+generics-interp-test: all
+	python3 tests/generics_interp.py
+
 consistency-test: all
 	python3 tests/consistency.py
 

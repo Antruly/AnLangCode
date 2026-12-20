@@ -1,0 +1,21 @@
+(anl 1
+  (module example.generics_interp_region_escape)
+  (type struct Holder
+    (type-params (T))
+    (field r (ref frame T)))
+  (fn leak
+    (type-params (T))
+    (params (x T))
+    (ret (Holder T))
+    (effects)
+    (let local x)
+    (let h (with-borrow local r (make (Holder T) (field r r))))
+    (return h))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let local (const u64 1))
+    (let h (call (inst leak u64) local))
+    (drop h)
+    (return (const u32 0))))

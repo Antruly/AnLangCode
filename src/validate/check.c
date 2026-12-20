@@ -10385,6 +10385,37 @@ static bool gen_rewrite_instr(anl_gen_ctx *g, const anl_sexpr *form,
   return gen_rewrite_op(g, form, subst, requester, out);
 }
 
+/* Frontend `(set name value)` clears the old binding with a `move` temp and
+ * an explicit `drop` before storing the new value. Monomorphizing that move
+ * to `copy` for a Copy type would leave the place initialized and the store
+ * would be rejected as overwriting an initialized local, so preserve this
+ * exact clear sequence (the validator accepts move/drop of Copy values). */
+static bool gen_is_set_clear_start(const anl_sexpr *block, size_t j) {
+  if (block == NULL || !is_list(block) || j + 2u >= block->as.list.len) {
+    return false;
+  }
+  const anl_sexpr *let_form = block->as.list.items[j];
+  const anl_sexpr *drop_form = block->as.list.items[j + 1u];
+  const anl_sexpr *store_form = block->as.list.items[j + 2u];
+  if (!is_form(let_form, "let") || let_form->as.list.len != 3u ||
+      !is_form(drop_form, "drop") || drop_form->as.list.len != 2u ||
+      !is_form(store_form, "store") || store_form->as.list.len != 3u) {
+    return false;
+  }
+  const anl_sexpr *temp = let_form->as.list.items[1];
+  const anl_sexpr *rhs = let_form->as.list.items[2];
+  if (!is_atom(temp) || !is_form(rhs, "move") || rhs->as.list.len != 2u) {
+    return false;
+  }
+  const anl_sexpr *place = rhs->as.list.items[1];
+  if (!is_atom(place) || place->as.atom.len < 2u ||
+      place->as.atom.data[0] != '$') {
+    return false;
+  }
+  if (!atoms_equal(drop_form->as.list.items[1], temp)) return false;
+  return atoms_equal(store_form->as.list.items[1], place);
+}
+
 static bool gen_rewrite_blocks(anl_gen_ctx *g, const anl_sexpr *blocks_form,
                                const anl_gen_subst *subst,
                                anl_gen_instance *requester,
@@ -10411,6 +10442,10 @@ static bool gen_rewrite_blocks(anl_gen_ctx *g, const anl_sexpr *blocks_form,
     blk_items[0] = block->as.list.items[0];
     blk_items[1] = block->as.list.items[1];
     for (size_t j = 2; j < block->as.list.len; ++j) {
+      if (gen_is_set_clear_start(block, j)) {
+        blk_items[j] = block->as.list.items[j];
+        continue;
+      }
       const anl_sexpr *instr = NULL;
       if (!gen_rewrite_instr(g, block->as.list.items[j], subst, requester,
                              &instr)) {

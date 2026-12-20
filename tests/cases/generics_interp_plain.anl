@@ -1,0 +1,22 @@
+(anl 1
+  (module example.generics_interp_plain)
+  (type struct Point
+    (field x u64)
+    (field y u64))
+  (fn sum_point
+    (params (p Point))
+    (ret u64)
+    (effects)
+    (let x (get p x))
+    (let y (get p y))
+    (drop p)
+    (return (add x y)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let p (make Point
+             (field x (const u64 12))
+             (field y (const u64 18))))
+    (println (call sum_point p))
+    (return (const u32 0))))
