@@ -453,6 +453,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `cidr_v4_size_or(cidr, fallback) -> u64`：严格解析 `ip/prefix`，返回该 CIDR 块的地址总数 `2^(32-prefix)`（`/0` 为 `4294967296`、`/32` 为 `1`），非法返回 fallback；
 - `ipv6_is_valid(s) -> bool`：严格校验纯十六进制组写法的 IPv6 文本（2..39 字符，0 或 1 个 `::`，无内嵌点分十进制/zone id/方括号/空白，无 `::` 时 8 组、有 `::` 时两侧组数和 ≤ 7）；
 - `ipv6_canonical_or(s, fallback) -> string`：合法时返回 RFC 5952 规范短文本（小写、去前导零、压缩最长连续零组且平局取最左，mapped 地址仍用十六进制组而非点分十进制），非法返回 fallback。
+- `cidr_v6_network_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR `ip/prefix`（prefix 0..128、无前导零、ipv6 仅接受纯十六进制组写法），返回主机位清零后的 RFC 5952 规范文本 `<canonical>/<prefix>`，非法返回 fallback；
+- `cidr_v6_contains_or(cidr, ip, fallback) -> bool`：按掩码判断 IPv6 地址是否属于 CIDR 块（cidr 或 ip 任一非法返回 fallback）；
+- `cidr_v6_broadcast_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR，返回该块最后一个地址（主机位全 1，RFC 5952 规范文本、不带 `/prefix`；`/128` 返回原地址、`/0` 返回 `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`），非法返回 fallback；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 
