@@ -41,6 +41,8 @@
 - `bit_length_u32(x)`：无符号位数（`0` 返回 `0`，否则 `floor(log2(x))+1`，等价 Python `int.bit_length()`）
 - `bit_length_u64(x)`：64 位版本，`0` 返回 `0`，否则 `floor(log2(x))+1`
 - `bit_reverse_u64(x)`：按位反转 64 位（位 `i` ↔ 位 `63-i`，两次反转还原）
+- `gray_encode_u64(x)`：二进制反射 Gray 码编码，`x ^ (x >> 1)`（逻辑右移，64 位无符号）
+- `gray_decode_u64(g)`：Gray 码解码，`gray_encode_u64` 的逆（逐位前缀异或还原，任意 64 位输入含最高位为 1 的值）
 
 ## `std.string`
 
