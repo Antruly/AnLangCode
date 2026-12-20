@@ -49,7 +49,10 @@ We do not port or transliterate code. Every module uses anlang-native idioms:
 
 - `std.json`: pure AnLang single-pass tokenizer/parser and writer, with
   AnLang error codes and result semantics (its single-pass and zero-copy design
-  was historically inspired by yyjson, not its API or implementation).
+  was historically inspired by yyjson, not its API or implementation). The
+  implementation is maintained in the standalone Antruly/anjson repository and
+  vendored at `lib/vendor/anjson/anjson.anl`; `lib/std/json.anl` is a thin
+  forwarding adapter preserving the exported names, signatures and effects.
 - `std.time`, `std.process`: explicit-effect system calls.
 - `std.utf8` / Unicode: anlang-owned codepoint helpers.
 - `std.codec`, `std.alloc`, `std.mem`: anlang-native encoding/memory helpers.

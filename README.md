@@ -77,7 +77,9 @@ make bench               # cross-language benchmarks and baseline gate
 The standard library lives in the separate
 [AnLang](https://github.com/Antruly/AnLang) repository and is checked out under
 `anlang/` (linked as `lib/std`). Clone with `--recurse-submodules`, or run
-`git submodule update --init` after cloning.
+`git submodule update --init` after cloning. `std.json` is a thin adapter over
+the vendored copy of [Antruly/anjson](https://github.com/Antruly/anjson) in
+`anlang/lib/vendor/anjson/` (linked as `lib/vendor`).
 
 ### Compile, run, check
 
