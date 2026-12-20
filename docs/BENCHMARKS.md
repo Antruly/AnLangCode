@@ -129,3 +129,29 @@ JSON_LIBS_DIR=... python3 tests/bench/bench_json.py
 ## Latest full-suite cross-language results
 
 See README.md tables (AnLangCode): compile/run/CPU/RSS/binary across AnLang, C, C++, Rust, Go, Python, C#, Java, and JSON validation benchmark.
+
+## SIMD primitives (u8x16)
+
+运行：
+
+```sh
+python3 tests/bench/bench_simd.py
+```
+
+脚本生成约 2 MB 的 JSON 字段样式文本（`name:alice,age:30\n` 重复并在末尾放一个 `"`），
+使每次扫描都完整遍历缓冲区，然后分别用 `std.simd.scalar_find_any`、
+`std.simd.find_any` 和 `std.string.index_of` 查找 `"`；每个配置运行 5 次取内部
+`time.monotonic_ns` 中位数，单位为 ns/MB（1 MB = 1,000,000 字节）。
+
+实测环境：Linux x86_64（`6.14.0-37-generic`），clang 18.1.3，`anlangc build`（LLVM `<16 x i8>` 向量降为 SSE2）。
+
+| 配置 | 迭代 | 中位耗时 (ms) | ns/MB | 相对 scalar 加速比 |
+|---|---:|---:|---:|---:|
+| `scalar_find_any` | 5 | 23.360 | 2,336,007 | 1.00x |
+| `std.simd.find_any` | 60 | 3.102 | 25,850 | 90.37x |
+| `std.string.index_of` | 40 | 0.956 | 11,951 | 195.46x |
+
+LLVM IR 中对 `simd.eq` 生成 `icmp eq <16 x i8>` + `sext <16 x i1> to <16 x i8>`，
+对 `simd.movemask` 生成 `icmp slt <16 x i8> ... zeroinitializer` + `bitcast <16 x i1> to i16`；
+`clang -O2` 后的 x86-64 汇编可见 `pcmpeqb`、`pmovmskb` 和 `tzcnt`（仅作为参考，不是测试硬门禁）。
+不同机器负载下数字会有波动；脚本不做回归门禁。
