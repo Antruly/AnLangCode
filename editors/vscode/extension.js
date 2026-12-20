@@ -101,6 +101,13 @@ function compilerEnv(rootOverride) {
   return env;
 }
 
+// Pure helper: spawn options for `anlangc check --json` so diagnostics use the
+// same project cwd/env (ANLANG_INCLUDE_PATH) as build/run.
+function diagnosticSpawnOptions(root, file) {
+  const cwd = root || (file ? path.dirname(file) : process.cwd());
+  return { cwd, encoding: 'utf8', env: compilerEnv(cwd) };
+}
+
 function runInTerminal(argv, cwd) {
   const term = vscode.window.createTerminal({
     name: 'AnLang',
@@ -198,9 +205,10 @@ function checkDocument(document, collection) {
       file = tmp;
     }
   }
+  const root = findProjectRoot() || workspaceRoot() || (file ? path.dirname(file) : process.cwd());
   let r;
   try {
-    r = cp.spawnSync(cmd, ['check', '--json', file], { encoding: 'utf8' });
+    r = cp.spawnSync(cmd, ['check', '--json', file], diagnosticSpawnOptions(root, file));
   } finally {
     if (tmp) { try { fs.unlinkSync(tmp); } catch (_) {} }
   }
@@ -321,20 +329,24 @@ function fileKindInfo(file) {
   return { type: 'other', icon: 'file', color: 'descriptionForeground' };
 }
 
-function scanImports(file) {
+function scanImports(file, rootOverride) {
   const edges = [];
   const missing = [];
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch (_) { return { edges, missing }; }
   const dir = path.dirname(file);
+  const root = rootOverride || findProjectRoot() || workspaceRoot() || dir;
   const re = /\(import\s+"([^"]+)"/g;
   let m;
   while ((m = re.exec(text)) !== null) {
     const spec = m[1];
-    const resolved = path.isAbsolute(spec) ? spec : path.resolve(dir, spec);
+    const resolved = resolveImportSpec(spec, file, root);
     const line = text.slice(0, m.index).split(/\r?\n/).length;
-    if (fs.existsSync(resolved)) edges.push({ spec, resolved, line });
-    else missing.push({ spec, resolved, line });
+    if (resolved) edges.push({ spec, resolved, line });
+    else {
+      const candidate = path.isAbsolute(spec) ? spec : path.resolve(dir, spec);
+      missing.push({ spec, resolved: candidate, line });
+    }
   }
   return { edges, missing };
 }
@@ -352,10 +364,10 @@ function collectProjectInfo() {
   const graph = {};
   const missing = [];
   for (const f of files) {
-    const scan = scanImports(f);
+    const scan = scanImports(f, root);
     graph[f] = scan.edges.map(e => e.resolved);
     for (const m of scan.missing) {
-      missing.push({ file: f, spec: m.spec, resolved: m.resolved });
+      missing.push({ file: f, spec: m.spec, resolved: m.resolved, line: m.line });
     }
   }
   // Compute transitive dependencies of the entry file (BFS).
@@ -550,17 +562,10 @@ function findProjectRoot() {
   return folders[0] || process.cwd();
 }
 
-function projectConfig() {
-  const root = findProjectRoot() || process.cwd();
-  const cfg = vscode.workspace.getConfiguration('anlang');
-  const res = {
-    root,
-    name: path.basename(root),
-    entry: cfg.get('project.entry', 'src/main.anl'),
-    out: cfg.get('build.output', ''),
-  };
-  const manifest = path.join(root, 'anlang.toml');
+function readProjectManifest(root) {
+  const res = {};
   try {
+    const manifest = path.join(root, 'anlang.toml');
     if (fs.existsSync(manifest)) {
       const text = fs.readFileSync(manifest, 'utf8');
       for (const raw of text.split(/\r?\n/)) {
@@ -573,8 +578,60 @@ function projectConfig() {
       }
     }
   } catch (_) {}
+  return res;
+}
+
+function projectConfig(rootOverride) {
+  const root = rootOverride || findProjectRoot() || process.cwd();
+  const cfg = vscode.workspace.getConfiguration('anlang');
+  const res = {
+    root,
+    name: path.basename(root),
+    entry: cfg.get('project.entry', 'src/main.anl'),
+    out: cfg.get('build.output', ''),
+  };
+  const manifest = readProjectManifest(root);
+  if (manifest.name !== undefined) res.name = manifest.name;
+  if (manifest.entry !== undefined) res.entry = manifest.entry;
+  if (manifest.out !== undefined) res.out = manifest.out;
   if (!res.out) res.out = path.join('build', res.name);
   return res;
+}
+
+// Pure helper (no vscode dependency): choose the source file to build/debug.
+// A requested/active file with (fn main ...) wins; otherwise fall back to the
+// project entry from anlang.toml (or defaultEntry). opts:
+// { root, entry, defaultEntry, hasMain, exists }
+function resolveBuildTarget(file, opts) {
+  opts = opts || {};
+  const requested = file ? path.resolve(file) : null;
+  const root = opts.root || (requested ? projectRootForSource(requested) : (opts.workspaceRoot || process.cwd()));
+  const hasMain = typeof opts.hasMain === 'function' ? opts.hasMain : hasMainFunction;
+  const exists = typeof opts.exists === 'function' ? opts.exists : fs.existsSync;
+  const manifest = readProjectManifest(root);
+  const entrySpec = opts.entry || manifest.entry || opts.defaultEntry || 'src/main.anl';
+  const entry = path.isAbsolute(entrySpec) ? entrySpec : path.resolve(root, entrySpec);
+  const isSource = requested && /\.(anl|anh)$/i.test(requested);
+  if (requested && exists(requested) && (!isSource || hasMain(requested))) {
+    return { file: requested, root, entry, fallback: false };
+  }
+  if (exists(entry) && (!requested || path.resolve(entry) !== requested)) {
+    return { file: entry, root, entry, fallback: true, from: requested };
+  }
+  return { file: requested, root, entry, fallback: false };
+}
+
+// Pure helper (no vscode dependency): human-readable notice when a build or
+// debug command falls back from the active file to the project entry.
+function entryFallbackMessage(fromFile, entryFile, rootOverride) {
+  const root = rootOverride || (entryFile ? projectRootForSource(entryFile) : process.cwd());
+  const to = path.relative(root, entryFile) || entryFile;
+  const from = fromFile ? (path.relative(root, fromFile) || fromFile) : null;
+  return from
+    ? L(`AnLang: ${from} has no (fn main ...); falling back to project entry ${to}`,
+        `AnLang: ${from} 没有 (fn main ...)，已回退到项目入口 ${to}`)
+    : L(`AnLang: no active .anl file; falling back to project entry ${to}`,
+        `AnLang: 没有活动的 .anl 文件，已回退到项目入口 ${to}`);
 }
 
 function activeAnlFile() {
@@ -628,38 +685,50 @@ function explainBuildFailure(output) {
 }
 
 function buildFile(file, collection, outputOverride, debug) {
-  if (!file) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
-  const root = findProjectRoot() || path.dirname(file);
-  if ((file.endsWith('.anl') || file.endsWith('.anh')) && !hasMainFunction(file)) {
-    const msg = `AnLang: build skipped for ${path.relative(root, file)} — reason: no (fn main ...) in this file (it is a library/module, not an executable entry). Build the project entry (e.g. src/main.anl) instead.`;
-    showOutput('AnLang build', msg);
+  const root = findProjectRoot() || (file ? path.dirname(file) : workspaceRoot() || process.cwd());
+  const pc = projectConfig(root);
+  const target = resolveBuildTarget(file, { root, entry: pc.entry, defaultEntry: pc.entry });
+  const targetFile = target.file;
+  if (!targetFile) {
+    vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件'));
+    return null;
+  }
+  let fallbackNote = '';
+  if (target.fallback) {
+    fallbackNote = entryFallbackMessage(file, targetFile, root);
+    vscode.window.showWarningMessage(fallbackNote);
+  }
+  const withFallback = (text) => fallbackNote ? `${fallbackNote}\n${text}` : text;
+  if ((targetFile.endsWith('.anl') || targetFile.endsWith('.anh')) && !hasMainFunction(targetFile)) {
+    const msg = `AnLang: build skipped for ${path.relative(root, targetFile)} — reason: no (fn main ...) in this file (it is a library/module, not an executable entry). Build the project entry (e.g. src/main.anl) instead.`;
+    showOutput('AnLang build', withFallback(msg));
     vscode.window.showWarningMessage(msg);
     return null;
   }
-  const stem = path.basename(file, path.extname(file));
+  const stem = path.basename(targetFile, path.extname(targetFile));
   let out = outputOverride || path.join(root, 'build', stem);
   if (debug) out = path.join(root, 'build', 'debug', path.basename(out));
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  const args = ['build', file, '-o', out];
+  const args = ['build', targetFile, '-o', out];
   if (debug) args.push('--debug');
   const r = runCompiler(args, root);
   if (r.status !== 0) {
-    const diags = checkFile(file, collection);
+    const diags = checkFile(targetFile, collection);
     refreshOpenDiagnostics(collection);
-    const detail = diags.map(d => `${file}:${d.range.start.line + 1}:${d.range.start.character + 1} [${d.code}] ${d.message}`).join('\n');
+    const detail = diags.map(d => `${targetFile}:${d.range.start.line + 1}:${d.range.start.character + 1} [${d.code}] ${d.message}`).join('\n');
     const reason = explainBuildFailure(r.out);
-    showOutput('AnLang build', `${r.out}${detail ? '\n' + detail : ''}\nreason: ${reason}`.trim());
+    showOutput('AnLang build', withFallback(`${r.out}${detail ? '\n' + detail : ''}\nreason: ${reason}`.trim()));
     if (diags.length === 0) {
       const msg = `clang/link failed (line 1, col 1) — ${reason}`;
       const fake = new vscode.Diagnostic(new vscode.Range(0, 0, 0, 1), msg, vscode.DiagnosticSeverity.Error);
       fake.source = 'anlangc'; fake.code = 'BUILD';
-      collection.set(vscode.Uri.file(file), [fake]);
+      collection.set(vscode.Uri.file(targetFile), [fake]);
     }
     const first = diags.length ? diags[0].message : reason;
     vscode.window.showErrorMessage(`AnLang build failed: ${first}`);
     return null;
   }
-  showOutput('AnLang build', r.out || `built ${path.relative(root, out)}`);
+  showOutput('AnLang build', withFallback(r.out || `built ${path.relative(root, out)}`));
   vscode.window.showInformationMessage(L(`AnLang: built ${path.relative(root, out)}`, `AnLang: 已编译 ${path.relative(root, out)}`));
   return out;
 }
@@ -689,8 +758,32 @@ function projectRootForSource(source) {
   return path.dirname(path.resolve(source));
 }
 
+// Pure helper (no vscode dependency): default launch configuration for a
+// project. The program points at anlang.toml's entry (or opts.entry) via
+// ${workspaceFolder}, or at an absolute entry path when configured absolute.
+function defaultAnlangDebugConfiguration(folderRoot, opts) {
+  opts = opts || {};
+  const root = folderRoot || opts.workspaceRoot || '';
+  const manifest = root ? readProjectManifest(root) : {};
+  const entrySpec = manifest.entry || opts.entry || 'src/main.anl';
+  let program;
+  if (path.isAbsolute(entrySpec)) {
+    program = entrySpec;
+  } else {
+    const rel = String(entrySpec).replace(/\\/g, '/').replace(/^\.\//, '');
+    program = `\${workspaceFolder}/${rel}`;
+  }
+  return {
+    type: 'anlang',
+    request: 'launch',
+    name: 'AnLang: Debug project entry',
+    program,
+    stopOnEntry: false
+  };
+}
+
 // Pure helper (no vscode dependency) resolving an AnLang debug configuration.
-// opts: { workspaceRoot, activeFile, anlangc, env, build, hasDwarf }
+// opts: { workspaceRoot, activeFile, anlangc, env, build, hasDwarf, projectEntry, onFallback }
 function resolveAnlangDebugConfiguration(config, opts) {
   opts = opts || {};
   const cfg = Object.assign({}, config || {});
@@ -708,14 +801,41 @@ function resolveAnlangDebugConfiguration(config, opts) {
       .replace(/^['"]|['"]$/g, '');
   }
   if (!program || program === '${file}') program = activeFile || '';
-  if (!program) {
-    throw new Error('AnLang: no program configured and no active .anl file (set "program" in launch.json)');
-  }
   const baseDir = ws || process.cwd();
-  const absProgram = path.isAbsolute(program) ? program : path.resolve(baseDir, program);
+  const projectEntry = (root) => {
+    if (!root) return null;
+    const manifest = readProjectManifest(root);
+    const spec = manifest.entry || opts.projectEntry || 'src/main.anl';
+    return path.isAbsolute(spec) ? spec : path.resolve(root, spec);
+  };
+  let fallback = null;
+  if (!program) {
+    const root0 = ws || (activeFile ? projectRootForSource(activeFile) : null);
+    const entry = projectEntry(root0);
+    if (entry && fs.existsSync(entry)) {
+      program = entry;
+      fallback = { from: null, to: entry };
+    } else {
+      throw new Error('AnLang: no program configured and no active .anl file (set "program" in launch.json)');
+    }
+  }
+  let absProgram = path.isAbsolute(program) ? program : path.resolve(baseDir, program);
   if (/\.(anl|anh)$/i.test(absProgram)) {
-    const source = path.resolve(absProgram);
-    if (!fs.existsSync(source)) throw new Error(`AnLang: source file not found: ${source}`);
+    let source = path.resolve(absProgram);
+    if (!fs.existsSync(source) || !hasMainFunction(source)) {
+      const requestedSource = source;
+      const root0 = ws && fs.existsSync(path.join(ws, 'anlang.toml'))
+        ? ws
+        : (projectRootForSource(requestedSource) || ws);
+      const entry = projectEntry(root0);
+      if (entry && path.resolve(entry) !== requestedSource && fs.existsSync(entry)) {
+        source = path.resolve(entry);
+        fallback = { from: requestedSource, to: source };
+      } else if (!fs.existsSync(requestedSource)) {
+        throw new Error(`AnLang: source file not found: ${requestedSource}`);
+      }
+    }
+    if (fallback && typeof opts.onFallback === 'function') opts.onFallback(fallback);
     const root = ws || projectRootForSource(source);
     const stem = path.basename(source, path.extname(source));
     const out = path.resolve(root, 'build', 'debug', stem);
@@ -727,7 +847,7 @@ function resolveAnlangDebugConfiguration(config, opts) {
     } else {
       const anlangc = opts.anlangc || process.env.ANLANGC || process.env.ANLANG_ANLANGC || 'anlangc';
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      const env = Object.assign({}, process.env, opts.env || {});
+      const env = Object.assign({}, compilerEnv(root), opts.env || {});
       const r = cp.spawnSync(anlangc, ['build', source, '-o', out, '--debug'], { cwd: root, encoding: 'utf8', env });
       if (r.error) {
         throw new Error(`AnLang build failed: failed to run ${anlangc}: ${r.error.message}`);
@@ -760,13 +880,24 @@ function resolveAnlangDebugConfiguration(config, opts) {
 }
 
 function debugRun(file) {
-  const f = pickFile(file);
-  if (!f) { vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件')); return; }
+  const requested = pickFile(file);
+  const root = findProjectRoot() || workspaceRoot() || (requested ? path.dirname(requested) : process.cwd());
+  const pc = projectConfig(root);
+  const target = resolveBuildTarget(requested, { root, entry: pc.entry, defaultEntry: pc.entry });
+  if (!target.file) {
+    vscode.window.showErrorMessage(L('AnLang: no active .anl file', 'AnLang: 没有活动的 .anl 文件'));
+    return;
+  }
+  if (target.fallback) {
+    const msg = entryFallbackMessage(requested, target.file, root);
+    showOutput('AnLang debug', msg);
+    vscode.window.showWarningMessage(msg);
+  }
   return vscode.debug.startDebugging(undefined, {
     type: 'anlang',
     request: 'launch',
     name: 'AnLang Debug',
-    program: f,
+    program: target.file,
     stopOnEntry: false
   });
 }
@@ -892,7 +1023,9 @@ function createTask(def) {
     args = ['build', entry, '-o', out];
     if (def.task === 'buildProjectDebug') args.push('--debug');
   } else if (def.task === 'build' || def.task === 'buildDebug') {
-    file = file || activeAnlFile() || path.join(root, cfg.entry);
+    const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    const target = resolveBuildTarget(file || activeAnlFile(), { root, entry, defaultEntry: entry });
+    file = target.file || file || activeAnlFile() || entry;
     let out = path.join(root, 'build', path.basename(file, path.extname(file)));
     if (def.task === 'buildDebug') out = path.join(root, 'build', 'debug', path.basename(file, path.extname(file)));
     label = def.task === 'buildDebug' ? 'AnLang: Build Current File (Debug)' : 'AnLang: Build Current File';
@@ -903,11 +1036,15 @@ function createTask(def) {
     label = 'AnLang: Run Current File';
     args = ['run', file];
   } else if (def.task === 'native-run') {
-    file = file || activeAnlFile() || path.join(root, cfg.entry);
+    const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    const target = resolveBuildTarget(file || activeAnlFile(), { root, entry, defaultEntry: entry });
+    file = target.file || file || activeAnlFile() || entry;
     label = 'AnLang: Native Run Current File';
     args = ['native-run', file];
   } else if (def.task === 'debug-run') {
-    file = file || activeAnlFile() || path.join(root, cfg.entry);
+    const entry = path.isAbsolute(cfg.entry) ? cfg.entry : path.join(root, cfg.entry);
+    const target = resolveBuildTarget(file || activeAnlFile(), { root, entry, defaultEntry: entry });
+    file = target.file || file || activeAnlFile() || entry;
     label = 'AnLang: Build and Debug (No Optimization)';
     args = ['build', file, '-o', path.join(root, 'build', 'debug', path.basename(file, path.extname(file))), '--debug'];
   } else if (def.task === 'deps') {
@@ -965,13 +1102,14 @@ function pickFile(arg) {
   return activeAnlFile();
 }
 
-function resolveImportSpec(spec, fromFile) {
+function resolveImportSpec(spec, fromFile, rootOverride) {
   let cand = path.isAbsolute(spec) ? spec : path.resolve(path.dirname(fromFile), spec);
   if (fs.existsSync(cand)) return cand;
-  const root = findProjectRoot() || workspaceRoot() || path.dirname(fromFile);
+  const root = rootOverride || findProjectRoot() || workspaceRoot() || path.dirname(fromFile);
   for (const d of includeSearchPath(root).split(path.delimiter)) {
     if (!d) continue;
-    cand = path.resolve(d, spec);
+    const base = path.isAbsolute(d) ? d : path.resolve(root, d);
+    cand = path.resolve(base, spec);
     if (fs.existsSync(cand)) return cand;
   }
   return null;
@@ -1198,14 +1336,10 @@ function activate(context) {
     }
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.build', async (uri) => {
-    const file = pickFile(uri);
-    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
-    buildFile(file, diagnostics, null, false);
+    buildFile(pickFile(uri), diagnostics, null, false);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.buildDebug', async (uri) => {
-    const file = pickFile(uri);
-    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
-    buildFile(file, diagnostics, null, true);
+    buildFile(pickFile(uri), diagnostics, null, true);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.run', (uri) => {
     const file = pickFile(uri);
@@ -1213,9 +1347,7 @@ function activate(context) {
     runInterpreter(file);
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.nativeRun', (uri) => {
-    const file = pickFile(uri);
-    if (!file) { vscode.window.showErrorMessage(L('AnLang: open an .anl file first', 'AnLang: 请先打开一个 .anl 文件')); return; }
-    const out = buildFile(file, diagnostics, null, false);
+    const out = buildFile(pickFile(uri), diagnostics, null, false);
     if (out) runInTerminal([out], findProjectRoot() || workspaceRoot() || path.dirname(out));
   }));
   context.subscriptions.push(vscode.commands.registerCommand('anlang.debugRun', (uri) => debugRun(uri)));
@@ -1285,6 +1417,11 @@ function activate(context) {
     }
   }));
   context.subscriptions.push(vscode.debug.registerDebugConfigurationProvider('anlang', {
+    provideDebugConfigurations(folder) {
+      const root = (folder && folder.uri && folder.uri.fsPath) || workspaceRoot() || '';
+      const cfg = vscode.workspace.getConfiguration('anlang');
+      return [defaultAnlangDebugConfiguration(root, { entry: cfg.get('project.entry', 'src/main.anl') })];
+    },
     resolveDebugConfiguration(folder, config) {
       try {
         const root = (folder && folder.uri && folder.uri.fsPath) || workspaceRoot() || undefined;
@@ -1293,7 +1430,12 @@ function activate(context) {
           folder,
           activeFile: activeAnlFile(),
           anlangc: findAnlangc(),
-          env: compilerEnv(root)
+          env: compilerEnv(root),
+          onFallback(fb) {
+            const msg = entryFallbackMessage(fb.from, fb.to, root);
+            showOutput('AnLang debug', msg);
+            vscode.window.showWarningMessage(msg);
+          }
         };
         return resolveAnlangDebugConfiguration(config || {}, opts);
       } catch (err) {
@@ -1399,7 +1541,15 @@ function deactivate() {}
 module.exports = {
   activate,
   deactivate,
+  checkDocument,
   resolveAnlangDebugConfiguration,
+  defaultAnlangDebugConfiguration,
+  diagnosticSpawnOptions,
+  entryFallbackMessage,
+  resolveBuildTarget,
+  resolveImportSpec,
+  scanImports,
+  collectProjectInfo,
   interfaceOutputPath,
   executeEmitInterface,
   renderMemoryHtml,

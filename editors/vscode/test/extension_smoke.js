@@ -17,10 +17,13 @@ const os = require('os');
 const RELEASE_BIN = path.join(os.tmpdir(), `anlang_release_fixture_${process.pid}`);
 
 // Minimal vscode stub so extension.js can be required from plain Node.
+const stubConfig = {};
 const vscodeStub = new Proxy({
   workspace: {
     workspaceFolders: [{ uri: { fsPath: ROOT } }],
-    getConfiguration: () => ({ get: (_k, d) => d }),
+    getConfiguration: (section) => ({
+      get: (k, d) => section === 'anlang' && Object.prototype.hasOwnProperty.call(stubConfig, k) ? stubConfig[k] : d,
+    }),
     textDocuments: [],
     visibleTextEditors: [],
     onDidChangeTextDocument: () => ({ dispose() {} }),
@@ -155,6 +158,110 @@ async function main() {
     if (savedAnlangc === undefined) delete process.env.ANLANGC; else process.env.ANLANGC = savedAnlangc;
     vscodeStub.workspace.workspaceFolders = savedFolders;
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  // 3c. Include-path diagnostics and import scanning helpers.
+  assert.strictEqual(typeof ext.diagnosticSpawnOptions, 'function');
+  assert.strictEqual(typeof ext.scanImports, 'function');
+  assert.strictEqual(typeof ext.collectProjectInfo, 'function');
+  assert.strictEqual(typeof ext.defaultAnlangDebugConfiguration, 'function');
+  const incProj = fs.mkdtempSync(path.join(os.tmpdir(), 'anlang_incproj_'));
+  const incStd = fs.mkdtempSync(path.join(os.tmpdir(), 'anlang_includestd_'));
+  const savedFolders2 = vscodeStub.workspace.workspaceFolders;
+  const savedActive2 = vscodeStub.window.activeTextEditor;
+  const savedEnvInc = process.env.ANLANG_INCLUDE_PATH;
+  const savedConfig = { ...stubConfig };
+  try {
+    fs.mkdirSync(path.join(incProj, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(incProj, 'anlang.toml'),
+      'name = "incproj"\nentry = "src/main.anl"\n\n[build]\nout = "build/incproj"\n');
+    const incMain = path.join(incProj, 'src/main.anl');
+    const incUi = path.join(incProj, 'src/ui.anl');
+    fs.writeFileSync(incMain,
+      '(anl 1\n' +
+      '  (module incproj.main)\n' +
+      '  (import "fs.anl" (only read_file))\n' +
+      '  (fn main (params) (ret u32) (effects io) (return (const u32 0))))\n');
+    fs.writeFileSync(incUi,
+      '(anl 1\n' +
+      '  (module incproj.ui)\n' +
+      '  (import "fs.anl" (only read_file)))\n');
+    const incStdFs = path.join(incStd, 'fs.anl');
+    fs.writeFileSync(incStdFs,
+      '(anl 1\n' +
+      '  (module std.fs)\n' +
+      '  (fn read_file (params) (ret i64) (effects) (return (const i64 0))))\n');
+
+    stubConfig.includeDirs = [incStd];
+    stubConfig.libraryDirs = [];
+    delete process.env.ANLANG_INCLUDE_PATH;
+    vscodeStub.workspace.workspaceFolders = [{ uri: { fsPath: incProj } }];
+    vscodeStub.window.activeTextEditor = null;
+
+    const scan = ext.scanImports(incMain);
+    assert.strictEqual(scan.missing.length, 0, `unexpected missing imports: ${JSON.stringify(scan.missing)}`);
+    assert.strictEqual(scan.edges.length, 1);
+    assert.strictEqual(path.resolve(scan.edges[0].resolved), path.resolve(incStdFs));
+
+    const info = ext.collectProjectInfo();
+    assert.strictEqual(path.resolve(info.root), path.resolve(incProj));
+    assert.strictEqual(info.missing.length, 0, `collectProjectInfo missing imports: ${JSON.stringify(info.missing)}`);
+    assert.ok((info.graph[incMain] || []).some((p) => path.resolve(p) === path.resolve(incStdFs)),
+      `graph missing include-resolved import: ${JSON.stringify(info.graph)}`);
+    assert.ok(info.deps.some((p) => path.resolve(p) === path.resolve(incStdFs)),
+      `deps missing include-resolved import: ${JSON.stringify(info.deps)}`);
+
+    const spawnOpts = ext.diagnosticSpawnOptions(incProj, incMain);
+    assert.strictEqual(path.resolve(spawnOpts.cwd), path.resolve(incProj));
+    assert.strictEqual(spawnOpts.encoding, 'utf8');
+    const includeEntries = String(spawnOpts.env.ANLANG_INCLUDE_PATH || '').split(path.delimiter);
+    assert.ok(includeEntries.some((d) => path.resolve(d) === path.resolve(incStd)),
+      `ANLANG_INCLUDE_PATH missing configured include dir: ${spawnOpts.env.ANLANG_INCLUDE_PATH}`);
+
+    // Debug configuration falls back to the project entry (active module / no active file),
+    // while an active file with (fn main ...) keeps the original behavior.
+    const buildStub = (source, out) => {
+      fs.mkdirSync(path.dirname(out), { recursive: true });
+      fs.writeFileSync(out, '');
+      return { ok: true };
+    };
+    let fb = null;
+    const cfgFromModule = ext.resolveAnlangDebugConfiguration(
+      { type: 'anlang', request: 'launch', name: 't', program: incUi },
+      { workspaceRoot: incProj, activeFile: incUi, build: buildStub, onFallback: (x) => { fb = x; } }
+    );
+    assert.strictEqual(path.resolve(cfgFromModule.anlSource), path.resolve(incMain));
+    assert.ok(fb && path.resolve(fb.to) === path.resolve(incMain), `expected fallback info: ${JSON.stringify(fb)}`);
+
+    fb = null;
+    const cfgNoActive = ext.resolveAnlangDebugConfiguration(
+      { type: 'anlang', request: 'launch', name: 't' },
+      { workspaceRoot: incProj, activeFile: null, build: buildStub, onFallback: (x) => { fb = x; } }
+    );
+    assert.strictEqual(path.resolve(cfgNoActive.anlSource), path.resolve(incMain));
+    assert.ok(fb && fb.from === null && path.resolve(fb.to) === path.resolve(incMain),
+      `expected no-active fallback info: ${JSON.stringify(fb)}`);
+
+    fb = null;
+    const cfgFromMain = ext.resolveAnlangDebugConfiguration(
+      { type: 'anlang', request: 'launch', name: 't', program: incMain },
+      { workspaceRoot: incProj, activeFile: incMain, build: buildStub, onFallback: (x) => { fb = x; } }
+    );
+    assert.strictEqual(path.resolve(cfgFromMain.anlSource), path.resolve(incMain));
+    assert.strictEqual(fb, null, `active main file must not fall back: ${JSON.stringify(fb)}`);
+
+    const defCfg = ext.defaultAnlangDebugConfiguration(incProj);
+    assert.strictEqual(defCfg.type, 'anlang');
+    assert.strictEqual(defCfg.request, 'launch');
+    assert.strictEqual(defCfg.program, '${workspaceFolder}/src/main.anl');
+  } finally {
+    vscodeStub.workspace.workspaceFolders = savedFolders2;
+    vscodeStub.window.activeTextEditor = savedActive2;
+    if (savedEnvInc === undefined) delete process.env.ANLANG_INCLUDE_PATH; else process.env.ANLANG_INCLUDE_PATH = savedEnvInc;
+    for (const k of Object.keys(stubConfig)) delete stubConfig[k];
+    Object.assign(stubConfig, savedConfig);
+    fs.rmSync(incProj, { recursive: true, force: true });
+    fs.rmSync(incStd, { recursive: true, force: true });
   }
 
   // 4. Breakpoint helpers and command logic with a stub API.
