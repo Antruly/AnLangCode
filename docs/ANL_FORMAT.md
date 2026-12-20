@@ -97,6 +97,14 @@
 | `(simd.extract v idx)` | 读取 `u64` 下标处的字节（0..255）；`idx >= 16`（`u8x16`）或 `idx >= 32`（`u8x32`）返回 0，结果 `u32` |
 | `(vec.copy_within_u32 h dst src n)` | 在 `u32` 向量内做 `memmove` 语义区间拷贝（允许重叠），下标/数量为 `u64`；越界返回 `false` 且不写入，结果 `bool` |
 | `(vec.fill_u32 h dst value n)` | 用 `value u32` 填充从 `dst` 起 `n` 个元素；越界返回 `false` 且不写入，结果 `bool` |
+| `(str.load_u64_le_unchecked s off)`、`(str.load_u32_le_unchecked s off)`、`(str.load_u16_le_unchecked s off)` | 未检查小端读取 8/4/2 字节（结果 `u64`/`u32`/`u32`，16 位零扩展）；调用者保证 `off + 8/4/2 <= str.len(s)`，原生后端直接发射单条 `align 1` load，越界为未定义行为（解释器安全返回 0） |
+| `(str.byte_at_unchecked s off)` | 未检查读取 1 字节并零扩展为 `u32`；前提 `off < str.len(s)`，原生后端单条 `load i8`，越界为未定义行为（解释器安全返回 0） |
+| `(str.slice_unchecked s start end)` | 返回 `s[start:end)` 的零拷贝视图，结果 `string`；前提 `start <= end <= str.len(s)`，原生后端只做指针偏移与长度减法 |
+| `(vec.get_u32_unchecked h idx)`、`(vec.set_u32_unchecked h idx v)` | 未检查读取/写入 `u32` 元素（`idx u64`），前提 `idx < vec.len(h)`；读返回 `u32`（无效句柄返回 0），写返回 `bool`（无效句柄返回 `false`），原生后端直接指针运算 + load/store |
+| `(vec.append_u32_unchecked h v)`、`(vec.append_u32_4_unchecked h a b c d)`、`(vec.append_u32_5_unchecked h a b c d e)` | 未检查追加 1/4/5 个 `u32`，结果 `bool`；前提容量足够（可先用 `(vec.reserve_u32 h (add (vec.len_u32 h) EXTRA))`），原生后端直接写元素并更新 len，批量版用 8 字节打包 store |
+| `(bytes.copy_within_unchecked h dst src n)`、`(bytes.copy_from_str_unchecked h dst s start n)` | 未检查区间拷贝（`llvm.memmove`）；前者前提 `dst + n <= bytes.len(h)`、`src + n <= bytes.len(h)`，后者从 `s[start:start+n)` 拷到 `h[dst:dst+n)` 且前提两端范围合法；结果 `bool`，无效句柄返回 `false` |
+| `(bytes.load_u64_le_unchecked h off)`、`(bytes.store_u64_le_unchecked h off v)` | 未检查 `align 1` 8 字节小端读写，前提 `off + 8 <= bytes.len(h)`；结果 `u64`/`bool`，原生后端无分支直接 load/store，越界/无效句柄为未定义行为 |
+| `(bytes.slice_to_string_unchecked h off len)` | 返回缓冲内 `[off, off+len)` 的零拷贝视图，结果 `string`；前提 `off + len <= bytes.len(h)`，生命周期约束同 `bytes.as_string` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
