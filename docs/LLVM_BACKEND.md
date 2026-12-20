@@ -42,7 +42,7 @@
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径 abort）；
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；
 - 终结指令 `br`、`switch`、`return`、`abort`；
-- `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`；`bytes.get_u8/set_u8/copy_within/slice_to_string/as_string/truncate/reserve/xor_pattern/copy_from_str/load_u64_le/store_u64_le`。
+- `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`；`bytes.get_u8/set_u8/copy_within/slice_to_string/as_string/truncate/reserve/set_len/capacity/xor_pattern/xor_pattern_unchecked/copy_from_str/load_u64_le/store_u64_le/load_u32_le/store_u32_le`。
 
 ## 3.1 FFI 和动态库
 
@@ -58,7 +58,7 @@
 - 动态区域、`own.*`/`shared.*`、`reborrow.*`、`check.cond` 已支持降级；`region.close` 释放区域中所有分配，`own.drop`/`own.take` 释放对象，`shared` 使用引用计数；复杂的别名跟踪仍由验证器静态保证；
 - 后端以文本 IR 为目标，不直接链接 LLVM 库；通过 `clang -O2` 编译原生程序；
 - `simd.shuffle_u8` 的 intrinsic 需要目标特性：`--cpu x86-64-v2` 在 16 字节上使用 `@llvm.x86.ssse3.pshuf.b.128`，`--cpu x86-64-v3|native` 在 16/32 字节上使用 `pshuf.b.128`/`@llvm.x86.avx2.pshuf.b`（native 假设宿主支持 AVX2）；`--cpu baseline`（默认）以及 `x86-64-v2` 的 32 字节路径改发等价标量/双 128 位 IR helper，保证无需 SSSE3/AVX2 也能正确编译运行；
-- `simd.load_str16/32` 在偏移完整落在串内时使用 `load <N x i8>, align 1`，否则逐字节标量拼装并补 0；`simd.load_str16/32_unchecked` 直接发射一条 `getelementptr` + `load <N x i8>, align 1`，不做范围检查或补零（调用者负责保证偏移合法，x86 上为 `movdqu`/`vmovdqu`）；`simd.shr_u8`/`simd.shl_u8` 把 `u32` 移位量广播为 `<N x i8>`，在 `n >= 8` 时选择零向量，否则生成 `lshr`/`shl <N x i8>`（x86 字节移位由 clang 降为 16 位移位加掩码）；`vec.copy_within_u32` 与 `bytes.copy_within` 降级为对 `@llvm.memmove.p0.p0.i64` 的调用；`bytes.xor_pattern` 在图案长度为 1/4/16 时通过 splat/`shufflevector` 生成 32 字节重复图案并以 `<32 x i8>` 向量 load/xor/store 循环（`--cpu native` 为 `vpxor`/`vxorps %ymm`，`--cpu baseline` 拆成 SSE2 16 字节操作），其余长度退化为标量循环；`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`；`bytes.load_u64_le`/`store_u64_le` 使用 `align 1` 的 8 字节小端 load/store；`bytes.*` 其余原语由内部 LLVM IR helper 实现并与解释器保持相同的越界/无效句柄语义；
+- `simd.load_str16/32` 在偏移完整落在串内时使用 `load <N x i8>, align 1`，否则逐字节标量拼装并补 0；`simd.load_str16/32_unchecked` 直接发射一条 `getelementptr` + `load <N x i8>, align 1`，不做范围检查或补零（调用者负责保证偏移合法，x86 上为 `movdqu`/`vmovdqu`）；`simd.shr_u8`/`simd.shl_u8` 把 `u32` 移位量广播为 `<N x i8>`，在 `n >= 8` 时选择零向量，否则生成 `lshr`/`shl <N x i8>`（x86 字节移位由 clang 降为 16 位移位加掩码）；`vec.copy_within_u32` 与 `bytes.copy_within` 降级为对 `@llvm.memmove.p0.p0.i64` 的调用；`bytes.xor_pattern`/`bytes.xor_pattern_unchecked` 的 helper 为 `alwaysinline`，在图案长度为 1/4/16 时通过 splat/`shufflevector` 预展开一次 32 字节重复图案，并以 128 字节 4 路独立 `<32 x i8>` load/xor/store 热循环加 32 字节循环与标量尾部处理（`--cpu native` 为 4 个独立 `ymm` 的 `vpxor`/`vxorps` 与 `vmovups` 128 字节展开，`--cpu baseline` 拆成 SSE2 16 字节操作），其余长度退化为标量循环；unchecked 版本仅做无效句柄检查、跳过范围检查；`bytes.set_len` 在容量内设置长度并对增长部分用 `@llvm.memset` 填 0；`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`；`bytes.load_u64_le`/`store_u64_le` 与 `load_u32_le`/`store_u32_le` 使用 `align 1` 小端 load/store；`bytes.*` 其余原语由内部 LLVM IR helper 实现并与解释器保持相同的越界/无效句柄语义；
 - 结果值中错误负载被省略，仅保留 `(ok, payload)` 结构；
 - 不适合把返回 `unit` 的函数按 C ABI 导出。
 
