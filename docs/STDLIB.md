@@ -237,6 +237,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `lower_bound(h, key u32) -> u64`（升序向量中第一个 >= key 的下标，均小于 key 或空向量返回 len）；
 - `upper_bound(h, key u32) -> u64`（升序向量中第一个 > key 的下标，均不大于 key 或空向量返回 len）；
 - `count_equal(h, key u32) -> u64`（升序向量中等于 key 的元素个数）；
+- `index_of(h, val u32) -> u64`（线性查找首次出现的下标，未找到返回 len）；`last_or(h, fallback u32) -> u32`（末元素，空向量返回 fallback）；`remove_first(h, val u32) -> bool`（删除首次匹配并保持剩余元素相对顺序，不存在返回 false）；
 - 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）
