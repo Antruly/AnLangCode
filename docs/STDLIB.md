@@ -299,6 +299,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `base32_decode_or(s, fallback) -> string`：严格 RFC 4648 Base32 解码（长度须为 8 的倍数，`=` 只允许在结尾且最多 6 个，其余字符须为大写字母表字符；非法输入返回 fallback）。
 - `base58_encode(s) -> string`：Bitcoin Base58 编码（字母表 `123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz`；每个前导 `0x00` 输出 `1`，任意长度无溢出）；
 - `base58_decode_or(s, fallback) -> string`：严格 Bitcoin Base58 解码（每个前导 `1` 对应一个 `0x00`，字母表外字符立即返回 fallback，不产生多余前导零）。
+- `b85_encode(s) -> string`：RFC 1924 Base85 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~`，无填充，语义与 Python `base64.b85encode` 一致）；
+- `b85_decode_or(s, fallback) -> string`：严格 RFC 1924 Base85 解码（长度 `% 5 == 1`、字母表外字符或 32 位溢出返回 fallback；尾部残组右补 `'u'` 并只输出前 `m-1` 字节，与 Python `base64.b85decode` 一致）。
 
 ## `std.process`
 

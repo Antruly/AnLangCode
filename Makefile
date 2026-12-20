@@ -254,6 +254,9 @@ base32-test: all
 base58-test: all
 	python3 tests/base58_smoke.py
 
+b85-test: all
+	python3 tests/b85_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 
