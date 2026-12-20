@@ -539,6 +539,12 @@ io-uring-test: all
 io-uring-ring-test: all
 	python3 tests/io_uring_ring_smoke.py
 
+io-uring-ops-test: all
+	python3 tests/io_uring_ops_smoke.py
+
+io-uring-sock-test: all
+	python3 tests/io_uring_sock_smoke.py
+
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py
 

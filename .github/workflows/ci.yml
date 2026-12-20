@@ -212,6 +212,8 @@ jobs:
           os-meta-test
           io-uring-test
           io-uring-ring-test
+          io-uring-ops-test
+          io-uring-sock-test
           coro-test
           coro-yield-test
           time-test
