@@ -3473,6 +3473,76 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "vec.get_u32_unchecked")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.get_u32_unchecked takes handle and index");
+    anl_sem_type *h = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.get_u32_unchecked requires i64 and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.set_u32_unchecked")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.set_u32_unchecked takes handle, index and value");
+    anl_sem_type *h = NULL, *i = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &v) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.set_u32_unchecked requires i64, u64, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_unchecked")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.append_u32_unchecked takes handle and value");
+    anl_sem_type *h = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &v) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.append_u32_unchecked requires i64 and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_4_unchecked")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.append_u32_4_unchecked takes handle and four u32");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.append_u32_4_unchecked requires i64 handle");
+    for (size_t k = 2; k < 6; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "vec.append_u32_4_unchecked requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_5_unchecked")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.append_u32_5_unchecked takes handle and five u32");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.append_u32_5_unchecked requires i64 handle");
+    for (size_t k = 2; k < 7; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "vec.append_u32_5_unchecked requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "vec.pop_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.pop_u32 takes handle");
     anl_sem_type *h = NULL;

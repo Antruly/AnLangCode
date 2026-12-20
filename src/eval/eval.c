@@ -4163,6 +4163,82 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     v->data[i] = (uint32_t)(vv->as.integer & 0xffffffffu);
     return val_bool(ev, true);
   }
+  if (atom_is(head, "vec.get_u32_unchecked")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.get_u32_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || iv == NULL || hv->type->kind != ANL_SEM_INT ||
+        iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.get_u32_unchecked requires handle and index");
+      return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    const uint64_t i = iv->as.integer;
+    if (v == NULL || i >= (uint64_t)v->len) return val_u32(ev, 0u);
+    return val_u32(ev, v->data[(size_t)i]);
+  }
+  if (atom_is(head, "vec.set_u32_unchecked")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.set_u32_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || iv == NULL || vv == NULL ||
+        hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT ||
+        vv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.set_u32_unchecked requires handle, index, value");
+      return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    const uint64_t i = iv->as.integer;
+    if (v == NULL || i >= (uint64_t)v->len) return val_bool(ev, false);
+    v->data[(size_t)i] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_unchecked")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || vv == NULL || hv->type->kind != ANL_SEM_INT ||
+        vv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_unchecked requires handle and value");
+      return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len >= v->cap) return val_bool(ev, false);
+    v->data[v->len++] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_4_unchecked") ||
+      atom_is(head, "vec.append_u32_5_unchecked")) {
+    const bool is5 = atom_is(head, "vec.append_u32_5_unchecked");
+    const size_t count = is5 ? 5u : 4u;
+    if (len != count + 2u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_unchecked");
+      return NULL;
+    }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_unchecked requires handle");
+      return NULL;
+    }
+    uint32_t vals[5];
+    for (size_t k = 0; k < count; ++k) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[2 + k], items[2 + k]);
+      if (vv == NULL || vv->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_unchecked requires u32 values");
+        return NULL;
+      }
+      vals[k] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len > (size_t)-1 - count || v->len + count > v->cap)
+      return val_bool(ev, false);
+    for (size_t k = 0; k < count; ++k) v->data[v->len + k] = vals[k];
+    v->len += count;
+    return val_bool(ev, true);
+  }
   if (atom_is(head, "vec.pop_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.pop_u32"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

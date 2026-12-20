@@ -2501,6 +2501,22 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
   }
+  if ((atom_is(head, "vec.get_u32_unchecked") && len == 3) ||
+      (atom_is(head, "vec.append_u32_unchecked") && len == 3)) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "vec.set_u32_unchecked") && len == 4)) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (((atom_is(head, "vec.append_u32_4_unchecked") && len == 6) ||
+       (atom_is(head, "vec.append_u32_5_unchecked") && len == 7))) {
+    for (size_t k = 1; k < len; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
   if (atom_is(head, "vec.push_u32") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -3696,6 +3712,9 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "vec.replace_u32_2") ||
                  atom_is(head, "vec.write_u32_5") || atom_is(head, "vec.exchange_u32_2") ||
                  atom_is(head, "vec.set_len_u32") || atom_is(head, "vec.append_u32_4") ||
+                 atom_is(head, "vec.get_u32_unchecked") || atom_is(head, "vec.set_u32_unchecked") ||
+                 atom_is(head, "vec.append_u32_unchecked") || atom_is(head, "vec.append_u32_4_unchecked") ||
+                 atom_is(head, "vec.append_u32_5_unchecked") ||
                  atom_is(head, "str.pin") ||
                  atom_is(head, "str.load_u32_le_unchecked") || atom_is(head, "str.load_u64_le_unchecked") ||
                  atom_is(head, "str.load_u16_le_unchecked") || atom_is(head, "str.byte_at_unchecked") ||

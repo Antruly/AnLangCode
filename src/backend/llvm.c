@@ -2919,6 +2919,89 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i1 @anl_vec_set(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
+  if (atom_eq(head, "vec.get_u32_unchecked")) {
+    if (len != 3) return bfail(b, op, "vec.get_u32_unchecked takes handle and index");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_vgu_fail_%zu, label %%bb_vgu_ok_%zu", bad, id, id);
+    em(f, "bb_vgu_fail_%zu:", id);
+    em(f, "  br label %%bb_vgu_join_%zu", id);
+    em(f, "bb_vgu_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *off = new_val(f), *ep = new_val(f), *val = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = shl i64 %s, 2", off, v2);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", ep, data, off);
+    em(f, "  %s = load i32, ptr %s, align 4", val, ep);
+    em(f, "  br label %%bb_vgu_join_%zu", id);
+    em(f, "bb_vgu_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i32 [ 0, %%bb_vgu_fail_%zu ], [ %s, %%bb_vgu_ok_%zu ]", r, id, val, id);
+    b->need_vec = true; *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "vec.set_u32_unchecked")) {
+    if (len != 4) return bfail(b, op, "vec.set_u32_unchecked takes handle, index and value");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_vsu_fail_%zu, label %%bb_vsu_ok_%zu", bad, id, id);
+    em(f, "bb_vsu_fail_%zu:", id);
+    em(f, "  br label %%bb_vsu_join_%zu", id);
+    em(f, "bb_vsu_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *off = new_val(f), *ep = new_val(f), *rt = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = shl i64 %s, 2", off, v2);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", ep, data, off);
+    em(f, "  store i32 %s, ptr %s, align 4", v3, ep);
+    em(f, "  %s = or i1 true, false", rt);
+    em(f, "  br label %%bb_vsu_join_%zu", id);
+    em(f, "bb_vsu_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i1 [ false, %%bb_vsu_fail_%zu ], [ %s, %%bb_vsu_ok_%zu ]", r, id, rt, id);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.append_u32_unchecked")) {
+    if (len != 3) return bfail(b, op, "vec.append_u32_unchecked takes handle and value");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_vau_fail_%zu, label %%bb_vau_ok_%zu", bad, id, id);
+    em(f, "bb_vau_fail_%zu:", id);
+    em(f, "  br label %%bb_vau_join_%zu", id);
+    em(f, "bb_vau_ok_%zu:", id);
+    char *hdr = new_val(f), *lenp = new_val(f), *vlen = new_val(f), *data = new_val(f);
+    char *off = new_val(f), *ep = new_val(f), *need = new_val(f), *rt = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 8", lenp, hdr);
+    em(f, "  %s = load i64, ptr %s", vlen, lenp);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = shl i64 %s, 2", off, vlen);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", ep, data, off);
+    em(f, "  store i32 %s, ptr %s, align 4", v2, ep);
+    em(f, "  %s = add i64 %s, 1", need, vlen);
+    em(f, "  store i64 %s, ptr %s", need, lenp);
+    em(f, "  %s = or i1 true, false", rt);
+    em(f, "  br label %%bb_vau_join_%zu", id);
+    em(f, "bb_vau_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i1 [ false, %%bb_vau_fail_%zu ], [ %s, %%bb_vau_ok_%zu ]", r, id, rt, id);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
   if (atom_eq(head, "vec.pop_u32")) {
     if (len != 2) return bfail(b, op, "vec.pop_u32 takes handle");
     char *t1=NULL,*v1=NULL;
@@ -3131,6 +3214,65 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *r = new_val(f);
     em(f, "  %s = call i1 @anl_vec_append_u32_4(i64 %s, i32 %s, i32 %s, i32 %s, i32 %s)",
        r, vh, vals[0], vals[1], vals[2], vals[3]);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.append_u32_4_unchecked") ||
+      atom_eq(head, "vec.append_u32_5_unchecked")) {
+    const bool is5 = atom_eq(head, "vec.append_u32_5_unchecked");
+    const size_t count = is5 ? 5u : 4u;
+    if (len != count + 2u)
+      return bfail(b, op, is5 ? "vec.append_u32_5_unchecked takes handle and five u32"
+                              : "vec.append_u32_4_unchecked takes handle and four u32");
+    char *th = NULL, *vh = NULL;
+    if (!resolve_operand(f, it[1], &th, &vh, NULL)) return false;
+    char *vals[5];
+    for (size_t k = 0; k < count; ++k) {
+      char *vt = NULL;
+      if (!resolve_operand(f, it[2 + k], &vt, &vals[k], NULL)) return false;
+    }
+    if (!ensure_vec_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, vh);
+    em(f, "  br i1 %s, label %%bb_va4_fail_%zu, label %%bb_va4_ok_%zu", bad, id, id);
+    em(f, "bb_va4_fail_%zu:", id);
+    em(f, "  br label %%bb_va4_join_%zu", id);
+    em(f, "bb_va4_ok_%zu:", id);
+    char *hdr = new_val(f), *lenp = new_val(f), *vlen = new_val(f), *data = new_val(f);
+    char *off = new_val(f), *p = new_val(f), *p8 = new_val(f), *rt = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, vh);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 8", lenp, hdr);
+    em(f, "  %s = load i64, ptr %s", vlen, lenp);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = shl i64 %s, 2", off, vlen);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, data, off);
+    /* Pack pairs of u32 into two little-endian i64 stores. */
+    char *a64 = new_val(f), *b64 = new_val(f), *bs = new_val(f), *lo = new_val(f);
+    char *c64 = new_val(f), *d64 = new_val(f), *ds = new_val(f), *hi = new_val(f);
+    em(f, "  %s = zext i32 %s to i64", a64, vals[0]);
+    em(f, "  %s = zext i32 %s to i64", b64, vals[1]);
+    em(f, "  %s = shl i64 %s, 32", bs, b64);
+    em(f, "  %s = or i64 %s, %s", lo, a64, bs);
+    em(f, "  %s = zext i32 %s to i64", c64, vals[2]);
+    em(f, "  %s = zext i32 %s to i64", d64, vals[3]);
+    em(f, "  %s = shl i64 %s, 32", ds, d64);
+    em(f, "  %s = or i64 %s, %s", hi, c64, ds);
+    em(f, "  store i64 %s, ptr %s, align 4", lo, p);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 8", p8, p);
+    em(f, "  store i64 %s, ptr %s, align 4", hi, p8);
+    if (is5) {
+      char *p16 = new_val(f);
+      em(f, "  %s = getelementptr i8, ptr %s, i64 16", p16, p);
+      em(f, "  store i32 %s, ptr %s, align 4", vals[4], p16);
+    }
+    char *need = new_val(f);
+    em(f, "  %s = add i64 %s, %zu", need, vlen, count);
+    em(f, "  store i64 %s, ptr %s", need, lenp);
+    em(f, "  %s = or i1 true, false", rt);
+    em(f, "  br label %%bb_va4_join_%zu", id);
+    em(f, "bb_va4_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i1 [ false, %%bb_va4_fail_%zu ], [ %s, %%bb_va4_ok_%zu ]", r, id, rt, id);
     b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.append_u32_6")) {

@@ -3054,6 +3054,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (vec.get_u32 %%%zu %%%zu %%%zu))", t, hv, iv, fv)) return false;
     *out_type = make_type_atom("u32"); *out_temp = t; return true;
   }
+  if (atom_is(head, "vec.get_u32_unchecked")) {
+    if (len != 3) return fail(g->ctx, expr, "vec.get_u32_unchecked takes handle and u64");
+    const anl_sexpr *ht = NULL, *it = NULL; size_t hv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv)) return false;
+    if (!atom_is(ht, "i64") || !atom_is(it, "u64"))
+      return fail(g->ctx, expr, "vec.get_u32_unchecked requires i64 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.get_u32_unchecked %%%zu %%%zu))", t, hv, iv)) return false;
+    *out_type = make_type_atom("u32"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.set_u32")) {
     if (len != 4) return fail(g->ctx, expr, "vec.set_u32 takes handle, u64, u32");
     const anl_sexpr *ht = NULL, *it = NULL, *vt = NULL; size_t hv = 0, iv = 0, vv = 0;
@@ -3061,6 +3071,17 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(vt, "u32")) return fail(g->ctx, expr, "vec.set_u32 types mismatch");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.set_u32 %%%zu %%%zu %%%zu))", t, hv, iv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.set_u32_unchecked")) {
+    if (len != 4) return fail(g->ctx, expr, "vec.set_u32_unchecked takes handle, u64 and u32");
+    const anl_sexpr *ht = NULL, *it = NULL, *vt = NULL; size_t hv = 0, iv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &vt, &vv)) return false;
+    if (!atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(vt, "u32"))
+      return fail(g->ctx, expr, "vec.set_u32_unchecked requires i64, u64, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.set_u32_unchecked %%%zu %%%zu %%%zu))", t, hv, iv, vv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
   if (atom_is(head, "vec.pop_u32")) {
@@ -3272,6 +3293,48 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.append_u32_4 %%%zu %%%zu %%%zu %%%zu %%%zu))",
                          t, hv, vs[0], vs[1], vs[2], vs[3])) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_u32_unchecked")) {
+    if (len != 3) return fail(g->ctx, expr, "vec.append_u32_unchecked takes handle and u32");
+    const anl_sexpr *ht = NULL, *vt = NULL; size_t hv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &vt, &vv)) return false;
+    if (!atom_is(ht, "i64") || !atom_is(vt, "u32"))
+      return fail(g->ctx, expr, "vec.append_u32_unchecked requires i64 and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_u32_unchecked %%%zu %%%zu))", t, hv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_u32_4_unchecked")) {
+    if (len != 6) return fail(g->ctx, expr, "vec.append_u32_4_unchecked takes handle and four u32");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.append_u32_4_unchecked requires i64 handle");
+    size_t vs[4];
+    for (size_t k = 0; k < 4; ++k) {
+      const anl_sexpr *vt = NULL;
+      if (!lower_expr(g, items[2 + k], &vt, &vs[k]) || !atom_is(vt, "u32"))
+        return fail(g->ctx, expr, "vec.append_u32_4_unchecked requires u32 values");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_u32_4_unchecked %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, vs[0], vs[1], vs[2], vs[3])) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_u32_5_unchecked")) {
+    if (len != 7) return fail(g->ctx, expr, "vec.append_u32_5_unchecked takes handle and five u32");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.append_u32_5_unchecked requires i64 handle");
+    size_t vs[5];
+    for (size_t k = 0; k < 5; ++k) {
+      const anl_sexpr *vt = NULL;
+      if (!lower_expr(g, items[2 + k], &vt, &vs[k]) || !atom_is(vt, "u32"))
+        return fail(g->ctx, expr, "vec.append_u32_5_unchecked requires u32 values");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_u32_5_unchecked %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, vs[0], vs[1], vs[2], vs[3], vs[4])) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
   if (atom_is(head, "vec.append_u32_6")) {
