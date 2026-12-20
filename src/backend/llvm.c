@@ -1405,7 +1405,7 @@ static bool ensure_plain_decl(bctx *b, const char *key, const char *fmt, ...) {
 }
 static char *add_cstring(bctx *b, const char *s, size_t len) {
   size_t id = b->str_counter++;
-  char *name = afmt(b, "@.uvstr%zu", id);
+  char *name = afmt(b, "@.anlstr%zu", id);
   if (!name) return NULL;
   if (!b_append(b, &b->globals, "%s = private unnamed_addr constant [%zu x i8] c\"",
                 name, len + 1u)) return NULL;
