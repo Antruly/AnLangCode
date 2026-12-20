@@ -713,8 +713,8 @@ DOM 读 API：
   - `ready_handle(loop, index) -> i64`、`ready_events(loop, index) -> u32`；
   - `read_event() -> u32`、`write_event() -> u32`；
   - `close(loop)`；
-  - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 epoll loop；
-- 平台 provider 键为 `async`（Linux 默认 `epoll`，后续可替换为 `kqueue`/IOCP/`io_uring`）；
+  - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 loop（epoll 或 `io_uring`）；
+- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器）；`kqueue`/`iocp` 为保留名字，实现前返回失败（`errno=ENOSYS`）；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
 
 ## `std.os`

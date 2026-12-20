@@ -498,6 +498,9 @@ hash-test: all
 async-timer-test: all
 	python3 tests/async_timer_smoke.py
 
+async-provider-test: all
+	python3 tests/async_provider_smoke.py
+
 os-test: all
 	python3 tests/os_smoke.py
 

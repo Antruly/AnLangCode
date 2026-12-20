@@ -5,13 +5,21 @@
 #include <limits.h>
 #ifdef __linux__
 #include <sys/epoll.h>
+#include <poll.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/timerfd.h>
 #endif
 #include "anl_net_runtime.h"
+#include "anl_os_runtime.h"
+#include "anl_backends.h"
 
 #define ANL_ASYNC_MAGIC 0x55415359
 #define ANL_ASYNC_MAX_READY 64
+#define ANL_ASYNC_MAX_SLOTS 64
+#define ANL_ASYNC_MAX_TIMEOUTS 64
+#define ANL_ASYNC_PROVIDER_EPOLL 0
+#define ANL_ASYNC_PROVIDER_IO_URING 1
 
 typedef struct anl_async_event { void *net; unsigned events; } anl_async_event;
 typedef struct anl_timer_handle {
@@ -79,30 +87,93 @@ void anl_timer_close(void *h) {
   free(t);
 }
 
+typedef struct anl_async_slot {
+  void *net;
+  int fd;
+  unsigned events;
+  uint64_t poll_ud;
+  int active;
+} anl_async_slot;
+
 typedef struct anl_async_loop {
   int epfd;
   int magic;
+  int provider;
   int count;
+  int64_t ring;
+  int timeout_count;
+  anl_async_slot slots[ANL_ASYNC_MAX_SLOTS];
+  uint64_t timeouts[ANL_ASYNC_MAX_TIMEOUTS];
   anl_async_event ready[ANL_ASYNC_MAX_READY];
 } anl_async_loop;
 
 static anl_async_loop *async_check(void *h) {
   anl_async_loop *l = (anl_async_loop *)h;
-  if (!l || l->magic != ANL_ASYNC_MAGIC || l->epfd < 0) return NULL;
-  return l;
+  if (!l || l->magic != ANL_ASYNC_MAGIC) return NULL;
+  if (l->provider == ANL_ASYNC_PROVIDER_EPOLL)
+    return l->epfd >= 0 ? l : NULL;
+  if (l->provider == ANL_ASYNC_PROVIDER_IO_URING)
+    return l->ring > 0 ? l : NULL;
+  return NULL;
 }
 
 void *anl_async_new(void) {
+  char provider[64];
+  long plen = anl_backend_name_copy("async", 5, provider, (long)sizeof provider);
+  if (plen < 0) {
+    errno = EINVAL;
+    return NULL;
+  }
+  if (strcmp(provider, "epoll") == 0) {
 #ifdef __linux__
-  int ep = epoll_create1(EPOLL_CLOEXEC);
-  if (ep < 0) return NULL;
-  anl_async_loop *l = (anl_async_loop *)malloc(sizeof(*l));
-  if (!l) { close(ep); return NULL; }
-  l->epfd = ep; l->magic = ANL_ASYNC_MAGIC; l->count = 0;
-  return l;
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    if (ep < 0) return NULL;
+    anl_async_loop *l = (anl_async_loop *)malloc(sizeof(*l));
+    if (!l) { close(ep); return NULL; }
+    l->epfd = ep; l->magic = ANL_ASYNC_MAGIC; l->count = 0;
+    l->provider = ANL_ASYNC_PROVIDER_EPOLL;
+    l->ring = 0;
+    l->timeout_count = 0;
+    return l;
 #else
-  return NULL;
+    errno = ENOSYS;
+    return NULL;
 #endif
+  }
+  if (strcmp(provider, "io_uring") == 0) {
+#ifdef __linux__
+    long ring = anl_os_io_uring_init(64u);
+    if (ring <= 0) {
+      int e = errno;
+      if (e == 0) e = ENOSYS;
+      errno = e;
+      return NULL;
+    }
+    anl_async_loop *l = (anl_async_loop *)calloc(1u, sizeof(*l));
+    if (!l) {
+      int e = errno != 0 ? errno : ENOMEM;
+      (void)anl_os_io_uring_destroy(ring);
+      errno = e;
+      return NULL;
+    }
+    l->epfd = -1;
+    l->magic = ANL_ASYNC_MAGIC;
+    l->provider = ANL_ASYNC_PROVIDER_IO_URING;
+    l->count = 0;
+    l->ring = (int64_t)ring;
+    l->timeout_count = 0;
+    return l;
+#else
+    errno = ENOSYS;
+    return NULL;
+#endif
+  }
+  if (strcmp(provider, "kqueue") == 0 || strcmp(provider, "iocp") == 0) {
+    errno = ENOSYS;
+    return NULL;
+  }
+  errno = EINVAL;
+  return NULL;
 }
 
 void anl_async_close(void *handle) {
@@ -110,11 +181,216 @@ void anl_async_close(void *handle) {
   if (!l || l->magic != ANL_ASYNC_MAGIC) return;
   l->magic = 0;
 #ifdef __linux__
-  if (l->epfd >= 0) close(l->epfd);
+  if (l->provider == ANL_ASYNC_PROVIDER_IO_URING) {
+    if (l->ring > 0) (void)anl_os_io_uring_destroy(l->ring);
+  } else if (l->epfd >= 0) {
+    close(l->epfd);
+  }
 #endif
   l->epfd = -1;
+  l->ring = 0;
   free(l);
 }
+
+#ifdef __linux__
+static unsigned async_uring_map_revents(long res) {
+  if (res < 0) return 1u;
+  unsigned out = 0;
+  unsigned err_bits = (unsigned)(POLLIN | POLLERR | POLLHUP);
+#ifdef POLLRDHUP
+  err_bits |= (unsigned)POLLRDHUP;
+#endif
+  if (((unsigned long)res & (unsigned long)err_bits) != 0u) out |= 1u;
+  if (((unsigned long)res & (unsigned long)POLLOUT) != 0u) out |= 2u;
+  return out;
+}
+
+static int64_t async_monotonic_ns(void) {
+  struct timespec ts;
+  memset(&ts, 0, sizeof ts);
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static int async_uring_flush(anl_async_loop *l) {
+  long r;
+  do { r = anl_os_io_uring_submit(l->ring, 0, 0); } while (r < 0 && errno == EINTR);
+  return r < 0 ? 0 : 1;
+}
+
+static int async_uring_is_timeout(const anl_async_loop *l, uint64_t ud) {
+  for (int i = 0; i < l->timeout_count; ++i)
+    if (l->timeouts[i] == ud) return 1;
+  return 0;
+}
+
+static void async_uring_remove_timeout(anl_async_loop *l, uint64_t ud) {
+  for (int i = 0; i < l->timeout_count; ++i) {
+    if (l->timeouts[i] == ud) {
+      l->timeouts[i] = l->timeouts[l->timeout_count - 1];
+      l->timeout_count--;
+      return;
+    }
+  }
+}
+
+static void async_uring_deactivate(anl_async_loop *l, int idx) {
+  l->slots[idx].active = 0;
+  l->slots[idx].net = NULL;
+  l->slots[idx].fd = -1;
+  l->slots[idx].events = 0u;
+  l->slots[idx].poll_ud = 0u;
+}
+
+static int async_uring_find_net(const anl_async_loop *l, void *net) {
+  for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i)
+    if (l->slots[i].active && l->slots[i].net == net) return i;
+  return -1;
+}
+
+static int async_uring_find_poll_ud(const anl_async_loop *l, uint64_t ud) {
+  if (ud == 0u) return -1;
+  for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i)
+    if (l->slots[i].active && l->slots[i].poll_ud == ud) return i;
+  return -1;
+}
+
+static int async_uring_free_slot(const anl_async_loop *l) {
+  for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i)
+    if (!l->slots[i].active) return i;
+  return -1;
+}
+
+static long async_uring_add(anl_async_loop *l, void *net, int fd, long events) {
+  if (events < 1 || events > 3) {
+    errno = EINVAL;
+    return 0;
+  }
+  int old = async_uring_find_net(l, net);
+  if (old >= 0) async_uring_deactivate(l, old);
+  int idx = async_uring_free_slot(l);
+  if (idx < 0) {
+    errno = EAGAIN;
+    return 0;
+  }
+  uint64_t ud = anl_os_io_uring_prep_poll(l->ring, (int64_t)fd,
+                                          (uint32_t)(events & 3));
+  if (ud == 0u) {
+    int e = errno;
+    if (e == 0) e = EINVAL;
+    errno = e;
+    return 0;
+  }
+  l->slots[idx].net = net;
+  l->slots[idx].fd = fd;
+  l->slots[idx].events = (unsigned)(events & 3);
+  l->slots[idx].poll_ud = ud;
+  l->slots[idx].active = 1;
+  if (!async_uring_flush(l)) {
+    int e = errno;
+    async_uring_deactivate(l, idx);
+    errno = e;
+    return 0;
+  }
+  return 1;
+}
+
+static long async_uring_remove(anl_async_loop *l, void *net) {
+  int idx = async_uring_find_net(l, net);
+  if (idx < 0) return 0;
+  async_uring_deactivate(l, idx);
+  return 1;
+}
+
+static long async_uring_wait(anl_async_loop *l, long timeout_ms) {
+  int has_budget = 0;
+  int64_t start_ns = 0;
+  int64_t budget_ns = 0;
+  if (timeout_ms > 0) {
+    has_budget = 1;
+    start_ns = async_monotonic_ns();
+    const long max_ms = (long)((INT64_MAX / 2) / 1000000LL);
+    if (timeout_ms > max_ms) budget_ns = INT64_MAX / 2;
+    else budget_ns = (int64_t)timeout_ms * 1000000LL;
+  }
+  l->count = 0;
+  for (;;) {
+    if (!async_uring_flush(l)) return -1;
+    long n = anl_os_io_uring_peek(l->ring, (uint32_t)ANL_ASYNC_MAX_READY);
+    if (n < 0) return -1;
+    int ready = 0;
+    for (long i = 0; i < n; ++i) {
+      uint64_t ud = anl_os_io_uring_user_data(l->ring, (uint64_t)i);
+      long res = anl_os_io_uring_result(l->ring, (uint64_t)i);
+      if (ud == 0u) continue;
+      if (async_uring_is_timeout(l, ud)) {
+        async_uring_remove_timeout(l, ud);
+        continue;
+      }
+      int idx = async_uring_find_poll_ud(l, ud);
+      if (idx < 0) continue;
+      unsigned out = async_uring_map_revents(res);
+      int dup = 0;
+      for (int k = 0; k < ready; ++k) {
+        if (l->ready[k].net == l->slots[idx].net) {
+          l->ready[k].events |= out;
+          dup = 1;
+          break;
+        }
+      }
+      if (!dup && ready < ANL_ASYNC_MAX_READY) {
+        l->ready[ready].net = l->slots[idx].net;
+        l->ready[ready].events = out;
+        ready++;
+      }
+      l->slots[idx].poll_ud = 0u;
+    }
+    if (ready > 0) {
+      for (int r = 0; r < ready; ++r) {
+        int idx = async_uring_find_net(l, l->ready[r].net);
+        if (idx < 0 || !l->slots[idx].active) continue;
+        if (l->slots[idx].poll_ud != 0u) continue;
+        uint64_t ud = anl_os_io_uring_prep_poll(l->ring, (int64_t)l->slots[idx].fd,
+                                                (uint32_t)l->slots[idx].events);
+        if (ud == 0u) {
+          async_uring_deactivate(l, idx);
+          continue;
+        }
+        l->slots[idx].poll_ud = ud;
+      }
+      if (!async_uring_flush(l)) return -1;
+      l->count = ready;
+      return (long)ready;
+    }
+    if (timeout_ms == 0) return 0;
+    if (has_budget) {
+      int64_t elapsed_ns = async_monotonic_ns() - start_ns;
+      if (elapsed_ns < 0) elapsed_ns = 0;
+      int64_t remaining_ns = budget_ns - elapsed_ns;
+      if (remaining_ns <= 0) return 0;
+      if (l->timeout_count >= ANL_ASYNC_MAX_TIMEOUTS) {
+        memmove(&l->timeouts[0], &l->timeouts[1],
+                (size_t)(ANL_ASYNC_MAX_TIMEOUTS - 1) * sizeof(uint64_t));
+        l->timeout_count = ANL_ASYNC_MAX_TIMEOUTS - 1;
+      }
+      {
+        uint64_t ms = (uint64_t)((remaining_ns + 999999LL) / 1000000LL);
+        if (ms == 0u) ms = 1u;
+        uint64_t tud = anl_os_io_uring_prep_timeout(l->ring, ms);
+        if (tud == 0u) {
+          int e = errno;
+          if (e == 0) e = EINVAL;
+          errno = e;
+          return -1;
+        }
+        l->timeouts[l->timeout_count++] = tud;
+      }
+    }
+    long r = anl_os_io_uring_submit(l->ring, 1, -1);
+    if (r < 0) return -1;
+  }
+}
+#endif
 
 long anl_async_add(void *handle, void *net, long events) {
   anl_async_loop *l = async_check(handle);
@@ -122,6 +398,8 @@ long anl_async_add(void *handle, void *net, long events) {
   if (fd < 0) fd = anl_timer_fd(net);
   if (!l || fd < 0) return 0;
 #ifdef __linux__
+  if (l->provider == ANL_ASYNC_PROVIDER_IO_URING)
+    return async_uring_add(l, net, fd, events);
   struct epoll_event ev;
   memset(&ev, 0, sizeof(ev));
   if (events & 1) ev.events |= EPOLLIN;
@@ -136,6 +414,10 @@ long anl_async_add(void *handle, void *net, long events) {
 
 long anl_async_remove(void *handle, void *net) {
   anl_async_loop *l = async_check(handle);
+#ifdef __linux__
+  if (l && l->provider == ANL_ASYNC_PROVIDER_IO_URING)
+    return async_uring_remove(l, net);
+#endif
   int fd = anl_net_fd(net);
   if (fd < 0) fd = anl_timer_fd(net);
   if (!l || fd < 0) return 0;
@@ -150,6 +432,8 @@ long anl_async_wait(void *handle, long timeout_ms) {
   anl_async_loop *l = async_check(handle);
   if (!l) return -1;
 #ifdef __linux__
+  if (l->provider == ANL_ASYNC_PROVIDER_IO_URING)
+    return async_uring_wait(l, timeout_ms);
   struct epoll_event evs[ANL_ASYNC_MAX_READY];
   int timeout = timeout_ms < 0 ? -1 : (timeout_ms > 1000000 ? 1000000 : (int)timeout_ms);
   int n;

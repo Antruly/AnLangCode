@@ -18,7 +18,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
 | vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
 | net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll) | future async/community |
-| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop ([design](OS_BACKENDS.md)) | kqueue / IOCP / io_uring providers |
+| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux ([design](OS_BACKENDS.md)) | kqueue / IOCP providers |
 | coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
 
 The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application

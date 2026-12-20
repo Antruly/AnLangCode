@@ -98,6 +98,7 @@ make net-udp-test      # UDP 连接/收发安全封装测试
 make net-udp-server-test # UDP 服务端 bind/recvfrom/send_last 测试
 make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
+make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make os-net-test       # std.os 非阻塞套接字/文件原语与 std.errno 双后端测试
 make os-fd-test        # std.os 管道/dup/dup2/fcntl 与 FD_CLOEXEC 包装双后端测试
