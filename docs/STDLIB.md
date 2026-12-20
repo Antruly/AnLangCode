@@ -237,6 +237,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `append(h, s string) -> bool`（逐字节追加，失败返回 false）；
 - `append_byte(h, b u32) -> bool`；
 - `append_u64(h, x u64) -> bool`、`append_i64(h, x i64) -> bool`、`append_line(h, s) -> bool`（追加字符串并换行）；
+- `append_bool(h, b bool) -> bool`：追加小写 `true` 或 `false`；
+- `append_hex_u64(h, x u64) -> bool`：追加小写十六进制（无 `0x` 前缀、无前导零，0 为 `0`）；
 - `len(h) -> u64`；
 - `finish(h) -> string`（Core `vec.to_string_u32`，独立字符串副本）；
 - `clear(h)`、`free(h)`；

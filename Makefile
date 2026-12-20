@@ -216,6 +216,9 @@ vec-bound-test: all
 strbuf-test: all
 	python3 tests/strbuf_smoke.py
 
+strbuf-hex-test: all
+	python3 tests/strbuf_hex_smoke.py
+
 set-test: all
 	python3 tests/set_smoke.py
 
