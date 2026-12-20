@@ -236,6 +236,9 @@ json-test: all
 json-writer-test: all
 	python3 tests/json_writer_smoke.py
 
+json-unescape-test: all
+	python3 tests/json_unescape_smoke.py
+
 time-test: all
 	python3 tests/time_smoke.py
 

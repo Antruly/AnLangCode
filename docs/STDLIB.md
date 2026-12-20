@@ -265,6 +265,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 - `escape(s) -> string`：转义 JSON 字符串内容（`"`、`\`、控制字符 `\b\f\n\r\t`、`\u00XX`）；
 - `quote(s) -> string`：输出带双引号的 JSON 字符串字面量；
+- `unescape_or(s, fallback) -> string`：将 JSON 字符串内容（不含两侧引号）反转义为原始字节串；支持 `\"`、`\\`、`\/`、`\b`、`\f`、`\n`、`\r`、`\t` 与 `\uXXXX`（含合法代理对，合并为 4 字节 UTF-8）；孤立代理、非法转义、原始控制字节（`< 0x20`）或截断输入返回 fallback；其余字节原样直通；
 - `u64_literal`、`i64_literal`、`bool_literal`、`null_literal`；
 - `validate(s) -> i64`：纯 AnLang 递归下降校验，合法返回 0，非法返回 1-based 错误字节偏移；
 - `minify_or(text, fallback) -> string`：校验通过后删除 JSON 字符串外的全部无意义空白并返回；无效输入返回 fallback；
