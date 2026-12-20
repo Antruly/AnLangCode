@@ -1,0 +1,19 @@
+(anl 1
+  (module example.rawptr_bad_weaken)
+  (fn needs_mut
+    (params (q (rawptr-mut u32)))
+    (ret u32)
+    (effects)
+    (safety unsafe)
+    (return (const u32 0)))
+  (fn caller
+    (params (p (rawptr u32)))
+    (ret u32)
+    (effects)
+    (safety unsafe)
+    (return (call needs_mut p)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (const u32 0))))

@@ -88,6 +88,7 @@ typedef struct anl_temp_info {
   int64_t const_sval;
   uint64_t const_uval;
   size_t cmp_index;
+  bool frame_tainted;
 } anl_temp_info;
 
 typedef struct anl_place_info {
@@ -106,6 +107,7 @@ typedef struct anl_val_state {
   uint8_t *loans;
   uint8_t *regions;
   uint8_t *temps;
+  uint8_t *local_taint;
   uint64_t *facts_true;
   uint64_t *facts_false;
 } anl_val_state;
@@ -264,6 +266,285 @@ static size_t find_region_index(const anl_fn_val *fnv, const anl_sexpr *name) {
 static size_t find_temp_info(const anl_fn_val *fnv, const anl_sexpr *name) {
   for (size_t i = 0; i < fnv->temp_count; ++i) {
     if (atoms_equal(fnv->temps[i].name, name)) {
+      return i;
+    }
+  }
+  return (size_t)-1;
+}
+
+static bool instruction_is_unsafe(const anl_fn_ctx *fc,
+                                  const anl_sexpr *form) {
+  if (fc != NULL && fc->is_unsafe_fn) {
+    return true;
+  }
+  if (is_form(form, "unsafe")) {
+    return true;
+  }
+  if (is_form(form, "let") && form->as.list.len == 3 &&
+      is_list(form->as.list.items[2]) &&
+      is_form(form->as.list.items[2], "unsafe")) {
+    return true;
+  }
+  return false;
+}
+
+static bool decl_is_unsafe_fn(const anl_sexpr *fn) {
+  if (!is_list(fn)) {
+    return false;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *field = fn->as.list.items[i];
+    if (is_form(field, "safety") && field->as.list.len == 2 &&
+        atom_is(field->as.list.items[1], "unsafe")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static anl_fn_entry *find_function_entry(anl_type_checker *chk,
+                                        const anl_sexpr *name) {
+  for (anl_fn_entry *entry = chk->functions; entry != NULL;
+       entry = entry->next) {
+    if (atoms_equal(entry->name, name)) {
+      return entry;
+    }
+  }
+  return NULL;
+}
+
+static bool type_is_raw_pointer(const anl_sem_type *type) {
+  return type != NULL &&
+         (type->kind == ANL_SEM_PTR || type->kind == ANL_SEM_PTR_MUT);
+}
+
+static bool val_type_contains_rawptr_rec(anl_validator *val,
+                                         const anl_sem_type *type,
+                                         const anl_named_type **visited,
+                                         size_t depth) {
+  if (type == NULL || depth > 16) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return true;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+      return val_type_contains_rawptr_rec(val, type->inner, visited,
+                                          depth + 1);
+    case ANL_SEM_ARRAY:
+      return val_type_contains_rawptr_rec(val, type->element, visited,
+                                          depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
+        return false;
+      }
+      for (size_t i = 0; i < depth && i < 16; ++i) {
+        if (visited[i] == named) {
+          return false;
+        }
+      }
+      if (depth >= 16) {
+        return false;
+      }
+      const anl_named_type *next_visited[16];
+      for (size_t i = 0; i < depth; ++i) {
+        next_visited[i] = visited[i];
+      }
+      next_visited[depth] = named;
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) {
+            continue;
+          }
+          anl_sem_type *ft = NULL;
+          if (!anl_check_resolve_unscoped_type(val->checker,
+                                               field->as.list.items[2], &ft)) {
+            continue;
+          }
+          if (val_type_contains_rawptr_rec(val, ft, next_visited,
+                                           depth + 1)) {
+            return true;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) {
+            continue;
+          }
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) {
+              continue;
+            }
+            anl_sem_type *ft = NULL;
+            if (!anl_check_resolve_unscoped_type(val->checker,
+                                                 field->as.list.items[2], &ft)) {
+              continue;
+            }
+            if (val_type_contains_rawptr_rec(val, ft, next_visited,
+                                             depth + 1)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+static bool val_type_contains_rawptr(anl_validator *val,
+                                     const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
+  return val_type_contains_rawptr_rec(val, type, visited, 0);
+}
+
+static bool val_type_is_pointer_aggregate(anl_validator *val,
+                                          const anl_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  const bool aggregate =
+      type->kind == ANL_SEM_ARRAY ||
+      (type->kind == ANL_SEM_NAMED && type->named != NULL &&
+       type->named->kind == ANL_NAMED_STRUCT);
+  if (!aggregate) {
+    return false;
+  }
+  return val_type_contains_rawptr(val, type);
+}
+
+static bool place_is_projection(const anl_sexpr *place) {
+  if (!is_list(place) || place->as.list.len == 0 ||
+      !is_atom(place->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = place->as.list.items[0];
+  return atom_is(head, "field") || atom_is(head, "index") ||
+         atom_is(head, "variant");
+}
+
+static bool place_contains_deref(const anl_sexpr *place) {
+  if (!is_list(place) || place->as.list.len == 0 ||
+      !is_atom(place->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = place->as.list.items[0];
+  if (atom_is(head, "deref")) {
+    return true;
+  }
+  if ((atom_is(head, "field") || atom_is(head, "index") ||
+       atom_is(head, "variant")) &&
+      place->as.list.len >= 2) {
+    return place_contains_deref(place->as.list.items[1]);
+  }
+  return false;
+}
+
+static bool place_access_requires_unsafe(anl_fn_val *fnv,
+                                         const anl_sexpr *place) {
+  if (!place_is_projection(place) || place->as.list.len < 2) {
+    return false;
+  }
+  anl_sem_type *base_type = NULL;
+  if (!anl_check_resolve_place(fnv->fc, place->as.list.items[1],
+                               &base_type)) {
+    return false;
+  }
+  return val_type_contains_rawptr(fnv->validator, base_type);
+}
+
+static bool make_type_requires_unsafe(anl_fn_val *fnv, const anl_sexpr *ty) {
+  anl_sem_type *type = NULL;
+  if (!anl_check_resolve_unscoped_type(fnv->validator->checker, ty, &type)) {
+    return false;
+  }
+  return val_type_is_pointer_aggregate(fnv->validator, type) ||
+         (type != NULL && type->kind == ANL_SEM_ARRAY &&
+          val_type_contains_rawptr(fnv->validator, type));
+}
+
+static const char *ptr_op_name(const anl_sexpr *head) {
+  static const char *const names[] = {
+      "ptr.addr", "ptr.load", "ptr.store", "ptr.offset", "ptr.to_u64",
+      "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq"};
+  static const char *const messages[] = {
+      "raw pointer operation requires unsafe context: ptr.addr",
+      "raw pointer operation requires unsafe context: ptr.load",
+      "raw pointer operation requires unsafe context: ptr.store",
+      "raw pointer operation requires unsafe context: ptr.offset",
+      "raw pointer operation requires unsafe context: ptr.to_u64",
+      "raw pointer operation requires unsafe context: ptr.from_u64",
+      "raw pointer operation requires unsafe context: ptr.null",
+      "raw pointer operation requires unsafe context: ptr.is_null",
+      "raw pointer operation requires unsafe context: ptr.eq"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    if (atom_is(head, names[i])) {
+      return messages[i];
+    }
+  }
+  return NULL;
+}
+
+static bool temp_is_frame_tainted(const anl_fn_val *fnv,
+                                  const anl_sexpr *atom) {
+  if (!is_atom(atom) || !is_temp_atom(atom)) {
+    return false;
+  }
+  const size_t idx = find_temp_info(fnv, atom);
+  return idx != (size_t)-1 && fnv->temps[idx].frame_tainted;
+}
+
+static const anl_sem_type *temp_type_for_taint(const anl_fn_val *fnv,
+                                               const anl_sexpr *atom) {
+  if (!is_atom(atom) || !is_temp_atom(atom)) {
+    return NULL;
+  }
+  const size_t idx = find_temp_info(fnv, atom);
+  return idx == (size_t)-1 ? NULL : fnv->temps[idx].type;
+}
+
+static void set_result_temp_taint(anl_fn_val *fnv, const anl_sexpr *form,
+                                  bool tainted) {
+  if (!is_form(form, "let") || form->as.list.len != 3 ||
+      !is_temp_atom(form->as.list.items[1])) {
+    return;
+  }
+  const size_t idx = find_temp_info(fnv, form->as.list.items[1]);
+  if (idx != (size_t)-1) {
+    fnv->temps[idx].frame_tainted = tainted;
+  }
+}
+
+static size_t place_key_index(anl_fn_val *fnv, const anl_sexpr *expr);
+
+static size_t local_index_for_place(anl_fn_val *fnv,
+                                    const anl_sexpr *place) {
+  if (!is_atom(place)) {
+    if (place_is_projection(place) && place->as.list.len >= 2) {
+      return local_index_for_place(fnv, place->as.list.items[1]);
+    }
+    return (size_t)-1;
+  }
+  const size_t idx = place_key_index(fnv, place);
+  if (idx == (size_t)-1 || fnv->root_places == NULL) {
+    return (size_t)-1;
+  }
+  for (size_t i = 0; i < fnv->local_count; ++i) {
+    if (fnv->root_places[i] == idx) {
       return i;
     }
   }
@@ -661,6 +942,10 @@ static bool build_place_infos(anl_fn_val *fnv) {
                   atom_is(head_atom, "index.proven.mut")) &&
                  op_len >= 4) {
         if (!collect_place_operand(fnv, items[3], &head, &count)) {
+          return false;
+        }
+      } else if (atom_is(head_atom, "ptr.addr") && op_len >= 2) {
+        if (!collect_place_operand(fnv, items[1], &head, &count)) {
           return false;
         }
       }
@@ -1183,6 +1468,12 @@ static bool check_return_region(anl_fn_val *fnv, const anl_sexpr *term) {
   if (type_contains_escaping_region(fnv, fnv->temps[idx].type)) {
     return val_fail(fnv->validator, value, ANL_DIAG_E_REGION_ESCAPE, "V8",
                     "reference to frame or dynamic region escapes by return");
+  }
+  if (fnv->temps[idx].frame_tainted &&
+      (type_is_raw_pointer(fnv->temps[idx].type) ||
+       val_type_contains_rawptr(fnv->validator, fnv->temps[idx].type))) {
+    return val_fail(fnv->validator, value, ANL_DIAG_E_REGION_ESCAPE, "REGION",
+                    "raw pointer to frame local cannot escape the current function");
   }
   return true;
 }
@@ -1929,6 +2220,37 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   const anl_sexpr *head = items[0];
   const size_t len = op->as.list.len;
 
+  if (report) {
+    const char *unsafe_reason = ptr_op_name(head);
+    if (unsafe_reason == NULL && atom_is(head, "call") && len >= 2 &&
+        is_atom(items[1])) {
+      anl_fn_entry *entry =
+          find_function_entry(fnv->validator->checker, items[1]);
+      if (entry != NULL && decl_is_unsafe_fn(entry->decl)) {
+        unsafe_reason = "call to unsafe function requires unsafe context";
+      }
+    } else if (unsafe_reason == NULL &&
+               (atom_is(head, "copy") || atom_is(head, "move")) && len == 2) {
+      if (place_access_requires_unsafe(fnv, items[1])) {
+        unsafe_reason = "pointer-containing aggregate requires unsafe context";
+      }
+    } else if (unsafe_reason == NULL && atom_is(head, "store") && len == 3) {
+      if (place_access_requires_unsafe(fnv, items[1])) {
+        unsafe_reason = "pointer-containing aggregate requires unsafe context";
+      }
+    } else if (unsafe_reason == NULL &&
+               (atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
+                atom_is(head, "make.array")) && len >= 2) {
+      if (make_type_requires_unsafe(fnv, items[1])) {
+        unsafe_reason = "pointer-containing aggregate requires unsafe context";
+      }
+    }
+    if (unsafe_reason != NULL && !instruction_is_unsafe(fnv->fc, form)) {
+      return val_fail(fnv->validator, form, ANL_DIAG_E_UNSAFE_CONTEXT,
+                      "UNSAFE", unsafe_reason);
+    }
+  }
+
   if (is_form(form, "let") && form->as.list.len == 3 &&
       is_temp_atom(form->as.list.items[1])) {
     const size_t ti = find_temp_info(fnv, form->as.list.items[1]);
@@ -1977,6 +2299,51 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
   }
 
+  if (atom_is(head, "ptr.addr")) {
+    if (len == 2) {
+      const size_t index = place_key_index(fnv, items[1]);
+      if (index != (size_t)-1 && !place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, items[1], state, index);
+        }
+        return false;
+      }
+      set_result_temp_taint(fnv, form, true);
+    }
+    return true;
+  }
+
+  if (atom_is(head, "ptr.load")) {
+    set_result_temp_taint(fnv, form, false);
+    return true;
+  }
+
+  if (atom_is(head, "ptr.store")) {
+    const bool tainted = len == 3 && temp_is_frame_tainted(fnv, items[2]);
+    const anl_sem_type *vtype =
+        len == 3 ? temp_type_for_taint(fnv, items[2]) : NULL;
+    if (report && tainted && vtype != NULL &&
+        val_type_contains_rawptr(fnv->validator, vtype)) {
+      return val_fail(
+          fnv->validator, op, ANL_DIAG_E_REGION_ESCAPE, "REGION",
+          "raw pointer to frame local cannot escape through ptr.store");
+    }
+    return true;
+  }
+
+  if (atom_is(head, "ptr.offset")) {
+    set_result_temp_taint(fnv, form,
+                          len == 3 && temp_is_frame_tainted(fnv, items[1]));
+    return true;
+  }
+
+  if (atom_is(head, "ptr.to_u64") || atom_is(head, "ptr.from_u64") ||
+      atom_is(head, "ptr.null") || atom_is(head, "ptr.is_null") ||
+      atom_is(head, "ptr.eq")) {
+    set_result_temp_taint(fnv, form, false);
+    return true;
+  }
+
   if (atom_is(head, "copy")) {
     if (len != 2) {
       return true;
@@ -1986,6 +2353,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
     const size_t index = place_key_index(fnv, items[1]);
     if (index == (size_t)-1) {
+      set_result_temp_taint(fnv, form, false);
       return true;
     }
     if (!place_fully_initialized(fnv, state, index)) {
@@ -1994,6 +2362,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       return false;
     }
+    const size_t li = local_index_for_place(fnv, items[1]);
+    const bool tainted =
+        li != (size_t)-1 && state->local_taint != NULL &&
+        state->local_taint[li] != 0;
+    set_result_temp_taint(fnv, form, tainted);
     return true;
   }
 
@@ -2018,6 +2391,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       return false;
     }
+    const size_t li = local_index_for_place(fnv, items[1]);
+    const bool tainted =
+        li != (size_t)-1 && state->local_taint != NULL &&
+        state->local_taint[li] != 0;
+    set_result_temp_taint(fnv, form, tainted);
     place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
     return true;
   }
@@ -2033,6 +2411,15 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     if (index == (size_t)-1) {
       if (is_list(items[1]) && items[1]->as.list.len >= 1 &&
           atom_is(items[1]->as.list.items[0], "deref")) {
+        if (report && temp_is_frame_tainted(fnv, items[2])) {
+          const anl_sem_type *vtype = temp_type_for_taint(fnv, items[2]);
+          if (vtype != NULL &&
+              val_type_contains_rawptr(fnv->validator, vtype)) {
+            return val_fail(
+                fnv->validator, op, ANL_DIAG_E_REGION_ESCAPE, "REGION",
+                "raw pointer to frame local cannot escape through store");
+          }
+        }
         return consume_temp_operand(fnv, state, items[2], report);
       }
       if (report) {
@@ -2059,6 +2446,24 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
     if (!consume_temp_operand(fnv, state, items[2], report)) {
       return false;
+    }
+    const bool value_tainted = temp_is_frame_tainted(fnv, items[2]);
+    if (report && value_tainted && place_contains_deref(items[1])) {
+      const anl_sem_type *vtype = temp_type_for_taint(fnv, items[2]);
+      if (vtype != NULL &&
+          val_type_contains_rawptr(fnv->validator, vtype)) {
+        return val_fail(
+            fnv->validator, op, ANL_DIAG_E_REGION_ESCAPE, "REGION",
+            "raw pointer to frame local cannot escape through store");
+      }
+    }
+    const size_t li = local_index_for_place(fnv, items[1]);
+    if (li != (size_t)-1 && state->local_taint != NULL) {
+      if (is_atom(items[1])) {
+        state->local_taint[li] = value_tainted ? 1u : 0u;
+      } else if (value_tainted) {
+        state->local_taint[li] = 1u;
+      }
     }
     place_set_subtree(fnv, state, index, ANL_PLACE_INIT);
     return true;
@@ -2439,6 +2844,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
 
   if (atom_is(head, "make.struct") || atom_is(head, "make.enum")) {
     const size_t start = atom_is(head, "make.struct") ? 2u : 3u;
+    bool tainted = false;
     for (size_t i = start; i < len; ++i) {
       const anl_sexpr *field = items[i];
       if (is_list(field) && field->as.list.len == 3 &&
@@ -2446,24 +2852,46 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                                 report)) {
         return false;
       }
+      if (is_list(field) && field->as.list.len == 3 &&
+          temp_is_frame_tainted(fnv, field->as.list.items[2])) {
+        tainted = true;
+      }
     }
+    set_result_temp_taint(fnv, form, tainted);
     return true;
   }
 
   if (atom_is(head, "make.array")) {
+    bool tainted = false;
     for (size_t i = 2; i < len; ++i) {
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
+      if (temp_is_frame_tainted(fnv, items[i])) {
+        tainted = true;
+      }
     }
+    set_result_temp_taint(fnv, form, tainted);
     return true;
   }
 
   if (atom_is(head, "call")) {
+    bool arg_tainted = false;
     for (size_t i = 2; i < len; ++i) {
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
+      if (temp_is_frame_tainted(fnv, items[i])) {
+        arg_tainted = true;
+      }
+    }
+    if (is_form(form, "let") && form->as.list.len == 3 &&
+        is_temp_atom(form->as.list.items[1])) {
+      const size_t ti = find_temp_info(fnv, form->as.list.items[1]);
+      const bool escapes =
+          ti != (size_t)-1 && arg_tainted && fnv->temps[ti].type != NULL &&
+          val_type_contains_rawptr(fnv->validator, fnv->temps[ti].type);
+      set_result_temp_taint(fnv, form, escapes);
     }
     return true;
   }
@@ -2497,6 +2925,19 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
     }
     return true;
+  }
+
+  if (atom_is(head, "extern.global.set") && len == 4) {
+    if (report && temp_is_frame_tainted(fnv, items[3])) {
+      const anl_sem_type *vtype = temp_type_for_taint(fnv, items[3]);
+      if (vtype != NULL &&
+          val_type_contains_rawptr(fnv->validator, vtype)) {
+        return val_fail(
+            fnv->validator, op, ANL_DIAG_E_REGION_ESCAPE, "REGION",
+            "raw pointer to frame local cannot escape to static storage");
+      }
+    }
+    return consume_temp_operand(fnv, state, items[3], report);
   }
 
   if ((atom_is(head, "str.pin") || atom_is(head, "str.pinned") ||
@@ -3087,6 +3528,10 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
     state->temps =
         (uint8_t *)val_alloc(fnv->validator, fnv->temp_count, 1, 1);
   }
+  if (fnv->local_count > 0) {
+    state->local_taint =
+        (uint8_t *)val_alloc(fnv->validator, fnv->local_count, 1, 1);
+  }
   if (fnv->fact_words > 0) {
     state->facts_true = (uint64_t *)val_alloc(
         fnv->validator, fnv->fact_words, sizeof(uint64_t),
@@ -3099,6 +3544,7 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
       (fnv->loan_count > 0 && state->loans == NULL) ||
       (fnv->region_count > 0 && state->regions == NULL) ||
       (fnv->temp_count > 0 && state->temps == NULL) ||
+      (fnv->local_count > 0 && state->local_taint == NULL) ||
       (fnv->fact_words > 0 &&
        (state->facts_true == NULL || state->facts_false == NULL))) {
     return NULL;
@@ -3123,6 +3569,9 @@ static anl_val_state *state_copy(anl_fn_val *fnv, const anl_val_state *source) {
   }
   if (fnv->temp_count > 0) {
     memcpy(copy->temps, source->temps, fnv->temp_count);
+  }
+  if (fnv->local_count > 0) {
+    memcpy(copy->local_taint, source->local_taint, fnv->local_count);
   }
   if (fnv->fact_words > 0) {
     memcpy(copy->facts_true, source->facts_true,
@@ -3190,6 +3639,13 @@ static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
     }
     if (destination->temps[i] != joined) {
       destination->temps[i] = joined;
+      changed = true;
+    }
+  }
+  for (size_t i = 0; i < fnv->local_count; ++i) {
+    uint8_t joined = destination->local_taint[i] | source->local_taint[i];
+    if (destination->local_taint[i] != joined) {
+      destination->local_taint[i] = joined;
       changed = true;
     }
   }
@@ -3276,6 +3732,9 @@ static anl_val_state *initial_state(anl_fn_val *fnv) {
   }
   if (fnv->temp_count > 0) {
     memset(state->temps, (int)ANL_TEMP_ABSENT, fnv->temp_count);
+  }
+  if (fnv->local_count > 0) {
+    memset(state->local_taint, 0, fnv->local_count);
   }
   if (fnv->fact_words > 0) {
     memset(state->facts_true, 0, fnv->fact_words * sizeof(uint64_t));
@@ -3607,17 +4066,6 @@ static unsigned effect_mask_from_form(const anl_sexpr *effects_form) {
     }
   }
   return mask;
-}
-
-static anl_fn_entry *find_function_entry(anl_type_checker *chk,
-                                        const anl_sexpr *name) {
-  for (anl_fn_entry *entry = chk->functions; entry != NULL;
-       entry = entry->next) {
-    if (atoms_equal(entry->name, name)) {
-      return entry;
-    }
-  }
-  return NULL;
 }
 
 static bool check_effect(anl_validator *val, const anl_sexpr *at,

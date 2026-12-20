@@ -1,0 +1,14 @@
+(anl 1
+  (module example.rawptr_bad_escape)
+  (fn leak
+    (params)
+    (ret (rawptr-mut u32))
+    (effects)
+    (safety unsafe)
+    (let x (const u32 1))
+    (return (addr x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (const u32 0))))

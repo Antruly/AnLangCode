@@ -22,6 +22,8 @@ typedef struct anl_fn_info {
   const anl_sexpr *doc_form;
   const anl_sexpr *export_form;
   const anl_sexpr *inline_form;
+  const anl_sexpr *safety_form;
+  bool is_unsafe_fn;
   size_t body_start;
 } anl_fn_info;
 
@@ -83,6 +85,7 @@ typedef struct anl_fn_gen {
   size_t loan_counter;
   size_t region_counter;
   size_t unsafe_depth;
+  bool is_unsafe_fn;
   size_t branch_depth;
   size_t loop_ids[16];
   bool loop_is_for[16];
@@ -640,6 +643,81 @@ static bool type_is_u32_slice(const anl_sexpr *t, bool require_mut) {
 static bool type_is_bool_expr(const anl_sexpr *t) { return atom_is(t, "bool"); }
 static bool type_is_unit_expr(const anl_sexpr *t) { return atom_is(t, "unit"); }
 
+static bool type_is_rawptr_expr(const anl_sexpr *t, bool *is_mut,
+                                const anl_sexpr **target) {
+  if (!is_list(t) || t->as.list.len != 2 || !is_atom(t->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = t->as.list.items[0];
+  bool mut = false;
+  if (atom_is(head, "rawptr") || atom_is(head, "ptr")) {
+    mut = false;
+  } else if (atom_is(head, "rawptr-mut") || atom_is(head, "ptr-mut")) {
+    mut = true;
+  } else {
+    return false;
+  }
+  if (is_mut != NULL) {
+    *is_mut = mut;
+  }
+  if (target != NULL) {
+    *target = t->as.list.items[1];
+  }
+  return true;
+}
+
+/* One-way weakening: (rawptr-mut T) is assignable to (rawptr T). */
+static bool type_assignable_expr(const anl_sexpr *actual,
+                                 const anl_sexpr *expected) {
+  if (sexpr_equal(actual, expected)) {
+    return true;
+  }
+  bool actual_mut = false;
+  bool expected_mut = false;
+  const anl_sexpr *actual_target = NULL;
+  const anl_sexpr *expected_target = NULL;
+  if (type_is_rawptr_expr(actual, &actual_mut, &actual_target) &&
+      type_is_rawptr_expr(expected, &expected_mut, &expected_target)) {
+    if (actual_mut && !expected_mut &&
+        sexpr_equal(actual_target, expected_target)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool rawptr_types_comparable(const anl_sexpr *a, const anl_sexpr *b) {
+  bool a_mut = false;
+  bool b_mut = false;
+  const anl_sexpr *a_target = NULL;
+  const anl_sexpr *b_target = NULL;
+  if (!type_is_rawptr_expr(a, &a_mut, &a_target) ||
+      !type_is_rawptr_expr(b, &b_mut, &b_target)) {
+    return false;
+  }
+  (void)a_mut;
+  (void)b_mut;
+  return sexpr_equal(a_target, b_target);
+}
+
+static bool type_involves_rawptr(anl_ctx *ctx, const anl_sexpr *t) {
+  return t != NULL && anl_layout_contains_rawptr(ctx->module, t);
+}
+
+static bool type_is_pointer_aggregate_expr(anl_ctx *ctx, const anl_sexpr *t) {
+  if (t == NULL) {
+    return false;
+  }
+  bool mut = false;
+  if (type_is_rawptr_expr(t, &mut, NULL)) {
+    return false;
+  }
+  if (is_atom(t) && atom_is(t, "own")) {
+    return false;
+  }
+  return anl_layout_contains_rawptr(ctx->module, t);
+}
+
 static const anl_sexpr *find_enum_decl(anl_ctx *ctx, const anl_sexpr *name) {
   if (!is_list(ctx->module)) return NULL;
   for (size_t i = 2; i < ctx->module->as.list.len; ++i) {
@@ -1112,28 +1190,37 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
     }
     const anl_sexpr *param_type =
         params->as.list.items[i + 1]->as.list.items[1];
-    if (!sexpr_equal(arg_type, param_type)) {
+    if (!type_assignable_expr(arg_type, param_type)) {
+      if (type_involves_rawptr(g->ctx, arg_type) ||
+          type_involves_rawptr(g->ctx, param_type)) {
+        return fail_code(g->ctx, items[i + 2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "call argument raw pointer type mismatch");
+      }
       return fail(g->ctx, items[i + 2], "call argument type mismatch");
     }
   }
+  const bool wrap_unsafe =
+      !g->is_unsafe_fn && g->unsafe_depth > 0 && info->is_unsafe_fn;
   anl_buf line;
   anl_buf_init(&line);
   bool ok = true;
   if (as_statement) {
-    ok = emit_append(g->ctx, &line, "(call ", 6) &&
+    ok = emit_str(g->ctx, &line, wrap_unsafe ? "(unsafe (call " : "(call ") &&
          write_sexpr(g->ctx, &line, items[1]);
     for (size_t i = 0; ok && i < param_count; ++i) {
       ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
     }
-    ok = ok && emit_append(g->ctx, &line, ")", 1);
+    ok = ok && emit_str(g->ctx, &line, wrap_unsafe ? "))" : ")");
   } else {
     const size_t result = g->temp_counter++;
-    ok = emitf(g->ctx, &line, "(let %%%zu (call ", result) &&
+    ok = emitf(g->ctx, &line,
+               wrap_unsafe ? "(let %%%zu (unsafe (call " : "(let %%%zu (call ",
+               result) &&
          write_sexpr(g->ctx, &line, items[1]);
     for (size_t i = 0; ok && i < param_count; ++i) {
       ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
     }
-    ok = ok && emit_append(g->ctx, &line, "))", 2);
+    ok = ok && emit_str(g->ctx, &line, wrap_unsafe ? ")))" : "))");
     if (ok) {
       *out_type = ret_type;
       *out_temp = result;
@@ -1411,6 +1498,59 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
 static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                              const anl_sexpr **out_type, size_t *out_temp);
 
+static bool lower_addr_place(anl_fn_gen *g, const anl_sexpr *place,
+                             anl_buf *buf, const anl_sexpr **out_type) {
+  if (is_atom(place)) {
+    anl_var *var = find_var(g, place);
+    if (var == NULL) {
+      return fail_code(g->ctx, place, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                       "unknown variable in addr place");
+    }
+    if (var->is_temp) {
+      return fail_code(g->ctx, place, ANL_DIAG_PLACE_INVALID, "TYPE",
+                       "addr requires an addressable local place");
+    }
+    *out_type = var->type;
+    return anl_buf_append(buf, "$", 1) &&
+           anl_buf_append(buf, var->core_name->as.atom.data,
+                          var->core_name->as.atom.len);
+  }
+  if (is_form(place, "get") && place->as.list.len == 3 &&
+      is_atom(place->as.list.items[2])) {
+    if (!anl_buf_append(buf, "(field ", 7)) {
+      return false;
+    }
+    const anl_sexpr *base_type = NULL;
+    if (!lower_addr_place(g, place->as.list.items[1], buf, &base_type)) {
+      return false;
+    }
+    if (!is_atom(base_type)) {
+      return fail_code(g->ctx, place, ANL_DIAG_PLACE_INVALID, "TYPE",
+                       "addr field projection requires a struct place");
+    }
+    const anl_sexpr *decl = find_type_decl(g->ctx, base_type);
+    if (decl == NULL) {
+      return fail_code(g->ctx, place, ANL_DIAG_PLACE_INVALID, "TYPE",
+                       "addr field projection requires a struct place");
+    }
+    const anl_sexpr *field_type = NULL;
+    size_t field_index = 0;
+    if (!find_type_field(decl, place->as.list.items[2], &field_type,
+                         &field_index)) {
+      return fail_code(g->ctx, place->as.list.items[2], ANL_DIAG_UNKNOWN_NAME,
+                       "NAME", "unknown struct field in addr place");
+    }
+    (void)field_index;
+    *out_type = field_type;
+    return anl_buf_append(buf, " ", 1) &&
+           anl_buf_append(buf, place->as.list.items[2]->as.atom.data,
+                          place->as.list.items[2]->as.atom.len) &&
+           anl_buf_append(buf, ")", 1);
+  }
+  return fail_code(g->ctx, place, ANL_DIAG_PLACE_INVALID, "TYPE",
+                   "addr requires a place");
+}
+
 static bool lower_expr(anl_fn_gen *g, const anl_sexpr *expr,
                        const anl_sexpr **out_type, size_t *out_temp) {
   const anl_sexpr *saved = g->cur_src;
@@ -1442,8 +1582,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     const bool copy = type_is_copy_expr(var->type);
     const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (%s $%.*s))", t,
-                         copy ? "copy" : "move",
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0 &&
+                             type_is_pointer_aggregate_expr(g->ctx, var->type);
+    if (!emit_block_line(g, wrap_unsafe ? "(let %%%zu (unsafe (%s $%.*s)))"
+                                        : "(let %%%zu (%s $%.*s))",
+                         t, copy ? "copy" : "move",
                          (int)var->core_name->as.atom.len,
                          var->core_name->as.atom.data)) {
       return false;
@@ -1482,6 +1625,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          "constant type must be a scalar primitive");
       }
       return false;
+    }
+    if (type_involves_rawptr(g->ctx, items[1])) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "raw pointers cannot be constructed with const");
     }
     const size_t t = g->temp_counter++;
     anl_buf line;
@@ -1601,6 +1748,278 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return true;
   }
 
+  if (atom_is(head, "addr")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "addr takes one place");
+    }
+    anl_buf place;
+    anl_buf_init(&place);
+    const anl_sexpr *place_type = NULL;
+    if (!lower_addr_place(g, items[1], &place, &place_type)) {
+      anl_buf_free(&place);
+      return false;
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line,
+                    wrap_unsafe ? "(let %%%zu (unsafe (ptr.addr "
+                                : "(let %%%zu (ptr.addr ",
+                    t) &&
+              anl_buf_append(&line, place.data, place.len) &&
+              emit_str(g->ctx, &line, wrap_unsafe ? ")))" : "))");
+    anl_buf_free(&place);
+    if (!ok || !emit_line_buf(g, &line)) {
+      anl_buf_free(&line);
+      return false;
+    }
+    *out_type = make_type_list(g, "rawptr-mut", place_type, NULL, 2);
+    if (*out_type == NULL) {
+      return false;
+    }
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.load")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "ptr.load takes one raw pointer");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt)) {
+      return false;
+    }
+    const anl_sexpr *target = NULL;
+    if (!type_is_rawptr_expr(ptype, NULL, &target)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.load requires a raw pointer");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(let %%%zu (unsafe (ptr.load %%%zu)))"
+                             : "(let %%%zu (ptr.load %%%zu))",
+                         t, pt)) {
+      return false;
+    }
+    *out_type = target;
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.store")) {
+    if (len != 3) {
+      return fail(g->ctx, expr, "ptr.store takes a pointer and a value");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    const anl_sexpr *vtype = NULL;
+    size_t vt = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt) ||
+        !lower_expr(g, items[2], &vtype, &vt)) {
+      return false;
+    }
+    bool is_mut = false;
+    const anl_sexpr *target = NULL;
+    if (!type_is_rawptr_expr(ptype, &is_mut, &target)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store requires a raw pointer");
+    }
+    if (!is_mut) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store requires a mutable raw pointer");
+    }
+    if (!type_assignable_expr(vtype, target)) {
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store value type does not match pointer target");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(unsafe (ptr.store %%%zu %%%zu))"
+                             : "(ptr.store %%%zu %%%zu)",
+                         pt, vt)) {
+      return false;
+    }
+    const size_t ut = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", ut)) {
+      return false;
+    }
+    *out_type = make_type_atom("unit");
+    *out_temp = ut;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.offset")) {
+    if (len != 3) {
+      return fail(g->ctx, expr, "ptr.offset takes a pointer and an offset");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    const anl_sexpr *otype = NULL;
+    size_t ot = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt) ||
+        !lower_expr(g, items[2], &otype, &ot)) {
+      return false;
+    }
+    if (!type_is_rawptr_expr(ptype, NULL, NULL)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.offset requires a raw pointer");
+    }
+    if (!atom_is(otype, "i64")) {
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.offset offset must have type i64");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(let %%%zu (unsafe (ptr.offset %%%zu %%%zu)))"
+                             : "(let %%%zu (ptr.offset %%%zu %%%zu))",
+                         t, pt, ot)) {
+      return false;
+    }
+    *out_type = ptype;
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.to_u64")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "ptr.to_u64 takes one raw pointer");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt)) {
+      return false;
+    }
+    if (!type_is_rawptr_expr(ptype, NULL, NULL)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.to_u64 requires a raw pointer");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(let %%%zu (unsafe (ptr.to_u64 %%%zu)))"
+                             : "(let %%%zu (ptr.to_u64 %%%zu))",
+                         t, pt)) {
+      return false;
+    }
+    *out_type = make_type_atom("u64");
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.from_u64")) {
+    if (len != 3) {
+      return fail(g->ctx, expr,
+                  "ptr.from_u64 takes a target type and a u64 address");
+    }
+    const anl_sexpr *ty = items[1];
+    if (!validate_type_expr(g->ctx, ty)) {
+      return false;
+    }
+    if (!anl_layout_ptr_target_valid(g->ctx->module, ty)) {
+      return fail_code(g->ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid raw pointer target type");
+    }
+    const anl_sexpr *ntype = NULL;
+    size_t nt = 0;
+    if (!lower_expr(g, items[2], &ntype, &nt)) {
+      return false;
+    }
+    if (!atom_is(ntype, "u64")) {
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.from_u64 address must have type u64");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line,
+                    wrap_unsafe ? "(let %%%zu (unsafe (ptr.from_u64 "
+                                : "(let %%%zu (ptr.from_u64 ",
+                    t) &&
+              write_core_type(g->ctx, &line, ty) &&
+              emitf(g->ctx, &line, " %%%zu%s", nt,
+                    wrap_unsafe ? ")))" : "))");
+    if (!ok || !emit_line_buf(g, &line)) {
+      anl_buf_free(&line);
+      return false;
+    }
+    *out_type = make_type_list(g, "rawptr-mut", ty, NULL, 2);
+    if (*out_type == NULL) {
+      return false;
+    }
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.null")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "ptr.null takes one target type");
+    }
+    const anl_sexpr *ty = items[1];
+    if (!validate_type_expr(g->ctx, ty)) {
+      return false;
+    }
+    if (!anl_layout_ptr_target_valid(g->ctx->module, ty)) {
+      return fail_code(g->ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid raw pointer target type");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line,
+                    wrap_unsafe ? "(let %%%zu (unsafe (ptr.null "
+                                : "(let %%%zu (ptr.null ",
+                    t) &&
+              write_core_type(g->ctx, &line, ty) &&
+              emit_str(g->ctx, &line, wrap_unsafe ? ")))" : "))");
+    if (!ok || !emit_line_buf(g, &line)) {
+      anl_buf_free(&line);
+      return false;
+    }
+    *out_type = make_type_list(g, "rawptr-mut", ty, NULL, 2);
+    if (*out_type == NULL) {
+      return false;
+    }
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.is_null")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "ptr.is_null takes one raw pointer");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt)) {
+      return false;
+    }
+    if (!type_is_rawptr_expr(ptype, NULL, NULL)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.is_null requires a raw pointer");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(let %%%zu (unsafe (ptr.is_null %%%zu)))"
+                             : "(let %%%zu (ptr.is_null %%%zu))",
+                         t, pt)) {
+      return false;
+    }
+    *out_type = make_type_atom("bool");
+    *out_temp = t;
+    return true;
+  }
+
   if (atom_is(head, "add") || atom_is(head, "sub") || atom_is(head, "mul")) {
     if (len != 3) {
       return fail(g->ctx, expr, "arithmetic takes two operands");
@@ -1653,6 +2072,45 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[1], &ta, &a) ||
         !lower_expr(g, items[2], &tb, &b)) {
       return false;
+    }
+    const bool a_ptr = type_is_rawptr_expr(ta, NULL, NULL);
+    const bool b_ptr = type_is_rawptr_expr(tb, NULL, NULL);
+    if (a_ptr || b_ptr) {
+      if (!a_ptr || !b_ptr || !rawptr_types_comparable(ta, tb)) {
+        return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "pointer comparison requires raw pointers with the same target type");
+      }
+      if (!atom_is(head, "eq") && !atom_is(head, "ne")) {
+        return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "raw pointers support only eq and ne comparisons");
+      }
+      const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+      const size_t t = g->temp_counter++;
+      if (wrap_unsafe) {
+        if (!emit_block_line(g, "(let %%%zu (unsafe (ptr.eq %%%zu %%%zu)))",
+                             t, a, b)) {
+          return false;
+        }
+      } else if (!emit_block_line(g, "(let %%%zu (ptr.eq %%%zu %%%zu))",
+                                  t, a, b)) {
+        return false;
+      }
+      size_t result = t;
+      if (atom_is(head, "ne")) {
+        size_t f = 0;
+        if (!emit_bool_const(g, false, &f)) {
+          return false;
+        }
+        const size_t nt = g->temp_counter++;
+        if (!emit_block_line(g, "(let %%%zu (cmp eq bool %%%zu %%%zu))", nt,
+                             t, f)) {
+          return false;
+        }
+        result = nt;
+      }
+      *out_type = make_type_atom("bool");
+      *out_temp = result;
+      return true;
     }
     if (!sexpr_equal(ta, tb)) {
       return fail(g->ctx, expr, "comparison operands must have the same type");
@@ -2294,6 +2752,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
 
   if (atom_is(head, "unsafe")) {
     if (len != 2) return fail(g->ctx, expr, "unsafe takes one expression");
+    if (g->unsafe_depth > 0) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "nested unsafe wrapper");
+    }
     g->unsafe_depth += 1;
     const bool ok = lower_expr(g, items[1], out_type, out_temp);
     g->unsafe_depth -= 1;
@@ -2302,7 +2764,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "lib.open")) {
     if (len != 2 || items[1]->kind != ANL_SEXPR_STRING)
       return fail(g->ctx, expr, "lib.open takes a library name string");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "lib.open requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "lib.open requires an FFI binding environment");
@@ -2350,7 +2812,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "call.extern")) {
     if (len < 3 || !is_atom(items[1]) || !is_atom(items[2]))
       return fail(g->ctx, expr, "call.extern takes BINDING FN and arguments");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "call.extern requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "call.extern requires an FFI environment");
@@ -2366,7 +2828,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "call.fnptr")) {
     if (len < 2)
       return fail(g->ctx, expr, "call.fnptr takes a function value and arguments");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "call.fnptr requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "call.fnptr requires an FFI environment");
@@ -2407,7 +2869,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "export.fnptr")) {
     if (len != 2 || !is_atom(items[1]))
       return fail(g->ctx, expr, "export.fnptr takes a function name");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "export.fnptr requires an unsafe block");
     const size_t t = g->temp_counter++;
     anl_buf line; anl_buf_init(&line);
@@ -2422,7 +2884,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "extern.global.get")) {
     if (len != 3 || !is_atom(items[1]) || !is_atom(items[2]))
       return fail(g->ctx, expr, "extern.global.get takes BINDING GLOBAL");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "extern.global.get requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "extern.global.get requires an FFI environment");
@@ -2450,7 +2912,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "extern.global.set")) {
     if (len != 4 || !is_atom(items[1]) || !is_atom(items[2]))
       return fail(g->ctx, expr, "extern.global.set takes BINDING GLOBAL VALUE");
-    if (g->unsafe_depth == 0)
+    if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "extern.global.set requires an unsafe block");
     if (g->ctx->ffi == NULL)
       return fail(g->ctx, expr, "extern.global.set requires an FFI environment");
@@ -5116,9 +5578,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     (void)field_index;
     const bool fcopy = type_is_copy_expr(field_type);
     if (!fcopy) var->consumed = true;
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0 &&
+                             anl_layout_contains_rawptr(g->ctx->module,
+                                                        var->type);
     const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (%s (field $%.*s %.*s)))", t,
-                         fcopy ? "copy" : "move",
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                             ? "(let %%%zu (unsafe (%s (field $%.*s %.*s))))"
+                             : "(let %%%zu (%s (field $%.*s %.*s)))",
+                         t, fcopy ? "copy" : "move",
                          (int)var->core_name->as.atom.len,
                          var->core_name->as.atom.data,
                          (int)items[2]->as.atom.len,
@@ -5182,9 +5650,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail(g->ctx, items[1], "unknown struct type");
     }
     const size_t result_temp = g->temp_counter++;
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0 &&
+                             anl_layout_contains_rawptr(g->ctx->module,
+                                                        items[1]);
     anl_buf line;
     anl_buf_init(&line);
-    if (!emitf(g->ctx, &line, "(let %%%zu (make.struct ", result_temp)) {
+    if (!emitf(g->ctx, &line,
+               wrap_unsafe ? "(let %%%zu (unsafe (make.struct "
+                           : "(let %%%zu (make.struct ",
+               result_temp)) {
       anl_buf_free(&line);
       return false;
     }
@@ -5213,8 +5687,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         anl_buf_free(&line);
         return false;
       }
-      if (!sexpr_equal(field_type, value_type)) {
+      if (!type_assignable_expr(value_type, field_type)) {
         anl_buf_free(&line);
+        if (type_involves_rawptr(g->ctx, field_type) ||
+            type_involves_rawptr(g->ctx, value_type)) {
+          return fail_code(g->ctx, field, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                           "make field raw pointer type mismatch");
+        }
         return fail(g->ctx, field, "field value type mismatch");
       }
       if (!emitf(g->ctx, &line, " (field %.*s %%%zu)",
@@ -5224,7 +5703,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
         return false;
       }
     }
-    if (!emit_append(g->ctx, &line, "))", 2) ||
+    if (!emit_append(g->ctx, &line, wrap_unsafe ? ")))" : "))",
+                    wrap_unsafe ? 3u : 2u) ||
         !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
         !anl_buf_append(&g->blocks[g->current_block].code, line.data,
                        line.len) ||
@@ -5365,7 +5845,13 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!lower_expr(g, items[1], &type, &temp)) {
       return false;
     }
-    if (!sexpr_equal(type, g->info->ret_form->as.list.items[1])) {
+    if (!type_assignable_expr(type, g->info->ret_form->as.list.items[1])) {
+      if (type_involves_rawptr(g->ctx, type) ||
+          type_involves_rawptr(g->ctx,
+                               g->info->ret_form->as.list.items[1])) {
+        return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "return raw pointer type mismatch");
+      }
       return fail(g->ctx, stmt, "return type mismatch");
     }
     if (!emit_auto_drops(g)) return false;
@@ -5413,7 +5899,12 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!lower_expr(g, items[2], &value_type, &value_temp)) {
       return false;
     }
-    if (!sexpr_equal(var->type, value_type)) {
+    if (!type_assignable_expr(value_type, var->type)) {
+      if (type_involves_rawptr(g->ctx, var->type) ||
+          type_involves_rawptr(g->ctx, value_type)) {
+        return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "set raw pointer type mismatch");
+      }
       return fail(g->ctx, stmt, "set value type mismatch");
     }
     const size_t old_temp = g->temp_counter++;
@@ -5631,7 +6122,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     return true;
   }
   if (atom_is(head, "if")) {
-    if (len != 4 || !is_form(items[2], "do") || !is_form(items[3], "do"))
+    if (len != 4)
       return fail(g->ctx, stmt, "statement if must be (if COND (do ...) (do ...))");
     const anl_sexpr *ct = NULL; size_t c = 0;
     if (!lower_expr(g, items[1], &ct, &c)) return false;
@@ -5643,9 +6134,13 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
         !start_block(g, "sif_then%zu", id)) return false;
     bool then_term = false;
     if (!push_scope(g, false)) return false;
-    for (size_t i = 1; i < items[2]->as.list.len; ++i) {
-      if (then_term) return fail(g->ctx, items[2]->as.list.items[i], "statement after terminator");
-      if (!lower_stmt(g, items[2]->as.list.items[i], &then_term)) return false;
+    if (is_form(items[2], "do")) {
+      for (size_t i = 1; i < items[2]->as.list.len; ++i) {
+        if (then_term) return fail(g->ctx, items[2]->as.list.items[i], "statement after terminator");
+        if (!lower_stmt(g, items[2]->as.list.items[i], &then_term)) return false;
+      }
+    } else if (!lower_stmt(g, items[2], &then_term)) {
+      return false;
     }
     if (!then_term && !emit_current_scope_cleanup(g)) return false;
     pop_scope(g);
@@ -5653,9 +6148,13 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!start_block(g, "sif_else%zu", id)) return false;
     bool else_term = false;
     if (!push_scope(g, false)) return false;
-    for (size_t i = 1; i < items[3]->as.list.len; ++i) {
-      if (else_term) return fail(g->ctx, items[3]->as.list.items[i], "statement after terminator");
-      if (!lower_stmt(g, items[3]->as.list.items[i], &else_term)) return false;
+    if (is_form(items[3], "do")) {
+      for (size_t i = 1; i < items[3]->as.list.len; ++i) {
+        if (else_term) return fail(g->ctx, items[3]->as.list.items[i], "statement after terminator");
+        if (!lower_stmt(g, items[3]->as.list.items[i], &else_term)) return false;
+      }
+    } else if (!lower_stmt(g, items[3], &else_term)) {
+      return false;
     }
     if (!else_term && !emit_current_scope_cleanup(g)) return false;
     pop_scope(g);
@@ -5754,16 +6253,33 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   if (!validate_type_expr(ctx, ret->as.list.items[1])) {
     return false;
   }
-  for (size_t i = 1; i < params->as.list.len; ++i) {
-    const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
-    if (anl_layout_contains_rawptr(ctx->module, ptype)) {
-      return fail(ctx, ptype,
+  size_t idx = pos + 3u;
+  const anl_sexpr *safety_form = NULL;
+  bool is_unsafe_fn = false;
+  if (idx < fn->as.list.len && is_form(fn->as.list.items[idx], "safety")) {
+    safety_form = fn->as.list.items[idx];
+    if (safety_form->as.list.len != 2 ||
+        !is_atom(safety_form->as.list.items[1]) ||
+        (!atom_is(safety_form->as.list.items[1], "safe") &&
+         !atom_is(safety_form->as.list.items[1], "unsafe"))) {
+      return fail(ctx, safety_form,
+                  "safety annotation must be (safety safe|unsafe)");
+    }
+    is_unsafe_fn = atom_is(safety_form->as.list.items[1], "unsafe");
+    idx += 1u;
+  }
+  if (!is_unsafe_fn) {
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
+      if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+        return fail(ctx, ptype,
+                    "raw pointer types are not allowed in a safe function signature");
+      }
+    }
+    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+      return fail(ctx, ret->as.list.items[1],
                   "raw pointer types are not allowed in a safe function signature");
     }
-  }
-  if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
-    return fail(ctx, ret->as.list.items[1],
-                "raw pointer types are not allowed in a safe function signature");
   }
   anl_fn_info *info = &ctx->fns[ctx->fn_count++];
   info->decl = fn;
@@ -5774,7 +6290,9 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   info->doc_form = doc_form;
   info->export_form = NULL;
   info->inline_form = inline_form;
-  info->body_start = pos + 3u;
+  info->safety_form = safety_form;
+  info->is_unsafe_fn = is_unsafe_fn;
+  info->body_start = idx;
   if (fn->as.list.len > info->body_start &&
       is_form(fn->as.list.items[info->body_start], "export")) {
     info->export_form = fn->as.list.items[info->body_start];
@@ -5814,6 +6332,7 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   memset(&g, 0, sizeof(g));
   g.ctx = ctx;
   g.info = info;
+  g.is_unsafe_fn = info->is_unsafe_fn;
   g.scopes[0].id = 0;
   g.scopes[0].is_loop = false;
   g.scope_depth = 1;
@@ -5868,6 +6387,10 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   if (ok && info->doc_form != NULL) {
     ok = emit_str(ctx, &fn_buf, "\n      ") &&
          write_sexpr(ctx, &fn_buf, info->doc_form);
+  }
+  if (ok && info->safety_form != NULL) {
+    ok = emit_str(ctx, &fn_buf, "\n      ") &&
+         write_sexpr(ctx, &fn_buf, info->safety_form);
   }
   if (ok && info->export_form != NULL) {
     ok = emit_str(ctx, &fn_buf, "\n      ") &&

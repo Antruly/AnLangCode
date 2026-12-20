@@ -221,6 +221,9 @@ fnvalue-test: all
 rawptr-layout-test: all
 	python3 tests/rawptr_layout_smoke.py
 
+rawptr-ops-test: all
+	python3 tests/rawptr_ops_smoke.py
+
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 

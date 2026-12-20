@@ -588,6 +588,8 @@ static bool is_terminator_head(const anl_sexpr *form) {
 static bool is_known_opcode(const anl_sexpr *head) {
   static const char *const opcodes[] = {
       "const", "copy", "move", "store", "drop",
+      "ptr.addr", "ptr.load", "ptr.store", "ptr.offset", "ptr.to_u64",
+      "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq",
       "arith", "shift", "bit", "unary", "float", "cmp", "cast", "select",
       "make.struct", "make.enum", "make.array", "tag",
       "own.new", "own.take", "own.drop",
@@ -680,6 +682,133 @@ static bool is_known_opcode(const anl_sexpr *head) {
   return false;
 }
 
+static bool is_place_local_atom(const anl_sexpr *expr) {
+  return is_atom(expr) && expr->as.atom.len >= 2 &&
+         expr->as.atom.data[0] == '$' &&
+         is_ident_n(expr->as.atom.data + 1, expr->as.atom.len - 1);
+}
+
+static bool is_nonneg_index_atom(const anl_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < expr->as.atom.len; ++i) {
+    if (!is_digit((unsigned char)expr->as.atom.data[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool validate_core_place(anl_core_parser *p, const anl_sexpr *expr) {
+  if (is_place_local_atom(expr)) {
+    return true;
+  }
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return core_fail_type(p, expr,
+                          "ptr.addr requires a place ($name, field, or index)");
+  }
+  const anl_sexpr *head = expr->as.list.items[0];
+  if (atom_is(head, "field")) {
+    if (expr->as.list.len != 3 || !is_ident_atom(expr->as.list.items[2])) {
+      return core_fail_type(p, expr,
+                            "field place must be (field PLACE FIELD)");
+    }
+    return validate_core_place(p, expr->as.list.items[1]);
+  }
+  if (atom_is(head, "index")) {
+    if (expr->as.list.len != 3 ||
+        !is_nonneg_index_atom(expr->as.list.items[2])) {
+      return core_fail_type(p, expr,
+                            "index place must be (index PLACE N)");
+    }
+    return validate_core_place(p, expr->as.list.items[1]);
+  }
+  return core_fail_type(
+      p, expr,
+      "ptr.addr requires a place with a $name root (deref is not allowed)");
+}
+
+static bool validate_ptr_op(anl_core_parser *p, const anl_sexpr *form,
+                            const anl_sexpr *head, bool bound_result) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (atom_is(head, "ptr.addr")) {
+    if (len != 2 || !validate_core_place(p, items[1])) {
+      if (!p->failed) {
+        core_fail_type(p, form, "ptr.addr must be (ptr.addr PLACE)");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form, "ptr.addr must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "ptr.load") || atom_is(head, "ptr.to_u64") ||
+      atom_is(head, "ptr.is_null")) {
+    if (len != 2 || !is_temp_atom(items[1])) {
+      return core_fail_type(p, form,
+                            "ptr operation requires one %TEMP operand");
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form,
+                            "value-producing ptr operation must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "ptr.offset") || atom_is(head, "ptr.eq")) {
+    if (len != 3 || !is_temp_atom(items[1]) || !is_temp_atom(items[2])) {
+      return core_fail_type(p, form,
+                            "ptr operation requires two %TEMP operands");
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form,
+                            "value-producing ptr operation must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "ptr.store")) {
+    if (len != 3 || !is_temp_atom(items[1]) || !is_temp_atom(items[2])) {
+      return core_fail_type(p, form,
+                            "ptr.store requires two %TEMP operands");
+    }
+    if (bound_result) {
+      return core_fail_type(p, form,
+                            "ptr.store does not produce a value and cannot be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "ptr.from_u64")) {
+    if (len != 3 || !validate_type(p, items[1]) ||
+        !is_temp_atom(items[2])) {
+      if (!p->failed) {
+        core_fail_type(p, form,
+                       "ptr.from_u64 must be (ptr.from_u64 TYPE %TEMP)");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form, "ptr.from_u64 must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "ptr.null")) {
+    if (len != 2 || !validate_type(p, items[1])) {
+      if (!p->failed) {
+        core_fail_type(p, form, "ptr.null must be (ptr.null TYPE)");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form, "ptr.null must be bound with let");
+    }
+    return true;
+  }
+  return core_fail_type(p, form, "invalid ptr.* instruction");
+}
+
 static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                         bool allow_unsafe, bool bound_result) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -705,6 +834,13 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   }
   if (!is_known_opcode(head)) {
     return core_fail(p, head, "unknown instruction");
+  }
+  if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||
+      atom_is(head, "ptr.store") || atom_is(head, "ptr.offset") ||
+      atom_is(head, "ptr.to_u64") || atom_is(head, "ptr.from_u64") ||
+      atom_is(head, "ptr.null") || atom_is(head, "ptr.is_null") ||
+      atom_is(head, "ptr.eq")) {
+    return validate_ptr_op(p, form, head, bound_result);
   }
   if (atom_is(head, "fnref")) {
     if (form->as.list.len != 2 || !is_atom(form->as.list.items[1]) ||

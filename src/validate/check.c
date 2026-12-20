@@ -1699,6 +1699,75 @@ static bool expect_type(anl_fn_ctx *fc, const anl_sexpr *at,
   return true;
 }
 
+static bool type_is_raw_ptr_type(const anl_sem_type *type) {
+  return type != NULL &&
+         (type->kind == ANL_SEM_PTR || type->kind == ANL_SEM_PTR_MUT);
+}
+
+/* One-way weakening: (ptr-mut T) is assignable to (ptr T). */
+static bool type_is_assignable(const anl_sem_type *actual,
+                               const anl_sem_type *expected) {
+  if (type_equal(actual, expected)) {
+    return true;
+  }
+  if (actual != NULL && expected != NULL &&
+      actual->kind == ANL_SEM_PTR_MUT && expected->kind == ANL_SEM_PTR) {
+    return type_equal(actual->inner, expected->inner);
+  }
+  return false;
+}
+
+static bool expect_assignable(anl_fn_ctx *fc, const anl_sexpr *at,
+                              const anl_sem_type *actual,
+                              const anl_sem_type *expected) {
+  if (!type_is_assignable(actual, expected)) {
+    return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "operand type does not match");
+  }
+  return true;
+}
+
+static bool ptr_load_store_target_valid(const anl_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      return true;
+    case ANL_SEM_INT:
+      return type->bits == 8 || type->bits == 16 || type->bits == 32 ||
+             type->bits == 64;
+    case ANL_SEM_FLOAT:
+      return type->bits == 32 || type->bits == 64;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool is_core_addr_place_expr(const anl_sexpr *expr) {
+  if (is_atom(expr)) {
+    return is_sigil_ident(expr, '$');
+  }
+  if (!is_list(expr) || expr->as.list.len != 3 ||
+      !is_atom(expr->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = expr->as.list.items[0];
+  if (atom_is(head, "field")) {
+    return is_ident_atom(expr->as.list.items[2]) &&
+           is_core_addr_place_expr(expr->as.list.items[1]);
+  }
+  if (atom_is(head, "index")) {
+    size_t index = 0;
+    return parse_unsigned_atom(expr->as.list.items[2], &index) &&
+           is_core_addr_place_expr(expr->as.list.items[1]);
+  }
+  return false;
+}
+
 typedef struct anl_region_map_entry {
   const anl_sexpr *formal;
   const anl_sexpr *actual;
@@ -1761,6 +1830,13 @@ static bool type_match_regions(anl_fn_ctx *fc, const anl_sexpr *regions_form,
                                const anl_sem_type *formal,
                                const anl_sem_type *actual, anl_region_map *map,
                                const anl_sexpr *at) {
+  if (formal->kind == ANL_SEM_PTR && actual->kind == ANL_SEM_PTR_MUT) {
+    if (!type_equal(formal->inner, actual->inner)) {
+      return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "raw pointer target type does not match");
+    }
+    return true;
+  }
   if (formal->kind != actual->kind) {
     return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
                     "operand type does not match");
@@ -2816,6 +2892,219 @@ static bool check_numeric_op(anl_fn_ctx *fc, const anl_sexpr *form,
 static bool check_borrow_op(anl_fn_ctx *fc, const anl_sexpr *form,
                             anl_sem_type **result_type, bool *produces);
 
+static bool check_ptr_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                         anl_sem_type **result_type, bool *produces) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const anl_sexpr *head = items[0];
+  *result_type = NULL;
+  *produces = false;
+
+  if (atom_is(head, "ptr.addr")) {
+    if (len != 2 || !is_core_addr_place_expr(items[1])) {
+      return chk_fail(fc->checker, form, ANL_DIAG_PLACE_INVALID, "TYPE",
+                      "ptr.addr requires a place");
+    }
+    anl_sem_type *place_type = NULL;
+    if (!resolve_place(fc, items[1], &place_type)) {
+      return false;
+    }
+    if (!sem_ptr_target_valid(fc->checker, place_type, 0)) {
+      if (fc->checker->failed) {
+        return false;
+      }
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid raw pointer target type");
+    }
+    *result_type = type_wrapped(fc->checker, ANL_SEM_PTR_MUT, place_type);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  if (atom_is(head, "ptr.load")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.load takes one temporary");
+    }
+    anl_sem_type *ptr = NULL;
+    if (!lookup_temp(fc, items[1], &ptr)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(ptr)) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.load requires a raw pointer");
+    }
+    if (!ptr_load_store_target_valid(ptr->inner)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.load target type is not supported");
+    }
+    *result_type = ptr->inner;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.store")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.store takes a pointer and a value");
+    }
+    anl_sem_type *ptr = NULL;
+    anl_sem_type *value = NULL;
+    if (!lookup_temp(fc, items[1], &ptr) ||
+        !lookup_temp(fc, items[2], &value)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(ptr) || ptr->kind != ANL_SEM_PTR_MUT) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.store requires a mutable raw pointer");
+    }
+    if (!ptr_load_store_target_valid(ptr->inner)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.store target type is not supported");
+    }
+    if (!expect_assignable(fc, items[2], value, ptr->inner)) {
+      return false;
+    }
+    *produces = false;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.offset")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.offset takes a pointer and an offset");
+    }
+    anl_sem_type *ptr = NULL;
+    anl_sem_type *offset = NULL;
+    if (!lookup_temp(fc, items[1], &ptr) ||
+        !lookup_temp(fc, items[2], &offset)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(ptr)) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.offset requires a raw pointer");
+    }
+    if (!type_is_integer(offset) || offset->bits != 64 ||
+        !offset->is_signed) {
+      return chk_fail(fc->checker, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.offset requires an i64 offset");
+    }
+    *result_type = ptr;
+    *produces = true;
+    return true;
+  }
+
+  if (atom_is(head, "ptr.to_u64")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.to_u64 takes one temporary");
+    }
+    anl_sem_type *ptr = NULL;
+    if (!lookup_temp(fc, items[1], &ptr)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(ptr)) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.to_u64 requires a raw pointer");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  if (atom_is(head, "ptr.from_u64")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.from_u64 takes a target type and a temporary");
+    }
+    anl_sem_type *target = NULL;
+    if (!resolve_inline_type(fc, items[1], &target)) {
+      return false;
+    }
+    if (!sem_ptr_target_valid(fc->checker, target, 0)) {
+      if (fc->checker->failed) {
+        return false;
+      }
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid raw pointer target type");
+    }
+    anl_sem_type *addr = NULL;
+    if (!lookup_temp(fc, items[2], &addr)) {
+      return false;
+    }
+    if (!type_is_integer(addr) || addr->bits != 64 || addr->is_signed) {
+      return chk_fail(fc->checker, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.from_u64 requires a u64 address");
+    }
+    *result_type = type_wrapped(fc->checker, ANL_SEM_PTR_MUT, target);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  if (atom_is(head, "ptr.null")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.null takes one target type");
+    }
+    anl_sem_type *target = NULL;
+    if (!resolve_inline_type(fc, items[1], &target)) {
+      return false;
+    }
+    if (!sem_ptr_target_valid(fc->checker, target, 0)) {
+      if (fc->checker->failed) {
+        return false;
+      }
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid raw pointer target type");
+    }
+    *result_type = type_wrapped(fc->checker, ANL_SEM_PTR_MUT, target);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  if (atom_is(head, "ptr.is_null")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.is_null takes one temporary");
+    }
+    anl_sem_type *ptr = NULL;
+    if (!lookup_temp(fc, items[1], &ptr)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(ptr)) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.is_null requires a raw pointer");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  if (atom_is(head, "ptr.eq")) {
+    if (len != 3) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "ptr.eq takes two temporaries");
+    }
+    anl_sem_type *a = NULL;
+    anl_sem_type *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) ||
+        !lookup_temp(fc, items[2], &b)) {
+      return false;
+    }
+    if (!type_is_raw_ptr_type(a) || !type_is_raw_ptr_type(b) ||
+        !type_equal(a->inner, b->inner)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ptr.eq requires raw pointers with the same target type");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+
+  return chk_fail(fc->checker, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                  "unknown ptr instruction");
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -2913,7 +3202,7 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
         !lookup_temp(fc, items[2], &value_type)) {
       return false;
     }
-    return expect_type(fc, items[2], value_type, place_type);
+    return expect_assignable(fc, items[2], value_type, place_type);
   }
 
   if (atom_is(head, "drop")) {
@@ -5400,6 +5689,14 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     return true;
   }
 
+  if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||
+      atom_is(head, "ptr.store") || atom_is(head, "ptr.offset") ||
+      atom_is(head, "ptr.to_u64") || atom_is(head, "ptr.from_u64") ||
+      atom_is(head, "ptr.null") || atom_is(head, "ptr.is_null") ||
+      atom_is(head, "ptr.eq")) {
+    return check_ptr_op(fc, form, result_type, produces);
+  }
+
   if (atom_is(head, "call.extern")) {
     return check_extern_call(fc, form, allow_unsafe, result_type, produces);
   }
@@ -5755,7 +6052,7 @@ static bool check_aggregate_ctor(anl_fn_ctx *fc, const anl_sexpr *form,
       anl_sem_type *value_type = NULL;
       if (!resolve_named_field_type(fc->checker, field, &field_type) ||
           !lookup_temp(fc, value, &value_type) ||
-          !expect_type(fc, value, value_type, field_type)) {
+          !expect_assignable(fc, value, value_type, field_type)) {
         return false;
       }
     }
@@ -5809,7 +6106,7 @@ static bool check_aggregate_ctor(anl_fn_ctx *fc, const anl_sexpr *form,
       anl_sem_type *value_type = NULL;
       if (!resolve_named_field_type(fc->checker, field, &field_type) ||
           !lookup_temp(fc, value, &value_type) ||
-          !expect_type(fc, value, value_type, field_type)) {
+          !expect_assignable(fc, value, value_type, field_type)) {
         return false;
       }
     }
@@ -5846,7 +6143,7 @@ static bool check_aggregate_ctor(anl_fn_ctx *fc, const anl_sexpr *form,
     for (size_t i = 2; i < len; ++i) {
       anl_sem_type *value_type = NULL;
       if (!lookup_temp(fc, items[i], &value_type) ||
-          !expect_type(fc, items[i], value_type, type->element)) {
+          !expect_assignable(fc, items[i], value_type, type->element)) {
         return false;
       }
     }
@@ -5907,7 +6204,7 @@ static bool check_terminator(anl_fn_ctx *fc, const anl_sexpr *form) {
     if (!lookup_temp(fc, items[1], &value)) {
       return false;
     }
-    return expect_type(fc, items[1], value, fc->return_type);
+    return expect_assignable(fc, items[1], value, fc->return_type);
   }
 
   if (atom_is(head, "switch")) {

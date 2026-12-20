@@ -1,0 +1,14 @@
+(anl 1
+  (module example.rawptr_bad_offset_ty)
+  (fn shift
+    (params (p (rawptr-mut u32)))
+    (ret (rawptr-mut u32))
+    (effects)
+    (safety unsafe)
+    (let q (ptr.offset p (const u32 0)))
+    (return q))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (const u32 0))))

@@ -1,0 +1,10 @@
+(anl 1
+  (module example.rawptr_bad_unsafe)
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let x (const u32 1))
+    (let p (unsafe (addr x)))
+    (let y (ptr.load p))
+    (return y)))

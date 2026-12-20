@@ -437,6 +437,18 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
         !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
     return append_s(ctx, out, ")");
   }
+  if (atom_is(head, "ptr.from_u64") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(ptr.from_u64 ") ||
+        !write_type(rw, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_expr(rw, out, e->as.list.items[2])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "ptr.null") && e->as.list.len == 2) {
+    if (!append_s(ctx, out, "(ptr.null ") ||
+        !write_type(rw, out, e->as.list.items[1])) return false;
+    return append_s(ctx, out, ")");
+  }
   if (!append_s(ctx, out, "(")) return false;
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
@@ -838,6 +850,11 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     if (!write_expr(rw, out, decl->as.list.items[base + 2u]) ||
         !append_s(ctx, out, "\n")) return false;
     size_t idx = base + 3u;
+    if (decl->as.list.len > idx && form_is(decl->as.list.items[idx], "safety")) {
+      if (!append_s(ctx, out, "      ") || !write_expr(rw, out, decl->as.list.items[idx]) ||
+          !append_s(ctx, out, "\n")) return false;
+      idx += 1u;
+    }
     if (decl->as.list.len > idx && form_is(decl->as.list.items[idx], "export")) {
       if (!append_s(ctx, out, "      ") || !write_expr(rw, out, decl->as.list.items[idx]) ||
           !append_s(ctx, out, "\n")) return false;

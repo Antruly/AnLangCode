@@ -1,0 +1,19 @@
+(anlir 1
+  (module example.rawptr_bad_core_unsafe)
+  (functions
+    (fn main
+      (params)
+      (ret u32)
+      (effects)
+      (locals (x u32) (p (ptr-mut u32)) (y u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 1))
+          (store $x %0)
+          (let %1 (unsafe (ptr.addr $x)))
+          (store $p %1)
+          (let %2 (copy $p))
+          (let %3 (ptr.load %2))
+          (store $y %3)
+          (let %4 (copy $y))
+          (return %4))))))

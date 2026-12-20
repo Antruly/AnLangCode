@@ -139,6 +139,7 @@ jobs:
           strmap-test
           vec64-test
           rawptr-layout-test
+          rawptr-ops-test
           vec-bound-test
           strbuf-test
           strbuf-hex-test

@@ -1,0 +1,31 @@
+(anl 1
+  (module example.raw_memory)
+
+  (type struct header
+    (repr c)
+    (field magic u32)
+    (field length u32)
+    (field next (rawptr-mut header)))
+
+  (fn bump
+    (params (p (rawptr-mut u32)) (delta i64))
+    (ret u32)
+    (effects)
+    (safety unsafe)
+    (let q (ptr.offset p delta))
+    (let old (ptr.load q))
+    (ptr.store q (add old (const u32 1)))
+    (return (ptr.load q)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let x (const u32 10))
+    (let p (unsafe (addr x)))
+    (let y (unsafe (call bump p (const i64 0))))
+    (let h (unsafe (ptr.from_u64 header (const u64 0))))
+    (let is_null (unsafe (ptr.is_null p)))
+    (if is_null
+        (return (const u32 0))
+        (return y))))
