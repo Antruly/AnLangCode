@@ -135,6 +135,7 @@ jobs:
           make vec-bound-test
           make strbuf-test
           make strbuf-hex-test
+          make strbuf-slice-test
           make set-test
           make set-ops-test
           make hash-test

@@ -219,6 +219,9 @@ strbuf-test: all
 strbuf-hex-test: all
 	python3 tests/strbuf_hex_smoke.py
 
+strbuf-slice-test: all
+	python3 tests/strbuf_slice_smoke.py
+
 set-test: all
 	python3 tests/set_smoke.py
 
