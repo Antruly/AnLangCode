@@ -1,0 +1,18 @@
+(anl 1
+  (module example.generics_check_infinite_type)
+  (type struct Box
+    (type-params (T))
+    (field value T))
+  (type struct Nest
+    (type-params (T))
+    (field next (Nest (Box T))))
+  (fn use_nest
+    (params (n (Nest u64)))
+    (ret u64)
+    (effects)
+    (return (const u64 0)))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (return (const u64 0))))

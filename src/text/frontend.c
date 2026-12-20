@@ -7164,7 +7164,12 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     field_type = subst_type_for_decl(g->ctx, decl, var->type, field_type);
     if (field_type == NULL) return false;
     const bool fcopy = type_is_copy_expr(field_type);
-    if (!fcopy) var->consumed = true;
+    /* A field projection is only a partial move of the aggregate. Keep the
+     * variable eligible for its scope/return cleanup in templates so the
+     * concrete instance can drop the remaining fields (or the whole value
+     * when the specialized field type is Copy). Non-generic lowering keeps
+     * its existing byte-identical consumption behavior. */
+    if (!fcopy && g->ctx->cur_type_params == NULL) var->consumed = true;
     const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0 &&
                              anl_layout_contains_rawptr(g->ctx->module,
                                                         var->type);

@@ -1,0 +1,49 @@
+(anl 1
+  (module example.generics_run_fn)
+  (type struct Pair
+    (type-params (T U))
+    (field left T)
+    (field right U))
+  (type struct Box
+    (type-params (T))
+    (field value T))
+  (fn id
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return x))
+  (fn pair_swap
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret (Pair U T))
+    (effects)
+    (return
+      (make (Pair U T)
+        (field left (get p right))
+        (field right (get p left)))))
+  (fn get_left
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret T)
+    (effects)
+    (return (get p left)))
+  (fn box_get
+    (type-params (T))
+    (params (b (Box T)))
+    (ret T)
+    (effects)
+    (return (get b value)))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (let p (make (Pair u64 u64)
+              (field left (const u64 5))
+              (field right (const u64 9))))
+    (let q (call (inst pair_swap u64 u64) p))
+    (let l (call (inst get_left u64 u64) q))
+    (let b (make (Box u64) (field value (const u64 33))))
+    (let v (call (inst box_get u64) b))
+    (let s (add l v))
+    (return (call (inst id u64) s))))

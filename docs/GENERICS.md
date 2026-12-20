@@ -1,6 +1,6 @@
 # 泛型、单态化与最小 trait 设计 v0.1
 
-- 状态：设计草案 0.1（阶段 12(a) 设计文档；阶段 12(b) 语法与结构检查已实现，单态化与执行留待 12(c)+）
+- 状态：设计草案 0.1（阶段 12(a) 设计文档；阶段 12(b) 语法与结构检查、阶段 12(c) 前端单态化与检查已实现，解释器可执行具体实例；原生实例代码生成留待 12(e)）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[标准库文档](STDLIB.md)、[`std.mem` 设计](STDLIB_MEM.md)、[可变字符串设计](MUTABLE_STRING.md)、[LLVM 后端](LLVM_BACKEND.md)
@@ -352,6 +352,18 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 - **保留前缀**：§5.3 的实现选择在 12(b) 固定为 `anl_mono_`；用户声明的函数名或类型名以 `anl_mono_` 开头报 `E_DUPLICATE_NAME`（`name anl_mono_x uses reserved prefix anl_mono_`）。
 - **中间 Core 形态**：泛型类型声明与函数模板在 Core 文本中保留 `(type-params (T...))`（函数位于函数名之后、`regions`/`params` 之前；类型位于类型名之后、`repr`/字段之前），类型应用写作 `(Ctor TYPE...)`，调用目标写作 `(call (inst NAME TYPE...) ...)`。模板体内的布局内建以 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令形式保留，不在模板阶段折叠。无类型参数的非泛型声明逐字节保持不变。
 - **12(b) 检查边界**：结构检查在前端 `.anl` 解析/降级、Core 文本解析器与 `check.c` 模板结构检查三处一致执行（元数、绑定、重复名、非法位置、`export c` 互斥、保留前缀与保留 trait 语法）。模板声明本身通过 `anlangc parse` 并可在不含具体泛型应用的模块中通过 `anlangc check`；模板函数不进入类型/效果/所有权检查与验证器，也不生成实例。具体函数或模板体中的泛型类型应用/显式实例化在检查阶段以 `E_UNSUPPORTED` 明确拒绝（`generic type application requires monomorphization`、`generic function instantiation requires monomorphization`），解释器与原生路径在 12(b) 中仍只接受非泛型程序。阶段 12(b) 验收脚本为 `tests/generics_syntax_smoke.py`（`make generics-syntax-test`）。
+
+### 3.6 阶段 12(c) 实现澄清
+
+以下细节补充 §3.5 与 §4/§5，不改变既有语言与语义设计：
+
+- **单态化位置**：阶段 12(c) 在 `check_program_impl` 入口（Core 文本解析完成后的 AST 上）执行模板提取与按需单态化，随后把具体 `anl_core_module` 交给原有 `build_named_types`/`check_named_type_fields`/`check_function`、验证器与解释器。因此 `.anl` 与 `.anlir` 走同一单态化与检查路径；非泛型模块不进入单态化分支，原模块与原有 Core 输出保持一致。
+- **`lower` 中间形态**：`anl_anl_lower` 与 `anlangc lower` 仍输出带 `(type-params ...)`、类型应用与 `(inst ...)` 的中间 Core（保留 12(b) 行为），单态化后的具体 Core 不写回源码文本；诊断位置通过模板/实例节点的原始 span 映射到 `.anl` 源行。`anlangc check`/`run`/`summary` 等在解析后使用单态化后的具体模块。
+- **模板体特化**：类型参数替换为具体类型后，具体类型为 Copy 的 `(move PLACE)` 会改写为 `(copy PLACE)`；模板中结构体字段 `get` 不再提前把变量标记为完全消费，使实例化后由现有验证器按剩余字段/部分移动规则处理 `drop`。模板中保留的 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 在实例中对具体类型按现有 `layout` 规则折叠为 `(const u64 N)`；不满足布局条件时报 `E_TYPE_INVALID`（`sizeof requires a sized type` / `offsetof requires a repr(C) struct type`）。
+- **命名与确定性**：实例符号按 §5.3 生成：`anl_mono_`/`anl_mono_t_` + 编码(模块 ID) + `__` + 编码(名称) + `__` + 类型实参个数，随后每个实参以 `_` 分隔再编码(规范化类型文本)；嵌套类型应用按未改写前的规范化应用文本编码（例如 `(Box u64)`），因此相同规范类型实参得到同一符号。展示名使用 `module.Name<Type1,Type2>`；最终生成的类型与函数实例按符号名字典序排列发射，重复编译产生相同顺序与相同诊断。
+- **递归与预算**：同模板递归请求只有沿实例化链每一步都使实参元组结构大小按字典序严格减小时才允许；否则在首次触发请求处报 `E_TYPE_INVALID`，消息为 `infinite generic instantiation: A -> B -> ...`。深度超过 32 报 `E_UNSUPPORTED`（`generic instantiation depth limit (32) exceeded`）；单模块唯一实例数超过 1024 报 `E_UNSUPPORTED`（`generic instance limit (1024) exceeded`）。
+- **实例诊断上下文**：检查器、验证器与实例生成阶段在实例内报错时，消息前缀为 `in instance <展示名> (from <父实例> -> ...): <原有诊断>`，span 指向模板源位置；同一实例只检查/验证一次。
+- **原生边界**：解释器直接执行具体 Core 实例；LLVM 后端实例代码生成留待 12(e)，因此阶段 12(c) 对含泛型模板/实例化语法的原生输入（`build`、`emit-llvm`、`native-run`、`ffi-emit-llvm`）在检查后明确报 `E_UNSUPPORTED`（`native code generation for generic instances is not supported in this version`），不产生潜在错误的原生输出；非泛型原生路径不变。验收脚本为 `tests/generics_check.py`（`make generics-check-test`）与 `tests/generics_run.py`（`make generics-run-test`）。
 
 ## 4. 语义与类型系统
 

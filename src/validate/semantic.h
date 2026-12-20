@@ -165,6 +165,7 @@ struct anl_fn_ctx {
   size_t current_block;
   bool is_unsafe_fn;
   bool is_exported_c;
+  const char *instance_context;
   anl_fn_ctx *next_checked;
 };
 

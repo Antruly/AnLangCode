@@ -1,0 +1,32 @@
+(anl 1
+  (module example.generics_check_type)
+  (type struct Box
+    (type-params (T))
+    (field value T))
+  (type enum Option
+    (type-params (T))
+    (variant none)
+    (variant some (field value T)))
+  (fn box_get
+    (type-params (T))
+    (params (b (Box T)))
+    (ret T)
+    (effects)
+    (return (get b value)))
+  (fn option_unwrap
+    (type-params (T))
+    (params (o (Option T)) (fallback T))
+    (ret T)
+    (effects)
+    (return
+      (match o
+        (some value) value
+        (none) fallback)))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (let b (make (Box u64) (field value (const u64 11))))
+    (let x (call (inst box_get u64) b))
+    (let o (make (Option u64) some (field value x)))
+    (return (call (inst option_unwrap u64) o (const u64 0)))))

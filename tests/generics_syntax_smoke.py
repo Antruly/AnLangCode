@@ -79,14 +79,14 @@ for needle in [b"(Pair T U)", b"(Pair U T)", b"(call (inst pair_swap u64 i32)"]:
     if needle not in lower_use.stdout:
         fail("positive use lower missing", needle,
              lower_use.stdout.decode("utf-8", "replace"))
-expect_error("use check later stage", positive_use, "E_UNSUPPORTED",
-             "generic type application requires monomorphization")
+expect_ok("use check", "check", positive_use,
+          stdout_contains=b"check ok: example.generics_positive_use")
 expect_ok("positive core check", "check", positive_core,
           stdout_contains=b"check ok: example.generics_positive_core")
 expect_ok("positive inst use parse", "parse", positive_inst_use,
           stdout_contains=b"parse ok: example.generics_positive_inst_use")
-expect_error("inst use check later stage", positive_inst_use, "E_UNSUPPORTED",
-             "generic function instantiation requires monomorphization")
+expect_ok("inst use check", "check", positive_inst_use,
+          stdout_contains=b"check ok: example.generics_positive_inst_use")
 
 negative_anl = [
     ("bad arity", "generics_bad_arity.anl", "E_TYPE_MISMATCH",

@@ -214,6 +214,12 @@ incremental-test: all
 generics-syntax-test: all
 	python3 tests/generics_syntax_smoke.py
 
+generics-check-test: all
+	python3 tests/generics_check.py
+
+generics-run-test: all
+	python3 tests/generics_run.py
+
 consistency-test: all
 	python3 tests/consistency.py
 

@@ -1,0 +1,18 @@
+(anl 1
+  (module example.generics_check_infinite)
+  (type struct Box
+    (type-params (T))
+    (field value T))
+  (fn loop_forever
+    (type-params (T))
+    (params (x T))
+    (ret unit)
+    (effects)
+    (call (inst loop_forever (Box T)) (make (Box T) (field value x)))
+    (return))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (call (inst loop_forever u64) (const u64 1))
+    (return (const u32 0))))

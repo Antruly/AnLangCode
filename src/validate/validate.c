@@ -39,6 +39,7 @@ typedef enum anl_region_status {
 typedef struct anl_validator {
   anl_type_checker *checker;
   anl_diag_list *diags;
+  const char *instance_context;
   bool failed;
   bool oom;
 } anl_validator;
@@ -141,11 +142,30 @@ static bool val_fail(anl_validator *val, const anl_sexpr *at,
                      anl_diag_code code, const char *rule,
                      const char *message) {
   if (!val->failed && val->diags != NULL) {
+    const char *msg = message;
+    if (val->instance_context != NULL && message != NULL &&
+        strncmp(message, "in instance ", 12u) != 0) {
+      size_t plen = strlen(val->instance_context);
+      size_t mlen = strlen(message);
+      char *copy = (char *)anl_arena_alloc(val->checker->arena,
+                                           plen + 2u + mlen + 1u, 1);
+      if (copy == NULL) {
+        val->oom = true;
+        val->failed = true;
+        return false;
+      }
+      memcpy(copy, val->instance_context, plen);
+      copy[plen] = ':';
+      copy[plen + 1u] = ' ';
+      memcpy(copy + plen + 2u, message, mlen);
+      copy[plen + 2u + mlen] = '\0';
+      msg = copy;
+    }
     anl_diag diag = {.code = code,
                     .rule = rule,
                     .node = (size_t)-1,
                     .span = at->span,
-                    .message = message};
+                    .message = msg};
     if (!anl_diag_list_push(val->diags, diag)) {
       val->oom = true;
     }
@@ -4620,6 +4640,7 @@ anl_status anl_core_validate(const anl_checked_program *program,
 
   for (anl_fn_ctx *fc = val.checker->checked_functions; fc != NULL;
        fc = fc->next_checked) {
+    val.instance_context = fc->instance_context;
     if (!validate_ownership(&val, fc) || !validate_effects(&val, fc)) {
       return val.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }

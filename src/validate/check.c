@@ -1,5 +1,6 @@
 #include "anlangc/check.h"
 #include "anlangc/checked.h"
+#include "anlangc/buf.h"
 #include "anlangc/layout.h"
 
 #include "semantic.h"
@@ -10,6 +11,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct anl_gen_instance {
+  bool is_type;
+  bool generated;
+  const anl_sexpr *name;
+  const anl_sexpr *decl;
+  const anl_sexpr *tpl_decl;
+  const anl_sexpr *tpl_name;
+  const anl_sexpr *tpl_params;
+  const anl_sexpr **args;
+  size_t arg_count;
+  size_t *arg_sizes;
+  char *display;
+  char *short_display;
+  size_t depth;
+  struct anl_gen_instance *parent;
+} anl_gen_instance;
 
 static bool is_list(const anl_sexpr *expr) {
   return expr != NULL && expr->kind == ANL_SEXPR_LIST;
@@ -65,6 +82,23 @@ static bool is_ident_n(const char *text, size_t length) {
 
 static bool is_ident_atom(const anl_sexpr *expr) {
   return is_atom(expr) && is_ident_n(expr->as.atom.data, expr->as.atom.len);
+}
+
+/* Compiler-generated monomorphization symbols live in the reserved
+ * anl_mono_ namespace and may contain escaped uppercase hex digits. */
+static bool is_generated_symbol_atom(const anl_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len < 9u ||
+      memcmp(expr->as.atom.data, "anl_mono_", 9u) != 0) {
+    return false;
+  }
+  for (size_t i = 9u; i < expr->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)expr->as.atom.data[i];
+    if (!is_lower(c) && !is_digit(c) && c != '_' &&
+        !(c >= 'A' && c <= 'Z')) {
+      return false;
+    }
+  }
+  return true;
 }
 
 static bool is_qname_atom(const anl_sexpr *expr) {
@@ -1878,9 +1912,13 @@ static bool build_named_types(anl_type_checker *chk) {
   return true;
 }
 
-static bool check_named_type_fields(anl_type_checker *chk) {
-  for (anl_named_type *named = chk->named_types; named != NULL;
-       named = named->next) {
+static void gen_annotate_instance_diag(anl_type_checker *chk,
+                                       const anl_gen_instance *inst);
+static const char *gen_instance_context(anl_type_checker *chk,
+                                        const anl_gen_instance *inst);
+
+static bool check_named_type_fields_one(anl_type_checker *chk,
+                                        anl_named_type *named) {
     if (named->kind == ANL_NAMED_STRUCT) {
       anl_repr_kind repr = ANL_REPR_NONE;
       if (!anl_layout_decl_repr(named->decl, &repr)) {
@@ -1942,6 +1980,24 @@ static bool check_named_type_fields(anl_type_checker *chk) {
           }
         }
       }
+    }
+  return true;
+}
+
+static bool check_named_type_fields(anl_type_checker *chk,
+                                    anl_gen_instance **insts,
+                                    size_t inst_count) {
+  for (anl_named_type *named = chk->named_types; named != NULL;
+       named = named->next) {
+    if (!check_named_type_fields_one(chk, named)) {
+      for (size_t i = 0; i < inst_count; ++i) {
+        if (insts[i] != NULL && insts[i]->is_type &&
+            insts[i]->decl == named->decl) {
+          gen_annotate_instance_diag(chk, insts[i]);
+          break;
+        }
+      }
+      return false;
     }
   }
   return true;
@@ -2780,7 +2836,8 @@ static bool check_call(anl_fn_ctx *fc, const anl_sexpr *form,
     return chk_fail(fc->checker, target, ANL_DIAG_UNSUPPORTED, "TYPE",
                     "generic function instantiation requires monomorphization");
   }
-  if (len < 2 || !is_ident_atom(items[1])) {
+  if (len < 2 ||
+      (!is_ident_atom(items[1]) && !is_generated_symbol_atom(items[1]))) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "call must be (call NAME ARG...)");
   }
@@ -7941,7 +7998,8 @@ static bool check_aggregate_ctor(anl_fn_ctx *fc, const anl_sexpr *form,
     return true;
   }
 
-  if (len != 3 || !is_ident_atom(items[1])) {
+  if (len != 3 ||
+      (!is_ident_atom(items[1]) && !is_generated_symbol_atom(items[1]))) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "tag must be (tag ENUM-TYPE OPERAND)");
   }
@@ -8382,7 +8440,7 @@ static bool build_dominators(anl_fn_ctx *fc) {
 }
 
 static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
-                           bool is_import) {
+                           bool is_import, const anl_gen_instance *inst) {
   if (fn_type_params_form_chk(fn) != NULL) {
     return true;
   }
@@ -8392,6 +8450,7 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
   fc.fn = fn;
   fc.is_unsafe_fn = function_is_unsafe(fn);
   fc.is_exported_c = function_exported_c(fn);
+  fc.instance_context = gen_instance_context(chk, inst);
   fc.regions_form = find_fn_field(fn, "regions");
   fc.params_form = find_fn_field(fn, "params");
   fc.blocks_form = find_fn_field(fn, "blocks");
@@ -8510,15 +8569,2355 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
 }
 
 static bool check_section_functions(anl_type_checker *chk,
-                                    const anl_sexpr *section, bool is_import) {
+                                    const anl_sexpr *section, bool is_import,
+                                    anl_gen_instance **insts,
+                                    size_t inst_count) {
   if (section == NULL) {
     return true;
   }
   for (size_t i = 1; i < section->as.list.len; ++i) {
-    if (!check_function(chk, section->as.list.items[i], is_import)) {
+    const anl_sexpr *fn = section->as.list.items[i];
+    const anl_gen_instance *inst = NULL;
+    for (size_t j = 0; j < inst_count; ++j) {
+      if (insts[j] != NULL && !insts[j]->is_type &&
+          insts[j]->decl == fn) {
+        inst = insts[j];
+        break;
+      }
+    }
+    if (!check_function(chk, fn, is_import, inst)) {
+      if (inst != NULL) gen_annotate_instance_diag(chk, inst);
       return false;
     }
   }
+  return true;
+}
+
+/* Generic template extraction and on-demand monomorphization (phase 12(c)).
+ * Templates are collected from the parsed Core module, explicit requests are
+ * closed over deterministic concrete instances, and the resulting module is
+ * handed to the ordinary checker/validator/evaluator pipeline. */
+
+#define ANL_GEN_MAX_DEPTH 32u
+#define ANL_GEN_MAX_INSTANCES 1024u
+
+typedef struct anl_gen_type_tpl {
+  const anl_sexpr *decl;
+  const anl_sexpr *name;
+  const anl_sexpr *params_inner;
+} anl_gen_type_tpl;
+
+typedef struct anl_gen_fn_tpl {
+  const anl_sexpr *decl;
+  const anl_sexpr *name;
+  const anl_sexpr *params_inner;
+} anl_gen_fn_tpl;
+
+typedef struct anl_gen_subst {
+  const anl_sexpr *params;
+  const anl_sexpr **args;
+  size_t arg_count;
+} anl_gen_subst;
+
+typedef struct anl_gen_text {
+  char *data;
+  size_t len;
+} anl_gen_text;
+
+typedef struct anl_gen_local {
+  const anl_sexpr *name;
+  const anl_sexpr *type;
+} anl_gen_local;
+
+typedef struct anl_gen_ctx {
+  anl_type_checker *chk;
+  anl_arena *arena;
+  anl_diag_list *diags;
+  const anl_core_module *module;
+  bool any_generic;
+  bool failed;
+  bool oom;
+  const char *module_id;
+  size_t module_id_len;
+  anl_gen_type_tpl *type_tpls;
+  size_t type_tpl_count;
+  size_t type_tpl_cap;
+  anl_gen_fn_tpl *fn_tpls;
+  size_t fn_tpl_count;
+  size_t fn_tpl_cap;
+  anl_gen_instance **insts;
+  size_t inst_count;
+  size_t inst_cap;
+  anl_gen_instance **stack;
+  size_t stack_len;
+  size_t stack_cap;
+  anl_sexpr **orig_type_decls;
+  size_t orig_type_count;
+  size_t orig_type_cap;
+  anl_sexpr **orig_fn_decls;
+  size_t orig_fn_count;
+  size_t orig_fn_cap;
+  anl_sexpr **orig_import_decls;
+  size_t orig_import_count;
+  size_t orig_import_cap;
+  anl_sexpr **layout_items;
+  size_t layout_count;
+  size_t layout_cap;
+  anl_sexpr *layout_list;
+  anl_gen_local *locals;
+  size_t local_count;
+  size_t local_cap;
+} anl_gen_ctx;
+
+static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
+                             const anl_gen_subst *subst, bool arg_context,
+                             anl_gen_instance *requester,
+                             const anl_sexpr **out);
+static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
+                           const anl_gen_subst *subst,
+                           anl_gen_instance *requester,
+                           const anl_sexpr **out);
+static bool gen_rewrite_instr(anl_gen_ctx *g, const anl_sexpr *form,
+                              const anl_gen_subst *subst,
+                              anl_gen_instance *requester,
+                              const anl_sexpr **out);
+static bool gen_request_type(anl_gen_ctx *g, const anl_gen_type_tpl *tpl,
+                             const anl_sexpr **args, size_t arg_count,
+                             anl_gen_instance *requester, anl_span at_span,
+                             const anl_sexpr **out);
+static bool gen_request_function(anl_gen_ctx *g, const anl_gen_fn_tpl *tpl,
+                                 const anl_sexpr **args, size_t arg_count,
+                                 anl_gen_instance *requester, anl_span at_span,
+                                 const anl_sexpr **out);
+static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
+                           const anl_gen_subst *subst,
+                           anl_gen_instance *requester,
+                           const anl_sexpr *new_name,
+                           const anl_sexpr **out);
+
+static void *gen_alloc(anl_gen_ctx *g, size_t bytes, size_t align) {
+  if (bytes == 0u) bytes = 1u;
+  void *p = anl_arena_alloc(g->arena, bytes, align);
+  if (p == NULL) {
+    g->oom = true;
+    g->failed = true;
+  }
+  return p;
+}
+
+static bool gen_reserve(anl_gen_ctx *g, void **items, size_t *cap,
+                        size_t need, size_t elem_size, size_t align) {
+  if (need <= *cap) return true;
+  size_t next = *cap != 0u ? *cap : 8u;
+  while (next < need) {
+    if (next > SIZE_MAX / 2u) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    next *= 2u;
+  }
+  size_t bytes = 0;
+  if (!anl_size_mul(next, elem_size, &bytes)) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  void *fresh = gen_alloc(g, bytes, align);
+  if (fresh == NULL) return false;
+  if (*items != NULL && *cap != 0u) {
+    size_t old_bytes = 0;
+    if (!anl_size_mul(*cap, elem_size, &old_bytes)) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    memcpy(fresh, *items, old_bytes);
+  }
+  *items = fresh;
+  *cap = next;
+  return true;
+}
+
+static bool gen_diag(anl_gen_ctx *g, anl_span span, anl_diag_code code,
+                     const char *rule, const char *message) {
+  const char *final_message = message;
+  if (g->stack_len > 0u && message != NULL &&
+      strncmp(message, "in instance ", 12u) != 0 &&
+      strncmp(message, "infinite generic instantiation:", 31u) != 0) {
+    const anl_gen_instance *inst = g->stack[g->stack_len - 1u];
+    if (inst->display != NULL) {
+      anl_buf buf;
+      anl_buf_init(&buf);
+      bool ok = anl_buf_append(&buf, "in instance ", 12u) &&
+                anl_buf_append(&buf, inst->display, strlen(inst->display));
+      if (ok && inst->parent != NULL) {
+        ok = anl_buf_append(&buf, " (from ", 7u);
+        const anl_gen_instance *chain[16];
+        size_t chain_count = 0;
+        for (const anl_gen_instance *p = inst->parent;
+             p != NULL && chain_count < 16u; p = p->parent) {
+          chain[chain_count++] = p;
+        }
+        for (size_t i = chain_count; ok && i > 0u; --i) {
+          const char *name = chain[i - 1u]->short_display;
+          if (name == NULL) name = chain[i - 1u]->display;
+          if (name != NULL) {
+            ok = anl_buf_append(&buf, name, strlen(name));
+          }
+          if (i > 1u) ok = ok && anl_buf_append(&buf, " -> ", 4u);
+        }
+        ok = ok && anl_buf_append_byte(&buf, ')');
+      }
+      if (ok) {
+        ok = anl_buf_append(&buf, ": ", 2u) &&
+             anl_buf_append(&buf, message, strlen(message));
+      }
+      if (!ok) {
+        g->oom = true;
+        g->failed = true;
+        anl_buf_free(&buf);
+        return false;
+      }
+      char *copy = (char *)gen_alloc(g, buf.len + 1u, 1);
+      if (copy != NULL) {
+        memcpy(copy, buf.data, buf.len);
+        copy[buf.len] = '\0';
+        final_message = copy;
+      }
+      anl_buf_free(&buf);
+      if (final_message == message) {
+        g->oom = true;
+        g->failed = true;
+        return false;
+      }
+    }
+  }
+  if (!g->failed && g->diags != NULL) {
+    anl_diag diag = {.code = code,
+                    .rule = rule,
+                    .node = (size_t)-1,
+                    .span = span,
+                    .message = final_message};
+    if (!anl_diag_list_push(g->diags, diag)) {
+      g->oom = true;
+    }
+  }
+  g->failed = true;
+  return false;
+}
+
+static bool gen_fail(anl_gen_ctx *g, const anl_sexpr *at,
+                     anl_diag_code code, const char *rule,
+                     const char *message) {
+  anl_span span = at != NULL ? at->span : (anl_span){0, 0};
+  return gen_diag(g, span, code, rule, message);
+}
+
+static bool gen_fail_fmt(anl_gen_ctx *g, const anl_sexpr *at,
+                         anl_diag_code code, const char *rule,
+                         const char *fmt, ...) {
+  char tmp[1024];
+  va_list args;
+  va_start(args, fmt);
+  int written = vsnprintf(tmp, sizeof(tmp), fmt, args);
+  va_end(args);
+  if (written < 0) written = 0;
+  if ((size_t)written >= sizeof(tmp)) written = (int)sizeof(tmp) - 1;
+  char *copy = (char *)gen_alloc(g, (size_t)written + 1u, 1);
+  if (copy == NULL) return false;
+  memcpy(copy, tmp, (size_t)written);
+  copy[written] = '\0';
+  return gen_fail(g, at, code, rule, copy);
+}
+
+static char *gen_buf_finish(anl_gen_ctx *g, anl_buf *buf, size_t *out_len) {
+  char *copy = (char *)gen_alloc(g, buf->len + 1u, 1);
+  if (copy == NULL) {
+    anl_buf_free(buf);
+    return NULL;
+  }
+  if (buf->len > 0u) memcpy(copy, buf->data, buf->len);
+  copy[buf->len] = '\0';
+  if (out_len != NULL) *out_len = buf->len;
+  anl_buf_free(buf);
+  return copy;
+}
+
+static anl_sexpr *gen_new_atom(anl_gen_ctx *g, const char *data, size_t len,
+                               anl_span span) {
+  char *copy = (char *)gen_alloc(g, len + 1u, 1);
+  anl_sexpr *node = (anl_sexpr *)gen_alloc(g, sizeof(anl_sexpr),
+                                           _Alignof(anl_sexpr));
+  if (copy == NULL || node == NULL) return NULL;
+  if (len > 0u) memcpy(copy, data, len);
+  copy[len] = '\0';
+  memset(node, 0, sizeof(*node));
+  node->kind = ANL_SEXPR_ATOM;
+  node->span = span;
+  node->as.atom.data = copy;
+  node->as.atom.len = len;
+  return node;
+}
+
+static anl_sexpr *gen_new_list(anl_gen_ctx *g, const anl_sexpr *const *items,
+                               size_t len, anl_span span) {
+  anl_sexpr *node = (anl_sexpr *)gen_alloc(g, sizeof(anl_sexpr),
+                                           _Alignof(anl_sexpr));
+  anl_sexpr **copy = (anl_sexpr **)gen_alloc(
+      g, (len > 0u ? len : 1u) * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (node == NULL || copy == NULL) return NULL;
+  memset(node, 0, sizeof(*node));
+  node->kind = ANL_SEXPR_LIST;
+  node->span = span;
+  node->as.list.items = copy;
+  node->as.list.len = len;
+  for (size_t i = 0; i < len; ++i) copy[i] = (anl_sexpr *)items[i];
+  return node;
+}
+
+static bool gen_compact_text(anl_gen_ctx *g, anl_buf *buf,
+                             const anl_sexpr *e) {
+  if (e == NULL) return true;
+  if (is_atom(e)) {
+    if (!anl_buf_append(buf, e->as.atom.data, e->as.atom.len)) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    return true;
+  }
+  if (is_string(e)) {
+    if (!anl_buf_append_byte(buf, '"') ||
+        !anl_buf_append(buf, e->as.string.data, e->as.string.len) ||
+        !anl_buf_append_byte(buf, '"')) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    return true;
+  }
+  if (!is_list(e)) return true;
+  if (!anl_buf_append_byte(buf, '(')) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0u && !anl_buf_append_byte(buf, ' ')) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    if (!gen_compact_text(g, buf, e->as.list.items[i])) return false;
+  }
+  if (!anl_buf_append_byte(buf, ')')) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  return true;
+}
+
+static bool gen_append_decimal(anl_gen_ctx *g, anl_buf *buf, size_t value) {
+  char tmp[32];
+  int n = snprintf(tmp, sizeof(tmp), "%zu", value);
+  if (n < 0 || (size_t)n >= sizeof(tmp)) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  if (!anl_buf_append(buf, tmp, (size_t)n)) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  return true;
+}
+
+static bool gen_encode_component(anl_gen_ctx *g, anl_buf *buf,
+                                 const char *data, size_t len) {
+  if (!gen_append_decimal(g, buf, len) || !anl_buf_append_byte(buf, '_')) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)data[i];
+    bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                 (c >= 'A' && c <= 'Z');
+    if (alnum) {
+      if (!anl_buf_append_byte(buf, c)) {
+        g->oom = true;
+        g->failed = true;
+        return false;
+      }
+    } else {
+      char hex[4];
+      int n = snprintf(hex, sizeof(hex), "_%02X", (unsigned)c);
+      if (n != 3 || !anl_buf_append(buf, hex, 3u)) {
+        g->oom = true;
+        g->failed = true;
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool gen_atom_is_name(const anl_sexpr *atom, const char *data,
+                             size_t len) {
+  return is_atom(atom) && atom->as.atom.len == len &&
+         memcmp(atom->as.atom.data, data, len) == 0;
+}
+
+static const anl_gen_type_tpl *gen_find_type_tpl(anl_gen_ctx *g,
+                                                 const anl_sexpr *name) {
+  for (size_t i = 0; i < g->type_tpl_count; ++i) {
+    if (atoms_equal(g->type_tpls[i].name, name)) return &g->type_tpls[i];
+  }
+  return NULL;
+}
+
+static const anl_gen_fn_tpl *gen_find_fn_tpl(anl_gen_ctx *g,
+                                             const anl_sexpr *name) {
+  for (size_t i = 0; i < g->fn_tpl_count; ++i) {
+    if (atoms_equal(g->fn_tpls[i].name, name)) return &g->fn_tpls[i];
+  }
+  return NULL;
+}
+
+static const anl_sexpr *gen_find_non_generic_type(anl_gen_ctx *g,
+                                                  const anl_sexpr *name) {
+  if (g->module->types == NULL || !is_atom(name)) return NULL;
+  const anl_sexpr *section = g->module->types;
+  for (size_t i = 1; i < section->as.list.len; ++i) {
+    const anl_sexpr *decl = section->as.list.items[i];
+    if (!is_form(decl, "type") || decl->as.list.len < 3u) continue;
+    if (decl_type_params_form_chk(decl) != NULL) continue;
+    if (atoms_equal(decl->as.list.items[2], name)) return decl;
+  }
+  return NULL;
+}
+
+static bool gen_type_is_concrete(anl_gen_ctx *g, const anl_sexpr *name) {
+  if (!is_atom(name)) return false;
+  if (gen_find_non_generic_type(g, name) != NULL) return true;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    if (g->insts[i]->is_type && atoms_equal(g->insts[i]->name, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static const anl_sexpr *gen_find_non_generic_fn(anl_gen_ctx *g,
+                                                const anl_sexpr *name) {
+  const anl_sexpr *sections[2] = {g->module->imports, g->module->functions};
+  for (size_t s = 0; s < 2u; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      if (fn_type_params_form_chk(fn) != NULL) continue;
+      if (atoms_equal(fn->as.list.items[1], name)) return fn;
+    }
+  }
+  return NULL;
+}
+
+static bool gen_collect_templates(anl_gen_ctx *g) {
+  if (g->module->types != NULL) {
+    const anl_sexpr *section = g->module->types;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *decl = section->as.list.items[i];
+      if (!is_form(decl, "type") || decl->as.list.len < 3u) continue;
+      const anl_sexpr *tp = decl_type_params_form_chk(decl);
+      if (tp == NULL) continue;
+      const anl_sexpr *inner = type_params_inner_chk(tp);
+      if (!is_list(inner) || inner->as.list.len == 0u) {
+        return gen_fail(g, tp, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "type-params must be (type-params (T ...))");
+      }
+      if (gen_find_type_tpl(g, decl->as.list.items[2]) != NULL) {
+        return gen_fail_fmt(g, decl->as.list.items[2],
+                            ANL_DIAG_DUPLICATE_NAME, "NAME",
+                            "duplicate type name %.*s",
+                            (int)decl->as.list.items[2]->as.atom.len,
+                            decl->as.list.items[2]->as.atom.data);
+      }
+      if (!gen_reserve(g, (void **)&g->type_tpls, &g->type_tpl_cap,
+                       g->type_tpl_count + 1u, sizeof(anl_gen_type_tpl),
+                       _Alignof(anl_gen_type_tpl))) {
+        return false;
+      }
+      anl_gen_type_tpl *slot = &g->type_tpls[g->type_tpl_count++];
+      slot->decl = decl;
+      slot->name = decl->as.list.items[2];
+      slot->params_inner = inner;
+      g->any_generic = true;
+    }
+  }
+  const anl_sexpr *sections[2] = {g->module->imports, g->module->functions};
+  for (size_t s = 0; s < 2u; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      const anl_sexpr *tp = fn_type_params_form_chk(fn);
+      if (tp == NULL) continue;
+      const anl_sexpr *inner = type_params_inner_chk(tp);
+      if (!is_list(inner) || inner->as.list.len == 0u) {
+        return gen_fail(g, tp, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "type-params must be (type-params (T ...))");
+      }
+      if (gen_find_fn_tpl(g, fn->as.list.items[1]) != NULL) {
+        return gen_fail_fmt(g, fn->as.list.items[1],
+                            ANL_DIAG_DUPLICATE_NAME, "NAME",
+                            "duplicate function name %.*s",
+                            (int)fn->as.list.items[1]->as.atom.len,
+                            fn->as.list.items[1]->as.atom.data);
+      }
+      if (!gen_reserve(g, (void **)&g->fn_tpls, &g->fn_tpl_cap,
+                       g->fn_tpl_count + 1u, sizeof(anl_gen_fn_tpl),
+                       _Alignof(anl_gen_fn_tpl))) {
+        return false;
+      }
+      anl_gen_fn_tpl *slot = &g->fn_tpls[g->fn_tpl_count++];
+      slot->decl = fn;
+      slot->name = fn->as.list.items[1];
+      slot->params_inner = inner;
+      g->any_generic = true;
+    }
+  }
+  return true;
+}
+
+static bool gen_local_add(anl_gen_ctx *g, const anl_sexpr *name,
+                          const anl_sexpr *type) {
+  if (!gen_reserve(g, (void **)&g->locals, &g->local_cap,
+                   g->local_count + 1u, sizeof(anl_gen_local),
+                   _Alignof(anl_gen_local))) {
+    return false;
+  }
+  g->locals[g->local_count].name = name;
+  g->locals[g->local_count].type = type;
+  g->local_count += 1u;
+  return true;
+}
+
+static const anl_sexpr *gen_find_field_type(anl_gen_ctx *g,
+                                            const anl_sexpr *type,
+                                            const anl_sexpr *field_name);
+static const anl_sexpr *gen_find_enum_field_type(anl_gen_ctx *g,
+                                                 const anl_sexpr *type,
+                                                 const anl_sexpr *variant_name,
+                                                 const anl_sexpr *field_name);
+
+static const anl_sexpr *gen_local_type_named(anl_gen_ctx *g,
+                                             const char *data, size_t len) {
+  for (size_t i = g->local_count; i > 0u; --i) {
+    const anl_sexpr *name = g->locals[i - 1u].name;
+    if (is_atom(name) && name->as.atom.len == len &&
+        memcmp(name->as.atom.data, data, len) == 0) {
+      return g->locals[i - 1u].type;
+    }
+  }
+  return NULL;
+}
+
+static const anl_sexpr *gen_place_type(anl_gen_ctx *g,
+                                       const anl_sexpr *place);
+
+static bool gen_concrete_type_is_copy(const anl_sexpr *t) {
+  if (is_atom(t)) {
+    if (atom_is(t, "unit") || atom_is(t, "bool") || atom_is(t, "string") ||
+        atom_is(t, "u8x16") || atom_is(t, "u8x32")) {
+      return true;
+    }
+    if (t->as.atom.len >= 2u &&
+        (t->as.atom.data[0] == 'i' || t->as.atom.data[0] == 'u' ||
+         t->as.atom.data[0] == 'f')) {
+      bool digits = true;
+      for (size_t i = 1u; i < t->as.atom.len; ++i) {
+        char c = t->as.atom.data[i];
+        if (c < '0' || c > '9') {
+          digits = false;
+          break;
+        }
+      }
+      if (digits) return true;
+    }
+    return false;
+  }
+  if (!is_list(t) || t->as.list.len == 0u || !is_atom(t->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = t->as.list.items[0];
+  return atom_is(head, "fn") || atom_is(head, "ref") ||
+         atom_is(head, "slice") || atom_is(head, "ptr") ||
+         atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
+         atom_is(head, "rawptr-mut");
+}
+
+static const anl_sexpr *gen_place_type(anl_gen_ctx *g,
+                                       const anl_sexpr *place) {
+  if (is_atom(place) && place->as.atom.len > 1u &&
+      place->as.atom.data[0] == '$') {
+    return gen_local_type_named(g, place->as.atom.data + 1u,
+                                place->as.atom.len - 1u);
+  }
+  if (is_form(place, "field") && place->as.list.len == 3u) {
+    const anl_sexpr *base = gen_place_type(g, place->as.list.items[1]);
+    if (base == NULL) return NULL;
+    return gen_find_field_type(g, base, place->as.list.items[2]);
+  }
+  if (is_form(place, "variant") && place->as.list.len == 4u) {
+    const anl_sexpr *base = gen_place_type(g, place->as.list.items[1]);
+    if (base == NULL) return NULL;
+    return gen_find_enum_field_type(g, base, place->as.list.items[2],
+                                    place->as.list.items[3]);
+  }
+  return NULL;
+}
+
+static const anl_sexpr *gen_find_field_type(anl_gen_ctx *g,
+                                            const anl_sexpr *type,
+                                            const anl_sexpr *field_name) {
+  if (!is_atom(type) || !is_atom(field_name)) return NULL;
+  const anl_sexpr *decl =
+      anl_layout_find_type_decl(g->layout_list, type);
+  if (decl == NULL || decl->as.list.len < 3u) return NULL;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (is_form(field, "field") && field->as.list.len == 3u &&
+        atoms_equal(field->as.list.items[1], field_name)) {
+      return field->as.list.items[2];
+    }
+  }
+  return NULL;
+}
+
+static const anl_sexpr *gen_find_enum_field_type(anl_gen_ctx *g,
+                                                 const anl_sexpr *type,
+                                                 const anl_sexpr *variant_name,
+                                                 const anl_sexpr *field_name) {
+  if (!is_atom(type) || !is_atom(variant_name) || !is_atom(field_name)) {
+    return NULL;
+  }
+  const anl_sexpr *decl =
+      anl_layout_find_type_decl(g->layout_list, type);
+  if (decl == NULL || decl->as.list.len < 3u) return NULL;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *variant = decl->as.list.items[i];
+    if (!is_form(variant, "variant") || variant->as.list.len < 2u ||
+        !atoms_equal(variant->as.list.items[1], variant_name)) {
+      continue;
+    }
+    for (size_t j = 2u; j < variant->as.list.len; ++j) {
+      const anl_sexpr *field = variant->as.list.items[j];
+      if (is_form(field, "field") && field->as.list.len == 3u &&
+          atoms_equal(field->as.list.items[1], field_name)) {
+        return field->as.list.items[2];
+      }
+    }
+  }
+  return NULL;
+}
+
+static bool gen_add_layout_type(anl_gen_ctx *g, const anl_sexpr *decl) {
+  if (!gen_reserve(g, (void **)&g->layout_items, &g->layout_cap,
+                   g->layout_count + 1u, sizeof(anl_sexpr *),
+                   _Alignof(anl_sexpr *))) {
+    return false;
+  }
+  g->layout_items[g->layout_count++] = (anl_sexpr *)decl;
+  g->layout_list->as.list.items = g->layout_items;
+  g->layout_list->as.list.len = g->layout_count;
+  return true;
+}
+
+static bool gen_append_type_decl(anl_gen_ctx *g, anl_sexpr ***list,
+                                 size_t *count, size_t *cap,
+                                 const anl_sexpr *decl) {
+  if (!gen_reserve(g, (void **)list, cap, *count + 1u, sizeof(anl_sexpr *),
+                   _Alignof(anl_sexpr *))) {
+    return false;
+  }
+  (*list)[(*count)++] = (anl_sexpr *)decl;
+  return true;
+}
+
+static bool gen_sat_add(size_t a, size_t b, size_t *out) {
+  if (a > SIZE_MAX - b) {
+    *out = SIZE_MAX;
+    return true;
+  }
+  *out = a + b;
+  return true;
+}
+
+static const anl_gen_instance *gen_find_type_instance_atom(
+    anl_gen_ctx *g, const anl_sexpr *name) {
+  if (!is_atom(name)) return NULL;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    if (g->insts[i]->is_type && atoms_equal(g->insts[i]->name, name)) {
+      return g->insts[i];
+    }
+  }
+  return NULL;
+}
+
+static bool gen_canonical_type_text(anl_gen_ctx *g, anl_buf *buf,
+                                    const anl_sexpr *e);
+
+static bool gen_type_size(anl_gen_ctx *g, const anl_sexpr *t, size_t depth,
+                          size_t *out) {
+  if (depth > 64u) {
+    *out = 1u;
+    return true;
+  }
+  if (is_atom(t)) {
+    const anl_gen_instance *inst = gen_find_type_instance_atom(g, t);
+    if (inst != NULL) {
+      size_t total = 1u;
+      for (size_t i = 0; i < inst->arg_count; ++i) {
+        size_t part = 0;
+        if (!gen_type_size(g, inst->args[i], depth + 1u, &part)) {
+          return false;
+        }
+        gen_sat_add(total, part, &total);
+      }
+      *out = total;
+      return true;
+    }
+    *out = 1u;
+    return true;
+  }
+  if (!is_list(t)) {
+    *out = 1u;
+    return true;
+  }
+  if (t->as.list.len == 0u || !is_atom(t->as.list.items[0])) {
+    *out = 1u;
+    return true;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
+  const size_t len = t->as.list.len;
+  const anl_sexpr *head = items[0];
+  size_t total = 1u;
+  if (atom_is(head, "own") || atom_is(head, "shared") ||
+      atom_is(head, "result") || atom_is(head, "ptr") ||
+      atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
+      atom_is(head, "rawptr-mut") || atom_is(head, "ptr-const")) {
+    if (len >= 2u) {
+      size_t part = 0;
+      if (!gen_type_size(g, items[1], depth + 1u, &part)) return false;
+      gen_sat_add(total, part, &total);
+    }
+  } else if (atom_is(head, "array")) {
+    if (len >= 2u) {
+      size_t part = 0;
+      if (!gen_type_size(g, items[1], depth + 1u, &part)) return false;
+      gen_sat_add(total, part, &total);
+    }
+  } else if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+             atom_is(head, "slice") || atom_is(head, "slice-mut")) {
+    if (len >= 3u) {
+      size_t part = 0;
+      if (!gen_type_size(g, items[2], depth + 1u, &part)) return false;
+      gen_sat_add(total, part, &total);
+    }
+  } else if (atom_is(head, "fn")) {
+    if (len >= 3u) {
+      const anl_sexpr *params = items[1];
+      if (is_form(params, "params")) {
+        for (size_t i = 1; i < params->as.list.len; ++i) {
+          size_t part = 0;
+          if (!gen_type_size(g, params->as.list.items[i], depth + 1u,
+                             &part)) {
+            return false;
+          }
+          gen_sat_add(total, part, &total);
+        }
+      }
+      const anl_sexpr *ret = items[2];
+      if (is_form(ret, "ret") && ret->as.list.len == 2u) {
+        size_t part = 0;
+        if (!gen_type_size(g, ret->as.list.items[1], depth + 1u, &part)) {
+          return false;
+        }
+        gen_sat_add(total, part, &total);
+      }
+    }
+  } else if (atom_is(head, "ffi")) {
+    /* FFI aggregate types are layout-level atoms for sizing purposes. */
+  } else {
+    for (size_t i = 1; i < len; ++i) {
+      size_t part = 0;
+      if (!gen_type_size(g, items[i], depth + 1u, &part)) return false;
+      gen_sat_add(total, part, &total);
+    }
+  }
+  *out = total;
+  return true;
+}
+
+static bool gen_canonical_type_text(anl_gen_ctx *g, anl_buf *buf,
+                                    const anl_sexpr *e) {
+  if (e == NULL) return true;
+  if (is_atom(e)) {
+    const anl_gen_instance *inst = gen_find_type_instance_atom(g, e);
+    if (inst != NULL) {
+      if (!anl_buf_append_byte(buf, '(') ||
+          !anl_buf_append(buf, inst->tpl_name->as.atom.data,
+                          inst->tpl_name->as.atom.len)) {
+        g->oom = true;
+        g->failed = true;
+        return false;
+      }
+      for (size_t i = 0; i < inst->arg_count; ++i) {
+        if (!anl_buf_append_byte(buf, ' ') ||
+            !gen_canonical_type_text(g, buf, inst->args[i])) {
+          g->oom = true;
+          g->failed = true;
+          return false;
+        }
+      }
+      if (!anl_buf_append_byte(buf, ')')) {
+        g->oom = true;
+        g->failed = true;
+        return false;
+      }
+      return true;
+    }
+    if (!anl_buf_append(buf, e->as.atom.data, e->as.atom.len)) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    return true;
+  }
+  if (is_string(e)) {
+    if (!anl_buf_append_byte(buf, '"') ||
+        !anl_buf_append(buf, e->as.string.data, e->as.string.len) ||
+        !anl_buf_append_byte(buf, '"')) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    return true;
+  }
+  if (!is_list(e)) return true;
+  if (!anl_buf_append_byte(buf, '(')) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0u && !anl_buf_append_byte(buf, ' ')) {
+      g->oom = true;
+      g->failed = true;
+      return false;
+    }
+    if (!gen_canonical_type_text(g, buf, e->as.list.items[i])) return false;
+  }
+  if (!anl_buf_append_byte(buf, ')')) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  return true;
+}
+
+static bool gen_make_texts(anl_gen_ctx *g, const anl_sexpr **args,
+                           size_t count, anl_gen_text **out) {
+  anl_gen_text *texts = (anl_gen_text *)gen_alloc(
+      g, (count > 0u ? count : 1u) * sizeof(anl_gen_text),
+      _Alignof(anl_gen_text));
+  if (texts == NULL) return false;
+  memset(texts, 0, (count > 0u ? count : 1u) * sizeof(anl_gen_text));
+  for (size_t i = 0; i < count; ++i) {
+    anl_buf buf;
+    anl_buf_init(&buf);
+    if (!gen_canonical_type_text(g, &buf, args[i])) {
+      anl_buf_free(&buf);
+      return false;
+    }
+    size_t len = 0;
+    char *data = gen_buf_finish(g, &buf, &len);
+    if (data == NULL) return false;
+    texts[i].data = data;
+    texts[i].len = len;
+  }
+  *out = texts;
+  return true;
+}
+
+static bool gen_make_symbol(anl_gen_ctx *g, bool is_type,
+                            const anl_sexpr *tpl_name,
+                            const anl_gen_text *texts, size_t count,
+                            const char *region_text, size_t region_len,
+                            char **out, size_t *out_len) {
+  anl_buf buf;
+  anl_buf_init(&buf);
+  const char *prefix = is_type ? "anl_mono_t_" : "anl_mono_";
+  bool ok = anl_buf_append(&buf, prefix, strlen(prefix)) &&
+            gen_encode_component(g, &buf, g->module_id, g->module_id_len) &&
+            anl_buf_append(&buf, "__", 2u) &&
+            gen_encode_component(g, &buf, tpl_name->as.atom.data,
+                                 tpl_name->as.atom.len) &&
+            anl_buf_append(&buf, "__", 2u) &&
+            gen_append_decimal(g, &buf, count);
+  for (size_t i = 0; ok && i < count; ++i) {
+    ok = anl_buf_append_byte(&buf, '_') &&
+         gen_encode_component(g, &buf, texts[i].data, texts[i].len);
+  }
+  if (ok && region_text != NULL && region_len > 0u) {
+    ok = anl_buf_append(&buf, "__r", 3u) &&
+         gen_encode_component(g, &buf, region_text, region_len);
+  }
+  if (!ok) {
+    g->oom = true;
+    g->failed = true;
+  }
+  char *data = ok ? gen_buf_finish(g, &buf, out_len) : NULL;
+  if (!ok) anl_buf_free(&buf);
+  if (data == NULL) return false;
+  *out = data;
+  return true;
+}
+
+static bool gen_make_display(anl_gen_ctx *g, bool include_module,
+                             const anl_sexpr *tpl_name,
+                             const anl_gen_text *texts, size_t count,
+                             char **out) {
+  anl_buf buf;
+  anl_buf_init(&buf);
+  bool ok = true;
+  if (include_module && g->module_id_len > 0u) {
+    ok = anl_buf_append(&buf, g->module_id, g->module_id_len) &&
+         anl_buf_append_byte(&buf, '.');
+  }
+  if (ok) {
+    ok = anl_buf_append(&buf, tpl_name->as.atom.data,
+                        tpl_name->as.atom.len) &&
+         anl_buf_append_byte(&buf, '<');
+  }
+  for (size_t i = 0; ok && i < count; ++i) {
+    if (i > 0u && !anl_buf_append_byte(&buf, ',')) {
+      ok = false;
+      break;
+    }
+    if (!anl_buf_append(&buf, texts[i].data, texts[i].len)) ok = false;
+  }
+  if (ok && !anl_buf_append_byte(&buf, '>')) ok = false;
+  if (!ok) {
+    g->oom = true;
+    g->failed = true;
+    anl_buf_free(&buf);
+    return false;
+  }
+  char *data = gen_buf_finish(g, &buf, NULL);
+  if (data == NULL) return false;
+  *out = data;
+  return true;
+}
+
+static anl_gen_instance *gen_find_instance(anl_gen_ctx *g, bool is_type,
+                                           const char *symbol,
+                                           size_t symbol_len) {
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    anl_gen_instance *inst = g->insts[i];
+    if (inst->is_type != is_type) continue;
+    if (inst->name->as.atom.len == symbol_len &&
+        memcmp(inst->name->as.atom.data, symbol, symbol_len) == 0) {
+      return inst;
+    }
+  }
+  return NULL;
+}
+
+static bool gen_symbol_conflicts_orig(anl_gen_ctx *g, const char *symbol,
+                                      size_t symbol_len) {
+  if (g->module->types != NULL) {
+    const anl_sexpr *section = g->module->types;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *decl = section->as.list.items[i];
+      if (!is_form(decl, "type") || decl->as.list.len < 3u) continue;
+      const anl_sexpr *name = decl->as.list.items[2];
+      if (is_atom(name) && gen_atom_is_name(name, symbol, symbol_len)) {
+        return true;
+      }
+    }
+  }
+  const anl_sexpr *sections[2] = {g->module->imports, g->module->functions};
+  for (size_t s = 0; s < 2u; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      const anl_sexpr *name = fn->as.list.items[1];
+      if (is_atom(name) && gen_atom_is_name(name, symbol, symbol_len)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool gen_tuple_strictly_less(const size_t *a, size_t ac,
+                                    const size_t *b, size_t bc) {
+  size_t n = ac < bc ? ac : bc;
+  for (size_t i = 0; i < n; ++i) {
+    if (a[i] != b[i]) return a[i] < b[i];
+  }
+  return ac < bc;
+}
+
+static bool gen_check_cycle(anl_gen_ctx *g, const anl_sexpr *tpl_decl,
+                            anl_gen_instance *parent, const size_t *new_sizes,
+                            size_t new_count, const char *new_short,
+                            anl_span at_span) {
+  if (parent == NULL || g->stack_len == 0u) return true;
+  size_t start = g->stack_len;
+  for (size_t i = g->stack_len; i > 0u; --i) {
+    if (g->stack[i - 1u]->tpl_decl == tpl_decl) {
+      start = i - 1u;
+      break;
+    }
+  }
+  if (start == g->stack_len) return true;
+  bool all_decrease = true;
+  for (size_t i = start; i < g->stack_len; ++i) {
+    const anl_gen_instance *p = g->stack[i];
+    const size_t *cs = NULL;
+    size_t cc = 0;
+    if (i + 1u < g->stack_len) {
+      const anl_gen_instance *child = g->stack[i + 1u];
+      cs = child->arg_sizes;
+      cc = child->arg_count;
+    } else {
+      cs = new_sizes;
+      cc = new_count;
+    }
+    if (!gen_tuple_strictly_less(cs, cc, p->arg_sizes, p->arg_count)) {
+      all_decrease = false;
+      break;
+    }
+  }
+  if (all_decrease) return true;
+  anl_buf buf;
+  anl_buf_init(&buf);
+  bool ok = anl_buf_append(&buf, "infinite generic instantiation: ",
+                           strlen("infinite generic instantiation: "));
+  for (size_t i = start; ok && i < g->stack_len; ++i) {
+    const char *name = g->stack[i]->short_display;
+    ok = anl_buf_append(&buf, name, strlen(name)) &&
+         anl_buf_append(&buf, " -> ", 4u);
+  }
+  if (ok) {
+    ok = anl_buf_append(&buf, new_short, strlen(new_short));
+  }
+  if (!ok) {
+    g->oom = true;
+    g->failed = true;
+    anl_buf_free(&buf);
+    return false;
+  }
+  char *message = gen_buf_finish(g, &buf, NULL);
+  if (message == NULL) return false;
+  return gen_diag(g, at_span, ANL_DIAG_TYPE_INVALID, "TYPE", message);
+}
+
+static bool gen_push_stack(anl_gen_ctx *g, anl_gen_instance *inst) {
+  if (!gen_reserve(g, (void **)&g->stack, &g->stack_cap, g->stack_len + 1u,
+                   sizeof(anl_gen_instance *), _Alignof(anl_gen_instance *))) {
+    return false;
+  }
+  g->stack[g->stack_len++] = inst;
+  return true;
+}
+
+static bool gen_register_instance(anl_gen_ctx *g, anl_gen_instance *inst) {
+  if (!gen_reserve(g, (void **)&g->insts, &g->inst_cap, g->inst_count + 1u,
+                   sizeof(anl_gen_instance *), _Alignof(anl_gen_instance *))) {
+    return false;
+  }
+  g->insts[g->inst_count++] = inst;
+  return true;
+}
+
+static bool gen_prepare_instance(anl_gen_ctx *g, bool is_type,
+                                 const anl_sexpr *tpl_decl,
+                                 const anl_sexpr *tpl_name,
+                                 const anl_sexpr *tpl_params,
+                                 const anl_sexpr **args, size_t arg_count,
+                                 const char *symbol, size_t symbol_len,
+                                 const char *display, const char *short_display,
+                                 anl_gen_instance *parent, size_t depth,
+                                 anl_span at_span, anl_gen_instance **out) {
+  if (gen_symbol_conflicts_orig(g, symbol, symbol_len)) {
+    char msg[256];
+    int n = snprintf(msg, sizeof(msg),
+                     "generated instance name %.*s conflicts with an existing "
+                     "declaration", (int)symbol_len, symbol);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof(msg)) n = (int)sizeof(msg) - 1;
+    char *copy = (char *)gen_alloc(g, (size_t)n + 1u, 1);
+    if (copy == NULL) return false;
+    memcpy(copy, msg, (size_t)n);
+    copy[n] = '\0';
+    gen_fail(g, NULL, ANL_DIAG_DUPLICATE_NAME, "NAME", copy);
+    return false;
+  }
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    if (g->insts[i]->name->as.atom.len == symbol_len &&
+        memcmp(g->insts[i]->name->as.atom.data, symbol, symbol_len) == 0) {
+      gen_fail_fmt(g, NULL, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                   "generated instance name %.*s conflicts with an existing "
+                   "declaration", (int)symbol_len, symbol);
+      return false;
+    }
+  }
+  if (depth > ANL_GEN_MAX_DEPTH) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instantiation depth limit (32) exceeded");
+  }
+  if (g->inst_count >= ANL_GEN_MAX_INSTANCES) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instance limit (1024) exceeded");
+  }
+  size_t *arg_sizes = (size_t *)gen_alloc(
+      g, (arg_count > 0u ? arg_count : 1u) * sizeof(size_t),
+      _Alignof(size_t));
+  if (arg_sizes == NULL) return false;
+  for (size_t i = 0; i < arg_count; ++i) {
+    if (!gen_type_size(g, args[i], 0, &arg_sizes[i])) return false;
+  }
+  /* The generated symbol is an atom; its span points at the request site. */
+  anl_gen_instance *inst = (anl_gen_instance *)gen_alloc(
+      g, sizeof(anl_gen_instance), _Alignof(anl_gen_instance));
+  if (inst == NULL) return false;
+  memset(inst, 0, sizeof(*inst));
+  inst->is_type = is_type;
+  inst->generated = false;
+  inst->name = gen_new_atom(g, symbol, symbol_len, at_span);
+  if (inst->name == NULL) return false;
+  inst->tpl_decl = tpl_decl;
+  inst->tpl_name = tpl_name;
+  inst->tpl_params = tpl_params;
+  inst->arg_count = arg_count;
+  if (arg_count > 0u) {
+    const anl_sexpr **arg_copy = (const anl_sexpr **)gen_alloc(
+        g, arg_count * sizeof(const anl_sexpr *), _Alignof(const anl_sexpr *));
+    if (arg_copy == NULL) return false;
+    for (size_t i = 0; i < arg_count; ++i) arg_copy[i] = args[i];
+    inst->args = arg_copy;
+  }
+  inst->arg_sizes = arg_sizes;
+  inst->display = (char *)display;
+  inst->short_display = (char *)short_display;
+  inst->depth = depth;
+  inst->parent = parent;
+  if (!gen_register_instance(g, inst)) return false;
+  *out = inst;
+  return true;
+}
+
+static bool gen_make_concrete_type(anl_gen_ctx *g, const anl_sexpr *decl,
+                                   const anl_sexpr *new_name,
+                                   bool is_template,
+                                   const anl_gen_subst *subst,
+                                   anl_gen_instance *requester,
+                                   const anl_sexpr **out) {
+  if (!is_form(decl, "type") || decl->as.list.len < 3u) {
+    *out = decl;
+    return true;
+  }
+  const anl_sexpr **src = (const anl_sexpr **)decl->as.list.items;
+  const size_t src_len = decl->as.list.len;
+  const anl_sexpr **items = (const anl_sexpr **)gen_alloc(
+      g, (src_len + 1u) * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (items == NULL) return false;
+  size_t count = 0;
+  items[count++] = src[0];
+  items[count++] = src[1];
+  items[count++] = new_name != NULL ? new_name : src[2];
+  size_t start = is_template ? 4u : 3u;
+  for (size_t i = start; i < src_len; ++i) {
+    const anl_sexpr *part = src[i];
+    if (is_form(part, "type-params")) continue;
+    if (is_form(part, "field") && part->as.list.len == 3u) {
+      const anl_sexpr *field_type = NULL;
+      if (!gen_rewrite_type(g, part->as.list.items[2], subst, false,
+                            requester, &field_type)) {
+        return false;
+      }
+      const anl_sexpr *field_items[3] = {part->as.list.items[0],
+                                         part->as.list.items[1], field_type};
+      anl_sexpr *field = gen_new_list(g, field_items, 3u, part->span);
+      if (field == NULL) return false;
+      items[count++] = field;
+    } else if (is_form(part, "variant")) {
+      const anl_sexpr **vsrc = (const anl_sexpr **)part->as.list.items;
+      size_t vlen = part->as.list.len;
+      const anl_sexpr **vitems = (const anl_sexpr **)gen_alloc(
+          g, (vlen > 0u ? vlen : 1u) * sizeof(anl_sexpr *),
+          _Alignof(anl_sexpr *));
+      if (vitems == NULL) return false;
+      size_t vcount = 0;
+      for (size_t j = 0; j < vlen; ++j) {
+        if (j >= 2u && is_form(vsrc[j], "field") &&
+            vsrc[j]->as.list.len == 3u) {
+          const anl_sexpr *field_type = NULL;
+          if (!gen_rewrite_type(g, vsrc[j]->as.list.items[2], subst, false,
+                                requester, &field_type)) {
+            return false;
+          }
+          const anl_sexpr *field_items[3] = {vsrc[j]->as.list.items[0],
+                                             vsrc[j]->as.list.items[1],
+                                             field_type};
+          anl_sexpr *field = gen_new_list(g, field_items, 3u, vsrc[j]->span);
+          if (field == NULL) return false;
+          vitems[vcount++] = field;
+        } else {
+          vitems[vcount++] = vsrc[j];
+        }
+      }
+      anl_sexpr *variant =
+          gen_new_list(g, vitems, vcount, part->span);
+      if (variant == NULL) return false;
+      items[count++] = variant;
+    } else {
+      items[count++] = part;
+    }
+  }
+  anl_sexpr *result = gen_new_list(g, items, count, decl->span);
+  if (result == NULL) return false;
+  *out = result;
+  return true;
+}
+
+static bool gen_request_type(anl_gen_ctx *g, const anl_gen_type_tpl *tpl,
+                             const anl_sexpr **args, size_t arg_count,
+                             anl_gen_instance *requester, anl_span at_span,
+                             const anl_sexpr **out) {
+  anl_gen_text *texts = NULL;
+  if (!gen_make_texts(g, args, arg_count, &texts)) return false;
+  char *symbol = NULL;
+  size_t symbol_len = 0;
+  if (!gen_make_symbol(g, true, tpl->name, texts, arg_count, NULL, 0u,
+                       &symbol, &symbol_len)) {
+    return false;
+  }
+  anl_gen_instance *existing = gen_find_instance(g, true, symbol, symbol_len);
+  if (existing != NULL) {
+    *out = existing->name;
+    return true;
+  }
+  char *display = NULL;
+  char *short_display = NULL;
+  if (!gen_make_display(g, true, tpl->name, texts, arg_count, &display) ||
+      !gen_make_display(g, false, tpl->name, texts, arg_count,
+                        &short_display)) {
+    return false;
+  }
+  size_t depth = requester != NULL ? requester->depth + 1u : 1u;
+  if (requester != NULL) {
+    size_t *sizes = (size_t *)gen_alloc(
+        g, (arg_count > 0u ? arg_count : 1u) * sizeof(size_t),
+        _Alignof(size_t));
+    if (sizes == NULL) return false;
+    for (size_t i = 0; i < arg_count; ++i) {
+      if (!gen_type_size(g, args[i], 0, &sizes[i])) return false;
+    }
+    if (!gen_check_cycle(g, tpl->decl, requester, sizes, arg_count,
+                         short_display, at_span)) {
+      return false;
+    }
+  }
+  if (depth > ANL_GEN_MAX_DEPTH) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instantiation depth limit (32) exceeded");
+  }
+  if (g->inst_count >= ANL_GEN_MAX_INSTANCES) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instance limit (1024) exceeded");
+  }
+  anl_gen_instance *inst = NULL;
+  if (!gen_prepare_instance(g, true, tpl->decl, tpl->name, tpl->params_inner,
+                            args, arg_count, symbol, symbol_len, display,
+                            short_display, requester, depth, at_span, &inst)) {
+    return false;
+  }
+  anl_gen_subst subst;
+  subst.params = tpl->params_inner;
+  subst.args = inst->args;
+  subst.arg_count = inst->arg_count;
+  if (!gen_push_stack(g, inst)) return false;
+  const anl_sexpr *decl = NULL;
+  bool ok = gen_make_concrete_type(g, tpl->decl, inst->name, true, &subst,
+                                   inst, &decl);
+  g->stack_len -= 1u;
+  if (!ok) return false;
+  inst->decl = decl;
+  inst->generated = true;
+  if (!gen_add_layout_type(g, decl)) return false;
+  *out = inst->name;
+  return true;
+}
+
+static bool gen_lookup_param(const anl_gen_subst *subst,
+                             const anl_sexpr *atom, size_t *out_idx) {
+  if (subst == NULL || subst->params == NULL || !is_atom(atom)) return false;
+  const anl_sexpr *params = subst->params;
+  if (!is_list(params)) return false;
+  for (size_t i = 0; i < params->as.list.len; ++i) {
+    if (atoms_equal(params->as.list.items[i], atom)) {
+      *out_idx = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
+                             const anl_gen_subst *subst, bool arg_context,
+                             anl_gen_instance *requester,
+                             const anl_sexpr **out) {
+  if (t == NULL) {
+    *out = NULL;
+    return true;
+  }
+  if (is_atom(t)) {
+    size_t idx = 0;
+    if (gen_lookup_param(subst, t, &idx)) {
+      if (idx >= subst->arg_count) {
+        return gen_fail_fmt(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "type argument contains unbound type parameter %.*s",
+                            (int)t->as.atom.len, t->as.atom.data);
+      }
+      *out = subst->args[idx];
+      return true;
+    }
+    if (is_primitive_type_name_chk(t)) {
+      *out = t;
+      return true;
+    }
+    const anl_gen_type_tpl *tpl = gen_find_type_tpl(g, t);
+    if (tpl != NULL) {
+      size_t arity = tpl->params_inner->as.list.len;
+      return gen_fail_fmt(g, t, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                          "type %.*s expects %zu type argument%s, got 0",
+                          (int)t->as.atom.len, t->as.atom.data, arity,
+                          arity == 1u ? "" : "s");
+    }
+    if (gen_type_is_concrete(g, t)) {
+      *out = t;
+      return true;
+    }
+    if (arg_context) {
+      return gen_fail_fmt(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type argument contains unbound type parameter %.*s",
+                          (int)t->as.atom.len, t->as.atom.data);
+    }
+    return gen_fail_fmt(g, t, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown type %.*s", (int)t->as.atom.len,
+                        t->as.atom.data);
+  }
+  if (!is_list(t) || t->as.list.len == 0u) {
+    return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid type expression");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
+  const size_t len = t->as.list.len;
+  const anl_sexpr *head = items[0];
+  if (!is_atom(head)) {
+    return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "type form must start with an atom");
+  }
+  if (atom_is(head, "own") || atom_is(head, "shared") ||
+      atom_is(head, "result") || atom_is(head, "ptr") ||
+      atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
+      atom_is(head, "rawptr-mut")) {
+    if (len != 2u) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "type form takes one argument");
+    }
+    const anl_sexpr *inner = NULL;
+    if (!gen_rewrite_type(g, items[1], subst, arg_context, requester,
+                          &inner)) {
+      return false;
+    }
+    const anl_sexpr *parts[2] = {head, inner};
+    *out = gen_new_list(g, parts, 2u, t->span);
+    return *out != NULL;
+  }
+  if (atom_is(head, "array")) {
+    if (len != 3u) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "array type takes an element type and length");
+    }
+    const anl_sexpr *elem = NULL;
+    if (!gen_rewrite_type(g, items[1], subst, arg_context, requester,
+                          &elem)) {
+      return false;
+    }
+    const anl_sexpr *parts[3] = {head, elem, items[2]};
+    *out = gen_new_list(g, parts, 3u, t->span);
+    return *out != NULL;
+  }
+  if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+      atom_is(head, "slice") || atom_is(head, "slice-mut")) {
+    if (len != 3u) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "reference type takes a region and a type");
+    }
+    const anl_sexpr *inner = NULL;
+    if (!gen_rewrite_type(g, items[2], subst, arg_context, requester,
+                          &inner)) {
+      return false;
+    }
+    const anl_sexpr *parts[3] = {head, items[1], inner};
+    *out = gen_new_list(g, parts, 3u, t->span);
+    return *out != NULL;
+  }
+  if (atom_is(head, "ptr-const") || atom_is(head, "ffi")) {
+    *out = t;
+    return true;
+  }
+  if (atom_is(head, "fn")) {
+    if (len != 4u) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function type must be (fn (params TYPE...) (ret TYPE) "
+                      "(effects ...))");
+    }
+    const anl_sexpr *params_form = items[1];
+    const anl_sexpr *ret_form = items[2];
+    if (!is_form(params_form, "params") || !is_form(ret_form, "ret") ||
+        ret_form->as.list.len != 2u) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed function type");
+    }
+    const anl_sexpr **pitems = (const anl_sexpr **)gen_alloc(
+        g, (params_form->as.list.len > 0u ? params_form->as.list.len : 1u) *
+               sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (pitems == NULL) return false;
+    pitems[0] = params_form->as.list.items[0];
+    for (size_t i = 1; i < params_form->as.list.len; ++i) {
+      const anl_sexpr *ptype = NULL;
+      if (!gen_rewrite_type(g, params_form->as.list.items[i], subst,
+                            arg_context, requester, &ptype)) {
+        return false;
+      }
+      pitems[i] = ptype;
+    }
+    anl_sexpr *new_params = gen_new_list(g, pitems,
+                                         params_form->as.list.len,
+                                         params_form->span);
+    if (new_params == NULL) return false;
+    const anl_sexpr *ret_type = NULL;
+    if (!gen_rewrite_type(g, ret_form->as.list.items[1], subst, arg_context,
+                          requester, &ret_type)) {
+      return false;
+    }
+    const anl_sexpr *ritems[2] = {ret_form->as.list.items[0], ret_type};
+    anl_sexpr *new_ret = gen_new_list(g, ritems, 2u, ret_form->span);
+    if (new_ret == NULL) return false;
+    const anl_sexpr *parts[4] = {head, new_params, new_ret, items[3]};
+    *out = gen_new_list(g, parts, 4u, t->span);
+    return *out != NULL;
+  }
+  /* Type application (Ctor T...). */
+  size_t param_idx = 0;
+  if (gen_lookup_param(subst, head, &param_idx)) {
+    (void)param_idx;
+    return gen_fail_fmt(g, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "type parameter %.*s cannot be applied to type "
+                        "arguments",
+                        (int)head->as.atom.len, head->as.atom.data);
+  }
+  const anl_gen_type_tpl *tpl = gen_find_type_tpl(g, head);
+  if (tpl == NULL) {
+    if (gen_find_non_generic_type(g, head) != NULL ||
+        gen_type_is_concrete(g, head)) {
+      return gen_fail_fmt(g, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type %.*s is not generic",
+                          (int)head->as.atom.len, head->as.atom.data);
+    }
+    if (arg_context) {
+      return gen_fail_fmt(g, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type argument contains unbound type parameter %.*s",
+                          (int)head->as.atom.len, head->as.atom.data);
+    }
+    return gen_fail_fmt(g, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown type %.*s", (int)head->as.atom.len,
+                        head->as.atom.data);
+  }
+  size_t arity = tpl->params_inner->as.list.len;
+  if (len - 1u != arity) {
+    return gen_fail_fmt(g, t, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "type %.*s expects %zu type argument%s, got %zu",
+                        (int)head->as.atom.len, head->as.atom.data, arity,
+                        arity == 1u ? "" : "s", len - 1u);
+  }
+  const anl_sexpr **app_args = (const anl_sexpr **)gen_alloc(
+      g, (arity > 0u ? arity : 1u) * sizeof(const anl_sexpr *),
+      _Alignof(const anl_sexpr *));
+  if (app_args == NULL) return false;
+  for (size_t i = 0; i < arity; ++i) {
+    if (!gen_rewrite_type(g, items[i + 1u], subst, true, requester,
+                          &app_args[i])) {
+      return false;
+    }
+  }
+  const anl_sexpr *inst_name = NULL;
+  if (!gen_request_type(g, tpl, app_args, arity, requester, t->span,
+                        &inst_name)) {
+    return false;
+  }
+  *out = inst_name;
+  return true;
+}
+
+static bool gen_rewrite_call_inst(anl_gen_ctx *g, const anl_sexpr *target,
+                                  const anl_gen_subst *subst,
+                                  anl_gen_instance *requester,
+                                  const anl_sexpr **out) {
+  const anl_sexpr **items = (const anl_sexpr **)target->as.list.items;
+  if (target->as.list.len < 2u || !is_atom(items[1])) {
+    return gen_fail(g, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "inst must be (inst NAME TYPE...)");
+  }
+  const anl_sexpr *name = items[1];
+  const anl_gen_fn_tpl *tpl = gen_find_fn_tpl(g, name);
+  if (tpl == NULL) {
+    if (gen_find_non_generic_fn(g, name) != NULL) {
+      return gen_fail_fmt(g, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "function %.*s is not generic",
+                          (int)name->as.atom.len, name->as.atom.data);
+    }
+    return gen_fail_fmt(g, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown function %.*s", (int)name->as.atom.len,
+                        name->as.atom.data);
+  }
+  size_t arity = tpl->params_inner->as.list.len;
+  size_t actual = target->as.list.len - 2u;
+  if (actual != arity) {
+    return gen_fail_fmt(g, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "function %.*s expects %zu type argument%s, got %zu",
+                        (int)name->as.atom.len, name->as.atom.data, arity,
+                        arity == 1u ? "" : "s", actual);
+  }
+  const anl_sexpr **args = (const anl_sexpr **)gen_alloc(
+      g, (arity > 0u ? arity : 1u) * sizeof(const anl_sexpr *),
+      _Alignof(const anl_sexpr *));
+  if (args == NULL) return false;
+  for (size_t i = 0; i < arity; ++i) {
+    if (!gen_rewrite_type(g, items[i + 2u], subst, true, requester,
+                          &args[i])) {
+      return false;
+    }
+  }
+  const anl_sexpr *symbol = NULL;
+  if (!gen_request_function(g, tpl, args, arity, requester, target->span,
+                            &symbol)) {
+    return false;
+  }
+  *out = symbol;
+  return true;
+}
+
+static bool gen_const_u64(anl_gen_ctx *g, anl_span span, size_t value,
+                          const anl_sexpr **out) {
+  char num[32];
+  int n = snprintf(num, sizeof(num), "%zu", value);
+  if (n < 0 || (size_t)n >= sizeof(num)) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  anl_sexpr *head = gen_new_atom(g, "const", 5u, span);
+  anl_sexpr *type = gen_new_atom(g, "u64", 3u, span);
+  anl_sexpr *lit = gen_new_atom(g, num, (size_t)n, span);
+  if (head == NULL || type == NULL || lit == NULL) return false;
+  const anl_sexpr *parts[3] = {head, type, lit};
+  *out = gen_new_list(g, parts, 3u, span);
+  return *out != NULL;
+}
+
+static bool gen_rewrite_instruction_slots(anl_gen_ctx *g,
+                                          const anl_sexpr *form,
+                                          const anl_gen_subst *subst,
+                                          anl_gen_instance *requester,
+                                          bool *changed,
+                                          const anl_sexpr **out) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len == 0u || !is_atom(items[0])) {
+    *out = form;
+    return true;
+  }
+  const anl_sexpr *head = items[0];
+  size_t slots[2] = {0u, 0u};
+  size_t slot_count = 0;
+  if (atom_is(head, "const") || atom_is(head, "select") ||
+      atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
+      atom_is(head, "make.array") || atom_is(head, "tag") ||
+      atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null")) {
+    if (len > 1u) slots[slot_count++] = 1u;
+  } else if (atom_is(head, "bit") || atom_is(head, "float") ||
+             atom_is(head, "cmp")) {
+    if (len > 2u) slots[slot_count++] = 2u;
+  } else if (atom_is(head, "arith") || atom_is(head, "shift")) {
+    if (len > 3u) slots[slot_count++] = 3u;
+  } else if (atom_is(head, "unary")) {
+    size_t idx = 3u;
+    if (len > 1u && is_atom(items[1]) &&
+        (atom_is(items[1], "bitnot") || atom_is(items[1], "fneg"))) {
+      idx = 2u;
+    }
+    if (idx < len) slots[slot_count++] = idx;
+  } else if (atom_is(head, "cast")) {
+    if (len > 2u) slots[slot_count++] = 2u;
+    if (len > 3u) slots[slot_count++] = 3u;
+  }
+  if (slot_count == 0u) {
+    *out = form;
+    return true;
+  }
+  const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+      g, len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (new_items == NULL) return false;
+  for (size_t i = 0; i < len; ++i) new_items[i] = items[i];
+  for (size_t s = 0; s < slot_count; ++s) {
+    const anl_sexpr *replacement = NULL;
+    if (!gen_rewrite_type(g, items[slots[s]], subst, false, requester,
+                          &replacement)) {
+      return false;
+    }
+    new_items[slots[s]] = replacement;
+    if (replacement != items[slots[s]]) *changed = true;
+  }
+  if (!*changed) {
+    *out = form;
+    return true;
+  }
+  *out = gen_new_list(g, new_items, len, form->span);
+  return *out != NULL;
+}
+
+static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
+                           const anl_gen_subst *subst,
+                           anl_gen_instance *requester,
+                           const anl_sexpr **out) {
+  if (!is_list(form) || form->as.list.len == 0u ||
+      !is_atom(form->as.list.items[0])) {
+    *out = form;
+    return true;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "let")) {
+    if (len == 3u && is_list(items[2])) {
+      const anl_sexpr *rhs = NULL;
+      if (!gen_rewrite_op(g, items[2], subst, requester, &rhs)) return false;
+      const anl_sexpr *parts[3] = {items[0], items[1], rhs};
+      *out = gen_new_list(g, parts, 3u, form->span);
+      return *out != NULL;
+    }
+    *out = form;
+    return true;
+  }
+  if (atom_is(head, "unsafe")) {
+    if (len == 2u && is_list(items[1])) {
+      const anl_sexpr *inner = NULL;
+      if (!gen_rewrite_op(g, items[1], subst, requester, &inner)) return false;
+      const anl_sexpr *parts[2] = {items[0], inner};
+      *out = gen_new_list(g, parts, 2u, form->span);
+      return *out != NULL;
+    }
+    *out = form;
+    return true;
+  }
+  if (atom_is(head, "call")) {
+    if (len < 2u) {
+      *out = form;
+      return true;
+    }
+    const anl_sexpr *target = items[1];
+    if (is_list(target)) {
+      if (!is_form(target, "inst")) {
+        return gen_fail(g, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "call target must be a function name or "
+                        "(inst NAME TYPE...)");
+      }
+      const anl_sexpr *symbol = NULL;
+      if (!gen_rewrite_call_inst(g, target, subst, requester, &symbol)) {
+        return false;
+      }
+      const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+          g, len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+      if (new_items == NULL) return false;
+      for (size_t i = 0; i < len; ++i) new_items[i] = items[i];
+      new_items[1] = symbol;
+      *out = gen_new_list(g, new_items, len, form->span);
+      return *out != NULL;
+    }
+    if (is_atom(target) && gen_find_fn_tpl(g, target) != NULL) {
+      return gen_fail_fmt(g, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "function %.*s has type parameters; use (call "
+                          "(inst %.*s T...) ...)",
+                          (int)target->as.atom.len, target->as.atom.data,
+                          (int)target->as.atom.len, target->as.atom.data);
+    }
+    *out = form;
+    return true;
+  }
+  if (atom_is(head, "fnref")) {
+    if (len == 2u && is_form(items[1], "inst")) {
+      return gen_fail(g, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "generic function cannot be used as a function value");
+    }
+    if (len == 2u && is_atom(items[1]) &&
+        gen_find_fn_tpl(g, items[1]) != NULL) {
+      return gen_fail_fmt(g, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "generic function %.*s cannot be used as a function "
+                          "value",
+                          (int)items[1]->as.atom.len,
+                          items[1]->as.atom.data);
+    }
+    *out = form;
+    return true;
+  }
+  if ((atom_is(head, "move") || atom_is(head, "copy")) && len == 2u) {
+    const anl_sexpr *ptype = gen_place_type(g, items[1]);
+    if (ptype != NULL) {
+      const bool is_copy = gen_concrete_type_is_copy(ptype);
+      if ((atom_is(head, "move") && is_copy) ||
+          (atom_is(head, "copy") && !is_copy)) {
+        anl_sexpr *new_head = gen_new_atom(
+            g, is_copy ? "copy" : "move", 4u, head->span);
+        if (new_head == NULL) return false;
+        const anl_sexpr *parts[2] = {new_head, items[1]};
+        *out = gen_new_list(g, parts, 2u, form->span);
+        return *out != NULL;
+      }
+    }
+    *out = form;
+    return true;
+  }
+  if (atom_is(head, "sizeof") || atom_is(head, "alignof")) {
+    if (len != 2u) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "sizeof/alignof takes one type");
+    }
+    const anl_sexpr *ty = NULL;
+    if (!gen_rewrite_type(g, items[1], subst, false, requester, &ty)) {
+      return false;
+    }
+    size_t size = 0;
+    size_t align = 0;
+    if (!anl_layout_size_align(g->layout_list, ty, &size, &align)) {
+      return gen_fail_fmt(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "%.*s requires a sized type",
+                          (int)head->as.atom.len, head->as.atom.data);
+    }
+    size_t value = atom_is(head, "sizeof") ? size : align;
+    return gen_const_u64(g, form->span, value, out);
+  }
+  if (atom_is(head, "offsetof")) {
+    if (len != 3u) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "offsetof takes a struct type and a field name");
+    }
+    const anl_sexpr *ty = NULL;
+    if (!gen_rewrite_type(g, items[1], subst, false, requester, &ty)) {
+      return false;
+    }
+    if (!is_atom(items[2])) {
+      return gen_fail(g, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "offsetof field must be a field name");
+    }
+    size_t offset = 0;
+    if (!anl_layout_field_offset(g->layout_list, ty, items[2], &offset,
+                                 NULL)) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "offsetof requires a repr(C) struct type");
+    }
+    return gen_const_u64(g, form->span, offset, out);
+  }
+  bool changed = false;
+  const anl_sexpr *rewritten = NULL;
+  if (!gen_rewrite_instruction_slots(g, form, subst, requester, &changed,
+                                     &rewritten)) {
+    return false;
+  }
+  *out = rewritten;
+  return true;
+}
+
+static bool gen_rewrite_instr(anl_gen_ctx *g, const anl_sexpr *form,
+                              const anl_gen_subst *subst,
+                              anl_gen_instance *requester,
+                              const anl_sexpr **out) {
+  if (is_form(form, "let") && form->as.list.len == 3u &&
+      is_list(form->as.list.items[2])) {
+    const anl_sexpr *rhs = NULL;
+    if (!gen_rewrite_op(g, form->as.list.items[2], subst, requester, &rhs)) {
+      return false;
+    }
+    if (rhs == form->as.list.items[2]) {
+      *out = form;
+      return true;
+    }
+    const anl_sexpr *parts[3] = {form->as.list.items[0],
+                                 form->as.list.items[1], rhs};
+    *out = gen_new_list(g, parts, 3u, form->span);
+    return *out != NULL;
+  }
+  return gen_rewrite_op(g, form, subst, requester, out);
+}
+
+static bool gen_rewrite_blocks(anl_gen_ctx *g, const anl_sexpr *blocks_form,
+                               const anl_gen_subst *subst,
+                               anl_gen_instance *requester,
+                               const anl_sexpr **out) {
+  if (!is_list(blocks_form) || blocks_form->as.list.len == 0u) {
+    *out = blocks_form;
+    return true;
+  }
+  const anl_sexpr **bitems = (const anl_sexpr **)gen_alloc(
+      g, blocks_form->as.list.len * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (bitems == NULL) return false;
+  bitems[0] = blocks_form->as.list.items[0];
+  for (size_t i = 1; i < blocks_form->as.list.len; ++i) {
+    const anl_sexpr *block = blocks_form->as.list.items[i];
+    if (!is_list(block) || block->as.list.len < 2u) {
+      bitems[i] = block;
+      continue;
+    }
+    const anl_sexpr **blk_items = (const anl_sexpr **)gen_alloc(
+        g, block->as.list.len * sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (blk_items == NULL) return false;
+    blk_items[0] = block->as.list.items[0];
+    blk_items[1] = block->as.list.items[1];
+    for (size_t j = 2; j < block->as.list.len; ++j) {
+      const anl_sexpr *instr = NULL;
+      if (!gen_rewrite_instr(g, block->as.list.items[j], subst, requester,
+                             &instr)) {
+        return false;
+      }
+      blk_items[j] = instr;
+    }
+    anl_sexpr *new_block = gen_new_list(g, blk_items, block->as.list.len,
+                                        block->span);
+    if (new_block == NULL) return false;
+    bitems[i] = new_block;
+  }
+  *out = gen_new_list(g, bitems, blocks_form->as.list.len, blocks_form->span);
+  return *out != NULL;
+}
+
+static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
+                           const anl_gen_subst *subst,
+                           anl_gen_instance *requester,
+                           const anl_sexpr *new_name,
+                           const anl_sexpr **out) {
+  if (!is_form(decl, "fn") || decl->as.list.len < 2u) {
+    *out = decl;
+    return true;
+  }
+  anl_gen_local *prev_locals = g->locals;
+  size_t prev_local_count = g->local_count;
+  size_t prev_local_cap = g->local_cap;
+  g->locals = NULL;
+  g->local_count = 0u;
+  g->local_cap = 0u;
+  size_t max_items = decl->as.list.len + 2u;
+  const anl_sexpr **items = (const anl_sexpr **)gen_alloc(
+      g, max_items * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (items == NULL) return false;
+  size_t count = 0;
+  for (size_t i = 0; i < decl->as.list.len; ++i) {
+    const anl_sexpr *part = decl->as.list.items[i];
+    if (i == 0u) {
+      items[count++] = part;
+      continue;
+    }
+    if (i == 1u) {
+      items[count++] = new_name != NULL ? new_name : part;
+      continue;
+    }
+    if (is_form(part, "type-params")) continue;
+    if (is_form(part, "params")) {
+      const anl_sexpr **pitems = (const anl_sexpr **)gen_alloc(
+          g, (part->as.list.len > 0u ? part->as.list.len : 1u) *
+                 sizeof(anl_sexpr *),
+          _Alignof(anl_sexpr *));
+      if (pitems == NULL) return false;
+      pitems[0] = part->as.list.items[0];
+      for (size_t j = 1; j < part->as.list.len; ++j) {
+        const anl_sexpr *param = part->as.list.items[j];
+        if (!is_list(param) || param->as.list.len != 2u) {
+          pitems[j] = param;
+          continue;
+        }
+        const anl_sexpr *ptype = NULL;
+        if (!gen_rewrite_type(g, param->as.list.items[1], subst, false,
+                              requester, &ptype)) {
+          return false;
+        }
+        const anl_sexpr *pair[2] = {param->as.list.items[0], ptype};
+        pitems[j] = gen_new_list(g, pair, 2u, param->span);
+        if (pitems[j] == NULL) return false;
+        if (!gen_local_add(g, param->as.list.items[0], ptype)) return false;
+      }
+      items[count++] = gen_new_list(g, pitems, part->as.list.len, part->span);
+      if (items[count - 1u] == NULL) return false;
+      continue;
+    }
+    if (is_form(part, "ret")) {
+      if (part->as.list.len != 2u) {
+        items[count++] = part;
+        continue;
+      }
+      const anl_sexpr *rtype = NULL;
+      if (!gen_rewrite_type(g, part->as.list.items[1], subst, false,
+                            requester, &rtype)) {
+        return false;
+      }
+      const anl_sexpr *ritems[2] = {part->as.list.items[0], rtype};
+      items[count++] = gen_new_list(g, ritems, 2u, part->span);
+      if (items[count - 1u] == NULL) return false;
+      continue;
+    }
+    if (is_form(part, "locals")) {
+      const anl_sexpr **litems = (const anl_sexpr **)gen_alloc(
+          g, (part->as.list.len > 0u ? part->as.list.len : 1u) *
+                 sizeof(anl_sexpr *),
+          _Alignof(anl_sexpr *));
+      if (litems == NULL) return false;
+      litems[0] = part->as.list.items[0];
+      for (size_t j = 1; j < part->as.list.len; ++j) {
+        const anl_sexpr *local = part->as.list.items[j];
+        if (!is_list(local) || local->as.list.len != 2u) {
+          litems[j] = local;
+          continue;
+        }
+        const anl_sexpr *ltype = NULL;
+        if (!gen_rewrite_type(g, local->as.list.items[1], subst, false,
+                              requester, &ltype)) {
+          return false;
+        }
+        const anl_sexpr *pair[2] = {local->as.list.items[0], ltype};
+        litems[j] = gen_new_list(g, pair, 2u, local->span);
+        if (litems[j] == NULL) return false;
+        if (!gen_local_add(g, local->as.list.items[0], ltype)) return false;
+      }
+      items[count++] = gen_new_list(g, litems, part->as.list.len, part->span);
+      if (items[count - 1u] == NULL) return false;
+      continue;
+    }
+    if (is_form(part, "blocks")) {
+      const anl_sexpr *new_blocks = NULL;
+      if (!gen_rewrite_blocks(g, part, subst, requester, &new_blocks)) {
+        return false;
+      }
+      items[count++] = new_blocks;
+      continue;
+    }
+    items[count++] = part;
+  }
+  const anl_sexpr *result = gen_new_list(g, items, count, decl->span);
+  g->locals = prev_locals;
+  g->local_count = prev_local_count;
+  g->local_cap = prev_local_cap;
+  if (result == NULL) return false;
+  *out = result;
+  return true;
+}
+
+static bool gen_request_function(anl_gen_ctx *g, const anl_gen_fn_tpl *tpl,
+                                 const anl_sexpr **args, size_t arg_count,
+                                 anl_gen_instance *requester, anl_span at_span,
+                                 const anl_sexpr **out) {
+  anl_gen_text *texts = NULL;
+  if (!gen_make_texts(g, args, arg_count, &texts)) return false;
+  char *region_text = NULL;
+  size_t region_len = 0;
+  const anl_sexpr *regions_form = find_fn_field(tpl->decl, "regions");
+  if (regions_form != NULL && regions_form->as.list.len > 1u) {
+    anl_buf rbuf;
+    anl_buf_init(&rbuf);
+    if (!gen_compact_text(g, &rbuf, regions_form)) {
+      anl_buf_free(&rbuf);
+      return false;
+    }
+    region_text = gen_buf_finish(g, &rbuf, &region_len);
+    if (region_text == NULL) return false;
+  }
+  char *symbol = NULL;
+  size_t symbol_len = 0;
+  if (!gen_make_symbol(g, false, tpl->name, texts, arg_count, region_text,
+                       region_len, &symbol, &symbol_len)) {
+    return false;
+  }
+  anl_gen_instance *existing =
+      gen_find_instance(g, false, symbol, symbol_len);
+  if (existing != NULL) {
+    *out = existing->name;
+    return true;
+  }
+  char *display = NULL;
+  char *short_display = NULL;
+  if (!gen_make_display(g, true, tpl->name, texts, arg_count, &display) ||
+      !gen_make_display(g, false, tpl->name, texts, arg_count,
+                        &short_display)) {
+    return false;
+  }
+  size_t depth = requester != NULL ? requester->depth + 1u : 1u;
+  if (requester != NULL) {
+    size_t *sizes = (size_t *)gen_alloc(
+        g, (arg_count > 0u ? arg_count : 1u) * sizeof(size_t),
+        _Alignof(size_t));
+    if (sizes == NULL) return false;
+    for (size_t i = 0; i < arg_count; ++i) {
+      if (!gen_type_size(g, args[i], 0, &sizes[i])) return false;
+    }
+    if (!gen_check_cycle(g, tpl->decl, requester, sizes, arg_count,
+                         short_display, at_span)) {
+      return false;
+    }
+  }
+  if (depth > ANL_GEN_MAX_DEPTH) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instantiation depth limit (32) exceeded");
+  }
+  if (g->inst_count >= ANL_GEN_MAX_INSTANCES) {
+    return gen_diag(g, at_span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instance limit (1024) exceeded");
+  }
+  anl_gen_instance *inst = NULL;
+  if (!gen_prepare_instance(g, false, tpl->decl, tpl->name, tpl->params_inner,
+                            args, arg_count, symbol, symbol_len, display,
+                            short_display, requester, depth, at_span, &inst)) {
+    return false;
+  }
+  anl_gen_subst subst;
+  subst.params = tpl->params_inner;
+  subst.args = inst->args;
+  subst.arg_count = inst->arg_count;
+  if (!gen_push_stack(g, inst)) return false;
+  const anl_sexpr *decl = NULL;
+  bool ok = gen_rewrite_fn(g, tpl->decl, &subst, inst, inst->name, &decl);
+  g->stack_len -= 1u;
+  if (!ok) return false;
+  inst->decl = decl;
+  inst->generated = true;
+  *out = inst->name;
+  return true;
+}
+
+static const char *gen_instance_context(anl_type_checker *chk,
+                                        const anl_gen_instance *inst) {
+  if (inst == NULL || !inst->generated || inst->display == NULL) return NULL;
+  const anl_gen_instance *chain[16];
+  size_t chain_count = 0;
+  for (const anl_gen_instance *p = inst->parent;
+       p != NULL && chain_count < 16u; p = p->parent) {
+    chain[chain_count++] = p;
+  }
+  anl_buf buf;
+  anl_buf_init(&buf);
+  bool ok = anl_buf_append(&buf, "in instance ", 12u) &&
+            anl_buf_append(&buf, inst->display, strlen(inst->display));
+  if (ok && chain_count > 0u) {
+    ok = anl_buf_append(&buf, " (from ", 7u);
+    for (size_t i = chain_count; ok && i > 0u; --i) {
+      const char *name = chain[i - 1u]->short_display;
+      if (name == NULL) name = chain[i - 1u]->display;
+      ok = anl_buf_append(&buf, name, strlen(name));
+      if (i > 1u) ok = ok && anl_buf_append(&buf, " -> ", 4u);
+    }
+    ok = ok && anl_buf_append_byte(&buf, ')');
+  }
+  if (!ok) {
+    anl_buf_free(&buf);
+    return NULL;
+  }
+  char *copy = (char *)anl_arena_alloc(chk->arena, buf.len + 1u, 1);
+  if (copy != NULL) {
+    memcpy(copy, buf.data, buf.len);
+    copy[buf.len] = '\0';
+  }
+  anl_buf_free(&buf);
+  return copy;
+}
+
+static void gen_annotate_instance_diag(anl_type_checker *chk,
+                                       const anl_gen_instance *inst) {
+  if (chk == NULL || chk->diags == NULL || chk->diags->len == 0u ||
+      inst == NULL || !inst->generated || inst->display == NULL) {
+    return;
+  }
+  anl_diag *diag = &chk->diags->items[chk->diags->len - 1u];
+  if (diag->message != NULL &&
+      strncmp(diag->message, "in instance ", 12u) == 0) {
+    return;
+  }
+  const char *context = gen_instance_context(chk, inst);
+  if (context == NULL) return;
+  anl_buf buf;
+  anl_buf_init(&buf);
+  bool ok = anl_buf_append(&buf, context, strlen(context)) &&
+            anl_buf_append(&buf, ": ", 2u) &&
+            anl_buf_append(&buf, diag->message ? diag->message : "",
+                           diag->message ? strlen(diag->message) : 0u);
+  if (!ok) {
+    anl_buf_free(&buf);
+    return;
+  }
+  char *copy = (char *)anl_arena_alloc(chk->arena, buf.len + 1u, 1);
+  if (copy != NULL) {
+    memcpy(copy, buf.data, buf.len);
+    copy[buf.len] = '\0';
+    diag->message = copy;
+  }
+  anl_buf_free(&buf);
+}
+
+static int gen_instance_name_cmp(const void *a, const void *b) {
+  const anl_gen_instance *ia = *(const anl_gen_instance *const *)a;
+  const anl_gen_instance *ib = *(const anl_gen_instance *const *)b;
+  size_t la = ia->name->as.atom.len;
+  size_t lb = ib->name->as.atom.len;
+  size_t n = la < lb ? la : lb;
+  int cmp = memcmp(ia->name->as.atom.data, ib->name->as.atom.data, n);
+  if (cmp != 0) return cmp;
+  if (la < lb) return -1;
+  if (la > lb) return 1;
+  return 0;
+}
+
+static bool gen_finish_module(anl_gen_ctx *g, anl_core_module *out) {
+  size_t gen_type_count = 0;
+  size_t gen_fn_count = 0;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    if (g->insts[i]->is_type) {
+      gen_type_count += 1u;
+    } else {
+      gen_fn_count += 1u;
+    }
+  }
+  anl_gen_instance **gen_types = NULL;
+  anl_gen_instance **gen_fns = NULL;
+  size_t gen_types_cap = 0u;
+  size_t gen_fns_cap = 0u;
+  if ((gen_type_count > 0u &&
+       !gen_reserve(g, (void **)&gen_types, &gen_types_cap, gen_type_count,
+                    sizeof(anl_gen_instance *),
+                    _Alignof(anl_gen_instance *))) ||
+      (gen_fn_count > 0u &&
+       !gen_reserve(g, (void **)&gen_fns, &gen_fns_cap, gen_fn_count,
+                    sizeof(anl_gen_instance *),
+                    _Alignof(anl_gen_instance *)))) {
+    return false;
+  }
+  size_t ti = 0;
+  size_t fi = 0;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    anl_gen_instance *inst = g->insts[i];
+    if (!inst->generated) continue;
+    if (inst->is_type) {
+      gen_types[ti++] = inst;
+    } else {
+      gen_fns[fi++] = inst;
+    }
+  }
+  gen_type_count = ti;
+  gen_fn_count = fi;
+  if (gen_type_count > 1u) {
+    qsort(gen_types, gen_type_count, sizeof(anl_gen_instance *),
+          gen_instance_name_cmp);
+  }
+  if (gen_fn_count > 1u) {
+    qsort(gen_fns, gen_fn_count, sizeof(anl_gen_instance *),
+          gen_instance_name_cmp);
+  }
+  size_t total_types = g->orig_type_count + gen_type_count;
+  anl_sexpr *out_types = NULL;
+  if (total_types > 0u || g->module->types != NULL) {
+    const anl_sexpr **items = (const anl_sexpr **)gen_alloc(
+        g, (total_types + 1u) * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+    if (items == NULL) return false;
+    items[0] = gen_new_atom(g, "types", 5u, g->module->span);
+    if (items[0] == NULL) return false;
+    size_t at = 1u;
+    for (size_t i = 0; i < g->orig_type_count; ++i) {
+      items[at++] = g->orig_type_decls[i];
+    }
+    for (size_t i = 0; i < gen_type_count; ++i) {
+      items[at++] = gen_types[i]->decl;
+    }
+    out_types = gen_new_list(g, items, at, g->module->span);
+    if (out_types == NULL) return false;
+  }
+  anl_sexpr *out_imports = NULL;
+  if (g->module->imports != NULL) {
+    const anl_sexpr **items = (const anl_sexpr **)gen_alloc(
+        g, (g->orig_import_count + 1u) * sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (items == NULL) return false;
+    items[0] = gen_new_atom(g, "imports", 7u, g->module->span);
+    if (items[0] == NULL) return false;
+    size_t at = 1u;
+    for (size_t i = 0; i < g->orig_import_count; ++i) {
+      items[at++] = g->orig_import_decls[i];
+    }
+    out_imports = gen_new_list(g, items, at, g->module->span);
+    if (out_imports == NULL) return false;
+  }
+  const anl_sexpr **fitems = (const anl_sexpr **)gen_alloc(
+      g, (g->orig_fn_count + gen_fn_count + 1u) * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (fitems == NULL) return false;
+  fitems[0] = gen_new_atom(g, "functions", 9u, g->module->span);
+  if (fitems[0] == NULL) return false;
+  size_t fat = 1u;
+  for (size_t i = 0; i < g->orig_fn_count; ++i) {
+    fitems[fat++] = g->orig_fn_decls[i];
+  }
+  for (size_t i = 0; i < gen_fn_count; ++i) {
+    fitems[fat++] = gen_fns[i]->decl;
+  }
+  anl_sexpr *out_functions = gen_new_list(g, fitems, fat, g->module->span);
+  if (out_functions == NULL) return false;
+  *out = *g->module;
+  out->types = out_types;
+  out->imports = out_imports;
+  out->functions = out_functions;
+  return true;
+}
+
+static bool gen_monomorphize_module(anl_type_checker *chk,
+                                    const anl_core_module *module,
+                                    const anl_core_module **out_module,
+                                    anl_gen_instance ***out_insts,
+                                    size_t *out_inst_count) {
+  anl_gen_ctx g;
+  memset(&g, 0, sizeof(g));
+  g.chk = chk;
+  g.arena = chk->arena;
+  g.diags = chk->diags;
+  g.module = module;
+  g.module_id = module->id != NULL ? module->id : "";
+  g.module_id_len = module->id != NULL ? module->id_len : 0u;
+  g.layout_list = (anl_sexpr *)gen_alloc(&g, sizeof(anl_sexpr),
+                                         _Alignof(anl_sexpr));
+  if (g.layout_list == NULL) {
+    chk->oom = true;
+    chk->failed = true;
+    return false;
+  }
+  memset(g.layout_list, 0, sizeof(*g.layout_list));
+  g.layout_list->kind = ANL_SEXPR_LIST;
+  g.layout_list->span = module->span;
+  if (!gen_collect_templates(&g)) {
+    if (g.oom) chk->oom = true;
+    chk->failed = true;
+    return false;
+  }
+  if (!g.any_generic) {
+    *out_module = module;
+    *out_insts = NULL;
+    *out_inst_count = 0u;
+    return true;
+  }
+  if (module->types != NULL) {
+    const anl_sexpr *section = module->types;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *decl = section->as.list.items[i];
+      if (!is_form(decl, "type") || decl->as.list.len < 3u) continue;
+      if (decl_type_params_form_chk(decl) != NULL) continue;
+      const anl_sexpr *rewritten = NULL;
+      if (!gen_make_concrete_type(&g, decl, NULL, false, NULL, NULL,
+                                  &rewritten)) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+      if (!gen_append_type_decl(&g, &g.orig_type_decls, &g.orig_type_count,
+                                &g.orig_type_cap, rewritten) ||
+          !gen_add_layout_type(&g, rewritten)) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+    }
+  }
+  if (module->imports != NULL) {
+    const anl_sexpr *section = module->imports;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      if (fn_type_params_form_chk(fn) != NULL) continue;
+      const anl_sexpr *rewritten = NULL;
+      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, &rewritten)) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+      if (!gen_reserve(&g, (void **)&g.orig_import_decls,
+                       &g.orig_import_cap, g.orig_import_count + 1u,
+                       sizeof(anl_sexpr *), _Alignof(anl_sexpr *))) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+      g.orig_import_decls[g.orig_import_count++] = (anl_sexpr *)rewritten;
+    }
+  }
+  if (module->functions != NULL) {
+    const anl_sexpr *section = module->functions;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      if (fn_type_params_form_chk(fn) != NULL) continue;
+      const anl_sexpr *rewritten = NULL;
+      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, &rewritten)) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+      if (!gen_reserve(&g, (void **)&g.orig_fn_decls, &g.orig_fn_cap,
+                       g.orig_fn_count + 1u, sizeof(anl_sexpr *),
+                       _Alignof(anl_sexpr *))) {
+        if (g.oom) chk->oom = true;
+        chk->failed = true;
+        return false;
+      }
+      g.orig_fn_decls[g.orig_fn_count++] = (anl_sexpr *)rewritten;
+    }
+  }
+  anl_core_module *concrete = (anl_core_module *)gen_alloc(
+      &g, sizeof(anl_core_module), _Alignof(anl_core_module));
+  if (concrete == NULL || !gen_finish_module(&g, concrete)) {
+    if (g.oom) chk->oom = true;
+    chk->failed = true;
+    return false;
+  }
+  *out_module = concrete;
+  *out_insts = g.insts;
+  *out_inst_count = g.inst_count;
   return true;
 }
 
@@ -8540,12 +10939,26 @@ static anl_status check_program_impl(anl_arena *arena,
   chk.diags = diags;
   chk.ffi = ffi;
 
-  if (!check_templates_structural(&chk) || !build_named_types(&chk) ||
-      !check_named_type_fields(&chk) || !build_functions(&chk)) {
+  if (!check_templates_structural(&chk)) {
     return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
-  if (!check_section_functions(&chk, module->imports, true) ||
-      !check_section_functions(&chk, module->functions, false)) {
+  const anl_core_module *effective = module;
+  anl_gen_instance **gen_insts = NULL;
+  size_t gen_inst_count = 0;
+  if (!gen_monomorphize_module(&chk, module, &effective, &gen_insts,
+                               &gen_inst_count)) {
+    return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  }
+  chk.module = effective;
+  if (!build_named_types(&chk) ||
+      !check_named_type_fields(&chk, gen_insts, gen_inst_count) ||
+      !build_functions(&chk)) {
+    return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  }
+  if (!check_section_functions(&chk, effective->imports, true, gen_insts,
+                               gen_inst_count) ||
+      !check_section_functions(&chk, effective->functions, false, gen_insts,
+                               gen_inst_count)) {
     return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
 

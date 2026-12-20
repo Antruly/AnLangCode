@@ -1,0 +1,34 @@
+(anl 1
+  (module example.generics_check_nested)
+  (type struct Box
+    (type-params (T))
+    (field value T))
+  (type struct Pair
+    (type-params (T U))
+    (field left T)
+    (field right U))
+  (fn pair_swap
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret (Pair U T))
+    (effects)
+    (return
+      (make (Pair U T)
+        (field left (get p right))
+        (field right (get p left)))))
+  (fn get_left
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret T)
+    (effects)
+    (return (get p left)))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (let p (make (Pair u64 (Box u64))
+              (field left (const u64 5))
+              (field right (make (Box u64) (field value (const u64 9))))))
+    (let swapped (call (inst pair_swap u64 (Box u64)) p))
+    (let left (call (inst get_left (Box u64) u64) swapped))
+    (return (const u64 0))))
