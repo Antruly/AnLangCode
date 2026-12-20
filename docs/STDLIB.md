@@ -424,7 +424,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 
 ## `std.mstr`
 
-纯 AnLang 可变字符串模块（池 + 世代槽表，阶段 11(b) 最小骨架；完整设计见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
+纯 AnLang 可变字符串模块（池 + 世代槽表，阶段 11(b) 骨架与 11(c) 的 `replace`/`trim`/`trim_end`/`append_range`；完整设计见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
 
 - `pool_new(max_live u64) -> i64`：创建池；`max_live == 0` 取默认 8，否则向上取 2 的幂并夹取到 `[8, 1048576]`；`max_live > 1048576` 或分配失败返回 0；
 - `pool_destroy(pool i64) -> bool`：校验池头后释放所有 live 数据缓冲及池缓冲；无效或伪造池返回 false 且不调用 `bytes.free`；销毁后的池句柄按约定不得再使用；
@@ -437,10 +437,14 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `append(pool i64, h u64, s string) -> bool`：追加 `s` 的全部字节；容量不足时按 checked 加法与 `max(need, current * 2)` 增长（上限 16 MiB / `16777216`）；无效/陈旧句柄、溢出、超上限或分配失败返回 false 且长度、容量与内容不变；
 - `append_byte(pool i64, h u64, b u32) -> bool`：追加 `b & 0xFF`，失败语义同上；
 - `append_slice(pool i64, h u64, s string, start u64, end u64) -> bool`：追加 `s[start, end)`；`start >= str.len(s)` 或 `start >= end` 时无操作返回 true，`end > str.len(s)` 截断到 `str.len(s)`；无效/陈旧句柄或容量失败返回 false；
+- `append_range(pool i64, h u64, start u64, end u64) -> bool`：按调用前的旧长度追加本句柄自身的字节 `[start, end)`（按字节下标，不验证 UTF-8 边界）；`start >= len` 或 `start >= end` 时无操作返回 true，`end > len` 截断到 `len`；先按 checked 加法检查 `need = len + (clamped_end - start)` 与 16 MiB 上限并一次性预留/增长容量，再从旧偏移复制到新区域，因此自追加/重叠别名与扩容导致的数据指针变化都是安全的；无效/陈旧句柄、溢出、超上限或分配失败返回 false 且长度/容量/内容不变；
+- `replace(pool i64, h u64, from string, to string) -> bool`：从左到右替换全部非重叠出现的 `from` 为 `to`（匹配后从 `pos + str.len(from)` 继续，按字节比较）；`from == ""` 时无操作返回 true；目标长度使用 checked 加法并检查 16777216 字节上限；实现先扫描计算目标长度，再把完整结果写入独立的新数据缓冲（容量 `max(new_len, 8)`），写完后原子替换槽中的 `data_handle`/`len` 并释放旧缓冲，因此旧缓冲在 `from`/`to` 读取期间保持有效，失败时原内容、长度与容量不变；`from`/`to` 不得是本句柄未失效的 `view`（调用者前置条件）；
+- `trim(pool i64, h u64) -> bool`：原地去除首尾满足字节值 `<= 0x20` 的字节（按字节、不具 UTF-8 感知，与 `str.trim_start`/`str.trim_end` 口径一致）；保留区间通过 `bytes.copy_within` 前移到偏移 0 并缩短逻辑长度，容量保留、句柄保持 live 且世代不变；无首尾空白或空串成功且不变；无效/陈旧句柄返回 false；
+- `trim_end(pool i64, h u64) -> bool`：仅去除尾部字节值 `<= 0x20` 的字节并缩短逻辑长度，容量保留、句柄保持 live；空串或无尾部空白成功且不变；无效/陈旧句柄返回 false；
 - `clear(pool i64, h u64) -> bool`、`reset(pool i64, h u64) -> bool`、`reuse(pool i64, h u64) -> bool`：同义操作，把逻辑长度置 0 并保留已分配容量，句柄保持 live 且世代不变；无效/陈旧句柄返回 false；
 - `free(pool i64, h u64) -> bool`：释放数据缓冲、槽标为 tombstone、世代递增（跳过 0）并压入自由链表；重复释放、陈旧或伪造句柄返回 false 且不触碰已释放内存；
 - 变更/释放后的旧句柄在 `len`/`capacity` 上返回 0，在 bool 操作上返回 false；池头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、槽数范围与 2 的幂、`live <= cap`、`free_head`/`next_unused` 范围、保留字段为 0 与 `bytes.len(pool) == 64 + cap*32`）。
-- 本阶段尚未实现以下计划接口（属于后续阶段）：`replace`、`trim`、`trim_end`、`append_range`、`slice`、`view`、`finish`、`dup`。
+- `slice`、`view`、`finish`、`dup` 仍属于 11(d) 计划，尚未实现，不属于本模块当前接口；`replace`/`trim`/`trim_end`/`append_range` 与既有函数一样只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。
 
 ## `std.hash`
 

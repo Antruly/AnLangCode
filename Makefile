@@ -187,6 +187,9 @@ mem-handles-test: all
 mstr-test: all
 	python3 tests/mstr_smoke.py
 
+mstr-fuzz-test: all
+	python3 tests/mstr_fuzz.py
+
 io-test: all
 	python3 tests/io_smoke.py
 
