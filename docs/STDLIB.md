@@ -278,6 +278,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `is_normalized(path) -> bool`：路径非空且等于 `normalize_or(path, "")` 时返回 true，空串或含 NUL 返回 false；
 - `glob_match(pattern, name) -> bool`：按字节做词法通配符匹配（`*` 匹配零个或多个不含 `/` 的字节，`?` 匹配恰好一个不等于 `/` 的字节，其余字节为字面量，不支持 `[...]` 字符类和 `\` 转义）；空 pattern 只匹配空 name，连续 `*` 等价于单个 `*`；含 NUL 的 pattern 或 name 返回 false。
 - `relative_or(from, to, fallback) -> string`：纯词法计算从 `from` 到 `to` 的相对路径（两侧先经 `normalize_or` 规范化，去掉公共前缀分量后用 `../` 回退并连接剩余分量；两侧相同返回 `"."`）；空输入、含 NUL、一绝对一相对、规范化后含开头 `..` 分量时返回 `fallback`。
+- `stem_or(path, fallback) -> string`：纯词法返回路径最后分量的去扩展名文件名（与 `extension` 同口径：整条路径最后一个 `.` 在最后 `/` 之后且不在末尾才视为扩展名；空路径、含 NUL 返回 `fallback`）；
+- `with_extension_or(path, ext, fallback) -> string`：纯词法替换路径最后分量的扩展名（`ext` 为空则去掉扩展名；非空 `ext` 须为 1..16 个 ASCII 字母或数字，否则返回 `fallback`；空路径、含 NUL、路径以 `/` 结尾返回 `fallback`）；
 
 ## `std.utf8`
 

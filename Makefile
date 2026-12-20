@@ -315,6 +315,9 @@ glob-test: all
 path-relative-test: all
 	python3 tests/path_relative_smoke.py
 
+path-extension-test: all
+	python3 tests/path_extension_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 
