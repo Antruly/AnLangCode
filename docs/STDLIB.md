@@ -255,6 +255,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `encode_codepoint(cp u32) -> string`：UTF-8 编码（非法/代理项输出 U+FFFD）；
 - `utf16le_encode(s string) -> string`：将 UTF-8 字符串按码点编码为 UTF-16LE 字节串（BMP 2 字节小端，U+10000..U+10FFFF 编码为代理对，非法 UTF-8 按 U+FFFD 处理）；
 - `utf16le_decode_or(s, fallback string) -> string`：严格 UTF-16LE 解码为 UTF-8（输入字节数须为偶数，拒绝孤立或不成对的代理项），非法输入返回 fallback。
+- `utf16be_encode(s string) -> string`：将 UTF-8 字符串按码点编码为 UTF-16BE 字节串（BMP 2 字节大端，U+10000..U+10FFFF 编码为代理对，非法 UTF-8 按 U+FFFD 处理，不加 BOM）；
+- `utf16be_decode_or(s, fallback string) -> string`：严格 UTF-16BE 解码为 UTF-8（输入字节数须为偶数，拒绝孤立或不成对的代理项，U+FEFF 作为普通字符保留），非法输入返回 fallback。
 
 ## `std.random`
 
