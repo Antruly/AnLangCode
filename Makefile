@@ -431,6 +431,9 @@ async-timer-test: all
 os-test: all
 	python3 tests/os_smoke.py
 
+os-net-test: all
+	python3 tests/os_net_smoke.py
+
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py
 

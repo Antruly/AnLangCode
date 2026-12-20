@@ -205,7 +205,7 @@
 - `mkdir(path) -> bool`、`rmdir(path) -> bool`
 - `read_file_or(path, fallback) -> string`、`copy_file(src, dst) -> bool`
 - `last_error() -> i64`：最近一次文件操作失败的 POSIX errno；
-- `std.errno` 常量函数：`ok/eperm/enoent/eio/ebadf/eacces/eexist/einval/enospc`（POSIX/Linux 数值）
+- `std.errno` 常量函数：完整 Linux/通用 POSIX errno 集合（`ok/eperm/enoent/.../ehwpoison/eftype`，数值与 `asm-generic/errno*.h` 一致，含 `eagain`/`ewouldblock`、`edeadlk`/`edeadlock`、`euclean`/`efscorrupted` 等别名），以及 `name(code i64) -> string`（返回符号名如 `"EAGAIN"`，未知值返回 `"UNKNOWN"`，均无副作用）
 
 `std.io`:
 - `stdin_read(n) -> string`
@@ -678,7 +678,7 @@ DOM 读 API：
 
 ## `std.os`
 
-平台无关的低层事件循环系统调用原语（Linux 实现基于 epoll/eventfd；非 Linux 平台安全返回 `-1`/`false`/0 并设置 `ENOSYS`）。所有原语均不分配（仅运行时每线程固定 64 项就绪缓冲），需要 `io` 效果，并安全处理无效 fd：
+平台无关的低层事件循环、文件与套接字系统调用原语（Linux 实现基于 epoll/eventfd/read/write/open/lseek/socket 系列；非 Linux 平台安全返回 `-1`/`false`/空串/0 并设置 `ENOSYS`）。除 `read`/`recv` 返回新字符串外均不分配（运行时另有每线程固定 64 项就绪缓冲），需要 `io` 效果，并安全处理无效 fd 与非法路径/IP（含内嵌 NUL 与超长路径检查）：
 
 - `epoll_create() -> i64`：`epoll_create1(EPOLL_CLOEXEC)`，成功返回 epoll fd，失败返回 `-1`；
 - `epoll_add(epfd i64, fd i64, events u32, token u64) -> bool`：注册 `fd` 并关联 `token`（`EPOLL_CTL_ADD`）；成功返回 `true`；
@@ -693,7 +693,32 @@ DOM 读 API：
 - `fd_close(fd i64) -> bool`：`close(fd)`；`fd < 0` 或关闭失败返回 `false`；
 - `fd_set_nonblock(fd i64) -> bool`：`fcntl` 读取 `F_GETFL` 后设置 `O_NONBLOCK`；失败返回 `false`；
 - `errno() -> i64`：返回当前线程 `errno` 值；
-- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）。
+- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）。
+
+文件与字符串 I/O：
+
+- `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；
+- `write(fd i64, data string) -> i64`：将 `data` 全部字节用 `write(2)` 写出并重试 `EINTR`；非阻塞部分写入/`EAGAIN` 返回已写字节数（可为 0）并保留 `errno`，硬错误在未写出任何字节时返回 `-1`；
+- `file_open_read(path string) -> i64`：`open(path, O_RDONLY | O_CLOEXEC)`，失败返回 `-1`；
+- `file_open_write(path string) -> i64`：`open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)`，失败返回 `-1`；
+- `file_open_append(path string) -> i64`：`open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644)`，失败返回 `-1`；
+- `seek(fd i64, offset i64, whence u32) -> i64`：`lseek`，失败返回 `-1`；
+- 路径参数按 ptr+len 复制到 NUL 结尾缓冲，拒绝内嵌 NUL 与超过 4096 字节的路径（设置 `EINVAL`/`ENAMETOOLONG`）。
+
+套接字：
+
+- `socket_stream(domain u32) -> i64`：`socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)`，失败返回 `-1`；
+- `socket_dgram(domain u32) -> i64`：`socket(domain, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)`，失败返回 `-1`；
+- `bind_v4(fd i64, ip string, port u32) -> bool`：`inet_pton` 解析点分十进制 IPv4 并 `bind` 到指定端口；解析失败/绑定失败返回 `false` 并保留 `errno`；
+- `listen(fd i64, backlog u32) -> bool`：`listen`，`backlog` 限制在 `0..4096`；
+- `accept(fd i64) -> i64`：`accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC)`，重试 `EINTR`；无待处理连接时返回 `-1`（`errno` 为 `EAGAIN`）；
+- `connect_v4(fd i64, ip string, port u32) -> i64`：对 `sockaddr_in` 调用 `connect`；立即成功返回 `0`，否则返回 `-1` 并保留 `errno`（非阻塞连接通常为 `EINPROGRESS`/`EINTR`，不重试 `EINPROGRESS`）；
+- `send(fd i64, data string) -> i64`：使用 `MSG_NOSIGNAL` 的全量发送循环，重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write` 相同；
+- `recv(fd i64, max_len u64) -> string`：单次 `recv(2)`，上限 `min(max_len, 16 MiB)`；EOF/`EAGAIN`/错误返回 `""` 并保留 `errno`；
+- `local_port(fd i64) -> i64`：`getsockname` 返回主机字节序 IPv4 端口，失败返回 `-1`；
+- `set_reuseaddr(fd i64) -> bool`：设置 `SO_REUSEADDR=1`；
+- `socket_error(fd i64) -> i64`：`getsockopt(SO_ERROR)`，返回待处理错误号（`0` 表示已连接），`getsockopt` 失败返回 `-1`；
+- `shutdown(fd i64, how u32) -> bool`：`shutdown`（`0`=读、`1`=写、`2`=双向），失败返回 `false`。
 
 事件掩码语义（始终为水平触发 level-triggered）：
 

@@ -5,14 +5,21 @@
 #include <stddef.h>
 #include <stdint.h>
 #ifdef __linux__
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 #include <unistd.h>
 #endif
 
 #define ANL_OS_MAX_READY 64
+#define ANL_OS_MAX_IO 16777216L
+#define ANL_OS_PATH_MAX 4096L
+#define ANL_OS_IP_MAX 63L
 
 typedef struct anl_os_ready_event {
   uint32_t events;
@@ -236,4 +243,438 @@ int anl_os_fd_set_nonblock(long fd) {
 
 long anl_os_errno(void) {
   return (long)errno;
+}
+
+#ifdef __linux__
+static int os_copy_cstr(const char *src, long len, char *dst, size_t cap,
+                        int too_long_errno) {
+  if (len < 0 || (size_t)len >= cap) {
+    errno = too_long_errno;
+    return 0;
+  }
+  if (src == NULL) {
+    if (len != 0) {
+      errno = EINVAL;
+      return 0;
+    }
+    dst[0] = '\0';
+    return 1;
+  }
+  for (long i = 0; i < len; ++i) {
+    if (src[i] == '\0') {
+      errno = EINVAL;
+      return 0;
+    }
+    dst[i] = src[i];
+  }
+  dst[len] = '\0';
+  return 1;
+}
+
+static int os_parse_v4(const char *ip, long len, uint32_t port,
+                       struct sockaddr_in *out) {
+  char buf[ANL_OS_IP_MAX + 1];
+  if (!os_copy_cstr(ip, len, buf, sizeof(buf), EINVAL)) return 0;
+  if (port > 65535u) {
+    errno = EINVAL;
+    return 0;
+  }
+  struct in_addr addr;
+  if (inet_pton(AF_INET, buf, &addr) != 1) {
+    errno = EINVAL;
+    return 0;
+  }
+  memset(out, 0, sizeof(*out));
+  out->sin_family = AF_INET;
+  out->sin_port = htons((uint16_t)port);
+  out->sin_addr = addr;
+  return 1;
+}
+#endif
+
+long anl_os_read(long fd, void *buf, long max_len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (buf == NULL || max_len <= 0) return 0;
+  if (max_len > ANL_OS_MAX_IO) max_len = ANL_OS_MAX_IO;
+  ssize_t n;
+  do {
+    n = read((int)fd, buf, (size_t)max_len);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return 0;
+  return (long)n;
+#else
+  (void)fd;
+  (void)buf;
+  (void)max_len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_write(long fd, const void *data, long len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  if (len < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+  if (data == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  const unsigned char *p = (const unsigned char *)data;
+  long total = 0;
+  while (total < len) {
+    ssize_t n;
+    do {
+      n = write((int)fd, p + total, (size_t)(len - total));
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK) return total;
+      return total > 0 ? total : -1;
+    }
+    if (n == 0) {
+      if (total > 0) return total;
+      errno = EIO;
+      return -1;
+    }
+    total += (long)n;
+  }
+  return total;
+#else
+  (void)fd;
+  (void)data;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_file_open_read(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_RDONLY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  return (long)fd;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_file_open_write(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  } while (fd < 0 && errno == EINTR);
+  return (long)fd;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_file_open_append(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+  } while (fd < 0 && errno == EINTR);
+  return (long)fd;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_seek(long fd, long offset, uint32_t whence) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  if (whence > (uint32_t)INT_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  off_t rc = lseek((int)fd, (off_t)offset, (int)whence);
+  return (long)rc;
+#else
+  (void)fd;
+  (void)offset;
+  (void)whence;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_socket_stream(uint32_t domain) {
+#ifdef __linux__
+  if (domain > (uint32_t)INT_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  int fd = socket((int)domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  return (long)fd;
+#else
+  (void)domain;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_socket_dgram(uint32_t domain) {
+#ifdef __linux__
+  if (domain > (uint32_t)INT_MAX) {
+    errno = EINVAL;
+    return -1;
+  }
+  int fd = socket((int)domain, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  return (long)fd;
+#else
+  (void)domain;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+int anl_os_bind_v4(long fd, const char *ip, long len, uint32_t port) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  struct sockaddr_in addr;
+  if (!os_parse_v4(ip, len, port, &addr)) return 0;
+  return bind((int)fd, (struct sockaddr *)&addr, (socklen_t)sizeof(addr)) == 0
+             ? 1
+             : 0;
+#else
+  (void)fd;
+  (void)ip;
+  (void)len;
+  (void)port;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_listen(long fd, uint32_t backlog) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (backlog > 4096u) backlog = 4096u;
+  return listen((int)fd, (int)backlog) == 0 ? 1 : 0;
+#else
+  (void)fd;
+  (void)backlog;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_accept(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  int cfd;
+  do {
+    cfd = accept4((int)fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+  } while (cfd < 0 && errno == EINTR);
+  return (long)cfd;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_connect_v4(long fd, const char *ip, long len, uint32_t port) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  struct sockaddr_in addr;
+  if (!os_parse_v4(ip, len, port, &addr)) return -1;
+  return connect((int)fd, (struct sockaddr *)&addr,
+                 (socklen_t)sizeof(addr)) == 0
+             ? 0
+             : -1;
+#else
+  (void)fd;
+  (void)ip;
+  (void)len;
+  (void)port;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_send(long fd, const void *data, long len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  if (len < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+  if (data == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  const unsigned char *p = (const unsigned char *)data;
+  long total = 0;
+  while (total < len) {
+    ssize_t n;
+    do {
+      n = send((int)fd, p + total, (size_t)(len - total), MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK) return total;
+      return total > 0 ? total : -1;
+    }
+    if (n == 0) {
+      if (total > 0) return total;
+      errno = EIO;
+      return -1;
+    }
+    total += (long)n;
+  }
+  return total;
+#else
+  (void)fd;
+  (void)data;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_recv(long fd, void *buf, long max_len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (buf == NULL || max_len <= 0) return 0;
+  if (max_len > ANL_OS_MAX_IO) max_len = ANL_OS_MAX_IO;
+  ssize_t n;
+  do {
+    n = recv((int)fd, buf, (size_t)max_len, 0);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return 0;
+  return (long)n;
+#else
+  (void)fd;
+  (void)buf;
+  (void)max_len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_local_port(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  struct sockaddr_in addr;
+  socklen_t len = (socklen_t)sizeof(addr);
+  memset(&addr, 0, sizeof(addr));
+  if (getsockname((int)fd, (struct sockaddr *)&addr, &len) != 0) return -1;
+  if (addr.sin_family != AF_INET) {
+    errno = EAFNOSUPPORT;
+    return -1;
+  }
+  return (long)ntohs(addr.sin_port);
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+int anl_os_set_reuseaddr(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  int one = 1;
+  return setsockopt((int)fd, SOL_SOCKET, SO_REUSEADDR, &one,
+                    (socklen_t)sizeof(one)) == 0
+             ? 1
+             : 0;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_socket_error(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  int err = 0;
+  socklen_t len = (socklen_t)sizeof(err);
+  if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
+  return (long)err;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+int anl_os_shutdown(long fd, uint32_t how) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (how > 2u) {
+    errno = EINVAL;
+    return 0;
+  }
+  return shutdown((int)fd, (int)how) == 0 ? 1 : 0;
+#else
+  (void)fd;
+  (void)how;
+  errno = ENOSYS;
+  return 0;
+#endif
 }

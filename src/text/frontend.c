@@ -4035,6 +4035,107 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, fv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.read") || atom_is(head, "os.recv")) {
+    if (len != 3) return fail(g->ctx, expr, "os read/recv takes fd and max_len");
+    const anl_sexpr *ft = NULL, *mt = NULL; size_t fv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(ft, "i64") || !atom_is(mt, "u64"))
+      return fail(g->ctx, expr, "os read/recv requires i64 fd and u64 max_len");
+    const char *op = atom_is(head, "os.read") ? "os.read" : "os.recv";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, fv, mv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.write") || atom_is(head, "os.send")) {
+    if (len != 3) return fail(g->ctx, expr, "os write/send takes fd and data");
+    const anl_sexpr *ft = NULL, *dt = NULL; size_t fv = 0, dv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !atom_is(ft, "i64") || !atom_is(dt, "string"))
+      return fail(g->ctx, expr, "os write/send requires i64 fd and string");
+    const char *op = atom_is(head, "os.write") ? "os.write" : "os.send";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, fv, dv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
+      atom_is(head, "os.file_open_append")) {
+    if (len != 2) return fail(g->ctx, expr, "os file open takes path");
+    const anl_sexpr *pt = NULL; size_t pv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string"))
+      return fail(g->ctx, expr, "os file open requires string");
+    const char *op = atom_is(head, "os.file_open_read") ? "os.file_open_read" :
+                     atom_is(head, "os.file_open_write") ? "os.file_open_write" :
+                                                           "os.file_open_append";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.seek")) {
+    if (len != 4) return fail(g->ctx, expr, "os.seek takes fd, offset, whence");
+    const anl_sexpr *ft = NULL, *ot = NULL, *wt = NULL; size_t fv = 0, ov = 0, wv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &wt, &wv) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "i64") || !atom_is(wt, "u32"))
+      return fail(g->ctx, expr, "os.seek requires i64 fd, i64 offset, u32 whence");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.seek %%%zu %%%zu %%%zu))", t, fv, ov, wv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.socket_stream") || atom_is(head, "os.socket_dgram")) {
+    if (len != 2) return fail(g->ctx, expr, "os socket op takes domain");
+    const anl_sexpr *dt = NULL; size_t dv = 0;
+    if (!lower_expr(g, items[1], &dt, &dv) || !atom_is(dt, "u32"))
+      return fail(g->ctx, expr, "os socket op requires u32 domain");
+    const char *op = atom_is(head, "os.socket_stream") ? "os.socket_stream" : "os.socket_dgram";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, dv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.bind_v4") || atom_is(head, "os.connect_v4")) {
+    if (len != 4) return fail(g->ctx, expr, "os bind/connect_v4 takes fd, ip, port");
+    const anl_sexpr *ft = NULL, *it = NULL, *pt = NULL; size_t fv = 0, iv = 0, pv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &pt, &pv) ||
+        !atom_is(ft, "i64") || !atom_is(it, "string") || !atom_is(pt, "u32"))
+      return fail(g->ctx, expr, "os bind/connect_v4 requires i64 fd, string ip, u32 port");
+    const bool bind_op = atom_is(head, "os.bind_v4");
+    const char *op = bind_op ? "os.bind_v4" : "os.connect_v4";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, fv, iv, pv)) return false;
+    *out_type = make_type_atom(bind_op ? "bool" : "i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) {
+    if (len != 3) return fail(g->ctx, expr, "os listen/shutdown takes fd and u32");
+    const anl_sexpr *ft = NULL, *vt = NULL; size_t fv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &vt, &vv) ||
+        !atom_is(ft, "i64") || !atom_is(vt, "u32"))
+      return fail(g->ctx, expr, "os listen/shutdown requires i64 fd and u32");
+    const char *op = atom_is(head, "os.listen") ? "os.listen" : "os.shutdown";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, fv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.accept") || atom_is(head, "os.local_port") ||
+      atom_is(head, "os.socket_error")) {
+    if (len != 2) return fail(g->ctx, expr, "os fd op takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail(g->ctx, expr, "os fd op requires i64");
+    const char *op = atom_is(head, "os.accept") ? "os.accept" :
+                     atom_is(head, "os.local_port") ? "os.local_port" : "os.socket_error";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, fv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.set_reuseaddr")) {
+    if (len != 2) return fail(g->ctx, expr, "os.set_reuseaddr takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail(g->ctx, expr, "os.set_reuseaddr requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.set_reuseaddr %%%zu))", t, fv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

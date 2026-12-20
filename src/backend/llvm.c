@@ -43,6 +43,7 @@ typedef struct bctx {
   bool need_backend;
   bool need_net;
   bool need_fs;
+  bool need_os;
   bool need_str_concat;
   bool failed;
   bool oom;
@@ -1384,7 +1385,25 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_eventfd_drain", "declare i64 @anl_os_eventfd_drain(i64)") &&
          ensure_plain_decl(b, "R:anl_os_fd_close", "declare i32 @anl_os_fd_close(i64)") &&
          ensure_plain_decl(b, "R:anl_os_fd_set_nonblock", "declare i32 @anl_os_fd_set_nonblock(i64)") &&
-         ensure_plain_decl(b, "R:anl_os_errno", "declare i64 @anl_os_errno()");
+         ensure_plain_decl(b, "R:anl_os_errno", "declare i64 @anl_os_errno()") &&
+         ensure_plain_decl(b, "R:anl_os_read", "declare i64 @anl_os_read(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_write", "declare i64 @anl_os_write(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_read", "declare i64 @anl_os_file_open_read(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_write", "declare i64 @anl_os_file_open_write(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_append", "declare i64 @anl_os_file_open_append(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_seek", "declare i64 @anl_os_seek(i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_socket_stream", "declare i64 @anl_os_socket_stream(i32)") &&
+         ensure_plain_decl(b, "R:anl_os_socket_dgram", "declare i64 @anl_os_socket_dgram(i32)") &&
+         ensure_plain_decl(b, "R:anl_os_bind_v4", "declare i32 @anl_os_bind_v4(i64, ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_listen", "declare i32 @anl_os_listen(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_accept", "declare i64 @anl_os_accept(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_connect_v4", "declare i64 @anl_os_connect_v4(i64, ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_send", "declare i64 @anl_os_send(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_recv", "declare i64 @anl_os_recv(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_set_reuseaddr", "declare i32 @anl_os_set_reuseaddr(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)");
 }
 static bool ensure_vec_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
@@ -4217,6 +4236,117 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i32 @%s(i64 %s)", r, fn, v1);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.read") || atom_eq(head, "os.recv")) {
+    if (len != 3) return bfail(b, op, "os read/recv takes fd and max_len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.read") ? "anl_os_read_string" : "anl_os_recv_string";
+    em(f, "  %s = call { ptr, i64 } @%s(i64 %s, i64 %s)", r, fn, v1, v2);
+    b->need_os = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "os.write") || atom_eq(head, "os.send")) {
+    if (len != 3) return bfail(b, op, "os write/send takes fd and data");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    const char *fn = atom_eq(head, "os.write") ? "anl_os_write" : "anl_os_send";
+    em(f, "  %s = call i64 @%s(i64 %s, ptr %s, i64 %s)", r, fn, v1, dp, dl);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.file_open_read") || atom_eq(head, "os.file_open_write") ||
+      atom_eq(head, "os.file_open_append")) {
+    if (len != 2) return bfail(b, op, "os file open takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    const char *fn = atom_eq(head, "os.file_open_read") ? "anl_os_file_open_read" :
+                     atom_eq(head, "os.file_open_write") ? "anl_os_file_open_write" :
+                                                            "anl_os_file_open_append";
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.seek")) {
+    if (len != 4) return bfail(b, op, "os.seek takes fd, offset, whence");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_seek(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.socket_stream") || atom_eq(head, "os.socket_dgram")) {
+    if (len != 2) return bfail(b, op, "os socket op takes domain");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.socket_stream") ? "anl_os_socket_stream" : "anl_os_socket_dgram";
+    em(f, "  %s = call i64 @%s(i32 %s)", r, fn, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.bind_v4") || atom_eq(head, "os.connect_v4")) {
+    if (len != 4) return bfail(b, op, "os bind/connect_v4 takes fd, ip, port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *ip=new_val(f),*ipl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ipl, v2);
+    if (atom_eq(head, "os.bind_v4")) {
+      char *c = new_val(f);
+      em(f, "  %s = call i32 @anl_os_bind_v4(i64 %s, ptr %s, i64 %s, i32 %s)", r, v1, ip, ipl, v3);
+      em(f, "  %s = icmp ne i32 %s, 0", c, r);
+      *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    em(f, "  %s = call i64 @anl_os_connect_v4(i64 %s, ptr %s, i64 %s, i32 %s)", r, v1, ip, ipl, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.listen") || atom_eq(head, "os.shutdown")) {
+    if (len != 3) return bfail(b, op, "os listen/shutdown takes fd and u32");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    const char *fn = atom_eq(head, "os.listen") ? "anl_os_listen" : "anl_os_shutdown";
+    em(f, "  %s = call i32 @%s(i64 %s, i32 %s)", r, fn, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.accept") || atom_eq(head, "os.local_port") ||
+      atom_eq(head, "os.socket_error") || atom_eq(head, "os.set_reuseaddr")) {
+    if (len != 2) return bfail(b, op, "os fd op takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    if (atom_eq(head, "os.set_reuseaddr")) {
+      char *r = new_val(f), *c = new_val(f);
+      em(f, "  %s = call i32 @anl_os_set_reuseaddr(i64 %s)", r, v1);
+      em(f, "  %s = icmp ne i32 %s, 0", c, r);
+      *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.accept") ? "anl_os_accept" :
+                     atom_eq(head, "os.local_port") ? "anl_os_local_port" :
+                                                      "anl_os_socket_error";
+    em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "args.count")) {
     if (len != 1) return bfail(b, op, "args.count takes no operands");
@@ -9909,6 +10039,55 @@ static const char k_anl_net_helpers[] =
 "\n"
 ;
 
+static const char k_anl_os_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_os_read_string(i64 %fd, i64 %maxlen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 16777216\n"
+"  %clamped = select i1 %toolarge, i64 16777216, i64 %maxlen\n"
+"  %iszero = icmp eq i64 %clamped, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %clamped)\n"
+"  %n = call i64 @anl_os_read(i64 %fd, ptr %buf, i64 %clamped)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n\n"
+"  %toomuch = icmp sgt i64 %n0, %clamped\n"
+"  %n1 = select i1 %toomuch, i64 %clamped, i64 %n0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n1, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_os_recv_string(i64 %fd, i64 %maxlen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 16777216\n"
+"  %clamped = select i1 %toolarge, i64 16777216, i64 %maxlen\n"
+"  %iszero = icmp eq i64 %clamped, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %clamped)\n"
+"  %n = call i64 @anl_os_recv(i64 %fd, ptr %buf, i64 %clamped)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n\n"
+"  %toomuch = icmp sgt i64 %n0, %clamped\n"
+"  %n1 = select i1 %toomuch, i64 %clamped, i64 %n0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n1, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
 static const char k_anl_fs_helpers[] =
 "define internal dso_local { ptr, i64 } @anl_file_list_dir_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
@@ -10462,6 +10641,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   if (b.need_fs) {
     if (!anl_buf_append(out, k_anl_fs_helpers, strlen(k_anl_fs_helpers)) ||
         !anl_buf_append(out, k_anl_fs_walk_helper, strlen(k_anl_fs_walk_helper))) return ANL_ERR_OOM;
+  }
+  if (b.need_os) {
+    if (!anl_buf_append(out, k_anl_os_helpers, strlen(k_anl_os_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_bit_ops) {
     if (!anl_buf_append(out, k_anl_bit_ops, strlen(k_anl_bit_ops))) return ANL_ERR_OOM;

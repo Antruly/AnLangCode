@@ -4302,6 +4302,94 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.read") || atom_is(head, "os.recv")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os read/recv takes fd and max_len");
+    anl_sem_type *f = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &m) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os read/recv requires i64 fd and u64 max_len");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.write") || atom_is(head, "os.send")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os write/send takes fd and data");
+    anl_sem_type *f = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &d) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        d->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os write/send requires i64 fd and string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
+      atom_is(head, "os.file_open_append")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os file open takes path");
+    anl_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os file open requires string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.seek")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.seek takes fd, offset, whence");
+    anl_sem_type *f = NULL, *o = NULL, *w = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) || !lookup_temp(fc, items[3], &w) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || !o->is_signed ||
+        w->kind != ANL_SEM_INT || w->bits != 32 || w->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.seek requires i64 fd, i64 offset, u32 whence");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.socket_stream") || atom_is(head, "os.socket_dgram")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os socket op takes domain");
+    anl_sem_type *d = NULL;
+    if (!lookup_temp(fc, items[1], &d) || d->kind != ANL_SEM_INT || d->bits != 32 || d->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os socket op requires u32 domain");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.bind_v4") || atom_is(head, "os.connect_v4")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os bind/connect_v4 takes fd, ip, port");
+    anl_sem_type *f = NULL, *i = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &i) || !lookup_temp(fc, items[3], &p) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        i->kind != ANL_SEM_STRING ||
+        p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os bind/connect_v4 requires i64 fd, string ip, u32 port");
+    *result_type = atom_is(head, "os.bind_v4")
+                       ? type_basic(fc->checker, ANL_SEM_BOOL, 0, false)
+                       : type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os listen/shutdown takes fd and u32");
+    anl_sem_type *f = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &v) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os listen/shutdown requires i64 fd and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.accept") || atom_is(head, "os.local_port") ||
+      atom_is(head, "os.socket_error")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os fd op takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os fd op requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.set_reuseaddr")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.set_reuseaddr takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.set_reuseaddr requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);

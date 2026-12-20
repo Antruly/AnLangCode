@@ -15,4 +15,23 @@ uint64_t anl_os_eventfd_drain(long fd);
 int anl_os_fd_close(long fd);
 int anl_os_fd_set_nonblock(long fd);
 long anl_os_errno(void);
+
+long anl_os_read(long fd, void *buf, long max_len);
+long anl_os_write(long fd, const void *data, long len);
+long anl_os_file_open_read(const char *path, long len);
+long anl_os_file_open_write(const char *path, long len);
+long anl_os_file_open_append(const char *path, long len);
+long anl_os_seek(long fd, long offset, uint32_t whence);
+long anl_os_socket_stream(uint32_t domain);
+long anl_os_socket_dgram(uint32_t domain);
+int anl_os_bind_v4(long fd, const char *ip, long len, uint32_t port);
+int anl_os_listen(long fd, uint32_t backlog);
+long anl_os_accept(long fd);
+long anl_os_connect_v4(long fd, const char *ip, long len, uint32_t port);
+long anl_os_send(long fd, const void *data, long len);
+long anl_os_recv(long fd, void *buf, long max_len);
+long anl_os_local_port(long fd);
+int anl_os_set_reuseaddr(long fd);
+long anl_os_socket_error(long fd);
+int anl_os_shutdown(long fd, uint32_t how);
 #endif

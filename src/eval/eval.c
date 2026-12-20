@@ -289,6 +289,26 @@ static anl_eval_value *val_i64(anl_eval_ctx *ev, int64_t x) {
   return val_int(ev, rt_type_basic(ev, ANL_SEM_INT, 64, true), (uint64_t)x);
 }
 
+static anl_eval_value *val_i64_keep_errno(anl_eval_ctx *ev, int64_t x) {
+  const int saved = errno;
+  anl_eval_value *v = val_i64(ev, x);
+  errno = saved;
+  return v;
+}
+static anl_eval_value *val_bool_keep_errno(anl_eval_ctx *ev, bool b) {
+  const int saved = errno;
+  anl_eval_value *v = val_bool(ev, b);
+  errno = saved;
+  return v;
+}
+static anl_eval_value *val_string_keep_errno(anl_eval_ctx *ev,
+                                             const char *data, size_t len) {
+  const int saved = errno;
+  anl_eval_value *v = val_string(ev, data, len);
+  errno = saved;
+  return v;
+}
+
 typedef struct eval_pin_ref {
   const char *data;
   size_t len;
@@ -5048,6 +5068,138 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     int ok = atom_is(head, "os.fd_close") ? anl_os_fd_close(fd)
                                           : anl_os_fd_set_nonblock(fd);
     return val_bool(ev, ok != 0);
+  }
+  if (atom_is(head, "os.read") || atom_is(head, "os.recv")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os read/recv"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os read/recv requires i64, u64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint64_t maxlen = b->as.integer;
+    if (maxlen > (uint64_t)16777216u) maxlen = (uint64_t)16777216u;
+    size_t l = (size_t)maxlen;
+    char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    long n = atom_is(head, "os.read")
+                 ? anl_os_read(fd, buf, (long)l)
+                 : anl_os_recv(fd, buf, (long)l);
+    if (n <= 0) return val_string_keep_errno(ev, "", 0);
+    return val_string_keep_errno(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "os.write") || atom_is(head, "os.send")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os write/send"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os write/send requires i64, string");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long n = atom_is(head, "os.write")
+                 ? anl_os_write(fd, b->as.string_value.data,
+                                (long)b->as.string_value.len)
+                 : anl_os_send(fd, b->as.string_value.data,
+                               (long)b->as.string_value.len);
+    return val_i64_keep_errno(ev, (int64_t)n);
+  }
+  if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
+      atom_is(head, "os.file_open_append")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os file open"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    if (p == NULL || p->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os file open requires string");
+      return NULL;
+    }
+    const char *path = p->as.string_value.data;
+    long plen = (long)p->as.string_value.len;
+    long fd = atom_is(head, "os.file_open_read")
+                  ? anl_os_file_open_read(path, plen)
+                  : atom_is(head, "os.file_open_write")
+                        ? anl_os_file_open_write(path, plen)
+                        : anl_os_file_open_append(path, plen);
+    return val_i64_keep_errno(ev, (int64_t)fd);
+  }
+  if (atom_is(head, "os.seek")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.seek"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || c == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT || c->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.seek requires i64, i64, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long off = (long)raw_signed(b->as.integer, 64);
+    uint32_t whence = (uint32_t)(c->as.integer & 0xffffffffu);
+    return val_i64_keep_errno(ev, (int64_t)anl_os_seek(fd, off, whence));
+  }
+  if (atom_is(head, "os.socket_stream") || atom_is(head, "os.socket_dgram")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os socket op"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os socket op requires u32 domain");
+      return NULL;
+    }
+    uint32_t domain = (uint32_t)(a->as.integer & 0xffffffffu);
+    long fd = atom_is(head, "os.socket_stream") ? anl_os_socket_stream(domain)
+                                                : anl_os_socket_dgram(domain);
+    return val_i64_keep_errno(ev, (int64_t)fd);
+  }
+  if (atom_is(head, "os.bind_v4") || atom_is(head, "os.connect_v4")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os bind/connect_v4"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || c == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_STRING || c->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os bind/connect_v4 requires i64, string, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t port = (uint32_t)(c->as.integer & 0xffffffffu);
+    if (atom_is(head, "os.bind_v4")) {
+      int ok = anl_os_bind_v4(fd, b->as.string_value.data,
+                              (long)b->as.string_value.len, port);
+      return val_bool_keep_errno(ev, ok != 0);
+    }
+    return val_i64_keep_errno(ev, (int64_t)anl_os_connect_v4(fd, b->as.string_value.data,
+                                                  (long)b->as.string_value.len,
+                                                  port));
+  }
+  if (atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os listen/shutdown"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os listen/shutdown requires i64, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t v = (uint32_t)(b->as.integer & 0xffffffffu);
+    int ok = atom_is(head, "os.listen") ? anl_os_listen(fd, v)
+                                        : anl_os_shutdown(fd, v);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.accept") || atom_is(head, "os.local_port") ||
+      atom_is(head, "os.socket_error") || atom_is(head, "os.set_reuseaddr")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os fd op"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os fd op requires i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    if (atom_is(head, "os.accept")) return val_i64_keep_errno(ev, (int64_t)anl_os_accept(fd));
+    if (atom_is(head, "os.local_port")) return val_i64_keep_errno(ev, (int64_t)anl_os_local_port(fd));
+    if (atom_is(head, "os.socket_error")) return val_i64_keep_errno(ev, (int64_t)anl_os_socket_error(fd));
+    return val_bool_keep_errno(ev, anl_os_set_reuseaddr(fd) != 0);
   }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }

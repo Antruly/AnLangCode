@@ -8,7 +8,7 @@
 
 #define IMP_MAX_MODULES 64u
 #define IMP_MAX_IMPORTS 32u
-#define IMP_MAX_SYMS 128u
+#define IMP_MAX_SYMS 256u
 #define IMP_MAX_ORIGINS 200000u
 
 typedef struct imp_origin {
