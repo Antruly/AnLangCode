@@ -8510,6 +8510,86 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     int ok = anl_os_kqueue_user_trigger((long)handle, token);
     return val_bool_keep_errno(ev, ok != 0);
   }
+  if (atom_is(head, "os.iocp_create")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_create"); return NULL; }
+    anl_eval_value *cv = frame_temp(ev, frame, items[1], items[1]);
+    if (cv == NULL || cv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_create requires u32 concurrency");
+      return NULL;
+    }
+    uint32_t concurrency = (uint32_t)(cv->as.integer & 0xffffffffu);
+    long r = anl_os_iocp_create(concurrency);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.iocp_associate")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_associate"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *hv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[3], items[3]);
+    if (iv == NULL || hv == NULL || kv == NULL ||
+        iv->type->kind != ANL_SEM_INT || hv->type->kind != ANL_SEM_INT ||
+        kv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_associate requires i64, i64, u64");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t handle = raw_signed(hv->as.integer, 64);
+    uint64_t key = kv->as.integer;
+    int ok = anl_os_iocp_associate((long)iocp, (long)handle, key);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_wait")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_wait"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (iv == NULL || tv == NULL || iv->type->kind != ANL_SEM_INT ||
+        tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_wait requires i64, i64");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t timeout_ms = raw_signed(tv->as.integer, 64);
+    long r = anl_os_iocp_wait((long)iocp, (long)timeout_ms);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.iocp_event_key") ||
+      atom_is(head, "os.iocp_event_bytes") ||
+      atom_is(head, "os.iocp_event_status") ||
+      atom_is(head, "os.iocp_event_token")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_event_*"); return NULL; }
+    anl_eval_value *i = frame_temp(ev, frame, items[1], items[1]);
+    if (i == NULL || i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_event_* requires u64 index");
+      return NULL;
+    }
+    uint64_t index = i->as.integer;
+    uint64_t v;
+    if (atom_is(head, "os.iocp_event_key"))
+      v = anl_os_iocp_event_key(index);
+    else if (atom_is(head, "os.iocp_event_bytes"))
+      v = anl_os_iocp_event_bytes(index);
+    else if (atom_is(head, "os.iocp_event_status"))
+      v = anl_os_iocp_event_status(index);
+    else
+      v = anl_os_iocp_event_token(index);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, v);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.iocp_close")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_close"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    if (iv == NULL || iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_close requires i64 iocp");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int ok = anl_os_iocp_close((long)iocp);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

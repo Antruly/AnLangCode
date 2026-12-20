@@ -6046,6 +6046,70 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, hv, tkv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.iocp_create")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_create takes concurrency");
+    const anl_sexpr *ct = NULL; size_t cv = 0;
+    if (!lower_expr(g, items[1], &ct, &cv) || !atom_is(ct, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_create requires u32 concurrency");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_create %%%zu))", t, cv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_associate")) {
+    if (len != 4) return fail(g->ctx, expr, "os.iocp_associate takes iocp, handle and key");
+    const anl_sexpr *it = NULL, *ht = NULL, *kt = NULL;
+    size_t iv = 0, hv = 0, kv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &ht, &hv) ||
+        !lower_expr(g, items[3], &kt, &kv) ||
+        !atom_is(it, "i64") || !atom_is(ht, "i64") || !atom_is(kt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_associate requires i64 iocp, i64 handle, u64 key");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_associate %%%zu %%%zu %%%zu))",
+                         t, iv, hv, kv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_wait")) {
+    if (len != 3) return fail(g->ctx, expr, "os.iocp_wait takes iocp and timeout_ms");
+    const anl_sexpr *it = NULL, *tt = NULL; size_t iv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &tt, &tv) ||
+        !atom_is(it, "i64") || !atom_is(tt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_wait requires i64 iocp and i64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_wait %%%zu %%%zu))", t, iv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_event_key") ||
+      atom_is(head, "os.iocp_event_bytes") ||
+      atom_is(head, "os.iocp_event_status") ||
+      atom_is(head, "os.iocp_event_token")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_event_* takes index");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_event_* requires u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
+                         atom_is(head, "os.iocp_event_key") ? "os.iocp_event_key" :
+                         atom_is(head, "os.iocp_event_bytes") ? "os.iocp_event_bytes" :
+                         atom_is(head, "os.iocp_event_status") ? "os.iocp_event_status" :
+                         "os.iocp_event_token", iv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_close")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_close takes iocp");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_close requires i64 iocp");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_close %%%zu))", t, iv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

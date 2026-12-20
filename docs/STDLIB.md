@@ -801,6 +801,17 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `kqueue_user_trigger(h i64, token u64) -> bool`：构造 `EVFILT_USER` 单元素 `kevent`（`ident = token`、`fflags = NOTE_TRIGGER`、`udata = token`）触发用户事件；成功返回 `true`，否则返回 `false` 并保留 `errno`；
 - 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 BSD 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。
 
+`IOCP` 完成端口原语（本阶段只包含端口/关联/等待/事件读取/关闭子集；`os.iocp_overlapped_recv`/`send`/`accept`/`connect` 等 overlapped I/O 操作尚未实现，`std.async` 的 `iocp` provider 也尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 真实实现路径标记为“目标平台未验证（无 Windows 宿主）”，Linux CI 仅验证桩契约与守卫关闭时的无警告编译）：
+
+- 句柄语义：运行时维护全局 64 项有界 IOCP 端口句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
+- `iocp_create(concurrency u32) -> i64`：调用 `CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, concurrency)`（`concurrency == 0` 使用默认并发度）；成功返回不透明非零句柄，失败返回 `-1` 并设置映射后的 `GetLastError()`（未知错误映射为 `EIO`）；
+- `iocp_associate(iocp i64, handle i64, key u64) -> bool`：`handle` 是 AnLang 文件/套接字句柄，经运行时句柄表解析（不接受裸 `HANDLE`/`SOCKET`），通过 `CreateIoCompletionPort(handle, port, key, 0)` 关联到完成端口并记录完成键 `key`；无效/陈旧端口或句柄返回 `false` 并设 `errno = EBADF`，系统调用失败返回 `false` 并设置映射后的 `GetLastError()`；当前 Windows 侧 `std.os` 文件/套接字分配尚未实现，Windows 句柄表提供 `anl_os_win_handle_register`/`anl_os_win_handle_unregister` 预留钩子（kind 1=文件，2=套接字）；
+- `iocp_wait(iocp i64, timeout_ms i64) -> i64`：调用 `GetQueuedCompletionStatusEx` 一次最多批量收取 64 项完成事件到每线程固定 64 项缓冲；`timeout_ms = -1` 阻塞、`0` 轮询、`> 0` 毫秒，`< -1` 设 `EINVAL` 返回 `-1`；返回完成事件数（`> 0`）、超时返回 `0`、错误返回 `-1` 并设置映射后的 `GetLastError()`（无效/陈旧句柄返回 `EBADF`）；
+- `iocp_event_key(i u64) -> u64`、`iocp_event_bytes(i u64) -> u64`、`iocp_event_status(i u64) -> u64`、`iocp_event_token(i u64) -> u64`：读取本线程最近一次 `iocp_wait` 的第 `i` 项完成信息，分别为完成键 `lpCompletionKey`、传输字节数、完成状态与请求 token；越界返回 `0`；`status` 为映射后的 AnLang `errno`（`0` 表示成功，例如 `ECANCELED`/`EBADF`/`EIO`；`OVERLAPPED_ENTRY.Internal` 中的 NTSTATUS 等价码也映射到同一表）；`token` 为运行时分配的 overlapped 请求标识，overlapped I/O 操作实现前外部完成事件返回 `0`；
+- `iocp_close(iocp i64) -> bool`：仅对完成端口调用 `CloseHandle`、清空表项并递增世代号，不关闭已关联的 socket/文件句柄（所有权分离，调用者显式关闭每个句柄）；成功返回 `true`，无效、陈旧或重复关闭返回 `false` 并设 `errno = EBADF`，`CloseHandle` 失败返回 `false` 并设置映射后的 `GetLastError()`；
+- 错误映射固定表（未知错误映射为 `EIO`）：`WSAEWOULDBLOCK` → `EAGAIN`；`WSAEINTR` → `EINTR`；`WSAECONNRESET` → `ECONNRESET`；`WSAECONNREFUSED` → `ECONNREFUSED`；`WSAETIMEDOUT` → `ETIMEDOUT`；`WSAEADDRINUSE` → `EADDRINUSE`；`WSAEADDRNOTAVAIL` → `EADDRNOTAVAIL`；`WSAENOTSOCK`/`WSAEBADF` → `EBADF`；`WSAEINVAL` → `EINVAL`；`WSAENOBUFS` → `ENOBUFS`；`WSAEMSGSIZE` → `EMSGSIZE`；`WSAEPIPE`/`WSAESHUTDOWN` → `EPIPE`；`WSAECONNABORTED` → `ECONNABORTED`；`ERROR_OPERATION_ABORTED` → `ECANCELED`；`ERROR_INVALID_HANDLE` → `EBADF`；`ERROR_NOT_ENOUGH_MEMORY` → `ENOMEM`；
+- 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 Windows 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`（事件读取函数为桩时同样设 `ENOSYS` 并返回 `0`）。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

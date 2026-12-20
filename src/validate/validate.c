@@ -3466,6 +3466,25 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[6], report) &&
            consume_temp_operand(fnv, state, items[7], report);
   }
+  if (atom_is(head, "os.iocp_create") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "os.iocp_associate") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.iocp_wait") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.iocp_event_key") ||
+       atom_is(head, "os.iocp_event_bytes") ||
+       atom_is(head, "os.iocp_event_status") ||
+       atom_is(head, "os.iocp_event_token") ||
+       atom_is(head, "os.iocp_close")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4379,6 +4398,14 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.kqueue_event_data") ||
                  atom_is(head, "os.kqueue_timer_set") ||
                  atom_is(head, "os.kqueue_user_trigger") ||
+                 atom_is(head, "os.iocp_create") ||
+                 atom_is(head, "os.iocp_associate") ||
+                 atom_is(head, "os.iocp_wait") ||
+                 atom_is(head, "os.iocp_event_key") ||
+                 atom_is(head, "os.iocp_event_bytes") ||
+                 atom_is(head, "os.iocp_event_status") ||
+                 atom_is(head, "os.iocp_event_token") ||
+                 atom_is(head, "os.iocp_close") ||
                  atom_is(head, "os.mmap_shared") ||
                  atom_is(head, "os.munmap")) {
         needed = 1u;

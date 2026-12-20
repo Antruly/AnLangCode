@@ -1645,7 +1645,15 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_kqueue_event_flags", "declare i32 @anl_os_kqueue_event_flags(i64)") &&
          ensure_plain_decl(b, "R:anl_os_kqueue_event_data", "declare i64 @anl_os_kqueue_event_data(i64)") &&
          ensure_plain_decl(b, "R:anl_os_kqueue_timer_set", "declare i32 @anl_os_kqueue_timer_set(i64, i64, i64, i64)") &&
-         ensure_plain_decl(b, "R:anl_os_kqueue_user_trigger", "declare i32 @anl_os_kqueue_user_trigger(i64, i64)");
+         ensure_plain_decl(b, "R:anl_os_kqueue_user_trigger", "declare i32 @anl_os_kqueue_user_trigger(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_create", "declare i64 @anl_os_iocp_create(i32)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_associate", "declare i32 @anl_os_iocp_associate(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_wait", "declare i64 @anl_os_iocp_wait(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_event_key", "declare i64 @anl_os_iocp_event_key(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_event_bytes", "declare i64 @anl_os_iocp_event_bytes(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_event_status", "declare i64 @anl_os_iocp_event_status(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_event_token", "declare i64 @anl_os_iocp_event_token(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_close", "declare i32 @anl_os_iocp_close(i64)");
 }
 static bool ensure_sync_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
@@ -5826,6 +5834,67 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_os_decls(b)) return false;
     char *r = new_val(f), *c = new_val(f);
     em(f, "  %s = call i32 @anl_os_kqueue_user_trigger(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_create")) {
+    if (len != 2) return bfail(b, op, "os.iocp_create takes concurrency");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_iocp_create(i32 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.iocp_associate")) {
+    if (len != 4) return bfail(b, op, "os.iocp_associate takes iocp, handle and key");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_associate(i64 %s, i64 %s, i64 %s)",
+       r, v1, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_wait")) {
+    if (len != 3) return bfail(b, op, "os.iocp_wait takes iocp and timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_iocp_wait(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.iocp_event_key") ||
+      atom_eq(head, "os.iocp_event_bytes") ||
+      atom_eq(head, "os.iocp_event_status") ||
+      atom_eq(head, "os.iocp_event_token")) {
+    if (len != 2) return bfail(b, op, "os.iocp_event_* takes index");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.iocp_event_key")
+                         ? "@anl_os_iocp_event_key"
+                         : atom_eq(head, "os.iocp_event_bytes")
+                               ? "@anl_os_iocp_event_bytes"
+                               : atom_eq(head, "os.iocp_event_status")
+                                     ? "@anl_os_iocp_event_status"
+                                     : "@anl_os_iocp_event_token";
+    em(f, "  %s = call i64 %s(i64 %s)", r, fn, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.iocp_close")) {
+    if (len != 2) return bfail(b, op, "os.iocp_close takes iocp");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_close(i64 %s)", r, v1);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }

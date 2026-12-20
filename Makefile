@@ -528,6 +528,9 @@ io-uring-sock-test: all
 kqueue-stub-test: all
 	python3 tests/kqueue_stub_smoke.py
 
+iocp-stub-test: all
+	python3 tests/iocp_stub_smoke.py
+
 kqueue-compile-guard:
 	clang -fsyntax-only -std=c17 -D_GNU_SOURCE runtime/anl_os_runtime.c
 

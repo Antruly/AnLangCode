@@ -108,6 +108,7 @@ make io-uring-ring-test # std.os io_uring 高层环生命周期（init/prep/subm
 make io-uring-ops-test # std.os io_uring 读写/轮询/关闭操作（prep_read/prep_write/prep_poll/prep_close）双后端测试
 make io-uring-sock-test # std.os io_uring accept/connect 操作（prep_accept/prep_connect）双后端测试
 make kqueue-stub-test  # std.os kqueue 原语桩契约双后端测试（Linux 断言 ENOSYS；macOS/BSD 真实路径目标平台未验证）
+make iocp-stub-test    # std.os IOCP 完成端口原语桩契约双后端测试（Linux 断言 ENOSYS；Windows 真实路径目标平台未验证）
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make time-test         # std.time 时钟/休眠测试

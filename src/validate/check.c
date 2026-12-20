@@ -6274,6 +6274,63 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.iocp_create")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_create takes concurrency");
+    anl_sem_type *c = NULL;
+    if (!lookup_temp(fc, items[1], &c) || c->kind != ANL_SEM_INT ||
+        c->bits != 32 || c->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_create requires u32 concurrency");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_associate")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_associate takes iocp, handle and key");
+    anl_sem_type *iocp = NULL, *h = NULL, *k = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &h) ||
+        !lookup_temp(fc, items[3], &k) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        k->kind != ANL_SEM_INT || k->bits != 64 || k->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_associate requires i64 iocp, i64 handle, u64 key");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_wait")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_wait takes iocp and timeout_ms");
+    anl_sem_type *iocp = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &t) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_wait requires i64 iocp and i64 timeout_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_event_key") ||
+      atom_is(head, "os.iocp_event_bytes") ||
+      atom_is(head, "os.iocp_event_status") ||
+      atom_is(head, "os.iocp_event_token")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_event_* takes u64 index");
+    anl_sem_type *i = NULL;
+    if (!lookup_temp(fc, items[1], &i) || i->kind != ANL_SEM_INT ||
+        i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_event_* requires u64 index");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_close")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_close takes iocp");
+    anl_sem_type *iocp = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || iocp->kind != ANL_SEM_INT ||
+        iocp->bits != 64 || !iocp->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_close requires i64 iocp");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
