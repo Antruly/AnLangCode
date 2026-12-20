@@ -294,6 +294,9 @@ utf16-test: all
 utf16be-test: all
 	python3 tests/utf8_utf16be_smoke.py
 
+utf32le-test: all
+	python3 tests/utf8_utf32le_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 
