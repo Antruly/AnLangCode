@@ -17,6 +17,9 @@
 - `min_i32`、`max_i32`、`abs_i32`
 - `gcd_u32`
 - `pow_u32`、`pow_u64`（快速幂，回绕语义）
+- `lcm_u64`（最小公倍数，0 与任何数返回 0，回绕语义）、`mod_pow_u64`（防溢出模幂，mod 为 0 返回 0）
+- `is_prime_u64`（确定性 Miller-Rabin 素性测试，任意 u64）
+- `next_prime_u64`（不小于 x 的最小素数，x <= 2 返回 2，超过 u64 最大素数返回 0）
 - `clamp_u64`
 - `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
 - `gcd_u64`
@@ -34,6 +37,9 @@
 - `rotl_u32`、`rotr_u32`、`rotl_u64`、`rotr_u64`
 - `popcount_u64`、`clz_u64`、`ctz_u64`
 - `bswap_u32`、`next_power_of_two_u32`
+- `bit_length_u32(x)`：无符号位数（`0` 返回 `0`，否则 `floor(log2(x))+1`，等价 Python `int.bit_length()`）
+- `bit_length_u64(x)`：64 位版本，`0` 返回 `0`，否则 `floor(log2(x))+1`
+- `bit_reverse_u64(x)`：按位反转 64 位（位 `i` ↔ 位 `63-i`，两次反转还原）
 
 ## `std.string`
 
@@ -55,6 +61,13 @@
 - `trim_start(s string) -> string`、`trim_end(s string) -> string`
 - `to_upper(s string) -> string`、`to_lower(s string) -> string`（ASCII 单次分配）
 - `compare(a string, b string) -> i32`（字典序：-1/0/1）
+- `equals_ignore_case(a string, b string) -> bool`（ASCII 大小写不敏感比较，仅折叠 A-Z/a-z，非 ASCII 字节精确比较）
+- `starts_with_ignore_case(s string, prefix string) -> bool`（ASCII 大小写不敏感前缀判断，空前缀为 true）
+- `ends_with_ignore_case(s string, suffix string) -> bool`（ASCII 大小写不敏感后缀判断，空后缀为 true）
+- `contains_ignore_case(s string, needle string) -> bool`（ASCII 大小写不敏感子串判断，空 needle 为 true）
+- `index_of_ignore_case(s string, needle string) -> u64`（ASCII 大小写不敏感查找首次出现，未找到返回 `18446744073709551615`，空 needle 返回 `0`）
+- `index_of_ignore_case_from(s string, needle string, start u64) -> u64`（从字节下标 `start` 起查找，空 needle 在 `start <= len(s)` 时返回 `start`，否则与未找到相同）
+- `replace_all_ignore_case(s string, from string, to string) -> string`（ASCII 大小写不敏感替换所有出现，`from` 为空时返回原串，`to` 原样插入）
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
 - `pin(s string) -> i64`、`pinned(id i64) -> string`、`unpin(id i64)`：通用字符串引用原语（对应 Core `str.pin/str.pinned/str.unpin`）；`pin` 保存 `s` 的不透明引用 id（不复制字节；AnLang 字符串生命周期覆盖整个程序），`pinned` 取回原字符串引用，`unpin` 归还 id 以便复用；id 在 `unpin` 后不得再次使用
@@ -258,12 +271,22 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `adler32(s string) -> u32`：标准 Adler-32 校验和（空串返回 1）；
 - `crc16_ccitt(s string) -> u32`：CRC-16/CCITT-FALSE 校验和（多项式 0x1021、初值 0xFFFF、不反转、xorout 0，空串返回 0xFFFF）；
 - `crc16_xmodem(s string) -> u32`：CRC-16/XMODEM 校验和（多项式 0x1021、初值 0x0000、不反转、xorout 0，空串返回 0）；
+- `crc16_arc(s string) -> u32`：CRC-16/ARC（亦作 CRC-16/IBM）校验和（反射多项式 0xA001、初值 0x0000、输入输出反转、xorout 0，空串返回 0）；
+- `crc16_modbus(s string) -> u32`：CRC-16/MODBUS 校验和（反射多项式 0xA001、初值 0xFFFF、输入输出反转、xorout 0，空串返回 0xFFFF）；
+- `crc16_x25(s string) -> u32`：CRC-16/X-25（亦作 CRC-16/IBM-SDLC）校验和（反射多项式 0x8408、初值 0xFFFF、输入输出反转、xorout 0xFFFF，空串返回 0）；
+- `crc16_kermit(s string) -> u32`：CRC-16/KERMIT（亦作 CRC-16/CCITT-TRUE）校验和（反射多项式 0x8408、初值 0x0000、输入输出反转、xorout 0，空串返回 0）；
+- `crc16_dnp(s string) -> u32`：CRC-16/DNP 校验和（反射多项式 0xA6BC、初值 0x0000、输入输出反转、xorout 0xFFFF，空串返回 0xFFFF）；
+- `crc16_usb(s string) -> u32`：CRC-16/USB 校验和（反射多项式 0xA001、初值 0xFFFF、输入输出反转、xorout 0xFFFF，空串返回 0）；
 - `crc64_xz(s string) -> u64`：CRC-64/XZ（亦作 CRC-64/GO-ECMA）校验和（多项式 0x42F0E1EBA9EA3693、初值 0xFFFFFFFFFFFFFFFF、输入输出反转、xorout 0xFFFFFFFFFFFFFFFF，空串返回 0）；
 - `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）；
 - `crc32_bzip2(s string) -> u32`：CRC-32/BZIP2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0xFFFFFFFF，空串返回 0）；
 - `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）；
 - `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
 - `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
+- `murmur3_32(s string, seed u32) -> u32`：MurmurHash3 x86_32 非加密哈希（4 字节小端块，seed 为 32 位初值，空串 seed 0 返回 0）；
+- `xxhash32(s string, seed u32) -> u32`：xxHash32 非加密哈希（16 字节步进四 lane 累加，4 字节小端块，剩余字节逐字节混入，seed 为 32 位初值，空串 seed 0 返回 0x02cc5d05）；
+- `siphash24(s string, k0 u64, k1 u64) -> u64`：SipHash-2-4 带密钥伪随机函数（8 字节小端块，尾块含长度字节，k0/k1 为 128 位密钥的两半，空串 k0=0x0706050403020100 k1=0x0f0e0d0c0b0a0908 返回 0x726fdb47dd0e0e31）；
+- `xxhash64(s string, seed u64) -> u64`：xxHash64 非加密哈希（32 字节步进四 lane 累加 + merge round，8 字节小端块，4 字节与单字节尾块，seed 为 64 位初值，空串 seed 0 返回 0xef46db3751d8e999）；
 
 ## `std.path`
 
@@ -277,10 +300,13 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `is_normalized(path) -> bool`：路径非空且等于 `normalize_or(path, "")` 时返回 true，空串或含 NUL 返回 false；
 - `glob_match(pattern, name) -> bool`：按字节做词法通配符匹配（`*` 匹配零个或多个不含 `/` 的字节，`?` 匹配恰好一个不等于 `/` 的字节，其余字节为字面量，不支持 `[...]` 字符类和 `\` 转义）；空 pattern 只匹配空 name，连续 `*` 等价于单个 `*`；含 NUL 的 pattern 或 name 返回 false。
 - `relative_or(from, to, fallback) -> string`：纯词法计算从 `from` 到 `to` 的相对路径（两侧先经 `normalize_or` 规范化，去掉公共前缀分量后用 `../` 回退并连接剩余分量；两侧相同返回 `"."`）；空输入、含 NUL、一绝对一相对、规范化后含开头 `..` 分量时返回 `fallback`。
+- `stem_or(path, fallback) -> string`：纯词法返回路径最后分量的去扩展名文件名（与 `extension` 同口径：整条路径最后一个 `.` 在最后 `/` 之后且不在末尾才视为扩展名；空路径、含 NUL 返回 `fallback`）；
+- `with_extension_or(path, ext, fallback) -> string`：纯词法替换路径最后分量的扩展名（`ext` 为空则去掉扩展名；非空 `ext` 须为 1..16 个 ASCII 字母或数字，否则返回 `fallback`；空路径、含 NUL、路径以 `/` 结尾返回 `fallback`）；
 
 ## `std.utf8`
 
 - `valid(s string) -> bool`：严格 UTF-8 校验（拒绝过长编码、代理项、越界码点、截断序列）；
+- `sanitize(s string) -> string`：将任意字节串转为严格 UTF-8（按 RFC 3629 逐序列校验；合法序列原样保留，每个非法字节单独替换为一个 U+FFFD，NUL 视为合法并保留）；
 - `char_count(s string) -> u64`：统计 UTF-8 码点数（非续字节计数）；
 - `codepoint_at(s, pos u64) -> u32`：从字节位置解码码点，非法/截断返回 U+FFFD；
 - `encode_codepoint(cp u32) -> string`：UTF-8 编码（非法/代理项输出 U+FFFD）；
@@ -310,6 +336,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `u64_literal`、`i64_literal`、`bool_literal`、`null_literal`；
 - `validate(s) -> i64`：纯 AnLang 迭代式单遍校验（不限制嵌套深度）；合法返回 0，非法返回 1-based 错误字节偏移；严格校验 UTF-8、`\uXXXX` 代理对、控制字符与数字/浮点范围；
 - `minify_or(text, fallback) -> string`、`pretty_or(text, indent u32, fallback) -> string`：基于 `validate` 的压缩/缩进格式化写入器；
+- `pointer_escape(token) -> string`：按 RFC 6901 转义单个 JSON Pointer 引用令牌（`~` → `~0`、`/` → `~1`，其余字节原样保留）；
+- `pointer_unescape_or(token, fallback) -> string`：按 RFC 6901 反转义单个引用令牌（单遍从左到右 `~1` → `/`、`~0` → `~`，`~01` 得 `~1`）；含 NUL、末尾孤立 `~` 或 `~` 后非 `0`/`1` 返回 `fallback`；
+- `pointer_join_or(pointer, token, fallback) -> string`：把转义后的 `token` 追加到 `pointer` 末尾（空 pointer 得 `/` + token，否则 `pointer` + `/` + token）；pointer 非空且不以 `/` 开头、pointer 含非法 `~` 转义、任一参数含 NUL 返回 `fallback`；
 - `valid(s) -> bool`：严格校验，等价于 `validate(s) == 0`。
 
 DOM 读 API：
@@ -344,6 +373,10 @@ DOM 读 API：
 - `iso_week_number(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周号（`1..53`，纯 AnLang）；越界返回 `0`；
 - `format_iso8601_offset_or(t, offset_minutes, fallback) -> string`：把 Unix 秒转换为固定 25 字符的带时区偏移 ISO-8601 文本 `YYYY-MM-DDTHH:MM:SS±HH:MM`（纯 AnLang，不依赖系统时区）；本地墙钟时刻为 `t + offset_minutes * 60`，`offset_minutes` 范围 `-1439..1439`（分钟，`±HH:MM` 两位零填充，`0` 输出 `+00:00`，负偏移取绝对值），`t` 与本地时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点）；无 BOM/小数秒/空格/换行，与 `parse_iso8601_offset_or` 严格往返；越界返回 `fallback`；
 - `format_iso8601_offset(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_iso8601_offset_or(t, offset_minutes, "")`），越界返回空串；
+- `format_rfc2822_or(t, offset_minutes, fallback) -> string`：把 Unix 秒转换为固定 31 字符的 RFC 2822 邮件日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（纯 AnLang，不依赖系统时区）；本地墙钟时刻为 `t + offset_minutes * 60`，星期名与日期取本地时刻，`offset_minutes` 范围 `-1439..1439`（偏移输出不带冒号、两位零填充，`0` 输出 `+0000`，负偏移取绝对值如 `-0001`），`t` 与本地时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点），与 Python `email.utils.format_datetime` 逐字节一致；越界返回 `fallback`；
+- `format_rfc2822(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_rfc2822_or(t, offset_minutes, "")`），越界返回空串；
+- `parse_rfc2822_or(s, fallback) -> i64`：严格解析固定 31 字节的 RFC 2822 日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（大写英文星期/月缩写、严格零填充、星期须等于该本地日期的真实 Gregorian 星期、日期时间合法、偏移 `±HHMM` 小时 00..23 分钟 00..59、`-0000` 视为零偏移，拒绝小写、缺零、多余空白、尾随换行、秒小数与括号注释），返回 UTC Unix 秒；本地与换算后的 UTC 时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，否则返回 `fallback`；
+- `parse_rfc2822(s) -> i64`：同上便捷封装（等价于 `parse_rfc2822_or(s, 0)`），失败返回 `0`；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
@@ -352,6 +385,12 @@ DOM 读 API：
 - `hex_decode_or(s, fallback) -> string`：十六进制解码（非法/奇数长度返回 fallback）；
 - `base64_encode(s) -> string`：标准 Base64（带 `=` 填充）；
 - `base64_decode_or(s, fallback) -> string`：标准 Base64 解码（严格校验填充与字符集）；
+- `base64_mime_encode(s) -> string`：MIME Base64 编码（标准 Base64 带 `=` 填充，按 76 字符折行且每行以 `\n` 结尾，空串输出空串；语义与 Python `base64.encodebytes` 一致）；
+- `base64_mime_decode_or(s, fallback) -> string`：MIME Base64 解码（忽略输入中的 `\r` 与 `\n`，其余按 `base64_decode_or` 的严格规则解码；其他空白/非法字符/错误填充返回 fallback，空串返回空串）；
+- `z85_encode_or(s, fallback) -> string`：ZeroMQ RFC 32 Z85 编码（字母表 `0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#`，每 4 字节大端 u32 输出 5 字符，无填充；输入长度不是 4 的倍数返回 fallback，空串返回空串）；
+- `z85_decode_or(s, fallback) -> string`：严格 Z85 解码（长度须为 5 的倍数，字母表外字符或 5 字符组数值超过 32 位返回 fallback；输出 4 字节大端；输入为空返回空串）；
+- `base36_encode(s) -> string`：Base36 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`，输入按大端无符号大整数转换，每个前导 `0x00` 字节输出一个前导 `'0'`，空串输出空串）；
+- `base36_decode_or(s, fallback) -> string`：严格 Base36 解码（仅接受 `0-9A-Za-z`，大小写等价；每个前导 `'0'` 输出一个 `0x00` 字节，其余按大端大整数转为无多余前导零的字节串；空串返回空串；非法字符返回 fallback）；
 - `base32_encode(s) -> string`：RFC 4648 Base32（字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`，带 `=` 填充，输出长度为 8 的倍数）；
 - `base32_decode_or(s, fallback) -> string`：严格 RFC 4648 Base32 解码（长度须为 8 的倍数，`=` 只允许在结尾且最多 6 个，其余字符须为大写字母表字符；非法输入返回 fallback）。
 - `base32hex_encode(s) -> string`：RFC 4648 §7 Base32hex（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUV`，带 `=` 填充，输出长度为 8 的倍数，语义与 Python `base64.b32hexencode` 一致）；
@@ -461,6 +500,17 @@ DOM 读 API：
 - `cidr_v4_size_or(cidr, fallback) -> u64`：严格解析 `ip/prefix`，返回该 CIDR 块的地址总数 `2^(32-prefix)`（`/0` 为 `4294967296`、`/32` 为 `1`），非法返回 fallback；
 - `ipv6_is_valid(s) -> bool`：严格校验纯十六进制组写法的 IPv6 文本（2..39 字符，0 或 1 个 `::`，无内嵌点分十进制/zone id/方括号/空白，无 `::` 时 8 组、有 `::` 时两侧组数和 ≤ 7）；
 - `ipv6_canonical_or(s, fallback) -> string`：合法时返回 RFC 5952 规范短文本（小写、去前导零、压缩最长连续零组且平局取最左，mapped 地址仍用十六进制组而非点分十进制），非法返回 fallback。
+- `cidr_v6_network_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR `ip/prefix`（prefix 0..128、无前导零、ipv6 仅接受纯十六进制组写法），返回主机位清零后的 RFC 5952 规范文本 `<canonical>/<prefix>`，非法返回 fallback；
+- `cidr_v6_contains_or(cidr, ip, fallback) -> bool`：按掩码判断 IPv6 地址是否属于 CIDR 块（cidr 或 ip 任一非法返回 fallback）；
+- `cidr_v4_overlap_or(a, b, fallback) -> bool`：严格解析两个 IPv4 CIDR `ip/prefix`，返回两个地址块是否有交集（存在同时属于两块的 IPv4）；任一输入非法（与 `cidr_v4_contains_or` 同口径）返回 fallback；
+- `cidr_v6_overlap_or(a, b, fallback) -> bool`：严格解析两个 IPv6 CIDR `ip/prefix`（仅接受纯十六进制组写法），返回两个地址块是否有交集；任一输入非法（与 `cidr_v6_contains_or` 同口径）返回 fallback；
+- `cidr_v6_broadcast_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR，返回该块最后一个地址（主机位全 1，RFC 5952 规范文本、不带 `/prefix`；`/128` 返回原地址、`/0` 返回 `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`），非法返回 fallback；
+- `mac_is_valid(s string) -> bool`：严格校验 MAC-48 文本（17 字节，6 组 2 位十六进制数字，组间分隔符全部为 `:` 或全部为 `-`，不可混用，不允许空白/换行/点分格式），合法返回 true；
+- `mac_canonical_or(s string, fallback string) -> string`：合法 MAC-48 返回小写冒号分隔规范文本 `xx:xx:xx:xx:xx:xx`，非法返回 fallback；
+- `mac_to_u64_or(s string, fallback u64) -> u64`：严格校验 MAC-48 文本（与 `mac_is_valid` 同口径）并按字节大端转为 48 位整数（`xx:xx:xx:xx:xx:xx` → 低 48 位，最高字节在 bit 47..40），非法返回 fallback；
+- `mac_from_u64(v u64) -> string`：取 `v` 低 48 位格式化为小写冒号分隔 MAC-48 文本（每字节 2 位零填充十六进制，高位被忽略）；
+- `ipv4_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv4 文本并返回其反向 DNS 查询名（四段逆序 + `.in-addr.arpa`，如 `192.0.2.1` → `1.2.0.192.in-addr.arpa`），非法返回 fallback；
+- `ipv6_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv6 文本并返回其反向 DNS 查询名（展开为 32 位小写十六进制半字节逆序点分 + `.ip6.arpa`），非法返回 fallback；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 

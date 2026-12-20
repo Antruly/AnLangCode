@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+import random, subprocess, sys, tempfile, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / "build" / "anlangc"
+
+
+def ref_crc16_arc(data):
+    crc = 0
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xA001
+            else:
+                crc >>= 1
+    return crc & 0xFFFF
+
+
+assert ref_crc16_arc(b"") == 0x0000
+assert ref_crc16_arc(b"a") == 0xE8C1
+assert ref_crc16_arc(b"abc") == 0x9738
+assert ref_crc16_arc(b"123456789") == 0xBB3D
+assert ref_crc16_arc(b"hello") == 0x34D2
+assert ref_crc16_arc(bytes(range(256))) == 0xBAD3
+
+cases = [
+    b"",
+    b"a",
+    b"abc",
+    b"123456789",
+    b"hello",
+    bytes(range(256)),
+]
+
+rng = random.Random(20261220)
+lengths = [0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 31, 32, 63, 64,
+           100, 127, 128, 199, 255, 256, 299, 300]
+for n in lengths:
+    data = bytes(rng.randrange(256) for _ in range(n))
+    if n >= 1:
+        data = b"\x00" + data[1:]
+    if n >= 2:
+        data = data[:1] + b"\xff" + data[2:]
+    cases.append(data)
+
+for _ in range(40):
+    n = rng.randrange(0, 301)
+    cases.append(bytes(rng.randrange(256) for _ in range(n)))
+
+big = bytes(rng.randrange(256) for _ in range(12345))
+big = b"\x00\xff" + big[2:]
+cases.append(big)
+
+FUNCS = ["crc16_arc"]
+
+
+def expected_lines(indices, funcs):
+    return b"".join(
+        f"{ref_crc16_arc(cases[idx])}\n".encode()
+        for idx in indices
+        for _ in funcs
+    )
+
+
+tmp = Path(tempfile.mkdtemp(prefix="anlcrc16arc-"))
+paths = []
+for idx, c in enumerate(cases):
+    path = tmp / f"case_{idx}.bin"
+    path.write_bytes(c)
+    paths.append(path)
+
+
+def make_source(name, indices, funcs):
+    names = " ".join(funcs)
+    body = []
+    for idx in indices:
+        body.append(f'    (let s{idx} (call read_file "{paths[idx]}"))')
+        for fn in funcs:
+            body.append(f'    (call println_u32 (call {fn} s{idx}))')
+    source = f'''(anl 1 (module {name})
+  (import "{ROOT}/lib/std/hash.anl" (only {names}))
+  (import "{ROOT}/lib/std/fs.anl" (only read_file))
+  (import "{ROOT}/lib/std/io.anl" (only println_u32))
+  (fn main (params) (ret u32) (effects io alloc)
+{chr(10).join(body)}
+    (return (const u32 0))))
+'''
+    src = tmp / f"{name}.anl"
+    src.write_text(source)
+    return src
+
+
+def run_interp(src, expected, label):
+    t0 = time.monotonic()
+    ri = subprocess.run([str(CLI), "run", str(src)], cwd=str(ROOT),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    elapsed = time.monotonic() - t0
+    out = ri.stdout
+    if out == expected + b"0\n":
+        out = expected
+    if elapsed >= 10.0:
+        print(f"interpreter too slow ({label}): {elapsed:.3f}s")
+        sys.exit(1)
+    if ri.returncode or out != expected:
+        print("interp", label, "rc:", ri.returncode, "elapsed:", f"{elapsed:.3f}s")
+        print("interp stderr:", ri.stderr.decode(errors="replace"))
+        print("expected tail:", expected[-100:])
+        print("interp tail:", out[-100:])
+        sys.exit(1)
+    return out
+
+
+expected = expected_lines(range(len(cases)), FUNCS)
+small_indices = list(range(len(cases) - 1))
+big_index = len(cases) - 1
+
+# Interpreter runs are split so each process stays below the step limit while
+# every case is verified.
+interp_out = run_interp(
+    make_source("crc16arcsmall", small_indices, FUNCS),
+    expected_lines(small_indices, FUNCS),
+    "small",
+)
+for fn in FUNCS:
+    exp_line = f"{ref_crc16_arc(cases[big_index])}\n".encode()
+    interp_out += run_interp(
+        make_source(f"crc16arcbig_{fn}", [big_index], [fn]),
+        exp_line,
+        f"big_{fn}",
+    )
+if interp_out != expected:
+    print("interpreter combined output mismatch")
+    sys.exit(1)
+
+all_src = make_source("crc16arcall", range(len(cases)), FUNCS)
+exe = tmp / "crc16arcbin"
+rb = subprocess.run([str(CLI), "build", str(all_src), "-o", str(exe)], cwd=str(ROOT),
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+if rb.returncode:
+    print("build rc:", rb.returncode)
+    print("build stderr:", rb.stderr.decode(errors="replace"))
+    sys.exit(1)
+rn = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+if rn.returncode or rn.stdout != expected:
+    print("native rc:", rn.returncode, "stderr:", rn.stderr.decode(errors="replace"))
+    print("native tail:", rn.stdout[-100:])
+    sys.exit(1)
+print("crc16 arc smoke ok")
