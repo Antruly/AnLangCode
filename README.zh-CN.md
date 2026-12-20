@@ -197,6 +197,10 @@ Go/Python/Java/C# 生态与运行时更成熟。
 
 说明：AnLang/C/Rust/Go 只做语法校验；yyjson/jsoncpp/nlohmann/Python 构建 DOM。
 
+`std.json` 另提供可选的纯 AnLang SIMD DOM 后端（`ANLANG_JSON_BACKEND=native`），
+由 `tests/json_native_parity.py` 与 yyjson 逐项对齐；性能数据见
+`docs/BENCHMARKS.md`（parity 已完成，当前仍比 yyjson C 慢约 21%，因此默认仍为 yyjson，待继续优化后再切换）。
+
 ### 与其他语言的差距（诚实视角）
 
 - **vs C/C++**：运行时与二进制相当；缺少成熟工具链、ABI/生态、模板/STL 与多平台打包。

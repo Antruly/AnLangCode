@@ -9,7 +9,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 
 | Provider | Env var | Default | Available now | Future/replacement |
 |---|---|---|---|---|
-| json | `ANLANG_JSON_BACKEND` | `yyjson` | `yyjson`, `native` (pure AnLang validate) | custom DOM/parser providers |
+| json | `ANLANG_JSON_BACKEND` | `yyjson` | `yyjson`, `native` (pure AnLang SIMD DOM + validate) | removal of yyjson after native DOM parity/perf sign-off |
 | crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset) | community providers |
 | regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
 | zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
@@ -22,8 +22,9 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
 
 The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application
-and library code can inspect the active provider. `std.json.valid` already dispatches between
-the pure AnLang validator (`native`) and yyjson (`yyjson`).
+and library code can inspect the active provider. `std.json` dispatches between
+the pure AnLang SIMD DOM/validator (`native`) and yyjson (`yyjson`); `native` is
+verified item-by-item against yyjson by `tests/json_native_parity.py`.
 
 ## Safe-provider contract
 
@@ -50,7 +51,7 @@ single implementation.
 
 Concrete engines sit below that abstraction as replaceable provider adapters:
 
-- JSON: `yyjson` or pure AnLang `validate` (`native`)
+- JSON: `yyjson` or pure AnLang SIMD DOM/iterate validator (`native`)
 - crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`

@@ -126,6 +126,35 @@ JSON_LIBS_DIR=... python3 tests/bench/bench_json.py
 
 注意：anlang/C/Rust/Go 是验证器，而 yyjson/jsoncpp/nlohmann/Python 构造完整 DOM，二者工作量不同，仅作量级对比。
 
+### 纯 AnLang JSON DOM（`ANLANG_JSON_BACKEND=native`）与 yyjson 对比
+
+运行：
+
+```sh
+python3 tests/bench/bench_json.py
+```
+
+同一份 34,297 字节嵌套 JSON × 100 次 DOM 解析（`bench_dom.anl` 额外读取 `/count` 与 `/items` 长度做校验和；`anlang` 行为仅校验）。实测环境：
+Linux x86_64（`6.14.0-37-generic`），Intel(R) Core(TM) Ultra 5 125H，Ubuntu clang 18.1.3，`anlangc build`（clang `-O2`）。Go 工具链本机缺失，脚本标注 `skipped`。
+
+| toolchain | run_ms | compile_ms | binary_kb | 说明 |
+|---|---:|---:|---:|---|
+| yyjson | 4.718 | 5045.326 | 292.6 | C，DOM 构造（C/clang -O2，含 yyjson.c 编译） |
+| anlang-yyjson-dom | 4.951 | 723.063 | 319.6 | `std.json` 读路径走 yyjson C 后端 + `/count`、`/items` 查询 |
+| anlang-native-dom | 7.026 | 711.633 | 319.6 | 纯 AnLang 迭代单遍解析 + SIMD 字符串扫描 + 紧凑 u32 arena + 查询 |
+| anlang | 4.664 | 340.242 | 307.1 | 仅 `std.json.valid` 校验 |
+| C/clang 手写校验 | 6.666 | 143.273 | 16.2 | 仅校验 |
+| C/gcc 手写校验 | 7.234 | 97.672 | 16.1 | 仅校验 |
+| C++/g++ 手写校验 | 6.646 | 131.918 | 16.0 | 仅校验 |
+| C++/clang++ 手写校验 | 7.433 | 162.838 | 16.2 | 仅校验 |
+| Rust/rustc 手写校验 | 6.246 | 152.602 | 4398.0 | 仅校验 |
+| Go/go | - | - | - | skipped（工具链缺失） |
+| Python/json.loads | 50.626 | 53.148 | 0.0 | DOM 构造 |
+| nlohmann/json | - | - | - | 本机 `build/jsonlibs` 未提供 |
+| jsoncpp | - | - | - | 本机 `build/jsonlibs` 未提供 |
+
+**结论（如实）：** 纯 AnLang DOM 的语义已通过 `tests/json_native_parity.py` 与 yyjson 逐项对齐（113 个用例覆盖 corpus/边界/重复键/`\uXXXX` 代理对/UTF-8/数字 int-real 溢出/`1e999`、2000 与 10000 层深嵌套、1000 次 parse/free 复用及 ASan 泄漏检查）；性能上尚未达到 yyjson：`anlang-native-dom` 7.026ms 比 yyjson C 4.718ms 慢约 49%，比 `anlang-yyjson-dom` 4.951ms 慢约 42%（机器负载有波动；此前同样代码两次运行 native 为 5.150/6.645ms、yyjson C 为 4.249/4.627ms，结论一致：仍需继续优化容器/对象/整数路径才能达到 yyjson 水平）。字符串扫描与扁平字符串/布尔/实数文档已与 yyjson 持平或更快（纯字符串数组本机实测约快 10%），差距主要在容器开合、对象键状态机与整数解析的每节点指令数（LLVM IR 指令数仍约为 yyjson 的 1.3–1.8×，且容器路径分支更多）。后续优化方向：压缩容器帧/节点写入批次、减少主循环寄存器溢出、整数批量解析（SWAR/AVX2），之后再切默认后端并移除 yyjson 依赖。当前默认后端仍为 `yyjson`，`native` 为可选后端。
+
 ## Latest full-suite cross-language results
 
 See README.md tables (AnLangCode): compile/run/CPU/RSS/binary across AnLang, C, C++, Rust, Go, Python, C#, Java, and JSON validation benchmark.

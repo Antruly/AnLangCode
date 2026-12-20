@@ -220,6 +220,12 @@ larger ecosystems and runtimes.
 Caveat: AnLang/C/Rust/Go rows validate syntax only; yyjson/jsoncpp/nlohmann/Python
 construct a DOM.
 
+`std.json` also ships an opt-in pure AnLang SIMD DOM backend
+(`ANLANG_JSON_BACKEND=native`), verified item-by-item against yyjson by
+`tests/json_native_parity.py`; see `docs/BENCHMARKS.md` for its current
+benchmark numbers (parity complete; performance is still ~21% slower than
+yyjson C, so yyjson remains the default until further optimization).
+
 ### Gaps vs other languages (honest view)
 
 - **vs C/C++**: comparable runtime/binary; missing mature toolchains, ABI/ecosystem,

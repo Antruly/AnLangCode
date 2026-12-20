@@ -1,0 +1,34 @@
+(anl 1
+  (module bench.json.dom)
+  (import "../../../lib/std/json.anl" (only parse_result free_handle path_u64 path_len))
+  (import "../../../lib/std/fs.anl" (only read_file))
+  (import "../../../lib/std/io.anl" (only println_u64))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc)
+    (let data (call read_file "build/json_bench.json"))
+    (let ok (const u64 0))
+    (let count_sum (const u64 0))
+    (let items_sum (const u64 0))
+    (let i (const u64 0))
+    (while (lt i (const u64 100)) (do
+      (let doc (call parse_result data))
+      (match doc
+        (ok h) (do
+          (let c (call path_u64 h "count" (const u64 0)))
+          (let l (call path_len h "items"))
+          (set ok (add ok (const u64 1)))
+          (set count_sum (add count_sum c))
+          (set items_sum (add items_sum (cast wrap u64 l)))
+          (call free_handle h)
+          (const unit))
+        (err o) (do
+          (drop o)
+          (const unit)))
+      (set i (add i (const u64 1)))))
+    (call println_u64 ok)
+    (call println_u64 count_sum)
+    (call println_u64 items_sum)
+    (call println_u64 (str.len data))
+    (return (const u32 0))))
