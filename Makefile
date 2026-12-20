@@ -271,6 +271,9 @@ strmap-test: all
 vec64-test: all
 	python3 tests/vec64_smoke.py
 
+gvec-test: all
+	python3 tests/gvec_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

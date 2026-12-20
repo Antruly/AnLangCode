@@ -1,6 +1,6 @@
 # 泛型、单态化与最小 trait 设计 v0.1
 
-- 状态：设计草案 0.1（阶段 12(a) 设计文档；阶段 12(b) 语法与结构检查、阶段 12(c) 前端单态化与检查、阶段 12(d) 解释器完整语义、阶段 12(e1) 原生 LLVM 实例代码生成与双后端 parity、阶段 12(e2a) `.anh` 模板持久化与跨模块泛型导入、阶段 12(e2b) 按实例缓存键与 `.anlinstcache` 条目、阶段 12(e3) 调试实例 DWARF 行映射与可读规范化实例名已实现；剩余 12(f) 标准库泛型容器）
+- 状态：设计草案 0.1（阶段 12(a) 设计文档；阶段 12(b) 语法与结构检查、阶段 12(c) 前端单态化与检查、阶段 12(d) 解释器完整语义、阶段 12(e1) 原生 LLVM 实例代码生成与双后端 parity、阶段 12(e2a) `.anh` 模板持久化与跨模块泛型导入、阶段 12(e2b) 按实例缓存键与 `.anlinstcache` 条目、阶段 12(e3) 调试实例 DWARF 行映射与可读规范化实例名、阶段 12(f1) 第一个泛型容器 `std.gvec` 已实现；剩余 12(f2) `std.gvec` 的 `pop`/`set`/迭代器/借用-ref 元素访问与后续容器）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[标准库文档](STDLIB.md)、[`std.mem` 设计](STDLIB_MEM.md)、[可变字符串设计](MUTABLE_STRING.md)、[LLVM 后端](LLVM_BACKEND.md)
@@ -79,7 +79,7 @@ v1 非目标：
 - `anlang/lib/std/mem.anl`（444 行）：arena 与世代句柄表，固定常量与 `bytes` 布局见 `anlang/lib/std/mem.anl:4-30`。
 - `anlang/lib/std/mstr.anl`（667 行）：可变字符串，建立在 `bytes` 缓冲与池槽表之上。
 
-这些模块的公开说明在 [STDLIB.md](STDLIB.md)（`std.deque` 在 `docs/STDLIB.md:323`，`std.bitset` 在 `340`，`std.pq` 在 `357`，`std.strmap` 在 `371`，`std.vec64` 在 `385`，`std.mem` 在 `401`，`std.mstr` 在 `426`）；当前模块总数为 46。每增加一种元素宽度（`u32`/`u64`/`i64`）或记录形状，就要复制整套容量增长、边界检查、释放与错误哨兵代码；`bytes.*` 本身也提供 `vec.*_u32` 这类内建特化。泛型的目标是让这些模板只写一份，由单态化产生具体实例，同时保持现有模块继续可用。
+这些模块的公开说明在 [STDLIB.md](STDLIB.md)（`std.deque` 在 `docs/STDLIB.md:323`，`std.bitset` 在 `340`，`std.pq` 在 `357`，`std.strmap` 在 `371`，`std.vec64` 在 `385`，`std.gvec` 在 `401`，`std.mem` 在 `415`，`std.mstr` 在 `440`）；阶段 12(f1) 新增 `std.gvec` 后模块总数为 47（原有 46 个模块保持不变）。每增加一种元素宽度（`u32`/`u64`/`i64`）或记录形状，就要复制整套容量增长、边界检查、释放与错误哨兵代码；`bytes.*` 本身也提供 `vec.*_u32` 这类内建特化。泛型的目标是让这些模板只写一份，由单态化产生具体实例，同时保持现有模块继续可用。
 
 ### 2.4 既有文档已经假定单态化
 
@@ -544,11 +544,11 @@ instance=<symbol> key=<64 lowercase hex>
 
 - 现有单态容器模块继续工作、公开 API 与行为不变；在泛型容器被验证可等价替代之前不删除、不重命名、不改变哨兵/错误语义。
 - 尽可能用纯 AnLang 实现泛型容器；只有在元素按任意 `T` 读写内存这一不可避免的边界上增加最小 Core 原语或复用现有 `bytes.*` 单态化规则。
-- 模块计数在真正新增模块的合并请求之前保持 46；本文不修改 `docs/STDLIB.md` 或子模块 `anlang/`。
+- 阶段 12(f1) 在真正新增模块的同一合并请求中新增 `std.gvec`，模块计数由 46 更新为 47，并同步 `docs/STDLIB.md`、`anlang/docs/STDLIB.md`、MCP、技能文档与 README；其余旧模块与 `docs/GENERICS.md` 设计契约保持不变。
 
-### 6.2 第一批泛型容器：`std.gvec`（提案，尚未创建）
+### 6.2 第一批泛型容器：`std.gvec`（阶段 12(f1) 已实现；12(f2) 待实现）
 
-建议第一个通用容器为 `std.gvec`（泛型动态向量 `Vec<T>` 或社区约定命名；模块名在阶段 12(f) 定稿），沿用现有 `std.vec64` 的容量增长、头部字段与失败哨兵约定，而不是另造一套内存模型：
+第一个通用容器定稿为 `std.gvec`（泛型动态向量 `Vec<T>`），沿用现有 `std.vec64` 的容量增长、头部字段与失败哨兵约定，而不是另造一套内存模型。以下 API 草案保留为设计记录，阶段 12(f1) 已实现其中的 `new`/`len`/`capacity`/`push`/`get_or`/`clear`/`free` 核心子集（实现澄清见本节末）：
 
 - 数据表示借用 `bytes` 句柄：头部保存 `cap`、`len`（与 `std.vec64` 的 `u64` 布局对齐），元素区按 `(sizeof T)` 与 `(alignof T)` 计算偏移；元素读写通过 §6.3 讨论的最小泛型原语完成，或要求 `T` 提供字节序列化辅助（见开放问题）。
 - API 草案（与现有 `std.vec64` 风格一致，返回 `bool`/哨兵而非异常）：
@@ -570,12 +570,21 @@ instance=<symbol> key=<64 lowercase hex>
 - 泛型 `get` 返回元素拥有值或引用涉及 `T` 的线性/Copy 属性与借用规则，v1 可先提供 `get_or`（按值返回，显式 fallback）和固定下标形式；是否提供返回 `(ref ...)` 的借阅 API 留到 12(f) 与借用规则一起评审。
 - 优先级不高于通用枚举/结构体先行：若编译器改动尽量小，也可以先在 `std.gvec` 中提供 `Option<T>`、`Pair<T,U>` 等纯值组合，再落地动态向量；这不改变 §6.3 的内存原语评估。
 
+阶段 12(f1) 实现澄清（纯 AnLang，零 C 改动）：
+
+- 模块文件 `anlang/lib/std/gvec.anl`，`Vec<T>` 字段为 `buf i64`（共享 `bytes` 句柄）、`len u64`、`cap u64`。底层 `bytes` 缓冲沿用 `std.vec64` 的 16 字节小端头部：`cap`（偏移 0）、`len`（偏移 8），元素区从偏移 16 开始，步长 `sizeof T`，元素 `idx` 偏移为 `16 + idx*sizeof T`；头部保持基址 8 字节对齐，支持步长为 1/4/8 的 `u8`/`u32`/`u64` 元素类型。
+- 元素读写复用现有按宽度原语：`u8` 用 `bytes.get_u8`/`set_u8`，`u32` 用 `bytes.load_u32_le`/`store_u32_le`，`u64` 用 `bytes.load_u64_le`/`store_u64_le`，由单态化后折叠的 `(sizeof T)` 常量分支选择；不新增 C 原语，不使用 `unsafe`/`ptr.*`。非支持步长（如 `u16`）的 `supported<T>` 为 false，`new` 返回 `buf=0, len=0, cap=0` 哨兵且其余操作保持哨兵语义。
+- 校验 `valid<T>` 要求句柄有效、`bytes.len(h) == 16 + cap*sizeof T`、`1 <= cap <= 1048576` 且 `len <= cap`；初始容量 4，`push` 满时容量翻倍并夹取到 `1048576`，失败时原样返回输入向量；`clear` 清空长度并保留容量，无效向量原样返回；`free` 释放有效句柄（无效句柄安全无操作）；`get_or` 越界或无效返回显式 `fallback`。
+- `Vec<T>` 是非 Copy 线性结构体，`len`/`capacity`/`get_or` 与 `push`/`clear`/`free` 一样接收 `(Vec T)` 并消费实参；为支持对同一缓冲的重复读取，模块同时提供基于 Copy 句柄字段 `(get v buf)` 的 `len_h`/`capacity_h`/`get_or_h`（调用者也可直接读取 `(get v len)`/`(get v cap)`）。
+- 双后端验收：`tests/gvec_smoke.py`（`make gvec-test`）对 `u8`/`u32`/`u64` 覆盖 `new`、跨容量阈值增长、`len`/`capacity`/`get_or` 命中与未命中、`clear` 保留容量、`free`、无效/伪造句柄与最大容量边界，并比较解释器与原生（ASan/LSan）输出逐行一致；`emit-llvm` 确定且不泄漏模板形式。
+- 阶段 12(f1) 不实现 `pop`/`set`/迭代器/借用-ref 元素 API 或其他容器，这些留待 12(f2)。
+
 ### 6.3 元素存储所需的最小扩展
 
-现有 `bytes.*` 按 `u32`/`u64` 固定宽度提供 `load_u64_le`/`store_u64_le` 等（`std.vec64` 与 `std.strmap` 依赖这些原语，`anlang/lib/std/vec64.anl:12-44`）。任意的 `T` 需要：
+现有 `bytes.*` 按 `u32`/`u64` 固定宽度提供 `load_u64_le`/`store_u64_le` 等（`std.vec64` 与 `std.strmap` 依赖这些原语，`anlang/lib/std/vec64.anl:12-44`）。阶段 12(f1) 对 `u8`/`u32`/`u64` 直接按折叠后的 `(sizeof T)` 选择现有 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le`，因此不需要新增 C 原语；下面的泛型按元素原语仍只是后续扩展（例如更多元素宽度或结构体元素）的候选设计。任意的 `T` 需要：
 
 - `(sizeof T)` / `(alignof T)`：已有安全编译期内建（`docs/VALIDATOR.md:199`），在单态化后对具体类型折叠；泛型实例中用于计算字节长度和偏移。
-- 泛型按元素安全读写（提案，尚未存在）：`(bytes.load_elem T h off)` 与 `(bytes.store_elem T h off v)`，语义等价于在当前 `bytes` 安全校验（句柄有效、范围检查、对齐按 `alignof T` 或明确允许未对齐）下按具体类型 `T` 做 Copy 载入或写入；仅作为单态化内建使用，不暴露给未实例化模板的运行时实现。若实现方不愿新增内建，替代方案是要求 `T` 满足阶段 2 的 trait（如 `ToBytes`/`FromBytes`）并在纯 AnLang 中逐字段序列化，但这会把泛型容器阻塞在 trait 设计与性能开销上，因此 v1 推荐最小 `bytes.*_elem` 原语，且只在实例化后展开为现有按宽度读写/内存复制。
+- 泛型按元素安全读写（提案，尚未实现；12(f1) 不需要）：`(bytes.load_elem T h off)` 与 `(bytes.store_elem T h off v)`，语义等价于在当前 `bytes` 安全校验（句柄有效、范围检查、对齐按 `alignof T` 或明确允许未对齐）下按具体类型 `T` 做 Copy 载入或写入；仅作为单态化内建使用，不暴露给未实例化模板的运行时实现。阶段 12(f1) 以 `std.gvec` 内部的 `load_elem<T>`/`store_elem<T>` 模板函数 + 折叠 `(sizeof T)` 分支复用现有按宽度 `bytes.*` 原语实现同一语义，不引入新内建。若后续扩展需要，替代方案是要求 `T` 满足阶段 2 的 trait（如 `ToBytes`/`FromBytes`）并在纯 AnLang 中逐字段序列化，或再评估最小 `bytes.*_elem` 原语。
 - 不引入 `unsafe` 暴露给容器用户：`std.gvec` 可在安全子集内实现；若实现需要原始指针，必须封装在 `std.gvec` 内部的 `(safety unsafe)` 辅助函数中，并按 [RAW_MEMORY.md](RAW_MEMORY.md) 的边界审计，不得放宽安全边界。
 
 ### 6.4 迁移与弃用策略
@@ -583,13 +592,13 @@ instance=<symbol> key=<64 lowercase hex>
 - 第一阶段只新增 `std.gvec`，不触碰 `std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.bitset`、`std.mem`、`std.mstr` 的既有签名与实现；它们的测试（含 `tests/containers_smoke.py` 与 `tests/strbuf_*.py`）必须保持逐字节输出不变，不修改断言。
 - 后续迁移按“新增泛型模块 → 旧模块保留为兼容包装或保持原样 → 文档标注兼容层与弃用计划 → 至少一个稳定版本后再讨论移除”的顺序进行；任何迁移必须给出双后端 parity、基准与行为等价证据。
 - 专用容器如 `std.strmap` 的字符串键哈希/arena 段有独立契约，不强行并入通用 `Vec<T>`；通用映射若未来出现（如 `std.gmap`），再单独设计。
-- 若阶段 12(f) 新增 `std.gvec` 模块，必须在同一个合并请求中更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（并保持 `diff -q` 一致）、`mcp/anlang_mcp.py`、仓库技能文档（skills 目录）、`scripts/check_sync.py` 期望与 README 中的模块计数（46→47）；在这些同步项完成前不得合并新模块。
+- 阶段 12(f1) 已新增 `std.gvec` 模块，并在同一合并请求中更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（保持 `diff -q` 一致）、`mcp/anlang_mcp.py` 描述（46→47）、仓库技能文档（skills 目录）、`docs/AI_TOOLING.md` 测试列表与 README 中的模块计数（46→47）；`scripts/check_sync.py` 从 `lib/std/*.anl` 动态派生模块列表并门禁模块文档覆盖，因此无需硬编码名单，`make sync-test` 输出 47 个标准库模块。
 
 ### 6.5 不得改变的内容
 
 - `tests/strbuf_*.py` 及现有容器/字符串测试的期望输出与覆盖范围；
 - `std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.bitset`、`std.mem`、`std.mstr` 的公开名称、参数顺序、错误/哨兵语义与效果声明；
-- `docs/STDLIB.md` 当前 46 个模块的计数与契约（本设计文档不修改它）。
+- 原有 46 个模块的公开名称、参数顺序、错误/哨兵语义与效果声明保持不变；阶段 12(f1) 仅新增 `std.gvec`，总数变为 47。
 
 ## 7. 错误与诊断
 
@@ -629,7 +638,8 @@ instance=<symbol> key=<64 lowercase hex>
 | 12(e2a)（已完成） | `.anh` 模板持久化与跨模块泛型使用：公开泛型类型/函数模板写入确定性 `(templates ...)` 段（签名+规范化 Core 模板体），非泛型 `.anh` 逐字节不变，私有泛型排除；`anh --check` 与构建前接口校验比较模板体/类型参数/签名并拒绝旧格式缺失模板（显式 `E_TYPE_INVALID` 诊断）；修复导入重写器对泛型声明、裸类型应用、`(inst M.f T...)` 与模块限定/选择性导入的支持；新增 `tests/generics_interface.py`、`make generics-interface-test` 与跨模块 fixture | 不实现按实例 `.anlcache` 缓存键/实例级缓存条目（12(e2b)），不改 DWARF 实例行映射（12(e3)）；不改变非泛型 `.anh` 与 `.anlcache` 兼容路径；不新增标准库泛型容器；不削弱既有测试与安全边界 | `make anh-test`；`make generics-interface-test`；`make generics-parity-test`；`make debug-test`；`make test`；`make sanitize`；`make consistency-test`；`make sync-test` |
 | 12(e2b)（已完成） | 按实例增量缓存键与实例级缓存条目：原生构建为每个具化函数/类型实例计算确定性 64 位十六进制 SHA-256 键（格式标识、版本、debug/release、目标 ABI/`--cpu` 与 clang 身份、模板规范代码生成哈希、规范化具体类型实参、区域参数形状）；成功构建写出确定性排序的 `<output>.anlinstcache`（非泛型构建不创建）；排序后的 `<symbol> <key>\n` 仅在实例非空时纳入 `.anlcache` 指纹；新增 `tests/generics_instcache.py`、`make generics-instcache-test` 与双模板 fixture | 不实现跨构建复用/跳过代码生成或实例级 IR 缓存；不改变非泛型 `.anlcache` 格式与指纹字节；不改变实例符号命名、诊断或 DWARF 行映射（12(e3)）；不新增标准库泛型容器（12(f)）；不削弱既有测试 | `make generics-instcache-test`；`make incremental-test`；`make generics-parity-test`；`make generics-interface-test`；`make test`；`make debug-test`；`make sanitize`；`make consistency-test`；`make sync-test` |
 | 12(e3)（已完成） | 调试构建实例 DWARF 行映射：`anl_checked_instance` 暴露 `module.Name<TypeArgs...>` 可读规范化名；`--debug` 的 `DISubprogram` 以可读名作为 `DW_AT_name` 并用 `linkageName` 保留 `anl_mono_...` 实例符号（`DW_AT_linkage_name`）；实例语句 `DILocation` 与行表回溯到模板源文件/行（同文件、跨模块及 `.anh` 接口构建）；发布构建不含调试信息；新增 `tests/generics_dwarf.py`、`make generics-dwarf-test` 与 DWARF fixtures | 实例符号命名、`.anlinstcache`、`.anlcache` 指纹、诊断、单态化语义与非泛型/发布 DWARF 不变；不新增实例类型 DIE 策略；不削弱既有测试与扩展拒绝调试发布产物的规则 | `make generics-dwarf-test`；`make debug-test`；`make generics-parity-test`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js` |
-| 12(f) | 第一个泛型容器：按 §6 在 `anlang/lib/std/gvec.anl`（名称定稿为准）实现 `Vec<T>`/首批泛型容器与必要的最小 `bytes` 元素原语；保持 `std.vec64`/`std.deque`/`std.pq`/`std.strmap`/`std.mem`/`std.mstr` 与 `tests/strbuf_*.py` 等全部旧测试不变；同步更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（模块计数仅在真正新增模块时变化）、`mcp/anlang_mcp.py`、技能文档与 `scripts/check_sync.py` 期望，跑通双后端与基准（不随意更新基准基线） | 不修改旧容器公开 API 与测试断言；不削弱任何检查；尽可能纯 AnLang，C/Core 改动仅在元素安全读写等不可避免处，并给出边界审计；双后端路径说明：新容器在解释器与原生后端逐行为一致并附验证命令；模块计数、MCP、技能同步完整后才可提交 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_parity.py`；`python3 tests/containers_smoke.py`；`python3 tests/strbuf_smoke.py`（及 `tests/strbuf_*.py`）；`make consistency-test`；`make sync-test`；`make mcp-test`；`make provider-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make bench`（既有基线保持通过） |
+| 12(f1)（已完成） | 第一个泛型容器 `std.gvec`（`Vec<T>` 核心 API）：新增 `anlang/lib/std/gvec.anl`，字段 `buf i64`/`len u64`/`cap u64`，沿用 `std.vec64` 的 16 字节头部（`cap@0`/`len@8`）与元素区偏移 `16 + idx*sizeof T`；支持 `u8`/`u32`/`u64` 元素（按折叠 `(sizeof T)` 复用现有 `bytes.get_u8/set_u8`、`load_u32_le/store_u32_le`、`load_u64_le/store_u64_le`，无 C 改动/无 `unsafe`/`ptr.*`）；实现 `new`/`len`/`capacity`/`push`/`get_or`/`clear`/`free` 及非消费句柄辅助 `len_h`/`capacity_h`/`get_or_h`（初始容量 4、容量翻倍夹取到 1048576、无效/失败哨兵与 `fallback` 语义、`clear` 保留容量、`free` 释放句柄）；同步 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（逐字节一致、模块计数 46→47）、`mcp/anlang_mcp.py`、技能文档、`docs/AI_TOOLING.md`、README；新增 `tests/gvec_smoke.py`、`make gvec-test` 与 CI 步骤 | 不修改旧容器（`std.vec64`/`std.deque`/`std.pq`/`std.strmap`/`std.bitset`/`std.mem`/`std.mstr`）公开 API 与全部旧测试；不实现 `pop`/`set`/迭代器/借用-ref 元素 API 或其他容器（12(f2)）；不新增 C 原语或修改编译器 C 代码；不削弱任何检查；双后端说明：解释器（`anlangc run`）与原生（`anlangc build` + 执行，ASan/LSan 下的 `tests/gvec_smoke.py`）消费同一单态化具体 Core，逐行输出一致，`emit-llvm` 确定且无模板形式 | `make -j4`；`make gvec-test`；`make generics-syntax-test`；`make generics-check-test`；`make generics-run-test`；`make generics-parity-test`；`make generics-interface-test`；`make generics-instcache-test`；`make generics-dwarf-test`；`make vec-test`；`make mstr-test`；`make test`；`make consistency-test`；`make sync-test`（47 stdlib modules）；`make mcp-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make sanitize` |
+| 12(f2) | 剩余泛型容器与 API：`std.gvec` 的 `pop`/`set`/迭代器与借用-ref 元素访问（按借用规则评审），以及基于同一纯 AnLang 单态化路径的后续通用容器（如 `Option<T>`/`Pair<T,U>` 纯值组合或其他容器） | 不修改旧容器公开 API 与测试断言；不削弱任何检查；继续优先纯 AnLang、仅在不可避免边界评估最小原语并审计；保持双后端 parity、`.anh`/缓存与模块计数同步门禁；后续新增模块需同步全套文档/MCP/技能/测试 | 阶段 12(f2) 开始后补充对应双后端/生成/一致性/同步/消毒器验收命令 |
 
 阶段依赖与风险控制：12(a) 冻结本设计；12(b) 先让语法/结构错误明确，不先合入半成品执行；12(c) 单态化必须保持非泛型 Core 输出不变，避免扰动既有缓存与测试；12(d) 与 12(e) 的 parity 用例在接入 LLVM 前先写解释器侧期望；12(e) 的 `.anh` 与缓存格式变更必须提供升级/拒绝旧格式的明确错误，不能静默复用错误缓存；12(f) 只有在 12(e) 双后端与接口测试通过后才改标准库，且单次新增模块严格遵守同步门禁。
 
@@ -657,7 +667,7 @@ instance=<symbol> key=<64 lowercase hex>
 - [RAW_MEMORY.md](RAW_MEMORY.md)：`(repr c)`/packed 布局、原始指针与 FFI 安全边界。
 - [STDLIB_MEM.md](STDLIB_MEM.md)：`std.mem` arena/句柄表模型与迁移策略。
 - [MUTABLE_STRING.md](MUTABLE_STRING.md)：`std.mstr` 与 `std.strbuf` 的池化与纯 AnLang 设计风格。
-- [STDLIB.md](STDLIB.md)：现有 46 个标准库模块与容器契约（`std.deque`、`std.bitset`、`std.pq`、`std.strmap`、`std.vec64`、`std.mem`、`std.mstr`）。
+- [STDLIB.md](STDLIB.md)：现有 47 个标准库模块与容器契约（`std.deque`、`std.bitset`、`std.pq`、`std.strmap`、`std.vec64`、`std.mem`、`std.mstr` 与阶段 12(f1) 新增的 `std.gvec`）。
 - [LLVM_BACKEND.md](LLVM_BACKEND.md)：LLVM 代码生成与调试信息约定。
 - [BENCHMARKS.md](BENCHMARKS.md)：基准与基线门禁。
 - `Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）；相关实现依据：`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/layout.c`、`src/main.c`、`src/diag/diag.c`，以及标准库 `anlang/lib/std/strmap.anl`、`vec64.anl`、`deque.anl`、`bitset.anl`、`pq.anl`、`mem.anl`、`mstr.anl`。
