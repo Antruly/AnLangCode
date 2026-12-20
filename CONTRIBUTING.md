@@ -105,7 +105,7 @@ The human owner must:
 - Complete the **Author readiness** declaration in the PR template.
 - Keep the PR body current as the work changes.
 
-The `readiness/human-owner` check validates that the declaration was filled in.
+The `Validate author declaration` check validates that the declaration was filled in.
 It cannot verify that human review occurred, and it is not a code-quality gate.
 
 ## AI contribution policy
