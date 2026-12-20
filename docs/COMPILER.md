@@ -338,6 +338,8 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 泛型模板、单态化与 `.anh` 扩展的设计记录见 [GENERICS.md](GENERICS.md)。
 
+模块清单 `anlang.toml` 与独立仓库导入解析设计见 [MODULES.md](MODULES.md)。
+
 `anlangc build` 在成功构建并至少具化一个泛型实例（函数实例 `anl_mono_*` 或类型实例 `anl_mono_t_*`）时，会在输出文件旁写出确定性的 `<output>.anlinstcache` 清单：
 
 ```text
