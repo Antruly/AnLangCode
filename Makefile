@@ -614,3 +614,6 @@ fmt-base-test: all
 
 string-parse-radix-test: all
 	python3 tests/string_parse_radix_smoke.py
+
+vec-ops-test: all
+	python3 tests/vec_ops_smoke.py
