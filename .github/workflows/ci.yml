@@ -143,6 +143,7 @@ jobs:
           make codec-test
           make base32-test
           make base32hex-test
+          make base45-test
           make base58-test
           make b85-test
           make random-test
