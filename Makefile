@@ -444,6 +444,9 @@ hash-murmur3-test: all
 hash-xxhash32-test: all
 	python3 tests/hash_xxhash32_smoke.py
 
+hash-siphash-test: all
+	python3 tests/hash_siphash24_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 

@@ -211,6 +211,7 @@ jobs:
           make hash-crc8-test
           make hash-murmur3-test
           make hash-xxhash32-test
+          make hash-siphash-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
