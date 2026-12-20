@@ -263,6 +263,9 @@ glob-test: all
 utf8-test: all
 	python3 tests/utf8_smoke.py
 
+utf16-test: all
+	python3 tests/utf8_utf16_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 

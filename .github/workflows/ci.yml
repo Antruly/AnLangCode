@@ -172,6 +172,7 @@ jobs:
           make fs-walk-test
           make fs-link-test
           make utf8-test
+          make utf16-test
           make math-f64-test
           make parse-f64-test
           make hash-crc-test
