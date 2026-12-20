@@ -142,6 +142,7 @@ jobs:
           rawptr-ops-test
           rawptr-eval-test
           rawptr-llvm-test
+          rawptr-smoke-test
           vec-bound-test
           strbuf-test
           strbuf-hex-test

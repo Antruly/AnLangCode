@@ -51,6 +51,7 @@
 - `(module NAME)` 必需且唯一。
 - `(type ...)` 直接使用 Core 类型声明语法，例如
   `(type struct pair (field left u32) (field right u32))`。
+- 结构体在名字后可带 `(repr c)` 或 `(repr c packed)` 布局标注，字段列出方式不变；带标注的结构体是布局已知类型，可按目标 ABI 计算 `sizeof`/`alignof`/`offsetof` 并与 FFI 布局对应（见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节）。未标注结构体保持现有 AnLang 布局。
 - 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
 
 ## 2. 函数
@@ -60,11 +61,13 @@
   (params (NAME TYPE)...)
   (ret TYPE)
   (effects EFFECT...)
+  [(safety unsafe)]
   STATEMENT...)
 ```
 
 - 参数和返回类型必须显式写出；不写区域参数，不使用生命周期标注。
 - 效果集合显式声明，与 Core 相同：`io`、`alloc`、`abort`、`task`。
+- `(safety unsafe)` 位于 `(effects ...)` 之后、可选 `(export c)` 之前；省略等价于安全函数。不安全函数内可以省略原始操作的 `(unsafe ...)` 包装，安全函数内的每个原始操作和含指针聚合操作仍必须显式包在 `(unsafe EXPR)` 中。
 - 不声明 `locals`；`let` 语句自动生成 Core 局部槽。
 - 返回 `unit` 的函数如果自然到达末尾，会自动补 `(return)`。
 
@@ -132,6 +135,15 @@
 | `(match e (Variant v...) expr ...)` | 枚举匹配；必须覆盖所有变体，载荷字段按顺序绑定；Copy 字段复制，非 Copy 字段移动，分支后剩余枚举值自动消费 |
 | `(make StructType (field NAME expr)...)` | 构造结构体 |
 | `(get var field)` | 读取结构体变量的字段；字段为 Copy 时复制，否则移动 |
+| `(rawptr T)`、`(rawptr-mut T)` | 原始指针类型：只读/可写目标，Copy 值，可空；可写类型可单向弱化为只读。仅允许在不安全上下文或 `(repr c)` 字段等受限位置使用（见下文） |
+| `(unsafe EXPR)` | 不安全上下文包装；包装原始操作、含指针聚合读写、unsafe 函数调用与 FFI 调用 |
+| `(addr PLACE)` | 取得局部/参数/字段/固定数组元素位置的地址，结果 `(rawptr-mut T)`；`PLACE` 必须是可寻址位置（`x` 或 `(get PLACE FIELD)`） |
+| `(ptr.load P)` | 从原始指针按目标类型读取标量/指针；要求地址非空、对齐且位于活动分配内 |
+| `(ptr.offset P N)` | 按字节偏移 `N`（`i64`，可为负）移动指针，保留只读/可写属性；不做越界检查 |
+| `(ptr.to_u64 P)`、`(ptr.from_u64 T N)` | 指针与 `u64` 地址互转；`N` 为 `u64`，0 产生 null；不验证地址有效性 |
+| `(ptr.null T)`、`(ptr.is_null P)` | 构造指向 `T` 的 null 指针；判断指针地址是否为 0 |
+| `(eq A B)`、`(ne A B)` | 比较扩展：同目标类型的原始指针比较地址位，不比较指向内容；不支持大小顺序比较 |
+| `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` | 安全、无效果的编译期 `u64` 常量：类型字节大小、对齐和 `repr(C)` 结构体字段偏移 |
 
 `u8x16` 是 16 字节向量、`u8x32` 是 32 字节向量的内建 Copy 类型，只能由 `simd.*` 表达式产出和消费；普通算术、比较、`const`、`cast`、打印、结构体/枚举字段和 C 导出接口都拒绝它们（检查期报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`）。没有 `(const u8x16 ...)` / `(const u8x32 ...)` 字面量。`simd.shuffle_u8` 在 `--cpu baseline` 下降级为等价标量 IR helper，在 `x86-64-v2` 上 16 字节用 `pshufb`，在 `x86-64-v3`/`native` 上 16/32 字节用 `pshufb`/`vpshufb`；具体见 `docs/LLVM_BACKEND.md`。
 
@@ -144,6 +156,8 @@
 | `(let name expr)` | 建立变量绑定并初始化；变量名不得重复或遮蔽参数 |
 | `(set name expr)` | 重新赋值；先移动并释放旧值，再写入新值 |
 | `(drop name)` | 消费一个变量；拥有类型在返回前必须被消费、移动或作为返回值离开 |
+| `(ptr.store P V)` | 向可写原始指针 `P` 写入与目标类型匹配的 `V`；要求不安全上下文；不产生值 |
+| `(unsafe STMT)` | 在安全函数中把单条不安全语句（如 `ptr.store`）标记为不安全上下文 |
 | `(return expr)` | 返回与签名类型一致的值 |
 | `(return)` | 仅用于返回 `unit` |
 | `(call F args...)` | 调用返回 `unit` 的函数作为语句；非 `unit` 调用必须用于 `let` 或 `return` |
@@ -257,6 +271,48 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb
     (let b (call apply (fnref inc) (const u32 5)))
     (return (add a b))))
 ```
+
+## 6.3 原始指针与 `repr(C)` 示例
+
+以下程序对应 `tests/cases/rawptr_ops.anl`：`header` 使用 `(repr c)` 布局并含一个递归的 `(rawptr-mut header)` 字段；`bump` 是 `(safety unsafe)` 函数，直接读写与偏移 `(rawptr-mut u32)`；`main` 在安全函数中用 `(unsafe ...)` 取得局部地址、调用不安全函数并构造 null 指针，返回 `11`。
+
+```text
+(anl 1
+  (module example.raw_memory)
+
+  (type struct header
+    (repr c)
+    (field magic u32)
+    (field length u32)
+    (field next (rawptr-mut header)))
+
+  (fn bump
+    (params (p (rawptr-mut u32)) (delta i64))
+    (ret u32)
+    (effects)
+    (safety unsafe)
+    (let q (ptr.offset p delta))
+    (let old (ptr.load q))
+    (ptr.store q (add old (const u32 1)))
+    (return (ptr.load q)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let x (const u32 10))
+    (let p (unsafe (addr x)))
+    (let y (unsafe (call bump p (const i64 0))))
+    (let h (unsafe (ptr.from_u64 header (const u64 0))))
+    (let is_null (unsafe (ptr.is_null p)))
+    (if is_null
+        (return (const u32 0))
+        (return y))))
+```
+
+- 原始指针目标 `T` 限制为标量（不含 `i128`/`u128`）、另一个原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体或命名不透明类型；`unit`、`string`、函数值、所有权/引用/切片/`result`、向量和未标注布局结构体被拒绝（`E_TYPE_INVALID`）。
+- 原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)`、引用/切片元素中；`(repr c)` 字段允许。`own` 可包裹含指针聚合作为私有句柄。
+- 安全函数内所有原始操作与含指针聚合操作必须包在 `(unsafe ...)` 中；`(safety unsafe)` 函数或 FFI 边界内可省略。完整规则、错误码、布局算法与测试矩阵以 [RAW_MEMORY.md](RAW_MEMORY.md) 为准。
 
 ## 7. 当前限制
 

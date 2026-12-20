@@ -22,7 +22,7 @@
 | `f32/f64` | `float/double` |
 | 命名结构体 | `%struct.NAME` |
 | `(array T N)` | `[N x T]` |
-| `(own T)`、`(shared T)`、`(ref ...)`、`(ref-mut ...)`、指针 | `ptr` |
+| `(own T)`、`(shared T)`、`(ref ...)`、`(ref-mut ...)`、`(ptr T)`、`(ptr-mut T)`、指针 | opaque `ptr`（宽度与对齐由目标数据布局决定） |
 | `(slice ...)` | `{ ptr, i64 }` |
 | `(result T)` | `{ i1, T }` |
 | `u8x16` | `<16 x i8>` |
@@ -42,9 +42,23 @@
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径 abort）；
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；
 - 终结指令 `br`、`switch`、`return`、`abort`；
-- `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`/`vec.get_u32_unchecked`/`vec.set_u32_unchecked`/`vec.append_u32_unchecked`/`vec.append_u32_4_unchecked`/`vec.append_u32_5_unchecked`；`str.load_u32_le_unchecked`/`str.load_u64_le_unchecked`/`str.load_u16_le_unchecked`/`str.byte_at_unchecked`/`str.slice_unchecked`；`bytes.get_u8/set_u8/copy_within/copy_within_unchecked/slice_to_string/slice_to_string_unchecked/as_string/truncate/reserve/set_len/capacity/xor_pattern/xor_pattern_unchecked/copy_from_str/copy_from_str_unchecked/load_u64_le/store_u64_le/load_u64_le_unchecked/store_u64_le_unchecked/load_u32_le/store_u32_le`。
+- `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`/`vec.get_u32_unchecked`/`vec.set_u32_unchecked`/`vec.append_u32_unchecked`/`vec.append_u32_4_unchecked`/`vec.append_u32_5_unchecked`；`str.load_u32_le_unchecked`/`str.load_u64_le_unchecked`/`str.load_u16_le_unchecked`/`str.byte_at_unchecked`/`str.slice_unchecked`；`bytes.get_u8/set_u8/copy_within/copy_within_unchecked/slice_to_string/slice_to_string_unchecked/as_string/truncate/reserve/set_len/capacity/xor_pattern/xor_pattern_unchecked/copy_from_str/copy_from_str_unchecked/load_u64_le/store_u64_le/load_u64_le_unchecked/store_u64_le_unchecked/load_u32_le/store_u32_le`；
+- 原始指针与 `repr(C)` 布局：`ptr.addr`/`ptr.load`/`ptr.store`/`ptr.offset`/`ptr.to_u64`/`ptr.from_u64`/`ptr.null`/`ptr.is_null`/`ptr.eq`（见第 3.1 节）。
 
-## 3.1 FFI 和动态库
+## 3.1 原始指针与 `repr(C)` 布局
+
+完整规范见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 7.2、8 节；本节列出后端实现约束。
+
+- 类型：Core `(ptr T)` / `(ptr-mut T)` 都降级为 opaque `ptr`；指针宽度和 ABI 对齐来自目标数据布局（当前 x86-64 为 8 字节）。
+- `ptr.addr`：对被取地址的局部/参数在预扫描中强制保留 `alloca` 槽，不得 SSA 提升；字段地址使用 `getelementptr inbounds %struct.NAME, ptr %slot, i32 0, i32 FIELD_INDEX`，固定数组下标同理使用静态合法下标，普通局部取地址直接取槽地址。
+- `ptr.load` / `ptr.store`：发射 `load T, ptr %p, align ALIGN(T)` 与 `store T %v, ptr %p, align ALIGN(T)`，`align` 等于目标 ABI 计算出的 `alignof(T)`；`bool` 在原始内存占 1 字节且只允许 0/1（store 发射 `zext i1 to i8`，load 发射 `load i8` 后规范化，不直接 `load i1`），整数和浮点按目标大小/对齐直接读写，指针按 `ptr` 读写。
+- `ptr.offset`：发射 `getelementptr i8, ptr %p, i64 %off`，**不加 `inbounds`**，避免越界偏移成为优化器 UB；生成的 IR 中不得出现 `getelementptr inbounds i8`。
+- `ptr.to_u64` / `ptr.from_u64`：分别发射 `ptrtoint ptr %p to i64` 与 `inttoptr i64 %n to ptr`；`ptr.null` 使用 `null`，`ptr.is_null`/`ptr.eq` 使用 `icmp eq ptr ..., null` / `icmp eq ptr %a, %b`，不通过整数往返实现判空与比较。
+- `repr(C)` 结构体按目标 ABI 算法发射 LLVM 结构体（字段顺序、填充与尾部填充由目标数据布局给出）；`(repr c packed)` 发射 LLVM packed 结构体 `<{ ... }>`，字段访问使用 `align 1`（例如 packed `u32` 字段为 `load i32, ptr ..., align 1`），绝不对 packed 字段假设自然对齐。后端校验 LLVM 目标数据布局与 ABI 描述一致，不一致拒绝编译。
+- UB/poison 策略：原始操作本身是 UB 边界，后端不得对原始指针载荷或 `ptr.load` 结果添加 `freeze` 来掩盖 poison，也不得为原始指针加 `nonnull`、`dereferenceable`、强于自然对齐的 `align`、`noalias` 或 TBAA `!tbaa`/`!noalias` 元数据；`ptr.offset` 地址不得被 `freeze`。正例不依赖未初始化字节、填充字节或越界 GEP。
+- `inttoptr`/`ptrtoint` 仅用于 `ptr.from_u64`/`ptr.to_u64` 的降级（其他内部 helper 的句柄转换不属于用户原始指针表面）；外部调用按 `ptr` 参数传递，与 `.uvb` C 指针 ABI 一致。
+
+## 3.2 FFI 和动态库
 
 - 带绑定环境时使用 `anlangc ffi-emit-llvm <abi> <binding.uvb> <file> [out.ll]`；
 - `lib.open`/`lib.symbol`/`lib.close` 降级为 `dlopen`/`dlsym`/`dlclose`，库名和符号名作为私有常量字符串发射；

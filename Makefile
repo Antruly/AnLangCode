@@ -230,6 +230,9 @@ rawptr-eval-test: all
 rawptr-llvm-test: all
 	python3 tests/rawptr_llvm_smoke.py
 
+rawptr-smoke-test: all
+	python3 tests/rawptr_smoke.py
+
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 

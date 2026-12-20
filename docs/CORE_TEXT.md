@@ -6,7 +6,7 @@
 
 本规范定义用于验证器测试和 Core IR 调试的文本格式，测试夹具文件使用 `.anlir` 后缀。它只表示**已通过类型化 HIR 降级后的 Core 程序**，不是 AnLang 用户源码，也不是最终缓存用的二进制编码。
 
-v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值、C 外部调用和动态库加载。任务、原子操作、图区域、内联汇编和其余原始指针内核留到扩展版本；遇到未知指令名一律拒绝。`destructure` 在 HIR 降级时展开为字段或元素位置的移动与释放组合，不单独出现在本测试文本中。
+v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值、C 外部调用、动态库加载以及第 4.12 节的原始指针操作；任务、原子操作、图区域、内联汇编等仍留到扩展版本；遇到未知指令名一律拒绝。`destructure` 在 HIR 降级时展开为字段或元素位置的移动与释放组合，不单独出现在本测试文本中。
 
 ## 1. 词法和规范形式
 
@@ -58,16 +58,21 @@ named-type
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
 - 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。
-- 原始指针类型只在不安全操作中使用。外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
+- 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.uvb` 绑定使用）；目标 `T` 限于标量（不含 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
+- 外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
 
 ### 2.2 类型声明
 
 ```text
 (type struct NAME (field FIELD TYPE)...)
+(type struct NAME (repr c) (field FIELD TYPE)...)
+(type struct NAME (repr c packed) (field FIELD TYPE)...)
 (type enum NAME (variant NAME)? (variant NAME (field FIELD TYPE)...)...)
 (type opaque NAME)?             ; 仅外部接口摘要需要时允许
 ```
+
+`(repr c)` 和 `(repr c packed)` 是结构体布局标注，位于名字之后、字段之前；不带标注的结构体保持原有 AnLang 布局，不参与 `sizeof`/`alignof`/`offsetof` 和原始内存布局兼容计算。`repr(C)` 字段类型限于 Copy 标量（不含 128 位）、原始指针、固定数组和嵌套布局结构体；`(repr c)` 静态布局与 packed 打包规则见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 6、8 节。
 
 结构体至少一个字段；枚举至少一个变体，无载荷变体只写 `(variant NAME)`。变体有载荷时字段列表非空。类型声明顺序不影响解析。
 
@@ -245,6 +250,7 @@ place := $NAME
 
 - `unsafe` 可以包住无结果指令：`(unsafe (call.extern example.audio get_level %0 %1))`；也可以包在有结果的右侧：`(let %2 (unsafe (call.extern ...)))`。
 - 不安全函数 `(safety unsafe)` 内可以省略 `unsafe` 包装；安全函数必须显式包装每个不安全调用或原始操作。
+- 原始指针指令（第 4.12 节）与其位置规则同样受不安全上下文约束：安全函数中必须写成 `(let %N (unsafe (ptr.load ...)))` 或 `(unsafe (ptr.store ...))`；`(safety unsafe)` 函数内可省略包装且不允许嵌套 `unsafe`。不安全上下文、初始化和逃逸规则见 [VALIDATOR.md](VALIDATOR.md) 第 9 节，完整规范见 [RAW_MEMORY.md](RAW_MEMORY.md)。
 - 自定义外部符号的 `BINDING` 是 `.uvb` 绑定 ID，`F` 是绑定中的函数 ID；绑定的目标、ABI 和效果摘要由测试环境提供，并与当前目标核对。
 - `call` 的调用目标、参数和区域实例化规则与 [Core IR](CORE_IR.md) 一致；结果类型为 `unit` 时不能用 `let`。
 
@@ -325,6 +331,26 @@ place := $NAME
 - `bytes.xor_pattern`/`bytes.xor_pattern_unchecked` 的 LLVM helper 标记 `alwaysinline`，入口只做必要检查（安全版检查句柄与无溢出范围；unchecked 仅检查无效句柄）并一次性取出缓冲数据指针；对 `str.len(pat)` 为 1/4/16 时先用 splat/`shufflevector` 预展开一次 32 字节重复图案，随后以 128 字节展开热循环（4 个独立的 `load <32 x i8>, align 1` → `xor <32 x i8>` → `store <32 x i8>, align 1`），再接 32 字节向量循环与标量尾部；`--cpu native`/AVX2 下生成 4 个独立 `ymm` 的 `vpxor`/`vxorps` 与 `vmovups/vmovdqu` 128 字节循环，`baseline` 拆为 SSE2 16 字节操作对。其余图案长度逐字节标量处理。`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`，`set_len` 扩容部分用 `@llvm.memset` 填 0，`load_u64_le`/`store_u64_le` 与 `load_u32_le`/`store_u32_le` 使用 `align 1` 小端读写。
 - 无检查热路径指令（均需 `alloc` 效果）：`(bytes.copy_within_unchecked %h %dst %src %n)` 前提 `dst + n <= len(h)` 且 `src + n <= len(h)`，跳过边界检查直接调用 `@llvm.memmove.p0.p0.i64`（无效句柄返回 `false`）；`(bytes.copy_from_str_unchecked %h %dst %s %start %n)` 前提 `dst + n <= len(h)` 且 `start + n <= str.len(s)`（无效句柄返回 `false`）；`(bytes.load_u64_le_unchecked %h %off)` 与 `(bytes.store_u64_le_unchecked %h %off %v)` 前提 `off + 8 <= len(h)`，原生后端直接 `inttoptr` + 指针运算 + `align 1` load/store，无无效句柄或边界分支（无效句柄/越界为 UB）；`(bytes.slice_to_string_unchecked %h %off %len)` 前提 `off + len <= len(h)`，零拷贝视图直接指向缓冲内部。`str` 侧对应 `(str.load_u64_le_unchecked %s %off)`、`(str.load_u32_le_unchecked %s %off)`、`(str.load_u16_le_unchecked %s %off)`（零扩展为 `u32`）、`(str.byte_at_unchecked %s %off)`（`u32`）与 `(str.slice_unchecked %s %start %end)`（零拷贝视图），原生后端同样直接发射 `getelementptr` + `align 1` load 或无检查切片构造，不生成边界/default 分支。解释器对越界/无效句柄安全返回 0、`false` 或空视图。
 - 原有 `bytes.new/append_u8/append2_u8/append_str/append_range*/len/to_string/take_string/free` 语义见 `docs/STDLIB.md`。
+
+### 4.12 原始指针指令
+
+下列指令均为纯指令（不要求 `alloc` 效果），必须在不安全上下文中出现（`unsafe` 包装或 `(safety unsafe)` 函数）；Core 文本只使用 `(ptr T)`/`(ptr-mut T)`，`.anl` 的 `addr`/`(eq ...)`/`(ne ...)`/`sizeof` 等由前端降级到这些形式。完整语义与诊断码见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 5、6 节。
+
+| 形式 | 结果类型 | 说明 |
+|---|---|---|
+| `(ptr.addr PLACE)` | `(ptr-mut T)` | `PLACE` 根为局部 `$name`，可嵌套 `(field ...)`/`(index ...)`，不得以 `(deref ...)` 为基；要求位置已初始化，必须写成 `(let %N (ptr.addr ...))` |
+| `(ptr.load %p)` | `T` | `%p` 为 `(ptr T)` 或 `(ptr-mut T)`；`T` 限标量（不含 128 位）、`bool`、浮点或原始指针；必须写成 `let` |
+| `(ptr.store %p %v)` | 无 | `%p` 必须为 `(ptr-mut T)`，`%v` 类型为 `T`；直接作为语句，不能绑定 `let` |
+| `(ptr.offset %p %off)` | 与 `%p` 相同 | `%off` 为 `i64`，按字节偏移；保留只读/可写属性；必须写成 `let` |
+| `(ptr.to_u64 %p)` | `u64` | 指针地址转整数；null 为 0；必须写成 `let` |
+| `(ptr.from_u64 TYPE %n)` | `(ptr-mut TYPE)` | `%n` 为 `u64`，0 产生 null；`TYPE` 是目标类型而非完整指针类型；必须写成 `let` |
+| `(ptr.null TYPE)` | `(ptr-mut TYPE)` | 构造全零地址指针（LLVM `null`）；必须写成 `let` |
+| `(ptr.is_null %p)` | `bool` | 判断地址位是否为 0；必须写成 `let` |
+| `(ptr.eq %a %b)` | `bool` | 两个同目标类型原始指针（`ptr-mut` 可弱化为 `ptr`）比较地址位；`ne` 降级为对其结果应用 `not` |
+
+- 操作数均为临时值或位置读取结果，按现有 `copy`/`move` 规则使用；非 `unit` 结果不能丢弃。`ptr.addr` 的结果带帧来源标记，直接作为函数返回值或写入更长生命周期位置报 `E_REGION_ESCAPE`。
+- `.anl` 中 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 在前端折叠为 `(const u64 VALUE)`，Core 没有独立布局指令；Core 文本直接写常量，验证器仍依据类型声明检查布局合法性。
+- `(ptr.from_u64 TYPE %n)` 与 `(ptr.null TYPE)` 产生 `(ptr-mut TYPE)`，可在类型匹配位置单向弱化为 `(ptr TYPE)`；只读 `(ptr T)` 不能用于 `ptr.store`（`E_TYPE_MISMATCH`）。
 
 ## 5. 完整示例
 
