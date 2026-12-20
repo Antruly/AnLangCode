@@ -635,3 +635,6 @@ string-parse-i64-radix-test: all
 
 vec-rotate-test: all
 	python3 tests/vec_rotate_smoke.py
+
+path-with-stem-test: all
+	python3 tests/path_with_stem_smoke.py
