@@ -649,3 +649,6 @@ path-with-stem-test: all
 
 hash-combine-test: all
 	python3 tests/hash_combine_smoke.py
+
+math-comb-test: all
+	python3 tests/math_comb_smoke.py

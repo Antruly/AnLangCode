@@ -278,6 +278,7 @@ jobs:
           path-common-prefix-test
           path-with-stem-test
           hash-combine-test
+          math-comb-test
           math-div-test
           EOF
       - name: File/stdin/args/env smoke test

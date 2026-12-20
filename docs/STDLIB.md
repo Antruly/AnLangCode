@@ -25,6 +25,8 @@
 - `ceil_sqrt_u64(x)`：不小于 `sqrt(x)` 的最小整数（最小 `r` 使 `r*r >= x`），`x = 0` 返回 0，u64 最大值返回 4294967296
 - `nth_root_u64(x, n u32)`：整数 n 次方根下取整（满足 `r^n <= x` 的最大 `r`，即 `floor(x^(1/n))`，防 u64 溢出；`n = 0` 返回 0、`n = 1` 返回 `x`）
 - `div_floor_i64(a, b)`、`div_ceil_i64(a, b)`、`mod_floor_i64(a, b)`：有符号向下/向上取整除法与向下取整余数（Python `//`、`%` 语义，`b = 0` 返回 0；`a = -9223372036854775808` 且 `b = -1` 时两个除法返回 `-9223372036854775808`、余数返回 0）
+- `binomial_u64(n, k)`、`binomial_u64_or(n, k, fallback)`：无符号 64 位二项式系数（`C(n, k)`，`k = 0` 或 `k = n` 为 1）；`k > n` 或结果超过 u64 最大值返回 `fallback`（无 `_or` 版本返回 0）；
+- `permutation_u64(n, k)`、`permutation_u64_or(n, k, fallback)`：无符号 64 位排列数（`P(n, k) = n*(n-1)*...*(n-k+1)`，`k = 0` 为 1）；`k > n` 或结果超过 u64 最大值返回 `fallback`（无 `_or` 版本返回 0）；
 - `clamp_u64`
 - `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
 - `gcd_u64`
