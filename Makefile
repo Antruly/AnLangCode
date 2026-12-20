@@ -210,6 +210,9 @@ diag-test: all
 vec-test: all
 	python3 tests/vec_smoke.py
 
+vec-bound-test: all
+	python3 tests/vec_bound_smoke.py
+
 strbuf-test: all
 	python3 tests/strbuf_smoke.py
 

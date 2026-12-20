@@ -226,6 +226,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `remove_at(h, idx, fallback) -> u32`（交换删除，越界返回 fallback）；
 - `clear(h)`（长度归零）；
 - `free(h)`：释放数据与句柄；
+- `lower_bound(h, key u32) -> u64`（升序向量中第一个 >= key 的下标，均小于 key 或空向量返回 len）；
+- `upper_bound(h, key u32) -> u64`（升序向量中第一个 > key 的下标，均不大于 key 或空向量返回 len）；
+- `count_equal(h, key u32) -> u64`（升序向量中等于 key 的元素个数）；
 - 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32`，需要 `alloc` 效果，解释器与原生行为一致。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）

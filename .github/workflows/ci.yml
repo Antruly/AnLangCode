@@ -132,6 +132,7 @@ jobs:
           make visibility-test
           make diag-test
           make vec-test
+          make vec-bound-test
           make strbuf-test
           make set-test
           make set-ops-test
