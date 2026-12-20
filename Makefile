@@ -602,3 +602,6 @@ string-strip-test: all
 
 fmt-radix-test: all
 	python3 tests/fmt_radix_smoke.py
+
+fmt-grouped-test: all
+	python3 tests/fmt_grouped_smoke.py

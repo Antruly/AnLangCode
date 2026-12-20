@@ -239,6 +239,7 @@ jobs:
           make string-uuid-test
           make string-strip-test
           make fmt-radix-test
+          make fmt-grouped-test
           make loop-let-test
           make simd-test
           make bit-ext-test
