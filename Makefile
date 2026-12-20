@@ -405,6 +405,9 @@ math-int-test: all
 math-prime-test: all
 	python3 tests/math_prime_smoke.py
 
+math-next-prime-test: all
+	python3 tests/math_next_prime_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
