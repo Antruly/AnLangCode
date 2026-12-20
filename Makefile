@@ -209,6 +209,9 @@ vec-test: all
 containers-test: all
 	python3 tests/containers_smoke.py
 
+strmap-test: all
+	python3 tests/strmap_smoke.py
+
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 
