@@ -217,8 +217,8 @@ consistency-test: all
 sync-test:
 	python3 scripts/check_sync.py
 
-uvi-test: all
-	python3 tests/uvi_smoke.py
+anhi-test: all
+	python3 tests/anhi_smoke.py
 
 anh-test: all
 	python3 tests/anh_smoke.py

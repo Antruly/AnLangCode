@@ -56,8 +56,8 @@ static void print_usage(FILE *stream) {
         "  summary <file> [symbol]\n"
         "  deps <file>\n"
         "                 emit module/import dependency JSON\n"
-        "  uvi <file> [out.uvi]\n"
-        "                 emit machine-readable .uvi interface JSON\n"
+        "  anhi <file> [out.anhi]\n"
+        "                 emit machine-readable .anhi interface JSON\n"
         "  anh <file> [out.anh] | anh <file> -o <out.anh>\n"
         "                 emit canonical S-expression .anh module interface\n"
         "  anh --check <interface.anh> <file>\n"
@@ -478,13 +478,13 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
     } else {
       bool b = false;
       int64_t sv = 0;
-      uint64_t uv = 0;
+      uint64_t u64v = 0;
       if (anl_eval_value_as_bool(value, &b)) {
         puts(b ? "true" : "false");
       } else if (anl_eval_value_as_i64(value, &sv)) {
         printf("%lld\n", (long long)sv);
-      } else if (anl_eval_value_as_u64(value, &uv)) {
-        printf("%llu\n", (unsigned long long)uv);
+      } else if (anl_eval_value_as_u64(value, &u64v)) {
+        printf("%llu\n", (unsigned long long)u64v);
       } else {
         puts("<value>");
       }
@@ -1107,7 +1107,7 @@ static int summary_file(const char *path, const char *filter) {
   return rc;
 }
 
-static int uvi_file(const char *path, const char *out_path) {
+static int anhi_file(const char *path, const char *out_path) {
   anl_arena arena; anl_arena_init(&arena, 0);
   anl_diag_list diags; anl_diag_list_init(&diags);
   anl_buf raw, lowered;
@@ -1126,11 +1126,11 @@ static int uvi_file(const char *path, const char *out_path) {
     status = anl_core_summary_json(&arena, &module, NULL, &summary, &diags);
   int rc = 0;
   if (status != ANL_OK) {
-    report_diags(stderr, diag_text, diag_len, &diags, "uvi failed", status);
+    report_diags(stderr, diag_text, diag_len, &diags, "anhi failed", status);
     rc = 1;
   } else {
     anl_buf out; anl_buf_init(&out);
-    const char *prefix = "{\"uvi\":1,\"schema\":\"anlang.interface/1\",";
+    const char *prefix = "{\"anhi\":1,\"schema\":\"anlang.interface/1\",";
     anl_buf_append(&out, prefix, strlen(prefix));
     size_t start = 1, end = summary.len;
     while (end > start && (summary.data[end - 1u] == '\n' || summary.data[end - 1u] == '\r' || summary.data[end - 1u] == ' ')) end--;
@@ -2271,13 +2271,13 @@ static int run_file(const char *path, const char *entry,
   } else {
     bool b = false;
     int64_t sv = 0;
-    uint64_t uv = 0;
+    uint64_t u64v = 0;
     if (anl_eval_value_as_bool(value, &b)) {
       puts(b ? "true" : "false");
     } else if (anl_eval_value_as_i64(value, &sv)) {
       printf("%lld\n", (long long)sv);
-    } else if (anl_eval_value_as_u64(value, &uv)) {
-      printf("%llu\n", (unsigned long long)uv);
+    } else if (anl_eval_value_as_u64(value, &u64v)) {
+      printf("%llu\n", (unsigned long long)u64v);
     } else {
       puts("<value>");
     }
@@ -2422,11 +2422,11 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "deps") == 0) {
     return deps_file(argv[2]);
   }
-  if ((argc == 3 || argc == 4) && strcmp(argv[1], "uvi") == 0) {
-    return uvi_file(argv[2], argc == 4 ? argv[3] : NULL);
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "anhi") == 0) {
+    return anhi_file(argv[2], argc == 4 ? argv[3] : NULL);
   }
-  if (argc == 5 && strcmp(argv[1], "uvi") == 0 && strcmp(argv[3], "-o") == 0) {
-    return uvi_file(argv[2], argv[4]);
+  if (argc == 5 && strcmp(argv[1], "anhi") == 0 && strcmp(argv[3], "-o") == 0) {
+    return anhi_file(argv[2], argv[4]);
   }
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[2], "--check") == 0) {
     return anh_check_file(argv[3], argv[4]);

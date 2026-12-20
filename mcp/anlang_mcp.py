@@ -95,8 +95,8 @@ TOOLS = [
         }
     },
     {
-        "name": "anlang_uvi",
-        "description": "Emit machine-readable .uvi interface JSON (uvi schema 1) for a .anl/.anlir file or source.",
+        "name": "anlang_anhi",
+        "description": "Emit machine-readable .anhi interface JSON (anhi schema 1) for a .anl/.anlir file or source.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -277,8 +277,8 @@ def tool_call(name, args):
         elif name == "anlang_fmt":
             rc, out, err = run_cmd([str(ANLANG), "fmt", str(path)])
             return text_result(out if rc == 0 else (out + err).strip(), rc != 0)
-        elif name == "anlang_uvi":
-            cmd = [str(ANLANG), "uvi", str(path)]
+        elif name == "anlang_anhi":
+            cmd = [str(ANLANG), "anhi", str(path)]
         elif name == "anlang_deps":
             cmd = [str(ANLANG), "deps", str(path)]
         elif name == "anlang_summary":
