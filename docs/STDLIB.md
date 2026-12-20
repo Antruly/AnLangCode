@@ -86,6 +86,7 @@
 - `parse_i64_or(s, fallback)`（有符号十进制解析，溢出/非法返回 fallback）
 - `parse_hex_u64_or(s, fallback)`（无 0x 前缀十六进制解析，溢出/非法返回 fallback）
 - `parse_u64_radix_or(s, base, fallback)` / `parse_u64_radix(s, base)`（2..36 进制无符号解析，字母大小写等价，空串/非法 base/非法字符/溢出返回 fallback，便捷版返回 0）
+- `edit_distance(a string, b string) -> u64`（字节级 Levenshtein 编辑距离：按原始字节比较，插入/删除/替换各计 1，UTF-8 多字节按字节计距；对称，空串与空串返回 0，空串与非空返回另一串字节长度）；`hamming_distance_or(a string, b string, fallback u64) -> u64`（等长时返回逐字节不同的位置数，长度不等返回 fallback）；纯 AnLang；
 - `format_f64(x)`（默认 6 位小数格式化）
 - `split_whitespace_count(s)`、`split_whitespace_part(s, idx)`（返回第 idx 个空白分隔词）；
 - `line_count(s)`、`line_part(s, idx)`；
@@ -183,6 +184,7 @@
 - `std.fmt`: `binary_u64(x)`、`octal_u64(x)`、`binary_u64_padded(x, width)`：最小二进制/八进制表示（`x = 0` 返回 `0`），`binary_u64_padded` 左侧补 `0` 到 width（不截断）。
 - `std.fmt`: `grouped_u64(x)`、`grouped_i64(x)`：十进制表示每 3 位从右插入逗号分组（如 `1234567` → `1,234,567`），负数保留 `-` 且符号不参与分组。
 - `std.fmt`: `radix_u64(x, base)`、`radix_u64_upper(x, base)`：任意进制 2..36 最小表示（小写/大写字母，`x = 0` 返回 `0`，非法 base 返回空串）。
+- `std.fmt`: `radix_i64(x, base)`、`radix_i64_or(x, base, fallback)`：有符号 i64 任意进制 2..36 最小表示（小写字母，负数前缀 `-`，`i64` 最小值不溢出；`radix_i64` 非法 base 返回空串，`radix_i64_or` 非法 base 返回 fallback）；纯 AnLang；
 
 ## `std.fs` 与 `stdin`（文件 I/O）
 
