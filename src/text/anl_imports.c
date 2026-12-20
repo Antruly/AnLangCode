@@ -64,6 +64,7 @@ typedef struct imp_rew {
   imp_module *mod;
   imp_import imports[IMP_MAX_IMPORTS];
   size_t import_count;
+  const anl_sexpr *tparams;
 } imp_rew;
 
 static bool is_list(const anl_sexpr *e) { return e && e->kind == ANL_SEXPR_LIST; }
@@ -188,9 +189,25 @@ static bool read_all(const char *path, anl_buf *out) {
   return true;
 }
 
+static bool type_params_has(const anl_sexpr *form, const char *s, size_t sl) {
+  if (!form_is(form, "type-params") || form->as.list.len != 2u) return false;
+  const anl_sexpr *inner = form->as.list.items[1];
+  if (!is_list(inner)) return false;
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    const anl_sexpr *p = inner->as.list.items[i];
+    if (is_atom(p) && p->as.atom.len == sl &&
+        memcmp(p->as.atom.data, s, sl) == 0) return true;
+  }
+  return false;
+}
+
 static const char *resolve_name(imp_rew *rw, const char *s, size_t sl,
                                 bool is_type, size_t *out_len) {
   imp_ctx *ctx = rw->ctx;
+  if (is_type && type_params_has(rw->tparams, s, sl)) {
+    *out_len = sl;
+    return s;
+  }
   /* Qualified reference: module.namespace.name */
   for (size_t i = 0; i < rw->import_count; ++i) {
     imp_module *t = rw->imports[i].target;
@@ -310,9 +327,19 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
     const anl_sexpr *it = e->as.list.items[i];
-    if (i == 0 || (atom_is(e->as.list.items[0], "array") && i == 2)) {
-      if (is_atom(it)) { if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false; }
-      else if (!write_type(rw, out, it)) return false;
+    if (i == 0 && is_atom(it)) {
+      /* Resolve type constructors in applied types such as (Pair T U). */
+      size_t nl = 0;
+      const char *nm = resolve_name(rw, it->as.atom.data, it->as.atom.len,
+                                    true, &nl);
+      if (!nm) return false;
+      if (!append(ctx, out, nm, nl)) return false;
+    } else if (i == 0) {
+      if (!write_type(rw, out, it)) return false;
+    } else if (atom_is(e->as.list.items[0], "array") && i == 2) {
+      if (is_atom(it)) {
+        if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false;
+      } else if (!write_type(rw, out, it)) return false;
     } else if (!write_type(rw, out, it)) return false;
   }
   return append_s(ctx, out, ")");
@@ -363,6 +390,24 @@ static bool write_sym(imp_rew *rw, anl_buf *out, const anl_sexpr *e, bool is_typ
   return ok;
 }
 
+static bool write_call_target(imp_rew *rw, anl_buf *out, const anl_sexpr *target) {
+  imp_ctx *ctx = rw->ctx;
+  if (is_atom(target)) return write_sym(rw, out, target, false);
+  if (form_is(target, "inst") && target->as.list.len >= 2 &&
+      is_atom(target->as.list.items[1])) {
+    if (!append_s(ctx, out, "(inst ") ||
+        !write_sym(rw, out, target->as.list.items[1], false))
+      return false;
+    for (size_t i = 2; i < target->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") ||
+          !write_type(rw, out, target->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  return fail(ctx, "call target must be a function name or (inst NAME TYPE...)");
+}
+
 static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   imp_ctx *ctx = rw->ctx;
   if (is_atom(e)) {
@@ -378,7 +423,7 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   const anl_sexpr *head = e->as.list.items[0];
   if (atom_is(head, "call") && e->as.list.len >= 2) {
     if (!append_s(ctx, out, "(call ") ||
-        !write_sym(rw, out, e->as.list.items[1], false)) return false;
+        !write_call_target(rw, out, e->as.list.items[1])) return false;
     for (size_t i = 2; i < e->as.list.len; ++i) {
       if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
         return false;
@@ -414,13 +459,28 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
     return append_s(ctx, out, ")");
   }
   if (atom_is(head, "make") && e->as.list.len >= 2) {
-    if (!append_s(ctx, out, "(make ") || !write_sym(rw, out, e->as.list.items[1], true))
+    if (!append_s(ctx, out, "(make ")) return false;
+    const anl_sexpr *ty = e->as.list.items[1];
+    if (is_atom(ty)) {
+      if (!write_sym(rw, out, ty, true)) return false;
+    } else if (!write_type(rw, out, ty)) {
       return false;
+    }
     for (size_t i = 2; i < e->as.list.len; ++i) {
       if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
         return false;
     }
     return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "cast") && e->as.list.len == 4 && is_atom(e->as.list.items[1])) {
+    if (!append_s(ctx, out, "(cast ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, e->as.list.items[2]) ||
+        !append_s(ctx, out, " ") ||
+        !write_expr(rw, out, e->as.list.items[3]) ||
+        !append_s(ctx, out, ")")) return false;
+    return true;
   }
   if ((atom_is(head, "sizeof") || atom_is(head, "alignof")) &&
       e->as.list.len == 2) {
@@ -789,6 +849,19 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
   return true;
 }
 
+static bool write_field_part(imp_rew *rw, anl_buf *out, const anl_sexpr *f) {
+  imp_ctx *ctx = rw->ctx;
+  if (!form_is(f, "field") || f->as.list.len != 3 ||
+      !is_atom(f->as.list.items[1]))
+    return fail(ctx, "invalid field declaration");
+  if (!append_s(ctx, out, "(field ") ||
+      !write_atom_raw(ctx, out, f->as.list.items[1]) ||
+      !append_s(ctx, out, " ") ||
+      !write_type(rw, out, f->as.list.items[2]) ||
+      !append_s(ctx, out, ")")) return false;
+  return true;
+}
+
 static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
   imp_ctx *ctx = rw->ctx;
   anl_buf *out = &ctx->decls;
@@ -798,12 +871,42 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
         !write_atom_raw(ctx, out, decl->as.list.items[1]) ||
         !append_s(ctx, out, " ") ||
         !write_sym(rw, out, decl->as.list.items[2], true)) return false;
+    const anl_sexpr *tparams = NULL;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      if (form_is(decl->as.list.items[i], "type-params")) {
+        tparams = decl->as.list.items[i];
+        break;
+      }
+    }
+    rw->tparams = tparams;
     for (size_t i = 3; i < decl->as.list.len; ++i) {
       const anl_sexpr *part = decl->as.list.items[i];
       if (form_is(part, "private") || form_is(part, "pub")) continue;
-      if (!append_s(ctx, out, " ") || !write_type(rw, out, part))
+      if (!append_s(ctx, out, " ")) return false;
+      if (form_is(part, "type-params")) {
+        if (!write_expr(rw, out, part)) return false;
+      } else if (form_is(part, "field")) {
+        if (!write_field_part(rw, out, part)) return false;
+      } else if (form_is(part, "variant")) {
+        if (part->as.list.len < 2 || !is_atom(part->as.list.items[1]))
+          return fail(ctx, "invalid variant declaration");
+        if (!append_s(ctx, out, "(variant ") ||
+            !write_atom_raw(ctx, out, part->as.list.items[1])) return false;
+        for (size_t j = 2; j < part->as.list.len; ++j) {
+          if (!append_s(ctx, out, " ")) return false;
+          const anl_sexpr *sub = part->as.list.items[j];
+          if (form_is(sub, "field")) {
+            if (!write_field_part(rw, out, sub)) return false;
+          } else if (!write_expr(rw, out, sub)) {
+            return false;
+          }
+        }
+        if (!append_s(ctx, out, ")")) return false;
+      } else if (!write_type(rw, out, part)) {
         return false;
+      }
     }
+    rw->tparams = NULL;
     return append_s(ctx, out, ")\n");
   }
   if (form_is(decl, "fn") && decl->as.list.len >= 5) {
@@ -824,13 +927,22 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       doc_attr = decl->as.list.items[base];
       base += 1;
     }
+    const anl_sexpr *tparams_attr = NULL;
+    if (base < decl->as.list.len && form_is(decl->as.list.items[base], "type-params")) {
+      tparams_attr = decl->as.list.items[base];
+      base += 1;
+    }
     const anl_sexpr *params = decl->as.list.items[base];
     if (!form_is(params, "params")) return fail(ctx, "invalid fn params");
+    rw->tparams = tparams_attr;
     if (inline_attr != NULL) {
       if (!write_expr(rw, out, inline_attr) || !append_s(ctx, out, "\n      ")) return false;
     }
     if (doc_attr != NULL) {
       if (!write_expr(rw, out, doc_attr) || !append_s(ctx, out, "\n      ")) return false;
+    }
+    if (tparams_attr != NULL) {
+      if (!write_expr(rw, out, tparams_attr) || !append_s(ctx, out, "\n      ")) return false;
     }
     if (!append_s(ctx, out, "(params")) return false;
     for (size_t i = 1; i < params->as.list.len; ++i) {
@@ -865,6 +977,7 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       if (i > idx && !append_s(ctx, out, " ")) return false;
       if (!write_expr(rw, out, decl->as.list.items[i])) return false;
     }
+    rw->tparams = NULL;
     return append_s(ctx, out, ")\n");
   }
   return fail(ctx, "unsupported top-level declaration");

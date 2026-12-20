@@ -189,7 +189,7 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 - 公开类型、布局约束和类型不变量；
 - 函数签名、效果、借用与区域关系、能力需求和安全分类；
 - ABI 与调用约定信息；
-- 供跨模块单态化使用的公开泛型类型化模板；
+- 供跨模块单态化使用的公开泛型类型化模板（当前以规范化 `.anh` `(templates ...)` 段持久化，具体形态、私有泛型排除与缺失模板诊断见 [GENERICS.md](GENERICS.md) 第 5.4 节与第 3.9 节）；
 - 接口哈希和生成它的编译器格式版本。
 
 接口分为两个哈希：
@@ -332,9 +332,9 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 ## 14. 模块接口文件（`.anh`）
 
-`anlangc anh <file.anl|.anlir> [out.anh]`（或 `anh <file> -o <out.anh>`）生成确定性的规范化 S 表达式接口文件，内容包括模块 ID、顶层类型字段和函数签名、effects 与文档字符串；不指定输出文件时写入标准输出。接口对源码正文变化不敏感，仅由公开接口决定。
+`anlangc anh <file.anl|.anlir> [out.anh]`（或 `anh <file> -o <out.anh>`）生成确定性的规范化 S 表达式接口文件，内容包括模块 ID、顶层类型字段和函数签名、effects 与文档字符串；当模块包含公开泛型声明或公开泛型函数时，还在 `(functions ...)` 之后追加确定性的 `(templates ...)` 段，保存类型模板（kind、名称、`(type-params ...)`、可选 `repr` 与字段/变体）和函数模板（`(type-params ...)`、签名/效果/可选 doc、规范化降级 Core 模板体 `locals`/`blocks`）。`(private)` 泛型不进入模板段，无公开泛型的模块不输出该段且 `.anh` 逐字节不变。不指定输出文件时写入标准输出。接口对非泛型函数源码正文变化不敏感；泛型模板体变化会改变模板段内容。具体规范形态见 [GENERICS.md](GENERICS.md) 第 5.4 节。
 
-`anlangc anh --check <interface.anh> <file.anl|.anlir>` 重新生成接口并与给定 `.anh` 做规范化比较：一致时退出码为 0 并输出 `anh check ok: <module-id>`；不一致时退出码为 1，在标准错误输出 `anh check failed:` 及最多前 10 条差异（模块、类型、函数、effects、doc 等）。接口文件缺失、非法结构或输入源码有诊断时同样以退出码 1 失败，不会写出半截文件。`anlangc build` 在编译 `.anl` 入口前会递归检查被 import 的 `.anl` 模块：若其同目录存在同名 `.anh`，则按同一套规则校验接口与源码，不一致时输出 `interface mismatch: <path>` 及最多 10 条差异并以退出码 1 失败（不更新 `.anlcache`），接口损坏时输出 `interface check failed: <path>` 及原因；没有 `.anh` 的导入模块和入口文件自身不检查。`make anh-test` 运行对应的冒烟测试，并包含在 `make debug-test` 中。
+`anlangc anh --check <interface.anh> <file.anl|.anlir>` 重新生成接口并与给定 `.anh` 做规范化比较：一致时退出码为 0 并输出 `anh check ok: <module-id>`；不一致时退出码为 1，在标准错误输出 `anh check failed:` 及最多前 10 条差异（模块、类型、函数、模板类型/模板函数、effects、doc 等）。若源码声明公开泛型但接口缺少对应模板（旧格式/被删/标为私有），除差异行外还输出 `E_TYPE_INVALID [INTERFACE] generic template for <module>.<name><T,...> is missing from interface`。接口文件缺失、非法结构（包括畸形 `templates` 段）或输入源码有诊断时同样以退出码 1 失败，不会写出半截文件。`anlangc build` 在编译 `.anl` 入口前会递归检查被 import 的 `.anl` 模块：若其同目录存在同名 `.anh`，则按同一套规则校验接口与源码（包括泛型模板体/类型参数/签名差异与缺失模板），不一致时输出 `interface mismatch: <path>` 及最多 10 条差异（缺失模板还附带上列 `E_TYPE_INVALID` 诊断行）并以退出码 1 失败（不写出可执行文件也不更新 `.anlcache`），接口损坏时输出 `interface check failed: <path>` 及原因；没有 `.anh` 的导入模块和入口文件自身不检查。`make anh-test` 与 `make generics-interface-test` 运行对应的接口冒烟与泛型接口测试，其中 `anh-test` 包含在 `make debug-test` 中。
 
 泛型模板、单态化与 `.anh` 扩展的设计记录见 [GENERICS.md](GENERICS.md)。
 

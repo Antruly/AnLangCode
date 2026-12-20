@@ -363,7 +363,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 - **命名与确定性**：实例符号按 §5.3 生成：`anl_mono_`/`anl_mono_t_` + 编码(模块 ID) + `__` + 编码(名称) + `__` + 类型实参个数，随后每个实参以 `_` 分隔再编码(规范化类型文本)；嵌套类型应用按未改写前的规范化应用文本编码（例如 `(Box u64)`），因此相同规范类型实参得到同一符号。展示名使用 `module.Name<Type1,Type2>`；最终生成的类型与函数实例按符号名字典序排列发射，重复编译产生相同顺序与相同诊断。
 - **递归与预算**：同模板递归请求只有沿实例化链每一步都使实参元组结构大小按字典序严格减小时才允许；否则在首次触发请求处报 `E_TYPE_INVALID`，消息为 `infinite generic instantiation: A -> B -> ...`。深度超过 32 报 `E_UNSUPPORTED`（`generic instantiation depth limit (32) exceeded`）；单模块唯一实例数超过 1024 报 `E_UNSUPPORTED`（`generic instance limit (1024) exceeded`）。
 - **实例诊断上下文**：检查器、验证器与实例生成阶段在实例内报错时，消息前缀为 `in instance <展示名> (from <父实例> -> ...): <原有诊断>`，span 指向模板源位置；同一实例只检查/验证一次。
-- **原生边界**：解释器与原生路径共用同一具体 Core；阶段 12(e1) 起，`check_program_impl` 把单态化后的具体模块保存在 `anl_checked_program` 中（通过 `anl_checked_program_module` 读取），`build`、`emit-llvm`、`native-run`、`ffi-emit-llvm` 均把该具体模块交给 LLVM 后端，不再对泛型输入报 `E_UNSUPPORTED`。`anlangc lower` 仍按 §3.6 输出含模板/`(inst ...)` 的中间 Core；非泛型原生路径逐字节不变。验收脚本为 `tests/generics_check.py`（`make generics-check-test`）、`tests/generics_run.py`（`make generics-run-test`）与 `tests/generics_parity.py`（`make generics-parity-test`）。
+- **原生边界**：解释器与原生路径共用同一具体 Core；阶段 12(e1) 起，`check_program_impl` 把单态化后的具体模块保存在 `anl_checked_program` 中（通过 `anl_checked_program_module` 读取），`build`、`emit-llvm`、`native-run`、`ffi-emit-llvm` 均把该具体模块交给 LLVM 后端，不再对泛型输入报 `E_UNSUPPORTED`。`anlangc lower` 仍按 §3.6 输出含模板/`(inst ...)` 的中间 Core；非泛型原生路径逐字节不变；`.anh` 输出在阶段 12(e2a) 起对公开泛型声明/函数增加模板段，非泛型模块保持不变（见 §3.9 与 §5.4）。验收脚本为 `tests/generics_check.py`（`make generics-check-test`）、`tests/generics_run.py`（`make generics-run-test`）与 `tests/generics_parity.py`（`make generics-parity-test`）；阶段 12(e2a) 的接口与跨模块泛型导入澄清见 §3.9。
 
 ### 3.7 阶段 12(d) 实现澄清
 
@@ -383,6 +383,16 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 - **后端接受具体引用临时值**：LLVM 后端补齐具体 Core 中由 `(copy $ref)`/`(deref $ref)` 产生的引用类型元数据传播（`copy`/`move` 传播 `deref` 目标类型；`place_ptr_ex` 的 `deref` 同时接受引用临时值与带 `(ref ...)`/`(own ...)` 等类型的局部），使泛型 `ref`/`slice` 实例（如 `generics_interp_borrow_region.anl`、`generics_interp_core_regions.anlir`）可在原生后端生成正确代码。
 - **双后端 parity**：新增 `tests/generics_parity.py`（`make generics-parity-test`）：对 `tests/cases/generics_interp_*.anl` 的 `.stdout` 固定期望以及新增 `tests/cases/generics_parity_container.anl`（泛型结构容器、泛型函数、Copy/移动特化），分别运行 `anlangc run` 与 `build` 后执行可执行文件，断言退出码为 0、stdout 逐行一致且与 `.stdout` 一致；对每个 fixture 断言两次 `emit-llvm` 输出逐字节相同且不泄漏 `(type-params`/`(inst ` 模板形式；验证非泛型 `examples/hello/hello.anl` 仍构建运行输出 `Hello, World!`；并保留泛型实例检查错误的原始诊断码负例（覆盖 `check`/`build`/`emit-llvm`）。`.anlir` 泛型 Core 用例验证原生构建与确定性 IR 输出。
 - **调试构建观察（12(e3) 范围）**：`anlangc build --debug` 可编译泛型 fixture，产物包含 DWARF `.debug_info` 并可运行输出与解释器一致；模板到具体实例的逐行 DWARF 行映射仍属 12(e3)，此处不作超出已验证范围的承诺。发布构建（`-O2`）不包含调试信息，既有扩展行为不变。
+
+### 3.9 阶段 12(e2a) 实现澄清
+
+以下细节补充 §3.5–§3.8、§5.4 与 §8 的 12(e2a) 范围；不包含 12(e2b) 的按实例 `.anlcache` 缓存键/实例级缓存条目，也不包含 12(e3) 的实例 DWARF 行映射。
+
+- **`.anh` 模板段**：仅当模块（含展开后的导入模块）声明公开泛型类型或公开泛型函数时，在 `(functions ...)` 之后追加 `(templates ...)` 段；类型模板按声明顺序在前，函数模板按声明顺序在后。无公开泛型时完全不输出该段，非泛型 `.anh` 与变更前逐字节一致，校验器继续接受无模板段的旧格式 `.anh`。`(private)` 泛型类型/函数（包括导入模块中的私有泛型）不进入模板段，也不能被依赖模块实例化。
+- **规范形态**：类型模板保留 Kind（`struct`/`enum`）、类型参数、可选 `(repr ...)` 以及字段/变体；函数模板保留 `(type-params ...)`、可选 `regions`/`outlives`、`params`、`ret`、`effects`、可选 `doc`/`inline`/`safety`，以及降级后的具体化前 Core 模板体（`locals` 与 `blocks`）。所有子表达式通过既有规范化 S 表达式写出器输出为紧凑、确定性的文本；同一输入重复运行 `anlangc anh` 输出逐字节相同。
+- **接口校验与缺失模板诊断**：`anh --check` 与构建前同目录 `.anh` 校验把公开模板按类型模板/函数模板分别与源文件重新生成的期望比较；模板体、类型参数名/数量、签名/字段/变体变化按既有最多 10 条差异格式报告（类别为 `template type`/`template function`）。若期望存在公开模板而 `.anh` 缺少（如旧版本生成、手工删除模板段或标为 `(private)`），除差异行外额外输出 `E_TYPE_INVALID [INTERFACE] generic template for <module>.<name><T,...> is missing from interface`，退出码为 1；`build` 在写出可执行文件与 `.anlcache` 前失败。
+- **跨模块泛型导入重写**：`src/text/anl_imports.c` 在 `.anl` 导入合并时保留泛型 `type`/`fn` 声明的 `(type-params ...)`，在类型参数作用域内不改写类型参数名，解析导入模块的类型应用构造器与 `(inst M.f T...)` 目标（保留模块限定名与选择性导入别名），并重写 `make`/`cast`/`sizeof`/`alignof`/`offsetof` 等位置中的类型应用，使依赖模块导出的泛型函数/结构体/枚举可在消费模块中检查、解释执行、原生构建与 `emit-llvm`。`.anh` 模板段用于接口持久化与校验；当前跨模块实例化仍通过导入合并后的源码模板进行，`.anh` 模板读取作为独立模块接口加载留待后续阶段。
+- **测试覆盖**：新增 `tests/cases/generics_interface_public.anl`（公开+私有泛型函数与泛型类型）、`tests/cases/generics_interface_lib.anl` 与 `tests/cases/generics_interface_main.anl`（跨模块泛型函数/结构体/枚举、选择性导入与模块限定实例化）；验收脚本为 `tests/generics_interface.py`（`make generics-interface-test`）。
 
 ## 4. 语义与类型系统
 
@@ -467,16 +477,29 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ### 5.4 `.anh` 接口中的泛型模板
 
-- `.anh` 现有规范格式（`src/main.c:1185-1290`）新增泛型模板段，仅当模块包含公开泛型声明或公开泛型函数时出现；非泛型模块的 `.anh` 输出保持逐字节不变，现有 `make anh-test` 不动。
-- 模板段内容：
-  - 泛型类型声明：保留 `(type struct NAME (type-params (T...)) [(repr ...)] (field ...))` / 枚举变体，字段类型保留类型参数；
-  - 泛型函数模板：保留公开签名（`(type-params ...)`、`params`、`ret`、`effects`、`doc`）以及**规范化的类型化模板体**（供依赖模块单态化，对应 [COMPILER.md](COMPILER.md) 第 7 节“公开泛型类型化模板”）。模板体按确定性规范化 S 表达式写入，来源仅为公开的泛型声明（`(private)` 泛型不进入 `.anh`，只能模块内实例化）。
-  - 模板段受**代码生成哈希**约束而不受契约哈希约束（`docs/COMPILER.md:196-200`）：模板体变化只使依赖模块重新生成实例代码，不触发重新做类型/效果检查；公开签名变化同时改变契约哈希，触发依赖重检。
-- 跨模块实例化规则：依赖模块遇到来自被导入模块的 `(inst M.F T...)` 时，必须能在被导入模块的 `.anh` 中找到对应公开模板；模板缺失（例如 `.anh` 由旧版本生成、或函数被标为 `(private)`、或模板被删除）报 `E_TYPE_INVALID`，消息说明模块、函数/类型名与类型实参。是否需要单独的新错误码（如模板缺失专用码）在阶段 12(e) 决定；若新增，必须同步 `include/anlangc/diag.h`、`src/diag/diag.c`、验证/诊断文档与 MCP/技能描述。
-- `.anh` 校验命令（`anlangc anh --check` 与 build 时同目录 `.anh` 校验）遵循相同规范化：模板体或类型参数变化必须被识别为差异并列出（沿用最多 10 条差异的既有行为）。
+- `.anh` 现有规范格式（`src/main.c` 中的 `anh_*` 生成/校验路径）新增泛型模板段，仅当模块包含公开泛型声明或公开泛型函数时出现；非泛型模块的 `.anh` 输出保持逐字节不变，现有 `make anh-test` 不动。规范形态如下（实际输出每项缩进一行，下面的行内展示仅表示结构）：
+
+```text
+(anh 1
+  (module example.mod)
+  (types ...)
+  (functions ...)
+  (templates
+    (type struct Box (type-params (T)) [(repr c|repr c packed)] (field value T) ...)
+    (type enum Option (type-params (T)) (variant none) (variant some (field value T)) ...)
+    (fn id (type-params (T)) [(regions ...)] [(outlives ...)] (params (x T)) (ret T) (effects) [(doc "...")] [(inline)] [(safety unsafe)] [(locals ...)] (blocks ...))))
+```
+
+- 模板段内容与顺序：
+  - 类型模板按源码/Core 声明顺序在前，随后函数模板按源码/Core 声明顺序；类型模板保留 `struct`/`enum` 种类、名称、`(type-params (T...))`、可选 `repr` 与字段/枚举变体；函数模板保留公开签名（`(type-params ...)`、`params`、`ret`、`effects`、可选 `regions`/`outlives`/`doc`/`inline`/`safety`）以及**规范化的类型化模板体**（`locals` 与降级后的 Core `blocks`，供依赖模块单态化，对应 [COMPILER.md](COMPILER.md) 第 7 节“公开泛型类型化模板”）。模板体与各子表达式按确定性规范化 S 表达式写入（紧凑单空格、字符串规范转义，复用 `anh_write_expr`），来源仅为公开的泛型声明；`(private)` 泛型不进入 `.anh`，只能模块内实例化。
+  - 无公开泛型的模块不输出 `templates` 段；`.anh` 校验器接受缺少该段的旧格式文件。非泛型类型/函数仍位于原有 `(types ...)`/`(functions ...)` 段，泛型声明不重复列入这两个段。
+  - 模板段受**代码生成哈希**约束而不受契约哈希约束（`docs/COMPILER.md:196-200`）：模板体变化只使依赖模块重新生成实例代码，不触发重新做类型/效果检查；公开签名变化同时改变契约哈希，触发依赖重检。阶段 12(e2b) 才把模板代码生成哈希纳入 `.anlcache` 实例缓存键。
+- 跨模块实例化规则：依赖模块遇到来自被导入模块的 `(inst M.F T...)` 或泛型类型应用时，必须能在被导入模块的接口/模板中找到对应公开模板；模板缺失（例如 `.anh` 由旧版本生成、或函数被标为 `(private)`、或模板被删除）报 `E_TYPE_INVALID`，消息说明模块、函数/类型名与类型实参。阶段 12(e2a) 采用固定诊断：`E_TYPE_INVALID [INTERFACE] generic template for <module>.<name><T,...> is missing from interface`（在 `anh --check` 与构建前 `.anh` 校验中输出，并伴有既有 `template type`/`template function` 差异行）；未新增独立诊断码，沿用现有 `E_TYPE_INVALID`。
+- `.anh` 校验命令（`anlangc anh --check` 与 build 时同目录 `.anh` 校验）遵循相同规范化：模板体、类型参数名/数量、签名/字段/变体变化必须被识别为差异并列出（沿用最多 10 条差异的既有行为，类别记作 `template type`/`template function`）；缺少公开模板段或条目时同时输出上述显式 `E_TYPE_INVALID` 诊断并返回非零。
 
 ### 5.5 增量缓存与确定性
 
+- 阶段 12(e2a) 已完成公开模板的 `.anh` 持久化、校验与跨模块泛型导入重写；本节的实例缓存键（模板代码生成哈希、类型实参、区域参数形状、目标 ABI/`--cpu`、debug 模式等）与实例级 `.anlcache` 条目尚未实现，留待阶段 12(e2b)。
 - 实例缓存键（计划，按 [COMPILER.md](COMPILER.md) 第 8 节与 [VALIDATOR.md](VALIDATOR.md) 第 2 节）：编译器构建/格式标识 + 模板内容哈希（代码生成哈希）+ 规范化类型实参 + 区域参数形状 + 目标 ABI（含 `--cpu` 配置）+ debug 模式 + 相关模块契约哈希。验证器缓存键为“函数 ID + 类型实参 + 区域参数形状 + 目标 ABI 标识”（`docs/VALIDATOR.md:28`）。
 - 实例按需生成并单独缓存，不预先生成模块中所有可能实例（`docs/COMPILER.md:210`）；模板变化只失效对应模板的实例，不影响契约哈希未变的依赖模块的类型检查缓存（`docs/COMPILER.md:198-200`）。
 - 确定性：
@@ -573,7 +596,8 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 | 12(c) | 前端单态化与检查：实现模板提取、显式实例化闭包、闭合性/终止性/预算检查、确定性符号命名与类型/函数实例生成；实例类型/效果/所有权检查按现有规则在具体 Core 上运行（解释器路径先跑通，`anlangc check/run` 能检查并解释执行泛型示例；原生路径明确在 12(e) 接入，但本阶段要保证 Core 形态可直接供 LLVM 后端和解释器共用并对既有非泛型原生路径无影响）；新增正反例测试覆盖终止性、预算、效果与借用错误 | 不削弱既有检查；纯 AnLang 优先，C 改动仅限于前端单态化与必要诊断；解释器与原生路径说明：解释器消费同一具体 Core，原生在 12(e) 打开前拒绝/不生成泛型实例并保持原有非泛型行为；不改变 stdlib 模块计数 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_check.py`（计划新增）；`python3 tests/generics_run.py`（计划新增，解释器）；`make consistency-test`；`make sync-test` |
 | 12(d) | 解释器完整语义：覆盖泛型函数/类型的值构造、模式匹配、借用/区域实例化、`sizeof`/`alignof` 折叠、`Option<T>`/`Pair<T,U>` 等示例的解释执行；与 12(c) 的检查输出一致；新增双后端对照用例的“解释器侧预期”并准备与 12(e) 原生输出逐行比较 | 不改变解释器语义特例来绕过检查；不新增仅解释器支持的语言特性；纯 AnLang 示例优先，C 改动仅限解释器所需的通用实例信息读取；双后端路径说明：解释器为现有 `src/eval/eval.c:9094`/`9285` 对具体 Core 的执行（不感知泛型语法），原生路径在 12(e) 前保持非泛型语义不变；不削弱既有测试 | `make -j4`；`make test`；`python3 tests/generics_run.py`；`make generics-interp-test`；`make sanitize`；`make consistency-test`；`make sync-test` |
 | 12(e1)（已完成） | LLVM 原生实例代码生成 + 双后端 parity：`check_program_impl` 暴露单态化后的具体 Core（`anl_checked_program_module`）；`build`/`emit-llvm`/`native-run`/`ffi-emit-llvm` 移除泛型拒绝并消费具体模块；LLVM 后端支持泛型实例中的引用/临时值传播；新增 `tests/generics_parity.py`（解释器/原生逐行 stdout 对比、emit-llvm 确定性、非泛型 hello 回归与泛型检查负例） | 不实现 `.anh` 模板持久化、增量 `.anlcache` 键变更与调试实例 DWARF 行映射（留待 12(e2)/12(e3)）；不削弱既有检查与测试；非泛型 LLVM 输出逐字节不变；C 改动仅限具体模块传递与后端必要的引用元数据修复 | `make -j4`；`make generics-syntax-test`；`make generics-check-test`；`make generics-run-test`；`make generics-parity-test`；`make test`；`make debug-test`；`make anh-test`；`make sanitize`；`make consistency-test`；`make sync-test` |
-| 12(e2)（待实现） | `.anh` 模板持久化与增量缓存键：`.anh` 输出/校验包含公开模板并使非泛型输出不变；实例缓存键纳入类型实参、区域参数形状、模板代码生成哈希、目标 ABI/`--cpu` 与 debug 模式；新增 `tests/generics_interface.py` 接口/缓存测试 | 不改变非泛型 `.anh` 与 `.anlcache` 兼容路径；旧格式缺模板须给出明确诊断；不削弱既有测试与安全边界 | `make anh-test`；`make debug-test`；`python3 tests/generics_interface.py`；`make consistency-test`；`make sync-test` |
+| 12(e2a)（已完成） | `.anh` 模板持久化与跨模块泛型使用：公开泛型类型/函数模板写入确定性 `(templates ...)` 段（签名+规范化 Core 模板体），非泛型 `.anh` 逐字节不变，私有泛型排除；`anh --check` 与构建前接口校验比较模板体/类型参数/签名并拒绝旧格式缺失模板（显式 `E_TYPE_INVALID` 诊断）；修复导入重写器对泛型声明、裸类型应用、`(inst M.f T...)` 与模块限定/选择性导入的支持；新增 `tests/generics_interface.py`、`make generics-interface-test` 与跨模块 fixture | 不实现按实例 `.anlcache` 缓存键/实例级缓存条目（12(e2b)），不改 DWARF 实例行映射（12(e3)）；不改变非泛型 `.anh` 与 `.anlcache` 兼容路径；不新增标准库泛型容器；不削弱既有测试与安全边界 | `make anh-test`；`make generics-interface-test`；`make generics-parity-test`；`make debug-test`；`make test`；`make sanitize`；`make consistency-test`；`make sync-test` |
+| 12(e2b)（待实现） | 增量实例缓存键与实例级缓存：实例缓存键纳入类型实参、区域参数形状、模板代码生成哈希、目标 ABI/`--cpu` 与 debug 模式 | 不改变非泛型 `.anlcache` 兼容路径；模板变化只失效对应模板的实例，不触发契约哈希未变模块的重检 | 待实现；扩展 `tests/generics_interface.py` 覆盖缓存键/失效行为 |
 | 12(e3)（待实现） | 调试构建实例 DWARF 行映射：为具体实例生成可回溯到模板源行的 DWARF 信息并在实例名中保留可读规范化名；发布构建不含调试信息 | 模板到实例映射仅存于编译期旁路，发布构建不发射；不破坏 `--debug` 既有行映射与扩展拒绝调试发布产物的规则；验证 `--debug`/`-O2` 与扩展 smoke 测试 | `make debug-test`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make generics-parity-test` |
 | 12(f) | 第一个泛型容器：按 §6 在 `anlang/lib/std/gvec.anl`（名称定稿为准）实现 `Vec<T>`/首批泛型容器与必要的最小 `bytes` 元素原语；保持 `std.vec64`/`std.deque`/`std.pq`/`std.strmap`/`std.mem`/`std.mstr` 与 `tests/strbuf_*.py` 等全部旧测试不变；同步更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（模块计数仅在真正新增模块时变化）、`mcp/anlang_mcp.py`、技能文档与 `scripts/check_sync.py` 期望，跑通双后端与基准（不随意更新基准基线） | 不修改旧容器公开 API 与测试断言；不削弱任何检查；尽可能纯 AnLang，C/Core 改动仅在元素安全读写等不可避免处，并给出边界审计；双后端路径说明：新容器在解释器与原生后端逐行为一致并附验证命令；模块计数、MCP、技能同步完整后才可提交 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_parity.py`；`python3 tests/containers_smoke.py`；`python3 tests/strbuf_smoke.py`（及 `tests/strbuf_*.py`）；`make consistency-test`；`make sync-test`；`make mcp-test`；`make provider-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make bench`（既有基线保持通过） |
 

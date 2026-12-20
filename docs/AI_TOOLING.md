@@ -136,6 +136,7 @@ make generics-check-test # 泛型单态化与检查测试：实例命名/诊断/
 make generics-run-test   # 泛型实例解释器执行与实例错误测试（阶段 12(c)）
 make generics-interp-test # 泛型实例解释器完整语义与 parity 期望文件测试（阶段 12(d)）
 make generics-parity-test # 泛型实例 LLVM 原生代码生成 + 解释器/原生逐行输出一致性（阶段 12(e1)）
+make generics-interface-test # 泛型公开模板 .anh 持久化、接口校验与跨模块泛型使用测试（阶段 12(e2a)）
 make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
 make io-test           # 文件/stdin/args/env 双后端测试
 ```

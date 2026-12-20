@@ -1289,6 +1289,9 @@ static bool anh_puts(anl_buf *o, const char *s) {
   return anl_buf_append(o, s, strlen(s));
 }
 
+static bool build_resolve_import(const char *cur_path, const char *imp,
+                                 size_t imp_len, char *out, size_t cap);
+
 static bool anh_form(const anl_sexpr *e, const char *h) {
   if (!e || e->kind != ANL_SEXPR_LIST || e->as.list.len == 0 ||
       e->as.list.items[0]->kind != ANL_SEXPR_ATOM) return false;
@@ -1342,12 +1345,465 @@ static bool anh_write_expr(anl_buf *o, const anl_sexpr *e, size_t depth) {
   return anl_buf_append_byte(o, (unsigned char)')');
 }
 
+static bool anh_valid_type_expr(const anl_sexpr *e, size_t depth);
+static bool anh_valid_body_expr(const anl_sexpr *e, size_t depth);
+
+typedef struct anh_priv_name {
+  const char *s;
+  size_t len;
+  struct anh_priv_name *next;
+} anh_priv_name;
+
+typedef struct anh_private_generics {
+  anh_priv_name *types;
+  anh_priv_name *fns;
+  const char *visited[64];
+  size_t visited_count;
+} anh_private_generics;
+
+static bool anh_priv_push(anl_arena *arena, anh_priv_name **head,
+                          const anl_sexpr *atom) {
+  if (!atom || atom->kind != ANL_SEXPR_ATOM) return true;
+  char *copy = (char *)anl_arena_alloc(arena, atom->as.atom.len + 1u, 1);
+  anh_priv_name *node = (anh_priv_name *)anl_arena_alloc(
+      arena, sizeof *node, _Alignof(anh_priv_name));
+  if (!copy || !node) return false;
+  memcpy(copy, atom->as.atom.data, atom->as.atom.len);
+  copy[atom->as.atom.len] = '\0';
+  node->s = copy;
+  node->len = atom->as.atom.len;
+  node->next = *head;
+  *head = node;
+  return true;
+}
+
+static bool anh_priv_has(const anh_priv_name *head, const anl_sexpr *atom) {
+  if (!atom || atom->kind != ANL_SEXPR_ATOM) return false;
+  for (const anh_priv_name *n = head; n; n = n->next) {
+    if (n->len == atom->as.atom.len &&
+        memcmp(n->s, atom->as.atom.data, atom->as.atom.len) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool anh_decl_has_form(const anl_sexpr *decl, const char *name) {
+  if (!decl || decl->kind != ANL_SEXPR_LIST) return false;
+  for (size_t i = 1; i < decl->as.list.len; ++i)
+    if (anh_form(decl->as.list.items[i], name)) return true;
+  return false;
+}
+
+static bool anh_scan_private_file(anl_arena *arena,
+                                  anh_private_generics *priv,
+                                  const char *path, int depth) {
+  if (depth > 32) return true;
+  char *canon = realpath(path, NULL);
+  const char *key = canon != NULL ? canon : path;
+  for (size_t i = 0; i < priv->visited_count; ++i) {
+    if (strcmp(priv->visited[i], key) == 0) {
+      free(canon);
+      return true;
+    }
+  }
+  if (priv->visited_count < 64u) {
+    size_t kl = strlen(key);
+    char *copy = (char *)anl_arena_alloc(arena, kl + 1u, 1);
+    if (copy == NULL) { free(canon); return false; }
+    memcpy(copy, key, kl + 1u);
+    priv->visited[priv->visited_count++] = copy;
+  }
+  anl_buf src;
+  anl_buf_init(&src);
+  if (read_file(path, &src) != ANL_OK) {
+    anl_buf_free(&src);
+    free(canon);
+    return true;
+  }
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_sexpr *root = NULL;
+  const char *text = src.data != NULL ? (const char *)src.data : "";
+  anl_status st = anl_sexpr_parse_comments(arena, text, src.len, &root, &diags);
+  bool ok = true;
+  if (st == ANL_OK && root != NULL && root->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 2; i < root->as.list.len && ok; ++i) {
+      const anl_sexpr *item = root->as.list.items[i];
+      if (!item || item->kind != ANL_SEXPR_LIST || item->as.list.len < 2)
+        continue;
+      if (anh_form(item, "type")) {
+        if (item->as.list.len >= 3 &&
+            anh_decl_has_form(item, "private") &&
+            anh_decl_has_form(item, "type-params"))
+          ok = anh_priv_push(arena, &priv->types, item->as.list.items[2]);
+      } else if (anh_form(item, "fn")) {
+        if (anh_decl_has_form(item, "private") &&
+            anh_decl_has_form(item, "type-params"))
+          ok = anh_priv_push(arena, &priv->fns, item->as.list.items[1]);
+      } else if (anh_form(item, "import") && item->as.list.len >= 2) {
+        const anl_sexpr *str = item->as.list.items[1];
+        if (str != NULL && str->kind == ANL_SEXPR_STRING) {
+          char resolved[4096];
+          if (build_resolve_import(path, str->as.string.data,
+                                   str->as.string.len, resolved,
+                                   sizeof resolved) &&
+              path_has_suffix(resolved, ".anl"))
+            ok = anh_scan_private_file(arena, priv, resolved, depth + 1);
+        }
+      }
+    }
+  }
+  anl_diag_list_free(&diags);
+  anl_buf_free(&src);
+  free(canon);
+  return ok;
+}
+
 static const anl_sexpr *anh_find_child(const anl_sexpr *form, const char *name) {
   if (!form || form->kind != ANL_SEXPR_LIST) return NULL;
   for (size_t i = 2; i < form->as.list.len; ++i) {
     if (anh_form(form->as.list.items[i], name)) return form->as.list.items[i];
   }
   return NULL;
+}
+
+static bool anh_type_is_generic(const anl_sexpr *t) {
+  if (!t || t->kind != ANL_SEXPR_LIST) return false;
+  for (size_t i = 3; i < t->as.list.len; ++i)
+    if (anh_form(t->as.list.items[i], "type-params")) return true;
+  return false;
+}
+
+static bool anh_fn_is_generic(const anl_sexpr *fn) {
+  if (!fn || fn->kind != ANL_SEXPR_LIST) return false;
+  for (size_t i = 2; i < fn->as.list.len; ++i)
+    if (anh_form(fn->as.list.items[i], "type-params")) return true;
+  return false;
+}
+
+static bool anh_valid_name_atom(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_ATOM && e->as.atom.len > 0;
+}
+
+static bool anh_valid_ident_atom(const anl_sexpr *e) {
+  if (!anh_valid_name_atom(e)) return false;
+  unsigned char c0 = (unsigned char)e->as.atom.data[0];
+  if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z'))) return false;
+  for (size_t i = 1; i < e->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)e->as.atom.data[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '_'))
+      return false;
+  }
+  return true;
+}
+
+static bool anh_valid_type_params_form(const anl_sexpr *p) {
+  if (!anh_form(p, "type-params") || p->as.list.len != 2u) return false;
+  const anl_sexpr *inner = p->as.list.items[1];
+  if (!inner || inner->kind != ANL_SEXPR_LIST || inner->as.list.len == 0)
+    return false;
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    const anl_sexpr *a = inner->as.list.items[i];
+    if (!anh_valid_ident_atom(a)) return false;
+    for (size_t j = 0; j < i; ++j) {
+      const anl_sexpr *b = inner->as.list.items[j];
+      if (a->as.atom.len == b->as.atom.len &&
+          memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0)
+        return false;
+    }
+  }
+  return true;
+}
+
+static bool anh_valid_repr_form(const anl_sexpr *r) {
+  if (!anh_form(r, "repr") || r->as.list.len < 2 || r->as.list.len > 3)
+    return false;
+  if (!anh_atom_eq(r->as.list.items[1], "c")) return false;
+  if (r->as.list.len == 3 && !anh_atom_eq(r->as.list.items[2], "packed"))
+    return false;
+  return true;
+}
+
+static bool anh_valid_body_expr(const anl_sexpr *e, size_t depth) {
+  if (!e || depth > 256u) return false;
+  if (e->kind == ANL_SEXPR_ATOM || e->kind == ANL_SEXPR_STRING) return true;
+  if (e->kind != ANL_SEXPR_LIST || e->as.list.len == 0) return false;
+  for (size_t i = 0; i < e->as.list.len; ++i)
+    if (!anh_valid_body_expr(e->as.list.items[i], depth + 1u)) return false;
+  return true;
+}
+static bool anh_valid_template_type(const anl_sexpr *t) {
+  if (!anh_form(t, "type") || t->as.list.len < 5u) return false;
+  const anl_sexpr *kind = t->as.list.items[1];
+  if (!anh_atom_eq(kind, "struct") && !anh_atom_eq(kind, "enum")) return false;
+  if (!anh_valid_ident_atom(t->as.list.items[2])) return false;
+  if (!anh_valid_type_params_form(t->as.list.items[3])) return false;
+  bool is_struct = anh_atom_eq(kind, "struct");
+  size_t i = 4;
+  if (i < t->as.list.len && anh_form(t->as.list.items[i], "repr")) {
+    if (!is_struct || !anh_valid_repr_form(t->as.list.items[i])) return false;
+    i += 1u;
+  }
+  if (i >= t->as.list.len) return false;
+  for (; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (anh_form(part, "type-params") || anh_form(part, "repr")) return false;
+    if (is_struct) {
+      if (!anh_form(part, "field") || part->as.list.len != 3u ||
+          !anh_valid_name_atom(part->as.list.items[1]) ||
+          !anh_valid_type_expr(part->as.list.items[2], 0))
+        return false;
+      for (size_t j = 4; j < i; ++j) {
+        const anl_sexpr *prev = t->as.list.items[j];
+        if (anh_form(prev, "field") && prev->as.list.len == 3u &&
+            prev->as.list.items[1]->as.atom.len ==
+                part->as.list.items[1]->as.atom.len &&
+            memcmp(prev->as.list.items[1]->as.atom.data,
+                   part->as.list.items[1]->as.atom.data,
+                   part->as.list.items[1]->as.atom.len) == 0)
+          return false;
+      }
+    } else {
+      if (!anh_form(part, "variant") || part->as.list.len < 2u ||
+          !anh_valid_name_atom(part->as.list.items[1]))
+        return false;
+      for (size_t j = 2; j < part->as.list.len; ++j) {
+        const anl_sexpr *f = part->as.list.items[j];
+        if (!anh_form(f, "field") || f->as.list.len != 3u ||
+            !anh_valid_name_atom(f->as.list.items[1]) ||
+            !anh_valid_type_expr(f->as.list.items[2], 0))
+          return false;
+      }
+      for (size_t j = 4; j < i; ++j) {
+        const anl_sexpr *prev = t->as.list.items[j];
+        if (anh_form(prev, "variant") && prev->as.list.len >= 2u &&
+            prev->as.list.items[1]->kind == ANL_SEXPR_ATOM &&
+            prev->as.list.items[1]->as.atom.len ==
+                part->as.list.items[1]->as.atom.len &&
+            memcmp(prev->as.list.items[1]->as.atom.data,
+                   part->as.list.items[1]->as.atom.data,
+                   part->as.list.items[1]->as.atom.len) == 0)
+          return false;
+      }
+    }
+  }
+  return true;
+}
+
+static bool anh_valid_locals_list(const anl_sexpr *form) {
+  if (!anh_form(form, "locals")) return false;
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    const anl_sexpr *l = form->as.list.items[i];
+    if (!l || l->kind != ANL_SEXPR_LIST || l->as.list.len != 2u ||
+        !anh_valid_name_atom(l->as.list.items[0]) ||
+        !anh_valid_type_expr(l->as.list.items[1], 0))
+      return false;
+  }
+  return true;
+}
+
+static bool anh_valid_blocks_list(const anl_sexpr *form) {
+  if (!anh_form(form, "blocks") || form->as.list.len < 2u) return false;
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    const anl_sexpr *b = form->as.list.items[i];
+    if (!anh_form(b, "block") || b->as.list.len < 3u ||
+        !anh_valid_name_atom(b->as.list.items[1]))
+      return false;
+    if (b->as.list.items[1]->kind == ANL_SEXPR_ATOM &&
+        b->as.list.items[1]->as.atom.len > 0 &&
+        b->as.list.items[1]->as.atom.data[0] != '@')
+      return false;
+    for (size_t j = 2; j < b->as.list.len; ++j)
+      if (!anh_valid_body_expr(b->as.list.items[j], 0)) return false;
+  }
+  return true;
+}
+
+static bool anh_valid_template_fn(const anl_sexpr *fn) {
+  if (!anh_form(fn, "fn") || fn->as.list.len < 2u ||
+      !anh_valid_name_atom(fn->as.list.items[1]))
+    return false;
+  bool seen_tparams = false, seen_regions = false, seen_outlives = false;
+  bool seen_params = false, seen_ret = false, seen_eff = false;
+  bool seen_doc = false, seen_inline = false, seen_safety = false;
+  bool seen_locals = false, seen_blocks = false;
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *c = fn->as.list.items[i];
+    if (anh_form(c, "type-params")) {
+      if (seen_tparams || !anh_valid_type_params_form(c)) return false;
+      seen_tparams = true;
+    } else if (anh_form(c, "regions")) {
+      if (seen_regions) return false;
+      seen_regions = true;
+      for (size_t j = 1; j < c->as.list.len; ++j)
+        if (!anh_valid_name_atom(c->as.list.items[j])) return false;
+    } else if (anh_form(c, "outlives")) {
+      if (seen_outlives || !anh_valid_body_expr(c, 0)) return false;
+      seen_outlives = true;
+    } else if (anh_form(c, "params")) {
+      if (seen_params) return false;
+      seen_params = true;
+      for (size_t j = 1; j < c->as.list.len; ++j) {
+        const anl_sexpr *p = c->as.list.items[j];
+        if (!p || p->kind != ANL_SEXPR_LIST || p->as.list.len != 2u ||
+            !anh_valid_name_atom(p->as.list.items[0]) ||
+            !anh_valid_type_expr(p->as.list.items[1], 0))
+          return false;
+      }
+    } else if (anh_form(c, "ret")) {
+      if (seen_ret || c->as.list.len != 2u ||
+          !anh_valid_type_expr(c->as.list.items[1], 0))
+        return false;
+      seen_ret = true;
+    } else if (anh_form(c, "effects")) {
+      if (seen_eff) return false;
+      seen_eff = true;
+      for (size_t j = 1; j < c->as.list.len; ++j)
+        if (!anh_valid_name_atom(c->as.list.items[j])) return false;
+    } else if (anh_form(c, "doc")) {
+      if (seen_doc || c->as.list.len != 2u ||
+          c->as.list.items[1]->kind != ANL_SEXPR_STRING)
+        return false;
+      seen_doc = true;
+    } else if (anh_form(c, "inline")) {
+      if (seen_inline || c->as.list.len != 1u) return false;
+      seen_inline = true;
+    } else if (anh_form(c, "safety")) {
+      if (seen_safety || c->as.list.len != 2u ||
+          (!anh_atom_eq(c->as.list.items[1], "safe") &&
+           !anh_atom_eq(c->as.list.items[1], "unsafe")))
+        return false;
+      seen_safety = true;
+    } else if (anh_form(c, "locals")) {
+      if (seen_locals || !anh_valid_locals_list(c)) return false;
+      seen_locals = true;
+    } else if (anh_form(c, "blocks")) {
+      if (seen_blocks || !anh_valid_blocks_list(c)) return false;
+      seen_blocks = true;
+    } else {
+      return false;
+    }
+  }
+  return seen_tparams && seen_params && seen_ret && seen_eff && seen_blocks;
+}
+
+static bool anh_emit_template_type_canonical(anl_buf *o, const anl_sexpr *t,
+                                             bool *ok) {
+  *ok = false;
+  if (!anh_form(t, "type") || t->as.list.len < 5u) return false;
+  const anl_sexpr *kind = t->as.list.items[1];
+  const anl_sexpr *name = t->as.list.items[2];
+  if (kind == NULL || kind->kind != ANL_SEXPR_ATOM ||
+      name == NULL || name->kind != ANL_SEXPR_ATOM)
+    return false;
+  const anl_sexpr *tparams = NULL;
+  const anl_sexpr *repr = NULL;
+  for (size_t i = 3; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (anh_form(part, "type-params")) {
+      if (tparams != NULL) return false;
+      tparams = part;
+    } else if (anh_form(part, "repr")) {
+      if (repr != NULL) return false;
+      repr = part;
+    }
+  }
+  if (tparams == NULL) return false;
+  if (!anh_puts(o, "(type ") ||
+      !anl_buf_append(o, kind->as.atom.data, kind->as.atom.len) ||
+      !anh_puts(o, " ") ||
+      !anl_buf_append(o, name->as.atom.data, name->as.atom.len) ||
+      !anh_puts(o, " ") ||
+      !anh_write_expr(o, tparams, 0)) return false;
+  if (repr != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, repr, 0))) return false;
+  for (size_t i = 3; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (part == tparams || part == repr) continue;
+    if (!anh_form(part, "field") && !anh_form(part, "variant")) return false;
+    if (!anh_puts(o, " ") || !anh_write_expr(o, part, 0)) return false;
+  }
+  if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
+  *ok = true;
+  return true;
+}
+
+static bool anh_emit_template_fn_canonical(anl_buf *o, const anl_sexpr *fn,
+                                           bool *ok) {
+  *ok = false;
+  if (!anh_form(fn, "fn") || fn->as.list.len < 2u) return false;
+  const anl_sexpr *name = fn->as.list.items[1];
+  if (name == NULL || name->kind != ANL_SEXPR_ATOM) return false;
+  const anl_sexpr *tparams = NULL, *regions = NULL, *outlives = NULL;
+  const anl_sexpr *params = NULL, *ret = NULL, *eff = NULL;
+  const anl_sexpr *doc = NULL, *inl = NULL, *safety = NULL;
+  const anl_sexpr *locals = NULL, *blocks = NULL;
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *c = fn->as.list.items[i];
+    if (anh_form(c, "type-params")) {
+      if (tparams != NULL) return false;
+      tparams = c;
+    } else if (anh_form(c, "regions")) {
+      if (regions != NULL) return false;
+      regions = c;
+    } else if (anh_form(c, "outlives")) {
+      if (outlives != NULL) return false;
+      outlives = c;
+    } else if (anh_form(c, "params")) {
+      if (params != NULL) return false;
+      params = c;
+    } else if (anh_form(c, "ret")) {
+      if (ret != NULL) return false;
+      ret = c;
+    } else if (anh_form(c, "effects")) {
+      if (eff != NULL) return false;
+      eff = c;
+    } else if (anh_form(c, "doc")) {
+      if (doc != NULL) return false;
+      doc = c;
+    } else if (anh_form(c, "inline")) {
+      if (inl != NULL) return false;
+      inl = c;
+    } else if (anh_form(c, "safety")) {
+      if (safety != NULL) return false;
+      safety = c;
+    } else if (anh_form(c, "locals")) {
+      if (locals != NULL) return false;
+      locals = c;
+    } else if (anh_form(c, "blocks")) {
+      if (blocks != NULL) return false;
+      blocks = c;
+    } else {
+      return false;
+    }
+  }
+  if (tparams == NULL || params == NULL || ret == NULL || eff == NULL ||
+      blocks == NULL)
+    return false;
+  if (!anh_puts(o, "(fn ") ||
+      !anl_buf_append(o, name->as.atom.data, name->as.atom.len) ||
+      !anh_puts(o, " ") ||
+      !anh_write_expr(o, tparams, 0)) return false;
+  if (regions != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, regions, 0))) return false;
+  if (outlives != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, outlives, 0))) return false;
+  if (!anh_puts(o, " ") || !anh_write_expr(o, params, 0)) return false;
+  if (!anh_puts(o, " ") || !anh_write_expr(o, ret, 0)) return false;
+  if (!anh_puts(o, " ") || !anh_write_expr(o, eff, 0)) return false;
+  if (doc != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, doc, 0))) return false;
+  if (inl != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, inl, 0))) return false;
+  if (safety != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, safety, 0))) return false;
+  if (locals != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, locals, 0))) return false;
+  if (!anh_puts(o, " ") || !anh_write_expr(o, blocks, 0)) return false;
+  if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
+  *ok = true;
+  return true;
 }
 
 static bool anh_source_type_ok(const anl_sexpr *t) {
@@ -1498,8 +1954,11 @@ static bool anh_validate_fn(const anl_sexpr *fn) {
 
 static bool anh_validate_root(const anl_sexpr *root, const anl_sexpr **out_types,
                               const anl_sexpr **out_fns,
+                              const anl_sexpr **out_templates,
                               const anl_sexpr **out_mod) {
-  if (!root || root->kind != ANL_SEXPR_LIST || root->as.list.len != 5) return false;
+  if (!root || root->kind != ANL_SEXPR_LIST ||
+      (root->as.list.len != 5u && root->as.list.len != 6u))
+    return false;
   if (!anh_atom_eq(root->as.list.items[0], "anh") ||
       !anh_atom_eq(root->as.list.items[1], "1")) return false;
   const anl_sexpr *mod = root->as.list.items[2];
@@ -1516,6 +1975,21 @@ static bool anh_validate_root(const anl_sexpr *root, const anl_sexpr **out_types
   } else {
     return false;
   }
+  const anl_sexpr *templates = NULL;
+  if (root->as.list.len == 6u) {
+    templates = root->as.list.items[5];
+    if (!anh_form(templates, "templates")) return false;
+    for (size_t i = 1; i < templates->as.list.len; ++i) {
+      const anl_sexpr *e = templates->as.list.items[i];
+      if (anh_form(e, "type")) {
+        if (!anh_valid_template_type(e)) return false;
+      } else if (anh_form(e, "fn")) {
+        if (!anh_valid_template_fn(e)) return false;
+      } else {
+        return false;
+      }
+    }
+  }
   for (size_t i = 1; i < types->as.list.len; ++i) {
     if (!anh_validate_type(types->as.list.items[i])) return false;
   }
@@ -1524,6 +1998,7 @@ static bool anh_validate_root(const anl_sexpr *root, const anl_sexpr **out_types
   }
   *out_types = types;
   *out_fns = fns;
+  if (out_templates != NULL) *out_templates = templates;
   *out_mod = mod->as.list.items[1];
   return true;
 }
@@ -1638,7 +2113,9 @@ static void anh_report_entries(FILE *out, const char *kind,
   }
 }
 
-static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
+static anl_status anh_generate(const anl_core_module *m,
+                               const anh_private_generics *priv,
+                               anl_buf *out) {
   out->len = 0;
   if (!anh_puts(out, "(anh 1\n") ||
       !anh_puts(out, "  (module ") ||
@@ -1647,7 +2124,8 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
   size_t tcount = 0;
   if (m->types && m->types->kind == ANL_SEXPR_LIST) {
     for (size_t i = 1; i < m->types->as.list.len; ++i) {
-      if (anh_source_type_ok(m->types->as.list.items[i])) tcount++;
+      const anl_sexpr *t = m->types->as.list.items[i];
+      if (anh_source_type_ok(t) && !anh_type_is_generic(t)) tcount++;
     }
   }
   if (tcount == 0) {
@@ -1657,7 +2135,7 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
     size_t seen = 0;
     for (size_t i = 1; i < m->types->as.list.len; ++i) {
       const anl_sexpr *t = m->types->as.list.items[i];
-      if (!anh_source_type_ok(t)) continue;
+      if (!anh_source_type_ok(t) || anh_type_is_generic(t)) continue;
       seen++;
       anl_buf b;
       anl_buf_init(&b);
@@ -1675,7 +2153,8 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
   size_t fcount = 0;
   if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
     for (size_t i = 1; i < m->functions->as.list.len; ++i) {
-      if (anh_source_fn_ok(m->functions->as.list.items[i])) fcount++;
+      const anl_sexpr *fn = m->functions->as.list.items[i];
+      if (anh_source_fn_ok(fn) && !anh_fn_is_generic(fn)) fcount++;
     }
   }
   if (fcount == 0) {
@@ -1685,7 +2164,7 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
     size_t seen = 0;
     for (size_t i = 1; i < m->functions->as.list.len; ++i) {
       const anl_sexpr *fn = m->functions->as.list.items[i];
-      if (!anh_source_fn_ok(fn)) continue;
+      if (!anh_source_fn_ok(fn) || anh_fn_is_generic(fn)) continue;
       seen++;
       const anl_sexpr *nm = fn->as.list.items[1];
       anl_buf b;
@@ -1704,6 +2183,72 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
       if (!wrote) return ANL_ERR_OOM;
     }
   }
+  size_t ttcount = 0, ftcount = 0;
+  if (m->types && m->types->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < m->types->as.list.len; ++i) {
+      const anl_sexpr *t = m->types->as.list.items[i];
+      if (!anh_source_type_ok(t) || !anh_type_is_generic(t)) continue;
+      if (anh_priv_has(priv ? priv->types : NULL, t->as.list.items[2]))
+        continue;
+      ttcount++;
+    }
+  }
+  if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < m->functions->as.list.len; ++i) {
+      const anl_sexpr *fn = m->functions->as.list.items[i];
+      if (!anh_source_fn_ok(fn) || !anh_fn_is_generic(fn)) continue;
+      if (anh_priv_has(priv ? priv->fns : NULL, fn->as.list.items[1]))
+        continue;
+      ftcount++;
+    }
+  }
+  size_t total_templates = ttcount + ftcount;
+  if (total_templates > 0) {
+    if (!anh_puts(out, "  (templates\n")) return ANL_ERR_OOM;
+    size_t seen = 0;
+    if (m->types && m->types->kind == ANL_SEXPR_LIST) {
+      for (size_t i = 1; i < m->types->as.list.len; ++i) {
+        const anl_sexpr *t = m->types->as.list.items[i];
+        if (!anh_source_type_ok(t) || !anh_type_is_generic(t)) continue;
+        if (anh_priv_has(priv ? priv->types : NULL, t->as.list.items[2]))
+          continue;
+        seen++;
+        anl_buf b;
+        anl_buf_init(&b);
+        bool emitted = false;
+        if (!anh_emit_template_type_canonical(&b, t, &emitted) || !emitted) {
+          anl_buf_free(&b);
+          return ANL_ERR_FORMAT;
+        }
+        bool wrote = anh_puts(out, "    ") &&
+                     (b.len == 0 || anl_buf_append(out, b.data, b.len)) &&
+                     anh_puts(out, seen == total_templates ? ")\n" : "\n");
+        anl_buf_free(&b);
+        if (!wrote) return ANL_ERR_OOM;
+      }
+    }
+    if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
+      for (size_t i = 1; i < m->functions->as.list.len; ++i) {
+        const anl_sexpr *fn = m->functions->as.list.items[i];
+        if (!anh_source_fn_ok(fn) || !anh_fn_is_generic(fn)) continue;
+        if (anh_priv_has(priv ? priv->fns : NULL, fn->as.list.items[1]))
+          continue;
+        seen++;
+        anl_buf b;
+        anl_buf_init(&b);
+        bool emitted = false;
+        if (!anh_emit_template_fn_canonical(&b, fn, &emitted) || !emitted) {
+          anl_buf_free(&b);
+          return ANL_ERR_FORMAT;
+        }
+        bool wrote = anh_puts(out, "    ") &&
+                     (b.len == 0 || anl_buf_append(out, b.data, b.len)) &&
+                     anh_puts(out, seen == total_templates ? ")\n" : "\n");
+        anl_buf_free(&b);
+        if (!wrote) return ANL_ERR_OOM;
+      }
+    }
+  }
   if (!anh_puts(out, ")\n")) return ANL_ERR_OOM;
   return ANL_OK;
 }
@@ -1711,7 +2256,8 @@ static anl_status anh_generate(const anl_core_module *m, anl_buf *out) {
 static anl_status anh_load_source(const char *path, anl_arena *arena,
                                   anl_diag_list *diags, anl_core_module *module,
                                   const char **diag_text, size_t *diag_len,
-                                  anl_buf *raw, anl_buf *lowered) {
+                                  anl_buf *raw, anl_buf *lowered,
+                                  anh_private_generics *priv) {
   anl_buf_init(raw);
   anl_buf_init(lowered);
   const char *text = NULL;
@@ -1724,16 +2270,38 @@ static anl_status anh_load_source(const char *path, anl_arena *arena,
   if (status == ANL_OK)
     status = anl_core_check_program(arena, module, diags, &program);
   if (status == ANL_OK) status = anl_core_validate(program, diags);
+  if (status == ANL_OK && path_has_suffix(path, ".anl") && priv != NULL) {
+    if (!anh_scan_private_file(arena, priv, path, 0)) status = ANL_ERR_OOM;
+  }
   return status;
 }
 
 static anl_status anh_collect_expected(const anl_core_module *m,
+                                       const anh_private_generics *priv,
                                        anh_entry_list *tl,
-                                       anh_entry_list *fl) {
+                                       anh_entry_list *fl,
+                                       anh_entry_list *ttl,
+                                       anh_entry_list *tfl) {
   if (m->types && m->types->kind == ANL_SEXPR_LIST) {
     for (size_t i = 1; i < m->types->as.list.len; ++i) {
       const anl_sexpr *t = m->types->as.list.items[i];
       if (!anh_source_type_ok(t)) continue;
+      if (anh_type_is_generic(t)) {
+        if (anh_priv_has(priv ? priv->types : NULL, t->as.list.items[2]))
+          continue;
+        anl_buf b;
+        anl_buf_init(&b);
+        bool emitted = false;
+        if (!anh_emit_template_type_canonical(&b, t, &emitted) || !emitted) {
+          anl_buf_free(&b);
+          return ANL_ERR_FORMAT;
+        }
+        bool pushed = anh_entries_push(ttl, t->as.list.items[2]->as.atom.data,
+                                       t->as.list.items[2]->as.atom.len, &b);
+        anl_buf_free(&b);
+        if (!pushed) return ANL_ERR_OOM;
+        continue;
+      }
       anl_buf b;
       anl_buf_init(&b);
       bool ok = anh_emit_type_canonical(&b, t, true);
@@ -1752,6 +2320,21 @@ static anl_status anh_collect_expected(const anl_core_module *m,
       const anl_sexpr *fn = m->functions->as.list.items[i];
       if (!anh_source_fn_ok(fn)) continue;
       const anl_sexpr *nm = fn->as.list.items[1];
+      if (anh_fn_is_generic(fn)) {
+        if (anh_priv_has(priv ? priv->fns : NULL, nm)) continue;
+        anl_buf b;
+        anl_buf_init(&b);
+        bool emitted = false;
+        if (!anh_emit_template_fn_canonical(&b, fn, &emitted) || !emitted) {
+          anl_buf_free(&b);
+          return ANL_ERR_FORMAT;
+        }
+        bool pushed = anh_entries_push(tfl, nm->as.atom.data, nm->as.atom.len,
+                                       &b);
+        anl_buf_free(&b);
+        if (!pushed) return ANL_ERR_OOM;
+        continue;
+      }
       anl_buf b;
       anl_buf_init(&b);
       bool ok = false;
@@ -1769,7 +2352,9 @@ static anl_status anh_collect_expected(const anl_core_module *m,
 }
 
 static bool anh_collect_actual(const anl_sexpr *types, const anl_sexpr *fns,
-                               anh_entry_list *tl, anh_entry_list *fl) {
+                               const anl_sexpr *templates,
+                               anh_entry_list *tl, anh_entry_list *fl,
+                               anh_entry_list *ttl, anh_entry_list *tfl) {
   for (size_t i = 1; i < types->as.list.len; ++i) {
     const anl_sexpr *t = types->as.list.items[i];
     const anl_sexpr *nm = t->as.list.items[1];
@@ -1799,6 +2384,35 @@ static bool anh_collect_actual(const anl_sexpr *types, const anl_sexpr *fns,
     anl_buf_free(&b);
     if (!pushed) return false;
   }
+  if (templates == NULL) return true;
+  for (size_t i = 1; i < templates->as.list.len; ++i) {
+    const anl_sexpr *e = templates->as.list.items[i];
+    anl_buf b;
+    anl_buf_init(&b);
+    bool emitted = false;
+    if (anh_form(e, "type")) {
+      const anl_sexpr *nm = e->as.list.items[2];
+      if (!anh_emit_template_type_canonical(&b, e, &emitted) || !emitted) {
+        anl_buf_free(&b);
+        return false;
+      }
+      bool pushed = anh_entries_push(ttl, nm->as.atom.data, nm->as.atom.len, &b);
+      anl_buf_free(&b);
+      if (!pushed) return false;
+    } else if (anh_form(e, "fn")) {
+      const anl_sexpr *nm = e->as.list.items[1];
+      if (!anh_emit_template_fn_canonical(&b, e, &emitted) || !emitted) {
+        anl_buf_free(&b);
+        return false;
+      }
+      bool pushed = anh_entries_push(tfl, nm->as.atom.data, nm->as.atom.len, &b);
+      anl_buf_free(&b);
+      if (!pushed) return false;
+    } else {
+      anl_buf_free(&b);
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1811,11 +2425,14 @@ static int anh_file(const char *path, const char *out_path) {
   const char *diag_text = NULL;
   size_t diag_len = 0;
   anl_core_module module;
+  anh_private_generics priv;
+  memset(&priv, 0, sizeof priv);
   anl_status status = anh_load_source(path, &arena, &diags, &module,
-                                      &diag_text, &diag_len, &raw, &lowered);
+                                      &diag_text, &diag_len, &raw, &lowered,
+                                      &priv);
   anl_buf out;
   anl_buf_init(&out);
-  if (status == ANL_OK) status = anh_generate(&module, &out);
+  if (status == ANL_OK) status = anh_generate(&module, &priv, &out);
   int rc = 0;
   if (status != ANL_OK) {
     report_diags(stderr, diag_text, diag_len, &diags, "anh failed", status);
@@ -1841,6 +2458,95 @@ static int anh_file(const char *path, const char *out_path) {
   return rc;
 }
 
+static void anh_print_template_params(FILE *out, const anl_sexpr *decl) {
+  const anl_sexpr *tp = NULL;
+  if (decl && decl->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < decl->as.list.len; ++i)
+      if (anh_form(decl->as.list.items[i], "type-params")) {
+        tp = decl->as.list.items[i];
+        break;
+      }
+  }
+  fputc('<', out);
+  if (tp && tp->as.list.len == 2 &&
+      tp->as.list.items[1]->kind == ANL_SEXPR_LIST) {
+    const anl_sexpr *inner = tp->as.list.items[1];
+    for (size_t i = 0; i < inner->as.list.len; ++i) {
+      if (i > 0) fputc(',', out);
+      const anl_sexpr *a = inner->as.list.items[i];
+      if (a && a->kind == ANL_SEXPR_ATOM)
+        fwrite(a->as.atom.data, 1, a->as.atom.len, out);
+    }
+  }
+  fputc('>', out);
+}
+
+static bool anh_name_in_entries(const anh_entry_list *l, const char *name,
+                                size_t name_len) {
+  for (size_t i = 0; i < l->len; ++i)
+    if (l->items[i].name_len == name_len &&
+        memcmp(l->items[i].name, name, name_len) == 0)
+      return true;
+  return false;
+}
+
+static void anh_report_missing_templates(FILE *out, const anl_core_module *m,
+                                         const anh_private_generics *priv,
+                                         const anh_entry_list *exp_tt,
+                                         const anh_entry_list *exp_tf,
+                                         const anh_entry_list *act_tt,
+                                         const anh_entry_list *act_tf) {
+  int printed = 0;
+  for (size_t i = 0; i < exp_tt->len && printed < 10; ++i) {
+    const anh_entry *e = &exp_tt->items[i];
+    if (anh_name_in_entries(act_tt, e->name, e->name_len)) continue;
+    const anl_sexpr *decl = NULL;
+    if (m->types && m->types->kind == ANL_SEXPR_LIST) {
+      for (size_t j = 1; j < m->types->as.list.len; ++j) {
+        const anl_sexpr *t = m->types->as.list.items[j];
+        if (!anh_source_type_ok(t) || !anh_type_is_generic(t)) continue;
+        if (anh_priv_has(priv ? priv->types : NULL, t->as.list.items[2]))
+          continue;
+        if (t->as.list.items[2]->as.atom.len == e->name_len &&
+            memcmp(t->as.list.items[2]->as.atom.data, e->name, e->name_len) == 0) {
+          decl = t;
+          break;
+        }
+      }
+    }
+    if (decl == NULL) continue;
+    fprintf(out, "E_TYPE_INVALID [INTERFACE] generic template for %.*s.%.*s",
+            (int)m->id_len, m->id ? m->id : "", (int)e->name_len, e->name);
+    anh_print_template_params(out, decl);
+    fputs(" is missing from interface\n", out);
+    printed++;
+  }
+  for (size_t i = 0; i < exp_tf->len && printed < 10; ++i) {
+    const anh_entry *e = &exp_tf->items[i];
+    if (anh_name_in_entries(act_tf, e->name, e->name_len)) continue;
+    const anl_sexpr *decl = NULL;
+    if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
+      for (size_t j = 1; j < m->functions->as.list.len; ++j) {
+        const anl_sexpr *fn = m->functions->as.list.items[j];
+        if (!anh_source_fn_ok(fn) || !anh_fn_is_generic(fn)) continue;
+        if (anh_priv_has(priv ? priv->fns : NULL, fn->as.list.items[1]))
+          continue;
+        if (fn->as.list.items[1]->as.atom.len == e->name_len &&
+            memcmp(fn->as.list.items[1]->as.atom.data, e->name, e->name_len) == 0) {
+          decl = fn;
+          break;
+        }
+      }
+    }
+    if (decl == NULL) continue;
+    fprintf(out, "E_TYPE_INVALID [INTERFACE] generic template for %.*s.%.*s",
+            (int)m->id_len, m->id ? m->id : "", (int)e->name_len, e->name);
+    anh_print_template_params(out, decl);
+    fputs(" is missing from interface\n", out);
+    printed++;
+  }
+}
+
 static int anh_check_impl(const char *iface_path, const char *src_path,
                           bool for_build) {
   int rc = 1;
@@ -1860,6 +2566,9 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   anl_buf expected;
   anl_buf_init(&expected);
   anh_entry_list et = {0}, ef = {0}, at = {0}, af = {0};
+  anh_entry_list ett = {0}, eft = {0}, att = {0}, aft = {0};
+  anh_private_generics priv;
+  memset(&priv, 0, sizeof priv);
 
   anl_status st = read_file(iface_path, &iface);
   if (st != ANL_OK) {
@@ -1895,7 +2604,8 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   const anl_sexpr *mod_node = NULL;
   const anl_sexpr *types = NULL;
   const anl_sexpr *fns = NULL;
-  if (!anh_validate_root(root, &types, &fns, &mod_node)) {
+  const anl_sexpr *templates = NULL;
+  if (!anh_validate_root(root, &types, &fns, &templates, &mod_node)) {
     if (for_build)
       fprintf(stderr, "interface check failed: %s: invalid interface structure\n",
               iface_path);
@@ -1909,16 +2619,16 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   const char *diag_text = NULL;
   size_t diag_len = 0;
   st = anh_load_source(src_path, &sarena, &sdiags, &module, &diag_text,
-                       &diag_len, &raw, &lowered);
-  if (st == ANL_OK) st = anh_generate(&module, &expected);
+                       &diag_len, &raw, &lowered, &priv);
+  if (st == ANL_OK) st = anh_generate(&module, &priv, &expected);
   if (st != ANL_OK) {
     if (for_build) fprintf(stderr, "interface check failed: %s\n", iface_path);
     report_diags(stderr, diag_text, diag_len, &sdiags,
                  for_build ? "interface check failed" : "anh check failed", st);
     goto done;
   }
-  if (anh_collect_expected(&module, &et, &ef) != ANL_OK ||
-      !anh_collect_actual(types, fns, &at, &af)) {
+  if (anh_collect_expected(&module, &priv, &et, &ef, &ett, &eft) != ANL_OK ||
+      !anh_collect_actual(types, fns, templates, &at, &af, &att, &aft)) {
     if (for_build)
       fprintf(stderr, "interface check failed: %s: cannot normalize interface\n",
               iface_path);
@@ -1931,7 +2641,10 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   bool same_module = module.id_len == mod_node->as.atom.len &&
       (module.id_len == 0 ||
        memcmp(module.id, mod_node->as.atom.data, module.id_len) == 0);
-  bool same_entries = anh_entries_equal(&et, &at) && anh_entries_equal(&ef, &af);
+  bool same_entries = anh_entries_equal(&et, &at) &&
+                      anh_entries_equal(&ef, &af) &&
+                      anh_entries_equal(&ett, &att) &&
+                      anh_entries_equal(&eft, &aft);
   if (same_module && same_entries) {
     if (!for_build) {
       fputs("anh check ok: ", stdout);
@@ -1954,6 +2667,10 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
     }
     anh_report_entries(stderr, "type", &et, &at, &diffs);
     anh_report_entries(stderr, "function", &ef, &af, &diffs);
+    anh_report_entries(stderr, "template type", &ett, &att, &diffs);
+    anh_report_entries(stderr, "template function", &eft, &aft, &diffs);
+    anh_report_missing_templates(stderr, &module, &priv, &ett, &eft,
+                                 &att, &aft);
     if (diffs == 0) fputs("  interface differs\n", stderr);
   }
 
@@ -1962,6 +2679,10 @@ done:
   anh_entries_free(&ef);
   anh_entries_free(&at);
   anh_entries_free(&af);
+  anh_entries_free(&ett);
+  anh_entries_free(&eft);
+  anh_entries_free(&att);
+  anh_entries_free(&aft);
   anl_buf_free(&expected);
   anl_buf_free(&raw);
   anl_buf_free(&lowered);
