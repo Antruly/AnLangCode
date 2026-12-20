@@ -1,5 +1,6 @@
 #include "anlangc/check.h"
 #include "anlangc/checked.h"
+#include "anlangc/layout.h"
 
 #include "semantic.h"
 
@@ -603,6 +604,9 @@ static bool type_is_shareable_rec(anl_type_checker *chk,
       if (named->kind == ANL_NAMED_STRUCT) {
         for (size_t i = 3; i < decl->as.list.len; ++i) {
           const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) {
+            continue;
+          }
           anl_sem_type *field_type = NULL;
           if (!resolve_type(chk, field->as.list.items[2], NULL, &field_type) ||
               !type_is_shareable_rec(chk, field_type, next_visited,
@@ -635,6 +639,167 @@ static bool type_is_shareable(anl_type_checker *chk,
                               const anl_sem_type *type) {
   const anl_named_type *visited[16] = {NULL};
   return type_is_shareable_rec(chk, type, visited, 0);
+}
+
+static anl_repr_kind named_struct_repr_kind(const anl_named_type *named) {
+  if (named == NULL || named->kind != ANL_NAMED_STRUCT) {
+    return ANL_REPR_NONE;
+  }
+  anl_repr_kind kind = ANL_REPR_NONE;
+  if (!anl_layout_decl_repr(named->decl, &kind)) {
+    return ANL_REPR_NONE;
+  }
+  return kind;
+}
+
+static bool sem_ptr_target_valid(anl_type_checker *chk,
+                                 const anl_sem_type *type, size_t depth) {
+  if (type == NULL || depth > 16) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      return true;
+    case ANL_SEM_INT:
+      return type->bits == 8 || type->bits == 16 || type->bits == 32 ||
+             type->bits == 64;
+    case ANL_SEM_FLOAT:
+      return type->bits == 32 || type->bits == 64;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return sem_ptr_target_valid(chk, type->inner, depth + 1);
+    case ANL_SEM_ARRAY:
+      return type->length > 0 &&
+             sem_ptr_target_valid(chk, type->element, depth + 1);
+    case ANL_SEM_NAMED:
+      if (type->named == NULL) {
+        return false;
+      }
+      if (type->named->kind == ANL_NAMED_OPAQUE) {
+        return true;
+      }
+      return named_struct_repr_kind(type->named) != ANL_REPR_NONE;
+    default:
+      (void)chk;
+      return false;
+  }
+}
+
+static bool sem_type_contains_rawptr_rec(anl_type_checker *chk,
+                                         const anl_sem_type *type,
+                                         const anl_named_type **visited,
+                                         size_t depth) {
+  if (type == NULL || depth > 16) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return true;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+      return sem_type_contains_rawptr_rec(chk, type->inner, visited,
+                                          depth + 1);
+    case ANL_SEM_ARRAY:
+      return sem_type_contains_rawptr_rec(chk, type->element, visited,
+                                          depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
+        return false;
+      }
+      for (size_t i = 0; i < depth && i < 16; ++i) {
+        if (visited[i] == named) {
+          return false;
+        }
+      }
+      if (depth >= 16) {
+        return false;
+      }
+      const anl_named_type *next_visited[16];
+      for (size_t i = 0; i < depth; ++i) {
+        next_visited[i] = visited[i];
+      }
+      next_visited[depth] = named;
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) {
+            continue;
+          }
+          anl_sem_type *ft = NULL;
+          if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+            return false;
+          }
+          if (sem_type_contains_rawptr_rec(chk, ft, next_visited,
+                                           depth + 1)) {
+            return true;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) {
+            continue;
+          }
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) {
+              continue;
+            }
+            anl_sem_type *ft = NULL;
+            if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+              return false;
+            }
+            if (sem_type_contains_rawptr_rec(chk, ft, next_visited,
+                                             depth + 1)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+static bool sem_type_contains_rawptr(anl_type_checker *chk,
+                                     const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
+  return sem_type_contains_rawptr_rec(chk, type, visited, 0);
+}
+
+static bool sem_type_is_repr_field(const anl_sem_type *type) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      return true;
+    case ANL_SEM_INT:
+      return type->bits == 8 || type->bits == 16 || type->bits == 32 ||
+             type->bits == 64;
+    case ANL_SEM_FLOAT:
+      return type->bits == 32 || type->bits == 64;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return true;
+    case ANL_SEM_ARRAY:
+      return type->length > 0 && sem_type_is_repr_field(type->element);
+    case ANL_SEM_NAMED:
+      return type->named != NULL &&
+             named_struct_repr_kind(type->named) != ANL_REPR_NONE;
+    default:
+      return false;
+  }
 }
 
 static bool parse_effects_mask(anl_type_checker *chk, const anl_sexpr *form,
@@ -740,11 +905,26 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
       }
       kind = ANL_SEM_SHARED;
     } else if (atom_is(head, "result")) {
+      if (sem_type_contains_rawptr(chk, inner)) {
+        if (chk->failed) {
+          return false;
+        }
+        return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "raw pointer types are not allowed in result");
+      }
       kind = ANL_SEM_RESULT;
     } else if (atom_is(head, "ptr")) {
       kind = ANL_SEM_PTR;
     } else if (atom_is(head, "ptr-mut")) {
       kind = ANL_SEM_PTR_MUT;
+    }
+    if ((kind == ANL_SEM_PTR || kind == ANL_SEM_PTR_MUT) &&
+        !sem_ptr_target_valid(chk, inner, 0)) {
+      if (chk->failed) {
+        return false;
+      }
+      return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "invalid raw pointer target type");
     }
     anl_sem_type *type = type_wrapped(chk, kind, inner);
     if (type == NULL) {
@@ -793,6 +973,13 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
     anl_sem_type *inner = NULL;
     if (!resolve_type(chk, items[2], scope, &inner)) {
       return false;
+    }
+    if (sem_type_contains_rawptr(chk, inner)) {
+      if (chk->failed) {
+        return false;
+      }
+      return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "raw pointer types are not allowed in reference or slice types");
     }
     anl_sem_kind kind = ANL_SEM_REF;
     if (atom_is(head, "ref-mut")) {
@@ -876,11 +1063,27 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
                         &param_type)) {
         return false;
       }
+      if (sem_type_contains_rawptr(chk, param_type)) {
+        if (chk->failed) {
+          return false;
+        }
+        return chk_fail(chk, params->as.list.items[i + 1u],
+                        ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "raw pointer types are not allowed in function types");
+      }
       fn_params[i] = param_type;
     }
     anl_sem_type *ret_type = NULL;
     if (!resolve_type(chk, ret_form->as.list.items[1], NULL, &ret_type)) {
       return false;
+    }
+    if (sem_type_contains_rawptr(chk, ret_type)) {
+      if (chk->failed) {
+        return false;
+      }
+      return chk_fail(chk, ret_form->as.list.items[1],
+                      ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "raw pointer types are not allowed in function types");
     }
     anl_sem_type *type =
         type_fn(chk, fn_params, param_count, ret_type, effects);
@@ -958,6 +1161,9 @@ static const anl_sexpr *find_struct_field(const anl_named_type *named,
   const anl_sexpr *decl = named->decl;
   for (size_t i = 3; i < decl->as.list.len; ++i) {
     const anl_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field") || field->as.list.len != 3) {
+      continue;
+    }
     if (atoms_equal(field_form_name(field), field_name)) {
       return field;
     }
@@ -966,7 +1172,15 @@ static const anl_sexpr *find_struct_field(const anl_named_type *named,
 }
 
 static size_t struct_field_count(const anl_named_type *named) {
-  return named->decl->as.list.len - 3;
+  size_t count = 0;
+  const anl_sexpr *decl = named->decl;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (is_form(field, "field") && field->as.list.len == 3) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 static const anl_sexpr *find_variant(const anl_named_type *named,
@@ -1046,21 +1260,63 @@ static bool check_named_type_fields(anl_type_checker *chk) {
   for (anl_named_type *named = chk->named_types; named != NULL;
        named = named->next) {
     if (named->kind == ANL_NAMED_STRUCT) {
+      anl_repr_kind repr = ANL_REPR_NONE;
+      if (!anl_layout_decl_repr(named->decl, &repr)) {
+        return chk_fail(chk, named->decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "invalid or duplicate repr annotation on struct");
+      }
       for (size_t i = 3; i < named->decl->as.list.len; ++i) {
+        const anl_sexpr *field = named->decl->as.list.items[i];
+        if (!is_form(field, "field") || field->as.list.len != 3) {
+          continue;
+        }
         anl_sem_type *type = NULL;
-        if (!resolve_named_field_type(chk, named->decl->as.list.items[i],
-                                      &type)) {
+        if (!resolve_named_field_type(chk, field, &type)) {
           return false;
+        }
+        if (repr != ANL_REPR_NONE) {
+          if (!sem_type_is_repr_field(type)) {
+            return chk_fail(chk, field->as.list.items[2],
+                            ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "invalid field type in repr(C) struct");
+          }
+        } else if (sem_type_contains_rawptr(chk, type)) {
+          if (chk->failed) {
+            return false;
+          }
+          return chk_fail(chk, field->as.list.items[2],
+                          ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "raw pointer types are not allowed in ordinary struct fields");
+        }
+      }
+      if (repr != ANL_REPR_NONE) {
+        const anl_sexpr *types = chk->module->types;
+        size_t sz = 0;
+        size_t al = 0;
+        if (!anl_layout_size_align(types, named->name, &sz, &al)) {
+          return chk_fail(chk, named->name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "invalid repr(C) struct layout");
         }
       }
     } else if (named->kind == ANL_NAMED_ENUM) {
       for (size_t i = 3; i < named->decl->as.list.len; ++i) {
         const anl_sexpr *variant = named->decl->as.list.items[i];
+        if (!is_form(variant, "variant")) {
+          continue;
+        }
         for (size_t j = 2; j < variant->as.list.len; ++j) {
           anl_sem_type *type = NULL;
           if (!resolve_named_field_type(chk, variant->as.list.items[j],
                                         &type)) {
             return false;
+          }
+          if (sem_type_contains_rawptr(chk, type)) {
+            if (chk->failed) {
+              return false;
+            }
+            return chk_fail(chk, variant->as.list.items[j]->as.list.items[2],
+                            ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "raw pointer types are not allowed in enum payloads");
           }
         }
       }
@@ -6073,6 +6329,16 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
     }
   }
 
+  if (!fc.is_unsafe_fn && sem_type_contains_rawptr(chk, fc.return_type)) {
+    if (chk->failed) {
+      return false;
+    }
+    return chk_fail(chk, ret_form->as.list.items[1],
+                    ANL_DIAG_TYPE_INVALID, "TYPE",
+                    fc.is_exported_c
+                        ? "exported C function signature cannot contain raw pointer types"
+                        : "raw pointer types are not allowed in a safe function signature");
+  }
   if (fc.is_exported_c && fc.regions_form != NULL &&
       fc.regions_form->as.list.len > 1) {
     return chk_fail(chk, fn, ANL_DIAG_TYPE_INVALID, "V16",
@@ -6087,8 +6353,20 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
     const anl_sexpr *param = fc.params_form->as.list.items[i];
     anl_sem_type *param_type = NULL;
     if (!resolve_type(chk, param->as.list.items[1], &signature_scope,
-                      &param_type) ||
-        (fc.is_exported_c && !abi_compatible_core_type(param_type)) ||
+                      &param_type)) {
+      return false;
+    }
+    if (!fc.is_unsafe_fn && sem_type_contains_rawptr(chk, param_type)) {
+      if (chk->failed) {
+        return false;
+      }
+      return chk_fail(chk, param->as.list.items[1],
+                      ANL_DIAG_TYPE_INVALID, "TYPE",
+                      fc.is_exported_c
+                          ? "exported C function signature cannot contain raw pointer types"
+                          : "raw pointer types are not allowed in a safe function signature");
+    }
+    if ((fc.is_exported_c && !abi_compatible_core_type(param_type)) ||
         !add_local(&fc, param->as.list.items[0], param_type, true)) {
       if (!chk->failed && fc.is_exported_c) {
         chk_fail(chk, param, ANL_DIAG_TYPE_INVALID, "V16",

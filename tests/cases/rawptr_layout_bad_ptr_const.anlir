@@ -1,0 +1,12 @@
+(anlir 1
+  (module example.rawptr_bad_ptr_const)
+  (types
+    (type struct holder (field p (ptr-const u8))))
+  (functions
+    (fn main
+      (params)
+      (ret unit)
+      (effects)
+      (blocks
+        (block @entry
+          (return))))))

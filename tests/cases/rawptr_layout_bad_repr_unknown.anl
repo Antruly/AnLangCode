@@ -1,0 +1,4 @@
+(anl 1
+  (module example.rawptr_bad_repr_unknown)
+  (type struct weird (repr cxx) (field tag u8))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))

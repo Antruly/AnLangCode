@@ -1,0 +1,12 @@
+(anl 1
+  (module example.rawptr_bad_offsetof_field)
+  (type struct header (repr c)
+    (field magic u32)
+    (field length u32)
+    (field next (rawptr-mut header)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let n (offsetof header missing))
+    (return (const u32 0))))

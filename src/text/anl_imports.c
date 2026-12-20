@@ -286,6 +286,26 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
     }
     return append_s(ctx, out, "))");
   }
+  if (atom_is(e->as.list.items[0], "repr")) {
+    if (!append_s(ctx, out, "(")) return false;
+    for (size_t i = 0; i < e->as.list.len; ++i) {
+      if (i > 0 && !append_s(ctx, out, " ")) return false;
+      const anl_sexpr *it = e->as.list.items[i];
+      if (!is_atom(it)) return fail(ctx, "invalid repr annotation");
+      if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if ((atom_is(e->as.list.items[0], "rawptr") ||
+       atom_is(e->as.list.items[0], "rawptr-mut")) &&
+      e->as.list.len == 2) {
+    if (!append_s(ctx, out, "(") ||
+        !append(ctx, out, e->as.list.items[0]->as.atom.data,
+                e->as.list.items[0]->as.atom.len) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, e->as.list.items[1])) return false;
+    return append_s(ctx, out, ")");
+  }
   if (!append_s(ctx, out, "(")) return false;
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
@@ -400,6 +420,21 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
       if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
         return false;
     }
+    return append_s(ctx, out, ")");
+  }
+  if ((atom_is(head, "sizeof") || atom_is(head, "alignof")) &&
+      e->as.list.len == 2) {
+    if (!append_s(ctx, out, "(") ||
+        !append(ctx, out, head->as.atom.data, head->as.atom.len) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, e->as.list.items[1])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "offsetof") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(offsetof ") ||
+        !write_type(rw, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
     return append_s(ctx, out, ")");
   }
   if (!append_s(ctx, out, "(")) return false;

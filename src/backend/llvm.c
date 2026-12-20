@@ -1,4 +1,5 @@
 #include "anlangc/backend.h"
+#include "anlangc/layout.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/ffi.h"
 
@@ -619,6 +620,10 @@ static bool enum_layout(bctx *b, const anl_sexpr *decl, size_t *payload_off,
   return true;
 }
 static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al) {
+  size_t lsz = 0, lal = 0;
+  if (anl_layout_storage_size_align(b->module->types, t, &lsz, &lal)) {
+    *sz = lsz; *al = lal; return true;
+  }
   if (atom_eq(t, "bool")) { *sz = 1; *al = 1; return true; }
   if (atom_eq(t, "unit")) { *sz = 1; *al = 1; return true; }
   if (atom_eq(t, "region-token")) { *sz = 8; *al = 8; return true; }
@@ -11019,7 +11024,13 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         bfail(&b, t, "opaque types are not supported by LLVM backend yet");
         return ANL_ERR_CHECK;
       }
-      if (!b_append(&b, out, "%%struct.%.*s = type { ",
+      anl_repr_kind repr = ANL_REPR_NONE;
+      if (!anl_layout_decl_repr(t, &repr)) {
+        bfail(&b, t, "invalid repr annotation");
+        return ANL_ERR_CHECK;
+      }
+      const bool packed = repr == ANL_REPR_C_PACKED;
+      if (!b_append(&b, out, packed ? "%%struct.%.*s = type <{ " : "%%struct.%.*s = type { ",
                     (int)t->as.list.items[2]->as.atom.len,
                     t->as.list.items[2]->as.atom.data)) return ANL_ERR_OOM;
       bool first = true;
@@ -11031,7 +11042,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         if (!b_append(&b, out, "%s%s", first ? "" : ", ", fty)) return ANL_ERR_OOM;
         first = false;
       }
-      if (!b_append(&b, out, " }\n")) return ANL_ERR_OOM;
+      if (!b_append(&b, out, packed ? " }>\n" : " }\n")) return ANL_ERR_OOM;
     }
     if (!b_append(&b, out, "\n")) return ANL_ERR_OOM;
   }

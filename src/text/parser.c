@@ -1,5 +1,6 @@
 #include "anlangc/core.h"
 #include "anlangc/checked.h"
+#include "anlangc/layout.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,6 +31,22 @@ static bool core_fail_span(anl_core_parser *p, anl_span span,
 static bool core_fail(anl_core_parser *p, const anl_sexpr *expr,
                       const char *message) {
   return core_fail_span(p, expr->span, message);
+}
+
+static bool core_fail_type(anl_core_parser *p, const anl_sexpr *expr,
+                           const char *message) {
+  if (!p->failed && p->diags != NULL) {
+    anl_diag diag = {.code = ANL_DIAG_TYPE_INVALID,
+                    .rule = "TYPE",
+                    .node = (size_t)-1,
+                    .span = expr->span,
+                    .message = message};
+    if (!anl_diag_list_push(p->diags, diag)) {
+      p->oom = true;
+    }
+  }
+  p->failed = true;
+  return false;
 }
 
 static bool is_list(const anl_sexpr *expr) {
@@ -189,6 +206,10 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
     return core_fail(p, expr, "type form must start with an atom");
   }
 
+  if (atom_is(head, "ptr-const")) {
+    return core_fail_type(p, expr,
+                          "ptr-const is only allowed in .uvb bindings");
+  }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||
       atom_is(head, "ptr-mut")) {
@@ -292,11 +313,30 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
   const anl_sexpr *kind = items[1];
 
   if (atom_is(kind, "struct")) {
-    if (len < 4) {
+    size_t start = 3;
+    bool has_repr = false;
+    if (len > 3 && is_form(items[3], "repr")) {
+      anl_repr_kind repr = ANL_REPR_NONE;
+      if (!anl_layout_parse_repr(items[3], &repr)) {
+        return core_fail_type(p, items[3],
+                              "repr must be (repr c) or (repr c packed)");
+      }
+      has_repr = true;
+      start = 4;
+    }
+    for (size_t i = start; i < len; ++i) {
+      if (is_form(items[i], "repr")) {
+        return core_fail_type(
+            p, items[i],
+            has_repr ? "duplicate repr annotation on struct"
+                     : "repr annotation must appear before struct fields");
+      }
+    }
+    if (len <= start) {
       return core_fail(p, decl, "struct needs at least one field");
     }
-    const anl_sexpr **fields = items + 3;
-    const size_t field_count = len - 3;
+    const anl_sexpr **fields = items + start;
+    const size_t field_count = len - start;
     for (size_t i = 0; i < field_count; ++i) {
       if (!validate_field(p, fields[i])) {
         return false;
@@ -306,6 +346,15 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
       return core_fail(p, decl, "duplicate field name in struct");
     }
     return true;
+  }
+
+  if (!atom_is(kind, "struct")) {
+    for (size_t i = 3; i < len; ++i) {
+      if (is_form(items[i], "repr")) {
+        return core_fail_type(p, items[i],
+                              "repr annotation is only allowed on struct types");
+      }
+    }
   }
 
   if (atom_is(kind, "enum")) {

@@ -1,6 +1,7 @@
 #include "anlangc/frontend.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/ffi.h"
+#include "anlangc/layout.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -208,13 +209,36 @@ static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
   const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
   const size_t len = t->as.list.len;
   const anl_sexpr *head = items[0];
+  if (atom_is(head, "ptr-const")) {
+    return fail(ctx, t, "ptr-const is only allowed in .uvb bindings");
+  }
+  if (atom_is(head, "rawptr") || atom_is(head, "rawptr-mut")) {
+    if (len != 2) {
+      return fail(ctx, t, "raw pointer type takes one argument");
+    }
+    if (!validate_type_expr(ctx, items[1])) {
+      return false;
+    }
+    if (!anl_layout_ptr_target_valid(ctx->module, items[1])) {
+      return fail(ctx, items[1], "invalid raw pointer target type");
+    }
+    return true;
+  }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||
       atom_is(head, "ptr-mut")) {
     if (len != 2) {
       return fail(ctx, t, "type form takes one argument");
     }
-    return validate_type_expr(ctx, items[1]);
+    if (!validate_type_expr(ctx, items[1])) {
+      return false;
+    }
+    if (!atom_is(head, "own") &&
+        anl_layout_contains_rawptr(ctx->module, items[1])) {
+      return fail(ctx, t,
+                  "raw pointer types are not allowed in this type form");
+    }
+    return true;
   }
   if (atom_is(head, "array")) {
     if (len != 3) {
@@ -227,7 +251,14 @@ static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
     if (len != 3 || !is_ident_atom(items[1])) {
       return fail(ctx, t, "reference type takes a region and a type");
     }
-    return validate_type_expr(ctx, items[2]);
+    if (!validate_type_expr(ctx, items[2])) {
+      return false;
+    }
+    if (anl_layout_contains_rawptr(ctx->module, items[2])) {
+      return fail(ctx, t,
+                  "raw pointer types are not allowed in reference or slice types");
+    }
+    return true;
   }
   if (atom_is(head, "ffi")) {
     if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
@@ -249,6 +280,11 @@ static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
       if (!validate_type_expr(ctx, params->as.list.items[i])) {
         return false;
       }
+      if (anl_layout_contains_rawptr(ctx->module,
+                                     params->as.list.items[i])) {
+        return fail(ctx, params->as.list.items[i],
+                    "raw pointer types are not allowed in function types");
+      }
     }
     const anl_sexpr *ret = items[2];
     if (!is_form(ret, "ret") || ret->as.list.len != 2) {
@@ -256,6 +292,10 @@ static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
     }
     if (!validate_type_expr(ctx, ret->as.list.items[1])) {
       return false;
+    }
+    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+      return fail(ctx, ret->as.list.items[1],
+                  "raw pointer types are not allowed in function types");
     }
     const anl_sexpr *effects = items[3];
     if (!is_form(effects, "effects")) {
@@ -293,17 +333,65 @@ static bool type_contains_fn_expr(const anl_sexpr *t) {
   return false;
 }
 
-static bool validate_decl_types(anl_ctx *ctx, const anl_sexpr *e) {
-  if (is_form(e, "field") && e->as.list.len == 3) {
-    return validate_type_expr(ctx, e->as.list.items[2]);
+static bool validate_type_decl(anl_ctx *ctx, const anl_sexpr *decl) {
+  if (!is_form(decl, "type") || decl->as.list.len < 3 ||
+      !is_atom(decl->as.list.items[1])) {
+    return fail(ctx, decl, "invalid type declaration");
   }
-  if (!is_list(e)) {
+  const anl_sexpr *kind = decl->as.list.items[1];
+  anl_repr_kind repr = ANL_REPR_NONE;
+  if (!anl_layout_decl_repr(decl, &repr)) {
+    return fail(ctx, decl,
+                "invalid repr annotation (only structs may use (repr c) or "
+                "(repr c packed))");
+  }
+  if (atom_is(kind, "struct")) {
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const anl_sexpr *field = decl->as.list.items[i];
+      if (!is_form(field, "field")) {
+        continue;
+      }
+      if (field->as.list.len != 3) {
+        return fail(ctx, field, "field must be (field NAME TYPE)");
+      }
+      const anl_sexpr *ftype = field->as.list.items[2];
+      if (!validate_type_expr(ctx, ftype)) {
+        return false;
+      }
+      if (repr != ANL_REPR_NONE) {
+        if (!anl_layout_repr_field_valid(ctx->module, ftype)) {
+          return fail(ctx, ftype,
+                      "invalid field type in repr(C) struct");
+        }
+      } else if (anl_layout_contains_rawptr(ctx->module, ftype)) {
+        return fail(ctx, ftype,
+                    "raw pointer types are not allowed in ordinary struct fields");
+      }
+    }
     return true;
   }
-  for (size_t i = 0; i < e->as.list.len; ++i) {
-    if (!validate_decl_types(ctx, e->as.list.items[i])) {
-      return false;
+  if (atom_is(kind, "enum")) {
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const anl_sexpr *variant = decl->as.list.items[i];
+      if (!is_form(variant, "variant")) {
+        continue;
+      }
+      for (size_t j = 2; j < variant->as.list.len; ++j) {
+        const anl_sexpr *field = variant->as.list.items[j];
+        if (!is_form(field, "field") || field->as.list.len != 3) {
+          continue;
+        }
+        const anl_sexpr *ftype = field->as.list.items[2];
+        if (!validate_type_expr(ctx, ftype)) {
+          return false;
+        }
+        if (anl_layout_contains_rawptr(ctx->module, ftype)) {
+          return fail(ctx, ftype,
+                      "raw pointer types are not allowed in enum payloads");
+        }
+      }
     }
+    return true;
   }
   return true;
 }
@@ -419,6 +507,58 @@ static bool write_sexpr(anl_ctx *ctx, anl_buf *buf, const anl_sexpr *expr) {
   return emit_append(ctx, buf, ")", 1);
 }
 
+/* Write a type expression in Core syntax, mapping .anl raw pointer types to
+ * Core (ptr T)/(ptr-mut T). Also recurses into (field NAME TYPE) forms. */
+static bool write_core_type(anl_ctx *ctx, anl_buf *buf, const anl_sexpr *e) {
+  if (!is_list(e)) {
+    return write_sexpr(ctx, buf, e);
+  }
+  if (is_fn_type_form(e)) {
+    return write_sexpr(ctx, buf, e);
+  }
+  if (e->as.list.len == 2 && is_atom(e->as.list.items[0]) &&
+      (atom_is(e->as.list.items[0], "rawptr") ||
+       atom_is(e->as.list.items[0], "rawptr-mut"))) {
+    const char *mapped =
+        atom_is(e->as.list.items[0], "rawptr") ? "ptr" : "ptr-mut";
+    return emit_append(ctx, buf, "(", 1) && emit_str(ctx, buf, mapped) &&
+           emit_append(ctx, buf, " ", 1) &&
+           write_core_type(ctx, buf, e->as.list.items[1]) &&
+           emit_append(ctx, buf, ")", 1);
+  }
+  if (!emit_append(ctx, buf, "(", 1)) {
+    return false;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0 && !emit_append(ctx, buf, " ", 1)) {
+      return false;
+    }
+    if (!write_core_type(ctx, buf, e->as.list.items[i])) {
+      return false;
+    }
+  }
+  return emit_append(ctx, buf, ")", 1);
+}
+
+static bool type_names_known(anl_ctx *ctx, const anl_sexpr *t) {
+  if (is_atom(t)) {
+    return anl_layout_atom_is_known_type(ctx->module, t);
+  }
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0])) {
+    return true;
+  }
+  const anl_sexpr *head = t->as.list.items[0];
+  if ((atom_is(head, "rawptr") || atom_is(head, "rawptr-mut") ||
+       atom_is(head, "ptr") || atom_is(head, "ptr-mut")) &&
+      t->as.list.len == 2) {
+    return type_names_known(ctx, t->as.list.items[1]);
+  }
+  if (atom_is(head, "array") && t->as.list.len == 3) {
+    return type_names_known(ctx, t->as.list.items[1]);
+  }
+  return true;
+}
+
 static bool sexpr_equal(const anl_sexpr *a, const anl_sexpr *b) {
   if (a->kind != b->kind) {
     return false;
@@ -467,7 +607,9 @@ static bool type_is_copy_expr(const anl_sexpr *t) {
       (atom_is(t->as.list.items[0], "ref") ||
        atom_is(t->as.list.items[0], "slice") ||
        atom_is(t->as.list.items[0], "ptr") ||
-       atom_is(t->as.list.items[0], "ptr-mut"))) {
+       atom_is(t->as.list.items[0], "ptr-mut") ||
+       atom_is(t->as.list.items[0], "rawptr") ||
+       atom_is(t->as.list.items[0], "rawptr-mut"))) {
     return true;
   }
   return false;
@@ -748,7 +890,9 @@ static bool type_is_droppable_expr(const anl_sexpr *t) {
   }
   const anl_sexpr *h = t->as.list.items[0];
   return !(atom_is(h, "ref") || atom_is(h, "slice") ||
-           atom_is(h, "ptr") || atom_is(h, "ptr-mut") || atom_is(h, "fn"));
+           atom_is(h, "ptr") || atom_is(h, "ptr-mut") ||
+           atom_is(h, "rawptr") || atom_is(h, "rawptr-mut") ||
+           atom_is(h, "fn"));
 }
 
 static bool emit_var_release(anl_fn_gen *g, anl_var *v) {
@@ -1369,6 +1513,90 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     anl_buf_free(&line);
     *out_type = items[1];
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "sizeof") || atom_is(head, "alignof")) {
+    if (len != 2) {
+      return fail(g->ctx, expr, "sizeof/alignof takes one type");
+    }
+    const anl_sexpr *ty = items[1];
+    if (!validate_type_expr(g->ctx, ty)) {
+      return false;
+    }
+    if (!type_names_known(g->ctx, ty)) {
+      return fail_code(g->ctx, ty, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                       "unknown type in layout intrinsic");
+    }
+    size_t sz = 0;
+    size_t al = 0;
+    if (!anl_layout_size_align(g->ctx->module, ty, &sz, &al)) {
+      return fail_code(g->ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "type is not layout-known");
+    }
+    const size_t value = atom_is(head, "sizeof") ? sz : al;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const u64 %zu))", t, value)) {
+      return false;
+    }
+    *out_type = make_type_atom("u64");
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "offsetof")) {
+    if (len != 3) {
+      return fail(g->ctx, expr,
+                  "offsetof takes a struct type and a field name");
+    }
+    const anl_sexpr *ty = items[1];
+    const anl_sexpr *fname = items[2];
+    if (!is_atom(fname) || !is_ident_atom(fname)) {
+      return fail(g->ctx, fname, "offsetof field must be a field name");
+    }
+    if (!is_atom(ty)) {
+      if (!validate_type_expr(g->ctx, ty)) {
+        return false;
+      }
+      return fail_code(g->ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "offsetof requires a repr(C) struct type");
+    }
+    if (!anl_layout_atom_is_known_type(g->ctx->module, ty)) {
+      return fail_code(g->ctx, ty, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                       "unknown type in offsetof");
+    }
+    const anl_sexpr *decl = anl_layout_find_type_decl(g->ctx->module, ty);
+    anl_repr_kind repr = ANL_REPR_NONE;
+    if (decl == NULL || !is_atom(decl->as.list.items[1]) ||
+        !atom_is(decl->as.list.items[1], "struct") ||
+        !anl_layout_decl_repr(decl, &repr) || repr == ANL_REPR_NONE) {
+      return fail_code(g->ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "offsetof requires a repr(C) struct type");
+    }
+    bool field_exists = false;
+    for (size_t i = 3; i < decl->as.list.len; ++i) {
+      const anl_sexpr *field = decl->as.list.items[i];
+      if (is_form(field, "field") && field->as.list.len == 3 &&
+          atoms_equal(field->as.list.items[1], fname)) {
+        field_exists = true;
+        break;
+      }
+    }
+    if (!field_exists) {
+      return fail_code(g->ctx, fname, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                       "unknown field in offsetof");
+    }
+    size_t offset = 0;
+    if (!anl_layout_field_offset(g->ctx->module, ty, fname, &offset, NULL)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "offsetof layout is not available");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const u64 %zu))", t, offset)) {
+      return false;
+    }
+    *out_type = make_type_atom("u64");
     *out_temp = t;
     return true;
   }
@@ -2012,7 +2240,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     anl_buf line;
     anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (make.array ", t) &&
-               write_sexpr(g->ctx, &line, array_type);
+               write_core_type(g->ctx, &line, array_type);
     for (size_t i = 0; ok && i < count; ++i) {
       ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
     }
@@ -2546,9 +2774,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     anl_buf line; anl_buf_init(&line);
     bool ok = emitf(g->ctx, &line, "(let %%%zu (cast %.*s ", t,
                     (int)items[1]->as.atom.len, mode) &&
-               write_sexpr(g->ctx, &line, from) &&
+               write_core_type(g->ctx, &line, from) &&
                emit_str(g->ctx, &line, " ") &&
-               write_sexpr(g->ctx, &line, to) &&
+               write_core_type(g->ctx, &line, to) &&
                emitf(g->ctx, &line, " %%%zu))", a);
     if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
     if (atom_is(items[1], "checked")) {
@@ -5526,6 +5754,17 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   if (!validate_type_expr(ctx, ret->as.list.items[1])) {
     return false;
   }
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
+    if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+      return fail(ctx, ptype,
+                  "raw pointer types are not allowed in a safe function signature");
+    }
+  }
+  if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    return fail(ctx, ret->as.list.items[1],
+                "raw pointer types are not allowed in a safe function signature");
+  }
   anl_fn_info *info = &ctx->fns[ctx->fn_count++];
   info->decl = fn;
   info->name = fn->as.list.items[1];
@@ -5617,9 +5856,9 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   bool ok = emit_str(ctx, &fn_buf, "    (fn ") &&
             write_sexpr(ctx, &fn_buf, info->name) &&
             emit_str(ctx, &fn_buf, "\n      ") &&
-            write_sexpr(ctx, &fn_buf, info->params) &&
+            write_core_type(ctx, &fn_buf, info->params) &&
             emit_str(ctx, &fn_buf, "\n      ") &&
-            write_sexpr(ctx, &fn_buf, info->ret_form) &&
+            write_core_type(ctx, &fn_buf, info->ret_form) &&
             emit_str(ctx, &fn_buf, "\n      ") &&
             write_sexpr(ctx, &fn_buf, info->effects);
   if (ok && info->inline_form != NULL) {
@@ -5641,7 +5880,7 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
       ok = emit_str(ctx, &fn_buf, "        (") &&
            write_sexpr(ctx, &fn_buf, g.locals[i].name) &&
            emit_str(ctx, &fn_buf, " ") &&
-           write_sexpr(ctx, &fn_buf, g.locals[i].type) &&
+           write_core_type(ctx, &fn_buf, g.locals[i].type) &&
            emit_str(ctx, &fn_buf, ")\n");
     }
     ok = ok && emit_str(ctx, &fn_buf, "      )\n");
@@ -5721,7 +5960,7 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
       }
       module_name = item->as.list.items[1];
     } else if (is_form(item, "type")) {
-      if (!validate_decl_types(&ctx, item)) {
+      if (!validate_type_decl(&ctx, item)) {
         return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       type_count += 1;
@@ -5758,7 +5997,7 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
           const anl_sexpr *part = item->as.list.items[j];
           if (is_form(part, "private") || is_form(part, "pub")) continue;
           if (!emit_append(&ctx, out_core, " ", 1) ||
-              !write_sexpr(&ctx, out_core, part)) return ANL_ERR_OOM;
+              !write_core_type(&ctx, out_core, part)) return ANL_ERR_OOM;
         }
         if (!emit_append(&ctx, out_core, ")\n", 2)) return ANL_ERR_OOM;
       }

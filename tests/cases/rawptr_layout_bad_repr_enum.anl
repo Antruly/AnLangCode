@@ -1,0 +1,4 @@
+(anl 1
+  (module example.rawptr_bad_repr_enum)
+  (type enum color (repr c) (variant red) (variant green))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
