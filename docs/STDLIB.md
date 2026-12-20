@@ -372,6 +372,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `format_iso_week_date(t) -> string`：同上便捷封装（等价于 `format_iso_week_date_or(t, "")`），越界返回空串；
 - `parse_iso_week_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-Www-D`（大写 `W`、年份 1970..9999、周 01..53 且该周须存在于该 ISO 年、日 1..7）为该周该日 `00:00:00Z` 的 Unix 秒；非法或结果超出 `1970-01-01`..`9999-12-31` 返回 `fallback`；
 - `parse_iso_week_date(s) -> i64`：同上便捷封装（等价于 `parse_iso_week_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-W01-4` 也为 `0`）；
+- `format_time_of_day_or(hour, minute, second, fallback) -> string`：把时刻格式化为固定 8 字符 `HH:MM:SS`（两位零填充，hour 0..23、minute 0..59、second 0..59）；越界返回 `fallback`；
+- `format_time_of_day(hour, minute, second) -> string`：同上便捷封装（等价于 `format_time_of_day_or(hour, minute, second, "")`），越界返回空串；
+- `parse_time_of_day_or(s, fallback) -> i64`：严格解析固定 8 字节 `HH:MM:SS`（冒号固定在第 3、6 字节，其余为 ASCII 数字，hour 0..23、minute 0..59、second 0..59）为自午夜起的秒数（0..86399）；格式或范围非法返回 `fallback`；
+- `parse_time_of_day(s) -> i64`：同上便捷封装（等价于 `parse_time_of_day_or(s, 0)`），失败返回 `0`（注意合法 `00:00:00` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`

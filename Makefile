@@ -279,6 +279,9 @@ time-date-test: all
 time-week-date-test: all
 	python3 tests/time_week_date_smoke.py
 
+time-of-day-test: all
+	python3 tests/time_of_day_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
