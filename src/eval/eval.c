@@ -869,6 +869,41 @@ static eval_alloc *eval_alloc_find(anl_eval_ctx *ev, uint64_t addr,
   return NULL;
 }
 
+#define EVAL_RAW_BYTES_MAX (1ull << 48)
+
+static eval_alloc *eval_raw_span(anl_eval_ctx *ev, uint64_t addr, uint64_t len,
+                                 bool for_write, size_t *out_offset) {
+  if (addr == 0u) {
+    return NULL;
+  }
+  size_t off = 0;
+  eval_alloc *a = eval_alloc_find(ev, addr, &off);
+  if (a == NULL) {
+    return NULL;
+  }
+  if (a->backing) {
+    eval_backing_sync(ev, a);
+    if (ev->failed) {
+      return NULL;
+    }
+  }
+  if (a->state != EVAL_ALLOC_ALIVE) {
+    return NULL;
+  }
+  if (off > a->size || len > (uint64_t)a->size - (uint64_t)off) {
+    return NULL;
+  }
+  if (!for_write) {
+    for (uint64_t i = 0; i < len; ++i) {
+      if (!eval_alloc_init_get(a, off + (size_t)i)) {
+        return NULL;
+      }
+    }
+  }
+  *out_offset = off;
+  return a;
+}
+
 static uint64_t eval_uring_prep_buf(anl_eval_ctx *ev, uint64_t sim_addr,
                                     uint32_t len, int is_read,
                                     eval_uring_buf **entry_out) {
@@ -5686,6 +5721,101 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (v->data == NULL) { free(v); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     v->len = 0; v->cap = cap;
     return val_i64(ev, (intptr_t)v);
+  }
+  if (atom_is(head, "bytes.new_from_raw")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.new_from_raw"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || nv == NULL || nv->type->kind != ANL_SEM_INT ||
+        (pv->type->kind != ANL_SEM_PTR && pv->type->kind != ANL_SEM_PTR_MUT)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.new_from_raw requires raw pointer and u64");
+      return NULL;
+    }
+    const uint64_t n = (uint64_t)nv->as.integer;
+    if (n > EVAL_RAW_BYTES_MAX) return val_i64(ev, 0);
+    const uint64_t addr = (uint64_t)pv->as.integer;
+    if (n > 0u && addr == 0u) return val_i64(ev, 0);
+    eval_alloc *a = NULL;
+    size_t off = 0;
+    if (n > 0u) {
+      a = eval_raw_span(ev, addr, n, false, &off);
+      if (a == NULL) return val_i64(ev, 0);
+    }
+    const size_t cap = n == 0u ? 4u : (size_t)n;
+    eval_bytes *v = (eval_bytes *)calloc(1, sizeof(eval_bytes));
+    if (v == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->data = (unsigned char *)malloc(cap);
+    if (v->data == NULL) { free(v); return val_i64(ev, 0); }
+    if (n > 0u) memcpy(v->data, a->bytes + off, (size_t)n);
+    v->len = (size_t)n; v->cap = cap;
+    return val_i64(ev, (intptr_t)v);
+  }
+  if (atom_is(head, "bytes.append_raw")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_raw"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *nv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || pv == NULL || nv == NULL ||
+        hv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT ||
+        (pv->type->kind != ANL_SEM_PTR && pv->type->kind != ANL_SEM_PTR_MUT)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_raw requires handle, raw pointer and u64");
+      return NULL;
+    }
+    const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
+    if (hraw <= 0) return val_bool(ev, false);
+    eval_bytes *v = (eval_bytes *)hraw;
+    const uint64_t n = (uint64_t)nv->as.integer;
+    if (n == 0u) return val_bool(ev, true);
+    if (n > EVAL_RAW_BYTES_MAX) return val_bool(ev, false);
+    const uint64_t addr = (uint64_t)pv->as.integer;
+    if (addr == 0u) return val_bool(ev, false);
+    size_t off = 0;
+    eval_alloc *a = eval_raw_span(ev, addr, n, false, &off);
+    if (a == NULL) return val_bool(ev, false);
+    unsigned char *tmp = (unsigned char *)malloc((size_t)n);
+    if (tmp == NULL) return val_bool(ev, false);
+    memcpy(tmp, a->bytes + off, (size_t)n);
+    if (!eval_bytes_room(v, (size_t)n)) { free(tmp); return val_bool(ev, false); }
+    memcpy(v->data + v->len, tmp, (size_t)n);
+    v->len += (size_t)n;
+    free(tmp);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.copy_to_raw")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.copy_to_raw"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *nv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || ov == NULL || pv == NULL || nv == NULL ||
+        hv->type->kind != ANL_SEM_INT || ov->type->kind != ANL_SEM_INT ||
+        nv->type->kind != ANL_SEM_INT ||
+        pv->type->kind != ANL_SEM_PTR_MUT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "bytes.copy_to_raw requires handle, offset, mutable raw pointer and u64");
+      return NULL;
+    }
+    const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
+    if (hraw <= 0) return val_bool(ev, false);
+    eval_bytes *v = (eval_bytes *)hraw;
+    const uint64_t src_off = (uint64_t)ov->as.integer;
+    const uint64_t n = (uint64_t)nv->as.integer;
+    if (src_off > (uint64_t)v->len ||
+        n > (uint64_t)v->len - src_off) {
+      return val_bool(ev, false);
+    }
+    if (n == 0u) return val_bool(ev, true);
+    if (n > EVAL_RAW_BYTES_MAX) return val_bool(ev, false);
+    const uint64_t addr = (uint64_t)pv->as.integer;
+    if (addr == 0u) return val_bool(ev, false);
+    size_t off = 0;
+    eval_alloc *a = eval_raw_span(ev, addr, n, true, &off);
+    if (a == NULL) return val_bool(ev, false);
+    memcpy(a->bytes + off, v->data + (size_t)src_off, (size_t)n);
+    eval_alloc_init_mark(a, off, (size_t)n);
+    eval_sync_alloc_to_value(ev, a);
+    if (ev->failed) return NULL;
+    return val_bool(ev, true);
   }
   if (atom_is(head, "bytes.append_u8")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_u8"); return NULL; }
