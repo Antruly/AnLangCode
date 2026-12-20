@@ -1,0 +1,31 @@
+(anl 1
+  (module example.generics_parity_container)
+  (type struct Cell
+    (type-params (T))
+    (field value T))
+  (fn cell_value
+    (type-params (T))
+    (params (c (Cell T)))
+    (ret T)
+    (effects)
+    (let v (get c value))
+    (drop c)
+    (return v))
+  (fn keep_first
+    (type-params (T U))
+    (params (a T) (b U))
+    (ret T)
+    (effects)
+    (drop b)
+    (return a))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let n (make (Cell u64) (field value (const u64 41))))
+    (println (call (inst cell_value u64) n))
+    (let s (make (Cell string) (field value "anl")))
+    (println (call (inst cell_value string) s))
+    (println (call (inst keep_first u64 u64) (const u64 5) (const u64 6)))
+    (println (call (inst keep_first string u64) "copy" (const u64 7)))
+    (return (const u32 0))))

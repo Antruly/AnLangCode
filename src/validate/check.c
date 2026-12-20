@@ -11027,6 +11027,14 @@ anl_status anl_core_check_program_ffi(anl_arena *arena,
   return check_program_impl(arena, module, ffi, diags, out);
 }
 
+const anl_core_module *anl_checked_program_module(
+    const anl_checked_program *program) {
+  if (program == NULL || program->checker == NULL) {
+    return NULL;
+  }
+  return program->checker->module;
+}
+
 anl_status anl_core_check_names_types(anl_arena *arena,
                                     const anl_core_module *module,
                                     anl_diag_list *diags) {

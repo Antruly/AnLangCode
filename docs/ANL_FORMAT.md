@@ -91,7 +91,7 @@
 
 ### 2.2 泛型声明与显式实例化（阶段 12(b)/12(c)）
 
-阶段 12(b) 实现泛型声明语法与结构检查；阶段 12(c) 在检查前按需单态化并检查/解释执行具体实例（原生实例代码生成留待 12(e)，当前明确报 `E_UNSUPPORTED`）。
+阶段 12(b) 实现泛型声明语法与结构检查；阶段 12(c) 在检查前按需单态化并检查/解释执行具体实例；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 也消费同一具体 Core 并执行泛型实例（`.anh` 模板持久化与调试实例行映射留待 12(e2)/12(e3)）。
 
 - 函数签名可在可选属性（`private`/`pub`、`inline`、`doc`）之后、`(params ...)` 之前写一个 `(type-params (T ...))`，例如：
   `(fn box_get (type-params (T)) (params (b (Box T))) (ret T) (effects) (return (get b value)))`。
@@ -100,7 +100,7 @@
 - 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数不得出现在函数值类型 `(fn ...)` 中，也不得本身再被应用；`(inst ...)` 只能作为 `(call ...)` 目标。
 - 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`；省略 `(inst ...)`、对非泛型函数写 `(inst ...)`、类型实参元数不符或在 `let`/`fnref` 等非调用位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
-- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；含泛型语法的原生 `build`/`emit-llvm` 路径明确报 `E_UNSUPPORTED`，等待 12(e)。完整语义见 [GENERICS.md](GENERICS.md)。
+- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；`.anh` 模板持久化与调试实例 DWARF 行映射留待 12(e2)/12(e3)。完整语义见 [GENERICS.md](GENERICS.md)。
 
 ## 3. 表达式
 

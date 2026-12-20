@@ -279,26 +279,43 @@ with tempfile.TemporaryDirectory(prefix="anl-generics-interp-") as tmp:
     expect_diag("instantiation instance budget", ["check", budget_path],
                 "E_UNSUPPORTED", "generic instance limit (1024) exceeded")
 
-    # Native boundary: generic programs are rejected explicitly; a non-generic
-    # program still builds and runs identically on the native backend.
-    generic_native_message = (
-        "native code generation for generic instances is not supported in "
-        "this version")
+    # Native path (phase 12(e1)): generic programs compile and run on the
+    # concrete Core; a non-generic program still builds and runs identically.
+    option_pair = CASES / "generics_interp_option_pair.anl"
+    option_expected = (CASES / "generics_interp_option_pair.stdout").read_bytes()
     out_exe = tmpdir / "generic-out"
-    expect_diag("generic build rejection",
-                ["build", CASES / "generics_interp_option_pair.anl", "-o",
-                 out_exe], "E_UNSUPPORTED", generic_native_message)
-    if out_exe.exists():
-        fail("generic build rejection: output file was created")
-    expect_diag("generic native-run rejection",
-                ["native-run", CASES / "generics_interp_cross.anl"],
-                "E_UNSUPPORTED", generic_native_message)
-    expect_diag("generic emit-llvm rejection",
-                ["emit-llvm", CASES / "generics_interp_option_pair.anl"],
-                "E_UNSUPPORTED", generic_native_message)
-    expect_diag("generic core native rejection",
-                ["emit-llvm", CASES / "generics_interp_core_field.anlir"],
-                "E_UNSUPPORTED", generic_native_message)
+    generic_build = run("build", option_pair, "-o", out_exe)
+    if generic_build.returncode != 0 or generic_build.stderr:
+        fail("generic build failed", generic_build.stdout, generic_build.stderr)
+    if not out_exe.exists():
+        fail("generic build produced no executable")
+    generic_native = subprocess.run([str(out_exe)], cwd=str(ROOT),
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE)
+    if generic_native.returncode != 0 or generic_native.stderr:
+        fail("generic native executable failed", repr(generic_native.stdout),
+             generic_native.stderr)
+    if generic_native.stdout != option_expected:
+        fail(f"generic native stdout mismatch: expected "
+             f"{option_expected!r}, got {generic_native.stdout!r}")
+    cross_expected = (CASES / "generics_interp_cross.stdout").read_bytes()
+    generic_native_run = run("native-run", CASES / "generics_interp_cross.anl")
+    if generic_native_run.returncode != 0 or generic_native_run.stderr:
+        fail("generic native-run failed", generic_native_run.stdout,
+             generic_native_run.stderr)
+    if generic_native_run.stdout != cross_expected:
+        fail(f"generic native-run stdout mismatch: expected "
+             f"{cross_expected!r}, got {generic_native_run.stdout!r}")
+    for label, filename in [
+        ("generic emit-llvm", "generics_interp_option_pair.anl"),
+        ("generic core emit-llvm", "generics_interp_core_field.anlir"),
+    ]:
+        emitted = run("emit-llvm", CASES / filename)
+        if emitted.returncode != 0 or emitted.stderr:
+            fail(f"{label} failed", emitted.stdout, emitted.stderr)
+        if b"anl_mono_" not in emitted.stdout:
+            fail(f"{label} missing monomorphized symbol")
+    print("positive generic build/native-run/emit-llvm")
 
     plain_exe = tmpdir / "plain-out"
     built = run("build", plain, "-o", plain_exe)

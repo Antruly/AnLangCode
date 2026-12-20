@@ -94,6 +94,8 @@ jobs:
         run: make generics-run-test
       - name: Generics interpreter semantics test
         run: make generics-interp-test
+      - name: Generics interpreter/native parity test
+        run: make generics-parity-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

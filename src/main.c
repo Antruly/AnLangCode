@@ -238,43 +238,6 @@ static void report_diags(FILE *stream, const char *source, size_t length,
   }
 }
 
-/* Native code generation for monomorphized generic instances is wired in
- * phase 12(e). Until then reject generic input explicitly instead of emitting
- * potentially broken native output; non-generic Core is unaffected. */
-static bool core_text_has_generic_forms(const char *text, size_t len) {
-  if (text == NULL) return false;
-  for (size_t i = 0; i < len; ++i) {
-    if (text[i] != '(') continue;
-    static const char *const keys[] = {"type-params", "inst"};
-    for (size_t k = 0; k < 2u; ++k) {
-      size_t klen = strlen(keys[k]);
-      if (i + 1u + klen > len) continue;
-      if (memcmp(text + i + 1u, keys[k], klen) != 0) continue;
-      if (i + 1u + klen == len) return true;
-      unsigned char next = (unsigned char)text[i + 1u + klen];
-      if (next == ' ' || next == '\t' || next == '\n' || next == '\r' ||
-          next == '(' || next == ')') {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-static anl_status reject_generic_native(const char *text, size_t len,
-                                        anl_diag_list *diags) {
-  if (!core_text_has_generic_forms(text, len)) return ANL_OK;
-  anl_diag diag = {.code = ANL_DIAG_UNSUPPORTED,
-                   .rule = "TYPE",
-                   .node = (size_t)-1,
-                   .span = {0, 0},
-                   .message =
-                       "native code generation for generic instances is not "
-                       "supported in this version"};
-  if (!anl_diag_list_push(diags, diag)) return ANL_ERR_OOM;
-  return ANL_ERR_CHECK;
-}
-
 static anl_status load_core_source(const char *path, anl_arena *arena,
                                   anl_buf *raw, anl_buf *lowered,
                                   anl_diag_list *diags, const char **out_text,
@@ -483,9 +446,6 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   }
   if (status == ANL_OK) {
     status = anl_core_validate(program, &diagnostics);
-  }
-  if (status == ANL_OK) {
-    status = reject_generic_native(core_text, core_source.len, &diagnostics);
   }
 
   int exit_code = 0;
@@ -1166,10 +1126,14 @@ static int ffi_emit_llvm_files(const char *abi_path, const char *binding_path,
     status = anl_core_parse(&arena, core_text, core_len, &module, &diags);
   if (status == ANL_OK)
     status = anl_core_check_program_ffi(&arena, &module, env, &diags, &program);
-  if (status == ANL_OK) status = anl_core_validate(program, &diags);
-  if (status == ANL_OK) status = reject_generic_native(core_text, core_len, &diags);
+  if (status == ANL_OK)
+    status = anl_core_validate(program, &diags);
   anl_buf ll; anl_buf_init(&ll);
-  if (status == ANL_OK) status = anl_llvm_emit_ffi(&arena, &module, env, &ll, &diags);
+  const anl_core_module *effective =
+      program != NULL ? anl_checked_program_module(program) : NULL;
+  if (effective == NULL) effective = &module;
+  if (status == ANL_OK)
+    status = anl_llvm_emit_ffi(&arena, effective, env, &ll, &diags);
   int rc = 0;
   if (status != ANL_OK) {
     report_diags(stderr, core_text, core_len, &diags, "ffi llvm failed", status);
@@ -2302,10 +2266,11 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
     status = anl_core_check_program(&arena, &module, &diagnostics, &program);
   if (status == ANL_OK)
     status = anl_core_validate(program, &diagnostics);
-  if (status == ANL_OK)
-    status = reject_generic_native(text, text_len, &diagnostics);
   anl_buf ll;
   anl_buf_init(&ll);
+  const anl_core_module *effective =
+      program != NULL ? anl_checked_program_module(program) : NULL;
+  if (effective == NULL) effective = &module;
   char dbg_dir[4096];
   char dbg_name[4096];
   anl_llvm_debug dbg;
@@ -2322,9 +2287,9 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
     dbg.map_count = g_map.count;
     dbg.origins = g_exp_origins;
     dbg.origin_count = g_exp_origin_count;
-    status = anl_llvm_emit_debug_cpu(&arena, &module, &dbg, cpu, &ll, &diagnostics);
+    status = anl_llvm_emit_debug_cpu(&arena, effective, &dbg, cpu, &ll, &diagnostics);
   } else if (status == ANL_OK) {
-    status = anl_llvm_emit_cpu(&arena, &module, cpu, &ll, &diagnostics);
+    status = anl_llvm_emit_cpu(&arena, effective, cpu, &ll, &diagnostics);
   }
   int exit_code = 0;
   if (status != ANL_OK) {

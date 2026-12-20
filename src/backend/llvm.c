@@ -1265,13 +1265,29 @@ static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
     return true;
   }
   if (atom_eq(h, "deref") && e->as.list.len == 2) {
-    size_t ri = 0;
-    if (!temp_index(e->as.list.items[1], &ri) || f->temp_deref[ri] == NULL)
-      return bfail(f->b, e, "deref requires a reference temporary");
+    const anl_sexpr *operand = e->as.list.items[1];
     char *ty = NULL;
     char *val = NULL;
-    if (!resolve_operand(f, e->as.list.items[1], &ty, &val, NULL)) return false;
-    *out_cty = f->temp_deref[ri];
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, operand, &ty, &val, &cty)) return false;
+    const anl_sexpr *inner = NULL;
+    size_t ri = 0;
+    if (temp_index(operand, &ri) && f->temp_deref[ri] != NULL) {
+      inner = f->temp_deref[ri];
+    } else if (is_list(cty) && cty->as.list.len >= 2 &&
+               is_atom(cty->as.list.items[0])) {
+      const anl_sexpr *ch = cty->as.list.items[0];
+      if ((atom_eq(ch, "ref") || atom_eq(ch, "ref-mut")) &&
+          cty->as.list.len == 3) {
+        inner = cty->as.list.items[2];
+      } else if (atom_eq(ch, "own") || atom_eq(ch, "shared") ||
+                 atom_eq(ch, "ptr") || atom_eq(ch, "ptr-mut")) {
+        inner = cty->as.list.items[1];
+      }
+    }
+    if (inner == NULL)
+      return bfail(f->b, e, "deref requires a reference temporary");
+    *out_cty = inner;
     *out_ptr = val;
     if (out_align) *out_align = natural_align_of(f->b, *out_cty);
     return true;
@@ -1808,7 +1824,24 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (len != 2) return bfail(b, op, "copy/move takes one place");
     *ot = *ov = NULL;
     const anl_sexpr *e = it[1];
-    return resolve_operand(f, e, ot, ov, oct);
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, e, ot, ov, &cty)) return false;
+    *oct = cty;
+    size_t ri = 0;
+    if (temp_index(e, &ri) && f->temp_deref[ri] != NULL) {
+      *oderef = f->temp_deref[ri];
+    } else if (is_list(cty) && cty->as.list.len >= 2 &&
+               is_atom(cty->as.list.items[0])) {
+      const anl_sexpr *ch = cty->as.list.items[0];
+      if ((atom_eq(ch, "ref") || atom_eq(ch, "ref-mut")) &&
+          cty->as.list.len == 3) {
+        *oderef = cty->as.list.items[2];
+      } else if (atom_eq(ch, "own") || atom_eq(ch, "shared") ||
+                 atom_eq(ch, "ptr") || atom_eq(ch, "ptr-mut")) {
+        *oderef = cty->as.list.items[1];
+      }
+    }
+    return true;
   }
   if (atom_eq(head, "store")) {
     if (len != 3) return bfail(b, op, "store takes place and value");

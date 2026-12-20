@@ -111,7 +111,7 @@ named-type
 
 规则：
 
-- 泛型函数可带 `(type-params (T...))`（非空、无重复、不得与原始类型同名）；泛型函数模板不得带 `(export c)`，其类型参数不得出现在 `(fn ...)` 函数类型中。阶段 12(b) 做模板结构检查；阶段 12(c) 在解析后的 Core 上提取模板与显式实例化请求，按需生成具体类型/函数实例（符号以 `anl_mono_`/`anl_mono_t_` 开头，按 `(type-params ...)`、类型应用与 `(inst ...)` 替换）后再交给现有检查器、验证器与解释器；非泛型模块不进入单态化分支。模板内可保留 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令，在具体实例中折叠为 `(const u64 N)`。原生 LLVM 输出仍明确拒绝泛型实例（阶段 12(e) 接入）。
+- 泛型函数可带 `(type-params (T...))`（非空、无重复、不得与原始类型同名）；泛型函数模板不得带 `(export c)`，其类型参数不得出现在 `(fn ...)` 函数类型中。阶段 12(b) 做模板结构检查；阶段 12(c) 在解析后的 Core 上提取模板与显式实例化请求，按需生成具体类型/函数实例（符号以 `anl_mono_`/`anl_mono_t_` 开头，按 `(type-params ...)`、类型应用与 `(inst ...)` 替换）后再交给现有检查器、验证器与解释器；非泛型模块不进入单态化分支。模板内可保留 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令，在具体实例中折叠为 `(const u64 N)`。阶段 12(e1) 起 `check_program_impl` 保存单态化后的具体模块供 LLVM 后端使用，原生 `build`/`emit-llvm`/`native-run` 不再拒绝泛型输入；`parse`/`lower` 的中间 Core 形态不变。
 - 签名字段按上面列出的顺序出现；`regions` 可以省略或为空；`outlives` 可以出现零次或多次，每次写一条约束 `(outlives r0 r1)`，表示 `r0` 至少和 `r1` 一样长。
 - 参数名和局部名共用命名空间，不得重名，也不能与区域参数重名。参数和局部槽在 Core 层都是局部位置，通过 `$name` 访问。参数初始已初始化，局部初始未初始化。
 - 效果按固定顺序写出，取自 `io`、`alloc`、`abort`、`task`；`(effects)` 表示空集合。省略 `safety` 等价于 `safe`；不安全函数写 `(safety unsafe)`。

@@ -135,15 +135,34 @@ expect_error("layout error in instance",
              ["in instance example.generics_check_size_error.size_of<Plain>",
               "sizeof requires a sized type"])
 
-# Native code generation for generic instances stays rejected until 12(e).
-expect_error("generic native rejection",
-             ROOT / "tests/cases/generics_check_fn.anl",
-             "E_UNSUPPORTED",
-             "native code generation for generic instances is not supported",
-             prefix=["emit-llvm"])
+# Native code generation consumes the concrete monomorphized module (phase
+# 12(e1)): generic input emits LLVM and builds/runs natively.
+generic_fn = ROOT / "tests/cases/generics_check_fn.anl"
+emit = run("emit-llvm", generic_fn)
+if emit.returncode != 0 or emit.stderr:
+    fail("generic native emit-llvm failed",
+         emit.stdout, emit.stderr.decode("utf-8", "replace"))
+if b"anl_mono_" not in emit.stdout:
+    fail("generic emit-llvm missing monomorphized symbol")
+for forbidden in (b"(type-params", b"(inst "):
+    if forbidden in emit.stdout:
+        fail(f"generic emit-llvm leaked template form {forbidden!r}")
+print("positive generic native emit-llvm")
 
 with tempfile.TemporaryDirectory(prefix="anl-generics-") as tmp:
     tmpdir = Path(tmp)
+    generic_exe = tmpdir / "generic-check-fn"
+    built = run("build", generic_fn, "-o", generic_exe)
+    if built.returncode != 0 or built.stderr:
+        fail("generic native build failed",
+             built.stdout, built.stderr.decode("utf-8", "replace"))
+    if not generic_exe.exists():
+        fail("generic native build produced no executable")
+    ran = subprocess.run([str(generic_exe)], cwd=str(ROOT),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if ran.returncode != 7 or ran.stdout != b"" or ran.stderr:
+        fail("generic native executable failed", repr(ran.stdout), ran.stderr)
+    print("positive generic native build/run")
     depth = ["(anl 1", "  (module example.generics_depth_limit)"]
     for i in range(34):
         depth.append(f"  (fn f{i} (type-params (T)) (params (x T)) (ret T) "

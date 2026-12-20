@@ -223,6 +223,9 @@ generics-run-test: all
 generics-interp-test: all
 	python3 tests/generics_interp.py
 
+generics-parity-test: all
+	python3 tests/generics_parity.py
+
 consistency-test: all
 	python3 tests/consistency.py
 

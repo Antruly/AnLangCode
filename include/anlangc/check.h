@@ -34,4 +34,10 @@ anl_status anl_core_check_program_ffi(anl_arena *arena,
                                     anl_diag_list *diags,
                                     anl_checked_program **out);
 
+/* Concrete (monomorphized) module checked by the checker. For non-generic
+ * input this is the parsed module itself; for generic input it is the
+ * effective module with templates removed and concrete instances appended. */
+const anl_core_module *anl_checked_program_module(
+    const anl_checked_program *program);
+
 #endif
