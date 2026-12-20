@@ -306,6 +306,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `format_http_date(t) -> string`：同上便捷封装（等价于 `format_http_date_or(t, "")`），越界返回空串；
 - `parse_http_date_or(s, fallback) -> i64`：严格解析 IMF-fixdate（固定 29 字节，`Wdy, DD Mon YYYY HH:MM:SS GMT`，仅接受大写 `GMT`，星期名必须等于该日期真实的 Gregorian 星期，日期与时间须合法且落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，无闰秒；拒绝 RFC 850、asctime、扩展格式、空白包裹或尾部换行）为 Unix 秒；格式、语义或越界返回 `fallback`；
 - `parse_http_date(s) -> i64`：同上便捷封装（等价于 `parse_http_date_or(s, 0)`），失败返回 `0`（注意合法 `Thu, 01 Jan 1970 00:00:00 GMT` 也为 `0`）；
+- `iso_weekday(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 星期编号（1=Monday … 7=Sunday，纯 AnLang）；`unix_s < 0` 或 `unix_s > 253402300799`（即 `9999-12-31T23:59:59Z`）返回 `0`；
+- `iso_week_year(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周编号年份（week-numbering year，年界附近可能与日历年不同，例如 `2016-01-01` 属于 2015 周年的第 53 周、`2019-12-30` 属于 2020 周年的第 1 周，纯 AnLang）；越界返回 `0`；
+- `iso_week_number(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周号（`1..53`，纯 AnLang）；越界返回 `0`；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
