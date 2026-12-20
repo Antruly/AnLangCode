@@ -321,6 +321,9 @@ path-extension-test: all
 utf8-test: all
 	python3 tests/utf8_smoke.py
 
+utf8-sanitize-test: all
+	python3 tests/utf8_sanitize_smoke.py
+
 utf16-test: all
 	python3 tests/utf8_utf16_smoke.py
 

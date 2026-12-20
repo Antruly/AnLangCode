@@ -196,6 +196,7 @@ jobs:
           make fs-walk-test
           make fs-link-test
           make utf8-test
+          make utf8-sanitize-test
           make utf16-test
           make utf16be-test
           make utf32le-test

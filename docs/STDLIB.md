@@ -287,6 +287,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 ## `std.utf8`
 
 - `valid(s string) -> bool`：严格 UTF-8 校验（拒绝过长编码、代理项、越界码点、截断序列）；
+- `sanitize(s string) -> string`：将任意字节串转为严格 UTF-8（按 RFC 3629 逐序列校验；合法序列原样保留，每个非法字节单独替换为一个 U+FFFD，NUL 视为合法并保留）；
 - `char_count(s string) -> u64`：统计 UTF-8 码点数（非续字节计数）；
 - `codepoint_at(s, pos u64) -> u32`：从字节位置解码码点，非法/截断返回 U+FFFD；
 - `encode_codepoint(cp u32) -> string`：UTF-8 编码（非法/代理项输出 U+FFFD）；
