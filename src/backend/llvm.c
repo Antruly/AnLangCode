@@ -3442,6 +3442,109 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i1 @anl_bytes_copy_within(i64 %s, i64 %s, i64 %s, i64 %s)", r, v1, v2, v3, v4);
     b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
+  if (atom_eq(head, "bytes.copy_within_unchecked")) {
+    if (len != 5) return bfail(b, op, "bytes.copy_within_unchecked takes handle, dst, src, n");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL, *t4 = NULL, *v4 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL) ||
+        !resolve_operand(f, it[4], &t4, &v4, NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_bcu_fail_%zu, label %%bb_bcu_ok_%zu", bad, id, id);
+    em(f, "bb_bcu_fail_%zu:", id);
+    em(f, "  br label %%bb_bcu_join_%zu", id);
+    em(f, "bb_bcu_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *dp = new_val(f), *sp = new_val(f), *rt = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", dp, data, v2);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", sp, data, v3);
+    em(f, "  call void @llvm.memmove.p0.p0.i64(ptr %s, ptr %s, i64 %s, i1 false)", dp, sp, v4);
+    em(f, "  %s = or i1 true, false", rt);
+    em(f, "  br label %%bb_bcu_join_%zu", id);
+    em(f, "bb_bcu_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i1 [ false, %%bb_bcu_fail_%zu ], [ %s, %%bb_bcu_ok_%zu ]", r, id, rt, id);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.copy_from_str_unchecked")) {
+    if (len != 6) return bfail(b, op, "bytes.copy_from_str_unchecked takes handle, dst, string, start, len");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL, *t4 = NULL, *v4 = NULL, *t5 = NULL, *v5 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL) ||
+        !resolve_operand(f, it[4], &t4, &v4, NULL) ||
+        !resolve_operand(f, it[5], &t5, &v5, NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_bcf_fail_%zu, label %%bb_bcf_ok_%zu", bad, id, id);
+    em(f, "bb_bcf_fail_%zu:", id);
+    em(f, "  br label %%bb_bcf_join_%zu", id);
+    em(f, "bb_bcf_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *dp = new_val(f);
+    char *sp0 = new_val(f), *sp = new_val(f), *rt = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", dp, data, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp0, v3);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", sp, sp0, v4);
+    em(f, "  call void @llvm.memmove.p0.p0.i64(ptr %s, ptr %s, i64 %s, i1 false)", dp, sp, v5);
+    em(f, "  %s = or i1 true, false", rt);
+    em(f, "  br label %%bb_bcf_join_%zu", id);
+    em(f, "bb_bcf_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i1 [ false, %%bb_bcf_fail_%zu ], [ %s, %%bb_bcf_ok_%zu ]", r, id, rt, id);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.load_u64_le_unchecked")) {
+    if (len != 3) return bfail(b, op, "bytes.load_u64_le_unchecked takes handle and off");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *hdr = new_val(f), *data = new_val(f), *p = new_val(f), *r = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, data, v2);
+    em(f, "  %s = load i64, ptr %s, align 1", r, p);
+    b->need_bytes = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "bytes.store_u64_le_unchecked")) {
+    if (len != 4) return bfail(b, op, "bytes.store_u64_le_unchecked takes handle, off and value");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *hdr = new_val(f), *data = new_val(f), *p = new_val(f), *r = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, data, v2);
+    em(f, "  store i64 %s, ptr %s, align 1", v3, p);
+    em(f, "  %s = or i1 true, false", r);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.slice_to_string_unchecked")) {
+    if (len != 4) return bfail(b, op, "bytes.slice_to_string_unchecked takes handle, off and len");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *hdr = new_val(f), *data = new_val(f), *p = new_val(f);
+    char *r1 = new_val(f), *r2 = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, data, v2);
+    em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", r1, p);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %s, 1", r2, r1, v3);
+    b->need_bytes = true; *ot="{ ptr, i64 }"; *ov=r2; *oct=btype_atom("string"); return true;
+  }
   if (atom_eq(head, "bytes.xor_pattern") || atom_eq(head, "bytes.xor_pattern_unchecked")) {
     const bool unchecked = atom_eq(head, "bytes.xor_pattern_unchecked");
     if (len != 5) return bfail(b, op, unchecked ? "bytes.xor_pattern_unchecked takes handle, off, len, pattern"

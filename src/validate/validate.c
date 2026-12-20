@@ -2647,11 +2647,16 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   }
   if ((atom_is(head, "bytes.xor_pattern") && len == 5) ||
       (atom_is(head, "bytes.xor_pattern_unchecked") && len == 5) ||
+      (atom_is(head, "bytes.copy_within_unchecked") && len == 5) ||
       (atom_is(head, "bytes.copy_from_str") && len == 6) ||
+      (atom_is(head, "bytes.copy_from_str_unchecked") && len == 6) ||
       (atom_is(head, "bytes.load_u64_le") && len == 4) ||
       (atom_is(head, "bytes.store_u64_le") && len == 4) ||
+      (atom_is(head, "bytes.load_u64_le_unchecked") && len == 3) ||
+      (atom_is(head, "bytes.store_u64_le_unchecked") && len == 4) ||
       (atom_is(head, "bytes.load_u32_le") && len == 4) ||
-      (atom_is(head, "bytes.store_u32_le") && len == 4)) {
+      (atom_is(head, "bytes.store_u32_le") && len == 4) ||
+      (atom_is(head, "bytes.slice_to_string_unchecked") && len == 4)) {
     for (size_t k = 1; k < len; ++k)
       if (!consume_temp_operand(fnv, state, items[k], report)) return false;
     return true;
@@ -3729,7 +3734,10 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.free") ||
                  atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked") ||
                  atom_is(head, "bytes.copy_from_str") ||
+                 atom_is(head, "bytes.copy_within_unchecked") || atom_is(head, "bytes.copy_from_str_unchecked") ||
                  atom_is(head, "bytes.load_u64_le") || atom_is(head, "bytes.store_u64_le") ||
+                 atom_is(head, "bytes.load_u64_le_unchecked") || atom_is(head, "bytes.store_u64_le_unchecked") ||
+                 atom_is(head, "bytes.slice_to_string_unchecked") ||
                  atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;

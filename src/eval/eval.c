@@ -3726,6 +3726,123 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (take > 0u) memcpy(buf, v->data + (size_t)start, (size_t)take);
     return val_string(ev, buf, (size_t)take);
   }
+  if (atom_is(head, "bytes.slice_to_string_unchecked")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.slice_to_string_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *lv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || ov == NULL || lv == NULL ||
+        hv->type->kind != ANL_SEM_INT || ov->type->kind != ANL_SEM_INT ||
+        lv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "bytes.slice_to_string_unchecked requires handle, off, len");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_string(ev, "", 0);
+    const uint64_t vlen = (uint64_t)v->len;
+    const uint64_t off0 = ov->as.integer;
+    const uint64_t take0 = lv->as.integer;
+    const uint64_t start = off0 > vlen ? vlen : off0;
+    const uint64_t avail = vlen - start;
+    const uint64_t take = take0 > avail ? avail : take0;
+    if (take == 0u) return val_string(ev, "", 0);
+    return val_string(ev, (const char *)v->data + (size_t)start, (size_t)take);
+  }
+  if (atom_is(head, "bytes.copy_within_unchecked")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.copy_within_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *nv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || dv == NULL || sv == NULL || nv == NULL ||
+        hv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_INT ||
+        sv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "bytes.copy_within_unchecked requires handle, dst, src, n");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    const uint64_t dst = dv->as.integer;
+    const uint64_t src = sv->as.integer;
+    const uint64_t n = nv->as.integer;
+    const uint64_t vlen = (uint64_t)v->len;
+    if (dst > vlen || src > vlen || n > vlen - src || n > vlen - dst)
+      return val_bool(ev, false);
+    if (n > 0u && dst != src)
+      memmove(v->data + (size_t)dst, v->data + (size_t)src, (size_t)n);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.copy_from_str_unchecked")) {
+    if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.copy_from_str_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *av = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *lv = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || dv == NULL || sv == NULL || av == NULL || lv == NULL ||
+        hv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_INT ||
+        sv->type->kind != ANL_SEM_STRING || av->type->kind != ANL_SEM_INT ||
+        lv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "bytes.copy_from_str_unchecked requires handle, dst, string, start, len");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    const uint64_t start = av->as.integer;
+    const uint64_t n = lv->as.integer;
+    const uint64_t dst = dv->as.integer;
+    const uint64_t hlen = (uint64_t)v->len;
+    if (start > slen || n > slen - start || dst > hlen || n > hlen - dst)
+      return val_bool(ev, false);
+    if (n > 0u)
+      memmove(v->data + (size_t)dst, sv->as.string_value.data + (size_t)start, (size_t)n);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.load_u64_le_unchecked")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.load_u64_le_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || ov == NULL ||
+        hv->type->kind != ANL_SEM_INT || ov->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.load_u64_le_unchecked requires handle and off");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_u64(ev, 0u);
+    const uint64_t off = ov->as.integer;
+    const uint64_t hlen = (uint64_t)v->len;
+    if (off > hlen || hlen - off < 8u) return val_u64(ev, 0u);
+    uint64_t out = 0;
+    for (size_t k = 0; k < 8u; ++k)
+      out |= ((uint64_t)v->data[(size_t)off + k]) << (8u * k);
+    return val_u64(ev, out);
+  }
+  if (atom_is(head, "bytes.store_u64_le_unchecked")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.store_u64_le_unchecked"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || ov == NULL || vv == NULL ||
+        hv->type->kind != ANL_SEM_INT || ov->type->kind != ANL_SEM_INT ||
+        vv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "bytes.store_u64_le_unchecked requires handle, off, value");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    const uint64_t off = ov->as.integer;
+    const uint64_t hlen = (uint64_t)v->len;
+    if (off > hlen || hlen - off < 8u) return val_bool(ev, false);
+    const uint64_t value = vv->as.integer;
+    for (size_t k = 0; k < 8u; ++k)
+      v->data[(size_t)off + k] = (unsigned char)((value >> (8u * k)) & 0xffu);
+    return val_bool(ev, true);
+  }
   if (atom_is(head, "bytes.truncate")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.truncate"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

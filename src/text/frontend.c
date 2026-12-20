@@ -2888,6 +2888,35 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, hv, dv, sv, nv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.copy_within_unchecked")) {
+    if (len != 5) return fail(g->ctx, expr, "bytes.copy_within_unchecked takes handle, dst, src, n");
+    const anl_sexpr *ht = NULL, *dt = NULL, *st = NULL, *nt = NULL;
+    size_t hv = 0, dv = 0, sv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &st, &sv) || !lower_expr(g, items[4], &nt, &nv) ||
+        !atom_is(ht, "i64") || !atom_is(dt, "u64") || !atom_is(st, "u64") ||
+        !atom_is(nt, "u64"))
+      return fail(g->ctx, expr, "bytes.copy_within_unchecked requires i64, u64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.copy_within_unchecked %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, dv, sv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.copy_from_str_unchecked")) {
+    if (len != 6) return fail(g->ctx, expr, "bytes.copy_from_str_unchecked takes handle, dst, string, start, len");
+    const anl_sexpr *ht = NULL, *dt = NULL, *st = NULL, *at = NULL, *lt = NULL;
+    size_t hv = 0, dv = 0, sv = 0, av = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &st, &sv) || !lower_expr(g, items[4], &at, &av) ||
+        !lower_expr(g, items[5], &lt, &lv) ||
+        !atom_is(ht, "i64") || !atom_is(dt, "u64") || !atom_is(st, "string") ||
+        !atom_is(at, "u64") || !atom_is(lt, "u64"))
+      return fail(g->ctx, expr, "bytes.copy_from_str_unchecked requires i64, u64, string, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.copy_from_str_unchecked %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, dv, sv, av, lv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked")) {
     const bool unchecked = atom_is(head, "bytes.xor_pattern_unchecked");
     if (len != 5) return fail(g->ctx, expr, unchecked
@@ -2949,6 +2978,31 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.load_u64_le_unchecked")) {
+    if (len != 3) return fail(g->ctx, expr, "bytes.load_u64_le_unchecked takes handle and off");
+    const anl_sexpr *ht = NULL, *ot = NULL;
+    size_t hv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64"))
+      return fail(g->ctx, expr, "bytes.load_u64_le_unchecked requires i64 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.load_u64_le_unchecked %%%zu %%%zu))", t, hv, ov))
+      return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.store_u64_le_unchecked")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.store_u64_le_unchecked takes handle, off and value");
+    const anl_sexpr *ht = NULL, *ot = NULL, *vt = NULL;
+    size_t hv = 0, ov = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &vt, &vv) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64") || !atom_is(vt, "u64"))
+      return fail(g->ctx, expr, "bytes.store_u64_le_unchecked requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.store_u64_le_unchecked %%%zu %%%zu %%%zu))", t, hv, ov, vv))
+      return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bytes.load_u32_le")) {
     if (len != 4) return fail(g->ctx, expr, "bytes.load_u32_le takes handle, off, default");
     const anl_sexpr *ht = NULL, *ot = NULL, *dt = NULL;
@@ -2990,6 +3044,19 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                                         : "bytes.slice_to_string requires i64, u64, u64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, hv, sv, lv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.slice_to_string_unchecked")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.slice_to_string_unchecked takes handle, off and len");
+    const anl_sexpr *ht = NULL, *ot = NULL, *lt = NULL;
+    size_t hv = 0, ov = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &lt, &lv) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64") || !atom_is(lt, "u64"))
+      return fail(g->ctx, expr, "bytes.slice_to_string_unchecked requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.slice_to_string_unchecked %%%zu %%%zu %%%zu))", t, hv, ov, lv))
+      return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
   if (atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
