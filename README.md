@@ -79,7 +79,10 @@ The standard library lives in the separate
 `anlang/` (linked as `lib/std`). Clone with `--recurse-submodules`, or run
 `git submodule update --init` after cloning. `std.json` is a thin adapter over
 the vendored copy of [Antruly/anjson](https://github.com/Antruly/anjson) in
-`anlang/lib/vendor/anjson/` (linked as `lib/vendor`). `std.http1`, `std.http2`, `std.http3` and `std.grpc` are thin adapters over the
+`anlang/lib/vendor/anjson/` (linked as `lib/vendor`). `std.anio` is a thin
+adapter over the vendored copy of [Antruly/anio](https://github.com/Antruly/anio)
+in `anlang/lib/vendor/anio/` (synced by `anlang/scripts/vendor_anio.sh`).
+`std.http1`, `std.http2`, `std.http3` and `std.grpc` are thin adapters over the
 vendored copies of [Antruly/anhttp1](https://github.com/Antruly/anhttp1),
 [Antruly/anhttp2](https://github.com/Antruly/anhttp2),
 [Antruly/anhttp3](https://github.com/Antruly/anhttp3) and
@@ -286,7 +289,7 @@ Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
 `backend-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
-`json-test`, `json-query-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `time-test`, `codec-test`, `process-test`,
+`json-test`, `json-query-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `time-test`, `codec-test`, `process-test`,
 `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`,
 `utf8-test`, `regex-test`, `zlib-test`, `crypto-test`, `aead-test`, `tls-test`,
 `tls-server-test`, `net-test`, `net-resolve-test`, `net-udp-test`,

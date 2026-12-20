@@ -527,6 +527,9 @@ std-protocols-test: all
 std-protocols2-test: all
 	python3 tests/std_protocols2_smoke.py
 
+anio-adapter-test: all
+	python3 tests/anio_adapter_smoke.py
+
 
 regex-test: all
 	python3 tests/regex_smoke.py

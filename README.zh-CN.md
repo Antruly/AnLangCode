@@ -72,6 +72,8 @@ make bench               # 跨语言基准与基线门禁
 `git submodule update --init`。`std.json` 是
 [Antruly/anjson](https://github.com/Antruly/anjson) vendored 副本
 （`anlang/lib/vendor/anjson/`，链接为 `lib/vendor`）之上的薄适配层。
+`std.anio` 是 [Antruly/anio](https://github.com/Antruly/anio) vendored 副本
+（`anlang/lib/vendor/anio/`，由 `anlang/scripts/vendor_anio.sh` 同步）之上的薄适配层。
 `std.http1`、`std.http2`、`std.http3` 与 `std.grpc` 同样是
 [Antruly/anhttp1](https://github.com/Antruly/anhttp1)、
 [Antruly/anhttp2](https://github.com/Antruly/anhttp2)、
@@ -256,7 +258,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `consistency-test`、`anhi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
 `vec-test`、`strbuf-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
-`json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
+`json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、
 `regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、
 `tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、

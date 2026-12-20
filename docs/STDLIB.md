@@ -789,6 +789,51 @@ DOM 读 API：
 - provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器）；`kqueue`/`iocp` 为保留名字，实现前返回失败（`errno=ENOSYS`）；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
 
+## `std.anio`
+
+异步事件循环与定时器引擎 `anio` 的薄适配层，vendored 自
+[Antruly/anio](https://github.com/Antruly/anio)（`lib/vendor/anio/anio.anl`，
+文件头记录 `; vendored from Antruly/anio @ <sha>`）。`lib/std/anio.anl` 只做
+别名导入与转发，不包含 loop、定时器堆或调度逻辑；公开函数名、参数/返回类型、
+文档与 effects 与 vendor 模块保持一致。
+
+- 更新流程：`scripts/vendor_anio.sh [--from PATH]`（默认源为 `$ANIO_SRC` 或
+  `/home/zwy/dev/anio`）从源仓库 `git rev-parse --short=7 HEAD` 解析提交（可用
+  `ANIO_SHA` 覆盖），把 `src/anio.anl` 复制到 `lib/vendor/anio/anio.anl` 并加上
+  `; vendored from Antruly/anio @ <sha>` 头部，同时由脚本内 here-doc 重新生成
+  `lib/std/anio.anl`；脚本幂等、不访问网络，从仓库根目录或 `anlang/` 目录运行均可。
+- 依赖方向无环：`std.os`（AnLangCode 运行时系统调用包装）← `anio`（vendored，
+  导入 `std/os.anl` 与 `std/time.anl`）← `std.anio`（薄适配层）。标准库只通过
+  `std.anio` 公开表面使用 anio，不导入 anio 私有模块；同步阻塞 I/O 留在标准库
+  （`std.net`/`std.fs`），不依赖事件循环。
+- 协程与同步边界遵循 RFC Antruly/anio#6（边界契约见 anio 仓库
+  `docs/STDLIB_CONTRACT.md`）：anio 拥有事件循环、定时器、op-id/token、完成队列
+  与取消/超时等传输和调度原语；无栈协程状态机及调度策略属于标准库（`std.coro`
+  通过稳定 token 驱动 `anio.poll`，anio 不依赖 `std.coro`）；同步阻塞 API 不进入
+  anio。
+- `loop_new() -> i64`（effects: io alloc）：创建带 epoll、wakeup eventfd 与定时器/
+  就绪缓冲的 loop；失败返回 0；
+- `loop_free(loop i64) -> unit`（effects: io alloc）：关闭 fd 并释放定时器/就绪
+  缓冲；对 0 或已释放 loop 安全；
+- `loop_stop(loop i64) -> unit`（effects: io alloc）：标记 loop 停止并唤醒阻塞中的
+  `poll`；
+- `loop_stopped(loop i64) -> bool`（effects: io alloc）：stop 标记是否置位；
+- `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64`（effects: io alloc）：
+  调度一次性（`repeat_ms == 0`）或重复定时器，返回 timer id 或 0；
+- `timer_stop(loop i64, id i64) -> bool`（effects: io alloc）：取消待触发定时器；
+  未知、已触发或无效 loop 返回 false；
+- `timer_count(loop i64) -> i64`（effects: io alloc）：当前待触发定时器数量；
+- `poll(loop i64, timeout_ms i64) -> i64`（effects: io alloc）：执行一轮循环，
+  返回就绪事件数，syscall 错误返回 -1；
+- `ready_count(loop i64) -> i64`（effects: io alloc）：最近一次 `poll` 存储的就绪
+  事件数；
+- `ready_token(loop i64, index u64) -> u64`（effects: io alloc）：就绪项 token，
+  越界返回 0；
+- `ready_events(loop i64, index u64) -> u32`（effects: io alloc）：就绪项事件位掩码
+  （1 read、2 write、4 error、8 timer）；
+- `event_read() -> u32`、`event_write() -> u32`、`event_error() -> u32`、
+  `event_timer() -> u32`（effects: 无）：常量事件位 1/2/4/8。
+
 ## `std.os`
 
 平台无关的低层事件循环、文件与套接字系统调用原语（Linux 实现基于 epoll/eventfd/read/write/open/lseek/socket 系列；非 Linux 平台安全返回 `-1`/`false`/空串/0 并设置 `ENOSYS`）。除 `read`/`recv` 返回新字符串外均不分配（运行时另有每线程固定 64 项就绪缓冲），需要 `io` 效果，并安全处理无效 fd 与非法路径/IP（含内嵌 NUL 与超长路径检查）：
