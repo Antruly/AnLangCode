@@ -403,6 +403,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `quoted_printable_decode_or(s, fallback) -> string`：严格 quoted-printable 解码（`=` 后仅接受紧邻的 `"\r\n"`/`"\n"` 软换行（跳过且不输出）或两个大写十六进制数字 `[0-9A-F]`；小写 `a-f`、末尾孤立 `=`、`"= "` 等非法序列立即返回 fallback；其他字节原样输出，不做行尾空白裁剪；输入为空返回空串）。
 - `punycode_encode(s) -> string`：RFC 3492 Punycode 编码（纯 AnLang，不输出 ACE 前缀 `xn--`，语义与 Python `str.encode("punycode")` 一致；基本码点原样输出并在存在基本码点时追加分隔符 `-`，空串返回空串，非法 UTF-8 输入返回空串）；
 - `punycode_decode_or(s, fallback) -> string`：严格 RFC 3492 Punycode 解码（按最后一个 `-` 切分基本部分与扩展段，基本部分字节须全部为 ASCII，扩展数字大小写不敏感且仅接受 `a-z`/`A-Z`/`0-9`，不完整、非法字符、代理区、超出 `U+10FFFF` 或数值溢出均返回 fallback；输入为空返回空串，单独的 `-` 解码为空串）。
+- `zbase32_encode(s) -> string`：RFC 6188 z-base-32 编码（字母表 `ybndrfg8ejkmcpqxot1uwisza345h769`，小写、无填充、无换行；MSB-first 每 5 位一组，末组右侧补零位；空串输出空串）；
+- `zbase32_decode_or(s, fallback) -> string`：严格 z-base-32 解码（仅接受小写字母表字符，大小写敏感；结尾剩余位须少于 5 位且全为 0，否则返回 `fallback`；输入为空返回空串）；
 
 ## `std.process`
 
