@@ -1,0 +1,24 @@
+(anl 1
+  (module example.fnvalues_apply)
+  (fn add1
+    (params (x u32))
+    (ret u32)
+    (effects)
+    (return (add x (const u32 1))))
+  (fn inc
+    (params (x u32))
+    (ret u32)
+    (effects)
+    (return (add x (const u32 1))))
+  (fn apply
+    (params (f (fn (params u32) (ret u32) (effects))) (x u32))
+    (ret u32)
+    (effects)
+    (return (call.fn f x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let a (call.fn (fnref add1) (const u32 4)))
+    (let b (call apply (fnref inc) (const u32 5)))
+    (return (add a b))))

@@ -1110,6 +1110,7 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
       return region_escapes(fnv, type->region);
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
+    case ANL_SEM_FN:
       return false;
     case ANL_SEM_ARRAY:
       return type_escapes_rec(fnv, type->element, visited, depth + 1);
@@ -2467,6 +2468,19 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
 
+  if (atom_is(head, "fnref")) {
+    return true;
+  }
+
+  if (atom_is(head, "call.indirect") && len >= 2) {
+    for (size_t i = 2; i < len; ++i) {
+      if (!consume_temp_operand(fnv, state, items[i], report)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (atom_is(head, "call.extern") && len >= 3) {
     for (size_t i = 3; i < len; ++i) {
       if (!consume_temp_operand(fnv, state, items[i], report)) {
@@ -3752,6 +3766,12 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
             fn_type->ffi_fn != NULL) {
           needed = (unsigned)fn_type->ffi_fn->effects;
           is_foreign = true;
+        }
+      } else if (atom_is(head, "call.indirect") && op->as.list.len >= 2) {
+        const anl_sem_type *fn_type =
+            fn_ctx_temp_type(fc, op->as.list.items[1]);
+        if (fn_type != NULL && fn_type->kind == ANL_SEM_FN) {
+          needed = fn_type->fn_effects;
         }
       } else if (atom_is(head, "call") && op->as.list.len >= 2) {
         anl_fn_entry *entry =

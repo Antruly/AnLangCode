@@ -1,0 +1,7 @@
+(anl 1
+  (module example.fnvalues_bad_unknown)
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (call.fn (fnref no_such_fn) (const u32 1)))))

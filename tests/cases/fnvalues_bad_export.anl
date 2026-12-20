@@ -1,0 +1,13 @@
+(anl 1
+  (module example.fnvalues_bad_export)
+  (fn apply
+    (params (f (fn (params u32) (ret u32) (effects))) (x u32))
+    (ret u32)
+    (effects)
+    (export c)
+    (return (call.fn f x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (const u32 0))))

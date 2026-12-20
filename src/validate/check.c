@@ -267,6 +267,19 @@ static anl_sem_type *type_callback_fn(anl_type_checker *chk,
   return type;
 }
 
+static anl_sem_type *type_fn(anl_type_checker *chk, anl_sem_type **params,
+                             size_t param_count, anl_sem_type *ret,
+                             unsigned effects) {
+  anl_sem_type *type = type_new(chk, ANL_SEM_FN);
+  if (type != NULL) {
+    type->fn_params = params;
+    type->fn_param_count = param_count;
+    type->fn_ret = ret;
+    type->fn_effects = effects;
+  }
+  return type;
+}
+
 static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
   if (a == b) {
     return true;
@@ -314,6 +327,19 @@ static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
       return a->callback_fn == b->callback_fn;
     case ANL_SEM_VECTOR:
       return a->bits == b->bits;
+    case ANL_SEM_FN: {
+      if (a->fn_param_count != b->fn_param_count ||
+          a->fn_effects != b->fn_effects ||
+          !type_equal(a->fn_ret, b->fn_ret)) {
+        return false;
+      }
+      for (size_t i = 0; i < a->fn_param_count; ++i) {
+        if (!type_equal(a->fn_params[i], b->fn_params[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
   }
   return false;
 }
@@ -349,6 +375,7 @@ static bool type_is_copy(const anl_sem_type *type) {
     case ANL_SEM_PTR:
     case ANL_SEM_PTR_MUT:
     case ANL_SEM_VECTOR:
+    case ANL_SEM_FN:
       return true;
     default:
       return false;
@@ -534,6 +561,7 @@ static bool type_is_shareable_rec(anl_type_checker *chk,
     case ANL_SEM_FLOAT:
     case ANL_SEM_STRING:
     case ANL_SEM_VECTOR:
+    case ANL_SEM_FN:
       return true;
     case ANL_SEM_REGION_TOKEN:
     case ANL_SEM_REF:
@@ -607,6 +635,42 @@ static bool type_is_shareable(anl_type_checker *chk,
                               const anl_sem_type *type) {
   const anl_named_type *visited[16] = {NULL};
   return type_is_shareable_rec(chk, type, visited, 0);
+}
+
+static bool parse_effects_mask(anl_type_checker *chk, const anl_sexpr *form,
+                               unsigned *out_mask) {
+  if (!is_form(form, "effects")) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed effects field");
+  }
+  unsigned mask = 0;
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    const anl_sexpr *effect = form->as.list.items[i];
+    if (!is_atom(effect)) {
+      return chk_fail(chk, effect, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "effect name must be an atom");
+    }
+    unsigned bit = 0;
+    if (atom_is(effect, "io")) {
+      bit = ANL_EFFECT_IO;
+    } else if (atom_is(effect, "alloc")) {
+      bit = ANL_EFFECT_ALLOC;
+    } else if (atom_is(effect, "abort")) {
+      bit = ANL_EFFECT_ABORT;
+    } else if (atom_is(effect, "task")) {
+      bit = ANL_EFFECT_TASK;
+    } else {
+      return chk_fail(chk, effect, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "unknown effect");
+    }
+    if ((mask & bit) != 0) {
+      return chk_fail(chk, effect, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "duplicate effect");
+    }
+    mask |= bit;
+  }
+  *out_mask = mask;
+  return true;
 }
 
 static bool resolve_type_atom(anl_type_checker *chk, const anl_sexpr *atom,
@@ -777,13 +841,111 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
     return true;
   }
 
+  if (atom_is(head, "fn")) {
+    if (len != 4) {
+      return chk_fail(
+          chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    const anl_sexpr *params = items[1];
+    if (!is_form(params, "params")) {
+      return chk_fail(chk, params, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function type params must be (params TYPE...)");
+    }
+    const anl_sexpr *ret_form = items[2];
+    if (!is_form(ret_form, "ret") || ret_form->as.list.len != 2) {
+      return chk_fail(chk, ret_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function type ret must be (ret TYPE)");
+    }
+    unsigned effects = 0;
+    if (!parse_effects_mask(chk, items[3], &effects)) {
+      return false;
+    }
+    const size_t param_count = params->as.list.len - 1u;
+    anl_sem_type **fn_params = NULL;
+    if (param_count > 0) {
+      fn_params = (anl_sem_type **)chk_alloc(
+          chk, param_count, sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
+      if (fn_params == NULL) {
+        return false;
+      }
+    }
+    for (size_t i = 0; i < param_count; ++i) {
+      anl_sem_type *param_type = NULL;
+      if (!resolve_type(chk, params->as.list.items[i + 1u], NULL,
+                        &param_type)) {
+        return false;
+      }
+      fn_params[i] = param_type;
+    }
+    anl_sem_type *ret_type = NULL;
+    if (!resolve_type(chk, ret_form->as.list.items[1], NULL, &ret_type)) {
+      return false;
+    }
+    anl_sem_type *type =
+        type_fn(chk, fn_params, param_count, ret_type, effects);
+    if (type == NULL) {
+      return false;
+    }
+    *out = type;
+    return true;
+  }
+
   return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                   "unknown type form");
 }
 
-/* Named type field helpers. */
+static bool function_signature_type(anl_type_checker *chk,
+                                    const anl_fn_entry *entry,
+                                    anl_sem_type **out) {
+  *out = NULL;
+  const anl_sexpr *regions = find_fn_field(entry->decl, "regions");
+  const anl_sexpr *params = find_fn_field(entry->decl, "params");
+  const anl_sexpr *ret_form = find_fn_field(entry->decl, "ret");
+  const anl_sexpr *effects_form = find_fn_field(entry->decl, "effects");
+  if (params == NULL || ret_form == NULL || ret_form->as.list.len != 2 ||
+      effects_form == NULL) {
+    return chk_fail(chk, entry->decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed function signature");
+  }
+  anl_region_scope scope = {.regions_form = regions, .extra = NULL};
+  unsigned effects = 0;
+  if (!parse_effects_mask(chk, effects_form, &effects)) {
+    return false;
+  }
+  const size_t param_count = params->as.list.len - 1u;
+  anl_sem_type **fn_params = NULL;
+  if (param_count > 0) {
+    fn_params = (anl_sem_type **)chk_alloc(
+        chk, param_count, sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
+    if (fn_params == NULL) {
+      return false;
+    }
+  }
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *param = params->as.list.items[i + 1u];
+    if (!is_list(param) || param->as.list.len != 2) {
+      return chk_fail(chk, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed function parameter");
+    }
+    if (!resolve_type(chk, param->as.list.items[1], &scope, &fn_params[i])) {
+      return false;
+    }
+  }
+  anl_sem_type *ret_type = NULL;
+  if (!resolve_type(chk, ret_form->as.list.items[1], &scope, &ret_type)) {
+    return false;
+  }
+  anl_sem_type *type =
+      type_fn(chk, fn_params, param_count, ret_type, effects);
+  if (type == NULL) {
+    return false;
+  }
+  *out = type;
+  return true;
+}
 
-static const anl_sexpr *field_form_name(const anl_sexpr *field) {
+/* Named type field helpers. */static const anl_sexpr *field_form_name(const anl_sexpr *field) {
   return field->as.list.items[1];
 }
 
@@ -1402,6 +1564,12 @@ static bool type_match_regions(anl_fn_ctx *fc, const anl_sexpr *regions_form,
       return formal->callback_fn == actual->callback_fn;
     case ANL_SEM_VECTOR:
       return formal->bits == actual->bits;
+    case ANL_SEM_FN:
+      if (!type_equal(formal, actual)) {
+        return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "function type does not match");
+      }
+      return true;
     case ANL_SEM_REF:
     case ANL_SEM_REF_MUT:
     case ANL_SEM_SLICE:
@@ -1445,6 +1613,7 @@ static bool type_substitute_regions(anl_type_checker *chk,
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
     case ANL_SEM_VECTOR:
+    case ANL_SEM_FN:
       *out = (anl_sem_type *)type;
       return true;
     case ANL_SEM_ARRAY: {
@@ -1688,6 +1857,78 @@ static bool check_call(anl_fn_ctx *fc, const anl_sexpr *form,
   ret_type = substituted;
   *result_type = ret_type;
   *produces = ret_type->kind != ANL_SEM_UNIT;
+  return true;
+}
+
+static bool check_fnref(anl_fn_ctx *fc, const anl_sexpr *form,
+                        anl_sem_type **result_type, bool *produces) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len != 2 || !is_atom(items[1]) || items[1]->as.atom.len == 0 ||
+      !is_qname_atom(items[1])) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "fnref must be (fnref FUNC)");
+  }
+  const anl_sexpr *name = items[1];
+  anl_fn_entry *entry = find_function(fc->checker, name);
+  if (entry == NULL) {
+    if (find_local(fc, name->as.atom.data, name->as.atom.len) != NULL ||
+        find_named_type(fc->checker, name) != NULL) {
+      return chk_fail(fc->checker, name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "fnref target is not a function");
+    }
+    return chk_fail(fc->checker, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "function is not visible");
+  }
+  if (function_is_unsafe(entry->decl)) {
+    return chk_fail(fc->checker, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "fnref of an unsafe function is not supported");
+  }
+  const anl_sexpr *regions = find_fn_field(entry->decl, "regions");
+  if (regions != NULL && regions->as.list.len > 1) {
+    return chk_fail(fc->checker, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "fnref of a function with region parameters is not supported");
+  }
+  anl_sem_type *sig = NULL;
+  if (!function_signature_type(fc->checker, entry, &sig)) {
+    return false;
+  }
+  sig->fn_name = name;
+  sig->fn_target = entry;
+  *result_type = sig;
+  *produces = true;
+  return true;
+}
+
+static bool check_indirect_call(anl_fn_ctx *fc, const anl_sexpr *form,
+                                anl_sem_type **result_type, bool *produces) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 2) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.indirect requires a function value temporary");
+  }
+  anl_sem_type *fn_type = NULL;
+  if (!lookup_temp(fc, items[1], &fn_type)) {
+    return false;
+  }
+  if (fn_type->kind != ANL_SEM_FN) {
+    return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.indirect requires a function value");
+  }
+  if (len - 2u != fn_type->fn_param_count) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.fn argument count does not match function signature");
+  }
+  for (size_t i = 0; i < fn_type->fn_param_count; ++i) {
+    anl_sem_type *arg_type = NULL;
+    if (!lookup_temp(fc, items[i + 2u], &arg_type) ||
+        !expect_type(fc, items[i + 2u], arg_type, fn_type->fn_params[i])) {
+      return false;
+    }
+  }
+  *result_type = fn_type->fn_ret;
+  *produces = fn_type->fn_ret->kind != ANL_SEM_UNIT;
   return true;
 }
 
@@ -2736,6 +2977,13 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
 
   if (atom_is(head, "call")) {
     return check_call(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "fnref")) {
+    return check_fnref(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "call.indirect")) {
+    return check_indirect_call(fc, form, result_type, produces);
   }
 
   if (atom_is(head, "string")) {
@@ -4870,6 +5118,10 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     if (!lookup_temp(fc, items[1], &pt))
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "print operand must be a string or temporary scalar");
+    if (pt->kind == ANL_SEM_FN) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "print does not support function values");
+    }
     if (pt->kind != ANL_SEM_BOOL && pt->kind != ANL_SEM_INT &&
         pt->kind != ANL_SEM_FLOAT && pt->kind != ANL_SEM_STRING)
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
@@ -6024,6 +6276,22 @@ bool anl_check_block_dominates(const anl_fn_ctx *fc, size_t def, size_t use) {
 
 bool anl_check_region_known(const anl_fn_ctx *fc, const anl_sexpr *name) {
   return region_name_known(&fc->scope, name);
+}
+
+bool anl_check_resolve_fn_signature(anl_type_checker *chk,
+                                    const anl_sexpr *name,
+                                    anl_sem_type **out) {
+  if (out != NULL) {
+    *out = NULL;
+  }
+  if (chk == NULL || name == NULL) {
+    return false;
+  }
+  anl_fn_entry *entry = find_function(chk, name);
+  if (entry == NULL) {
+    return false;
+  }
+  return function_signature_type(chk, entry, out);
 }
 
 bool anl_check_resolve_unscoped_type(anl_type_checker *chk,

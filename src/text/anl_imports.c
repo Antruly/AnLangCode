@@ -259,6 +259,33 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
     }
     return append_s(ctx, out, ")");
   }
+  if (atom_is(e->as.list.items[0], "fn") && e->as.list.len == 4) {
+    const anl_sexpr *params = e->as.list.items[1];
+    const anl_sexpr *ret = e->as.list.items[2];
+    const anl_sexpr *effects = e->as.list.items[3];
+    if (!form_is(params, "params")) return fail(ctx, "invalid function type params");
+    if (!form_is(ret, "ret") || ret->as.list.len != 2)
+      return fail(ctx, "invalid function type ret");
+    if (!form_is(effects, "effects"))
+      return fail(ctx, "invalid function type effects");
+    if (!append_s(ctx, out, "(fn (params")) return false;
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_type(rw, out, params->as.list.items[i]))
+        return false;
+    }
+    if (!append_s(ctx, out, ") (ret ") ||
+        !write_type(rw, out, ret->as.list.items[1]) ||
+        !append_s(ctx, out, ") (effects"))
+      return false;
+    for (size_t i = 1; i < effects->as.list.len; ++i) {
+      const anl_sexpr *eff = effects->as.list.items[i];
+      if (!is_atom(eff)) return fail(ctx, "effect name must be an atom");
+      if (!append_s(ctx, out, " ") ||
+          !append(ctx, out, eff->as.atom.data, eff->as.atom.len))
+        return false;
+    }
+    return append_s(ctx, out, "))");
+  }
   if (!append_s(ctx, out, "(")) return false;
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
@@ -340,6 +367,11 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   }
   if (atom_is(head, "export.fnptr") && e->as.list.len == 2) {
     return append_s(ctx, out, "(export.fnptr ") &&
+           write_sym(rw, out, e->as.list.items[1], false) &&
+           append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "fnref") && e->as.list.len == 2) {
+    return append_s(ctx, out, "(fnref ") &&
            write_sym(rw, out, e->as.list.items[1], false) &&
            append_s(ctx, out, ")");
   }

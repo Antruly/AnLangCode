@@ -168,6 +168,9 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   return false;
 }
 
+static bool validate_effects_field(anl_core_parser *p,
+                                   const anl_sexpr *form);
+
 static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
   if (is_atom(expr)) {
     if (is_primitive_type_atom(expr) || is_ident_atom(expr)) {
@@ -227,6 +230,32 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
       return core_fail(p, expr, "ffi type must be (ffi BINDING TYPE)");
     }
     return true;
+  }
+
+  if (atom_is(head, "fn")) {
+    if (len != 4) {
+      return core_fail(
+          p, expr,
+          "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    const anl_sexpr *params = items[1];
+    if (!is_form(params, "params")) {
+      return core_fail(p, params,
+                       "function type params must be (params TYPE...)");
+    }
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      if (!validate_type(p, params->as.list.items[i])) {
+        return false;
+      }
+    }
+    const anl_sexpr *ret = items[2];
+    if (!is_form(ret, "ret") || ret->as.list.len != 2) {
+      return core_fail(p, ret, "function type ret must be (ret TYPE)");
+    }
+    if (!validate_type(p, ret->as.list.items[1])) {
+      return false;
+    }
+    return validate_effects_field(p, items[3]);
   }
 
   return core_fail(p, expr, "unknown type form");
@@ -519,7 +548,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "index.checked.shared", "index.checked.mut",
       "index.proven.shared", "index.proven.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
-      "call", "call.extern", "call.fnptr", "check.cond",
+      "call", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
       "extern.global.get", "extern.global.set",
       "ffi.make", "ffi.get", "export.fnptr",
       "slice.from.shared", "slice.from.mut", "slice.len",
@@ -603,7 +632,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
 }
 
 static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
-                        bool allow_unsafe) {
+                        bool allow_unsafe, bool bound_result) {
   if (!is_list(form) || form->as.list.len == 0 ||
       !is_atom(form->as.list.items[0])) {
     return core_fail(p, form, "instruction must start with an opcode");
@@ -617,7 +646,7 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
     if (form->as.list.len != 2 || !is_list(form->as.list.items[1])) {
       return core_fail(p, form, "unsafe must wrap exactly one instruction");
     }
-    return validate_op(p, form->as.list.items[1], false);
+    return validate_op(p, form->as.list.items[1], false, bound_result);
   }
   if (atom_is(head, "let")) {
     return core_fail(p, form, "let is not valid in this position");
@@ -627,6 +656,27 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   }
   if (!is_known_opcode(head)) {
     return core_fail(p, head, "unknown instruction");
+  }
+  if (atom_is(head, "fnref")) {
+    if (form->as.list.len != 2 || !is_atom(form->as.list.items[1]) ||
+        form->as.list.items[1]->as.atom.len == 0) {
+      return core_fail(p, form, "fnref must be (fnref FUNC)");
+    }
+    if (!bound_result) {
+      return core_fail(p, form, "fnref must be bound with let");
+    }
+  }
+  if (atom_is(head, "call.indirect")) {
+    if (form->as.list.len < 2) {
+      return core_fail(p, form,
+                       "call.indirect requires a %TEMP function value");
+    }
+    for (size_t i = 1; i < form->as.list.len; ++i) {
+      if (!is_temp_atom(form->as.list.items[i])) {
+        return core_fail(p, form->as.list.items[i],
+                         "call.indirect operands must be %TEMP atoms");
+      }
+    }
   }
   return true;
 }
@@ -649,9 +699,9 @@ static bool validate_instruction(anl_core_parser *p, const anl_sexpr *form) {
       return core_fail(p, form->as.list.items[2],
                        "let right-hand side must be an instruction list");
     }
-    return validate_op(p, form->as.list.items[2], true);
+    return validate_op(p, form->as.list.items[2], true, true);
   }
-  return validate_op(p, form, true);
+  return validate_op(p, form, true, false);
 }
 
 static bool blocks_have_label(const anl_sexpr *blocks_form,

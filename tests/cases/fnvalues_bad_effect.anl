@@ -1,0 +1,12 @@
+(anl 1
+  (module example.fnvalues_bad_effect)
+  (fn noisy
+    (params (x u32))
+    (ret u32)
+    (effects io)
+    (return (add x (const u32 1))))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (call.fn (fnref noisy) (const u32 1)))))

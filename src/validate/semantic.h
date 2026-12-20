@@ -34,12 +34,21 @@ typedef enum anl_sem_kind {
   ANL_SEM_EXTERN_FN,
   ANL_SEM_FFI_AGG,
   ANL_SEM_CALLBACK_FN,
-  ANL_SEM_VECTOR
+  ANL_SEM_VECTOR,
+  ANL_SEM_FN
 } anl_sem_kind;
+
+typedef enum anl_effect_bits {
+  ANL_EFFECT_IO = 1u << 0,
+  ANL_EFFECT_ALLOC = 1u << 1,
+  ANL_EFFECT_ABORT = 1u << 2,
+  ANL_EFFECT_TASK = 1u << 3
+} anl_effect_bits;
 
 typedef struct anl_sem_type anl_sem_type;
 typedef struct anl_named_type anl_named_type;
 typedef struct anl_fn_ctx anl_fn_ctx;
+typedef struct anl_fn_entry anl_fn_entry;
 struct anl_ffi_env;
 struct anl_ffi_function;
 
@@ -72,14 +81,21 @@ struct anl_sem_type {
   size_t ffi_size;
   size_t ffi_align;
   const void *callback_fn;
+  /* Function value signature (ANL_SEM_FN). */
+  anl_sem_type **fn_params;
+  size_t fn_param_count;
+  anl_sem_type *fn_ret;
+  unsigned fn_effects;
+  const anl_sexpr *fn_name;
+  const anl_fn_entry *fn_target;
 };
 
-typedef struct anl_fn_entry {
+struct anl_fn_entry {
   const anl_sexpr *decl;
   const anl_sexpr *name;
   bool is_import;
   struct anl_fn_entry *next;
-} anl_fn_entry;
+};
 
 typedef struct anl_type_checker {
   anl_arena *arena;
@@ -170,6 +186,10 @@ bool anl_check_block_dominates(const anl_fn_ctx *fc, size_t def, size_t use);
 bool anl_check_region_known(const anl_fn_ctx *fc, const anl_sexpr *name);
 bool anl_check_resolve_unscoped_type(anl_type_checker *chk,
                                     const anl_sexpr *expr,
+                                    anl_sem_type **out);
+/* Build the function-value signature type for a declared function name. */
+bool anl_check_resolve_fn_signature(anl_type_checker *chk,
+                                    const anl_sexpr *name,
                                     anl_sem_type **out);
 
 #endif

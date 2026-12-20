@@ -1,0 +1,12 @@
+(anl 1
+  (module example.fnvalues_bad_arity)
+  (fn add_one
+    (params (x u32))
+    (ret u32)
+    (effects)
+    (return (add x (const u32 1))))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (return (call.fn (fnref add_one) (const u32 1) (const u32 2)))))

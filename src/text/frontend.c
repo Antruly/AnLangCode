@@ -92,10 +92,12 @@ typedef struct anl_fn_gen {
   const anl_sexpr *cur_src;
 } anl_fn_gen;
 
-static bool fail(anl_ctx *ctx, const anl_sexpr *at, const char *message) {
+static bool fail_code(anl_ctx *ctx, const anl_sexpr *at,
+                      anl_diag_code code, const char *rule,
+                      const char *message) {
   if (!ctx->failed && ctx->diags != NULL) {
-    anl_diag diag = {.code = ANL_DIAG_TYPE_INVALID,
-                    .rule = "ANL",
+    anl_diag diag = {.code = code,
+                    .rule = rule,
                     .node = (size_t)-1,
                     .span = at != NULL ? at->span : (anl_span){0, 0},
                     .message = message};
@@ -105,6 +107,10 @@ static bool fail(anl_ctx *ctx, const anl_sexpr *at, const char *message) {
   }
   ctx->failed = true;
   return false;
+}
+
+static bool fail(anl_ctx *ctx, const anl_sexpr *at, const char *message) {
+  return fail_code(ctx, at, ANL_DIAG_TYPE_INVALID, "ANL", message);
 }
 
 static bool is_list(const anl_sexpr *e) {
@@ -163,6 +169,140 @@ static bool is_qname_atom(const anl_sexpr *e) {
         return false;
       }
       start = i + 1;
+    }
+  }
+  return true;
+}
+
+static bool is_fn_type_form(const anl_sexpr *e) {
+  return is_list(e) && e->as.list.len > 0 &&
+         atom_is(e->as.list.items[0], "fn");
+}
+
+static unsigned effect_atom_bit(const anl_sexpr *e) {
+  if (atom_is(e, "io")) return 1u << 0;
+  if (atom_is(e, "alloc")) return 1u << 1;
+  if (atom_is(e, "abort")) return 1u << 2;
+  if (atom_is(e, "task")) return 1u << 3;
+  return 0;
+}
+
+static unsigned effects_mask_expr(const anl_sexpr *form) {
+  if (!is_form(form, "effects")) {
+    return 0;
+  }
+  unsigned mask = 0;
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    mask |= effect_atom_bit(form->as.list.items[i]);
+  }
+  return mask;
+}
+
+static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
+  if (is_atom(t)) {
+    return true;
+  }
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0])) {
+    return fail(ctx, t, "invalid type expression");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
+  const size_t len = t->as.list.len;
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "own") || atom_is(head, "shared") ||
+      atom_is(head, "result") || atom_is(head, "ptr") ||
+      atom_is(head, "ptr-mut")) {
+    if (len != 2) {
+      return fail(ctx, t, "type form takes one argument");
+    }
+    return validate_type_expr(ctx, items[1]);
+  }
+  if (atom_is(head, "array")) {
+    if (len != 3) {
+      return fail(ctx, t, "array type takes an element type and length");
+    }
+    return validate_type_expr(ctx, items[1]);
+  }
+  if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+      atom_is(head, "slice") || atom_is(head, "slice-mut")) {
+    if (len != 3 || !is_ident_atom(items[1])) {
+      return fail(ctx, t, "reference type takes a region and a type");
+    }
+    return validate_type_expr(ctx, items[2]);
+  }
+  if (atom_is(head, "ffi")) {
+    if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
+      return fail(ctx, t, "ffi type must be (ffi BINDING TYPE)");
+    }
+    return true;
+  }
+  if (atom_is(head, "fn")) {
+    if (len != 4) {
+      return fail(ctx, t,
+                  "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    const anl_sexpr *params = items[1];
+    if (!is_form(params, "params")) {
+      return fail(ctx, params,
+                  "function type params must be (params TYPE...)");
+    }
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      if (!validate_type_expr(ctx, params->as.list.items[i])) {
+        return false;
+      }
+    }
+    const anl_sexpr *ret = items[2];
+    if (!is_form(ret, "ret") || ret->as.list.len != 2) {
+      return fail(ctx, ret, "function type ret must be (ret TYPE)");
+    }
+    if (!validate_type_expr(ctx, ret->as.list.items[1])) {
+      return false;
+    }
+    const anl_sexpr *effects = items[3];
+    if (!is_form(effects, "effects")) {
+      return fail(ctx, effects, "function type effects must be (effects ...)");
+    }
+    unsigned seen = 0;
+    for (size_t i = 1; i < effects->as.list.len; ++i) {
+      const anl_sexpr *eff = effects->as.list.items[i];
+      unsigned bit = effect_atom_bit(eff);
+      if (!is_atom(eff) || bit == 0) {
+        return fail(ctx, eff, "unknown effect in function type");
+      }
+      if ((seen & bit) != 0) {
+        return fail(ctx, eff, "duplicate effect in function type");
+      }
+      seen |= bit;
+    }
+    return true;
+  }
+  return fail(ctx, t, "unknown type form");
+}
+
+static bool type_contains_fn_expr(const anl_sexpr *t) {
+  if (is_fn_type_form(t)) {
+    return true;
+  }
+  if (!is_list(t)) {
+    return false;
+  }
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (type_contains_fn_expr(t->as.list.items[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool validate_decl_types(anl_ctx *ctx, const anl_sexpr *e) {
+  if (is_form(e, "field") && e->as.list.len == 3) {
+    return validate_type_expr(ctx, e->as.list.items[2]);
+  }
+  if (!is_list(e)) {
+    return true;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (!validate_decl_types(ctx, e->as.list.items[i])) {
+      return false;
     }
   }
   return true;
@@ -240,6 +380,31 @@ static bool write_sexpr(anl_ctx *ctx, anl_buf *buf, const anl_sexpr *expr) {
   if (!is_list(expr)) {
     return fail(ctx, expr, "unexpected expression kind");
   }
+  if (is_fn_type_form(expr) && expr->as.list.len == 4 &&
+      is_form(expr->as.list.items[1], "params") &&
+      is_form(expr->as.list.items[2], "ret") &&
+      is_form(expr->as.list.items[3], "effects")) {
+    if (!emit_append(ctx, buf, "(fn ", 4) ||
+        !write_sexpr(ctx, buf, expr->as.list.items[1]) ||
+        !emit_append(ctx, buf, " ", 1) ||
+        !write_sexpr(ctx, buf, expr->as.list.items[2]) ||
+        !emit_append(ctx, buf, " (effects", 9)) {
+      return false;
+    }
+    static const char *const order[] = {"io", "alloc", "abort", "task"};
+    static const unsigned bits[] = {1u << 0, 1u << 1, 1u << 2, 1u << 3};
+    const unsigned mask = effects_mask_expr(expr->as.list.items[3]);
+    for (size_t i = 0; i < 4; ++i) {
+      if ((mask & bits[i]) == 0) {
+        continue;
+      }
+      if (!emit_append(ctx, buf, " ", 1) ||
+          !emit_str(ctx, buf, order[i])) {
+        return false;
+      }
+    }
+    return emit_append(ctx, buf, "))", 2);
+  }
   if (!emit_append(ctx, buf, "(", 1)) {
     return false;
   }
@@ -269,6 +434,12 @@ static bool sexpr_equal(const anl_sexpr *a, const anl_sexpr *b) {
   if (a->as.list.len != b->as.list.len) {
     return false;
   }
+  if (a->as.list.len == 4 && is_fn_type_form(a) && is_fn_type_form(b)) {
+    return sexpr_equal(a->as.list.items[1], b->as.list.items[1]) &&
+           sexpr_equal(a->as.list.items[2], b->as.list.items[2]) &&
+           effects_mask_expr(a->as.list.items[3]) ==
+               effects_mask_expr(b->as.list.items[3]);
+  }
   for (size_t i = 0; i < a->as.list.len; ++i) {
     if (!sexpr_equal(a->as.list.items[i], b->as.list.items[i])) {
       return false;
@@ -288,6 +459,9 @@ static bool type_is_copy_expr(const anl_sexpr *t) {
       return true;
     }
     return false;
+  }
+  if (is_fn_type_form(t)) {
+    return true;
   }
   if (is_list(t) && t->as.list.len >= 1 &&
       (atom_is(t->as.list.items[0], "ref") ||
@@ -574,7 +748,7 @@ static bool type_is_droppable_expr(const anl_sexpr *t) {
   }
   const anl_sexpr *h = t->as.list.items[0];
   return !(atom_is(h, "ref") || atom_is(h, "slice") ||
-           atom_is(h, "ptr") || atom_is(h, "ptr-mut"));
+           atom_is(h, "ptr") || atom_is(h, "ptr-mut") || atom_is(h, "fn"));
 }
 
 static bool emit_var_release(anl_fn_gen *g, anl_var *v) {
@@ -854,6 +1028,160 @@ static const anl_sexpr *make_atom_copy(anl_fn_gen *g, const char *text,
   return atom;
 }
 
+static anl_sexpr *make_list_copy(anl_fn_gen *g, size_t len,
+                                 const anl_sexpr *const *items) {
+  anl_sexpr *node = (anl_sexpr *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  anl_sexpr **copy = (anl_sexpr **)anl_arena_alloc(
+      g->ctx->arena, (len > 0 ? len : 1u) * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (node == NULL || copy == NULL) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return NULL;
+  }
+  memset(node, 0, sizeof(*node));
+  node->kind = ANL_SEXPR_LIST;
+  node->as.list.items = copy;
+  node->as.list.len = len;
+  for (size_t i = 0; i < len; ++i) {
+    copy[i] = (anl_sexpr *)items[i];
+  }
+  return node;
+}
+
+static const anl_sexpr *make_fn_type_from_info(anl_fn_gen *g,
+                                               const anl_fn_info *info) {
+  const size_t param_count = info->params->as.list.len - 1u;
+  const anl_sexpr **pitems = (const anl_sexpr **)anl_arena_alloc(
+      g->ctx->arena, (param_count + 1u) * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (pitems == NULL) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return NULL;
+  }
+  const anl_sexpr *params_head = make_atom_copy(g, "params", 6);
+  const anl_sexpr *fn_head = make_atom_copy(g, "fn", 2);
+  if (params_head == NULL || fn_head == NULL) {
+    return NULL;
+  }
+  pitems[0] = params_head;
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *param = info->params->as.list.items[i + 1u];
+    if (!is_list(param) || param->as.list.len != 2) {
+      fail(g->ctx, param, "invalid function parameter");
+      return NULL;
+    }
+    pitems[i + 1u] = param->as.list.items[1];
+  }
+  const anl_sexpr *params_form = make_list_copy(g, param_count + 1u, pitems);
+  if (params_form == NULL) {
+    return NULL;
+  }
+  const anl_sexpr *fitems[4] = {fn_head, params_form, info->ret_form,
+                                info->effects};
+  return make_list_copy(g, 4, fitems);
+}
+
+static bool fn_type_parts(const anl_sexpr *t, const anl_sexpr **params_form,
+                          const anl_sexpr **ret_type) {
+  if (!is_fn_type_form(t) || t->as.list.len != 4) {
+    return false;
+  }
+  const anl_sexpr *params = t->as.list.items[1];
+  const anl_sexpr *ret = t->as.list.items[2];
+  const anl_sexpr *effects = t->as.list.items[3];
+  if (!is_form(params, "params") || !is_form(ret, "ret") ||
+      ret->as.list.len != 2 || !is_form(effects, "effects")) {
+    return false;
+  }
+  *params_form = params;
+  *ret_type = ret->as.list.items[1];
+  return true;
+}
+
+static bool emit_line_buf(anl_fn_gen *g, anl_buf *line);
+
+static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
+                                const anl_sexpr **out_type, size_t *out_temp,
+                                bool as_statement) {
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  if (len < 2) {
+    return fail(g->ctx, expr, "call.fn requires a function value");
+  }
+  const anl_sexpr *ftype = NULL;
+  size_t ftemp = 0;
+  if (!lower_expr(g, items[1], &ftype, &ftemp)) {
+    return false;
+  }
+  if (!is_fn_type_form(ftype)) {
+    return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "ANL",
+                     "call.fn requires a function value");
+  }
+  const anl_sexpr *params = NULL;
+  const anl_sexpr *ret_type = NULL;
+  if (!fn_type_parts(ftype, &params, &ret_type)) {
+    return fail(g->ctx, items[1], "malformed function type in call.fn");
+  }
+  const size_t param_count = params->as.list.len - 1u;
+  if (len - 2u != param_count) {
+    return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "ANL",
+                     "call.fn argument count mismatch");
+  }
+  if (as_statement && !type_is_unit_expr(ret_type)) {
+    return fail(g->ctx, expr, "non-unit call.fn result must be used");
+  }
+  if (!as_statement && type_is_unit_expr(ret_type)) {
+    return fail(g->ctx, expr, "unit call.fn cannot be used as an expression");
+  }
+  if (param_count > 32u) {
+    return fail(g->ctx, expr, "too many call.fn arguments");
+  }
+  size_t temps[32];
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *arg_type = NULL;
+    if (!lower_expr(g, items[i + 2u], &arg_type, &temps[i])) {
+      return false;
+    }
+    const anl_sexpr *param_type = params->as.list.items[i + 1u];
+    if (!sexpr_equal(arg_type, param_type)) {
+      return fail_code(g->ctx, items[i + 2u], ANL_DIAG_TYPE_MISMATCH, "ANL",
+                       "call.fn argument type mismatch");
+    }
+  }
+  anl_buf line;
+  anl_buf_init(&line);
+  bool ok = true;
+  if (as_statement) {
+    ok = emitf(g->ctx, &line, "(call.indirect %%%zu", ftemp);
+    for (size_t i = 0; ok && i < param_count; ++i) {
+      ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
+    }
+    ok = ok && emit_str(g->ctx, &line, ")");
+  } else {
+    const size_t result = g->temp_counter++;
+    ok = emitf(g->ctx, &line, "(let %%%zu (call.indirect %%%zu", result,
+               ftemp);
+    for (size_t i = 0; ok && i < param_count; ++i) {
+      ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
+    }
+    ok = ok && emit_str(g->ctx, &line, "))");
+    if (ok) {
+      *out_type = ret_type;
+      *out_temp = result;
+    }
+  }
+  if (!ok) {
+    anl_buf_free(&line);
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  return emit_line_buf(g, &line);
+}
+
 static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
   bool ok = anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) &&
             anl_buf_append(&g->blocks[g->current_block].code, line->data,
@@ -1003,6 +1331,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (len < 2) {
       return fail(g->ctx, expr, "const requires a type");
     }
+    if (!validate_type_expr(g->ctx, items[1]) ||
+        type_contains_fn_expr(items[1])) {
+      if (!g->ctx->failed) {
+        return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "ANL",
+                         "constant type must be a scalar primitive");
+      }
+      return false;
+    }
     const size_t t = g->temp_counter++;
     anl_buf line;
     anl_buf_init(&line);
@@ -1092,6 +1428,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     if (!sexpr_equal(ta, tb)) {
       return fail(g->ctx, expr, "comparison operands must have the same type");
+    }
+    if (type_contains_fn_expr(ta)) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "comparison does not support function values");
     }
     const size_t t = g->temp_counter++;
     anl_buf line;
@@ -1642,6 +1982,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail(g->ctx, expr, "array requires an element type");
     }
     const anl_sexpr *elem = items[1];
+    if (!validate_type_expr(g->ctx, elem)) {
+      return false;
+    }
     const size_t count = len - 2u;
     size_t temps[64];
     if (count > 64u) {
@@ -2187,8 +2530,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (len != 4 || !is_atom(items[1]))
       return fail(g->ctx, expr, "cast must be (cast MODE TYPE EXPR)");
     const anl_sexpr *to = items[2];
+    if (!validate_type_expr(g->ctx, to) || type_contains_fn_expr(to))
+      return fail_code(g->ctx, to, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "cast cannot convert function values");
     const anl_sexpr *from = NULL; size_t a = 0;
     if (!lower_expr(g, items[3], &from, &a)) return false;
+    if (type_contains_fn_expr(from))
+      return fail_code(g->ctx, items[3], ANL_DIAG_TYPE_INVALID, "ANL",
+                       "cast cannot convert function values");
     const char *mode = items[1]->as.atom.data;
     if (!(atom_is(items[1], "wrap") || atom_is(items[1], "bits") ||
           atom_is(items[1], "checked")))
@@ -4503,6 +4852,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     } else {
       const anl_sexpr *ptype = NULL; size_t ptemp = 0;
       if (!lower_expr(g, items[1], &ptype, &ptemp)) return false;
+      if (type_contains_fn_expr(ptype)) {
+        return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "ANL",
+                         "print does not support function values");
+      }
       if (!emit_block_line(g, is_err ? "(eprint %%%zu)" : "(print %%%zu)", ptemp)) return false;
     }
     if (atom_is(head, "println") || atom_is(head, "eprintln")) {
@@ -4659,6 +5012,48 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return true;
   }
 
+  if (atom_is(head, "fnref")) {
+    if (len != 2 || !is_atom(items[1])) {
+      return fail(g->ctx, expr, "fnref takes a function name");
+    }
+    anl_fn_info *info = find_fn_info(g->ctx, items[1]);
+    if (info == NULL) {
+      if (find_var(g, items[1]) != NULL ||
+          find_type_decl(g->ctx, items[1]) != NULL ||
+          find_enum_decl(g->ctx, items[1]) != NULL) {
+        return fail(g->ctx, items[1], "fnref target is not a function");
+      }
+      return fail_code(g->ctx, items[1], ANL_DIAG_UNKNOWN_NAME, "ANL",
+                       "function is not visible");
+    }
+    const anl_sexpr *fn_type = make_fn_type_from_info(g, info);
+    if (fn_type == NULL) {
+      return false;
+    }
+    const size_t t = g->temp_counter++;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line, "(let %%%zu (fnref ", t) &&
+               write_sexpr(g->ctx, &line, items[1]) &&
+               emit_str(g->ctx, &line, "))");
+    if (!ok) {
+      anl_buf_free(&line);
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    if (!emit_line_buf(g, &line)) {
+      return false;
+    }
+    *out_type = fn_type;
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "call.fn")) {
+    return lower_indirect_call(g, expr, out_type, out_temp, false);
+  }
+
   if (atom_is(head, "call")) {
     return lower_call(g, expr, out_type, out_temp, false);
   }
@@ -4796,9 +5191,14 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     const size_t old_temp = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (move $%.*s))", old_temp,
                          (int)var->core_name->as.atom.len,
-                         var->core_name->as.atom.data) ||
-        !emit_block_line(g, "(drop %%%zu)", old_temp) ||
-        !emit_block_line(g, "(store $%.*s %%%zu)",
+                         var->core_name->as.atom.data)) {
+      return false;
+    }
+    if (!is_fn_type_form(var->type) &&
+        !emit_block_line(g, "(drop %%%zu)", old_temp)) {
+      return false;
+    }
+    if (!emit_block_line(g, "(store $%.*s %%%zu)",
                          (int)var->core_name->as.atom.len,
                          var->core_name->as.atom.data, value_temp)) {
       return false;
@@ -4992,6 +5392,16 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     (void)temp;
     return true;
   }
+  if (atom_is(head, "call.fn")) {
+    const anl_sexpr *type = NULL;
+    size_t temp = 0;
+    if (!lower_indirect_call(g, stmt, &type, &temp, true)) {
+      return false;
+    }
+    (void)type;
+    (void)temp;
+    return true;
+  }
   if (atom_is(head, "if")) {
     if (len != 4 || !is_form(items[2], "do") || !is_form(items[3], "do"))
       return fail(g->ctx, stmt, "statement if must be (if COND (do ...) (do ...))");
@@ -5109,6 +5519,12 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
         !is_atom(param->as.list.items[0])) {
       return fail(ctx, param, "parameter must be (NAME TYPE)");
     }
+    if (!validate_type_expr(ctx, param->as.list.items[1])) {
+      return false;
+    }
+  }
+  if (!validate_type_expr(ctx, ret->as.list.items[1])) {
+    return false;
   }
   anl_fn_info *info = &ctx->fns[ctx->fn_count++];
   info->decl = fn;
@@ -5124,6 +5540,19 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
       is_form(fn->as.list.items[info->body_start], "export")) {
     info->export_form = fn->as.list.items[info->body_start];
     info->body_start += 1u;
+  }
+  if (info->export_form != NULL) {
+    if (type_contains_fn_expr(ret->as.list.items[1])) {
+      return fail(ctx, ret->as.list.items[1],
+                  "exported C function cannot return a function value");
+    }
+    for (size_t i = 1; i < params->as.list.len; ++i) {
+      const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
+      if (type_contains_fn_expr(ptype)) {
+        return fail(ctx, ptype,
+                    "exported C function cannot take a function value");
+      }
+    }
   }
   return true;
 }
@@ -5292,6 +5721,9 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
       }
       module_name = item->as.list.items[1];
     } else if (is_form(item, "type")) {
+      if (!validate_decl_types(&ctx, item)) {
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
       type_count += 1;
     } else if (is_form(item, "fn")) {
       if (!parse_fn_info(&ctx, item)) {

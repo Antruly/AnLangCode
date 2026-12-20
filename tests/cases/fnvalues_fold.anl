@@ -1,0 +1,24 @@
+(anl 1
+  (module example.fnvalues_fold)
+  (fn add_acc
+    (params (acc u32) (x u32))
+    (ret u32)
+    (effects)
+    (return (add acc (add x (const u32 1)))))
+  (fn fold_sum
+    (params (f (fn (params u32 u32) (ret u32) (effects)))
+            (acc u32)
+            (n u32))
+    (ret u32)
+    (effects)
+    (if (eq n (const u32 0))
+        (do (return acc))
+        (do
+          (let next (call.fn f acc n))
+          (return (call fold_sum f next (sub n (const u32 1)))))))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let total (call fold_sum (fnref add_acc) (const u32 0) (const u32 5)))
+    (return total)))
