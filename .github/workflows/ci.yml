@@ -135,6 +135,7 @@ jobs:
           visibility-test
           diag-test
           vec-test
+          containers-test
           vec-bound-test
           strbuf-test
           strbuf-hex-test

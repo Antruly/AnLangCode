@@ -206,6 +206,9 @@ diag-test: all
 vec-test: all
 	python3 tests/vec_smoke.py
 
+containers-test: all
+	python3 tests/containers_smoke.py
+
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 

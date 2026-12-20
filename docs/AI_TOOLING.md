@@ -56,6 +56,7 @@ make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
+make containers-test   # std.deque / std.bitset / std.pq 双后端测试
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
 make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
 make simd-prims2-test  # unchecked SIMD 载入、逐字节移位、nibble 分类与类型诊断双后端测试

@@ -308,6 +308,54 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `len(h) -> u64`、`clear(h)`、`free(h)`；
 - 基于开放寻址哈希表实现（负载因子 0.7、tombstone、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；`keys/values` 返回新 `std.vec`；需要 `alloc` 效果。
 
+## `std.deque`
+
+纯 AnLang 实现的固定容量可增长环形双端队列（`u64` 元素），状态保存在 `bytes` 缓冲句柄内：32 字节头部依次存放容量、长度、`head` 下标和保留字段，元素从偏移 32 开始每项占 8 字节小端 `u64`；满时容量翻倍（上限 1,048,576 槽位）并就地线性化环内元素。
+
+- `new(cap u64) -> i64`：创建队列，容量夹取到 `[8, 1048576]`，失败返回 0；
+- `len(h i64) -> u64`：当前元素数量，无效句柄返回 0；
+- `capacity(h i64) -> u64`：当前槽位容量，无效句柄返回 0；
+- `clear(h i64) -> bool`：清空长度并归零 `head`，无效句柄返回 false；
+- `push_back(h, v u64) -> bool`：尾部追加，满时自动扩容，无效/OOM 返回 false；
+- `push_front(h, v u64) -> bool`：头部追加，满时自动扩容，无效/OOM 返回 false；
+- `pop_front(h, fallback u64) -> u64`：弹出队首，空或无效句柄返回 fallback；
+- `pop_back(h, fallback u64) -> u64`：弹出队尾，空或无效句柄返回 fallback；
+- `get(h, index u64, fallback u64) -> u64`：读取逻辑下标元素，越界或无效返回 fallback；
+- `set(h, index u64, v u64) -> bool`：覆盖逻辑下标元素，越界或无效返回 false；
+- `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
+- 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
+
+## `std.bitset`
+
+纯 AnLang 实现的动态位集，底层为 `bytes` 缓冲，位 `i` 位于字节 `i / 8` 的 `1 << (i % 8)`（小端位序）。
+
+- `new(bits u64) -> i64`：按 `ceil(bits / 8)` 字节分配（请求超过 1 GiB 返回 0），容量向上取整到整字节；
+- `len(h i64) -> u64`：位容量（缓冲字节数 × 8），无效句柄返回 0；
+- `set(h, idx u64) -> bool`：置位，越界或无效句柄返回 false；
+- `clear(h, idx u64) -> bool`：清位，越界或无效句柄返回 false；
+- `toggle(h, idx u64) -> bool`：翻转位，越界或无效句柄返回 false；
+- `test(h, idx u64) -> bool`：测试位，越界、未置位或无效句柄返回 false；
+- `count(h i64) -> u64`：统计全部 1 位数（`std.bit.popcount_u32`）；
+- `first_set(h i64) -> i64`：最小置位下标，空集或无效句柄返回 -1；
+- `last_set(h i64) -> i64`：最大置位下标，空集或无效句柄返回 -1；
+- `clear_all(h i64) -> bool`：清零全部位，无效句柄返回 false；
+- `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
+- 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
+
+## `std.pq`
+
+纯 AnLang 实现的 `(priority u64, value u64)` 最小优先队列（二叉堆），同优先级按插入序号 FIFO 出队；状态保存在 `bytes` 缓冲句柄内：32 字节头部依次存放容量、长度、下一个插入序号和保留字段，元素记录从偏移 32 开始每项 32 字节（`priority`、`value`、`seq`、保留），满时容量翻倍（上限 1,048,576 槽位）。
+
+- `new(cap u64) -> i64`：创建优先队列，容量夹取到 `[8, 1048576]`，失败返回 0；
+- `len(h i64) -> u64`：当前元素数量，无效句柄返回 0；
+- `clear(h i64) -> bool`：清空长度并重置插入序号，无效句柄返回 false；
+- `push(h, priority u64, value u64) -> bool`：插入元素并上滤，满时自动扩容，无效/OOM 返回 false；
+- `top_priority(h, fallback u64) -> u64`：最小元素的优先级，空或无效句柄返回 fallback；
+- `top_value(h, fallback u64) -> u64`：最小元素的值，空或无效句柄返回 fallback；
+- `pop(h i64) -> bool`：删除最小元素（末尾元素补根后下滤），空或无效句柄返回 false；
+- `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
+- 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
+
 ## `std.hash`
 
 - `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
