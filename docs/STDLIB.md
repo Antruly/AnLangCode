@@ -380,6 +380,11 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.json`（JSON 写入 API + 纯 AnLang SIMD DOM 读路径）
 
+> 实现 vendored 自 [Antruly/anjson](https://github.com/Antruly/anjson)：完整实现位于
+> `lib/vendor/anjson/anjson.anl`（由 `scripts/vendor_anjson.sh` 从 anjson 仓库
+> `src/anjson.anl` 同步，文件头记录 vendored 提交）；`lib/std/json.anl` 是保持原有
+> 导出名称、签名与 effects 的薄适配层，转发到 vendored 模块。
+
 写入/校验 API（纯 AnLang）：
 
 - `escape(s) -> string`：转义 JSON 字符串内容（`"`、`\`、控制字符 `\b\f\n\r\t`、`\u00XX`）；
