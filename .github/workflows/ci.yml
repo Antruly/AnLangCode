@@ -294,6 +294,8 @@ jobs:
           bytes-prims4-test
           unchecked-prims5-test
           prims6-test
+          c-abi-test
+          bytes-raw-test
           bit-ext-test
           bit-gray-test
           hash-crc32c-test

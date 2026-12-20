@@ -10,6 +10,17 @@ conventional commit subjects.
 
 ### Added
 
+- `anlangc build --shared` builds Linux ELF C ABI shared libraries from
+  `(export c)` functions without requiring `main`: passes `-shared -fPIC` to
+  clang, keeps the runtime archive and system link flags, writes
+  `lib<stem>.so` in the current directory when `-o` is omitted, and includes the
+  shared/executable mode in the `.anlcache` fingerprint. Tests: `make c-abi-test`.
+- Core raw-memory bridge builtins `bytes.new_from_raw(p, len)`,
+  `bytes.append_raw(h, p, len)` and `bytes.copy_to_raw(h, src_off, dst, len)`
+  for copying between `(rawptr u8)`/`(rawptr-mut u8)` C buffers and owned
+  `bytes` handles; they require an unsafe context and the `alloc` effect,
+  support null/zero-length/oversized-length failures, and match between the
+  interpreter and LLVM backend. Tests: `make bytes-raw-test`.
 - `std.http1` and `std.http2` standard-library modules as thin adapters over the
   vendored Antruly/anhttp1 (`anlang/lib/vendor/anhttp1/`, `5d8accb12bf9`) and
   Antruly/anhttp2 (`anlang/lib/vendor/anhttp2/`, `1859dd0536f7`) implementations;

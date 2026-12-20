@@ -160,6 +160,50 @@ C 调用 AnLang 需要显示导出的 C ABI 入口：
 
 **打包。** 使用 FFI 的程序正常依赖原生库的安装和搜索路径。AnLang 工具链不自动打包或下载第三方 C 库。库版本、soname 和哈希应写入 `.uvd`；运行记录 `.uvr` 记录实际加载的文件，以便区分“构建时依赖”和“运行时实际使用的副本”。
 
+### 从 AnLang 导出 C ABI 动态库
+
+当前范围是 Linux ELF（x86-64）；Windows `dllexport`/`.dll` 导出仍属于 C-2 阶段，尚未实现。
+
+**导出限制。** 只有带 `(export c)` 的本地函数才会出现在动态符号表中。导出函数的参数和返回类型只能是 ABI 兼容类型：`unit`、`bool`、8/16/32/64 位整数、`f32`/`f64`、原始指针、`(ffi BINDING TYPE)` 聚合以及回调函数指针；`string`、固定数组、结构体引用/切片和其他非标量类型会被拒绝（`E_TYPE_INVALID`，`V16`，例如 `exported C function has an ABI-incompatible parameter type`）。含原始指针的导出签名必须声明 `(safety unsafe)`；安全导出函数不得暴露原始指针。导出函数不能向 C 调用者展开语言级错误，调用方无法观察区域/借用/移动规则，边界校验由导出函数自己完成。
+
+**构建。** `anlangc build --shared` 不需要 `main`，向 clang 追加 `-shared -fPIC`，并保持与可执行构建相同的 runtime 静态库 `libanlangrt.a` 和 `-lz -ldl -lm -lpthread`、`--cpu` 与 `--debug` 规则：
+
+```sh
+anlangc check lib.anl
+anlangc build --shared lib.anl -o libfoo.so
+anlangc build --shared lib.anl                    # 默认输出 ./lib<stem>.so
+anlangc build --shared lib.anl --cpu native       # 目标 CPU 配置同样生效
+anlangc build --shared lib.anl --force            # 忽略增量缓存
+```
+
+未指定 `-o` 时输出当前目录的 `lib<输入文件名去掉 .anl>.so`；文件里没有任何 `(export c)` 函数也会成功产出空的导出库。`.anlcache` 指纹包含 shared/executable 模式，`--shared` 与可执行构建不会复用彼此的产物。导出的符号以普通全局定义发出，可用 `nm -D --defined-only` 检查，C 侧可以用 `dlopen`/`dlsym` 或直接链接该 `.so` 调用。
+
+**所有者、释放与 string ↔ C 缓冲边界。** AnLang 的 `string` 不是 C `char *`（`(export c)` 也不接受 `string` 签名），因此跨边界统一按 `(ptr, len)` 传递内存，并用 Core 的原始内存桥接原语转换：
+
+- `(bytes.new_from_raw p len) -> i64`：把 C 传入的 `(rawptr u8)` 缓冲区的前 `len` 字节复制进新的 `bytes` 句柄，句柄独立拥有数据；`len == 0` 返回有效空句柄，`p` 为 null 且 `len > 0`、`len > (1<<48)`、地址无效或分配失败返回 `0`。C 缓冲区在调用返回后可以由 C 侧释放或复用。
+- `(bytes.append_raw h p len) -> bool`：把 `p[0..len)` 追加到句柄末尾并自动扩容；无效句柄、null 指针配非零长度或过大长度返回 `false` 且不修改。
+- `(bytes.copy_to_raw h src_off dst len) -> bool`：把句柄的 `[src_off, src_off+len)` 写回 C 提供的 `(rawptr-mut u8)` 缓冲区；偏移越界、`dst` 为 null 且 `len > 0` 或无效句柄返回 `false` 且不写入；不会自动写入结尾 NUL，需要 C 字符串时由调用方处理终止符。
+- 句柄的释放由 `bytes.free(h)` 完成；`bytes.to_string(h)` 复制成独立的 AnLang `string`，`bytes.as_string(h, start, len)` 是只在下次修改/扩容/`free` 前有效的零拷贝视图，不得跨越 C 边界长期保存。
+- 以上原语以及 `bytes.data_addr` 等原始指针操作只能在 `unsafe` 块或 `(safety unsafe)` 函数内使用，并在函数 `(effects ...)` 中声明 `alloc`。ABI 兼容签名中可以用 `(rawptr u8)`/`(rawptr-mut u8)` 暴露 C 指针；空指针与长度合法性由导出函数检查（例如先判断 `p == null && len > 0` 再调用 `bytes.new_from_raw`，失败返回状态码）。
+
+典型导出入口形如：
+
+```text
+(fn raw_len
+  (params (p (rawptr u8)) (n u64))
+  (ret i64)
+  (effects alloc)
+  (safety unsafe)
+  (export c)
+  (let h (bytes.new_from_raw p n))
+  (if (eq h (const i64 0)) (do (return (const i64 -1))) (do))
+  (let len (bytes.len h))
+  (bytes.free h)
+  (return (cast wrap i64 len)))
+```
+
+`std.http1`/`std.http3`/`std.json` 等依赖 runtime 的功能也会被静态链接进 `.so`，因此导出函数可以调用标准库并保持原有语义；动态符号只包含 `(export c)` 函数和 runtime 必要入口。
+
 ## 8. 实施顺序
 
 **C-1：链接时调用。** 支持 `.uvb` 解析、一个目标 ABI（建议先做 Linux x86-64 System V）、标量和指针、`repr(C)` 结构体、固定参数、`call.extern`、安全包装函数和审计清单。覆盖链接时动态库和真正的非静态原生可执行文件。不支持运行时加载、回调、联合体和变参。

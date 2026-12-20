@@ -480,7 +480,8 @@ static bool make_type_requires_unsafe(anl_fn_val *fnv, const anl_sexpr *ty) {
 static const char *ptr_op_name(const anl_sexpr *head) {
   static const char *const names[] = {
       "ptr.addr", "ptr.load", "ptr.store", "ptr.offset", "ptr.to_u64",
-      "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq"};
+      "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq",
+      "bytes.new_from_raw", "bytes.append_raw", "bytes.copy_to_raw"};
   static const char *const messages[] = {
       "raw pointer operation requires unsafe context: ptr.addr",
       "raw pointer operation requires unsafe context: ptr.load",
@@ -490,7 +491,10 @@ static const char *ptr_op_name(const anl_sexpr *head) {
       "raw pointer operation requires unsafe context: ptr.from_u64",
       "raw pointer operation requires unsafe context: ptr.null",
       "raw pointer operation requires unsafe context: ptr.is_null",
-      "raw pointer operation requires unsafe context: ptr.eq"};
+      "raw pointer operation requires unsafe context: ptr.eq",
+      "raw pointer operation requires unsafe context: bytes.new_from_raw",
+      "raw pointer operation requires unsafe context: bytes.append_raw",
+      "raw pointer operation requires unsafe context: bytes.copy_to_raw"};
   for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
     if (atom_is(head, names[i])) {
       return messages[i];
@@ -3103,6 +3107,21 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "bytes.new_from_raw") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "bytes.append_raw") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "bytes.copy_to_raw") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if ((atom_is(head, "bytes.new") || atom_is(head, "bytes.len") ||
        atom_is(head, "bytes.capacity") ||
        atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") || atom_is(head, "bytes.free")) && len == 2) {
@@ -4478,6 +4497,8 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.load_u64_le_unchecked") || atom_is(head, "bytes.store_u64_le_unchecked") ||
                  atom_is(head, "bytes.slice_to_string_unchecked") ||
                  atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
+                 atom_is(head, "bytes.new_from_raw") || atom_is(head, "bytes.append_raw") ||
+                 atom_is(head, "bytes.copy_to_raw") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
       } else if (atom_is(head, "sync.atomic_new_u64") ||

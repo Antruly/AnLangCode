@@ -341,4 +341,4 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 ## 15. 目标 CPU 配置（`--cpu`）
 
-`anlangc build`/`native-run`/`emit-llvm` 支持 `--cpu baseline|x86-64-v2|x86-64-v3|native`（默认 `baseline`）：`baseline` 不传 `-march`，其余透传 `-march=<profile>` 给 clang。该配置写入 LLVM 后端的选择（`u8x32` 的 `<32 x i8>` 比较/掩码以及 `simd.shuffle_u8` 的 `pshufb`/`vpshufb` intrinsic 与基线标量降级），并进入 `build_fingerprint`/`.anlcache` 缓存键，因此切换 `--cpu` 不能复用旧产物。`anlangc run`（参考解释器）与 `check` 接受同一选项但不改变语义；`anlangc --help` 与 `docs/LLVM_BACKEND.md` 记录支持值。
+`anlangc build`/`native-run`/`emit-llvm` 支持 `--cpu baseline|x86-64-v2|x86-64-v3|native`（默认 `baseline`）：`baseline` 不传 `-march`，其余透传 `-march=<profile>` 给 clang。该配置写入 LLVM 后端的选择（`u8x32` 的 `<32 x i8>` 比较/掩码以及 `simd.shuffle_u8` 的 `pshufb`/`vpshufb` intrinsic 与基线标量降级），并进入 `build_fingerprint`/`.anlcache` 缓存键，因此切换 `--cpu` 不能复用旧产物。`anlangc run`（参考解释器）与 `check` 接受同一选项但不改变语义；`anlangc --help` 与 `docs/LLVM_BACKEND.md` 记录支持值。`anlangc build --shared` 使用同一套 `--cpu`/`--debug` 规则向 clang 追加 `-shared -fPIC`，不需要 `main`，默认输出当前目录的 `lib<stem>.so`；shared/executable 模式也进入缓存指纹，避免复用错误产物（见 [C_FFI.md](C_FFI.md) 第 7 节）。
