@@ -399,7 +399,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.mem`
 
-纯 AnLang 内存管理模块，当前实现 arena（bump）分配子面；完整设计与后续计划见 `docs/STDLIB_MEM.md`。generational 句柄表子面（`hslot_new`、`hslot_alloc`、`hslot_resolve`、`hslot_free`、`hslot_live_count`、`hslot_destroy`）为计划项，尚未实现。
+纯 AnLang 内存管理模块，提供 arena（bump）分配子面与 generational 句柄表子面；完整设计与后续迁移计划（10(d)）见 `docs/STDLIB_MEM.md`。
 
 arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 + cap`：32 字节头部依次存放魔数 `ANL_MEM_MAGIC`（`0x414E4C4D454D3031`，偏移 0）、版本 `1`（偏移 8）、payload 容量 `cap`（偏移 16，2 的幂，范围 `[256, 16777216]`）与已用字节数 `used`（偏移 24，`<= cap`）；数据区从偏移 32 开始。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false`，成功分配返回缓冲内绝对字节偏移（`>= 32`），新分配与复用区域均不保证清零。
 
@@ -411,6 +411,16 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `arena_restore(a i64, mark u64) -> bool`：要求 `32 <= mark <= 32 + used`，令 `used = mark - 32`（LIFO 由调用者保证，不清零旧字节）；无效句柄或越界标记返回 false 且 `used` 不变；
 - `arena_free(a i64) -> bool`：校验头部后释放底层缓冲并使旧句柄失效；无效、伪造或已释放句柄返回 false 且不调用 `bytes.free`；
 - 头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、容量范围与 2 的幂、`used <= cap`、`bytes.len(a) == 32 + cap`）。
+
+句柄表状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `64 + cap*32 + payload_cap`：64 字节头部依次存放魔数 `ANL_HSLOT_MAGIC`（`0x414E4C484C534C54`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live_count`（偏移 24）、`free_head`（偏移 32）、`next_unused`（偏移 40）、`payload_cap`（偏移 48，0 或不超过 16777216 的 2 的幂）与 `payload_used`（偏移 56）；随后是 `cap * 32` 字节的固定槽数组，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后跳过 0 回绕到 1）、`payload_off`（u64，偏移 8）、`payload_size`（u64，偏移 16）与 `next_free`（u64，偏移 24）；最后是 payload 区（基址 `64 + cap*32`，容量从 0 按需倍增到 16 MiB）。句柄编码为 `(generation << 32) | (slot + 1)`，`0` 永不有效；释放只写 tombstone、推进世代并把槽压入嵌入式自由链表，payload 保留到销毁。所有函数声明 `(effects alloc)`。
+
+- `hslot_new(cap u64) -> i64`：创建定长槽数句柄表；`cap == 0` 取默认 8，否则向上取 2 的幂并夹取下限 8；`cap > 1048576` 或分配失败返回 0；
+- `hslot_alloc(t i64, payload_size u64) -> u64`：优先从自由链表复用 tombstone 槽，否则取 `next_unused` 新槽；在 payload 区按 8 字节对齐分配 `payload_size` 字节并按需倍增容量（上限 16 MiB）；返回非 0 句柄；无效表、`payload_size == 0`、表满、超上限/溢出或扩容失败返回 0 且不修改槽位、自由链表、计数或 `payload_used`；
+- `hslot_resolve(t i64, h u64) -> u64`：校验表头、槽位范围、槽为 live 且世代匹配以及 payload 偏移一致后返回 payload 绝对偏移（可配合 `bytes.load_u64_le`/`store_u64_le` 访问）；无效表、`h == 0`、越界、陈旧世代、已释放槽或内部偏移不一致返回 0，无副作用；
+- `hslot_free(t i64, h u64) -> bool`：校验 live 槽与世代匹配后标为 tombstone、递增世代（跳过 0）、压入自由链表并令 `live_count` 减 1，不回收 payload；无效表、`h == 0`、越界、陈旧/重复释放或非 live 槽返回 false；
+- `hslot_live_count(t i64) -> u64`：当前 live 槽数量，无副作用，无效句柄返回 0；
+- `hslot_destroy(t i64) -> bool`：校验头部后一次性释放槽数组与 payload 区并使旧句柄失效；无效、伪造或已销毁句柄返回 false 且不调用 `bytes.free`；
+- 内部辅助 `next_generation(g u32) -> u32` 实现世代递增与 `0xFFFFFFFF -> 1` 回绕（`0` 永不作为世代）；句柄表头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、`cap` 范围与 2 的幂、各计数约束、`payload_cap` 约束与 `bytes.len(t) == 64 + cap*32 + payload_cap`）。
 
 ## `std.hash`
 

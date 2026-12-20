@@ -139,6 +139,7 @@ jobs:
           strmap-test
           vec64-test
           mem-arena-test
+          mem-handles-test
           rawptr-layout-test
           rawptr-ops-test
           sync-atomic-test
