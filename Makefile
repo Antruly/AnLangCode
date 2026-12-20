@@ -405,6 +405,9 @@ hash-crc32c-test: all
 hash-crc16-test: all
 	python3 tests/hash_crc16_smoke.py
 
+hash-crc64-test: all
+	python3 tests/hash_crc64_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 

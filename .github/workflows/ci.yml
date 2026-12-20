@@ -198,6 +198,7 @@ jobs:
           make simd-test
           make hash-crc32c-test
           make hash-crc16-test
+          make hash-crc64-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
