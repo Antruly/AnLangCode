@@ -256,6 +256,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
 - `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
 - `murmur3_32(s string, seed u32) -> u32`：MurmurHash3 x86_32 非加密哈希（4 字节小端块，seed 为 32 位初值，空串 seed 0 返回 0）；
+- `xxhash32(s string, seed u32) -> u32`：xxHash32 非加密哈希（16 字节步进四 lane 累加，4 字节小端块，剩余字节逐字节混入，seed 为 32 位初值，空串 seed 0 返回 0x02cc5d05）；
 
 ## `std.path`
 
