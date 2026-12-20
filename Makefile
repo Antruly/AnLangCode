@@ -450,6 +450,9 @@ math-prime-test: all
 math-next-prime-test: all
 	python3 tests/math_next_prime_smoke.py
 
+math-prev-prime-test: all
+	python3 tests/math_prev_prime_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
