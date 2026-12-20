@@ -176,6 +176,7 @@ jobs:
           make net-ptr-test
           make z85-test
           make base36-test
+          make crockford32-test
           make cidr-overlap-test
           make async-test
           make async-timer-test
