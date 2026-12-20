@@ -279,6 +279,9 @@ base32hex-test: all
 base45-test: all
 	python3 tests/base45_smoke.py
 
+ascii85-test: all
+	python3 tests/ascii85_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 

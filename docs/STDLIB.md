@@ -318,6 +318,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `b85_decode_or(s, fallback) -> string`：严格 RFC 1924 Base85 解码（长度 `% 5 == 1`、字母表外字符或 32 位溢出返回 fallback；尾部残组右补 `'u'` 并只输出前 `m-1` 字节，与 Python `base64.b85decode` 一致）。
 - `base45_encode(s) -> string`：RFC 9285 §4 Base45 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:`，无前缀与换行，每 2 字节输出 3 字符、末字节输出 2 字符）；
 - `base45_decode_or(s, fallback) -> string`：严格 RFC 9285 Base45 解码（长度 `% 3 == 1`、字母表外字符（含小写、`=`、空白）、3 字符组数值 > 65535 或 2 字符组数值 > 255 返回 fallback；输入为空返回空串）。
+- `ascii85_encode(s) -> string`：Adobe ASCII85 编码（字母表 `'!'`(33) 至 `'u'`(117)，无 `<~`/`~>` 定界符与换行，每 4 字节组全零输出 `z`，末尾残组右补零后只输出前 n+1 字符，空串输出空串；语义与 Python `base64.a85encode` 默认参数一致）；
+- `ascii85_decode_or(s, fallback) -> string`：严格 ASCII85 解码（仅接受 `'!'`..`'u'` 与组边界的 `'z'`，空白、`~`、`<`、`>` 及其他字符返回 fallback；残组长度 1、组内 `z` 或完整 5 字符组数值超 32 位返回 fallback；残组右补 `'u'` 并只输出前 m-1 字节；输入为空返回空串）。
 
 ## `std.process`
 
