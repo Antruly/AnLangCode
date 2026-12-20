@@ -617,3 +617,6 @@ string-parse-radix-test: all
 
 vec-ops-test: all
 	python3 tests/vec_ops_smoke.py
+
+string-distance-test: all
+	python3 tests/string_distance_smoke.py
