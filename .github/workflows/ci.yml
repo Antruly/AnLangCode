@@ -100,6 +100,8 @@ jobs:
         run: make generics-interface-test
       - name: Generics instance cache test
         run: make generics-instcache-test
+      - name: Generics DWARF debug mapping test
+        run: make generics-dwarf-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

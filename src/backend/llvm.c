@@ -461,7 +461,8 @@ static void dbg_set_node(bfn *f, const anl_sexpr *node) {
   f->cur_loc_md = dbg_loc_id(f, line, col);
 }
 static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
-                           size_t line, size_t types_md, size_t file_md) {
+                           const char *linkage_name, size_t line,
+                           size_t types_md, size_t file_md) {
   char tmp[128];
   int n = snprintf(tmp, sizeof(tmp), "!%zu = distinct !DISubprogram(name: ",
                    sub_md);
@@ -469,6 +470,13 @@ static bool dbg_subprogram(bctx *b, size_t sub_md, const char *name,
   if (!anl_buf_append(&b->dbg_md, tmp, (size_t)n) ||
       !md_quote_buf(&b->dbg_md, name))
     { b->oom = true; return false; }
+  if (linkage_name != NULL) {
+    if (!anl_buf_append(&b->dbg_md, ", linkageName: ", 15) ||
+        !md_quote_buf(&b->dbg_md, linkage_name)) {
+      b->oom = true;
+      return false;
+    }
+  }
   n = snprintf(tmp, sizeof(tmp),
                ", scope: !%zu, file: !%zu, line: %zu, type: !%zu, "
                "scopeLine: %zu, spFlags: DISPFlagDefinition, unit: !%zu)",
@@ -6804,6 +6812,22 @@ static bool add_local_entry(bfn *f, const anl_sexpr *pair, size_t *out_index) {
   return true;
 }
 
+static const anl_checked_instance *dbg_find_instance(bctx *b,
+                                                     const anl_sexpr *name) {
+  if (b->dbg == NULL || b->dbg->instances == NULL || !is_atom(name)) {
+    return NULL;
+  }
+  for (size_t i = 0; i < b->dbg->instance_count; ++i) {
+    const anl_checked_instance *inst = &b->dbg->instances[i];
+    if (inst->is_type) continue;
+    if (inst->symbol_len == name->as.atom.len &&
+        memcmp(inst->symbol, name->as.atom.data, inst->symbol_len) == 0) {
+      return inst;
+    }
+  }
+  return NULL;
+}
+
 static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (fn->as.list.len < 2 || !is_atom(fn->as.list.items[1]))
     return bfail(b, fn, "invalid function declaration");
@@ -6868,11 +6892,18 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     size_t arglist_md = b->next_md++;
     char *fnname = afmt(b, "%.*s", (int)fn->as.list.items[1]->as.atom.len,
                         fn->as.list.items[1]->as.atom.data);
+    const anl_checked_instance *dinst =
+        dbg_find_instance(b, fn->as.list.items[1]);
+    const char *sub_name =
+        (dinst != NULL && dinst->display != NULL) ? dinst->display : fnname;
+    const char *linkage_name =
+        (dinst != NULL && dinst->display != NULL) ? fnname : NULL;
     if (!fnname ||
         !dbg_md_line(b, "!%zu = !DISubroutineType(types: !%zu)",
                      types_md, arglist_md) ||
         !dbg_md_line(b, "!%zu = !{null}", arglist_md) ||
-        !dbg_subprogram(b, f.sub_md, fnname, f.fn_line, types_md, f.sub_file_md)) {
+        !dbg_subprogram(b, f.sub_md, sub_name, linkage_name, f.fn_line,
+                        types_md, f.sub_file_md)) {
       anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
     for (size_t i = 0; i < f.local_count; ++i) {

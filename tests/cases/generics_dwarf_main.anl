@@ -1,0 +1,19 @@
+(anl 1
+  (module example.generics_dwarf_main)
+  (import "generics_dwarf_lib.anl"
+    (only Pair id pair_swap))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let a (call (inst id u64) (const u64 42)))
+    (println a)
+    (let b (call (inst id u32) (const u32 9)))
+    (println b)
+    (let p (make (Pair u64 u32)
+              (field left (const u64 5))
+              (field right (const u32 7))))
+    (let q (call (inst pair_swap u64 u32) p))
+    (println (get q left))
+    (println (get q right))
+    (return (const u32 0))))

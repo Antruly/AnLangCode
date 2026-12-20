@@ -9495,6 +9495,61 @@ static bool gen_make_symbol(anl_gen_ctx *g, bool is_type,
   return true;
 }
 
+static bool gen_make_canonical_display(anl_gen_ctx *g,
+                                       const anl_sexpr *tpl_name,
+                                       const anl_gen_text *texts, size_t count,
+                                       char **out, size_t *out_len) {
+  anl_buf buf;
+  anl_buf_init(&buf);
+  bool ok = true;
+  const char *name = tpl_name->as.atom.data;
+  size_t name_len = tpl_name->as.atom.len;
+  bool has_module_sep = false;
+  for (size_t i = 0; i + 1u < name_len; ++i) {
+    if (name[i] == '_' && name[i + 1u] == '_') {
+      has_module_sep = true;
+      break;
+    }
+  }
+  if (has_module_sep) {
+    /* Imported declarations are inlined by the import expander with their
+     * module-qualified name mangled by replacing '.' with "__". */
+    for (size_t i = 0; ok && i < name_len; ++i) {
+      if (name[i] == '_' && i + 1u < name_len && name[i + 1u] == '_') {
+        ok = anl_buf_append_byte(&buf, '.');
+        i += 1u;
+      } else {
+        ok = anl_buf_append_byte(&buf, (unsigned char)name[i]);
+      }
+    }
+  } else {
+    if (g->module_id_len > 0u) {
+      ok = anl_buf_append(&buf, g->module_id, g->module_id_len) &&
+           anl_buf_append_byte(&buf, '.');
+    }
+    if (ok) ok = anl_buf_append(&buf, name, name_len);
+  }
+  if (ok) ok = anl_buf_append_byte(&buf, '<');
+  for (size_t i = 0; ok && i < count; ++i) {
+    if (i > 0u && !anl_buf_append_byte(&buf, ',')) {
+      ok = false;
+      break;
+    }
+    if (!anl_buf_append(&buf, texts[i].data, texts[i].len)) ok = false;
+  }
+  if (ok && !anl_buf_append_byte(&buf, '>')) ok = false;
+  if (!ok) {
+    g->oom = true;
+    g->failed = true;
+    anl_buf_free(&buf);
+    return false;
+  }
+  char *data = gen_buf_finish(g, &buf, out_len);
+  if (data == NULL) return false;
+  *out = data;
+  return true;
+}
+
 static bool gen_make_display(anl_gen_ctx *g, bool include_module,
                              const anl_sexpr *tpl_name,
                              const anl_gen_text *texts, size_t count,
@@ -10903,6 +10958,13 @@ static bool gen_collect_instance_meta(anl_gen_ctx *g,
                            : "";
       }
     }
+    char *canonical_display = NULL;
+    size_t canonical_display_len = 0u;
+    if (!gen_make_canonical_display(g, inst->tpl_name, texts,
+                                    inst->arg_count, &canonical_display,
+                                    &canonical_display_len)) {
+      return false;
+    }
     anl_checked_instance *slot = &meta[at++];
     slot->symbol = inst->name->as.atom.data;
     slot->symbol_len = inst->name->as.atom.len;
@@ -10915,6 +10977,8 @@ static bool gen_collect_instance_meta(anl_gen_ctx *g,
     slot->region_shape = inst->region_shape != NULL ? inst->region_shape : "";
     slot->region_shape_len =
         inst->region_shape != NULL ? inst->region_shape_len : 0u;
+    slot->display = canonical_display;
+    slot->display_len = canonical_display_len;
   }
   if (count > 1u) {
     qsort(meta, count, sizeof(anl_checked_instance), gen_meta_symbol_cmp);

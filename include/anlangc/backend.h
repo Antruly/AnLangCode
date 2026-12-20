@@ -8,6 +8,7 @@
 #include "anlangc/ffi.h"
 #include "anlangc/frontend.h"
 #include "anlangc/anl_imports.h"
+#include "anlangc/check.h"
 #include "anlangc/status.h"
 
 typedef struct anl_llvm_debug {
@@ -21,6 +22,8 @@ typedef struct anl_llvm_debug {
   size_t map_count;
   const anl_expand_origin *origins;
   size_t origin_count;
+  const anl_checked_instance *instances;
+  size_t instance_count;
 } anl_llvm_debug;
 
 /* Emit textual LLVM IR for a parsed, validated Core module. */

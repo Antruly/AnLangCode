@@ -3281,6 +3281,10 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
   char dbg_name[4096];
   anl_llvm_debug dbg;
   memset(&dbg, 0, sizeof(dbg));
+  size_t dbg_inst_count = 0u;
+  const anl_checked_instance *dbg_insts =
+      program != NULL ? anl_checked_program_instances(program, &dbg_inst_count)
+                      : NULL;
   if (status == ANL_OK && debug) {
     split_debug_path(path, dbg_dir, sizeof(dbg_dir), dbg_name, sizeof(dbg_name));
     dbg.filename = dbg_name;
@@ -3293,6 +3297,8 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
     dbg.map_count = g_map.count;
     dbg.origins = g_exp_origins;
     dbg.origin_count = g_exp_origin_count;
+    dbg.instances = dbg_insts;
+    dbg.instance_count = dbg_inst_count;
     status = anl_llvm_emit_debug_cpu(&arena, effective, &dbg, cpu, &ll, &diagnostics);
   } else if (status == ANL_OK) {
     status = anl_llvm_emit_cpu(&arena, effective, cpu, &ll, &diagnostics);

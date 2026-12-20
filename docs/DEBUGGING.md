@@ -2,7 +2,7 @@
 
 `anlangc build --debug`（等价 `-O0` 或 `-g`）会生成带 DWARF 行号表和变量信息的原生二进制：
 
-- 编译器后端为每个有函数体的函数生成 `DISubprogram`，为指令生成指向 `.anl` 源码行/列的 `DILocation`；
+- 编译器后端为每个有函数体的函数生成 `DISubprogram`，为指令生成指向 `.anl` 源码行/列的 `DILocation`；泛型实例（`anl_mono_*`）的 `DW_AT_name` 使用可读规范化展示名（如 `example.generics_interface_lib.id<u64>`），实际实例符号保留在 `DW_AT_linkage_name`（LLVM `linkageName:`），实例语句行号回溯到模板源文件与行；
 - 为每个函数参数和用户局部变量生成 `DILocalVariable` 与 `DIBasicType`/`DIDerivedType` 类型元数据：
   - 位于栈槽（alloca）的变量使用 `llvm.dbg.declare` 声明；
   - 标量 SSA 提升变量在入口、赋值以及 phi 处使用 `llvm.dbg.value` 更新当前值；
@@ -45,7 +45,7 @@ gdb -q -batch -ex "break debug_demo.anl:8" -ex run \
 - 支持 `info args`、`info locals`、`print <变量>`、`ptype <变量>`，单步后 SSA 变量值会更新。
 - 类型支持：`i8`/`i16`/`i32`/`i64`/`u8`/`u16`/`u32`/`u64` 映射为有符号/无符号基础类型，`bool` 为布尔类型，`f32`/`f64` 为浮点类型；指针/`ref`/`own`/`shared`/`slice`/`string` 以 64 位指针类型展示。
 - 结构体、数组、枚举等聚合类型目前仅以等宽的整数基础类型回退展示，**不支持**展开字段或索引元素；`slice`/`string` 仅显示其指针字，不显示长度或内容。表达式求值、DAP/VS Code 调试器适配不在当前范围内。
-- 行号映射来自 AnLang→Core 的行映射表与展开阶段的 token 级来源映射：含 `import` 的工程会按每个 token 映射回它所属的原始 `.anl` 文件与原始行/列（每个函数的 `DISubprogram` 与局部变量指向对应源文件的 `DIFile`），因此 `main.anl` 与导入的 `util.anl` 都能按原始行号下断点。
+- 行号映射来自 AnLang→Core 的行映射表与展开阶段的 token 级来源映射：含 `import` 的工程会按每个 token 映射回它所属的原始 `.anl` 文件与原始行/列（每个函数的 `DISubprogram` 与局部变量指向对应源文件的 `DIFile`），因此 `main.anl` 与导入的 `util.anl` 都能按原始行号下断点；泛型实例同样按模板源文件与模板语句行号映射（同文件与跨模块导入模板、带 `.anh` 接口校验的构建均适用），实例符号仍可通过 `info functions anl_mono_` 或链接名断点解析。
 - 后端内建的运行时辅助函数（如字符串拼接、IO 辅助）不附带源码行号。
 
 ## VS Code 调试入口

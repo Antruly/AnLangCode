@@ -35,6 +35,9 @@ typedef struct anl_checked_instance {
   size_t arg_count;
   const char *region_shape;
   size_t region_shape_len;
+  /* Readable canonical display name (module.Name<TypeArgs...>, section 5.2). */
+  const char *display;
+  size_t display_len;
 } anl_checked_instance;
 
 /* Same check, but retains checked function contexts for later validation. */

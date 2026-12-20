@@ -232,6 +232,9 @@ generics-interface-test: all
 generics-instcache-test: all
 	python3 tests/generics_instcache.py
 
+generics-dwarf-test: all
+	python3 tests/generics_dwarf.py
+
 consistency-test: all
 	python3 tests/consistency.py
 
