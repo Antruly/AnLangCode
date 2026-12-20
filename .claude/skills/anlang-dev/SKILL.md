@@ -26,6 +26,8 @@ make bytes-prims3-test # in-place bytes SIMD xor_pattern, copy_from_str, load/st
 make bytes-prims4-test # 128B-unrolled bytes xor_pattern/unchecked, set_len/capacity, load/store_u32_le, objdump evidence
 make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copies, dual-backend parity, objdump evidence
 make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes data_addr + ptr access, objdump evidence
+make c-abi-test       # anlangc build --shared C ABI shared library + bytes <-> C bridge
+make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
 ```
 
 ## Language/compiler workflow

@@ -89,6 +89,8 @@ anlangc build file.anl -o program
 anlangc build file.anl -o program --debug   # -O0 -g 带 DWARF，输出到 build/debug
 anlangc build file.anl -o program --cpu native  # 目标 CPU 配置（baseline|x86-64-v2|x86-64-v3|native）
 anlangc build file.anl -o program --force   # 忽略增量缓存强制重建
+anlangc build --shared lib.anl -o libfoo.so # 生成 C ABI 动态库（无需 main）
+anlangc build --shared lib.anl              # 默认输出当前目录的 lib<stem>.so
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
 anlangc anh --check file.anh                # 校验接口文件
@@ -96,8 +98,11 @@ anlangc anh --check file.anh                # 校验接口文件
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的
 输入未变化，则跳过 clang 并打印 `anlangc: up to date (<output>)`；加 `--force`
-强制重建。`--cpu` 目标配置也计入缓存键。Debug 与 Release 构建应使用不同的输出
-路径以各自维护缓存。
+强制重建。`--cpu` 目标配置与 `--shared` 模式也计入缓存键。Debug 与 Release
+构建应使用不同的输出路径以各自维护缓存。`--shared` 从 `(export c)` 函数生成
+Linux ELF C ABI 动态库并链入 runtime 静态库，未给 `-o` 时在当前目录写出
+`lib<stem>.so`；导出限制与缓冲区所有权规则见
+[docs/C_FFI.md](docs/C_FFI.md) 第 7 节。
 
 ## AnLangCode 如何工作
 
@@ -238,7 +243,7 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 45 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 46 stdlib modules
 make provider-test       -> provider conformance ok
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
 ```
@@ -253,7 +258,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`async-test`、`async-timer-test`、`coro-test`、
 `coro-yield-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
-`backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`。
+`backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`、`c-abi-test`、`bytes-raw-test`。
 
 ## VS Code 扩展
 

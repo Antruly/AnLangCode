@@ -3808,6 +3808,70 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (bytes.new %%%zu))", t, nv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.new_from_raw")) {
+    if (len != 3) return fail(g->ctx, expr, "bytes.new_from_raw takes pointer and u64 length");
+    const anl_sexpr *pt = NULL, *nt = NULL; size_t pv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &nt, &nv))
+      return false;
+    const anl_sexpr *target = NULL;
+    if (!type_is_rawptr_expr(pt, NULL, &target) ||
+        !atom_is(target, "u8"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "bytes.new_from_raw requires (rawptr u8)");
+    if (!atom_is(nt, "u64"))
+      return fail(g->ctx, expr, "bytes.new_from_raw requires u64");
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                           ? "(let %%%zu (unsafe (bytes.new_from_raw %%%zu %%%zu)))"
+                           : "(let %%%zu (bytes.new_from_raw %%%zu %%%zu))",
+                         t, pv, nv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append_raw")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.append_raw takes handle, pointer and u64 length");
+    const anl_sexpr *ht = NULL, *pt = NULL, *nt = NULL; size_t hv = 0, pv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &pt, &pv) ||
+        !lower_expr(g, items[3], &nt, &nv))
+      return false;
+    const anl_sexpr *target = NULL;
+    if (!atom_is(ht, "i64") || !type_is_rawptr_expr(pt, NULL, &target) ||
+        !atom_is(target, "u8") || !atom_is(nt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "bytes.append_raw requires i64, (rawptr u8), u64");
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                           ? "(let %%%zu (unsafe (bytes.append_raw %%%zu %%%zu %%%zu)))"
+                           : "(let %%%zu (bytes.append_raw %%%zu %%%zu %%%zu))",
+                         t, hv, pv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.copy_to_raw")) {
+    if (len != 5) return fail(g->ctx, expr, "bytes.copy_to_raw takes handle, offset, pointer and u64 length");
+    const anl_sexpr *ht = NULL, *ot = NULL, *pt = NULL, *nt = NULL;
+    size_t hv = 0, ov = 0, pv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &pt, &pv) || !lower_expr(g, items[4], &nt, &nv))
+      return false;
+    bool pmut = false;
+    const anl_sexpr *target = NULL;
+    if (!atom_is(ht, "i64") || !atom_is(ot, "u64") ||
+        !type_is_rawptr_expr(pt, &pmut, &target) || !pmut ||
+        !atom_is(target, "u8") || !atom_is(nt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "bytes.copy_to_raw requires i64, u64, (rawptr-mut u8), u64");
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g,
+                         wrap_unsafe
+                           ? "(let %%%zu (unsafe (bytes.copy_to_raw %%%zu %%%zu %%%zu %%%zu)))"
+                           : "(let %%%zu (bytes.copy_to_raw %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, ov, pv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bytes.append_u8")) {
     if (len != 3) return fail(g->ctx, expr, "bytes.append_u8 takes handle and u32");
     const anl_sexpr *ht = NULL, *vt = NULL; size_t hv = 0, vv = 0;

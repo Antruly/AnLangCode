@@ -747,6 +747,12 @@ unchecked-prims5-test: all
 prims6-test: all
 	python3 tests/prims6_smoke.py
 
+c-abi-test: all
+	python3 tests/c_abi_smoke.py
+
+bytes-raw-test: all
+	python3 tests/bytes_raw_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 

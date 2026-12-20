@@ -127,6 +127,9 @@
 | `(str.parse_digits8_unchecked s off count)` | 解析 `s[off..off+count)` 的 `count` 个数字为 `u64`（前提 `off + count <= str.len(s)`、`1 <= count <= 8`、全部为数字）；原生后端 64 位 load + SWAR 打包，剩余不足 8 字节时以内联标量循环兜底；需要 `alloc` 效果 |
 | `(vec.data_addr_u32 h)` | 返回 `vec<u32>` 数据区首字节原始地址（元素 4 字节对齐），结果 `u64`；无效句柄返回 0；任何改变容量的操作（push/append/reserve/shrink/free 等）后地址失效；需要 `alloc` 效果 |
 | `(bytes.data_addr h)` | 返回 bytes 数据区首字节原始地址，结果 `u64`；无效句柄返回 0；任何可能重分配/迁移缓冲的操作后地址失效；需要 `alloc` 效果 |
+| `(bytes.new_from_raw p len)` | 把 `(rawptr u8)`/`(rawptr-mut u8)` 指针 `p` 的前 `len u64` 字节复制进新的独立拥有 bytes 句柄，结果 `i64`；`len == 0` 返回有效空句柄；`p` 为 null 且 `len > 0`、`len > (1<<48)`、地址无效或分配失败返回 `0`；需 `unsafe` 与 `alloc` 效果 |
+| `(bytes.append_raw h p len)` | 把 `p[0..len)` 追加到句柄 `h` 末尾（容量不足自动扩容），结果 `bool`；无效句柄、null 指针配非零长度或过大长度返回 `false` 且不修改；`len == 0` 且句柄有效返回 `true`；需 `unsafe` 与 `alloc` 效果 |
+| `(bytes.copy_to_raw h src_off dst len)` | 把 `h[src_off .. src_off+len)` 写入 `(rawptr-mut u8)` 缓冲区 `dst[0..len)`，结果 `bool`；要求 `src_off <= len(h)` 且 `len <= len(h) - src_off`，越界返回 `false` 不写入；`dst` 为 null 且 `len > 0` 返回 `false`；`len == 0` 且偏移合法返回 `true`；需 `unsafe` 与 `alloc` 效果 |
 | `(vec.get_u32_unchecked h idx)`、`(vec.set_u32_unchecked h idx v)` | 未检查读取/写入 `u32` 元素（`idx u64`），前提 `idx < vec.len(h)`；读返回 `u32`（无效句柄返回 0），写返回 `bool`（无效句柄返回 `false`），原生后端直接指针运算 + load/store |
 | `(vec.append_u32_unchecked h v)`、`(vec.append_u32_4_unchecked h a b c d)`、`(vec.append_u32_5_unchecked h a b c d e)` | 未检查追加 1/4/5 个 `u32`，结果 `bool`；前提容量足够（可先用 `(vec.reserve_u32 h (add (vec.len_u32 h) EXTRA))`），原生后端直接写元素并更新 len，批量版用 8 字节打包 store |
 | `(bytes.copy_within_unchecked h dst src n)`、`(bytes.copy_from_str_unchecked h dst s start n)` | 未检查区间拷贝（`llvm.memmove`）；前者前提 `dst + n <= bytes.len(h)`、`src + n <= bytes.len(h)`，后者从 `s[start:start+n)` 拷到 `h[dst:dst+n)` 且前提两端范围合法；结果 `bool`，无效句柄返回 `false` |
@@ -183,7 +186,7 @@
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
 - `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）。
-- `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr` 降级为同名 Core 指令。
+- `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr`、`bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 降级为同名 Core 指令；安全函数中的 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 仅在 `(unsafe ...)` 包装内降级，否则验证器报 `E_UNSAFE_CONTEXT`。
 - `(call.fn FVAL a...)` 降级为 `(let %t (call.indirect %f a...))`（非 `unit` 返回），返回 `unit` 时降级为 `(call.indirect %f a...)`。
 - 函数类型在 Core 文本中保持 `(fn (params ...) (ret ...) (effects ...))` 形态，LLVM 后端映射为 `ptr`。
 - 生成结果继续经过完整验证器，因此移动后使用、未消费拥有值、错误区域和 FFI 边界仍由 Core 层规则拒绝。

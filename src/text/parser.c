@@ -702,6 +702,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "bytes.get_u8", "bytes.set_u8", "bytes.copy_within", "bytes.slice_to_string",
       "bytes.as_string", "bytes.truncate", "bytes.reserve", "bytes.set_len", "bytes.capacity",
       "bytes.len", "bytes.to_string", "bytes.take_string", "bytes.free",
+      "bytes.new_from_raw", "bytes.append_raw", "bytes.copy_to_raw",
       "bytes.xor_pattern", "bytes.xor_pattern_unchecked", "bytes.copy_from_str",
       "bytes.load_u64_le", "bytes.store_u64_le", "bytes.load_u32_le", "bytes.store_u32_le",
       "bytes.copy_within_unchecked", "bytes.copy_from_str_unchecked",

@@ -1704,6 +1704,20 @@ static bool type_is_raw_ptr_type(const anl_sem_type *type) {
          (type->kind == ANL_SEM_PTR || type->kind == ANL_SEM_PTR_MUT);
 }
 
+static bool type_is_raw_u8_ptr(const anl_sem_type *type, bool require_mut) {
+  if (type == NULL) {
+    return false;
+  }
+  if (type->kind != ANL_SEM_PTR && type->kind != ANL_SEM_PTR_MUT) {
+    return false;
+  }
+  if (require_mut && type->kind != ANL_SEM_PTR_MUT) {
+    return false;
+  }
+  return type->inner != NULL && type->inner->kind == ANL_SEM_INT &&
+         type->inner->bits == 8 && !type->inner->is_signed;
+}
+
 /* One-way weakening: (ptr-mut T) is assignable to (ptr T). */
 static bool type_is_assignable(const anl_sem_type *actual,
                                const anl_sem_type *expected) {
@@ -4407,6 +4421,44 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.new requires u64 capacity");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.new_from_raw")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.new_from_raw takes pointer and u64 length");
+    anl_sem_type *p = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &n) ||
+        !type_is_raw_u8_ptr(p, false) ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "bytes.new_from_raw requires (rawptr u8) and u64 length");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append_raw")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.append_raw takes handle, pointer and u64 length");
+    anl_sem_type *h = NULL, *p = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
+        !lookup_temp(fc, items[3], &n) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        !type_is_raw_u8_ptr(p, false) ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "bytes.append_raw requires i64, (rawptr u8), u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.copy_to_raw")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.copy_to_raw takes handle, offset, pointer and u64 length");
+    anl_sem_type *h = NULL, *o = NULL, *p = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &p) || !lookup_temp(fc, items[4], &n) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        !type_is_raw_u8_ptr(p, true) ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "bytes.copy_to_raw requires i64, u64, (rawptr-mut u8), u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
   if (atom_is(head, "bytes.append_u8")) {
