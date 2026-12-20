@@ -312,6 +312,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `validate(s) -> i64`：纯 AnLang 递归下降校验，合法返回 0，非法返回 1-based 错误字节偏移；
 - `minify_or(text, fallback) -> string`：校验通过后删除 JSON 字符串外的全部无意义空白并返回；无效输入返回 fallback；
 - `pretty_or(text, indent u32, fallback) -> string`：校验通过后按每层 `indent` 个空格（0..8）重新排版；空对象/空数组保持 `{}`/`[]`，字符串内部字节（含转义、UTF-8、花括号与空白）原样保留；`indent` 超过 8 或无效输入返回 fallback；
+- `pointer_escape(token) -> string`：按 RFC 6901 转义单个 JSON Pointer 引用令牌（`~` → `~0`、`/` → `~1`，其余字节原样保留）；
+- `pointer_unescape_or(token, fallback) -> string`：按 RFC 6901 反转义单个引用令牌（单遍从左到右 `~1` → `/`、`~0` → `~`，`~01` 得 `~1`）；含 NUL、末尾孤立 `~` 或 `~` 后非 `0`/`1` 返回 `fallback`；
+- `pointer_join_or(pointer, token, fallback) -> string`：把转义后的 `token` 追加到 `pointer` 末尾（空 pointer 得 `/` + token，否则 `pointer` + `/` + token）；pointer 非空且不以 `/` 开头、pointer 含非法 `~` 转义、任一参数含 NUL 返回 `fallback`；
 - `valid(s) -> bool`：快速校验路径，使用 vendored yyjson 运行时；
 - `parse_result(s) -> doc_result`：yyjson 解析为不透明句柄；成功 `ok(handle)`，失败 `err(offset)`；
 - `free_handle(h)`、`path_u64/i64/f64/bool/string(h, path, fallback)`：按 `/` 分隔路径读取字段或数组元素，失败返回 fallback；

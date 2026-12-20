@@ -339,6 +339,9 @@ bench-json: all
 json-query-test: all
 	python3 tests/json_query_smoke.py
 
+json-pointer-test: all
+	python3 tests/json_pointer_smoke.py
+
 regex-test: all
 	python3 tests/regex_smoke.py
 

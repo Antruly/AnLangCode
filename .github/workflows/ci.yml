@@ -154,6 +154,7 @@ jobs:
           make json-writer-test
           make json-unescape-test
           make json-query-test
+          make json-pointer-test
           make regex-test
           make zlib-test
           make crypto-test
