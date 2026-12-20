@@ -215,6 +215,7 @@ jobs:
           make utf16be-test
           make utf32le-test
           make utf32be-test
+          make utf8-truncate-test
           make math-f64-test
           make math-int-test
           make math-prime-test
