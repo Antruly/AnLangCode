@@ -68,6 +68,7 @@ make simd-prims2-test  # unchecked SIMD 载入、逐字节移位、nibble 分类
 make bytes-prims3-test # bytes 原地 xor_pattern / copy_from_str / load/store_u64_le 双后端与 objdump 证据测试
 make bytes-prims4-test # bytes 128B 展开 xor_pattern/unchecked、set_len/capacity、load/store_u32_le 双后端与 objdump 证据测试
 make unchecked-prims5-test # unchecked str/vec/bytes 热路径读写、copy/append、双后端与 objdump 无检查分支证据测试
+make prims6-test       # simd.sub_u8/add_u8、unchecked 数字解析、vec/bytes data_addr 与 ptr 读写、objdump 证据测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test
 make hash-test         # 哈希表 map/set 扩容/删除/一致性测试          # std.set 动态集合测试
