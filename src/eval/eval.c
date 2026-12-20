@@ -5020,6 +5020,30 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return val_vector(ev, out, (unsigned)(width * 8u));
   }
+  if (atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8")) {
+    const bool is_add = atom_is(head, "simd.add_u8");
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid simd byte add/sub");
+      return NULL;
+    }
+    anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    const size_t width = vector_byte_width(vv);
+    if (width == 0u || kv == NULL || kv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "simd byte add/sub requires u8x16/u8x32 and u32");
+      return NULL;
+    }
+    const uint8_t k = (uint8_t)(kv->as.integer & 0xFFu);
+    uint8_t out[32];
+    for (size_t i = 0; i < width; ++i) {
+      out[i] = is_add
+                   ? (uint8_t)(vv->as.vector_value[i] + k)
+                   : (uint8_t)(vv->as.vector_value[i] - k);
+    }
+    return val_vector(ev, out, (unsigned)(width * 8u));
+  }
   if (atom_is(head, "simd.not")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.not"); return NULL; }
     anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);

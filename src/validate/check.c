@@ -6131,6 +6131,24 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = true;
     return *result_type != NULL;
   }
+  if (atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8")) {
+    const bool is_add = atom_is(head, "simd.add_u8");
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      is_add ? "simd.add_u8 takes vector and u32"
+                             : "simd.sub_u8 takes vector and u32");
+    anl_sem_type *v = NULL, *k = NULL;
+    if (!lookup_temp(fc, items[1], &v) || v->kind != ANL_SEM_VECTOR ||
+        (v->bits != 128 && v->bits != 256) ||
+        !lookup_temp(fc, items[2], &k) || k->kind != ANL_SEM_INT ||
+        k->bits != 32 || k->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      is_add ? "simd.add_u8 requires u8x16/u8x32 and u32"
+                             : "simd.sub_u8 requires u8x16/u8x32 and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, v->bits, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
   if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
       atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
       atom_is(head, "simd.or") || atom_is(head, "simd.xor") ||

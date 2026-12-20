@@ -4566,6 +4566,31 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     *out_type = make_type_atom(atom_is(vt, "u8x32") ? "u8x32" : "u8x16");
     *out_temp = t; return true;
   }
+  if (atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8") ||
+      atom_is(head, "simd.sub_u8_16") || atom_is(head, "simd.sub_u8_32") ||
+      atom_is(head, "simd.add_u8_16") || atom_is(head, "simd.add_u8_32")) {
+    const bool is_add = atom_is(head, "simd.add_u8") || atom_is(head, "simd.add_u8_16") ||
+                        atom_is(head, "simd.add_u8_32");
+    const bool force16 = atom_is(head, "simd.sub_u8_16") || atom_is(head, "simd.add_u8_16");
+    const bool force32 = atom_is(head, "simd.sub_u8_32") || atom_is(head, "simd.add_u8_32");
+    const char *opname = is_add ? "simd.add_u8" : "simd.sub_u8";
+    if (len != 3)
+      return fail(g->ctx, expr, is_add ? "simd.add_u8 takes vector and u32"
+                                       : "simd.sub_u8 takes vector and u32");
+    const anl_sexpr *vt = NULL, *kt = NULL; size_t vv = 0, kv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) ||
+        !lower_expr(g, items[2], &kt, &kv)) return false;
+    const bool vwide = atom_is(vt, "u8x32");
+    const bool vok = (atom_is(vt, "u8x16") || vwide) &&
+                     !(force16 && vwide) && !(force32 && !vwide);
+    if (!vok || !atom_is(kt, "u32"))
+      return fail(g->ctx, expr, is_add ? "simd.add_u8 requires u8x16/u8x32 and u32"
+                                       : "simd.sub_u8 requires u8x16/u8x32 and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, opname, vv, kv)) return false;
+    *out_type = make_type_atom(vwide ? "u8x32" : "u8x16");
+    *out_temp = t; return true;
+  }
   if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
       atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
       atom_is(head, "simd.or") || atom_is(head, "simd.xor") ||

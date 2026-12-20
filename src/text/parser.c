@@ -705,6 +705,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "simd.eq", "simd.lt", "simd.gt",
       "simd.and", "simd.or", "simd.xor", "simd.not", "simd.movemask",
       "simd.shr_u8", "simd.shl_u8",
+      "simd.sub_u8", "simd.add_u8",
       "simd.extract", "simd.shuffle_u8"};
   const size_t count = sizeof(opcodes) / sizeof(opcodes[0]);
   for (size_t i = 0; i < count; ++i) {

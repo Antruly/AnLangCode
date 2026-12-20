@@ -2932,6 +2932,28 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *ot = wide ? "<32 x i8>" : "<16 x i8>"; *ov = r;
     *oct = btype_atom(wide ? "u8x32" : "u8x16"); return true;
   }
+  if (atom_eq(head, "simd.sub_u8") || atom_eq(head, "simd.add_u8")) {
+    const bool is_add = atom_eq(head, "simd.add_u8");
+    if (len != 3)
+      return bfail(b, op, "simd.sub_u8/add_u8 takes vector and u32 value");
+    char *tv = NULL, *vv = NULL, *tk = NULL, *vk = NULL;
+    const anl_sexpr *ctv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, &ctv) ||
+        !resolve_operand(f, it[2], &tk, &vk, NULL)) return false;
+    const bool wide = ctv != NULL && atom_eq(ctv, "u8x32");
+    if (ctv == NULL || !(atom_eq(ctv, "u8x16") || atom_eq(ctv, "u8x32")))
+      return bfail(b, op, "simd.sub_u8/add_u8 requires u8x16 or u8x32");
+    const char *llty = wide ? "<32 x i8>" : "<16 x i8>";
+    char *k8 = new_val(f), *k0 = new_val(f), *ks = new_val(f);
+    char *r = new_val(f);
+    em(f, "  %s = trunc i32 %s to i8", k8, vk);
+    em(f, "  %s = insertelement %s undef, i8 %s, i32 0", k0, llty, k8);
+    em(f, "  %s = shufflevector %s %s, %s undef, %s zeroinitializer",
+       ks, llty, k0, llty, wide ? "<32 x i32>" : "<16 x i32>");
+    em(f, "  %s = %s %s %s, %s", r, is_add ? "add" : "sub", llty, vv, ks);
+    *ot = wide ? "<32 x i8>" : "<16 x i8>"; *ov = r;
+    *oct = btype_atom(wide ? "u8x32" : "u8x16"); return true;
+  }
   if (atom_eq(head, "simd.eq") || atom_eq(head, "simd.lt") ||
       atom_eq(head, "simd.gt") || atom_eq(head, "simd.and") ||
       atom_eq(head, "simd.or") || atom_eq(head, "simd.xor") ||
