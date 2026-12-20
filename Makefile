@@ -515,3 +515,6 @@ z85-test: all
 
 base36-test: all
 	python3 tests/codec_base36_smoke.py
+
+string-ci-test: all
+	python3 tests/string_ignore_case_smoke.py

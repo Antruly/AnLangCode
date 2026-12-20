@@ -64,6 +64,10 @@
 - `equals_ignore_case(a string, b string) -> bool`（ASCII 大小写不敏感比较，仅折叠 A-Z/a-z，非 ASCII 字节精确比较）
 - `starts_with_ignore_case(s string, prefix string) -> bool`（ASCII 大小写不敏感前缀判断，空前缀为 true）
 - `ends_with_ignore_case(s string, suffix string) -> bool`（ASCII 大小写不敏感后缀判断，空后缀为 true）
+- `contains_ignore_case(s string, needle string) -> bool`（ASCII 大小写不敏感子串判断，空 needle 为 true）
+- `index_of_ignore_case(s string, needle string) -> u64`（ASCII 大小写不敏感查找首次出现，未找到返回 `18446744073709551615`，空 needle 返回 `0`）
+- `index_of_ignore_case_from(s string, needle string, start u64) -> u64`（从字节下标 `start` 起查找，空 needle 在 `start <= len(s)` 时返回 `start`，否则与未找到相同）
+- `replace_all_ignore_case(s string, from string, to string) -> string`（ASCII 大小写不敏感替换所有出现，`from` 为空时返回原串，`to` 原样插入）
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
 - `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
