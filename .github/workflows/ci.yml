@@ -229,6 +229,7 @@ jobs:
           make simd-test
           make simd32-test
           make bit-ext-test
+          make bit-gray-test
           make hash-crc32c-test
           make hash-crc16-test
           make hash-crc16-arc-test
