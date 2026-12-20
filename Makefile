@@ -359,5 +359,8 @@ hash-crc-test: all
 adler-test: all
 	python3 tests/hash_adler_smoke.py
 
+hash-crc32c-test: all
+	python3 tests/hash_crc32c_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py

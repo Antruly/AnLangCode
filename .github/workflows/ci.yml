@@ -182,6 +182,7 @@ jobs:
           make parse-f64-test
           make hash-crc-test
           make adler-test
+          make hash-crc32c-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 

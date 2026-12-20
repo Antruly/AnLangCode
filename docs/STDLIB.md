@@ -230,6 +230,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 - `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
 - `fnv1a_u64(s string) -> u64`：FNV-1a 64 位字符串哈希；
+- `crc32(s string) -> u32`：标准 CRC-32（IEEE 802.3）校验和（空串返回 0）；
+- `crc32c(s string) -> u32`：CRC-32C（Castagnoli，RFC 3720 / iSCSI）校验和（空串返回 0）；
 - `adler32(s string) -> u32`：标准 Adler-32 校验和（空串返回 1）。
 
 ## `std.path`
