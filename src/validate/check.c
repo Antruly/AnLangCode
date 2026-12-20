@@ -6077,6 +6077,33 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.io_uring_prep_accept")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_prep_accept takes handle, fd and flags");
+    anl_sem_type *h = NULL, *f = NULL, *g = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &f) ||
+        !lookup_temp(fc, items[3], &g) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        g->kind != ANL_SEM_INT || g->bits != 32 || g->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_prep_accept requires i64 handle, i64 fd, u32 flags");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_prep_connect")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_prep_connect takes handle, fd, ip and port");
+    anl_sem_type *h = NULL, *f = NULL, *i = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &f) ||
+        !lookup_temp(fc, items[3], &i) || !lookup_temp(fc, items[4], &p) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        i->kind != ANL_SEM_STRING ||
+        p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_prep_connect requires i64 handle, i64 fd, string ip, u32 port");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.io_uring_submit")) {
     if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_submit takes handle, min_complete and timeout_ms");
     anl_sem_type *h = NULL, *m = NULL, *t = NULL;

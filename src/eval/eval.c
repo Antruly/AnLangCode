@@ -8209,6 +8209,50 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     errno = saved;
     return rv;
   }
+  if (atom_is(head, "os.io_uring_prep_accept")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_accept"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *f = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *g = frame_temp(ev, frame, items[3], items[3]);
+    if (h == NULL || f == NULL || g == NULL ||
+        h->type->kind != ANL_SEM_INT || f->type->kind != ANL_SEM_INT ||
+        g->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_accept requires i64, i64, u32");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t fd = raw_signed(f->as.integer, 64);
+    uint32_t flags = (uint32_t)(g->as.integer & 0xffffffffu);
+    uint64_t ud = anl_os_io_uring_prep_accept(handle, fd, flags);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_prep_connect")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_connect"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *f = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *i = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *p = frame_temp(ev, frame, items[4], items[4]);
+    if (h == NULL || f == NULL || i == NULL || p == NULL ||
+        h->type->kind != ANL_SEM_INT || f->type->kind != ANL_SEM_INT ||
+        i->type->kind != ANL_SEM_STRING || p->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_connect requires i64, i64, string, u32");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t fd = raw_signed(f->as.integer, 64);
+    uint32_t port = (uint32_t)(p->as.integer & 0xffffffffu);
+    uint64_t ud = anl_os_io_uring_prep_connect(handle, fd,
+                                               i->as.string_value.data,
+                                               (long)i->as.string_value.len,
+                                               port);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
   if (atom_is(head, "os.io_uring_submit")) {
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_submit"); return NULL; }
     anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);

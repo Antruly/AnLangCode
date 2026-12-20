@@ -3420,6 +3420,17 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "os.io_uring_prep_accept") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.io_uring_prep_connect") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4315,6 +4326,8 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.io_uring_prep_write") ||
                  atom_is(head, "os.io_uring_prep_poll") ||
                  atom_is(head, "os.io_uring_prep_close") ||
+                 atom_is(head, "os.io_uring_prep_accept") ||
+                 atom_is(head, "os.io_uring_prep_connect") ||
                  atom_is(head, "os.io_uring_submit") ||
                  atom_is(head, "os.io_uring_peek") ||
                  atom_is(head, "os.io_uring_result") ||

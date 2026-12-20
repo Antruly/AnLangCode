@@ -641,6 +641,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "os.io_uring_init", "os.io_uring_prep_nop", "os.io_uring_prep_timeout",
       "os.io_uring_prep_read", "os.io_uring_prep_write",
       "os.io_uring_prep_poll", "os.io_uring_prep_close",
+      "os.io_uring_prep_accept", "os.io_uring_prep_connect",
       "os.io_uring_submit", "os.io_uring_peek", "os.io_uring_result",
       "os.io_uring_user_data", "os.io_uring_destroy",
       "os.mmap_shared", "os.munmap",

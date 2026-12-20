@@ -1628,6 +1628,8 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_io_uring_prep_write", "declare i64 @anl_os_io_uring_prep_write(i64, i64, i64, i32, i64)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_prep_poll", "declare i64 @anl_os_io_uring_prep_poll(i64, i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_prep_close", "declare i64 @anl_os_io_uring_prep_close(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_prep_accept", "declare i64 @anl_os_io_uring_prep_accept(i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_prep_connect", "declare i64 @anl_os_io_uring_prep_connect(i64, i64, ptr, i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_submit", "declare i64 @anl_os_io_uring_submit(i64, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_peek", "declare i64 @anl_os_io_uring_peek(i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_result", "declare i64 @anl_os_io_uring_result(i64, i64)") &&
@@ -5625,6 +5627,33 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_os_decls(b)) return false;
     char *r = new_val(f);
     em(f, "  %s = call i64 @anl_os_io_uring_prep_close(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_prep_accept")) {
+    if (len != 4) return bfail(b, op, "os.io_uring_prep_accept takes handle, fd and flags");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_prep_accept(i64 %s, i64 %s, i32 %s)",
+       r, v1, v2, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_prep_connect")) {
+    if (len != 5) return bfail(b, op, "os.io_uring_prep_connect takes handle, fd, ip and port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *ip=new_val(f),*ipl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ipl, v3);
+    em(f, "  %s = call i64 @anl_os_io_uring_prep_connect(i64 %s, i64 %s, ptr %s, i64 %s, i32 %s)",
+       r, v1, v2, ip, ipl, v4);
     *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "os.io_uring_submit")) {

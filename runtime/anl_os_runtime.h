@@ -64,6 +64,11 @@ uint64_t anl_os_io_uring_prep_write(int64_t handle, int64_t fd,
 uint64_t anl_os_io_uring_prep_poll(int64_t handle, int64_t fd,
                                    uint32_t events);
 uint64_t anl_os_io_uring_prep_close(int64_t handle, int64_t fd);
+uint64_t anl_os_io_uring_prep_accept(int64_t handle, int64_t fd,
+                                     uint32_t flags);
+uint64_t anl_os_io_uring_prep_connect(int64_t handle, int64_t fd,
+                                      const char *ip, long ip_len,
+                                      uint32_t port);
 long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
                             int64_t timeout_ms);
 long anl_os_io_uring_peek(int64_t handle, uint32_t max_events);

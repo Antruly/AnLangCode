@@ -784,7 +784,9 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `io_uring_prep_write(handle i64, fd i64, buf_addr u64, len u32, offset u64) -> u64`：向 SQ 写入 `IORING_OP_WRITE`（opcode 23）SQE，参数校验、`buf_addr` 原始地址边界、`len` 上限 16 MiB、`offset` 透传（`0xFFFFFFFFFFFFFFFF` 表示当前偏移）、非零 `user_data` 返回、`EAGAIN` 背压与陈旧句柄 `EBADF` 语义与 `io_uring_prep_read` 相同；完成 `res` 为写入字节数或负 errno；
 - `io_uring_prep_poll(handle i64, fd i64, events u32) -> u64`：向 SQ 写入 `IORING_OP_POLL_ADD`（opcode 6）SQE（`addr = len = off = 0`，`poll32_events` 写入 SQE 偏移 28），把统一事件掩码转换为 POSIX poll 掩码：`1`（读）→ `POLLIN (0x001)`、`2`（写）→ `POLLOUT (0x004)`、`4`（错误）→ `POLLERR | POLLHUP (0x018)`；`events` 必须为 `1..7`（仅含 `1|2|4` 位），为 `0` 或含未知位设 `EINVAL` 返回 `0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压）；完成 `res` 为内核原始 `revents` POSIX poll 位掩码（如可读为 `0x001`）；
 - `io_uring_prep_close(handle i64, fd i64) -> u64`：向 SQ 写入 `IORING_OP_CLOSE`（opcode 19）SQE（其余字段清零）；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压）；完成成功为 `res == 0`，失败为负 errno（如 `-EBADF`）；成功提交并完成后 fd 所有权转移给内核，调用者不得再次关闭该 `fd`；
-- 上述四个操作均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），错误时保留 `errno`；非 Linux 平台返回 `0` 并设 `errno = ENOSYS`。
+- `io_uring_prep_accept(handle i64, fd i64, flags u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_ACCEPT`（opcode 13）SQE（`addr = 0`、`off = 0`、`len = 0`、偏移 48 的 `addr2` = 0、`accept_flags` 写入偏移 28），`flags` 仅允许 `SOCK_CLOEXEC (0x80000)` 与/或 `SOCK_NONBLOCK (0x800)`，含其他位设 `EINVAL` 返回 `0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；运行时分配非零 `user_data` 并记入请求表，SQ 或请求表满时先尝试一次内部非阻塞提交，仍满返回 `0` 并设 `errno = EAGAIN`；完成 `res` 为新连接 fd（`>= 0`，调用者拥有并必须负责关闭）或负 Linux errno（例如非阻塞且无等待连接时的 `-EAGAIN`）；
+- `io_uring_prep_connect(handle i64, fd i64, ip string, port u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_CONNECT`（opcode 16）SQE，`ip` 必须为点分十进制 IPv4 地址（含内嵌 NUL 或非法地址设 `EINVAL`）、`port <= 65535`（超界设 `EINVAL`），运行时用 `inet_pton` 解析并构造 `struct sockaddr_in` 存放在该环请求表对应槽位中，SQE `addr` 指向该槽位、`off = sizeof(struct sockaddr_in)`（16）、`len = 0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压与请求表满）；完成 `res` 为 `0`（成功）或负 Linux errno（如 `-ECONNREFUSED`）；
+- 上述六个操作均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），错误时保留 `errno`；非 Linux 平台返回 `0` 并设 `errno = ENOSYS`。
 
 文件与字符串 I/O：
 

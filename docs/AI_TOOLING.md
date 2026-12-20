@@ -105,6 +105,7 @@ make os-meta-test      # std.os stat 元数据与路径操作原语双后端测�
 make io-uring-test     # std.os io_uring 原始系统调用、环映射与 IORING_OP_NOP 双后端测试
 make io-uring-ring-test # std.os io_uring 高层环生命周期（init/prep/submit/peek/destroy）双后端与 fd 泄漏测试
 make io-uring-ops-test # std.os io_uring 读写/轮询/关闭操作（prep_read/prep_write/prep_poll/prep_close）双后端测试
+make io-uring-sock-test # std.os io_uring accept/connect 操作（prep_accept/prep_connect）双后端测试
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make time-test         # std.time 时钟/休眠测试
