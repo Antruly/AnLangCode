@@ -78,6 +78,9 @@ make codec-test        # hex/base64 跨语言对拍测试
 make random-test       # SplitMix64 随机辅助测试
 make json-test         # JSON 转义/字面量序列化测试
 make json-query-test   # JSON DOM 解析/路径查询测试
+make std-http1-test    # std.http1 适配层逻辑测试双后端
+make std-http2-test    # std.http2 适配层逻辑测试双后端
+make std-protocols-test # std.http1/std.http2 smoke 与 include path 检查
 make regex-test        # POSIX 正则安全封装测试
 make zlib-test         # zlib 压缩/解压安全封装测试
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
