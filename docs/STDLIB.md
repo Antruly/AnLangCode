@@ -310,6 +310,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `with_extension_or(path, ext, fallback) -> string`：纯词法替换路径最后分量的扩展名（`ext` 为空则去掉扩展名；非空 `ext` 须为 1..16 个 ASCII 字母或数字，否则返回 `fallback`；空路径、含 NUL、路径以 `/` 结尾返回 `fallback`）；
 - `paths_equal(a, b) -> bool`：词法路径等价判断（两侧先经 `normalize_or` 规范化后逐字节比较；空输入或含 NUL 返回 false）；
 - `is_subpath(parent, child) -> bool`：词法路径包含判断（两侧先规范化；相等为 true，根目录包含任意绝对路径，绝对/相对混用为 false，其余要求 `child` 以 `parent + "/"` 为前缀；空输入或含 NUL 返回 false）；
+- `component_count(path) -> u64`：返回路径规范化后的分量个数（根 `/` 与 `.` 为 0，绝对路径不把根算作分量，`..` 计为分量；空输入或含 NUL 返回 0）；
+- `component_part(path, index) -> string`：返回规范化后从 0 开始的第 index 个分量；越界、空输入、含 NUL、`/`、`.` 返回空串；
 
 ## `std.utf8`
 
