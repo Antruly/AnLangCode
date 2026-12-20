@@ -248,6 +248,9 @@ codec-test: all
 base32-test: all
 	python3 tests/base32_smoke.py
 
+base58-test: all
+	python3 tests/base58_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 
