@@ -608,3 +608,6 @@ fmt-radix-test: all
 
 fmt-grouped-test: all
 	python3 tests/fmt_grouped_smoke.py
+
+fmt-base-test: all
+	python3 tests/fmt_base_smoke.py
