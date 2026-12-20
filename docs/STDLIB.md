@@ -326,6 +326,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `utf32le_decode_or(s, fallback string) -> string`：严格 UTF-32LE 解码为 UTF-8（输入字节数须为 4 的倍数，拒绝代理项与大于 U+10FFFF 的值，U+0000 正常解码，U+FEFF 作为普通字符保留），非法输入返回 fallback。
 - `utf32be_encode(s string) -> string`：将 UTF-8 字符串按码点编码为 UTF-32BE 字节串（每个码点固定 4 字节大端，补充平面码点直接输出单个 4 字节码点而非代理对，非法 UTF-8 按 U+FFFD 处理，不加 BOM）；
 - `utf32be_decode_or(s, fallback string) -> string`：严格 UTF-32BE 解码为 UTF-8（输入字节数须为 4 的倍数，拒绝代理项与大于 U+10FFFF 的值，U+0000 正常解码，U+FEFF 作为普通字符保留），非法输入返回 fallback。
+- `truncate_bytes(s string, max_bytes u64) -> string`：返回最长前缀且字节数 ≤ max_bytes，不切断合法 UTF-8 多字节序列；非法/截断字节按单字节单元原样保留；
+- `truncate_chars(s string, max_chars u64) -> string`：返回前 max_chars 个码点的前缀（码点不足返回原串）；
 
 ## `std.random`
 
