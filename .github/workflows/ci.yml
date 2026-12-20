@@ -264,6 +264,7 @@ jobs:
           hash-xxhash64-test
           strbuf-slice-test
           vec-helpers-test
+          fmt-grouped-test
           EOF
       - name: File/stdin/args/env smoke test
         run: make io-test
