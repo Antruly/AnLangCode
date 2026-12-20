@@ -440,3 +440,6 @@ loop-let-test: all
 
 simd-test: all
 	python3 tests/simd_smoke.py
+
+native-prims-test: all
+	python3 tests/native_prims_smoke.py

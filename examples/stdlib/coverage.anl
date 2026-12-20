@@ -12,7 +12,7 @@
   (import "../../lib/std/fs.anl" (only write_file append_file read_file exists))
   (import "../../lib/std/array.anl" (only max_u32_or min_u32_or last_u32 copy_u32 sum_u32 sort_u32 reverse_u32 swap_u32 first_u32 index_of_u32 last_index_of_u32 binary_search_u32 rotate_left_u32 rotate_right_u32))
   (import "../../lib/std/simd.anl" (only find_any find_byte count_byte scalar_find_any))
-  (import "../../lib/std/vec.anl" (only (new vnew) (append_str vappend_str) (slice_to_string vslice_to_string) (append6 vappend6) (append2 vappend2) (pop2 vpop2) (set3 vset3) (len vlen) (get_or vget_or) (free vfree)))
+  (import "../../lib/std/vec.anl" (only (new vnew) (append_str vappend_str) (slice_to_string vslice_to_string) (append6 vappend6) (append2 vappend2) (pop2 vpop2) (set3 vset3) (append5 vappend5) (set2 vset2) (len vlen) (get_or vget_or) (free vfree)))
 
   (fn main
     (params)
@@ -211,6 +211,12 @@
     (let vpp (call vpop2 vh))
     (call println_u64 (cast wrap u64 vpp))
     (call println_u64 (call vlen vh))
+    (call println_bool (call vappend5 vh (const u32 10) (const u32 11) (const u32 12) (const u32 13) (const u32 14)))
+    (call println_u64 (call vlen vh))
+    (call println_u32 (call vget_or vh (const u64 13) (const u32 0)))
+    (call println_bool (call vset2 vh (const u64 11) (const u32 99) (const u32 98)))
+    (call println_u32 (call vget_or vh (const u64 11) (const u32 0)))
+    (call println_u32 (call vget_or vh (const u64 12) (const u32 0)))
     (call vfree vh)
     (let pstr "pinned-data")
     (let pid (call pin pstr))

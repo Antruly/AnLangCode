@@ -58,6 +58,7 @@
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
 - `pin(s string) -> i64`、`pinned(id i64) -> string`、`unpin(id i64)`：通用字符串引用原语（对应 Core `str.pin/str.pinned/str.unpin`）；`pin` 保存 `s` 的不透明引用 id（不复制字节；AnLang 字符串生命周期覆盖整个程序），`pinned` 取回原字符串引用，`unpin` 归还 id 以便复用；id 在 `unpin` 后不得再次使用
+- 底层 Core 字符串扫描原语（供 `std.json` 原生 DOM 等内部热路径使用，解释器与原生行为一致）：`str.load_u32_le/str.load_u64_le(s, pos)` 小端读取 4/8 字节，越界返回 0；`str.find_special(s, from, c1, c2, lo, hi)` 返回首个等于 `c1`/`c2` 或 `< lo`/`> hi` 的字节下标，未找到返回 `U64_MAX`（`str.find_special_slow` 为同语义纯标量版本）；`str.parse_digits8(s, pos)` 从 `pos` 解析最多 8 位十进制数字，返回 `(value << 4) | digit_count`，无数字返回 0；`str.scan_quoted(s, from, quote, esc, lo, hi)` 返回首个 `quote` 位置 + 1（正值），或首个 `esc`/越界字节位置 + 1 的负值，未命中返回 0
 - `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
 - `replace_first(s, from, to)`（只替换首次出现）
 - ASCII 字符谓词：`is_digit(c u8)`、`is_alpha`、`is_alnum`、`is_space`、`is_upper`、`is_lower`
@@ -209,7 +210,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `append2(h, a,b u32) -> bool`（单次调用追加 2 个 u32；Core `vec.append_u32_2`）；
 - `pop2(h) -> i64`（弹出末尾 2 个 u32，打包为低 32 位=前一个元素、高 32 位=后一个元素；长度不足 2 返回 0；Core `vec.pop_u32_2`）；
 - `set3(h, idx u64, a,b,c u32) -> bool`（要求 `idx + 3 <= len`，一次写入 3 个连续 u32；Core `vec.set_u32_3`）；
-- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/pop_u32_2/set_u32_3`，需要 `alloc` 效果，解释器与原生行为一致。
+- `append5(h, a,b,c,d,e u32) -> bool`（单次调用追加 5 个 u32；Core `vec.append_u32_5`）；
+- `set2(h, idx u64, a,b u32) -> bool`（要求 `idx + 2 <= len`，一次写入 2 个连续 u32；Core `vec.set_u32_2`）；
+- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/append_u32_5/append_u32_4/pop_u32_2/set_u32_3/set_u32_2/replace_u32_2/write_u32_5/exchange_u32_2/set_len_u32`，需要 `alloc` 效果，解释器与原生行为一致（其中 `replace_u32_2/exchange_u32_2` 返回被覆盖的两个旧值打包为低/高 32 位 i64，失败返回 0；`exchange_u32_2` 按容量检查；`write_u32_5` 只保证容量并按索引写入、不修改长度，`set_len_u32` 在容量内设置长度）。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）
 
@@ -311,7 +314,7 @@ DOM 读 API：
 
 - `parse_result(s) -> doc_result`：解析为不透明 i64 句柄；成功 `ok(handle)`，失败 `err(offset)`（错误偏移由 `validate` 给出）；
 - `free_handle(h)`、`value_type(h) -> u32`、`path_type(h, path) -> u32`、`path_len(h, path) -> i64`、`path_u64/i64/f64/bool/string(h, path, fallback)`；路径以 `/` 分段（连续 `/` 跳过、空路径为根、数组段必须全数字、对象取首个匹配键），类型码 0/1/2/3/4/5/6/7 分别为无效/null/bool/int/real/string/array/object；
-- `ANLANG_JSON_BACKEND=native` 选择纯 AnLang DOM 实现：单遍迭代解析（显式父帧，支持任意嵌套深度；无递归栈限制）、`simd.*`（u8x16 SSE2）字符串扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、紧凑 6×u32 节点 arena（`std.vec` 批量原语）；重复 parse/free 复用句柄内存。解析语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0` 等）与 yyjson 逐项一致，由 `tests/json_native_parity.py` 校验；
+- `ANLANG_JSON_BACKEND=native` 选择纯 AnLang DOM 实现：单遍迭代解析（父帧编码在容器节点字段中，支持任意嵌套深度；无递归栈限制）、`simd.*` 与 `str.find_special/str.load_*_le` 原语扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、10×u32 句柄头 + 4×u32 节点 arena（`std.vec` 批量原语）；重复 parse/free 复用句柄内存。解析语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0` 等）与 yyjson 逐项一致，由 `tests/json_native_parity.py` 校验；
 - 默认后端当前仍为 `yyjson`（`ANLANG_JSON_BACKEND=yyjson`），与 `native` 后端并存以便对照和回退；迁移完成后再移除 yyjson 依赖；
 - `tests/bench/bench_json.py` 同时测量 `anlang-yyjson-dom` 与 `anlang-native-dom`。
 

@@ -9,7 +9,7 @@ if not ANLANG.exists():
 tmp = Path(tempfile.mkdtemp(prefix="uvvec-"))
 src = tmp / "vec.anl"
 src.write_text(f'''(anl 1 (module vectest)
-  (import "{ROOT}/lib/std/vec.anl" (only new push len get_or set pop reserve clear free sum contains reverse sort insert remove_at fill resize append_str slice_to_string append6 append2 pop2 set3))
+  (import "{ROOT}/lib/std/vec.anl" (only new push len get_or set pop reserve clear free sum contains reverse sort insert remove_at fill resize append_str slice_to_string append6 append2 pop2 set3 append5 set2))
   (import "{ROOT}/lib/std/io.anl" (only println_u64 println_bool println_u32))
   (import "{ROOT}/lib/std/string.anl" (only println_string))
   (fn main (params) (ret u32) (effects io alloc)
@@ -69,10 +69,16 @@ src.write_text(f'''(anl 1 (module vectest)
     (let zp (call pop2 z))
     (call println_u64 (cast wrap u64 zp))
     (call println_u64 (call len z))
+    (call println_bool (call append5 z (const u32 10) (const u32 11) (const u32 12) (const u32 13) (const u32 14)))
+    (call println_u64 (call len z))
+    (call println_u32 (call get_or z (const u64 13) (const u32 0)))
+    (call println_bool (call set2 z (const u64 11) (const u32 99) (const u32 98)))
+    (call println_u32 (call get_or z (const u64 11) (const u32 0)))
+    (call println_u32 (call get_or z (const u64 12) (const u32 0)))
     (call free z)
     (return (const u32 0))))
 ''')
-expected = b"true\ntrue\ntrue\n3\n20\n99\ntrue\n77\n30\n2\ntrue\n0\n6\ntrue\nfalse\n2\n1\n3\ntrue\n99\n99\n3\n7\n3\n15\ntrue\n19\ntrue\n2\ntrue\n3\nbc\ntrue\ntrue\n11\n8\ntrue\n3\n34359738375\n9\n"
+expected = b"true\ntrue\ntrue\n3\n20\n99\ntrue\n77\n30\n2\ntrue\n0\n6\ntrue\nfalse\n2\n1\n3\ntrue\n99\n99\n3\n7\n3\n15\ntrue\n19\ntrue\n2\ntrue\n3\nbc\ntrue\ntrue\n11\n8\ntrue\n3\n34359738375\n9\ntrue\n14\n14\ntrue\n99\n98\n"
 ri = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 out = ri.stdout
 if out == expected + b"0\n": out = expected
