@@ -118,6 +118,27 @@ typedef struct anl_eval_temp {
   anl_eval_value *value;
 } anl_eval_temp;
 
+#define EVAL_SYNC_SLOT_COUNT 256u
+#define EVAL_SYNC_TLS_COUNT 64u
+
+typedef struct eval_sync_atomic_slot {
+  uint64_t value;
+  uint32_t generation;
+  bool used;
+} eval_sync_atomic_slot;
+
+typedef struct eval_sync_mutex_slot {
+  uint64_t owner;
+  uint32_t generation;
+  bool used;
+  bool locked;
+} eval_sync_mutex_slot;
+
+typedef struct eval_sync_condvar_slot {
+  uint32_t generation;
+  bool used;
+} eval_sync_condvar_slot;
+
 typedef struct anl_eval_ctx anl_eval_ctx;
 
 typedef struct anl_eval_frame {
@@ -148,6 +169,11 @@ struct anl_eval_ctx {
   uint64_t next_alloc_base;
   uint64_t next_alloc_id;
   bool trap_failed;
+  eval_sync_atomic_slot sync_atomics[EVAL_SYNC_SLOT_COUNT];
+  eval_sync_mutex_slot sync_mutexes[EVAL_SYNC_SLOT_COUNT];
+  eval_sync_condvar_slot sync_condvars[EVAL_SYNC_SLOT_COUNT];
+  uint64_t sync_tls[EVAL_SYNC_TLS_COUNT];
+  uint64_t sync_thread;
 };
 
 static char g_eval_trap_message[256];
@@ -3236,6 +3262,466 @@ static anl_eval_value *eval_ptr_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   return NULL;
 }
 
+static uint32_t sync_next_generation(uint32_t generation) {
+  generation += 1u;
+  if (generation == 0u) {
+    generation = 1u;
+  }
+  return generation;
+}
+
+static int64_t sync_handle_make(size_t slot, uint32_t generation) {
+  return (int64_t)(((uint64_t)generation << 16) | (uint64_t)(slot + 1u));
+}
+
+static bool sync_handle_decode(int64_t handle, size_t *slot_out,
+                               uint32_t *generation_out) {
+  if (handle <= 0) {
+    return false;
+  }
+  uint64_t raw = (uint64_t)handle;
+  uint64_t slot_plus_one = raw & 0xffffu;
+  uint64_t generation = raw >> 16;
+  if (slot_plus_one == 0u || slot_plus_one > EVAL_SYNC_SLOT_COUNT ||
+      generation == 0u || generation > 0xffffffffu) {
+    return false;
+  }
+  *slot_out = (size_t)(slot_plus_one - 1u);
+  *generation_out = (uint32_t)generation;
+  return true;
+}
+
+static eval_sync_atomic_slot *sync_atomic_lookup(anl_eval_ctx *ev,
+                                                 int64_t handle) {
+  size_t slot = 0;
+  uint32_t generation = 0;
+  if (!sync_handle_decode(handle, &slot, &generation)) {
+    return NULL;
+  }
+  eval_sync_atomic_slot *s = &ev->sync_atomics[slot];
+  if (!s->used || s->generation != generation) {
+    return NULL;
+  }
+  return s;
+}
+
+static int64_t sync_atomic_alloc(anl_eval_ctx *ev, uint64_t value,
+                                 bool u64) {
+  for (size_t i = 0; i < EVAL_SYNC_SLOT_COUNT; ++i) {
+    eval_sync_atomic_slot *s = &ev->sync_atomics[i];
+    if (!s->used) {
+      if (s->generation == 0u) {
+        s->generation = 1u;
+      }
+      s->used = true;
+      s->value = u64 ? value : (value & 0xffffffffu);
+      return sync_handle_make(i, s->generation);
+    }
+  }
+  return 0;
+}
+
+static eval_sync_mutex_slot *sync_mutex_lookup(anl_eval_ctx *ev,
+                                               int64_t handle) {
+  size_t slot = 0;
+  uint32_t generation = 0;
+  if (!sync_handle_decode(handle, &slot, &generation)) {
+    return NULL;
+  }
+  eval_sync_mutex_slot *s = &ev->sync_mutexes[slot];
+  if (!s->used || s->generation != generation) {
+    return NULL;
+  }
+  return s;
+}
+
+static int64_t sync_mutex_alloc(anl_eval_ctx *ev) {
+  for (size_t i = 0; i < EVAL_SYNC_SLOT_COUNT; ++i) {
+    eval_sync_mutex_slot *s = &ev->sync_mutexes[i];
+    if (!s->used) {
+      if (s->generation == 0u) {
+        s->generation = 1u;
+      }
+      s->used = true;
+      s->locked = false;
+      s->owner = 0u;
+      return sync_handle_make(i, s->generation);
+    }
+  }
+  return 0;
+}
+
+static eval_sync_condvar_slot *sync_condvar_lookup(anl_eval_ctx *ev,
+                                                   int64_t handle) {
+  size_t slot = 0;
+  uint32_t generation = 0;
+  if (!sync_handle_decode(handle, &slot, &generation)) {
+    return NULL;
+  }
+  eval_sync_condvar_slot *s = &ev->sync_condvars[slot];
+  if (!s->used || s->generation != generation) {
+    return NULL;
+  }
+  return s;
+}
+
+static int64_t sync_condvar_alloc(anl_eval_ctx *ev) {
+  for (size_t i = 0; i < EVAL_SYNC_SLOT_COUNT; ++i) {
+    eval_sync_condvar_slot *s = &ev->sync_condvars[i];
+    if (!s->used) {
+      if (s->generation == 0u) {
+        s->generation = 1u;
+      }
+      s->used = true;
+      return sync_handle_make(i, s->generation);
+    }
+  }
+  return 0;
+}
+
+static bool sync_int_operand(anl_eval_ctx *ev, anl_eval_frame *frame,
+                             const anl_sexpr *form, const anl_sexpr *item,
+                             anl_eval_value **out) {
+  anl_eval_value *v = frame_temp(ev, frame, item, item);
+  if (v == NULL) {
+    return false;
+  }
+  if (v->type == NULL || v->type->kind != ANL_SEM_INT) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "sync builtin requires integer operands");
+    return false;
+  }
+  *out = v;
+  return true;
+}
+
+static int64_t sync_handle_value(const anl_eval_value *v) {
+  return raw_signed(v->as.integer, v->type->bits);
+}
+
+static uint64_t sync_u64_value(const anl_eval_value *v) {
+  return v->as.integer & int_mask(v->type->bits);
+}
+
+static uint32_t sync_order_value(const anl_eval_value *v) {
+  return (uint32_t)(v->as.integer & 0xffffffffu);
+}
+
+static anl_eval_value *eval_sync_op(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                    const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const anl_sexpr *head = items[0];
+  const uint64_t current_thread = ev->sync_thread;
+
+  if (atom_is(head, "sync.atomic_new_u64") ||
+      atom_is(head, "sync.atomic_new_u32")) {
+    const bool u64 = atom_is(head, "sync.atomic_new_u64");
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_new");
+      return NULL;
+    }
+    anl_eval_value *vv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &vv)) {
+      return NULL;
+    }
+    int64_t h = sync_atomic_alloc(ev, sync_u64_value(vv), u64);
+    return val_i64(ev, h);
+  }
+  if (atom_is(head, "sync.atomic_free")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_free");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv)) {
+      return NULL;
+    }
+    eval_sync_atomic_slot *s = sync_atomic_lookup(ev, sync_handle_value(hv));
+    if (s == NULL) {
+      return val_bool(ev, false);
+    }
+    s->used = false;
+    s->value = 0u;
+    s->generation = sync_next_generation(s->generation);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "sync.atomic_load_u64") ||
+      atom_is(head, "sync.atomic_load_u32")) {
+    const bool u64 = atom_is(head, "sync.atomic_load_u64");
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_load");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL, *ov = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv) ||
+        !sync_int_operand(ev, frame, form, items[2], &ov)) {
+      return NULL;
+    }
+    if (sync_order_value(ov) > 4u) {
+      return u64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    }
+    eval_sync_atomic_slot *s = sync_atomic_lookup(ev, sync_handle_value(hv));
+    if (s == NULL) {
+      return u64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    }
+    if (u64) {
+      return val_u64(ev, s->value);
+    }
+    return val_u32(ev, (uint32_t)(s->value & 0xffffffffu));
+  }
+  if (atom_is(head, "sync.atomic_store_u64") ||
+      atom_is(head, "sync.atomic_store_u32")) {
+    const bool u64 = atom_is(head, "sync.atomic_store_u64");
+    if (len != 4) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_store");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL, *vv = NULL, *ov = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv) ||
+        !sync_int_operand(ev, frame, form, items[2], &vv) ||
+        !sync_int_operand(ev, frame, form, items[3], &ov)) {
+      return NULL;
+    }
+    if (sync_order_value(ov) > 4u) {
+      return val_bool(ev, false);
+    }
+    eval_sync_atomic_slot *s = sync_atomic_lookup(ev, sync_handle_value(hv));
+    if (s == NULL) {
+      return val_bool(ev, false);
+    }
+    uint64_t value = sync_u64_value(vv);
+    s->value = u64 ? value : (value & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "sync.atomic_add_u64") ||
+      atom_is(head, "sync.atomic_add_u32") ||
+      atom_is(head, "sync.atomic_sub_u64") ||
+      atom_is(head, "sync.atomic_sub_u32")) {
+    const bool u64 = atom_is(head, "sync.atomic_add_u64") ||
+                     atom_is(head, "sync.atomic_sub_u64");
+    const bool add = atom_is(head, "sync.atomic_add_u64") ||
+                     atom_is(head, "sync.atomic_add_u32");
+    if (len != 4) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_add/sub");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL, *vv = NULL, *ov = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv) ||
+        !sync_int_operand(ev, frame, form, items[2], &vv) ||
+        !sync_int_operand(ev, frame, form, items[3], &ov)) {
+      return NULL;
+    }
+    if (sync_order_value(ov) > 4u) {
+      return u64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    }
+    eval_sync_atomic_slot *s = sync_atomic_lookup(ev, sync_handle_value(hv));
+    if (s == NULL) {
+      return u64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    }
+    if (u64) {
+      uint64_t old = s->value;
+      uint64_t delta = sync_u64_value(vv);
+      s->value = add ? (old + delta) : (old - delta);
+      return val_u64(ev, old);
+    }
+    uint32_t old = (uint32_t)(s->value & 0xffffffffu);
+    uint32_t delta = (uint32_t)(sync_u64_value(vv) & 0xffffffffu);
+    uint32_t next = add ? (uint32_t)(old + delta)
+                        : (uint32_t)(old - delta);
+    s->value = (uint64_t)next;
+    return val_u32(ev, old);
+  }
+  if (atom_is(head, "sync.atomic_cas_u64") ||
+      atom_is(head, "sync.atomic_cas_u32")) {
+    const bool u64 = atom_is(head, "sync.atomic_cas_u64");
+    if (len != 5) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.atomic_cas");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL, *evv = NULL, *dv = NULL, *ov = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv) ||
+        !sync_int_operand(ev, frame, form, items[2], &evv) ||
+        !sync_int_operand(ev, frame, form, items[3], &dv) ||
+        !sync_int_operand(ev, frame, form, items[4], &ov)) {
+      return NULL;
+    }
+    if (sync_order_value(ov) > 4u) {
+      return val_bool(ev, false);
+    }
+    eval_sync_atomic_slot *s = sync_atomic_lookup(ev, sync_handle_value(hv));
+    if (s == NULL) {
+      return val_bool(ev, false);
+    }
+    if (u64) {
+      uint64_t expected = sync_u64_value(evv);
+      uint64_t desired = sync_u64_value(dv);
+      if (s->value != expected) {
+        return val_bool(ev, false);
+      }
+      s->value = desired;
+      return val_bool(ev, true);
+    }
+    uint32_t expected = (uint32_t)(sync_u64_value(evv) & 0xffffffffu);
+    uint32_t desired = (uint32_t)(sync_u64_value(dv) & 0xffffffffu);
+    if ((uint32_t)(s->value & 0xffffffffu) != expected) {
+      return val_bool(ev, false);
+    }
+    s->value = (uint64_t)desired;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "sync.mutex_new")) {
+    if (len != 1) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.mutex_new");
+      return NULL;
+    }
+    return val_i64(ev, sync_mutex_alloc(ev));
+  }
+  if (atom_is(head, "sync.mutex_free") ||
+      atom_is(head, "sync.mutex_lock") ||
+      atom_is(head, "sync.mutex_try_lock") ||
+      atom_is(head, "sync.mutex_unlock")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync mutex op");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv)) {
+      return NULL;
+    }
+    eval_sync_mutex_slot *s = sync_mutex_lookup(ev, sync_handle_value(hv));
+    if (atom_is(head, "sync.mutex_free")) {
+      if (s == NULL || s->locked) {
+        return val_bool(ev, false);
+      }
+      s->used = false;
+      s->owner = 0u;
+      s->generation = sync_next_generation(s->generation);
+      return val_bool(ev, true);
+    }
+    if (atom_is(head, "sync.mutex_unlock")) {
+      if (s == NULL || !s->locked || s->owner != current_thread) {
+        return val_bool(ev, false);
+      }
+      s->locked = false;
+      s->owner = 0u;
+      return val_bool(ev, true);
+    }
+    if (s == NULL) {
+      return val_bool(ev, false);
+    }
+    if (atom_is(head, "sync.mutex_try_lock")) {
+      if (s->locked) {
+        return val_bool(ev, false);
+      }
+      s->locked = true;
+      s->owner = current_thread;
+      return val_bool(ev, true);
+    }
+    if (s->locked) {
+      if (s->owner == current_thread) {
+        return val_bool(ev, false);
+      }
+      return eval_trap(ev, "sync error: would block on mutex lock");
+    }
+    s->locked = true;
+    s->owner = current_thread;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "sync.condvar_new")) {
+    if (len != 1) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.condvar_new");
+      return NULL;
+    }
+    return val_i64(ev, sync_condvar_alloc(ev));
+  }
+  if (atom_is(head, "sync.condvar_free") ||
+      atom_is(head, "sync.condvar_signal") ||
+      atom_is(head, "sync.condvar_broadcast")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync condvar op");
+      return NULL;
+    }
+    anl_eval_value *cv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &cv)) {
+      return NULL;
+    }
+    eval_sync_condvar_slot *s =
+        sync_condvar_lookup(ev, sync_handle_value(cv));
+    if (s == NULL) {
+      return val_bool(ev, false);
+    }
+    if (atom_is(head, "sync.condvar_free")) {
+      s->used = false;
+      s->generation = sync_next_generation(s->generation);
+    }
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "sync.condvar_wait")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.condvar_wait");
+      return NULL;
+    }
+    anl_eval_value *cv = NULL, *mv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &cv) ||
+        !sync_int_operand(ev, frame, form, items[2], &mv)) {
+      return NULL;
+    }
+    eval_sync_condvar_slot *cs =
+        sync_condvar_lookup(ev, sync_handle_value(cv));
+    eval_sync_mutex_slot *ms = sync_mutex_lookup(ev, sync_handle_value(mv));
+    if (cs == NULL || ms == NULL) {
+      return val_bool(ev, false);
+    }
+    if (!ms->locked || ms->owner != current_thread) {
+      return val_bool(ev, false);
+    }
+    return eval_trap(ev, "sync error: would block on condvar wait");
+  }
+  if (atom_is(head, "sync.thread_id")) {
+    if (len != 1) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.thread_id");
+      return NULL;
+    }
+    return val_u64(ev, current_thread);
+  }
+  if (atom_is(head, "sync.tls_get")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.tls_get");
+      return NULL;
+    }
+    anl_eval_value *sv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &sv)) {
+      return NULL;
+    }
+    uint32_t slot = (uint32_t)(sync_u64_value(sv) & 0xffffffffu);
+    if (slot >= EVAL_SYNC_TLS_COUNT) {
+      return val_u64(ev, 0u);
+    }
+    return val_u64(ev, ev->sync_tls[slot]);
+  }
+  if (atom_is(head, "sync.tls_set")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid sync.tls_set");
+      return NULL;
+    }
+    anl_eval_value *sv = NULL, *vv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &sv) ||
+        !sync_int_operand(ev, frame, form, items[2], &vv)) {
+      return NULL;
+    }
+    uint32_t slot = (uint32_t)(sync_u64_value(sv) & 0xffffffffu);
+    if (slot >= EVAL_SYNC_TLS_COUNT) {
+      return val_bool(ev, false);
+    }
+    ev->sync_tls[slot] = sync_u64_value(vv);
+    return val_bool(ev, true);
+  }
+  ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+          "unsupported sync instruction in eval");
+  return NULL;
+}
+
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                               const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -3253,6 +3739,10 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     return eval_op(ev, frame, items[1]);
+  }
+  if (is_atom(head) && head->as.atom.len >= 5u &&
+      memcmp(head->as.atom.data, "sync.", 5u) == 0) {
+    return eval_sync_op(ev, frame, form);
   }
   if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||
       atom_is(head, "ptr.store") || atom_is(head, "ptr.offset") ||
@@ -7378,6 +7868,7 @@ anl_status anl_core_eval_args(const anl_checked_program *program,
   ev.chk = program->checker;
   ev.arena = runtime_arena;
   ev.diags = diags;
+  ev.sync_thread = 1u;
 
   const anl_sexpr *decl = find_function_decl(ev.chk, function_name,
                                             function_name_len);

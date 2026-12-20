@@ -230,6 +230,9 @@ sync-atomic-test: all
 sync-mutex-test: all
 	python3 tests/sync_mutex_smoke.py
 
+sync-eval-test: all
+	python3 tests/sync_eval_smoke.py
+
 rawptr-eval-test: all
 	python3 tests/rawptr_eval_smoke.py
 

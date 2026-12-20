@@ -1,0 +1,11 @@
+(anl 1
+  (module example.sync_condvar_wouldblock)
+  (fn main
+    (params)
+    (ret u32)
+    (effects alloc task)
+    (let m (sync.mutex_new))
+    (let cv (sync.condvar_new))
+    (let locked (sync.mutex_lock m))
+    (let waited (sync.condvar_wait cv m))
+    (return (const u32 0))))
