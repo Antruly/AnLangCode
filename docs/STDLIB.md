@@ -435,7 +435,12 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `recv_or(h, max_len, timeout_ms, fallback) -> string`：`max_len` 上限 1 MiB；EOF 返回空串，错误返回 fallback；
 - `recv(h, max_len, timeout_ms) -> string`：同上，错误返回空串；
 - `wait_read(h, timeout_ms) -> bool`、`wait_write(h, timeout_ms) -> bool`：poll 可读/可写，用于非阻塞事件循环；
-- `close(h)`：安全关闭句柄，runtime 带 magic 校验防止重复关闭。
+- `close(h)`：安全关闭句柄，runtime 带 magic 校验防止重复关闭；
+- `ipv4_is_valid(s) -> bool`：严格校验点分十进制 IPv4（4 段、无前导零、每段 0..255）；
+- `ipv4_parse_or(s, fallback) -> u32`：严格解析 IPv4 为 32 位无符号整数（`a.b.c.d -> (a<<24)|(b<<16)|(c<<8)|d`），非法返回 fallback；
+- `ipv4_format(addr) -> string`：将 32 位整数格式化为点分十进制 IPv4（无前导零）；
+- `cidr_v4_network_or(cidr, fallback) -> string`：严格解析 `ip/prefix`（prefix 0..32、无前导零），返回主机位清零后的 `a.b.c.d/prefix`，非法返回 fallback；
+- `cidr_v4_contains_or(cidr, ip, fallback) -> bool`：按掩码判断 IPv4 是否属于 CIDR，cidr 或 ip 非法返回 fallback。
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 

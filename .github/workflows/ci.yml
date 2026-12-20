@@ -165,6 +165,7 @@ jobs:
           make net-resolve-test
           make net-udp-test
           make net-udp-server-test
+          make ipv4-test
           make async-test
           make async-timer-test
           make coro-test

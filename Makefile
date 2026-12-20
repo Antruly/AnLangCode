@@ -384,6 +384,9 @@ net-udp-test: all
 net-udp-server-test: all
 	python3 tests/net_udp_server_smoke.py
 
+ipv4-test: all
+	python3 tests/ipv4_smoke.py
+
 math-f64-test: all
 	python3 tests/math_f64_smoke.py
 
