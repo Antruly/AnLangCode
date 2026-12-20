@@ -4218,6 +4218,30 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "str.count_digits8_unchecked")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "str.count_digits8_unchecked takes string and u64");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "str.count_digits8_unchecked requires string and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.parse_digits8_unchecked")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "str.parse_digits8_unchecked takes string, offset and count u64");
+    anl_sem_type *a = NULL, *o = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &c) || a->kind != ANL_SEM_STRING ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 64 || c->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "str.parse_digits8_unchecked requires string, u64 and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "str.find_special_slow")) {
     if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.find_special_slow takes string, from u64, c1/c2/lo/hi u32");
     anl_sem_type *a = NULL, *i = NULL;

@@ -4775,6 +4775,61 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return val_u64(ev, (val << 4) | cnt);
   }
+  if (atom_is(head, "str.count_digits8_unchecked")) {
+    if (form->as.list.len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid str.count_digits8_unchecked");
+      return NULL;
+    }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || ov == NULL || sv->type->kind != ANL_SEM_STRING ||
+        ov->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "str.count_digits8_unchecked requires string and u64");
+      return NULL;
+    }
+    const uint64_t off = ov->as.integer;
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    uint64_t cnt = 0u;
+    for (uint64_t i = 0; i < 8u; ++i) {
+      if (off > slen || i >= slen - off) break;
+      const unsigned char b =
+          (unsigned char)sv->as.string_value.data[(size_t)(off + i)];
+      if (b < '0' || b > '9') break;
+      cnt += 1u;
+    }
+    return val_u64(ev, cnt);
+  }
+  if (atom_is(head, "str.parse_digits8_unchecked")) {
+    if (form->as.list.len != 4) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid str.parse_digits8_unchecked");
+      return NULL;
+    }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || ov == NULL || cv == NULL ||
+        sv->type->kind != ANL_SEM_STRING || ov->type->kind != ANL_SEM_INT ||
+        cv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "str.parse_digits8_unchecked requires string, u64 and u64");
+      return NULL;
+    }
+    const uint64_t off = ov->as.integer;
+    const uint64_t count = cv->as.integer;
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    uint64_t val = 0u;
+    for (uint64_t i = 0; i < count && i < 8u; ++i) {
+      if (off > slen || i >= slen - off) break;
+      const unsigned char b =
+          (unsigned char)sv->as.string_value.data[(size_t)(off + i)];
+      if (b < '0' || b > '9') break;
+      val = val * 10u + (uint64_t)(b - '0');
+    }
+    return val_u64(ev, val);
+  }
   if (atom_is(head, "str.find_special_slow")) {
     if (form->as.list.len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.find_special_slow"); return NULL; }
     anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);

@@ -694,6 +694,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "str.load_u32_le_unchecked", "str.load_u64_le_unchecked", "str.load_u16_le_unchecked",
       "str.byte_at_unchecked", "str.slice_unchecked",
       "str.find_special", "str.find_special_slow", "str.parse_digits8", "str.scan_quoted",
+      "str.count_digits8_unchecked", "str.parse_digits8_unchecked",
       "str.from_u64", "str.from_i64", "str.from_u64_hex", "str.from_f64",
       "slice.sum_u32", "slice.count_u32", "slice.max_u32", "slice.min_u32",
       "slice.fill_u32", "slice.copy_u32", "slice.set_u32", "slice.swap_u32",

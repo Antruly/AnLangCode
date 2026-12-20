@@ -3598,6 +3598,27 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (str.parse_digits8 %%%zu %%%zu))", t, sv, pv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "str.count_digits8_unchecked")) {
+    if (len != 3) return fail(g->ctx, expr, "str.count_digits8_unchecked takes string and u64");
+    const anl_sexpr *st = NULL, *ot = NULL; size_t sv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !atom_is(st, "string") || !atom_is(ot, "u64"))
+      return fail(g->ctx, expr, "str.count_digits8_unchecked requires string and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.count_digits8_unchecked %%%zu %%%zu))", t, sv, ov)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "str.parse_digits8_unchecked")) {
+    if (len != 4) return fail(g->ctx, expr, "str.parse_digits8_unchecked takes string, offset and count u64");
+    const anl_sexpr *st = NULL, *ot = NULL, *ct = NULL; size_t sv = 0, ov = 0, cv = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &ct, &cv) ||
+        !atom_is(st, "string") || !atom_is(ot, "u64") || !atom_is(ct, "u64"))
+      return fail(g->ctx, expr, "str.parse_digits8_unchecked requires string, u64 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.parse_digits8_unchecked %%%zu %%%zu %%%zu))", t, sv, ov, cv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "str.find_special_slow")) {
     if (len != 7) return fail(g->ctx, expr, "str.find_special_slow takes string, from u64, c1/c2/lo/hi u32");
     const anl_sexpr *st = NULL, *ft = NULL; size_t sv = 0, fv = 0;
