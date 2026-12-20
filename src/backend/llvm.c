@@ -864,7 +864,8 @@ static bool ssa_scalar_type(const anl_sexpr *t) {
 }
 static bool ssa_place_head(const anl_sexpr *head) {
   return atom_eq(head, "field") || atom_eq(head, "index") ||
-         atom_eq(head, "variant") || atom_eq(head, "borrow.shared") ||
+         atom_eq(head, "variant") || atom_eq(head, "ptr.addr") ||
+         atom_eq(head, "borrow.shared") ||
          atom_eq(head, "borrow.mut") || atom_eq(head, "reborrow.shared") ||
          atom_eq(head, "reborrow.mut") || atom_eq(head, "slice.from.shared") ||
          atom_eq(head, "slice.from.mut") || atom_eq(head, "index.checked.shared") ||
@@ -1119,8 +1120,17 @@ static bool ssa_insert_phis(bfn *f) {
 
 static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
                             char **out_val, const anl_sexpr **out_cty);
+static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
+                         char **out_ptr, size_t *out_align);
 static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
-                      char **out_ptr);
+                      char **out_ptr) {
+  return place_ptr_ex(f, e, out_cty, out_ptr, NULL);
+}
+static size_t natural_align_of(bctx *b, const anl_sexpr *t) {
+  size_t sz = 0, al = 0;
+  if (t != NULL && type_size_align(b, t, &sz, &al) && al > 0) return al;
+  return 0;
+}
 
 static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
                             char **out_val, const anl_sexpr **out_cty) {
@@ -1153,12 +1163,17 @@ static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
   if (is_list(e)) {
     const anl_sexpr *cty = NULL;
     char *ptr = NULL;
-    if (!place_ptr(f, e, &cty, &ptr)) return false;
+    size_t align = 0;
+    if (!place_ptr_ex(f, e, &cty, &ptr, &align)) return false;
     char *ty = lltype(f->b, cty);
     if (!ty) return false;
     char *v = new_val(f);
     if (!v) return false;
-    em(f, "  %s = load %s, ptr %s", v, ty, ptr);
+    size_t nat = natural_align_of(f->b, cty);
+    if (align > 0 && nat > 0 && align < nat)
+      em(f, "  %s = load %s, ptr %s, align %zu", v, ty, ptr, align);
+    else
+      em(f, "  %s = load %s, ptr %s", v, ty, ptr);
     *out_ty = ty;
     *out_val = v;
     if (out_cty) *out_cty = cty;
@@ -1167,8 +1182,9 @@ static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
   return bfail(f->b, e, "unsupported operand in LLVM backend");
 }
 
-static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
-                      char **out_ptr) {
+static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
+                         char **out_ptr, size_t *out_align) {
+  if (out_align) *out_align = 0;
   blocal *loc = find_local(f, e);
   if (loc) {
     size_t lidx = (size_t)(loc - f->locals);
@@ -1176,6 +1192,7 @@ static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
       return bfail(f->b, e, "address taken from scalar SSA local");
     *out_cty = loc->type;
     *out_ptr = loc->slot;
+    if (out_align) *out_align = natural_align_of(f->b, loc->type);
     return true;
   }
   if (!is_list(e) || e->as.list.len == 0) return bfail(f->b, e, "invalid place");
@@ -1183,25 +1200,50 @@ static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
   if (atom_eq(h, "field") && e->as.list.len == 3) {
     const anl_sexpr *bty = NULL;
     char *base = NULL;
-    if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
+    size_t base_align = 0;
+    if (!place_ptr_ex(f, e->as.list.items[1], &bty, &base, &base_align)) return false;
     if (!is_atom(bty)) return bfail(f->b, e, "field base must be a struct place");
     const anl_sexpr *decl = find_struct_decl(f->b, bty);
     if (!decl) return bfail(f->b, e, "field base is not a struct");
     size_t idx = 0;
     const anl_sexpr *fty = NULL;
     if (!struct_field(f->b, decl, e->as.list.items[2], &idx, &fty)) return false;
+    anl_repr_kind repr = ANL_REPR_NONE;
+    if (!anl_layout_decl_repr(decl, &repr))
+      return bfail(f->b, e, "invalid repr annotation");
+    if (repr != ANL_REPR_NONE) {
+      size_t off = 0;
+      const anl_sexpr *lty = NULL;
+      if (!anl_layout_field_offset(f->b->module->types, bty,
+                                   e->as.list.items[2], &off, &lty))
+        return bfail(f->b, e, "cannot compute struct field offset");
+      (void)off;
+      if (lty != NULL) fty = lty;
+    }
     char *v = new_val(f);
     if (!v) return false;
     em(f, "  %s = getelementptr inbounds %%struct.%.*s, ptr %s, i32 0, i32 %zu",
        v, (int)bty->as.atom.len, bty->as.atom.data, base, idx);
     *out_cty = fty;
     *out_ptr = v;
+    if (out_align) {
+      if (repr == ANL_REPR_C_PACKED) {
+        *out_align = 1;
+      } else {
+        size_t fa = natural_align_of(f->b, fty);
+        if (base_align > 0 && fa > 0)
+          *out_align = base_align < fa ? base_align : fa;
+        else
+          *out_align = fa;
+      }
+    }
     return true;
   }
   if (atom_eq(h, "index") && e->as.list.len == 3) {
     const anl_sexpr *bty = NULL;
     char *base = NULL;
-    if (!place_ptr(f, e->as.list.items[1], &bty, &base)) return false;
+    size_t base_align = 0;
+    if (!place_ptr_ex(f, e->as.list.items[1], &bty, &base, &base_align)) return false;
     if (!is_list(bty) || bty->as.list.len != 3 || !atom_eq(bty->as.list.items[0], "array"))
       return bfail(f->b, e, "index place requires a fixed array");
     char *aty = lltype(f->b, bty);
@@ -1213,6 +1255,13 @@ static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
        e->as.list.items[2]->as.atom.data);
     *out_cty = bty->as.list.items[1];
     *out_ptr = v;
+    if (out_align) {
+      size_t ea = natural_align_of(f->b, *out_cty);
+      if (base_align > 0 && ea > 0)
+        *out_align = base_align < ea ? base_align : ea;
+      else
+        *out_align = ea;
+    }
     return true;
   }
   if (atom_eq(h, "deref") && e->as.list.len == 2) {
@@ -1224,12 +1273,14 @@ static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
     if (!resolve_operand(f, e->as.list.items[1], &ty, &val, NULL)) return false;
     *out_cty = f->temp_deref[ri];
     *out_ptr = val;
+    if (out_align) *out_align = natural_align_of(f->b, *out_cty);
     return true;
   }
   if (atom_eq(h, "variant") && e->as.list.len == 4) {
     const anl_sexpr *ety = NULL;
     char *base = NULL;
-    if (!place_ptr(f, e->as.list.items[1], &ety, &base)) return false;
+    size_t base_align = 0;
+    if (!place_ptr_ex(f, e->as.list.items[1], &ety, &base, &base_align)) return false;
     if (!is_atom(ety)) return bfail(f->b, e, "variant base must be an enum place");
     const anl_sexpr *ed = find_enum_decl_ll(f->b, ety);
     if (!ed) return bfail(f->b, e, "variant base is not an enum");
@@ -1246,9 +1297,46 @@ static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
     em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", v, base, po + foff);
     *out_cty = fty;
     *out_ptr = v;
+    if (out_align) {
+      size_t fa = natural_align_of(f->b, fty);
+      if (base_align > 0 && fa > 0)
+        *out_align = base_align < fa ? base_align : fa;
+      else
+        *out_align = fa;
+    }
     return true;
   }
   return bfail(f->b, e, "unsupported place in LLVM backend");
+}
+
+static const anl_sexpr *ptr_type_of(bctx *b, const anl_sexpr *target,
+                                    bool mut) {
+  if (target == NULL) return NULL;
+  anl_sexpr *l = b_sexpr_list(b, 2);
+  if (l == NULL) return NULL;
+  l->as.list.items[0] = b_sexpr_atom(b, mut ? "ptr-mut" : "ptr",
+                                     mut ? 7u : 3u);
+  if (l->as.list.items[0] == NULL) return NULL;
+  l->as.list.items[1] = (anl_sexpr *)target;
+  return l;
+}
+static const anl_sexpr *rawptr_target_of(const anl_sexpr *t) {
+  if (!is_list(t) || t->as.list.len != 2 || !is_atom(t->as.list.items[0]))
+    return NULL;
+  if (!atom_eq(t->as.list.items[0], "ptr") &&
+      !atom_eq(t->as.list.items[0], "ptr-mut"))
+    return NULL;
+  return t->as.list.items[1];
+}
+static bool rawptr_alignment(bctx *b, const anl_sexpr *t, const anl_sexpr *op,
+                             size_t *align) {
+  size_t sz = 0, al = 0;
+  if (!type_size_align(b, t, &sz, &al) || al == 0) {
+    bfail(b, op, "raw pointer target has no storage layout");
+    return false;
+  }
+  *align = al;
+  return true;
 }
 
 static bool b_append(bctx *b, anl_buf *o, const char *fmt, ...) {
@@ -1647,13 +1735,129 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     }
     const anl_sexpr *cty = NULL;
     char *ptr = NULL;
-    if (!place_ptr(f, it[1], &cty, &ptr)) return false;
+    size_t align = 0;
+    if (!place_ptr_ex(f, it[1], &cty, &ptr, &align)) return false;
     char *vty = NULL, *val = NULL;
     if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
     char *ty = lltype(b, cty);
     if (!ty) return false;
-    em(f, "  store %s %s, ptr %s", ty, val, ptr);
+    size_t nat = natural_align_of(b, cty);
+    if (align > 0 && nat > 0 && align < nat)
+      em(f, "  store %s %s, ptr %s, align %zu", ty, val, ptr, align);
+    else
+      em(f, "  store %s %s, ptr %s", ty, val, ptr);
     return true;
+  }
+  if (atom_eq(head, "ptr.addr")) {
+    if (len != 2) return bfail(b, op, "invalid ptr.addr");
+    const anl_sexpr *pcty = NULL;
+    char *ptr = NULL;
+    if (!place_ptr_ex(f, it[1], &pcty, &ptr, NULL)) return false;
+    const anl_sexpr *pt = ptr_type_of(b, pcty, true);
+    if (!pt) return false;
+    *ot = "ptr"; *ov = ptr; *oct = pt; return true;
+  }
+  if (atom_eq(head, "ptr.load")) {
+    if (len != 2) return bfail(b, op, "invalid ptr.load");
+    char *pty = NULL, *pv = NULL;
+    const anl_sexpr *pcty = NULL;
+    if (!resolve_operand(f, it[1], &pty, &pv, &pcty)) return false;
+    const anl_sexpr *tgt = rawptr_target_of(pcty);
+    if (!tgt) return bfail(b, op, "ptr.load requires a raw pointer");
+    size_t al = 0;
+    if (!rawptr_alignment(b, tgt, op, &al)) return false;
+    if (atom_eq(tgt, "bool")) {
+      char *bval = new_val(f);
+      char *v = new_val(f);
+      em(f, "  %s = load i8, ptr %s, align %zu", bval, pv, al);
+      em(f, "  %s = icmp ne i8 %s, 0", v, bval);
+      *ot = "i1"; *ov = v; *oct = tgt; return true;
+    }
+    char *ty = lltype(b, tgt);
+    if (!ty) return false;
+    char *v = new_val(f);
+    em(f, "  %s = load %s, ptr %s, align %zu", v, ty, pv, al);
+    *ot = ty; *ov = v; *oct = tgt; return true;
+  }
+  if (atom_eq(head, "ptr.store")) {
+    if (len != 3) return bfail(b, op, "invalid ptr.store");
+    char *pty = NULL, *pv = NULL;
+    const anl_sexpr *pcty = NULL;
+    if (!resolve_operand(f, it[1], &pty, &pv, &pcty)) return false;
+    const anl_sexpr *tgt = rawptr_target_of(pcty);
+    if (!tgt) return bfail(b, op, "ptr.store requires a mutable raw pointer");
+    char *vty = NULL, *val = NULL;
+    if (!resolve_operand(f, it[2], &vty, &val, NULL)) return false;
+    size_t al = 0;
+    if (!rawptr_alignment(b, tgt, op, &al)) return false;
+    if (atom_eq(tgt, "bool")) {
+      char *bval = new_val(f);
+      em(f, "  %s = zext i1 %s to i8", bval, val);
+      em(f, "  store i8 %s, ptr %s, align %zu", bval, pv, al);
+      return true;
+    }
+    char *ty = lltype(b, tgt);
+    if (!ty) return false;
+    em(f, "  store %s %s, ptr %s, align %zu", ty, val, pv, al);
+    return true;
+  }
+  if (atom_eq(head, "ptr.offset")) {
+    if (len != 3) return bfail(b, op, "invalid ptr.offset");
+    char *pty = NULL, *pv = NULL;
+    const anl_sexpr *pcty = NULL;
+    if (!resolve_operand(f, it[1], &pty, &pv, &pcty)) return false;
+    if (!rawptr_target_of(pcty))
+      return bfail(b, op, "ptr.offset requires a raw pointer");
+    char *oty = NULL, *offv = NULL;
+    if (!resolve_operand(f, it[2], &oty, &offv, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", v, pv, offv);
+    *ot = "ptr"; *ov = v; *oct = pcty; return true;
+  }
+  if (atom_eq(head, "ptr.to_u64")) {
+    if (len != 2) return bfail(b, op, "invalid ptr.to_u64");
+    char *pty = NULL, *pv = NULL;
+    const anl_sexpr *pcty = NULL;
+    if (!resolve_operand(f, it[1], &pty, &pv, &pcty)) return false;
+    if (!rawptr_target_of(pcty))
+      return bfail(b, op, "ptr.to_u64 requires a raw pointer");
+    char *v = new_val(f);
+    em(f, "  %s = ptrtoint ptr %s to i64", v, pv);
+    *ot = "i64"; *ov = v; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "ptr.from_u64")) {
+    if (len != 3) return bfail(b, op, "invalid ptr.from_u64");
+    const anl_sexpr *pt = ptr_type_of(b, it[1], true);
+    if (!pt) return false;
+    char *nty = NULL, *nv = NULL;
+    if (!resolve_operand(f, it[2], &nty, &nv, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", v, nv);
+    *ot = "ptr"; *ov = v; *oct = pt; return true;
+  }
+  if (atom_eq(head, "ptr.null")) {
+    if (len != 2) return bfail(b, op, "invalid ptr.null");
+    const anl_sexpr *pt = ptr_type_of(b, it[1], true);
+    if (!pt) return false;
+    *ot = "ptr"; *ov = "null"; *oct = pt; return true;
+  }
+  if (atom_eq(head, "ptr.is_null")) {
+    if (len != 2) return bfail(b, op, "invalid ptr.is_null");
+    char *pty = NULL, *pv = NULL;
+    if (!resolve_operand(f, it[1], &pty, &pv, NULL)) return false;
+    char *v = new_val(f);
+    em(f, "  %s = icmp eq ptr %s, null", v, pv);
+    *ot = "i1"; *ov = v; *oct = btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "ptr.eq")) {
+    if (len != 3) return bfail(b, op, "invalid ptr.eq");
+    char *aty = NULL, *av = NULL, *bty = NULL, *bv = NULL;
+    if (!resolve_operand(f, it[1], &aty, &av, NULL) ||
+        !resolve_operand(f, it[2], &bty, &bv, NULL))
+      return false;
+    char *v = new_val(f);
+    em(f, "  %s = icmp eq ptr %s, %s", v, av, bv);
+    *ot = "i1"; *ov = v; *oct = btype_atom("bool"); return true;
   }
   if (atom_eq(head, "drop")) return true;
   if (atom_eq(head, "loan.end")) return true;
