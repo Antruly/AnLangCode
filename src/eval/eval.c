@@ -2855,6 +2855,55 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     for (size_t k = 0; k < n; ++k) v |= ((uint64_t)d[k]) << (8u * k);
     return is64 ? val_u64(ev, v) : val_u32(ev, (uint32_t)v);
   }
+  if (atom_is(head, "str.load_u32_le_unchecked") ||
+      atom_is(head, "str.load_u64_le_unchecked") ||
+      atom_is(head, "str.load_u16_le_unchecked") ||
+      atom_is(head, "str.byte_at_unchecked")) {
+    const bool is64 = atom_is(head, "str.load_u64_le_unchecked");
+    const bool is16 = atom_is(head, "str.load_u16_le_unchecked");
+    const bool isbyte = atom_is(head, "str.byte_at_unchecked");
+    if (form->as.list.len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.load unchecked");
+      return NULL;
+    }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || iv == NULL || sv->type->kind != ANL_SEM_STRING ||
+        iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.load unchecked requires string and u64");
+      return NULL;
+    }
+    const uint64_t pos = iv->as.integer;
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    const size_t width = is64 ? 8u : (is16 ? 2u : (isbyte ? 1u : 4u));
+    if (pos > slen || slen - pos < (uint64_t)width)
+      return is64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    const unsigned char *d = (const unsigned char *)sv->as.string_value.data + (size_t)pos;
+    uint64_t v = 0;
+    for (size_t k = 0; k < width; ++k) v |= ((uint64_t)d[k]) << (8u * k);
+    return is64 ? val_u64(ev, v) : val_u32(ev, (uint32_t)v);
+  }
+  if (atom_is(head, "str.slice_unchecked")) {
+    if (form->as.list.len != 4) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.slice_unchecked");
+      return NULL;
+    }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *evv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || bv == NULL || evv == NULL ||
+        sv->type->kind != ANL_SEM_STRING || bv->type->kind != ANL_SEM_INT ||
+        evv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.slice_unchecked requires string and u64 bounds");
+      return NULL;
+    }
+    const uint64_t slen = (uint64_t)sv->as.string_value.len;
+    uint64_t start = bv->as.integer > slen ? slen : bv->as.integer;
+    uint64_t end = evv->as.integer > slen ? slen : evv->as.integer;
+    if (end < start) end = start;
+    return val_string(ev, sv->as.string_value.data + (size_t)start,
+                      (size_t)(end - start));
+  }
   if (atom_is(head, "simd.splat_u8") || atom_is(head, "simd.splat_u8_32")) {
     const bool wide = atom_is(head, "simd.splat_u8_32");
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid simd.splat_u8"); return NULL; }

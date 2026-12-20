@@ -2745,6 +2745,58 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i32 @anl_str_load_u32_le(ptr %s, i64 %s, i64 %s)", r32, sd, sl, vi);
     b->need_str_extra = true; *ot = "i32"; *ov = r32; *oct = btype_atom("u32"); return true;
   }
+  if (atom_eq(head, "str.load_u32_le_unchecked") ||
+      atom_eq(head, "str.load_u64_le_unchecked") ||
+      atom_eq(head, "str.load_u16_le_unchecked") ||
+      atom_eq(head, "str.byte_at_unchecked")) {
+    const bool is64 = atom_eq(head, "str.load_u64_le_unchecked");
+    const bool is16 = atom_eq(head, "str.load_u16_le_unchecked");
+    const bool isbyte = atom_eq(head, "str.byte_at_unchecked");
+    const char *opname = is64 ? "str.load_u64_le_unchecked"
+                              : (is16 ? "str.load_u16_le_unchecked"
+                                      : (isbyte ? "str.byte_at_unchecked"
+                                                : "str.load_u32_le_unchecked"));
+    if (len != 3) return bfail(b, op, opname);
+    char *ts = NULL, *vs = NULL, *ti = NULL, *vi = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &ti, &vi, NULL)) return false;
+    char *sd = new_val(f), *p = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, sd, vi);
+    if (is64) {
+      char *r = new_val(f);
+      em(f, "  %s = load i64, ptr %s, align 1", r, p);
+      *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+    }
+    char *r = new_val(f);
+    if (isbyte) {
+      char *b8 = new_val(f);
+      em(f, "  %s = load i8, ptr %s, align 1", b8, p);
+      em(f, "  %s = zext i8 %s to i32", r, b8);
+    } else if (is16) {
+      char *v16 = new_val(f);
+      em(f, "  %s = load i16, ptr %s, align 1", v16, p);
+      em(f, "  %s = zext i16 %s to i32", r, v16);
+    } else {
+      em(f, "  %s = load i32, ptr %s, align 1", r, p);
+    }
+    *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "str.slice_unchecked")) {
+    if (len != 4) return bfail(b, op, "str.slice_unchecked takes string, start and end");
+    char *ts = NULL, *vs = NULL, *tb = NULL, *vb = NULL, *te = NULL, *ve = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL) ||
+        !resolve_operand(f, it[3], &te, &ve, NULL)) return false;
+    char *sp = new_val(f), *np = new_val(f), *nl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, vs);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", np, sp, vb);
+    em(f, "  %s = sub i64 %s, %s", nl, ve, vb);
+    char *r1 = new_val(f), *r2 = new_val(f);
+    em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", r1, np);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %s, 1", r2, r1, nl);
+    *ot = "{ ptr, i64 }"; *ov = r2; *oct = btype_atom("string"); return true;
+  }
   if (atom_eq(head, "str.repeat")) {
     if (len != 3) return bfail(b, op, "str.repeat takes string and count");
     char *ta = NULL, *va = NULL, *tn = NULL, *vn = NULL;

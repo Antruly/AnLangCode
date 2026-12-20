@@ -2489,6 +2489,18 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "str.unpin")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "str.load_u32_le_unchecked") ||
+       atom_is(head, "str.load_u64_le_unchecked") ||
+       atom_is(head, "str.load_u16_le_unchecked") ||
+       atom_is(head, "str.byte_at_unchecked")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "str.slice_unchecked") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
   if (atom_is(head, "vec.push_u32") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -3685,6 +3697,9 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "vec.write_u32_5") || atom_is(head, "vec.exchange_u32_2") ||
                  atom_is(head, "vec.set_len_u32") || atom_is(head, "vec.append_u32_4") ||
                  atom_is(head, "str.pin") ||
+                 atom_is(head, "str.load_u32_le_unchecked") || atom_is(head, "str.load_u64_le_unchecked") ||
+                 atom_is(head, "str.load_u16_le_unchecked") || atom_is(head, "str.byte_at_unchecked") ||
+                 atom_is(head, "str.slice_unchecked") ||
                  atom_is(head, "bytes.new") || atom_is(head, "bytes.append_u8") ||
                  atom_is(head, "bytes.append2_u8") || atom_is(head, "bytes.append_str") || atom_is(head, "bytes.append_range") || atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8") ||
                  atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.set_u8") || atom_is(head, "bytes.copy_within") ||
