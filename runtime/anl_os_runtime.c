@@ -15,6 +15,8 @@
    default kernel32 library. winsock2.h must precede windows.h. */
 #include <winsock2.h>
 #include <windows.h>
+#include <mswsock.h>
+#include <stdlib.h>
 #include <string.h>
 #endif
 #ifdef __linux__
@@ -576,6 +578,11 @@ int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
 
 #define ANL_OS_IOCP_MAX_HANDLES 64
 #define ANL_OS_IOCP_MAX_READY 64
+#define ANL_OS_IOCP_MAX_REQUESTS 256
+#define ANL_OS_IOCP_REQ_RECV 1u
+#define ANL_OS_IOCP_REQ_SEND 2u
+#define ANL_OS_IOCP_REQ_ACCEPT 3u
+#define ANL_OS_IOCP_REQ_CONNECT 4u
 #define ANL_OS_WIN_MAX_HANDLES 64
 #define ANL_OS_WIN_HANDLE_FILE 1u
 #define ANL_OS_WIN_HANDLE_SOCKET 2u
@@ -598,10 +605,30 @@ typedef struct anl_iocp_ready_event {
   uint64_t bytes;
   uint64_t status;
   uint64_t token;
+  int64_t fd;
+  char *data;
+  size_t data_len;
 } anl_iocp_ready_event;
+
+typedef struct anl_iocp_request {
+  OVERLAPPED ov;
+  WSABUF wsabuf;
+  char *data;
+  size_t data_len;
+  uint32_t kind;
+  uint32_t gen;
+  uint64_t token;
+  SOCKET sock;
+  SOCKET listen_sock;
+  struct sockaddr_in addr;
+  int in_use;
+} anl_iocp_request;
 
 static anl_win_handle_slot anl_win_handle_slots[ANL_OS_WIN_MAX_HANDLES];
 static anl_iocp_slot anl_iocp_slots[ANL_OS_IOCP_MAX_HANDLES];
+static anl_iocp_request anl_iocp_requests[ANL_OS_IOCP_MAX_REQUESTS];
+static LPFN_ACCEPTEX anl_iocp_acceptex_fn = NULL;
+static LPFN_CONNECTEX anl_iocp_connectex_fn = NULL;
 static _Thread_local anl_iocp_ready_event
     anl_iocp_ready[ANL_OS_IOCP_MAX_READY];
 static _Thread_local uint64_t anl_iocp_ready_count = 0;
@@ -675,7 +702,7 @@ static int64_t os_win_handle_encode(const anl_win_handle_slot *slot,
   return (int64_t)h;
 }
 
-static anl_win_handle_slot *os_win_handle_get(long handle) {
+static anl_win_handle_slot *os_win_handle_get(int64_t handle) {
   if (handle <= 0) {
     errno = EBADF;
     return NULL;
@@ -696,7 +723,8 @@ static anl_win_handle_slot *os_win_handle_get(long handle) {
   return slot;
 }
 
-long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
+static int64_t os_win_handle_register_impl(uintptr_t system_handle,
+                                           uint32_t kind) {
   if (system_handle == 0u ||
       (kind != ANL_OS_WIN_HANDLE_FILE && kind != ANL_OS_WIN_HANDLE_SOCKET)) {
     errno = EINVAL;
@@ -720,7 +748,11 @@ long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
   slot->sys = (HANDLE)system_handle;
   slot->kind = kind;
   slot->in_use = 1;
-  return (long)os_win_handle_encode(slot, slot_index);
+  return os_win_handle_encode(slot, slot_index);
+}
+
+long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
+  return (long)os_win_handle_register_impl(system_handle, kind);
 }
 
 int anl_os_win_handle_unregister(long handle) {
@@ -742,7 +774,7 @@ static int64_t os_iocp_encode(const anl_iocp_slot *slot, size_t index) {
   return (int64_t)h;
 }
 
-static anl_iocp_slot *os_iocp_get(long handle) {
+static anl_iocp_slot *os_iocp_get(int64_t handle) {
   if (handle <= 0) {
     errno = EBADF;
     return NULL;
@@ -763,7 +795,7 @@ static anl_iocp_slot *os_iocp_get(long handle) {
   return slot;
 }
 
-static HANDLE os_iocp_resolve_handle(long handle) {
+static HANDLE os_iocp_resolve_handle(int64_t handle) {
   anl_win_handle_slot *slot = os_win_handle_get(handle);
   if (slot == NULL) return NULL;
   if (slot->kind != ANL_OS_WIN_HANDLE_FILE &&
@@ -772,6 +804,183 @@ static HANDLE os_iocp_resolve_handle(long handle) {
     return NULL;
   }
   return slot->sys;
+}
+
+static int os_win_socket_get(int64_t handle, SOCKET *out) {
+  anl_win_handle_slot *slot = os_win_handle_get(handle);
+  if (slot == NULL) return 0;
+  if (slot->kind != ANL_OS_WIN_HANDLE_SOCKET) {
+    errno = EBADF;
+    return 0;
+  }
+  *out = (SOCKET)(uintptr_t)slot->sys;
+  return 1;
+}
+
+static uint64_t os_iocp_req_token(const anl_iocp_request *req, size_t index) {
+  return ((uint64_t)req->gen << 32) | (uint64_t)(index + 1u);
+}
+
+static anl_iocp_request *os_iocp_req_alloc(uint32_t kind) {
+  for (size_t i = 0; i < (size_t)ANL_OS_IOCP_MAX_REQUESTS; ++i) {
+    anl_iocp_request *req = &anl_iocp_requests[i];
+    if (req->in_use != 0) continue;
+    if (req->gen == 0u || req->gen >= 0x7fffffffu) req->gen = 1u;
+    memset(&req->ov, 0, sizeof req->ov);
+    req->wsabuf.buf = NULL;
+    req->wsabuf.len = 0;
+    req->data = NULL;
+    req->data_len = 0u;
+    req->kind = kind;
+    req->token = os_iocp_req_token(req, i);
+    req->sock = INVALID_SOCKET;
+    req->listen_sock = INVALID_SOCKET;
+    memset(&req->addr, 0, sizeof req->addr);
+    req->in_use = 1;
+    return req;
+  }
+  errno = EMFILE;
+  return NULL;
+}
+
+static void os_iocp_req_release(anl_iocp_request *req) {
+  if (req == NULL) return;
+  free(req->data);
+  req->data = NULL;
+  req->data_len = 0u;
+  req->wsabuf.buf = NULL;
+  req->wsabuf.len = 0;
+  req->sock = INVALID_SOCKET;
+  req->listen_sock = INVALID_SOCKET;
+  req->kind = 0u;
+  req->token = 0u;
+  req->in_use = 0;
+  uint32_t gen = req->gen + 1u;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  req->gen = gen;
+}
+
+static void os_iocp_ready_clear(void) {
+  for (size_t i = 0; i < (size_t)anl_iocp_ready_count; ++i) {
+    free(anl_iocp_ready[i].data);
+    anl_iocp_ready[i].data = NULL;
+    anl_iocp_ready[i].data_len = 0u;
+  }
+  anl_iocp_ready_count = 0u;
+}
+
+static void os_iocp_ready_set_recv_data(anl_iocp_ready_event *ev,
+                                        const char *src, size_t len) {
+  ev->data = NULL;
+  ev->data_len = 0u;
+  if (src == NULL || len == 0u) return;
+  char *copy = (char *)malloc(len);
+  if (copy == NULL) {
+    ev->status = (uint64_t)ENOMEM;
+    return;
+  }
+  memcpy(copy, src, len);
+  ev->data = copy;
+  ev->data_len = len;
+}
+
+static int os_win_parse_ipv4(const char *ip, int64_t len, uint32_t port,
+                             struct sockaddr_in *out) {
+  if (ip == NULL || len <= 0 || len > (int64_t)ANL_OS_IP_MAX ||
+      port > 65535u) {
+    errno = EINVAL;
+    return 0;
+  }
+  uint32_t addr = 0u;
+  int64_t pos = 0;
+  for (int part = 0; part < 4; ++part) {
+    if (pos >= len) {
+      errno = EINVAL;
+      return 0;
+    }
+    uint32_t value = 0u;
+    int digits = 0;
+    while (pos < len && ip[pos] != '.') {
+      unsigned char c = (unsigned char)ip[pos];
+      if (c < '0' || c > '9') {
+        errno = EINVAL;
+        return 0;
+      }
+      if (digits > 0 && value == 0u) {
+        errno = EINVAL;
+        return 0;
+      }
+      value = value * 10u + (uint32_t)(c - '0');
+      if (value > 255u) {
+        errno = EINVAL;
+        return 0;
+      }
+      ++digits;
+      ++pos;
+    }
+    if (digits == 0) {
+      errno = EINVAL;
+      return 0;
+    }
+    if (part < 3) {
+      if (pos >= len || ip[pos] != '.') {
+        errno = EINVAL;
+        return 0;
+      }
+      ++pos;
+      if (pos >= len) {
+        errno = EINVAL;
+        return 0;
+      }
+    } else if (pos != len) {
+      errno = EINVAL;
+      return 0;
+    }
+    addr = (addr << 8) | value;
+  }
+  memset(out, 0, sizeof(*out));
+  out->sin_family = AF_INET;
+  out->sin_port = htons((u_short)port);
+  out->sin_addr.s_addr = htonl((u_long)addr);
+  return 1;
+}
+
+static LPFN_ACCEPTEX os_iocp_get_acceptex(SOCKET sock) {
+  if (anl_iocp_acceptex_fn != NULL) return anl_iocp_acceptex_fn;
+  LPFN_ACCEPTEX fn = NULL;
+  GUID guid = WSAID_ACCEPTEX;
+  DWORD bytes = 0;
+  if (WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
+               (DWORD)sizeof(guid), &fn, (DWORD)sizeof(fn), &bytes, NULL,
+               NULL) == SOCKET_ERROR) {
+    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    return NULL;
+  }
+  if (fn == NULL) {
+    errno = EIO;
+    return NULL;
+  }
+  anl_iocp_acceptex_fn = fn;
+  return fn;
+}
+
+static LPFN_CONNECTEX os_iocp_get_connectex(SOCKET sock) {
+  if (anl_iocp_connectex_fn != NULL) return anl_iocp_connectex_fn;
+  LPFN_CONNECTEX fn = NULL;
+  GUID guid = WSAID_CONNECTEX;
+  DWORD bytes = 0;
+  if (WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
+               (DWORD)sizeof(guid), &fn, (DWORD)sizeof(fn), &bytes, NULL,
+               NULL) == SOCKET_ERROR) {
+    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    return NULL;
+  }
+  if (fn == NULL) {
+    errno = EIO;
+    return NULL;
+  }
+  anl_iocp_connectex_fn = fn;
+  return fn;
 }
 
 long anl_os_iocp_create(uint32_t concurrency) {
@@ -821,7 +1030,7 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
     errno = EINVAL;
     return -1;
   }
-  anl_iocp_ready_count = 0u;
+  os_iocp_ready_clear();
   DWORD timeout;
   if (timeout_ms < 0) {
     timeout = INFINITE;
@@ -847,15 +1056,85 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
   }
   anl_iocp_ready_count = (uint64_t)count;
   for (ULONG i = 0; i < count; ++i) {
-    anl_iocp_ready[i].key = (uint64_t)entries[i].lpCompletionKey;
-    anl_iocp_ready[i].bytes = (uint64_t)entries[i].dwNumberOfBytesTransferred;
-    /* Runtime-owned overlapped request tokens arrive with stage 4(b); until
-       then foreign completions carry no AnLang token and report 0. */
-    anl_iocp_ready[i].token = 0u;
+    anl_iocp_ready_event *ev = &anl_iocp_ready[i];
+    memset(ev, 0, sizeof *ev);
+    ev->key = (uint64_t)entries[i].lpCompletionKey;
+    ev->bytes = (uint64_t)entries[i].dwNumberOfBytesTransferred;
     unsigned long st =
         (unsigned long)(entries[i].Internal & (ULONG_PTR)0xFFFFFFFFu);
-    anl_iocp_ready[i].status =
-        st == 0ul ? 0u : (uint64_t)os_iocp_map_error(st);
+    ev->status = st == 0ul ? 0u : (uint64_t)os_iocp_map_error(st);
+    OVERLAPPED *pov = entries[i].lpOverlapped;
+    if (pov == NULL) continue;
+    uintptr_t base = (uintptr_t)&anl_iocp_requests[0];
+    uintptr_t addr = (uintptr_t)pov;
+    size_t span = sizeof(anl_iocp_requests);
+    if (addr < base || addr >= base + span) continue;
+    size_t off = (size_t)(addr - base);
+    if ((off % sizeof(anl_iocp_request)) != 0u) {
+      ev->status = (uint64_t)EIO;
+      continue;
+    }
+    size_t ridx = off / sizeof(anl_iocp_request);
+    anl_iocp_request *req = &anl_iocp_requests[ridx];
+    if (req->in_use == 0 || req->token == 0u ||
+        req->token != os_iocp_req_token(req, ridx)) {
+      ev->status = (uint64_t)EIO;
+      continue;
+    }
+    ev->token = req->token;
+    switch (req->kind) {
+      case ANL_OS_IOCP_REQ_RECV: {
+        if (ev->status == 0u && ev->bytes > 0u && req->data != NULL) {
+          size_t take = (size_t)ev->bytes;
+          if (take > req->data_len) take = req->data_len;
+          os_iocp_ready_set_recv_data(ev, req->data, take);
+        }
+        break;
+      }
+      case ANL_OS_IOCP_REQ_SEND:
+        break;
+      case ANL_OS_IOCP_REQ_ACCEPT: {
+        if (req->sock != INVALID_SOCKET) {
+          if (ev->status == 0u) {
+            SOCKET ls = req->listen_sock;
+            if (setsockopt(req->sock, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
+                           (const char *)&ls, (int)sizeof(ls)) != 0) {
+              ev->status =
+                  (uint64_t)os_iocp_map_error((unsigned long)WSAGetLastError());
+              closesocket(req->sock);
+            } else {
+              int64_t newfd = os_win_handle_register_impl(
+                  (uintptr_t)req->sock, ANL_OS_WIN_HANDLE_SOCKET);
+              if (newfd <= 0) {
+                int saved = errno;
+                ev->status = (uint64_t)(saved > 0 ? saved : EMFILE);
+                closesocket(req->sock);
+              } else {
+                ev->fd = newfd;
+              }
+            }
+          } else {
+            closesocket(req->sock);
+          }
+          req->sock = INVALID_SOCKET;
+        }
+        break;
+      }
+      case ANL_OS_IOCP_REQ_CONNECT: {
+        if (ev->status == 0u) {
+          if (setsockopt(req->sock, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT,
+                         NULL, 0) != 0) {
+            ev->status =
+                (uint64_t)os_iocp_map_error((unsigned long)WSAGetLastError());
+          }
+        }
+        break;
+      }
+      default:
+        ev->status = (uint64_t)EIO;
+        break;
+    }
+    os_iocp_req_release(req);
   }
   return (long)count;
 }
@@ -897,6 +1176,159 @@ int anl_os_iocp_close(long iocp) {
     return 0;
   }
   return 1;
+}
+
+int64_t anl_os_iocp_event_fd(uint64_t index) {
+  if (index >= anl_iocp_ready_count) return 0;
+  return anl_iocp_ready[(size_t)index].fd;
+}
+
+int64_t anl_os_iocp_recv_data(uint64_t index, char *buf, int64_t cap) {
+  if (index >= anl_iocp_ready_count) return 0;
+  const anl_iocp_ready_event *ev = &anl_iocp_ready[(size_t)index];
+  if (ev->data == NULL || ev->data_len == 0u) return 0;
+  int64_t need = (int64_t)ev->data_len;
+  if (buf != NULL && cap > 0) {
+    size_t n = (size_t)need;
+    if ((int64_t)n > cap) n = (size_t)cap;
+    memcpy(buf, ev->data, n);
+  }
+  return need;
+}
+
+int anl_os_iocp_overlapped_recv(int64_t iocp, int64_t fd, uint64_t max_len) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  SOCKET sock;
+  if (!os_win_socket_get(fd, &sock)) return 0;
+  if (max_len == 0u || max_len > (uint64_t)ANL_OS_MAX_IO) {
+    errno = EINVAL;
+    return 0;
+  }
+  anl_iocp_request *req = os_iocp_req_alloc(ANL_OS_IOCP_REQ_RECV);
+  if (req == NULL) return 0;
+  char *buf = (char *)malloc((size_t)max_len);
+  if (buf == NULL) {
+    os_iocp_req_release(req);
+    errno = ENOMEM;
+    return 0;
+  }
+  req->data = buf;
+  req->data_len = (size_t)max_len;
+  req->wsabuf.buf = buf;
+  req->wsabuf.len = (ULONG)max_len;
+  req->sock = sock;
+  DWORD bytes = 0;
+  DWORD flags = 0;
+  int rc = WSARecv(sock, &req->wsabuf, 1, &bytes, &flags, &req->ov, NULL);
+  if (rc == 0) return 1;
+  unsigned long last = (unsigned long)WSAGetLastError();
+  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  os_iocp_req_release(req);
+  errno = os_iocp_map_error(last);
+  return 0;
+}
+
+int anl_os_iocp_overlapped_send(int64_t iocp, int64_t fd, const char *data,
+                                 int64_t len) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  SOCKET sock;
+  if (!os_win_socket_get(fd, &sock)) return 0;
+  if (data == NULL || len <= 0 || (uint64_t)len > (uint64_t)ULONG_MAX) {
+    errno = EINVAL;
+    return 0;
+  }
+  anl_iocp_request *req = os_iocp_req_alloc(ANL_OS_IOCP_REQ_SEND);
+  if (req == NULL) return 0;
+  char *buf = (char *)malloc((size_t)len);
+  if (buf == NULL) {
+    os_iocp_req_release(req);
+    errno = ENOMEM;
+    return 0;
+  }
+  memcpy(buf, data, (size_t)len);
+  req->data = buf;
+  req->data_len = (size_t)len;
+  req->wsabuf.buf = buf;
+  req->wsabuf.len = (ULONG)len;
+  req->sock = sock;
+  DWORD bytes = 0;
+  int rc = WSASend(sock, &req->wsabuf, 1, &bytes, 0, &req->ov, NULL);
+  if (rc == 0) return 1;
+  unsigned long last = (unsigned long)WSAGetLastError();
+  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  os_iocp_req_release(req);
+  errno = os_iocp_map_error(last);
+  return 0;
+}
+
+int anl_os_iocp_overlapped_accept(int64_t iocp, int64_t listen_fd) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  SOCKET listen_sock;
+  if (!os_win_socket_get(listen_fd, &listen_sock)) return 0;
+  LPFN_ACCEPTEX fn = os_iocp_get_acceptex(listen_sock);
+  if (fn == NULL) return 0;
+  SOCKET newsock = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
+                              WSA_FLAG_OVERLAPPED);
+  if (newsock == INVALID_SOCKET) {
+    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    return 0;
+  }
+  anl_iocp_request *req = os_iocp_req_alloc(ANL_OS_IOCP_REQ_ACCEPT);
+  if (req == NULL) {
+    closesocket(newsock);
+    return 0;
+  }
+  size_t addr_cap = (size_t)sizeof(struct sockaddr_storage) + 16u;
+  size_t buf_size = 2u * addr_cap;
+  char *buf = (char *)malloc(buf_size);
+  if (buf == NULL) {
+    closesocket(newsock);
+    os_iocp_req_release(req);
+    errno = ENOMEM;
+    return 0;
+  }
+  req->data = buf;
+  req->data_len = buf_size;
+  req->sock = newsock;
+  req->listen_sock = listen_sock;
+  DWORD bytes = 0;
+  BOOL ok = fn(listen_sock, newsock, buf, 0, (DWORD)addr_cap,
+               (DWORD)addr_cap, &bytes, &req->ov);
+  if (ok) return 1;
+  unsigned long last = (unsigned long)WSAGetLastError();
+  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  closesocket(newsock);
+  os_iocp_req_release(req);
+  errno = os_iocp_map_error(last);
+  return 0;
+}
+
+int anl_os_iocp_overlapped_connect(int64_t iocp, int64_t fd, const char *ip,
+                                   int64_t ip_len, uint32_t port) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  SOCKET sock;
+  if (!os_win_socket_get(fd, &sock)) return 0;
+  struct sockaddr_in addr;
+  if (!os_win_parse_ipv4(ip, ip_len, port, &addr)) return 0;
+  LPFN_CONNECTEX fn = os_iocp_get_connectex(sock);
+  if (fn == NULL) return 0;
+  anl_iocp_request *req = os_iocp_req_alloc(ANL_OS_IOCP_REQ_CONNECT);
+  if (req == NULL) return 0;
+  req->sock = sock;
+  req->addr = addr;
+  DWORD bytes = 0;
+  BOOL ok = fn(sock, (struct sockaddr *)&req->addr, (int)sizeof(req->addr),
+               NULL, 0, &bytes, &req->ov);
+  if (ok) return 1;
+  unsigned long last = (unsigned long)WSAGetLastError();
+  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  os_iocp_req_release(req);
+  errno = os_iocp_map_error(last);
+  return 0;
 }
 #else
 long anl_os_iocp_create(uint32_t concurrency) {
@@ -946,6 +1378,56 @@ uint64_t anl_os_iocp_event_token(uint64_t index) {
 
 int anl_os_iocp_close(long iocp) {
   (void)iocp;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_iocp_overlapped_recv(int64_t iocp, int64_t fd, uint64_t max_len) {
+  (void)iocp;
+  (void)fd;
+  (void)max_len;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_iocp_overlapped_send(int64_t iocp, int64_t fd, const char *data,
+                                int64_t len) {
+  (void)iocp;
+  (void)fd;
+  (void)data;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_iocp_overlapped_accept(int64_t iocp, int64_t listen_fd) {
+  (void)iocp;
+  (void)listen_fd;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_iocp_overlapped_connect(int64_t iocp, int64_t fd, const char *ip,
+                                   int64_t ip_len, uint32_t port) {
+  (void)iocp;
+  (void)fd;
+  (void)ip;
+  (void)ip_len;
+  (void)port;
+  errno = ENOSYS;
+  return 0;
+}
+
+int64_t anl_os_iocp_event_fd(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0;
+}
+
+int64_t anl_os_iocp_recv_data(uint64_t index, char *buf, int64_t cap) {
+  (void)index;
+  (void)buf;
+  (void)cap;
   errno = ENOSYS;
   return 0;
 }

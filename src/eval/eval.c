@@ -8590,6 +8590,105 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     int ok = anl_os_iocp_close((long)iocp);
     return val_bool_keep_errno(ev, ok != 0);
   }
+  if (atom_is(head, "os.iocp_overlapped_recv")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_overlapped_recv"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *mv = frame_temp(ev, frame, items[3], items[3]);
+    if (iv == NULL || fv == NULL || mv == NULL ||
+        iv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_INT ||
+        mv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_overlapped_recv requires i64, i64, u64");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t fd = raw_signed(fv->as.integer, 64);
+    int ok = anl_os_iocp_overlapped_recv(iocp, fd, mv->as.integer);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_overlapped_send")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_overlapped_send"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[3], items[3]);
+    if (iv == NULL || fv == NULL || dv == NULL ||
+        iv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_INT ||
+        dv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_overlapped_send requires i64, i64, string");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t fd = raw_signed(fv->as.integer, 64);
+    int ok = anl_os_iocp_overlapped_send(
+        iocp, fd, dv->as.string_value.data,
+        (int64_t)dv->as.string_value.len);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_overlapped_accept")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_overlapped_accept"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (iv == NULL || fv == NULL ||
+        iv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_overlapped_accept requires i64, i64");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t listen_fd = raw_signed(fv->as.integer, 64);
+    int ok = anl_os_iocp_overlapped_accept(iocp, listen_fd);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_overlapped_connect")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_overlapped_connect"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *ipv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[4], items[4]);
+    if (iv == NULL || fv == NULL || ipv == NULL || pv == NULL ||
+        iv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_INT ||
+        ipv->type->kind != ANL_SEM_STRING || pv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_overlapped_connect requires i64, i64, string, u32");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int64_t fd = raw_signed(fv->as.integer, 64);
+    uint32_t port = (uint32_t)(pv->as.integer & 0xffffffffu);
+    int ok = anl_os_iocp_overlapped_connect(
+        iocp, fd, ipv->as.string_value.data,
+        (int64_t)ipv->as.string_value.len, port);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_event_fd")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_event_fd"); return NULL; }
+    anl_eval_value *i = frame_temp(ev, frame, items[1], items[1]);
+    if (i == NULL || i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_event_fd requires u64 index");
+      return NULL;
+    }
+    int64_t v = anl_os_iocp_event_fd(i->as.integer);
+    return val_i64_keep_errno(ev, v);
+  }
+  if (atom_is(head, "os.iocp_recv_data")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_recv_data"); return NULL; }
+    anl_eval_value *i = frame_temp(ev, frame, items[1], items[1]);
+    if (i == NULL || i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_recv_data requires u64 index");
+      return NULL;
+    }
+    uint64_t index = i->as.integer;
+    int64_t need = anl_os_iocp_recv_data(index, NULL, 0);
+    if (need <= 0) return val_string_keep_errno(ev, "", 0);
+    char *buf = (char *)ev_alloc(ev, (size_t)need, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    int64_t got = anl_os_iocp_recv_data(index, buf, need);
+    if (got < 0) got = 0;
+    if (got > need) got = need;
+    return val_string_keep_errno(ev, buf, (size_t)got);
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

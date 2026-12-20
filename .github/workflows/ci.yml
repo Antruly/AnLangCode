@@ -217,6 +217,7 @@ jobs:
           io-uring-sock-test
           kqueue-stub-test
           iocp-stub-test
+          iocp-overlapped-stub-test
           coro-test
           coro-yield-test
           time-test

@@ -531,6 +531,9 @@ kqueue-stub-test: all
 iocp-stub-test: all
 	python3 tests/iocp_stub_smoke.py
 
+iocp-overlapped-stub-test: all
+	python3 tests/iocp_overlapped_stub_smoke.py
+
 kqueue-compile-guard:
 	clang -fsyntax-only -std=c17 -D_GNU_SOURCE runtime/anl_os_runtime.c
 

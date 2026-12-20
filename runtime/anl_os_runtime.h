@@ -106,6 +106,14 @@ uint64_t anl_os_iocp_event_bytes(uint64_t index);
 uint64_t anl_os_iocp_event_status(uint64_t index);
 uint64_t anl_os_iocp_event_token(uint64_t index);
 int anl_os_iocp_close(long handle);
+int anl_os_iocp_overlapped_recv(int64_t iocp, int64_t fd, uint64_t max_len);
+int anl_os_iocp_overlapped_send(int64_t iocp, int64_t fd, const char *data,
+                                 int64_t len);
+int anl_os_iocp_overlapped_accept(int64_t iocp, int64_t listen_fd);
+int anl_os_iocp_overlapped_connect(int64_t iocp, int64_t fd, const char *ip,
+                                   int64_t ip_len, uint32_t port);
+int64_t anl_os_iocp_event_fd(uint64_t index);
+int64_t anl_os_iocp_recv_data(uint64_t index, char *buf, int64_t cap);
 #ifdef _WIN32
 /* Windows AnLang handle table hooks. The current tree keeps std.os file and
    socket primitives as ENOSYS stubs on Windows; the future Windows std.os
