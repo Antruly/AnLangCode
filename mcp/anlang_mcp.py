@@ -47,24 +47,26 @@ TOOLS = [
     },
     {
         "name": "anlang_build",
-        "description": "Compile a .anl/.anlir program to a native executable (clang -O2 via anlangc build).",
+        "description": "Compile a .anl/.anlir program to a native executable (clang -O2 via anlangc build; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
                 "source": {"type": "string"},
-                "output": {"type": "string", "description": "Output executable path"}
+                "output": {"type": "string", "description": "Output executable path"},
+                "cpu": {"type": "string", "description": "Target CPU profile: baseline, x86-64-v2, x86-64-v3, or native"}
             }
         }
     },
     {
         "name": "anlang_emit_llvm",
-        "description": "Emit textual LLVM IR for a source file and return it.",
+        "description": "Emit textual LLVM IR for a source file and return it (optional --cpu profile).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
-                "source": {"type": "string"}
+                "source": {"type": "string"},
+                "cpu": {"type": "string", "description": "Target CPU profile: baseline, x86-64-v2, x86-64-v3, or native"}
             }
         }
     },
@@ -256,9 +258,16 @@ def tool_call(name, args):
             if not isinstance(output, str) or not output:
                 output = str(ROOT / "a.out")
             cmd = [str(ANLANG), "build", str(path), "-o", output]
+            cpu = args.get("cpu")
+            if isinstance(cpu, str) and cpu:
+                cmd.extend(["--cpu", cpu])
         elif name == "anlang_emit_llvm":
             outfile = Path(td) / "out.ll"
-            rc, out, err = run_cmd([str(ANLANG), "emit-llvm", str(path), str(outfile)])
+            cmd = [str(ANLANG), "emit-llvm", str(path), str(outfile)]
+            cpu = args.get("cpu")
+            if isinstance(cpu, str) and cpu:
+                cmd.extend(["--cpu", cpu])
+            rc, out, err = run_cmd(cmd)
             if rc != 0:
                 return text_result((out + err).strip(), True)
             return text_result(outfile.read_text() if outfile.exists() else "", False)

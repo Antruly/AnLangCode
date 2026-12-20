@@ -86,6 +86,7 @@ anlangc check file.anl
 anlangc run file.anl
 anlangc build file.anl -o program
 anlangc build file.anl -o program --debug   # -O0 -g with DWARF, output under build/debug
+anlangc build file.anl -o program --cpu native  # target CPU profile (baseline|x86-64-v2|x86-64-v3|native)
 anlangc build file.anl -o program --force   # ignore incremental cache
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # emit a module interface
@@ -95,8 +96,8 @@ anlangc anh --check file.anh                # validate an interface file
 `anlangc build` records an expanded-source fingerprint next to the output in
 `<output>.anlcache`. When nothing that affects the build changed, it skips clang
 and prints `anlangc: up to date (<output>)`; pass `--force` to rebuild
-unconditionally. Debug and release builds should use separate output paths so
-each has its own cache file.
+unconditionally. The `--cpu` target profile is part of the cache key. Debug and
+release builds should use separate output paths so each has its own cache file.
 
 ## How AnLangCode works
 
@@ -269,7 +270,7 @@ Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
 `tls-server-test`, `net-test`, `net-resolve-test`, `net-udp-test`,
 `net-udp-server-test`, `async-test`, `async-timer-test`, `coro-test`,
 `coro-yield-test`, `math-f64-test`, `parse-f64-test`, `hash-crc-test`,
-`backends-test`, `string-escape-test`, `loop-let-test`, `simd-test`.
+`backends-test`, `string-escape-test`, `loop-let-test`, `simd-test`, `simd32-test`.
 
 ## VS Code extension
 

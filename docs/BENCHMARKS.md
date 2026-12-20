@@ -130,7 +130,7 @@ JSON_LIBS_DIR=... python3 tests/bench/bench_json.py
 
 See README.md tables (AnLangCode): compile/run/CPU/RSS/binary across AnLang, C, C++, Rust, Go, Python, C#, Java, and JSON validation benchmark.
 
-## SIMD primitives (u8x16)
+## SIMD primitives (u8x16 / u8x32)
 
 运行：
 
@@ -150,6 +150,8 @@ python3 tests/bench/bench_simd.py
 | `scalar_find_any` | 5 | 23.360 | 2,336,007 | 1.00x |
 | `std.simd.find_any` | 60 | 3.102 | 25,850 | 90.37x |
 | `std.string.index_of` | 40 | 0.956 | 11,951 | 195.46x |
+
+`u8x32` 与 `simd.shuffle_u8` 可用 `--cpu native`（AVX2）构建，`objdump -d` 可验证 `<32 x i8>` 降为 `%ymm` 上的 `vpcmpeqb`/`vpmovmskb`/`vpshufb`；`--cpu baseline` 仍可正确编译运行（shuffle 走标量 IR helper）。
 
 LLVM IR 中对 `simd.eq` 生成 `icmp eq <16 x i8>` + `sext <16 x i1> to <16 x i8>`，
 对 `simd.movemask` 生成 `icmp slt <16 x i8> ... zeroinitializer` + `bitcast <16 x i1> to i16`；

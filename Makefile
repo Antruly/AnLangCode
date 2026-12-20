@@ -570,6 +570,9 @@ loop-let-test: all
 simd-test: all
 	python3 tests/simd_smoke.py
 
+simd32-test: all
+	python3 tests/simd32_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 

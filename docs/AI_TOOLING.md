@@ -57,6 +57,7 @@ make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
+make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test
 make hash-test         # 哈希表 map/set 扩容/删除/一致性测试          # std.set 动态集合测试
