@@ -652,3 +652,6 @@ hash-combine-test: all
 
 math-comb-test: all
 	python3 tests/math_comb_smoke.py
+
+vec-dedup-test: all
+	python3 tests/vec_dedup_smoke.py
