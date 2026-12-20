@@ -51,12 +51,14 @@ named-type
 (ptr TYPE)
 (ptr-mut TYPE)
 (ffi BINDING TYPE)
+(fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 ```
 
 - `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
-- 原始指针类型只在不安全操作中使用。函数值类型和外部函数类型由调用和 `lib.symbol` 指令推断，不写在局部声明中。
+- 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。
+- 原始指针类型只在不安全操作中使用。外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
 
 ### 2.2 类型声明
@@ -223,6 +225,8 @@ place := $NAME
 | 形式 | 结果 | 说明 |
 |---|---|---|
 | `(call F %arg...)` | `F` 的返回类型，`unit` 时无结果 | 调用本地函数或导入函数 |
+| `(fnref FUNC)` | `FUNC` 签名对应的 `(fn (params ...) (ret ...) (effects ...))` | 取得函数值，必须写成 `(let %N (fnref FUNC))`；无效果，不需要不安全上下文；函数值为 Copy，可任意复制，`FUNC` 必须是已声明函数 |
+| `(call.indirect %f %arg...)` | 被调函数签名的返回类型，`unit` 时无结果 | 通过函数值临时值 `%f` 间接调用；实参数量与类型必须与被调签名匹配，效果取被调签名并受当前函数声明约束；`%f` 不被消费；返回 `unit` 时直接作为语句，不写 `let` |
 | `(call.extern BINDING F %arg...)` | 绑定返回类型，`unit` 时无结果 | 调用链接时绑定的 C 函数；只能在不安全上下文 |
 | `(call.fnptr %fn %arg...)` | 函数指针签名的返回类型 | 通过 `lib.symbol` 得到的函数指针调用；只能在不安全上下文 |
 | `(extern.global.get BINDING GLOBAL)` | 绑定全局的 Core 标量类型 | 读取外部 C 全局；只能在不安全上下文，带 `io` 效果 |

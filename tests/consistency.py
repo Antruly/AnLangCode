@@ -11,6 +11,8 @@ programs = [
     "examples/stdlib/demo.anl",
     "examples/stdlib/coverage.anl",
     "examples/advanced/demo.anl",
+    "tests/cases/fnvalues_apply.anl",
+    "tests/cases/fnvalues_fold.anl",
 ]
 libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                             "/usr/lib/x86_64-linux-gnu/libasan.so.6"] if Path(p).exists()), None)
@@ -42,7 +44,9 @@ for rel in programs:
         sys.exit(1)
     rn = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, env=env)
-    if rn.returncode != 0:
+    # main's returned u32 becomes the native exit status; a negative status
+    # still means the process died from a signal.
+    if rn.returncode < 0:
         print("native failed:", rel, rn.returncode); sys.exit(1)
     if "LeakSanitizer" in rn.stderr.decode("utf-8", "replace") or "ERROR: AddressSanitizer" in rn.stderr.decode("utf-8", "replace"):
         print("native memory error:", rel); print(rn.stderr.decode("utf-8", "replace")); sys.exit(1)

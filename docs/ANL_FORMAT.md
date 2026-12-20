@@ -68,6 +68,24 @@
 - 不声明 `locals`；`let` 语句自动生成 Core 局部槽。
 - 返回 `unit` 的函数如果自然到达末尾，会自动补 `(return)`。
 
+### 2.1 函数类型
+
+函数值类型写作：
+
+```text
+(fn (params TYPE...) (ret TYPE) (effects EFFECT...))
+```
+
+- `(params ...)` 按顺序只列出参数类型，不写参数名；无参数写 `(params)`。
+- `(ret TYPE)` 必须有且只有一个返回类型；返回 `unit` 时写 `(ret unit)`。
+- `(effects ...)` 必须显式写出，不能省略；空效果集合写 `(effects)`，效果取自 `io`、`alloc`、`abort`、`task`，作为集合参与类型相等比较。
+- 函数类型可以出现在参数、返回类型、结构体字段、枚举载荷、固定数组元素和局部变量推断结果中；可以嵌套。
+- 函数值是 Copy 值，没有所有权、区域或释放义务；不能 `const`、`cast`、`cmp` 或打印。
+- 函数类型不得出现在 `(export c)` 签名、extern/C 绑定或任何 C ABI 类型位置中（检查期报 `E_TYPE_INVALID`）。
+- v1 没有闭包：函数值只是静态函数引用，不捕获环境或局部变量，与 C 函数指针（`(fnptr ...)` / `(extern_fn ...)`）严格分离、不能互转。
+
+详见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)。
+
 ## 3. 表达式
 
 | 形式 | 说明 |
@@ -107,6 +125,8 @@
 | `(bytes.slice_to_string_unchecked h off len)` | 返回缓冲内 `[off, off+len)` 的零拷贝视图，结果 `string`；前提 `off + len <= bytes.len(h)`，生命周期约束同 `bytes.as_string` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
+| `(fnref NAME)` | 引用模块内或导入可见的函数，产生对应函数类型的函数值；本身无效果，不需要 `unsafe` |
+| `(call.fn FVAL args...)` | 通过函数值间接调用；参数数量、类型和被调签名静态检查，效果并入调用者，不需要 `unsafe`；返回非 `unit` 时作为表达式使用 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
 | `(match r (ok v) then-expr (err) else-expr)` | 分支消费 `result`；成功分支把载荷绑定为变量 `v` |
 | `(match e (Variant v...) expr ...)` | 枚举匹配；必须覆盖所有变体，载荷字段按顺序绑定；Copy 字段复制，非 Copy 字段移动，分支后剩余枚举值自动消费 |
@@ -127,6 +147,7 @@
 | `(return expr)` | 返回与签名类型一致的值 |
 | `(return)` | 仅用于返回 `unit` |
 | `(call F args...)` | 调用返回 `unit` 的函数作为语句；非 `unit` 调用必须用于 `let` 或 `return` |
+| `(call.fn FVAL args...)` | 间接调用返回 `unit` 的函数作为语句；调用通过函数值进行，参数和效果检查与表达式形式相同，不需要 `unsafe` |
 | `(while cond (do stmt...))` | 条件为 `bool` 的循环；支持 `(break)`、`(continue)` |
 | `(for i start end (do stmt...))` | `u32`/`u64` 范围循环，自动递增 `i`；支持 `break`/`continue` |
 | `(loop (do stmt...))` | 无限循环；通过 `break`/`continue` 控制 |
@@ -141,6 +162,9 @@
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
+- `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）。
+- `(call.fn FVAL a...)` 降级为 `(let %t (call.indirect %f a...))`（非 `unit` 返回），返回 `unit` 时降级为 `(call.indirect %f a...)`。
+- 函数类型在 Core 文本中保持 `(fn (params ...) (ret ...) (effects ...))` 形态，LLVM 后端映射为 `ptr`。
 - 生成结果继续经过完整验证器，因此移动后使用、未消费拥有值、错误区域和 FFI 边界仍由 Core 层规则拒绝。
 
 ## 6. 示例
@@ -203,6 +227,37 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb
 - `(extern.global.get BINDING GLOBAL)`、`(extern.global.set BINDING GLOBAL VALUE)`；
 - 函数的 `(effects ...)` 后可以写 `(export c)` 声明 C 回调导出。
 
+## 6.2 函数值示例
+
+以下程序定义 `add1`、`inc` 和高阶函数 `apply`，`main` 通过 `(fnref ...)` 取得函数值并用 `(call.fn ...)` 间接调用，返回 `11`：
+
+```text
+(anl 1
+  (module example.fnvalues_apply)
+  (fn add1
+    (params (x u32))
+    (ret u32)
+    (effects)
+    (return (add x (const u32 1))))
+  (fn inc
+    (params (x u32))
+    (ret u32)
+    (effects)
+    (return (add x (const u32 1))))
+  (fn apply
+    (params (f (fn (params u32) (ret u32) (effects))) (x u32))
+    (ret u32)
+    (effects)
+    (return (call.fn f x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let a (call.fn (fnref add1) (const u32 4)))
+    (let b (call apply (fnref inc) (const u32 5)))
+    (return (add a b))))
+```
+
 ## 7. 当前限制
 
 - FFI 聚合按值函数参数/返回和嵌套聚合字段的 `.anl` 类型映射仍有限；FFI 函数参数类型由生成的 Core 检查；
@@ -212,4 +267,6 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb
 - 选择性导入：`(import "a.anl" (only sum pair (point p)))` 把选中的符号引入当前模块的非限定作用域，列表项 `(原名 别名)` 可重命名；别名冲突会被拒绝；
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
 - `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
-- `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽。
+- `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；
+- 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持方法值、部分应用或与 C 函数指针互转；
+- 函数值不能跨越 C ABI：不能出现在 `(export c)` 签名或 extern 绑定中，也不能传给 `(call.fnptr ...)`；需要 C 回调时仍使用 `(export c)` 包装函数并配合 `(export.fnptr ...)` / `(call.fnptr ...)`（见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)）。
