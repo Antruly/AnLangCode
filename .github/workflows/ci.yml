@@ -166,6 +166,7 @@ jobs:
           make net-udp-test
           make net-udp-server-test
           make ipv4-test
+          make ipv6-test
           make async-test
           make async-timer-test
           make coro-test
