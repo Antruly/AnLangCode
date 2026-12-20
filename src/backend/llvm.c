@@ -1376,7 +1376,8 @@ static bool ensure_vec_decls(bctx *b) {
 }
 static bool ensure_bytes_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)") &&
-         ensure_plain_decl(b, "I:memmove", "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)");
+         ensure_plain_decl(b, "I:memmove", "declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1)") &&
+         ensure_plain_decl(b, "I:memset", "declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)");
 }
 static bool cstr_operand(bfn *f, const anl_sexpr *s, const char **name) {
   if (!s || s->kind != ANL_SEXPR_STRING) return bfail(f->b, s, "expected string literal");
@@ -3213,8 +3214,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i1 @anl_bytes_copy_within(i64 %s, i64 %s, i64 %s, i64 %s)", r, v1, v2, v3, v4);
     b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
-  if (atom_eq(head, "bytes.xor_pattern")) {
-    if (len != 5) return bfail(b, op, "bytes.xor_pattern takes handle, off, len, pattern");
+  if (atom_eq(head, "bytes.xor_pattern") || atom_eq(head, "bytes.xor_pattern_unchecked")) {
+    const bool unchecked = atom_eq(head, "bytes.xor_pattern_unchecked");
+    if (len != 5) return bfail(b, op, unchecked ? "bytes.xor_pattern_unchecked takes handle, off, len, pattern"
+                                                : "bytes.xor_pattern takes handle, off, len, pattern");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
         !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
@@ -3222,8 +3225,47 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *sp=new_val(f), *sl=new_val(f), *r=new_val(f);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, v4);
-    em(f, "  %s = call i1 @anl_bytes_xor_pattern(i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
-       r, v1, v2, v3, sp, sl);
+    em(f, "  %s = call i1 @%s(i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+       r, unchecked ? "anl_bytes_xor_pattern_unchecked" : "anl_bytes_xor_pattern",
+       v1, v2, v3, sp, sl);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.set_len")) {
+    if (len != 3) return bfail(b, op, "bytes.set_len takes handle and newlen");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_bytes_set_len(i64 %s, i64 %s)", r, v1, v2);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.capacity")) {
+    if (len != 2) return bfail(b, op, "bytes.capacity takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_bytes_capacity(i64 %s)", r, v1);
+    b->need_bytes = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "bytes.load_u32_le")) {
+    if (len != 4) return bfail(b, op, "bytes.load_u32_le takes handle, off, default");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_bytes_load_u32_le(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    b->need_bytes = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "bytes.store_u32_le")) {
+    if (len != 4) return bfail(b, op, "bytes.store_u32_le takes handle, off, value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_bytes_store_u32_le(i64 %s, i64 %s, i32 %s)", r, v1, v2, v3);
     b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "bytes.copy_from_str")) {
@@ -8089,6 +8131,26 @@ static const char k_anl_bytes_ops3b[] =
 "done:\n"
 "  ret i1 true\n"
 "}\n"
+"define internal dso_local i1 @anl_bytes_xor_pattern_unchecked(i64 %h, i64 %off, i64 %len, ptr %pp, i64 %plen) nounwind alwaysinline {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %zlen = icmp eq i64 %len, 0\n"
+"  %zpat = icmp sle i64 %plen, 0\n"
+"  %noop = or i1 %zlen, %zpat\n"
+"  br i1 %noop, label %done, label %go\n"
+"go:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %dst = getelementptr i8, ptr %data, i64 %off\n"
+"  %r = call i1 @anl_bytes_xor_pattern_impl(ptr %dst, i64 %len, ptr %pp, i64 %plen)\n"
+"  ret i1 true\n"
+"done:\n"
+"  ret i1 true\n"
+"}\n"
 ;
 
 static const char k_anl_bytes_ops4[] =
@@ -8166,6 +8228,91 @@ static const char k_anl_bytes_ops4[] =
 "  %data = load ptr, ptr %hdr\n"
 "  %p = getelementptr i8, ptr %data, i64 %off\n"
 "  store i64 %v, ptr %p, align 1\n"
+"  ret i1 true\n"
+"}\n"
+"\n";
+
+static const char k_anl_bytes_ops5[] =
+"define internal dso_local i64 @anl_bytes_capacity(i64 %h) nounwind alwaysinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %zero, label %ok\n"
+"zero:\n"
+"  ret i64 0\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %cap = load i64, ptr %capp\n"
+"  ret i64 %cap\n"
+"}\n"
+"define internal dso_local i1 @anl_bytes_set_len(i64 %h, i64 %n) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %cap = load i64, ptr %capp\n"
+"  %over = icmp ugt i64 %n, %cap\n"
+"  br i1 %over, label %fail, label %inrange\n"
+"inrange:\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %grow = icmp ugt i64 %n, %len\n"
+"  br i1 %grow, label %zero, label %set\n"
+"zero:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %start = getelementptr i8, ptr %data, i64 %len\n"
+"  %cnt = sub i64 %n, %len\n"
+"  call void @llvm.memset.p0.i64(ptr %start, i8 0, i64 %cnt, i1 false)\n"
+"  br label %set\n"
+"set:\n"
+"  store i64 %n, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i64 @anl_bytes_load_u32_le(i64 %h, i64 %off, i64 %dflt) nounwind alwaysinline {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %retdef, label %ok\n"
+"retdef:\n"
+"  ret i64 %dflt\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %nok = icmp uge i64 %rem, 4\n"
+"  %allok = and i1 %offok, %nok\n"
+"  br i1 %allok, label %load, label %retdef\n"
+"load:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v32 = load i32, ptr %p, align 1\n"
+"  %v = zext i32 %v32 to i64\n"
+"  ret i64 %v\n"
+"}\n"
+"define internal dso_local i1 @anl_bytes_store_u32_le(i64 %h, i64 %off, i32 %v) nounwind alwaysinline {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %nok = icmp uge i64 %rem, 4\n"
+"  %allok = and i1 %offok, %nok\n"
+"  br i1 %allok, label %store, label %fail\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v, ptr %p, align 1\n"
 "  ret i1 true\n"
 "}\n"
 "\n";
@@ -10256,7 +10403,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_bytes_ops2, strlen(k_anl_bytes_ops2)) ||
         !anl_buf_append(out, k_anl_bytes_ops3a, strlen(k_anl_bytes_ops3a)) ||
         !anl_buf_append(out, k_anl_bytes_ops3b, strlen(k_anl_bytes_ops3b)) ||
-        !anl_buf_append(out, k_anl_bytes_ops4, strlen(k_anl_bytes_ops4))) return ANL_ERR_OOM;
+        !anl_buf_append(out, k_anl_bytes_ops4, strlen(k_anl_bytes_ops4)) ||
+        !anl_buf_append(out, k_anl_bytes_ops5, strlen(k_anl_bytes_ops5))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
     if (!anl_buf_append(out, k_anl_file_io1, strlen(k_anl_file_io1)) ||

@@ -2603,6 +2603,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report);
   }
   if ((atom_is(head, "bytes.new") || atom_is(head, "bytes.len") ||
+       atom_is(head, "bytes.capacity") ||
        atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") || atom_is(head, "bytes.free")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
@@ -2617,9 +2618,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
   if ((atom_is(head, "bytes.xor_pattern") && len == 5) ||
+      (atom_is(head, "bytes.xor_pattern_unchecked") && len == 5) ||
       (atom_is(head, "bytes.copy_from_str") && len == 6) ||
       (atom_is(head, "bytes.load_u64_le") && len == 4) ||
-      (atom_is(head, "bytes.store_u64_le") && len == 4)) {
+      (atom_is(head, "bytes.store_u64_le") && len == 4) ||
+      (atom_is(head, "bytes.load_u32_le") && len == 4) ||
+      (atom_is(head, "bytes.store_u32_le") && len == 4)) {
     for (size_t k = 1; k < len; ++k)
       if (!consume_temp_operand(fnv, state, items[k], report)) return false;
     return true;
@@ -2629,7 +2633,8 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (!consume_temp_operand(fnv, state, items[k], report)) return false;
     return true;
   }
-  if ((atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve")) && len == 3) {
+  if ((atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
+       atom_is(head, "bytes.set_len")) && len == 3) {
     for (size_t k = 1; k < len; ++k)
       if (!consume_temp_operand(fnv, state, items[k], report)) return false;
     return true;
@@ -3630,10 +3635,13 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.set_u8") || atom_is(head, "bytes.copy_within") ||
                  atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string") ||
                  atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
+                 atom_is(head, "bytes.set_len") || atom_is(head, "bytes.capacity") ||
                  atom_is(head, "bytes.len") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
                  atom_is(head, "bytes.free") ||
-                 atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.copy_from_str") ||
+                 atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked") ||
+                 atom_is(head, "bytes.copy_from_str") ||
                  atom_is(head, "bytes.load_u64_le") || atom_is(head, "bytes.store_u64_le") ||
+                 atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
       } else if (atom_is(head, "extern.global.get") ||
