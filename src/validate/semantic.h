@@ -2,6 +2,7 @@
 #define ANLANG_SEMANTIC_INTERNAL_H
 
 #include "anlangc/arena.h"
+#include "anlangc/check.h"
 #include "anlangc/core.h"
 #include "anlangc/diag.h"
 #include "anlangc/ffi.h"
@@ -171,6 +172,8 @@ struct anl_fn_ctx {
 
 typedef struct anl_checked_program {
   anl_type_checker *checker;
+  const anl_checked_instance *instances;
+  size_t instance_count;
 } anl_checked_program;
 
 bool anl_sem_type_equal(const anl_sem_type *a, const anl_sem_type *b);

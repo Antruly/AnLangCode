@@ -229,6 +229,9 @@ generics-parity-test: all
 generics-interface-test: all
 	python3 tests/generics_interface.py
 
+generics-instcache-test: all
+	python3 tests/generics_instcache.py
+
 consistency-test: all
 	python3 tests/consistency.py
 

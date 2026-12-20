@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct anl_gen_text anl_gen_text;
+
 typedef struct anl_gen_instance {
   bool is_type;
   bool generated;
@@ -20,6 +22,9 @@ typedef struct anl_gen_instance {
   const anl_sexpr *tpl_name;
   const anl_sexpr *tpl_params;
   const anl_sexpr **args;
+  const anl_gen_text *arg_texts;
+  const char *region_shape;
+  size_t region_shape_len;
   size_t arg_count;
   size_t *arg_sizes;
   char *display;
@@ -8619,10 +8624,10 @@ typedef struct anl_gen_subst {
   size_t arg_count;
 } anl_gen_subst;
 
-typedef struct anl_gen_text {
+struct anl_gen_text {
   char *data;
   size_t len;
-} anl_gen_text;
+};
 
 typedef struct anl_gen_local {
   const anl_sexpr *name;
@@ -9864,6 +9869,7 @@ static bool gen_request_type(anl_gen_ctx *g, const anl_gen_type_tpl *tpl,
                                    inst, &decl);
   g->stack_len -= 1u;
   if (!ok) return false;
+  inst->arg_texts = texts;
   inst->decl = decl;
   inst->generated = true;
   if (!gen_add_layout_type(g, decl)) return false;
@@ -10656,6 +10662,9 @@ static bool gen_request_function(anl_gen_ctx *g, const anl_gen_fn_tpl *tpl,
   bool ok = gen_rewrite_fn(g, tpl->decl, &subst, inst, inst->name, &decl);
   g->stack_len -= 1u;
   if (!ok) return false;
+  inst->arg_texts = texts;
+  inst->region_shape = region_text;
+  inst->region_shape_len = region_len;
   inst->decl = decl;
   inst->generated = true;
   *out = inst->name;
@@ -10843,11 +10852,85 @@ static bool gen_finish_module(anl_gen_ctx *g, anl_core_module *out) {
   return true;
 }
 
+static int gen_meta_symbol_cmp(const void *a, const void *b) {
+  const anl_checked_instance *ia = (const anl_checked_instance *)a;
+  const anl_checked_instance *ib = (const anl_checked_instance *)b;
+  size_t n = ia->symbol_len < ib->symbol_len ? ia->symbol_len : ib->symbol_len;
+  int cmp = memcmp(ia->symbol, ib->symbol, n);
+  if (cmp != 0) return cmp;
+  if (ia->symbol_len < ib->symbol_len) return -1;
+  if (ia->symbol_len > ib->symbol_len) return 1;
+  return 0;
+}
+
+static bool gen_collect_instance_meta(anl_gen_ctx *g,
+                                      anl_checked_instance **out,
+                                      size_t *out_count) {
+  size_t count = 0;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    if (g->insts[i]->generated) count += 1u;
+  }
+  if (count == 0u) {
+    *out = NULL;
+    *out_count = 0u;
+    return true;
+  }
+  anl_checked_instance *meta = (anl_checked_instance *)gen_alloc(
+      g, count * sizeof(anl_checked_instance), _Alignof(anl_checked_instance));
+  if (meta == NULL) return false;
+  memset(meta, 0, count * sizeof(anl_checked_instance));
+  size_t at = 0;
+  for (size_t i = 0; i < g->inst_count; ++i) {
+    const anl_gen_instance *inst = g->insts[i];
+    if (!inst->generated) continue;
+    const anl_gen_text *texts = inst->arg_texts;
+    if (texts == NULL && inst->arg_count > 0u) {
+      anl_gen_text *computed = NULL;
+      if (!gen_make_texts(g, inst->args, inst->arg_count, &computed)) {
+        return false;
+      }
+      texts = computed;
+    }
+    const char **arg_texts = NULL;
+    if (inst->arg_count > 0u) {
+      arg_texts = (const char **)gen_alloc(
+          g, inst->arg_count * sizeof(const char *),
+          _Alignof(const char *));
+      if (arg_texts == NULL) return false;
+      for (size_t j = 0; j < inst->arg_count; ++j) {
+        arg_texts[j] = texts != NULL && texts[j].data != NULL
+                           ? texts[j].data
+                           : "";
+      }
+    }
+    anl_checked_instance *slot = &meta[at++];
+    slot->symbol = inst->name->as.atom.data;
+    slot->symbol_len = inst->name->as.atom.len;
+    slot->is_type = inst->is_type;
+    slot->tpl_name = inst->tpl_name->as.atom.data;
+    slot->tpl_name_len = inst->tpl_name->as.atom.len;
+    slot->tpl_decl = inst->tpl_decl;
+    slot->arg_texts = arg_texts;
+    slot->arg_count = inst->arg_count;
+    slot->region_shape = inst->region_shape != NULL ? inst->region_shape : "";
+    slot->region_shape_len =
+        inst->region_shape != NULL ? inst->region_shape_len : 0u;
+  }
+  if (count > 1u) {
+    qsort(meta, count, sizeof(anl_checked_instance), gen_meta_symbol_cmp);
+  }
+  *out = meta;
+  *out_count = count;
+  return true;
+}
+
 static bool gen_monomorphize_module(anl_type_checker *chk,
                                     const anl_core_module *module,
                                     const anl_core_module **out_module,
                                     anl_gen_instance ***out_insts,
-                                    size_t *out_inst_count) {
+                                    size_t *out_inst_count,
+                                    anl_checked_instance **out_meta,
+                                    size_t *out_meta_count) {
   anl_gen_ctx g;
   memset(&g, 0, sizeof(g));
   g.chk = chk;
@@ -10875,6 +10958,8 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
     *out_module = module;
     *out_insts = NULL;
     *out_inst_count = 0u;
+    *out_meta = NULL;
+    *out_meta_count = 0u;
     return true;
   }
   if (module->types != NULL) {
@@ -10950,6 +11035,11 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
     chk->failed = true;
     return false;
   }
+  if (!gen_collect_instance_meta(&g, out_meta, out_meta_count)) {
+    if (g.oom) chk->oom = true;
+    chk->failed = true;
+    return false;
+  }
   *out_module = concrete;
   *out_insts = g.insts;
   *out_inst_count = g.inst_count;
@@ -10980,8 +11070,10 @@ static anl_status check_program_impl(anl_arena *arena,
   const anl_core_module *effective = module;
   anl_gen_instance **gen_insts = NULL;
   size_t gen_inst_count = 0;
+  anl_checked_instance *gen_meta = NULL;
+  size_t gen_meta_count = 0;
   if (!gen_monomorphize_module(&chk, module, &effective, &gen_insts,
-                               &gen_inst_count)) {
+                               &gen_inst_count, &gen_meta, &gen_meta_count)) {
     return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   chk.module = effective;
@@ -11007,6 +11099,8 @@ static anl_status check_program_impl(anl_arena *arena,
     }
     *saved = chk;
     program->checker = saved;
+    program->instances = gen_meta;
+    program->instance_count = gen_meta_count;
     *out = program;
   }
   return ANL_OK;
@@ -11033,6 +11127,14 @@ const anl_core_module *anl_checked_program_module(
     return NULL;
   }
   return program->checker->module;
+}
+
+const anl_checked_instance *anl_checked_program_instances(
+    const anl_checked_program *program, size_t *out_count) {
+  if (out_count != NULL) *out_count = 0u;
+  if (program == NULL) return NULL;
+  if (out_count != NULL) *out_count = program->instance_count;
+  return program->instances;
 }
 
 anl_status anl_core_check_names_types(anl_arena *arena,

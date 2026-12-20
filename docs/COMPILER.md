@@ -207,7 +207,7 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 - 语法解析与目标无关；类型和效果检查依赖接口；布局和代码生成依赖目标平台。
 - 模块可并行检查。诊断最终按源版本、节点和错误码确定排序，不依赖线程调度顺序。
 - 契约哈希不变时，依赖模块直接复用旧结果；代码生成哈希不变时，复用已生成的 `.anlo`。
-- 泛型实例按需单态化并单独缓存，不对每个模块预先生成全部实例。
+- 泛型实例按需单态化；原生构建为每个具化实例计算确定性实例缓存键并写入 `<output>.anlinstcache`（格式、键字段与失效语义见第 14 节与 [GENERICS.md](GENERICS.md) 第 5.5 节），不对每个模块预先生成全部实例。
 - 默认不做跨模块优化，以保证模块级缓存稳定。链接时优化是显式构建配置，会扩大失效范围，不能作为默认发布路径。
 - 编译器本身是单个自包含发行包，包含前端、验证器、快速后端、LLVM 后端、链接器集成、目标描述和最小运行时。常驻服务模式只启动一次，避免每次编辑重新加载工具链。
 
@@ -337,6 +337,16 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 `anlangc anh --check <interface.anh> <file.anl|.anlir>` 重新生成接口并与给定 `.anh` 做规范化比较：一致时退出码为 0 并输出 `anh check ok: <module-id>`；不一致时退出码为 1，在标准错误输出 `anh check failed:` 及最多前 10 条差异（模块、类型、函数、模板类型/模板函数、effects、doc 等）。若源码声明公开泛型但接口缺少对应模板（旧格式/被删/标为私有），除差异行外还输出 `E_TYPE_INVALID [INTERFACE] generic template for <module>.<name><T,...> is missing from interface`。接口文件缺失、非法结构（包括畸形 `templates` 段）或输入源码有诊断时同样以退出码 1 失败，不会写出半截文件。`anlangc build` 在编译 `.anl` 入口前会递归检查被 import 的 `.anl` 模块：若其同目录存在同名 `.anh`，则按同一套规则校验接口与源码（包括泛型模板体/类型参数/签名差异与缺失模板），不一致时输出 `interface mismatch: <path>` 及最多 10 条差异（缺失模板还附带上列 `E_TYPE_INVALID` 诊断行）并以退出码 1 失败（不写出可执行文件也不更新 `.anlcache`），接口损坏时输出 `interface check failed: <path>` 及原因；没有 `.anh` 的导入模块和入口文件自身不检查。`make anh-test` 与 `make generics-interface-test` 运行对应的接口冒烟与泛型接口测试，其中 `anh-test` 包含在 `make debug-test` 中。
 
 泛型模板、单态化与 `.anh` 扩展的设计记录见 [GENERICS.md](GENERICS.md)。
+
+`anlangc build` 在成功构建并至少具化一个泛型实例（函数实例 `anl_mono_*` 或类型实例 `anl_mono_t_*`）时，会在输出文件旁写出确定性的 `<output>.anlinstcache` 清单：
+
+```text
+anlangc-instance-cache 1
+version=<ANLANG_VERSION_STRING>
+instance=<symbol> key=<64 lowercase hex>
+```
+
+每个具化实例一行 `instance=`，按实例符号字典序排序，不含时间戳或绝对路径；相同输入重复构建得到逐字节相同的清单。非泛型构建（以及不含泛型实例的具体 Core `.anlir`）不创建该文件；若输出路径上存在旧清单，非泛型成功重建会将其移除。文件缺失、畸形或过期不会使构建失败，但会令缓存判定失效并触发重建与重写。实例键字段顺序与定义见 [GENERICS.md](GENERICS.md) 第 5.5 节。排序后的 `<symbol> <key>\n` 行仅在实例列表非空时以 `instances` 字段加入 `.anlcache` 构建指纹，因此任一实例键变化都会失效旧输出缓存，而空列表不改变非泛型 `.anlcache` 的文件格式与指纹字节；未变更的泛型输出重建命中缓存时输出 `anlangc: up to date` 且不调用 clang，清单保持不变。`make generics-instcache-test` 运行对应的实例缓存测试。
 
 
 ## 15. 目标 CPU 配置（`--cpu`）

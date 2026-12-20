@@ -98,6 +98,8 @@ jobs:
         run: make generics-parity-test
       - name: Generics interface persistence test
         run: make generics-interface-test
+      - name: Generics instance cache test
+        run: make generics-instcache-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

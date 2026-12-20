@@ -889,8 +889,178 @@ static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
   snprintf(out, cap, "%s", cmd);
 }
 
+#define ANLANG_TARGET_ABI "x86_64-pc-linux-gnu"
+#define ANLINSTCACHE_FORMAT "anlangc-instance-cache 1"
+
+typedef struct build_inst_entry {
+  char *symbol;
+  char key[65];
+} build_inst_entry;
+
+typedef struct build_inst_list {
+  build_inst_entry *items;
+  size_t len;
+  size_t cap;
+} build_inst_list;
+
+static bool anh_emit_template_type_canonical(anl_buf *o, const anl_sexpr *t,
+                                             bool *ok);
+static bool anh_emit_template_fn_canonical(anl_buf *o, const anl_sexpr *fn,
+                                           bool *ok);
+
+static void build_inst_list_free(build_inst_list *l) {
+  for (size_t i = 0; i < l->len; ++i) free(l->items[i].symbol);
+  free(l->items);
+  l->items = NULL;
+  l->len = 0;
+  l->cap = 0;
+}
+
+static int build_inst_entry_cmp(const void *a, const void *b) {
+  const build_inst_entry *ea = (const build_inst_entry *)a;
+  const build_inst_entry *eb = (const build_inst_entry *)b;
+  return strcmp(ea->symbol, eb->symbol);
+}
+
+static bool build_inst_list_push(build_inst_list *l, const char *symbol,
+                                 const char *key) {
+  if (l->len == l->cap) {
+    size_t ncap = l->cap ? l->cap * 2u : 8u;
+    build_inst_entry *grown =
+        (build_inst_entry *)realloc(l->items, ncap * sizeof *grown);
+    if (grown == NULL) return false;
+    l->items = grown;
+    l->cap = ncap;
+  }
+  size_t slen = strlen(symbol);
+  char *copy = (char *)malloc(slen + 1u);
+  if (copy == NULL) return false;
+  memcpy(copy, symbol, slen + 1u);
+  l->items[l->len].symbol = copy;
+  memcpy(l->items[l->len].key, key, 65u);
+  l->len += 1u;
+  return true;
+}
+
+static bool bytes_contains(const char *data, size_t len, const char *needle) {
+  const size_t nlen = strlen(needle);
+  if (nlen == 0u || len < nlen) return false;
+  for (size_t i = 0; i + nlen <= len; ++i) {
+    if (memcmp(data + i, needle, nlen) == 0) return true;
+  }
+  return false;
+}
+
+static bool build_template_codegen_hash(const anl_checked_instance *ci,
+                                        char out_hex[65]) {
+  anl_buf b;
+  anl_buf_init(&b);
+  bool emitted = false;
+  bool ok = ci->is_type
+                ? anh_emit_template_type_canonical(&b, ci->tpl_decl, &emitted)
+                : anh_emit_template_fn_canonical(&b, ci->tpl_decl, &emitted);
+  if (!ok || !emitted) {
+    anl_buf_free(&b);
+    return false;
+  }
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  if (b.len > 0u) sha256_update(&ctx, (const uint8_t *)b.data, b.len);
+  sha256_final_hex(&ctx, out_hex);
+  anl_buf_free(&b);
+  return true;
+}
+
+static bool build_instance_key(const anl_checked_instance *ci, bool debug,
+                               const char *cpu, const char *clang_path,
+                               const char *clang_stat, char out_hex[65]) {
+  char tpl_hash[65];
+  if (!build_template_codegen_hash(ci, tpl_hash)) return false;
+  const char *cpu_name =
+      (cpu != NULL && cpu[0] != '\0') ? cpu : "baseline";
+  const char *mode = debug ? "debug" : "release";
+  sha256_ctx ctx;
+  sha256_init(&ctx);
+  hash_field(&ctx, "cache_format", ANLINSTCACHE_FORMAT,
+             strlen(ANLINSTCACHE_FORMAT));
+  hash_field(&ctx, "version", ANLANG_VERSION_STRING,
+             strlen(ANLANG_VERSION_STRING));
+  hash_field(&ctx, "mode", mode, strlen(mode));
+  hash_field(&ctx, "abi", ANLANG_TARGET_ABI, strlen(ANLANG_TARGET_ABI));
+  hash_field(&ctx, "cpu", cpu_name, strlen(cpu_name));
+  hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
+  hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
+  hash_field(&ctx, "template_codegen", tpl_hash, 64u);
+  for (size_t i = 0; i < ci->arg_count; ++i) {
+    const char *arg =
+        (ci->arg_texts != NULL && ci->arg_texts[i] != NULL)
+            ? ci->arg_texts[i]
+            : "";
+    hash_field(&ctx, "type_arg", arg, strlen(arg));
+  }
+  const char *region =
+      ci->region_shape != NULL ? ci->region_shape : "";
+  size_t region_len = ci->region_shape != NULL ? ci->region_shape_len : 0u;
+  hash_field(&ctx, "region_shape", region, region_len);
+  sha256_final_hex(&ctx, out_hex);
+  return true;
+}
+
+static bool build_scan_instances(anl_arena *arena, const char *input,
+                                 const char *src, size_t src_len,
+                                 bool debug, const char *cpu,
+                                 const char *clang_path,
+                                 const char *clang_stat,
+                                 anl_diag_list *diags,
+                                 build_inst_list *out) {
+  anl_buf lowered;
+  anl_buf_init(&lowered);
+  const char *core = src;
+  size_t core_len = src_len;
+  bool ok = true;
+  if (path_has_suffix(input, ".anl")) {
+    if (anl_anl_lower(arena, src, src_len, &lowered, diags) != ANL_OK) {
+      ok = false;
+    } else {
+      core = lowered.data != NULL ? (const char *)lowered.data : "";
+      core_len = lowered.len;
+    }
+  }
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  anl_status st = ANL_OK;
+  if (ok) {
+    st = anl_core_parse(arena, core, core_len, &module, diags);
+  }
+  if (ok && st == ANL_OK) {
+    st = anl_core_check_program(arena, &module, diags, &program);
+  }
+  if (ok && st == ANL_OK && program != NULL) {
+    size_t count = 0;
+    const anl_checked_instance *insts =
+        anl_checked_program_instances(program, &count);
+    for (size_t i = 0; i < count; ++i) {
+      char key[65];
+      if (!build_instance_key(&insts[i], debug, cpu, clang_path, clang_stat,
+                              key) ||
+          !build_inst_list_push(out, insts[i].symbol, key)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && out->len > 1u) {
+      qsort(out->items, out->len, sizeof *out->items, build_inst_entry_cmp);
+    }
+  } else {
+    ok = false;
+  }
+  anl_buf_free(&lowered);
+  return ok;
+}
+
 static bool build_fingerprint(const char *input, bool debug, const char *cpu,
-                              build_kind kind, char out_hex[65]) {
+                              build_kind kind, build_inst_list *insts_out,
+                              char out_hex[65]) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
@@ -928,6 +1098,13 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
                (long long)cst.st_mtim.tv_sec, (long)cst.st_mtim.tv_nsec,
                (unsigned long long)cst.st_ino);
     }
+    if (insts_out != NULL &&
+        bytes_contains(src, src_len, "type-params")) {
+      if (!build_scan_instances(&arena, input, src, src_len, debug, cpu,
+                                clang_path, clang_stat, &diags, insts_out)) {
+        build_inst_list_free(insts_out);
+      }
+    }
     sha256_ctx ctx;
     sha256_init(&ctx);
     hash_field(&ctx, "version", ANLANG_VERSION_STRING,
@@ -942,6 +1119,24 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     hash_field(&ctx, "cpu", cpu != NULL ? cpu : "baseline",
                strlen(cpu != NULL ? cpu : "baseline"));
     hash_field(&ctx, "source", src, src_len);
+    if (insts_out != NULL && insts_out->len > 0u) {
+      anl_buf lines;
+      anl_buf_init(&lines);
+      bool lines_ok = true;
+      for (size_t i = 0; i < insts_out->len && lines_ok; ++i) {
+        const build_inst_entry *e = &insts_out->items[i];
+        lines_ok = anl_buf_append(&lines, e->symbol, strlen(e->symbol)) &&
+                   anl_buf_append_byte(&lines, (unsigned char)' ') &&
+                   anl_buf_append(&lines, e->key, 64u) &&
+                   anl_buf_append_byte(&lines, (unsigned char)'\n');
+      }
+      if (lines_ok) {
+        hash_field(&ctx, "instances",
+                   lines.data != NULL ? (const char *)lines.data : "",
+                   lines.len);
+      }
+      anl_buf_free(&lines);
+    }
     sha256_final_hex(&ctx, out_hex);
     free(abs);
   }
@@ -1020,6 +1215,72 @@ static void write_cache_file(const char *cache_path, const char *fingerprint) {
   if (fclose(f) != 0) return;
 }
 
+static bool build_manifest_buf(anl_buf *out, const build_inst_list *insts) {
+  if (!anl_buf_append(out, ANLINSTCACHE_FORMAT,
+                      strlen(ANLINSTCACHE_FORMAT)) ||
+      !anl_buf_append_byte(out, (unsigned char)'\n') ||
+      !anl_buf_append(out, "version=", 8u) ||
+      !anl_buf_append(out, ANLANG_VERSION_STRING,
+                      strlen(ANLANG_VERSION_STRING)) ||
+      !anl_buf_append_byte(out, (unsigned char)'\n')) {
+    return false;
+  }
+  for (size_t i = 0; i < insts->len; ++i) {
+    const build_inst_entry *e = &insts->items[i];
+    if (!anl_buf_append(out, "instance=", 9u) ||
+        !anl_buf_append(out, e->symbol, strlen(e->symbol)) ||
+        !anl_buf_append(out, " key=", 5u) ||
+        !anl_buf_append(out, e->key, 64u) ||
+        !anl_buf_append_byte(out, (unsigned char)'\n')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static void write_instcache_file(const char *path,
+                                 const build_inst_list *insts) {
+  anl_buf out;
+  anl_buf_init(&out);
+  if (!build_manifest_buf(&out, insts)) {
+    anl_buf_free(&out);
+    return;
+  }
+  FILE *f = fopen(path, "wb");
+  if (f == NULL) {
+    anl_buf_free(&out);
+    return;
+  }
+  if (out.len > 0u) fwrite(out.data, 1, out.len, f);
+  fclose(f);
+  anl_buf_free(&out);
+}
+
+static bool instcache_matches(const char *path,
+                              const build_inst_list *insts) {
+  anl_buf expected;
+  anl_buf_init(&expected);
+  if (!build_manifest_buf(&expected, insts)) {
+    anl_buf_free(&expected);
+    return false;
+  }
+  struct stat st;
+  bool match = false;
+  if (lstat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+      (uintmax_t)st.st_size == (uintmax_t)expected.len) {
+    anl_buf got;
+    anl_buf_init(&got);
+    if (read_file(path, &got) == ANL_OK && got.len == expected.len &&
+        (expected.len == 0u ||
+         memcmp(got.data, expected.data, expected.len) == 0)) {
+      match = true;
+    }
+    anl_buf_free(&got);
+  }
+  anl_buf_free(&expected);
+  return match;
+}
+
 static int build_verify_interfaces(const char *input);
 
 static int build_native_file_cached(const char *input, const char *output,
@@ -1030,7 +1291,9 @@ static int build_native_file_cached(const char *input, const char *output,
     if (vrc != 0) return vrc;
   }
   char fingerprint[65];
-  bool have_fp = build_fingerprint(input, debug, cpu, kind, fingerprint);
+  build_inst_list insts = {0};
+  bool have_fp =
+      build_fingerprint(input, debug, cpu, kind, &insts, fingerprint);
   const size_t olen = strlen(output);
   const size_t clen = olen + 10u;
   char *cache_path = (char *)malloc(clen);
@@ -1038,17 +1301,39 @@ static int build_native_file_cached(const char *input, const char *output,
     memcpy(cache_path, output, olen);
     memcpy(cache_path + olen, ".anlcache", 10u);
   }
+  const size_t mlen = olen + 14u;
+  char *manifest_path = (char *)malloc(mlen);
+  if (manifest_path != NULL) {
+    memcpy(manifest_path, output, olen);
+    memcpy(manifest_path + olen, ".anlinstcache", 14u);
+  }
   if (cache_path != NULL && have_fp && !force &&
-      cache_is_fresh(cache_path, output, fingerprint, kind)) {
+      cache_is_fresh(cache_path, output, fingerprint, kind) &&
+      (insts.len == 0u ||
+       (manifest_path != NULL &&
+        instcache_matches(manifest_path, &insts)))) {
     fprintf(stderr, "anlangc: up to date (%s)\n", output);
     free(cache_path);
+    free(manifest_path);
+    build_inst_list_free(&insts);
     return 0;
   }
   int rc = build_native_file_opt(input, output, debug, cpu, kind);
-  if (rc == 0 && cache_path != NULL && have_fp) {
-    write_cache_file(cache_path, fingerprint);
+  if (rc == 0) {
+    if (cache_path != NULL && have_fp) {
+      write_cache_file(cache_path, fingerprint);
+    }
+    if (manifest_path != NULL) {
+      if (insts.len > 0u) {
+        write_instcache_file(manifest_path, &insts);
+      } else {
+        unlink(manifest_path);
+      }
+    }
   }
   free(cache_path);
+  free(manifest_path);
+  build_inst_list_free(&insts);
   return rc;
 }
 
