@@ -1,6 +1,6 @@
 # `std.mem` 纯 AnLang 内存管理模块设计 v0.1
 
-- 状态：设计草案 0.1（阶段 10(b) arena 子面已实现；句柄表子面 10(c) 与迁移 10(d) 仍为计划）
+- 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；迁移 10(d) 仍为计划）
 - 日期：2026-12-21
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
 - 实现入口（计划）：`anlang/lib/std/mem.anl`、`tests/mem_arena_smoke.py`、`tests/mem_handles_smoke.py`
@@ -342,7 +342,7 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 |---|---|---|
 | 10(a) | 本文档 `docs/STDLIB_MEM.md`（设计草案，不创建模块、不改代码） | `wc -l docs/STDLIB_MEM.md`；`grep -c '^## ' docs/STDLIB_MEM.md`；相对链接检查脚本对 `docs/STDLIB_MEM.md` 全部链接通过；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make -j4`；`make test`；`make consistency-test`；`make sync-test` |
 | 10(b) | **已实现**：创建 `anlang/lib/std/mem.anl` 的 arena 子面（`arena_new`/`arena_alloc`/`arena_reset`/`arena_used`/`arena_checkpoint`/`arena_restore`/`arena_free`）；新增 `tests/mem_arena_smoke.py`（双后端 + 负例 + 精确输出断言）；在 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 增加 `std.mem` 章节并保持字节一致，`scripts/check_sync.py` 模块计数更新为 43（子模块先提交，父仓库更新指针与文档） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`（计划）；`make mem-test`（既有运行时内存门禁保持通过）；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
-| 10(c) | 在 `mem.anl` 增加句柄表子面（`hslot_new`/`hslot_alloc`/`hslot_resolve`/`hslot_free`/`hslot_live_count`/`hslot_destroy`）与内部 `next_generation`；新增 `tests/mem_handles_smoke.py`（双后端、陈旧/重复释放、表满、payload 增长、世代回绕辅助函数、精确输出行）；同步 `docs/STDLIB.md`/`anlang/docs/STDLIB.md` 与同步门禁（仍为 43 个模块） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`；`python3 tests/mem_handles_smoke.py`（计划）；`make sanitize`；`make mem-test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 10(c) | **已实现**：在 `mem.anl` 增加句柄表子面（`hslot_new`/`hslot_alloc`/`hslot_resolve`/`hslot_free`/`hslot_live_count`/`hslot_destroy`）与内部 `next_generation`；新增 `tests/mem_handles_smoke.py`（双后端、陈旧/重复释放、表满、payload 增长、世代回绕辅助函数、精确输出行）；同步 `docs/STDLIB.md`/`anlang/docs/STDLIB.md` 与同步门禁（仍为 43 个模块） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`；`python3 tests/mem_handles_smoke.py`（计划）；`make sanitize`；`make mem-test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 10(d) | 迁移评估与实施：先评估 `std.strmap` 槽数组（32 字节槽、最大 1 MiB 槽需 32 MiB，超出 16 MiB arena 上限，需在降槽数或提升上限间决策）、`std.json`/`anjson` 节点区、`std.vec64`/`std.deque` 头部与增长逻辑迁到 `std.mem` arena；文档化的 `anio` 复用计划（保持 `std.os <- anio <- std.anio` 无环依赖，用 `hslot_*` 替换其对象/句柄表以消除 tombstone 泄漏，独立仓库变更单独提交并在本文记录指针）；更新 `docs/STDLIB.md` 各模块章节、`scripts/check_sync.py` 期望、README/MCP/技能描述（按仓库同步规则） | `make -j4`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench`（基线不得随意更新） |
 
 阶段依赖与风险控制：
