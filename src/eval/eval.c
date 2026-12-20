@@ -68,6 +68,7 @@ struct anl_eval_value {
     uint8_t vector_value[32];
     void *opaque_ptr;
     const void *callback_entry;
+    size_t fn_index;
   } as;
 };
 
@@ -103,6 +104,9 @@ struct anl_eval_ctx {
   bool aborted;
   size_t depth;
   size_t steps;
+  const anl_fn_entry **fn_table;
+  size_t fn_count;
+  bool fn_table_ready;
 };
 
 static bool ev_fail(anl_eval_ctx *ev, const anl_sexpr *at, anl_diag_code code,
@@ -1424,6 +1428,48 @@ static const anl_sexpr *find_function_decl(anl_type_checker *chk,
   return NULL;
 }
 
+static bool eval_build_fn_table(anl_eval_ctx *ev) {
+  if (ev->fn_table_ready) {
+    return true;
+  }
+  ev->fn_table_ready = true;
+  size_t count = 0;
+  for (const anl_fn_entry *e = ev->chk->functions; e != NULL; e = e->next) {
+    count += 1;
+  }
+  ev->fn_count = count;
+  if (count == 0) {
+    ev->fn_table = NULL;
+    return true;
+  }
+  ev->fn_table = (const anl_fn_entry **)ev_alloc(
+      ev, count * sizeof(*ev->fn_table), _Alignof(const anl_fn_entry *));
+  if (ev->fn_table == NULL) {
+    return false;
+  }
+  size_t i = 0;
+  for (const anl_fn_entry *e = ev->chk->functions; e != NULL; e = e->next) {
+    ev->fn_table[i++] = e;
+  }
+  return true;
+}
+
+static bool eval_fn_table_find(anl_eval_ctx *ev, const anl_sexpr *name,
+                               size_t *out_index) {
+  if (!is_atom(name)) {
+    return false;
+  }
+  for (size_t i = 0; i < ev->fn_count; ++i) {
+    const anl_fn_entry *e = ev->fn_table[i];
+    if (e != NULL && e->name != NULL && is_atom(e->name) &&
+        atoms_equal(e->name, name)) {
+      *out_index = i;
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool switch_case_matches(anl_eval_value *scrutinee,
                                 const anl_sexpr *case_value) {
   if (scrutinee->type->kind == ANL_SEM_BOOL) {
@@ -2101,6 +2147,108 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   }
   if (atom_is(head, "const")) {
     return eval_const(ev, form);
+  }
+  if (atom_is(head, "fnref")) {
+    if (len != 2 || !is_atom(items[1])) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid fnref form");
+      return NULL;
+    }
+    if (!eval_build_fn_table(ev)) {
+      return NULL;
+    }
+    size_t index = 0;
+    if (!eval_fn_table_find(ev, items[1], &index)) {
+      ev_fail(ev, items[1], ANL_DIAG_UNKNOWN_NAME, "unknown function in fnref");
+      return NULL;
+    }
+    anl_sem_type *sig = NULL;
+    if (!anl_check_resolve_fn_signature(ev->chk, items[1], &sig) ||
+        sig == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot resolve fnref function signature");
+      return NULL;
+    }
+    anl_eval_value *v = val_new(ev, sig);
+    if (v == NULL) {
+      return NULL;
+    }
+    v->as.fn_index = index;
+    return v;
+  }
+  if (atom_is(head, "call.indirect")) {
+    if (len < 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid call.indirect form");
+      return NULL;
+    }
+    anl_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    if (fv == NULL) {
+      return NULL;
+    }
+    if (fv->type == NULL || fv->type->kind != ANL_SEM_FN) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "call.indirect requires a function value");
+      return NULL;
+    }
+    if (!eval_build_fn_table(ev)) {
+      return NULL;
+    }
+    size_t index = fv->as.fn_index;
+    if (index >= ev->fn_count) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "function value index out of range");
+      return NULL;
+    }
+    const anl_fn_entry *entry = ev->fn_table[index];
+    if (entry == NULL || entry->name == NULL || !is_atom(entry->name)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid function table entry");
+      return NULL;
+    }
+    anl_sem_type *target_sig = NULL;
+    if (!anl_check_resolve_fn_signature(ev->chk, entry->name, &target_sig) ||
+        target_sig == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot resolve indirect call signature");
+      return NULL;
+    }
+    if (!anl_sem_type_equal(fv->type, target_sig)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "function value signature mismatch");
+      return NULL;
+    }
+    const size_t arg_count = len - 2u;
+    if (fv->type->fn_param_count != arg_count) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "indirect call argument count mismatch");
+      return NULL;
+    }
+    anl_eval_value **args = NULL;
+    if (arg_count > 0) {
+      args = (anl_eval_value **)ev_alloc(
+          ev, arg_count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+      if (args == NULL) {
+        return NULL;
+      }
+      for (size_t i = 0; i < arg_count; ++i) {
+        anl_eval_value *v = frame_temp(ev, frame, items[i + 2], items[i + 2]);
+        if (v == NULL) {
+          return NULL;
+        }
+        if (fv->type->fn_params != NULL &&
+            !anl_sem_type_equal(v->type, fv->type->fn_params[i])) {
+          ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                  "indirect call argument type mismatch");
+          return NULL;
+        }
+        args[i] = v;
+      }
+    }
+    anl_eval_value *result = NULL;
+    if (!eval_function(ev, entry->name->as.atom.data,
+                       entry->name->as.atom.len, args, arg_count, &result)) {
+      return NULL;
+    }
+    return result;
   }
   if (atom_is(head, "copy") || atom_is(head, "move")) {
     if (len != 2) {

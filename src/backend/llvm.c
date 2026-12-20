@@ -9,11 +9,17 @@
 
 #define DBG_MAX_FILES 32u
 
+typedef struct bfnref_name {
+  const anl_sexpr *name;
+  struct bfnref_name *next;
+} bfnref_name;
+
 typedef struct bctx {
   anl_arena *arena;
   anl_diag_list *diags;
   const anl_core_module *module;
   const anl_ffi_env *ffi;
+  bfnref_name *fnref_names;
   anl_buf globals;
   anl_buf declares;
   char *decl_names[256];
@@ -209,6 +215,87 @@ static const anl_sexpr *fn_part(const anl_sexpr *fn, const char *head) {
   for (size_t i = 2; i < fn->as.list.len; ++i)
     if (form_is(fn->as.list.items[i], head)) return fn->as.list.items[i];
   return NULL;
+}
+static void scan_fnrefs(bctx *b, const anl_sexpr *e) {
+  if (!is_list(e) || e->as.list.len == 0) return;
+  const anl_sexpr *h = e->as.list.items[0];
+  if (is_atom(h) && atom_eq(h, "fnref") && e->as.list.len == 2 &&
+      is_atom(e->as.list.items[1])) {
+    bfnref_name *entry = (bfnref_name *)anl_arena_alloc(
+        b->arena, sizeof(bfnref_name), _Alignof(bfnref_name));
+    if (entry == NULL) { b->oom = true; return; }
+    entry->name = e->as.list.items[1];
+    entry->next = b->fnref_names;
+    b->fnref_names = entry;
+  }
+  for (size_t i = 1; i < e->as.list.len; ++i)
+    scan_fnrefs(b, e->as.list.items[i]);
+}
+static bool fn_name_address_taken(bctx *b, const anl_sexpr *name) {
+  if (!is_atom(name)) return false;
+  for (const bfnref_name *e = b->fnref_names; e != NULL; e = e->next) {
+    if (is_atom(e->name) && e->name->as.atom.len == name->as.atom.len &&
+        memcmp(e->name->as.atom.data, name->as.atom.data,
+               name->as.atom.len) == 0)
+      return true;
+  }
+  return false;
+}
+static anl_sexpr *b_sexpr_list(bctx *b, size_t count) {
+  anl_sexpr *e = (anl_sexpr *)anl_arena_alloc(b->arena, sizeof(anl_sexpr),
+                                              _Alignof(anl_sexpr));
+  if (e == NULL) { b->oom = true; return NULL; }
+  memset(e, 0, sizeof(*e));
+  e->kind = ANL_SEXPR_LIST;
+  e->as.list.len = count;
+  if (count > 0) {
+    e->as.list.items = (anl_sexpr **)anl_arena_alloc(
+        b->arena, count * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+    if (e->as.list.items == NULL) { b->oom = true; return NULL; }
+    memset(e->as.list.items, 0, count * sizeof(anl_sexpr *));
+  }
+  return e;
+}
+static anl_sexpr *b_sexpr_atom(bctx *b, const char *text, size_t len) {
+  anl_sexpr *e = (anl_sexpr *)anl_arena_alloc(b->arena, sizeof(anl_sexpr),
+                                              _Alignof(anl_sexpr));
+  if (e == NULL) { b->oom = true; return NULL; }
+  memset(e, 0, sizeof(*e));
+  e->kind = ANL_SEXPR_ATOM;
+  e->as.atom.data = text;
+  e->as.atom.len = len;
+  return e;
+}
+/* Build the Core function type corresponding to a function declaration. */
+static const anl_sexpr *fn_type_expr(bctx *b, const anl_sexpr *decl) {
+  const anl_sexpr *params = fn_part(decl, "params");
+  const anl_sexpr *ret = fn_part(decl, "ret");
+  const anl_sexpr *effects = fn_part(decl, "effects");
+  if (!is_list(params) || !is_list(ret) || ret->as.list.len != 2 ||
+      !is_list(effects)) {
+    bfail(b, decl, "malformed function signature");
+    return NULL;
+  }
+  const size_t param_count = params->as.list.len - 1u;
+  anl_sexpr *params_ty = b_sexpr_list(b, param_count + 1u);
+  if (params_ty == NULL) return NULL;
+  params_ty->as.list.items[0] = (anl_sexpr *)params->as.list.items[0];
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *param = params->as.list.items[i + 1u];
+    if (!is_list(param) || param->as.list.len != 2) {
+      bfail(b, param, "malformed function parameter");
+      return NULL;
+    }
+    params_ty->as.list.items[i + 1u] = (anl_sexpr *)param->as.list.items[1];
+  }
+  anl_sexpr *fn_atom = b_sexpr_atom(b, "fn", 2);
+  anl_sexpr *fn_form = b_sexpr_list(b, 4);
+  if (fn_atom == NULL || fn_form == NULL) return NULL;
+  fn_form->as.list.items[0] = fn_atom;
+  fn_form->as.list.items[1] = params_ty;
+  fn_form->as.list.items[2] = (anl_sexpr *)ret;
+  fn_form->as.list.items[3] = (anl_sexpr *)effects;
+  return fn_form;
 }
 static size_t dbg_line_at(const char *text, size_t len, size_t off) {
   size_t line = 1;
@@ -547,6 +634,7 @@ static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al)
   }
   if (is_list(t) && t->as.list.len >= 1) {
     const anl_sexpr *h = t->as.list.items[0];
+    if (atom_eq(h, "fn")) { *sz = 8; *al = 8; return true; }
     if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
         atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut")) {
       *sz = 8; *al = 8; return true;
@@ -694,6 +782,8 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
     if (!tput(b, t->as.list.items[1], o)) return false;
     return anl_buf_append_byte(o, ']');
   }
+  if (atom_eq(h, "fn") && t->as.list.len == 4)
+    return anl_buf_append(o, "ptr", 3);
   if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
       atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut"))
     return anl_buf_append(o, "ptr", 3);
@@ -1457,6 +1547,64 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     }
     if (!val) return false;
     *ot = ty; *ov = val; *oct = t; return true;
+  }
+  if (atom_eq(head, "fnref")) {
+    if (len != 2 || !is_atom(it[1])) return bfail(b, op, "invalid fnref");
+    const anl_sexpr *decl = find_fn_decl(b, it[1], NULL);
+    if (!decl) return bfail(b, it[1], "unknown function in fnref");
+    const anl_sexpr *ft = fn_type_expr(b, decl);
+    if (!ft) return false;
+    char *v = afmt(b, "@%.*s", (int)it[1]->as.atom.len, it[1]->as.atom.data);
+    if (!v) return false;
+    *ot = "ptr"; *ov = v; *oct = ft; return true;
+  }
+  if (atom_eq(head, "call.indirect")) {
+    if (len < 2) return bfail(b, op, "invalid call.indirect");
+    char *fty = NULL, *fval = NULL;
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, it[1], &fty, &fval, &cty)) return false;
+    (void)fty;
+    if (!is_list(cty) || cty->as.list.len != 4 ||
+        !is_atom(cty->as.list.items[0]) || !atom_eq(cty->as.list.items[0], "fn"))
+      return bfail(b, op, "call.indirect requires a function value type");
+    const anl_sexpr *fparams = cty->as.list.items[1];
+    const anl_sexpr *fret = cty->as.list.items[2];
+    if (!is_list(fparams) || fparams->as.list.len < 1 ||
+        !is_atom(fparams->as.list.items[0]) ||
+        !atom_eq(fparams->as.list.items[0], "params") ||
+        !is_list(fret) || fret->as.list.len != 2)
+      return bfail(b, op, "malformed function value type");
+    const size_t arg_count = len - 2u;
+    if (fparams->as.list.len - 1u != arg_count)
+      return bfail(b, op, "indirect call argument count mismatch");
+    const anl_sexpr *ret_type = fret->as.list.items[1];
+    char *rty = lltype(b, ret_type);
+    if (!rty) return false;
+    anl_buf args; anl_buf_init(&args);
+    for (size_t i = 0; i < arg_count; ++i) {
+      char *pty = lltype(b, fparams->as.list.items[i + 1u]);
+      if (!pty) { anl_buf_free(&args); return false; }
+      char *aty = NULL, *av = NULL;
+      if (!resolve_operand(f, it[i + 2u], &aty, &av, NULL)) {
+        anl_buf_free(&args); return false;
+      }
+      if (!b_append(b, &args, "%s%s %s", i == 0 ? "" : ", ", pty, av)) {
+        anl_buf_free(&args); return false;
+      }
+    }
+    if (atom_eq(ret_type, "unit")) {
+      em(f, "  call i8 %s(%.*s)", fval, (int)args.len,
+         args.data ? (char *)args.data : "");
+      anl_buf_free(&args);
+      *ot = rty; *ov = NULL; *oct = ret_type;
+      return true;
+    }
+    char *v = new_val(f);
+    em(f, "  %s = call %s %s(%.*s)", v, rty, fval, (int)args.len,
+       args.data ? (char *)args.data : "");
+    anl_buf_free(&args);
+    *ot = rty; *ov = v; *oct = ret_type;
+    return true;
   }
   if (atom_eq(head, "copy") || atom_eq(head, "move")) {
     if (len != 2) return bfail(b, op, "copy/move takes one place");
@@ -5453,7 +5601,8 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
-  const bool is_inline = fn_part(fn, "inline") != NULL;
+  const bool is_inline = fn_part(fn, "inline") != NULL &&
+                         !fn_name_address_taken(b, fn->as.list.items[1]);
   if (b->dbg != NULL) {
     const char *fn_file = NULL;
     if (!dbg_fn_line(b->dbg, fn, &f.fn_line, &f.fn_col, &fn_file)) {
@@ -10819,6 +10968,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   anl_buf_init(&b.globals);
   anl_buf_init(&b.declares);
   anl_buf_init(&b.dbg_md);
+  if (is_list(module->functions)) scan_fnrefs(&b, module->functions);
+  if (is_list(module->imports)) scan_fnrefs(&b, module->imports);
   if (dbg != NULL) {
     b.next_md = 1;
     b.file_md = b.next_md++;
