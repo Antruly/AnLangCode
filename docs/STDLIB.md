@@ -400,17 +400,21 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gvec`
 
-纯 AnLang 实现的第一个泛型容器模块（阶段 12(f1)），提供泛型动态向量 `Vec<T>`（模块 `std.gvec`）。`Vec<T>` 结构体字段为 `buf i64`（`bytes` 缓冲句柄）、`len u64` 与 `cap u64`；底层缓冲沿用 `std.vec64` 的 16 字节小端头部：容量 `cap`（偏移 0）与长度 `len`（偏移 8），元素区从偏移 16 开始，步长为 `sizeof T`（元素 `idx` 位于 `16 + idx*sizeof T`，头部保持 8 字节对齐）。本阶段支持 `u8`、`u32`、`u64` 元素，按单态化折叠后的 `sizeof T` 选择现有 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写；不新增 C 原语，不使用 `unsafe`/`ptr.*`。有效向量的 `bytes` 长度必须保证恰为 `16 + cap*sizeof T`，`1 <= cap <= 1048576` 且 `len <= cap`；初始容量为 4，满时容量翻倍并夹取到 1048576。因为 `Vec<T>` 是非 Copy 的线性结构体，接收 `(Vec T)` 的函数会消费该值；需要反复读取同一缓冲时可使用基于 Copy 句柄字段 `(get v buf)` 的 `len_h`/`capacity_h`/`get_or_h`，或直接读取 `(get v len)`/`(get v cap)`。所有访问缓冲的函数声明 `(effects alloc)`，解释器与原生后端行为一致；`pop`/`set`/迭代器与借用/引用元素 API 留待阶段 12(f2)。
+纯 AnLang 实现的第一个泛型容器模块（阶段 12(f1)，值 API `pop`/`set` 在阶段 12(f2a) 补全），提供泛型动态向量 `Vec<T>` 与弹出结果结构 `Pop<T>`（模块 `std.gvec`）。`Vec<T>` 结构体字段为 `buf i64`（`bytes` 缓冲句柄）、`len u64` 与 `cap u64`；`Pop<T>` 结构体字段为 `vec (Vec<T>)` 与 `value T`。底层缓冲沿用 `std.vec64` 的 16 字节小端头部：容量 `cap`（偏移 0）与长度 `len`（偏移 8），元素区从偏移 16 开始，步长为 `sizeof T`（元素 `idx` 位于 `16 + idx*sizeof T`，头部保持 8 字节对齐）。本阶段支持 `u8`、`u32`、`u64` 元素，按单态化折叠后的 `sizeof T` 选择现有 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写；不新增 C 原语，不使用 `unsafe`/`ptr.*`。有效向量的 `bytes` 长度必须保证恰为 `16 + cap*sizeof T`，`1 <= cap <= 1048576` 且 `len <= cap`；初始容量为 4，满时容量翻倍并夹取到 1048576。因为 `Vec<T>` 是非 Copy 的线性结构体，接收 `(Vec T)` 的函数会消费该值；需要反复读取同一缓冲时可使用基于 Copy 句柄字段 `(get v buf)` 的 `len_h`/`capacity_h`/`get_or_h`/`pop_h`/`set_h`，或直接读取 `(get v len)`/`(get v cap)`。所有访问缓冲的函数声明 `(effects alloc)`，解释器与原生后端行为一致；迭代器/`each`/回调、借用/引用元素访问与其他通用容器留待阶段 12(f2b)，本阶段不提供。
 
 - `new() -> (Vec T)`：创建初始容量为 4 的向量；元素步长不受支持（`sizeof T ∉ {1,4,8}`）或分配失败返回 `buf=0, len=0, cap=0` 的无效哨兵；
 - `push(v (Vec T), x T) -> (Vec T)`：尾部追加元素，满时容量翻倍（上限 1048576）；无效句柄、头部与字段不一致、元素写入失败或已达最大容量时原样返回输入向量；
+- `pop(v (Vec T), fallback T) -> (Pop T)`：有效非空向量把头部与返回 `Vec` 的 `len` 减 1（容量不变、不缩容），读取最后一个元素（`idx = len - 1`）作为 `value` 并返回更新后的向量；无效向量、头部/字段不一致、空向量或不支持步长时原样返回输入向量且 `value = fallback`；
+- `set(v (Vec T), idx u64, x T) -> (Vec T)`：有效向量且 `idx < len` 时覆盖 `16 + idx*sizeof T` 处元素并原样返回字段；无效向量、头部/字段不一致、`idx >= len` 或写入失败时不写入并原样返回输入向量；
 - `len(v (Vec T)) -> u64`、`capacity(v (Vec T)) -> u64`：当前元素数量与容量，无效句柄返回 0；
 - `get_or(v (Vec T), idx u64, fallback T) -> T`：按 `idx` 读取元素，越界或无效向量返回 `fallback`；
 - `clear(v (Vec T)) -> (Vec T)`：清空长度并保留容量，无效向量原样返回；
 - `free(v (Vec T)) -> unit`：释放底层 `bytes` 缓冲，无效句柄安全无操作；
 - `len_h(h i64) -> u64`、`capacity_h(h i64) -> u64`、`get_or_h(h i64, idx u64, fallback T) -> T`：基于 `bytes` 句柄的非消费读取辅助（无效句柄分别返回 0 / `fallback`）；
+- `pop_h(h i64, fallback T) -> T`：基于 `bytes` 句柄的非消费弹出，仅校验头部（不依赖过期的 `Vec` 字段），递减头部 `len` 并返回弹出元素；无效句柄或空向量返回 `fallback`；
+- `set_h(h i64, idx u64, x T) -> bool`：基于 `bytes` 句柄的非消费写入，`idx < len` 时写入并返回 `true`，越界或无效句柄返回 `false` 且不写入；
 - `max_cap() -> u64`（1048576）、`initial_cap() -> u64`（4）与辅助函数 `header_len`、`supported`、`valid`、`grow`、`load_elem`、`store_elem`、`invalid`。
-- 头部校验拒绝错误长度、`cap` 越界（`< 1` 或 `> 1048576`）、`len > cap` 以及伪造 `bytes` 句柄；`u16` 等非支持步长类型在 `new` 返回无效哨兵且所有操作保持哨兵语义。
+- 头部校验拒绝错误长度、`cap` 越界（`< 1` 或 `> 1048576`）、`len > cap` 以及伪造 `bytes` 句柄；`u16` 等非支持步长类型在 `new` 返回无效哨兵且所有操作保持哨兵/`fallback` 语义；空向量 `pop`、越界 `set` 与失败写入保持缓冲逐字节不变，`pop` 从不缩小容量且后续 `push` 复用既有容量。
 
 ## `std.mem`
 
