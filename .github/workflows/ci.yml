@@ -179,6 +179,7 @@ jobs:
           make base36-test
           make crockford32-test
           make zbase32-test
+          make base62-test
           make cidr-overlap-test
           make async-test
           make async-timer-test

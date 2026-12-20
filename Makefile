@@ -552,6 +552,9 @@ crockford32-test: all
 zbase32-test: all
 	python3 tests/codec_zbase32_smoke.py
 
+base62-test: all
+	python3 tests/codec_base62_smoke.py
+
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py
 
