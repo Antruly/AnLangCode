@@ -247,7 +247,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc16_ccitt(s string) -> u32`：CRC-16/CCITT-FALSE 校验和（多项式 0x1021、初值 0xFFFF、不反转、xorout 0，空串返回 0xFFFF）；
 - `crc16_xmodem(s string) -> u32`：CRC-16/XMODEM 校验和（多项式 0x1021、初值 0x0000、不反转、xorout 0，空串返回 0）；
 - `crc64_xz(s string) -> u64`：CRC-64/XZ（亦作 CRC-64/GO-ECMA）校验和（多项式 0x42F0E1EBA9EA3693、初值 0xFFFFFFFFFFFFFFFF、输入输出反转、xorout 0xFFFFFFFFFFFFFFFF，空串返回 0）；
-- `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）。
+- `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）；
+- `crc32_bzip2(s string) -> u32`：CRC-32/BZIP2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0xFFFFFFFF，空串返回 0）；
+- `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）。
 
 ## `std.path`
 
