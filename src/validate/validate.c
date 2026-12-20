@@ -2485,6 +2485,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
 
+  if ((atom_is(head, "str.pin") || atom_is(head, "str.pinned") ||
+       atom_is(head, "str.unpin")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if (atom_is(head, "vec.push_u32") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -2501,6 +2505,33 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "vec.capacity_u32") || atom_is(head, "vec.shrink_u32") ||
        atom_is(head, "vec.to_string_u32")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "vec.append_u32_2") && len == 4) {
+    for (size_t k = 1; k < 4; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.pop_u32_2") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "vec.set_u32_3") && len == 6) {
+    for (size_t k = 1; k < 6; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_u32_6") && len == 8) {
+    for (size_t k = 1; k < 8; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_str_u32") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "vec.slice_to_string_u32") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
   }
   if (atom_is(head, "vec.get_u32") && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
@@ -3515,6 +3546,10 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "vec.pop_u32") || atom_is(head, "vec.clear_u32") ||
                  atom_is(head, "vec.reserve_u32") || atom_is(head, "vec.capacity_u32") || atom_is(head, "vec.swap_u32") ||
                  atom_is(head, "vec.shrink_u32") || atom_is(head, "vec.to_string_u32") ||
+                 atom_is(head, "vec.append_str_u32") || atom_is(head, "vec.slice_to_string_u32") ||
+                 atom_is(head, "vec.append_u32_6") || atom_is(head, "vec.append_u32_2") ||
+                 atom_is(head, "vec.pop_u32_2") || atom_is(head, "vec.set_u32_3") ||
+                 atom_is(head, "str.pin") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
       } else if (atom_is(head, "extern.global.get") ||

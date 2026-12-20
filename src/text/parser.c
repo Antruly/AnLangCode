@@ -553,7 +553,10 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "process.run", "process.pid", "process.cwd",
       "vec.new_u32", "vec.push_u32", "vec.len_u32", "vec.get_u32", "vec.set_u32", "vec.pop_u32",
       "vec.clear_u32", "vec.reserve_u32", "vec.capacity_u32", "vec.shrink_u32", "vec.swap_u32", "vec.to_string_u32", "vec.free_u32",
+      "vec.append_str_u32", "vec.slice_to_string_u32", "vec.append_u32_6",
+      "vec.append_u32_2", "vec.pop_u32_2", "vec.set_u32_3",
       "string", "str.len", "str.eq", "str.concat", "str.slice", "str.find", "str.join", "str.replace", "str.repeat", "str.trim",
+      "str.pin", "str.unpin", "str.pinned",
       "str.trim_start", "str.trim_end", "str.to_upper", "str.to_lower",
       "str.compare", "str.rfind", "str.byte_at", "str.from_u64", "str.from_i64", "str.from_u64_hex", "str.from_f64",
       "slice.sum_u32", "slice.count_u32", "slice.max_u32", "slice.min_u32",
@@ -825,6 +828,13 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
     return false;
   }
   pos += 1;
+
+  if (pos < len && is_form(items[pos], "inline")) {
+    if (items[pos]->as.list.len != 1) {
+      return core_fail(p, items[pos], "inline annotation takes no arguments");
+    }
+    pos += 1;
+  }
 
   if (pos < len && is_form(items[pos], "doc")) {
     if (items[pos]->as.list.len != 2 ||

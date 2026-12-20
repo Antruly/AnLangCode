@@ -20,6 +20,7 @@ typedef struct anl_fn_info {
   const anl_sexpr *effects;
   const anl_sexpr *doc_form;
   const anl_sexpr *export_form;
+  const anl_sexpr *inline_form;
   size_t body_start;
 } anl_fn_info;
 
@@ -2292,6 +2293,34 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return true;
   }
 
+  if (atom_is(head, "str.pin")) {
+    if (len != 2) return fail(g->ctx, expr, "str.pin takes one string");
+    const anl_sexpr *st = NULL; size_t sv = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string"))
+      return fail(g->ctx, expr, "str.pin requires string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.pin %%%zu))", t, sv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "str.unpin")) {
+    if (len != 2) return fail(g->ctx, expr, "str.unpin takes one handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "str.unpin requires i64");
+    if (!emit_block_line(g, "(str.unpin %%%zu)", hv)) return false;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
+    *out_type = make_type_atom("unit"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "str.pinned")) {
+    if (len != 2) return fail(g->ctx, expr, "str.pinned takes one handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "str.pinned requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.pinned %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
   if (atom_is(head, "str.find")) {
     if (len != 4) return fail(g->ctx, expr, "str.find takes string, needle, start");
     const anl_sexpr *st = NULL, *nt = NULL, *it = NULL;
@@ -2688,6 +2717,76 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.to_string_u32 %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_str_u32")) {
+    if (len != 3) return fail(g->ctx, expr, "vec.append_str_u32 takes handle and string");
+    const anl_sexpr *ht = NULL, *st = NULL; size_t hv = 0, sv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "string"))
+      return fail(g->ctx, expr, "vec.append_str_u32 requires i64 and string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_str_u32 %%%zu %%%zu))", t, hv, sv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.slice_to_string_u32")) {
+    if (len != 4) return fail(g->ctx, expr, "vec.slice_to_string_u32 takes handle, start, len");
+    const anl_sexpr *ht = NULL, *st = NULL, *lt = NULL; size_t hv = 0, sv = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !lower_expr(g, items[3], &lt, &lv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "u64") || !atom_is(lt, "u64"))
+      return fail(g->ctx, expr, "vec.slice_to_string_u32 requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.slice_to_string_u32 %%%zu %%%zu %%%zu))", t, hv, sv, lv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_u32_2")) {
+    if (len != 4) return fail(g->ctx, expr, "vec.append_u32_2 takes handle and two u32");
+    const anl_sexpr *ht = NULL, *at = NULL, *bt = NULL; size_t hv = 0, av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &at, &av) ||
+        !lower_expr(g, items[3], &bt, &bv) || !atom_is(ht, "i64") ||
+        !atom_is(at, "u32") || !atom_is(bt, "u32"))
+      return fail(g->ctx, expr, "vec.append_u32_2 requires i64, u32, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_u32_2 %%%zu %%%zu %%%zu))", t, hv, av, bv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.pop_u32_2")) {
+    if (len != 2) return fail(g->ctx, expr, "vec.pop_u32_2 takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.pop_u32_2 requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.pop_u32_2 %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.set_u32_3")) {
+    if (len != 6) return fail(g->ctx, expr, "vec.set_u32_3 takes handle, index, three u32");
+    const anl_sexpr *ht = NULL, *it = NULL, *at = NULL, *bt = NULL, *ct = NULL;
+    size_t hv = 0, iv = 0, av = 0, bv = 0, cv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &at, &av) || !lower_expr(g, items[4], &bt, &bv) ||
+        !lower_expr(g, items[5], &ct, &cv) || !atom_is(ht, "i64") || !atom_is(it, "u64") ||
+        !atom_is(at, "u32") || !atom_is(bt, "u32") || !atom_is(ct, "u32"))
+      return fail(g->ctx, expr, "vec.set_u32_3 requires i64, u64, u32, u32, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.set_u32_3 %%%zu %%%zu %%%zu %%%zu %%%zu))", t, hv, iv, av, bv, cv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.append_u32_6")) {
+    if (len != 8) return fail(g->ctx, expr, "vec.append_u32_6 takes handle and six u32");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.append_u32_6 requires i64 handle");
+    size_t vs[6];
+    for (size_t k = 0; k < 6; ++k) {
+      const anl_sexpr *vt = NULL;
+      if (!lower_expr(g, items[2 + k], &vt, &vs[k]) || !atom_is(vt, "u32"))
+        return fail(g->ctx, expr, "vec.append_u32_6 requires u32 values");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.append_u32_6 %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5])) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
   if (atom_is(head, "vec.free_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.free_u32 takes handle");
@@ -4170,6 +4269,13 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
     pos += 1;
   }
   const anl_sexpr *doc_form = NULL;
+  const anl_sexpr *inline_form = NULL;
+  if (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "inline")) {
+    if (fn->as.list.items[pos]->as.list.len != 1)
+      return fail(ctx, fn->as.list.items[pos], "inline annotation takes no arguments");
+    inline_form = fn->as.list.items[pos];
+    pos += 1;
+  }
   if (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "doc")) {
     doc_form = fn->as.list.items[pos];
     pos += 1;
@@ -4198,6 +4304,7 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   info->effects = effects;
   info->doc_form = doc_form;
   info->export_form = NULL;
+  info->inline_form = inline_form;
   info->body_start = pos + 3u;
   if (fn->as.list.len > info->body_start &&
       is_form(fn->as.list.items[info->body_start], "export")) {
@@ -4272,6 +4379,10 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
             write_sexpr(ctx, &fn_buf, info->ret_form) &&
             emit_str(ctx, &fn_buf, "\n      ") &&
             write_sexpr(ctx, &fn_buf, info->effects);
+  if (ok && info->inline_form != NULL) {
+    ok = emit_str(ctx, &fn_buf, "\n      ") &&
+         write_sexpr(ctx, &fn_buf, info->inline_form);
+  }
   if (ok && info->doc_form != NULL) {
     ok = emit_str(ctx, &fn_buf, "\n      ") &&
          write_sexpr(ctx, &fn_buf, info->doc_form);

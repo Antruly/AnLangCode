@@ -735,6 +735,11 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     while (base < decl->as.list.len &&
            (form_is(decl->as.list.items[base], "private") ||
             form_is(decl->as.list.items[base], "pub"))) base += 1;
+    const anl_sexpr *inline_attr = NULL;
+    if (base < decl->as.list.len && form_is(decl->as.list.items[base], "inline")) {
+      inline_attr = decl->as.list.items[base];
+      base += 1;
+    }
     const anl_sexpr *doc_attr = NULL;
     if (base < decl->as.list.len && form_is(decl->as.list.items[base], "doc")) {
       doc_attr = decl->as.list.items[base];
@@ -742,6 +747,9 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     }
     const anl_sexpr *params = decl->as.list.items[base];
     if (!form_is(params, "params")) return fail(ctx, "invalid fn params");
+    if (inline_attr != NULL) {
+      if (!write_expr(rw, out, inline_attr) || !append_s(ctx, out, "\n      ")) return false;
+    }
     if (doc_attr != NULL) {
       if (!write_expr(rw, out, doc_attr) || !append_s(ctx, out, "\n      ")) return false;
     }

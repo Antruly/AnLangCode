@@ -2100,6 +2100,32 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %s, 1", r2, r1, nl);
     *ot = "{ ptr, i64 }"; *ov = r2; *oct = btype_atom("string"); return true;
   }
+  if (atom_eq(head, "str.pin")) {
+    if (len != 2) return bfail(b, op, "str.pin takes one string");
+    char *ts = NULL, *vs = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL)) return false;
+    char *pd = new_val(f), *pl = new_val(f), *r = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pd, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, vs);
+    em(f, "  %s = call i64 @anl_str_pin(ptr %s, i64 %s)", r, pd, pl);
+    b->need_str_extra = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "str.unpin")) {
+    if (len != 2) return bfail(b, op, "str.unpin takes handle");
+    char *th = NULL, *vh = NULL;
+    if (!resolve_operand(f, it[1], &th, &vh, NULL)) return false;
+    em(f, "  call void @anl_str_unpin(i64 %s)", vh);
+    b->need_str_extra = true; return true;
+  }
+  if (atom_eq(head, "str.pinned")) {
+    if (len != 2) return bfail(b, op, "str.pinned takes handle");
+    char *th = NULL, *vh = NULL;
+    if (!resolve_operand(f, it[1], &th, &vh, NULL)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_str_pinned(i64 %s)", r, vh);
+    b->need_str_extra = true; *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
   if (atom_eq(head, "str.find")) {
     if (len != 4) return bfail(b, op, "str.find takes string, needle, start");
     char *ts = NULL, *vs = NULL, *tn = NULL, *vn = NULL, *ti = NULL, *vi = NULL;
@@ -2637,6 +2663,70 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *r=new_val(f);
     em(f, "  %s = call { ptr, i64 } @anl_vec_to_string(i64 %s)", r, v1);
     b->need_vec = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "vec.append_str_u32")) {
+    if (len != 3) return bfail(b, op, "vec.append_str_u32 takes handle and string");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *sp=new_val(f),*sl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, v2);
+    em(f, "  %s = call i1 @anl_vec_append_str(i64 %s, ptr %s, i64 %s)", r, v1, sp, sl);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.slice_to_string_u32")) {
+    if (len != 4) return bfail(b, op, "vec.slice_to_string_u32 takes handle, start, len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_vec_slice_to_string(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    b->need_vec = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "vec.append_u32_2")) {
+    if (len != 4) return bfail(b, op, "vec.append_u32_2 takes handle and two u32");
+    char *t0=NULL,*v0=NULL,*t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t0,&v0,NULL) || !resolve_operand(f,it[2],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[3],&t2,&v2,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_vec_append_u32_2(i64 %s, i32 %s, i32 %s)", r, v0, v1, v2);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.pop_u32_2")) {
+    if (len != 2) return bfail(b, op, "vec.pop_u32_2 takes handle");
+    char *t0=NULL,*v0=NULL;
+    if (!resolve_operand(f,it[1],&t0,&v0,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_vec_pop_u32_2(i64 %s)", r, v0);
+    b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "vec.set_u32_3")) {
+    if (len != 6) return bfail(b, op, "vec.set_u32_3 takes handle, index, three u32");
+    char *t0=NULL,*v0=NULL,*t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t0,&v0,NULL) || !resolve_operand(f,it[2],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[3],&t2,&v2,NULL) || !resolve_operand(f,it[4],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[5],&t4,&v4,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_vec_set3(i64 %s, i64 %s, i32 %s, i32 %s, i32 %s)", r, v0, v1, v2, v3, v4);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "vec.append_u32_6")) {
+    if (len != 8) return bfail(b, op, "vec.append_u32_6 takes handle and six u32");
+    char *t0=NULL,*v0=NULL,*t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL,*t5=NULL,*v5=NULL,*t6=NULL,*v6=NULL;
+    if (!resolve_operand(f,it[1],&t0,&v0,NULL) || !resolve_operand(f,it[2],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[3],&t2,&v2,NULL) || !resolve_operand(f,it[4],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[5],&t4,&v4,NULL) || !resolve_operand(f,it[6],&t5,&v5,NULL) ||
+        !resolve_operand(f,it[7],&t6,&v6,NULL)) return false;
+    if (!ensure_vec_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_vec_append_u32_6(i64 %s, i32 %s, i32 %s, i32 %s, i32 %s, i32 %s, i32 %s)",
+       r, v0, v1, v2, v3, v4, v5, v6);
+    b->need_vec = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "vec.free_u32")) {
     if (len != 2) return bfail(b, op, "vec.free_u32 takes handle");
@@ -4336,6 +4426,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
+  const bool is_inline = fn_part(fn, "inline") != NULL;
   if (b->dbg != NULL) {
     const char *fn_file = NULL;
     if (!dbg_fn_line(b->dbg, fn, &f.fn_line, &f.fn_col, &fn_file)) {
@@ -4370,12 +4461,13 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     f.cur_col = f.fn_col;
     f.cur_loc_md = dbg_loc_id(&f, f.fn_line, f.fn_col);
   }
-  if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind",
+  if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind%s",
                 (is_main || is_export) ? "define dso_local" : "define internal dso_local",
                 rty,
                 (int)fn->as.list.items[1]->as.atom.len,
                 fn->as.list.items[1]->as.atom.data,
-                (int)sig.len, sig.data ? (char *)sig.data : "")) {
+                (int)sig.len, sig.data ? (char *)sig.data : "",
+                is_inline ? " alwaysinline" : "")) {
     anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   if (b->dbg != NULL && !b_append(b, out, " !dbg !%zu", f.sub_md)) {
@@ -4629,6 +4721,61 @@ static const char k_anl_str_replace[] =
 "}\n"
 "\n"
 ;
+
+static const char k_anl_str_pin_helpers[] =
+"@anl_str_pin_freelist = internal global ptr null\n"
+"@anl_str_pin_empty = internal constant [1 x i8] zeroinitializer\n"
+"define internal dso_local i64 @anl_str_pin(ptr %p, i64 %len) nounwind {\n"
+"entry:\n"
+"  %head = load ptr, ptr @anl_str_pin_freelist\n"
+"  %isnull = icmp eq ptr %head, null\n"
+"  br i1 %isnull, label %alloc, label %pop\n"
+"alloc:\n"
+"  %p2 = call ptr @anl_cell_alloc(i64 16)\n"
+"  br label %fill\n"
+"pop:\n"
+"  %nextp = load ptr, ptr %head\n"
+"  store ptr %nextp, ptr @anl_str_pin_freelist\n"
+"  br label %fill\n"
+"fill:\n"
+"  %node = phi ptr [ %p2, %alloc ], [ %head, %pop ]\n"
+"  store ptr %p, ptr %node\n"
+"  %lp = getelementptr i8, ptr %node, i64 8\n"
+"  store i64 %len, ptr %lp\n"
+"  %id = ptrtoint ptr %node to i64\n"
+"  ret i64 %id\n"
+"}\n"
+"define internal dso_local void @anl_str_unpin(i64 %id) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %id, 0\n"
+"  br i1 %bad, label %done, label %ok\n"
+"ok:\n"
+"  %node = inttoptr i64 %id to ptr\n"
+"  %head = load ptr, ptr @anl_str_pin_freelist\n"
+"  store ptr %head, ptr %node\n"
+"  store ptr %node, ptr @anl_str_pin_freelist\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @anl_str_pinned(i64 %id) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %id, 0\n"
+"  br i1 %bad, label %empty, label %ok\n"
+"empty:\n"
+"  %e1 = insertvalue { ptr, i64 } undef, ptr @anl_str_pin_empty, 0\n"
+"  %e2 = insertvalue { ptr, i64 } %e1, i64 0, 1\n"
+"  ret { ptr, i64 } %e2\n"
+"ok:\n"
+"  %node = inttoptr i64 %id to ptr\n"
+"  %p = load ptr, ptr %node\n"
+"  %lp = getelementptr i8, ptr %node, i64 8\n"
+"  %len = load i64, ptr %lp\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %p, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %len, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n";
 
 static const char k_anl_str_concat[] =
 "define internal dso_local { ptr, i64 } @anl_str_concat(ptr %a, i64 %al, ptr %b, i64 %bl) nounwind {\n"
@@ -5153,7 +5300,7 @@ static const char k_anl_str_extra2[] =
 
 
 static const char k_anl_simd_helpers[] =
-"define internal dso_local <16 x i8> @anl_simd_load_str16(ptr %data, i64 %len, i64 %off) nounwind {\n"
+"define internal dso_local <16 x i8> @anl_simd_load_str16(ptr %data, i64 %len, i64 %off) nounwind alwaysinline {\n"
 "entry:\n"
 "  %lenok = icmp uge i64 %len, 16\n"
 "  %maxoff = sub i64 %len, 16\n"
@@ -5165,13 +5312,18 @@ static const char k_anl_simd_helpers[] =
 "  %v = load <16 x i8>, ptr %p, align 1\n"
 "  ret <16 x i8> %v\n"
 "slow:\n"
+"  %r = call <16 x i8> @anl_simd_load_str16_slow(ptr %data, i64 %len, i64 %off) noinline\n"
+"  ret <16 x i8> %r\n"
+"}\n"
+"define internal dso_local <16 x i8> @anl_simd_load_str16_slow(ptr %data, i64 %len, i64 %off) nounwind {\n"
+"entry:\n"
 "  %buf = alloca [16 x i8], align 1\n"
 "  %offok = icmp ult i64 %off, %len\n"
 "  %rem = sub i64 %len, %off\n"
 "  %limit = select i1 %offok, i64 %rem, i64 0\n"
 "  br label %loop\n"
 "loop:\n"
-"  %i = phi i64 [ 0, %slow ], [ %next, %store_done ]\n"
+"  %i = phi i64 [ 0, %entry ], [ %next, %store_done ]\n"
 "  %valid = icmp ult i64 %i, %limit\n"
 "  br i1 %valid, label %load_byte, label %zero_byte\n"
 "load_byte:\n"
@@ -6436,6 +6588,332 @@ static const char k_anl_bit_ops[] =
 "\n"
 ;
 
+static const char k_anl_vec_ops2[] =
+"define internal dso_local i1 @anl_vec_append_u32_2(i64 %h, i32 %v0, i32 %v1) nounwind alwaysinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %len = load i64, ptr %lenp\n"
+"  %cap = load i64, ptr %capp\n"
+"  %need = add i64 %len, 2\n"
+"  %room = sub i64 %cap, %len\n"
+"  %enough = icmp uge i64 %room, 2\n"
+"  br i1 %enough, label %store, label %slow\n"
+"slow:\n"
+"  %r = call i1 @anl_vec_append_u32_2_slow(i64 %h, i32 %v0, i32 %v1) noinline\n"
+"  ret i1 %r\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %len, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v0, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  store i32 %v1, ptr %p1\n"
+"  store i64 %need, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i1 @anl_vec_append_u32_2_slow(i64 %h, i32 %v0, i32 %v1) nounwind noinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %need = add i64 %len, 2\n"
+"  %ov = icmp ult i64 %need, %len\n"
+"  br i1 %ov, label %fail2, label %reserve\n"
+"fail2:\n"
+"  ret i1 false\n"
+"reserve:\n"
+"  %okr = call i1 @anl_vec_reserve(i64 %h, i64 %need)\n"
+"  br i1 %okr, label %store, label %fail3\n"
+"fail3:\n"
+"  ret i1 false\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %len, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v0, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  store i32 %v1, ptr %p1\n"
+"  store i64 %need, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i64 @anl_vec_pop_u32_2(i64 %h) nounwind alwaysinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %zero, label %ok\n"
+"zero:\n"
+"  ret i64 0\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %small = icmp ult i64 %len, 2\n"
+"  br i1 %small, label %zero2, label %pop\n"
+"zero2:\n"
+"  ret i64 0\n"
+"pop:\n"
+"  %nl = sub i64 %len, 2\n"
+"  store i64 %nl, ptr %lenp\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %nl, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %a = load i32, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  %b = load i32, ptr %p1\n"
+"  %a64 = zext i32 %a to i64\n"
+"  %b64 = zext i32 %b to i64\n"
+"  %bs = shl i64 %b64, 32\n"
+"  %r = or i64 %a64, %bs\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i1 @anl_vec_set3(i64 %h, i64 %idx, i32 %v0, i32 %v1, i32 %v2) nounwind alwaysinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %end = add i64 %idx, 3\n"
+"  %ov = icmp ult i64 %end, %idx\n"
+"  %in = icmp ule i64 %end, %len\n"
+"  %notov = xor i1 %ov, true\n"
+"  %ok3 = and i1 %in, %notov\n"
+"  br i1 %ok3, label %set, label %fail2\n"
+"fail2:\n"
+"  ret i1 false\n"
+"set:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %idx, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v0, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  store i32 %v1, ptr %p1\n"
+"  %p2 = getelementptr i8, ptr %p, i64 8\n"
+"  store i32 %v2, ptr %p2\n"
+"  ret i1 true\n"
+"}\n"
+"\n";
+
+static const char k_anl_vec_append6[] =
+"define internal dso_local i1 @anl_vec_append_u32_6(i64 %h, i32 %v0, i32 %v1, i32 %v2, i32 %v3, i32 %v4, i32 %v5) nounwind alwaysinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %len = load i64, ptr %lenp\n"
+"  %cap = load i64, ptr %capp\n"
+"  %need = add i64 %len, 6\n"
+"  %room = sub i64 %cap, %len\n"
+"  %fast = icmp uge i64 %room, 6\n"
+"  br i1 %fast, label %store, label %slow\n"
+"slow:\n"
+"  %r = call i1 @anl_vec_append_u32_6_slow(i64 %h, i32 %v0, i32 %v1, i32 %v2, i32 %v3, i32 %v4, i32 %v5) noinline\n"
+"  ret i1 %r\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %len, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v0, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  store i32 %v1, ptr %p1\n"
+"  %p2 = getelementptr i8, ptr %p, i64 8\n"
+"  store i32 %v2, ptr %p2\n"
+"  %p3 = getelementptr i8, ptr %p, i64 12\n"
+"  store i32 %v3, ptr %p3\n"
+"  %p4 = getelementptr i8, ptr %p, i64 16\n"
+"  store i32 %v4, ptr %p4\n"
+"  %p5 = getelementptr i8, ptr %p, i64 20\n"
+"  store i32 %v5, ptr %p5\n"
+"  store i64 %need, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i1 @anl_vec_append_u32_6_slow(i64 %h, i32 %v0, i32 %v1, i32 %v2, i32 %v3, i32 %v4, i32 %v5) nounwind noinline {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %len = load i64, ptr %lenp\n"
+"  %need = add i64 %len, 6\n"
+"  %ov = icmp ult i64 %need, %len\n"
+"  br i1 %ov, label %fail2, label %reserve\n"
+"fail2:\n"
+"  ret i1 false\n"
+"reserve:\n"
+"  %okr = call i1 @anl_vec_reserve(i64 %h, i64 %need)\n"
+"  br i1 %okr, label %store, label %fail3\n"
+"fail3:\n"
+"  ret i1 false\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %off = shl i64 %len, 2\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %v0, ptr %p\n"
+"  %p1 = getelementptr i8, ptr %p, i64 4\n"
+"  store i32 %v1, ptr %p1\n"
+"  %p2 = getelementptr i8, ptr %p, i64 8\n"
+"  store i32 %v2, ptr %p2\n"
+"  %p3 = getelementptr i8, ptr %p, i64 12\n"
+"  store i32 %v3, ptr %p3\n"
+"  %p4 = getelementptr i8, ptr %p, i64 16\n"
+"  store i32 %v4, ptr %p4\n"
+"  %p5 = getelementptr i8, ptr %p, i64 20\n"
+"  store i32 %v5, ptr %p5\n"
+"  store i64 %need, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+;
+
+static const char k_anl_vec_bytes[] =
+"define internal dso_local i1 @anl_vec_append_str(i64 %h, ptr %sp, i64 %slen) nounwind {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  %badl = icmp slt i64 %slen, 0\n"
+"  %bad = or i1 %badh, %badl\n"
+"  br i1 %bad, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %zero = icmp eq i64 %slen, 0\n"
+"  br i1 %zero, label %done0, label %check\n"
+"done0:\n"
+"  ret i1 true\n"
+"check:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %capp = getelementptr i8, ptr %hdr, i64 16\n"
+"  %len = load i64, ptr %lenp\n"
+"  %cap = load i64, ptr %capp\n"
+"  %need = add i64 %len, %slen\n"
+"  %ov = icmp ult i64 %need, %len\n"
+"  br i1 %ov, label %fail2, label %capcheck\n"
+"fail2:\n"
+"  ret i1 false\n"
+"capcheck:\n"
+"  %enough = icmp ule i64 %need, %cap\n"
+"  br i1 %enough, label %copy, label %grow\n"
+"grow:\n"
+"  %dbl = shl i64 %cap, 1\n"
+"  %c1 = icmp uge i64 %dbl, %need\n"
+"  %newcap = select i1 %c1, i64 %dbl, i64 %need\n"
+"  %bytes = shl i64 %newcap, 2\n"
+"  %shr = lshr i64 %bytes, 2\n"
+"  %byok = icmp eq i64 %shr, %newcap\n"
+"  %capok = icmp ugt i64 %newcap, 0\n"
+"  %ok2 = and i1 %byok, %capok\n"
+"  br i1 %ok2, label %do_realloc, label %fail3\n"
+"fail3:\n"
+"  ret i1 false\n"
+"do_realloc:\n"
+"  %old = load ptr, ptr %hdr\n"
+"  %nd = call ptr @realloc(ptr %old, i64 %bytes)\n"
+"  %null = icmp eq ptr %nd, null\n"
+"  br i1 %null, label %fail4, label %growok\n"
+"fail4:\n"
+"  ret i1 false\n"
+"growok:\n"
+"  store ptr %nd, ptr %hdr\n"
+"  store i64 %newcap, ptr %capp\n"
+"  br label %copy\n"
+"copy:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %ii = load i64, ptr %i\n"
+"  %more = icmp ult i64 %ii, %slen\n"
+"  br i1 %more, label %body, label %finish\n"
+"body:\n"
+"  %spi = getelementptr i8, ptr %sp, i64 %ii\n"
+"  %b = load i8, ptr %spi\n"
+"  %z = zext i8 %b to i32\n"
+"  %di = add i64 %len, %ii\n"
+"  %off = shl i64 %di, 2\n"
+"  %dp = getelementptr i8, ptr %data, i64 %off\n"
+"  store i32 %z, ptr %dp\n"
+"  %ni = add i64 %ii, 1\n"
+"  store i64 %ni, ptr %i\n"
+"  br label %loop\n"
+"finish:\n"
+"  store i64 %need, ptr %lenp\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @anl_vec_slice_to_string(i64 %h, i64 %start, i64 %len) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %empty, label %ok\n"
+"empty:\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %n = load i64, ptr %lenp\n"
+"  %bigstart = icmp ugt i64 %start, %n\n"
+"  %s0 = select i1 %bigstart, i64 %n, i64 %start\n"
+"  %rem = sub i64 %n, %s0\n"
+"  %biglen = icmp ugt i64 %len, %rem\n"
+"  %take = select i1 %biglen, i64 %rem, i64 %len\n"
+"  %zero = icmp eq i64 %take, 0\n"
+"  br i1 %zero, label %empty2, label %alloc\n"
+"empty2:\n"
+"  %eb2 = call ptr @anl_alloc_or_abort(i64 0)\n"
+"  %e21 = insertvalue { ptr, i64 } undef, ptr %eb2, 0\n"
+"  %e22 = insertvalue { ptr, i64 } %e21, i64 0, 1\n"
+"  ret { ptr, i64 } %e22\n"
+"alloc:\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %take)\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %i = alloca i64\n"
+"  store i64 0, ptr %i\n"
+"  br label %loop\n"
+"loop:\n"
+"  %ii = load i64, ptr %i\n"
+"  %more = icmp ult i64 %ii, %take\n"
+"  br i1 %more, label %body, label %done\n"
+"body:\n"
+"  %si = add i64 %s0, %ii\n"
+"  %soff = shl i64 %si, 2\n"
+"  %sp = getelementptr i8, ptr %data, i64 %soff\n"
+"  %v32 = load i32, ptr %sp\n"
+"  %v8 = trunc i32 %v32 to i8\n"
+"  %dp = getelementptr i8, ptr %out, i64 %ii\n"
+"  store i8 %v8, ptr %dp\n"
+"  %ni = add i64 %ii, 1\n"
+"  store i64 %ni, ptr %i\n"
+"  br label %loop\n"
+"done:\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %take, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+;
+
 static const char k_anl_vec_more[] =
 "define internal dso_local i64 @anl_vec_capacity(i64 %h) nounwind {\n"
 "entry:\n"
@@ -7240,6 +7718,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_vec_ext, strlen(k_anl_vec_ext)) ||
         !anl_buf_append(out, k_anl_vec_tostr, strlen(k_anl_vec_tostr)) ||
         !anl_buf_append(out, k_anl_vec_more, strlen(k_anl_vec_more)) ||
+        !anl_buf_append(out, k_anl_vec_append6, strlen(k_anl_vec_append6)) ||
+        !anl_buf_append(out, k_anl_vec_ops2, strlen(k_anl_vec_ops2)) ||
+        !anl_buf_append(out, k_anl_vec_bytes, strlen(k_anl_vec_bytes)) ||
         !anl_buf_append(out, k_anl_vec_swap_helper, strlen(k_anl_vec_swap_helper))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
@@ -7252,7 +7733,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_file_errno, strlen(k_anl_file_errno))) return ANL_ERR_OOM;
   }
   if (b.need_str_extra) {
-    if (!anl_buf_append(out, k_anl_str_extra1, strlen(k_anl_str_extra1)) ||
+    if (!anl_buf_append(out, k_anl_str_pin_helpers, strlen(k_anl_str_pin_helpers)) ||
+        !anl_buf_append(out, k_anl_str_extra1, strlen(k_anl_str_extra1)) ||
         !anl_buf_append(out, k_anl_str_extra2, strlen(k_anl_str_extra2)) ||
         !anl_buf_append(out, k_anl_str_from_u64, strlen(k_anl_str_from_u64)) ||
         !anl_buf_append(out, k_anl_str_from_i64, strlen(k_anl_str_from_i64)) ||

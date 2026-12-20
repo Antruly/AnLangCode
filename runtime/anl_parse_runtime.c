@@ -15,9 +15,11 @@ long anl_parse_f64(const char *s, long len, double *out) {
   errno = 0;
   char *end = NULL;
   double v = strtod(p, &end);
-  if (end == p || errno == ERANGE) return 0;
+  if (end == p) return 0;
   while (*end && isspace((unsigned char)*end)) end++;
   if (*end != '\0') return 0;
+  /* Accept underflow/subnormals (strtod may set ERANGE with a finite
+     result); reject overflow and NaN/Inf. */
   if (!isfinite(v)) return 0;
   *out = v;
   return 1;
