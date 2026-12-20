@@ -273,7 +273,7 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 45 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 46 stdlib modules
 make provider-test       -> provider conformance ok
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
 ```
