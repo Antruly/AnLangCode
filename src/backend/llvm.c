@@ -31,6 +31,7 @@ typedef struct bctx {
   bool need_time;
   bool need_process;
   bool need_bit_ops;
+  bool need_simd;
   bool need_json;
   bool need_zlib;
   bool need_crypto;
@@ -531,6 +532,7 @@ static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al)
   if (atom_eq(t, "f32")) { *sz = 4; *al = 4; return true; }
   if (atom_eq(t, "f64")) { *sz = 8; *al = 8; return true; }
   if (atom_eq(t, "string")) { *sz = 16; *al = 8; return true; }
+  if (atom_eq(t, "u8x16")) { *sz = 16; *al = 16; return true; }
   unsigned bits = 0; bool sg = false;
   if (int_bits(t, &bits, &sg)) {
     size_t bsz = bits / 8u; if (bsz == 0) bsz = 1;
@@ -654,6 +656,7 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
     if (atom_eq(t, "f32")) return anl_buf_append(o, "float", 5);
     if (atom_eq(t, "f64")) return anl_buf_append(o, "double", 6);
     if (atom_eq(t, "string")) return anl_buf_append(o, "{ ptr, i64 }", 12);
+    if (atom_eq(t, "u8x16")) return anl_buf_append(o, "<16 x i8>", 9);
     if (atom_eq(t, "region-token")) return anl_buf_append(o, "ptr", 3);
     unsigned bits = 0; bool sg = false;
     if (int_bits(t, &bits, &sg)) {
@@ -2353,6 +2356,90 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
        r, sd, sl, nd, nl, vc);
     b->need_str_extra = true;
     *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "simd.splat_u8")) {
+    if (len != 2) return bfail(b, op, "simd.splat_u8 takes one u32 value");
+    char *tx = NULL, *vx = NULL;
+    if (!resolve_operand(f, it[1], &tx, &vx, NULL)) return false;
+    char *b8 = new_val(f);
+    em(f, "  %s = trunc i32 %s to i8", b8, vx);
+    char *v0 = new_val(f);
+    em(f, "  %s = insertelement <16 x i8> undef, i8 %s, i32 0", v0, b8);
+    char *r = new_val(f);
+    em(f, "  %s = shufflevector <16 x i8> %s, <16 x i8> undef, <16 x i32> zeroinitializer", r, v0);
+    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+  }
+  if (atom_eq(head, "simd.load_str16")) {
+    if (len != 3) return bfail(b, op, "simd.load_str16 takes string and u64 offset");
+    char *ts = NULL, *vs = NULL, *to = NULL, *vo = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &to, &vo, NULL)) return false;
+    char *sd = new_val(f), *sl = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
+    char *r = new_val(f);
+    em(f, "  %s = call <16 x i8> @anl_simd_load_str16(ptr %s, i64 %s, i64 %s)", r, sd, sl, vo);
+    b->need_simd = true;
+    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+  }
+  if (atom_eq(head, "simd.eq") || atom_eq(head, "simd.lt") ||
+      atom_eq(head, "simd.gt") || atom_eq(head, "simd.and") ||
+      atom_eq(head, "simd.or") || atom_eq(head, "simd.xor")) {
+    if (len != 3) return bfail(b, op, "simd binary op takes two u8x16 operands");
+    char *ta = NULL, *va = NULL, *tb = NULL, *vb = NULL;
+    if (!resolve_operand(f, it[1], &ta, &va, NULL) ||
+        !resolve_operand(f, it[2], &tb, &vb, NULL)) return false;
+    char *r = new_val(f);
+    if (atom_eq(head, "simd.and") || atom_eq(head, "simd.or") ||
+        atom_eq(head, "simd.xor")) {
+      const char *opn = atom_eq(head, "simd.and") ? "and" :
+                        atom_eq(head, "simd.or") ? "or" : "xor";
+      em(f, "  %s = %s <16 x i8> %s, %s", r, opn, va, vb);
+    } else {
+      const char *pred = atom_eq(head, "simd.eq") ? "eq" :
+                         atom_eq(head, "simd.lt") ? "ult" : "ugt";
+      char *cmp = new_val(f);
+      em(f, "  %s = icmp %s <16 x i8> %s, %s", cmp, pred, va, vb);
+      em(f, "  %s = sext <16 x i1> %s to <16 x i8>", r, cmp);
+    }
+    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+  }
+  if (atom_eq(head, "simd.not")) {
+    if (len != 2) return bfail(b, op, "simd.not takes one u8x16 operand");
+    char *tv = NULL, *vv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, NULL)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = xor <16 x i8> %s, <i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1, i8 -1>", r, vv);
+    *ot = "<16 x i8>"; *ov = r; *oct = btype_atom("u8x16"); return true;
+  }
+  if (atom_eq(head, "simd.movemask")) {
+    if (len != 2) return bfail(b, op, "simd.movemask takes one u8x16 operand");
+    char *tv = NULL, *vv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, NULL)) return false;
+    char *cmp = new_val(f);
+    em(f, "  %s = icmp slt <16 x i8> %s, zeroinitializer", cmp, vv);
+    char *bits = new_val(f);
+    em(f, "  %s = bitcast <16 x i1> %s to i16", bits, cmp);
+    char *r = new_val(f);
+    em(f, "  %s = zext i16 %s to i32", r, bits);
+    *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "simd.extract")) {
+    if (len != 3) return bfail(b, op, "simd.extract takes u8x16 and u64 index");
+    char *tv = NULL, *vv = NULL, *ti = NULL, *vi = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, NULL) ||
+        !resolve_operand(f, it[2], &ti, &vi, NULL)) return false;
+    char *ok = new_val(f);
+    em(f, "  %s = icmp ult i64 %s, 16", ok, vi);
+    char *clamped = new_val(f);
+    em(f, "  %s = select i1 %s, i64 %s, i64 0", clamped, ok, vi);
+    char *el = new_val(f);
+    em(f, "  %s = extractelement <16 x i8> %s, i64 %s", el, vv, clamped);
+    char *z = new_val(f);
+    em(f, "  %s = zext i8 %s to i32", z, el);
+    char *r = new_val(f);
+    em(f, "  %s = select i1 %s, i32 %s, i32 0", r, ok, z);
+    *ot = "i32"; *ov = r; *oct = btype_atom("u32"); return true;
   }
   if (atom_eq(head, "str.byte_at")) {
     if (len != 3) return bfail(b, op, "str.byte_at takes string and index");
@@ -5065,6 +5152,48 @@ static const char k_anl_str_extra2[] =
 ;
 
 
+static const char k_anl_simd_helpers[] =
+"define internal dso_local <16 x i8> @anl_simd_load_str16(ptr %data, i64 %len, i64 %off) nounwind {\n"
+"entry:\n"
+"  %lenok = icmp uge i64 %len, 16\n"
+"  %maxoff = sub i64 %len, 16\n"
+"  %inrange = icmp ule i64 %off, %maxoff\n"
+"  %fast = and i1 %lenok, %inrange\n"
+"  br i1 %fast, label %fast_block, label %slow\n"
+"fast_block:\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load <16 x i8>, ptr %p, align 1\n"
+"  ret <16 x i8> %v\n"
+"slow:\n"
+"  %buf = alloca [16 x i8], align 1\n"
+"  %offok = icmp ult i64 %off, %len\n"
+"  %rem = sub i64 %len, %off\n"
+"  %limit = select i1 %offok, i64 %rem, i64 0\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %slow ], [ %next, %store_done ]\n"
+"  %valid = icmp ult i64 %i, %limit\n"
+"  br i1 %valid, label %load_byte, label %zero_byte\n"
+"load_byte:\n"
+"  %idx = add i64 %off, %i\n"
+"  %bp = getelementptr i8, ptr %data, i64 %idx\n"
+"  %b = load i8, ptr %bp\n"
+"  br label %store_done\n"
+"zero_byte:\n"
+"  br label %store_done\n"
+"store_done:\n"
+"  %byte = phi i8 [ %b, %load_byte ], [ 0, %zero_byte ]\n"
+"  %dst = getelementptr i8, ptr %buf, i64 %i\n"
+"  store i8 %byte, ptr %dst\n"
+"  %next = add i64 %i, 1\n"
+"  %done = icmp eq i64 %next, 16\n"
+"  br i1 %done, label %finish, label %loop\n"
+"finish:\n"
+"  %res = load <16 x i8>, ptr %buf, align 1\n"
+"  ret <16 x i8> %res\n"
+"}\n"
+"\n";
+
 static const char k_anl_slice_search[] =
 "define internal dso_local i64 @anl_slice_index_of_u32(ptr %data, i64 %len, i32 %key) nounwind {\n"
 "entry:\n"
@@ -7096,6 +7225,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   if (b.need_bit_ops) {
     if (!anl_buf_append(out, k_anl_bit_ops, strlen(k_anl_bit_ops))) return ANL_ERR_OOM;
+  }
+  if (b.need_simd) {
+    if (!anl_buf_append(out, k_anl_simd_helpers, strlen(k_anl_simd_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_process) {
     if (!anl_buf_append(out, k_anl_process, strlen(k_anl_process))) return ANL_ERR_OOM;

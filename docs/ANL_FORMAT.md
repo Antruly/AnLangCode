@@ -82,6 +82,12 @@
 | `(fadd a b)`、`(fsub ...)`、`(fmul ...)`、`(fdiv ...)` | 浮点运算 |
 | `(add.sat a b)`、`(sub.sat ...)`、`(mul.sat ...)` | 饱和算术 |
 | `(cast MODE TYPE expr)`、`(select cond a b)` | 数值转换与条件选择 |
+| `(simd.splat_u8 x)` | 把 `u32` 低 8 位铺满 16 字节，结果 `u8x16` |
+| `(simd.load_str16 s off)` | 从 `string` 的 `u64` 偏移读取 16 字节，越界位置补 0，结果 `u8x16` |
+| `(simd.eq a b)`、`(simd.lt a b)`、`(simd.gt a b)` | 逐字节比较（`lt`/`gt` 无符号），真为 `0xFF`、假为 `0x00`，结果 `u8x16` |
+| `(simd.and a b)`、`(simd.or a b)`、`(simd.xor a b)`、`(simd.not a)` | 逐位向量运算，结果 `u8x16` |
+| `(simd.movemask v)` | 取 16 个字节的最高位组成低 16 位掩码，结果 `u32` |
+| `(simd.extract v idx)` | 读取 `u64` 下标处的字节（0..255），`idx >= 16` 返回 0，结果 `u32` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
@@ -89,6 +95,8 @@
 | `(match e (Variant v...) expr ...)` | 枚举匹配；必须覆盖所有变体，载荷字段按顺序绑定；Copy 字段复制，非 Copy 字段移动，分支后剩余枚举值自动消费 |
 | `(make StructType (field NAME expr)...)` | 构造结构体 |
 | `(get var field)` | 读取结构体变量的字段；字段为 Copy 时复制，否则移动 |
+
+`u8x16` 是 16 字节向量的内建 Copy 类型，只能由 `simd.*` 表达式产出和消费；普通算术、比较、`const`、`cast`、打印、结构体/枚举字段和 C 导出接口都拒绝它（检查期报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`）。没有 `(const u8x16 ...)` 字面量。
 
 变量是不可变绑定。非 Copy 变量被读取一次后即被移动；需要重复使用时应复制字段或重新构造，不能隐式克隆。
 

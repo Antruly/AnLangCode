@@ -1089,6 +1089,7 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
     case ANL_SEM_FLOAT:
     case ANL_SEM_STRING:
     case ANL_SEM_REGION_TOKEN:
+    case ANL_SEM_VECTOR:
       return false;
     case ANL_SEM_REF:
     case ANL_SEM_REF_MUT:
