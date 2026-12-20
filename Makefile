@@ -456,6 +456,9 @@ math-next-prime-test: all
 math-prev-prime-test: all
 	python3 tests/math_prev_prime_smoke.py
 
+math-ceil-test: all
+	python3 tests/math_ceil_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
