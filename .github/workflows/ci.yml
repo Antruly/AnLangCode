@@ -173,6 +173,7 @@ jobs:
           make cidr-v6-range-test
           make net-mac-test
           make net-mac-u64-test
+          make net-ptr-test
           make cidr-overlap-test
           make async-test
           make async-timer-test

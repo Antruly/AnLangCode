@@ -484,6 +484,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `mac_canonical_or(s string, fallback string) -> string`：合法 MAC-48 返回小写冒号分隔规范文本 `xx:xx:xx:xx:xx:xx`，非法返回 fallback；
 - `mac_to_u64_or(s string, fallback u64) -> u64`：严格校验 MAC-48 文本（与 `mac_is_valid` 同口径）并按字节大端转为 48 位整数（`xx:xx:xx:xx:xx:xx` → 低 48 位，最高字节在 bit 47..40），非法返回 fallback；
 - `mac_from_u64(v u64) -> string`：取 `v` 低 48 位格式化为小写冒号分隔 MAC-48 文本（每字节 2 位零填充十六进制，高位被忽略）；
+- `ipv4_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv4 文本并返回其反向 DNS 查询名（四段逆序 + `.in-addr.arpa`，如 `192.0.2.1` → `1.2.0.192.in-addr.arpa`），非法返回 fallback；
+- `ipv6_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv6 文本并返回其反向 DNS 查询名（展开为 32 位小写十六进制半字节逆序点分 + `.ip6.arpa`），非法返回 fallback；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 

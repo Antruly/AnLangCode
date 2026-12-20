@@ -420,6 +420,9 @@ net-mac-test: all
 net-mac-u64-test: all
 	python3 tests/net_mac_u64_smoke.py
 
+net-ptr-test: all
+	python3 tests/net_ptr_smoke.py
+
 cidr-overlap-test: all
 	python3 tests/cidr_overlap_smoke.py
 
