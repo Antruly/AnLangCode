@@ -298,6 +298,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `parse_iso8601_offset(text) -> i64`：同上便捷封装（等价于 `parse_iso8601_offset_or(text, 0)`），失败返回 `0`；
 - `utc_from_parts_or(year, month, day, hour, minute, second, fallback) -> i64`：把 Gregorian UTC 日期时间转换为 Unix 秒（范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，与 `parse_iso8601_utc_or` 范围一致）；任一越界或非法日期（如非闰年 2 月 29 日）返回 `fallback`；
 - `utc_from_parts(year, month, day, hour, minute, second) -> i64`：同上便捷封装，失败返回 `0`；
+- `format_iso8601_utc_or(t, fallback) -> string`：把 Unix 秒转换为固定 20 字符的 UTC ISO-8601 文本 `YYYY-MM-DDTHH:MM:SSZ`（纯 AnLang，范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，含端点；年份固定 4 位，月/日/时/分/秒零填充两位，无小数秒/时区偏移/BOM/换行，与 `parse_iso8601_utc_or` 严格往返）；越界返回 `fallback`；
+- `format_iso8601_utc(t) -> string`：同上便捷封装（等价于 `format_iso8601_utc_or(t, "")`），越界返回空串；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`

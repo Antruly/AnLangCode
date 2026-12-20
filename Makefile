@@ -258,6 +258,9 @@ time-from-parts-test: all
 time-offset-test: all
 	python3 tests/time_offset_smoke.py
 
+time-format-test: all
+	python3 tests/time_format_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
