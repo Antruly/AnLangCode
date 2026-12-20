@@ -2246,8 +2246,13 @@ static int run_file(const char *path, const char *entry,
   }
   int exit_code = 0;
   if (status != ANL_OK) {
-    report_diags(stderr, diag_text, diag_len, &diagnostics, "run failed",
-                 status);
+    const char *trap = anl_eval_last_trap_message();
+    if (trap != NULL) {
+      fprintf(stderr, "%s\n", trap);
+    } else {
+      report_diags(stderr, diag_text, diag_len, &diagnostics, "run failed",
+                   status);
+    }
     exit_code = 1;
   } else if (anl_eval_value_is_unit(value)) {
     puts("unit");

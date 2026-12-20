@@ -1,0 +1,13 @@
+(anl 1
+  (module example.rawptr_trap_oob)
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let arr (array u32 (const u32 1) (const u32 2) (const u32 3)
+                       (const u32 4)))
+    (let pa (unsafe (addr arr)))
+    (let base (unsafe (ptr.to_u64 pa)))
+    (let e0 (unsafe (ptr.from_u64 u32 base)))
+    (let bad (unsafe (ptr.offset e0 (const i64 16))))
+    (return (unsafe (ptr.load bad)))))

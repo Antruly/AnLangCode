@@ -38,6 +38,11 @@ anl_status anl_core_eval_args(const anl_checked_program *program,
                             anl_arena *runtime_arena, anl_eval_value **out,
                             anl_diag_list *diags);
 
+/* Trap message from the most recent evaluation, or NULL when none occurred.
+ * Trap messages use the stable "raw memory error: ..." prefix and never
+ * contain host addresses. */
+const char *anl_eval_last_trap_message(void);
+
 bool anl_eval_value_is_unit(const anl_eval_value *value);
 bool anl_eval_value_as_bool(const anl_eval_value *value, bool *out);
 bool anl_eval_value_as_i64(const anl_eval_value *value, int64_t *out);

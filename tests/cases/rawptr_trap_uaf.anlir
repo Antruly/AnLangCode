@@ -1,0 +1,42 @@
+(anlir 1
+  (module example.rawptr_trap_uaf)
+  (functions
+    (fn dangling
+      (params)
+      (ret u64)
+      (effects)
+      (safety unsafe)
+      (locals
+        (x u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 7))
+          (store $x %0)
+          (let %1 (ptr.addr $x))
+          (let %2 (ptr.to_u64 %1))
+          (drop $x)
+          (return %2))))
+    (fn main
+      (params)
+      (ret u32)
+      (effects)
+      (safety unsafe)
+      (locals
+        (addr u64)
+        (p (ptr-mut u32))
+        (v u32))
+      (blocks
+        (block @entry
+          (let %0 (call dangling))
+          (store $addr %0)
+          (let %1 (copy $addr))
+          (let %2 (ptr.from_u64 u32 %1))
+          (store $p %2)
+          (let %3 (copy $p))
+          (let %4 (ptr.load %3))
+          (store $v %4)
+          (let %5 (copy $v))
+          (drop $addr)
+          (let %6 (move $p))
+          (drop $v)
+          (return %5))))))

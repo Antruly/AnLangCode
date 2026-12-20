@@ -1,9 +1,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include "anlangc/eval.h"
+#include "anlangc/layout.h"
 
 #include "../validate/semantic.h"
 
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
@@ -37,8 +40,12 @@ __extension__ typedef unsigned __int128 anl_u128;
 #define ANL_EVAL_MAX_STEPS ((size_t)1000000)
 #define ANL_EVAL_MAX_DEPTH ((size_t)256)
 
+struct eval_alloc;
+
 struct anl_eval_value {
   anl_sem_type *type;
+  struct eval_alloc *owner_alloc;
+  const anl_sexpr *region_name;
   union {
     bool boolean;
     uint64_t integer;
@@ -72,6 +79,35 @@ struct anl_eval_value {
   } as;
 };
 
+typedef enum eval_alloc_state {
+  EVAL_ALLOC_ALIVE = 0,
+  EVAL_ALLOC_FREED,
+  EVAL_ALLOC_CLOSED
+} eval_alloc_state;
+
+typedef enum eval_alloc_origin {
+  EVAL_ORIGIN_FRAME = 0,
+  EVAL_ORIGIN_OWN,
+  EVAL_ORIGIN_REGION,
+  EVAL_ORIGIN_SHARED
+} eval_alloc_origin;
+
+typedef struct eval_alloc {
+  uint64_t id;
+  uint64_t base;
+  size_t size;
+  size_t align;
+  uint64_t generation;
+  eval_alloc_state state;
+  eval_alloc_origin origin;
+  uint8_t *bytes;
+  uint8_t *initialized;
+  anl_eval_value **root_slot;
+  anl_sem_type *root_type;
+  const anl_sexpr *region;
+  struct eval_alloc *next;
+} eval_alloc;
+
 typedef struct anl_eval_local {
   const anl_sexpr *name;
   size_t index;
@@ -88,6 +124,7 @@ typedef struct anl_eval_frame {
   anl_eval_ctx *eval;
   anl_fn_ctx *fc;
   anl_eval_value **local_values;
+  eval_alloc **local_allocs;
   anl_eval_local *locals;
   size_t local_count;
   anl_eval_temp *temps;
@@ -107,7 +144,31 @@ struct anl_eval_ctx {
   const anl_fn_entry **fn_table;
   size_t fn_count;
   bool fn_table_ready;
+  eval_alloc *allocs;
+  uint64_t next_alloc_base;
+  uint64_t next_alloc_id;
+  bool trap_failed;
 };
+
+static char g_eval_trap_message[256];
+
+const char *anl_eval_last_trap_message(void) {
+  return g_eval_trap_message[0] != '\0' ? g_eval_trap_message : NULL;
+}
+
+static anl_eval_value *eval_trap(anl_eval_ctx *ev, const char *fmt, ...) {
+  if (!ev->trap_failed) {
+    ev->trap_failed = true;
+    ev->failed = true;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(g_eval_trap_message, sizeof(g_eval_trap_message), fmt, ap);
+    va_end(ap);
+  } else {
+    ev->failed = true;
+  }
+  return NULL;
+}
 
 static bool ev_fail(anl_eval_ctx *ev, const anl_sexpr *at, anl_diag_code code,
                     const char *message) {
@@ -377,6 +438,557 @@ static bool eval_resolve_type(anl_eval_ctx *ev, const anl_sexpr *expr,
     return false;
   }
   return true;
+}
+
+static size_t eval_align_up(size_t value, size_t align) {
+  if (align <= 1u) {
+    return value;
+  }
+  size_t rem = value % align;
+  if (rem == 0u) {
+    return value;
+  }
+  if (value > (size_t)-1 - (align - rem)) {
+    return (size_t)-1;
+  }
+  return value + (align - rem);
+}
+
+static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
+                                 size_t *size, size_t *align) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      *size = 1;
+      *align = 1;
+      return true;
+    case ANL_SEM_INT:
+      if (type->bits == 8u || type->bits == 16u || type->bits == 32u ||
+          type->bits == 64u) {
+        *size = type->bits / 8u;
+        *align = type->bits / 8u;
+        return true;
+      }
+      return false;
+    case ANL_SEM_FLOAT:
+      if (type->bits == 32u) {
+        *size = 4;
+        *align = 4;
+        return true;
+      }
+      if (type->bits == 64u) {
+        *size = 8;
+        *align = 8;
+        return true;
+      }
+      return false;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      *size = 8;
+      *align = 8;
+      return true;
+    case ANL_SEM_ARRAY: {
+      size_t es = 0;
+      size_t ea = 1;
+      if (!eval_type_size_align(ev, type->element, &es, &ea) ||
+          type->length == 0u ||
+          (es != 0u && type->length > (size_t)-1 / es)) {
+        return false;
+      }
+      *size = es * type->length;
+      *align = ea;
+      return true;
+    }
+    case ANL_SEM_NAMED: {
+      if (type->named == NULL || type->named->kind != ANL_NAMED_STRUCT ||
+          !is_atom(type->named->name)) {
+        return false;
+      }
+      return anl_layout_storage_size_align(ev->chk->module->types,
+                                           type->named->name, size, align);
+    }
+    default:
+      return false;
+  }
+}
+
+static bool eval_struct_field_count(const anl_sexpr *decl, size_t *count) {
+  size_t n = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (is_form(field, "field") && field->as.list.len == 3) {
+      n += 1;
+    }
+  }
+  *count = n;
+  return true;
+}
+
+static bool eval_struct_field_info(anl_eval_ctx *ev,
+                                   const anl_sem_type *type,
+                                   size_t want_index, size_t *out_offset,
+                                   const anl_sexpr **out_name,
+                                   anl_sem_type **out_type) {
+  if (type == NULL || type->kind != ANL_SEM_NAMED || type->named == NULL ||
+      type->named->kind != ANL_NAMED_STRUCT) {
+    return false;
+  }
+  const anl_named_type *named = type->named;
+  const anl_sexpr *decl = named->decl;
+  anl_repr_kind repr = ANL_REPR_NONE;
+  if (!anl_layout_decl_repr(decl, &repr)) {
+    return false;
+  }
+  size_t index = 0;
+  size_t cur = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field") || field->as.list.len != 3) {
+      continue;
+    }
+    anl_sem_type *ftype = NULL;
+    if (!eval_resolve_type(ev, field->as.list.items[2], &ftype) ||
+        ftype == NULL) {
+      return false;
+    }
+    size_t fsize = 0;
+    size_t falign = 1;
+    if (!eval_type_size_align(ev, ftype, &fsize, &falign)) {
+      return false;
+    }
+    size_t offset = 0;
+    if (repr != ANL_REPR_NONE) {
+      if (!is_atom(named->name) ||
+          !anl_layout_field_offset(ev->chk->module->types, named->name,
+                                   field->as.list.items[1], &offset, NULL)) {
+        return false;
+      }
+    } else {
+      cur = eval_align_up(cur, falign);
+      offset = cur;
+    }
+    if (index == want_index) {
+      if (out_offset != NULL) {
+        *out_offset = offset;
+      }
+      if (out_name != NULL) {
+        *out_name = field->as.list.items[1];
+      }
+      if (out_type != NULL) {
+        *out_type = ftype;
+      }
+      return true;
+    }
+    if (cur > (size_t)-1 - fsize) {
+      return false;
+    }
+    cur += fsize;
+    index += 1;
+  }
+  return false;
+}
+
+static bool eval_struct_field_index(anl_eval_ctx *ev,
+                                    const anl_sem_type *type,
+                                    const anl_sexpr *field_name,
+                                    size_t *out_index) {
+  if (type == NULL || type->kind != ANL_SEM_NAMED || type->named == NULL ||
+      type->named->kind != ANL_NAMED_STRUCT) {
+    return false;
+  }
+  const anl_sexpr *decl = type->named->decl;
+  size_t index = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field") || field->as.list.len != 3) {
+      continue;
+    }
+    if (atoms_equal(field->as.list.items[1], field_name)) {
+      *out_index = index;
+      return true;
+    }
+    index += 1;
+  }
+  (void)ev;
+  return false;
+}
+
+static eval_alloc *eval_alloc_new(anl_eval_ctx *ev, size_t size, size_t align,
+                                  eval_alloc_origin origin) {
+  eval_alloc *a = (eval_alloc *)ev_alloc(ev, sizeof(eval_alloc),
+                                         _Alignof(eval_alloc));
+  if (a == NULL) {
+    return NULL;
+  }
+  memset(a, 0, sizeof(*a));
+  if (size == 0u) {
+    size = 1u;
+  }
+  if (align == 0u) {
+    align = 1u;
+  }
+  if (ev->next_alloc_base == 0u) {
+    ev->next_alloc_base = 0x10000u;
+  }
+  const size_t base_align = align < 16u ? 16u : align;
+  uint64_t base = (uint64_t)eval_align_up((size_t)ev->next_alloc_base,
+                                         base_align);
+  if (base > (uint64_t)INT64_MAX ||
+      (uint64_t)size > (uint64_t)INT64_MAX - base) {
+    ev_fail(ev, NULL, ANL_DIAG_E_CONTROL_FLOW,
+            "simulated address space exhausted");
+    return NULL;
+  }
+  uint8_t *bytes = (uint8_t *)ev_alloc(ev, size, 1);
+  uint8_t *init = (uint8_t *)ev_alloc(ev, (size + 7u) / 8u, 1);
+  if (bytes == NULL || init == NULL) {
+    return NULL;
+  }
+  memset(bytes, 0, size);
+  memset(init, 0, (size + 7u) / 8u);
+  ev->next_alloc_id += 1u;
+  a->id = ev->next_alloc_id;
+  a->base = base;
+  a->size = size;
+  a->align = align;
+  a->generation = a->id;
+  a->state = EVAL_ALLOC_ALIVE;
+  a->origin = origin;
+  a->bytes = bytes;
+  a->initialized = init;
+  a->next = ev->allocs;
+  ev->allocs = a;
+  ev->next_alloc_base = base + (uint64_t)size + 16u;
+  if (ev->next_alloc_base > (uint64_t)INT64_MAX) {
+    ev->next_alloc_base = (uint64_t)INT64_MAX;
+  }
+  return a;
+}
+
+static bool eval_alloc_init_get(const eval_alloc *a, size_t off) {
+  if (a == NULL || off >= a->size) {
+    return false;
+  }
+  return (a->initialized[off / 8u] & (uint8_t)(1u << (off % 8u))) != 0u;
+}
+
+static void eval_alloc_init_mark(eval_alloc *a, size_t off, size_t count) {
+  if (a == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < count && off + i < a->size; ++i) {
+    size_t pos = off + i;
+    a->initialized[pos / 8u] |= (uint8_t)(1u << (pos % 8u));
+  }
+}
+
+static eval_alloc *eval_alloc_find(anl_eval_ctx *ev, uint64_t addr,
+                                   size_t *out_offset) {
+  for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
+    if (addr >= a->base && addr - a->base <= (uint64_t)a->size) {
+      if (out_offset != NULL) {
+        *out_offset = (size_t)(addr - a->base);
+      }
+      return a;
+    }
+  }
+  return NULL;
+}
+
+static void eval_write_le(uint8_t *p, uint64_t value, size_t width) {
+  for (size_t i = 0; i < width; ++i) {
+    p[i] = (uint8_t)((value >> (8u * i)) & 0xffu);
+  }
+}
+
+static uint64_t eval_read_le(const uint8_t *p, size_t width) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < width; ++i) {
+    value |= (uint64_t)p[i] << (8u * i);
+  }
+  return value;
+}
+
+static bool eval_scalar_width(const anl_sem_type *type, size_t *width) {
+  if (type == NULL) {
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      *width = 1;
+      return true;
+    case ANL_SEM_INT:
+      if (type->bits == 8u || type->bits == 16u || type->bits == 32u ||
+          type->bits == 64u) {
+        *width = type->bits / 8u;
+        return true;
+      }
+      return false;
+    case ANL_SEM_FLOAT:
+      if (type->bits == 32u || type->bits == 64u) {
+        *width = type->bits / 8u;
+        return true;
+      }
+      return false;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      *width = 8;
+      return true;
+    default:
+      return false;
+  }
+}
+
+static bool eval_serialize_scalar(anl_eval_ctx *ev, eval_alloc *a,
+                                  size_t off, const anl_sem_type *type,
+                                  const anl_eval_value *value) {
+  size_t width = 0;
+  if (value == NULL || !eval_scalar_width(type, &width) ||
+      off > a->size || width > a->size - off) {
+    return false;
+  }
+  uint8_t *dst = a->bytes + off;
+  if (type->kind == ANL_SEM_BOOL) {
+    dst[0] = value->as.boolean ? 1u : 0u;
+  } else if (type->kind == ANL_SEM_INT) {
+    uint64_t raw = value->as.integer & int_mask(type->bits);
+    eval_write_le(dst, raw, width);
+  } else if (type->kind == ANL_SEM_FLOAT) {
+    if (type->bits == 32u) {
+      float f = (float)value->as.floating;
+      uint32_t bits = 0;
+      memcpy(&bits, &f, sizeof(bits));
+      eval_write_le(dst, (uint64_t)bits, 4);
+    } else {
+      double d = value->as.floating;
+      uint64_t bits = 0;
+      memcpy(&bits, &d, sizeof(bits));
+      eval_write_le(dst, bits, 8);
+    }
+  } else {
+    eval_write_le(dst, value->as.integer, 8);
+  }
+  eval_alloc_init_mark(a, off, width);
+  (void)ev;
+  return true;
+}
+
+static bool eval_serialize_value(anl_eval_ctx *ev, eval_alloc *a, size_t off,
+                                 const anl_sem_type *type,
+                                 const anl_eval_value *value, unsigned depth) {
+  if (type == NULL || value == NULL || depth > 64u) {
+    return false;
+  }
+  if (type->kind == ANL_SEM_ARRAY) {
+    if (value->type == NULL || value->type->kind != ANL_SEM_ARRAY ||
+        value->as.aggregate.count != type->length) {
+      return false;
+    }
+    size_t es = 0;
+    size_t ea = 1;
+    if (!eval_type_size_align(ev, type->element, &es, &ea)) {
+      return false;
+    }
+    if (off > a->size ||
+        (es > 0u && type->length > (a->size - off) / es)) {
+      return false;
+    }
+    for (size_t i = 0; i < type->length; ++i) {
+      if (!eval_serialize_value(ev, a, off + i * es, type->element,
+                                value->as.aggregate.items[i], depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (type->kind == ANL_SEM_NAMED) {
+    if (type->named == NULL || type->named->kind != ANL_NAMED_STRUCT ||
+        value->type == NULL || value->type->kind != ANL_SEM_NAMED) {
+      return false;
+    }
+    size_t count = 0;
+    eval_struct_field_count(type->named->decl, &count);
+    if (value->as.aggregate.count != count) {
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      size_t foff = 0;
+      anl_sem_type *ftype = NULL;
+      if (!eval_struct_field_info(ev, type, i, &foff, NULL, &ftype) ||
+          !eval_serialize_value(ev, a, off + foff, ftype,
+                                value->as.aggregate.items[i], depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return eval_serialize_scalar(ev, a, off, type, value);
+}
+
+static bool eval_deserialize_scalar(anl_eval_ctx *ev, const eval_alloc *a,
+                                    size_t off, const anl_sem_type *type,
+                                    anl_eval_value *value) {
+  size_t width = 0;
+  if (value == NULL || !eval_scalar_width(type, &width) ||
+      off > a->size || width > a->size - off) {
+    return false;
+  }
+  const uint8_t *src = a->bytes + off;
+  if (type->kind == ANL_SEM_BOOL) {
+    value->as.boolean = src[0] != 0u;
+  } else if (type->kind == ANL_SEM_INT) {
+    value->as.integer = eval_read_le(src, width) & int_mask(type->bits);
+  } else if (type->kind == ANL_SEM_FLOAT) {
+    uint64_t bits = eval_read_le(src, width);
+    if (type->bits == 32u) {
+      uint32_t raw = (uint32_t)bits;
+      float f = 0.0f;
+      memcpy(&f, &raw, sizeof(f));
+      value->as.floating = (double)f;
+    } else {
+      double d = 0.0;
+      memcpy(&d, &bits, sizeof(d));
+      value->as.floating = d;
+    }
+  } else {
+    value->as.integer = eval_read_le(src, 8);
+  }
+  (void)ev;
+  return true;
+}
+
+static bool eval_deserialize_value(anl_eval_ctx *ev, const eval_alloc *a,
+                                   size_t off, const anl_sem_type *type,
+                                   anl_eval_value *value, unsigned depth) {
+  if (type == NULL || value == NULL || depth > 64u) {
+    return false;
+  }
+  if (type->kind == ANL_SEM_ARRAY) {
+    if (value->type == NULL || value->type->kind != ANL_SEM_ARRAY ||
+        value->as.aggregate.count != type->length) {
+      return false;
+    }
+    size_t es = 0;
+    size_t ea = 1;
+    if (!eval_type_size_align(ev, type->element, &es, &ea)) {
+      return false;
+    }
+    if (off > a->size || (es > 0u && type->length > (a->size - off) / es)) {
+      return false;
+    }
+    for (size_t i = 0; i < type->length; ++i) {
+      if (!eval_deserialize_value(ev, a, off + i * es, type->element,
+                                  value->as.aggregate.items[i], depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (type->kind == ANL_SEM_NAMED) {
+    if (type->named == NULL || type->named->kind != ANL_NAMED_STRUCT ||
+        value->type == NULL || value->type->kind != ANL_SEM_NAMED) {
+      return false;
+    }
+    size_t count = 0;
+    eval_struct_field_count(type->named->decl, &count);
+    if (value->as.aggregate.count != count) {
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      size_t foff = 0;
+      anl_sem_type *ftype = NULL;
+      if (!eval_struct_field_info(ev, type, i, &foff, NULL, &ftype) ||
+          !eval_deserialize_value(ev, a, off + foff, ftype,
+                                  value->as.aggregate.items[i], depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return eval_deserialize_scalar(ev, a, off, type, value);
+}
+
+static bool eval_value_tree_has_slot(anl_eval_value *value,
+                                     anl_eval_value **slot, unsigned depth) {
+  if (value == NULL || slot == NULL || depth > 64u) {
+    return false;
+  }
+  if (value->type != NULL &&
+      (value->type->kind == ANL_SEM_ARRAY ||
+       (value->type->kind == ANL_SEM_NAMED && value->type->named != NULL &&
+        value->type->named->kind == ANL_NAMED_STRUCT))) {
+    for (size_t i = 0; i < value->as.aggregate.count; ++i) {
+      if (&value->as.aggregate.items[i] == slot) {
+        return true;
+      }
+      if (eval_value_tree_has_slot(value->as.aggregate.items[i], slot,
+                                   depth + 1u)) {
+        return true;
+      }
+    }
+  }
+  if (value->type != NULL && value->type->kind == ANL_SEM_NAMED &&
+      value->type->named != NULL &&
+      value->type->named->kind == ANL_NAMED_ENUM) {
+    for (size_t i = 0; i < value->as.enum_value.count; ++i) {
+      if (&value->as.enum_value.items[i] == slot) {
+        return true;
+      }
+      if (eval_value_tree_has_slot(value->as.enum_value.items[i], slot,
+                                   depth + 1u)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static void eval_sync_alloc_from_value(anl_eval_ctx *ev, eval_alloc *alloc) {
+  if (alloc == NULL || alloc->state != EVAL_ALLOC_ALIVE ||
+      alloc->root_slot == NULL || *alloc->root_slot == NULL ||
+      alloc->root_type == NULL) {
+    return;
+  }
+  if (!eval_serialize_value(ev, alloc, 0, alloc->root_type,
+                            *alloc->root_slot, 0) &&
+      !ev->failed) {
+    ev_fail(ev, NULL, ANL_DIAG_UNSUPPORTED,
+            "cannot serialize addressable value to simulated memory");
+  }
+}
+
+static void eval_sync_alloc_to_value(anl_eval_ctx *ev, eval_alloc *alloc) {
+  if (alloc == NULL || alloc->state != EVAL_ALLOC_ALIVE ||
+      alloc->root_slot == NULL || *alloc->root_slot == NULL ||
+      alloc->root_type == NULL) {
+    return;
+  }
+  if (!eval_deserialize_value(ev, alloc, 0, alloc->root_type,
+                              *alloc->root_slot, 0) &&
+      !ev->failed) {
+    ev_fail(ev, NULL, ANL_DIAG_UNSUPPORTED,
+            "cannot deserialize simulated memory into value");
+  }
+}
+
+static void eval_sync_store_slot(anl_eval_ctx *ev, anl_eval_value **slot) {
+  if (slot == NULL) {
+    return;
+  }
+  for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
+    if (a->state != EVAL_ALLOC_ALIVE || a->root_slot == NULL) {
+      continue;
+    }
+    bool belongs = slot == a->root_slot;
+    if (!belongs && *a->root_slot != NULL) {
+      belongs = eval_value_tree_has_slot(*a->root_slot, slot, 0);
+    }
+    if (belongs) {
+      eval_sync_alloc_from_value(ev, a);
+    }
+  }
 }
 
 static anl_eval_value *make_result(anl_eval_ctx *ev, anl_sem_type *inner,
@@ -2127,6 +2739,503 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   return NULL;
 }
 
+static void eval_type_name(const anl_sem_type *type, char *buf, size_t cap) {
+  if (buf == NULL || cap == 0u) {
+    return;
+  }
+  if (type == NULL) {
+    snprintf(buf, cap, "unknown");
+    return;
+  }
+  switch (type->kind) {
+    case ANL_SEM_BOOL:
+      snprintf(buf, cap, "bool");
+      return;
+    case ANL_SEM_INT:
+      if (type->is_signed) {
+        snprintf(buf, cap, "i%u", type->bits);
+      } else {
+        snprintf(buf, cap, "u%u", type->bits);
+      }
+      return;
+    case ANL_SEM_FLOAT:
+      snprintf(buf, cap, "f%u", type->bits);
+      return;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT: {
+      char inner[48];
+      eval_type_name(type->inner, inner, sizeof(inner));
+      snprintf(buf, cap, "(%s %s)",
+               type->kind == ANL_SEM_PTR ? "ptr" : "ptr-mut", inner);
+      return;
+    }
+    case ANL_SEM_ARRAY: {
+      char inner[48];
+      eval_type_name(type->element, inner, sizeof(inner));
+      snprintf(buf, cap, "(array %s %zu)", inner, type->length);
+      return;
+    }
+    case ANL_SEM_NAMED:
+      if (type->named != NULL && is_atom(type->named->name)) {
+        size_t n = type->named->name->as.atom.len;
+        if (n >= cap) {
+          n = cap - 1u;
+        }
+        memcpy(buf, type->named->name->as.atom.data, n);
+        buf[n] = '\0';
+        return;
+      }
+      snprintf(buf, cap, "named");
+      return;
+    default:
+      snprintf(buf, cap, "value");
+      return;
+  }
+}
+
+typedef struct eval_place_info {
+  size_t root_index;
+  size_t offset;
+  anl_eval_value *value;
+  anl_eval_value *root_value;
+} eval_place_info;
+
+static bool eval_resolve_place_info(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                    const anl_sexpr *place,
+                                    eval_place_info *out) {
+  if (is_atom(place)) {
+    const int idx = find_local_slot(frame, place);
+    if (idx < 0) {
+      return ev_fail(ev, place, ANL_DIAG_UNKNOWN_NAME, "unknown local");
+    }
+    anl_eval_value *v = frame->local_values[idx];
+    if (v == NULL) {
+      return ev_fail(ev, place, ANL_DIAG_E_INIT_READ,
+                     "address of uninitialized place");
+    }
+    out->root_index = (size_t)idx;
+    out->offset = 0;
+    out->value = v;
+    out->root_value = v;
+    return true;
+  }
+  if (!is_list(place) || place->as.list.len != 3 ||
+      !is_atom(place->as.list.items[0])) {
+    return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                   "ptr.addr requires a place");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)place->as.list.items;
+  eval_place_info base;
+  if (!eval_resolve_place_info(ev, frame, items[1], &base)) {
+    return false;
+  }
+  if (atom_is(items[0], "field")) {
+    anl_eval_value *bv = base.value;
+    if (bv == NULL || bv->type == NULL || bv->type->kind != ANL_SEM_NAMED ||
+        bv->type->named == NULL || bv->type->named->kind != ANL_NAMED_STRUCT) {
+      return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                     "field projection requires a struct");
+    }
+    size_t fidx = 0;
+    if (!eval_struct_field_index(ev, bv->type, items[2], &fidx) ||
+        fidx >= bv->as.aggregate.count ||
+        bv->as.aggregate.items[fidx] == NULL) {
+      return ev_fail(ev, items[2], ANL_DIAG_UNKNOWN_NAME,
+                     "unknown or uninitialized field");
+    }
+    size_t foff = 0;
+    if (!eval_struct_field_info(ev, bv->type, fidx, &foff, NULL, NULL)) {
+      if (!ev->failed) {
+        ev_fail(ev, place, ANL_DIAG_PLACE_INVALID, "field layout unavailable");
+      }
+      return false;
+    }
+    base.offset += foff;
+    base.value = bv->as.aggregate.items[fidx];
+    *out = base;
+    return true;
+  }
+  if (atom_is(items[0], "index")) {
+    if (!is_atom(items[2]) || items[2]->as.atom.len == 0) {
+      return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                     "index place requires a constant index");
+    }
+    size_t idx = 0;
+    for (size_t i = 0; i < items[2]->as.atom.len; ++i) {
+      unsigned char c = (unsigned char)items[2]->as.atom.data[i];
+      if (c < '0' || c > '9') {
+        return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                       "invalid array index");
+      }
+      idx = idx * 10u + (size_t)(c - '0');
+    }
+    anl_eval_value *bv = base.value;
+    if (bv == NULL || bv->type == NULL || bv->type->kind != ANL_SEM_ARRAY ||
+        idx >= bv->as.aggregate.count ||
+        bv->as.aggregate.items[idx] == NULL) {
+      return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                     "invalid or uninitialized array element");
+    }
+    size_t es = 0;
+    size_t ea = 1;
+    if (!eval_type_size_align(ev, bv->type->element, &es, &ea)) {
+      return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID,
+                     "array element layout unavailable");
+    }
+    base.offset += idx * es;
+    base.value = bv->as.aggregate.items[idx];
+    *out = base;
+    return true;
+  }
+  return ev_fail(ev, place, ANL_DIAG_PLACE_INVALID, "invalid ptr.addr place");
+}
+
+static bool eval_pointer_addr(const anl_eval_value *v, uint64_t *out) {
+  if (v == NULL || v->type == NULL ||
+      (v->type->kind != ANL_SEM_PTR && v->type->kind != ANL_SEM_PTR_MUT)) {
+    return false;
+  }
+  *out = v->as.integer;
+  return true;
+}
+
+static anl_eval_value *eval_ptr_check_access(anl_eval_ctx *ev, uint64_t addr,
+                                             const anl_sem_type *target,
+                                             bool is_load, eval_alloc **out_alloc,
+                                             size_t *out_off,
+                                             size_t *out_width) {
+  if (addr == 0u) {
+    return eval_trap(ev, "raw memory error: null dereference");
+  }
+  size_t off = 0;
+  eval_alloc *alloc = eval_alloc_find(ev, addr, &off);
+  if (alloc == NULL) {
+    return eval_trap(ev, "raw memory error: unknown external allocation");
+  }
+  if (alloc->state != EVAL_ALLOC_ALIVE) {
+    const char *what = alloc->state == EVAL_ALLOC_CLOSED ? "closed" : "freed";
+    return eval_trap(ev,
+                     "raw memory error: use after free (allocation #%llu %s)",
+                     (unsigned long long)alloc->id, what);
+  }
+  size_t tsize = 0;
+  size_t talign = 1;
+  if (!eval_type_size_align(ev, target, &tsize, &talign)) {
+    ev_fail(ev, NULL, ANL_DIAG_TYPE_INVALID,
+            "raw pointer target layout unavailable");
+    return NULL;
+  }
+  if (off > alloc->size || tsize > alloc->size - off) {
+    return eval_trap(ev,
+                     "raw memory error: out-of-bounds access at offset %zu "
+                     "(allocation #%llu)",
+                     off, (unsigned long long)alloc->id);
+  }
+  if (talign > 1u && addr % (uint64_t)talign != 0u) {
+    char name[64];
+    eval_type_name(target, name, sizeof(name));
+    return eval_trap(ev, "raw memory error: misaligned access for %s "
+                         "(alignment %zu)",
+                     name, talign);
+  }
+  if (is_load) {
+    for (size_t i = 0; i < tsize; ++i) {
+      if (!eval_alloc_init_get(alloc, off + i)) {
+        return eval_trap(ev, "raw memory error: read of uninitialized memory");
+      }
+    }
+  }
+  *out_alloc = alloc;
+  *out_off = off;
+  *out_width = tsize;
+  return val_unit(ev);
+}
+
+static anl_eval_value *eval_ptr_op(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                   const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const anl_sexpr *head = items[0];
+
+  if (atom_is(head, "ptr.addr")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "ptr.addr takes one place");
+      return NULL;
+    }
+    eval_place_info info;
+    memset(&info, 0, sizeof(info));
+    if (!eval_resolve_place_info(ev, frame, items[1], &info)) {
+      return NULL;
+    }
+    if (frame->local_allocs == NULL || info.root_index >= frame->local_count) {
+      ev_fail(ev, form, ANL_DIAG_PLACE_INVALID,
+              "addressable local has no allocation slot");
+      return NULL;
+    }
+    eval_alloc *alloc = frame->local_allocs[info.root_index];
+    if (alloc == NULL) {
+      size_t sz = 0;
+      size_t al = 1;
+      if (!eval_type_size_align(ev, info.root_value->type, &sz, &al)) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                "cannot determine size of addressable local");
+        return NULL;
+      }
+      alloc = eval_alloc_new(ev, sz, al, EVAL_ORIGIN_FRAME);
+      if (alloc == NULL) {
+        return NULL;
+      }
+      alloc->root_slot = &frame->local_values[info.root_index];
+      alloc->root_type = info.root_value->type;
+      frame->local_allocs[info.root_index] = alloc;
+      eval_sync_alloc_from_value(ev, alloc);
+      if (ev->failed) {
+        return NULL;
+      }
+    }
+    if (info.offset >= alloc->size) {
+      ev_fail(ev, form, ANL_DIAG_PLACE_INVALID,
+              "place offset is outside its allocation");
+      return NULL;
+    }
+    anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR_MUT, info.value->type);
+    anl_eval_value *out = val_new(ev, ptype);
+    if (out != NULL) {
+      out->as.integer = alloc->base + (uint64_t)info.offset;
+    }
+    return out;
+  }
+
+  if (atom_is(head, "ptr.load")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "ptr.load takes one pointer");
+      return NULL;
+    }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uint64_t addr = 0;
+    if (pv == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(pv, &addr)) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.load requires a raw pointer");
+      return NULL;
+    }
+    anl_sem_type *target = pv->type->inner;
+    eval_alloc *alloc = NULL;
+    size_t off = 0;
+    size_t width = 0;
+    if (eval_ptr_check_access(ev, addr, target, true, &alloc, &off, &width) ==
+        NULL) {
+      return NULL;
+    }
+    anl_eval_value *out = val_new(ev, target);
+    if (out == NULL) {
+      return NULL;
+    }
+    if (!eval_deserialize_scalar(ev, alloc, off, target, out)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot load raw pointer target type");
+      return NULL;
+    }
+    return out;
+  }
+
+  if (atom_is(head, "ptr.store")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.store takes a pointer and a value");
+      return NULL;
+    }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *val = frame_temp(ev, frame, items[2], items[2]);
+    uint64_t addr = 0;
+    if (pv == NULL || val == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(pv, &addr) || pv->type->kind != ANL_SEM_PTR_MUT) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.store requires a mutable raw pointer");
+      return NULL;
+    }
+    anl_sem_type *target = pv->type->inner;
+    eval_alloc *alloc = NULL;
+    size_t off = 0;
+    size_t width = 0;
+    if (eval_ptr_check_access(ev, addr, target, false, &alloc, &off, &width) ==
+        NULL) {
+      return NULL;
+    }
+    if (!eval_serialize_scalar(ev, alloc, off, target, val)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot store raw pointer target type");
+      return NULL;
+    }
+    eval_sync_alloc_to_value(ev, alloc);
+    if (ev->failed) {
+      return NULL;
+    }
+    return val_unit(ev);
+  }
+
+  if (atom_is(head, "ptr.offset")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.offset takes a pointer and an offset");
+      return NULL;
+    }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[2], items[2]);
+    uint64_t addr = 0;
+    if (pv == NULL || ov == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(pv, &addr)) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.offset requires a raw pointer");
+      return NULL;
+    }
+    if (ov->type == NULL || ov->type->kind != ANL_SEM_INT ||
+        ov->type->bits != 64u || !ov->type->is_signed) {
+      ev_fail(ev, items[2], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.offset requires an i64 offset");
+      return NULL;
+    }
+    int64_t delta = (int64_t)ov->as.integer;
+    uint64_t result = 0;
+    if (delta >= 0) {
+      uint64_t d = (uint64_t)delta;
+      if (addr > (uint64_t)INT64_MAX ||
+          d > (uint64_t)INT64_MAX - addr) {
+        return eval_trap(ev, "raw memory error: address overflow");
+      }
+      result = addr + d;
+    } else {
+      uint64_t mag = (uint64_t)(-(delta + 1)) + 1u;
+      if (addr < mag) {
+        return eval_trap(ev, "raw memory error: address overflow");
+      }
+      result = addr - mag;
+      if (result > (uint64_t)INT64_MAX) {
+        return eval_trap(ev, "raw memory error: address overflow");
+      }
+    }
+    anl_eval_value *out = val_new(ev, pv->type);
+    if (out != NULL) {
+      out->as.integer = result;
+    }
+    return out;
+  }
+
+  if (atom_is(head, "ptr.to_u64")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.to_u64 takes one pointer");
+      return NULL;
+    }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uint64_t addr = 0;
+    if (pv == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(pv, &addr)) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.to_u64 requires a raw pointer");
+      return NULL;
+    }
+    return val_u64(ev, addr);
+  }
+
+  if (atom_is(head, "ptr.from_u64")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.from_u64 takes a target type and an address");
+      return NULL;
+    }
+    anl_sem_type *target = NULL;
+    if (!eval_resolve_type(ev, items[1], &target) || target == NULL) {
+      return NULL;
+    }
+    anl_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    if (nv == NULL) {
+      return NULL;
+    }
+    if (nv->type == NULL || nv->type->kind != ANL_SEM_INT ||
+        nv->type->bits != 64u || nv->type->is_signed) {
+      ev_fail(ev, items[2], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.from_u64 requires a u64 address");
+      return NULL;
+    }
+    anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR_MUT, target);
+    anl_eval_value *out = val_new(ev, ptype);
+    if (out != NULL) {
+      out->as.integer = nv->as.integer;
+    }
+    return out;
+  }
+
+  if (atom_is(head, "ptr.null")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.null takes one target type");
+      return NULL;
+    }
+    anl_sem_type *target = NULL;
+    if (!eval_resolve_type(ev, items[1], &target) || target == NULL) {
+      return NULL;
+    }
+    anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR_MUT, target);
+    anl_eval_value *out = val_new(ev, ptype);
+    if (out != NULL) {
+      out->as.integer = 0;
+    }
+    return out;
+  }
+
+  if (atom_is(head, "ptr.is_null")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.is_null takes one pointer");
+      return NULL;
+    }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    uint64_t addr = 0;
+    if (pv == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(pv, &addr)) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "ptr.is_null requires a raw pointer");
+      return NULL;
+    }
+    return val_bool(ev, addr == 0u);
+  }
+
+  if (atom_is(head, "ptr.eq")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "ptr.eq takes two pointers");
+      return NULL;
+    }
+    anl_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    uint64_t aaddr = 0;
+    uint64_t baddr = 0;
+    if (av == NULL || bv == NULL) {
+      return NULL;
+    }
+    if (!eval_pointer_addr(av, &aaddr) || !eval_pointer_addr(bv, &baddr)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "ptr.eq requires raw pointers");
+      return NULL;
+    }
+    return val_bool(ev, aaddr == baddr);
+  }
+
+  ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid ptr.* instruction");
+  return NULL;
+}
+
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                               const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -2144,6 +3253,13 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     return eval_op(ev, frame, items[1]);
+  }
+  if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||
+      atom_is(head, "ptr.store") || atom_is(head, "ptr.offset") ||
+      atom_is(head, "ptr.to_u64") || atom_is(head, "ptr.from_u64") ||
+      atom_is(head, "ptr.null") || atom_is(head, "ptr.is_null") ||
+      atom_is(head, "ptr.eq")) {
+    return eval_ptr_op(ev, frame, form);
   }
   if (atom_is(head, "const")) {
     return eval_const(ev, form);
@@ -2275,6 +3391,38 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     *slot = value;
+    eval_sync_store_slot(ev, slot);
+    if (ev->failed) {
+      return NULL;
+    }
+    return val_unit(ev);
+  }
+  if ((atom_is(head, "own.drop") || atom_is(head, "shared.drop")) &&
+      len == 2) {
+    anl_eval_value *handle = frame_temp(ev, frame, items[1], items[1]);
+    if (handle == NULL) {
+      return NULL;
+    }
+    if (handle->owner_alloc != NULL &&
+        handle->owner_alloc->state == EVAL_ALLOC_ALIVE) {
+      handle->owner_alloc->state = EVAL_ALLOC_FREED;
+    }
+    return val_unit(ev);
+  }
+  if (atom_is(head, "region.close") && len == 2) {
+    anl_eval_value *token = frame_temp(ev, frame, items[1], items[1]);
+    if (token == NULL) {
+      return NULL;
+    }
+    if (token->region_name != NULL) {
+      for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
+        if (a->origin == EVAL_ORIGIN_REGION &&
+            a->state == EVAL_ALLOC_ALIVE && a->region != NULL &&
+            atoms_equal(a->region, token->region_name)) {
+          a->state = EVAL_ALLOC_CLOSED;
+        }
+      }
+    }
     return val_unit(ev);
   }
   if (atom_is(head, "drop") || atom_is(head, "loan.end") ||
@@ -2342,6 +3490,26 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *out = val_new(ev, type);
     if (out != NULL) {
       out->as.place = cell;
+      size_t sz = 0;
+      size_t al = 1;
+      if (!eval_type_size_align(ev, payload->type, &sz, &al)) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                "handle payload layout unavailable");
+        return NULL;
+      }
+      eval_alloc *alloc = eval_alloc_new(
+          ev, sz, al, atom_is(head, "own.new") ? EVAL_ORIGIN_OWN
+                                                : EVAL_ORIGIN_SHARED);
+      if (alloc == NULL) {
+        return NULL;
+      }
+      alloc->root_slot = cell;
+      alloc->root_type = payload->type;
+      out->owner_alloc = alloc;
+      eval_sync_alloc_from_value(ev, alloc);
+      if (ev->failed) {
+        return NULL;
+      }
     }
     return out;
   }
@@ -2356,13 +3524,23 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *out = val_new(ev, handle->type);
     if (out != NULL) {
       out->as.place = handle->as.place;
+      out->owner_alloc = handle->owner_alloc;
     }
     return out;
   }
   if (atom_is(head, "own.take")) {
+    if (len != 2) {
+      return NULL;
+    }
     anl_eval_value *handle = frame_temp(ev, frame, items[1], items[1]);
-    return handle != NULL && handle->as.place != NULL ? *handle->as.place
-                                                       : NULL;
+    if (handle == NULL || handle->as.place == NULL) {
+      return NULL;
+    }
+    if (handle->owner_alloc != NULL &&
+        handle->owner_alloc->state == EVAL_ALLOC_ALIVE) {
+      handle->owner_alloc->state = EVAL_ALLOC_FREED;
+    }
+    return *handle->as.place;
   }
   if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut")) {
     anl_eval_value **slot = NULL;
@@ -2411,7 +3589,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   }
   if (atom_is(head, "region.open")) {
     anl_sem_type *type = rt_type_basic(ev, ANL_SEM_REGION_TOKEN, 0, false);
-    return val_new(ev, type);
+    anl_eval_value *token = val_new(ev, type);
+    if (token != NULL && len >= 2 && is_atom(items[1])) {
+      token->region_name = items[1];
+    }
+    return token;
   }
   if (atom_is(head, "region.alloc")) {
     anl_eval_value *payload = frame_temp(ev, frame, items[2], items[2]);
@@ -2429,6 +3611,25 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *out = val_new(ev, type);
     if (out != NULL) {
       out->as.place = cell;
+      size_t sz = 0;
+      size_t al = 1;
+      if (!eval_type_size_align(ev, payload->type, &sz, &al)) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                "region allocation layout unavailable");
+        return NULL;
+      }
+      eval_alloc *alloc = eval_alloc_new(ev, sz, al, EVAL_ORIGIN_REGION);
+      if (alloc == NULL) {
+        return NULL;
+      }
+      alloc->root_slot = cell;
+      alloc->root_type = payload->type;
+      alloc->region = is_atom(items[1]) ? items[1] : NULL;
+      out->owner_alloc = alloc;
+      eval_sync_alloc_from_value(ev, alloc);
+      if (ev->failed) {
+        return NULL;
+      }
     }
     return out;
   }
@@ -5955,6 +7156,18 @@ static bool exec_instruction(anl_eval_ctx *ev, anl_eval_frame *frame,
   return !ev->failed;
 }
 
+static void eval_release_frame_allocs(anl_eval_frame *frame) {
+  if (frame == NULL || frame->local_allocs == NULL) {
+    return;
+  }
+  for (size_t i = 0; i < frame->local_count; ++i) {
+    eval_alloc *a = frame->local_allocs[i];
+    if (a != NULL && a->state == EVAL_ALLOC_ALIVE) {
+      a->state = EVAL_ALLOC_FREED;
+    }
+  }
+}
+
 static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
                           anl_eval_value **args, size_t arg_count,
                           anl_eval_value **out) {
@@ -5987,18 +7200,24 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
   frame.local_count = local_count;
   frame.local_values = (anl_eval_value **)ev_alloc(
       ev, local_count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+  frame.local_allocs = (eval_alloc **)ev_alloc(
+      ev, local_count * sizeof(eval_alloc *), _Alignof(eval_alloc *));
   frame.locals = (anl_eval_local *)ev_alloc(
       ev, local_count * sizeof(anl_eval_local), _Alignof(anl_eval_local));
   if (frame.locals != NULL) {
     memset(frame.locals, 0, local_count * sizeof(anl_eval_local));
   }
   if (local_count > 0 &&
-      (frame.local_values == NULL || frame.locals == NULL)) {
+      (frame.local_values == NULL || frame.local_allocs == NULL ||
+       frame.locals == NULL)) {
     ev->depth -= 1;
     return false;
   }
   if (frame.local_values != NULL) {
     memset(frame.local_values, 0, local_count * sizeof(anl_eval_value *));
+  }
+  if (frame.local_allocs != NULL) {
+    memset(frame.local_allocs, 0, local_count * sizeof(eval_alloc *));
   }
   size_t li = 0;
   for (const anl_local_binding *l = fc->locals; l != NULL; l = l->next) {
@@ -6030,6 +7249,7 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
 
   const anl_sexpr *params = find_fn_field(fc->fn, "params");
   if (params == NULL || params->as.list.len - 1u != arg_count) {
+    eval_release_frame_allocs(&frame);
     ev->depth -= 1;
     return ev_fail(ev, decl, ANL_DIAG_TYPE_MISMATCH,
                    "evaluation argument count mismatch");
@@ -6044,6 +7264,7 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
       }
     }
     if (slot < 0) {
+      eval_release_frame_allocs(&frame);
       ev->depth -= 1;
       return ev_fail(ev, name_atom, ANL_DIAG_UNKNOWN_NAME,
                      "parameter local missing in frame");
@@ -6058,11 +7279,13 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
     for (size_t j = 2; j + 1 < blen; ++j) {
       ev->steps += 1;
       if (ev->steps > ANL_EVAL_MAX_STEPS) {
+        eval_release_frame_allocs(&frame);
         ev->depth -= 1;
         return ev_fail(ev, block_form, ANL_DIAG_E_CONTROL_FLOW,
                        "execution step limit exceeded");
       }
       if (!exec_instruction(ev, &frame, block_form->as.list.items[j])) {
+        eval_release_frame_allocs(&frame);
         ev->depth -= 1;
         return false;
       }
@@ -6075,12 +7298,14 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
       } else {
         *out = val_unit(ev);
       }
+      eval_release_frame_allocs(&frame);
       ev->depth -= 1;
       return *out != NULL && !ev->failed;
     }
     if (is_form(term, "br")) {
       size_t target = 0;
       if (!find_block_index(fc, t[1], &target)) {
+        eval_release_frame_allocs(&frame);
         ev->depth -= 1;
         return ev_fail(ev, term, ANL_DIAG_E_CONTROL_FLOW,
                        "unknown branch target");
@@ -6091,6 +7316,7 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
     if (is_form(term, "switch")) {
       anl_eval_value *scrutinee = frame_temp(ev, &frame, t[1], t[1]);
       if (scrutinee == NULL) {
+        eval_release_frame_allocs(&frame);
         ev->depth -= 1;
         return false;
       }
@@ -6113,6 +7339,7 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
       }
       size_t target = 0;
       if (chosen == NULL || !find_block_index(fc, chosen, &target)) {
+        eval_release_frame_allocs(&frame);
         ev->depth -= 1;
         return ev_fail(ev, term, ANL_DIAG_E_CONTROL_FLOW,
                        "switch has no matching target");
@@ -6122,9 +7349,11 @@ static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
     }
     if (is_form(term, "abort")) {
       ev->aborted = true;
+      eval_release_frame_allocs(&frame);
       ev->depth -= 1;
       return ev_fail(ev, term, ANL_DIAG_E_CONTROL_FLOW, "program aborted");
     }
+    eval_release_frame_allocs(&frame);
     ev->depth -= 1;
     return ev_fail(ev, term, ANL_DIAG_E_CONTROL_FLOW, "unknown terminator");
   }
@@ -6145,6 +7374,7 @@ anl_status anl_core_eval_args(const anl_checked_program *program,
   }
   anl_eval_ctx ev;
   memset(&ev, 0, sizeof(ev));
+  g_eval_trap_message[0] = '\0';
   ev.chk = program->checker;
   ev.arena = runtime_arena;
   ev.diags = diags;

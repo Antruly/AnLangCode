@@ -224,6 +224,9 @@ rawptr-layout-test: all
 rawptr-ops-test: all
 	python3 tests/rawptr_ops_smoke.py
 
+rawptr-eval-test: all
+	python3 tests/rawptr_eval_smoke.py
+
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 

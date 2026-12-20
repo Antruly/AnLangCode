@@ -1,0 +1,16 @@
+(anl 1
+  (module example.rawptr_trap_uninit)
+  (type struct padded
+    (repr c)
+    (field a u8)
+    (field b u32))
+  (fn main
+    (params)
+    (ret u8)
+    (effects)
+    (let s (make padded
+      (field a (const u8 1))
+      (field b (const u32 0))))
+    (let p (unsafe (addr (get s a))))
+    (let q (unsafe (ptr.offset p (const i64 1))))
+    (return (unsafe (ptr.load q)))))

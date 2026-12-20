@@ -140,6 +140,7 @@ jobs:
           vec64-test
           rawptr-layout-test
           rawptr-ops-test
+          rawptr-eval-test
           vec-bound-test
           strbuf-test
           strbuf-hex-test

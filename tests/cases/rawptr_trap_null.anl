@@ -1,0 +1,8 @@
+(anl 1
+  (module example.rawptr_trap_null)
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let p (unsafe (ptr.from_u64 u32 (const u64 0))))
+    (return (unsafe (ptr.load p)))))
