@@ -1620,7 +1620,15 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_io_uring_enter", "declare i64 @anl_os_io_uring_enter(i64, i32, i32, i32)") &&
          ensure_plain_decl(b, "R:anl_os_io_uring_register", "declare i64 @anl_os_io_uring_register(i64, i32, i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_mmap_shared", "declare i64 @anl_os_mmap_shared(i64, i64, i64)") &&
-         ensure_plain_decl(b, "R:anl_os_munmap", "declare i32 @anl_os_munmap(i64, i64)");
+         ensure_plain_decl(b, "R:anl_os_munmap", "declare i32 @anl_os_munmap(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_init", "declare i64 @anl_os_io_uring_init(i32)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_prep_nop", "declare i64 @anl_os_io_uring_prep_nop(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_prep_timeout", "declare i64 @anl_os_io_uring_prep_timeout(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_submit", "declare i64 @anl_os_io_uring_submit(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_peek", "declare i64 @anl_os_io_uring_peek(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_result", "declare i64 @anl_os_io_uring_result(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_user_data", "declare i64 @anl_os_io_uring_user_data(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_io_uring_destroy", "declare i32 @anl_os_io_uring_destroy(i64)");
 }
 static bool ensure_sync_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
@@ -5394,6 +5402,86 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_os_decls(b)) return false;
     char *r = new_val(f), *c = new_val(f);
     em(f, "  %s = call i32 @anl_os_munmap(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_init")) {
+    if (len != 2) return bfail(b, op, "os.io_uring_init takes entries");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_init(i32 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_prep_nop")) {
+    if (len != 2) return bfail(b, op, "os.io_uring_prep_nop takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_prep_nop(i64 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_prep_timeout")) {
+    if (len != 3) return bfail(b, op, "os.io_uring_prep_timeout takes handle and timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_prep_timeout(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_submit")) {
+    if (len != 4) return bfail(b, op, "os.io_uring_submit takes handle, min_complete and timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_submit(i64 %s, i64 %s, i64 %s)",
+       r, v1, v2, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_peek")) {
+    if (len != 3) return bfail(b, op, "os.io_uring_peek takes handle and max_events");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_peek(i64 %s, i32 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_result")) {
+    if (len != 3) return bfail(b, op, "os.io_uring_result takes handle and index");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_result(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_user_data")) {
+    if (len != 3) return bfail(b, op, "os.io_uring_user_data takes handle and index");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_io_uring_user_data(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.io_uring_destroy")) {
+    if (len != 2) return bfail(b, op, "os.io_uring_destroy takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_io_uring_destroy(i64 %s)", r, v1);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }

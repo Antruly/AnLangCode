@@ -760,6 +760,18 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `mmap_shared(fd i64, offset u64, len u64) -> u64`：`mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset)`，用于映射 `io_uring` 环；`len == 0` 时设置 `EINVAL` 返回 `0`；失败返回 `0` 并保留 `errno`，成功返回非零映射地址；
 - `munmap(addr u64, len u64) -> bool`：`munmap(addr, len)`；`addr == 0` 时设置 `EINVAL` 返回 `false`；成功返回 `true`，失败（含重复解除）返回 `false` 并保留 `errno`。
 
+高阶 `io_uring` 环生命周期 API（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；运行时拥有环映射、ring fd 与请求表，不向安全 API 暴露 fd/指针；错误时保留 `errno`）：
+
+- 句柄语义：运行时维护全局 64 项有界 ring 句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 表示失败；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复销毁句柄返回 `-1`/`0`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
+- `io_uring_init(entries u32) -> i64`：校验 `entries` 在 `1..4096` 内并向上规范化为 2 的幂，清零 256 字节 `io_uring_params` 后调用 `io_uring_setup(2)`；校验内核返回的 `sq_entries` 与请求深度一致且为 2 的幂、`cq_entries >= sq_entries` 且为 2 的幂、映射环内 `ring_mask + 1 == ring_entries` 以及所有偏移/宽度不越过映射长度，按 `IORING_FEAT_SINGLE_MMAP` 共享或分别映射 SQ/CQ 环（`IORING_OFF_SQ_RING=0`、`IORING_OFF_CQ_RING=0x8000000`）与 SQE 数组（`IORING_OFF_SQES=0x10000000`）；任何失败回滚已映射区域与 fd，成功返回正句柄（非法 `entries` 设 `EINVAL`，映射失败保留系统 `errno` 或设 `ENOMEM`）；
+- `io_uring_prep_nop(handle i64) -> u64`：向 SQ 写入 64 字节 `IORING_OP_NOP` SQE（`opcode = 0`、`fd = -1`），由运行时分配单调非零 `user_data` 并返回；SQ 满时先内部提交待处理项，仍满返回 `0` 并设 `errno = EAGAIN`；
+- `io_uring_prep_timeout(handle i64, timeout_ms u64) -> u64`：写入 `IORING_OP_TIMEOUT`（opcode 11）SQE，`addr` 指向每环有界请求表（128 槽）中槽位的 `struct __kernel_timespec { tv_sec, tv_nsec }`、`len = 1`、`off = 0`；`timeout_ms == 0` 设 `EINVAL` 返回 `0`；请求表满或 SQ 满返回 `0` 并设 `errno = EAGAIN`；
+- `io_uring_submit(handle i64, min_complete i64, timeout_ms i64) -> i64`：提交待处理 SQE 并调用 `io_uring_enter(2)`（`min_complete > 0` 或 `timeout_ms != 0` 时传 `IORING_ENTER_GETEVENTS = 1`；`timeout_ms < 0` 阻塞等待，`timeout_ms == 0` 且 `min_complete == 0` 为非阻塞提交）；`timeout_ms > 0` 时在 `EINTR` 后按单调时钟重试并在重试间重读 CQ，达到时限返回 `-1` 并保留 `errno`；返回系统调用结果或 `-1`；
+- `io_uring_peek(handle i64, max_events u32) -> i64`：从 CQ 环形缓冲导出至多 `min(max_events, 64)` 条 CQE（`max_events == 0` 返回 `0` 且不导出）到每线程固定 64 项完成快照（与 `os.epoll_wait` 相同的线程局部单缓冲模型，对应最近一次 `peek` 的句柄），回收匹配 `user_data` 的请求表槽位并推进 CQ head；返回导出条数或 `-1`（陈旧句柄 `EBADF`；检测到 CQ overflow 时返回 `-1` 并设 `errno = EOVERFLOW`）；
+- `io_uring_result(handle i64, index u64) -> i64`：返回最近 `peek` 快照第 `index` 项的 CQE `res`（原样保留负 Linux errno，例如超时完成的 `-ETIME`）；越界设 `EINVAL` 返回 `-1`；
+- `io_uring_user_data(handle i64, index u64) -> u64`：返回最近 `peek` 快照第 `index` 项的 CQE `user_data`；越界或陈旧句柄返回 `0`；
+- `io_uring_destroy(handle i64) -> bool`：按解除 SQ/CQ/SQE 映射（`SINGLE_MMAP` 共享映射仅解除一次）、`close(ring_fd)`、清空表项并递增世代号的顺序销毁环；成功返回 `true`，无效或重复销毁返回 `false` 并设 `errno = EBADF`；销毁后旧句柄立即失效且不泄漏 fd 或映射。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

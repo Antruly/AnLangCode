@@ -7771,6 +7771,121 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     errno = saved;
     return val_bool_keep_errno(ev, ok != 0);
   }
+  if (atom_is(head, "os.io_uring_init")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_init"); return NULL; }
+    anl_eval_value *e = frame_temp(ev, frame, items[1], items[1]);
+    if (e == NULL || e->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_init requires u32 entries");
+      return NULL;
+    }
+    uint32_t entries = (uint32_t)(e->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_init(entries);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_prep_nop")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_nop"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    if (h == NULL || h->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_nop requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t ud = anl_os_io_uring_prep_nop(handle);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_prep_timeout")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_timeout"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *t = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || t == NULL || h->type->kind != ANL_SEM_INT ||
+        t->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_timeout requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t timeout_ms = t->as.integer;
+    uint64_t ud = anl_os_io_uring_prep_timeout(handle, timeout_ms);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_submit")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_submit"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *t = frame_temp(ev, frame, items[3], items[3]);
+    if (h == NULL || m == NULL || t == NULL ||
+        h->type->kind != ANL_SEM_INT || m->type->kind != ANL_SEM_INT ||
+        t->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_submit requires i64, i64, i64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t min_complete = raw_signed(m->as.integer, 64);
+    int64_t timeout_ms = raw_signed(t->as.integer, 64);
+    long r = anl_os_io_uring_submit(handle, min_complete, timeout_ms);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_peek")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_peek"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || m == NULL || h->type->kind != ANL_SEM_INT ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_peek requires i64, u32");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint32_t max_events = (uint32_t)(m->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_peek(handle, max_events);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_result")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_result"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *i = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || i == NULL || h->type->kind != ANL_SEM_INT ||
+        i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_result requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t index = i->as.integer;
+    long r = anl_os_io_uring_result(handle, index);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_user_data")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_user_data"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *i = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || i == NULL || h->type->kind != ANL_SEM_INT ||
+        i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_user_data requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t index = i->as.integer;
+    uint64_t ud = anl_os_io_uring_user_data(handle, index);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_destroy")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_destroy"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    if (h == NULL || h->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_destroy requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int ok = anl_os_io_uring_destroy(handle);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

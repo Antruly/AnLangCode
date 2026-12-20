@@ -52,6 +52,15 @@ int anl_os_unlink(const char *path, long len);
 int anl_os_mkdir(const char *path, long len, uint32_t mode);
 int anl_os_rmdir(const char *path, long len);
 int anl_os_symlink(const char *target, long tlen, const char *path, long plen);
+long anl_os_io_uring_init(uint32_t entries);
+uint64_t anl_os_io_uring_prep_nop(int64_t handle);
+uint64_t anl_os_io_uring_prep_timeout(int64_t handle, uint64_t timeout_ms);
+long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
+                            int64_t timeout_ms);
+long anl_os_io_uring_peek(int64_t handle, uint32_t max_events);
+long anl_os_io_uring_result(int64_t handle, uint64_t index);
+uint64_t anl_os_io_uring_user_data(int64_t handle, uint64_t index);
+int anl_os_io_uring_destroy(int64_t handle);
 long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr);
 long anl_os_io_uring_enter(long fd, uint32_t to_submit,
                            uint32_t min_complete, uint32_t flags);
