@@ -3218,6 +3218,75 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.free requires i64 handle");
     *produces = false; return true;
   }
+  if (atom_is(head, "bytes.get_u8")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.get_u8 takes handle, index, fallback");
+    anl_sem_type *h = NULL, *i = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &f) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 32 || f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.get_u8 requires i64, u64, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.set_u8")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.set_u8 takes handle, index, value");
+    anl_sem_type *h = NULL, *i = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &v) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.set_u8 requires i64, u64, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.copy_within")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.copy_within takes handle, dst, src, n");
+    anl_sem_type *h = NULL, *d = NULL, *s = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) ||
+        !lookup_temp(fc, items[3], &s) || !lookup_temp(fc, items[4], &n) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        d->kind != ANL_SEM_INT || d->bits != 64 || d->is_signed ||
+        s->kind != ANL_SEM_INT || s->bits != 64 || s->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.copy_within requires i64, u64, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string")) {
+    const bool is_view = atom_is(head, "bytes.as_string");
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  is_view ? "bytes.as_string takes handle, start, len"
+                                          : "bytes.slice_to_string takes handle, start, len");
+    anl_sem_type *h = NULL, *st = NULL, *ln = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &st) ||
+        !lookup_temp(fc, items[3], &ln) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        st->kind != ANL_SEM_INT || st->bits != 64 || st->is_signed ||
+        ln->kind != ANL_SEM_INT || ln->bits != 64 || ln->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      is_view ? "bytes.as_string requires i64, u64, u64"
+                              : "bytes.slice_to_string requires i64, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve")) {
+    const bool is_trunc = atom_is(head, "bytes.truncate");
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  is_trunc ? "bytes.truncate takes handle and newlen"
+                                           : "bytes.reserve takes handle and cap");
+    anl_sem_type *h = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &n) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      is_trunc ? "bytes.truncate requires i64 handle and u64 newlen"
+                               : "bytes.reserve requires i64 handle and u64 cap");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.new_u32 takes capacity");
     anl_sem_type *n = NULL;
@@ -4252,20 +4321,48 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = true;
     return *result_type != NULL;
   }
-  if (atom_is(head, "simd.load_str16") || atom_is(head, "simd.load_str32")) {
-    const bool wide = atom_is(head, "simd.load_str32");
+  if (atom_is(head, "simd.load_str16") || atom_is(head, "simd.load_str32") ||
+      atom_is(head, "simd.load_str16_unchecked") || atom_is(head, "simd.load_str32_unchecked")) {
+    const bool unchecked = atom_is(head, "simd.load_str16_unchecked") ||
+                           atom_is(head, "simd.load_str32_unchecked");
+    const bool wide = atom_is(head, "simd.load_str32") ||
+                      atom_is(head, "simd.load_str32_unchecked");
     if (len != 3)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
-                      wide ? "simd.load_str32 takes string and u64 offset"
-                           : "simd.load_str16 takes string and u64 offset");
+                      unchecked
+                          ? (wide ? "simd.load_str32_unchecked takes string and u64 offset"
+                                  : "simd.load_str16_unchecked takes string and u64 offset")
+                          : (wide ? "simd.load_str32 takes string and u64 offset"
+                                  : "simd.load_str16 takes string and u64 offset"));
     anl_sem_type *s = NULL, *off = NULL;
     if (!lookup_temp(fc, items[1], &s) || s->kind != ANL_SEM_STRING ||
         !lookup_temp(fc, items[2], &off) || off->kind != ANL_SEM_INT ||
         off->bits != 64 || off->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
-                      wide ? "simd.load_str32 requires string and u64"
-                           : "simd.load_str16 requires string and u64");
+                      unchecked
+                          ? (wide ? "simd.load_str32_unchecked requires string and u64"
+                                  : "simd.load_str16_unchecked requires string and u64")
+                          : (wide ? "simd.load_str32 requires string and u64"
+                                  : "simd.load_str16 requires string and u64"));
     *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, wide ? 256 : 128, false);
+    *produces = true;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "simd.shr_u8") || atom_is(head, "simd.shl_u8")) {
+    const bool is_shl = atom_is(head, "simd.shl_u8");
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      is_shl ? "simd.shl_u8 takes vector and u32 shift"
+                             : "simd.shr_u8 takes vector and u32 shift");
+    anl_sem_type *v = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &v) || v->kind != ANL_SEM_VECTOR ||
+        (v->bits != 128 && v->bits != 256) ||
+        !lookup_temp(fc, items[2], &n) || n->kind != ANL_SEM_INT ||
+        n->bits != 32 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      is_shl ? "simd.shl_u8 requires u8x16/u8x32 and u32"
+                             : "simd.shr_u8 requires u8x16/u8x32 and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_VECTOR, v->bits, false);
     *produces = true;
     return *result_type != NULL;
   }

@@ -2800,6 +2800,76 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.get_u8")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.get_u8 takes handle, index, fallback");
+    const anl_sexpr *ht = NULL, *it = NULL, *ft = NULL;
+    size_t hv = 0, iv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &ft, &fv) ||
+        !atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(ft, "u32"))
+      return fail(g->ctx, expr, "bytes.get_u8 requires i64, u64, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.get_u8 %%%zu %%%zu %%%zu))", t, hv, iv, fv)) return false;
+    *out_type = make_type_atom("u32"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.set_u8")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.set_u8 takes handle, index, value");
+    const anl_sexpr *ht = NULL, *it = NULL, *vt = NULL;
+    size_t hv = 0, iv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &vt, &vv) ||
+        !atom_is(ht, "i64") || !atom_is(it, "u64") || !atom_is(vt, "u32"))
+      return fail(g->ctx, expr, "bytes.set_u8 requires i64, u64, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.set_u8 %%%zu %%%zu %%%zu))", t, hv, iv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.copy_within")) {
+    if (len != 5) return fail(g->ctx, expr, "bytes.copy_within takes handle, dst, src, n");
+    const anl_sexpr *ht = NULL, *dt = NULL, *st = NULL, *nt = NULL;
+    size_t hv = 0, dv = 0, sv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &st, &sv) || !lower_expr(g, items[4], &nt, &nv) ||
+        !atom_is(ht, "i64") || !atom_is(dt, "u64") || !atom_is(st, "u64") ||
+        !atom_is(nt, "u64"))
+      return fail(g->ctx, expr, "bytes.copy_within requires i64, u64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.copy_within %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, dv, sv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string")) {
+    const bool is_view = atom_is(head, "bytes.as_string");
+    const char *op = is_view ? "bytes.as_string" : "bytes.slice_to_string";
+    if (len != 4) return fail(g->ctx, expr, is_view
+                                        ? "bytes.as_string takes handle, start, len"
+                                        : "bytes.slice_to_string takes handle, start, len");
+    const anl_sexpr *ht = NULL, *st = NULL, *lt = NULL;
+    size_t hv = 0, sv = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !lower_expr(g, items[3], &lt, &lv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "u64") || !atom_is(lt, "u64"))
+      return fail(g->ctx, expr, is_view ? "bytes.as_string requires i64, u64, u64"
+                                        : "bytes.slice_to_string requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, hv, sv, lv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve")) {
+    const bool is_trunc = atom_is(head, "bytes.truncate");
+    const char *op = is_trunc ? "bytes.truncate" : "bytes.reserve";
+    if (len != 3) return fail(g->ctx, expr, is_trunc ? "bytes.truncate takes handle and newlen"
+                                                     : "bytes.reserve takes handle and cap");
+    const anl_sexpr *ht = NULL, *nt = NULL;
+    size_t hv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &nt, &nv) ||
+        !atom_is(ht, "i64") || !atom_is(nt, "u64"))
+      return fail(g->ctx, expr, is_trunc ? "bytes.truncate requires i64 and u64"
+                                         : "bytes.reserve requires i64 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, hv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
     const anl_sexpr *nt = NULL; size_t nv = 0;
@@ -3133,20 +3203,49 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, xv)) return false;
     *out_type = make_type_atom(vt); *out_temp = t; return true;
   }
-  if (atom_is(head, "simd.load_str16") || atom_is(head, "simd.load_str32")) {
-    const bool wide = atom_is(head, "simd.load_str32");
-    const char *op = wide ? "simd.load_str32" : "simd.load_str16";
+  if (atom_is(head, "simd.load_str16") || atom_is(head, "simd.load_str32") ||
+      atom_is(head, "simd.load_str16_unchecked") || atom_is(head, "simd.load_str32_unchecked")) {
+    const bool unchecked = atom_is(head, "simd.load_str16_unchecked") ||
+                           atom_is(head, "simd.load_str32_unchecked");
+    const bool wide = atom_is(head, "simd.load_str32") ||
+                      atom_is(head, "simd.load_str32_unchecked");
+    const char *op = unchecked ? (wide ? "simd.load_str32_unchecked" : "simd.load_str16_unchecked")
+                               : (wide ? "simd.load_str32" : "simd.load_str16");
     const char *vt = wide ? "u8x32" : "u8x16";
-    if (len != 3) return fail(g->ctx, expr, wide ? "simd.load_str32 takes string and u64 offset" : "simd.load_str16 takes string and u64 offset");
+    if (len != 3) return fail(g->ctx, expr, unchecked
+        ? (wide ? "simd.load_str32_unchecked takes string and u64 offset"
+                : "simd.load_str16_unchecked takes string and u64 offset")
+        : (wide ? "simd.load_str32 takes string and u64 offset"
+                : "simd.load_str16 takes string and u64 offset"));
     const anl_sexpr *st = NULL, *ot = NULL; size_t sv = 0, ov = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &ot, &ov)) return false;
     if (!atom_is(st, "string") || !atom_is(ot, "u64"))
-      return fail(g->ctx, expr, wide ? "simd.load_str32 requires string and u64" : "simd.load_str16 requires string and u64");
+      return fail(g->ctx, expr, unchecked
+          ? (wide ? "simd.load_str32_unchecked requires string and u64"
+                  : "simd.load_str16_unchecked requires string and u64")
+          : (wide ? "simd.load_str32 requires string and u64"
+                  : "simd.load_str16 requires string and u64"));
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, sv, ov))
       return false;
     *out_type = make_type_atom(vt); *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.shr_u8") || atom_is(head, "simd.shl_u8")) {
+    const bool is_shl = atom_is(head, "simd.shl_u8");
+    if (len != 3) return fail(g->ctx, expr, is_shl ? "simd.shl_u8 takes vector and u32 shift"
+                                                   : "simd.shr_u8 takes vector and u32 shift");
+    const anl_sexpr *vt = NULL, *nt = NULL; size_t vv = 0, nv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) ||
+        !lower_expr(g, items[2], &nt, &nv)) return false;
+    if (!(atom_is(vt, "u8x16") || atom_is(vt, "u8x32")) || !atom_is(nt, "u32"))
+      return fail(g->ctx, expr, is_shl ? "simd.shl_u8 requires u8x16/u8x32 and u32"
+                                       : "simd.shr_u8 requires u8x16/u8x32 and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t,
+                         is_shl ? "simd.shl_u8" : "simd.shr_u8", vv, nv)) return false;
+    *out_type = make_type_atom(atom_is(vt, "u8x32") ? "u8x32" : "u8x16");
+    *out_temp = t; return true;
   }
   if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
       atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
