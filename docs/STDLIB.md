@@ -85,6 +85,7 @@
 - `trim_chars(s, chars)`、`trim_start_chars`、`trim_end_chars`（按字符集合裁剪首尾）
 - `parse_i64_or(s, fallback)`（有符号十进制解析，溢出/非法返回 fallback）
 - `parse_hex_u64_or(s, fallback)`（无 0x 前缀十六进制解析，溢出/非法返回 fallback）
+- `parse_u64_radix_or(s, base, fallback)` / `parse_u64_radix(s, base)`（2..36 进制无符号解析，字母大小写等价，空串/非法 base/非法字符/溢出返回 fallback，便捷版返回 0）
 - `format_f64(x)`（默认 6 位小数格式化）
 - `split_whitespace_count(s)`、`split_whitespace_part(s, idx)`（返回第 idx 个空白分隔词）；
 - `line_count(s)`、`line_part(s, idx)`；
@@ -254,6 +255,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `upper_bound(h, key u32) -> u64`（升序向量中第一个 > key 的下标，均不大于 key 或空向量返回 len）；
 - `count_equal(h, key u32) -> u64`（升序向量中等于 key 的元素个数）；
 - `index_of(h, val u32) -> u64`（线性查找首次出现的下标，未找到返回 len）；`last_or(h, fallback u32) -> u32`（末元素，空向量返回 fallback）；`remove_first(h, val u32) -> bool`（删除首次匹配并保持剩余元素相对顺序，不存在返回 false）；
+- `swap(h, i, j) -> bool`（交换下标 i 与 j 的元素；任一下标越界返回 false 且不修改，i == j 且合法时无操作返回 true）；`extend(h, other) -> bool`（把 other 的全部元素按顺序追加到 h；h 与 other 为同一句柄时只追加原长度快照的元素一次，原子数翻倍；空 other 无操作返回 true；任一 push 失败返回 false 并保留已追加前缀）；`is_sorted(h) -> bool`（判断是否非降序排列，空向量与单元素返回 true）；
 - 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/append_u32_5/append_u32_4/pop_u32_2/set_u32_3/set_u32_2/replace_u32_2/write_u32_5/exchange_u32_2/set_len_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致（其中 `replace_u32_2/exchange_u32_2` 返回被覆盖的两个旧值打包为低/高 32 位 i64，失败返回 0；`exchange_u32_2` 按容量检查；`write_u32_5` 只保证容量并按索引写入、不修改长度，`set_len_u32` 在容量内设置长度）。
 
 - 紧凑字节缓冲 Core 内建（供 `std.json` 写入路径等热路径使用，解释器与原生行为一致）：`bytes.new(cap u64) -> i64`（容量不足自动增长，底层数据按字符串跟踪并在程序退出时统一释放）、`bytes.append_u8(h, b u32) -> bool`、`bytes.append2_u8(h, a, b u32) -> bool`、`bytes.append_str(h, s string) -> bool`、`bytes.append_range(h, s, start, end) -> bool`、`bytes.append_range_u8(h, s, start, end, b) -> bool`、`bytes.append_range2_u8(h, s, start, end, a, b) -> bool`（后三者对 `[start, end)` 做安全截断，空区间仅追加尾部字节）、`bytes.get_u8(h, idx u64, fallback u32) -> u32`（`idx >= len` 或无效句柄返回 fallback）、`bytes.set_u8(h, idx u64, v u32) -> bool`（只写入 `v & 0xFF`；越界或无效句柄返回 `false` 且不修改）、`bytes.copy_within(h, dst u64, src u64, n u64) -> bool`（按字节 `memmove` 语义，允许重叠；`dst == src` 无操作；要求 `dst <= len`、`src <= len`、`n <= len - src`、`n <= len - dst`，`n == 0` 且 `dst`/`src <= len` 返回 `true`；越界返回 `false` 且不修改；原生后端调用 `@llvm.memmove.p0.p0.i64`）、`bytes.slice_to_string(h, start u64, len u64) -> string`（对 `[start, start+len)` 做安全截断并复制为独立字符串，空区间或无效句柄返回 `""`）、`bytes.as_string(h, start u64, len u64) -> string`（零拷贝视图，直接指向缓冲内部并做同样安全截断；仅在下一次修改该 bytes 句柄（含扩容/`reserve`）或 `free` 之前有效，不得逃逸或长期保存）、`bytes.truncate(h, newlen u64) -> bool`（`newlen <= len` 时把长度设为 `newlen` 并返回 `true`，否则返回 `false` 且不修改）、`bytes.reserve(h, cap u64) -> bool`（确保容量至少为 `cap`，已足够时不收缩并返回 `true`，保留现有长度与内容；无效句柄/溢出/分配失败返回 `false`）、`bytes.len(h) -> u64`、`bytes.to_string(h) -> string`（独立副本）、`bytes.take_string(h) -> string`（零拷贝转移缓冲所有权，之后不得再写入该句柄）、`bytes.free(h)`；均需要 `alloc` 效果。
