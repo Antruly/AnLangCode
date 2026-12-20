@@ -12,7 +12,7 @@
 #include "anlangc/anl_imports.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/status.h"
-#include "anlangc/uvd.h"
+#include "anlangc/anldep.h"
 #include "anlangc/validate.h"
 #include "anlangc/version.h"
 
@@ -45,11 +45,11 @@ static void print_usage(FILE *stream) {
         "                 (--cpu: baseline|x86-64-v2|x86-64-v3|native; default baseline)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
-        "  ffi-check <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "  ffi-check <abi> <binding.anlbind> <file> [manifest.anldep]\n"
         "                 validate a Core/.anl file against ABI and binding\n"
-        "  ffi-run <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "  ffi-run <abi> <binding.anlbind> <file> [manifest.anldep]\n"
         "                 validate and execute main with FFI support\n"
-        "  ffi-emit-llvm <abi> <binding.uvb> <file> [out.ll]\n"
+        "  ffi-emit-llvm <abi> <binding.anlbind> <file> [out.ll]\n"
         "                 emit LLVM IR with FFI bindings\n"
         "  fmt <file> [out] | fmt -w <file>\n"
         "                 canonical S-expression formatting\n"
@@ -357,18 +357,18 @@ static int parse_file(const char *path, bool check_semantics) {
 }
 
 static int ffi_check_files(const char *abi_path, const char *binding_path,
-                           const char *core_path, const char *uvd_path,
+                           const char *core_path, const char *anldep_path,
                            bool execute) {
   anl_buf abi_source;
   anl_buf binding_source;
   anl_buf core_source;
   anl_buf lowered;
-  anl_buf uvd_source;
+  anl_buf anldep_source;
   anl_buf_init(&lowered);
   anl_buf_init(&abi_source);
   anl_buf_init(&binding_source);
   anl_buf_init(&core_source);
-  anl_buf_init(&uvd_source);
+  anl_buf_init(&anldep_source);
 
   anl_status status = read_file(abi_path, &abi_source);
   if (status == ANL_OK) {
@@ -377,15 +377,15 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK) {
     status = read_file(core_path, &core_source);
   }
-  if (status == ANL_OK && uvd_path != NULL) {
-    status = read_file(uvd_path, &uvd_source);
+  if (status == ANL_OK && anldep_path != NULL) {
+    status = read_file(anldep_path, &anldep_source);
   }
   if (status != ANL_OK) {
     fprintf(stderr, "anlangc: cannot read input: %s\n", anl_status_name(status));
     anl_buf_free(&abi_source);
     anl_buf_free(&binding_source);
     anl_buf_free(&core_source);
-    anl_buf_free(&uvd_source);
+    anl_buf_free(&anldep_source);
     return 1;
   }
 
@@ -395,8 +395,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
       binding_source.data != NULL ? (const char *)binding_source.data : "";
   const char *core_text =
       core_source.data != NULL ? (const char *)core_source.data : "";
-  const char *uvd_text =
-      uvd_source.data != NULL ? (const char *)uvd_source.data : "";
+  const char *anldep_text =
+      anldep_source.data != NULL ? (const char *)anldep_source.data : "";
 
   anl_arena arena;
   anl_arena_init(&arena, 0);
@@ -412,8 +412,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK) {
     status = anl_ffi_env_create(&arena, target, &env, &diagnostics);
   }
-  if (status == ANL_OK && uvd_path != NULL) {
-    status = anl_uvd_apply(&arena, env, uvd_text, uvd_source.len, &diagnostics);
+  if (status == ANL_OK && anldep_path != NULL) {
+    status = anl_anldep_apply(&arena, env, anldep_text, anldep_source.len, &diagnostics);
   }
   if (status == ANL_OK) {
     status = anl_ffi_binding_parse(&arena, env, binding_text,
@@ -504,7 +504,7 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   anl_buf_free(&binding_source);
   anl_buf_free(&core_source);
   anl_buf_free(&lowered);
-  anl_buf_free(&uvd_source);
+  anl_buf_free(&anldep_source);
   return exit_code;
 }
 

@@ -213,7 +213,7 @@ static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
   const size_t len = t->as.list.len;
   const anl_sexpr *head = items[0];
   if (atom_is(head, "ptr-const")) {
-    return fail(ctx, t, "ptr-const is only allowed in .uvb bindings");
+    return fail(ctx, t, "ptr-const is only allowed in .anlbind bindings");
   }
   if (atom_is(head, "rawptr") || atom_is(head, "rawptr-mut")) {
     if (len != 2) {

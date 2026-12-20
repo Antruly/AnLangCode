@@ -11,7 +11,7 @@
 #include "anlangc/anl_imports.h"
 #include <unistd.h>
 #include "anlangc/status.h"
-#include "anlangc/uvd.h"
+#include "anlangc/anldep.h"
 #include "anlangc/validate.h"
 #include "anlangc/version.h"
 
@@ -1197,7 +1197,7 @@ static const char k_target_abi[] =
     "(c-double (size 8) (align 8))))";
 
 static const char k_binding_math[] =
-    "(uvb 1 (id example.math) "
+    "(anlbind 1 (id example.math) "
     "(target \"x86_64-unknown-linux-gnu\") "
     "(c-abi sysv-amd64-v1) "
     "(library (runtime-name \"libm.so.6\")) "
@@ -1260,9 +1260,9 @@ static anl_status run_ffi_check(const char *core_source,
   return anl_core_validate(program, diags);
 }
 
-static anl_status run_ffi_check_uvd(const char *core_source,
+static anl_status run_ffi_check_anldep(const char *core_source,
                                    const char *binding_source,
-                                   const char *uvd_source,
+                                   const char *anldep_source,
                                    anl_diag_list *diags, anl_arena *arena) {
   anl_arena_init(arena, 0);
   anl_diag_list_init(diags);
@@ -1277,8 +1277,8 @@ static anl_status run_ffi_check_uvd(const char *core_source,
   if (status != ANL_OK) {
     return status;
   }
-  if (uvd_source != NULL) {
-    status = anl_uvd_apply(arena, env, uvd_source, strlen(uvd_source), diags);
+  if (anldep_source != NULL) {
+    status = anl_anldep_apply(arena, env, anldep_source, strlen(anldep_source), diags);
     if (status != ANL_OK) {
       return status;
     }
@@ -1409,7 +1409,7 @@ static void test_ffi_call_checks(void) {
       {"binding target mismatch",
        "(anlir 1 (module a.b) (functions (fn f (params) (ret unit) "
        "(effects) (blocks (block @entry (return))))))",
-       "(uvb 1 (id example.bad) "
+       "(anlbind 1 (id example.bad) "
        "(target \"aarch64-unknown-linux-gnu\") "
        "(c-abi sysv-amd64-v1) "
        "(library (runtime-name \"libbad.so\")) (functions))",
@@ -1498,7 +1498,7 @@ static void test_ffi_call_checks(void) {
 
 static void test_ffi_layout_validation(void) {
   static const char valid_binding[] =
-      "(uvb 1 (id example.geom) "
+      "(anlbind 1 (id example.geom) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) "
       "(library (runtime-name \"libgeom.so\")) "
@@ -1535,7 +1535,7 @@ static void test_ffi_layout_validation(void) {
     const char *message;
   } invalid[] = {
       {"layout size mismatch",
-       "(uvb 1 (id example.bad) "
+       "(anlbind 1 (id example.bad) "
        "(target \"x86_64-unknown-linux-gnu\") "
        "(c-abi sysv-amd64-v1) "
        "(library (runtime-name \"libbad.so\")) "
@@ -1544,7 +1544,7 @@ static void test_ffi_layout_validation(void) {
        "(functions))",
        "layout-check size mismatch"},
       {"recursive by-value type",
-       "(uvb 1 (id example.bad) "
+       "(anlbind 1 (id example.bad) "
        "(target \"x86_64-unknown-linux-gnu\") "
        "(c-abi sysv-amd64-v1) "
        "(library (runtime-name \"libbad.so\")) "
@@ -1552,7 +1552,7 @@ static void test_ffi_layout_validation(void) {
        "(functions))",
        "recursive by-value"},
       {"unknown field type",
-       "(uvb 1 (id example.bad) "
+       "(anlbind 1 (id example.bad) "
        "(target \"x86_64-unknown-linux-gnu\") "
        "(c-abi sysv-amd64-v1) "
        "(library (runtime-name \"libbad.so\")) "
@@ -1579,7 +1579,7 @@ static void test_ffi_layout_validation(void) {
   }
 }
 
-static void test_uvd_policy(void) {
+static void test_anldep_policy(void) {
   static const char runtime_core[] =
       "(anlir 1 (module a.b) (functions (fn f (params (a i32) (b i32)) "
       "(ret i32) (effects alloc io) (blocks (block @entry "
@@ -1589,38 +1589,38 @@ static void test_uvd_policy(void) {
       "(let %4 (unsafe (call.fnptr %3 %0 %1))) "
       "(unsafe (lib.close %2)) (return %4))))))";
   static const char allow_ok[] =
-      "(uvd 1 (package example.app) "
+      "(anldep 1 (package example.app) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(ffi (allow-library \"libm.so.6\")))";
   anl_arena arena;
   anl_diag_list diags;
   anl_status status =
-      run_ffi_check_uvd(runtime_core, k_binding_math, allow_ok, &diags, &arena);
+      run_ffi_check_anldep(runtime_core, k_binding_math, allow_ok, &diags, &arena);
   CHECK(status == ANL_OK);
   anl_diag_list_free(&diags);
   anl_arena_destroy(&arena);
 
   static const struct {
-    const char *uvd;
+    const char *anldep;
     const char *message;
   } invalid[] = {
-      {"(uvd 1 (package example.app) "
+      {"(anldep 1 (package example.app) "
        "(target \"x86_64-unknown-linux-gnu\") "
        "(ffi (allow-library \"libother.so\")))",
        "not allowed by project manifest"},
-      {"(uvd 1 (package example.app) "
+      {"(anldep 1 (package example.app) "
        "(target \"aarch64-unknown-linux-gnu\") "
        "(ffi (allow-library \"libm.so.6\")))",
-       "uvd target does not match"},
+       "anldep target does not match"},
   };
   for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
-    status = run_ffi_check_uvd(runtime_core, k_binding_math, invalid[i].uvd,
+    status = run_ffi_check_anldep(runtime_core, k_binding_math, invalid[i].anldep,
                                &diags, &arena);
     bool ok = status == ANL_ERR_CHECK && diags.len == 1 &&
               diags.items[0].message != NULL &&
               strstr(diags.items[0].message, invalid[i].message) != NULL;
     if (!ok) {
-      fprintf(stderr, "uvd case %zu: status=%s len=%zu msg=%s\n", i,
+      fprintf(stderr, "anldep case %zu: status=%s len=%zu msg=%s\n", i,
               anl_status_name(status), diags.len,
               diags.len > 0 && diags.items[0].message != NULL
                   ? diags.items[0].message
@@ -1937,7 +1937,7 @@ static void test_eval(void) {
   CHECK(value == 2);
 
   static const char libc_binding[] =
-      "(uvb 1 (id example.c) "
+      "(anlbind 1 (id example.c) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) "
       "(library (runtime-name \"libc.so.6\")) "
@@ -1956,7 +1956,7 @@ static void test_eval(void) {
   CHECK(value == 5);
 
   static const char cb_binding[] =
-      "(uvb 1 (id example.cb) "
+      "(anlbind 1 (id example.cb) "
       "(target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) "
       "(library (runtime-name \"" ANL_TEST_FFI_LIB "\")) "
@@ -2059,7 +2059,7 @@ static void test_anl_frontend(void) {
   CHECK(value == 2);
 
   static const char ffi_binding[] =
-      "(uvb 1 (id example.c) (target \"x86_64-unknown-linux-gnu\") "
+      "(anlbind 1 (id example.c) (target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) (library (runtime-name \"libc.so.6\")) "
       "(functions (fn abs (symbol \"abs\") (params (x c-int)) (ret c-int) "
       "(effects pure) (unwind none))))";
@@ -2080,7 +2080,7 @@ static void test_anl_frontend(void) {
   CHECK(value == 20);
 
   static const char agg_binding[] =
-      "(uvb 1 (id example.agg) (target \"x86_64-unknown-linux-gnu\") "
+      "(anlbind 1 (id example.agg) (target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) (library (runtime-name \"libm.so.6\")) "
       "(types (type struct point (field x c-int) (field y c-int) "
       "(layout-check (size 8) (align 4) (offset x 0) (offset y 4)))))";
@@ -2157,7 +2157,7 @@ static void test_llvm_backend(void) {
   CHECK(strstr((const char *)out.data, "add i32") != NULL);
   anl_buf_free(&out);
   static const char binding[] =
-      "(uvb 1 (id example.c) (target \"x86_64-unknown-linux-gnu\") "
+      "(anlbind 1 (id example.c) (target \"x86_64-unknown-linux-gnu\") "
       "(c-abi sysv-amd64-v1) (library (runtime-name \"libc.so.6\")) "
       "(functions (fn abs (symbol \"abs\") (params (x c-int)) (ret c-int) "
       "(effects pure) (unwind none))))";
@@ -2337,7 +2337,7 @@ static const anl_test_case k_tests[] = {
     {"shared_nested_escape", test_shared_and_nested_escape},
     {"ffi_call_checks", test_ffi_call_checks},
     {"ffi_layout_validation", test_ffi_layout_validation},
-    {"uvd_policy", test_uvd_policy},
+    {"anldep_policy", test_anldep_policy},
     {"eval", test_eval},
     {"anl_frontend", test_anl_frontend},
     {"llvm_backend", test_llvm_backend},

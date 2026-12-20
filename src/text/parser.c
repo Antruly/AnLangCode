@@ -225,7 +225,7 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
 
   if (atom_is(head, "ptr-const")) {
     return core_fail_type(p, expr,
-                          "ptr-const is only allowed in .uvb bindings");
+                          "ptr-const is only allowed in .anlbind bindings");
   }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||

@@ -818,9 +818,9 @@ anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
   }
   anl_ffi_parser p = {.arena = arena, .diags = diags, .failed = false, .oom = false};
   if (!is_list(root) || root->as.list.len < 2 ||
-      !atom_is(root->as.list.items[0], "uvb") ||
+      !atom_is(root->as.list.items[0], "anlbind") ||
       !atom_is(root->as.list.items[1], "1")) {
-    ffi_fail(&p, root, ANL_DIAG_FORMAT, "FFI", "expected (uvb 1 ...)");
+    ffi_fail(&p, root, ANL_DIAG_FORMAT, "FFI", "expected (anlbind 1 ...)");
     return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
   }
   anl_ffi_binding *binding = (anl_ffi_binding *)anl_arena_alloc(
@@ -836,7 +836,7 @@ anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
     const anl_sexpr *field = root->as.list.items[i];
     if (!is_list(field) || field->as.list.len == 0 ||
         !is_atom(field->as.list.items[0])) {
-      ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI", "malformed uvb field");
+      ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI", "malformed anlbind field");
       return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
     }
     const anl_sexpr *head = field->as.list.items[0];
