@@ -414,6 +414,9 @@ cidr-v6-range-test: all
 net-mac-test: all
 	python3 tests/net_mac_smoke.py
 
+net-mac-u64-test: all
+	python3 tests/net_mac_u64_smoke.py
+
 cidr-overlap-test: all
 	python3 tests/cidr_overlap_smoke.py
 

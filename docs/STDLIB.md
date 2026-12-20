@@ -480,6 +480,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `cidr_v6_broadcast_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR，返回该块最后一个地址（主机位全 1，RFC 5952 规范文本、不带 `/prefix`；`/128` 返回原地址、`/0` 返回 `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`），非法返回 fallback；
 - `mac_is_valid(s string) -> bool`：严格校验 MAC-48 文本（17 字节，6 组 2 位十六进制数字，组间分隔符全部为 `:` 或全部为 `-`，不可混用，不允许空白/换行/点分格式），合法返回 true；
 - `mac_canonical_or(s string, fallback string) -> string`：合法 MAC-48 返回小写冒号分隔规范文本 `xx:xx:xx:xx:xx:xx`，非法返回 fallback；
+- `mac_to_u64_or(s string, fallback u64) -> u64`：严格校验 MAC-48 文本（与 `mac_is_valid` 同口径）并按字节大端转为 48 位整数（`xx:xx:xx:xx:xx:xx` → 低 48 位，最高字节在 bit 47..40），非法返回 fallback；
+- `mac_from_u64(v u64) -> string`：取 `v` 低 48 位格式化为小写冒号分隔 MAC-48 文本（每字节 2 位零填充十六进制，高位被忽略）；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 
