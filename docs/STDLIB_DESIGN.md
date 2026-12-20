@@ -35,10 +35,14 @@ We do not port or transliterate code. Every module uses anlang-native idioms:
 - Prefer reusable native Core builtins/LLVM helpers when a pattern is hot
   (slice scans, string search/replace, vector growth, SIMD byte scanning and
   in-place buffer copy/fill), with interpreter/native parity tests.
-- Vector helpers (`u8x16`/`u8x32`, `simd.shuffle_u8`) and bulk buffer
-  primitives (`vec.copy_within_u32`, `vec.fill_u32`) stay explicit and bounded;
-  target-specific instruction selection is a backend choice controlled by
-  `--cpu`, never a semantics change.
+- Vector helpers (`u8x16`/`u8x32`, `simd.shuffle_u8`, per-byte logical shifts
+  `simd.shr_u8`/`simd.shl_u8`) and bulk buffer primitives
+  (`vec.copy_within_u32`, `vec.fill_u32`, `bytes.get_u8`/`set_u8`/`copy_within`/
+  `slice_to_string`/`as_string`/`truncate`/`reserve`) stay explicit; the safe
+  forms remain bounded while `simd.load_str16/32_unchecked` documents its
+  caller-checked contract and emits a single unaligned vector load. Target-
+  specific instruction selection is a backend choice controlled by `--cpu`,
+  never a semantics change.
 - Document algorithmic complexity and allocation behavior for every public API.
 
 ## Planned stdlib areas (see issues #53–#57)
