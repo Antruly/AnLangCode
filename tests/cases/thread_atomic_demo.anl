@@ -1,0 +1,32 @@
+(anl 1
+  (module example.thread_atomic)
+  (import "../../lib/std/sync.anl"
+    (only atomic_new_u64 atomic_add_u64 atomic_load_u64 atomic_free
+          order_relaxed order_seq_cst))
+  (import "../../lib/std/thread.anl" (only spawn join))
+  (import "../../lib/std/io.anl" (only println_u64))
+
+  (fn worker
+    (params (arg u64))
+    (ret u64)
+    (effects task)
+    (let h (cast wrap i64 arg))
+    (for i (const u32 0) (const u32 1000)
+      (do
+        (let old (call atomic_add_u64 h (const u64 1)
+                   (call order_relaxed)))))
+    (return (const u64 0)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc task)
+    (let a (call atomic_new_u64 (const u64 0)))
+    (let h1 (call spawn (fnref worker) (cast wrap u64 a)))
+    (let h2 (call spawn (fnref worker) (cast wrap u64 a)))
+    (let r1 (call join h1))
+    (let r2 (call join h2))
+    (let total (call atomic_load_u64 a (call order_seq_cst)))
+    (call println_u64 total)
+    (let freed (call atomic_free a))
+    (return (const u32 0))))

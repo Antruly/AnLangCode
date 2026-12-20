@@ -57,7 +57,8 @@ JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/js
             $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_time_runtime.o $(BUILD_DIR)/jsonobj/anl_parse_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_os_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_sync_runtime.o
+            $(BUILD_DIR)/jsonobj/anl_sync_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_thread_runtime.o
 TARGET := $(BUILD_DIR)/anlangc
 TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
@@ -125,6 +126,10 @@ $(BUILD_DIR)/jsonobj/anl_os_runtime.o: runtime/anl_os_runtime.c | $(BUILD_DIR)
 	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_sync_runtime.o: runtime/anl_sync_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -D_GNU_SOURCE -pthread -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_thread_runtime.o: runtime/anl_thread_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -D_GNU_SOURCE -pthread -c $< -o $@
 
@@ -240,6 +245,9 @@ sync-eval-test: all
 
 thread-eval-test: all
 	python3 tests/thread_eval_smoke.py
+
+thread-test: all
+	python3 tests/thread_smoke.py
 
 sync-runtime-test: all
 	python3 tests/sync_runtime_smoke.py

@@ -144,6 +144,7 @@ jobs:
           sync-mutex-test
           sync-eval-test
           thread-eval-test
+          thread-test
           sync-runtime-test
           sync-prim-test
           rawptr-eval-test
