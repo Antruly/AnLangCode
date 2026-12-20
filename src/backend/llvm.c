@@ -99,6 +99,8 @@ typedef struct bfn {
   size_t ssa_block_idx;
   char *ssa_block_label[128];
   char *ssa_block_plabel[128];
+  char *ssa_exit_label[128];
+  char *cur_label;
   size_t ssa_pred_count[128];
   size_t ssa_preds[128][128];
   char *ssa_entry[128][64];
@@ -179,6 +181,12 @@ static void em(bfn *f, const char *fmt, ...) {
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { f->b->oom = true; return; }
   if (!anl_buf_append(&f->body, tmp, (size_t)n)) { f->b->oom = true; return; }
+  if (n >= 2 && tmp[0] != ' ' && tmp[n - 1] == ':') {
+    /* Track the physical block currently being emitted: expression
+       lowering (e.g. unchecked primitives) may split a Core block into
+       internal blocks and continue in a join block. */
+    f->cur_label = afmt(f->b, "%%%.*s", n - 1, tmp);
+  }
   if (f->b->dbg != NULL && f->sub_md != 0 && f->cur_loc_md != 0 &&
       n >= 2 && tmp[0] == ' ' && tmp[1] == ' ') {
     char suffix[64];
@@ -1073,9 +1081,12 @@ static bool ssa_insert_phis(bfn *f) {
             size_t pr = f->ssa_preds[bi][k];
             const char *iv = f->ssa_exit[pr][s] ? f->ssa_exit[pr][s] : "undef";
             if (!anl_buf_append(&out, k ? ", [ " : "[ ", k ? 3 : 2)) { ok = false; break; }
+            const char *pred_label = pr < 128u && f->ssa_exit_label[pr]
+                                         ? f->ssa_exit_label[pr]
+                                         : f->ssa_block_plabel[pr];
             if (!anl_buf_append(&out, iv, strlen(iv)) ||
                 !anl_buf_append(&out, ", ", 2) ||
-                !anl_buf_append(&out, f->ssa_block_plabel[pr], strlen(f->ssa_block_plabel[pr])) ||
+                !anl_buf_append(&out, pred_label, strlen(pred_label)) ||
                 !anl_buf_append(&out, " ]", 2)) { ok = false; break; }
           }
           if (!anl_buf_append(&out, "\n", 1)) { ok = false; break; }
@@ -5704,6 +5715,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     if (!emit_block(&f, blocks->as.list.items[i])) {
       anl_buf_free(&f.body); return false;
     }
+    if (f.use_ssa && bi < 128u) f.ssa_exit_label[bi] = f.cur_label;
     ssa_end_block(&f, bi);
   }
   if (!ssa_insert_phis(&f)) { anl_buf_free(&f.body); return false; }
