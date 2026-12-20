@@ -272,6 +272,7 @@ jobs:
           string-parse-radix-test
           string-parse-i64-radix-test
           vec-ops-test
+          vec-rotate-test
           string-distance-test
           path-common-prefix-test
           math-div-test

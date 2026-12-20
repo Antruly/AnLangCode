@@ -632,3 +632,6 @@ path-common-prefix-test: all
 
 string-parse-i64-radix-test: all
 	python3 tests/string_parse_i64_radix_smoke.py
+
+vec-rotate-test: all
+	python3 tests/vec_rotate_smoke.py
