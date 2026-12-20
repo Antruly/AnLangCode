@@ -260,6 +260,9 @@ path-test: all
 glob-test: all
 	python3 tests/path_glob_smoke.py
 
+path-relative-test: all
+	python3 tests/path_relative_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 

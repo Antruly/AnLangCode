@@ -167,6 +167,7 @@ jobs:
           make fs-result-test
           make path-test
           make glob-test
+          make path-relative-test
           make fs-list-test
           make fs-stat-test
           make fs-walk-test
