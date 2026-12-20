@@ -330,6 +330,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc32_jamcrc(s string) -> u32`：CRC-32/JAMCRC 校验和（反射多项式 0xEDB88320、初值 0xFFFFFFFF、输入输出反转、xorout 0，等价于 `crc32(s) ^ 0xFFFFFFFF`，空串返回 0xFFFFFFFF）；
 - `crc32_posix(s string) -> u32`：CRC-32/POSIX（CKSUM）校验和（多项式 0x04C11DB7、初值 0x00000000、不反转、xorout 0xFFFFFFFF，空串返回 0xFFFFFFFF）；
 - `crc32_xfer(s string) -> u32`：CRC-32/XFER 校验和（多项式 0x000000AF、初值 0x00000000、不反转、xorout 0，空串返回 0）；
+- `adler32_combine(a1 u32, a2 u32, len2 u64) -> u32`：合并两段数据的 Adler-32 校验和（`a1 = adler32(A)`、`a2 = adler32(B)`、`len2 = len(B)`，返回 `adler32(A + B)`，对任意 u64 `len2`）；
+- `crc32_combine(crc1 u32, crc2 u32, len2 u64) -> u32`：合并两段数据的 CRC-32 校验和（`crc1 = crc32(A)`、`crc2 = crc32(B)`、`len2 = len(B)`，返回 `crc32(A + B)`，同 zlib `crc32_combine` 口径；`len2 == 0` 返回 `crc1`；纯 AnLang 的 GF(2) 矩阵幂实现，直接 O(log len2)）；
 - `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
 - `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
 - `crc8_dvb_s2(s string) -> u32`：CRC-8/DVB-S2 校验和（多项式 0xD5、初值 0x00、不反转、xorout 0x00，空串返回 0）；

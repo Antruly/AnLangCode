@@ -638,3 +638,6 @@ vec-rotate-test: all
 
 path-with-stem-test: all
 	python3 tests/path_with_stem_smoke.py
+
+hash-combine-test: all
+	python3 tests/hash_combine_smoke.py
