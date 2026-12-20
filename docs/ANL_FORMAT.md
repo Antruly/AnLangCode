@@ -234,7 +234,7 @@
 - `(with-index SLICE IDX (R) BODY FALLBACK)` / `(with-index-mut ...)` 进行带边界检查的索引：成功时把引用绑定为 `R` 并计算 `BODY`，越界时计算 `FALLBACK`，两个分支类型必须相同；
 - `(array T e1 e2 ...)` 构造定长数组。
 
-FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb> <file.anl> [manifest.uvd]` 提供 ABI 与绑定环境：
+FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anlbind> <file.anl> [manifest.anldep]` 提供 ABI 与绑定环境：
 
 ```text
 (let lib (unsafe (lib.open "libc.so.6")))

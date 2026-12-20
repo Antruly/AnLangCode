@@ -38,7 +38,7 @@
 ## 2. 非目标
 
 - 不做编译器 GC、引用计数、逃逸分析或自动内存管理；`std.mem` 只提供显式生命周期原语。
-- 不替换 [MEMORY.md](MEMORY.md) 中不可变 `string` 的进程生命周期 `uv_str_head` 分配策略，也不修改字符串内建的清理边界。
+- 不替换 [MEMORY.md](MEMORY.md) 中不可变 `string` 的进程生命周期 `anl_str_head` 分配策略，也不修改字符串内建的清理边界。
 - 不引入 C runtime、`malloc`/`free` 封装、新内建原语或编译器/后端代码；底层只用现有 `bytes.new`、`bytes.reserve`、`bytes.set_len`、`bytes.len`、`bytes.load_u64_le`、`bytes.store_u64_le`、`bytes.free`（以及测试中可用的 `bytes.get_u8`/`bytes.set_u8`）。
 - 不做线程安全容器或内部锁；不改变 [CONCURRENCY.md](CONCURRENCY.md) 的跨线程规则。
 - 不改变 [RAW_MEMORY.md](RAW_MEMORY.md) 的裸指针/`unsafe` 安全边界；`std.mem` 内部不出现裸指针，不要求调用者使用 `unsafe`。
@@ -60,7 +60,7 @@
 问题归纳：
 
 1. **重复实现**：`valid`/`grow`/头部 magic/容量夹取在 `vec64`、`deque`、`strmap`、`anjson` 中各自复制一份，常量 1048576 在 `vec64`/`deque`/`strmap` 中分别硬编码或返回，修改安全校验需要逐模块同步。
-2. **缺 arena**：目前唯一的可分配区域是 [MEMORY.md](MEMORY.md) 描述的进程生命周期字符串 arena（`uv_alloc_or_abort` 链接到全局 `uv_str_head`，仅在进程退出时 `uv_str_cleanup`）；字符串与 `bytes` 缓冲不能逐项或按作用域回收，长循环创建临时字符串/缓冲会持续累积到进程退出。
+2. **缺 arena**：目前唯一的可分配区域是 [MEMORY.md](MEMORY.md) 描述的进程生命周期字符串 arena（`anl_alloc_or_abort` 链接到全局 `anl_str_head`，仅在进程退出时 `anl_str_cleanup`）；字符串与 `bytes` 缓冲不能逐项或按作用域回收，长循环创建临时字符串/缓冲会持续累积到进程退出。
 3. **无世代号句柄**：`vec64`/`deque`/`strmap` 的容器句柄就是 `bytes` 句柄本身，销毁后调用者变量中的旧值可能被后续 `bytes.new` 复用而指向新缓冲，只靠 magic/长度字段降低误用概率；`anjson` 的节点下标不含世代号，节点表复用位置后无法区分新旧引用。
 4. **tombstone 泄漏**：`strmap` 只记录 `tomb` 计数并在扩容时重建槽数组；`anio`（独立仓库，依赖方向为 `std.os <- anio <- std.anio`，保持无环）的对象/句柄表在对象释放后留下无法复用的墓碑槽位，长期运行会持续增长，需要可复用的 slot + generation 句柄表。
 5. **临时区域无回滚**：解析、格式化等流程中途失败时，已经分配的纯 AnLang 辅助缓冲只能等待容器销毁或进程退出；缺少 `checkpoint`/`restore` 这类按调用层级回滚的机制。
@@ -396,7 +396,7 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 
 - [STDLIB.md](STDLIB.md)：现有 42 个标准库模块的公开 API 与 `bytes.*` 原语约定（`bytes.new`、`bytes.reserve`、`bytes.set_len`、`bytes.load_u64_le`、`bytes.store_u64_le`、`bytes.free` 等）。
 - [STDLIB_DESIGN.md](STDLIB_DESIGN.md)：AnLang 原生风格、显式生命周期、性能原则与规划中的 `std.mem` 条目。
-- [MEMORY.md](MEMORY.md)：当前字符串与运行时内存策略（`uv_str_head` 进程生命周期 arena）及其不逐项回收的上限。
+- [MEMORY.md](MEMORY.md)：当前字符串与运行时内存策略（`anl_str_head` 进程生命周期 arena）及其不逐项回收的上限。
 - [RAW_MEMORY.md](RAW_MEMORY.md)：裸指针安全边界；`std.mem` 不进入该边界。
 - [CORE_TEXT.md](CORE_TEXT.md)：Core IR 文本格式；本设计不新增 Core 指令或文本语法。
 - [CONCURRENCY.md](CONCURRENCY.md)：§3.1 句柄表示选择（`i64` 不透明句柄、0 无效、下标 + 世代、释放后旧句柄立即失效）与非 Copy 语义的句柄表约束。

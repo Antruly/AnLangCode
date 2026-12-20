@@ -7,11 +7,11 @@ Immutable `string` values are Copy. `str.concat`, `str.join`, `str.replace`,
 allocate immutable byte buffers from a process-lifetime string arena.
 
 - Every allocation has a 16-byte header containing a `next` pointer.
-- `uv_alloc_or_abort(size)` links the block into the global `uv_str_head` list and
+- `anl_alloc_or_abort(size)` links the block into the global `anl_str_head` list and
   returns the 16-byte-aligned payload pointer.
 - Length arithmetic is checked before allocation; overflow aborts.
 - Allocation failure aborts instead of returning a partially initialized value.
-- The generated `main` calls `uv_str_cleanup()` before returning; abort paths also
+- The generated `main` calls `anl_str_cleanup()` before returning; abort paths also
   call cleanup before `abort()`, so all registered string blocks are `free`d at
   process exit. This keeps ASan/LSAN leak checks clean.
 

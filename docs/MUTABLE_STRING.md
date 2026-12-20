@@ -59,7 +59,7 @@
 
 ### 2.1 不可变 `string` 的运行时表示与释放时机
 
-文档层面，[MEMORY.md](MEMORY.md) 第 5–16 行说明：不可变 `string` 是 Copy 值，`str.concat`/`str.join`/`str.replace`/`str.repeat`/`str.from_u64`/`str.from_i64`/`str.to_upper`/`str.to_lower` 从进程生命周期字符串 arena 分配；每块有 16 字节头部保存 `next` 指针并链入全局链表，分配失败与长度溢出直接 `abort`，生成的 `main` 在返回前清理整条链表。该文档仍使用旧名 `uv_alloc_or_abort`/`uv_str_head`/`uv_str_cleanup`，当前实现中的对应名称为 `anl_alloc_or_abort`、`@anl_str_head`、`anl_str_cleanup`（见下文）。
+文档层面，[MEMORY.md](MEMORY.md) 第 5–16 行说明：不可变 `string` 是 Copy 值，`str.concat`/`str.join`/`str.replace`/`str.repeat`/`str.from_u64`/`str.from_i64`/`str.to_upper`/`str.to_lower` 从进程生命周期字符串 arena 分配；每块有 16 字节头部保存 `next` 指针并链入全局链表，分配失败与长度溢出直接 `abort`，生成的 `main` 在返回前清理整条链表。当前实现中的对应名称为 `anl_alloc_or_abort`、`@anl_str_head`、`anl_str_cleanup`（见下文）。
 
 原生（LLVM）后端：
 

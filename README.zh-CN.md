@@ -249,7 +249,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 ```
 
 其余 smoke/安全/provider 目标（全部通过）：`mem-test`、`io-test`、`backend-test`、
-`consistency-test`、`uvi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
+`consistency-test`、`anhi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
 `vec-test`、`strbuf-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
 `json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
@@ -306,8 +306,8 @@ code --extensionDevelopmentPath=editors/vscode
   [docs/STDLIB_DESIGN.md](docs/STDLIB_DESIGN.md) — provider 与标准库
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — 基准方法与结果
 - [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP 服务器、Agent 技能与同步检查
-- [docs/TARGET_ABI.md](docs/TARGET_ABI.md)、[docs/UVB_FORMAT.md](docs/UVB_FORMAT.md)、
-  [docs/UVD_FORMAT.md](docs/UVD_FORMAT.md) — ABI 与二进制格式
+- [docs/TARGET_ABI.md](docs/TARGET_ABI.md)、[docs/ANLBIND_FORMAT.md](docs/ANLBIND_FORMAT.md)、
+  [docs/ANLDEP_FORMAT.md](docs/ANLDEP_FORMAT.md) — ABI 与二进制格式
 - [AnLang 语言文档](https://github.com/Antruly/AnLang#语言文档) — 源码格式、命名、
   内存与标准库设计
 

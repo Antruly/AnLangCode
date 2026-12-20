@@ -32,7 +32,7 @@ anlangc build --shared lib.anl -o libfoo.so  # C ABI shared library from (export
 anlangc build file.anl -o app --cpu native  # AVX2/ymm target profile (baseline|x86-64-v2|x86-64-v3|native)
 anlangc fmt -w file.anl            # canonical format
 anlangc summary file.anl [symbol]  # JSON module summary
-anlangc uvi file.anl [out.uvi]     # machine-readable interface JSON
+anlangc anhi file.anl [out.anhi]     # machine-readable interface JSON
 anlangc --json check file.anl      # JSON diagnostics
 make test && make consistency-test && make mcp-test   # repo verification
 ```
@@ -41,7 +41,7 @@ Inspect relevant docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEN
 ## AI tooling
 
 The project `.mcp.json` exposes `mcp/anlang_mcp.py` with tools:
-`anlang_check`, `anlang_run`, `anlang_native_run`, `anlang_build`, `anlang_emit_llvm`, `anlang_fmt`, `anlang_summary`, `anlang_uvi`, `anlang_deps`, `anlang_stdlib`, `anlang_tests`, `anlang_bench`, `anlang_consistency`, `anlang_backend_test`, `anlang_io_test`, `anlang_sync_test`, `anlang_provider_test`, `anlang_security_test`.
+`anlang_check`, `anlang_run`, `anlang_native_run`, `anlang_build`, `anlang_emit_llvm`, `anlang_fmt`, `anlang_summary`, `anlang_anhi`, `anlang_deps`, `anlang_stdlib`, `anlang_tests`, `anlang_bench`, `anlang_consistency`, `anlang_backend_test`, `anlang_io_test`, `anlang_sync_test`, `anlang_provider_test`, `anlang_security_test`.
 Use `anlang_stdlib` to discover standard library APIs before writing code instead of rereading all stdlib sources.
 Resources: `anlang://docs/anl`, `anlang://docs/stdlib`, `anlang://docs/llvm`, `anlang://docs/benchmarks`, `anlang://docs/ffi`, `anlang://docs/backends`, `anlang://docs/memory`.
 
