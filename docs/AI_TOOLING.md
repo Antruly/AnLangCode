@@ -19,7 +19,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_emit_llvm` | 返回生成的 LLVM IR 文本 |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
-| `anlang_uvi` | 导出 `.uvi` 机器可读接口 JSON（含 doc，`anlangc uvi`） |
+| `anlang_anhi` | 导出 `.anhi` 机器可读接口 JSON（含 doc，`anlangc anhi`） |
 | `anlang_deps` | 返回模块和 import 依赖列表（`anlangc deps`） |
 | `anlang_stdlib` | 动态汇总 `lib/std` 所有标准库模块的接口摘要 |
 | `anlang_tests` | 运行 `make test` |
@@ -51,7 +51,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 ```sh
 make mcp-test          # 启动 MCP 服务器并验证 initialize/tools/run/stdlib/resources
 make sync-test         # 校验 Skill/MCP/文档/标准库/Makefile 同步
-make uvi-test          # 校验 .uvi 接口导出 JSON
+make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试

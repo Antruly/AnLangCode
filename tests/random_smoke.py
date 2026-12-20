@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvrand-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlrand-"))
 src = tmp / "rand.anl"
 src.write_text(f'''(anl 1 (module randtest)
   (import "{ROOT}/lib/std/random.anl" (only mix64 next_u32 range_u64 range_u32 unit_f64))

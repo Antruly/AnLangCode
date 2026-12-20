@@ -20,7 +20,7 @@ env = dict(os.environ)
 env["LD_PRELOAD"] = libasan
 env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=0"
 for src in ["examples/stdlib/coverage.anl", "examples/advanced/demo.anl"]:
-    exe = Path(tempfile.mkdtemp(prefix="uvmem-")) / "prog"
+    exe = Path(tempfile.mkdtemp(prefix="anlmem-")) / "prog"
     r = subprocess.run([str(ANLANG), "build", str(ROOT / src), "-o", str(exe)],
                        cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if r.returncode != 0:

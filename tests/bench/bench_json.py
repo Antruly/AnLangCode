@@ -38,7 +38,7 @@ def have_tool(cmd0):
     return shutil.which(cmd0) is not None
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvjsonbench-"))
+tmp = Path(tempfile.mkdtemp(prefix="anljsonbench-"))
 clang = os.environ.get("ANLANG_CLANG", "clang")
 cc = os.environ.get("CC", "gcc")
 cxx = os.environ.get("CXX", "g++")
@@ -80,23 +80,23 @@ def bench(name, compile_cmd, run_cmd, exe=None, expected=None, env=None):
 
 
 # AnLang validation benchmark
-def compile_uv():
-    d, p = run([str(ANLANG), "build", str(BENCH / "bench.anl"), "-o", str(tmp / "uv")])
+def compile_anl():
+    d, p = run([str(ANLANG), "build", str(BENCH / "bench.anl"), "-o", str(tmp / "anl_bench_json")])
     return d, p.stdout + p.stderr, p.returncode
 
 
-ct, cp, crc = compile_uv()
+ct, cp, crc = compile_anl()
 if crc != 0:
     print("anlang compile failed:", cp.decode("utf-8", "replace")[:300])
 else:
     times = []
     out = b""
     for _ in range(3):
-        t, rp = run([str(tmp / "uv")])
+        t, rp = run([str(tmp / "anl_bench_json")])
         times.append(t)
         out = rp.stdout
     times.sort()
-    table.append(("anlang", times[1], ct, (tmp / "uv").stat().st_size / 1024.0,
+    table.append(("anlang", times[1], ct, (tmp / "anl_bench_json").stat().st_size / 1024.0,
                   "ok" if out == DEFAULT_EXPECTED else "MISMATCH"))
 
 # AnLang native DOM (pure AnLang parser)

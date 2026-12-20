@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-with tempfile.TemporaryDirectory(prefix="uvdiag-") as td:
+with tempfile.TemporaryDirectory(prefix="anldiag-") as td:
     td = Path(td)
     mod = td / "mod.anl"
     mod.write_text('(anl 1 (module d.mod) (fn secret (private) (params) (ret u32) (effects) (return (const u32 1))))\n')

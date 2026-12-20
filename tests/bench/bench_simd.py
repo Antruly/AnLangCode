@@ -80,7 +80,7 @@ def make_source(tmp):
 
 
 def main():
-    tmp = Path(tempfile.mkdtemp(prefix="uvsimdbench-"))
+    tmp = Path(tempfile.mkdtemp(prefix="anlsimdbench-"))
     src = make_source(tmp)
     exe = tmp / "bench_simd"
     rb = subprocess.run([str(ANLANG), "build", str(src), "-o", str(exe)],

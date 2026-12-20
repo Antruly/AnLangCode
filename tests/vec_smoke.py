@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvvec-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlvec-"))
 src = tmp / "vec.anl"
 src.write_text(f'''(anl 1 (module vectest)
   (import "{ROOT}/lib/std/vec.anl" (only new push len get_or set pop reserve clear free sum contains reverse sort insert remove_at fill resize append_str slice_to_string append6 append2 pop2 set3 append5 set2))

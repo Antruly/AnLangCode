@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvos-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlos-"))
 src = tmp / "os.anl"
 TOKEN1 = 0x1122334455667788
 TOKEN2 = 987654321

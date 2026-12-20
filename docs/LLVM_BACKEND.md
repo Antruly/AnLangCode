@@ -56,11 +56,11 @@
 - `ptr.to_u64` / `ptr.from_u64`：分别发射 `ptrtoint ptr %p to i64` 与 `inttoptr i64 %n to ptr`；`ptr.null` 使用 `null`，`ptr.is_null`/`ptr.eq` 使用 `icmp eq ptr ..., null` / `icmp eq ptr %a, %b`，不通过整数往返实现判空与比较。
 - `repr(C)` 结构体按目标 ABI 算法发射 LLVM 结构体（字段顺序、填充与尾部填充由目标数据布局给出）；`(repr c packed)` 发射 LLVM packed 结构体 `<{ ... }>`，字段访问使用 `align 1`（例如 packed `u32` 字段为 `load i32, ptr ..., align 1`），绝不对 packed 字段假设自然对齐。后端校验 LLVM 目标数据布局与 ABI 描述一致，不一致拒绝编译。
 - UB/poison 策略：原始操作本身是 UB 边界，后端不得对原始指针载荷或 `ptr.load` 结果添加 `freeze` 来掩盖 poison，也不得为原始指针加 `nonnull`、`dereferenceable`、强于自然对齐的 `align`、`noalias` 或 TBAA `!tbaa`/`!noalias` 元数据；`ptr.offset` 地址不得被 `freeze`。正例不依赖未初始化字节、填充字节或越界 GEP。
-- `inttoptr`/`ptrtoint` 仅用于 `ptr.from_u64`/`ptr.to_u64` 的降级（其他内部 helper 的句柄转换不属于用户原始指针表面）；外部调用按 `ptr` 参数传递，与 `.uvb` C 指针 ABI 一致。
+- `inttoptr`/`ptrtoint` 仅用于 `ptr.from_u64`/`ptr.to_u64` 的降级（其他内部 helper 的句柄转换不属于用户原始指针表面）；外部调用按 `ptr` 参数传递，与 `.anlbind` C 指针 ABI 一致。
 
 ## 3.2 FFI 和动态库
 
-- 带绑定环境时使用 `anlangc ffi-emit-llvm <abi> <binding.uvb> <file> [out.ll]`；
+- 带绑定环境时使用 `anlangc ffi-emit-llvm <abi> <binding.anlbind> <file> [out.ll]`；
 - `lib.open`/`lib.symbol`/`lib.close` 降级为 `dlopen`/`dlsym`/`dlclose`，库名和符号名作为私有常量字符串发射；
 - `call.extern` 直接调用链接期外部符号，并生成 `declare`；`call.fnptr` 按绑定中的函数签名通过函数指针间接调用；
 - `ffi.make`/`ffi.get` 将绑定结构体映射为 LLVM 聚合类型并用 `insertvalue`/`extractvalue` 实现；

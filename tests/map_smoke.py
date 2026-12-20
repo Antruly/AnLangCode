@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvmap-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmap-"))
 src = tmp / "map.anl"
 src.write_text(f'''(anl 1 (module maptest)
   (import "{ROOT}/lib/std/map.anl" (only new set get_or contains remove len clear free keys values merge_into))

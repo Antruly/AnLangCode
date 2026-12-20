@@ -183,7 +183,7 @@ src_text = f'''(anl 1 (module maphelperstest)
 {chr(10).join(main_call_lines)}
     (return (const u32 0))))
 '''
-tmp = Path(tempfile.mkdtemp(prefix="uvmaphelpers-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmaphelpers-"))
 src = tmp / "map_helpers.anl"
 src.write_text(src_text)
 expected_out = ("\n".join(global_expected) + "\n").encode()

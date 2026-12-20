@@ -3,7 +3,7 @@ import socket, subprocess, sys, tempfile, threading
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvasync-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlasync-"))
 def echo_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

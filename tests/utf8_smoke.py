@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvutf8-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlutf8-"))
 src = tmp / "utf8.anl"
 src.write_text(f'''(anl 1 (module utf8test)
   (import "{ROOT}/lib/std/utf8.anl" (only valid char_count codepoint_at encode_codepoint next_index char_offset char_at char_slice))

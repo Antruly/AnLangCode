@@ -138,13 +138,13 @@ jobs:
       - name: Provider conformance (shard 1)
         if: matrix.shard == 1
         run: make provider-test
-      - name: MCP, sync, .uvi and fuzz checks (shard 1)
+      - name: MCP, sync, .anhi and fuzz checks (shard 1)
         if: matrix.shard == 1
         run: |
           xargs -P 4 -n 1 make <<'EOF'
           mcp-test
           sync-test
-          uvi-test
+          anhi-test
           fuzz-test
           visibility-test
           diag-test

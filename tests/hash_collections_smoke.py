@@ -3,7 +3,7 @@ import subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvhash-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlhash-"))
 src = tmp / "hash.anl"
 src.write_text(f'''(anl 1 (module hashcol)
   (import "{ROOT}/lib/std/map.anl" (only (new map_new) (set map_set) (get_or map_get) (remove map_remove) (len map_len) (contains map_contains) (free map_free)))

@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-with tempfile.TemporaryDirectory(prefix="uvvis-") as td:
+with tempfile.TemporaryDirectory(prefix="anlvis-") as td:
     td = Path(td)
     mod = td / "mod.anl"
     mod.write_text('''(anl 1 (module example.vis)

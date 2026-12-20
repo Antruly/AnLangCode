@@ -121,7 +121,7 @@ body.append("    (call println_bool ok)")
 body.append("    (return (const u32 0))")
 expected.extend(b"true\n")
 
-tmp = Path(tempfile.mkdtemp(prefix="uvsbslice-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlsbslice-"))
 src = tmp / "sbslice.anl"
 funcs_text = "\n\n".join(funcs)
 src.write_text(f'''(anl 1 (module sbslicetest)

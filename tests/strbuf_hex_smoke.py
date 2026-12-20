@@ -140,7 +140,7 @@ body.append("    (call println_bool ok)")
 expected.extend(b"true\n")
 body.append("    (return (const u32 0))")
 
-tmp = Path(tempfile.mkdtemp(prefix="uvsbhex-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlsbhex-"))
 src = tmp / "sbhex.anl"
 funcs_text = "\n\n".join(funcs)
 src.write_text(f'''(anl 1 (module sbhextest)

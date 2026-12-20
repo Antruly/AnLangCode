@@ -290,7 +290,7 @@ def make_program(cases, offset=0):
     return src, exp_bytes
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvsethelpers-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlsethelpers-"))
 env = dict(os.environ)
 libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                             "/usr/lib/x86_64-linux-gnu/libasan.so.6"]

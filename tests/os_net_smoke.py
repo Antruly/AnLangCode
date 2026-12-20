@@ -8,7 +8,7 @@ ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 
-tmp = Path(tempfile.mkdtemp(prefix="uvosnet-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlosnet-"))
 file_path = tmp / "roundtrip.txt"
 missing_path = tmp / "missing.txt"
 src = tmp / "os_net.anl"

@@ -283,7 +283,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 ```
 
 Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
-`backend-test`, `consistency-test`, `uvi-test`, `fuzz-test`, `visibility-test`,
+`backend-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
 `json-test`, `json-query-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `time-test`, `codec-test`, `process-test`,
@@ -345,8 +345,8 @@ code --extensionDevelopmentPath=editors/vscode
   [docs/STDLIB_DESIGN.md](docs/STDLIB_DESIGN.md) — providers and standard library
 - [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — benchmark methodology and results
 - [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP server, agent skills and sync checks
-- [docs/TARGET_ABI.md](docs/TARGET_ABI.md), [docs/UVB_FORMAT.md](docs/UVB_FORMAT.md),
-  [docs/UVD_FORMAT.md](docs/UVD_FORMAT.md) — ABI and binary formats
+- [docs/TARGET_ABI.md](docs/TARGET_ABI.md), [docs/ANLBIND_FORMAT.md](docs/ANLBIND_FORMAT.md),
+  [docs/ANLDEP_FORMAT.md](docs/ANLDEP_FORMAT.md) — ABI and binary formats
 - [AnLang language docs](https://github.com/Antruly/AnLang#language-documentation) —
   language format, naming, memory and stdlib design in the language repository
 

@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvjsonu-"))
+tmp = Path(tempfile.mkdtemp(prefix="anljsonu-"))
 src = tmp / "jsonunescape.anl"
 FALLBACK_HEX = b"<FAIL>".hex()
 

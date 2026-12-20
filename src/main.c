@@ -12,7 +12,7 @@
 #include "anlangc/anl_imports.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/status.h"
-#include "anlangc/uvd.h"
+#include "anlangc/anldep.h"
 #include "anlangc/validate.h"
 #include "anlangc/version.h"
 
@@ -48,19 +48,19 @@ static void print_usage(FILE *stream) {
         "                 (--cpu: baseline|x86-64-v2|x86-64-v3|native; default baseline)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
-        "  ffi-check <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "  ffi-check <abi> <binding.anlbind> <file> [manifest.anldep]\n"
         "                 validate a Core/.anl file against ABI and binding\n"
-        "  ffi-run <abi> <binding.uvb> <file> [manifest.uvd]\n"
+        "  ffi-run <abi> <binding.anlbind> <file> [manifest.anldep]\n"
         "                 validate and execute main with FFI support\n"
-        "  ffi-emit-llvm <abi> <binding.uvb> <file> [out.ll]\n"
+        "  ffi-emit-llvm <abi> <binding.anlbind> <file> [out.ll]\n"
         "                 emit LLVM IR with FFI bindings\n"
         "  fmt <file> [out] | fmt -w <file>\n"
         "                 canonical S-expression formatting\n"
         "  summary <file> [symbol]\n"
         "  deps <file>\n"
         "                 emit module/import dependency JSON\n"
-        "  uvi <file> [out.uvi]\n"
-        "                 emit machine-readable .uvi interface JSON\n"
+        "  anhi <file> [out.anhi]\n"
+        "                 emit machine-readable .anhi interface JSON\n"
         "  anh <file> [out.anh] | anh <file> -o <out.anh>\n"
         "                 emit canonical S-expression .anh module interface\n"
         "  anh --check <interface.anh> <file>\n"
@@ -360,18 +360,18 @@ static int parse_file(const char *path, bool check_semantics) {
 }
 
 static int ffi_check_files(const char *abi_path, const char *binding_path,
-                           const char *core_path, const char *uvd_path,
+                           const char *core_path, const char *anldep_path,
                            bool execute) {
   anl_buf abi_source;
   anl_buf binding_source;
   anl_buf core_source;
   anl_buf lowered;
-  anl_buf uvd_source;
+  anl_buf anldep_source;
   anl_buf_init(&lowered);
   anl_buf_init(&abi_source);
   anl_buf_init(&binding_source);
   anl_buf_init(&core_source);
-  anl_buf_init(&uvd_source);
+  anl_buf_init(&anldep_source);
 
   anl_status status = read_file(abi_path, &abi_source);
   if (status == ANL_OK) {
@@ -380,15 +380,15 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK) {
     status = read_file(core_path, &core_source);
   }
-  if (status == ANL_OK && uvd_path != NULL) {
-    status = read_file(uvd_path, &uvd_source);
+  if (status == ANL_OK && anldep_path != NULL) {
+    status = read_file(anldep_path, &anldep_source);
   }
   if (status != ANL_OK) {
     fprintf(stderr, "anlangc: cannot read input: %s\n", anl_status_name(status));
     anl_buf_free(&abi_source);
     anl_buf_free(&binding_source);
     anl_buf_free(&core_source);
-    anl_buf_free(&uvd_source);
+    anl_buf_free(&anldep_source);
     return 1;
   }
 
@@ -398,8 +398,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
       binding_source.data != NULL ? (const char *)binding_source.data : "";
   const char *core_text =
       core_source.data != NULL ? (const char *)core_source.data : "";
-  const char *uvd_text =
-      uvd_source.data != NULL ? (const char *)uvd_source.data : "";
+  const char *anldep_text =
+      anldep_source.data != NULL ? (const char *)anldep_source.data : "";
 
   anl_arena arena;
   anl_arena_init(&arena, 0);
@@ -415,8 +415,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK) {
     status = anl_ffi_env_create(&arena, target, &env, &diagnostics);
   }
-  if (status == ANL_OK && uvd_path != NULL) {
-    status = anl_uvd_apply(&arena, env, uvd_text, uvd_source.len, &diagnostics);
+  if (status == ANL_OK && anldep_path != NULL) {
+    status = anl_anldep_apply(&arena, env, anldep_text, anldep_source.len, &diagnostics);
   }
   if (status == ANL_OK) {
     status = anl_ffi_binding_parse(&arena, env, binding_text,
@@ -481,13 +481,13 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
     } else {
       bool b = false;
       int64_t sv = 0;
-      uint64_t uv = 0;
+      uint64_t u64v = 0;
       if (anl_eval_value_as_bool(value, &b)) {
         puts(b ? "true" : "false");
       } else if (anl_eval_value_as_i64(value, &sv)) {
         printf("%lld\n", (long long)sv);
-      } else if (anl_eval_value_as_u64(value, &uv)) {
-        printf("%llu\n", (unsigned long long)uv);
+      } else if (anl_eval_value_as_u64(value, &u64v)) {
+        printf("%llu\n", (unsigned long long)u64v);
       } else {
         puts("<value>");
       }
@@ -507,7 +507,7 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   anl_buf_free(&binding_source);
   anl_buf_free(&core_source);
   anl_buf_free(&lowered);
-  anl_buf_free(&uvd_source);
+  anl_buf_free(&anldep_source);
   return exit_code;
 }
 
@@ -1234,7 +1234,7 @@ static int summary_file(const char *path, const char *filter) {
   return rc;
 }
 
-static int uvi_file(const char *path, const char *out_path) {
+static int anhi_file(const char *path, const char *out_path) {
   anl_arena arena; anl_arena_init(&arena, 0);
   anl_diag_list diags; anl_diag_list_init(&diags);
   anl_buf raw, lowered;
@@ -1253,11 +1253,11 @@ static int uvi_file(const char *path, const char *out_path) {
     status = anl_core_summary_json(&arena, &module, NULL, &summary, &diags);
   int rc = 0;
   if (status != ANL_OK) {
-    report_diags(stderr, diag_text, diag_len, &diags, "uvi failed", status);
+    report_diags(stderr, diag_text, diag_len, &diags, "anhi failed", status);
     rc = 1;
   } else {
     anl_buf out; anl_buf_init(&out);
-    const char *prefix = "{\"uvi\":1,\"schema\":\"anlang.interface/1\",";
+    const char *prefix = "{\"anhi\":1,\"schema\":\"anlang.interface/1\",";
     anl_buf_append(&out, prefix, strlen(prefix));
     size_t start = 1, end = summary.len;
     while (end > start && (summary.data[end - 1u] == '\n' || summary.data[end - 1u] == '\r' || summary.data[end - 1u] == ' ')) end--;
@@ -2398,13 +2398,13 @@ static int run_file(const char *path, const char *entry,
   } else {
     bool b = false;
     int64_t sv = 0;
-    uint64_t uv = 0;
+    uint64_t u64v = 0;
     if (anl_eval_value_as_bool(value, &b)) {
       puts(b ? "true" : "false");
     } else if (anl_eval_value_as_i64(value, &sv)) {
       printf("%lld\n", (long long)sv);
-    } else if (anl_eval_value_as_u64(value, &uv)) {
-      printf("%llu\n", (unsigned long long)uv);
+    } else if (anl_eval_value_as_u64(value, &u64v)) {
+      printf("%llu\n", (unsigned long long)u64v);
     } else {
       puts("<value>");
     }
@@ -2560,11 +2560,11 @@ int main(int argc, char **argv) {
   if (argc == 3 && strcmp(argv[1], "deps") == 0) {
     return deps_file(argv[2]);
   }
-  if ((argc == 3 || argc == 4) && strcmp(argv[1], "uvi") == 0) {
-    return uvi_file(argv[2], argc == 4 ? argv[3] : NULL);
+  if ((argc == 3 || argc == 4) && strcmp(argv[1], "anhi") == 0) {
+    return anhi_file(argv[2], argc == 4 ? argv[3] : NULL);
   }
-  if (argc == 5 && strcmp(argv[1], "uvi") == 0 && strcmp(argv[3], "-o") == 0) {
-    return uvi_file(argv[2], argv[4]);
+  if (argc == 5 && strcmp(argv[1], "anhi") == 0 && strcmp(argv[3], "-o") == 0) {
+    return anhi_file(argv[2], argv[4]);
   }
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[2], "--check") == 0) {
     return anh_check_file(argv[3], argv[4]);

@@ -164,7 +164,7 @@ def expected_for(cases):
     return ("\n".join(out) + "\n").encode()
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvsetops-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlsetops-"))
 env = dict(os.environ)
 libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                             "/usr/lib/x86_64-linux-gnu/libasan.so.6"]

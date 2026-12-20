@@ -3,7 +3,7 @@ import subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvmath-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmath-"))
 src = tmp / "math.anl"
 src.write_text(f'''(anl 1 (module mathtest)
   (import "{ROOT}/lib/std/math.anl" (only sin_f64 cos_f64 tan_f64 exp_f64 log_f64 log10_f64 atan2_f64 pow_f64f abs_f64))

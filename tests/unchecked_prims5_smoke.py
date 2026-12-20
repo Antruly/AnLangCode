@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-TMP = Path(tempfile.mkdtemp(prefix="uvuncheckedprims5-"))
+TMP = Path(tempfile.mkdtemp(prefix="anluncheckedprims5-"))
 U32_MAX = (1 << 32) - 1
 U64_MAX = (1 << 64) - 1
 

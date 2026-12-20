@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvfor-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlfor-"))
 src = tmp / "for.anl"
 src.write_text(f'''(anl 1 (module fortest)
   (import "{ROOT}/lib/std/io.anl" (only println_u64 println_u32))

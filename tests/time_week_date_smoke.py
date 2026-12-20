@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvtimeweekdate-"))
+tmp = Path(tempfile.mkdtemp(prefix="anltimeweekdate-"))
 MAX_SECONDS = 253402300799
 EPOCH = date(1970, 1, 1)
 MAX_DATE = date(9999, 12, 31)

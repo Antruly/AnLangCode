@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvio-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlio-"))
 path = tmp / "io.txt"
 src = tmp / "io.anl"
 src.write_text(f'''(anl 1 (module iotest)

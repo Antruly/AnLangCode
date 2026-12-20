@@ -12,7 +12,7 @@
 - **直接调用**：`(call F args...)`，调用目标是当前模块或导入后可见的函数名。
 - **函数值**：本设计新增的语言值，类型写作 `(fn (params T...) (ret T) (effects E...))`，只能由 `(fnref NAME)` 产生。
 - **间接调用**：`(call.fn FVAL args...)`，通过函数值调用目标函数。
-- **C 函数指针**：`.uvb` 绑定中的 `(fnptr ...)` 以及 Core 中的 `(extern_fn r sig)`，与语言函数值严格分离。
+- **C 函数指针**：`.anlbind` 绑定中的 `(fnptr ...)` 以及 Core 中的 `(extern_fn r sig)`，与语言函数值严格分离。
 
 ## 1. 范围
 
@@ -68,7 +68,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 | 名称 | 所属格式 | 形态 | 来源 | 调用方式 | 安全边界 |
 |---|---|---|---|---|---|
 | 语言函数值类型 | `.anl` / Core（本设计新增） | `(fn (params T...) (ret T) (effects E...))` | `(fnref NAME)` | `(call.fn ...)` / `(call.indirect ...)`，不需要 `unsafe` | 安全，纯语言值 |
-| C 绑定函数指针类型 | `.uvb` 绑定 | `(fnptr (params ...) (ret ...))` | 绑定声明，不是 Core 值类型 | 由 FFI 调用边界使用 | 不安全调用边界 |
+| C 绑定函数指针类型 | `.anlbind` 绑定 | `(fnptr (params ...) (ret ...))` | 绑定声明，不是 Core 值类型 | 由 FFI 调用边界使用 | 不安全调用边界 |
 | 已加载的外部函数指针 | Core IR | `(extern_fn r sig)` | `lib.symbol`（绑定到库区域 `r`），不是 `fnref` | `(call.fnptr ...)`，必须在不安全上下文 | 不安全，绑定库区域生命周期 |
 
 三者之间**没有隐式转换，也没有显式转换指令**。Core 文本中的函数值类型一律写 `(fn ...)`；`(extern_fn ...)` 保持不变，不能当作 `(fn ...)` 使用，`(fnref NAME)` 也不能指向 extern 绑定或 `lib.symbol` 的结果。

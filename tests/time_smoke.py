@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvtime-"))
+tmp = Path(tempfile.mkdtemp(prefix="anltime-"))
 src = tmp / "time.anl"
 src.write_text(f'''(anl 1 (module timetest)
   (import "{ROOT}/lib/std/time.anl" (only unix_seconds monotonic_ns monotonic_ms sleep_ms iso8601_utc iso8601_utc_or utc_year utc_month utc_day utc_hour utc_minute utc_second utc_weekday utc_day_of_year))

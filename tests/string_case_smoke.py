@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvstrcase-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlstrcase-"))
 src = tmp / "stringcase.anl"
 
 

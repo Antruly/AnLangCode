@@ -34,7 +34,7 @@ LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
            src/util/buf.c src/diag/diag.c \
            src/text/sexpr.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
-           src/ffi/ffi.c src/ffi/uvd.c \
+           src/ffi/ffi.c src/ffi/anldep.c \
            src/eval/eval.c src/backend/llvm.c
 APP_SRC := src/main.c
 TEST_SRC := tests/runner.c
@@ -220,8 +220,8 @@ consistency-test: all
 sync-test:
 	python3 scripts/check_sync.py
 
-uvi-test: all
-	python3 tests/uvi_smoke.py
+anhi-test: all
+	python3 tests/anhi_smoke.py
 
 anh-test: all
 	python3 tests/anh_smoke.py

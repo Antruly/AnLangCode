@@ -59,7 +59,7 @@ named-type
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
 - 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。
-- 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.uvb` 绑定使用）；目标 `T` 限于标量（不含 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
+- 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.anlbind` 绑定使用）；目标 `T` 限于标量（不含 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
 - 外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
 
@@ -260,7 +260,7 @@ place := $NAME
 - `unsafe` 可以包住无结果指令：`(unsafe (call.extern example.audio get_level %0 %1))`；也可以包在有结果的右侧：`(let %2 (unsafe (call.extern ...)))`。
 - 不安全函数 `(safety unsafe)` 内可以省略 `unsafe` 包装；安全函数必须显式包装每个不安全调用或原始操作。
 - 原始指针指令（第 4.12 节）与其位置规则同样受不安全上下文约束：安全函数中必须写成 `(let %N (unsafe (ptr.load ...)))` 或 `(unsafe (ptr.store ...))`；`(safety unsafe)` 函数内可省略包装且不允许嵌套 `unsafe`。不安全上下文、初始化和逃逸规则见 [VALIDATOR.md](VALIDATOR.md) 第 9 节，完整规范见 [RAW_MEMORY.md](RAW_MEMORY.md)。
-- 自定义外部符号的 `BINDING` 是 `.uvb` 绑定 ID，`F` 是绑定中的函数 ID；绑定的目标、ABI 和效果摘要由测试环境提供，并与当前目标核对。
+- 自定义外部符号的 `BINDING` 是 `.anlbind` 绑定 ID，`F` 是绑定中的函数 ID；绑定的目标、ABI 和效果摘要由测试环境提供，并与当前目标核对。
 - `call` 的调用目标、参数和区域实例化规则与 [Core IR](CORE_IR.md) 一致；结果类型为 `unit` 时不能用 `let`。
 
 ### 4.8 资源名和操作数约定

@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvcont-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlcont-"))
 src = tmp / "containers.anl"
 src.write_text(f'''(anl 1 (module containerstest)
   (import "{ROOT}/lib/std/deque.anl"

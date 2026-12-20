@@ -103,15 +103,15 @@ def main():
     clang = find_tool("clang")
     clangxx = shutil.which("clang++")
     rustc = shutil.which("rustc")
-    tmp = Path(tempfile.mkdtemp(prefix="uvbench-"))
+    tmp = Path(tempfile.mkdtemp(prefix="anlbench-"))
     results = {}
     bins = {}
 
-    def compile_uv():
+    def compile_anl():
         dt1, o1, e1, r1 = run([str(ANLANG), "emit-llvm", str(BENCH / "all.anl"), str(tmp / "all.ll")])
         if r1 != 0:
             return dt1, o1, e1, r1
-        dt2, o2, e2, r2 = run([clang, "-O2", str(tmp / "all.ll"), "-o", str(tmp / "all_uv")])
+        dt2, o2, e2, r2 = run([clang, "-O2", str(tmp / "all.ll"), "-o", str(tmp / "all_anl")])
         return dt1 + dt2, o1 + o2, e1 + e2, r2
 
     def compile_c():
@@ -163,7 +163,7 @@ def main():
         return run([gxx, "-O2", str(BENCH / "all.cpp"), "-o", str(tmp / "all_gxx")])
 
     cases = [
-        ("anlang/clang", compile_uv, lambda: run([str(tmp / "all_uv")])),
+        ("anlang/clang", compile_anl, lambda: run([str(tmp / "all_anl")])),
         ("c/clang", compile_c, lambda: run([str(tmp / "all_c")])),
         ("c/gcc", compile_gcc, lambda: run([str(tmp / "all_gcc")])),
         ("cpp/clang++", compile_cpp, lambda: run([str(tmp / "all_cpp")])),
@@ -182,7 +182,7 @@ def main():
         "csharp/mono": BENCH / "all.cs", "java/javac": BENCH / "All.java",
     }
     case_cmds = {
-        "anlang/clang": lambda: [str(tmp / "all_uv")],
+        "anlang/clang": lambda: [str(tmp / "all_anl")],
         "c/clang": lambda: [str(tmp / "all_c")],
         "c/gcc": lambda: [str(tmp / "all_gcc")],
         "cpp/clang++": lambda: [str(tmp / "all_cpp")],
@@ -199,7 +199,7 @@ def main():
         if name == "java/javac":
             return sum(p.stat().st_size for p in tmp.glob("All*.class"))
         artifacts = {
-            "anlang/clang": tmp / "all_uv", "c/clang": tmp / "all_c",
+            "anlang/clang": tmp / "all_anl", "c/clang": tmp / "all_c",
             "c/gcc": tmp / "all_gcc", "cpp/clang++": tmp / "all_cpp",
             "cpp/g++": tmp / "all_gxx", "rust/rustc": tmp / "all_rs",
             "go/go": tmp / "all_go", "csharp/mono": tmp / "all_cs.exe",
@@ -207,10 +207,10 @@ def main():
         p = artifacts.get(name)
         return p.stat().st_size if p and p.exists() else 0
     # Build startup-only binaries once for process startup overhead measurement.
-    def build_startup_uv():
+    def build_startup_anl():
         d1, o1, e1, r1 = run([str(ANLANG), "emit-llvm", str(BENCH / "startup.anl"), str(tmp / "startup.ll")])
         if r1 != 0: return d1, o1, e1, r1
-        d2, o2, e2, r2 = run([clang, "-O2", str(tmp / "startup.ll"), "-o", str(tmp / "startup_uv")])
+        d2, o2, e2, r2 = run([clang, "-O2", str(tmp / "startup.ll"), "-o", str(tmp / "startup_anl")])
         return d1 + d2, o1 + o2, e1 + e2, r2
     def build_startup_cc(cmd, out):
         return run(cmd([clang if not cmd.__name__.startswith("g") else gcc, "-O2",
@@ -232,7 +232,7 @@ def main():
     # build startup programs
     if True:
         run_cmd([str(ANLANG), "emit-llvm", str(BENCH / "startup.anl"), str(tmp / "startup.ll")])
-        run_cmd([clang, "-O2", str(tmp / "startup.ll"), "-o", str(tmp / "startup_uv")])
+        run_cmd([clang, "-O2", str(tmp / "startup.ll"), "-o", str(tmp / "startup_anl")])
         run_cmd([clang, "-O2", str(BENCH / "startup.c"), "-o", str(tmp / "startup_c")])
         if gcc: run_cmd([gcc, "-O2", str(BENCH / "startup.c"), "-o", str(tmp / "startup_gcc")])
         if clangxx: run_cmd([clangxx, "-O2", str(BENCH / "startup.cpp"), "-o", str(tmp / "startup_cpp")])
@@ -242,7 +242,7 @@ def main():
         if mcs and mono: run_cmd([mcs, "-optimize+", "-out:" + str(tmp / "startup_cs.exe"), str(BENCH / "startup.cs")])
         if javac: run_cmd([javac, "-d", str(tmp), str(BENCH / "Startup.java")])
     startup_cmds = {
-        "anlang/clang": [str(tmp / "startup_uv")],
+        "anlang/clang": [str(tmp / "startup_anl")],
         "c/clang": [str(tmp / "startup_c")],
         "c/gcc": [str(tmp / "startup_gcc")],
         "cpp/clang++": [str(tmp / "startup_cpp")],

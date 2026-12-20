@@ -6,14 +6,14 @@
 
 相关文档：[String 与运行时内存策略](MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[一等函数值设计](FUNCTION_VALUES.md)
 
-当前 `.anl` 只能借用区域内的局部、切片和固定数组，不能取任意地址，也没有原始指针的读写、偏移、整数互转和空指针表示。系统调用封装（`mmap`、`io_uring`、`stat` 缓冲区、`fcntl`/`ioctl` 结构体）目前只能写成编译器内建原语，例如 `anlang/lib/std/os.anl` 依赖 `(os.epoll_* ...)`、`(os.eventfd_* ...)`、`(os.fd_* ...)` 等内建指令，而不是普通 `.anl` 代码加 FFI。与此同时，`.uvb` 已经能描述 `T *`、`const T *` 和 `repr(C)` 布局，但语言侧没有任何方式接收、保存、传递或解引用这些 C 指针。
+当前 `.anl` 只能借用区域内的局部、切片和固定数组，不能取任意地址，也没有原始指针的读写、偏移、整数互转和空指针表示。系统调用封装（`mmap`、`io_uring`、`stat` 缓冲区、`fcntl`/`ioctl` 结构体）目前只能写成编译器内建原语，例如 `anlang/lib/std/os.anl` 依赖 `(os.epoll_* ...)`、`(os.eventfd_* ...)`、`(os.fd_* ...)` 等内建指令，而不是普通 `.anl` 代码加 FFI。与此同时，`.anlbind` 已经能描述 `T *`、`const T *` 和 `repr(C)` 布局，但语言侧没有任何方式接收、保存、传递或解引用这些 C 指针。
 
-本文冻结 v1 的原始指针与原始内存表面，使系统调用封装和安全包装函数可以用普通 AnLang 源语言配合 `.uvb` 绑定写成。文中标记为**本设计新增**的语法、类型位置、Core 指令和检查规则均尚未实现；所有错误码复用 `include/anlangc/diag.h` 中已有的枚举，本设计不新增错误码。
+本文冻结 v1 的原始指针与原始内存表面，使系统调用封装和安全包装函数可以用普通 AnLang 源语言配合 `.anlbind` 绑定写成。文中标记为**本设计新增**的语法、类型位置、Core 指令和检查规则均尚未实现；所有错误码复用 `include/anlangc/diag.h` 中已有的枚举，本设计不新增错误码。
 
 本文使用以下术语：
 
 - **原始指针**：本设计新增的语言值，源语言写作 `(rawptr T)`（只读目标）或 `(rawptr-mut T)`（可写目标），Core 中沿用已有的 `(ptr T)` / `(ptr-mut T)`。它是可空的 Copy 值，不拥有目标。
-- **C 绑定指针**：`.uvb` 绑定中的 `(ptr T)`（C `T *`）和 `(ptr-const T)`（C `const T *`），保持现有绑定语法不变。
+- **C 绑定指针**：`.anlbind` 绑定中的 `(ptr T)`（C `T *`）和 `(ptr-const T)`（C `const T *`），保持现有绑定语法不变。
 - **原始操作**：地址取得、原始读写、指针偏移、指针与 `u64` 互转、空值与比较等构造或消费原始指针的源语言形式，全部要求不安全上下文。
 - **含指针聚合**：至少一个字段（递归）是原始指针或含指针聚合的 `(repr c)` 结构体。
 - **布局内建**：`(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 三个编译期常量表达式。
@@ -23,9 +23,9 @@ v1 目标是把“通过 FFI 操作的裸内存”变成语言的一等、显式
 
 1. 能在不安全上下文中取得局部、参数和布局内聚合字段的地址，并按类型的对齐要求读写。
 2. 能做按字节的指针偏移、指针与 `u64` 的互转、空指针构造与判空/相等比较。
-3. 能把 `.uvb` 中的 C 指针类型和 `repr(C)`/packed 结构体布局映射到 AnLang 类型，并在 FFI 参数/返回值位置传递原始指针。
+3. 能把 `.anlbind` 中的 C 指针类型和 `repr(C)`/packed 结构体布局映射到 AnLang 类型，并在 FFI 参数/返回值位置传递原始指针。
 4. 能用安全包装函数把原始指针限制在模块内部：对外只暴露安全类型，在入口处校验空值、长度、对齐、范围和所有权，再调用 `call.extern`/`call.fnptr`。
-5. 让后续标准库可以把额外系统调用封装（而不是现有 `os.*` 内建）写成 `.uvb` 加安全包装，并让用户代码可以定义自己的 `repr(C)` 结构体和 packed 结构体。
+5. 让后续标准库可以把额外系统调用封装（而不是现有 `os.*` 内建）写成 `.anlbind` 加安全包装，并让用户代码可以定义自己的 `repr(C)` 结构体和 packed 结构体。
 
 v1 **不支持**以下内容：
 
@@ -42,7 +42,7 @@ v1 **不支持**以下内容：
 |---|---|---|---|
 | `.anl` 源语言（本设计新增） | `(rawptr T)` | `(rawptr-mut T)` | 用户可见的原始指针类型 |
 | Core 文本（沿用现有类型名） | `(ptr T)` | `(ptr-mut T)` | 与 `CORE_TEXT.md` 的 `(ptr TYPE)` / `(ptr-mut TYPE)` 一致 |
-| `.uvb` 绑定（沿用现有语法） | `(ptr-const T)` 对应 C `const T *` | `(ptr T)` 对应 C `T *` | 绑定语法不变 |
+| `.anlbind` 绑定（沿用现有语法） | `(ptr-const T)` 对应 C `const T *` | `(ptr T)` 对应 C `T *` | 绑定语法不变 |
 | C ABI 进入 Core 的映射（本设计明确） | `(ptr-const T)` → `(ptr T)` / `(rawptr T)` | `(ptr T)` → `(ptr-mut T)` / `(rawptr-mut T)` | 只读/可写方向与 C 的 `const` 意图一致 |
 
 三种写法语义统一：
@@ -50,7 +50,7 @@ v1 **不支持**以下内容：
 - `(rawptr T)` / `(ptr T)` 只能经 `ptr.load` 读取，不能 `ptr.store`；`(rawptr-mut T)` / `(ptr-mut T)` 既可读也可写。
 - `(rawptr-mut T)` 可以在需要 `(rawptr T)` 的位置**单向弱化**（赋值、初始化、调用实参、`make` 字段初始化、FFI 实参等）；反向不允许。类型相等（函数签名、结构体字段声明等）仍按严格结构比较，不把弱化当作相等。
 - 不支持隐式或显式的“指针目标类型重解释”：不能把 `(rawptr u8)` 直接当 `(rawptr u32)` 使用。需要目标类型变换时，只能显式经 `(ptr.to_u64 P)` 加 `(ptr.from_u64 T N)`，或通过重新取得地址。
-- `(ptr-const T)` 只出现在 `.uvb` 绑定文本中，不进入 `.anl` 和 Core；Core 规范打印只输出 `(ptr T)` / `(ptr-mut T)`。
+- `(ptr-const T)` 只出现在 `.anlbind` 绑定文本中，不进入 `.anl` 和 Core；Core 规范打印只输出 `(ptr T)` / `(ptr-mut T)`。
 
 ### 2.2 值的属性
 | 属性 | v1 规定 |
@@ -75,7 +75,7 @@ v1 **不支持**以下内容：
 | `(repr c)` 结构体字段 | 允许 | 递归结构体和 C 结构体字段需要原始指针 |
 | 普通 AnLang 结构体字段、枚举载荷、`(result T)`、`(shared T)`、引用/切片元素 | **拒绝**（`E_TYPE_INVALID`） | 避免原始指针潜伏在安全聚合类型中 |
 | 固定数组元素 `(array (rawptr T) N)` | 仅作为 `(repr c)` 字段或不安全上下文中的局部值允许 | 数组复制按指针值复制 |
-| `.uvb` 绑定、`call.extern`/`call.fnptr` 实参与返回值 | 允许 | 必须在不安全上下文中调用 |
+| `.anlbind` 绑定、`call.extern`/`call.fnptr` 实参与返回值 | 允许 | 必须在不安全上下文中调用 |
 | `(export c)` 函数签名 | 仅 `(safety unsafe)` 导出函数允许 | 安全导出的 C 入口不直接暴露原始指针 |
 | `own` 载荷 | 允许包裹含指针聚合（作为不透明拥有句柄） | 安全代码不得读取其中原始指针字段；`shared` 仍拒绝 |
 
@@ -97,7 +97,7 @@ v1 **不支持**以下内容：
 - `.anl` 函数签名在 `(effects ...)` 之后、可选 `(export c)` 之前新增可选 `(safety unsafe)` 标记，与 Core 已有的 `(safety unsafe)` 对齐；省略等价于安全函数。
 - 安全函数中，每个原始操作和每个含指针聚合操作都必须写在 `(unsafe EXPR)` 包装内（沿用现有单个表达式/语句的写法）；`(safety unsafe)` 函数内可以省略包装。
 - 调用 `(safety unsafe)` 的 AnLang 函数、调用 `call.extern`/`call.fnptr`/`lib.*`/`export.fnptr` 仍必须处于不安全上下文。
-- 原始操作本身不引入效果位：`addr`、`ptr.load`、`ptr.store`、`ptr.offset`、`ptr.to_u64`、`ptr.from_u64`、`ptr.null`、比较都是纯操作，不分配内存。分配相关效果只来自被调用的函数或 FFI：调用声明 `alloc` 的绑定（如 `malloc`/`mmap` 的 `.uvb` 声明）必须由调用者声明 `alloc`；`(own.new ...)`/`(shared.new ...)` 仍带 `alloc`；不安全上下文不豁免效果检查。
+- 原始操作本身不引入效果位：`addr`、`ptr.load`、`ptr.store`、`ptr.offset`、`ptr.to_u64`、`ptr.from_u64`、`ptr.null`、比较都是纯操作，不分配内存。分配相关效果只来自被调用的函数或 FFI：调用声明 `alloc` 的绑定（如 `malloc`/`mmap` 的 `.anlbind` 声明）必须由调用者声明 `alloc`；`(own.new ...)`/`(shared.new ...)` 仍带 `alloc`；不安全上下文不豁免效果检查。
 - 布局内建 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 是安全、无效果的编译期常量表达式，不需要 `unsafe`。
 
 ### 3.2 操作形式
@@ -186,7 +186,7 @@ v1 **不支持**以下内容：
 ### 5.1 检查器与验证器规则
 前端 `src/text/frontend.c` 与 `src/validate/check.c` 负责解析和类型检查，`src/validate/validate.c` 负责不安全上下文、初始化和逃逸规则；`.anlir` 直接输入也必须经过同样的 Core 检查。
 
-- **类型解析**：解析 `(rawptr T)` / `(rawptr-mut T)` 并在前端打印/降级时映射为 Core `(ptr T)` / `(ptr-mut T)`；`T` 不得为 `unit`、函数值、控制/所有权类型、字符串、向量或普通未标注布局结构体（`E_TYPE_INVALID`）。Core 文本继续接受 `(ptr T)` / `(ptr-mut T)`，拒绝 `(ptr-const T)`（仅 `.uvb` 可用）。
+- **类型解析**：解析 `(rawptr T)` / `(rawptr-mut T)` 并在前端打印/降级时映射为 Core `(ptr T)` / `(ptr-mut T)`；`T` 不得为 `unit`、函数值、控制/所有权类型、字符串、向量或普通未标注布局结构体（`E_TYPE_INVALID`）。Core 文本继续接受 `(ptr T)` / `(ptr-mut T)`，拒绝 `(ptr-const T)`（仅 `.anlbind` 可用）。
 - **不安全上下文**：每个原始操作和含指针聚合的读写/构造/字段读取都必须位于 `(unsafe ...)` 内，或所在函数声明 `(safety unsafe)`；否则报 `E_UNSAFE_CONTEXT`。`call.extern`/`call.fnptr` 等 FFI 入口沿用现有 `E_EXTERN_UNSAFE`/`E_UNSAFE_CONTEXT` 规则。
 - **类型匹配**：`ptr.load` 的 `P` 必须是原始指针且目标 `T` 在允许白名单内，结果类型为 `T`；`ptr.store` 的 `P` 必须是 `(rawptr-mut T)`，`V` 必须匹配 `T`，把只读 `(rawptr T)` 传给 store 报 `E_TYPE_MISMATCH`；`ptr.offset` 偏移量必须是 `i64`；`ptr.to_u64` 只接受原始指针；`ptr.from_u64` 的整数必须是 `u64`；`ptr.is_null`/`eq`/`ne` 的操作数必须是兼容的原始指针。错误报 `E_TYPE_MISMATCH`。
 - **单向弱化**：在赋值/初始化、实参、`make` 字段初始化、FFI 参数位置，允许 `(rawptr-mut T)` 匹配期望 `(rawptr T)`；反向、目标类型不同（即使大小相同）均报 `E_TYPE_MISMATCH`。
@@ -195,7 +195,7 @@ v1 **不支持**以下内容：
 - **位置与初始化**：`ptr.addr`/`addr` 的 `PLACE` 必须是可寻址位置（`$name` 及字段/固定数组下标投影）；对临时值、常量、函数值、非位置表达式取地址报 `E_PLACE_INVALID`；对未初始化位置取地址或读写已移动/部分移动位置报 `E_INIT_READ`/`E_PARTIAL_MOVE`；`ptr.addr` 的基位置不能是 `(deref ...)`（v1 只支持局部/参数/字段/固定数组下标）。
 - **逃逸检查**：检查器为 `addr` 结果记录帧来源标记；帧来源指针出现在 `return` 值中报 `E_REGION_ESCAPE`；通过 `set`/`store` 写入静态聚合或逃逸分配的路径保守拒绝（`E_REGION_ESCAPE`）；传给 FFI 调用视为调用期借用，不报错但记录到审计不安全清单。
 - **效果**：不改变现有 V11/V12 效果检查；`call.extern` 声明效果超出调用者报 `E_EFFECT_MISMATCH`，绑定本身的效果与声明不一致按现有 `E_FFI_EFFECT` 处理。
-- **FFI ABI**：原始指针作为实参/返回值与 `.uvb` 指针类型匹配；原始指针到 `(ptr T)`/`(ptr-const T)` 的映射遵循第 2.1 节，只读到可写的实参报 `E_TYPE_MISMATCH`；`repr(C)` 结构体与 `.uvb` 结构体按布局兼容性校验，不一致报 `E_FFI_ABI`。
+- **FFI ABI**：原始指针作为实参/返回值与 `.anlbind` 指针类型匹配；原始指针到 `(ptr T)`/`(ptr-const T)` 的映射遵循第 2.1 节，只读到可写的实参报 `E_TYPE_MISMATCH`；`repr(C)` 结构体与 `.anlbind` 结构体按布局兼容性校验，不一致报 `E_FFI_ABI`。
 - **所有权与 Copy**：原始指针是 Copy，不产生 `drop` 义务；显式 `drop` 报 `E_LINEAR_DROP`；`copy` 一个原始指针不消费来源位置；指针临时值可不消费。
 
 ### 5.2 错误码表
@@ -211,8 +211,8 @@ v1 **不支持**以下内容：
 | 帧来源原始指针作为返回值逃逸，或写入静态/更长生存储 | `E_REGION_ESCAPE` | 逃逸检查 |
 | 对原始指针显式 `drop` | `E_LINEAR_DROP` | 所有权验证（不可释放值） |
 | 调用带 `alloc` 的 FFI 绑定而调用者未声明 `alloc`；其他效果不足 | `E_EFFECT_MISMATCH` | 效果检查 V11/V12 |
-| `.uvb` 绑定效果与调用契约不一致；绑定类型不是可表示 C 指针 | `E_FFI_EFFECT` / `E_FFI_ABI` | FFI 检查 |
-| `repr(C)` 结构体与 `.uvb` 结构体布局不匹配；`sizeof`/`alignof`/`offsetof` 使用未知布局类型；`offsetof` 字段不存在或结构体未声明 `repr(C)` | `E_FFI_ABI` / `E_TYPE_INVALID` | 布局/FFI 检查 |
+| `.anlbind` 绑定效果与调用契约不一致；绑定类型不是可表示 C 指针 | `E_FFI_EFFECT` / `E_FFI_ABI` | FFI 检查 |
+| `repr(C)` 结构体与 `.anlbind` 结构体布局不匹配；`sizeof`/`alignof`/`offsetof` 使用未知布局类型；`offsetof` 字段不存在或结构体未声明 `repr(C)` | `E_FFI_ABI` / `E_TYPE_INVALID` | 布局/FFI 检查 |
 | `offsetof`/`sizeof` 引用不存在的类型或字段名 | `E_UNKNOWN_NAME` | 名字解析 |
 | Core 中原始指针指令未在 unsafe 上下文；`ptr.from_u64` 出现在安全函数且不在 unsafe 中 | `E_UNSAFE_CONTEXT` | 验证器 |
 | Core `(ptr-const T)` 出现在 Core 文本或非法 `ptr.*` 形式/结果形状错误 | `E_TYPE_INVALID` | Core 文本解析与检查 |
@@ -379,7 +379,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 - `bool` 在原始内存中占 1 字节且只允许 0/1：`ptr.store` 发射 `zext i1 to i8`；`ptr.load` 发射 `load i8` 后规范化/检查，不直接发射 `load i1` 以免产生 poison。整数和浮点按目标大小/对齐直接 load/store；指针类型按 `ptr` 宽度 load/store。
 - **poison 与 `freeze` 策略**：原始操作本身是 UB 边界，后端不得通过 `freeze` 把 null 解引用、越界、未对齐或释放后访问变成确定行为，不得为原始指针加 `nonnull`、`dereferenceable`、`align` 强于自然对齐、`noalias` 或 TBAA `!tbaa` 元数据。`freeze` 只允许用于与原始操作无关、且不会掩盖 UB 的普通 SSA 值合并；不得对 `ptr.load` 的结果或 `ptr.offset` 地址插入 `freeze` 来抑制 poison。测试正例不得依赖未初始化字节、填充字节或超出对象范围的 GEP。
 - `inttoptr`/`ptrtoint` 只出现在 `ptr.from_u64`/`ptr.to_u64` 的降级中；其他内部 helper（如 `bytes.*` 的句柄转换）保持现有实现不变，不借此暴露新的用户表面。空指针值使用 LLVM `null`，比较使用 `icmp eq/ne ptr`，不进行整型转换。
-- 调用约定：原始指针按 `ptr` 参数传递，与 `.uvb` C 指针 ABI 一致；`call.extern`/`call.fnptr` 的外部签名由绑定类型生成，不因为语言侧是 `(rawptr ...)` 而改变 ABI。
+- 调用约定：原始指针按 `ptr` 参数传递，与 `.anlbind` C 指针 ABI 一致；`call.extern`/`call.fnptr` 的外部签名由绑定类型生成，不因为语言侧是 `(rawptr ...)` 而改变 ABI。
 
 ### 7.3 双后端一致性策略
 - 正例（所有访问都合法且不依赖未初始化/填充字节）要求解释器 `anlangc run` 与原生 `anlangc native-run` 的 stdout 和返回码完全一致。
@@ -402,9 +402,9 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
   (field value u32))
 ```
 
-- 不带 `(repr ...)` 的结构体保持现有 AnLang 布局，不是布局已知类型：不能用于 `sizeof`/`alignof`/`offsetof`、原始指针目标或 `.uvb` 布局兼容校验。
+- 不带 `(repr ...)` 的结构体保持现有 AnLang 布局，不是布局已知类型：不能用于 `sizeof`/`alignof`/`offsetof`、原始指针目标或 `.anlbind` 布局兼容校验。
 - `(repr c)` 和 `(repr c packed)` 只允许用于结构体；不能写在枚举、别名或函数上。未知布局标记、重复标注报 `E_TYPE_INVALID`。
-- `.uvb` 绑定语法保持不变；`.uvb` 的结构体/联合体布局继续由 `TARGET_ABI.md` 计算，`layout-check` 校验字段偏移/大小/对齐。v1 的 `.uvb` 不新增 packed 字段；C 侧 packed 结构体在后续规范扩展前通过 C 中间层访问，或仅作为 AnLang 内部 `(repr c packed)` 类型使用。
+- `.anlbind` 绑定语法保持不变；`.anlbind` 的结构体/联合体布局继续由 `TARGET_ABI.md` 计算，`layout-check` 校验字段偏移/大小/对齐。v1 的 `.anlbind` 不新增 packed 字段；C 侧 packed 结构体在后续规范扩展前通过 C 中间层访问，或仅作为 AnLang 内部 `(repr c packed)` 类型使用。
 
 ### 8.2 布局算法
 - 普通 `(repr c)` 布局完全采用 [目标 ABI 描述格式](TARGET_ABI.md) 第 4 节的 `layout-version 1` 算法：标量大小/对齐取自当前目标 ABI 描述，指针大小/对齐取自 `pointer` 字段；字段按声明顺序放在不小于当前偏移且对齐到字段对齐的位置，结构体对齐为字段对齐最大值，最终大小向上取整到结构体对齐。字段不重排、不重排尾部，不使用位域/匿名成员/零大小成员。当前编译目标没有可用 ABI 描述时，使用该布局标注/内建报 `E_FFI_ABI`。
@@ -425,7 +425,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 按值传递限制：
 
 - 布局内建、`addr`、字段投影和含指针聚合的按值复制覆盖上述所有嵌套类型。
-- 跨 C ABI 按值传参/返回结构体仍遵循 [C 互操作与动态库](C_FFI.md) 的分阶段限制：当前仅对目标 ABI 后端已验证的标量、指针和普通单层 `repr(C)` 聚合开放；嵌套结构体按值分类、复杂聚合和联合体在 ABI 分类表完成前拒绝或要求通过指针传递（`E_FFI_ABI`/`E_UNSUPPORTED`）。把 AnLang `(repr c)` 结构体的指针传给 C 的 `(ptr struct_x)` 时，只要求 C 侧把它当指针使用；若按 `.uvb` 结构体布局校验（`layout-check` 或显式布局兼容检查），大小/对齐/字段偏移不一致报 `E_FFI_ABI`。现有 `ffi.make`/`ffi.get` 对嵌套聚合字段映射的限制按 `ANL_FORMAT.md` 第 7 节保持不变。
+- 跨 C ABI 按值传参/返回结构体仍遵循 [C 互操作与动态库](C_FFI.md) 的分阶段限制：当前仅对目标 ABI 后端已验证的标量、指针和普通单层 `repr(C)` 聚合开放；嵌套结构体按值分类、复杂聚合和联合体在 ABI 分类表完成前拒绝或要求通过指针传递（`E_FFI_ABI`/`E_UNSUPPORTED`）。把 AnLang `(repr c)` 结构体的指针传给 C 的 `(ptr struct_x)` 时，只要求 C 侧把它当指针使用；若按 `.anlbind` 结构体布局校验（`layout-check` 或显式布局兼容检查），大小/对齐/字段偏移不一致报 `E_FFI_ABI`。现有 `ffi.make`/`ffi.get` 对嵌套聚合字段映射的限制按 `ANL_FORMAT.md` 第 7 节保持不变。
 
 ### 8.4 大小、对齐与偏移内建
 - `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 在 `.anl` 中作为 `u64` 常量表达式使用，可在 `let`、算术表达式、`return` 和 `const u64` 上下文出现；前端按当前目标 ABI 计算并降级为 `(const u64 N)`。
@@ -437,7 +437,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 - 绑定参数类型 `(ptr-const T)` 在语言侧匹配 `(rawptr T)`，也接受 `(rawptr-mut T)` 的单向弱化；绑定参数 `(ptr T)` 在语言侧对应 `(rawptr-mut T)`，只读 `(rawptr T)` 实参报 `E_TYPE_MISMATCH`。绑定返回值 `(ptr T)`/`(ptr-const T)` 分别产生 `(rawptr-mut T)`/`(rawptr T)`，可包含 null。
 - `call.extern BINDING FN args...` 与 `call.fnptr PTR args...` 仍只能出现在不安全上下文；绑定声明的效果必须由调用者声明覆盖，带 `alloc` 的绑定（如分配函数）要求调用者声明 `alloc`，否则报 `E_EFFECT_MISMATCH`。绑定作者的效果断言沿用现有 `E_FFI_EFFECT`/审计规则。
 - 普通 AnLang 值不会自动转换为指针：`string` 不隐式转成 `(rawptr u8)` 或 C `char *`；需要把缓冲区传给 C 时，安全包装函数应使用 `repr(C)` 局部结构体/固定数组或带长度与地址获取操作的缓冲区 API；Core 提供 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 作为原始内存与拥有 `bytes` 缓冲之间的桥接原语（同样要求 `unsafe` 上下文和 `alloc` 效果，见 [C_FFI.md](C_FFI.md) 第 7 节与 [STDLIB.md](STDLIB.md)），并确保传给 C 的指针在调用期间地址稳定且不被移动。
-- `.uvb` 函数接收 `(ptr struct_x)` 时，语言侧只能传原始指针；如果该指针来自 AnLang `(repr c)` 结构体，不要求绑定声明同名结构体，若做布局兼容检查则比较大小、对齐和字段偏移。按值传结构体仍受第 8.3 节限制。
+- `.anlbind` 函数接收 `(ptr struct_x)` 时，语言侧只能传原始指针；如果该指针来自 AnLang `(repr c)` 结构体，不要求绑定声明同名结构体，若做布局兼容检查则比较大小、对齐和字段偏移。按值传结构体仍受第 8.3 节限制。
 - FFI 不会隐式接管或释放指针：调用只传递地址位；C 是否保存指针、是否释放内存由绑定契约和包装函数负责。
 
 ### 9.2 安全包装函数的写法
@@ -450,7 +450,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 3. 用 `(sizeof ...)`、`(offsetof ...)` 与目标 ABI 匹配的结构体布局构造 C 需要的参数；对需要写的结构体先初始化或由 C 完整写入，避免把未初始化字节当结果读取。
 4. 调用 `call.extern`/`call.fnptr`，把 C 错误码或线程局部错误状态转换为安全错误值；必要时清空旧错误状态。
 5. 返回前释放拥有的临时资源并确保 C 不保留指向栈上/临时缓冲区的指针；如果 C 保存了指针，必须把内存改为独立拥有分配并记录释放函数与关闭时机。
-6. 不把原始指针、含指针聚合或 `(ptr ...)` 类型的值放进安全函数的参数/返回类型；不把 `.uvb` 指针直接返回给安全调用者。
+6. 不把原始指针、含指针聚合或 `(ptr ...)` 类型的值放进安全函数的参数/返回类型；不把 `.anlbind` 指针直接返回给安全调用者。
 
 示例（示意，`example.libc` 绑定提供 `stat` 和 `free` 等符号）：
 
@@ -524,7 +524,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 | R22 | `offsetof` 用在未标注 `repr(C)` 的结构体或不存在字段；`sizeof` 用在不透明/未知类型 | `E_TYPE_INVALID` |
 | R23 | 从 unsafe 函数返回帧来源 `(addr x)` | `E_REGION_ESCAPE` |
 | R24 | 对原始指针变量显式 `(drop p)` | `E_LINEAR_DROP` |
-| R25 | 只读 `(rawptr u32)` 传给绑定 `(ptr u32)` 可写参数；`repr(C)` 与 `.uvb` 布局不匹配 | `E_TYPE_MISMATCH` / `E_FFI_ABI` |
+| R25 | 只读 `(rawptr u32)` 传给绑定 `(ptr u32)` 可写参数；`repr(C)` 与 `.anlbind` 布局不匹配 | `E_TYPE_MISMATCH` / `E_FFI_ABI` |
 | R26 | 调用带 `alloc` 的 FFI 绑定但调用者声明 `(effects io)` | `E_EFFECT_MISMATCH` |
 | R27 | Core 文本 `(ptr-const T)` 或非法 `ptr.*` 指令形状 | `E_TYPE_INVALID` |
 
@@ -555,7 +555,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 | `src/validate/validate.c` | 新增 `ptr.*` 指令的不安全上下文检查（`E_UNSAFE_CONTEXT`）、位置合法性、初始化/移动检查、帧来源逃逸检查（`E_REGION_ESCAPE`）、Copy/不 drop 规则和效果规则；确认含指针聚合不违反 `shared` 约束。 |
 | `src/eval/eval.c` | 实现第 7.1 节模拟平坦地址空间、分配表（base/size/align/generation/state/初始化位）、原始指令求值、运行时陷阱诊断、外部分配策略；确保 `addr` 与普通局部/聚合/own/区域/静态分配登记一致。 |
 | `src/backend/llvm.c` | `lltype` 映射原始指针为 `ptr`；布局标注生成普通或 packed LLVM 结构体；实现 `ptr.addr`/`load`/`store`/`offset`/`to_u64`/`from_u64`/`null`/`is_null`/`eq`；被取地址局部保留 `alloca`；显式 `align`、无 `inbounds` 的 `ptr.offset`、无 `noalias`/`nonnull`/`freeze` 掩盖 UB 策略；校验目标数据布局与 ABI。 |
-| `src/ffi/ffi.c`、`include/anlangc/ffi.h` | 保持 `.uvb` `(ptr T)`/`(ptr-const T)` 解析；把绑定指针类型映射到 Core `(ptr-mut T)`/`(ptr T)`；提供 repr(C) 布局兼容校验辅助；不改变现有 C-1 ABI 限制。 |
+| `src/ffi/ffi.c`、`include/anlangc/ffi.h` | 保持 `.anlbind` `(ptr T)`/`(ptr-const T)` 解析；把绑定指针类型映射到 Core `(ptr-mut T)`/`(ptr T)`；提供 repr(C) 布局兼容校验辅助；不改变现有 C-1 ABI 限制。 |
 | `include/anlangc/diag.h`、`src/diag/diag.c` | 复用现有错误码，不新增枚举；仅在需要时补充消息模板/规则名，保持公开 API 兼容。 |
 
 本设计不新增 CLI 命令、MCP 工具、设置或标准库符号；不需要修改 `mcp/anlang_mcp.py`、`scripts/check_sync.py` 或现有测试夹具。`make sync-test` 必须保持通过。
@@ -569,7 +569,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 
 **(d) LLVM 后端。** 修改 `llvm.c`，实现指针类型、地址、load/store 显式对齐、offset GEP、整数互转、packed 布局和 UB/poison 策略。验收：`build/anlangc emit-llvm tests/cases/rawptr_ops.anl /tmp/rawptr_ops.ll` 包含 `getelementptr`、带 `align` 的 `load/store`、`ptrtoint`/`inttoptr` 且 `ptr.offset` 不带 `inbounds`；`build/anlangc native-run tests/cases/rawptr_ops.anl` 与解释器输出一致；`make sanitize` 无 sanitizer 报错。
 
-**(e) `std.os` 额外 FFI 封装迁移候选。** 在标准库中用 `.uvb` 绑定加安全包装新增系统调用封装，不改现有 `std.os` 内建函数：候选包括 `mmap`/`munmap`/`madvise` 的拥有缓冲区句柄、`stat`/`fstat` 结构体缓冲包装、`fcntl`/`ioctl` 结构体包装，以及后续 `io_uring_setup`/提交队列结构体。验收：新增模块通过 `anlangc check`，对应 `rawptr_*` FFI 正例在 `ffi-run`/原生后端通过且无泄漏；更新同步文档后 `make sync-test` 通过。现有 `std.os` 内建替换为 FFI 实现留到后续任务，不在本阶段删除任何内建。
+**(e) `std.os` 额外 FFI 封装迁移候选。** 在标准库中用 `.anlbind` 绑定加安全包装新增系统调用封装，不改现有 `std.os` 内建函数：候选包括 `mmap`/`munmap`/`madvise` 的拥有缓冲区句柄、`stat`/`fstat` 结构体缓冲包装、`fcntl`/`ioctl` 结构体包装，以及后续 `io_uring_setup`/提交队列结构体。验收：新增模块通过 `anlangc check`，对应 `rawptr_*` FFI 正例在 `ffi-run`/原生后端通过且无泄漏；更新同步文档后 `make sync-test` 通过。现有 `std.os` 内建替换为 FFI 实现留到后续任务，不在本阶段删除任何内建。
 
 **(f) 双后端测试与文档同步。** 新增 `tests/cases/rawptr_*.anl` 与 `tests/rawptr_smoke.py`，覆盖第 10 节正/负例；同步更新 [ANL_FORMAT.md](ANL_FORMAT.md)、[CORE_TEXT.md](CORE_TEXT.md)、[VALIDATOR.md](VALIDATOR.md)、[LLVM_BACKEND.md](LLVM_BACKEND.md)、[C_FFI.md](C_FFI.md) 和 [TARGET_ABI.md](TARGET_ABI.md)（packed/布局扩展在实现时按规范版本同步）。验收：`python3 tests/rawptr_smoke.py`、`make test`、`make backend-test`、`make consistency-test`、`make sanitize` 全部通过。
 

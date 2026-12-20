@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvset-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlset-"))
 src = tmp / "set.anl"
 src.write_text(f'''(anl 1 (module settest)
   (import "{ROOT}/lib/std/set.anl" (only new add contains remove len clear free is_subset equals union_into intersection_into union_new intersection_new difference_into))

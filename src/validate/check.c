@@ -1047,7 +1047,7 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
   const anl_sexpr *head = items[0];
   if (atom_is(head, "ptr-const")) {
     return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                    "ptr-const is only allowed in .uvb bindings");
+                    "ptr-const is only allowed in .anlbind bindings");
   }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||

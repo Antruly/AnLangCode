@@ -3,7 +3,7 @@ import os, socket, ssl, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvtls-"))
+tmp = Path(tempfile.mkdtemp(prefix="anltls-"))
 cert = tmp / "cert.pem"; key = tmp / "key.pem"
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                 "-keyout", str(key), "-out", str(cert), "-days", "1",

@@ -83,7 +83,7 @@ v1 非目标：
 
 ### 2.4 既有文档已经假定单态化
 
-- [COMPILER.md](COMPILER.md) 第 7 节把“供跨模块单态化使用的公开泛型类型化模板”列为 `.uvi`/接口内容（`docs/COMPILER.md:192`）。
+- [COMPILER.md](COMPILER.md) 第 7 节把“供跨模块单态化使用的公开泛型类型化模板”列为 `.anhi`/接口内容（`docs/COMPILER.md:192`）。
 - 代码生成哈希包含公开泛型模板，模板变化只触发依赖模块重新生成代码，不触发重新做类型检查（`docs/COMPILER.md:198-200`）。
 - [COMPILER.md](COMPILER.md) 第 8 节规定“泛型实例按需单态化并单独缓存，不对每个模块预先生成全部实例”（`docs/COMPILER.md:210`）。
 - [VALIDATOR.md](VALIDATOR.md) 第 2 节规定类型、效果和所有权规则在单态化后的具体函数上验证，每个具体实例化以“函数 ID + 类型实参 + 区域参数形状 + 目标 ABI 标识”为缓存键验证一次（`docs/VALIDATOR.md:28`）。
@@ -382,7 +382,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ### 4.4 FFI 边界
 
-- v1 不允许泛型函数带 `(export c)`，也不允许在 `(extern ...)` / `.uvb` 绑定或 `(call.fnptr ...)` 签名中出现未实例化的类型参数（`E_TYPE_INVALID`）。`(call.extern ...)` 只能调用具体类型签名的外部函数。
+- v1 不允许泛型函数带 `(export c)`，也不允许在 `(extern ...)` / `.anlbind` 绑定或 `(call.fnptr ...)` 签名中出现未实例化的类型参数（`E_TYPE_INVALID`）。`(call.extern ...)` 只能调用具体类型签名的外部函数。
 - 不为泛型函数自动生成 C ABI 符号；需要从 C 调用的具体功能由用户在非泛型 `(export c)` 函数中写显式调用 `(call (inst F T) ...)` 作为薄包装。
 - 泛型结构体的具体实例若带 `(repr c)`，其布局可计算，但不得直接作为 `(export c)` 函数的签名类型；需要 FFI 时在包装函数中使用具体字段布局或显式定义非泛型镜像结构体（沿用 [RAW_MEMORY.md](RAW_MEMORY.md) 第 9 节边界）。
 
@@ -561,7 +561,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ## 10. 参考
 
-- [COMPILER.md](COMPILER.md)：分层不变量、`.uvi`/接口、契约哈希与代码生成哈希、增量缓存、`.anh` 与 `--cpu`（见 `docs/COMPILER.md:192`、`198`、`210`、`333-342`）。
+- [COMPILER.md](COMPILER.md)：分层不变量、`.anhi`/接口、契约哈希与代码生成哈希、增量缓存、`.anh` 与 `--cpu`（见 `docs/COMPILER.md:192`、`198`、`210`、`333-342`）。
 - [ANL_FORMAT.md](ANL_FORMAT.md)：`.anl` 顶层结构、函数/类型语法、表达式与当前限制。
 - [CORE_TEXT.md](CORE_TEXT.md)：Core 文本格式。
 - [VALIDATOR.md](VALIDATOR.md)：验证范围（单态化后的具体函数与缓存键，`docs/VALIDATOR.md:28`）、`sizeof`/`alignof`/`offsetof` 与不安全边界（`docs/VALIDATOR.md:199`）。

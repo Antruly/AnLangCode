@@ -305,7 +305,7 @@ def fd_leak_check(tmp):
     print(f"fd count before={before} after={after}")
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvasyncprov-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlasyncprov-"))
 try:
     provider_src = tmp / "async_provider_provider.anl"
     provider_src.write_text(PROVIDER_FIXTURE)

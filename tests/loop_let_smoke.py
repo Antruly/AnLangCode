@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvlooplet-"))
+tmp = Path(tempfile.mkdtemp(prefix="anllooplet-"))
 src = tmp / "loop_let.anl"
 src.write_text(f'''(anl 1 (module looplet)
   (import "{ROOT}/lib/std/io.anl" (only println_u32))

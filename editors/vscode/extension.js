@@ -300,7 +300,7 @@ function isArtifactFile(file) {
   const lower = file.toLowerCase();
   if (lower.endsWith('.anlir') || lower.endsWith('.anlo') || lower.endsWith('.anla') ||
       lower.endsWith('.anl.so') || lower.endsWith('.anl.dylib') || lower.endsWith('.anl.dll') ||
-      lower.endsWith('.anl.lib') || lower.endsWith('.anlpkg') || lower.endsWith('.uvc')) return true;
+      lower.endsWith('.anl.lib') || lower.endsWith('.anlpkg') || lower.endsWith('.anlc')) return true;
   try { const st = fs.statSync(file); if ((st.mode & 0o111) !== 0) return true; } catch (_) {}
   return false;
 }

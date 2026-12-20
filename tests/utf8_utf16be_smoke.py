@@ -115,7 +115,7 @@ for b in ["ff", "c3"]:
     expected_lines.append("fffd")
 
 src_lines.append('    (return (const u32 0))))')
-tmp = Path(tempfile.mkdtemp(prefix="uvutf16be-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlutf16be-"))
 src = tmp / "utf16be.anl"
 src.write_text("\n".join(src_lines) + "\n")
 expected = ("\n".join(expected_lines) + "\n").encode()

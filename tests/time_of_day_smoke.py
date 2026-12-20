@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvtimeofday-"))
+tmp = Path(tempfile.mkdtemp(prefix="anltimeofday-"))
 DIGITS = "0123456789"
 
 

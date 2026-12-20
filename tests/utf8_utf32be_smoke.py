@@ -161,7 +161,7 @@ for s in random_strings:
     expected_lines.append(s.encode("utf-8").hex())
 
 src_lines.append('    (return (const u32 0))))')
-tmp = Path(tempfile.mkdtemp(prefix="uvutf32be-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlutf32be-"))
 src = tmp / "utf32be.anl"
 src.write_text("\n".join(src_lines) + "\n")
 expected = ("\n".join(expected_lines) + "\n").encode()

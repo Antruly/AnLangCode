@@ -644,7 +644,7 @@ def main():
     (return (const u32 0))))
 '''
 
-    tmp = Path(tempfile.mkdtemp(prefix="uvmstrfuzz-"))
+    tmp = Path(tempfile.mkdtemp(prefix="anlmstrfuzz-"))
     src = tmp / "mstr_fuzz.anl"
     src.write_text(source)
 

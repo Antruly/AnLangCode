@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvproc-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlproc-"))
 src = tmp / "proc.anl"
 src.write_text(f'''(anl 1 (module proctest)
   (import "{ROOT}/lib/std/process.anl" (only pid cwd run_command run_ok))

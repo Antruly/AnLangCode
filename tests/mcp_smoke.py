@@ -21,7 +21,7 @@ r = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
 assert r["result"]["serverInfo"]["name"] == "anlang-mcp"
 r = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})
 names = [t["name"] for t in r["result"]["tools"]]
-assert "anlang_check" in names and "anlang_native_run" in names and "anlang_stdlib" in names
+assert "anlang_check" in names and "anlang_native_run" in names and "anlang_stdlib" in names and "anlang_anhi" in names
 src = '(anl 1 (module mcp.test) (fn main (params) (ret u32) (effects) (return (const u32 7))))'
 r = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"anlang_check","arguments":{"source":src}}})
 assert not r["result"]["isError"], r
@@ -31,5 +31,7 @@ r = rpc({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"anlang_s
 assert not r["result"]["isError"] and "std.string" in r["result"]["content"][0]["text"], r
 r = rpc({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"anlang://docs/stdlib"}})
 assert r["result"]["contents"][0]["text"]
+r = rpc({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"anlang_anhi","arguments":{"source":src}}})
+assert not r["result"]["isError"] and '"anhi":1' in r["result"]["content"][0]["text"], r
 p.stdin.close(); p.wait(timeout=10)
 print("mcp smoke ok")

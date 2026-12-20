@@ -3,7 +3,7 @@ import socket, subprocess, sys, tempfile, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvudps-"))
+tmp = Path(tempfile.mkdtemp(prefix="anludps-"))
 def free_udp_port():
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p

@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvjsonq-"))
+tmp = Path(tempfile.mkdtemp(prefix="anljsonq-"))
 src = tmp / "jsonq.anl"
 src.write_text(f'''(anl 1 (module jsonquery)
   (import "{ROOT}/lib/std/json.anl" (only parse_result free_handle path_u64 path_i64 path_f64 path_bool path_string valid value_type path_type path_len))

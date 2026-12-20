@@ -16,7 +16,7 @@ def fnv1a64(s: str) -> int:
         h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
     return h
 
-tmp = Path(tempfile.mkdtemp(prefix="uvprop-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlprop-"))
 src = tmp / "prop.anl"
 lines = [f'''(anl 1 (module proptest)
   (import "{ROOT}/lib/std/string.anl" (only to_upper println_string))

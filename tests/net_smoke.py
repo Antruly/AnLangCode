@@ -3,7 +3,7 @@ import socket, subprocess, sys, tempfile, threading
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvnet-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlnet-"))
 
 def echo_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
