@@ -241,6 +241,9 @@ sync-eval-test: all
 sync-runtime-test: all
 	python3 tests/sync_runtime_smoke.py
 
+sync-prim-test: all
+	python3 tests/sync_smoke.py
+
 rawptr-eval-test: all
 	python3 tests/rawptr_eval_smoke.py
 

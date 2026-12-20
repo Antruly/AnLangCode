@@ -818,3 +818,18 @@ DOM 读 API：
 - `listen(host, port, backlog, cert_file, key_file) -> i64`、`accept(listener, timeout_ms) -> i64`：TLS 服务端；
 - `send(h, data, timeout_ms) -> i64`、`recv_or(h, max_len, timeout_ms, fallback)`、`recv`、`close(h)`；
 - 句柄不透明，内部持有 SSL_CTX/SSL/TCP 句柄，关闭时统一释放；支持 SNI 与 SSL_set1_host。
+
+## `std.sync`
+
+基于 `sync.*` 内建原语的纯 AnLang 薄包装模块（无状态、无算法），提供原子操作、互斥锁、条件变量、线程标识与线程局部槽位：
+
+- 内存序常量（无效果）：`order_relaxed() -> u32` 返回 0，`order_acquire()` 返回 1，`order_release()` 返回 2，`order_acq_rel()` 返回 3，`order_seq_cst()` 返回 4；
+- 原子操作（句柄 `i64`，`order u32`）：
+  - `atomic_new_u64(v u64) -> i64`、`atomic_new_u32(v u32) -> i64`（`alloc task`，失败返回 0）；
+  - `atomic_free(h i64) -> bool`（`alloc task`，无效或已释放返回 `false`）；
+  - `atomic_load_u64/u32(h, order)`；`atomic_store_u64/u32(h, v, order) -> bool`；`atomic_add_u64/u32(h, delta, order) -> 旧值`；`atomic_sub_u64/u32(h, delta, order) -> 旧值`（u32 按 u32 回绕）；`atomic_cas_u64/u32(h, expected, desired, order) -> bool`（`task`）；
+- 互斥锁：`mutex_new() -> i64`（`alloc task`）；`mutex_lock(h) -> bool`、`mutex_try_lock(h) -> bool`、`mutex_unlock(h) -> bool`（`task`，非递归，同线程重入返回 `false`）；`mutex_free(h) -> bool`（`alloc task`，加锁中拒绝释放）；
+- 条件变量：`condvar_new() -> i64`（`alloc task`）；`condvar_wait(cv i64, m i64) -> bool`（`task`，调用者须持有 `m`，`cv` 在前）；`condvar_signal(cv) -> bool`、`condvar_broadcast(cv) -> bool`（`task`）；`condvar_free(cv) -> bool`（`alloc task`，有等待者时拒绝释放）；
+- 线程上下文：`thread_id() -> u64`（无效果，主线程为 1）；`tls_get(slot u32) -> u64`（`task`，越界返回 0）；`tls_set(slot u32, value u64) -> bool`（`task`，越界返回 `false`）；
+- 效果：调用者须在函数签名中声明覆盖的 `alloc`/`task` 效果，否则触发 V11 `E_EFFECT_MISMATCH`；
+- `sync.raw_*` 原始内存原子操作（`raw_load_*`、`raw_store_*`、`raw_add_*`、`raw_sub_*`、`raw_cas_*`）需要 `unsafe` 与 RAW_MEMORY 原始指针，推迟到 RAW_MEMORY FFI 工作落地后再加入 `std.sync`。
