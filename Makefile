@@ -399,6 +399,9 @@ cidr-v4-range-test: all
 math-f64-test: all
 	python3 tests/math_f64_smoke.py
 
+math-int-test: all
+	python3 tests/math_int_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
