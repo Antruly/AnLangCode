@@ -38,7 +38,8 @@ We do not port or transliterate code. Every module uses anlang-native idioms:
 - Vector helpers (`u8x16`/`u8x32`, `simd.shuffle_u8`, per-byte logical shifts
   `simd.shr_u8`/`simd.shl_u8`) and bulk buffer primitives
   (`vec.copy_within_u32`, `vec.fill_u32`, `bytes.get_u8`/`set_u8`/`copy_within`/
-  `slice_to_string`/`as_string`/`truncate`/`reserve`) stay explicit; the safe
+  `slice_to_string`/`as_string`/`truncate`/`reserve`/`xor_pattern`/`copy_from_str`/
+  `load_u64_le`/`store_u64_le`) stay explicit; the safe
   forms remain bounded while `simd.load_str16/32_unchecked` documents its
   caller-checked contract and emits a single unaligned vector load. Target-
   specific instruction selection is a backend choice controlled by `--cpu`,

@@ -306,8 +306,13 @@ place := $NAME
 | `(bytes.as_string %h %start %len)` | `string` | 零拷贝视图：指向缓冲内部并安全截断；仅在下一次修改该 bytes 句柄（含扩容/`reserve`）或 `free` 之前有效，不得逃逸 |
 | `(bytes.truncate %h %newlen)` | `bool` | `newlen <= len` 时截断长度并返回 `true`，否则返回 `false` 且不修改 |
 | `(bytes.reserve %h %cap)` | `bool` | 确保容量至少为 `cap`（不收缩，保留长度与内容）；无效句柄/溢出/分配失败返回 `false` |
+| `(bytes.xor_pattern %h %off %len %pat)` | `bool` | 对缓冲区间 `[off, off+len)` 原地 XOR `pat[i % str.len(pat)]`；要求 `off <= len(h)` 且 `len <= len(h) - off`，越界返回 `false` 且不修改；`len == 0` 或空图案无操作返回 `true` |
+| `(bytes.copy_from_str %h %dst %s %start %end)` | `bool` | 把 `s[start:end)` 安全截断（`end = min(end, len(s))`、`start = min(start, end)`）后覆盖写到 `h` 的 `dst` 起；要求 `dst <= len(h)` 且 `n <= len(h) - dst`，越界返回 `false` 不写入；`n == 0` 且 `dst <= len(h)` 返回 `true` |
+| `(bytes.load_u64_le %h %off %default)` | `u64` | 从 `off` 读取 8 字节小端；`off + 8 > len(h)` 或无效句柄返回 `%default` |
+| `(bytes.store_u64_le %h %off %v)` | `bool` | 向 `off` 写入 8 字节小端；`off + 8 > len(h)` 或无效句柄返回 `false` 且不修改 |
 
 - LLVM 后端为这些原语发射内部 helper（保持与解释器一致的边界/无效句柄语义）；`get_u8/set_u8` 走直接索引，`copy_within` 使用 LLVM `memmove`，`slice_to_string` 分配独立副本，`as_string` 直接返回缓冲内部指针与截断长度。
+- `bytes.xor_pattern` 的 LLVM helper 对 `str.len(pat)` 为 1/4/16 时先用 splat/`shufflevector` 预展开为 32 字节重复图案，再以 `load <32 x i8>, align 1` → `xor <32 x i8>` → `store <32 x i8>, align 1` 循环处理；`--cpu native`/AVX2 下生成 32 字节 `vpxor`/`vxorps %ymm` 循环，`baseline` 拆为 SSE2 两条 16 字节操作，尾部不足 32 字节走标量。其余图案长度逐字节标量处理。`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`，`load_u64_le`/`store_u64_le` 使用 `align 1` 的 8 字节小端读写。
 - 原有 `bytes.new/append_u8/append2_u8/append_str/append_range*/len/to_string/take_string/free` 语义见 `docs/STDLIB.md`。
 
 ## 5. 完整示例

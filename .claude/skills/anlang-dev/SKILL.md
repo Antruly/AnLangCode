@@ -22,6 +22,7 @@ make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make simd-test       # u8x16 SIMD builtins and std.simd parity
 make simd32-test     # u8x32 / simd.shuffle_u8 / vec bulk copy / --cpu parity + objdump evidence
 make simd-prims2-test # unchecked SIMD loads, per-byte shifts, nibble tables, bytes buffer ops
+make bytes-prims3-test # in-place bytes SIMD xor_pattern, copy_from_str, load/store_u64_le, objdump evidence
 ```
 
 ## Language/compiler workflow
