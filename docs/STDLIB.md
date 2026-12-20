@@ -309,6 +309,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `relative_or(from, to, fallback) -> string`：纯词法计算从 `from` 到 `to` 的相对路径（两侧先经 `normalize_or` 规范化，去掉公共前缀分量后用 `../` 回退并连接剩余分量；两侧相同返回 `"."`）；空输入、含 NUL、一绝对一相对、规范化后含开头 `..` 分量时返回 `fallback`。
 - `stem_or(path, fallback) -> string`：纯词法返回路径最后分量的去扩展名文件名（与 `extension` 同口径：整条路径最后一个 `.` 在最后 `/` 之后且不在末尾才视为扩展名；空路径、含 NUL 返回 `fallback`）；
 - `with_extension_or(path, ext, fallback) -> string`：纯词法替换路径最后分量的扩展名（`ext` 为空则去掉扩展名；非空 `ext` 须为 1..16 个 ASCII 字母或数字，否则返回 `fallback`；空路径、含 NUL、路径以 `/` 结尾返回 `fallback`）；
+- `paths_equal(a, b) -> bool`：词法路径等价判断（两侧先经 `normalize_or` 规范化后逐字节比较；空输入或含 NUL 返回 false）；
+- `is_subpath(parent, child) -> bool`：词法路径包含判断（两侧先规范化；相等为 true，根目录包含任意绝对路径，绝对/相对混用为 false，其余要求 `child` 以 `parent + "/"` 为前缀；空输入或含 NUL 返回 false）；
 
 ## `std.utf8`
 
@@ -384,6 +386,10 @@ DOM 读 API：
 - `format_rfc2822(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_rfc2822_or(t, offset_minutes, "")`），越界返回空串；
 - `parse_rfc2822_or(s, fallback) -> i64`：严格解析固定 31 字节的 RFC 2822 日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（大写英文星期/月缩写、严格零填充、星期须等于该本地日期的真实 Gregorian 星期、日期时间合法、偏移 `±HHMM` 小时 00..23 分钟 00..59、`-0000` 视为零偏移，拒绝小写、缺零、多余空白、尾随换行、秒小数与括号注释），返回 UTC Unix 秒；本地与换算后的 UTC 时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，否则返回 `fallback`；
 - `parse_rfc2822(s) -> i64`：同上便捷封装（等价于 `parse_rfc2822_or(s, 0)`），失败返回 `0`；
+- `format_iso8601_date_or(t, fallback) -> string`：把 Unix 秒转换为固定 10 字符的 UTC 日期文本 `YYYY-MM-DD`（纯 AnLang，范围 `1970-01-01` 至 `9999-12-31`）；越界返回 `fallback`；
+- `format_iso8601_date(t) -> string`：同上便捷封装（等价于 `format_iso8601_date_or(t, "")`），越界返回空串；
+- `parse_iso8601_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-MM-DD` UTC 日期（严格数字与 `-` 位置、真实 Gregorian 日期、年份 1970..9999）为当日 `00:00:00Z` 的 Unix 秒；非法返回 `fallback`；
+- `parse_iso8601_date(s) -> i64`：同上便捷封装（等价于 `parse_iso8601_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-01-01` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`

@@ -190,12 +190,14 @@ jobs:
           make time-iso-week-test
           make time-offset-format-test
           make time-rfc2822-test
+          make time-date-test
           make process-test
           make fs-result-test
           make path-test
           make glob-test
           make path-relative-test
           make path-extension-test
+          make path-subpath-test
           make fs-list-test
           make fs-stat-test
           make fs-walk-test

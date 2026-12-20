@@ -264,6 +264,9 @@ time-offset-format-test: all
 time-rfc2822-test: all
 	python3 tests/rfc2822_date_smoke.py
 
+time-date-test: all
+	python3 tests/time_date_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
@@ -311,6 +314,9 @@ path-relative-test: all
 
 path-extension-test: all
 	python3 tests/path_extension_smoke.py
+
+path-subpath-test: all
+	python3 tests/path_subpath_smoke.py
 
 utf8-test: all
 	python3 tests/utf8_smoke.py
