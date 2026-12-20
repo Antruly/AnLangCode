@@ -620,3 +620,6 @@ vec-ops-test: all
 
 string-distance-test: all
 	python3 tests/string_distance_smoke.py
+
+fmt-radix-i64-test: all
+	python3 tests/fmt_radix_i64_smoke.py

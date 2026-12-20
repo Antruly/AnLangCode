@@ -184,6 +184,7 @@
 - `std.fmt`: `binary_u64(x)`、`octal_u64(x)`、`binary_u64_padded(x, width)`：最小二进制/八进制表示（`x = 0` 返回 `0`），`binary_u64_padded` 左侧补 `0` 到 width（不截断）。
 - `std.fmt`: `grouped_u64(x)`、`grouped_i64(x)`：十进制表示每 3 位从右插入逗号分组（如 `1234567` → `1,234,567`），负数保留 `-` 且符号不参与分组。
 - `std.fmt`: `radix_u64(x, base)`、`radix_u64_upper(x, base)`：任意进制 2..36 最小表示（小写/大写字母，`x = 0` 返回 `0`，非法 base 返回空串）。
+- `std.fmt`: `radix_i64(x, base)`、`radix_i64_or(x, base, fallback)`：有符号 i64 任意进制 2..36 最小表示（小写字母，负数前缀 `-`，`i64` 最小值不溢出；`radix_i64` 非法 base 返回空串，`radix_i64_or` 非法 base 返回 fallback）；纯 AnLang；
 
 ## `std.fs` 与 `stdin`（文件 I/O）
 

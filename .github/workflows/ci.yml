@@ -267,6 +267,7 @@ jobs:
           vec-helpers-test
           fmt-grouped-test
           fmt-base-test
+          fmt-radix-i64-test
           string-parse-radix-test
           vec-ops-test
           string-distance-test
