@@ -559,6 +559,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "bytes.get_u8", "bytes.set_u8", "bytes.copy_within", "bytes.slice_to_string",
       "bytes.as_string", "bytes.truncate", "bytes.reserve",
       "bytes.len", "bytes.to_string", "bytes.take_string", "bytes.free",
+      "bytes.xor_pattern", "bytes.copy_from_str", "bytes.load_u64_le", "bytes.store_u64_le",
       "vec.copy_within_u32", "vec.fill_u32",
       "string", "str.len", "str.eq", "str.concat", "str.slice", "str.find", "str.join", "str.replace", "str.repeat", "str.trim",
       "str.pin", "str.unpin", "str.pinned",

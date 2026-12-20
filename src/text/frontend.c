@@ -2838,6 +2838,61 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, hv, dv, sv, nv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.xor_pattern")) {
+    if (len != 5) return fail(g->ctx, expr, "bytes.xor_pattern takes handle, off, len, pattern");
+    const anl_sexpr *ht = NULL, *ot = NULL, *lt = NULL, *pt = NULL;
+    size_t hv = 0, ov = 0, lv = 0, pv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &lt, &lv) || !lower_expr(g, items[4], &pt, &pv) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64") || !atom_is(lt, "u64") ||
+        !atom_is(pt, "string"))
+      return fail(g->ctx, expr, "bytes.xor_pattern requires i64, u64, u64, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.xor_pattern %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, ov, lv, pv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.copy_from_str")) {
+    if (len != 6) return fail(g->ctx, expr, "bytes.copy_from_str takes handle, dst, string, start, end");
+    const anl_sexpr *ht = NULL, *dt = NULL, *st = NULL, *at = NULL, *et = NULL;
+    size_t hv = 0, dv = 0, sv = 0, av = 0, evv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &st, &sv) || !lower_expr(g, items[4], &at, &av) ||
+        !lower_expr(g, items[5], &et, &evv) ||
+        !atom_is(ht, "i64") || !atom_is(dt, "u64") || !atom_is(st, "string") ||
+        !atom_is(at, "u64") || !atom_is(et, "u64"))
+      return fail(g->ctx, expr, "bytes.copy_from_str requires i64, u64, string, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.copy_from_str %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, dv, sv, av, evv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.load_u64_le")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.load_u64_le takes handle, off, default");
+    const anl_sexpr *ht = NULL, *ot = NULL, *dt = NULL;
+    size_t hv = 0, ov = 0, dv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &dt, &dv) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64") || !atom_is(dt, "u64"))
+      return fail(g->ctx, expr, "bytes.load_u64_le requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.load_u64_le %%%zu %%%zu %%%zu))", t, hv, ov, dv))
+      return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.store_u64_le")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.store_u64_le takes handle, off, value");
+    const anl_sexpr *ht = NULL, *ot = NULL, *vt = NULL;
+    size_t hv = 0, ov = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &vt, &vv) ||
+        !atom_is(ht, "i64") || !atom_is(ot, "u64") || !atom_is(vt, "u64"))
+      return fail(g->ctx, expr, "bytes.store_u64_le requires i64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.store_u64_le %%%zu %%%zu %%%zu))", t, hv, ov, vv))
+      return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string")) {
     const bool is_view = atom_is(head, "bytes.as_string");
     const char *op = is_view ? "bytes.as_string" : "bytes.slice_to_string";

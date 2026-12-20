@@ -59,6 +59,7 @@ make vec-test          # std.vec 动态向量双后端测试
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
 make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
 make simd-prims2-test  # unchecked SIMD 载入、逐字节移位、nibble 分类与类型诊断双后端测试
+make bytes-prims3-test # bytes 原地 xor_pattern / copy_from_str / load/store_u64_le 双后端与 objdump 证据测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test
 make hash-test         # 哈希表 map/set 扩容/删除/一致性测试          # std.set 动态集合测试
