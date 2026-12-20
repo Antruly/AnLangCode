@@ -3289,6 +3289,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "thread.spawn") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "thread.join") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if ((atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
        atom_is(head, "os.errno")) && len == 1) {
     return true;
@@ -4278,6 +4285,24 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
         needed = 8u;
       } else if (atom_is(head, "sync.thread_id")) {
         needed = 0u;
+      } else if (atom_is(head, "thread.join")) {
+        if (op->as.list.len != 2u) {
+          return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "thread.join takes one handle");
+        }
+        needed = 8u;
+      } else if (atom_is(head, "thread.spawn")) {
+        if (op->as.list.len != 3u) {
+          return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "thread.spawn takes a function value and u64");
+        }
+        const anl_sem_type *fn_type =
+            fn_ctx_temp_type(fc, op->as.list.items[1]);
+        if (fn_type == NULL || fn_type->kind != ANL_SEM_FN) {
+          return val_fail(val, op, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                          "thread.spawn requires a function value");
+        }
+        needed = 2u | 8u | fn_type->fn_effects;
       } else if (atom_is(head, "extern.global.get") ||
                  atom_is(head, "extern.global.set")) {
         needed = 1u;

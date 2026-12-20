@@ -659,6 +659,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "sync.condvar_new", "sync.condvar_free", "sync.condvar_wait",
       "sync.condvar_signal", "sync.condvar_broadcast",
       "sync.thread_id", "sync.tls_get", "sync.tls_set",
+      "thread.spawn", "thread.join",
       "coro.new", "coro.free", "coro.state", "coro.set_state",
       "coro.slot_get", "coro.slot_set", "coro.done", "coro.set_done",
       "bit.popcount_u64", "bit.clz_u64", "bit.ctz_u64",

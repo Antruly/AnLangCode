@@ -238,6 +238,9 @@ sync-mutex-test: all
 sync-eval-test: all
 	python3 tests/sync_eval_smoke.py
 
+thread-eval-test: all
+	python3 tests/thread_eval_smoke.py
+
 sync-runtime-test: all
 	python3 tests/sync_runtime_smoke.py
 

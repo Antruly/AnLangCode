@@ -1,0 +1,16 @@
+(anl 1
+  (module example.thread_bad_effect)
+
+  (fn worker
+    (params (arg u64))
+    (ret u64)
+    (effects task)
+    (return (const u64 0)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects task)
+    (let h (thread.spawn (fnref worker) (const u64 0)))
+    (let r (thread.join h))
+    (return (const u32 0))))

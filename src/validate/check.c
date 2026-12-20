@@ -3362,6 +3362,175 @@ static bool check_sync_context(anl_fn_ctx *fc, const anl_sexpr *form,
   return true;
 }
 
+static void chk_buf_append_n(char *buf, size_t cap, size_t *len,
+                             const char *text, size_t text_len) {
+  if (buf == NULL || cap == 0u || text == NULL || *len >= cap - 1u) {
+    return;
+  }
+  size_t room = cap - 1u - *len;
+  if (text_len < room) {
+    room = text_len;
+  }
+  memcpy(buf + *len, text, room);
+  *len += room;
+  buf[*len] = '\0';
+}
+
+static void chk_buf_append(char *buf, size_t cap, size_t *len,
+                           const char *text) {
+  if (text == NULL) {
+    return;
+  }
+  chk_buf_append_n(buf, cap, len, text, strlen(text));
+}
+
+static void chk_buf_append_uint(char *buf, size_t cap, size_t *len,
+                                unsigned value) {
+  char digits[16];
+  size_t n = 0;
+  if (value == 0u) {
+    chk_buf_append(buf, cap, len, "0");
+    return;
+  }
+  while (value > 0u && n < sizeof(digits)) {
+    digits[n++] = (char)('0' + (int)(value % 10u));
+    value /= 10u;
+  }
+  char out[16];
+  size_t on = 0;
+  while (n > 0) {
+    out[on++] = digits[--n];
+  }
+  out[on] = '\0';
+  chk_buf_append(buf, cap, len, out);
+}
+
+static void chk_format_type(const anl_sem_type *type, char *buf, size_t cap,
+                            size_t *len) {
+  if (type == NULL) {
+    chk_buf_append(buf, cap, len, "<unknown>");
+    return;
+  }
+  switch (type->kind) {
+    case ANL_SEM_UNIT:
+      chk_buf_append(buf, cap, len, "unit");
+      return;
+    case ANL_SEM_BOOL:
+      chk_buf_append(buf, cap, len, "bool");
+      return;
+    case ANL_SEM_STRING:
+      chk_buf_append(buf, cap, len, "string");
+      return;
+    case ANL_SEM_INT:
+      chk_buf_append(buf, cap, len, type->is_signed ? "i" : "u");
+      chk_buf_append_uint(buf, cap, len, type->bits);
+      return;
+    case ANL_SEM_FLOAT:
+      chk_buf_append(buf, cap, len, "f");
+      chk_buf_append_uint(buf, cap, len, type->bits);
+      return;
+    case ANL_SEM_NAMED:
+      if (type->named != NULL && type->named->name != NULL &&
+          is_atom(type->named->name)) {
+        chk_buf_append_n(buf, cap, len, type->named->name->as.atom.data,
+                         type->named->name->as.atom.len);
+      } else {
+        chk_buf_append(buf, cap, len, "<named>");
+      }
+      return;
+    case ANL_SEM_FN:
+      chk_buf_append(buf, cap, len, "(fn (params");
+      for (size_t i = 0; i < type->fn_param_count; ++i) {
+        chk_buf_append(buf, cap, len, " ");
+        chk_format_type(type->fn_params != NULL ? type->fn_params[i] : NULL,
+                        buf, cap, len);
+      }
+      chk_buf_append(buf, cap, len, ") (ret ");
+      chk_format_type(type->fn_ret, buf, cap, len);
+      chk_buf_append(buf, cap, len, ") (effects");
+      if ((type->fn_effects & ANL_EFFECT_IO) != 0u) {
+        chk_buf_append(buf, cap, len, " io");
+      }
+      if ((type->fn_effects & ANL_EFFECT_ALLOC) != 0u) {
+        chk_buf_append(buf, cap, len, " alloc");
+      }
+      if ((type->fn_effects & ANL_EFFECT_ABORT) != 0u) {
+        chk_buf_append(buf, cap, len, " abort");
+      }
+      if ((type->fn_effects & ANL_EFFECT_TASK) != 0u) {
+        chk_buf_append(buf, cap, len, " task");
+      }
+      chk_buf_append(buf, cap, len, "))");
+      return;
+    default:
+      chk_buf_append(buf, cap, len, "<type>");
+      return;
+  }
+}
+
+static bool check_thread_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                            const anl_sexpr *head, size_t len,
+                            const anl_sexpr **items,
+                            anl_sem_type **result_type, bool *produces) {
+  if (atom_is(head, "thread.spawn")) {
+    if (len != 3u) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "thread.spawn takes a function value and u64");
+    }
+    anl_sem_type *f = NULL, *a = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &a)) {
+      return false;
+    }
+    const bool sig_ok =
+        f != NULL && f->kind == ANL_SEM_FN && f->fn_param_count == 1u &&
+        f->fn_params != NULL && f->fn_params[0] != NULL &&
+        sem_is_int_width(f->fn_params[0], 64u, false) &&
+        sem_is_int_width(f->fn_ret, 64u, false) &&
+        (f->fn_effects & ANL_EFFECT_TASK) != 0u;
+    if (!sig_ok) {
+      const size_t cap = 1024u;
+      char *msg = (char *)anl_arena_alloc(fc->checker->arena, cap, 1u);
+      if (msg == NULL) {
+        chk_oom(fc->checker);
+        return false;
+      }
+      size_t mlen = 0;
+      msg[0] = '\0';
+      chk_buf_append(msg, cap, &mlen,
+                     "thread.spawn worker must be (fn (params u64) (ret u64) "
+                     "(effects ... task)), got ");
+      chk_format_type(f, msg, cap, &mlen);
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", msg);
+    }
+    if (!sem_is_int_width(a, 64u, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "thread.spawn argument requires u64");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64u, true);
+    *produces = true;
+    return true;
+  }
+  if (!atom_is(head, "thread.join")) {
+    return chk_fail(fc->checker, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown thread builtin");
+  }
+  if (len != 2u) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "thread.join takes one handle");
+  }
+  anl_sem_type *h = NULL;
+  if (!lookup_temp(fc, items[1], &h)) {
+    return false;
+  }
+  if (!sem_is_int_width(h, 64u, true)) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "thread.join handle requires i64");
+  }
+  *result_type = type_basic(fc->checker, ANL_SEM_INT, 64u, false);
+  *produces = true;
+  return true;
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -5087,6 +5256,9 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     return check_sync_context(fc, form, head, len, items, result_type,
                               produces);
   }
+  if (atom_is(head, "thread.spawn") || atom_is(head, "thread.join")) {
+    return check_thread_op(fc, form, head, len, items, result_type, produces);
+  }
   if (atom_is(head, "net.udp_bind")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.udp_bind takes host and port");
     anl_sem_type *h = NULL, *p = NULL;
@@ -6003,6 +6175,11 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       memcmp(head->as.atom.data, "sync.", 5) == 0) {
     return chk_fail(fc->checker, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
                     "unknown sync builtin");
+  }
+  if (is_atom(head) && head->as.atom.len >= 7 &&
+      memcmp(head->as.atom.data, "thread.", 7) == 0) {
+    return chk_fail(fc->checker, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown thread builtin");
   }
   return chk_fail(fc->checker, head, ANL_DIAG_TYPE_INVALID, "TYPE",
                   "unknown instruction");
