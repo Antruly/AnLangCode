@@ -483,6 +483,9 @@ hash-crc16-dnp-usb-test: all
 hash-crc16-t10-dect-test: all
 	python3 tests/hash_crc16_t10_dect_smoke.py
 
+hash-crc16-cdma-gsm-test: all
+	python3 tests/hash_crc16_cdma_gsm_smoke.py
+
 hash-crc64-test: all
 	python3 tests/hash_crc64_smoke.py
 
