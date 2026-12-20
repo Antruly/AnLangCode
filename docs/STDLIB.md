@@ -232,6 +232,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `free(h)`：释放数据与句柄；
 - `copy_within(h, dst u64, src u64, n u64) -> bool`：在 `u32` 向量内做 `memmove` 语义的区间拷贝（支持重叠，`dst == src` 为无操作）；按元素下标检查 `dst + n <= len` 且 `src + n <= len`（`n == 0` 时要求 `dst <= len`、`src <= len`），越界返回 `false` 且不修改数据；对应 Core `vec.copy_within_u32`（原生后端调用 LLVM `llvm.memmove`）。
 - `fill_range(h, dst u64, value u32, n u64) -> bool`：把从 `dst` 开始的 `n` 个元素设为 `value`；要求 `dst + n <= len`，越界返回 `false` 且不修改数据；对应 Core `vec.fill_u32`。
+- `lower_bound(h, key u32) -> u64`（升序向量中第一个 >= key 的下标，均小于 key 或空向量返回 len）；
+- `upper_bound(h, key u32) -> u64`（升序向量中第一个 > key 的下标，均不大于 key 或空向量返回 len）；
+- `count_equal(h, key u32) -> u64`（升序向量中等于 key 的元素个数）；
 - 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）
@@ -240,6 +243,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `append(h, s string) -> bool`（逐字节追加，失败返回 false）；
 - `append_byte(h, b u32) -> bool`；
 - `append_u64(h, x u64) -> bool`、`append_i64(h, x i64) -> bool`、`append_line(h, s) -> bool`（追加字符串并换行）；
+- `append_bool(h, b bool) -> bool`：追加小写 `true` 或 `false`；
+- `append_hex_u64(h, x u64) -> bool`：追加小写十六进制（无 `0x` 前缀、无前导零，0 为 `0`）；
 - `len(h) -> u64`；
 - `finish(h) -> string`（Core `vec.to_string_u32`，独立字符串副本）；
 - `clear(h)`、`free(h)`；
