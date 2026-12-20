@@ -2945,6 +2945,28 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *ot = wide ? "<32 x i8>" : "<16 x i8>"; *ov = r;
     *oct = btype_atom(wide ? "u8x32" : "u8x16"); return true;
   }
+  if (atom_eq(head, "simd.sub_u8") || atom_eq(head, "simd.add_u8")) {
+    const bool is_add = atom_eq(head, "simd.add_u8");
+    if (len != 3)
+      return bfail(b, op, "simd.sub_u8/add_u8 takes vector and u32 value");
+    char *tv = NULL, *vv = NULL, *tk = NULL, *vk = NULL;
+    const anl_sexpr *ctv = NULL;
+    if (!resolve_operand(f, it[1], &tv, &vv, &ctv) ||
+        !resolve_operand(f, it[2], &tk, &vk, NULL)) return false;
+    const bool wide = ctv != NULL && atom_eq(ctv, "u8x32");
+    if (ctv == NULL || !(atom_eq(ctv, "u8x16") || atom_eq(ctv, "u8x32")))
+      return bfail(b, op, "simd.sub_u8/add_u8 requires u8x16 or u8x32");
+    const char *llty = wide ? "<32 x i8>" : "<16 x i8>";
+    char *k8 = new_val(f), *k0 = new_val(f), *ks = new_val(f);
+    char *r = new_val(f);
+    em(f, "  %s = trunc i32 %s to i8", k8, vk);
+    em(f, "  %s = insertelement %s undef, i8 %s, i32 0", k0, llty, k8);
+    em(f, "  %s = shufflevector %s %s, %s undef, %s zeroinitializer",
+       ks, llty, k0, llty, wide ? "<32 x i32>" : "<16 x i32>");
+    em(f, "  %s = %s %s %s, %s", r, is_add ? "add" : "sub", llty, vv, ks);
+    *ot = wide ? "<32 x i8>" : "<16 x i8>"; *ov = r;
+    *oct = btype_atom(wide ? "u8x32" : "u8x16"); return true;
+  }
   if (atom_eq(head, "simd.eq") || atom_eq(head, "simd.lt") ||
       atom_eq(head, "simd.gt") || atom_eq(head, "simd.and") ||
       atom_eq(head, "simd.or") || atom_eq(head, "simd.xor") ||
@@ -3099,6 +3121,104 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *r = new_val(f);
     em(f, "  %s = call i64 @anl_str_parse_digits8(ptr %s, i64 %s, i64 %s)", r, sd, sl, vp);
     b->need_str_extra = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "str.count_digits8_unchecked")) {
+    if (len != 3)
+      return bfail(b, op, "str.count_digits8_unchecked takes string and u64 offset");
+    char *ts = NULL, *vs = NULL, *to = NULL, *vo = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &to, &vo, NULL)) return false;
+    char *sd = new_val(f), *p = new_val(f), *x = new_val(f);
+    char *lo7 = new_val(f), *a = new_val(f), *bb = new_val(f);
+    char *nx = new_val(f), *nb = new_val(f), *t1 = new_val(f);
+    char *t2 = new_val(f), *dig = new_val(f), *non = new_val(f);
+    char *tz = new_val(f), *cnt = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, sd, vo);
+    em(f, "  %s = load i64, ptr %s, align 1", x, p);
+    em(f, "  %s = and i64 %s, 9187201950435737471", lo7, x);
+    em(f, "  %s = add i64 %s, 5787213827046133840", a, lo7);
+    em(f, "  %s = add i64 %s, 5063812098665367110", bb, lo7);
+    em(f, "  %s = xor i64 %s, -1", nx, x);
+    em(f, "  %s = xor i64 %s, -1", nb, bb);
+    em(f, "  %s = and i64 %s, %s", t1, a, nx);
+    em(f, "  %s = and i64 %s, %s", t2, t1, nb);
+    em(f, "  %s = and i64 %s, -9187201950435737472", dig, t2);
+    em(f, "  %s = xor i64 %s, -9187201950435737472", non, dig);
+    em(f, "  %s = call i64 @llvm.cttz.i64(i64 %s, i1 false)", tz, non);
+    em(f, "  %s = lshr i64 %s, 3", cnt, tz);
+    *ot = "i64"; *ov = cnt; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "str.parse_digits8_unchecked")) {
+    if (len != 4)
+      return bfail(b, op, "str.parse_digits8_unchecked takes string, offset and count");
+    char *ts = NULL, *vs = NULL, *to = NULL, *vo = NULL, *tc = NULL, *vc = NULL;
+    if (!resolve_operand(f, it[1], &ts, &vs, NULL) ||
+        !resolve_operand(f, it[2], &to, &vo, NULL) ||
+        !resolve_operand(f, it[3], &tc, &vc, NULL)) return false;
+    size_t id = f->cc_label++;
+    char *sd = new_val(f), *sl = new_val(f), *p = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sd, vs);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, vs);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", p, sd, vo);
+    char *rem = new_val(f), *can8 = new_val(f);
+    em(f, "  %s = sub i64 %s, %s", rem, sl, vo);
+    em(f, "  %s = icmp uge i64 %s, 8", can8, rem);
+    em(f, "  br i1 %s, label %%bb_p8_fast_%zu, label %%bb_p8_slow_%zu",
+       can8, id, id);
+    em(f, "bb_p8_fast_%zu:", id);
+    char *x = new_val(f), *andx = new_val(f), *shc = new_val(f);
+    char *sh = new_val(f), *d = new_val(f), *t0 = new_val(f);
+    char *t1 = new_val(f), *t = new_val(f), *a = new_val(f);
+    char *b0 = new_val(f), *bb = new_val(f), *p1 = new_val(f);
+    char *p2 = new_val(f), *ps = new_val(f), *vf = new_val(f);
+    em(f, "  %s = load i64, ptr %s, align 1", x, p);
+    em(f, "  %s = and i64 %s, 1085102592571150095", andx, x);
+    em(f, "  %s = shl i64 %s, 3", shc, vc);
+    em(f, "  %s = sub i64 64, %s", sh, shc);
+    em(f, "  %s = shl i64 %s, %s", d, andx, sh);
+    em(f, "  %s = mul i64 %s, 10", t0, d);
+    em(f, "  %s = lshr i64 %s, 8", t1, d);
+    em(f, "  %s = add i64 %s, %s", t, t0, t1);
+    em(f, "  %s = and i64 %s, 1095216660735", a, t);
+    em(f, "  %s = lshr i64 %s, 16", b0, t);
+    em(f, "  %s = and i64 %s, 1095216660735", bb, b0);
+    em(f, "  %s = mul i64 %s, 4294967296000100", p1, a);
+    em(f, "  %s = mul i64 %s, 42949672960001", p2, bb);
+    em(f, "  %s = add i64 %s, %s", ps, p1, p2);
+    em(f, "  %s = lshr i64 %s, 32", vf, ps);
+    em(f, "  br label %%bb_p8_join_%zu", id);
+    em(f, "bb_p8_slow_%zu:", id);
+    em(f, "  br label %%bb_p8_loop_%zu", id);
+    em(f, "bb_p8_loop_%zu:", id);
+    char *i_phi = new_val(f), *acc_phi = new_val(f), *inext = new_val(f);
+    char *accnext = new_val(f), *more = new_val(f);
+    em(f, "  %s = phi i64 [ 0, %%bb_p8_slow_%zu ], [ %s, %%bb_p8_body_%zu ]",
+       i_phi, id, inext, id);
+    em(f, "  %s = phi i64 [ 0, %%bb_p8_slow_%zu ], [ %s, %%bb_p8_body_%zu ]",
+       acc_phi, id, accnext, id);
+    em(f, "  %s = icmp ult i64 %s, %s", more, i_phi, vc);
+    em(f, "  br i1 %s, label %%bb_p8_body_%zu, label %%bb_p8_sdone_%zu",
+       more, id, id);
+    em(f, "bb_p8_body_%zu:", id);
+    char *idx = new_val(f), *bp = new_val(f), *ch = new_val(f);
+    char *d64 = new_val(f), *dn = new_val(f), *acc10 = new_val(f);
+    em(f, "  %s = add i64 %s, %s", idx, vo, i_phi);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %s", bp, sd, idx);
+    em(f, "  %s = load i8, ptr %s, align 1", ch, bp);
+    em(f, "  %s = zext i8 %s to i64", d64, ch);
+    em(f, "  %s = sub i64 %s, 48", dn, d64);
+    em(f, "  %s = mul i64 %s, 10", acc10, acc_phi);
+    em(f, "  %s = add i64 %s, %s", accnext, acc10, dn);
+    em(f, "  %s = add i64 %s, 1", inext, i_phi);
+    em(f, "  br label %%bb_p8_loop_%zu", id);
+    em(f, "bb_p8_sdone_%zu:", id);
+    em(f, "  br label %%bb_p8_join_%zu", id);
+    em(f, "bb_p8_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i64 [ %s, %%bb_p8_fast_%zu ], [ %s, %%bb_p8_sdone_%zu ]",
+       r, vf, id, acc_phi, id);
     *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
   }
   if (atom_eq(head, "str.find_special_slow")) {
@@ -3331,6 +3451,35 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *r=new_val(f);
     em(f, "  %s = call i64 @anl_vec_len(i64 %s)", r, v1);
     b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "vec.data_addr_u32") || atom_eq(head, "bytes.data_addr")) {
+    const bool is_vec = atom_eq(head, "vec.data_addr_u32");
+    if (len != 2)
+      return bfail(b, op, is_vec ? "vec.data_addr_u32 takes handle"
+                                 : "bytes.data_addr takes handle");
+    char *t1 = NULL, *v1 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL)) return false;
+    if (is_vec) { if (!ensure_vec_decls(b)) return false; }
+    else { if (!ensure_bytes_decls(b)) return false; }
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_da_fail_%zu, label %%bb_da_ok_%zu",
+       bad, id, id);
+    em(f, "bb_da_fail_%zu:", id);
+    em(f, "  br label %%bb_da_join_%zu", id);
+    em(f, "bb_da_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *addr = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = ptrtoint ptr %s to i64", addr, data);
+    em(f, "  br label %%bb_da_join_%zu", id);
+    em(f, "bb_da_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i64 [ 0, %%bb_da_fail_%zu ], [ %s, %%bb_da_ok_%zu ]",
+       r, id, addr, id);
+    if (is_vec) b->need_vec = true; else b->need_bytes = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
   }
   if (atom_eq(head, "vec.get_u32")) {
     if (len != 4) return bfail(b, op, "vec.get_u32 takes handle, index, fallback");

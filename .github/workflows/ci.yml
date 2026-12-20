@@ -269,6 +269,7 @@ jobs:
           bytes-prims3-test
           bytes-prims4-test
           unchecked-prims5-test
+          prims6-test
           bit-ext-test
           bit-gray-test
           hash-crc32c-test
