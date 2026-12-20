@@ -629,3 +629,6 @@ fmt-radix-i64-test: all
 
 path-common-prefix-test: all
 	python3 tests/path_common_prefix_smoke.py
+
+string-parse-i64-radix-test: all
+	python3 tests/string_parse_i64_radix_smoke.py

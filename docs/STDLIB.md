@@ -86,6 +86,7 @@
 - `parse_i64_or(s, fallback)`（有符号十进制解析，溢出/非法返回 fallback）
 - `parse_hex_u64_or(s, fallback)`（无 0x 前缀十六进制解析，溢出/非法返回 fallback）
 - `parse_u64_radix_or(s, base, fallback)` / `parse_u64_radix(s, base)`（2..36 进制无符号解析，字母大小写等价，空串/非法 base/非法字符/溢出返回 fallback，便捷版返回 0）
+- `parse_i64_radix_or(s, base, fallback)` / `parse_i64_radix(s, base)`（2..36 进制有符号解析，支持可选单个前导 `-`，字母大小写等价，不接受 `+`/空白，空串/非法 base/非法字符/溢出返回 fallback，便捷版返回 0）
 - `edit_distance(a string, b string) -> u64`（字节级 Levenshtein 编辑距离：按原始字节比较，插入/删除/替换各计 1，UTF-8 多字节按字节计距；对称，空串与空串返回 0，空串与非空返回另一串字节长度）；`hamming_distance_or(a string, b string, fallback u64) -> u64`（等长时返回逐字节不同的位置数，长度不等返回 fallback）；纯 AnLang；
 - `format_f64(x)`（默认 6 位小数格式化）
 - `split_whitespace_count(s)`、`split_whitespace_part(s, idx)`（返回第 idx 个空白分隔词）；

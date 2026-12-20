@@ -270,6 +270,7 @@ jobs:
           fmt-base-test
           fmt-radix-i64-test
           string-parse-radix-test
+          string-parse-i64-radix-test
           vec-ops-test
           string-distance-test
           path-common-prefix-test
