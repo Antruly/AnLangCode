@@ -672,6 +672,9 @@ bytes-prims4-test: all
 unchecked-prims5-test: all
 	python3 tests/unchecked_prims5_smoke.py
 
+prims6-test: all
+	python3 tests/prims6_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 
