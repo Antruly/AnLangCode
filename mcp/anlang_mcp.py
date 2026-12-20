@@ -117,7 +117,7 @@ TOOLS = [
     },
     {
         "name": "anlang_stdlib",
-        "description": "List 32 standard library modules and exported functions as JSON summaries (including std.simd SIMD helpers and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
+        "description": "List 33 standard library modules and exported functions as JSON summaries (including std.simd SIMD helpers, std.os syscall primitives, and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
         "inputSchema": {
             "type": "object",
             "properties": {

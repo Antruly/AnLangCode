@@ -20,6 +20,7 @@
 #include "../../runtime/anl_tls_runtime.h"
 #include "../../runtime/anl_time_runtime.h"
 #include "../../runtime/anl_parse_runtime.h"
+#include "../../runtime/anl_os_runtime.h"
 #include <stdlib.h>
 #include <string.h>
 #if defined(__unix__) || defined(__APPLE__)
@@ -4849,6 +4850,104 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     req.tv_nsec = (long)((ms % 1000ull) * 1000000ull);
     nanosleep(&req, NULL);
     return val_unit(ev);
+  }
+  if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
+      atom_is(head, "os.errno")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os op"); return NULL; }
+    if (atom_is(head, "os.epoll_create")) return val_i64(ev, (int64_t)anl_os_epoll_create());
+    if (atom_is(head, "os.eventfd_create")) return val_i64(ev, (int64_t)anl_os_eventfd_create());
+    return val_i64(ev, (int64_t)anl_os_errno());
+  }
+  if (atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.epoll_add/mod"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.epoll_add/mod requires integers");
+      return NULL;
+    }
+    long epfd = (long)raw_signed(a->as.integer, 64);
+    long fd = (long)raw_signed(b->as.integer, 64);
+    uint32_t events = (uint32_t)(c->as.integer & 0xffffffffu);
+    uint64_t token = d->as.integer;
+    int ok = atom_is(head, "os.epoll_add")
+                 ? anl_os_epoll_add(epfd, fd, events, token)
+                 : anl_os_epoll_mod(epfd, fd, events, token);
+    return val_bool(ev, ok != 0);
+  }
+  if (atom_is(head, "os.epoll_del")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.epoll_del"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.epoll_del requires i64, i64");
+      return NULL;
+    }
+    long epfd = (long)raw_signed(a->as.integer, 64);
+    long fd = (long)raw_signed(b->as.integer, 64);
+    return val_bool(ev, anl_os_epoll_del(epfd, fd) != 0);
+  }
+  if (atom_is(head, "os.epoll_wait")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.epoll_wait"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.epoll_wait requires i64, i64");
+      return NULL;
+    }
+    long epfd = (long)raw_signed(a->as.integer, 64);
+    long timeout_ms = (long)raw_signed(b->as.integer, 64);
+    return val_i64(ev, (int64_t)anl_os_epoll_wait(epfd, timeout_ms));
+  }
+  if (atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.epoll_event_*"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.epoll_event_* requires u64");
+      return NULL;
+    }
+    uint64_t index = a->as.integer;
+    if (atom_is(head, "os.epoll_event_token")) return val_u64(ev, anl_os_epoll_event_token(index));
+    return val_u32(ev, anl_os_epoll_event_events(index));
+  }
+  if (atom_is(head, "os.eventfd_signal")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.eventfd_signal"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.eventfd_signal requires i64, u64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    return val_bool(ev, anl_os_eventfd_signal(fd, b->as.integer) != 0);
+  }
+  if (atom_is(head, "os.eventfd_drain")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.eventfd_drain"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.eventfd_drain requires i64");
+      return NULL;
+    }
+    return val_u64(ev, anl_os_eventfd_drain((long)raw_signed(a->as.integer, 64)));
+  }
+  if (atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os fd op"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os fd op requires i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    int ok = atom_is(head, "os.fd_close") ? anl_os_fd_close(fd)
+                                          : anl_os_fd_set_nonblock(fd);
+    return val_bool(ev, ok != 0);
   }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }

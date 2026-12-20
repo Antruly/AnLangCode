@@ -190,6 +190,7 @@ jobs:
           cidr-overlap-test
           async-test
           async-timer-test
+          os-test
           coro-test
           coro-yield-test
           time-test

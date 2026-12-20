@@ -3910,6 +3910,86 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create")) {
+    if (len != 1) return fail(g->ctx, expr, "os creation op takes no operands");
+    const char *op = atom_is(head, "os.epoll_create") ? "os.epoll_create" : "os.eventfd_create";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s))", t, op)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.errno")) {
+    if (len != 1) return fail(g->ctx, expr, "os.errno takes no operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.errno))", t)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) {
+    if (len != 5) return fail(g->ctx, expr, "os.epoll_add/mod takes epfd, fd, events, token");
+    const anl_sexpr *et = NULL, *ft = NULL, *evt = NULL, *tt = NULL;
+    size_t epv = 0, fv = 0, evv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &et, &epv) || !lower_expr(g, items[2], &ft, &fv) ||
+        !lower_expr(g, items[3], &evt, &evv) || !lower_expr(g, items[4], &tt, &tv) ||
+        !atom_is(et, "i64") || !atom_is(ft, "i64") ||
+        !atom_is(evt, "u32") || !atom_is(tt, "u64"))
+      return fail(g->ctx, expr, "os.epoll_add/mod requires i64, i64, u32, u64");
+    const char *op = atom_is(head, "os.epoll_add") ? "os.epoll_add" : "os.epoll_mod";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))", t, op, epv, fv, evv, tv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.epoll_del") || atom_is(head, "os.epoll_wait")) {
+    if (len != 3) return fail(g->ctx, expr, "os.epoll_del/wait takes epfd and i64");
+    const anl_sexpr *et = NULL, *xt = NULL;
+    size_t epv = 0, xv = 0;
+    if (!lower_expr(g, items[1], &et, &epv) || !lower_expr(g, items[2], &xt, &xv) ||
+        !atom_is(et, "i64") || !atom_is(xt, "i64"))
+      return fail(g->ctx, expr, "os.epoll_del/wait requires i64, i64");
+    const char *op = atom_is(head, "os.epoll_del") ? "os.epoll_del" : "os.epoll_wait";
+    const char *rt = atom_is(head, "os.epoll_del") ? "bool" : "i64";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, epv, xv)) return false;
+    *out_type = make_type_atom(rt); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events")) {
+    if (len != 2) return fail(g->ctx, expr, "os.epoll_event_* takes u64 index");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "u64"))
+      return fail(g->ctx, expr, "os.epoll_event_* requires u64");
+    const char *op = atom_is(head, "os.epoll_event_token") ? "os.epoll_event_token" : "os.epoll_event_events";
+    const char *rt = atom_is(head, "os.epoll_event_token") ? "u64" : "u32";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, iv)) return false;
+    *out_type = make_type_atom(rt); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.eventfd_signal")) {
+    if (len != 3) return fail(g->ctx, expr, "os.eventfd_signal takes fd and value");
+    const anl_sexpr *ft = NULL, *vt = NULL; size_t fv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &vt, &vv) ||
+        !atom_is(ft, "i64") || !atom_is(vt, "u64"))
+      return fail(g->ctx, expr, "os.eventfd_signal requires i64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.eventfd_signal %%%zu %%%zu))", t, fv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.eventfd_drain")) {
+    if (len != 2) return fail(g->ctx, expr, "os.eventfd_drain takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail(g->ctx, expr, "os.eventfd_drain requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.eventfd_drain %%%zu))", t, fv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock")) {
+    if (len != 2) return fail(g->ctx, expr, "os fd op takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail(g->ctx, expr, "os fd op requires i64");
+    const char *op = atom_is(head, "os.fd_close") ? "os.fd_close" : "os.fd_set_nonblock";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, fv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

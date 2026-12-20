@@ -2752,6 +2752,26 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "async.close") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
+       atom_is(head, "os.errno")) && len == 1) {
+    return true;
+  }
+  if ((atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events") ||
+       atom_is(head, "os.eventfd_drain") || atom_is(head, "os.fd_close") ||
+       atom_is(head, "os.fd_set_nonblock")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.epoll_del") || atom_is(head, "os.epoll_wait") ||
+       atom_is(head, "os.eventfd_signal")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -3604,7 +3624,14 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") ||
                  atom_is(head, "async.ready_events") || atom_is(head, "async.close") ||
                  atom_is(head, "async.timer_new") || atom_is(head, "async.timer_read") ||
-                 atom_is(head, "async.timer_close")) {
+                 atom_is(head, "async.timer_close") ||
+                 atom_is(head, "os.epoll_create") || atom_is(head, "os.epoll_add") ||
+                 atom_is(head, "os.epoll_mod") || atom_is(head, "os.epoll_del") ||
+                 atom_is(head, "os.epoll_wait") || atom_is(head, "os.epoll_event_token") ||
+                 atom_is(head, "os.epoll_event_events") || atom_is(head, "os.eventfd_create") ||
+                 atom_is(head, "os.eventfd_signal") || atom_is(head, "os.eventfd_drain") ||
+                 atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock") ||
+                 atom_is(head, "os.errno")) {
         needed = 1u;
       } else if (atom_is(head, "coro.new") || atom_is(head, "coro.free") ||
                  atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||

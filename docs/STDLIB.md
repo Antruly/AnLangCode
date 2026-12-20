@@ -530,7 +530,8 @@ DOM 读 API：
 - `compress(data, level) -> string`：zlib 压缩；失败返回空串；
 - `compress_or(data, level, fallback) -> string`：失败返回 fallback；
 - `decompress(data, max_out) -> string`：解压并在超过 `max_out` 时失败，返回空串；
-- `decompress_or(data, max_out, fallback) -> string`：失败/超限返回 fallback。
+- `decompress_or(data, max_out, fallback) -> string`：失败/超限返回 fallback；
+- `gzip_compress(data, level)` / `_or`、`gzip_decompress(data, max_out)` / `_or`：gzip 格式压缩/解压，同样带 max_out 上限和 fallback。
 
 ## `std.crypto`
 
@@ -621,6 +622,30 @@ DOM 读 API：
   - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 epoll loop；
 - 平台 provider 键为 `async`（Linux 默认 `epoll`，后续可替换为 `kqueue`/IOCP/`io_uring`）；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
+
+## `std.os`
+
+平台无关的低层事件循环系统调用原语（Linux 实现基于 epoll/eventfd；非 Linux 平台安全返回 `-1`/`false`/0 并设置 `ENOSYS`）。所有原语均不分配（仅运行时每线程固定 64 项就绪缓冲），需要 `io` 效果，并安全处理无效 fd：
+
+- `epoll_create() -> i64`：`epoll_create1(EPOLL_CLOEXEC)`，成功返回 epoll fd，失败返回 `-1`；
+- `epoll_add(epfd i64, fd i64, events u32, token u64) -> bool`：注册 `fd` 并关联 `token`（`EPOLL_CTL_ADD`）；成功返回 `true`；
+- `epoll_mod(epfd i64, fd i64, events u32, token u64) -> bool`：更新已注册 `fd` 的事件掩码与 `token`（`EPOLL_CTL_MOD`）；成功返回 `true`；
+- `epoll_del(epfd i64, fd i64) -> bool`：注销 `fd`（`EPOLL_CTL_DEL`）；成功返回 `true`；
+- `epoll_wait(epfd i64, timeout_ms i64) -> i64`：`timeout_ms` 为 `-1` 时阻塞直到事件、`0` 轮询、`>0` 等待给定毫秒；遇 `EINTR` 自动重试；返回就绪事件数（`>= 0`）或 `-1`；每次最多在运行时线程局部缓冲中保存 64 个就绪事件；
+- `epoll_event_token(i u64) -> u64`：返回本线程最近一次 `epoll_wait` 的第 `i` 个就绪事件关联的 `token`，越界返回 `0`；
+- `epoll_event_events(i u64) -> u32`：返回第 `i` 个就绪事件的映射事件掩码，越界返回 `0`；
+- `eventfd_create() -> i64`：`eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)`，成功返回 fd，失败返回 `-1`；
+- `eventfd_signal(fd i64, value u64) -> bool`：以非阻塞方式向 eventfd 写入 8 字节计数值；`fd < 0`、`value == 0` 或写入失败返回 `false`；
+- `eventfd_drain(fd i64) -> u64`：非阻塞读取 eventfd 累计计数值；`EAGAIN`、错误或负 fd 返回 `0`；
+- `fd_close(fd i64) -> bool`：`close(fd)`；`fd < 0` 或关闭失败返回 `false`；
+- `fd_set_nonblock(fd i64) -> bool`：`fcntl` 读取 `F_GETFL` 后设置 `O_NONBLOCK`；失败返回 `false`；
+- `errno() -> i64`：返回当前线程 `errno` 值；
+- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）。
+
+事件掩码语义（始终为水平触发 level-triggered）：
+
+- 输入 `events` 位：`1` = 可读（映射为 `EPOLLIN`），`2` = 可写（映射为 `EPOLLOUT`）；其余位忽略；
+- 输出掩码位：`1` = `EPOLLIN`，`2` = `EPOLLOUT`，`4` = `EPOLLERR | EPOLLHUP | EPOLLRDHUP`，其余情况为 `0`（anio 层另增的定时器事件位 `8` 不在此运行时中实现）。
 
 ## `std.coro`
 

@@ -1371,6 +1371,21 @@ static bool ensure_time_decls(bctx *b) {
          ensure_plain_decl(b, "R:clock_gettime", "declare i32 @clock_gettime(i32, ptr)") &&
          ensure_plain_decl(b, "R:nanosleep", "declare i32 @nanosleep(ptr, ptr)");
 }
+static bool ensure_os_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:anl_os_epoll_create", "declare i64 @anl_os_epoll_create()") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_add", "declare i32 @anl_os_epoll_add(i64, i64, i32, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_mod", "declare i32 @anl_os_epoll_mod(i64, i64, i32, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_del", "declare i32 @anl_os_epoll_del(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_wait", "declare i64 @anl_os_epoll_wait(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_event_token", "declare i64 @anl_os_epoll_event_token(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_epoll_event_events", "declare i32 @anl_os_epoll_event_events(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_eventfd_create", "declare i64 @anl_os_eventfd_create()") &&
+         ensure_plain_decl(b, "R:anl_os_eventfd_signal", "declare i32 @anl_os_eventfd_signal(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_eventfd_drain", "declare i64 @anl_os_eventfd_drain(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fd_close", "declare i32 @anl_os_fd_close(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fd_set_nonblock", "declare i32 @anl_os_fd_set_nonblock(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_errno", "declare i64 @anl_os_errno()");
+}
 static bool ensure_vec_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
 }
@@ -4070,6 +4085,96 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_time_decls(b)) return false;
     em(f, "  call void @anl_time_sleep_ms(i64 %s)", v);
     b->need_time = true; return true;
+  }
+  if (atom_eq(head, "os.epoll_create") || atom_eq(head, "os.eventfd_create") ||
+      atom_eq(head, "os.errno")) {
+    if (len != 1) return bfail(b, op, "os op takes no operands");
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.epoll_create") ? "anl_os_epoll_create" :
+                     atom_eq(head, "os.eventfd_create") ? "anl_os_eventfd_create" :
+                                                           "anl_os_errno";
+    em(f, "  %s = call i64 @%s()", r, fn);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.epoll_add") || atom_eq(head, "os.epoll_mod")) {
+    if (len != 5) return bfail(b, op, "os.epoll_add/mod takes epfd, fd, events, token");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    const char *fn = atom_eq(head, "os.epoll_add") ? "anl_os_epoll_add" : "anl_os_epoll_mod";
+    em(f, "  %s = call i32 @%s(i64 %s, i64 %s, i32 %s, i64 %s)", r, fn, v1, v2, v3, v4);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.epoll_del")) {
+    if (len != 3) return bfail(b, op, "os.epoll_del takes epfd and fd");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_epoll_del(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.epoll_wait")) {
+    if (len != 3) return bfail(b, op, "os.epoll_wait takes epfd and timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_epoll_wait(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.epoll_event_token") || atom_eq(head, "os.epoll_event_events")) {
+    if (len != 2) return bfail(b, op, "os.epoll_event_* takes index");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    if (atom_eq(head, "os.epoll_event_token")) {
+      em(f, "  %s = call i64 @anl_os_epoll_event_token(i64 %s)", r, v1);
+      *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+    }
+    em(f, "  %s = call i32 @anl_os_epoll_event_events(i64 %s)", r, v1);
+    *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "os.eventfd_signal")) {
+    if (len != 3) return bfail(b, op, "os.eventfd_signal takes fd and value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_eventfd_signal(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.eventfd_drain")) {
+    if (len != 2) return bfail(b, op, "os.eventfd_drain takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_eventfd_drain(i64 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "os.fd_close") || atom_eq(head, "os.fd_set_nonblock")) {
+    if (len != 2) return bfail(b, op, "os fd op takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    const char *fn = atom_eq(head, "os.fd_close") ? "anl_os_fd_close" : "anl_os_fd_set_nonblock";
+    em(f, "  %s = call i32 @%s(i64 %s)", r, fn, v1);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "args.count")) {
     if (len != 1) return bfail(b, op, "args.count takes no operands");

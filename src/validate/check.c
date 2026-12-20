@@ -4186,6 +4186,81 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "time.sleep_ms requires u64");
     *produces = false; return true;
   }
+  if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
+      atom_is(head, "os.errno")) {
+    if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os op takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.epoll_add/mod takes epfd, fd, events, token");
+    anl_sem_type *a = NULL, *b = NULL, *c = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        !lookup_temp(fc, items[3], &c) || !lookup_temp(fc, items[4], &d) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || !b->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed ||
+        d->kind != ANL_SEM_INT || d->bits != 64 || d->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.epoll_add/mod requires i64, i64, u32, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.epoll_del")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.epoll_del takes epfd and fd");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.epoll_del requires i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.epoll_wait")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.epoll_wait takes epfd and timeout_ms");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.epoll_wait requires i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.epoll_event_* takes u64 index");
+    anl_sem_type *a = NULL;
+    if (!lookup_temp(fc, items[1], &a) || a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.epoll_event_* requires u64");
+    *result_type = atom_is(head, "os.epoll_event_token")
+                       ? type_basic(fc->checker, ANL_SEM_INT, 64, false)
+                       : type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.eventfd_signal")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.eventfd_signal takes fd and value");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.eventfd_signal requires i64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.eventfd_drain")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.eventfd_drain takes fd");
+    anl_sem_type *a = NULL;
+    if (!lookup_temp(fc, items[1], &a) || a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.eventfd_drain requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os fd op takes fd");
+    anl_sem_type *a = NULL;
+    if (!lookup_temp(fc, items[1], &a) || a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os fd op requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
