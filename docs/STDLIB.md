@@ -788,6 +788,19 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `io_uring_prep_connect(handle i64, fd i64, ip string, port u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_CONNECT`（opcode 16）SQE，`ip` 必须为点分十进制 IPv4 地址（含内嵌 NUL 或非法地址设 `EINVAL`）、`port <= 65535`（超界设 `EINVAL`），运行时用 `inet_pton` 解析并构造 `struct sockaddr_in` 存放在该环请求表对应槽位中，SQE `addr` 指向该槽位、`off = sizeof(struct sockaddr_in)`（16）、`len = 0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压与请求表满）；完成 `res` 为 `0`（成功）或负 Linux errno（如 `-ECONNREFUSED`）；
 - 上述六个操作均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），错误时保留 `errno`；非 Linux 平台返回 `0` 并设 `errno = ENOSYS`。
 
+`kqueue` 原语（编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；macOS/BSD 上使用 `<sys/event.h>` 与 `kevent(2)` 实现，Linux/Windows 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 kqueue fd；Linux CI 仅验证桩契约，macOS/BSD 真实实现路径标记为“目标平台未验证”）：
+
+- 句柄语义：运行时维护全局 64 项有界 kqueue 句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
+- `kqueue_create() -> i64`：调用 `kqueue()` 并用 `fcntl(F_SETFD, FD_CLOEXEC)` 设置 close-on-exec；成功返回不透明非零句柄，失败返回 `-1` 并保留 `errno`；
+- `kqueue_close(h i64) -> bool`：关闭底层 kqueue fd、清空表项并递增世代号；成功返回 `true`，无效、陈旧或重复关闭返回 `false` 并设 `errno = EBADF`；
+- `kqueue_add(h i64, fd i64, filter i32, flags u32, fflags u32, data i64, token u64) -> bool`：构造单元素 `struct kevent`（`ident = fd`、`udata = token`），校验句柄、`fd >= 0`、`filter` 必须为 `EVFILT_READ`/`EVFILT_WRITE`/`EVFILT_TIMER`/`EVFILT_USER` 之一、`flags` 非零且仅包含 `EV_ADD`/`EV_ENABLE`/`EV_DISABLE`/`EV_ONESHOT`/`EV_CLEAR`/`EV_RECEIPT`（否则 `EINVAL`）；以零超时调用 `kevent(kq, &ch, 1, NULL, 0, &zero_ts)`；若 `flags` 含 `EV_RECEIPT` 则收取回执事件并检查 `EV_ERROR`，返回首个错误并设 `errno`；成功返回 `true`；
+- `kqueue_remove(h i64, fd i64, filter i32) -> bool`：构造 `EV_DELETE` 单元素 `kevent`（`ident = fd`），校验句柄、`fd >= 0`、`filter` 为已知过滤器；成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `kqueue_wait(h i64, cap u32, timeout_ms i64) -> i64`：把就绪事件写入运行时每线程固定 64 项缓冲（`cap` 截断到 `64`，`cap == 0` 返回 `0`），`timeout_ms = -1` 阻塞、`0` 轮询、`> 0` 毫秒（转换为 `timespec`），`< -1` 设 `EINVAL` 返回 `-1`；遇 `EINTR` 自动重试，带超时时按 `CLOCK_MONOTONIC` 计算剩余时间重试；返回就绪事件数或 `-1` 并保留 `errno`；
+- `kqueue_event_token(i u64) -> u64`、`kqueue_event_filter(i u64) -> i32`、`kqueue_event_flags(i u64) -> u32`、`kqueue_event_data(i u64) -> i64`：读取本线程最近一次 `kqueue_wait` 的第 `i` 项（分别为 `udata`、`filter`、`flags`、`data`），越界返回 `0`；
+- `kqueue_timer_set(h i64, token u64, timeout_ms i64, interval_ms i64) -> bool`：构造 `EVFILT_TIMER` 单元素 `kevent`（`ident = token`、`data = timeout_ms`、`udata = token`、`fflags = NOTE_MSECONDS | (interval_ms == 0 ? NOTE_ONESHOT : NOTE_PERIODIC)`），负 `timeout_ms`/`interval_ms` 设 `EINVAL`；成功返回 `true`，否则返回 `false` 并保留 `errno`；
+- `kqueue_user_trigger(h i64, token u64) -> bool`：构造 `EVFILT_USER` 单元素 `kevent`（`ident = token`、`fflags = NOTE_TRIGGER`、`udata = token`）触发用户事件；成功返回 `true`，否则返回 `false` 并保留 `errno`；
+- 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 BSD 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

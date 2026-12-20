@@ -3431,6 +3431,41 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[3], report) &&
            consume_temp_operand(fnv, state, items[4], report);
   }
+  if (atom_is(head, "os.kqueue_create") && len == 1) {
+    return true;
+  }
+  if ((atom_is(head, "os.kqueue_close") ||
+       atom_is(head, "os.kqueue_event_token") ||
+       atom_is(head, "os.kqueue_event_filter") ||
+       atom_is(head, "os.kqueue_event_flags") ||
+       atom_is(head, "os.kqueue_event_data")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "os.kqueue_user_trigger") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.kqueue_remove") ||
+       atom_is(head, "os.kqueue_wait")) && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.kqueue_timer_set") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
+  if (atom_is(head, "os.kqueue_add") && len == 8) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report) &&
+           consume_temp_operand(fnv, state, items[6], report) &&
+           consume_temp_operand(fnv, state, items[7], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4333,6 +4368,17 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.io_uring_result") ||
                  atom_is(head, "os.io_uring_user_data") ||
                  atom_is(head, "os.io_uring_destroy") ||
+                 atom_is(head, "os.kqueue_create") ||
+                 atom_is(head, "os.kqueue_close") ||
+                 atom_is(head, "os.kqueue_add") ||
+                 atom_is(head, "os.kqueue_remove") ||
+                 atom_is(head, "os.kqueue_wait") ||
+                 atom_is(head, "os.kqueue_event_token") ||
+                 atom_is(head, "os.kqueue_event_filter") ||
+                 atom_is(head, "os.kqueue_event_flags") ||
+                 atom_is(head, "os.kqueue_event_data") ||
+                 atom_is(head, "os.kqueue_timer_set") ||
+                 atom_is(head, "os.kqueue_user_trigger") ||
                  atom_is(head, "os.mmap_shared") ||
                  atom_is(head, "os.munmap")) {
         needed = 1u;

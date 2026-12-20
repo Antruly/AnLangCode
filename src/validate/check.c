@@ -6168,6 +6168,112 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.kqueue_create")) {
+    if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_create takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_close")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_close takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_close requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_add")) {
+    if (len != 8) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_add takes handle, fd, filter, flags, fflags, data and token");
+    anl_sem_type *h = NULL, *fd = NULL, *fl = NULL, *fg = NULL,
+                 *ff = NULL, *d = NULL, *tk = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &fd) ||
+        !lookup_temp(fc, items[3], &fl) || !lookup_temp(fc, items[4], &fg) ||
+        !lookup_temp(fc, items[5], &ff) || !lookup_temp(fc, items[6], &d) ||
+        !lookup_temp(fc, items[7], &tk) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        fd->kind != ANL_SEM_INT || fd->bits != 64 || !fd->is_signed ||
+        fl->kind != ANL_SEM_INT || fl->bits != 32 || !fl->is_signed ||
+        fg->kind != ANL_SEM_INT || fg->bits != 32 || fg->is_signed ||
+        ff->kind != ANL_SEM_INT || ff->bits != 32 || ff->is_signed ||
+        d->kind != ANL_SEM_INT || d->bits != 64 || !d->is_signed ||
+        tk->kind != ANL_SEM_INT || tk->bits != 64 || tk->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_add requires i64 handle, i64 fd, i32 filter, u32 flags, u32 fflags, i64 data, u64 token");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_remove")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_remove takes handle, fd and filter");
+    anl_sem_type *h = NULL, *fd = NULL, *fl = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &fd) ||
+        !lookup_temp(fc, items[3], &fl) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        fd->kind != ANL_SEM_INT || fd->bits != 64 || !fd->is_signed ||
+        fl->kind != ANL_SEM_INT || fl->bits != 32 || !fl->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_remove requires i64 handle, i64 fd, i32 filter");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_wait")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_wait takes handle, cap and timeout_ms");
+    anl_sem_type *h = NULL, *c = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &c) ||
+        !lookup_temp(fc, items[3], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_wait requires i64 handle, u32 cap, i64 timeout_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_event_token") ||
+      atom_is(head, "os.kqueue_event_filter") ||
+      atom_is(head, "os.kqueue_event_flags") ||
+      atom_is(head, "os.kqueue_event_data")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_event_* takes u64 index");
+    anl_sem_type *i = NULL;
+    if (!lookup_temp(fc, items[1], &i) || i->kind != ANL_SEM_INT ||
+        i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_event_* requires u64 index");
+    if (atom_is(head, "os.kqueue_event_token"))
+      *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    else if (atom_is(head, "os.kqueue_event_filter"))
+      *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, true);
+    else if (atom_is(head, "os.kqueue_event_flags"))
+      *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    else
+      *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_timer_set")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_timer_set takes handle, token, timeout_ms and interval_ms");
+    anl_sem_type *h = NULL, *tk = NULL, *t = NULL, *iv = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &tk) ||
+        !lookup_temp(fc, items[3], &t) || !lookup_temp(fc, items[4], &iv) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        tk->kind != ANL_SEM_INT || tk->bits != 64 || tk->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed ||
+        iv->kind != ANL_SEM_INT || iv->bits != 64 || !iv->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_timer_set requires i64 handle, u64 token, i64 timeout_ms, i64 interval_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.kqueue_user_trigger")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_user_trigger takes handle and token");
+    anl_sem_type *h = NULL, *tk = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &tk) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        tk->kind != ANL_SEM_INT || tk->bits != 64 || tk->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.kqueue_user_trigger requires i64 handle and u64 token");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);

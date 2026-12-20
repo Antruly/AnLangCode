@@ -8357,6 +8357,159 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     errno = saved;
     return val_bool_keep_errno(ev, ok != 0);
   }
+  if (atom_is(head, "os.kqueue_create")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_create"); return NULL; }
+    long r = anl_os_kqueue_create();
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.kqueue_close")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_close"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    if (h == NULL || h->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.kqueue_close requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int ok = anl_os_kqueue_close((long)handle);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.kqueue_add")) {
+    if (len != 8) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_add"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fdv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *flv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *fgv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *ffv = frame_temp(ev, frame, items[5], items[5]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[6], items[6]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[7], items[7]);
+    if (h == NULL || fdv == NULL || flv == NULL || fgv == NULL ||
+        ffv == NULL || dv == NULL || tv == NULL ||
+        h->type->kind != ANL_SEM_INT || fdv->type->kind != ANL_SEM_INT ||
+        flv->type->kind != ANL_SEM_INT || fgv->type->kind != ANL_SEM_INT ||
+        ffv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_INT ||
+        tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.kqueue_add requires i64, i64, i32, u32, u32, i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t fd = raw_signed(fdv->as.integer, 64);
+    int32_t filter = (int32_t)raw_signed(flv->as.integer, 32);
+    uint32_t flags = (uint32_t)(fgv->as.integer & 0xffffffffu);
+    uint32_t fflags = (uint32_t)(ffv->as.integer & 0xffffffffu);
+    int64_t data = raw_signed(dv->as.integer, 64);
+    uint64_t token = tv->as.integer;
+    int ok = anl_os_kqueue_add((long)handle, (long)fd, filter, flags, fflags,
+                               data, token);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.kqueue_remove")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_remove"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fdv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *flv = frame_temp(ev, frame, items[3], items[3]);
+    if (h == NULL || fdv == NULL || flv == NULL ||
+        h->type->kind != ANL_SEM_INT || fdv->type->kind != ANL_SEM_INT ||
+        flv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.kqueue_remove requires i64, i64, i32");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t fd = raw_signed(fdv->as.integer, 64);
+    int32_t filter = (int32_t)raw_signed(flv->as.integer, 32);
+    int ok = anl_os_kqueue_remove((long)handle, (long)fd, filter);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.kqueue_wait")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_wait"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (h == NULL || cv == NULL || tv == NULL ||
+        h->type->kind != ANL_SEM_INT || cv->type->kind != ANL_SEM_INT ||
+        tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.kqueue_wait requires i64, u32, i64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint32_t cap = (uint32_t)(cv->as.integer & 0xffffffffu);
+    int64_t timeout_ms = raw_signed(tv->as.integer, 64);
+    long r = anl_os_kqueue_wait((long)handle, cap, (long)timeout_ms);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.kqueue_event_token") ||
+      atom_is(head, "os.kqueue_event_filter") ||
+      atom_is(head, "os.kqueue_event_flags") ||
+      atom_is(head, "os.kqueue_event_data")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_event_*"); return NULL; }
+    anl_eval_value *i = frame_temp(ev, frame, items[1], items[1]);
+    if (i == NULL || i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.kqueue_event_* requires u64 index");
+      return NULL;
+    }
+    uint64_t index = i->as.integer;
+    anl_eval_value *rv = NULL;
+    if (atom_is(head, "os.kqueue_event_token")) {
+      uint64_t v = anl_os_kqueue_event_token(index);
+      int saved = errno;
+      rv = val_u64(ev, v);
+      errno = saved;
+      return rv;
+    }
+    if (atom_is(head, "os.kqueue_event_filter")) {
+      int32_t v = anl_os_kqueue_event_filter(index);
+      int saved = errno;
+      rv = val_int(ev, rt_type_basic(ev, ANL_SEM_INT, 32, true),
+                   (uint64_t)(uint32_t)v);
+      errno = saved;
+      return rv;
+    }
+    if (atom_is(head, "os.kqueue_event_flags")) {
+      uint32_t v = anl_os_kqueue_event_flags(index);
+      int saved = errno;
+      rv = val_u32(ev, v);
+      errno = saved;
+      return rv;
+    }
+    int64_t v = anl_os_kqueue_event_data(index);
+    return val_i64_keep_errno(ev, v);
+  }
+  if (atom_is(head, "os.kqueue_timer_set")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_timer_set"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *tk = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[4], items[4]);
+    if (h == NULL || tk == NULL || tv == NULL || iv == NULL ||
+        h->type->kind != ANL_SEM_INT || tk->type->kind != ANL_SEM_INT ||
+        tv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.kqueue_timer_set requires i64, u64, i64, i64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t token = tk->as.integer;
+    int64_t timeout_ms = raw_signed(tv->as.integer, 64);
+    int64_t interval_ms = raw_signed(iv->as.integer, 64);
+    int ok = anl_os_kqueue_timer_set((long)handle, token, timeout_ms,
+                                     interval_ms);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.kqueue_user_trigger")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.kqueue_user_trigger"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *tk = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || tk == NULL || h->type->kind != ANL_SEM_INT ||
+        tk->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.kqueue_user_trigger requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t token = tk->as.integer;
+    int ok = anl_os_kqueue_user_trigger((long)handle, token);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

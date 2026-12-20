@@ -525,6 +525,12 @@ io-uring-ops-test: all
 io-uring-sock-test: all
 	python3 tests/io_uring_sock_smoke.py
 
+kqueue-stub-test: all
+	python3 tests/kqueue_stub_smoke.py
+
+kqueue-compile-guard:
+	clang -fsyntax-only -std=c17 -D_GNU_SOURCE runtime/anl_os_runtime.c
+
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py
 

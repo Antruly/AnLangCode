@@ -5927,6 +5927,125 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (os.io_uring_destroy %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.kqueue_create")) {
+    if (len != 1) return fail(g->ctx, expr, "os.kqueue_create takes no operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_create))", t)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_close")) {
+    if (len != 2) return fail(g->ctx, expr, "os.kqueue_close takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_close requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_close %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_add")) {
+    if (len != 8) return fail(g->ctx, expr, "os.kqueue_add takes handle, fd, filter, flags, fflags, data and token");
+    const anl_sexpr *ht = NULL, *fdt = NULL, *flt = NULL, *fgt = NULL,
+                    *fft = NULL, *dt = NULL, *tt = NULL;
+    size_t hv = 0, fdv = 0, flv = 0, fgv = 0, ffv = 0, dv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) ||
+        !lower_expr(g, items[2], &fdt, &fdv) ||
+        !lower_expr(g, items[3], &flt, &flv) ||
+        !lower_expr(g, items[4], &fgt, &fgv) ||
+        !lower_expr(g, items[5], &fft, &ffv) ||
+        !lower_expr(g, items[6], &dt, &dv) ||
+        !lower_expr(g, items[7], &tt, &tv) ||
+        !atom_is(ht, "i64") || !atom_is(fdt, "i64") || !atom_is(flt, "i32") ||
+        !atom_is(fgt, "u32") || !atom_is(fft, "u32") || !atom_is(dt, "i64") ||
+        !atom_is(tt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_add requires i64 handle, i64 fd, i32 filter, u32 flags, u32 fflags, i64 data, u64 token");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_add %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, fdv, flv, fgv, ffv, dv, tv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_remove")) {
+    if (len != 4) return fail(g->ctx, expr, "os.kqueue_remove takes handle, fd and filter");
+    const anl_sexpr *ht = NULL, *fdt = NULL, *flt = NULL;
+    size_t hv = 0, fdv = 0, flv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) ||
+        !lower_expr(g, items[2], &fdt, &fdv) ||
+        !lower_expr(g, items[3], &flt, &flv) ||
+        !atom_is(ht, "i64") || !atom_is(fdt, "i64") || !atom_is(flt, "i32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_remove requires i64 handle, i64 fd, i32 filter");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_remove %%%zu %%%zu %%%zu))",
+                         t, hv, fdv, flv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_wait")) {
+    if (len != 4) return fail(g->ctx, expr, "os.kqueue_wait takes handle, cap and timeout_ms");
+    const anl_sexpr *ht = NULL, *ct = NULL, *tt = NULL;
+    size_t hv = 0, cv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) ||
+        !lower_expr(g, items[2], &ct, &cv) ||
+        !lower_expr(g, items[3], &tt, &tv) ||
+        !atom_is(ht, "i64") || !atom_is(ct, "u32") || !atom_is(tt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_wait requires i64 handle, u32 cap, i64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_wait %%%zu %%%zu %%%zu))",
+                         t, hv, cv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_event_token") ||
+      atom_is(head, "os.kqueue_event_filter") ||
+      atom_is(head, "os.kqueue_event_flags") ||
+      atom_is(head, "os.kqueue_event_data")) {
+    const char *ret_name =
+        atom_is(head, "os.kqueue_event_token") ? "u64" :
+        atom_is(head, "os.kqueue_event_filter") ? "i32" :
+        atom_is(head, "os.kqueue_event_flags") ? "u32" : "i64";
+    if (len != 2) return fail(g->ctx, expr, "os.kqueue_event_* takes index");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_event_* requires u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
+                         atom_is(head, "os.kqueue_event_token") ? "os.kqueue_event_token" :
+                         atom_is(head, "os.kqueue_event_filter") ? "os.kqueue_event_filter" :
+                         atom_is(head, "os.kqueue_event_flags") ? "os.kqueue_event_flags" :
+                         "os.kqueue_event_data", iv)) return false;
+    *out_type = make_type_atom(ret_name); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_timer_set")) {
+    if (len != 5) return fail(g->ctx, expr, "os.kqueue_timer_set takes handle, token, timeout_ms and interval_ms");
+    const anl_sexpr *ht = NULL, *tk = NULL, *tt = NULL, *it = NULL;
+    size_t hv = 0, tkv = 0, tv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) ||
+        !lower_expr(g, items[2], &tk, &tkv) ||
+        !lower_expr(g, items[3], &tt, &tv) ||
+        !lower_expr(g, items[4], &it, &iv) ||
+        !atom_is(ht, "i64") || !atom_is(tk, "u64") ||
+        !atom_is(tt, "i64") || !atom_is(it, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_timer_set requires i64 handle, u64 token, i64 timeout_ms, i64 interval_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_timer_set %%%zu %%%zu %%%zu %%%zu))",
+                         t, hv, tkv, tv, iv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.kqueue_user_trigger")) {
+    if (len != 3) return fail(g->ctx, expr, "os.kqueue_user_trigger takes handle and token");
+    const anl_sexpr *ht = NULL, *tk = NULL; size_t hv = 0, tkv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) ||
+        !lower_expr(g, items[2], &tk, &tkv) ||
+        !atom_is(ht, "i64") || !atom_is(tk, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.kqueue_user_trigger requires i64 handle and u64 token");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.kqueue_user_trigger %%%zu %%%zu))",
+                         t, hv, tkv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

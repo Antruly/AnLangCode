@@ -215,6 +215,7 @@ jobs:
           io-uring-ring-test
           io-uring-ops-test
           io-uring-sock-test
+          kqueue-stub-test
           coro-test
           coro-yield-test
           time-test
