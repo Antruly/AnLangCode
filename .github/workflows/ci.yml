@@ -182,6 +182,7 @@ jobs:
           make time-http-test
           make time-iso-week-test
           make time-offset-format-test
+          make time-rfc2822-test
           make process-test
           make fs-result-test
           make path-test

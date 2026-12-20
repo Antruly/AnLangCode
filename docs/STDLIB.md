@@ -341,6 +341,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `iso_week_number(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周号（`1..53`，纯 AnLang）；越界返回 `0`；
 - `format_iso8601_offset_or(t, offset_minutes, fallback) -> string`：把 Unix 秒转换为固定 25 字符的带时区偏移 ISO-8601 文本 `YYYY-MM-DDTHH:MM:SS±HH:MM`（纯 AnLang，不依赖系统时区）；本地墙钟时刻为 `t + offset_minutes * 60`，`offset_minutes` 范围 `-1439..1439`（分钟，`±HH:MM` 两位零填充，`0` 输出 `+00:00`，负偏移取绝对值），`t` 与本地时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点）；无 BOM/小数秒/空格/换行，与 `parse_iso8601_offset_or` 严格往返；越界返回 `fallback`；
 - `format_iso8601_offset(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_iso8601_offset_or(t, offset_minutes, "")`），越界返回空串；
+- `format_rfc2822_or(t, offset_minutes, fallback) -> string`：把 Unix 秒转换为固定 31 字符的 RFC 2822 邮件日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（纯 AnLang，不依赖系统时区）；本地墙钟时刻为 `t + offset_minutes * 60`，星期名与日期取本地时刻，`offset_minutes` 范围 `-1439..1439`（偏移输出不带冒号、两位零填充，`0` 输出 `+0000`，负偏移取绝对值如 `-0001`），`t` 与本地时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点），与 Python `email.utils.format_datetime` 逐字节一致；越界返回 `fallback`；
+- `format_rfc2822(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_rfc2822_or(t, offset_minutes, "")`），越界返回空串；
+- `parse_rfc2822_or(s, fallback) -> i64`：严格解析固定 31 字节的 RFC 2822 日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（大写英文星期/月缩写、严格零填充、星期须等于该本地日期的真实 Gregorian 星期、日期时间合法、偏移 `±HHMM` 小时 00..23 分钟 00..59、`-0000` 视为零偏移，拒绝小写、缺零、多余空白、尾随换行、秒小数与括号注释），返回 UTC Unix 秒；本地与换算后的 UTC 时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，否则返回 `fallback`；
+- `parse_rfc2822(s) -> i64`：同上便捷封装（等价于 `parse_rfc2822_or(s, 0)`），失败返回 `0`；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`

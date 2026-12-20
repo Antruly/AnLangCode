@@ -270,6 +270,9 @@ time-iso-week-test: all
 time-offset-format-test: all
 	python3 tests/time_offset_format_smoke.py
 
+time-rfc2822-test: all
+	python3 tests/rfc2822_date_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
