@@ -211,6 +211,7 @@ jobs:
           make hash-crc16-arc-test
           make hash-crc16-modbus-test
           make hash-crc16-x25-kermit-test
+          make hash-crc16-dnp-usb-test
           make hash-crc64-test
           make hash-crc32-bzip2-test
           make hash-crc8-test

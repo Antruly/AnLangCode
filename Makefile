@@ -444,6 +444,9 @@ hash-crc16-modbus-test: all
 hash-crc16-x25-kermit-test: all
 	python3 tests/hash_crc16_x25_kermit_smoke.py
 
+hash-crc16-dnp-usb-test: all
+	python3 tests/hash_crc16_dnp_usb_smoke.py
+
 hash-crc64-test: all
 	python3 tests/hash_crc64_smoke.py
 
