@@ -512,3 +512,6 @@ bit-ext-test: all
 
 z85-test: all
 	python3 tests/codec_z85_smoke.py
+
+base36-test: all
+	python3 tests/codec_base36_smoke.py

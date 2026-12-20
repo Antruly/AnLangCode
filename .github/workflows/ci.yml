@@ -175,6 +175,7 @@ jobs:
           make net-mac-u64-test
           make net-ptr-test
           make z85-test
+          make base36-test
           make cidr-overlap-test
           make async-test
           make async-timer-test

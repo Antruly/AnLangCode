@@ -369,6 +369,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `base64_mime_decode_or(s, fallback) -> string`：MIME Base64 解码（忽略输入中的 `\r` 与 `\n`，其余按 `base64_decode_or` 的严格规则解码；其他空白/非法字符/错误填充返回 fallback，空串返回空串）；
 - `z85_encode_or(s, fallback) -> string`：ZeroMQ RFC 32 Z85 编码（字母表 `0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#`，每 4 字节大端 u32 输出 5 字符，无填充；输入长度不是 4 的倍数返回 fallback，空串返回空串）；
 - `z85_decode_or(s, fallback) -> string`：严格 Z85 解码（长度须为 5 的倍数，字母表外字符或 5 字符组数值超过 32 位返回 fallback；输出 4 字节大端；输入为空返回空串）；
+- `base36_encode(s) -> string`：Base36 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`，输入按大端无符号大整数转换，每个前导 `0x00` 字节输出一个前导 `'0'`，空串输出空串）；
+- `base36_decode_or(s, fallback) -> string`：严格 Base36 解码（仅接受 `0-9A-Za-z`，大小写等价；每个前导 `'0'` 输出一个 `0x00` 字节，其余按大端大整数转为无多余前导零的字节串；空串返回空串；非法字符返回 fallback）；
 - `base32_encode(s) -> string`：RFC 4648 Base32（字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`，带 `=` 填充，输出长度为 8 的倍数）；
 - `base32_decode_or(s, fallback) -> string`：严格 RFC 4648 Base32 解码（长度须为 8 的倍数，`=` 只允许在结尾且最多 6 个，其余字符须为大写字母表字符；非法输入返回 fallback）。
 - `base32hex_encode(s) -> string`：RFC 4648 §7 Base32hex（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUV`，带 `=` 填充，输出长度为 8 的倍数，语义与 Python `base64.b32hexencode` 一致）；
