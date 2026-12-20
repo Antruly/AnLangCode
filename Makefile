@@ -534,6 +534,9 @@ simd-test: all
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 
+bit-gray-test: all
+	python3 tests/bit_gray_smoke.py
+
 z85-test: all
 	python3 tests/codec_z85_smoke.py
 
