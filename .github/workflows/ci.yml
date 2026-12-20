@@ -245,6 +245,7 @@ jobs:
           simd32-test
           simd-prims2-test
           bytes-prims3-test
+          bytes-prims4-test
           bit-ext-test
           bit-gray-test
           hash-crc32c-test

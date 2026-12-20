@@ -1,0 +1,49 @@
+(anl 1
+  (module bench.bytes_xor)
+  (import "../../lib/std/io.anl" (only println_u64 println_bool))
+  (import "../../lib/std/string.anl" (only println_string))
+  (import "../../lib/std/time.anl" (only monotonic_ns))
+
+  (fn fill_to
+    (params (h i64) (target u64)) (ret unit) (effects alloc)
+    (let chunk "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ!!")
+    (let clen (str.len chunk))
+    (while (lt (bytes.len h) target) (do
+      (let left (sub target (bytes.len h)))
+      (if (lt left clen)
+        (do
+          (let ok1 (bytes.append_range h chunk (const u64 0) left))
+          (drop ok1))
+        (do
+          (let ok2 (bytes.append_str h chunk))
+          (drop ok2)))))
+    (return (const unit)))
+
+  (fn bench
+    (params (label string) (bytes_n u64) (iters u64)) (ret unit) (effects io alloc)
+    (let h (bytes.new (const u64 64)))
+    (call fill_to h bytes_n)
+    (let warm (bytes.xor_pattern h (const u64 0) bytes_n "WXYZ"))
+    (let t0 (call monotonic_ns))
+    (let i (const u64 0))
+    (while (lt i iters) (do
+      (let r (bytes.xor_pattern h (const u64 0) bytes_n "WXYZ"))
+      (if r (do) (do (call println_bool (const bool false))))
+      (set i (add i (const u64 1)))))
+    (let t1 (call monotonic_ns))
+    (let dt (sub t1 t0))
+    (let ns (match (div dt iters) (ok v) v (err) (const u64 0)))
+    (let ck (bytes.load_u64_le h (const u64 0) (const u64 0)))
+    (call println_string label)
+    (call println_u64 dt)
+    (call println_u64 ns)
+    (call println_u64 ck)
+    (call println_bool warm)
+    (bytes.free h)
+    (return (const unit)))
+
+  (fn main (params) (ret u32) (effects io alloc)
+    (call bench "1k" (const u64 1024) (const u64 2000000))
+    (call bench "64k" (const u64 65536) (const u64 50000))
+    (call bench "1m" (const u64 1048576) (const u64 2000))
+    (return (const u32 0))))

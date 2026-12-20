@@ -576,6 +576,9 @@ simd-prims2-test: all
 bytes-prims3-test: all
 	python3 tests/bytes_prims3_smoke.py
 
+bytes-prims4-test: all
+	python3 tests/bytes_prims4_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 
