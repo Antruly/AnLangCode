@@ -182,6 +182,7 @@ jobs:
           make hash-crc-test
           make adler-test
           make string-escape-test
+          make loop-let-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 

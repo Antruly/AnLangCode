@@ -112,6 +112,7 @@
 ## 5. 降级规则
 
 - 变量 `x` 绑定到 Core 局部槽 `$x`，`let` 生成 `store $x`。
+- `if`/`while`/`for`/`loop` 的 `(do ...)` 块体是独立作用域：块内 `let` 变量在块结束时自动释放（包括 Copy 标量），因此循环体会在每轮重新初始化局部槽；块结束后再读取会被验证器拒绝。
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。

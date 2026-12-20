@@ -10,6 +10,7 @@
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u
 #define ANL_MAX_BLOCKS 128u
+#define ANL_MAX_SCOPES 128u
 
 typedef struct anl_fn_info {
   const anl_sexpr *decl;
@@ -26,11 +27,17 @@ typedef struct anl_var {
   const anl_sexpr *name;
   const anl_sexpr *core_name;
   const anl_sexpr *type;
+  size_t scope_id;
   bool is_temp;
   size_t temp_id;
   bool auto_drop;
   bool consumed;
 } anl_var;
+
+typedef struct anl_scope {
+  size_t id;
+  bool is_loop;
+} anl_scope;
 
 typedef struct anl_local {
   const anl_sexpr *name;
@@ -78,6 +85,9 @@ typedef struct anl_fn_gen {
   size_t loop_ids[16];
   bool loop_is_for[16];
   size_t loop_depth;
+  anl_scope scopes[ANL_MAX_SCOPES];
+  size_t scope_depth;
+  size_t next_scope_id;
   const anl_sexpr *cur_src;
 } anl_fn_gen;
 
@@ -398,6 +408,10 @@ static bool name_is_local(anl_fn_gen *g, const anl_sexpr *name) {
   return false;
 }
 
+static size_t current_scope_id(const anl_fn_gen *g) {
+  return g->scope_depth > 0 ? g->scopes[g->scope_depth - 1u].id : 0;
+}
+
 static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type) {
   if (g->var_count >= ANL_MAX_VARS || !is_ident_atom(name)) {
     return fail(g->ctx, name, "invalid or too many variables");
@@ -408,6 +422,7 @@ static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type)
   g->vars[g->var_count].name = name;
   g->vars[g->var_count].core_name = name;
   g->vars[g->var_count].type = type;
+  g->vars[g->var_count].scope_id = current_scope_id(g);
   g->vars[g->var_count].is_temp = false;
   g->vars[g->var_count].temp_id = 0;
   g->vars[g->var_count].auto_drop = false;
@@ -427,6 +442,7 @@ static bool add_temp_var(anl_fn_gen *g, const anl_sexpr *name,
   g->vars[g->var_count].name = name;
   g->vars[g->var_count].core_name = name;
   g->vars[g->var_count].type = type;
+  g->vars[g->var_count].scope_id = current_scope_id(g);
   g->vars[g->var_count].is_temp = true;
   g->vars[g->var_count].temp_id = temp_id;
   g->vars[g->var_count].auto_drop = false;
@@ -522,6 +538,96 @@ static bool start_block(anl_fn_gen *g, const char *fmt, ...) {
   anl_buf_init(&block->code);
   g->current_block = g->block_count;
   g->block_count += 1;
+  return true;
+}
+
+static bool push_scope(anl_fn_gen *g, bool is_loop) {
+  if (g->scope_depth >= ANL_MAX_SCOPES) {
+    return fail(g->ctx, g->info->decl, "too many nested scopes");
+  }
+  anl_scope *scope = &g->scopes[g->scope_depth++];
+  scope->id = g->next_scope_id++;
+  scope->is_loop = is_loop;
+  return true;
+}
+
+static void pop_scope(anl_fn_gen *g) {
+  if (g->scope_depth > 0) {
+    g->scope_depth -= 1u;
+  }
+}
+
+static bool scope_active_from(const anl_fn_gen *g, size_t scope_id,
+                              size_t min_depth) {
+  for (size_t d = min_depth; d < g->scope_depth; ++d) {
+    if (g->scopes[d].id == scope_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool type_is_droppable_expr(const anl_sexpr *t) {
+  if (!is_list(t) || t->as.list.len == 0) {
+    return true;
+  }
+  const anl_sexpr *h = t->as.list.items[0];
+  return !(atom_is(h, "ref") || atom_is(h, "slice") ||
+           atom_is(h, "ptr") || atom_is(h, "ptr-mut"));
+}
+
+static bool emit_var_release(anl_fn_gen *g, anl_var *v) {
+  if (type_is_droppable_expr(v->type)) {
+    return emit_block_line(g, "(drop $%.*s)",
+                           (int)v->core_name->as.atom.len,
+                           v->core_name->as.atom.data);
+  }
+  if (type_is_copy_expr(v->type)) {
+    const size_t tmp = g->temp_counter++;
+    return emit_block_line(g, "(let %%%zu (move $%.*s))", tmp,
+                           (int)v->core_name->as.atom.len,
+                           v->core_name->as.atom.data);
+  }
+  return true;
+}
+
+static bool emit_scope_cleanup_from(anl_fn_gen *g, size_t min_depth,
+                                    bool mark_consumed) {
+  for (size_t i = g->var_count; i > 0; --i) {
+    anl_var *v = &g->vars[i - 1u];
+    if (v->is_temp || v->consumed) {
+      continue;
+    }
+    if (!scope_active_from(g, v->scope_id, min_depth)) {
+      continue;
+    }
+    if (!emit_var_release(g, v)) {
+      return false;
+    }
+    if (mark_consumed) {
+      v->consumed = true;
+    }
+  }
+  return true;
+}
+
+static bool emit_current_scope_cleanup(anl_fn_gen *g) {
+  if (g->scope_depth == 0) {
+    return true;
+  }
+  return emit_scope_cleanup_from(g, g->scope_depth - 1u, true);
+}
+
+static bool emit_auto_drops(anl_fn_gen *g) {
+  return emit_scope_cleanup_from(g, 0, false);
+}
+
+static bool emit_loop_exit_drops(anl_fn_gen *g) {
+  for (size_t d = g->scope_depth; d > 0; --d) {
+    if (g->scopes[d - 1u].is_loop) {
+      return emit_scope_cleanup_from(g, d - 1u, false);
+    }
+  }
   return true;
 }
 
@@ -1265,9 +1371,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
           if (!emit_block_line(g, "(store $%s %%%zu)", hname, btemp)) return false;
           for (size_t i = g->var_count; i > saved_vars; --i) {
             anl_var *v = &g->vars[i - 1u];
-            if (v->consumed || type_is_copy_expr(v->type)) continue;
-            if (!emit_block_line(g, "(drop $%.*s)", (int)v->core_name->as.atom.len,
-                                 v->core_name->as.atom.data)) return false;
+            if (v->consumed || v->is_temp) continue;
+            if (!emit_var_release(g, v)) return false;
             v->consumed = true;
           }
           g->var_count = saved_vars;
@@ -2118,9 +2223,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (ok) {
       for (size_t i = g->var_count; i > saved_vars; --i) {
         anl_var *v = &g->vars[i - 1u];
-        if (v->consumed || v->is_temp || type_is_copy_expr(v->type)) continue;
-        if (!emit_block_line(g, "(drop $%.*s)", (int)v->core_name->as.atom.len,
-                             v->core_name->as.atom.data)) { ok = false; break; }
+        if (v->consumed || v->is_temp) continue;
+        if (!emit_var_release(g, v)) { ok = false; break; }
         v->consumed = true;
       }
     }
@@ -3583,18 +3687,6 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   return fail(g->ctx, expr, "unknown expression form");
 }
 
-static bool emit_auto_drops(anl_fn_gen *g) {
-  for (size_t i = g->var_count; i > 0; --i) {
-    anl_var *v = &g->vars[i - 1u];
-    if (!v->auto_drop || v->is_temp || v->consumed) continue;
-    if (type_is_copy_expr(v->type)) continue;
-    if (!emit_block_line(g, "(drop $%.*s)", (int)v->core_name->as.atom.len,
-                         v->core_name->as.atom.data)) return false;
-    v->consumed = true;
-  }
-  return true;
-}
-
 static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                              bool *terminated);
 
@@ -3763,6 +3855,10 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
       return false;
     }
     bool body_terminated = false;
+    if (!push_scope(g, true)) {
+      free_gen_blocks(g);
+      return false;
+    }
     g->branch_depth += 1;
     if (g->loop_depth < 16u) {
       g->loop_ids[g->loop_depth] = id;
@@ -3784,6 +3880,11 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     }
     g->loop_depth -= 1;
     g->branch_depth -= 1;
+    if (!body_terminated && !emit_current_scope_cleanup(g)) {
+      free_gen_blocks(g);
+      return false;
+    }
+    pop_scope(g);
     if (!body_terminated && !emit_block_line(g, "(br @while_head%zu)", id)) {
       free_gen_blocks(g);
       return false;
@@ -3807,6 +3908,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                          "(case false @while_exit%zu))", cond, id, id) ||
         !start_block(g, "while_body%zu", id)) { free_gen_blocks(g); return false; }
     bool body_terminated = false;
+    if (!push_scope(g, true)) { free_gen_blocks(g); return false; }
     g->branch_depth += 1;
     if (g->loop_depth < 16u) {
       g->loop_ids[g->loop_depth] = id;
@@ -3826,6 +3928,8 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     }
     g->loop_depth -= 1;
     g->branch_depth -= 1;
+    if (!body_terminated && !emit_current_scope_cleanup(g)) { free_gen_blocks(g); return false; }
+    pop_scope(g);
     if (!body_terminated && !emit_block_line(g, "(br @while_head%zu)", id)) { free_gen_blocks(g); return false; }
     if (!start_block(g, "while_exit%zu", id)) { free_gen_blocks(g); return false; }
     return true;
@@ -3860,6 +3964,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                          cond, id, id) ||
         !start_block(g, "while_body%zu", id)) { free_gen_blocks(g); return false; }
     bool body_terminated = false;
+    if (!push_scope(g, true)) { free_gen_blocks(g); return false; }
     g->branch_depth += 1;
     if (g->loop_depth < 16u) {
       g->loop_ids[g->loop_depth] = id;
@@ -3879,6 +3984,8 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     }
     g->loop_depth -= 1;
     g->branch_depth -= 1;
+    if (!body_terminated && !emit_current_scope_cleanup(g)) { free_gen_blocks(g); return false; }
+    pop_scope(g);
     if (!body_terminated && !emit_block_line(g, "(br @for_inc%zu)", id)) { free_gen_blocks(g); return false; }
     if (!start_block(g, "for_inc%zu", id)) { free_gen_blocks(g); return false; }
     const size_t cur2 = g->temp_counter++;
@@ -3918,17 +4025,23 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
                             "(case false @sif_else%zu))", c, id, id) ||
         !start_block(g, "sif_then%zu", id)) return false;
     bool then_term = false;
+    if (!push_scope(g, false)) return false;
     for (size_t i = 1; i < items[2]->as.list.len; ++i) {
       if (then_term) return fail(g->ctx, items[2]->as.list.items[i], "statement after terminator");
       if (!lower_stmt(g, items[2]->as.list.items[i], &then_term)) return false;
     }
+    if (!then_term && !emit_current_scope_cleanup(g)) return false;
+    pop_scope(g);
     if (!then_term && !emit_block_line(g, "(br @sif_join%zu)", id)) return false;
     if (!start_block(g, "sif_else%zu", id)) return false;
     bool else_term = false;
+    if (!push_scope(g, false)) return false;
     for (size_t i = 1; i < items[3]->as.list.len; ++i) {
       if (else_term) return fail(g->ctx, items[3]->as.list.items[i], "statement after terminator");
       if (!lower_stmt(g, items[3]->as.list.items[i], &else_term)) return false;
     }
+    if (!else_term && !emit_current_scope_cleanup(g)) return false;
+    pop_scope(g);
     if (!else_term && !emit_block_line(g, "(br @sif_join%zu)", id)) return false;
     if (!then_term || !else_term) {
       if (!start_block(g, "sif_join%zu", id)) return false;
@@ -3948,6 +4061,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (len != 1) return fail(g->ctx, stmt, "break/continue takes no arguments");
     if (g->loop_depth == 0) return fail(g->ctx, stmt, "break/continue outside loop");
     const size_t id = g->loop_ids[g->loop_depth - 1u];
+    if (!emit_loop_exit_drops(g)) return false;
     if (atom_is(head, "break")) {
       if (!emit_block_line(g, "(br @while_exit%zu)", id)) return false;
     } else if (g->loop_is_for[g->loop_depth - 1u]) {
@@ -4045,6 +4159,10 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   memset(&g, 0, sizeof(g));
   g.ctx = ctx;
   g.info = info;
+  g.scopes[0].id = 0;
+  g.scopes[0].is_loop = false;
+  g.scope_depth = 1;
+  g.next_scope_id = 1;
   if (!start_block(&g, "entry")) {
     return false;
   }
