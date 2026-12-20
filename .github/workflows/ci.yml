@@ -146,6 +146,7 @@ jobs:
           make base45-test
           make ascii85-test
           make quoted-printable-test
+          make punycode-test
           make base58-test
           make b85-test
           make random-test

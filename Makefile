@@ -291,6 +291,9 @@ ascii85-test: all
 quoted-printable-test: all
 	python3 tests/quoted_printable_smoke.py
 
+punycode-test: all
+	python3 tests/punycode_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 

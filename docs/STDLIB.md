@@ -348,6 +348,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `ascii85_decode_or(s, fallback) -> string`：严格 ASCII85 解码（仅接受 `'!'`..`'u'` 与组边界的 `'z'`，空白、`~`、`<`、`>` 及其他字符返回 fallback；残组长度 1、组内 `z` 或完整 5 字符组数值超 32 位返回 fallback；残组右补 `'u'` 并只输出前 m-1 字节；输入为空返回空串）。
 - `quoted_printable_encode(s) -> string`：RFC 2045 quoted-printable 编码（纯 AnLang；按输出列宽计算逻辑行长度，任意 token 前若 `col > 0` 且 `col + token 长度 > 75` 则先输出软换行 `=\r\n`；输入 `"\r\n"` 或 `"\n"` 输出 `"\r\n"` 并重置列数，单独 `"\r"` 编码为 `=0D`；`=` 编码为 `=3D`；字节 33..126（除 `=`）原样输出；空格与 TAB 仅在其后不是逻辑行尾时原样输出，否则编码为 `=20`/`=09`；其余字节编码为大写十六进制 `=XX`；空串输出空串）；
 - `quoted_printable_decode_or(s, fallback) -> string`：严格 quoted-printable 解码（`=` 后仅接受紧邻的 `"\r\n"`/`"\n"` 软换行（跳过且不输出）或两个大写十六进制数字 `[0-9A-F]`；小写 `a-f`、末尾孤立 `=`、`"= "` 等非法序列立即返回 fallback；其他字节原样输出，不做行尾空白裁剪；输入为空返回空串）。
+- `punycode_encode(s) -> string`：RFC 3492 Punycode 编码（纯 AnLang，不输出 ACE 前缀 `xn--`，语义与 Python `str.encode("punycode")` 一致；基本码点原样输出并在存在基本码点时追加分隔符 `-`，空串返回空串，非法 UTF-8 输入返回空串）；
+- `punycode_decode_or(s, fallback) -> string`：严格 RFC 3492 Punycode 解码（按最后一个 `-` 切分基本部分与扩展段，基本部分字节须全部为 ASCII，扩展数字大小写不敏感且仅接受 `a-z`/`A-Z`/`0-9`，不完整、非法字符、代理区、超出 `U+10FFFF` 或数值溢出均返回 fallback；输入为空返回空串，单独的 `-` 解码为空串）。
 
 ## `std.process`
 
