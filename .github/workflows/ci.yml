@@ -147,6 +147,7 @@ jobs:
           make random-test
           make json-test
           make json-writer-test
+          make json-unescape-test
           make json-query-test
           make regex-test
           make zlib-test
@@ -183,6 +184,7 @@ jobs:
           make adler-test
           make string-escape-test
           make loop-let-test
+          make hash-crc32c-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 

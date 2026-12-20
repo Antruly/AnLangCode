@@ -243,6 +243,9 @@ json-test: all
 json-writer-test: all
 	python3 tests/json_writer_smoke.py
 
+json-unescape-test: all
+	python3 tests/json_unescape_smoke.py
+
 time-test: all
 	python3 tests/time_smoke.py
 
@@ -362,6 +365,9 @@ hash-crc-test: all
 
 adler-test: all
 	python3 tests/hash_adler_smoke.py
+
+hash-crc32c-test: all
+	python3 tests/hash_crc32c_smoke.py
 
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
