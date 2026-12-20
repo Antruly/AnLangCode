@@ -352,6 +352,36 @@ place := $NAME
 - `.anl` 中 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 在前端折叠为 `(const u64 VALUE)`，Core 没有独立布局指令；Core 文本直接写常量，验证器仍依据类型声明检查布局合法性。
 - `(ptr.from_u64 TYPE %n)` 与 `(ptr.null TYPE)` 产生 `(ptr-mut TYPE)`，可在类型匹配位置单向弱化为 `(ptr TYPE)`；只读 `(ptr T)` 不能用于 `ptr.store`（`E_TYPE_MISMATCH`）。
 
+### 4.13 `sync.*` 与 `thread.*` 同步原语
+
+下列指令操作不透明 `i64` 同步/线程句柄与普通标量，不需要不安全上下文；`sync.raw_*` 原始内存原子原语尚未开放，保留给 [RAW_MEMORY.md](RAW_MEMORY.md) 后续工作。操作数均为 `%TEMP` 临时值，结果非 `unit` 时写成 `(let %N ...)`。
+
+| 形式 | 结果类型 | 固定效果 |
+|---|---|---|
+| `(sync.atomic_new_u64 %v)` / `(sync.atomic_new_u32 %v)` | `i64` | `alloc task` |
+| `(sync.atomic_free %h)` | `bool` | `alloc task` |
+| `(sync.atomic_load_u64 %h %ord)` / `(sync.atomic_load_u32 %h %ord)` | `u64` / `u32` | `task` |
+| `(sync.atomic_store_u64 %h %v %ord)` / `(sync.atomic_store_u32 %h %v %ord)` | `bool` | `task` |
+| `(sync.atomic_add_u64 %h %delta %ord)` / `sub` / `..._u32` | 与值同宽 | `task` |
+| `(sync.atomic_cas_u64 %h %exp %des %ord)` / `(sync.atomic_cas_u32 %h %exp %des %ord)` | `bool` | `task` |
+| `(sync.mutex_new)` / `(sync.condvar_new)` | `i64` | `alloc task` |
+| `(sync.mutex_free %h)` / `(sync.condvar_free %h)` | `bool` | `alloc task` |
+| `(sync.mutex_lock %h)` / `(sync.mutex_try_lock %h)` / `(sync.mutex_unlock %h)` | `bool` | `task` |
+| `(sync.condvar_wait %cv %m)` | `bool` | `task` |
+| `(sync.condvar_signal %cv)` / `(sync.condvar_broadcast %cv)` | `bool` | `task` |
+| `(sync.thread_id)` | `u64` | 无 |
+| `(sync.tls_get %slot)` / `(sync.tls_set %slot %v)` | `u64` / `bool` | `task` |
+| `(thread.spawn %f %arg)` | `i64` | `task alloc` 加 `%f` 签名的效果集合 |
+| `(thread.join %h)` | `u64` | `task` |
+
+验证规则：
+
+- `sync.*` / `thread.*` 是封闭内建名集合；未知名字报 `E_UNKNOWN_NAME`。操作数数量或结果形态与上表不符报 `E_TYPE_INVALID`。
+- 句柄参数 `%h`、`%cv`、`%m` 必须为 `i64`；Ordering `%ord` 与 TLS 槽位 `%slot` 必须为 `u32`；原子值/增量/比较参数宽度必须与指令姓名中的 `u64`/`u32` 一致，否则报 `E_TYPE_MISMATCH`。
+- Ordering 的静态常量必须在 `0..4`：当 `%ord` 定义为 `(let %ord (const u32 N))` 且 `N > 4` 时报 `E_TYPE_INVALID`；非常量值由检查器接受、运行时按越界失败处理。
+- `thread.spawn` 的 `%f` 必须是函数值类型 `(fn (params u64) (ret u64) (effects E...))` 且 `task ∈ E`；参数个数、参数/返回类型不匹配或缺少 `task` 报 `E_TYPE_MISMATCH`。`%arg` 必须为 `u64`，否则报 `E_TYPE_MISMATCH`。调用者声明的效果集合必须覆盖 `{task, alloc} ∪ E`，否则验证器按 V11 报 `E_EFFECT_MISMATCH`。`thread.join` 的 `%h` 必须为 `i64`，否则报 `E_TYPE_MISMATCH`。
+- 所有操作数均为 Copy 值，按普通 `copy`/临时值规则使用，`%f` 不消费；结果均为普通标量（`i64`/`u64`/`u32`/`bool`），没有新的所有权分类、贷款或区域行为。同步句柄的 `0`/无效/已释放运行时语义与返回失败值见 [CONCURRENCY.md](CONCURRENCY.md) 第 8 节。
+
 ## 5. 完整示例
 
 以下函数合法：移动拥有参数到局部，读取字段，借用局部字段读取，结束贷款，释放局部并返回。

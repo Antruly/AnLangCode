@@ -314,6 +314,55 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.uvb
 - 原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)`、引用/切片元素中；`(repr c)` 字段允许。`own` 可包裹含指针聚合作为私有句柄。
 - 安全函数内所有原始操作与含指针聚合操作必须包在 `(unsafe ...)` 中；`(safety unsafe)` 函数或 FFI 边界内可省略。完整规则、错误码、布局算法与测试矩阵以 [RAW_MEMORY.md](RAW_MEMORY.md) 为准。
 
+## 6.4 并发内建（`sync.*` / `thread.*`）
+
+`sync.*` 与 `thread.*` 是封闭内建原语命名空间，可直接在 `.anl` 表达式中调用；`std.sync` 与 `std.thread` 是逐函数转发的纯 AnLang 薄包装（见 [STDLIB.md](STDLIB.md)）。内建调用不需要 `unsafe`；`sync.raw_*` 原始内存原子操作尚未开放。非 `unit` 结果必须作为表达式使用（绑定到 `let`、作为 `return` 值或实参），不能裸作语句丢弃。
+
+| 形式 | 参数 | 结果 | 效果 |
+|---|---|---|---|
+| `(sync.atomic_new_u64 v)` / `(sync.atomic_new_u32 v)` | `v` 为 `u64` / `u32` | `i64` | `alloc task` |
+| `(sync.atomic_free h)` | `h i64` | `bool` | `alloc task` |
+| `(sync.atomic_load_u64 h order)` / `..._u32` | `h i64`, `order u32` | `u64` / `u32` | `task` |
+| `(sync.atomic_store_u64 h v order)` / `..._u32` | `h i64`, `v` 与宽度一致, `order u32` | `bool` | `task` |
+| `(sync.atomic_add_u64 h delta order)` / `sub` / `..._u32` | `h i64`, `delta` 与宽度一致, `order u32` | 与宽度一致（返回旧值） | `task` |
+| `(sync.atomic_cas_u64 h expected desired order)` / `..._u32` | `h i64`, `expected`/`desired` 与宽度一致, `order u32` | `bool` | `task` |
+| `(sync.mutex_new)` / `(sync.condvar_new)` | 无 | `i64` | `alloc task` |
+| `(sync.mutex_free h)` / `(sync.condvar_free h)` | `h i64` | `bool` | `alloc task` |
+| `(sync.mutex_lock h)` / `try_lock` / `unlock` | `h i64` | `bool` | `task` |
+| `(sync.condvar_wait cv m)` | `cv i64`, `m i64` | `bool` | `task` |
+| `(sync.condvar_signal cv)` / `broadcast` | `cv i64` | `bool` | `task` |
+| `(sync.thread_id)` | 无 | `u64` | 无 |
+| `(sync.tls_get slot)` / `(sync.tls_set slot value)` | `slot u32` / `slot u32`, `value u64` | `u64` / `bool` | `task` |
+| `(thread.spawn f arg)` | `f` 为工作函数值, `arg u64` | `i64` | `task alloc` ∪ `f` 的效果集合 |
+| `(thread.join h)` | `h i64` | `u64` | `task` |
+
+- `order` 为内存序 `u32`：`0` relaxed、`1` acquire、`2` release、`3` acq_rel、`4` seq_cst；作为字面常量且越出 `0..4` 时在检查期报 `E_TYPE_INVALID`，非常量运行时越界不执行内存操作并返回失败值（`load`/`add`/`sub` 返回 0，`cas`/`store` 返回 `false`）。
+- 句柄 `i64` 对应不透明运行时段表；`0`、无效、已释放或已 join 的句柄按 [CONCURRENCY.md](CONCURRENCY.md) 第 8 节语义返回确定失败值（`atomic_load`/`add`/`sub` 返回 0，其余布尔操作返回 `false`，`thread.join` 返回 0）。互斥锁非递归：同线程重入 `mutex_lock`/`mutex_try_lock` 返回 `false`；`condvar_wait` 要求调用者持有 `m`；`thread_id` 主线程为 1；TLS 有 64 个槽位，越界时 `tls_get` 返回 0、`tls_set` 返回 `false`。
+- `thread.spawn` 的 `f` 必须静态类型为 `(fn (params u64) (ret u64) (effects ... task))`，即单参数 `u64`、返回 `u64` 且效果集合包含 `task`；`arg` 必须为 `u64`。调用者效果集合必须覆盖 `{task, alloc} ∪ E`（`E` 为 `f` 的效果集合）。`thread.join` 等待并释放线程句柄，返回工作函数的 `u64` 结果。`std.thread` 的 `spawn`/`spawn_alloc`/`spawn_io`/`spawn_io_alloc` 分别固定工作函数效果组合，包装效果见 [STDLIB.md](STDLIB.md) 的 `std.thread` 小节。
+- 诊断：参数个数或内建形状错误报 `E_TYPE_INVALID`；句柄非 `i64`、原子值宽度不匹配、`order`/`slot` 非 `u32`、`thread.spawn` 工作函数签名不匹配或 `arg` 非 `u64`、`thread.join` 句柄非 `i64` 报 `E_TYPE_MISMATCH`；调用者缺少必需效果报 `E_EFFECT_MISMATCH`（规则 V11）；未知 `sync.*` / `thread.*` 名称报 `E_UNKNOWN_NAME`。
+
+```text
+(anl 1
+  (module example.thread_atomic)
+  (fn worker
+    (params (arg u64))
+    (ret u64)
+    (effects task)
+    (let h (cast wrap i64 arg))
+    (let old (sync.atomic_add_u64 h (const u64 1) (const u32 0)))
+    (return (const u64 0)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects alloc task)
+    (let a (sync.atomic_new_u64 (const u64 0)))
+    (let t (thread.spawn (fnref worker) (cast wrap u64 a)))
+    (let r (thread.join t))
+    (let total (sync.atomic_load_u64 a (const u32 4)))
+    (let freed (sync.atomic_free a))
+    (return (cast wrap u32 total))))
+```
+
 ## 7. 当前限制
 
 - FFI 聚合按值函数参数/返回和嵌套聚合字段的 `.anl` 类型映射仍有限；FFI 函数参数类型由生成的 Core 检查；

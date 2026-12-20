@@ -60,6 +60,7 @@ make containers-test   # std.deque / std.bitset / std.pq 双后端测试
 make strmap-test       # std.strmap 字符串键哈希映射双后端测试
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
+make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
 make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
