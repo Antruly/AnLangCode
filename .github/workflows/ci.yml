@@ -304,6 +304,8 @@ jobs:
           vec-sorted-test
           math-div-test
           EOF
+      - name: Vendored protocol adapter tests (serial)
+        run: make std-http1-test std-http2-test std-protocols-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 

@@ -39,6 +39,11 @@ make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copie
 
 ## Standard library rules
 
+- Vendored protocol libraries (`lib/vendor/anhttp1/`, `lib/vendor/anhttp2/`) are
+  synced with `scripts/vendor_anhttp1.sh` / `scripts/vendor_anhttp2.sh`; after
+  syncing, regenerate `lib/std/http1.anl` / `http2.anl` with
+  `scripts/gen_std_adapter.py` instead of editing the wrappers by hand.
+
 - Prefer native optimized Core builtins/helpers for hot operations (slice sum/count/min/max/fill/copy/set, str.join/replace/repeat/trim, memmem/memcmp readonly, internal linkage) instead of per-element bounds-result branches or repeated concat allocations.
 - Every new stdlib function must have `(doc "...")`, an entry in `docs/STDLIB.md`, a test in `examples/stdlib/coverage.anl` or `demo.anl`, and updated expected output in `tests/runner.c`.
 - Semantics must be safe: clamp/check bounds, avoid shift >= width, check allocation length overflow, no unchecked raw pointer.

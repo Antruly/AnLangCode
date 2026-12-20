@@ -440,6 +440,21 @@ json-query-test: all
 
 json-pointer-test: all
 	python3 tests/json_pointer_smoke.py
+std-http1-test: all
+	$(TARGET) check tests/std/http1_logic_test.anl
+	$(TARGET) run tests/std/http1_logic_test.anl
+	$(TARGET) build tests/std/http1_logic_test.anl -o $(BUILD_DIR)/std_http1_logic_test
+	./$(BUILD_DIR)/std_http1_logic_test
+
+std-http2-test: all
+	$(TARGET) check tests/std/http2_logic_test.anl
+	$(TARGET) run tests/std/http2_logic_test.anl
+	$(TARGET) build tests/std/http2_logic_test.anl -o $(BUILD_DIR)/std_http2_logic_test
+	./$(BUILD_DIR)/std_http2_logic_test
+
+std-protocols-test: all
+	python3 tests/std_protocols_smoke.py
+
 
 regex-test: all
 	python3 tests/regex_smoke.py

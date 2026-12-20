@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define ANL_MAX_FUNCS 512u
+#define ANL_MAX_FUNCS 2048u
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u
 #define ANL_MAX_BLOCKS 128u
