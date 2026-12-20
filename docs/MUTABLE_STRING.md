@@ -1,6 +1,6 @@
 # 可变 String、每字符串内存回收与 `std.strbuf` 统一设计 v0.1
 
-- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；实现阶段 11(b)..11(f) 仍为计划）
+- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；阶段 11(b) 已实现池、世代槽表与最小可变字符串 API；11(c)..11(f) 仍为计划）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #7（"Mutable String / per-string memory reclamation and result-style file errors"，由 `Antruly/uvcode#55` 迁移）
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`std.mem` 纯 AnLang 内存管理模块设计](STDLIB_MEM.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[线程与同步原语设计](CONCURRENCY.md)
@@ -357,7 +357,7 @@
 ## 9. 参考
 
 - `Antruly/AnLang` 议题 #7："Mutable String / per-string memory reclamation and result-style file errors"，原始验收要求见 §1。
-- [STDLIB.md](STDLIB.md)：现有 43 个标准库模块的公开 API、`std.strbuf` 契约与 `bytes.*` 原语语义（`std.strbuf` 在 `docs/STDLIB.md:282-294`，`bytes.*` 在 `docs/STDLIB.md:274`）。
+- [STDLIB.md](STDLIB.md)：现有 46 个标准库模块的公开 API、`std.strbuf` 契约与 `bytes.*` 原语语义（`std.strbuf` 在 `docs/STDLIB.md:282-294`，`bytes.*` 在 `docs/STDLIB.md:274`）。
 - [STDLIB_DESIGN.md](STDLIB_DESIGN.md)：AnLang 原生风格、显式生命周期、失败哨兵与 `effect` 原则。
 - [MEMORY.md](MEMORY.md)：不可变字符串的进程生命周期 arena 策略与限制。
 - [RAW_MEMORY.md](RAW_MEMORY.md)：原始指针安全边界、逃逸检查与 FFI 所有权规则；本设计不进入该边界。

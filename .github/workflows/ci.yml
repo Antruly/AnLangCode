@@ -98,6 +98,8 @@ jobs:
         run: make consistency-test
       - name: Memory leak smoke test
         run: make mem-test
+      - name: Mutable string smoke test
+        run: make mstr-test
       - name: VS Code extension smoke test
         run: node editors/vscode/test/extension_smoke.js
       - name: VS Code debug adapter smoke test
