@@ -12,6 +12,14 @@ conventional commit subjects.
 
 - Official static website in `website/` published to GitHub Pages (`https://antruly.github.io/AnLangCode/`), with 3D code carousel, AI-led neural field animation, bilingual toggle and same-conditions benchmark charts.
 
+### Changed
+
+- `std.json` `unescape_or` fast paths (control-byte mask, single-pass escape handling, padded
+  `bytes` buffer short-range copy) cut median unescape time by ~33–43% vs the C control.
+- Path cache uses an 8-slot tail-byte hash with fewer collisions, node arena initial capacity
+  scales by document size, and `anlangc build` links with `-Wl,--as-needed`, lowering 34KB/5MB
+  peak RSS by ~160–500KB.
+
 ## [0.1.0] - 2026-12-20
 
 Initial public source release.
