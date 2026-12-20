@@ -328,7 +328,8 @@ def main():
 
     sync = subprocess.run([sys.executable, str(ROOT / "scripts" / "check_sync.py")],
                           cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if sync.returncode != 0 or b"41 stdlib modules" not in sync.stdout:
+    expected_modules = f"{len(list((ROOT / 'anlang' / 'lib' / 'std').glob('*.anl')))} stdlib modules".encode()
+    if sync.returncode != 0 or expected_modules not in sync.stdout:
         print("sync check stdout:", sync.stdout.decode("utf-8", "replace"))
         print("sync check stderr:", sync.stderr.decode("utf-8", "replace"))
         sys.exit(1)
