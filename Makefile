@@ -336,6 +336,9 @@ path-extension-test: all
 path-subpath-test: all
 	python3 tests/path_subpath_smoke.py
 
+path-components-test: all
+	python3 tests/path_components_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 
