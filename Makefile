@@ -366,6 +366,9 @@ utf32be-test: all
 utf8-truncate-test: all
 	python3 tests/utf8_truncate_smoke.py
 
+utf8-props-test: all
+	python3 tests/utf8_props_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 

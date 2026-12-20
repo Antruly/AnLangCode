@@ -339,6 +339,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `utf32be_decode_or(s, fallback string) -> string`：严格 UTF-32BE 解码为 UTF-8（输入字节数须为 4 的倍数，拒绝代理项与大于 U+10FFFF 的值，U+0000 正常解码，U+FEFF 作为普通字符保留），非法输入返回 fallback。
 - `truncate_bytes(s string, max_bytes u64) -> string`：返回最长前缀且字节数 ≤ max_bytes，不切断合法 UTF-8 多字节序列；非法/截断字节按单字节单元原样保留；
 - `truncate_chars(s string, max_chars u64) -> string`：返回前 max_chars 个码点的前缀（码点不足返回原串）；
+- `is_valid_codepoint(cp u32) -> bool`：判断码点是否为合法 Unicode 标量值（`cp <= 0x10FFFF` 且不在代理区 `0xD800..0xDFFF`）；
+- `is_whitespace(cp u32) -> bool`：按 Unicode `White_Space` 属性判定（25 个码点：`U+0009..U+000D`、`U+0020`、`U+0085`、`U+00A0`、`U+1680`、`U+2000..U+200A`、`U+2028`、`U+2029`、`U+202F`、`U+205F`、`U+3000`；`U+001C..U+001F` 不算空白，非法/代理/越界码点返回 false）；
+- `is_control(cp u32) -> bool`：按 Unicode 通用类别 `Cc` 判定（`U+0000..U+001F` 与 `U+007F..U+009F` 返回 true，代理/越界返回 false）；
 
 ## `std.random`
 
