@@ -250,6 +250,7 @@ jobs:
           make hash-crc32-bzip2-test
           make hash-crc8-test
           make hash-crc8-dvb-sae-test
+          make hash-crc32-variants-test
           make hash-murmur3-test
           make hash-xxhash32-test
           make hash-siphash-test

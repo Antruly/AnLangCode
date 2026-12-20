@@ -528,6 +528,9 @@ hash-crc8-test: all
 hash-crc8-dvb-sae-test: all
 	python3 tests/hash_crc8_dvb_sae_smoke.py
 
+hash-crc32-variants-test: all
+	python3 tests/hash_crc32_variants_smoke.py
+
 hash-murmur3-test: all
 	python3 tests/hash_murmur3_smoke.py
 
