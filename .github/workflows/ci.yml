@@ -164,6 +164,7 @@ jobs:
           make coro-yield-test
           make time-test
           make time-parse-test
+          make time-from-parts-test
           make process-test
           make fs-result-test
           make path-test

@@ -242,6 +242,9 @@ time-test: all
 time-parse-test: all
 	python3 tests/time_parse_smoke.py
 
+time-from-parts-test: all
+	python3 tests/time_from_parts_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
