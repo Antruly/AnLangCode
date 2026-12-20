@@ -486,6 +486,9 @@ fs-link-test: all
 string-escape-test: all
 	python3 tests/string_escape_smoke.py
 
+string-case-test: all
+	python3 tests/string_case_smoke.py
+
 loop-let-test: all
 	python3 tests/loop_let_smoke.py
 

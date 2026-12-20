@@ -58,6 +58,9 @@
 - `trim_start(s string) -> string`、`trim_end(s string) -> string`
 - `to_upper(s string) -> string`、`to_lower(s string) -> string`（ASCII 单次分配）
 - `compare(a string, b string) -> i32`（字典序：-1/0/1）
+- `equals_ignore_case(a string, b string) -> bool`（ASCII 大小写不敏感比较，仅折叠 A-Z/a-z，非 ASCII 字节精确比较）
+- `starts_with_ignore_case(s string, prefix string) -> bool`（ASCII 大小写不敏感前缀判断，空前缀为 true）
+- `ends_with_ignore_case(s string, suffix string) -> bool`（ASCII 大小写不敏感后缀判断，空后缀为 true）
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
 - `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
