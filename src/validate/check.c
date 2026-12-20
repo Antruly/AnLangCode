@@ -3255,6 +3255,58 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "bytes.xor_pattern")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.xor_pattern takes handle, off, len, pattern");
+    anl_sem_type *h = NULL, *o = NULL, *n = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &n) || !lookup_temp(fc, items[4], &p) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed ||
+        p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.xor_pattern requires i64, u64, u64, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.copy_from_str")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.copy_from_str takes handle, dst, string, start, end");
+    anl_sem_type *h = NULL, *d = NULL, *s = NULL, *a = NULL, *e = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) ||
+        !lookup_temp(fc, items[3], &s) || !lookup_temp(fc, items[4], &a) ||
+        !lookup_temp(fc, items[5], &e) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        d->kind != ANL_SEM_INT || d->bits != 64 || d->is_signed ||
+        s->kind != ANL_SEM_STRING ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed ||
+        e->kind != ANL_SEM_INT || e->bits != 64 || e->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.copy_from_str requires i64, u64, string, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.load_u64_le")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.load_u64_le takes handle, off, default");
+    anl_sem_type *h = NULL, *o = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &d) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        d->kind != ANL_SEM_INT || d->bits != 64 || d->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.load_u64_le requires i64, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.store_u64_le")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.store_u64_le takes handle, off, value");
+    anl_sem_type *h = NULL, *o = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &v) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 64 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.store_u64_le requires i64, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string")) {
     const bool is_view = atom_is(head, "bytes.as_string");
     if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",

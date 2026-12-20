@@ -3213,6 +3213,53 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i1 @anl_bytes_copy_within(i64 %s, i64 %s, i64 %s, i64 %s)", r, v1, v2, v3, v4);
     b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
   }
+  if (atom_eq(head, "bytes.xor_pattern")) {
+    if (len != 5) return bfail(b, op, "bytes.xor_pattern takes handle, off, len, pattern");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *sp=new_val(f), *sl=new_val(f), *r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, v4);
+    em(f, "  %s = call i1 @anl_bytes_xor_pattern(i64 %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+       r, v1, v2, v3, sp, sl);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.copy_from_str")) {
+    if (len != 6) return bfail(b, op, "bytes.copy_from_str takes handle, dst, string, start, end");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL,*t5=NULL,*v5=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL) ||
+        !resolve_operand(f,it[5],&t5,&v5,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *sp=new_val(f), *sl=new_val(f), *r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, v3);
+    em(f, "  %s = call i1 @anl_bytes_copy_from_str(i64 %s, i64 %s, ptr %s, i64 %s, i64 %s, i64 %s)",
+       r, v1, v2, sp, sl, v4, v5);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "bytes.load_u64_le")) {
+    if (len != 4) return bfail(b, op, "bytes.load_u64_le takes handle, off, default");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_bytes_load_u64_le(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    b->need_bytes = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "bytes.store_u64_le")) {
+    if (len != 4) return bfail(b, op, "bytes.store_u64_le takes handle, off, value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_bytes_store_u64_le(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
   if (atom_eq(head, "bytes.slice_to_string") || atom_eq(head, "bytes.as_string")) {
     const bool is_view = atom_eq(head, "bytes.as_string");
     if (len != 4) return bfail(b, op, is_view ? "bytes.as_string takes handle, start, len"
@@ -7925,6 +7972,172 @@ static const char k_anl_bytes_ops2[] =
 "}\n"
 "\n";
 
+
+static const char k_anl_bytes_ops3[] =
+"define internal dso_local i1 @anl_bytes_xor_pattern(i64 %h, i64 %off, i64 %len, ptr %pp, i64 %plen) nounwind {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %lenok = icmp ule i64 %len, %rem\n"
+"  %okb = and i1 %offok, %lenok\n"
+"  br i1 %okb, label %valid, label %fail\n"
+"valid:\n"
+"  %zlen = icmp eq i64 %len, 0\n"
+"  %zpat = icmp sle i64 %plen, 0\n"
+"  %noop = or i1 %zlen, %zpat\n"
+"  br i1 %noop, label %done, label %go\n"
+"go:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %dst = getelementptr i8, ptr %data, i64 %off\n"
+"  %c1 = icmp eq i64 %plen, 1\n"
+"  br i1 %c1, label %pat1, label %chk4\n"
+"pat1:\n"
+"  %b0 = load i8, ptr %pp, align 1\n"
+"  %s0 = insertelement <32 x i8> undef, i8 %b0, i32 0\n"
+"  %v1 = shufflevector <32 x i8> %s0, <32 x i8> undef, <32 x i32> zeroinitializer\n"
+"  br label %vcheck\n"
+"chk4:\n"
+"  %c4 = icmp eq i64 %plen, 4\n"
+"  br i1 %c4, label %pat4, label %chk16\n"
+"pat4:\n"
+"  %q = load <4 x i8>, ptr %pp, align 1\n"
+"  %v4 = shufflevector <4 x i8> %q, <4 x i8> undef, <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3, i32 0, i32 1, i32 2, i32 3>\n"
+"  br label %vcheck\n"
+"chk16:\n"
+"  %c16 = icmp eq i64 %plen, 16\n"
+"  br i1 %c16, label %pat16, label %scalar_entry\n"
+"pat16:\n"
+"  %w = load <16 x i8>, ptr %pp, align 1\n"
+"  %v16 = shufflevector <16 x i8> %w, <16 x i8> undef, <32 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15, i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7, i32 8, i32 9, i32 10, i32 11, i32 12, i32 13, i32 14, i32 15>\n"
+"  br label %vcheck\n"
+"vcheck:\n"
+"  %vp = phi <32 x i8> [ %v1, %pat1 ], [ %v4, %pat4 ], [ %v16, %pat16 ]\n"
+"  %lt32 = icmp ult i64 %len, 32\n"
+"  br i1 %lt32, label %vtail, label %vloop\n"
+"vloop:\n"
+"  %vi = phi i64 [ 0, %vcheck ], [ %vn, %vloop ]\n"
+"  %vs = getelementptr i8, ptr %dst, i64 %vi\n"
+"  %vb = load <32 x i8>, ptr %vs, align 1\n"
+"  %vx = xor <32 x i8> %vb, %vp\n"
+"  store <32 x i8> %vx, ptr %vs, align 1\n"
+"  %vn = add i64 %vi, 32\n"
+"  %vrem = sub i64 %len, %vn\n"
+"  %vmore = icmp uge i64 %vrem, 32\n"
+"  br i1 %vmore, label %vloop, label %vtail\n"
+"vtail:\n"
+"  %vi_end = phi i64 [ 0, %vcheck ], [ %vn, %vloop ]\n"
+"  br label %scalar\n"
+"scalar_entry:\n"
+"  br label %scalar\n"
+"scalar:\n"
+"  %si = phi i64 [ %vi_end, %vtail ], [ 0, %scalar_entry ], [ %si1, %sbody ]\n"
+"  %pi = phi i64 [ 0, %vtail ], [ 0, %scalar_entry ], [ %pi2, %sbody ]\n"
+"  %more = icmp ult i64 %si, %len\n"
+"  br i1 %more, label %sbody, label %done\n"
+"sbody:\n"
+"  %bp = getelementptr i8, ptr %dst, i64 %si\n"
+"  %cur = load i8, ptr %bp, align 1\n"
+"  %patp = getelementptr i8, ptr %pp, i64 %pi\n"
+"  %pb = load i8, ptr %patp, align 1\n"
+"  %nx = xor i8 %cur, %pb\n"
+"  store i8 %nx, ptr %bp, align 1\n"
+"  %si1 = add i64 %si, 1\n"
+"  %pi1 = add i64 %pi, 1\n"
+"  %wrap = icmp uge i64 %pi1, %plen\n"
+"  %pi2 = select i1 %wrap, i64 0, i64 %pi1\n"
+"  br label %scalar\n"
+"done:\n"
+"  ret i1 true\n"
+"}\n"
+;
+
+static const char k_anl_bytes_ops4[] =
+"define internal dso_local i1 @anl_bytes_copy_from_str(i64 %h, i64 %dst, ptr %sp, i64 %slen, i64 %start, i64 %end) nounwind {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %sbig = icmp ugt i64 %start, %slen\n"
+"  %s0 = select i1 %sbig, i64 %slen, i64 %start\n"
+"  %ebig = icmp ugt i64 %end, %slen\n"
+"  %e0 = select i1 %ebig, i64 %slen, i64 %end\n"
+"  %f1 = icmp ugt i64 %s0, %e0\n"
+"  %d1 = sub i64 %e0, %s0\n"
+"  %cnt = select i1 %f1, i64 0, i64 %d1\n"
+"  %dok = icmp ule i64 %dst, %hlen\n"
+"  %drem = sub i64 %hlen, %dst\n"
+"  %nok = icmp ule i64 %cnt, %drem\n"
+"  %allok = and i1 %dok, %nok\n"
+"  br i1 %allok, label %copy, label %fail\n"
+"copy:\n"
+"  %z = icmp eq i64 %cnt, 0\n"
+"  br i1 %z, label %done, label %domove\n"
+"domove:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %dp = getelementptr i8, ptr %data, i64 %dst\n"
+"  %src = getelementptr i8, ptr %sp, i64 %s0\n"
+"  call void @llvm.memmove.p0.p0.i64(ptr %dp, ptr %src, i64 %cnt, i1 false)\n"
+"  br label %done\n"
+"done:\n"
+"  ret i1 true\n"
+"}\n"
+"define internal dso_local i64 @anl_bytes_load_u64_le(i64 %h, i64 %off, i64 %dflt) nounwind {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %retdef, label %ok\n"
+"retdef:\n"
+"  ret i64 %dflt\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %nok = icmp uge i64 %rem, 8\n"
+"  %allok = and i1 %offok, %nok\n"
+"  br i1 %allok, label %load, label %retdef\n"
+"load:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  %v = load i64, ptr %p, align 1\n"
+"  ret i64 %v\n"
+"}\n"
+"define internal dso_local i1 @anl_bytes_store_u64_le(i64 %h, i64 %off, i64 %v) nounwind {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ok\n"
+"fail:\n"
+"  ret i1 false\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %nok = icmp uge i64 %rem, 8\n"
+"  %allok = and i1 %offok, %nok\n"
+"  br i1 %allok, label %store, label %fail\n"
+"store:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %p = getelementptr i8, ptr %data, i64 %off\n"
+"  store i64 %v, ptr %p, align 1\n"
+"  ret i1 true\n"
+"}\n"
+"\n";
+
 static const char k_anl_str_eq_fast[] =
 "define internal dso_local i1 @anl_str_eq_fast(ptr %a, ptr %b, i64 %n) nounwind alwaysinline {\n"
 "entry:\n"
@@ -10008,7 +10221,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_bytes_range_helpers_a, strlen(k_anl_bytes_range_helpers_a)) ||
         !anl_buf_append(out, k_anl_bytes_range_helpers_b, strlen(k_anl_bytes_range_helpers_b)) ||
         !anl_buf_append(out, k_anl_bytes_ops1, strlen(k_anl_bytes_ops1)) ||
-        !anl_buf_append(out, k_anl_bytes_ops2, strlen(k_anl_bytes_ops2))) return ANL_ERR_OOM;
+        !anl_buf_append(out, k_anl_bytes_ops2, strlen(k_anl_bytes_ops2)) ||
+        !anl_buf_append(out, k_anl_bytes_ops3, strlen(k_anl_bytes_ops3)) ||
+        !anl_buf_append(out, k_anl_bytes_ops4, strlen(k_anl_bytes_ops4))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
     if (!anl_buf_append(out, k_anl_file_io1, strlen(k_anl_file_io1)) ||
