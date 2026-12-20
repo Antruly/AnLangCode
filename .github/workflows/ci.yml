@@ -262,6 +262,7 @@ jobs:
           hash-xxhash32-test
           hash-siphash-test
           hash-xxhash64-test
+          strbuf-slice-test
           EOF
       - name: File/stdin/args/env smoke test
         run: make io-test
