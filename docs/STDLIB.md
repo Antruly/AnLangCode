@@ -37,6 +37,9 @@
 - `rotl_u32`、`rotr_u32`、`rotl_u64`、`rotr_u64`
 - `popcount_u64`、`clz_u64`、`ctz_u64`
 - `bswap_u32`、`next_power_of_two_u32`
+- `bit_length_u32(x)`：无符号位数（`0` 返回 `0`，否则 `floor(log2(x))+1`，等价 Python `int.bit_length()`）
+- `bit_length_u64(x)`：64 位版本，`0` 返回 `0`，否则 `floor(log2(x))+1`
+- `bit_reverse_u64(x)`：按位反转 64 位（位 `i` ↔ 位 `63-i`，两次反转还原）
 
 ## `std.string`
 
