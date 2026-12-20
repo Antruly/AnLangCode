@@ -397,6 +397,21 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
 - 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
 
+## `std.mem`
+
+纯 AnLang 内存管理模块，当前实现 arena（bump）分配子面；完整设计与后续计划见 `docs/STDLIB_MEM.md`。generational 句柄表子面（`hslot_new`、`hslot_alloc`、`hslot_resolve`、`hslot_free`、`hslot_live_count`、`hslot_destroy`）为计划项，尚未实现。
+
+arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 + cap`：32 字节头部依次存放魔数 `ANL_MEM_MAGIC`（`0x414E4C4D454D3031`，偏移 0）、版本 `1`（偏移 8）、payload 容量 `cap`（偏移 16，2 的幂，范围 `[256, 16777216]`）与已用字节数 `used`（偏移 24，`<= cap`）；数据区从偏移 32 开始。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false`，成功分配返回缓冲内绝对字节偏移（`>= 32`），新分配与复用区域均不保证清零。
+
+- `arena_new(initial_cap u64) -> i64`：创建 arena；`initial_cap == 0` 取默认 256，否则向上取 2 的幂并夹取到 `[256, 16777216]`；超过 `ANL_MEM_MAX_CAP`（16777216）或分配失败返回 0；
+- `arena_alloc(a i64, size u64, align u64) -> u64`：按 `align ∈ {1, 2, 4, 8, 16}` 对齐分配 `size` 字节；必要时容量倍增（上限 16 MiB）；`size == 0`、非法对齐、无效/伪造句柄、算术溢出、超出上限或扩容失败返回 0 且不修改 `used`/`cap`；
+- `arena_reset(a i64) -> bool`：将 `used` 置 0，保留容量与底层缓冲且不清零旧字节，无效句柄返回 false；
+- `arena_used(a i64) -> u64`：当前已用字节数，无效句柄返回 0；
+- `arena_checkpoint(a i64) -> u64`：返回回滚标记 `32 + used`（空 arena 为 32），无副作用，无效句柄返回 0；
+- `arena_restore(a i64, mark u64) -> bool`：要求 `32 <= mark <= 32 + used`，令 `used = mark - 32`（LIFO 由调用者保证，不清零旧字节）；无效句柄或越界标记返回 false 且 `used` 不变；
+- `arena_free(a i64) -> bool`：校验头部后释放底层缓冲并使旧句柄失效；无效、伪造或已释放句柄返回 false 且不调用 `bytes.free`；
+- 头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、容量范围与 2 的幂、`used <= cap`、`bytes.len(a) == 32 + cap`）。
+
 ## `std.hash`
 
 - `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
