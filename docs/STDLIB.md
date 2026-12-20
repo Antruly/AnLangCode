@@ -258,6 +258,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `murmur3_32(s string, seed u32) -> u32`：MurmurHash3 x86_32 非加密哈希（4 字节小端块，seed 为 32 位初值，空串 seed 0 返回 0）；
 - `xxhash32(s string, seed u32) -> u32`：xxHash32 非加密哈希（16 字节步进四 lane 累加，4 字节小端块，剩余字节逐字节混入，seed 为 32 位初值，空串 seed 0 返回 0x02cc5d05）；
 - `siphash24(s string, k0 u64, k1 u64) -> u64`：SipHash-2-4 带密钥伪随机函数（8 字节小端块，尾块含长度字节，k0/k1 为 128 位密钥的两半，空串 k0=0x0706050403020100 k1=0x0f0e0d0c0b0a0908 返回 0x726fdb47dd0e0e31）；
+- `xxhash64(s string, seed u64) -> u64`：xxHash64 非加密哈希（32 字节步进四 lane 累加 + merge round，8 字节小端块，4 字节与单字节尾块，seed 为 64 位初值，空串 seed 0 返回 0xef46db3751d8e999）；
 
 ## `std.path`
 

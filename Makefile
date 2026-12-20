@@ -450,6 +450,9 @@ hash-xxhash32-test: all
 hash-siphash-test: all
 	python3 tests/hash_siphash24_smoke.py
 
+hash-xxhash64-test: all
+	python3 tests/hash_xxhash64_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 
