@@ -142,6 +142,26 @@ v0.1 不提供用户 `assume` 指令。验证器只接受它自己能推出的�
 
 `call.extern` 和不安全原始操作按第 9 节处理。
 
+### 6.1 同步与线程内建的效果
+
+`sync.*` / `thread.*` 内建没有新的所有权、贷款或区域转移；操作数临时值按普通 Copy 标量消费，结果为普通标量。验证器在效果检查阶段要求调用者声明的效果集合覆盖下表固定需求（内建指令与 `std.sync`/`std.thread` 包装调用均适用，包装调用按普通调用效果规则检查）：
+
+| 内建 | 必需效果 |
+|---|---|
+| `sync.atomic_new_u64` / `sync.atomic_new_u32` / `sync.atomic_free` | `alloc task` |
+| `sync.atomic_load_*` / `store_*` / `add_*` / `sub_*` / `cas_*` | `task` |
+| `sync.mutex_new` / `sync.mutex_free` / `sync.condvar_new` / `sync.condvar_free` | `alloc task` |
+| `sync.mutex_lock` / `mutex_try_lock` / `mutex_unlock` / `condvar_wait` / `condvar_signal` / `condvar_broadcast` | `task` |
+| `sync.thread_id` | 无 |
+| `sync.tls_get` / `sync.tls_set` | `task` |
+| `thread.spawn` | `task`、`alloc` 以及被调函数值签名的全部效果 |
+| `thread.join` | `task` |
+
+- 在 `(effects)` 函数中，只有 `sync.thread_id` 可以直接调用；其余 `sync.*` / `thread.*` 内建均因缺少必需效果触发 V11 `E_EFFECT_MISMATCH`。
+- `(effects task)` 函数可以调用仅需 `task` 的内建，但不能调用 `*_new`/`*_free` 或 `thread.spawn`（缺少 `alloc`）；这些操作要求 `(effects alloc task)` 或超集。
+- `thread.spawn` 的效果并集为 `{task, alloc} ∪ E`，其中 `E` 取 `%f` 的函数值类型效果集合；调用者未覆盖 `E`（例如 `io` 工作函数）同样报 `E_EFFECT_MISMATCH`。工作函数签名/参数类型错误属于类型检查阶段的 `E_TYPE_MISMATCH`，不在效果阶段报告。
+- 安全句柄 API（`sync.atomic_*`、`mutex_*`、`condvar_*`、`tls_*`、`thread.*`、`sync.thread_id`）不要求不安全上下文；当前版本未开放 `sync.raw_*` 原始内存原子操作。
+
 ## 7. 事实和证明义务
 
 每条已证明形式的指令生成一个义务。验证器在指令点检查义务是否由支配该点的事实集合和结构关系蕴含：

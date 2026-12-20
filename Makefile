@@ -504,6 +504,12 @@ os-test: all
 os-net-test: all
 	python3 tests/os_net_smoke.py
 
+os-fd-test: all
+	python3 tests/os_fd_smoke.py
+
+os-meta-test: all
+	python3 tests/os_meta_smoke.py
+
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py
 

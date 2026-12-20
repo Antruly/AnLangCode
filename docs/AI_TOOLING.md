@@ -60,6 +60,7 @@ make containers-test   # std.deque / std.bitset / std.pq 双后端测试
 make strmap-test       # std.strmap 字符串键哈希映射双后端测试
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
+make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
 make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
@@ -98,6 +99,8 @@ make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make os-net-test       # std.os 非阻塞套接字/文件原语与 std.errno 双后端测试
+make os-fd-test        # std.os 管道/dup/dup2/fcntl 与 FD_CLOEXEC 包装双后端测试
+make os-meta-test      # std.os stat 元数据与路径操作原语双后端测试
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make time-test         # std.time 时钟/休眠测试

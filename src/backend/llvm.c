@@ -1597,7 +1597,25 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
          ensure_plain_decl(b, "R:anl_os_set_reuseaddr", "declare i32 @anl_os_set_reuseaddr(i64)") &&
          ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
-         ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)");
+         ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_pipe", "declare i64 @anl_os_pipe()") &&
+         ensure_plain_decl(b, "R:anl_os_pipe_write", "declare i64 @anl_os_pipe_write()") &&
+         ensure_plain_decl(b, "R:anl_os_dup", "declare i64 @anl_os_dup(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_dup2", "declare i64 @anl_os_dup2(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fcntl", "declare i64 @anl_os_fcntl(i64, i32, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_stat_size", "declare i64 @anl_os_stat_size(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_stat_mode", "declare i64 @anl_os_stat_mode(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_stat_mtime", "declare i64 @anl_os_stat_mtime(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_stat_kind", "declare i64 @anl_os_stat_kind(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fstat_size", "declare i64 @anl_os_fstat_size(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fstat_mode", "declare i64 @anl_os_fstat_mode(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fstat_mtime", "declare i64 @anl_os_fstat_mtime(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fstat_kind", "declare i64 @anl_os_fstat_kind(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_rename", "declare i32 @anl_os_rename(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_unlink", "declare i32 @anl_os_unlink(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_mkdir", "declare i32 @anl_os_mkdir(ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_rmdir", "declare i32 @anl_os_rmdir(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_symlink", "declare i32 @anl_os_symlink(ptr, i64, ptr, i64)");
 }
 static bool ensure_sync_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
@@ -5193,6 +5211,127 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                                                       "anl_os_socket_error";
     em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v1);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.pipe") || atom_eq(head, "os.pipe_write")) {
+    if (len != 1) return bfail(b, op, "os pipe op takes no operands");
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.pipe") ? "anl_os_pipe" : "anl_os_pipe_write";
+    em(f, "  %s = call i64 @%s()", r, fn);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.dup")) {
+    if (len != 2) return bfail(b, op, "os.dup takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_dup(i64 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.dup2")) {
+    if (len != 3) return bfail(b, op, "os.dup2 takes oldfd and newfd");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_dup2(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.fcntl")) {
+    if (len != 4) return bfail(b, op, "os.fcntl takes fd, cmd, arg");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_fcntl(i64 %s, i32 %s, i64 %s)", r, v1, v2, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.stat_size") || atom_eq(head, "os.stat_mode") ||
+      atom_eq(head, "os.stat_mtime") || atom_eq(head, "os.stat_kind")) {
+    if (len != 2) return bfail(b, op, "os.stat_* takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    const char *fn = atom_eq(head, "os.stat_size") ? "anl_os_stat_size" :
+                     atom_eq(head, "os.stat_mode") ? "anl_os_stat_mode" :
+                     atom_eq(head, "os.stat_mtime") ? "anl_os_stat_mtime" :
+                                                      "anl_os_stat_kind";
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    if (atom_eq(head, "os.stat_kind")) {
+      char *k=new_val(f);
+      em(f, "  %s = trunc i64 %s to i32", k, r);
+      *ot="i32"; *ov=k; *oct=btype_atom("u32"); return true;
+    }
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.fstat_size") || atom_eq(head, "os.fstat_mode") ||
+      atom_eq(head, "os.fstat_mtime") || atom_eq(head, "os.fstat_kind")) {
+    if (len != 2) return bfail(b, op, "os.fstat_* takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f);
+    const char *fn = atom_eq(head, "os.fstat_size") ? "anl_os_fstat_size" :
+                     atom_eq(head, "os.fstat_mode") ? "anl_os_fstat_mode" :
+                     atom_eq(head, "os.fstat_mtime") ? "anl_os_fstat_mtime" :
+                                                       "anl_os_fstat_kind";
+    em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v1);
+    if (atom_eq(head, "os.fstat_kind")) {
+      char *k=new_val(f);
+      em(f, "  %s = trunc i64 %s to i32", k, r);
+      *ot="i32"; *ov=k; *oct=btype_atom("u32"); return true;
+    }
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.rename") || atom_eq(head, "os.symlink")) {
+    if (len != 3) return bfail(b, op, "os rename/symlink takes two paths");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *p1=new_val(f),*l1=new_val(f),*p2=new_val(f),*l2=new_val(f);
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l1, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p2, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
+    const char *fn = atom_eq(head, "os.rename") ? "anl_os_rename" : "anl_os_symlink";
+    em(f, "  %s = call i32 @%s(ptr %s, i64 %s, ptr %s, i64 %s)", r, fn, p1, l1, p2, l2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.unlink") || atom_eq(head, "os.rmdir")) {
+    if (len != 2) return bfail(b, op, "os unlink/rmdir takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    const char *fn = atom_eq(head, "os.unlink") ? "anl_os_unlink" : "anl_os_rmdir";
+    em(f, "  %s = call i32 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.mkdir")) {
+    if (len != 3) return bfail(b, op, "os.mkdir takes path and mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = call i32 @anl_os_mkdir(ptr %s, i64 %s, i32 %s)", r, pp, pl, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "args.count")) {
     if (len != 1) return bfail(b, op, "args.count takes no operands");

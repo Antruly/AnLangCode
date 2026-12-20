@@ -3297,16 +3297,17 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
-       atom_is(head, "os.errno")) && len == 1) {
+       atom_is(head, "os.errno") || atom_is(head, "os.pipe") ||
+       atom_is(head, "os.pipe_write")) && len == 1) {
     return true;
   }
   if ((atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events") ||
        atom_is(head, "os.eventfd_drain") || atom_is(head, "os.fd_close") ||
-       atom_is(head, "os.fd_set_nonblock")) && len == 2) {
+       atom_is(head, "os.fd_set_nonblock") || atom_is(head, "os.dup")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "os.epoll_del") || atom_is(head, "os.epoll_wait") ||
-       atom_is(head, "os.eventfd_signal")) && len == 3) {
+       atom_is(head, "os.eventfd_signal") || atom_is(head, "os.dup2")) && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
@@ -3330,10 +3331,22 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report);
   }
   if ((atom_is(head, "os.seek") || atom_is(head, "os.bind_v4") ||
-       atom_is(head, "os.connect_v4")) && len == 4) {
+       atom_is(head, "os.connect_v4") || atom_is(head, "os.fcntl")) && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+       atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
+       atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+       atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
+       atom_is(head, "os.unlink") || atom_is(head, "os.rmdir")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.rename") || atom_is(head, "os.mkdir") ||
+       atom_is(head, "os.symlink")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
   }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
@@ -4210,7 +4223,16 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.connect_v4") || atom_is(head, "os.send") ||
                  atom_is(head, "os.recv") || atom_is(head, "os.local_port") ||
                  atom_is(head, "os.set_reuseaddr") || atom_is(head, "os.socket_error") ||
-                 atom_is(head, "os.shutdown")) {
+                 atom_is(head, "os.shutdown") || atom_is(head, "os.pipe") ||
+                 atom_is(head, "os.pipe_write") || atom_is(head, "os.dup") ||
+                 atom_is(head, "os.dup2") || atom_is(head, "os.fcntl") ||
+                 atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+                 atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
+                 atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+                 atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
+                 atom_is(head, "os.rename") || atom_is(head, "os.unlink") ||
+                 atom_is(head, "os.mkdir") || atom_is(head, "os.rmdir") ||
+                 atom_is(head, "os.symlink")) {
         needed = 1u;
       } else if (atom_is(head, "coro.new") || atom_is(head, "coro.free") ||
                  atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||

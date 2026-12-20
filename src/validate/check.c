@@ -5657,7 +5657,8 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = false; return true;
   }
   if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
-      atom_is(head, "os.errno")) {
+      atom_is(head, "os.errno") || atom_is(head, "os.pipe") ||
+      atom_is(head, "os.pipe_write")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os op takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
@@ -5809,6 +5810,85 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os fd op requires i64");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.dup")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.dup takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.dup requires i64 fd");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.dup2")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.dup2 takes oldfd and newfd");
+    anl_sem_type *o = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &o) || !lookup_temp(fc, items[2], &n) ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || !o->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || !n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.dup2 requires i64 oldfd and i64 newfd");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fcntl")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fcntl takes fd, cmd, arg");
+    anl_sem_type *f = NULL, *c = NULL, *a = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &c) ||
+        !lookup_temp(fc, items[3], &a) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fcntl requires i64 fd, u32 cmd, i64 arg");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+      atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.stat_* takes path");
+    anl_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.stat_* requires string path");
+    *result_type = atom_is(head, "os.stat_kind")
+                       ? type_basic(fc->checker, ANL_SEM_INT, 32, false)
+                       : type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+      atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fstat_* takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fstat_* requires i64 fd");
+    *result_type = atom_is(head, "os.fstat_kind")
+                       ? type_basic(fc->checker, ANL_SEM_INT, 32, false)
+                       : type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.rename") || atom_is(head, "os.symlink")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os rename/symlink takes two paths");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_STRING || b->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os rename/symlink requires two strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.unlink") || atom_is(head, "os.rmdir")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os unlink/rmdir takes path");
+    anl_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os unlink/rmdir requires string path");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.mkdir")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.mkdir takes path and mode");
+    anl_sem_type *p = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &m) ||
+        p->kind != ANL_SEM_STRING ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.mkdir requires string path and u32 mode");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
   if (atom_is(head, "os.set_reuseaddr")) {

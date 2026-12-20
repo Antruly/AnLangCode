@@ -8,10 +8,12 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -28,6 +30,7 @@ typedef struct anl_os_ready_event {
 
 static _Thread_local anl_os_ready_event anl_os_ready[ANL_OS_MAX_READY];
 static _Thread_local uint64_t anl_os_ready_count = 0;
+static _Thread_local long anl_pipe_write_fd = -1;
 
 #ifdef __linux__
 static uint32_t os_events_to_epoll(uint32_t events) {
@@ -674,6 +677,279 @@ int anl_os_shutdown(long fd, uint32_t how) {
 #else
   (void)fd;
   (void)how;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_pipe(void) {
+#ifdef __linux__
+  int fds[2];
+  if (pipe2(fds, O_CLOEXEC) != 0) return -1;
+  anl_pipe_write_fd = (long)fds[1];
+  return (long)fds[0];
+#else
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_pipe_write(void) {
+  return anl_pipe_write_fd;
+}
+
+long anl_os_dup(long fd) {
+#ifdef __linux__
+  int r;
+  do {
+    r = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+  } while (r < 0 && errno == EINTR);
+  return (long)r;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_dup2(long oldfd, long newfd) {
+#ifdef __linux__
+  if (oldfd == newfd) {
+    errno = EINVAL;
+    return -1;
+  }
+  int r;
+  do {
+    r = dup3((int)oldfd, (int)newfd, O_CLOEXEC);
+  } while (r < 0 && errno == EINTR);
+  if (r < 0) return -1;
+  return newfd;
+#else
+  (void)oldfd;
+  (void)newfd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
+#ifdef __linux__
+  int r;
+  do {
+    r = fcntl((int)fd, (int)cmd, arg);
+  } while (r < 0 && errno == EINTR);
+  return (long)r;
+#else
+  (void)fd;
+  (void)cmd;
+  (void)arg;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+#ifdef __linux__
+static long anl_os_kind_from_mode(mode_t mode) {
+  if (S_ISREG(mode)) return 1;
+  if (S_ISDIR(mode)) return 2;
+  if (S_ISLNK(mode)) return 3;
+  return 4;
+}
+#endif
+
+long anl_os_stat_size(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  struct stat st;
+  if (stat(buf, &st) != 0) return -1;
+  return (long)st.st_size;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_stat_mode(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  struct stat st;
+  if (stat(buf, &st) != 0) return -1;
+  return (long)(st.st_mode & 07777);
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_stat_mtime(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  struct stat st;
+  if (stat(buf, &st) != 0) return -1;
+  return (long)st.st_mtime;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_stat_kind(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  struct stat st;
+  if (lstat(buf, &st) != 0) return 0;
+  return anl_os_kind_from_mode(st.st_mode);
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_fstat_size(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  struct stat st;
+  if (fstat((int)fd, &st) != 0) return -1;
+  return (long)st.st_size;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_fstat_mode(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  struct stat st;
+  if (fstat((int)fd, &st) != 0) return -1;
+  return (long)(st.st_mode & 07777);
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_fstat_mtime(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  struct stat st;
+  if (fstat((int)fd, &st) != 0) return -1;
+  return (long)st.st_mtime;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_fstat_kind(long fd) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  struct stat st;
+  if (fstat((int)fd, &st) != 0) return 0;
+  return anl_os_kind_from_mode(st.st_mode);
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_rename(const char *oldp, long oldlen, const char *newp, long newlen) {
+#ifdef __linux__
+  char oldbuf[ANL_OS_PATH_MAX + 1];
+  char newbuf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(oldp, oldlen, oldbuf, sizeof(oldbuf), ENAMETOOLONG)) return 0;
+  if (!os_copy_cstr(newp, newlen, newbuf, sizeof(newbuf), ENAMETOOLONG)) return 0;
+  return rename(oldbuf, newbuf) == 0 ? 1 : 0;
+#else
+  (void)oldp;
+  (void)oldlen;
+  (void)newp;
+  (void)newlen;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_unlink(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  return unlink(buf) == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_mkdir(const char *path, long len, uint32_t mode) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  return mkdir(buf, (mode_t)(mode & 07777u)) == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  (void)mode;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_rmdir(const char *path, long len) {
+#ifdef __linux__
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  return rmdir(buf) == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_symlink(const char *target, long tlen, const char *path, long plen) {
+#ifdef __linux__
+  char targetbuf[ANL_OS_PATH_MAX + 1];
+  char pathbuf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(target, tlen, targetbuf, sizeof(targetbuf), ENAMETOOLONG)) return 0;
+  if (!os_copy_cstr(path, plen, pathbuf, sizeof(pathbuf), ENAMETOOLONG)) return 0;
+  return symlink(targetbuf, pathbuf) == 0 ? 1 : 0;
+#else
+  (void)target;
+  (void)tlen;
+  (void)path;
+  (void)plen;
   errno = ENOSYS;
   return 0;
 #endif
