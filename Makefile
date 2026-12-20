@@ -611,3 +611,6 @@ fmt-grouped-test: all
 
 fmt-base-test: all
 	python3 tests/fmt_base_smoke.py
+
+string-parse-radix-test: all
+	python3 tests/string_parse_radix_smoke.py

@@ -267,6 +267,7 @@ jobs:
           vec-helpers-test
           fmt-grouped-test
           fmt-base-test
+          string-parse-radix-test
           math-div-test
           EOF
       - name: File/stdin/args/env smoke test

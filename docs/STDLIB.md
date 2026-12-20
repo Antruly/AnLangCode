@@ -85,6 +85,7 @@
 - `trim_chars(s, chars)`、`trim_start_chars`、`trim_end_chars`（按字符集合裁剪首尾）
 - `parse_i64_or(s, fallback)`（有符号十进制解析，溢出/非法返回 fallback）
 - `parse_hex_u64_or(s, fallback)`（无 0x 前缀十六进制解析，溢出/非法返回 fallback）
+- `parse_u64_radix_or(s, base, fallback)` / `parse_u64_radix(s, base)`（2..36 进制无符号解析，字母大小写等价，空串/非法 base/非法字符/溢出返回 fallback，便捷版返回 0）
 - `format_f64(x)`（默认 6 位小数格式化）
 - `split_whitespace_count(s)`、`split_whitespace_part(s, idx)`（返回第 idx 个空白分隔词）；
 - `line_count(s)`、`line_part(s, idx)`；
