@@ -14,6 +14,7 @@
   (println "text")   ; 输出后追加换行
   ```
 - 调用需要声明 `io` 效果；字符串字面量作为值仍不是一等类型。
+- 字符串字面量支持 `\"`、`\\`、`\n`、`\r`、`\t` 和 `\u{HEX}`（1–6 位十六进制 Unicode 标量值）；重新发射含控制字符的字符串时使用 `\u{XX}` 形式。
 - 等价 Core 指令是 `(print "text")`；解释器和 LLVM 后端都实现了输出。
 - 最简单的 Hello World：
   ```text
@@ -111,6 +112,7 @@
 ## 5. 降级规则
 
 - 变量 `x` 绑定到 Core 局部槽 `$x`，`let` 生成 `store $x`。
+- `if`/`while`/`for`/`loop` 的 `(do ...)` 块体是独立作用域：块内 `let` 变量在块结束时自动释放（包括 Copy 标量），因此循环体会在每轮重新初始化局部槽；块结束后再读取会被验证器拒绝。
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。

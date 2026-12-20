@@ -20,6 +20,14 @@ static bool write_sexpr(anl_buf *o, const anl_sexpr *e) {
         if (!put_str(o, "\\", 1) || !put_str(o, (const char *)&c, 1)) return false;
       } else if (c == '\n') {
         if (!put_str(o, "\\n", 2)) return false;
+      } else if (c == '\r') {
+        if (!put_str(o, "\\r", 2)) return false;
+      } else if (c == '\t') {
+        if (!put_str(o, "\\t", 2)) return false;
+      } else if (c < 0x20u) {
+        static const char hex[] = "0123456789abcdef";
+        char esc[6] = {'\\', 'u', '{', hex[(c >> 4) & 15u], hex[c & 15u], '}'};
+        if (!put_str(o, esc, 6)) return false;
       } else {
         if (!put_str(o, (const char *)&c, 1)) return false;
       }
