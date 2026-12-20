@@ -104,9 +104,13 @@ jobs:
         run: node editors/vscode/test/dap_smoke.js
 
   gates:
-    name: Stdlib, provider, MCP and sync gates
+    name: Stdlib, provider, MCP and sync gates (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CC: clang
     steps:
@@ -121,12 +125,12 @@ jobs:
             clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
       - name: Build
         run: make
-      - name: Provider conformance
+      - name: Provider conformance (shard 1)
+        if: matrix.shard == 1
         run: make provider-test
-      - name: MCP, sync, .uvi and fuzz checks
+      - name: MCP, sync, .uvi and fuzz checks (shard 1)
+        if: matrix.shard == 1
         run: |
-          # Each target uses its own temp directory; run them in parallel
-          # (4 jobs) so the gates lane stays well below the review window.
           xargs -P 4 -n 1 make <<'EOF'
           mcp-test
           sync-test
@@ -134,6 +138,10 @@ jobs:
           fuzz-test
           visibility-test
           diag-test
+          EOF
+      - name: Stdlib gates shard ${{ matrix.shard }} of 3
+        run: |
+          awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'
           vec-test
           containers-test
           strmap-test
@@ -306,7 +314,31 @@ jobs:
           vec-sorted-test
           math-div-test
           EOF
-      - name: Vendored protocol adapter tests (parallel shard)
+          wc -l /tmp/gates.txt
+          xargs -P 4 -n 1 make < /tmp/gates.txt
+      - name: File/stdin/args/env smoke test (shard 1)
+        if: matrix.shard == 1
+        run: make io-test
+
+  protocols:
+    name: Protocol adapter, CRC and I/O gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+      - name: Build
+        run: make
+      - name: Vendored protocol adapter tests (parallel)
         run: |
           printf '%s\n' std-http1-test std-http2-test std-http3-test \
             std-grpc-test std-protocols-test std-protocols2-test \
@@ -316,8 +348,6 @@ jobs:
           make hash-crc16-test hash-crc16-arc-test hash-crc16-modbus-test
           hash-crc16-x25-kermit-test hash-crc16-dnp-usb-test hash-crc16-t10-dect-test
           hash-crc16-cdma-gsm-test hash-crc64-test
-      - name: File/stdin/args/env smoke test
-        run: make io-test
 
   bench:
     name: Benchmark baseline gate
