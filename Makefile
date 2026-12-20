@@ -264,6 +264,9 @@ time-offset-format-test: all
 time-rfc2822-test: all
 	python3 tests/rfc2822_date_smoke.py
 
+time-date-test: all
+	python3 tests/time_date_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
