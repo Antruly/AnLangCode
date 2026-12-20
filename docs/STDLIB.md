@@ -289,6 +289,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `remove(h, val) -> bool`（末尾交换删除）；
 - `len(h) -> u64`、`clear(h)`、`free(h)`；
 - 集合运算：`is_subset(h, other)`、`equals(a, b)`、`union_into(dst, src)`、`intersection_into(dst, src)`、`union_new(a, b)`、`intersection_new(a, b)`、`difference_into(dst, other)`、`symmetric_difference_into(dst, other)`（就地变为 `dst Δ other`，同一句柄时清空）、`symmetric_difference_new(a, b)`、`is_disjoint(a, b)`；
+- `to_vec(h) -> i64`（返回包含集合全部元素的新 `std.vec` 句柄，空集合返回空向量，不修改集合，元素顺序未定义）；`difference_new(a, b) -> i64`（返回新集合，元素为在 a 中且不在 b 中的元素；不修改 a、b；a 与 b 同一句柄或等价时返回空集合）；`is_empty(h) -> bool`（集合元素个数为 0 返回 true）；需要 `alloc` 效果。
 - 基于开放寻址哈希表实现（幂次容量、0.7 装载因子、tombstone 删除、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；需要 `alloc` 效果。
 
 ## `std.map`（动态 `u32 -> u32` 映射，Issue #2）

@@ -140,6 +140,7 @@ jobs:
           strbuf-hex-test
           set-test
           set-ops-test
+          set-helpers-test
           hash-test
           map-test
           map-helpers-test

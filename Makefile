@@ -658,3 +658,6 @@ math-comb-test: all
 
 vec-dedup-test: all
 	python3 tests/vec_dedup_smoke.py
+
+set-helpers-test: all
+	python3 tests/set_helpers_smoke.py
