@@ -288,6 +288,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `days_in_month(year i64, month i64) -> i64`：返回该年该月天数，非法月份返回 `0`；
 - `parse_iso8601_utc_or(text, fallback) -> i64`：严格解析 `YYYY-MM-DDTHH:MM:SSZ`（固定 20 字符，UTC，范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，无闰秒/时区偏移）为 Unix 秒；格式或日期非法返回 `fallback`；
 - `parse_iso8601_utc(text) -> i64`：同上便捷封装，失败返回 `0`（注意合法 `1970-01-01T00:00:00Z` 也为 `0`）；
+- `parse_iso8601_offset_or(text, fallback) -> i64`：严格解析 `YYYY-MM-DDTHH:MM:SSZ`（固定 20 字符，语义同 `parse_iso8601_utc_or`）或 `YYYY-MM-DDTHH:MM:SS±HH:MM`（固定 25 字符，`±` 为 `+`/`-`，偏移小时 00..23、分钟 00..59，中间冒号固定；`+08:00` 表示本地比 UTC 快 8 小时，UTC = 本地时间 - 偏移，`-00:00` 视为零偏移）为 Unix 秒；换算后的 UTC 时刻须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点），格式、日期或越界返回 `fallback`；
+- `parse_iso8601_offset(text) -> i64`：同上便捷封装（等价于 `parse_iso8601_offset_or(text, 0)`），失败返回 `0`；
 - `utc_from_parts_or(year, month, day, hour, minute, second, fallback) -> i64`：把 Gregorian UTC 日期时间转换为 Unix 秒（范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，与 `parse_iso8601_utc_or` 范围一致）；任一越界或非法日期（如非闰年 2 月 29 日）返回 `fallback`；
 - `utc_from_parts(year, month, day, hour, minute, second) -> i64`：同上便捷封装，失败返回 `0`；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
