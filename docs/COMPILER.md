@@ -336,6 +336,8 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 `anlangc anh --check <interface.anh> <file.anl|.anlir>` 重新生成接口并与给定 `.anh` 做规范化比较：一致时退出码为 0 并输出 `anh check ok: <module-id>`；不一致时退出码为 1，在标准错误输出 `anh check failed:` 及最多前 10 条差异（模块、类型、函数、effects、doc 等）。接口文件缺失、非法结构或输入源码有诊断时同样以退出码 1 失败，不会写出半截文件。`anlangc build` 在编译 `.anl` 入口前会递归检查被 import 的 `.anl` 模块：若其同目录存在同名 `.anh`，则按同一套规则校验接口与源码，不一致时输出 `interface mismatch: <path>` 及最多 10 条差异并以退出码 1 失败（不更新 `.anlcache`），接口损坏时输出 `interface check failed: <path>` 及原因；没有 `.anh` 的导入模块和入口文件自身不检查。`make anh-test` 运行对应的冒烟测试，并包含在 `make debug-test` 中。
 
+泛型模板、单态化与 `.anh` 扩展的设计记录见 [GENERICS.md](GENERICS.md)。
+
 
 ## 15. 目标 CPU 配置（`--cpu`）
 

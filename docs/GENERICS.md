@@ -1,0 +1,561 @@
+# 泛型、单态化与最小 trait 设计 v0.1
+
+- 状态：设计草案 0.1（阶段 12(a) 设计文档，尚未实现）
+- 日期：2026-12-21
+- 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项
+- 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[标准库文档](STDLIB.md)、[`std.mem` 设计](STDLIB_MEM.md)、[可变字符串设计](MUTABLE_STRING.md)、[LLVM 后端](LLVM_BACKEND.md)
+- 实现入口（计划）：`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/layout.c`、`src/main.c`、`src/diag/diag.c`
+
+相关文档：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[验证器设计](VALIDATOR.md)、[Core IR 与验证规则](CORE_IR.md)、[标准库文档](STDLIB.md)
+
+本文记录 AnLang 最小泛型与单态化容器的设计决策。本文是纯设计文档：不修改任何 `.c`/`.h`、标准库 `.anl`、测试、`docs/STDLIB.md`、Makefile、CI、MCP 或同步脚本；文中所有新语法、新模板格式、新单态化阶段与新标准库容器均为**提案**或**计划**，现状描述均以当前工作树源码与文档为准。
+
+本文使用以下术语：
+
+- **泛型模板（generic template）**：带类型参数 `(type-params (T...))` 的函数或结构体/枚举声明，本身不直接进入类型检查、验证或代码生成，只作为单态化的输入。
+- **单态化（monomorphization）**：把模板按具体类型实参替换成普通、无类型参数的具体 Core 类型与函数。
+- **类型实参（type argument）**：实例化时替换类型参数的具体类型，必须是**闭合类型**（不含自由类型变量）。
+- **实例（instance）**：某个模板加上一组具体类型实参与区域参数形状后生成的具体函数或类型。
+- **显式实例化（explicit instantiation）**：在调用点写 `(call (inst NAME TYPE...) args...)`，v1 不提供隐式类型推断。
+- **trait**：类型类风格的静态约束；本文 v1 不实现，仅在 §3.4 保留语法与阶段 2 的理由。
+
+## 1. 需求与目标 / 非目标
+
+议题 #2 指出标准库容器目前以单一元素类型逐一复制实现（`std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.bitset` 等），新增元素类型或容器组合需要复制整套逻辑；议题 #4 关注语言表面缺少可复用的抽象设施。GAP_PLAN 第 12 项要求给出最小泛型 / trait 或单态化容器的设计记录。
+
+v1 目标：
+
+1. 为函数、结构体和枚举引入**类型参数**，语法与现有 S 表达式风格一致，生成无运行时类型擦除的单态化代码。
+2. 调用点使用**显式类型实参** `(inst NAME TYPE...)`，不引入类型推断与合一（unification），保证语义与诊断确定。
+3. 单态化后的结果就是当前编译器已经认识的普通 Core 类型与函数，复用现有类型检查、效果检查、所有权/区域验证、解释器与 LLVM 后端，保证双后端一致性。
+4. 扩展 `.anh` 接口与增量缓存，使公开泛型模板可跨模块实例化，实例按需生成并单独缓存。
+5. 为标准库第一个通用容器 `std.gvec` 铺路，同时保持既有单态容器模块与测试完全不变。
+6. 保留最小静态 trait 语法位置，但在 v1 明确延后到阶段 2，不在本设计中引入动态分派。
+
+v1 非目标：
+
+- 高阶类型（higher-kinded types）、关联类型、类型族。
+- 编译期特化（specialization）与为同一类型实参提供多份不同实现。
+- 运算符重载、隐式转换、方法调用语法（不改动现有 `(call F ...)` 与字段投影风格）。
+- 运行时反射、类型标签、`any`/`dyn` 类型、trait 对象、动态分派、虚表。
+- 依赖类型、编译期求值/常量泛型（数组长度仍是正整数常量，不是泛型参数）。
+- 对已有模板体做跨类型参数的类型推断，或为泛型函数生成闭包/函数值（见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md) 第 1 节与第 12 节）。
+- 泛型跨 C ABI 直接导出。
+- 在 v1 修改 `std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.mem`、`std.mstr` 的公开 API。
+
+## 2. 现状
+
+### 2.1 解析器与类型语法
+
+当前 `.anl` 与 Core 文本共用解析入口：
+
+- `src/text/parser.c:191-200` 列出原始类型原子 `unit`、`bool`、`i8`..`u128`、`f32`/`f64`、`u8x16`/`u8x32`、`region-token`。
+- `src/text/parser.c:208-225` 的 `validate_type` 接受原子类型或内建类型形式；`src/text/parser.c:232-240` 处理 `own`、`shared`、`result`、`ptr`、`ptr-mut`（均只接一个类型参数），`src/text/parser.c:243` 处理 `(array T N)`，`src/text/parser.c:264` 处理 `(ref REGION T)` / `(ref-mut ...)` / `(slice ...)` / `(slice-mut ...)`，`src/text/parser.c:273-291` 处理函数值类型 `(fn (params TYPE...) (ret TYPE) (effects ...))`。
+- `src/text/parser.c:327-420` 的 `validate_type_body` 只接受 `(type struct NAME ...)`、`(type enum NAME (variant ...)...)` 与 `(type opaque NAME ...)`；`(repr ...)` 只允许出现在结构体名字之后、字段之前（`src/text/parser.c:334-358`）。`src/text/parser.c:422-449` 的 `validate_types_section` 要求 `(types (type ...))`。
+- 函数声明形式见 [ANL_FORMAT.md](ANL_FORMAT.md) 第 2 节与 `src/text/parser.c` 的函数解析：`(fn NAME [(private|pub)] [(inline)] [(doc "...")] (params ...) (ret ...) (effects ...) [(safety unsafe)] [(export c)] BODY)`。
+- 当前 `src/` 中不存在 `trait`、`impl`、`where`、`generic` 等语言语法实现；对 `trait|generic|where|impl` 的搜索只命中 `*_impl` 等函数名（如 `src/text/sexpr.c:388`、`src/text/frontend.c:7295`、`src/validate/check.c:7793`、`src/backend/llvm.c:12157`、`src/main.c:1701`），没有类型参数、约束或泛型声明节点。
+
+因此当前语法中 `(Box u64)` 这样的列表类型形式会被 `validate_type` 以 `unknown type form` 拒绝（`src/text/parser.c:288-291` 的兜底分支）；`(fn ... (type-params ...) ...)` 也没有对应解析分支。
+
+### 2.2 类型检查、Core 表示与后端
+
+- 语义类型种类定义在 `src/validate/semantic.h:16-38`，包含 `ANL_SEM_NAMED`、`ANL_SEM_ARRAY`、`ANL_SEM_OWN`、`ANL_SEM_SHARED`、`ANL_SEM_REF`、`ANL_SEM_REF_MUT`、`ANL_SEM_SLICE`、`ANL_SEM_SLICE_MUT`、`ANL_SEM_RESULT`、`ANL_SEM_PTR`、`ANL_SEM_PTR_MUT`、`ANL_SEM_VECTOR`、`ANL_SEM_FN` 等；没有类型变量或类型应用种类。
+- `src/validate/check.c:284-346` 的 `type_equal` 按具体语义类型递归比较；`src/validate/check.c:364` 判定 Copy；`src/validate/check.c:459` 按名字查找命名类型；入口 `src/validate/check.c:7793`（`check_program_impl`）消费的是已降级 Core 程序。
+- `src/layout.c:251-313` 只对具体结构体声明计算字段布局；公开入口为 `anl_layout_size_align`（`src/layout.c:364`）、`anl_layout_storage_size_align`（`src/layout.c:373`）、`anl_layout_field_offset`（`src/layout.c:494`）。`sizeof`/`alignof`/`offsetof` 已是安全、无效果的编译期常量（[VALIDATOR.md](VALIDATOR.md) 第 9 节，`docs/VALIDATOR.md:199`），但只能作用于布局已知的具体类型。
+- 前端把 `.anl` 写成 Core 文本：`write_core_type` 位于 `src/text/frontend.c:513`，表达式降级入口为 `lower_expr`（`src/text/frontend.c:1498`、`1571`），整体入口 `anl_lower_impl` 在 `src/text/frontend.c:7295`。
+- 解释器在 `src/eval/eval.c:9094` 的 `eval_function` 按名字执行 Core 函数，公开入口 `anl_core_eval_args` / `anl_core_eval` 在 `src/eval/eval.c:9285`、`9357`。
+- LLVM 后端在 `src/backend/llvm.c:12157` 的 `llvm_emit_impl` 遍历 Core 函数并逐个 `emit_function`（`src/backend/llvm.c:12256`），公开入口 `anl_llvm_emit` 在 `src/backend/llvm.c:12432`。
+- 验证器按函数独立工作，公开规则见 [VALIDATOR.md](VALIDATOR.md)；解释器与 LLVM 后端共享同一份检查/验证后的 Core 程序。
+
+### 2.3 当前标准库容器的重复与痛点
+
+现有容器全部单态且大多基于 `bytes` 句柄手工维护字节布局：
+
+- `anlang/lib/std/strmap.anl`（602 行）：字符串键哈希映射，固定 32 字节槽位与 arena 段，头部常量见 `anlang/lib/std/strmap.anl:6-25`。
+- `anlang/lib/std/vec64.anl`（160 行）：`u64` 向量，头部 `cap`/`len` 以 `bytes.load_u64_le` / `bytes.store_u64_le` 读写，槽偏移在 `anlang/lib/std/vec64.anl:8-10`。
+- `anlang/lib/std/deque.anl`（221 行）：环形队列，头部 32 字节（`cap`/`len`/`head`），`push_front`/`push_back`/`pop_*` 均直接操作 `bytes.*`。
+- `anlang/lib/std/pq.anl`（219 行）：优先级队列，记录内嵌 `priority`/`value` 两个 `u64`，比较函数固定为 `less`（`anlang/lib/std/pq.anl:23-27`）。
+- `anlang/lib/std/bitset.anl`（140 行）：位集合。
+- `anlang/lib/std/mem.anl`（444 行）：arena 与世代句柄表，固定常量与 `bytes` 布局见 `anlang/lib/std/mem.anl:4-30`。
+- `anlang/lib/std/mstr.anl`（667 行）：可变字符串，建立在 `bytes` 缓冲与池槽表之上。
+
+这些模块的公开说明在 [STDLIB.md](STDLIB.md)（`std.deque` 在 `docs/STDLIB.md:323`，`std.bitset` 在 `340`，`std.pq` 在 `357`，`std.strmap` 在 `371`，`std.vec64` 在 `385`，`std.mem` 在 `401`，`std.mstr` 在 `426`）；当前模块总数为 46。每增加一种元素宽度（`u32`/`u64`/`i64`）或记录形状，就要复制整套容量增长、边界检查、释放与错误哨兵代码；`bytes.*` 本身也提供 `vec.*_u32` 这类内建特化。泛型的目标是让这些模板只写一份，由单态化产生具体实例，同时保持现有模块继续可用。
+
+### 2.4 既有文档已经假定单态化
+
+- [COMPILER.md](COMPILER.md) 第 7 节把“供跨模块单态化使用的公开泛型类型化模板”列为 `.uvi`/接口内容（`docs/COMPILER.md:192`）。
+- 代码生成哈希包含公开泛型模板，模板变化只触发依赖模块重新生成代码，不触发重新做类型检查（`docs/COMPILER.md:198-200`）。
+- [COMPILER.md](COMPILER.md) 第 8 节规定“泛型实例按需单态化并单独缓存，不对每个模块预先生成全部实例”（`docs/COMPILER.md:210`）。
+- [VALIDATOR.md](VALIDATOR.md) 第 2 节规定类型、效果和所有权规则在单态化后的具体函数上验证，每个具体实例化以“函数 ID + 类型实参 + 区域参数形状 + 目标 ABI 标识”为缓存键验证一次（`docs/VALIDATOR.md:28`）。
+- [CORE_IR.md](CORE_IR.md) 第 9 节把“递归类型、泛型实例和共享载荷‘可共享’判据的完整算法”列为待冻结事项（`docs/CORE_IR.md:427`）。
+- [FUNCTION_VALUES.md](FUNCTION_VALUES.md) 明确 v1 函数值排除函数值作为泛型参数，并暂不组合泛型函数与函数值（`docs/FUNCTION_VALUES.md:27`、`docs/FUNCTION_VALUES.md:611`）。
+
+### 2.5 接口与增量缓存现状
+
+- `.anh` 由 `anlangc anh` 生成，写出模块 ID、类型、函数签名、effects 与 doc；`src/main.c:1185` 规范化打印 S 表达式，`src/main.c:1237-1287` 归一化函数签名并保留 `params`/`ret`/`effects`/`doc`。当前格式没有模板体、类型参数与类型应用。
+- `anlangc build` 在入口编译前按同目录 `.anh` 校验被导入模块，不一致时失败且不更新缓存（[COMPILER.md](COMPILER.md) 第 14 节，`docs/COMPILER.md:333-338`）。
+- 原生构建缓存位于输出文件旁的 `.anlcache`：`build_fingerprint` 在 `src/main.c:759` 计算指纹，`cache_is_fresh` 在 `src/main.c:833` 校验，`write_cache_file` 在 `src/main.c:877` 写入，`build_native_file_cached` 在 `src/main.c:888`；缓存键已包含编译器构建标识、输入内容、debug 标志与 `--cpu`（[COMPILER.md](COMPILER.md) 第 15 节，`docs/COMPILER.md:340-342`）。当前没有按泛型实例粒度的缓存条目。
+
+## 3. 语法设计
+
+### 3.1 泛型声明
+
+所有新增形式都是现有 S 表达式列表的扩展；非泛型程序字节级保持原样。
+
+函数声明在可选属性之后、`(params ...)` 之前允许一个 `(type-params (T1 T2 ...))`：
+
+```text
+(fn NAME
+  [(private|pub)] [(inline)] [(doc "...")]
+  (type-params (T1 T2 ...))        ; 可选；非泛型函数省略
+  (params (NAME TYPE)...)
+  (ret TYPE)
+  (effects EFFECT...)
+  [(safety unsafe)] [(export c)]
+  STATEMENT...)
+```
+
+规则：
+
+- `(type-params (...))` 若出现必须非空，名字必须是合法标识符，且同一列表内不得重复（否则 `E_DUPLICATE_NAME`）。
+- 类型参数只在该声明的签名与函数体内可见；在本声明的类型位置，与类型参数同名的原子优先解析为类型参数。类型参数名不得与原始类型原子（`u64`、`unit` 等）相同（`E_TYPE_INVALID`）。
+- 泛型函数不得同时带 `(export c)`（`E_TYPE_INVALID`）；`(safety unsafe)` 允许，按 §4 规则在实例化后检查。
+- 非泛型函数不得写空的 `(type-params ())`，避免与“无类型参数”产生两种写法。
+
+结构体与枚举把 `(type-params (...))` 放在类型名之后、可选 `(repr ...)` 之前：
+
+```text
+(type struct NAME (type-params (T1 ...)) [(repr c) | (repr c packed)] (field FIELD TYPE)...)
+(type enum NAME (type-params (T1 ...)) (variant V (field FIELD TYPE)...)...)
+```
+
+- 无类型参数的类型声明语法保持不变。
+- `(type opaque NAME ...)` 在 v1 不支持 `(type-params ...)`（`E_TYPE_INVALID`），因为 opaque 类型没有可替换字段且无法推导实例布局。
+- 类型名与元数（arity）绑定；同一模块内同名同元数或同名不同类型元数均报 `E_DUPLICATE_NAME`。调用点应用的类型实参数必须等于声明元数。
+- `.anl` 与 Core 文本使用完全相同的 `(type-params ...)` 形式；Core 中模板位于 `(types (type ...))` 与顶层 `(fn ...)` 中，由前端在单态化前识别。
+
+### 3.2 类型应用与调用点显式实例化
+
+类型语法扩展为：
+
+```text
+TYPE ::= ATOM                          ; 原始类型、无参数命名类型或类型参数
+       | (Ctor TYPE1 ... TYPEn)        ; 命名类型的类型应用，n = Ctor 的元数
+       | (own TYPE) | (shared TYPE) | (result TYPE)
+       | (ptr TYPE) | (ptr-mut TYPE)
+       | (array TYPE N)                ; N 仍为正整数字面量
+       | (ref REGION TYPE) | (ref-mut REGION TYPE)
+       | (slice REGION TYPE) | (slice-mut REGION TYPE)
+       | (ffi BINDING TYPE)
+       | (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
+```
+
+规则：
+
+- 对已声明的泛型类型 `Box<T>`，写 `(Box u64)`；嵌套写 `(Vec (Box u64))`；与既有内建组合写 `(result (Box u64) string)`、`(array (Box u64) 4)`、`(own (Vec u64))`。
+- 无参数类型只能写成原子 `Point`，不能写 `(Point)`；元数不符报 `E_TYPE_MISMATCH`（过多/过少参数）或 `E_TYPE_INVALID`（把非泛型类型当构造器应用）。
+- 内建类型形式（`own`、`result`、`array`、`ref`、`slice`、`fn` 等）不能被用户声明覆盖，也不接受 `type-params` 语法。
+- 类型参数在声明体内可出现在任意上述位置，包括字段类型、函数参数/返回类型、内建类型参数位置；模板体内不得对类型参数本身进行“再次应用”。
+
+函数实例化使用显式形式 `(inst NAME TYPE...)`，只允许出现在 `(call ...)` 的目标位置：
+
+```text
+(call (inst NAME TYPE1 ... TYPEn) ARG...)
+```
+
+- `NAME` 指向当前模块或导入后可见的泛型函数；类型实参个数必须等于其类型参数个数。
+- 非泛型函数仍写 `(call NAME ARG...)`；对泛型函数省略 `(inst ...)` 直接写 `(call NAME ...)` 报 `E_TYPE_INVALID`（不是隐式推断）。
+- `(inst ...)` 不是一等值：不得出现在 `let`、参数、返回、字段、`make`、`(fnref ...)`、`(call.fn ...)` 或 `(export ...)` 中（`E_TYPE_INVALID`）。
+- **v1 决策：只支持显式实例化，不做类型推断。** 理由：无需统一算法与约束求解，调用点类型实参直接决定实例符号与缓存键，错误位置明确；模板内递归泛型调用同样显式写 `(inst helper T)`，外层实例化时把 `T` 替换为闭合具体类型。若未来引入推断，其范围也只能限于实参和返回类型中可直接观察到的局部合一，且不得跨模块或穿过泛型函数边界，歧义时必须报错而不是任选；该扩展不改变现有显式语法。
+
+### 3.3 示例
+
+以下示例均为**设计示例（尚未实现，未运行）**，展示目标语法形态。示例统一假设内置的 `bytes.*` 原语已存在；示例 C 中新增的 `(sizeof T)`、`(bytes.load_elem T ...)`、`(bytes.store_elem T ...)` 是本设计在 §6 讨论的提案接口扩展，当前并不存在。
+
+示例 A：泛型结构体 `Pair<T, U>`、泛型函数 `pair_swap` 与显式实例化：
+
+```text
+(anl 1
+  (module example.pair)
+
+  (type struct Pair
+    (type-params (T U))
+    (field left T)
+    (field right U))
+
+  (fn pair_swap
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret (Pair U T))
+    (effects)
+    (return
+      (make (Pair U T)
+        (field left (get p right))
+        (field right (get p left)))))
+
+  (fn main
+    (params) (ret u32) (effects)
+    (let p (make (Pair u64 i32)
+              (field left (const u64 7))
+              (field right (const i32 -3))))
+    (let q (call (inst pair_swap u64 i32) p))
+    (return (const u32 0))))
+```
+
+示例 B：泛型枚举 `Option<T>` 与模式匹配：
+
+```text
+(anl 1
+  (module example.option)
+
+  (type enum Option
+    (type-params (T))
+    (variant none)
+    (variant some (field value T)))
+
+  (fn option_is_some
+    (type-params (T))
+    (params (o (Option T)))
+    (ret bool)
+    (effects)
+    (return
+      (match o
+        (some value) (const bool true)
+        (none) (const bool false))))
+
+  (fn check
+    (params (o (Option u64)))
+    (ret bool)
+    (effects)
+    (return (call (inst option_is_some u64) o))))
+```
+
+示例 C：泛型 `Vec<T>` 风格容器（`std.gvec` 提案模型，基于 `bytes` 缓冲和 §6 提案的按元素读写原语）：
+
+```text
+(anl 1
+  (module example.gvec)
+
+  (type struct Vec
+    (type-params (T))
+    (field buf i64)
+    (field len u64)
+    (field cap u64))
+
+  (fn vec_cap
+    (type-params (T))
+    (params) (ret u64) (effects)
+    (return (const u64 4)))
+
+  (fn vec_new
+    (type-params (T))
+    (params) (ret (Vec T)) (effects alloc)
+    (let total (add (const u64 16) (mul (call (inst vec_cap T)) (sizeof T))))
+    (let h (bytes.new total))
+    (if (le h (const i64 0)) (do (abort (const u32 1))) (do))
+    (let s1 (bytes.store_u64_le h (const u64 0) (call (inst vec_cap T))))
+    (let s2 (bytes.store_u64_le h (const u64 8) (const u64 0)))
+    (return (make (Vec T)
+      (field buf h)
+      (field len (const u64 0))
+      (field cap (call (inst vec_cap T))))))
+
+  (fn vec_len
+    (type-params (T))
+    (params (v (Vec T)))
+    (ret u64)
+    (effects alloc)
+    (return (bytes.load_u64_le (get v buf) (const u64 8) (const u64 0))))
+
+  (fn vec_push
+    (type-params (T))
+    (params (v (Vec T)) (x T))
+    (ret (Vec T))
+    (effects alloc)
+    (let h (get v buf))
+    (let n (call (inst vec_len T) v))
+    (if (ge n (get v cap)) (do (abort (const u32 2))) (do))
+    (let off (add (const u64 16) (mul n (sizeof T))))
+    (if (not (bytes.store_elem T h off x))
+      (do (abort (const u32 3)))
+      (do))
+    (let w (bytes.store_u64_le h (const u64 8) (add n (const u64 1))))
+    (return v))
+
+  (fn vec_free
+    (type-params (T))
+    (params (v (Vec T)))
+    (ret unit)
+    (effects alloc)
+    (let freed (bytes.free (get v buf)))
+    (return)))
+```
+
+示例 D：对应的 Core 文本形态（模板与单态化输出，节选）：
+
+```text
+; 前端保留的模板（进入 .anh 与模板表，不直接交给检查器）
+(type struct Box (type-params (T)) (field value T))
+(fn box_get
+  (type-params (T))
+  (params (b (Box T))) (ret T) (effects)
+  (return (get b value)))
+
+; 单态化后交给 check.c / validate.c / eval.c / llvm.c 的具体 Core
+(types
+  (type struct anl_mono_t_3_Box__1_3_u64 (field value u64)))
+(fn anl_mono_3_Box__7_box_get__1_3_u64
+  (params (b anl_mono_t_3_Box__1_3_u64)) (ret u64) (effects)
+  (return (get b value)))
+```
+
+### 3.4 trait / impl：v1 延后到阶段 2，保留语法
+
+**决策：v1 不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。** 理由：
+
+- 当前所有类型检查、效果检查、所有权与区域验证都在单态化后的具体实例上执行（[VALIDATOR.md](VALIDATOR.md) 第 2 节）。v1 的泛型模板只做结构检查，模板体内使用的具体操作在实例化后按实参类型检查；这足以实现只需移动/布局/内存读写的容器（`Pair`、`Option`、`Vec<T>`），而不需要约束系统。
+- 引入 trait 需要额外定义一致性（coherence/orphan）规则、`impl` 与 `.anh` 契约哈希的表示、静态分派降级（字典传递或按实例展开）、约束对错误信息和缓存键的影响，以及 trait 与 `own`/`shared`/区域规则的交互；这些应作为独立设计评审，不阻塞 v1 容器。
+- trait 对象、动态分派与运行时反射不是 v1 目标；即使阶段 2 实现 trait，也应先采用静态单态化展开，不引入 vtable。
+
+保留语法（当前解析器会以 `E_UNSUPPORTED` 明确拒绝，避免被误认为已支持）：
+
+```text
+(trait Eq
+  (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+
+(impl Eq u64
+  (fn eq (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b))))
+
+(fn find
+  (type-params (T))
+  (bounds (Eq T))
+  (params (haystack (slice r T)) (needle T))
+  (ret (Option u64))
+  (effects)
+  ...)
+```
+
+阶段 2 的 trait 必须保持可叠加性：不改变 v1 已定义的 `(type-params ...)`、`(inst ...)` 与类型应用语法；`(bounds ...)` 只作为可选附加子句出现在 `(type-params ...)` 与 `(params ...)` 之间。v1 模板体内若对 `T` 使用具体操作（如 `(add a b)` 或 `(eq a b)`），该操作只在实例化时检查：若某个具体类型实参不支持该操作，报告类型检查错误并附带模板位置与实例化链（见 §7）。
+
+## 4. 语义与类型系统
+
+### 4.1 参数多态与单态化语义
+
+- 泛型是**编译期参数多态**，没有运行时类型参数、类型擦除或类型标签传递。每个闭合类型实参组合生成独立的 Core 类型与函数实例。
+- 类型参数 `T` 在模板中是不透明占位符：模板签名与类型位置的结构检查只验证语法、元数、名字绑定与类型变量作用域；不验证 `T` 支持哪些操作、是否 Copy、是否可释放、布局大小，因为这些取决于具体实参。
+- 实例化时先把类型参数替换为闭合类型，再生成具体声明；随后该实例按普通 Core 类型/函数参与类型检查、效果检查、验证与代码生成。实例的类型身份由规范化的类型实参决定：`(Box u64)` 与 `(Box (u64))` 不构成两种类型（后者本身就是语法错误），且不同模块中对同一公开泛型类型的同一实参实例指向同一个规范化类型名。
+- 泛型类型实例化递归展开字段：若 `(Box T)` 字段类型包含 `T`，替换后得到具体字段类型；若字段本身是 `(Pair T u64)`，使用前也必须递归实例化 `Pair` 的对应实参。字段中只允许**闭合**类型实参，因此不会出现部分应用的泛型类型作为字段。
+- 模板不进入运行时；未使用的泛型模板不产生实例、不占运行时符号。只有从具体代码或已请求实例可达的实例才被生成。
+
+### 4.2 类型、效果、所有权与区域检查的位置
+
+- **实例化前（结构检查）**：检查 `type-params` 列表合法性、类型参数在声明中的绑定与使用、类型应用元数、内建类型形式参数个数、返回类型/参数类型是否是合法类型表达式、`export c` 与泛型互斥等。公开泛型签名在依赖模块中只以结构检查后的模板形式出现在接口中（对应 [VALIDATOR.md](VALIDATOR.md) 第 2 节“泛型定义的公开部分先做结构检查”）。
+- **实例化后（完整检查）**：所有类型规则、效果规则、所有权/借用/区域规则和验证器规则都在具体实例上执行一次；验证缓存键与 [VALIDATOR.md](VALIDATOR.md) 第 2 节一致：函数 ID + 类型实参 + 区域参数形状 + 目标 ABI 标识（`docs/VALIDATOR.md:28`）。
+- **效果**：泛型函数在模板中显式声明 `(effects ...)`，v1 不做效果多态（效果集合不能含类型变量）。调用泛型函数 `(call (inst F T) ...)` 仍按现有规则把被调函数的声明效果并入调用点效果；实例化不新增也不删除效果，因此 `io`/`alloc`/`task`/`abort` 的并集规则与原语言完全一致（`E_EFFECT_MISMATCH` 在实例化后的检查中报告）。
+- **所有权与 Copy**：`T` 的 Copy/线性属性由实参决定。模板体中读取参数、移动/借用字段、`drop` 插入等都在实例化后的具体类型上分析；泛型参数 `x T` 在实例为线性类型时按线性值处理，在实例化为 Copy 类型时按 Copy 处理。不得在模板结构检查阶段假定 `T` 是 Copy。
+- **借用、切片与区域**：`(ref REGION T)`、`(ref-mut REGION T)`、`(slice REGION T)`、`(slice-mut REGION T)` 中的 `T` 可含类型参数；区域名仍按现有 `.anl`/Core 规则书写与推断。实例化保留区域参数形状，按现有函数内借用与逃逸规则检查；帧来源指针或视图逃出调用帧仍报 `E_REGION_ESCAPE`（[VALIDATOR.md](VALIDATOR.md) 第 8 节）。`(own T)` 与 `(shared T)` 的规则不变：`shared` 载荷递归拒绝原始指针等限制在实例化后的具体类型上检查；若某个 `T` 实例化后违反共享载荷约束，报告 `E_TYPE_INVALID`（并指出模板字段与实参类型）。
+- **函数值**：按 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)，v1 的 `(fnref NAME)` 只指向非泛型函数，`(fn ...)` 类型不允许包含类型参数；`(fnref (inst F T))` 与把泛型函数转成函数值均报 `E_TYPE_INVALID`。泛型函数与函数值组合留待后续阶段（`docs/FUNCTION_VALUES.md:27`、`docs/FUNCTION_VALUES.md:611`）。
+- **不安全边界**：`(safety unsafe)` 与 `(unsafe ...)` 规则不因泛型放宽；实例化后的具体函数体仍按现有 unsafe 边界检查，`E_UNSAFE_CONTEXT` 等规则原样适用。
+
+### 4.3 布局、`repr(C)` 与 `sizeof`/`alignof`
+
+- 泛型结构体声明本身没有单一布局；只有具体实例 `(Box u64)` 有布局。布局在类型实参替换后，使用现有 `src/layout.c:364`/`373` 的计算路径按实例类型计算。
+- `(repr c)` 与 `(repr c packed)` 可以出现在泛型结构体上：替换后字段类型均为具体类型，按 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节的 C 布局规则计算；实例若出现布局不可表示的结构（例如不透明类型）、违反 `(repr c)` 字段限制，报 `E_TYPE_INVALID`/`E_FFI_ABI`。
+- `sizeof`/`alignof`/`offsetof` 在模板体内可以写 `(sizeof T)`、`(alignof T)`、`(offsetof (Box T) value)` 等形式，但模板本身不折叠求值；实例化替换为具体类型后按现有安全编译期常量规则折叠。若实参类型布局未知（如 `opaque`），报 `E_TYPE_INVALID`，不得产生运行期查询。
+- `.anh` 模板不携带某一具体目标的布局数值；布局随实例按目标 ABI 计算，并进入实例缓存键的目标 ABI 部分。
+
+### 4.4 FFI 边界
+
+- v1 不允许泛型函数带 `(export c)`，也不允许在 `(extern ...)` / `.uvb` 绑定或 `(call.fnptr ...)` 签名中出现未实例化的类型参数（`E_TYPE_INVALID`）。`(call.extern ...)` 只能调用具体类型签名的外部函数。
+- 不为泛型函数自动生成 C ABI 符号；需要从 C 调用的具体功能由用户在非泛型 `(export c)` 函数中写显式调用 `(call (inst F T) ...)` 作为薄包装。
+- 泛型结构体的具体实例若带 `(repr c)`，其布局可计算，但不得直接作为 `(export c)` 函数的签名类型；需要 FFI 时在包装函数中使用具体字段布局或显式定义非泛型镜像结构体（沿用 [RAW_MEMORY.md](RAW_MEMORY.md) 第 9 节边界）。
+
+### 4.5 实例化递归、终止性与限制
+
+- 每个实例请求的实参必须是闭合类型（不含自由类型变量）；模板内部发出的请求首先被外层实参替换，替换后仍须闭合，否则报 `E_TYPE_INVALID`。
+- 同一实例（规范化类型实参相同）重复请求命中同一实例，不重复生成；同类型参数下的递归函数/类型（如 `Vec<T>` 调用 `Vec<T>`）终止于已存在实例。
+- 禁止无休止产生新实例：类型实参按结构大小（原始类型/无参命名类型大小为 1，类型应用大小为 `1 + Σ 各实参大小`，其余组合形式同样递归计数）度量；若实例化图中存在从某实例回到自身的请求链且每一步都没有使实参元组（按字典序）结构大小严格减小，则报 `E_TYPE_INVALID`（“infinite generic instantiation”），并给出循环实例链。典型被拒绝的例子是 `(type struct Nest (type-params (T)) (field next (Nest (Box T))))` 或函数 `f<T>` 调用 `f<Box<T>>`。
+- 实现附带确定性预算：单次编译的实例化深度上限 32，单模块唯一实例数上限 1024（提案常量，写入设计文档与诊断；超过时报 `E_UNSUPPORTED`，不静默截断）。预算只用于在恶意模板下保护编译时间，正常使用不应触发；后续可在不改变语义的前提下调整常量并同步测试。
+
+## 5. 单态化与编译流水线
+
+### 5.1 单态化发生的位置
+
+**决策：单态化发生在语法解析/导入合并与模板结构检查之后、现有 Core 类型检查（`src/validate/check.c:7793`）之前，由前端降级路径完成。** 具体理由：
+
+1. 现有 `ANL_SEM_*`（`src/validate/semantic.h:16-38`）没有类型变量节点，`type_equal`（`src/validate/check.c:284`）、效果检查与验证器都假定类型具体；在进入 `check_program_impl` 前把所有模板请求展开为具体 Core，可以让检查器、验证器、解释器和 LLVM 后端保持“只处理具体 Core”的不变量，最大程度复用现有代码。
+2. 解释器（`src/eval/eval.c:9285`）与 LLVM（`src/backend/llvm.c:12157`）消费同一份检查后的具体 Core，天然共享单态化语义与实例命名，避免双后端各自实现实例化而产生分歧。
+3. 单态化只需要模板与类型实参，不需要先知道类型/效果/所有权检查结果；检查在具体实例上按 [VALIDATOR.md](VALIDATOR.md) 第 2 节执行，失败时报告实例位置（含模板来源映射）。
+
+实现位置：在 `src/text/frontend.c` 的降级流程中新增模板提取与单态化阶段（计划实现为 `anl_generic_extract` / `anl_generic_monomorphize` 等函数，或独立 `src/text/generics.c` 并在阶段 12(b) 首次接入构建；本文不修改构建文件）。`anl_anl_lower` 对外仍返回**具体 Core**（无 `type-params`、无 `(inst ...)`），同时通过新的内部/辅助接口暴露模板表供 `.anh` 生成与缓存使用。
+
+### 5.2 流水线阶段
+
+1. **解析**（`src/text/parser.c`）：`.anl` 与 Core 文本解析器接受 §3 的 `(type-params ...)`、`(type ... (type-params ...))`、类型应用 `(Ctor T...)` 与 `(call (inst NAME T...) ...)`；trait 保留形式解析为明确错误 `E_UNSUPPORTED`。非泛型输入路径不变。
+2. **前端降级与模板提取**（`src/text/frontend.c:7295`）：把 `.anl` 降级为含具体声明、模板声明与实例化请求的中间 Core；导入合并时把依赖模块的公开模板带入模板环境（来源为 `.anh` 模板或本模块模板表）。
+3. **结构检查**（阶段 12(b) 新增）：
+   - 检查模板声明与类型应用的语法/元数/绑定/重复名/保留前缀。
+   - 校验公开泛型签名与类型声明可序列化为 `.anh` 模板。
+   - 不进行效果/所有权/区域检查。
+4. **单态化**（`src/text/frontend.c` 或 `src/text/generics.c`，阶段 12(c)）：
+   - 从非泛型具体函数以及外部入口可达的根收集显式实例化请求与类型应用，建立确定性工作队列（FIFO，按源码首现顺序；最终发射按规范化符号排序）。
+   - 对每个请求检查实参闭合性、元数、终止条件与预算，替换类型参数（及区域参数形状）生成具体 `(type ...)` 与 `(fn ...)`，清除模板标记。
+   - 扫描新生成的实例体，收集其中新的 `(inst ...)` 与类型应用，直到闭包稳定；重复实例去重。
+   - 去除 `(type-params ...)` 与模板声明，只把具体 Core 交给现有检查器；模板与实例映射保留在旁路表中供诊断行映射、`.anh` 与缓存使用。
+5. **类型/效果/所有权检查**（`src/validate/check.c:7793`）：对具体 Core 做原有检查，无泛型特判；同一实例只检查一次。
+6. **验证**（`src/validate/validate.c`）：对具体实例函数按 [VALIDATOR.md](VALIDATOR.md) 流程验证；验证结果可按实例键缓存。
+7. **解释执行与 LLVM 代码生成**：`src/eval/eval.c:9094`/`9285` 与 `src/backend/llvm.c:12157`/`12432` 直接处理具体实例；实例符号在两边一致。调试构建（`--debug`/`-O0 -g`）需为实例生成可回溯到模板源行的 DWARF 信息并在实例名中保留可读规范化名；发布构建（`-O2`）不携带调试信息并保持扩展拒绝调试的既有规则。
+
+### 5.3 实例符号命名与规范化
+
+- **展示名**（诊断、调试信息、文档）：`module.Name<TypeArgs...>`，如 `example.pair.Pair<u64,i32>`、`example.pair.pair_swap<u64,i32>`；类型实参使用规范化 Core 文本，逗号分隔、无多余空白。
+- **符号标识**（Core 函数名、LLVM 符号、缓存条目）：使用保留命名空间 `anl_mono_`（或模块级保留前缀 `anl.gen.`；实现阶段 12(b) 在标识符保留规则中固定其中一种并写进 docs）。编码必须无歧义且跨平台确定：
+  - 原始字符串 `s` 编码为 `len(s)_escaped(s)`，其中 `len(s)` 是十进制字节长度，`escaped(s)` 保留 ASCII 字母数字，其他每个字节写为 `_XX`（两位大写十六进制，`_` 自身编码为 `_5F`，`.` 编码为 `_2E`）。
+  - 函数实例名 = `anl_mono_` + 编码(模块 ID) + `__` + 编码(函数名) + `__` + 类型实参个数 + 每个实参的编码(规范化类型文本)。
+  - 类型实例名 = `anl_mono_t_` + 编码(模块 ID) + `__` + 编码(类型名) + `__` + 类型实参个数 + 各实参编码(规范化类型文本)。
+  - 若实例签名带区域参数形状，则在末尾追加 `__r` + 该形状的规范化编码（不使用有碰撞风险的短哈希）。
+  - 示例：`example.pair` 中 `pair_swap<u64,i32>` 的实例符号为 `anl_mono_12_example_2Epair__9_pair_5Fswap__2_3_u64_3_i32`（其中 `12_example_2Epair` 的 `12` 为原字符串长度）。
+- 合成的实例名不得与用户定义符号冲突：单态化阶段在加入符号前做符号表冲突检查，冲突报 `E_DUPLICATE_NAME`；同时文档把 `anl_mono_` 前缀声明为编译器保留命名空间。
+- 实例在 Core 与 LLVM 中均为模块内部定义（与现有非导出函数一致），不作为 C ABI 导出符号；不同模块各自生成所需的同一实例时，按 [COMPILER.md](COMPILER.md) 第 7-8 节模块级缓存模型处理（若未来链接阶段需要去重，属于链接器/运行库层设计，不在 v1 承诺跨模块共享同一份机器码）。
+
+### 5.4 `.anh` 接口中的泛型模板
+
+- `.anh` 现有规范格式（`src/main.c:1185-1290`）新增泛型模板段，仅当模块包含公开泛型声明或公开泛型函数时出现；非泛型模块的 `.anh` 输出保持逐字节不变，现有 `make anh-test` 不动。
+- 模板段内容：
+  - 泛型类型声明：保留 `(type struct NAME (type-params (T...)) [(repr ...)] (field ...))` / 枚举变体，字段类型保留类型参数；
+  - 泛型函数模板：保留公开签名（`(type-params ...)`、`params`、`ret`、`effects`、`doc`）以及**规范化的类型化模板体**（供依赖模块单态化，对应 [COMPILER.md](COMPILER.md) 第 7 节“公开泛型类型化模板”）。模板体按确定性规范化 S 表达式写入，来源仅为公开的泛型声明（`(private)` 泛型不进入 `.anh`，只能模块内实例化）。
+  - 模板段受**代码生成哈希**约束而不受契约哈希约束（`docs/COMPILER.md:196-200`）：模板体变化只使依赖模块重新生成实例代码，不触发重新做类型/效果检查；公开签名变化同时改变契约哈希，触发依赖重检。
+- 跨模块实例化规则：依赖模块遇到来自被导入模块的 `(inst M.F T...)` 时，必须能在被导入模块的 `.anh` 中找到对应公开模板；模板缺失（例如 `.anh` 由旧版本生成、或函数被标为 `(private)`、或模板被删除）报 `E_TYPE_INVALID`，消息说明模块、函数/类型名与类型实参。是否需要单独的新错误码（如模板缺失专用码）在阶段 12(e) 决定；若新增，必须同步 `include/anlangc/diag.h`、`src/diag/diag.c`、验证/诊断文档与 MCP/技能描述。
+- `.anh` 校验命令（`anlangc anh --check` 与 build 时同目录 `.anh` 校验）遵循相同规范化：模板体或类型参数变化必须被识别为差异并列出（沿用最多 10 条差异的既有行为）。
+
+### 5.5 增量缓存与确定性
+
+- 实例缓存键（计划，按 [COMPILER.md](COMPILER.md) 第 8 节与 [VALIDATOR.md](VALIDATOR.md) 第 2 节）：编译器构建/格式标识 + 模板内容哈希（代码生成哈希）+ 规范化类型实参 + 区域参数形状 + 目标 ABI（含 `--cpu` 配置）+ debug 模式 + 相关模块契约哈希。验证器缓存键为“函数 ID + 类型实参 + 区域参数形状 + 目标 ABI 标识”（`docs/VALIDATOR.md:28`）。
+- 实例按需生成并单独缓存，不预先生成模块中所有可能实例（`docs/COMPILER.md:210`）；模板变化只失效对应模板的实例，不影响契约哈希未变的依赖模块的类型检查缓存（`docs/COMPILER.md:198-200`）。
+- 确定性：
+  - 模板规范化与 `.anh` 输出按声明顺序和规范化类型文本确定；
+  - 实例发现使用 FIFO 工作队列，最终 Core 发射按实例规范化符号字典序排列，避免依赖哈希表遍历顺序；
+  - 诊断按源版本、模板位置、实例化链与错误码稳定排序；相同输入重复编译得到逐字节相同的 Core/`.anh`（对确定的 LLVM 后端保持既有确定性要求）。
+- 解释器一致性：解释器不自行解析泛型语法；它接收同一条前端单态化管线产出的具体 Core（`anl_core_eval` 路径），因此同一程序的解释执行与原生编译执行使用同一组实例符号、类型布局与检查结果。
+
+## 6. 标准库策略
+
+### 6.1 原则
+
+- 现有单态容器模块继续工作、公开 API 与行为不变；在泛型容器被验证可等价替代之前不删除、不重命名、不改变哨兵/错误语义。
+- 尽可能用纯 AnLang 实现泛型容器；只有在元素按任意 `T` 读写内存这一不可避免的边界上增加最小 Core 原语或复用现有 `bytes.*` 单态化规则。
+- 模块计数在真正新增模块的合并请求之前保持 46；本文不修改 `docs/STDLIB.md` 或子模块 `anlang/`。
+
+### 6.2 第一批泛型容器：`std.gvec`（提案，尚未创建）
+
+建议第一个通用容器为 `std.gvec`（泛型动态向量 `Vec<T>` 或社区约定命名；模块名在阶段 12(f) 定稿），沿用现有 `std.vec64` 的容量增长、头部字段与失败哨兵约定，而不是另造一套内存模型：
+
+- 数据表示借用 `bytes` 句柄：头部保存 `cap`、`len`（与 `std.vec64` 的 `u64` 布局对齐），元素区按 `(sizeof T)` 与 `(alignof T)` 计算偏移；元素读写通过 §6.3 讨论的最小泛型原语完成，或要求 `T` 提供字节序列化辅助（见开放问题）。
+- API 草案（与现有 `std.vec64` 风格一致，返回 `bool`/哨兵而非异常）：
+
+```text
+(anl 1
+  (module std.gvec)
+  (fn new (type-params (T)) (params) (ret (Vec T)) (effects alloc) ...)
+  (fn len (type-params (T)) (params (v (Vec T))) (ret u64) (effects alloc) ...)
+  (fn capacity (type-params (T)) (params (v (Vec T))) (ret u64) (effects alloc) ...)
+  (fn push (type-params (T)) (params (v (Vec T)) (x T)) (ret (Vec T)) (effects alloc) ...)
+  (fn pop (type-params (T)) (params (v (Vec T))) (ret (Vec T)) (effects alloc) ...)
+  (fn get_or (type-params (T)) (params (v (Vec T)) (idx u64) (fallback T)) (ret T) (effects alloc) ...)
+  (fn set (type-params (T)) (params (v (Vec T)) (idx u64) (x T)) (ret (Vec T)) (effects alloc) ...)
+  (fn clear (type-params (T)) (params (v (Vec T))) (ret (Vec T)) (effects alloc) ...)
+  (fn free (type-params (T)) (params (v (Vec T))) (ret unit) (effects alloc) ...))
+```
+
+- 泛型 `get` 返回元素拥有值或引用涉及 `T` 的线性/Copy 属性与借用规则，v1 可先提供 `get_or`（按值返回，显式 fallback）和固定下标形式；是否提供返回 `(ref ...)` 的借阅 API 留到 12(f) 与借用规则一起评审。
+- 优先级不高于通用枚举/结构体先行：若编译器改动尽量小，也可以先在 `std.gvec` 中提供 `Option<T>`、`Pair<T,U>` 等纯值组合，再落地动态向量；这不改变 §6.3 的内存原语评估。
+
+### 6.3 元素存储所需的最小扩展
+
+现有 `bytes.*` 按 `u32`/`u64` 固定宽度提供 `load_u64_le`/`store_u64_le` 等（`std.vec64` 与 `std.strmap` 依赖这些原语，`anlang/lib/std/vec64.anl:12-44`）。任意的 `T` 需要：
+
+- `(sizeof T)` / `(alignof T)`：已有安全编译期内建（`docs/VALIDATOR.md:199`），在单态化后对具体类型折叠；泛型实例中用于计算字节长度和偏移。
+- 泛型按元素安全读写（提案，尚未存在）：`(bytes.load_elem T h off)` 与 `(bytes.store_elem T h off v)`，语义等价于在当前 `bytes` 安全校验（句柄有效、范围检查、对齐按 `alignof T` 或明确允许未对齐）下按具体类型 `T` 做 Copy 载入或写入；仅作为单态化内建使用，不暴露给未实例化模板的运行时实现。若实现方不愿新增内建，替代方案是要求 `T` 满足阶段 2 的 trait（如 `ToBytes`/`FromBytes`）并在纯 AnLang 中逐字段序列化，但这会把泛型容器阻塞在 trait 设计与性能开销上，因此 v1 推荐最小 `bytes.*_elem` 原语，且只在实例化后展开为现有按宽度读写/内存复制。
+- 不引入 `unsafe` 暴露给容器用户：`std.gvec` 可在安全子集内实现；若实现需要原始指针，必须封装在 `std.gvec` 内部的 `(safety unsafe)` 辅助函数中，并按 [RAW_MEMORY.md](RAW_MEMORY.md) 的边界审计，不得放宽安全边界。
+
+### 6.4 迁移与弃用策略
+
+- 第一阶段只新增 `std.gvec`，不触碰 `std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.bitset`、`std.mem`、`std.mstr` 的既有签名与实现；它们的测试（含 `tests/containers_smoke.py` 与 `tests/strbuf_*.py`）必须保持逐字节输出不变，不修改断言。
+- 后续迁移按“新增泛型模块 → 旧模块保留为兼容包装或保持原样 → 文档标注兼容层与弃用计划 → 至少一个稳定版本后再讨论移除”的顺序进行；任何迁移必须给出双后端 parity、基准与行为等价证据。
+- 专用容器如 `std.strmap` 的字符串键哈希/arena 段有独立契约，不强行并入通用 `Vec<T>`；通用映射若未来出现（如 `std.gmap`），再单独设计。
+- 若阶段 12(f) 新增 `std.gvec` 模块，必须在同一个合并请求中更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（并保持 `diff -q` 一致）、`mcp/anlang_mcp.py`、仓库技能文档（skills 目录）、`scripts/check_sync.py` 期望与 README 中的模块计数（46→47）；在这些同步项完成前不得合并新模块。
+
+### 6.5 不得改变的内容
+
+- `tests/strbuf_*.py` 及现有容器/字符串测试的期望输出与覆盖范围；
+- `std.vec64`、`std.deque`、`std.pq`、`std.strmap`、`std.bitset`、`std.mem`、`std.mstr` 的公开名称、参数顺序、错误/哨兵语义与效果声明；
+- `docs/STDLIB.md` 当前 46 个模块的计数与契约（本设计文档不修改它）。
+
+## 7. 错误与诊断
+
+本节所有代码均取自现有诊断枚举（`include/anlangc/diag.h:6-42`，名称函数 `src/diag/diag.c:52-123`），v1 不新增诊断码；若后续认为需要更细的泛型专用码，必须同步头文件、诊断表、文档与 MCP/技能门禁。诊断必须绑定源位置（`.anl` 行映射保留）、模板位置与实例化链，且排序确定。
+
+| 类别 | 触发情形 | 现有代码 | 示例消息形态 |
+|---|---|---|---|
+| 语法/形式不支持 | 空的或重复的 `type-params`；`type-params` 位置错误；trait/impl/where 保留语法 | `E_UNSUPPORTED`（解析层无法识别的新形式）、`E_DUPLICATE_NAME`（重复类型参数名）、`E_TYPE_INVALID`（非法类型参数名/位置） | `trait declarations are not supported in this version`；`duplicate type parameter T` |
+| 名字未绑定 | 类型位置引用未声明的类型或类型参数；`(inst UNKNOWN ...)` | `E_UNKNOWN_NAME` | `unknown type Nope in type (Box Nope)` |
+| 元数/种类不匹配 | 泛型类型实参个数不符；模式匹配/字段访问引用不存在的类型；无参数类型被写成 `(Point)`；对非泛型函数使用 `(inst F T)`；对泛型函数省略 `(inst ...)` | `E_TYPE_MISMATCH`（参数个数与参数类型层级）或 `E_TYPE_INVALID`（非类型构造器/非法应用位置） | `type Box expects 1 type argument, got 2`；`function map has type parameters; use (call (inst map T...) ...)` |
+| 未绑定/自由类型变量 | 实例请求替换后仍含类型参数；公开模板缺失 | `E_TYPE_INVALID` | `type argument contains unbound type parameter U`；`generic template for module.pair.pair_swap<u64,i32> is missing from interface` |
+| 推断歧义 | v1 不提供隐式推断，因此不存在歧义诊断；若未来引入推断，歧义必须报错而非静默选择 | `E_TYPE_MISMATCH`（未来路径；v1 显式形式不会触发） | 未来：`cannot infer type argument T for map; write (inst map TYPE)` |
+| 实例化不终止/超预算 | 递归实例化未使实参结构严格减小；深度或实例数超过 §4.5 常量 | `E_TYPE_INVALID`（无限递归检测）、`E_UNSUPPORTED`（预算超限） | `infinite generic instantiation: f<u64> -> f<(Box u64)> -> ...`；`generic instantiation depth limit (32) exceeded` |
+| 实例类型/效果/所有权错误 | 实例化后 `T` 不支持模板体操作、效果并集不足、移动/借用/区域逃逸等 | 沿用现有检查码：`E_TYPE_MISMATCH`、`E_TYPE_INVALID`、`E_EFFECT_MISMATCH`、`E_REGION_ESCAPE`、`E_LOAN_*`、`E_INIT_READ`、`E_PARTIAL_MOVE`、`E_UNSAFE_CONTEXT`、`E_REGION_*`、`E_CONTROL_FLOW` 等 | `in instance pair_swap<u64,i32> (from example.pair:12): ...` 后接原有具体检查诊断 |
+| FFI/函数值边界 | 泛型 `(export c)`；泛型函数取 `fnref`；泛型类型用于 C ABI 位置 | `E_TYPE_INVALID` / `E_FFI_ABI` / `E_FFI_EFFECT`（沿用现有 FFI 诊断） | `generic function map cannot be exported with (export c)`；`generic function cannot be used as a function value` |
+| 模板缺失/接口不一致 | `.anh` 缺少公开模板、模板规范化不一致或损坏 | `E_TYPE_INVALID`（缺失模板）、既有接口校验诊断路径（构建前 `interface mismatch`/`interface check failed`） | `interface mismatch: path (template pair_swap differs)` |
+| 共享载荷/布局约束 | 实例化 `shared T` 含原始指针；`repr c` 实例布局非法或 `sizeof` 作用于无布局类型 | `E_TYPE_INVALID` / `E_FFI_ABI` | `shared payload type (Box (ptr u8)) is not shareable`；`sizeof requires a sized type` |
+| trait 约束（阶段 2） | trait 未满足，若未来实现 trait 后对具体类型无 `impl` | 预留：沿用 `E_TYPE_MISMATCH` 或阶段 2 新增明确码 | 阶段 2 定义；v1 trait 语法本身报 `E_UNSUPPORTED` |
+
+诊断质量要求：
+
+- 实例化错误必须同时显示模板声明位置与触发实例化的调用链（最多若干层，按源码顺序），帮助定位“哪个类型实参加入后失败”；重复实例只检查一次，但诊断在首次触发请求处报告并列出后续引用位置。
+- 模板结构检查的错误不得延迟到实例化才暴露明显的语法/元数问题；反之，依赖 `T` 的操作/所有权性质不得在结构检查阶段武断拒绝。
+- 所有消息为稳定英文标识与人类可读描述组合，符合现有诊断格式（`--json` 时包含 code/rule/file/line/column/message，见 [ANL_FORMAT.md](ANL_FORMAT.md) 第 0 节）。
+
+## 8. 实现阶段拆分
+
+每个阶段都遵循同一约束：**解释器与原生后端路径都要说明并验证**（单个阶段如暂未涉及某后端，必须明确写出该后端当前行为与后续阶段的对齐点）；**不得削弱、删除或放宽任何既有测试与检查**；**尽可能使用纯 AnLang 与既有编译器机制，仅在不可避免处修改 C/编译器代码**，并在阶段交付说明中列出不可避免的 C 改动理由。
+
+| 阶段 | 交付物 | 约束与边界 | 验收命令 |
+|---|---|---|---|
+| 12(a) | 本文档 `docs/GENERICS.md`：现状、语法、语义、流水线、接口/缓存、诊断、标准库策略、阶段 12(a..f) 与风险 | 不修改任何 `.c`/`.h`、`.anl`、测试、`docs/STDLIB.md`、Makefile、CI、MCP；可仅在 `docs/COMPILER.md` 追加一行指向本文的链接；说明双后端路径（本阶段无实现，解释器与原生均保持现状并依赖同一 Core 管线）；不削弱既有测试；纯 AnLang/零代码改动 | `wc -l docs/GENERICS.md`；链接检查脚本无缺失；`make -j4`；`make test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`git status --short` 与 `git -C anlang status --short` |
+| 12(b) | 语法与结构检查：扩展 `src/text/parser.c` 解析 `(type-params ...)`、泛型 `type` 声明、类型应用 `(Ctor T...)`、`(call (inst NAME T...) ...)`，保留 trait 语法并明确拒绝；新增模板结构检查（重复/未绑定类型变量、元数、非法位置、`export c` 互斥、保留前缀冲突）；新增负例测试（语法/元数/未绑定/保留 trait 等）并确认解释器与原生路径仍只接受非泛型程序（两者均不产生泛型实例，现有行为一致） | 不可自行放宽既有检查与测试；尽量只做解析/结构层最小 C 改动，不做标准库泛型实现；双后端路径说明：本阶段不改变执行，二者均拒绝未实现的泛型执行并按现有诊断输出；纯 AnLang 部分为零，C 改动限于解析与结构检查不可避免部分 | `make -j4`；`make test`；`python3 tests/generics_syntax.py`（计划新增）；`make consistency-test`；`make sync-test`；`make sanitize` |
+| 12(c) | 前端单态化与检查：实现模板提取、显式实例化闭包、闭合性/终止性/预算检查、确定性符号命名与类型/函数实例生成；实例类型/效果/所有权检查按现有规则在具体 Core 上运行（解释器路径先跑通，`anlangc check/run` 能检查并解释执行泛型示例；原生路径明确在 12(e) 接入，但本阶段要保证 Core 形态可直接供 LLVM 后端和解释器共用并对既有非泛型原生路径无影响）；新增正反例测试覆盖终止性、预算、效果与借用错误 | 不削弱既有检查；纯 AnLang 优先，C 改动仅限于前端单态化与必要诊断；解释器与原生路径说明：解释器消费同一具体 Core，原生在 12(e) 打开前拒绝/不生成泛型实例并保持原有非泛型行为；不改变 stdlib 模块计数 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_check.py`（计划新增）；`python3 tests/generics_run.py`（计划新增，解释器）；`make consistency-test`；`make sync-test` |
+| 12(d) | 解释器完整语义：覆盖泛型函数/类型的值构造、模式匹配、借用/区域实例化、`sizeof`/`alignof` 折叠、`Option<T>`/`Pair<T,U>` 等示例的解释执行；与 12(c) 的检查输出一致；新增双后端对照用例的“解释器侧预期”并准备与 12(e) 原生输出逐行比较 | 不改变解释器语义特例来绕过检查；不新增仅解释器支持的语言特性；纯 AnLang 示例优先，C 改动仅限解释器所需的通用实例信息读取；双后端路径说明：解释器为现有 `src/eval/eval.c:9094`/`9285` 对具体 Core 的执行（不感知泛型语法），原生路径在 12(e) 前保持非泛型语义不变；不削弱既有测试 | `make -j4`；`make test`；`python3 tests/generics_run.py`；`make sanitize`；`make consistency-test`；`make sync-test` |
+| 12(e) | LLVM 后端 + `.anh` 模板持久化 + 增量缓存键：单态化实例进入 `src/backend/llvm.c:12157`/`12432` 代码生成；调试构建实例 DWARF 行映射，发布构建不含调试信息；`.anh` 输出/校验包含公开模板并使非泛型输出不变；实例缓存键纳入类型实参、区域参数形状、模板代码生成哈希、目标 ABI/`--cpu` 与 debug 模式；新增解释器/原生 parity 测试（固定输入、逐行输出一致）与接口/缓存测试 | 不削弱既有测试与安全边界；纯 AnLang 优先，C 改动仅限于后端/接口/缓存不可避免部分（若需新诊断码，须同步诊断表、文档与 MCP/技能）；双后端路径说明：解释器继续执行同一具体 Core，原生由 LLVM 后端生成实例并与解释器对照；不改变非泛型 `.anh` 与 `.anlcache` 兼容路径 | `make -j4`；`make test`；`make debug-test`；`make anh-test`；`make sanitize`；`python3 tests/generics_parity.py`（计划新增，双后端）；`python3 tests/generics_interface.py`（计划新增）；`make consistency-test`；`make sync-test` |
+| 12(f) | 第一个泛型容器：按 §6 在 `anlang/lib/std/gvec.anl`（名称定稿为准）实现 `Vec<T>`/首批泛型容器与必要的最小 `bytes` 元素原语；保持 `std.vec64`/`std.deque`/`std.pq`/`std.strmap`/`std.mem`/`std.mstr` 与 `tests/strbuf_*.py` 等全部旧测试不变；同步更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（模块计数仅在真正新增模块时变化）、`mcp/anlang_mcp.py`、技能文档与 `scripts/check_sync.py` 期望，跑通双后端与基准（不随意更新基准基线） | 不修改旧容器公开 API 与测试断言；不削弱任何检查；尽可能纯 AnLang，C/Core 改动仅在元素安全读写等不可避免处，并给出边界审计；双后端路径说明：新容器在解释器与原生后端逐行为一致并附验证命令；模块计数、MCP、技能同步完整后才可提交 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_parity.py`；`python3 tests/containers_smoke.py`；`python3 tests/strbuf_smoke.py`（及 `tests/strbuf_*.py`）；`make consistency-test`；`make sync-test`；`make mcp-test`；`make provider-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make bench`（既有基线保持通过） |
+
+阶段依赖与风险控制：12(a) 冻结本设计；12(b) 先让语法/结构错误明确，不先合入半成品执行；12(c) 单态化必须保持非泛型 Core 输出不变，避免扰动既有缓存与测试；12(d) 与 12(e) 的 parity 用例在接入 LLVM 前先写解释器侧期望；12(e) 的 `.anh` 与缓存格式变更必须提供升级/拒绝旧格式的明确错误，不能静默复用错误缓存；12(f) 只有在 12(e) 双后端与接口测试通过后才改标准库，且单次新增模块严格遵守同步门禁。
+
+## 9. 风险与开放问题
+
+1. **单态化编译期膨胀**：大量不同类型实参或深层嵌套泛型会产生大量实例，增加 Core 代码大小、检查时间与二进制体积。缓解：按需实例化（[COMPILER.md](COMPILER.md) 第 8 节）、实例去重、§4.5 的确定性深度/数量预算与终止性检查；阶段 12(e) 的缓存按实例粒度失效；基准阶段记录编译时间与产物大小，不预先承诺数字。
+2. **`.anh` 接口与缓存抖动**：公开模板体进入 `.anh` 后，模板实现变化是否只影响代码生成哈希而不触发依赖模块重检，以及 `.anh --check` 如何处理模板差异，需要严格区分契约哈希与代码生成哈希（`docs/COMPILER.md:196-200`）。缓解：模板体只进入代码生成哈希，签名进入契约哈希；非泛型 `.anh` 输出保持不变；提供旧版 `.anh` 缺模板的明确诊断而非假定模板存在。
+3. **所有权、与线性/Copy 属性及区域交互**：模板中对 `T` 的操作在实例化后才能确定 Copy/线性/可释放及借用合法性，可能出现错误报在实例位置而非模板作者直觉的位置；返回 `(ref ... T)` 的泛型 API 与区域逃逸检查、视图生命周期容易产生复杂交互（参见 [VALIDATOR.md](VALIDATOR.md) 第 8 节与 [RAW_MEMORY.md](RAW_MEMORY.md) 第 9 节）。缓解：实例化后的完整检查复用现有验证器，诊断附带模板位置与实例化链；`std.gvec` 第一阶段避免返回引用、先用按值 `get_or`/显式所有权接口；区域参数形状纳入缓存键（`docs/VALIDATOR.md:28`）。
+4. **布局与跨模块 `sizeof`/`alignof`**：同一泛型类型在不同模块使用相同实参必须得到相同布局；`(repr c)` 泛型实例与 FFI 布局映射、opaque 类型作实参、目标 ABI/`--cpu` 差异都会影响布局。缓解：布局只由具体实例在目标上计算（`src/layout.c:364`/`373`/`494`），同一目标 ABI 与规范化实参确定同一布局；实例缓存键包含目标 ABI；模板不缓存具体布局；无布局类型使用 `sizeof` 报 `E_TYPE_INVALID`。
+5. **解释器与原生后端 parity**：虽然两者共用具体 Core，但调试信息、溢出/边界检查、`bytes.*` 实现、`sizeof` 折叠与实例符号错误可能造成分歧。缓解：单态化只在现有检查前的公共前端路径执行一次；阶段 12(d)/12(e) 的 parity 测试固定输入逐行比较解释器与原生输出；继续运行 `make sanitize` 与既有差分/fuzz 测试；不针对某一后端做语义特例。
+6. **实例化不终止与拒绝服务**：递归泛型可能在模板作者不知情时生成无限多具体类型（如 `Nest<T>` 套 `Box<T>`）。缓解：闭合实参 + 结构大小严格递减规则 + 深度 32/实例数 1024 预算，统一报 `E_TYPE_INVALID`/`E_UNSUPPORTED`；这些规则与常量在阶段 12(c) 连同负例测试一起冻结。
+7. **错误消息质量与模板/实例双位置**：复杂嵌套实例化可能输出很深的类型名和调用链，用户难以定位是哪个类型实参触发失败。缓解：规范化展示名、模板与实例双位置映射、限制链长度但保留首个失败点；结构检查尽早报告语法/元数错误；诊断排序确定且可 JSON 输出。
+8. **标准库迁移与模块计数/同步门禁**：过早将 `std.vec64` 等改为泛型包装会破坏既有 API、`tests/strbuf_*.py` 输出或性能，且新增模块必须同时更新 `docs/STDLIB.md`、`anlang/docs/STDLIB.md`、MCP、技能与 `scripts/check_sync.py` 计数。缓解：§6 的渐进策略，旧模块保持不变；新增 `std.gvec` 只在一个完整同步的合并请求中进行；不随意更新 `make bench` 修正基线。
+9. **类型参数元数据与调试构建体积**：实例改名与 DWARF 行映射需要把模板位置映射到实例，可能增加调试信息与内存占用；发布构建必须不含调试信息且扩展拒绝调试发布产物（[AGENTS.md](../AGENTS.md) 规则）。缓解：模板到实例映射存于编译期旁路，发布构建不发射；调试构建只保留必要行映射与可读实例名；阶段 12(e) 验证 `--debug`/`-O2` 行为与扩展 smoke 测试。
+10. **trait 延迟的可用性取舍**：没有 trait，泛型模板体使用 `T` 的操作只能在实例化时按具体类型接受或拒绝，错误发现偏晚、文档无法表达约束。缓解：v1 明确采用实例化后检查并记录模板/实例双位置；在文档中限制首版容器所需操作；阶段 2 以独立设计补充 `(bounds ...)`、`trait`/`impl` 与静态分派，不破坏 v1 语法。
+
+## 10. 参考
+
+- [COMPILER.md](COMPILER.md)：分层不变量、`.uvi`/接口、契约哈希与代码生成哈希、增量缓存、`.anh` 与 `--cpu`（见 `docs/COMPILER.md:192`、`198`、`210`、`333-342`）。
+- [ANL_FORMAT.md](ANL_FORMAT.md)：`.anl` 顶层结构、函数/类型语法、表达式与当前限制。
+- [CORE_TEXT.md](CORE_TEXT.md)：Core 文本格式。
+- [VALIDATOR.md](VALIDATOR.md)：验证范围（单态化后的具体函数与缓存键，`docs/VALIDATOR.md:28`）、`sizeof`/`alignof`/`offsetof` 与不安全边界（`docs/VALIDATOR.md:199`）。
+- [CORE_IR.md](CORE_IR.md)：类型模型、聚合指令与待冻结事项（泛型实例与递归类型，`docs/CORE_IR.md:427`）。
+- [FUNCTION_VALUES.md](FUNCTION_VALUES.md)：v1 函数值非目标与泛型函数值后续扩展（`docs/FUNCTION_VALUES.md:27`、`611`）。
+- [RAW_MEMORY.md](RAW_MEMORY.md)：`(repr c)`/packed 布局、原始指针与 FFI 安全边界。
+- [STDLIB_MEM.md](STDLIB_MEM.md)：`std.mem` arena/句柄表模型与迁移策略。
+- [MUTABLE_STRING.md](MUTABLE_STRING.md)：`std.mstr` 与 `std.strbuf` 的池化与纯 AnLang 设计风格。
+- [STDLIB.md](STDLIB.md)：现有 46 个标准库模块与容器契约（`std.deque`、`std.bitset`、`std.pq`、`std.strmap`、`std.vec64`、`std.mem`、`std.mstr`）。
+- [LLVM_BACKEND.md](LLVM_BACKEND.md)：LLVM 代码生成与调试信息约定。
+- [BENCHMARKS.md](BENCHMARKS.md)：基准与基线门禁。
+- `Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）；相关实现依据：`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/layout.c`、`src/main.c`、`src/diag/diag.c`，以及标准库 `anlang/lib/std/strmap.anl`、`vec64.anl`、`deque.anl`、`bitset.anl`、`pq.anl`、`mem.anl`、`mstr.anl`。
