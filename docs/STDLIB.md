@@ -459,6 +459,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `cidr_v6_network_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR `ip/prefix`（prefix 0..128、无前导零、ipv6 仅接受纯十六进制组写法），返回主机位清零后的 RFC 5952 规范文本 `<canonical>/<prefix>`，非法返回 fallback；
 - `cidr_v6_contains_or(cidr, ip, fallback) -> bool`：按掩码判断 IPv6 地址是否属于 CIDR 块（cidr 或 ip 任一非法返回 fallback）；
 - `cidr_v6_broadcast_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR，返回该块最后一个地址（主机位全 1，RFC 5952 规范文本、不带 `/prefix`；`/128` 返回原地址、`/0` 返回 `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`），非法返回 fallback；
+- `mac_is_valid(s string) -> bool`：严格校验 MAC-48 文本（17 字节，6 组 2 位十六进制数字，组间分隔符全部为 `:` 或全部为 `-`，不可混用，不允许空白/换行/点分格式），合法返回 true；
+- `mac_canonical_or(s string, fallback string) -> string`：合法 MAC-48 返回小写冒号分隔规范文本 `xx:xx:xx:xx:xx:xx`，非法返回 fallback；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 
