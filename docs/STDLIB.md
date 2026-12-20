@@ -20,6 +20,7 @@
 - `lcm_u64`（最小公倍数，0 与任何数返回 0，回绕语义）、`mod_pow_u64`（防溢出模幂，mod 为 0 返回 0）
 - `is_prime_u64`（确定性 Miller-Rabin 素性测试，任意 u64）
 - `next_prime_u64`（不小于 x 的最小素数，x <= 2 返回 2，超过 u64 最大素数返回 0）
+- `prev_prime_u64`（不大于 x 的最大素数，x < 2 返回 0，x = 2 返回 2；u64 最大值返回 18446744073709551557）
 - `clamp_u64`
 - `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
 - `gcd_u64`
@@ -91,6 +92,10 @@
 - `split_part(s string, sep string, index u64) -> string`（越界返回空串）
 - `split_into(s string, sep string, out (slice-mut frame string), cap u64) -> u64`（写入调用方数组，返回写入数量）
 - `join_parts(parts (slice frame string), sep string) -> string`
+- `uuid_is_valid(s string) -> bool`：严格校验 UUID 文本（36 字符 `8-4-4-4-12` 短横线规范形式或 32 字符无短横线十六进制形式，大小写均可，不接受花括号、`urn:uuid:` 前缀、冒号分隔或任何空白），合法返回 true；
+- `uuid_canonical_or(s string, fallback string) -> string`：同上口径校验合法 UUID 文本，返回小写 36 字符短横线规范形式，非法返回 fallback；
+- `uuid_format(hi u64, lo u64) -> string`：由大端 128 位两半（hi 为高 64 位、lo 为低 64 位）格式化小写短横线规范 UUID 文本；
+- `uuid_version_or(s string, fallback u64) -> u64`：合法 UUID 文本返回版本半字节（32 位十六进制串第 13 位，值 0..15），非法返回 fallback；
 - `print_string(s)` / `println_string(s)`
 
 对应表面表达式为 `(str.concat a b)`、`(str.slice s start len)`；字符串字面量和字符串变量都是 `string` 类型。
@@ -277,6 +282,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc16_kermit(s string) -> u32`：CRC-16/KERMIT（亦作 CRC-16/CCITT-TRUE）校验和（反射多项式 0x8408、初值 0x0000、输入输出反转、xorout 0，空串返回 0）；
 - `crc16_dnp(s string) -> u32`：CRC-16/DNP 校验和（反射多项式 0xA6BC、初值 0x0000、输入输出反转、xorout 0xFFFF，空串返回 0xFFFF）；
 - `crc16_usb(s string) -> u32`：CRC-16/USB 校验和（反射多项式 0xA001、初值 0xFFFF、输入输出反转、xorout 0xFFFF，空串返回 0）；
+- `crc16_t10dif(s string) -> u32`：CRC-16/T10-DIF 校验和（多项式 0x8BB7、初值 0x0000、不反转、xorout 0，空串返回 0）；
+- `crc16_dect_r(s string) -> u32`：CRC-16/DECT-R 校验和（多项式 0x0589、初值 0x0000、不反转、xorout 0x0001，空串返回 0x0001）；
+- `crc16_dect_x(s string) -> u32`：CRC-16/DECT-X 校验和（多项式 0x0589、初值 0x0000、不反转、xorout 0，空串返回 0）；
 - `crc64_xz(s string) -> u64`：CRC-64/XZ（亦作 CRC-64/GO-ECMA）校验和（多项式 0x42F0E1EBA9EA3693、初值 0xFFFFFFFFFFFFFFFF、输入输出反转、xorout 0xFFFFFFFFFFFFFFFF，空串返回 0）；
 - `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）；
 - `crc32_bzip2(s string) -> u32`：CRC-32/BZIP2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0xFFFFFFFF，空串返回 0）；
@@ -383,6 +391,14 @@ DOM 读 API：
 - `format_iso8601_date(t) -> string`：同上便捷封装（等价于 `format_iso8601_date_or(t, "")`），越界返回空串；
 - `parse_iso8601_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-MM-DD` UTC 日期（严格数字与 `-` 位置、真实 Gregorian 日期、年份 1970..9999）为当日 `00:00:00Z` 的 Unix 秒；非法返回 `fallback`；
 - `parse_iso8601_date(s) -> i64`：同上便捷封装（等价于 `parse_iso8601_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-01-01` 也为 `0`）；
+- `format_iso_week_date_or(t, fallback) -> string`：把 Unix 秒对应的 UTC 日期格式化为固定 10 字符的 ISO 8601 扩展周日期 `YYYY-Www-D`（年份为 ISO 周编号年 4 位、周号两位零填充 `01..53`、星期 1=Monday..7=Sunday；范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，含端点）；越界返回 `fallback`；
+- `format_iso_week_date(t) -> string`：同上便捷封装（等价于 `format_iso_week_date_or(t, "")`），越界返回空串；
+- `parse_iso_week_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-Www-D`（大写 `W`、年份 1970..9999、周 01..53 且该周须存在于该 ISO 年、日 1..7）为该周该日 `00:00:00Z` 的 Unix 秒；非法或结果超出 `1970-01-01`..`9999-12-31` 返回 `fallback`；
+- `parse_iso_week_date(s) -> i64`：同上便捷封装（等价于 `parse_iso_week_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-W01-4` 也为 `0`）；
+- `format_time_of_day_or(hour, minute, second, fallback) -> string`：把时刻格式化为固定 8 字符 `HH:MM:SS`（两位零填充，hour 0..23、minute 0..59、second 0..59）；越界返回 `fallback`；
+- `format_time_of_day(hour, minute, second) -> string`：同上便捷封装（等价于 `format_time_of_day_or(hour, minute, second, "")`），越界返回空串；
+- `parse_time_of_day_or(s, fallback) -> i64`：严格解析固定 8 字节 `HH:MM:SS`（冒号固定在第 3、6 字节，其余为 ASCII 数字，hour 0..23、minute 0..59、second 0..59）为自午夜起的秒数（0..86399）；格式或范围非法返回 `fallback`；
+- `parse_time_of_day(s) -> i64`：同上便捷封装（等价于 `parse_time_of_day_or(s, 0)`），失败返回 `0`（注意合法 `00:00:00` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
@@ -397,6 +413,8 @@ DOM 读 API：
 - `z85_decode_or(s, fallback) -> string`：严格 Z85 解码（长度须为 5 的倍数，字母表外字符或 5 字符组数值超过 32 位返回 fallback；输出 4 字节大端；输入为空返回空串）；
 - `base36_encode(s) -> string`：Base36 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`，输入按大端无符号大整数转换，每个前导 `0x00` 字节输出一个前导 `'0'`，空串输出空串）；
 - `base36_decode_or(s, fallback) -> string`：严格 Base36 解码（仅接受 `0-9A-Za-z`，大小写等价；每个前导 `'0'` 输出一个 `0x00` 字节，其余按大端大整数转为无多余前导零的字节串；空串返回空串；非法字符返回 fallback）；
+- `crockford32_encode(s) -> string`：Crockford Base32 编码（字母表 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`，不含 I/L/O/U；输出大写、无填充、无 check symbol；按 MSB-first 位流每 5 位一组，末组右侧补零位；空串输出空串）；
+- `crockford32_decode_or(s, fallback) -> string`：严格 Crockford Base32 解码（大小写不敏感，忽略所有 `-`，`I`/`L` 视为 `1`、`O` 视为 `0`，`U` 与其他字符非法；结尾剩余位须少于 5 位且全为 0，否则返回 `fallback`；输入为空或仅含 `-` 返回空串）；
 - `base32_encode(s) -> string`：RFC 4648 Base32（字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`，带 `=` 填充，输出长度为 8 的倍数）；
 - `base32_decode_or(s, fallback) -> string`：严格 RFC 4648 Base32 解码（长度须为 8 的倍数，`=` 只允许在结尾且最多 6 个，其余字符须为大写字母表字符；非法输入返回 fallback）。
 - `base32hex_encode(s) -> string`：RFC 4648 §7 Base32hex（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUV`，带 `=` 填充，输出长度为 8 的倍数，语义与 Python `base64.b32hexencode` 一致）；
@@ -413,6 +431,8 @@ DOM 读 API：
 - `quoted_printable_decode_or(s, fallback) -> string`：严格 quoted-printable 解码（`=` 后仅接受紧邻的 `"\r\n"`/`"\n"` 软换行（跳过且不输出）或两个大写十六进制数字 `[0-9A-F]`；小写 `a-f`、末尾孤立 `=`、`"= "` 等非法序列立即返回 fallback；其他字节原样输出，不做行尾空白裁剪；输入为空返回空串）。
 - `punycode_encode(s) -> string`：RFC 3492 Punycode 编码（纯 AnLang，不输出 ACE 前缀 `xn--`，语义与 Python `str.encode("punycode")` 一致；基本码点原样输出并在存在基本码点时追加分隔符 `-`，空串返回空串，非法 UTF-8 输入返回空串）；
 - `punycode_decode_or(s, fallback) -> string`：严格 RFC 3492 Punycode 解码（按最后一个 `-` 切分基本部分与扩展段，基本部分字节须全部为 ASCII，扩展数字大小写不敏感且仅接受 `a-z`/`A-Z`/`0-9`，不完整、非法字符、代理区、超出 `U+10FFFF` 或数值溢出均返回 fallback；输入为空返回空串，单独的 `-` 解码为空串）。
+- `zbase32_encode(s) -> string`：RFC 6188 z-base-32 编码（字母表 `ybndrfg8ejkmcpqxot1uwisza345h769`，小写、无填充、无换行；MSB-first 每 5 位一组，末组右侧补零位；空串输出空串）；
+- `zbase32_decode_or(s, fallback) -> string`：严格 z-base-32 解码（仅接受小写字母表字符，大小写敏感；结尾剩余位须少于 5 位且全为 0，否则返回 `fallback`；输入为空返回空串）；
 
 ## `std.process`
 
@@ -517,6 +537,8 @@ DOM 读 API：
 - `mac_from_u64(v u64) -> string`：取 `v` 低 48 位格式化为小写冒号分隔 MAC-48 文本（每字节 2 位零填充十六进制，高位被忽略）；
 - `ipv4_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv4 文本并返回其反向 DNS 查询名（四段逆序 + `.in-addr.arpa`，如 `192.0.2.1` → `1.2.0.192.in-addr.arpa`），非法返回 fallback；
 - `ipv6_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv6 文本并返回其反向 DNS 查询名（展开为 32 位小写十六进制半字节逆序点分 + `.ip6.arpa`），非法返回 fallback；
+- `hostname_is_valid(s string) -> bool`：按 RFC 1035/1123 语法校验 ASCII 主机名（允许单个结尾点；去掉结尾点后总长 1..253；每个 label 1..63 字节，仅字母/数字/连字符，首尾不得为连字符；空 label、下划线、非 ASCII 均非法）；
+- `hostname_canonical_or(s string, fallback string) -> string`：校验主机名并返回 ASCII 小写、去掉结尾单个点的规范名；非法返回 `fallback`；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 

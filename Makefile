@@ -267,6 +267,12 @@ time-rfc2822-test: all
 time-date-test: all
 	python3 tests/time_date_smoke.py
 
+time-week-date-test: all
+	python3 tests/time_week_date_smoke.py
+
+time-of-day-test: all
+	python3 tests/time_of_day_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 
@@ -420,6 +426,9 @@ net-mac-u64-test: all
 net-ptr-test: all
 	python3 tests/net_ptr_smoke.py
 
+net-hostname-test: all
+	python3 tests/net_hostname_smoke.py
+
 cidr-overlap-test: all
 	python3 tests/cidr_overlap_smoke.py
 
@@ -434,6 +443,9 @@ math-prime-test: all
 
 math-next-prime-test: all
 	python3 tests/math_next_prime_smoke.py
+
+math-prev-prime-test: all
+	python3 tests/math_prev_prime_smoke.py
 
 tls-test: all
 	python3 tests/tls_smoke.py
@@ -467,6 +479,9 @@ hash-crc16-x25-kermit-test: all
 
 hash-crc16-dnp-usb-test: all
 	python3 tests/hash_crc16_dnp_usb_smoke.py
+
+hash-crc16-t10-dect-test: all
+	python3 tests/hash_crc16_t10_dect_smoke.py
 
 hash-crc64-test: all
 	python3 tests/hash_crc64_smoke.py
@@ -516,5 +531,14 @@ z85-test: all
 base36-test: all
 	python3 tests/codec_base36_smoke.py
 
+crockford32-test: all
+	python3 tests/codec_crockford32_smoke.py
+
+zbase32-test: all
+	python3 tests/codec_zbase32_smoke.py
+
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py
+
+string-uuid-test: all
+	python3 tests/string_uuid_smoke.py
