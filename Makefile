@@ -276,6 +276,9 @@ time-rfc2822-test: all
 time-date-test: all
 	python3 tests/time_date_smoke.py
 
+time-week-date-test: all
+	python3 tests/time_week_date_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 

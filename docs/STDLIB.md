@@ -367,6 +367,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `format_iso8601_date(t) -> string`：同上便捷封装（等价于 `format_iso8601_date_or(t, "")`），越界返回空串；
 - `parse_iso8601_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-MM-DD` UTC 日期（严格数字与 `-` 位置、真实 Gregorian 日期、年份 1970..9999）为当日 `00:00:00Z` 的 Unix 秒；非法返回 `fallback`；
 - `parse_iso8601_date(s) -> i64`：同上便捷封装（等价于 `parse_iso8601_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-01-01` 也为 `0`）；
+- `format_iso_week_date_or(t, fallback) -> string`：把 Unix 秒对应的 UTC 日期格式化为固定 10 字符的 ISO 8601 扩展周日期 `YYYY-Www-D`（年份为 ISO 周编号年 4 位、周号两位零填充 `01..53`、星期 1=Monday..7=Sunday；范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，含端点）；越界返回 `fallback`；
+- `format_iso_week_date(t) -> string`：同上便捷封装（等价于 `format_iso_week_date_or(t, "")`），越界返回空串；
+- `parse_iso_week_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-Www-D`（大写 `W`、年份 1970..9999、周 01..53 且该周须存在于该 ISO 年、日 1..7）为该周该日 `00:00:00Z` 的 Unix 秒；非法或结果超出 `1970-01-01`..`9999-12-31` 返回 `fallback`；
+- `parse_iso_week_date(s) -> i64`：同上便捷封装（等价于 `parse_iso_week_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-W01-4` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
