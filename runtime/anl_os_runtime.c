@@ -28,6 +28,7 @@ typedef struct anl_os_ready_event {
 
 static _Thread_local anl_os_ready_event anl_os_ready[ANL_OS_MAX_READY];
 static _Thread_local uint64_t anl_os_ready_count = 0;
+static _Thread_local long anl_pipe_write_fd = -1;
 
 #ifdef __linux__
 static uint32_t os_events_to_epoll(uint32_t events) {
@@ -676,5 +677,71 @@ int anl_os_shutdown(long fd, uint32_t how) {
   (void)how;
   errno = ENOSYS;
   return 0;
+#endif
+}
+
+long anl_os_pipe(void) {
+#ifdef __linux__
+  int fds[2];
+  if (pipe2(fds, O_CLOEXEC) != 0) return -1;
+  anl_pipe_write_fd = (long)fds[1];
+  return (long)fds[0];
+#else
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_pipe_write(void) {
+  return anl_pipe_write_fd;
+}
+
+long anl_os_dup(long fd) {
+#ifdef __linux__
+  int r;
+  do {
+    r = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
+  } while (r < 0 && errno == EINTR);
+  return (long)r;
+#else
+  (void)fd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_dup2(long oldfd, long newfd) {
+#ifdef __linux__
+  if (oldfd == newfd) {
+    errno = EINVAL;
+    return -1;
+  }
+  int r;
+  do {
+    r = dup3((int)oldfd, (int)newfd, O_CLOEXEC);
+  } while (r < 0 && errno == EINTR);
+  if (r < 0) return -1;
+  return newfd;
+#else
+  (void)oldfd;
+  (void)newfd;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
+#ifdef __linux__
+  int r;
+  do {
+    r = fcntl((int)fd, (int)cmd, arg);
+  } while (r < 0 && errno == EINTR);
+  return (long)r;
+#else
+  (void)fd;
+  (void)cmd;
+  (void)arg;
+  errno = ENOSYS;
+  return -1;
 #endif
 }

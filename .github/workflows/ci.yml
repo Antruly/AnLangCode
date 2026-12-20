@@ -208,6 +208,7 @@ jobs:
           async-timer-test
           os-test
           os-net-test
+          os-fd-test
           coro-test
           coro-yield-test
           time-test

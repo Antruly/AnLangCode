@@ -34,4 +34,9 @@ long anl_os_local_port(long fd);
 int anl_os_set_reuseaddr(long fd);
 long anl_os_socket_error(long fd);
 int anl_os_shutdown(long fd, uint32_t how);
+long anl_os_pipe(void);
+long anl_os_pipe_write(void);
+long anl_os_dup(long fd);
+long anl_os_dup2(long oldfd, long newfd);
+long anl_os_fcntl(long fd, uint32_t cmd, long arg);
 #endif

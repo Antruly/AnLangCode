@@ -727,6 +727,17 @@ DOM 读 API：
 - `errno() -> i64`：返回当前线程 `errno` 值；
 - 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）。
 
+fd 与管道原语（均需要 `io` 效果；非 Linux 平台返回 `-1`/`false` 并设置 `ENOSYS`，`pipe_write` 不修改 `errno`）：
+
+- `pipe() -> i64`：`pipe2(fds, O_CLOEXEC)` 创建 close-on-exec 管道，成功返回读端 fd 并把写端 fd 记录到当前线程的线程局部槽位，失败返回 `-1`（保留 `errno`，不改变槽位）；
+- `pipe_write() -> i64`：返回当前线程最近一次成功的 `pipe()` 记录的写端 fd，尚未成功调用时返回 `-1`；不修改 `errno`；
+- `dup(fd i64) -> i64`：`fcntl(fd, F_DUPFD_CLOEXEC, 0)` 复制 fd 并重试 `EINTR`，返回新 fd 或 `-1`（保留 `errno`）；
+- `dup2(oldfd i64, newfd i64) -> i64`：`dup3(oldfd, newfd, O_CLOEXEC)` 并重试 `EINTR`，成功返回 `newfd`，失败返回 `-1`；`oldfd == newfd` 时设置 `EINVAL` 并返回 `-1`；无效 fd 返回 `-1` 并保留 `errno`；
+- `fcntl(fd i64, cmd u32, arg i64) -> i64`：原样转发 `fcntl(fd, cmd, arg)` 并重试 `EINTR`，返回原始结果或 `-1`（保留 `errno`），不设命令白名单；无效 fd 返回 `-1`；
+- `fd_set_cloexec(fd i64) -> bool`：用 `F_SETFD` 设置 `FD_CLOEXEC`，成功返回 `true`，无效 fd 或失败返回 `false` 并保留 `errno`；
+- `fd_get_cloexec(fd i64) -> i64`：返回 `F_GETFD` 的原始结果（错误为 `-1`，`FD_CLOEXEC` 位值为 `1`）；
+- 常量函数：`f_getfd() -> u32`（1）、`f_setfd() -> u32`（2）、`f_getfl() -> u32`（3）、`f_setfl() -> u32`（4）、`fd_cloexec() -> u32`（1）、`f_dupfd_cloexec() -> u32`（1030，Linux `F_DUPFD_CLOEXEC`）。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

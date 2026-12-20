@@ -7460,6 +7460,50 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (atom_is(head, "os.socket_error")) return val_i64_keep_errno(ev, (int64_t)anl_os_socket_error(fd));
     return val_bool_keep_errno(ev, anl_os_set_reuseaddr(fd) != 0);
   }
+  if (atom_is(head, "os.pipe") || atom_is(head, "os.pipe_write")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os pipe op"); return NULL; }
+    long fd = atom_is(head, "os.pipe") ? anl_os_pipe() : anl_os_pipe_write();
+    return val_i64_keep_errno(ev, (int64_t)fd);
+  }
+  if (atom_is(head, "os.dup")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.dup"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.dup requires i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    return val_i64_keep_errno(ev, (int64_t)anl_os_dup(fd));
+  }
+  if (atom_is(head, "os.dup2")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.dup2"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.dup2 requires i64, i64");
+      return NULL;
+    }
+    long oldfd = (long)raw_signed(a->as.integer, 64);
+    long newfd = (long)raw_signed(b->as.integer, 64);
+    return val_i64_keep_errno(ev, (int64_t)anl_os_dup2(oldfd, newfd));
+  }
+  if (atom_is(head, "os.fcntl")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.fcntl"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || c == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.fcntl requires i64, u32, i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t cmd = (uint32_t)(b->as.integer & 0xffffffffu);
+    long arg = (long)raw_signed(c->as.integer, 64);
+    return val_i64_keep_errno(ev, (int64_t)anl_os_fcntl(fd, cmd, arg));
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

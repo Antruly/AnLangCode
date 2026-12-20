@@ -5657,7 +5657,8 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = false; return true;
   }
   if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
-      atom_is(head, "os.errno")) {
+      atom_is(head, "os.errno") || atom_is(head, "os.pipe") ||
+      atom_is(head, "os.pipe_write")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os op takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
@@ -5808,6 +5809,36 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     anl_sem_type *f = NULL;
     if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os fd op requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.dup")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.dup takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.dup requires i64 fd");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.dup2")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.dup2 takes oldfd and newfd");
+    anl_sem_type *o = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &o) || !lookup_temp(fc, items[2], &n) ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || !o->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || !n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.dup2 requires i64 oldfd and i64 newfd");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fcntl")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fcntl takes fd, cmd, arg");
+    anl_sem_type *f = NULL, *c = NULL, *a = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &c) ||
+        !lookup_temp(fc, items[3], &a) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fcntl requires i64 fd, u32 cmd, i64 arg");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }

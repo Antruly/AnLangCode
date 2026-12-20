@@ -1597,7 +1597,12 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
          ensure_plain_decl(b, "R:anl_os_set_reuseaddr", "declare i32 @anl_os_set_reuseaddr(i64)") &&
          ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
-         ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)");
+         ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_pipe", "declare i64 @anl_os_pipe()") &&
+         ensure_plain_decl(b, "R:anl_os_pipe_write", "declare i64 @anl_os_pipe_write()") &&
+         ensure_plain_decl(b, "R:anl_os_dup", "declare i64 @anl_os_dup(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_dup2", "declare i64 @anl_os_dup2(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fcntl", "declare i64 @anl_os_fcntl(i64, i32, i64)");
 }
 static bool ensure_sync_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
@@ -5192,6 +5197,44 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      atom_eq(head, "os.local_port") ? "anl_os_local_port" :
                                                       "anl_os_socket_error";
     em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.pipe") || atom_eq(head, "os.pipe_write")) {
+    if (len != 1) return bfail(b, op, "os pipe op takes no operands");
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    const char *fn = atom_eq(head, "os.pipe") ? "anl_os_pipe" : "anl_os_pipe_write";
+    em(f, "  %s = call i64 @%s()", r, fn);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.dup")) {
+    if (len != 2) return bfail(b, op, "os.dup takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_dup(i64 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.dup2")) {
+    if (len != 3) return bfail(b, op, "os.dup2 takes oldfd and newfd");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_dup2(i64 %s, i64 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.fcntl")) {
+    if (len != 4) return bfail(b, op, "os.fcntl takes fd, cmd, arg");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_fcntl(i64 %s, i32 %s, i64 %s)", r, v1, v2, v3);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "args.count")) {

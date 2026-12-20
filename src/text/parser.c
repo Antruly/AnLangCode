@@ -633,6 +633,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "os.seek", "os.socket_stream", "os.socket_dgram", "os.bind_v4", "os.listen", "os.accept",
       "os.connect_v4", "os.send", "os.recv", "os.local_port", "os.set_reuseaddr",
       "os.socket_error", "os.shutdown",
+      "os.pipe", "os.pipe_write", "os.dup", "os.dup2", "os.fcntl",
       "bit.popcount_u32", "bit.clz_u32", "bit.ctz_u32",
       "regex.compile", "regex.match", "regex.free",
       "zlib.compress_or", "zlib.decompress_or", "zlib.gzip_compress_or", "zlib.gzip_decompress_or",
