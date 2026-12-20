@@ -5576,6 +5576,65 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (os.fcntl %%%zu %%%zu %%%zu))", t, fv, cv, av)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+      atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind")) {
+    if (len != 2) return fail(g->ctx, expr, "os.stat_* takes path");
+    const anl_sexpr *pt = NULL; size_t pv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.stat_* requires string path");
+    const char *op = atom_is(head, "os.stat_size") ? "os.stat_size" :
+                     atom_is(head, "os.stat_mode") ? "os.stat_mode" :
+                     atom_is(head, "os.stat_mtime") ? "os.stat_mtime" : "os.stat_kind";
+    const char *rt = atom_is(head, "os.stat_kind") ? "u32" : "i64";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
+    *out_type = make_type_atom(rt); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+      atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind")) {
+    if (len != 2) return fail(g->ctx, expr, "os.fstat_* takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fstat_* requires i64 fd");
+    const char *op = atom_is(head, "os.fstat_size") ? "os.fstat_size" :
+                     atom_is(head, "os.fstat_mode") ? "os.fstat_mode" :
+                     atom_is(head, "os.fstat_mtime") ? "os.fstat_mtime" : "os.fstat_kind";
+    const char *rt = atom_is(head, "os.fstat_kind") ? "u32" : "i64";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, fv)) return false;
+    *out_type = make_type_atom(rt); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.rename") || atom_is(head, "os.symlink")) {
+    if (len != 3) return fail(g->ctx, expr, "os rename/symlink takes two paths");
+    const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &bt, &bv) ||
+        !atom_is(at, "string") || !atom_is(bt, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os rename/symlink requires two strings");
+    const char *op = atom_is(head, "os.rename") ? "os.rename" : "os.symlink";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, av, bv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.unlink") || atom_is(head, "os.rmdir")) {
+    if (len != 2) return fail(g->ctx, expr, "os unlink/rmdir takes path");
+    const anl_sexpr *pt = NULL; size_t pv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os unlink/rmdir requires string path");
+    const char *op = atom_is(head, "os.unlink") ? "os.unlink" : "os.rmdir";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.mkdir")) {
+    if (len != 3) return fail(g->ctx, expr, "os.mkdir takes path and mode");
+    const anl_sexpr *pt = NULL, *mt = NULL; size_t pv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(pt, "string") || !atom_is(mt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.mkdir requires string path and u32 mode");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.mkdir %%%zu %%%zu))", t, pv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

@@ -209,6 +209,7 @@ jobs:
           os-test
           os-net-test
           os-fd-test
+          os-meta-test
           coro-test
           coro-yield-test
           time-test

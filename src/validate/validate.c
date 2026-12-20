@@ -3336,6 +3336,18 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
   }
+  if ((atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+       atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
+       atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+       atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
+       atom_is(head, "os.unlink") || atom_is(head, "os.rmdir")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.rename") || atom_is(head, "os.mkdir") ||
+       atom_is(head, "os.symlink")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4213,7 +4225,14 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.set_reuseaddr") || atom_is(head, "os.socket_error") ||
                  atom_is(head, "os.shutdown") || atom_is(head, "os.pipe") ||
                  atom_is(head, "os.pipe_write") || atom_is(head, "os.dup") ||
-                 atom_is(head, "os.dup2") || atom_is(head, "os.fcntl")) {
+                 atom_is(head, "os.dup2") || atom_is(head, "os.fcntl") ||
+                 atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+                 atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
+                 atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+                 atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
+                 atom_is(head, "os.rename") || atom_is(head, "os.unlink") ||
+                 atom_is(head, "os.mkdir") || atom_is(head, "os.rmdir") ||
+                 atom_is(head, "os.symlink")) {
         needed = 1u;
       } else if (atom_is(head, "coro.new") || atom_is(head, "coro.free") ||
                  atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||

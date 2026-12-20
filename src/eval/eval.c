@@ -7504,6 +7504,97 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     long arg = (long)raw_signed(c->as.integer, 64);
     return val_i64_keep_errno(ev, (int64_t)anl_os_fcntl(fd, cmd, arg));
   }
+  if (atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+      atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.stat_*"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    if (p == NULL || p->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.stat_* requires string path");
+      return NULL;
+    }
+    const char *path = p->as.string_value.data;
+    long plen = (long)p->as.string_value.len;
+    if (atom_is(head, "os.stat_kind")) {
+      long k = anl_os_stat_kind(path, plen);
+      const int saved = errno;
+      anl_eval_value *rv = val_u32(ev, (uint32_t)k);
+      errno = saved;
+      return rv;
+    }
+    long r = atom_is(head, "os.stat_size") ? anl_os_stat_size(path, plen) :
+             atom_is(head, "os.stat_mode") ? anl_os_stat_mode(path, plen) :
+                                             anl_os_stat_mtime(path, plen);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+      atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.fstat_*"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.fstat_* requires i64 fd");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    if (atom_is(head, "os.fstat_kind")) {
+      long k = anl_os_fstat_kind(fd);
+      const int saved = errno;
+      anl_eval_value *rv = val_u32(ev, (uint32_t)k);
+      errno = saved;
+      return rv;
+    }
+    long r = atom_is(head, "os.fstat_size") ? anl_os_fstat_size(fd) :
+             atom_is(head, "os.fstat_mode") ? anl_os_fstat_mode(fd) :
+                                             anl_os_fstat_mtime(fd);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.rename") || atom_is(head, "os.symlink")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os rename/symlink"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_STRING ||
+        b->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os rename/symlink requires two strings");
+      return NULL;
+    }
+    int ok = atom_is(head, "os.rename")
+                 ? anl_os_rename(a->as.string_value.data,
+                                 (long)a->as.string_value.len,
+                                 b->as.string_value.data,
+                                 (long)b->as.string_value.len)
+                 : anl_os_symlink(a->as.string_value.data,
+                                  (long)a->as.string_value.len,
+                                  b->as.string_value.data,
+                                  (long)b->as.string_value.len);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.unlink") || atom_is(head, "os.rmdir")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os unlink/rmdir"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    if (p == NULL || p->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os unlink/rmdir requires string path");
+      return NULL;
+    }
+    int ok = atom_is(head, "os.unlink")
+                 ? anl_os_unlink(p->as.string_value.data,
+                                 (long)p->as.string_value.len)
+                 : anl_os_rmdir(p->as.string_value.data,
+                                (long)p->as.string_value.len);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.mkdir")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.mkdir"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (p == NULL || m == NULL || p->type->kind != ANL_SEM_STRING ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.mkdir requires string path and u32 mode");
+      return NULL;
+    }
+    uint32_t mode = (uint32_t)(m->as.integer & 0xffffffffu);
+    int ok = anl_os_mkdir(p->as.string_value.data,
+                          (long)p->as.string_value.len, mode);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid args.count"); return NULL; }
     return val_u64(ev, (uint64_t)g_eval_cmd_argc);

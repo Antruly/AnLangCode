@@ -738,6 +738,20 @@ fd 与管道原语（均需要 `io` 效果；非 Linux 平台返回 `-1`/`false`
 - `fd_get_cloexec(fd i64) -> i64`：返回 `F_GETFD` 的原始结果（错误为 `-1`，`FD_CLOEXEC` 位值为 `1`）；
 - 常量函数：`f_getfd() -> u32`（1）、`f_setfd() -> u32`（2）、`f_getfl() -> u32`（3）、`f_setfl() -> u32`（4）、`fd_cloexec() -> u32`（1）、`f_dupfd_cloexec() -> u32`（1030，Linux `F_DUPFD_CLOEXEC`）。
 
+stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；路径参数按 ptr+len 复制到 NUL 结尾缓冲，拒绝内嵌 NUL 与超过 4096 字节的路径并设置 `EINVAL`/`ENAMETOOLONG`；错误时保留 `errno`）：
+
+- `stat_size(path string) -> i64`：`stat`（跟随符号链接）返回 st_size 字节数，失败返回 `-1` 并保留 `errno`；
+- `stat_mode(path string) -> i64`：`stat` 返回 `st_mode & 07777`（低 12 位权限/特殊位），失败返回 `-1` 并保留 `errno`；
+- `stat_mtime(path string) -> i64`：`stat` 返回 `st_mtime`（realtime 秒数 / Unix 时间戳），失败返回 `-1` 并保留 `errno`；
+- `stat_kind(path string) -> u32`：`lstat`（不跟随符号链接）返回类型编号：`0` 缺失/错误、`1` 普通文件、`2` 目录、`3` 符号链接、`4` 其他；失败返回 `0` 并保留 `errno`；
+- `fstat_size(fd i64) -> i64`、`fstat_mode(fd i64) -> i64`、`fstat_mtime(fd i64) -> i64`：对 `fd` 调用 `fstat`，语义与 `stat_*` 相同（`mode` 取 `st_mode & 07777`，`mtime` 为 `st_mtime` 秒数），失败或 `fd < 0` 返回 `-1` 并保留 `errno`；
+- `fstat_kind(fd i64) -> u32`：对 `fd` 调用 `fstat` 返回上述类型编号（`fstat` 跟随 fd，符号链接通常只由 `stat_kind` 返回 `3`），失败或 `fd < 0` 返回 `0` 并保留 `errno`；
+- `rename(old string, new string) -> bool`：`rename(old, new)`，成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `unlink(path string) -> bool`：`unlink(path)` 删除文件或符号链接，成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `mkdir(path string, mode u32) -> bool`：`mkdir(path, mode & 07777)`，成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `rmdir(path string) -> bool`：`rmdir(path)` 删除空目录，成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `symlink(target string, path string) -> bool`：`symlink(target, path)` 创建符号链接，成功返回 `true`，失败返回 `false` 并保留 `errno`。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

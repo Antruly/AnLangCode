@@ -39,4 +39,17 @@ long anl_os_pipe_write(void);
 long anl_os_dup(long fd);
 long anl_os_dup2(long oldfd, long newfd);
 long anl_os_fcntl(long fd, uint32_t cmd, long arg);
+long anl_os_stat_size(const char *path, long len);
+long anl_os_stat_mode(const char *path, long len);
+long anl_os_stat_mtime(const char *path, long len);
+long anl_os_stat_kind(const char *path, long len);
+long anl_os_fstat_size(long fd);
+long anl_os_fstat_mode(long fd);
+long anl_os_fstat_mtime(long fd);
+long anl_os_fstat_kind(long fd);
+int anl_os_rename(const char *oldp, long oldlen, const char *newp, long newlen);
+int anl_os_unlink(const char *path, long len);
+int anl_os_mkdir(const char *path, long len, uint32_t mode);
+int anl_os_rmdir(const char *path, long len);
+int anl_os_symlink(const char *target, long tlen, const char *path, long plen);
 #endif
