@@ -136,6 +136,8 @@ jobs:
           diag-test
           vec-test
           containers-test
+          strmap-test
+          vec64-test
           vec-bound-test
           strbuf-test
           strbuf-hex-test

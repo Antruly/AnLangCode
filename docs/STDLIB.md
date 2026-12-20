@@ -358,6 +358,36 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
 - 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
 
+## `std.strmap`
+
+纯 AnLang 实现的开放寻址哈希表（`string -> i64`），状态保存在 `bytes` 缓冲句柄内：64 字节头部依次存放魔数、容量、条目数、墓碑数、槽位缓冲句柄、键缓冲句柄、键缓冲长度和保留字段；槽位缓冲每槽 32 字节（哈希标记、键偏移、键长度、`i64` 值）；键字节复制到独立键缓冲，支持空串、内嵌 NUL 与任意字节，不假设 NUL 结尾。哈希为本地 FNV-1a 64 位加位混合（确定性且分布均匀）；空槽标记为 0、墓碑标记为 1，其余槽保存混合哈希标记并用 `key_equals` 校验长度与字节。负载因子 `(live + tombs) / cap >= 0.7` 时自动扩容（容量翻倍，上限 1,048,576 槽位）或同容量重排以压缩墓碑并重建紧凑键缓冲。
+
+- `new(cap u64) -> i64`：创建映射，容量取不小于 `max(cap, 8)` 的最小 2 的幂，最大 1,048,576 槽位；超过上限或分配失败返回 0；
+- `len(h i64) -> u64`：存活条目数，无效句柄返回 0；
+- `put(h i64, key string, value i64) -> bool`：插入或更新键值，必要时扩容或重排；无效句柄或分配失败返回 false；
+- `get_or(h i64, key string, fallback i64) -> i64`：读取键对应值，缺失或无效句柄返回 fallback；
+- `contains(h i64, key string) -> bool`：键是否存在，无效句柄返回 false；
+- `remove(h i64, key string) -> bool`：删除存活条目并放置墓碑，条目数减一；缺失或无效句柄返回 false；
+- `clear(h i64) -> bool`：清空条目与墓碑（重置槽位与键缓冲长度，保留容量），无效句柄返回 false；
+- `free(h i64) -> unit`：释放映射及内部缓冲，无效句柄安全无操作；
+- 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
+
+## `std.vec64`
+
+纯 AnLang 实现的动态可增长 `u64` 向量，底层为 `bytes` 缓冲句柄：16 字节头部依次存放容量（偏移 0）与长度（偏移 8），元素从偏移 16 开始每项占 8 字节小端 `u64`；初始容量夹取到 `[8, 1048576]`，满时容量翻倍（上限 1,048,576 槽位）。
+
+- `new(cap u64) -> i64`：创建向量，容量夹取到 `[8, 1048576]`，失败返回 0；
+- `len(h i64) -> u64`：当前元素数量，无效句柄返回 0；
+- `capacity(h i64) -> u64`：当前槽位容量，无效句柄返回 0；
+- `push(h, value u64) -> bool`：尾部追加元素，满时自动扩容，无效/越限/OOM 返回 false；
+- `pop(h, fallback u64) -> u64`：删除并返回末尾元素，空或无效句柄返回 fallback；
+- `get_or(h, index u64, fallback u64) -> u64`：读取下标元素，越界或无效句柄返回 fallback；
+- `set(h, index u64, value u64) -> bool`：覆盖下标元素（要求 `index < len`），越界或无效句柄返回 false；
+- `clear(h i64) -> bool`：清空长度并保留容量，无效句柄返回 false；
+- `reserve(h, cap u64) -> bool`：扩容到至少 `cap`（按翻倍增长），`cap` 超过上限或无效句柄返回 false；
+- `free(h i64) -> unit`：释放底层缓冲，无效句柄安全无操作；
+- 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
+
 ## `std.hash`
 
 - `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
