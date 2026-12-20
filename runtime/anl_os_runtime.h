@@ -55,6 +55,15 @@ int anl_os_symlink(const char *target, long tlen, const char *path, long plen);
 long anl_os_io_uring_init(uint32_t entries);
 uint64_t anl_os_io_uring_prep_nop(int64_t handle);
 uint64_t anl_os_io_uring_prep_timeout(int64_t handle, uint64_t timeout_ms);
+uint64_t anl_os_io_uring_prep_read(int64_t handle, int64_t fd,
+                                   uint64_t buf_addr, uint32_t len,
+                                   uint64_t offset);
+uint64_t anl_os_io_uring_prep_write(int64_t handle, int64_t fd,
+                                    uint64_t buf_addr, uint32_t len,
+                                    uint64_t offset);
+uint64_t anl_os_io_uring_prep_poll(int64_t handle, int64_t fd,
+                                   uint32_t events);
+uint64_t anl_os_io_uring_prep_close(int64_t handle, int64_t fd);
 long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
                             int64_t timeout_ms);
 long anl_os_io_uring_peek(int64_t handle, uint32_t max_events);

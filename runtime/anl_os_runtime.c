@@ -971,7 +971,11 @@ int anl_os_symlink(const char *target, long tlen, const char *path, long plen) {
 #define ANL_IO_URING_FEAT_SINGLE_MMAP (1U << 0)
 #define ANL_IO_URING_ENTER_GETEVENTS 1U
 #define ANL_IO_URING_OP_NOP 0
+#define ANL_IO_URING_OP_POLL_ADD 6
 #define ANL_IO_URING_OP_TIMEOUT 11
+#define ANL_IO_URING_OP_CLOSE 19
+#define ANL_IO_URING_OP_READ 22
+#define ANL_IO_URING_OP_WRITE 23
 
 struct anl_io_sqring_offsets {
   uint32_t head;
@@ -1185,6 +1189,20 @@ static void os_io_ring_fill_timeout_sqe(struct anl_io_uring_sqe *sqe,
   sqe->len = 1u;
   sqe->off = 0u;
   sqe->user_data = ud;
+}
+
+static uint64_t os_io_ring_alloc_user_data(struct anl_io_ring *r) {
+  for (size_t i = 0; i < (size_t)ANL_IO_URING_MAX_REQUESTS; ++i) {
+    if (r->reqs[i].in_use == 0) {
+      uint64_t ud = os_io_ring_next_user_data(r);
+      memset(&r->reqs[i].ts, 0, sizeof r->reqs[i].ts);
+      r->reqs[i].in_use = 1;
+      r->reqs[i].user_data = ud;
+      return ud;
+    }
+  }
+  errno = EAGAIN;
+  return 0u;
 }
 #endif
 
@@ -1440,6 +1458,176 @@ uint64_t anl_os_io_uring_prep_timeout(int64_t handle, uint64_t timeout_ms) {
 #else
   (void)handle;
   (void)timeout_ms;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_read(int64_t handle, int64_t fd,
+                                   uint64_t buf_addr, uint32_t len,
+                                   uint64_t offset) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0u;
+  }
+  if (buf_addr == 0u || len == 0u || len > 16u * 1024u * 1024u) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_alloc_user_data(r);
+  if (ud == 0u) return 0u;
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_READ;
+  sqe->fd = (int32_t)fd;
+  sqe->off = offset;
+  sqe->addr = buf_addr;
+  sqe->len = len;
+  sqe->user_data = ud;
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  (void)fd;
+  (void)buf_addr;
+  (void)len;
+  (void)offset;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_write(int64_t handle, int64_t fd,
+                                    uint64_t buf_addr, uint32_t len,
+                                    uint64_t offset) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0u;
+  }
+  if (buf_addr == 0u || len == 0u || len > 16u * 1024u * 1024u) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_alloc_user_data(r);
+  if (ud == 0u) return 0u;
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_WRITE;
+  sqe->fd = (int32_t)fd;
+  sqe->off = offset;
+  sqe->addr = buf_addr;
+  sqe->len = len;
+  sqe->user_data = ud;
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  (void)fd;
+  (void)buf_addr;
+  (void)len;
+  (void)offset;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_poll(int64_t handle, int64_t fd,
+                                   uint32_t events) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0u;
+  }
+  if (events == 0u || events > 7u) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint32_t mask = 0u;
+  if ((events & 1u) != 0u) mask |= 0x001u; /* POLLIN */
+  if ((events & 2u) != 0u) mask |= 0x004u; /* POLLOUT */
+  if ((events & 4u) != 0u) mask |= 0x018u; /* POLLERR | POLLHUP */
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_alloc_user_data(r);
+  if (ud == 0u) return 0u;
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_POLL_ADD;
+  sqe->fd = (int32_t)fd;
+  sqe->addr = 0u;
+  sqe->len = 0u;
+  sqe->off = 0u;
+  sqe->op_flags = mask;
+  sqe->user_data = ud;
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  (void)fd;
+  (void)events;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_close(int64_t handle, int64_t fd) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0u;
+  }
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_alloc_user_data(r);
+  if (ud == 0u) return 0u;
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_CLOSE;
+  sqe->fd = (int32_t)fd;
+  sqe->user_data = ud;
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  (void)fd;
   errno = ENOSYS;
   return 0u;
 #endif
