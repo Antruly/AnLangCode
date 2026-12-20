@@ -117,7 +117,7 @@ TOOLS = [
     },
     {
         "name": "anlang_stdlib",
-        "description": "List 42 standard library modules and exported functions as JSON summaries (including vendored std.http1/std.http2 protocol parsers, std.simd SIMD helpers, unchecked str/vec/bytes hot-path primitives, std.os syscall primitives, and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
+        "description": "List 44 standard library modules and exported functions as JSON summaries (including vendored std.http1/std.http2/std.http3/std.grpc protocol libraries, std.simd SIMD helpers, unchecked str/vec/bytes hot-path primitives, std.os syscall primitives, and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
         "inputSchema": {
             "type": "object",
             "properties": {
