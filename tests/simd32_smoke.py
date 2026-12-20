@@ -695,14 +695,18 @@ def check_avx_and_cache():
                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode("latin-1")
         dis_base = subprocess.run(["objdump", "-d", str(exes["baseline"])],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode("latin-1")
-        for ins in ("vpshufb", "vpcmpeqb", "vpmovmskb"):
+        for ins in ("vpshufb", "vpcmpeqb"):
             if ins not in dis_nat:
                 fail(f"objdump: native binary missing {ins}")
+        # On AVX-512 hosts clang lowers the i1-vector movemask to kmovd/kmovq
+        # instead of vpmovmskb; either is valid mask-extraction evidence.
+        if "vpmovmskb" not in dis_nat and "kmov" not in dis_nat:
+            fail("objdump: native binary missing vpmovmskb/kmov (movemask)")
         if "%ymm" not in dis_nat:
             fail("objdump: native binary missing ymm registers")
         if "%ymm" in dis_base or "vpshufb" in dis_base:
             fail("objdump: baseline binary unexpectedly contains AVX/ymm")
-        print("objdump AVX2 evidence: native has %ymm, vpshufb, vpcmpeqb, vpmovmskb; baseline has no ymm")
+        print("objdump AVX2 evidence: native has %ymm, vpshufb, vpcmpeqb, movemask (vpmovmskb/kmov); baseline has no ymm")
 
 
 def check_negative():
