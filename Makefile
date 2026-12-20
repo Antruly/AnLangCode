@@ -184,6 +184,9 @@ mem-arena-test: all
 mem-handles-test: all
 	python3 tests/mem_handles_smoke.py
 
+mstr-test: all
+	python3 tests/mstr_smoke.py
+
 io-test: all
 	python3 tests/io_smoke.py
 

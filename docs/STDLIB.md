@@ -422,6 +422,26 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `hslot_destroy(t i64) -> bool`：校验头部后一次性释放槽数组与 payload 区并使旧句柄失效；无效、伪造或已销毁句柄返回 false 且不调用 `bytes.free`；
 - 内部辅助 `next_generation(g u32) -> u32` 实现世代递增与 `0xFFFFFFFF -> 1` 回绕（`0` 永不作为世代）；句柄表头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、`cap` 范围与 2 的幂、各计数约束、`payload_cap` 约束与 `bytes.len(t) == 64 + cap*32 + payload_cap`）。
 
+## `std.mstr`
+
+纯 AnLang 可变字符串模块（池 + 世代槽表，阶段 11(b) 最小骨架；完整设计见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
+
+- `pool_new(max_live u64) -> i64`：创建池；`max_live == 0` 取默认 8，否则向上取 2 的幂并夹取到 `[8, 1048576]`；`max_live > 1048576` 或分配失败返回 0；
+- `pool_destroy(pool i64) -> bool`：校验池头后释放所有 live 数据缓冲及池缓冲；无效或伪造池返回 false 且不调用 `bytes.free`；销毁后的池句柄按约定不得再使用；
+- `pool_live(pool i64) -> u64`：当前 live 槽数，无效池返回 0；
+- `is_live(pool i64, h u64) -> bool`：校验池头、句柄编码、槽为 live 且世代匹配（用于区分空串与失败/陈旧句柄）；
+- `new(pool i64) -> u64`：创建空字符串，默认容量 64；优先复用自由链表中的 tombstone 槽，否则推进 `next_unused`；池无效、池满或分配失败返回 0 且不消耗槽；
+- `with_cap(pool i64, cap u64) -> u64`：创建空字符串，初始容量 `max(cap, 8)`；`cap == 0` 等价于 `new`（容量 64）；`cap > 16777216`、无效池、池满或分配失败返回 0；
+- `len(pool i64, h u64) -> u64`：返回字节长度，不修改；无效/陈旧句柄返回 0（与空串的 0 重合，可用 `is_live` 区分）；
+- `capacity(pool i64, h u64) -> u64`：返回当前已分配字节容量，不修改；无效/陈旧句柄返回 0（与空串句柄可能返回 0 的情形同样以 `is_live` 区分）；
+- `append(pool i64, h u64, s string) -> bool`：追加 `s` 的全部字节；容量不足时按 checked 加法与 `max(need, current * 2)` 增长（上限 16 MiB / `16777216`）；无效/陈旧句柄、溢出、超上限或分配失败返回 false 且长度、容量与内容不变；
+- `append_byte(pool i64, h u64, b u32) -> bool`：追加 `b & 0xFF`，失败语义同上；
+- `append_slice(pool i64, h u64, s string, start u64, end u64) -> bool`：追加 `s[start, end)`；`start >= str.len(s)` 或 `start >= end` 时无操作返回 true，`end > str.len(s)` 截断到 `str.len(s)`；无效/陈旧句柄或容量失败返回 false；
+- `clear(pool i64, h u64) -> bool`、`reset(pool i64, h u64) -> bool`、`reuse(pool i64, h u64) -> bool`：同义操作，把逻辑长度置 0 并保留已分配容量，句柄保持 live 且世代不变；无效/陈旧句柄返回 false；
+- `free(pool i64, h u64) -> bool`：释放数据缓冲、槽标为 tombstone、世代递增（跳过 0）并压入自由链表；重复释放、陈旧或伪造句柄返回 false 且不触碰已释放内存；
+- 变更/释放后的旧句柄在 `len`/`capacity` 上返回 0，在 bool 操作上返回 false；池头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、槽数范围与 2 的幂、`live <= cap`、`free_head`/`next_unused` 范围、保留字段为 0 与 `bytes.len(pool) == 64 + cap*32`）。
+- 本阶段尚未实现以下计划接口（属于后续阶段）：`replace`、`trim`、`trim_end`、`append_range`、`slice`、`view`、`finish`、`dup`。
+
 ## `std.hash`
 
 - `fnv1a_u32(s string) -> u32`：FNV-1a 32 位字符串哈希；
