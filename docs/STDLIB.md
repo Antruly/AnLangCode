@@ -282,16 +282,17 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 ## `std.strbuf`（动态字符串构建器，Issue #2）
 
 - `new(cap u64) -> i64`；
-- `append(h, s string) -> bool`（逐字节追加，失败返回 false）；
+- `append(h, s string) -> bool`（追加 `s` 的全部字节，失败返回 false）；
 - `append_byte(h, b u32) -> bool`；
 - `append_u64(h, x u64) -> bool`、`append_i64(h, x i64) -> bool`、`append_line(h, s) -> bool`（追加字符串并换行）；
 - `append_bool(h, b bool) -> bool`：追加小写 `true` 或 `false`；
 - `append_hex_u64(h, x u64) -> bool`：追加小写十六进制（无 `0x` 前缀、无前导零，0 为 `0`）；
 - `append_slice(h, s, start, end) -> bool`（追加 `s` 的 `[start, end)` 字节，越界按规则截断/空操作）、`append_repeat(h, s, times) -> bool`（重复追加 `times` 次）、`append_u64_padded(h, x, width) -> bool`（十进制左侧补 `0` 到 width，不截断）。
 - `len(h) -> u64`；
-- `finish(h) -> string`（Core `vec.to_string_u32`，独立字符串副本）；
+- `finish(h) -> string`（经共享 `bytes` 引擎 `bytes.to_string`，独立字符串副本）；
 - `clear(h)`、`free(h)`；
 - 需要 `alloc` 效果；解释器与原生后端行为一致。
+- 实现与兼容说明：内部存储已由 `vec<u32>` 切换为与 `std.mstr` 共享的 `bytes` 字节缓冲引擎（单缓冲 `bytes` 句柄 + 字节存储，见 `docs/MUTABLE_STRING.md` §4.3）；以上函数名、参数与返回类型、`i64` 句柄、失败哨兵与输出语义均保持不变。`std.strbuf` 现为既有调用方的**兼容层**：旧句柄不带世代校验，调用方不得在 `free` 后继续使用句柄；新代码应使用 `std.mstr`（池 + 世代校验句柄，可确定性拒绝陈旧句柄）。`std.strbuf` 至少保留一个次版本，本设计周期内无弃用移除计划。
 
 ## `std.set`（动态 `u32` 集合，Issue #2）
 
@@ -448,7 +449,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。仍为计划的剩余项：阶段 11(d2) 的 `std.strbuf` 共享字节缓冲引擎统一与基准测试，以及条件阶段 11(e)/11(f)；当前 `std.strbuf` 尚未统一到该引擎，也不是本模块的兼容层实现。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；仍为计划的剩余项为条件阶段 11(e)/11(f)。
 
 ## `std.hash`
 

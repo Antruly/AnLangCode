@@ -1,6 +1,6 @@
 # 可变 String、每字符串内存回收与 `std.strbuf` 统一设计 v0.1
 
-- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；阶段 11(b) 已实现池、世代槽表与最小可变字符串 API；阶段 11(c) 已实现 `replace`/`trim`/`trim_end`/`append_range` 与固定种子双后端 fuzz 测试；阶段 11(d1) 已实现 `slice`/`view`/`finish`/`dup` 与借用视图/独立副本双后端测试；11(d2)（`std.strbuf` 共享引擎统一与基准）及 11(e)..11(f) 仍为计划）
+- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；阶段 11(b) 已实现池、世代槽表与最小可变字符串 API；阶段 11(c) 已实现 `replace`/`trim`/`trim_end`/`append_range` 与固定种子双后端 fuzz 测试；阶段 11(d1) 已实现 `slice`/`view`/`finish`/`dup` 与借用视图/独立副本双后端测试；阶段 11(d2) 已完成 `std.strbuf` 共享 `bytes` 引擎统一、兼容层标注与 `tests/bench/bench_mstr.py` 基准；阶段 11(e)..11(f) 仍为计划）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #7（"Mutable String / per-string memory reclamation and result-style file errors"，由 `Antruly/uvcode#55` 迁移）
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`std.mem` 纯 AnLang 内存管理模块设计](STDLIB_MEM.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[线程与同步原语设计](CONCURRENCY.md)
@@ -322,6 +322,7 @@
   3. 复用路径显著减少分配：`with_cap` + 多轮 `reset`/`reuse` 的追加吞吐不低于旧路径的 1.2 倍（以中位数计），且容量不随轮数增长（`capacity` 恒定）。
   4. `replace` 线性扩展：输入规模翻倍时中位数增长不超过 2.5 倍，且不出现 O(n²) 模式；与同规模 `finish` 复制基准对比可解释时间。
   5. 解释器/原生输出一致；sanitizer 运行无错误且 LSan 无泄漏。
+- 实测记录（2026-12-21，Linux 7.3.0，Intel Core i7-14700K，Ubuntu clang 22.1.8，`make -j4` 原生构建；2 次预热 + 7 次交错测量中位数）：`strbuf_append_finish` 14.934 ms，`mstr_append_finish` 14.549 ms（`strbuf_vs_mstr_ratio=1.0265`）；`mstr_reset_reuse` 20 轮总计 21.705 ms（每轮 1.085 ms，`reuse_speedup=13.7608`，容量跨轮恒定）；`replace` 中位数：重复小模式 19.970 ms、单次长匹配 22.299 ms、无匹配 15.561 ms、空模式 14.944 ms。校验和跨运行一致（`strbuf_append_finish`/`mstr_append_finish` 均为 `2443889951`，`mstr_reset_reuse` `4251516798`，`replace` 各用例依次为 `2314259550`、`3170766213`、`1402486382`、`293129902`）。测量随机器负载有波动（多次运行 `strbuf_vs_mstr_ratio` 约在 0.99–1.16 之间，均满足 `>= 0.952` 等价阈值），本节数值仅作阶段记录，不写入 `baseline.json`。
 
 ## 7. 阶段拆分（11(b)..11(f)）
 

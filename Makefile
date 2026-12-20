@@ -171,6 +171,9 @@ bench: all
 bench-update: all
 	python3 tests/bench/run_bench.py --update
 
+bench-mstr: all
+	python3 tests/bench/bench_mstr.py
+
 mcp-test: all
 	python3 tests/mcp_smoke.py
 
