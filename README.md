@@ -303,7 +303,7 @@ The language support extension lives in `editors/vscode/`:
 ```sh
 # package and install a VSIX built from source
 python3 scripts/package_vsix.py
-code --install-extension editors/vscode/anlang-0.1.5.vsix
+code --install-extension editors/vscode/anlang-0.1.6.vsix
 
 # or run from source in an Extension Development Host
 code --extensionDevelopmentPath=editors/vscode

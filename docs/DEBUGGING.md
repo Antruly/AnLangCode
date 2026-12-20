@@ -52,7 +52,7 @@ gdb -q -batch -ex "break debug_demo.anl:8" -ex run \
 
 VS Code 插件（`editors/vscode`）已接入基于 gdb/MI 的 DAP 调试适配器，提供 `anlang` 调试器类型与 `anlang` 行断点：
 
-- **F5 / 编辑器标题按钮**：在 `.anl` 文件上直接按 F5，或运行命令 `AnLang: 调试当前文件（Debug 构建）` / `anlang.debugRun`。插件会先用 `anlangc build <file> -o <root>/build/debug/<stem> --debug` 构建，再启动 VS Code 调试面板。
+- **F5 / 编辑器标题按钮**：在 `.anl` 文件上直接按 F5，或运行命令 `AnLang: 调试当前文件（Debug 构建）` / `anlang.debugRun`。插件会先用 `anlangc build <file> -o <root>/build/debug/<stem> --debug` 构建，再启动 VS Code 调试面板。活动文件没有 `(fn main ...)`、不在项目内或焦点不在 `.anl` 编辑器时，会自动回退到 `anlang.toml` 的 `entry`（默认 `src/main.anl`）并在输出通道/通知中提示；未提供 `launch.json` 时调试配置提供器默认指向 `${workspaceFolder}/<entry>`。
 - **launch.json**：`type: "anlang"`、`request: "launch"`、`program` 可填 `.anl` 源文件（自动 `--debug` 构建）或已构建的 debug 二进制（`${file}`、`${workspaceFolder}` 均可）。
 - **调试面板**：支持行断点、Variables（局部变量与参数）、Watch、单步（Step Over/Into/Out）、Continue/Pause。
 - **内存查看**：调试会话激活时运行 `AnLang: 查看内存（调试会话）`（`anlang.inspectMemory`），输入地址或 gdb 表达式（默认 `$sp`）与字节数（1–256，默认 64），在侧边面板以 16 字节/行显示十六进制、地址与 ASCII 列，可点击 Refresh 重新读取。

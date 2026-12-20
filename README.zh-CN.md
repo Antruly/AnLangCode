@@ -268,7 +268,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 ```sh
 # 从源码打包并安装 VSIX
 python3 scripts/package_vsix.py
-code --install-extension editors/vscode/anlang-0.1.5.vsix
+code --install-extension editors/vscode/anlang-0.1.6.vsix
 
 # 或以源码方式在 Extension Development Host 运行
 code --extensionDevelopmentPath=editors/vscode

@@ -6,7 +6,7 @@ Language support for AnLang `.anl` / `.anh` / `.anlir` files:
 - language configuration (`;` line comments, nested `#| ... |#` block comments, bracket pairs)
 - snippets for modules, functions, coroutines and std imports
 - one-click formatting via `anlangc fmt` (Format Document / `AnLang: Format Document`)
-- live diagnostics: runs `anlangc check --json` on open/change (debounced)/save and publishes errors/warnings to Problems panel and editor squiggles (source `anlangc`, code/rule, line/column mapped; missing/extra parenthesis hints such as "missing closing ')'")
+- live diagnostics: runs `anlangc check --json` in the project root with `ANLANG_INCLUDE_PATH` (configured `anlang.includeDirs`/`anlang.libraryDirs`) on open/change (debounced)/save and publishes errors/warnings to Problems panel and editor squiggles (source `anlangc`, code/rule, line/column mapped; missing/extra parenthesis hints such as "missing closing ')'")
 - `AnLang: Check Document` command for manual check with notification summary
 - syntax errors (missing/extra parentheses, unterminated forms) are reported as **red squiggles** at the exact line/column in the editor and in the Problems panel; diagnostic messages include `(line X, col Y)` plus the error message and a human-readable `reason:` (e.g. unclosed `(`, extra `)`, type/effect/ownership/bounds/import cause)
 
@@ -14,7 +14,7 @@ Language support for AnLang `.anl` / `.anh` / `.anlir` files:
 
 ```sh
 cd editors/vscode
-# copy or symlink into ~/.vscode/extensions/antruly.anlang-0.1.1 (or run python3 scripts/package_vsix.py)
+# copy or symlink into ~/.vscode/extensions/antruly.anlang-0.1.6 (or run python3 scripts/package_vsix.py)
 code --extensionDevelopmentPath="$(pwd)"
 ```
 
@@ -47,7 +47,9 @@ Format Document (`Shift+Alt+F`) or run command `AnLang: Format Document`.
 
 The AnLang activity-bar view reads `anlang.toml` (or defaults to `src/main.anl`), scans all
 `.anl` files under the workspace (skipping `build/`, `dist/`, `.git`, `node_modules`,
-`third_party/`), parses `(import "...")` declarations, and shows:
+`third_party/`), parses `(import "...")` declarations, resolves imports by absolute path,
+relative to the importing file, then through the configured include/library dirs
+(`ANLANG_INCLUDE_PATH`), and shows:
 
 - `Project: <name>` with root path tooltip
 - `Build Project (anlangc)` one-click build action
@@ -65,7 +67,7 @@ The extension also acts as an IDE front-end for `anlangc`:
 
 - `AnLang: New Project` — scaffolds `anlang.toml`, `src/main.anl`, `include/`, `build/`, `dist/`
 - `AnLang: Build Project` — finds the nearest project root (`anlang.toml` from active `.anl` ancestors or workspace folders), reads `name`/`entry`/`out`, falls back to the active `.anl` file if the manifest entry is absent, compiles with `anlangc build`, creates `build/` if needed, reports output/errors
-- `AnLang: Build Current File` — compiles the active `.anl` to `build/<stem>`
+- `AnLang: Build Current File` — compiles the active `.anl` to `build/<stem>`; if the active file has no `(fn main ...)` or is not in the project, falls back to the `anlang.toml` entry and reports the fallback in the AnLang output channel and a notification
 - `AnLang: Generate Module Interface (.anh)` — runs `anlangc anh <file> -o <file>.anh` for the active `.anl` file and writes/refreshes the sibling `.anh` module interface (成功提示「已生成模块接口: <相对路径>」，失败时在 AnLang 输出面板显示编译器原始输出)
 - `AnLang: Run Current File (Interpreter)` — runs `anlangc run <file>` in the AnLang output channel
 - `AnLang: Build and Run (Native)` — opens an AnLang terminal and executes `anlangc native-run <file>`
@@ -107,6 +109,7 @@ Debugging runs through the built-in VS Code debugger using the `anlang` debug ad
 
 - Open an `.anl` file with `(fn main ...)` and press **F5** (or click the editor title **Debug** button / run `AnLang: Debug Current File (Debug Build)`).
 - The extension builds the file to `build/debug/<stem>` with `--debug`, then starts a debug session automatically. No `launch.json` is required for the default workflow.
+- The debugger provider offers a default launch configuration pointing at the project entry (`${workspaceFolder}/<entry>` from `anlang.toml`, `src/main.anl` by default) so **F5** works in a fresh project even without an active `.anl` editor. When the active file has no `(fn main ...)` or focus is not on an `.anl` file, debugging falls back to the project entry and reports the fallback.
 
 ### launch.json example
 
