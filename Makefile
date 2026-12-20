@@ -411,6 +411,9 @@ hash-crc64-test: all
 hash-crc32-bzip2-test: all
 	python3 tests/hash_crc32_bzip2_smoke.py
 
+hash-crc8-test: all
+	python3 tests/hash_crc8_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 

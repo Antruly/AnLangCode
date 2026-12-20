@@ -249,7 +249,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc64_xz(s string) -> u64`：CRC-64/XZ（亦作 CRC-64/GO-ECMA）校验和（多项式 0x42F0E1EBA9EA3693、初值 0xFFFFFFFFFFFFFFFF、输入输出反转、xorout 0xFFFFFFFFFFFFFFFF，空串返回 0）；
 - `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）；
 - `crc32_bzip2(s string) -> u32`：CRC-32/BZIP2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0xFFFFFFFF，空串返回 0）；
-- `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）。
+- `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）；
+- `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
+- `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
 
 ## `std.path`
 

@@ -200,6 +200,7 @@ jobs:
           make hash-crc16-test
           make hash-crc64-test
           make hash-crc32-bzip2-test
+          make hash-crc8-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
