@@ -18,6 +18,7 @@
 - `gcd_u32`
 - `pow_u32`、`pow_u64`（快速幂，回绕语义）
 - `lcm_u64`（最小公倍数，0 与任何数返回 0，回绕语义）、`mod_pow_u64`（防溢出模幂，mod 为 0 返回 0）
+- `is_prime_u64`（确定性 Miller-Rabin 素性测试，任意 u64）
 - `clamp_u64`
 - `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
 - `gcd_u64`

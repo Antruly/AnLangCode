@@ -402,6 +402,9 @@ math-f64-test: all
 math-int-test: all
 	python3 tests/math_int_smoke.py
 
+math-prime-test: all
+	python3 tests/math_prime_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
