@@ -2698,6 +2698,28 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "vec.copy_within_u32")) {
+    if (len != 5) return fail(g->ctx, expr, "vec.copy_within_u32 takes handle, dst, src, n");
+    const anl_sexpr *ht=NULL,*dt=NULL,*st=NULL,*nt=NULL; size_t hv=0,dv=0,sv=0,nv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) ||
+        !lower_expr(g,items[3],&st,&sv) || !lower_expr(g,items[4],&nt,&nv)) return false;
+    if (!atom_is(ht,"i64") || !atom_is(dt,"u64") || !atom_is(st,"u64") || !atom_is(nt,"u64"))
+      return fail(g->ctx, expr, "vec.copy_within_u32 requires i64, u64, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.copy_within_u32 %%%zu %%%zu %%%zu %%%zu))", t, hv, dv, sv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.fill_u32")) {
+    if (len != 5) return fail(g->ctx, expr, "vec.fill_u32 takes handle, dst, value, n");
+    const anl_sexpr *ht=NULL,*dt=NULL,*vt=NULL,*nt=NULL; size_t hv=0,dv=0,vv=0,nv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) ||
+        !lower_expr(g,items[3],&vt,&vv) || !lower_expr(g,items[4],&nt,&nv)) return false;
+    if (!atom_is(ht,"i64") || !atom_is(dt,"u64") || !atom_is(vt,"u32") || !atom_is(nt,"u64"))
+      return fail(g->ctx, expr, "vec.fill_u32 requires i64, u64, u32, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.fill_u32 %%%zu %%%zu %%%zu %%%zu))", t, hv, dv, vv, nv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "process.run")) {
     if (len != 2) return fail(g->ctx, expr, "process.run takes string command");
     const anl_sexpr *ct = NULL; size_t cv = 0;
@@ -2718,67 +2740,81 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (process.cwd))", t)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
-  if (atom_is(head, "simd.splat_u8")) {
-    if (len != 2) return fail(g->ctx, expr, "simd.splat_u8 takes one u32 value");
+  if (atom_is(head, "simd.splat_u8") || atom_is(head, "simd.splat_u8_32")) {
+    const bool wide = atom_is(head, "simd.splat_u8_32");
+    const char *op = wide ? "simd.splat_u8_32" : "simd.splat_u8";
+    const char *vt = wide ? "u8x32" : "u8x16";
+    if (len != 2) return fail(g->ctx, expr, wide ? "simd.splat_u8_32 takes one u32 value" : "simd.splat_u8 takes one u32 value");
     const anl_sexpr *xt = NULL; size_t xv = 0;
     if (!lower_expr(g, items[1], &xt, &xv) || !atom_is(xt, "u32"))
-      return fail(g->ctx, expr, "simd.splat_u8 requires u32");
+      return fail(g->ctx, expr, wide ? "simd.splat_u8_32 requires u32" : "simd.splat_u8 requires u32");
     const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (simd.splat_u8 %%%zu))", t, xv)) return false;
-    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, xv)) return false;
+    *out_type = make_type_atom(vt); *out_temp = t; return true;
   }
-  if (atom_is(head, "simd.load_str16")) {
-    if (len != 3) return fail(g->ctx, expr, "simd.load_str16 takes string and u64 offset");
+  if (atom_is(head, "simd.load_str16") || atom_is(head, "simd.load_str32")) {
+    const bool wide = atom_is(head, "simd.load_str32");
+    const char *op = wide ? "simd.load_str32" : "simd.load_str16";
+    const char *vt = wide ? "u8x32" : "u8x16";
+    if (len != 3) return fail(g->ctx, expr, wide ? "simd.load_str32 takes string and u64 offset" : "simd.load_str16 takes string and u64 offset");
     const anl_sexpr *st = NULL, *ot = NULL; size_t sv = 0, ov = 0;
     if (!lower_expr(g, items[1], &st, &sv) ||
         !lower_expr(g, items[2], &ot, &ov)) return false;
     if (!atom_is(st, "string") || !atom_is(ot, "u64"))
-      return fail(g->ctx, expr, "simd.load_str16 requires string and u64");
+      return fail(g->ctx, expr, wide ? "simd.load_str32 requires string and u64" : "simd.load_str16 requires string and u64");
     const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (simd.load_str16 %%%zu %%%zu))", t, sv, ov))
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, sv, ov))
       return false;
-    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+    *out_type = make_type_atom(vt); *out_temp = t; return true;
   }
   if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
       atom_is(head, "simd.gt") || atom_is(head, "simd.and") ||
-      atom_is(head, "simd.or") || atom_is(head, "simd.xor")) {
-    if (len != 3) return fail(g->ctx, expr, "simd binary op takes two u8x16 operands");
+      atom_is(head, "simd.or") || atom_is(head, "simd.xor") ||
+      atom_is(head, "simd.shuffle_u8")) {
+    if (len != 3) return fail(g->ctx, expr, "simd binary op takes two same-width vector operands");
     const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
     if (!lower_expr(g, items[1], &at, &av) ||
         !lower_expr(g, items[2], &bt, &bv)) return false;
-    if (!atom_is(at, "u8x16") || !atom_is(bt, "u8x16"))
-      return fail(g->ctx, expr, "simd binary op requires u8x16 operands");
+    const bool awide = atom_is(at, "u8x32");
+    const bool aok = awide || atom_is(at, "u8x16");
+    const bool bok = awide ? atom_is(bt, "u8x32") : atom_is(bt, "u8x16");
+    if (!aok || !bok)
+      return fail(g->ctx, expr, "simd binary op requires matching u8x16 or u8x32 operands");
     const char *op = atom_is(head, "simd.eq") ? "simd.eq" :
                      atom_is(head, "simd.lt") ? "simd.lt" :
                      atom_is(head, "simd.gt") ? "simd.gt" :
                      atom_is(head, "simd.and") ? "simd.and" :
-                     atom_is(head, "simd.or") ? "simd.or" : "simd.xor";
+                     atom_is(head, "simd.or") ? "simd.or" :
+                     atom_is(head, "simd.xor") ? "simd.xor" : "simd.shuffle_u8";
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, av, bv))
       return false;
-    *out_type = make_type_atom("u8x16"); *out_temp = t; return true;
+    *out_type = make_type_atom(awide ? "u8x32" : "u8x16"); *out_temp = t; return true;
   }
   if (atom_is(head, "simd.not") || atom_is(head, "simd.movemask")) {
     const bool is_not = atom_is(head, "simd.not");
     if (len != 2)
-      return fail(g->ctx, expr, is_not ? "simd.not takes one u8x16 operand"
-                                       : "simd.movemask takes one u8x16 operand");
+      return fail(g->ctx, expr, is_not ? "simd.not takes one u8x16/u8x32 operand"
+                                       : "simd.movemask takes one u8x16/u8x32 operand");
     const anl_sexpr *vt = NULL; size_t vv = 0;
-    if (!lower_expr(g, items[1], &vt, &vv) || !atom_is(vt, "u8x16"))
-      return fail(g->ctx, expr, is_not ? "simd.not requires u8x16"
-                                       : "simd.movemask requires u8x16");
+    if (!lower_expr(g, items[1], &vt, &vv) ||
+        !(atom_is(vt, "u8x16") || atom_is(vt, "u8x32")))
+      return fail(g->ctx, expr, is_not ? "simd.not requires u8x16 or u8x32"
+                                       : "simd.movemask requires u8x16 or u8x32");
+    const bool wide = atom_is(vt, "u8x32");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
                          is_not ? "simd.not" : "simd.movemask", vv)) return false;
-    *out_type = make_type_atom(is_not ? "u8x16" : "u32"); *out_temp = t; return true;
+    *out_type = make_type_atom(is_not ? (wide ? "u8x32" : "u8x16") : "u32");
+    *out_temp = t; return true;
   }
   if (atom_is(head, "simd.extract")) {
-    if (len != 3) return fail(g->ctx, expr, "simd.extract takes u8x16 and u64 index");
+    if (len != 3) return fail(g->ctx, expr, "simd.extract takes u8x16/u8x32 and u64 index");
     const anl_sexpr *vt = NULL, *it = NULL; size_t vv = 0, iv = 0;
     if (!lower_expr(g, items[1], &vt, &vv) ||
         !lower_expr(g, items[2], &it, &iv)) return false;
-    if (!atom_is(vt, "u8x16") || !atom_is(it, "u64"))
-      return fail(g->ctx, expr, "simd.extract requires u8x16 and u64");
+    if (!(atom_is(vt, "u8x16") || atom_is(vt, "u8x32")) || !atom_is(it, "u64"))
+      return fail(g->ctx, expr, "simd.extract requires u8x16/u8x32 and u64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (simd.extract %%%zu %%%zu))", t, vv, iv))
       return false;

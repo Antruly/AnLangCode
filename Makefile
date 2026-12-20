@@ -416,3 +416,6 @@ loop-let-test: all
 
 simd-test: all
 	python3 tests/simd_smoke.py
+
+simd32-test: all
+	python3 tests/simd32_smoke.py

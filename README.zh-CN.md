@@ -78,6 +78,7 @@ anlangc check file.anl
 anlangc run file.anl
 anlangc build file.anl -o program
 anlangc build file.anl -o program --debug   # -O0 -g 带 DWARF，输出到 build/debug
+anlangc build file.anl -o program --cpu native  # 目标 CPU 配置（baseline|x86-64-v2|x86-64-v3|native）
 anlangc build file.anl -o program --force   # 忽略增量缓存强制重建
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
@@ -86,7 +87,8 @@ anlangc anh --check file.anh                # 校验接口文件
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的
 输入未变化，则跳过 clang 并打印 `anlangc: up to date (<output>)`；加 `--force`
-强制重建。Debug 与 Release 构建应使用不同的输出路径以各自维护缓存。
+强制重建。`--cpu` 目标配置也计入缓存键。Debug 与 Release 构建应使用不同的输出
+路径以各自维护缓存。
 
 ## AnLangCode 如何工作
 
@@ -239,7 +241,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`async-test`、`async-timer-test`、`coro-test`、
 `coro-yield-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
-`backends-test`、`simd-test`。
+`backends-test`、`simd-test`、`simd32-test`。
 
 ## VS Code 扩展
 

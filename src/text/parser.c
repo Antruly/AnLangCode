@@ -158,7 +158,7 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
       "u8",   "u16",      "u32",  "u64", "u128", "f32", "f64",
-      "u8x16", "region-token"};
+      "u8x16", "u8x32", "region-token"};
   const size_t count = sizeof(names) / sizeof(names[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(expr, names[i])) {
@@ -553,6 +553,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "process.run", "process.pid", "process.cwd",
       "vec.new_u32", "vec.push_u32", "vec.len_u32", "vec.get_u32", "vec.set_u32", "vec.pop_u32",
       "vec.clear_u32", "vec.reserve_u32", "vec.capacity_u32", "vec.shrink_u32", "vec.swap_u32", "vec.to_string_u32", "vec.free_u32",
+      "vec.copy_within_u32", "vec.fill_u32",
       "string", "str.len", "str.eq", "str.concat", "str.slice", "str.find", "str.join", "str.replace", "str.repeat", "str.trim",
       "str.trim_start", "str.trim_end", "str.to_upper", "str.to_lower",
       "str.compare", "str.rfind", "str.byte_at", "str.from_u64", "str.from_i64", "str.from_u64_hex", "str.from_f64",
@@ -561,9 +562,10 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "slice.reverse_u32", "slice.sort_u32",
       "slice.index_of_u32", "slice.last_index_of_u32", "slice.binary_search_u32",
       "slice.rotate_left_u32", "slice.rotate_right_u32",
-      "simd.splat_u8", "simd.load_str16", "simd.eq", "simd.lt", "simd.gt",
+      "simd.splat_u8", "simd.splat_u8_32", "simd.load_str16", "simd.load_str32",
+      "simd.eq", "simd.lt", "simd.gt",
       "simd.and", "simd.or", "simd.xor", "simd.not", "simd.movemask",
-      "simd.extract"};
+      "simd.extract", "simd.shuffle_u8"};
   const size_t count = sizeof(opcodes) / sizeof(opcodes[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(head, opcodes[i])) {
