@@ -288,6 +288,9 @@ base45-test: all
 ascii85-test: all
 	python3 tests/ascii85_smoke.py
 
+quoted-printable-test: all
+	python3 tests/quoted_printable_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 
