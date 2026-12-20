@@ -1,6 +1,6 @@
 # `std.mem` 纯 AnLang 内存管理模块设计 v0.1
 
-- 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；迁移 10(d) 仍为计划）
+- 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；10(d1) 迁移评估已完成，见 §13；迁移实施 10(d2..) 仍为计划）
 - 日期：2026-12-21
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
 - 实现入口（计划）：`anlang/lib/std/mem.anl`、`tests/mem_arena_smoke.py`、`tests/mem_handles_smoke.py`
@@ -343,7 +343,8 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 | 10(a) | 本文档 `docs/STDLIB_MEM.md`（设计草案，不创建模块、不改代码） | `wc -l docs/STDLIB_MEM.md`；`grep -c '^## ' docs/STDLIB_MEM.md`；相对链接检查脚本对 `docs/STDLIB_MEM.md` 全部链接通过；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make -j4`；`make test`；`make consistency-test`；`make sync-test` |
 | 10(b) | **已实现**：创建 `anlang/lib/std/mem.anl` 的 arena 子面（`arena_new`/`arena_alloc`/`arena_reset`/`arena_used`/`arena_checkpoint`/`arena_restore`/`arena_free`）；新增 `tests/mem_arena_smoke.py`（双后端 + 负例 + 精确输出断言）；在 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 增加 `std.mem` 章节并保持字节一致，`scripts/check_sync.py` 模块计数更新为 43（子模块先提交，父仓库更新指针与文档） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`（计划）；`make mem-test`（既有运行时内存门禁保持通过）；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 10(c) | **已实现**：在 `mem.anl` 增加句柄表子面（`hslot_new`/`hslot_alloc`/`hslot_resolve`/`hslot_free`/`hslot_live_count`/`hslot_destroy`）与内部 `next_generation`；新增 `tests/mem_handles_smoke.py`（双后端、陈旧/重复释放、表满、payload 增长、世代回绕辅助函数、精确输出行）；同步 `docs/STDLIB.md`/`anlang/docs/STDLIB.md` 与同步门禁（仍为 43 个模块） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`；`python3 tests/mem_handles_smoke.py`（计划）；`make sanitize`；`make mem-test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
-| 10(d) | 迁移评估与实施：先评估 `std.strmap` 槽数组（32 字节槽、最大 1 MiB 槽需 32 MiB，超出 16 MiB arena 上限，需在降槽数或提升上限间决策）、`std.json`/`anjson` 节点区、`std.vec64`/`std.deque` 头部与增长逻辑迁到 `std.mem` arena；文档化的 `anio` 复用计划（保持 `std.os <- anio <- std.anio` 无环依赖，用 `hslot_*` 替换其对象/句柄表以消除 tombstone 泄漏，独立仓库变更单独提交并在本文记录指针）；更新 `docs/STDLIB.md` 各模块章节、`scripts/check_sync.py` 期望、README/MCP/技能描述（按仓库同步规则） | `make -j4`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench`（基线不得随意更新） |
+| 10(d1) | **已完成**：在本文档新增 §13 迁移评估（逐模块现状/最坏占用/收益/风险/决策、`std.strmap` 容量冲突决策、推荐顺序与验收命令、非目标）；不修改任何 `.anl` 模块、测试、构建或同步脚本 | `wc -l docs/STDLIB_MEM.md`；`grep -n '^## ' docs/STDLIB_MEM.md`；相对链接检查对 `docs/STDLIB_MEM.md` 全部通过；`make -j4`；`make test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 10(d2..) | **计划**：按 §13.4 的决策与顺序实施的迁移子阶段（`10(d2)` `std.strmap` 槽位存储迁移到 arena 段；`10(d3)` `std.vec64`、`10(d4)` `std.deque`、`10(d5)` `std.json`/`anjson` 节点区为条件触发/暂缓；`anio` 在独立仓库实施并只在本文记录契约与提交指针）；每个子阶段保持公开 API 与既有测试输出不变；涉及模块文档/同步规则时更新 `docs/STDLIB.md`、`scripts/check_sync.py` 期望、README/MCP/技能描述 | 各子阶段验收命令见 §13.4；整体门禁沿用原 10(d) 全量清单：`make -j4`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench`（基线不得随意更新） |
 
 阶段依赖与风险控制：
 
@@ -414,3 +415,68 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 | 自由链表 | 通过槽内 `next_free`（`slot + 1` 编码）与头部 `free_head` 串联的槽位复用链 |
 | 失败哨兵 | 纯 AnLang 无 `errno` 时统一使用的 `0`/`false` 返回约定 |
 | 有界句柄表 | 槽数固定为 `[8, 1048576]` 内 2 的幂、表满时分配返回 0 而不无界扩容的句柄表 |
+
+## 13. 迁移评估（10(d1)）
+
+本节是阶段 10(d1) 的迁移评估与决策记录。本阶段只新增文档，不修改任何 `.anl` 模块、测试、Makefile 或同步脚本。以下字节数与源码行号均按 10(d1) 时点工作树核对；`std.mem` 的容量常量与布局以 `anlang/lib/std/mem.anl` 为准（模块最大 payload 容量 `16777216` 字节、arena 头 `32` 字节，见 `anlang/lib/std/mem.anl:4-14`；句柄表头 `64` 字节、每槽 `32` 字节、最大 `1048576` 槽、总长校验上限 `50331712` 字节，见 `anlang/lib/std/mem.anl:155-173,192-200`）。
+
+### 13.1 评估口径
+
+- 迁移子阶段的统一契约：**公开 API 签名、返回值/失败哨兵语义与既有测试输出保持不变；只替换内部存储与校验实现**。不得修改 `tests/vec64_smoke.py`、`tests/containers_smoke.py`、`tests/strmap_smoke.py`、`tests/json_*.py` 的断言或期望输出。
+- `std.mem` arena 是单个 `bytes` 句柄内的 bump 区（`anlang/lib/std/mem.anl:51-113`）：容量为 2 的幂且位于 `[256, 16777216]` 字节，**不支持已分配块原地扩容**，也没有单块释放；`checkpoint`/`restore` 只按整区回退。
+- `hslot_*` 是带世代号的有界槽表（`anlang/lib/std/mem.anl:155-173,196-200`），适用于拥有共享对象表的调用方；`vec64`/`deque`/`strmap`/`json` 的句柄都是每个容器独立创建，没有模块级共享句柄表，因此本评估不把“容器句柄世代化”作为可无 API 变化实现的收益。
+- “最坏字节”按模块声明上限与固定头部计算；键缓冲或 DOM 节点数没有硬上限的模块单独注明。
+
+### 13.2 逐模块评估表
+
+| 模块（优先级序） | 当前存储/布局（源码行） | 最坏字节 | 能否放入 16 MiB arena | 预期收益 | 风险/阻塞 | 结论与建议阶段 |
+|---|---|---|---|---|---|---|
+| `std.vec64` | 单个 `bytes` 缓冲：16 B 头（偏移 0 容量、偏移 8 长度）+ `cap*8` 元素槽，槽偏移 `16+idx*8`（`anlang/lib/std/vec64.anl:4-10,13-26`）；`new` 把容量夹取到 `[8,1048576]` 后一次 `bytes.new`（`:60-77`）；`grow`/`grow_to` 用 `bytes.reserve` 原地倍增（`:27-58`） | 逻辑上界 `16 + 1048576*8 = 8,388,624` 字节；若头与槽整块放入单 arena，超过 2^23 仅 16 字节，arena 容量需取 16,777,216 字节；若只把槽放入 arena 且头留在外层，槽区 8,388,608 字节 + 16 字节头。最小实例 8 槽目前 80 字节，arena 最小 payload 为 256 字节（加 32 字节 arena 头即 288 字节，外层头方案约 304 字节） | 是（逻辑上界小于 16 MiB；整块方案需 16 MiB 容量，槽区单放可恰好 8 MiB） | 复用 arena 头部校验/长度校验，减少 `valid`/`grow` 重复代码；无 tombstone/泄漏可消除；分配次数不降（外层头方案 +1 次分配与一层间接访问）；缓存局部性不改善 | arena 不能原地扩容：同 arena 中倍增追加会保留旧块，从 8 槽到上限的累计槽块 `2,097,144*8 = 16,777,152` 字节加 16 字节头为 `16,777,168` 字节，距上限仅剩 48 字节；当前 `new` 允许任意非 2 的幂初始容量（`vec64.anl:63-65`），例如 `new(100000)` 的倍增序列累计 `2,548,576*8 = 20,388,608` 字节，超过 16 MiB 会提前失败；改为外层头+每次新建/释放 arena 会增加分配和间接访问；独立容器无共享表，无法获得世代号收益 | 暂不迁移；建议阶段 `10(d3)`（暂缓，仅在出现共享校验实现或测量证明收益大于开销时再评估） |
+| `std.deque` | 单个 `bytes` 缓冲：32 B 头（偏移 0 容量、8 长度、16 环头、24 保留，`anlang/lib/std/deque.anl:8-27`）+ `cap*8` 元素槽，槽偏移 `32+slot*8`；`new` 夹取 `[8,1048576]` 后 `bytes.new` 并清零（`:67-89`）；`grow` 用 `bytes.reserve` 扩容、补零并按模重排环元素（`:29-65`） | 逻辑上界 `32 + 1048576*8 = 8,388,640` 字节；整块单 arena 因超过 2^23 仅 32 字节需 16,777,216 字节容量；仅槽 arena 8,388,608 字节 + 32 字节头。最小实例 8 槽 96 字节 -> arena 最小 288 字节或外层头 320 字节 | 是（逻辑上界小于 16 MiB；整块方案需 16 MiB 容量，槽区单放可恰好 8 MiB） | 与 `vec64` 相同：共享头部/长度校验，无 tombstone/泄漏，分配次数不降，缓存局部性无改善 | 与 `vec64` 相同的 arena 不可原地扩容与非 2 的幂初始容量累计超限风险；此外 `grow` 还需把环形重排（`:44-60`）改写到新块偏移并处理失败回滚；外层头+arena 替换方案增加一次分配/间接访问；无世代号收益 | 暂不迁移；建议阶段 `10(d4)`（暂缓，依赖 `10(d3)` 的设计结论；若 `10(d3)` 放弃则本项同样不启动） |
+| `std.strmap` | 64 B 头 `bytes` 句柄（偏移 0 magic、8 cap、16 cnt、24 tomb、32 slots 句柄、40 keys 句柄、48 keylen、56 保留；`anlang/lib/std/strmap.anl:38-76,276-320`）+ 独立 `slots` `bytes` 缓冲（32 B/槽，`:12-14`，`cap*32` 字节，`:282-283`）+ 独立 `keys` `bytes` 缓冲（初始 16 字节，随键字节 `append_range` 增长，`:289,365`）；`rehash` 新建 slots/keys 并释放旧缓冲（`:192-274`） | 槽数组上界 `1048576*32 = 33,554,432` 字节（32 MiB）+ 64 B 头 = `33,554,496` 字节；`keys` 缓冲无硬上限，最坏随全部键字节增长（总占用因此无固定上界） | 单 arena 否（32 MiB 超过 16 MiB）；按 §13.3 拆成两段后每段 `524288*32 = 16,777,216` 字节，恰等于上限，可行 | 槽数组统一使用 arena magic/长度校验；`rehash` 本来就是整块替换 slots，与 bump 分配模型相容；不消除 tombstone（墓碑是槽内逻辑标记，已有插入复用与 rehash 压缩），分配次数基本不变（两段时多 1 个 arena 头），缓存局部性基本不变；主要收益是基础设施统一与后续演进，性能需测量确认不回退 | 双段访问需增加段选择分支与固定偏移 +32；`valid` 必须用 arena 校验验证 1–2 个段句柄并拒绝伪造/重复句柄；头偏移 56 目前为保留字段（`strmap.anl:313`，`valid` 未解释它 `:38-76`）需承载第二段句柄；`keys` 仍为无上限 `bytes`；最大占用比现状多两个 32 字节 arena 头（+64 字节）；rehash/清空失败路径须保持不部分修改 | 可迁移；建议阶段 `10(d2)`（首个实施子阶段），按 §13.3 决策执行 |
+| `std.json` / `anjson` 节点区 | `std.json` 是 vendored `anjson` 的薄适配层（`anlang/lib/std/json.anl:2-12`；`anlang/lib/vendor/anjson/anjson.anl:1` 记录 vendored 提交）。DOM 句柄是 `vec<u32>`：12 个 u32（48 B）头（magic、源句柄、源长度、根节点、节点数、pin、数组缓存、路径缓存；`anjson.anl:770-773`）+ 从下标 12 起每节点 4 个 u32（16 B，`:774-779`），节点经 `vec.append_u32_4` 追加（`:1001-1006`）；解析按输入长度估算初始容量（`:1491-1503`）；转义字符串另建 u32-per-byte 源缓冲（`:780,893`）；数组缓存初值 32 个 u32（128 B，`:1612-1620`），路径缓存固定 224 个 u32（896 B，`:1702-1712`） | 节点区 `48 + 16*N` 字节且 `N` 无模块级上限（输入长度上限 `2147483000` 字节，`:1340`），最坏远超 16 MiB；16 MiB arena payload 最多容纳 `floor((16777216-48)/16) = 1,048,573` 个节点，紧凑 JSON（约 2 输入字节/节点）约 2 MiB 输入即可超过；源缓冲另占最多 4 B/解码字节，解析期间还 `str.pin` 固定输入串（`:1508`） | 否（小输入可放下，大输入无保证，且节点区+源缓冲合计更早触顶） | 仅统一分配器；现有节点 `vec` 已有单缓冲紧凑布局、倍增与批量追加原语；无 tombstone/泄漏/世代收益（`free_handle` 整块释放各 vec，`:1959-1976`）；改为 arena bump 需逐节点偏移管理，可能丢失批量写入收益 | 16 MiB 上限会引入当前模块不存在的输入规模限制，大 JSON/大转义字符串提前失败；源缓冲与节点区叠加；文件由 `scripts/vendor_anjson.sh` 从外部仓库同步，需要上游协调；`std.json` 导出面与 `json_*.py` parity 测试覆盖广；`vec.append_u32_4` 热路径性能风险 | 暂不迁移；建议阶段 `10(d5)`（条件触发：先确定输入规模上限或多段/可扩展存储方案并完成基准测量，且上游接受；当前不排期） |
+| `anio`（外部仓库） | 独立仓库 `Antruly/anio`；本仓库契约：依赖方向 `std.os <- anio <- std.anio` 保持无环，使用 `std.mem` `hslot_*` 替换其对象/句柄表以消除墓碑槽无法复用导致的持续增长（见 §3 第 4 条与 §9）；本仓库只记录契约，不复制其内部实现 | 外部现状未在本仓库测量；替换后单表上限由 `hslot` 常量决定：64 B 头 + 最多 `1048576*32 = 33,554,432` 字节槽 + 最多 `16,777,216` 字节 payload = `50,331,712` 字节（`anlang/lib/std/mem.anl:155-173,192-200`） | 不适用：句柄表是独立句柄而非单个 arena；payload 区上限 16 MiB，但含槽数组的单表最坏约 48 MiB | 真正消除的 tombstone 泄漏：释放后槽位进入自由链表复用；世代号使旧句柄立即失效，避免 ABA/use-after-free | `hslot_free` 不回收 payload，直到 `hslot_destroy`，长期频繁 alloc/free 仍会推高 payload 高水位（§11 第 6 条留待实测）；世代号 2^32-1 次释放后回绕的理论 ABA；u64 句柄传 i64 API 需显式 `cast wrap i64`；修改必须在外部仓库单独提交并记录指针 | 在外部仓库实施，本仓库不改代码、不排本地阶段号；仅保留契约与一行引用 |
+
+### 13.3 `std.strmap` 容量冲突决策
+
+**决策**：保留 `ANL_MEM_MAX_CAP = 16 MiB` 不变，采用“**把 `strmap` 槽位存储拆分到 1–2 个 arena 段**”的方案（不降低 `strmap` 最大槽数，也不提高 arena 上限）：
+
+- 当 `cap <= 524288` 时，槽数组放在一个 arena 段中，载荷 `cap*32 <= 16,777,216` 字节，且 `cap` 为 2 的幂、槽宽 32 字节，因此每段载荷也是不低于 256 字节的 2 的幂，恰好满足 arena 容量约束（`anlang/lib/std/strmap.anl:4-14,196-198,280-283`；`anlang/lib/std/mem.anl:4-14,51-71`）。
+- 当 `cap = 1048576` 时，拆为两个各 `524288` 槽的段，每段槽载荷 `524288*32 = 16,777,216` 字节，恰等于 `ANL_MEM_MAX_CAP`；每段的 `bytes` 句柄还包含独立的 32 字节 arena 头（不占用 payload 配额）。
+- `strmap` 的 64 字节外层头仍是 `bytes` 句柄，保持 `magic`/`cap`/`cnt`/`tomb`/`keys`/`keylen` 字段语义；偏移 32 指向第一段 arena，偏移 56（当前保留、初始化为 0，`anlang/lib/std/strmap.anl:313`，当前 `valid` 不解释该字段，`:38-76`）在实施时用于第二段 arena 句柄；`keys` 缓冲仍保留为独立 `bytes`（键总字节无上限）。
+- 槽访问偏移从槽数组缓冲偏移 0 改为对应 arena 段的 `32 + slot*32`（或按段内槽号计算），单段时不增加分支；两段时按 `slot < 524288` 选择段。
+
+**理由**：
+
+1. 保持公开容量契约：`max_cap = 1048576` 与 `new(1048577) == 0` 的既有行为不变（`anlang/lib/std/strmap.anl:4-6,276-279`；`tests/strmap_smoke.py:28`），不需要把最大的公开容量降为 `524288`，也不需要改写 `docs/STDLIB.md` 中的 `std.strmap` 契约。
+2. 不需要提高 `ANL_MEM_MAX_CAP`：其余模块最大单块需求是 `vec64` 8,388,624 字节与 `deque` 8,388,640 字节，均不超过 16 MiB；目前没有测量数据证明需要 32 MiB 单 arena。提高上限还会扩大 `mem.anl` 校验边界、句柄表总占用及测试面，超出 10(d1) 文档范围。
+3. 与 bump 模型相容：`strmap` 的 `rehash` 本来就在扩容时创建全新 slots 缓冲并释放旧缓冲（`anlang/lib/std/strmap.anl:192-274`）；改用 arena 段后，每次重排创建新段、复制条目后释放旧段，不依赖 arena 原地扩容。
+
+**对公开 API 与逐字节测试输出的影响**：
+
+- 公开 API 不变：`new`/`len`/`put`/`get_or`/`contains`/`remove`/`clear`/`free` 的名称、参数、返回类型、失败哨兵与容量上限（1,048,576 槽）全部保持；句柄仍是 `i64`（外层 64 字节 `bytes` 句柄），不引入世代号（独立容器没有模块级共享句柄表，无法在不改 API 的前提下获得世代语义）。
+- 既有测试输出保持逐字节一致：`tests/strmap_smoke.py` 的全部断言与期望输出 `strmap smoke ok` 不变（尤其 `tests/strmap_smoke.py:28` 的 `new(1048577) == 0` 仍成立）；测试使用小容量映射，不会触发两段分支。实施阶段不得修改该测试文件，`make strmap-test` 必须继续在解释器与原生后端、ASan 下通过。
+- 语义边界：`keys` 仍为无上限 `bytes`，`remove` 仍只置墓碑计数、`rehash`/`clear` 仍压缩/重置，`free` 仍释放全部缓冲；仅内部槽存储容器变化。两段模式最大占用比现状多两个 32 字节 arena 头（+64 字节），访问多一次段选择分支；若后续基准显示该分支开销不可接受，再以实测数据重新评估“提高 `ANL_MEM_MAX_CAP`”选项，而不是在没有测量依据时提前改动常量。
+
+### 13.4 推荐迁移顺序与验收命令
+
+每个实施子阶段的定义均为：**公开 API 与既有测试输出不变；只替换内部存储与校验实现**；不得修改 `tests/vec64_smoke.py`、`tests/containers_smoke.py`、`tests/strmap_smoke.py`、`tests/json_*.py` 的断言，不得放宽容量/失败哨兵语义；若某子阶段无法满足该契约，则放弃该子阶段并保留原实现。以下验收命令在仓库根目录运行，均为单条命令。
+
+| 顺序 | 阶段 | 内容与前置条件 | 验收命令（单条） |
+|---|---|---|---|
+| 1 | `10(d2)` | **立即实施候选**：`std.strmap` 槽位存储改为 1–2 个 `std.mem` arena 段（按 §13.3）；外层头、`keys`、公开 API 与测试输出不变 | `make strmap-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 2 | `10(d3)` | **暂缓**：`std.vec64` 仅在出现共享校验需求或测量证明外层头+arena 替换方案的收益高于额外分配/间接访问开销时启动；实施须同时覆盖非 2 的幂初始容量与上限增长 | `make vec64-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 3 | `10(d4)` | **暂缓**：`std.deque` 复用 `10(d3)` 的设计，并额外覆盖环形重排与失败回滚；依赖 `10(d3)` 结论 | `make containers-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 4 | `10(d5)` | **暂缓（条件触发）**：`std.json`/`anjson` 节点区仅在解决 >16 MiB 节点/源缓冲的存储上限（多段或显式输入上限）、完成基准测量且上游接受 vendored 改动后启动 | `make json-test && make json-query-test && make json-pointer-test && make json-unescape-test && python3 tests/json_native_parity.py && make test && make sanitize` |
+| 外部 | `anio`（独立仓库） | 不占本仓库阶段号：在 `Antruly/anio` 用 `hslot_*` 替换对象/句柄表，保持 `std.os <- anio <- std.anio` 无环，独立提交后在本节记录提交指针 | 验收在外部仓库执行；本仓库无实现改动 |
+
+补充门槛：`10(d2)` 完成后必须仍满足 `make strmap-test` 输出 `strmap smoke ok`、`make test` 保持 `anlangc tests: 24 run, 0 failed`、`make sync-test` 保持模块计数 43；`10(d3)`–`10(d5)` 在触发前不修改任何对应模块，保持原实现与测试。
+
+### 13.5 非目标（不在 10(d) / 10(d1) 内）
+
+- 不实现 payload GC、单对象 payload 回收、arena 压缩或 `hslot_free` 回收 payload（保持 §5.4 语义；是否增加 payload 回收留待 §11 第 6 条单独评估）。
+- 不新增或修改 Core 内建、编译器降低、运行时 C 代码、诊断码、裸指针边界或 `unsafe` 规则。
+- 不新增或修改 `std.mem` 公开 API，不改变任何现有模块的公开函数签名、返回类型或失败哨兵；不改变 `ANL_MEM_MAX_CAP`、`ANL_HSLOT_MAX_CAP` 等 §5.1 常量。
+- 不在 10(d1) 内迁移任何模块实现，也不在 10(d) 内自动启动 `10(d3)`–`10(d5)`（仅按 13.4 的触发条件另行决定）。
+- 不在本仓库实现、修改或 vendoring `anio`，不改变 `std.os <- anio <- std.anio` 依赖方向；不把 `anio` 的句柄表复制进本仓库。
+- 不修改 `tests/*`、`Makefile`、CI、`scripts/check_sync.py` 期望或性能基线；不修改 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（10(d1) 模块表未变，保持两份字节一致）。
