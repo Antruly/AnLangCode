@@ -358,3 +358,6 @@ adler-test: all
 
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
+
+string-escape-test: all
+	python3 tests/string_escape_smoke.py

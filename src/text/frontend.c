@@ -214,7 +214,7 @@ static bool write_sexpr(anl_ctx *ctx, anl_buf *buf, const anl_sexpr *expr) {
         }
       } else if (c < 0x20u) {
         static const char hex[] = "0123456789abcdef";
-        char esc[6] = {'\\', 'u', '0', '0', hex[(c >> 4) & 15u], hex[c & 15u]};
+        char esc[6] = {'\\', 'u', '{', hex[(c >> 4) & 15u], hex[c & 15u], '}'};
         if (!emit_append(ctx, buf, esc, 6)) {
           return false;
         }
