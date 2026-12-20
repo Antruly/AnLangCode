@@ -207,6 +207,7 @@ jobs:
           make simd-test
           make hash-crc32c-test
           make hash-crc16-test
+          make hash-crc16-arc-test
           make hash-crc64-test
           make hash-crc32-bzip2-test
           make hash-crc8-test
