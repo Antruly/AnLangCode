@@ -133,6 +133,7 @@ jobs:
           make diag-test
           make vec-test
           make vec-bound-test
+          make vec-helpers-test
           make strbuf-test
           make strbuf-hex-test
           make strbuf-slice-test

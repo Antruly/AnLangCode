@@ -213,6 +213,9 @@ vec-test: all
 vec-bound-test: all
 	python3 tests/vec_bound_smoke.py
 
+vec-helpers-test: all
+	python3 tests/vec_remove_smoke.py
+
 strbuf-test: all
 	python3 tests/strbuf_smoke.py
 
