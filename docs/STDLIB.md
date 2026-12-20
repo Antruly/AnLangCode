@@ -173,6 +173,7 @@
 - `.anl` 内建 `(eprint x)` / `(eprintln x)`；
 - `str.from_u64_hex` 与 `std.string.format_hex_u64(x)`：原生十六进制格式化（小写）；
 - `std.fmt`: `decimal_u64`、`decimal_i64`、`hex_u64`、`boolean`。
+- `std.fmt`: `binary_u64(x)`、`octal_u64(x)`、`binary_u64_padded(x, width)`：最小二进制/八进制表示（`x = 0` 返回 `0`），`binary_u64_padded` 左侧补 `0` 到 width（不截断）。
 
 ## `std.fs` 与 `stdin`（文件 I/O）
 
@@ -297,6 +298,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc64_ecma(s string) -> u64`：CRC-64/ECMA-182 校验和（多项式 0x42F0E1EBA9EA3693、初值 0、不反转、xorout 0，空串返回 0）；
 - `crc32_bzip2(s string) -> u32`：CRC-32/BZIP2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0xFFFFFFFF，空串返回 0）；
 - `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）；
+- `crc32_jamcrc(s string) -> u32`：CRC-32/JAMCRC 校验和（反射多项式 0xEDB88320、初值 0xFFFFFFFF、输入输出反转、xorout 0，等价于 `crc32(s) ^ 0xFFFFFFFF`，空串返回 0xFFFFFFFF）；
+- `crc32_posix(s string) -> u32`：CRC-32/POSIX（CKSUM）校验和（多项式 0x04C11DB7、初值 0x00000000、不反转、xorout 0xFFFFFFFF，空串返回 0xFFFFFFFF）；
+- `crc32_xfer(s string) -> u32`：CRC-32/XFER 校验和（多项式 0x000000AF、初值 0x00000000、不反转、xorout 0，空串返回 0）；
 - `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
 - `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
 - `crc8_dvb_s2(s string) -> u32`：CRC-8/DVB-S2 校验和（多项式 0xD5、初值 0x00、不反转、xorout 0x00，空串返回 0）；
@@ -342,6 +346,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `utf32be_decode_or(s, fallback string) -> string`：严格 UTF-32BE 解码为 UTF-8（输入字节数须为 4 的倍数，拒绝代理项与大于 U+10FFFF 的值，U+0000 正常解码，U+FEFF 作为普通字符保留），非法输入返回 fallback。
 - `truncate_bytes(s string, max_bytes u64) -> string`：返回最长前缀且字节数 ≤ max_bytes，不切断合法 UTF-8 多字节序列；非法/截断字节按单字节单元原样保留；
 - `truncate_chars(s string, max_chars u64) -> string`：返回前 max_chars 个码点的前缀（码点不足返回原串）；
+- `is_valid_codepoint(cp u32) -> bool`：判断码点是否为合法 Unicode 标量值（`cp <= 0x10FFFF` 且不在代理区 `0xD800..0xDFFF`）；
+- `is_whitespace(cp u32) -> bool`：按 Unicode `White_Space` 属性判定（25 个码点：`U+0009..U+000D`、`U+0020`、`U+0085`、`U+00A0`、`U+1680`、`U+2000..U+200A`、`U+2028`、`U+2029`、`U+202F`、`U+205F`、`U+3000`；`U+001C..U+001F` 不算空白，非法/代理/越界码点返回 false）；
+- `is_control(cp u32) -> bool`：按 Unicode 通用类别 `Cc` 判定（`U+0000..U+001F` 与 `U+007F..U+009F` 返回 true，代理/越界返回 false）；
 
 ## `std.random`
 

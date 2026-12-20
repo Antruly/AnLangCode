@@ -366,6 +366,9 @@ utf32be-test: all
 utf8-truncate-test: all
 	python3 tests/utf8_truncate_smoke.py
 
+utf8-props-test: all
+	python3 tests/utf8_props_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 
@@ -528,6 +531,9 @@ hash-crc8-test: all
 hash-crc8-dvb-sae-test: all
 	python3 tests/hash_crc8_dvb_sae_smoke.py
 
+hash-crc32-variants-test: all
+	python3 tests/hash_crc32_variants_smoke.py
+
 hash-murmur3-test: all
 	python3 tests/hash_murmur3_smoke.py
 
@@ -587,3 +593,6 @@ string-uuid-test: all
 
 string-strip-test: all
 	python3 tests/string_strip_smoke.py
+
+fmt-radix-test: all
+	python3 tests/fmt_radix_smoke.py
