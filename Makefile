@@ -216,6 +216,9 @@ strbuf-test: all
 set-test: all
 	python3 tests/set_smoke.py
 
+set-ops-test: all
+	python3 tests/set_ops_smoke.py
+
 map-test: all
 	python3 tests/map_smoke.py
 

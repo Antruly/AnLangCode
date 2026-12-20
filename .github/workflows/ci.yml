@@ -134,6 +134,7 @@ jobs:
           make vec-test
           make strbuf-test
           make set-test
+          make set-ops-test
           make hash-test
           make map-test
           make for-test
