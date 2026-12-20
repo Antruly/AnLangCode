@@ -176,6 +176,7 @@ jobs:
           make math-f64-test
           make parse-f64-test
           make hash-crc-test
+          make adler-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
