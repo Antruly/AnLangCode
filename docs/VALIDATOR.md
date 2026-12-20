@@ -61,7 +61,7 @@
 ### 4.2 临时的所有权状态
 
 每个临时值记录定义点、类型和是否已消费。Copy 类型可以在定义后不再使用；Droppable 和 Linear 类型必须在离开作用域前被消费；引用和视图记录其来源贷款集合和区域。临时值不能被存储操作重复使用而未经显式复制或移动。
-- `u8x16`/`u8x32` 使用独立的语义类型种类（不是整数，以 128/256 位宽度区分），按 Copy 值类型跟踪：可复制、可释放，不要求消费；临时值可被多个 `simd.*` 指令读取。它们只能作为 `simd.splat_u8`/`simd.splat_u8_32`/`simd.load_str16`/`simd.load_str32` 的结果或 `simd.eq/lt/gt/and/or/xor/not/extract/movemask/shuffle_u8` 的输入（二元指令要求两个操作数同宽）；普通算术、比较、`const`、`cast`、`print`/`eprint` 消费它时报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`。结构体和枚举字段类型解析遇到向量类型直接拒绝（`E_TYPE_INVALID`，消息分别为 `u8x16 is not allowed as a struct or enum field type` / `u8x32 is not allowed as a struct or enum field type`）。
+- `u8x16`/`u8x32` 使用独立的语义类型种类（不是整数，以 128/256 位宽度区分），按 Copy 值类型跟踪：可复制、可释放，不要求消费；临时值可被多个 `simd.*` 指令读取。它们只能作为 `simd.splat_u8`/`simd.splat_u8_32`/`simd.load_str16`/`simd.load_str32`/`simd.load_str16_unchecked`/`simd.load_str32_unchecked` 的结果或 `simd.eq/lt/gt/and/or/xor/not/extract/movemask/shuffle_u8/shr_u8/shl_u8` 的输入（二元与移位指令要求操作数同宽，`shr_u8/shl_u8` 的移位量为 `u32`）；普通算术、比较、`const`、`cast`、`print`/`eprint` 消费它时报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`。结构体和枚举字段类型解析遇到向量类型直接拒绝（`E_TYPE_INVALID`，消息分别为 `u8x16 is not allowed as a struct or enum field type` / `u8x32 is not allowed as a struct or enum field type`）。 `bytes.*` 缓冲原语的参数临时值按既有约定消费，且全部要求 `alloc` 效果；`bytes.as_string` 返回的 `string` 是指向缓冲内部的零拷贝视图，验证器不跟踪其别名生命周期，调用者须遵守文档契约（下一次修改该句柄或 `free` 之前有效、不得逃逸）。
 
 ### 4.3 贷款表
 

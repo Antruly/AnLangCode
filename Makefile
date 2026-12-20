@@ -567,6 +567,9 @@ native-prims-test: all
 simd32-test: all
 	python3 tests/simd32_smoke.py
 
+simd-prims2-test: all
+	python3 tests/simd_prims2_smoke.py
+
 bit-ext-test: all
 	python3 tests/bit_ext_smoke.py
 

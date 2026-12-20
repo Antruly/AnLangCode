@@ -21,6 +21,7 @@ make consistency-test # interpreter/native output consistency + leak checks
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make simd-test       # u8x16 SIMD builtins and std.simd parity
 make simd32-test     # u8x32 / simd.shuffle_u8 / vec bulk copy / --cpu parity + objdump evidence
+make simd-prims2-test # unchecked SIMD loads, per-byte shifts, nibble tables, bytes buffer ops
 ```
 
 ## Language/compiler workflow

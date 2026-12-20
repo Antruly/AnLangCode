@@ -87,6 +87,9 @@
 | `(simd.splat_u8_32 x)` | 把 `u32` 低 8 位铺满 32 字节，结果 `u8x32` |
 | `(simd.load_str16 s off)` | 从 `string` 的 `u64` 偏移读取 16 字节，越界位置补 0，结果 `u8x16` |
 | `(simd.load_str32 s off)` | 从 `string` 的 `u64` 偏移读取 32 字节，越界位置补 0，结果 `u8x32` |
+| `(simd.load_str16_unchecked s off)` | 未检查读取 16 字节，结果 `u8x16`；调用者保证 `off + 16 <= str.len(s)`，原生后端直接发射未对齐向量 load，越界为未定义行为（解释器仍安全按越界补 0） |
+| `(simd.load_str32_unchecked s off)` | 未检查读取 32 字节，结果 `u8x32`；调用者保证 `off + 32 <= str.len(s)`，其余同 `load_str16_unchecked` |
+| `(simd.shr_u8 v n)`、`(simd.shl_u8 v n)` | 逐字节逻辑右/左移，`n` 为 `u32`（运行时值或常量）；每字节独立移入 0，`n >= 8` 时所有字节为 0；操作数与结果同宽（`u8x16` 或 `u8x32`） |
 | `(simd.eq a b)`、`(simd.lt a b)`、`(simd.gt a b)` | 逐字节比较（`lt`/`gt` 无符号），真为 `0xFF`、假为 `0x00`，结果与操作数同宽（要求两个操作数同为 `u8x16` 或同为 `u8x32`） |
 | `(simd.and a b)`、`(simd.or a b)`、`(simd.xor a b)`、`(simd.not a)` | 逐位向量运算，结果与操作数同宽 |
 | `(simd.shuffle_u8 v mask)` | 逐字节查表（`pshufb`/AVX2 `vpshufb`）：`mask` 最高位为 1 输出 0，否则取 `v` 对应 16 字节 lane 内 `mask & 15` 位置；`u8x32` 按两个 128 位 lane 独立查表，结果与操作数同宽 |
