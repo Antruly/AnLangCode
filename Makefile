@@ -228,6 +228,9 @@ set-ops-test: all
 map-test: all
 	python3 tests/map_smoke.py
 
+map-helpers-test: all
+	python3 tests/map_helpers_smoke.py
+
 for-test: all
 	python3 tests/for_smoke.py
 
