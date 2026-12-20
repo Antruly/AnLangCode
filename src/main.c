@@ -571,6 +571,7 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     argv[ai++] = (char *)clang_command();
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
+    argv[ai++] = "-Wl,--as-needed";
     if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
       snprintf(march, sizeof march, "-march=%s", cpu);
       argv[ai++] = march;
