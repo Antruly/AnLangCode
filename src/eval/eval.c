@@ -9,7 +9,6 @@
 #include <time.h>
 #include <errno.h>
 #include <math.h>
-#include "../../runtime/anl_json_runtime.h"
 #include "../../runtime/anl_regex_runtime.h"
 #include "../../runtime/anl_zlib_runtime.h"
 #include "../../runtime/anl_crypto_runtime.h"
@@ -289,11 +288,38 @@ static anl_eval_value *val_i64(anl_eval_ctx *ev, int64_t x) {
   return val_int(ev, rt_type_basic(ev, ANL_SEM_INT, 64, true), (uint64_t)x);
 }
 
+typedef struct eval_pin_ref {
+  const char *data;
+  size_t len;
+} eval_pin_ref;
+
 typedef struct eval_vec_u32 {
   uint32_t *data;
   size_t len;
   size_t cap;
 } eval_vec_u32;
+typedef struct eval_bytes {
+  unsigned char *data;
+  size_t len;
+  size_t cap;
+} eval_bytes;
+
+static bool eval_bytes_room(eval_bytes *v, size_t add) {
+  if (v == NULL) return false;
+  if (add > (size_t)-1 - v->len) return false;
+  size_t need = v->len + add;
+  if (need <= v->cap) return true;
+  size_t nc = v->cap ? v->cap : 4u;
+  while (nc < need) {
+    if (nc > (size_t)-1 / 2u) { nc = need; break; }
+    nc *= 2u;
+  }
+  if (nc < need) nc = need;
+  unsigned char *nd = (unsigned char *)realloc(v->data, nc);
+  if (nd == NULL) return false;
+  v->data = nd; v->cap = nc;
+  return true;
+}
 
 static anl_eval_value *val_u32(anl_eval_ctx *ev, uint32_t x) {
   return val_int(ev, rt_type_basic(ev, ANL_SEM_INT, 32, false), x);
@@ -833,7 +859,7 @@ static anl_eval_value *eval_cmp(anl_eval_ctx *ev, anl_eval_frame *frame,
     const double a = va->as.floating;
     const double b = vb->as.floating;
     if (atom_is(items[1], "eq")) result = a == b;
-    else if (atom_is(items[1], "ne")) result = a != b;
+    else if (atom_is(items[1], "ne")) result = (a != b) && !isnan(a) && !isnan(b);
     else if (atom_is(items[1], "lt")) result = a < b;
     else if (atom_is(items[1], "le")) result = a <= b;
     else if (atom_is(items[1], "gt")) result = a > b;
@@ -2412,6 +2438,38 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (take > slen - start) take = slen - start;
     return val_string(ev, sv->as.string_value.data + start, take);
   }
+  if (atom_is(head, "str.pin")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.pin"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.pin requires string"); return NULL;
+    }
+    eval_pin_ref *pr = (eval_pin_ref *)malloc(sizeof(eval_pin_ref));
+    if (pr == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    pr->data = sv->as.string_value.data;
+    pr->len = sv->as.string_value.len;
+    return val_i64(ev, (intptr_t)pr);
+  }
+  if (atom_is(head, "str.unpin")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.unpin"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.unpin requires handle"); return NULL;
+    }
+    eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (pr != NULL) free(pr);
+    return val_unit(ev);
+  }
+  if (atom_is(head, "str.pinned")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.pinned"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.pinned requires handle"); return NULL;
+    }
+    eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (pr == NULL) return val_string(ev, "", 0);
+    return val_string(ev, pr->data, pr->len);
+  }
   if (atom_is(head, "str.find")) {
     if (form->as.list.len != 4) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.find");
@@ -2660,6 +2718,121 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     uint8_t b = idx < sv->as.string_value.len ? (uint8_t)sv->as.string_value.data[idx] : 0u;
     anl_sem_type *u8 = rt_type_basic(ev, ANL_SEM_INT, 8, false);
     return val_int(ev, u8, (uint64_t)b);
+  }
+  if (atom_is(head, "str.parse_digits8")) {
+    if (form->as.list.len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.parse_digits8"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || pv == NULL || sv->type->kind != ANL_SEM_STRING || pv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.parse_digits8 requires string and u64"); return NULL;
+    }
+    uint64_t pos = pv->as.integer;
+    size_t n = sv->as.string_value.len;
+    uint64_t val = 0, cnt = 0;
+    while (cnt < 8u && pos < n) {
+      unsigned char b = (unsigned char)sv->as.string_value.data[pos];
+      if (b < '0' || b > '9') break;
+      val = val * 10u + (uint64_t)(b - '0');
+      pos++; cnt++;
+    }
+    return val_u64(ev, (val << 4) | cnt);
+  }
+  if (atom_is(head, "str.find_special_slow")) {
+    if (form->as.list.len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.find_special_slow"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || fv == NULL || sv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.find_special_slow requires string and u64"); return NULL;
+    }
+    uint32_t cls[4];
+    for (size_t k = 0; k < 4; ++k) {
+      anl_eval_value *v = frame_temp(ev, frame, items[3 + k], items[3 + k]);
+      if (v == NULL || v->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.find_special_slow requires u32 class bytes"); return NULL;
+      }
+      cls[k] = (uint32_t)(v->as.integer & 0xffu);
+    }
+    uint64_t from = fv->as.integer;
+    size_t n = sv->as.string_value.len;
+    uint64_t r = 18446744073709551615ull;
+    if (from < (uint64_t)n) {
+      for (size_t i = (size_t)from; i < n; ++i) {
+        uint32_t b = (unsigned char)sv->as.string_value.data[i];
+        if (b == cls[0] || b == cls[1] || b < cls[2] || b > cls[3]) { r = (uint64_t)i; break; }
+      }
+    }
+    return val_u64(ev, r);
+  }
+  if (atom_is(head, "str.scan_quoted")) {
+    if (form->as.list.len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.scan_quoted"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || fv == NULL || sv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.scan_quoted requires string and u64"); return NULL;
+    }
+    uint32_t cls[4];
+    for (size_t k = 0; k < 4; ++k) {
+      anl_eval_value *v = frame_temp(ev, frame, items[3 + k], items[3 + k]);
+      if (v == NULL || v->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.scan_quoted requires u32 class bytes"); return NULL;
+      }
+      cls[k] = (uint32_t)(v->as.integer & 0xffu);
+    }
+    uint64_t from = fv->as.integer;
+    size_t n = sv->as.string_value.len;
+    int64_t r = 0;
+    if (from < (uint64_t)n) {
+      for (size_t i = (size_t)from; i < n; ++i) {
+        uint32_t b = (unsigned char)sv->as.string_value.data[i];
+        if (b == cls[0]) { r = (int64_t)(i + 1u); break; }
+        if (b == cls[1] || b < cls[2] || b > cls[3]) { r = -(int64_t)(i + 1u); break; }
+      }
+    }
+    return val_i64(ev, r);
+  }
+  if (atom_is(head, "str.find_special")) {
+    if (form->as.list.len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.find_special"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || fv == NULL || sv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.find_special requires string and u64"); return NULL;
+    }
+    uint32_t cls[4];
+    for (size_t k = 0; k < 4; ++k) {
+      anl_eval_value *v = frame_temp(ev, frame, items[3 + k], items[3 + k]);
+      if (v == NULL || v->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.find_special requires u32 class bytes"); return NULL;
+      }
+      cls[k] = (uint32_t)(v->as.integer & 0xffu);
+    }
+    uint64_t from = fv->as.integer;
+    size_t n = sv->as.string_value.len;
+    uint64_t r = 18446744073709551615ull;
+    if (from < (uint64_t)n) {
+      for (size_t i = (size_t)from; i < n; ++i) {
+        uint32_t b = (unsigned char)sv->as.string_value.data[i];
+        if (b == cls[0] || b == cls[1] || b < cls[2] || b > cls[3]) { r = (uint64_t)i; break; }
+      }
+    }
+    return val_u64(ev, r);
+  }
+  if (atom_is(head, "str.load_u32_le") || atom_is(head, "str.load_u64_le")) {
+    const bool is64 = atom_is(head, "str.load_u64_le");
+    if (form->as.list.len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid str.load"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (sv == NULL || iv == NULL || sv->type->kind != ANL_SEM_STRING || iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.load requires string and u64"); return NULL;
+    }
+    uint64_t pos = iv->as.integer;
+    size_t n = is64 ? 8u : 4u;
+    if (pos > sv->as.string_value.len || sv->as.string_value.len - pos < n) {
+      return is64 ? val_u64(ev, 0u) : val_u32(ev, 0u);
+    }
+    const unsigned char *d = (const unsigned char *)sv->as.string_value.data + pos;
+    uint64_t v = 0;
+    for (size_t k = 0; k < n; ++k) v |= ((uint64_t)d[k]) << (8u * k);
+    return is64 ? val_u64(ev, v) : val_u32(ev, (uint32_t)v);
   }
   if (atom_is(head, "simd.splat_u8") || atom_is(head, "simd.splat_u8_32")) {
     const bool wide = atom_is(head, "simd.splat_u8_32");
@@ -3033,6 +3206,166 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return val_string(ev, buf, total);
   }
+  if (atom_is(head, "bytes.new")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.new"); return NULL; }
+    anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.new requires u64"); return NULL; }
+    size_t cap = (size_t)nv->as.integer;
+    if (cap == 0) cap = 4;
+    eval_bytes *v = (eval_bytes *)calloc(1, sizeof(eval_bytes));
+    if (v == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->data = (unsigned char *)malloc(cap);
+    if (v->data == NULL) { free(v); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->len = 0; v->cap = cap;
+    return val_i64(ev, (intptr_t)v);
+  }
+  if (atom_is(head, "bytes.append_u8")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_u8"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || vv == NULL || hv->type->kind != ANL_SEM_INT || vv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_u8 requires handle and u32"); return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, 1u)) return val_bool(ev, false);
+    v->data[v->len++] = (unsigned char)(vv->as.integer & 0xffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append2_u8")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append2_u8"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *av = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || av == NULL || bv == NULL ||
+        hv->type->kind != ANL_SEM_INT || av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append2_u8 requires handle and two u32"); return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, 2u)) return val_bool(ev, false);
+    v->data[v->len++] = (unsigned char)(av->as.integer & 0xffu);
+    v->data[v->len++] = (unsigned char)(bv->as.integer & 0xffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_str")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_str"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || sv == NULL || hv->type->kind != ANL_SEM_INT ||
+        sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_str requires handle and string");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = sv->as.string_value.len;
+    if (!eval_bytes_room(v, n)) return val_bool(ev, false);
+    if (n > 0) memcpy(v->data + v->len, sv->as.string_value.data, n);
+    v->len += n;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_range")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_range"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *evv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || sv == NULL || av == NULL || evv == NULL ||
+        hv->type->kind != ANL_SEM_INT || sv->type->kind != ANL_SEM_STRING ||
+        av->type->kind != ANL_SEM_INT || evv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_range requires handle, string, u64, u64");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    size_t n = sv->as.string_value.len;
+    size_t s0 = (size_t)av->as.integer;
+    size_t e0 = (size_t)evv->as.integer;
+    if (s0 > n) s0 = n;
+    if (e0 > n) e0 = n;
+    if (e0 > s0) {
+      size_t cnt = e0 - s0;
+      if (!eval_bytes_room(v, cnt)) return val_bool(ev, false);
+      memcpy(v->data + v->len, sv->as.string_value.data + s0, cnt);
+      v->len += cnt;
+    }
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8")) {
+    const bool two = atom_is(head, "bytes.append_range2_u8");
+    size_t arity = two ? 7u : 6u;
+    if (len != arity) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes range u8 append"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *v0v = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || sv == NULL || av == NULL || bv == NULL || v0v == NULL ||
+        hv->type->kind != ANL_SEM_INT || sv->type->kind != ANL_SEM_STRING ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT ||
+        v0v->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes range u8 append requires handle, string, u64, u64, u32");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, two ? 2u : 1u)) return val_bool(ev, false);
+    size_t n = sv->as.string_value.len;
+    size_t s0 = (size_t)av->as.integer;
+    size_t e0 = (size_t)bv->as.integer;
+    if (s0 > n) s0 = n;
+    if (e0 > n) e0 = n;
+    if (e0 > s0) {
+      size_t cnt = e0 - s0;
+      if (!eval_bytes_room(v, cnt)) return val_bool(ev, false);
+      memcpy(v->data + v->len, sv->as.string_value.data + s0, cnt);
+      v->len += cnt;
+    }
+    v->data[v->len++] = (unsigned char)(v0v->as.integer & 0xffu);
+    if (two) {
+      anl_eval_value *v1v = frame_temp(ev, frame, items[6], items[6]);
+      if (v1v == NULL || v1v->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_range2_u8 requires second u32");
+        return NULL;
+      }
+      v->data[v->len++] = (unsigned char)(v1v->as.integer & 0xffu);
+    }
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.len")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.len"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.len requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u64(ev, v ? (uint64_t)v->len : 0u);
+  }
+  if (atom_is(head, "bytes.to_string")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.to_string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.to_string requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(buf, v->data, n);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "bytes.take_string")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.take_string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.take_string requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(buf, v->data, n);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "bytes.free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.free"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.free requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v != NULL) { free(v->data); free(v); }
+    return val_unit(ev);
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.new_u32"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
@@ -3072,6 +3405,319 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.len_u32 requires handle"); return NULL; }
     eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_u64(ev, v ? (uint64_t)v->len : 0u);
+  }
+  if (atom_is(head, "vec.append_str_u32")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_str_u32"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || sv == NULL || hv->type->kind != ANL_SEM_INT ||
+        sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_str_u32 requires handle and string");
+      return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    size_t n = sv->as.string_value.len;
+    if (n == 0) return val_bool(ev, true);
+    if (v->len > (size_t)-1 - n) return val_bool(ev, false);
+    size_t need = v->len + n;
+    if (need > v->cap) {
+      size_t nc = v->cap;
+      if (nc > (size_t)-1 / 2u) return val_bool(ev, false);
+      while (nc < need) {
+        if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = need; break; }
+        nc *= 2u;
+      }
+      if (nc < need) nc = need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    for (size_t i = 0; i < n; ++i)
+      v->data[v->len + i] = (uint32_t)(unsigned char)sv->as.string_value.data[i];
+    v->len += n;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_2")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_2"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *av = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || av == NULL || bv == NULL || hv->type->kind != ANL_SEM_INT ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_2 requires handle and u32 values"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len > (size_t)-1 - 2u) return val_bool(ev, false);
+    size_t need = v->len + 2u;
+    if (need > v->cap) {
+      size_t nc = v->cap;
+      if (nc > (size_t)-1 / 2u) return val_bool(ev, false);
+      while (nc < need) { if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = need; break; } nc *= 2u; }
+      if (nc < need) nc = need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    v->data[v->len] = (uint32_t)(av->as.integer & 0xffffffffu);
+    v->data[v->len + 1] = (uint32_t)(bv->as.integer & 0xffffffffu);
+    v->len += 2u;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.pop_u32_2")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.pop_u32_2"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.pop_u32_2 requires handle"); return NULL; }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL || v->len < 2u) return val_i64(ev, 0);
+    v->len -= 2u;
+    uint64_t a = (uint64_t)v->data[v->len];
+    uint64_t b = (uint64_t)v->data[v->len + 1u];
+    return val_i64(ev, (int64_t)(a | (b << 32)));
+  }
+  if (atom_is(head, "vec.set_u32_3")) {
+    if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.set_u32_3"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || iv == NULL || av == NULL || bv == NULL || cv == NULL ||
+        hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT ||
+        cv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.set_u32_3 requires handle, index, values"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t idx = iv->as.integer;
+    if (v == NULL || idx > (uint64_t)v->len || (uint64_t)v->len - idx < 3u) return val_bool(ev, false);
+    v->data[idx] = (uint32_t)(av->as.integer & 0xffffffffu);
+    v->data[idx + 1u] = (uint32_t)(bv->as.integer & 0xffffffffu);
+    v->data[idx + 2u] = (uint32_t)(cv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_6")) {
+    if (len != 8) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_6"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_6 requires handle"); return NULL; }
+    uint32_t vals[6];
+    for (size_t k = 0; k < 6; ++k) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[2 + k], items[2 + k]);
+      if (vv == NULL || vv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_6 requires u32 values"); return NULL; }
+      vals[k] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len > (size_t)-1 - 6u) return val_bool(ev, false);
+    size_t need = v->len + 6u;
+    if (need > v->cap) {
+      size_t nc = v->cap;
+      if (nc > (size_t)-1 / 2u) return val_bool(ev, false);
+      while (nc < need) {
+        if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = need; break; }
+        nc *= 2u;
+      }
+      if (nc < need) nc = need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    for (size_t k = 0; k < 6; ++k) v->data[v->len + k] = vals[k];
+    v->len += 6u;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_5")) {
+    if (len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_5"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_5 requires handle"); return NULL; }
+    uint32_t vals[5];
+    for (size_t k = 0; k < 5; ++k) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[2 + k], items[2 + k]);
+      if (vv == NULL || vv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_5 requires u32 values"); return NULL; }
+      vals[k] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len > (size_t)-1 - 5u) return val_bool(ev, false);
+    size_t need = v->len + 5u;
+    if (need > v->cap) {
+      size_t nc = v->cap;
+      if (nc > (size_t)-1 / 2u) return val_bool(ev, false);
+      while (nc < need) {
+        if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = need; break; }
+        nc *= 2u;
+      }
+      if (nc < need) nc = need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    for (size_t k = 0; k < 5; ++k) v->data[v->len + k] = vals[k];
+    v->len += 5u;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.set_u32_2")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.set_u32_2"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || iv == NULL || av == NULL || bv == NULL ||
+        hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.set_u32_2 requires handle, index, two u32 values"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t idx = iv->as.integer;
+    if (v == NULL || idx > (uint64_t)v->len || (uint64_t)v->len - idx < 2u) return val_bool(ev, false);
+    v->data[idx] = (uint32_t)(av->as.integer & 0xffffffffu);
+    v->data[idx + 1u] = (uint32_t)(bv->as.integer & 0xffffffffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.replace_u32_2")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.replace_u32_2"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || iv == NULL || av == NULL || bv == NULL ||
+        hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.replace_u32_2 requires handle, index, values"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t idx = iv->as.integer;
+    if (v == NULL || idx > (uint64_t)v->len || (uint64_t)v->len - idx < 2u) {
+      return val_i64(ev, 0);
+    }
+    uint64_t old = (uint64_t)v->data[idx] | ((uint64_t)v->data[idx + 1u] << 32);
+    v->data[idx] = (uint32_t)(av->as.integer & 0xffffffffu);
+    v->data[idx + 1u] = (uint32_t)(bv->as.integer & 0xffffffffu);
+    return val_i64(ev, (int64_t)old);
+  }
+  if (atom_is(head, "vec.write_u32_5")) {
+    if (len != 8) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.write_u32_5"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || iv == NULL || hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.write_u32_5 requires handle and index"); return NULL;
+    }
+    uint32_t vals[5];
+    for (size_t k = 0; k < 5; ++k) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[3 + k], items[3 + k]);
+      if (vv == NULL || vv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.write_u32_5 requires u32 values"); return NULL; }
+      vals[k] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    uint64_t idx = iv->as.integer;
+    if (idx > (uint64_t)-1 - 5u) return val_bool(ev, false);
+    uint64_t need = idx + 5u;
+    if (need > v->cap) {
+      size_t nc = v->cap ? v->cap : 4u;
+      while (nc < need) {
+        if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = (size_t)need; break; }
+        nc *= 2u;
+      }
+      if (nc < need) nc = (size_t)need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    for (size_t k = 0; k < 5; ++k) v->data[(size_t)idx + k] = vals[k];
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.exchange_u32_2")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.exchange_u32_2"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || iv == NULL || av == NULL || bv == NULL ||
+        hv->type->kind != ANL_SEM_INT || iv->type->kind != ANL_SEM_INT ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.exchange_u32_2 requires handle, index, values"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t idx = iv->as.integer;
+    if (v == NULL || idx > (uint64_t)v->cap || (uint64_t)v->cap - idx < 2u) return val_i64(ev, 0);
+    uint64_t old = (uint64_t)v->data[idx] | ((uint64_t)v->data[idx + 1u] << 32);
+    v->data[idx] = (uint32_t)(av->as.integer & 0xffffffffu);
+    v->data[idx + 1u] = (uint32_t)(bv->as.integer & 0xffffffffu);
+    return val_i64(ev, (int64_t)old);
+  }
+  if (atom_is(head, "vec.set_len_u32")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.set_len_u32"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *lv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || lv == NULL || hv->type->kind != ANL_SEM_INT || lv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.set_len_u32 requires handle and length"); return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    uint64_t nl = lv->as.integer;
+    if (v == NULL || nl > (uint64_t)v->cap) return val_bool(ev, false);
+    v->len = (size_t)nl;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.append_u32_4")) {
+    if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_u32_4"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_4 requires handle"); return NULL; }
+    uint32_t vals[4];
+    for (size_t k = 0; k < 4; ++k) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[2 + k], items[2 + k]);
+      if (vv == NULL || vv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.append_u32_4 requires u32 values"); return NULL; }
+      vals[k] = (uint32_t)(vv->as.integer & 0xffffffffu);
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->len > (size_t)-1 - 4u) return val_bool(ev, false);
+    size_t need = v->len + 4u;
+    if (need > v->cap) {
+      size_t nc = v->cap;
+      if (nc > (size_t)-1 / 2u) return val_bool(ev, false);
+      while (nc < need) {
+        if (nc > ((size_t)-1 / 2u) / sizeof(uint32_t)) { nc = need; break; }
+        nc *= 2u;
+      }
+      if (nc < need) nc = need;
+      if (nc > (size_t)-1 / sizeof(uint32_t)) return val_bool(ev, false);
+      uint32_t *nd = (uint32_t *)realloc(v->data, nc * sizeof(uint32_t));
+      if (nd == NULL) return val_bool(ev, false);
+      v->data = nd; v->cap = nc;
+    }
+    for (size_t k = 0; k < 4; ++k) v->data[v->len + k] = vals[k];
+    v->len += 4u;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "vec.slice_to_string_u32")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.slice_to_string_u32"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *stv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *lnv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || stv == NULL || lnv == NULL ||
+        hv->type->kind != ANL_SEM_INT || stv->type->kind != ANL_SEM_INT ||
+        lnv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.slice_to_string_u32 requires handle, u64, u64");
+      return NULL;
+    }
+    eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    size_t start = (size_t)stv->as.integer;
+    size_t take = (size_t)lnv->as.integer;
+    if (start > n) start = n;
+    if (take > n - start) take = n - start;
+    char *buf = (char *)ev_alloc(ev, take > 0u ? take : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    for (size_t i = 0; i < take; ++i)
+      buf[i] = (char)(v->data[start + i] & 0xffu);
+    return val_string(ev, buf, take);
   }
   if (atom_is(head, "vec.get_u32")) {
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.get_u32"); return NULL; }
@@ -3268,25 +3914,6 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                  atom_is(head, "bit.clz_u64") ? (x ? (uint64_t)__builtin_clzll(x) : (uint64_t)64) :
                                                 (x ? (uint64_t)__builtin_ctzll(x) : (uint64_t)64);
     return val_u64(ev, r);
-  }
-  if (atom_is(head, "json.type")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.type"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.type requires handle"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    return val_u32(ev, (uint32_t)anl_json_type(h));
-  }
-  if (atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) {
-    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
-    if (hv == NULL || pv == NULL || pv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json path query requires handle and string"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
-    if (pc == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    long plen = (long)pv->as.string_value.len;
-    if (atom_is(head, "json.path_type")) return val_u32(ev, (uint32_t)anl_json_path_type(h, pc, plen));
-    return val_i64(ev, (int64_t)anl_json_path_len(h, pc, plen));
   }
   if (atom_is(head, "coro.new")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro.new"); return NULL; }
@@ -3948,73 +4575,6 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (copy == NULL) { anl_zlib_free(out); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     if (l > 0u) memcpy(copy, out, l);
     anl_zlib_free(out);
-    return val_string(ev, copy, l);
-  }
-  if (atom_is(head, "json.is_valid")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.is_valid"); return NULL; }
-    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
-    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.is_valid requires string"); return NULL; }
-    return val_bool(ev, anl_json_is_valid(sv->as.string_value.data, (long)sv->as.string_value.len) != 0);
-  }
-  if (atom_is(head, "json.parse")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.parse"); return NULL; }
-    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
-    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.parse requires string"); return NULL; }
-    void *h = anl_json_parse(sv->as.string_value.data, (long)sv->as.string_value.len);
-    return val_i64(ev, (int64_t)(intptr_t)h);
-  }
-  if (atom_is(head, "json.free")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.free"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.free requires handle"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    anl_json_free(h);
-    return val_unit(ev);
-  }
-  if (atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
-      atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
-      atom_is(head, "json.path_string")) {
-    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
-    anl_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
-    if (hv == NULL || pv == NULL || fv == NULL || pv->type->kind != ANL_SEM_STRING) {
-      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json path query requires handle and string path"); return NULL;
-    }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
-    if (pc == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    long plen = (long)pv->as.string_value.len;
-    if (atom_is(head, "json.path_u64")) {
-      unsigned long long fb = (unsigned long long)fv->as.integer;
-      return val_u64(ev, (uint64_t)anl_json_path_u64(h, pc, plen, (long)fb));
-    }
-    if (atom_is(head, "json.path_i64")) {
-      int64_t fb = raw_signed(fv->as.integer, 64);
-      return val_i64(ev, (int64_t)anl_json_path_i64(h, pc, plen, (long)fb));
-    }
-    if (atom_is(head, "json.path_f64")) {
-      double fb = fv->as.floating;
-      return val_float(ev, rt_type_basic(ev, ANL_SEM_FLOAT, 64, false),
-                       anl_json_path_f64(h, pc, plen, fb));
-    }
-    if (atom_is(head, "json.path_bool")) {
-      long fb = fv->as.boolean ? 1 : 0;
-      return val_bool(ev, anl_json_path_bool(h, pc, plen, fb) != 0);
-    }
-    long outlen = -1;
-    const char *sp = anl_json_path_cstr(h, pc, plen, &outlen);
-    if (sp == NULL || outlen < 0) {
-      size_t l = fv->as.string_value.len;
-      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
-      if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
-      return val_string(ev, copy, l);
-    }
-    size_t l = (size_t)outlen;
-    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
-    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    if (l > 0u) memcpy(copy, sp, l);
     return val_string(ev, copy, l);
   }
   if (atom_is(head, "time.unix_s")) {

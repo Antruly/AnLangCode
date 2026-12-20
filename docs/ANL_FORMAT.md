@@ -32,6 +32,7 @@
 - `anlangc summary <file> [symbol]` 输出模块、类型和函数的 JSON 摘要，可按符号过滤。
 - 任意命令加 `--json` 时诊断以 JSON 行输出，包含 code/rule/file/line/column/message。
 - 支持结构化文档属性：顶层 `(doc "...")` 以及函数签名中的 `(doc "...")`（位于函数名和 `params` 之间），`fmt` 会保留这些属性。
+- 函数签名可在 `(doc ...)` 之前加 `(inline)` 注解（`(fn NAME [(private|pub)] [(inline)] [(doc "...")] (params ...) ...)`），后端将其发射为 LLVM `alwaysinline`，用于热路径小函数（如 `std.json` 的字符串扫描助手）。
 - Core 检查/验证诊断会通过行映射回显到原始 `.anl` 行（有跨文件导入时映射到合并后的源文本）。
 - 返回前会自动为未消费的非 Copy 顶层局部变量和参数插入 `drop`；`Copy` 类型无需显式释放。
 

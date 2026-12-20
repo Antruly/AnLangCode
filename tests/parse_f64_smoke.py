@@ -20,9 +20,15 @@ src.write_text(f'''(anl 1 (module parsef)
     (call println_bool (call approx (call parse_f64_or "abc" (const f64 1.5)) (const f64 1.5)))
     (call println_bool (call approx (call parse_f64_or "" (const f64 1.25)) (const f64 1.25)))
     (call println_bool (call approx (call parse_f64_or "inf" (const f64 2.5)) (const f64 2.5)))
+    (call println_bool (gt (call parse_f64 "5e-324") (const f64 0.0)))
+    (call println_bool (lt (call parse_f64 "-5e-324") (const f64 0.0)))
+    (call println_bool (call approx (call parse_f64 "1e-999") (const f64 0.0)))
+    (call println_bool (call approx (call parse_f64_or "1e999" (const f64 1.5)) (const f64 1.5)))
+    (call println_bool (call approx (call parse_f64_or "1e-400" (const f64 1.5)) (const f64 0.0)))
+    (call println_bool (gt (call parse_f64 "2.2250738585072014e-308") (const f64 0.0)))
     (return (const u32 0))))
 ''')
-expected = b"true\n"*8
+expected = b"true\n"*14
 ri = subprocess.run([str(CLI), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 out = ri.stdout
 if out == expected + b"0\n": out = expected

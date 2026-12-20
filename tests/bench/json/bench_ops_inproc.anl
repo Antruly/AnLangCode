@@ -1,0 +1,53 @@
+(anl 1
+  (module bench.json.ops_inproc)
+  (import "../../../lib/std/json.anl" (only minify_or pretty_or escape quote unescape_or))
+  (import "../../../lib/std/fs.anl" (only read_file))
+  (import "../../../lib/std/io.anl" (only println_u64))
+  (import "../../../lib/std/time.anl" (only monotonic_ns))
+  (import "../../../lib/std/args.anl" (only get))
+  (import "../../../lib/std/string.anl" (only parse_u64_or equals println_string))
+
+  (fn do_op
+    (params (op string) (data string)) (ret string) (effects alloc)
+    (if (call equals op "minify") (do (return (call minify_or data "FALLBACK"))) (do))
+    (if (call equals op "pretty") (do (return (call pretty_or data (const u32 2) "FALLBACK"))) (do))
+    (if (call equals op "escape") (do (return (call escape data))) (do))
+    (if (call equals op "quote") (do (return (call quote data))) (do))
+    (if (call equals op "unescape") (do (return (call unescape_or data "FALLBACK"))) (do))
+    (return "FALLBACK"))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc)
+    (let op (call get (const u64 0)))
+    (let path (call get (const u64 1)))
+    (let iters (call parse_u64_or (call get (const u64 2)) (const u64 1000)))
+    (let warm (call parse_u64_or (call get (const u64 3)) (const u64 20)))
+    (let rounds (call parse_u64_or (call get (const u64 4)) (const u64 5)))
+    (let emit (call get (const u64 5)))
+    (let data (call read_file path))
+    (if (call equals emit "emit") (do
+      (let res (call do_op op data))
+      (call println_string res)
+      (return (const u32 0))) (do))
+    (let chk (const u64 0))
+    (let i (const u64 0))
+    (while (lt i warm) (do
+      (let rw (call do_op op data))
+      (set chk (add chk (str.len rw)))
+      (set i (add i (const u64 1)))))
+    (let rr (const u64 0))
+    (while (lt rr rounds) (do
+      (set chk (const u64 0))
+      (let t0 (call monotonic_ns))
+      (let j (const u64 0))
+      (while (lt j iters) (do
+        (let rs (call do_op op data))
+        (set chk (add chk (str.len rs)))
+        (set j (add j (const u64 1)))))
+      (let t1 (call monotonic_ns))
+      (call println_u64 (sub t1 t0))
+      (set rr (add rr (const u64 1)))))
+    (call println_u64 chk)
+    (return (const u32 0))))

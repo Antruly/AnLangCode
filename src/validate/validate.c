@@ -2485,6 +2485,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
 
+  if ((atom_is(head, "str.pin") || atom_is(head, "str.pinned") ||
+       atom_is(head, "str.unpin")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if (atom_is(head, "vec.push_u32") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -2502,6 +2506,68 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "vec.to_string_u32")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if (atom_is(head, "vec.append_u32_2") && len == 4) {
+    for (size_t k = 1; k < 4; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.pop_u32_2") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "vec.set_u32_3") && len == 6) {
+    for (size_t k = 1; k < 6; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_u32_5") && len == 7) {
+    for (size_t k = 1; k < 7; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.set_u32_2") && len == 5) {
+    for (size_t k = 1; k < 5; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.replace_u32_2") && len == 5) {
+    for (size_t k = 1; k < 5; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.write_u32_5") && len == 8) {
+    for (size_t k = 1; k < 8; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.exchange_u32_2") && len == 5) {
+    for (size_t k = 1; k < 5; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.set_len_u32") && len == 3) {
+    for (size_t k = 1; k < 3; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_u32_4") && len == 6) {
+    for (size_t k = 1; k < 6; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_u32_6") && len == 8) {
+    for (size_t k = 1; k < 8; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "vec.append_str_u32") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "vec.slice_to_string_u32") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
   if (atom_is(head, "vec.get_u32") && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -2511,6 +2577,34 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "bytes.append_u8") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "bytes.append2_u8") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "bytes.append_range_u8") && len == 6) ||
+      (atom_is(head, "bytes.append_range2_u8") && len == 7)) {
+    for (size_t k = 1; k < len; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "bytes.append_range") && len == 5) {
+    for (size_t k = 1; k < 5; ++k)
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    return true;
+  }
+  if (atom_is(head, "bytes.append_str") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "bytes.new") || atom_is(head, "bytes.len") ||
+       atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") || atom_is(head, "bytes.free")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "vec.new_u32") || atom_is(head, "vec.len_u32") || atom_is(head, "vec.free_u32")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
@@ -2535,13 +2629,6 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report);
   }
   if (atom_is(head, "args.count") && len == 1) return true;
-  if (atom_is(head, "json.type") && len == 2) {
-    return consume_temp_operand(fnv, state, items[1], report);
-  }
-  if ((atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) && len == 3) {
-    return consume_temp_operand(fnv, state, items[1], report) &&
-           consume_temp_operand(fnv, state, items[2], report);
-  }
   if (atom_is(head, "file.chmod") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -2770,19 +2857,6 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.decompress_or") || atom_is(head, "zlib.gzip_compress_or") || atom_is(head, "zlib.gzip_decompress_or")) && len == 4) {
-    return consume_temp_operand(fnv, state, items[1], report) &&
-           consume_temp_operand(fnv, state, items[2], report) &&
-           consume_temp_operand(fnv, state, items[3], report);
-  }
-  if (atom_is(head, "json.is_valid") || atom_is(head, "json.parse")) {
-    return len == 2 && consume_temp_operand(fnv, state, items[1], report);
-  }
-  if (atom_is(head, "json.free") && len == 2) {
-    return consume_temp_operand(fnv, state, items[1], report);
-  }
-  if ((atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
-       atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
-       atom_is(head, "json.path_string")) && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
@@ -3515,6 +3589,18 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "vec.pop_u32") || atom_is(head, "vec.clear_u32") ||
                  atom_is(head, "vec.reserve_u32") || atom_is(head, "vec.capacity_u32") || atom_is(head, "vec.swap_u32") ||
                  atom_is(head, "vec.shrink_u32") || atom_is(head, "vec.to_string_u32") ||
+                 atom_is(head, "vec.append_str_u32") || atom_is(head, "vec.slice_to_string_u32") ||
+                 atom_is(head, "vec.append_u32_6") || atom_is(head, "vec.append_u32_2") ||
+                 atom_is(head, "vec.pop_u32_2") || atom_is(head, "vec.set_u32_3") ||
+                 atom_is(head, "vec.append_u32_5") || atom_is(head, "vec.set_u32_2") ||
+                 atom_is(head, "vec.replace_u32_2") ||
+                 atom_is(head, "vec.write_u32_5") || atom_is(head, "vec.exchange_u32_2") ||
+                 atom_is(head, "vec.set_len_u32") || atom_is(head, "vec.append_u32_4") ||
+                 atom_is(head, "str.pin") ||
+                 atom_is(head, "bytes.new") || atom_is(head, "bytes.append_u8") ||
+                 atom_is(head, "bytes.append2_u8") || atom_is(head, "bytes.append_str") || atom_is(head, "bytes.append_range") || atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8") ||
+                 atom_is(head, "bytes.len") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
+                 atom_is(head, "bytes.free") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
       } else if (atom_is(head, "extern.global.get") ||

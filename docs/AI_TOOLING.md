@@ -69,7 +69,7 @@ make property-test     # 随机字符串/哈希双后端属性测试
 make codec-test        # hex/base64 跨语言对拍测试
 make random-test       # SplitMix64 随机辅助测试
 make json-test         # JSON 转义/字面量序列化测试
-make json-query-test   # yyjson 后端解析/路径查询双后端测试
+make json-query-test   # JSON DOM 解析/路径查询测试
 make regex-test        # POSIX 正则安全封装测试
 make zlib-test         # zlib 压缩/解压安全封装测试
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
@@ -77,7 +77,7 @@ make tls-test          # TLS 客户端 insecure/CA 校验/echo 测试
 make tls-server-test   # TLS 服务端 listen/accept/echo 测试
 make aead-test         # AES-256-GCM 向量/篡改/fallback 测试
 make provider-test     # 全 provider 一致性/畸形配置/fallback 门禁
-make backends-test     # backend 选择配置与 native/yyjson 切换测试
+make backends-test     # backend 选择配置与 provider 切换测试
 make net-test          # POSIX TCP 客户端/服务端与 poll 异步等待测试
 make net-resolve-test  # DNS 解析安全封装测试
 make net-udp-test      # UDP 连接/收发安全封装测试

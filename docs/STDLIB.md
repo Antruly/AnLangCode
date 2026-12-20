@@ -76,6 +76,8 @@
 - `replace_all_ignore_case(s string, from string, to string) -> string`（ASCII 大小写不敏感替换所有出现，`from` 为空时返回原串，`to` 原样插入）
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
+- `pin(s string) -> i64`、`pinned(id i64) -> string`、`unpin(id i64)`：通用字符串引用原语（对应 Core `str.pin/str.pinned/str.unpin`）；`pin` 保存 `s` 的不透明引用 id（不复制字节；AnLang 字符串生命周期覆盖整个程序），`pinned` 取回原字符串引用，`unpin` 归还 id 以便复用；id 在 `unpin` 后不得再次使用
+- 底层 Core 字符串扫描原语（供 `std.json` 原生 DOM 等内部热路径使用，解释器与原生行为一致）：`str.load_u32_le/str.load_u64_le(s, pos)` 小端读取 4/8 字节，越界返回 0；`str.find_special(s, from, c1, c2, lo, hi)` 返回首个等于 `c1`/`c2` 或 `< lo`/`> hi` 的字节下标，未找到返回 `U64_MAX`（`str.find_special_slow` 为同语义纯标量版本）；`str.parse_digits8(s, pos)` 从 `pos` 解析最多 8 位十进制数字，返回 `(value << 4) | digit_count`，无数字返回 0；`str.scan_quoted(s, from, quote, esc, lo, hi)` 返回首个 `quote` 位置 + 1（正值），或首个 `esc`/越界字节位置 + 1 的负值，未命中返回 0
 - `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
 - `replace_first(s, from, to)`（只替换首次出现）
 - ASCII 字符谓词：`is_digit(c u8)`、`is_alpha`、`is_alnum`、`is_space`、`is_upper`、`is_lower`
@@ -233,13 +235,23 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `remove_at(h, idx, fallback) -> u32`（交换删除，越界返回 fallback）；
 - `clear(h)`（长度归零）；
 - `free(h)`：释放数据与句柄；
+- `append_str(h i64, s string) -> bool`（一次调用批量追加字符串的全部字节，每个字节占一个 u32 元素；Core `vec.append_str_u32`）；
+- `slice_to_string(h i64, start u64, len u64) -> string`（把 `u32` 字节元素的安全截断区间复制为新字符串；Core `vec.slice_to_string_u32`）；
+- `append6(h, a,b,c,d,e,f u32) -> bool`（单次调用追加 6 个 u32；Core `vec.append_u32_6`）；
+- `append2(h, a,b u32) -> bool`（单次调用追加 2 个 u32；Core `vec.append_u32_2`）；
+- `pop2(h) -> i64`（弹出末尾 2 个 u32，打包为低 32 位=前一个元素、高 32 位=后一个元素；长度不足 2 返回 0；Core `vec.pop_u32_2`）；
+- `set3(h, idx u64, a,b,c u32) -> bool`（要求 `idx + 3 <= len`，一次写入 3 个连续 u32；Core `vec.set_u32_3`）；
+- `append5(h, a,b,c,d,e u32) -> bool`（单次调用追加 5 个 u32；Core `vec.append_u32_5`）；
+- `set2(h, idx u64, a,b u32) -> bool`（要求 `idx + 2 <= len`，一次写入 2 个连续 u32；Core `vec.set_u32_2`）；
 - `copy_within(h, dst u64, src u64, n u64) -> bool`：在 `u32` 向量内做 `memmove` 语义的区间拷贝（支持重叠，`dst == src` 为无操作）；按元素下标检查 `dst + n <= len` 且 `src + n <= len`（`n == 0` 时要求 `dst <= len`、`src <= len`），越界返回 `false` 且不修改数据；对应 Core `vec.copy_within_u32`（原生后端调用 LLVM `llvm.memmove`）。
 - `fill_range(h, dst u64, value u32, n u64) -> bool`：把从 `dst` 开始的 `n` 个元素设为 `value`；要求 `dst + n <= len`，越界返回 `false` 且不修改数据；对应 Core `vec.fill_u32`。
 - `lower_bound(h, key u32) -> u64`（升序向量中第一个 >= key 的下标，均小于 key 或空向量返回 len）；
 - `upper_bound(h, key u32) -> u64`（升序向量中第一个 > key 的下标，均不大于 key 或空向量返回 len）；
 - `count_equal(h, key u32) -> u64`（升序向量中等于 key 的元素个数）；
 - `index_of(h, val u32) -> u64`（线性查找首次出现的下标，未找到返回 len）；`last_or(h, fallback u32) -> u32`（末元素，空向量返回 fallback）；`remove_first(h, val u32) -> bool`（删除首次匹配并保持剩余元素相对顺序，不存在返回 false）；
-- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致。
+- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/append_u32_5/append_u32_4/pop_u32_2/set_u32_3/set_u32_2/replace_u32_2/write_u32_5/exchange_u32_2/set_len_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致（其中 `replace_u32_2/exchange_u32_2` 返回被覆盖的两个旧值打包为低/高 32 位 i64，失败返回 0；`exchange_u32_2` 按容量检查；`write_u32_5` 只保证容量并按索引写入、不修改长度，`set_len_u32` 在容量内设置长度）。
+
+- 紧凑字节缓冲 Core 内建（供 `std.json` 写入路径等热路径使用，解释器与原生行为一致）：`bytes.new(cap u64) -> i64`（容量不足自动增长，底层数据按字符串跟踪并在程序退出时统一释放）、`bytes.append_u8(h, b u32) -> bool`、`bytes.append2_u8(h, a, b u32) -> bool`、`bytes.append_str(h, s string) -> bool`、`bytes.append_range(h, s, start, end) -> bool`、`bytes.append_range_u8(h, s, start, end, b) -> bool`、`bytes.append_range2_u8(h, s, start, end, a, b) -> bool`（后三者对 `[start, end)` 做安全截断，空区间仅追加尾部字节）、`bytes.len(h) -> u64`、`bytes.to_string(h) -> string`（独立副本）、`bytes.take_string(h) -> string`（零拷贝转移缓冲所有权，之后不得再写入该句柄）、`bytes.free(h)`；均需要 `alloc` 效果。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）
 
@@ -363,24 +375,28 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `range_u64(state, bound)`、`range_u32(state, bound)`：确定性范围映射（bound 为 0 返回 0）；
 - `unit_f64(state) -> f64`：确定性 `[0,1)` 浮点值。
 
-## `std.json`（AnLang 原生 JSON 核心写入 API；算法思路参考 yyjson 单遍设计）
+## `std.json`（JSON 写入 API + 纯 AnLang SIMD DOM 读路径）
+
+写入/校验 API（纯 AnLang）：
 
 - `escape(s) -> string`：转义 JSON 字符串内容（`"`、`\`、控制字符 `\b\f\n\r\t`、`\u00XX`）；
 - `quote(s) -> string`：输出带双引号的 JSON 字符串字面量；
 - `unescape_or(s, fallback) -> string`：将 JSON 字符串内容（不含两侧引号）反转义为原始字节串；支持 `\"`、`\\`、`\/`、`\b`、`\f`、`\n`、`\r`、`\t` 与 `\uXXXX`（含合法代理对，合并为 4 字节 UTF-8）；孤立代理、非法转义、原始控制字节（`< 0x20`）或截断输入返回 fallback；其余字节原样直通；
 - `u64_literal`、`i64_literal`、`bool_literal`、`null_literal`；
-- `validate(s) -> i64`：纯 AnLang 递归下降校验，合法返回 0，非法返回 1-based 错误字节偏移；
-- `minify_or(text, fallback) -> string`：校验通过后删除 JSON 字符串外的全部无意义空白并返回；无效输入返回 fallback；
-- `pretty_or(text, indent u32, fallback) -> string`：校验通过后按每层 `indent` 个空格（0..8）重新排版；空对象/空数组保持 `{}`/`[]`，字符串内部字节（含转义、UTF-8、花括号与空白）原样保留；`indent` 超过 8 或无效输入返回 fallback；
+- `validate(s) -> i64`：纯 AnLang 迭代式单遍校验（不限制嵌套深度）；合法返回 0，非法返回 1-based 错误字节偏移；严格校验 UTF-8、`\uXXXX` 代理对、控制字符与数字/浮点范围；
+- `minify_or(text, fallback) -> string`、`pretty_or(text, indent u32, fallback) -> string`：基于 `validate` 的压缩/缩进格式化写入器；
 - `pointer_escape(token) -> string`：按 RFC 6901 转义单个 JSON Pointer 引用令牌（`~` → `~0`、`/` → `~1`，其余字节原样保留）；
 - `pointer_unescape_or(token, fallback) -> string`：按 RFC 6901 反转义单个引用令牌（单遍从左到右 `~1` → `/`、`~0` → `~`，`~01` 得 `~1`）；含 NUL、末尾孤立 `~` 或 `~` 后非 `0`/`1` 返回 `fallback`；
 - `pointer_join_or(pointer, token, fallback) -> string`：把转义后的 `token` 追加到 `pointer` 末尾（空 pointer 得 `/` + token，否则 `pointer` + `/` + token）；pointer 非空且不以 `/` 开头、pointer 含非法 `~` 转义、任一参数含 NUL 返回 `fallback`；
-- `valid(s) -> bool`：快速校验路径，使用 vendored yyjson 运行时；
-- `parse_result(s) -> doc_result`：yyjson 解析为不透明句柄；成功 `ok(handle)`，失败 `err(offset)`；
-- `free_handle(h)`、`path_u64/i64/f64/bool/string(h, path, fallback)`：按 `/` 分隔路径读取字段或数组元素，失败返回 fallback；
-- 句柄是 i64 不透明值，不向 AnLang 用户暴露 C 指针；底层 yyjson 文档在 `free_handle` 时释放；
-- 解析器支持 object/array/string/严格数字/true/false/null，限制递归深度 128，校验字符串转义与 `\uXXXX`；
-- 基于 `std.strbuf` 单次构建。
+- `valid(s) -> bool`：严格校验，等价于 `validate(s) == 0`。
+
+DOM 读 API：
+
+- `parse_result(s) -> doc_result`：解析为不透明 i64 句柄；成功 `ok(handle)`，失败 `err(offset)`（错误偏移由 `validate` 给出）；
+- `free_handle(h)`、`value_type(h) -> u32`、`path_type(h, path) -> u32`、`path_len(h, path) -> i64`、`path_u64/i64/f64/bool/string(h, path, fallback)`；路径以 `/` 分段（连续 `/` 跳过、空路径为根、数组段必须全数字、对象取首个匹配键），类型码 0/1/2/3/4/5/6/7 分别为无效/null/bool/int/real/string/array/object；
+- DOM 实现为纯 AnLang：单遍迭代解析（父帧编码在容器节点字段中，支持任意嵌套深度；无递归栈限制）、`simd.*` 与 `str.find_special/str.load_*_le/str.parse_digits8` 原语扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、12×u32 句柄头（含数组与路径结果缓存）+ 4×u32 节点 arena（`std.vec` 批量原语）；重复 parse/free 复用句柄内存；写入器（`escape/quote/unescape_or/minify_or/pretty_or`）使用 16 字节 SIMD 分块扫描、整段批量追加与 `bytes.*` 紧凑字节缓冲（`take_string` 零拷贝交付，避免 `u32` 展开与二次拷贝），`minify_or` 对无空白输入直接返回原串；`path_f64` 对可精确表示的短小数走无 `strtod` 快路径；
+- 解析语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0` 等）由 `tests/json_native_parity.py` 比较原生二进制与参考解释器逐项校验；历史 yyjson 后端已移除；
+- `tests/bench/bench_json.py` 测量 `anlang-native-dom`，`tests/bench/bench_dom_parity.py` 与 `tests/bench/bench_json_dimensions.py` 提供可选的 C 对照（外部 yyjson 源码）。
 
 ## `std.time`
 
@@ -524,9 +540,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 `ANLANG_ZLIB_BACKEND`、`ANLANG_TLS_BACKEND`、`ANLANG_MAP_BACKEND`、
 `ANLANG_SET_BACKEND`、`ANLANG_VEC_BACKEND`；也可用 `ANLANG_BACKENDS_FILE` 指定配置文件。
 
-示例：`ANLANG_JSON_BACKEND=native` 让 `std.json.valid` 走纯 AnLang 递归下降校验；
-`yyjson`（默认）走 yyjson 后端。容器类后端默认 `native`（当前 std.map/std.set/std.vec），
-未来可通过相同配置替换为社区/第三方实现，同时保持上层 API 与安全语义不变。
+示例：`json` provider 现为纯 AnLang 实现（`native`，默认）；早期 `yyjson` 后端已移除，`ANLANG_JSON_BACKEND` 仍保留用于 provider 选择接口。容器类后端默认 `native`（当前 std.map/std.set/std.vec），未来可通过相同配置替换为社区/第三方实现，同时保持上层 API 与安全语义不变。
 
 ## `std.net`
 

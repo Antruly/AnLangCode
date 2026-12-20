@@ -150,7 +150,7 @@ Release 构建（`-O2`）刻意不包含调试信息，插件会明确拒绝调�
 - `src/` — 词法/S-表达式、前端、import 展开、检查器、验证器、求值器、LLVM 后端
 - `include/anlangc/` — 编译器内部头文件
 - `runtime/` — 安全 provider 运行时（FFI、网络、异步、协程、TLS、FS、时间、文件辅助）
-- `third_party/` — 内置 yyjson 与 mbedTLS 加密子集（含许可证，见
+- `third_party/` — 内置 mbedTLS 加密子集（含许可证，见
   [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 - `tests/` — 编译器测试、smoke 测试、provider 一致性、property/fuzz 检查与基准
 - `editors/vscode/` — VS Code 扩展、Debug Adapter、主题、代码片段与 smoke 测试
@@ -186,7 +186,6 @@ Go/Python/Java/C# 生态与运行时更成熟。
 
 | 工具链 | 运行 ms | 工作内容 |
 |---|---:|---|
-| yyjson | 2.24 | DOM 解析 |
 | AnLang | 2.98 | 仅严格校验 |
 | C++ / g++ 手写校验器 | 3.81 | 校验 |
 | C / gcc 手写校验器 | 4.51 | 校验 |
@@ -197,7 +196,11 @@ Go/Python/Java/C# 生态与运行时更成熟。
 | Python json.loads | 32.14 | DOM 解析 |
 | jsoncpp | 49.97 | DOM 解析 |
 
-说明：AnLang/C/Rust/Go 只做语法校验；yyjson/jsoncpp/nlohmann/Python 构建 DOM。
+说明：AnLang/C/Rust/Go 只做语法校验；jsoncpp/nlohmann/Python 构建 DOM。
+
+`std.json` 现已默认使用纯 AnLang SIMD DOM 与校验器；早期内置的 yyjson C 后端在完成
+语义对齐与基准验收后已移除（`tests/json_native_parity.py` 比较原生二进制与参考解释器；
+历史对照数据见 `docs/BENCHMARKS.md`）。
 
 ### 与其他语言的差距（诚实视角）
 

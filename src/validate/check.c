@@ -2788,6 +2788,29 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = true;
     return true;
   }
+  if (atom_is(head, "str.pin")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.pin takes string");
+    anl_sem_type *s = NULL;
+    if (!lookup_temp(fc, items[1], &s) || s->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.pin requires string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.unpin")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.unpin takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.unpin requires i64 handle");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "str.pinned")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.pinned takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.pinned requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "str.find")) {
     if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.find takes string, needle, start");
     anl_sem_type *a = NULL, *b = NULL, *c = NULL;
@@ -2967,6 +2990,67 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 8, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "str.parse_digits8")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.parse_digits8 takes string and u64");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.parse_digits8 requires string and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.find_special_slow")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.find_special_slow takes string, from u64, c1/c2/lo/hi u32");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.find_special_slow requires string and u64");
+    for (size_t k = 3; k < 7; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.find_special_slow requires u32 class bytes");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.scan_quoted")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.scan_quoted takes string, from u64, quote/escape/lo/hi u32");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.scan_quoted requires string and u64");
+    for (size_t k = 3; k < 7; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.scan_quoted requires u32 class bytes");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.find_special")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "str.find_special takes string, from u64, c1/c2/lo/hi u32");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.find_special requires string and u64");
+    for (size_t k = 3; k < 7; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "str.find_special requires u32 class bytes");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "str.load_u32_le") || atom_is(head, "str.load_u64_le")) {
+    const bool is64 = atom_is(head, "str.load_u64_le");
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", is64 ? "str.load_u64_le takes string and u64" : "str.load_u32_le takes string and u64");
+    anl_sem_type *a = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &i) ||
+        a->kind != ANL_SEM_STRING || i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", is64 ? "str.load_u64_le requires string and u64" : "str.load_u32_le requires string and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, is64 ? 64 : 32, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "slice.index_of_u32") || atom_is(head, "slice.last_index_of_u32") ||
       atom_is(head, "slice.binary_search_u32")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "slice search takes slice and key");
@@ -3027,6 +3111,111 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
         !lookup_temp(fc, items[2], &n) || n->kind != ANL_SEM_INT ||
         n->bits != 64 || n->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "slice rotate requires slice-mut of u32 and u64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "bytes.new")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.new takes capacity");
+    anl_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.new requires u64 capacity");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append_u8")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.append_u8 takes handle and u32");
+    anl_sem_type *h = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &v) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.append_u8 requires i64 handle and u32 value");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append2_u8")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.append2_u8 takes handle and two u32");
+    anl_sem_type *h = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &a) || !lookup_temp(fc, items[3], &b) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.append2_u8 requires i64, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append_str")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.append_str takes handle and string");
+    anl_sem_type *h = NULL, *s = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        s->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.append_str requires i64 handle and string");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append_range")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.append_range takes handle, string, start, end");
+    anl_sem_type *h = NULL, *s = NULL, *a = NULL, *e = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &e) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        s->kind != ANL_SEM_STRING ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed ||
+        e->kind != ANL_SEM_INT || e->bits != 64 || e->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.append_range requires i64, string, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8")) {
+    const bool two = atom_is(head, "bytes.append_range2_u8");
+    size_t arity = two ? 7u : 6u;
+    if (len != arity) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes range u8 append arity");
+    anl_sem_type *h = NULL, *s = NULL, *a = NULL, *b = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &b) ||
+        !lookup_temp(fc, items[5], &c) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        s->kind != ANL_SEM_STRING ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || b->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes range u8 append requires i64, string, u64, u64, u32");
+    if (two) {
+      anl_sem_type *d = NULL;
+      if (!lookup_temp(fc, items[6], &d) || d->kind != ANL_SEM_INT || d->bits != 32 || d->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.append_range2_u8 requires second u32");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.len")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.len takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.len requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.to_string")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.to_string takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.to_string requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.take_string")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.take_string takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.take_string requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "bytes.free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bytes.free takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bytes.free requires i64 handle");
     *produces = false; return true;
   }
   if (atom_is(head, "vec.new_u32")) {
@@ -3162,6 +3351,164 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "vec.append_str_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.append_str_u32 takes handle and string");
+    anl_sem_type *h = NULL, *s = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        s->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_str_u32 requires i64 handle and string");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.slice_to_string_u32")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.slice_to_string_u32 takes handle, start, len");
+    anl_sem_type *h = NULL, *st = NULL, *ln = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &st) ||
+        !lookup_temp(fc, items[3], &ln) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        st->kind != ANL_SEM_INT || st->bits != 64 || st->is_signed ||
+        ln->kind != ANL_SEM_INT || ln->bits != 64 || ln->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.slice_to_string_u32 requires i64, u64, u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_2")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.append_u32_2 takes handle and two u32");
+    anl_sem_type *h = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &a) || !lookup_temp(fc, items[3], &b) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_2 requires i64, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.pop_u32_2")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.pop_u32_2 takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.pop_u32_2 requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.set_u32_3")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.set_u32_3 takes handle, index, three u32");
+    anl_sem_type *h = NULL, *i = NULL, *a = NULL, *b = NULL, *c = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &b) || !lookup_temp(fc, items[5], &c) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.set_u32_3 requires i64, u64, u32, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_5")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.append_u32_5 takes handle and five u32");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_5 requires i64 handle");
+    for (size_t k = 2; k < 7; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_5 requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.set_u32_2")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.set_u32_2 takes handle, index, two u32");
+    anl_sem_type *h = NULL, *i = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &b) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.set_u32_2 requires i64, u64, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.replace_u32_2")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.replace_u32_2 takes handle, index, two u32");
+    anl_sem_type *h = NULL, *i = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &b) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.replace_u32_2 requires i64, u64, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.write_u32_5")) {
+    if (len != 8) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.write_u32_5 takes handle, index and five u32");
+    anl_sem_type *h = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.write_u32_5 requires i64 and u64");
+    for (size_t k = 3; k < 8; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.write_u32_5 requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.exchange_u32_2")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.exchange_u32_2 takes handle, index, two u32");
+    anl_sem_type *h = NULL, *i = NULL, *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &b) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 32 || a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.exchange_u32_2 requires i64, u64, u32, u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.set_len_u32")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.set_len_u32 takes handle and u64");
+    anl_sem_type *h = NULL, *l = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &l) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.set_len_u32 requires i64 and u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_4")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.append_u32_4 takes handle and four u32");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_4 requires i64 handle");
+    for (size_t k = 2; k < 6; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_4 requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.append_u32_6")) {
+    if (len != 8) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.append_u32_6 takes handle and six u32");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_6 requires i64 handle");
+    for (size_t k = 2; k < 8; ++k) {
+      anl_sem_type *v = NULL;
+      if (!lookup_temp(fc, items[k], &v) || v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.append_u32_6 requires u32 values");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "vec.free_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.free_u32 takes handle");
     anl_sem_type *h = NULL;
@@ -3201,32 +3548,6 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bit intrinsic requires u64");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.type")) {
-    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.type takes handle");
-    anl_sem_type *h = NULL;
-    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.type requires i64 handle");
-    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.path_type")) {
-    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.path_type takes handle and path");
-    anl_sem_type *h = NULL, *p = NULL;
-    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
-        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != ANL_SEM_STRING)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_type requires i64 and string");
-    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.path_len")) {
-    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.path_len takes handle and path");
-    anl_sem_type *h = NULL, *p = NULL;
-    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) ||
-        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != ANL_SEM_STRING)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_len requires i64 and string");
-    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
   if (atom_is(head, "coro.new")) {
@@ -3725,58 +4046,6 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "zlib.decompress_or requires u64 max_out");
     }
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.is_valid")) {
-    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.is_valid takes string");
-    anl_sem_type *s = NULL;
-    if (!lookup_temp(fc, items[1], &s) || s->kind != ANL_SEM_STRING)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.is_valid requires string");
-    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.parse")) {
-    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.parse takes string");
-    anl_sem_type *s = NULL;
-    if (!lookup_temp(fc, items[1], &s) || s->kind != ANL_SEM_STRING)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.parse requires string");
-    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
-    *produces = true; return true;
-  }
-  if (atom_is(head, "json.free")) {
-    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json.free takes handle");
-    anl_sem_type *h = NULL;
-    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.free requires i64 handle");
-    *produces = false; return true;
-  }
-  if (atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
-      atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
-      atom_is(head, "json.path_string")) {
-    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "json path query takes handle, path, fallback");
-    anl_sem_type *h = NULL, *p = NULL, *f = NULL;
-    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &f) ||
-        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || p->kind != ANL_SEM_STRING) {
-      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json path query requires i64 handle and string path");
-    }
-    if (atom_is(head, "json.path_u64")) {
-      if (f->kind != ANL_SEM_INT || f->bits != 64 || f->is_signed)
-        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_u64 requires u64 fallback");
-      *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
-    } else if (atom_is(head, "json.path_i64")) {
-      if (f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
-        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_i64 requires i64 fallback");
-      *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
-    } else if (atom_is(head, "json.path_f64")) {
-      if (f->kind != ANL_SEM_FLOAT) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_f64 requires f64 fallback");
-      *result_type = type_basic(fc->checker, ANL_SEM_FLOAT, 64, true);
-    } else if (atom_is(head, "json.path_bool")) {
-      if (f->kind != ANL_SEM_BOOL) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_bool requires bool fallback");
-      *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
-    } else {
-      if (f->kind != ANL_SEM_STRING) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "json.path_string requires string fallback");
-      *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
-    }
     *produces = true; return true;
   }
   if (atom_is(head, "time.unix_s")) {

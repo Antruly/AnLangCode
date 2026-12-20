@@ -38,8 +38,8 @@ def run_both(env_extra, expected):
 run_both({"ANLANG_JSON_BACKEND": "native"}, b"native\nnative\ntrue\ntrue\nfalse\ntrue\n")
 # Test project config file
 cfg = tmp / "backends.conf"
-cfg.write_text("json=yyjson\nmap=hash\n")
-run_both({"ANLANG_BACKENDS_FILE": str(cfg)}, b"yyjson\nhash\nfalse\ntrue\nfalse\nfalse\n")
+cfg.write_text("json=compat\nmap=hash\n")
+run_both({"ANLANG_BACKENDS_FILE": str(cfg)}, b"compat\nhash\nfalse\ntrue\nfalse\nfalse\n")
 # Environment overrides config file
-run_both({"ANLANG_BACKENDS_FILE": str(cfg), "ANLANG_MAP_BACKEND": "native"}, b"yyjson\nnative\nfalse\ntrue\nfalse\ntrue\n")
+run_both({"ANLANG_BACKENDS_FILE": str(cfg), "ANLANG_MAP_BACKEND": "native"}, b"compat\nnative\nfalse\ntrue\nfalse\ntrue\n")
 print("backends smoke ok")

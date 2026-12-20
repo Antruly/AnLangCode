@@ -34,11 +34,11 @@ src.write_text(f'''(anl 1 (module provconf)
     (return (const u32 0))))
 ''')
 expected = b"native\nhash\n\nfalse\ntrue\n"
-for extra in [{}, {"ANLANG_JSON_BACKEND": "yyjson"}]:
+for extra in [{}, {"ANLANG_JSON_BACKEND": "compat"}]:
     env = dict(os.environ); env["ANLANG_BACKENDS_FILE"] = str(cfg); env.update(extra)
     r = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     out = r.stdout
-    exp = expected if not extra else b"yyjson\nhash\n\nfalse\nfalse\n"
+    exp = expected if not extra else b"compat\nhash\n\nfalse\nfalse\n"
     if exp != out:
         # anlangc run prints main return? main u32 returns 0 line typically
         if out != exp + b"0\n":

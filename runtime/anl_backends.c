@@ -6,7 +6,7 @@
 #define ANL_BACKEND_MAX 64
 typedef struct anl_backend_slot { const char *provider; const char *env; const char *fallback; char value[ANL_BACKEND_MAX]; } anl_backend_slot;
 static anl_backend_slot g_slots[] = {
-  {"json", "ANLANG_JSON_BACKEND", "yyjson", {0}},
+  {"json", "ANLANG_JSON_BACKEND", "native", {0}},
   {"crypto", "ANLANG_CRYPTO_BACKEND", "openssl", {0}},
   {"regex", "ANLANG_REGEX_BACKEND", "posix", {0}},
   {"zlib", "ANLANG_ZLIB_BACKEND", "zlib", {0}},
