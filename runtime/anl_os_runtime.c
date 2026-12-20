@@ -12,8 +12,10 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <unistd.h>
 #endif
@@ -950,6 +952,117 @@ int anl_os_symlink(const char *target, long tlen, const char *path, long plen) {
   (void)tlen;
   (void)path;
   (void)plen;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr) {
+#ifdef __linux__
+  if (params_addr == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+#if defined(SYS_io_uring_setup)
+  return syscall(SYS_io_uring_setup, (unsigned)entries,
+                 (void *)(uintptr_t)params_addr);
+#else
+  (void)entries;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)entries;
+  (void)params_addr;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_enter(long fd, uint32_t to_submit,
+                           uint32_t min_complete, uint32_t flags) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+#if defined(SYS_io_uring_enter)
+  return syscall(SYS_io_uring_enter, (int)fd, (unsigned)to_submit,
+                 (unsigned)min_complete, (unsigned)flags, (void *)0, 0);
+#else
+  (void)to_submit;
+  (void)min_complete;
+  (void)flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)fd;
+  (void)to_submit;
+  (void)min_complete;
+  (void)flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
+                              uint32_t nr_args) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+#if defined(SYS_io_uring_register)
+  return syscall(SYS_io_uring_register, (int)fd, (unsigned)opcode,
+                 (void *)(uintptr_t)arg_addr, (unsigned)nr_args);
+#else
+  (void)opcode;
+  (void)arg_addr;
+  (void)nr_args;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)fd;
+  (void)opcode;
+  (void)arg_addr;
+  (void)nr_args;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
+                                 unsigned long len) {
+#ifdef __linux__
+  if (len == 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  void *p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 (int)fd, (off_t)offset);
+  if (p == MAP_FAILED) return 0;
+  return (unsigned long)(uintptr_t)p;
+#else
+  (void)fd;
+  (void)offset;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_munmap(uint64_t addr, unsigned long len) {
+#ifdef __linux__
+  if (addr == 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  return munmap((void *)(uintptr_t)addr, (size_t)len) == 0 ? 1 : 0;
+#else
+  (void)addr;
+  (void)len;
   errno = ENOSYS;
   return 0;
 #endif

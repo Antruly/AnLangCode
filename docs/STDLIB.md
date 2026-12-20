@@ -752,6 +752,14 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `rmdir(path string) -> bool`：`rmdir(path)` 删除空目录，成功返回 `true`，失败返回 `false` 并保留 `errno`；
 - `symlink(target string, path string) -> bool`：`symlink(target, path)` 创建符号链接，成功返回 `true`，失败返回 `false` 并保留 `errno`。
 
+`io_uring` 与共享内存映射原语（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`。这些是原始系统调用封装：地址参数为 `u64` 原始地址，属不安全表面，调用者必须在 `unsafe` 边界内构造地址并保证参数缓冲/目标内存在调用及映射存续期间有效、对齐且不被提前释放；本轮只提供原始系统调用与环映射原语，不包含事件循环或环句柄管理）：
+
+- `io_uring_setup(entries u32, params_addr u64) -> i64`：调用 `io_uring_setup(2)`（`<sys/syscall.h>` 的 `SYS_io_uring_setup`），`params_addr` 指向清零的 120 字节 `io_uring_params` 缓冲；`params_addr == 0` 时设置 `EINVAL` 返回 `-1`；返回 ring fd 或 `-1` 并保留 `errno`（内核未启用/不支持时如实传播 `ENOSYS`/`EPERM`，不回退）；
+- `io_uring_enter(fd i64, to_submit u32, min_complete u32, flags u32) -> i64`：调用 `io_uring_enter(2)`（`SYS_io_uring_enter`，`sig = NULL`、`sigsz = 0`），`fd < 0` 时设置 `EBADF` 返回 `-1`；返回原始结果或 `-1` 并保留 `errno`，不自动重试 `EINTR`（由调用者处理）；
+- `io_uring_register(fd i64, opcode u32, arg_addr u64, nr_args u32) -> i64`：调用 `io_uring_register(2)`（`SYS_io_uring_register`），`fd < 0` 时设置 `EBADF` 返回 `-1`；返回原始结果或 `-1` 并保留 `errno`；
+- `mmap_shared(fd i64, offset u64, len u64) -> u64`：`mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset)`，用于映射 `io_uring` 环；`len == 0` 时设置 `EINVAL` 返回 `0`；失败返回 `0` 并保留 `errno`，成功返回非零映射地址；
+- `munmap(addr u64, len u64) -> bool`：`munmap(addr, len)`；`addr == 0` 时设置 `EINVAL` 返回 `false`；成功返回 `true`，失败（含重复解除）返回 `false` 并保留 `errno`。
+
 文件与字符串 I/O：
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；

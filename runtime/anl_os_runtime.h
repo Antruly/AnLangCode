@@ -52,4 +52,12 @@ int anl_os_unlink(const char *path, long len);
 int anl_os_mkdir(const char *path, long len, uint32_t mode);
 int anl_os_rmdir(const char *path, long len);
 int anl_os_symlink(const char *target, long tlen, const char *path, long plen);
+long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr);
+long anl_os_io_uring_enter(long fd, uint32_t to_submit,
+                           uint32_t min_complete, uint32_t flags);
+long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
+                              uint32_t nr_args);
+unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
+                                 unsigned long len);
+int anl_os_munmap(uint64_t addr, unsigned long len);
 #endif

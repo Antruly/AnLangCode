@@ -637,6 +637,8 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "os.stat_size", "os.stat_mode", "os.stat_mtime", "os.stat_kind",
       "os.fstat_size", "os.fstat_mode", "os.fstat_mtime", "os.fstat_kind",
       "os.rename", "os.unlink", "os.mkdir", "os.rmdir", "os.symlink",
+      "os.io_uring_setup", "os.io_uring_enter", "os.io_uring_register",
+      "os.mmap_shared", "os.munmap",
       "bit.popcount_u32", "bit.clz_u32", "bit.ctz_u32",
       "regex.compile", "regex.match", "regex.free",
       "zlib.compress_or", "zlib.decompress_or", "zlib.gzip_compress_or", "zlib.gzip_decompress_or",

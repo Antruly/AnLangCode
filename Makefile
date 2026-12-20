@@ -510,6 +510,9 @@ os-fd-test: all
 os-meta-test: all
 	python3 tests/os_meta_smoke.py
 
+io-uring-test: all
+	python3 tests/io_uring_smoke.py
+
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py
 
