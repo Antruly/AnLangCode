@@ -261,6 +261,9 @@ time-offset-test: all
 time-format-test: all
 	python3 tests/time_format_smoke.py
 
+time-http-test: all
+	python3 tests/http_date_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 

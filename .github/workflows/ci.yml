@@ -172,6 +172,7 @@ jobs:
           make time-from-parts-test
           make time-offset-test
           make time-format-test
+          make time-http-test
           make process-test
           make fs-result-test
           make path-test

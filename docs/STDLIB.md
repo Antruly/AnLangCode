@@ -300,6 +300,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `utc_from_parts(year, month, day, hour, minute, second) -> i64`：同上便捷封装，失败返回 `0`；
 - `format_iso8601_utc_or(t, fallback) -> string`：把 Unix 秒转换为固定 20 字符的 UTC ISO-8601 文本 `YYYY-MM-DDTHH:MM:SSZ`（纯 AnLang，范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，含端点；年份固定 4 位，月/日/时/分/秒零填充两位，无小数秒/时区偏移/BOM/换行，与 `parse_iso8601_utc_or` 严格往返）；越界返回 `fallback`；
 - `format_iso8601_utc(t) -> string`：同上便捷封装（等价于 `format_iso8601_utc_or(t, "")`），越界返回空串；
+- `format_http_date_or(t, fallback) -> string`：把 Unix 秒转换为固定 29 字符的 RFC 7231 IMF-fixdate 文本 `Wdy, DD Mon YYYY HH:MM:SS GMT`（纯 AnLang，范围 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，含端点；星期名 `Sun Mon Tue Wed Thu Fri Sat`、月份名 `Jan..Dec`，月/日/时/分/秒零填充两位，固定 `GMT` 字面量，与 Python `email.utils.formatdate(t, usegmt=True)` 逐字节一致）；越界返回 `fallback`；
+- `format_http_date(t) -> string`：同上便捷封装（等价于 `format_http_date_or(t, "")`），越界返回空串；
+- `parse_http_date_or(s, fallback) -> i64`：严格解析 IMF-fixdate（固定 29 字节，`Wdy, DD Mon YYYY HH:MM:SS GMT`，仅接受大写 `GMT`，星期名必须等于该日期真实的 Gregorian 星期，日期与时间须合法且落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，秒 0..59，无闰秒；拒绝 RFC 850、asctime、扩展格式、空白包裹或尾部换行）为 Unix 秒；格式、语义或越界返回 `fallback`；
+- `parse_http_date(s) -> i64`：同上便捷封装（等价于 `parse_http_date_or(s, 0)`），失败返回 `0`（注意合法 `Thu, 01 Jan 1970 00:00:00 GMT` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
