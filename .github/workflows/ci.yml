@@ -194,6 +194,7 @@ jobs:
           make string-escape-test
           make loop-let-test
           make hash-crc32c-test
+          make hash-crc16-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
