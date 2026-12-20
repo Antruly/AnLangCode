@@ -713,8 +713,8 @@ DOM 读 API：
   - `ready_handle(loop, index) -> i64`、`ready_events(loop, index) -> u32`；
   - `read_event() -> u32`、`write_event() -> u32`；
   - `close(loop)`；
-  - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 epoll loop；
-- 平台 provider 键为 `async`（Linux 默认 `epoll`，后续可替换为 `kqueue`/IOCP/`io_uring`）；
+  - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 loop（epoll 或 `io_uring`）；
+- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器）；`kqueue`/`iocp` 为保留名字，实现前返回失败（`errno=ENOSYS`）；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
 
 ## `std.os`
@@ -787,6 +787,30 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `io_uring_prep_accept(handle i64, fd i64, flags u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_ACCEPT`（opcode 13）SQE（`addr = 0`、`off = 0`、`len = 0`、偏移 48 的 `addr2` = 0、`accept_flags` 写入偏移 28），`flags` 仅允许 `SOCK_CLOEXEC (0x80000)` 与/或 `SOCK_NONBLOCK (0x800)`，含其他位设 `EINVAL` 返回 `0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；运行时分配非零 `user_data` 并记入请求表，SQ 或请求表满时先尝试一次内部非阻塞提交，仍满返回 `0` 并设 `errno = EAGAIN`；完成 `res` 为新连接 fd（`>= 0`，调用者拥有并必须负责关闭）或负 Linux errno（例如非阻塞且无等待连接时的 `-EAGAIN`）；
 - `io_uring_prep_connect(handle i64, fd i64, ip string, port u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_CONNECT`（opcode 16）SQE，`ip` 必须为点分十进制 IPv4 地址（含内嵌 NUL 或非法地址设 `EINVAL`）、`port <= 65535`（超界设 `EINVAL`），运行时用 `inet_pton` 解析并构造 `struct sockaddr_in` 存放在该环请求表对应槽位中，SQE `addr` 指向该槽位、`off = sizeof(struct sockaddr_in)`（16）、`len = 0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压与请求表满）；完成 `res` 为 `0`（成功）或负 Linux errno（如 `-ECONNREFUSED`）；
 - 上述六个操作均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），错误时保留 `errno`；非 Linux 平台返回 `0` 并设 `errno = ENOSYS`。
+
+`kqueue` 原语（编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；macOS/BSD 上使用 `<sys/event.h>` 与 `kevent(2)` 实现，Linux/Windows 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 kqueue fd；Linux CI 仅验证桩契约，macOS/BSD 真实实现路径标记为“目标平台未验证”）：
+
+- 句柄语义：运行时维护全局 64 项有界 kqueue 句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
+- `kqueue_create() -> i64`：调用 `kqueue()` 并用 `fcntl(F_SETFD, FD_CLOEXEC)` 设置 close-on-exec；成功返回不透明非零句柄，失败返回 `-1` 并保留 `errno`；
+- `kqueue_close(h i64) -> bool`：关闭底层 kqueue fd、清空表项并递增世代号；成功返回 `true`，无效、陈旧或重复关闭返回 `false` 并设 `errno = EBADF`；
+- `kqueue_add(h i64, fd i64, filter i32, flags u32, fflags u32, data i64, token u64) -> bool`：构造单元素 `struct kevent`（`ident = fd`、`udata = token`），校验句柄、`fd >= 0`、`filter` 必须为 `EVFILT_READ`/`EVFILT_WRITE`/`EVFILT_TIMER`/`EVFILT_USER` 之一、`flags` 非零且仅包含 `EV_ADD`/`EV_ENABLE`/`EV_DISABLE`/`EV_ONESHOT`/`EV_CLEAR`/`EV_RECEIPT`（否则 `EINVAL`）；以零超时调用 `kevent(kq, &ch, 1, NULL, 0, &zero_ts)`；若 `flags` 含 `EV_RECEIPT` 则收取回执事件并检查 `EV_ERROR`，返回首个错误并设 `errno`；成功返回 `true`；
+- `kqueue_remove(h i64, fd i64, filter i32) -> bool`：构造 `EV_DELETE` 单元素 `kevent`（`ident = fd`），校验句柄、`fd >= 0`、`filter` 为已知过滤器；成功返回 `true`，失败返回 `false` 并保留 `errno`；
+- `kqueue_wait(h i64, cap u32, timeout_ms i64) -> i64`：把就绪事件写入运行时每线程固定 64 项缓冲（`cap` 截断到 `64`，`cap == 0` 返回 `0`），`timeout_ms = -1` 阻塞、`0` 轮询、`> 0` 毫秒（转换为 `timespec`），`< -1` 设 `EINVAL` 返回 `-1`；遇 `EINTR` 自动重试，带超时时按 `CLOCK_MONOTONIC` 计算剩余时间重试；返回就绪事件数或 `-1` 并保留 `errno`；
+- `kqueue_event_token(i u64) -> u64`、`kqueue_event_filter(i u64) -> i32`、`kqueue_event_flags(i u64) -> u32`、`kqueue_event_data(i u64) -> i64`：读取本线程最近一次 `kqueue_wait` 的第 `i` 项（分别为 `udata`、`filter`、`flags`、`data`），越界返回 `0`；
+- `kqueue_timer_set(h i64, token u64, timeout_ms i64, interval_ms i64) -> bool`：构造 `EVFILT_TIMER` 单元素 `kevent`（`ident = token`、`data = timeout_ms`、`udata = token`、`fflags = NOTE_MSECONDS | (interval_ms == 0 ? NOTE_ONESHOT : NOTE_PERIODIC)`），负 `timeout_ms`/`interval_ms` 设 `EINVAL`；成功返回 `true`，否则返回 `false` 并保留 `errno`；
+- `kqueue_user_trigger(h i64, token u64) -> bool`：构造 `EVFILT_USER` 单元素 `kevent`（`ident = token`、`fflags = NOTE_TRIGGER`、`udata = token`）触发用户事件；成功返回 `true`，否则返回 `false` 并保留 `errno`；
+- 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 BSD 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。
+
+`IOCP` 完成端口原语（本阶段只包含端口/关联/等待/事件读取/关闭子集；`os.iocp_overlapped_recv`/`send`/`accept`/`connect` 等 overlapped I/O 操作尚未实现，`std.async` 的 `iocp` provider 也尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 真实实现路径标记为“目标平台未验证（无 Windows 宿主）”，Linux CI 仅验证桩契约与守卫关闭时的无警告编译）：
+
+- 句柄语义：运行时维护全局 64 项有界 IOCP 端口句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
+- `iocp_create(concurrency u32) -> i64`：调用 `CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, concurrency)`（`concurrency == 0` 使用默认并发度）；成功返回不透明非零句柄，失败返回 `-1` 并设置映射后的 `GetLastError()`（未知错误映射为 `EIO`）；
+- `iocp_associate(iocp i64, handle i64, key u64) -> bool`：`handle` 是 AnLang 文件/套接字句柄，经运行时句柄表解析（不接受裸 `HANDLE`/`SOCKET`），通过 `CreateIoCompletionPort(handle, port, key, 0)` 关联到完成端口并记录完成键 `key`；无效/陈旧端口或句柄返回 `false` 并设 `errno = EBADF`，系统调用失败返回 `false` 并设置映射后的 `GetLastError()`；当前 Windows 侧 `std.os` 文件/套接字分配尚未实现，Windows 句柄表提供 `anl_os_win_handle_register`/`anl_os_win_handle_unregister` 预留钩子（kind 1=文件，2=套接字）；
+- `iocp_wait(iocp i64, timeout_ms i64) -> i64`：调用 `GetQueuedCompletionStatusEx` 一次最多批量收取 64 项完成事件到每线程固定 64 项缓冲；`timeout_ms = -1` 阻塞、`0` 轮询、`> 0` 毫秒，`< -1` 设 `EINVAL` 返回 `-1`；返回完成事件数（`> 0`）、超时返回 `0`、错误返回 `-1` 并设置映射后的 `GetLastError()`（无效/陈旧句柄返回 `EBADF`）；
+- `iocp_event_key(i u64) -> u64`、`iocp_event_bytes(i u64) -> u64`、`iocp_event_status(i u64) -> u64`、`iocp_event_token(i u64) -> u64`：读取本线程最近一次 `iocp_wait` 的第 `i` 项完成信息，分别为完成键 `lpCompletionKey`、传输字节数、完成状态与请求 token；越界返回 `0`；`status` 为映射后的 AnLang `errno`（`0` 表示成功，例如 `ECANCELED`/`EBADF`/`EIO`；`OVERLAPPED_ENTRY.Internal` 中的 NTSTATUS 等价码也映射到同一表）；`token` 为运行时分配的 overlapped 请求标识，overlapped I/O 操作实现前外部完成事件返回 `0`；
+- `iocp_close(iocp i64) -> bool`：仅对完成端口调用 `CloseHandle`、清空表项并递增世代号，不关闭已关联的 socket/文件句柄（所有权分离，调用者显式关闭每个句柄）；成功返回 `true`，无效、陈旧或重复关闭返回 `false` 并设 `errno = EBADF`，`CloseHandle` 失败返回 `false` 并设置映射后的 `GetLastError()`；
+- 错误映射固定表（未知错误映射为 `EIO`）：`WSAEWOULDBLOCK` → `EAGAIN`；`WSAEINTR` → `EINTR`；`WSAECONNRESET` → `ECONNRESET`；`WSAECONNREFUSED` → `ECONNREFUSED`；`WSAETIMEDOUT` → `ETIMEDOUT`；`WSAEADDRINUSE` → `EADDRINUSE`；`WSAEADDRNOTAVAIL` → `EADDRNOTAVAIL`；`WSAENOTSOCK`/`WSAEBADF` → `EBADF`；`WSAEINVAL` → `EINVAL`；`WSAENOBUFS` → `ENOBUFS`；`WSAEMSGSIZE` → `EMSGSIZE`；`WSAEPIPE`/`WSAESHUTDOWN` → `EPIPE`；`WSAECONNABORTED` → `ECONNABORTED`；`ERROR_OPERATION_ABORTED` → `ECANCELED`；`ERROR_INVALID_HANDLE` → `EBADF`；`ERROR_NOT_ENOUGH_MEMORY` → `ENOMEM`；
+- 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 Windows 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`（事件读取函数为桩时同样设 `ENOSYS` 并返回 `0`）。
 
 文件与字符串 I/O：
 

@@ -4,6 +4,19 @@
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600
+#endif
+/* Windows CI note: link ws2_32.lib (Winsock error codes) in addition to the
+   default kernel32 library. winsock2.h must precede windows.h. */
+#include <winsock2.h>
+#include <windows.h>
+#include <string.h>
+#endif
 #ifdef __linux__
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -16,6 +29,14 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+    defined(__NetBSD__) || defined(__DragonFly__)
+#include <fcntl.h>
+#include <sys/event.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -162,6 +183,773 @@ uint32_t anl_os_epoll_event_events(uint64_t index) {
   if (index >= anl_os_ready_count) return 0;
   return anl_os_ready[(size_t)index].events;
 }
+
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+    defined(__NetBSD__) || defined(__DragonFly__)
+#define ANL_KQUEUE_MAX_HANDLES 64
+#define ANL_KQUEUE_MAX_READY 64
+
+typedef struct anl_kqueue_slot {
+  int fd;
+  uint32_t gen;
+  int in_use;
+} anl_kqueue_slot;
+
+typedef struct anl_kqueue_ready_event {
+  uint64_t token;
+  int32_t filter;
+  uint32_t flags;
+  int64_t data;
+} anl_kqueue_ready_event;
+
+static anl_kqueue_slot anl_kqueue_slots[ANL_KQUEUE_MAX_HANDLES];
+static _Thread_local anl_kqueue_ready_event
+    anl_kqueue_ready[ANL_KQUEUE_MAX_READY];
+static _Thread_local uint64_t anl_kqueue_ready_count = 0;
+
+static int64_t os_kqueue_encode(const anl_kqueue_slot *slot, size_t index) {
+  uint32_t gen = slot->gen != 0u ? slot->gen : 1u;
+  uint64_t h = ((uint64_t)gen << 32) | (uint64_t)(index + 1u);
+  return (int64_t)h;
+}
+
+static anl_kqueue_slot *os_kqueue_get(long handle) {
+  if (handle <= 0) {
+    errno = EBADF;
+    return NULL;
+  }
+  uint64_t u = (uint64_t)handle;
+  uint32_t low = (uint32_t)(u & 0xffffffffu);
+  uint32_t gen = (uint32_t)(u >> 32);
+  if (low == 0u || low > (uint32_t)ANL_KQUEUE_MAX_HANDLES) {
+    errno = EBADF;
+    return NULL;
+  }
+  size_t index = (size_t)(low - 1u);
+  anl_kqueue_slot *slot = &anl_kqueue_slots[index];
+  if (slot->in_use == 0 || slot->gen != gen) {
+    errno = EBADF;
+    return NULL;
+  }
+  return slot;
+}
+
+static int os_kqueue_filter_ok(int32_t filter) {
+  return filter == (int32_t)EVFILT_READ ||
+         filter == (int32_t)EVFILT_WRITE ||
+         filter == (int32_t)EVFILT_TIMER ||
+         filter == (int32_t)EVFILT_USER;
+}
+
+static int64_t os_kqueue_monotonic_ns(void) {
+  struct timespec ts;
+  ts.tv_sec = 0;
+  ts.tv_nsec = 0;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static int os_kqueue_change(int kq, struct kevent *ch) {
+  struct timespec zero_ts;
+  zero_ts.tv_sec = 0;
+  zero_ts.tv_nsec = 0;
+  int r = kevent(kq, ch, 1, NULL, 0, &zero_ts);
+  return r == 0 ? 1 : 0;
+}
+
+long anl_os_kqueue_create(void) {
+  size_t slot_index = 0u;
+  int found = 0;
+  for (size_t i = 0; i < (size_t)ANL_KQUEUE_MAX_HANDLES; ++i) {
+    if (anl_kqueue_slots[i].in_use == 0) {
+      slot_index = i;
+      found = 1;
+      break;
+    }
+  }
+  if (!found) {
+    errno = EMFILE;
+    return -1;
+  }
+  int fd = kqueue();
+  if (fd < 0) return -1;
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+    int saved = errno;
+    (void)close(fd);
+    errno = saved;
+    return -1;
+  }
+  anl_kqueue_slot *slot = &anl_kqueue_slots[slot_index];
+  if (slot->gen == 0u || slot->gen >= 0x7fffffffu) slot->gen = 1u;
+  slot->fd = fd;
+  slot->in_use = 1;
+  return (long)os_kqueue_encode(slot, slot_index);
+}
+
+int anl_os_kqueue_close(long handle) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return 0;
+  int fd = slot->fd;
+  int rc = fd >= 0 ? close(fd) : 0;
+  int saved = errno;
+  slot->fd = -1;
+  slot->in_use = 0;
+  uint32_t gen = slot->gen;
+  ++gen;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  slot->gen = gen;
+  if (rc < 0) {
+    errno = saved;
+    return 0;
+  }
+  return 1;
+}
+
+int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
+                      uint32_t fflags, int64_t data, uint64_t token) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return 0;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (!os_kqueue_filter_ok(filter)) {
+    errno = EINVAL;
+    return 0;
+  }
+  uint32_t allowed = (uint32_t)(EV_ADD | EV_ENABLE | EV_DISABLE |
+                                EV_ONESHOT | EV_CLEAR | EV_RECEIPT);
+  if (flags == 0u || (flags & ~allowed) != 0u) {
+    errno = EINVAL;
+    return 0;
+  }
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)fd, (int16_t)filter, (uint16_t)flags, fflags,
+         (intptr_t)data, (void *)(uintptr_t)token);
+  if ((flags & (uint32_t)EV_RECEIPT) != 0u) {
+    struct kevent receipt;
+    struct timespec zero_ts;
+    zero_ts.tv_sec = 0;
+    zero_ts.tv_nsec = 0;
+    int n = kevent(slot->fd, &ch, 1, &receipt, 1, &zero_ts);
+    if (n < 0) return 0;
+    if (n == 1 && (receipt.flags & EV_ERROR) != 0) {
+      int err = (int)receipt.data;
+      if (err != 0) {
+        errno = err;
+        return 0;
+      }
+    }
+    return 1;
+  }
+  return os_kqueue_change(slot->fd, &ch);
+}
+
+int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return 0;
+  if (fd < 0) {
+    errno = EBADF;
+    return 0;
+  }
+  if (!os_kqueue_filter_ok(filter)) {
+    errno = EINVAL;
+    return 0;
+  }
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)fd, (int16_t)filter, (uint16_t)EV_DELETE, 0u, 0,
+         NULL);
+  return os_kqueue_change(slot->fd, &ch);
+}
+
+long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return -1;
+  if (timeout_ms < -1) {
+    errno = EINVAL;
+    return -1;
+  }
+  anl_kqueue_ready_count = 0u;
+  uint32_t want = cap > (uint32_t)ANL_KQUEUE_MAX_READY
+                      ? (uint32_t)ANL_KQUEUE_MAX_READY
+                      : cap;
+  if (want == 0u) return 0;
+  struct timespec ts;
+  ts.tv_sec = 0;
+  ts.tv_nsec = 0;
+  struct timespec *tsp = NULL;
+  int bounded = 0;
+  int64_t deadline_ns = 0;
+  if (timeout_ms == 0) {
+    tsp = &ts;
+  } else if (timeout_ms > 0) {
+    int64_t add_ns =
+        timeout_ms > (INT64_MAX / 1000000LL)
+            ? INT64_MAX
+            : (int64_t)timeout_ms * 1000000LL;
+    deadline_ns = os_kqueue_monotonic_ns() + add_ns;
+    bounded = 1;
+    tsp = &ts;
+  }
+  struct kevent evs[ANL_KQUEUE_MAX_READY];
+  int n;
+  for (;;) {
+    if (bounded) {
+      int64_t rem = deadline_ns - os_kqueue_monotonic_ns();
+      if (rem < 0) rem = 0;
+      ts.tv_sec = (time_t)(rem / 1000000000LL);
+      ts.tv_nsec = (long)(rem % 1000000000LL);
+    }
+    n = kevent(slot->fd, NULL, 0, evs, (int)want, tsp);
+    if (n >= 0) break;
+    if (errno != EINTR) return -1;
+  }
+  if (n > (int)want) n = (int)want;
+  anl_kqueue_ready_count = (uint64_t)n;
+  for (int i = 0; i < n; ++i) {
+    anl_kqueue_ready[i].token = (uint64_t)(uintptr_t)evs[i].udata;
+    anl_kqueue_ready[i].filter = (int32_t)evs[i].filter;
+    anl_kqueue_ready[i].flags = (uint32_t)evs[i].flags;
+    anl_kqueue_ready[i].data = (int64_t)evs[i].data;
+  }
+  return (long)n;
+}
+
+uint64_t anl_os_kqueue_event_token(uint64_t index) {
+  if (index >= anl_kqueue_ready_count) return 0u;
+  return anl_kqueue_ready[(size_t)index].token;
+}
+
+int32_t anl_os_kqueue_event_filter(uint64_t index) {
+  if (index >= anl_kqueue_ready_count) return 0;
+  return anl_kqueue_ready[(size_t)index].filter;
+}
+
+uint32_t anl_os_kqueue_event_flags(uint64_t index) {
+  if (index >= anl_kqueue_ready_count) return 0u;
+  return anl_kqueue_ready[(size_t)index].flags;
+}
+
+int64_t anl_os_kqueue_event_data(uint64_t index) {
+  if (index >= anl_kqueue_ready_count) return 0;
+  return anl_kqueue_ready[(size_t)index].data;
+}
+
+int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
+                            int64_t interval_ms) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return 0;
+  if (timeout_ms < 0 || interval_ms < 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  uint32_t fflags = (uint32_t)NOTE_MSECONDS;
+  fflags |= (uint32_t)(interval_ms == 0 ? NOTE_ONESHOT : NOTE_PERIODIC);
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)token, (int16_t)EVFILT_TIMER, (uint16_t)EV_ADD,
+         fflags, (intptr_t)timeout_ms, (void *)(uintptr_t)token);
+  return os_kqueue_change(slot->fd, &ch);
+}
+
+int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
+  anl_kqueue_slot *slot = os_kqueue_get(handle);
+  if (slot == NULL) return 0;
+  struct kevent ch;
+  EV_SET(&ch, (uintptr_t)token, (int16_t)EVFILT_USER, (uint16_t)EV_ADD,
+         (uint32_t)NOTE_TRIGGER, 0, (void *)(uintptr_t)token);
+  return os_kqueue_change(slot->fd, &ch);
+}
+#else
+long anl_os_kqueue_create(void) {
+  errno = ENOSYS;
+  return -1;
+}
+
+int anl_os_kqueue_close(long handle) {
+  (void)handle;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
+                      uint32_t fflags, int64_t data, uint64_t token) {
+  (void)handle;
+  (void)fd;
+  (void)filter;
+  (void)flags;
+  (void)fflags;
+  (void)data;
+  (void)token;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
+  (void)handle;
+  (void)fd;
+  (void)filter;
+  errno = ENOSYS;
+  return 0;
+}
+
+long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
+  (void)handle;
+  (void)cap;
+  (void)timeout_ms;
+  errno = ENOSYS;
+  return -1;
+}
+
+uint64_t anl_os_kqueue_event_token(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+int32_t anl_os_kqueue_event_filter(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0;
+}
+
+uint32_t anl_os_kqueue_event_flags(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+int64_t anl_os_kqueue_event_data(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
+                            int64_t interval_ms) {
+  (void)handle;
+  (void)token;
+  (void)timeout_ms;
+  (void)interval_ms;
+  errno = ENOSYS;
+  return 0;
+}
+
+int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
+  (void)handle;
+  (void)token;
+  errno = ENOSYS;
+  return 0;
+}
+#endif
+
+#ifdef _WIN32
+/* IOCP completion-port primitive surface (Windows only; the real path is not
+   verified on Linux hosts). All Windows headers and calls stay inside this
+   guard; other platforms compile the ENOSYS stubs below. */
+#ifndef ECONNRESET
+#define ECONNRESET 104
+#endif
+#ifndef ETIMEDOUT
+#define ETIMEDOUT 110
+#endif
+#ifndef EADDRINUSE
+#define EADDRINUSE 98
+#endif
+#ifndef EADDRNOTAVAIL
+#define EADDRNOTAVAIL 99
+#endif
+#ifndef ENOBUFS
+#define ENOBUFS 105
+#endif
+#ifndef EMSGSIZE
+#define EMSGSIZE 90
+#endif
+#ifndef ECONNABORTED
+#define ECONNABORTED 103
+#endif
+#ifndef ECANCELED
+#define ECANCELED 125
+#endif
+#ifndef ECONNREFUSED
+#define ECONNREFUSED 107
+#endif
+
+#define ANL_OS_IOCP_MAX_HANDLES 64
+#define ANL_OS_IOCP_MAX_READY 64
+#define ANL_OS_WIN_MAX_HANDLES 64
+#define ANL_OS_WIN_HANDLE_FILE 1u
+#define ANL_OS_WIN_HANDLE_SOCKET 2u
+
+typedef struct anl_win_handle_slot {
+  HANDLE sys;
+  uint32_t gen;
+  uint32_t kind;
+  int in_use;
+} anl_win_handle_slot;
+
+typedef struct anl_iocp_slot {
+  HANDLE port;
+  uint32_t gen;
+  int in_use;
+} anl_iocp_slot;
+
+typedef struct anl_iocp_ready_event {
+  uint64_t key;
+  uint64_t bytes;
+  uint64_t status;
+  uint64_t token;
+} anl_iocp_ready_event;
+
+static anl_win_handle_slot anl_win_handle_slots[ANL_OS_WIN_MAX_HANDLES];
+static anl_iocp_slot anl_iocp_slots[ANL_OS_IOCP_MAX_HANDLES];
+static _Thread_local anl_iocp_ready_event
+    anl_iocp_ready[ANL_OS_IOCP_MAX_READY];
+static _Thread_local uint64_t anl_iocp_ready_count = 0;
+
+/* Map GetLastError()/WSAGetLastError()/completion status to AnLang errno
+   following docs/OS_BACKENDS.md section 6; unknown codes map to EIO. */
+static int os_iocp_map_error(unsigned long code) {
+  switch (code) {
+    case (unsigned long)WSAEWOULDBLOCK:
+      return EAGAIN;
+    case (unsigned long)WSAEINTR:
+      return EINTR;
+    case (unsigned long)WSAECONNRESET:
+      return ECONNRESET;
+    case (unsigned long)WSAECONNREFUSED:
+      return ECONNREFUSED;
+    case (unsigned long)WSAETIMEDOUT:
+      return ETIMEDOUT;
+    case (unsigned long)WSAEADDRINUSE:
+      return EADDRINUSE;
+    case (unsigned long)WSAEADDRNOTAVAIL:
+      return EADDRNOTAVAIL;
+    case (unsigned long)WSAENOTSOCK:
+    case (unsigned long)WSAEBADF:
+      return EBADF;
+    case (unsigned long)WSAEINVAL:
+      return EINVAL;
+    case (unsigned long)WSAENOBUFS:
+      return ENOBUFS;
+    case (unsigned long)WSAEMSGSIZE:
+      return EMSGSIZE;
+#ifdef WSAEPIPE
+#if defined(WSAESHUTDOWN) && WSAEPIPE == WSAESHUTDOWN
+    case (unsigned long)WSAESHUTDOWN:
+      return EPIPE;
+#else
+    case (unsigned long)WSAEPIPE:
+      return EPIPE;
+    case (unsigned long)WSAESHUTDOWN:
+      return EPIPE;
+#endif
+#else
+    case (unsigned long)WSAESHUTDOWN:
+      return EPIPE;
+#endif
+    case (unsigned long)WSAECONNABORTED:
+      return ECONNABORTED;
+    case (unsigned long)ERROR_OPERATION_ABORTED:
+      return ECANCELED;
+    case (unsigned long)ERROR_INVALID_HANDLE:
+      return EBADF;
+    case (unsigned long)ERROR_NOT_ENOUGH_MEMORY:
+      return ENOMEM;
+    /* OVERLAPPED_ENTRY.Internal from GetQueuedCompletionStatusEx carries the
+       NTSTATUS form of the same completion errors. */
+    case 0xC0000120ul: /* STATUS_CANCELLED */
+      return ECANCELED;
+    case 0xC0000008ul: /* STATUS_INVALID_HANDLE */
+      return EBADF;
+    case 0xC0000017ul: /* STATUS_NO_MEMORY */
+      return ENOMEM;
+    default:
+      return EIO;
+  }
+}
+
+static int64_t os_win_handle_encode(const anl_win_handle_slot *slot,
+                                    size_t index) {
+  uint32_t gen = slot->gen != 0u ? slot->gen : 1u;
+  uint64_t h = ((uint64_t)gen << 32) | (uint64_t)(index + 1u);
+  return (int64_t)h;
+}
+
+static anl_win_handle_slot *os_win_handle_get(long handle) {
+  if (handle <= 0) {
+    errno = EBADF;
+    return NULL;
+  }
+  uint64_t u = (uint64_t)handle;
+  uint32_t low = (uint32_t)(u & 0xffffffffu);
+  uint32_t gen = (uint32_t)(u >> 32);
+  if (low == 0u || low > (uint32_t)ANL_OS_WIN_MAX_HANDLES) {
+    errno = EBADF;
+    return NULL;
+  }
+  size_t index = (size_t)(low - 1u);
+  anl_win_handle_slot *slot = &anl_win_handle_slots[index];
+  if (slot->in_use == 0 || slot->gen != gen) {
+    errno = EBADF;
+    return NULL;
+  }
+  return slot;
+}
+
+long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
+  if (system_handle == 0u ||
+      (kind != ANL_OS_WIN_HANDLE_FILE && kind != ANL_OS_WIN_HANDLE_SOCKET)) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t slot_index = 0u;
+  int found = 0;
+  for (size_t i = 0; i < (size_t)ANL_OS_WIN_MAX_HANDLES; ++i) {
+    if (anl_win_handle_slots[i].in_use == 0) {
+      slot_index = i;
+      found = 1;
+      break;
+    }
+  }
+  if (!found) {
+    errno = EMFILE;
+    return -1;
+  }
+  anl_win_handle_slot *slot = &anl_win_handle_slots[slot_index];
+  if (slot->gen == 0u || slot->gen >= 0x7fffffffu) slot->gen = 1u;
+  slot->sys = (HANDLE)system_handle;
+  slot->kind = kind;
+  slot->in_use = 1;
+  return (long)os_win_handle_encode(slot, slot_index);
+}
+
+int anl_os_win_handle_unregister(long handle) {
+  anl_win_handle_slot *slot = os_win_handle_get(handle);
+  if (slot == NULL) return 0;
+  slot->sys = NULL;
+  slot->kind = 0u;
+  slot->in_use = 0;
+  uint32_t gen = slot->gen;
+  ++gen;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  slot->gen = gen;
+  return 1;
+}
+
+static int64_t os_iocp_encode(const anl_iocp_slot *slot, size_t index) {
+  uint32_t gen = slot->gen != 0u ? slot->gen : 1u;
+  uint64_t h = ((uint64_t)gen << 32) | (uint64_t)(index + 1u);
+  return (int64_t)h;
+}
+
+static anl_iocp_slot *os_iocp_get(long handle) {
+  if (handle <= 0) {
+    errno = EBADF;
+    return NULL;
+  }
+  uint64_t u = (uint64_t)handle;
+  uint32_t low = (uint32_t)(u & 0xffffffffu);
+  uint32_t gen = (uint32_t)(u >> 32);
+  if (low == 0u || low > (uint32_t)ANL_OS_IOCP_MAX_HANDLES) {
+    errno = EBADF;
+    return NULL;
+  }
+  size_t index = (size_t)(low - 1u);
+  anl_iocp_slot *slot = &anl_iocp_slots[index];
+  if (slot->in_use == 0 || slot->gen != gen) {
+    errno = EBADF;
+    return NULL;
+  }
+  return slot;
+}
+
+static HANDLE os_iocp_resolve_handle(long handle) {
+  anl_win_handle_slot *slot = os_win_handle_get(handle);
+  if (slot == NULL) return NULL;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE &&
+      slot->kind != ANL_OS_WIN_HANDLE_SOCKET) {
+    errno = EBADF;
+    return NULL;
+  }
+  return slot->sys;
+}
+
+long anl_os_iocp_create(uint32_t concurrency) {
+  size_t slot_index = 0u;
+  int found = 0;
+  for (size_t i = 0; i < (size_t)ANL_OS_IOCP_MAX_HANDLES; ++i) {
+    if (anl_iocp_slots[i].in_use == 0) {
+      slot_index = i;
+      found = 1;
+      break;
+    }
+  }
+  if (!found) {
+    errno = EMFILE;
+    return -1;
+  }
+  HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0,
+                                       (DWORD)concurrency);
+  if (port == NULL) {
+    errno = os_iocp_map_error((unsigned long)GetLastError());
+    return -1;
+  }
+  anl_iocp_slot *slot = &anl_iocp_slots[slot_index];
+  if (slot->gen == 0u || slot->gen >= 0x7fffffffu) slot->gen = 1u;
+  slot->port = port;
+  slot->in_use = 1;
+  return (long)os_iocp_encode(slot, slot_index);
+}
+
+int anl_os_iocp_associate(long iocp, long handle, uint64_t key) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  HANDLE sys = os_iocp_resolve_handle(handle);
+  if (sys == NULL) return 0;
+  HANDLE r = CreateIoCompletionPort(sys, slot->port, (ULONG_PTR)key, 0);
+  if (r == NULL) {
+    errno = os_iocp_map_error((unsigned long)GetLastError());
+    return 0;
+  }
+  return 1;
+}
+
+long anl_os_iocp_wait(long iocp, long timeout_ms) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return -1;
+  if (timeout_ms < -1) {
+    errno = EINVAL;
+    return -1;
+  }
+  anl_iocp_ready_count = 0u;
+  DWORD timeout;
+  if (timeout_ms < 0) {
+    timeout = INFINITE;
+  } else if ((uint64_t)timeout_ms >= (uint64_t)0xFFFFFFFEu) {
+    timeout = 0xFFFFFFFEu;
+  } else {
+    timeout = (DWORD)timeout_ms;
+  }
+  OVERLAPPED_ENTRY entries[ANL_OS_IOCP_MAX_READY];
+  memset(entries, 0, sizeof entries);
+  ULONG count = 0;
+  BOOL ok = GetQueuedCompletionStatusEx(slot->port, entries,
+                                        (ULONG)ANL_OS_IOCP_MAX_READY, &count,
+                                        timeout, FALSE);
+  if (!ok) {
+    DWORD err = GetLastError();
+    if (err == WAIT_TIMEOUT) return 0;
+    errno = os_iocp_map_error((unsigned long)err);
+    return -1;
+  }
+  if (count > (ULONG)ANL_OS_IOCP_MAX_READY) {
+    count = (ULONG)ANL_OS_IOCP_MAX_READY;
+  }
+  anl_iocp_ready_count = (uint64_t)count;
+  for (ULONG i = 0; i < count; ++i) {
+    anl_iocp_ready[i].key = (uint64_t)entries[i].lpCompletionKey;
+    anl_iocp_ready[i].bytes = (uint64_t)entries[i].dwNumberOfBytesTransferred;
+    /* Runtime-owned overlapped request tokens arrive with stage 4(b); until
+       then foreign completions carry no AnLang token and report 0. */
+    anl_iocp_ready[i].token = 0u;
+    unsigned long st =
+        (unsigned long)(entries[i].Internal & (ULONG_PTR)0xFFFFFFFFu);
+    anl_iocp_ready[i].status =
+        st == 0ul ? 0u : (uint64_t)os_iocp_map_error(st);
+  }
+  return (long)count;
+}
+
+uint64_t anl_os_iocp_event_key(uint64_t index) {
+  if (index >= anl_iocp_ready_count) return 0u;
+  return anl_iocp_ready[(size_t)index].key;
+}
+
+uint64_t anl_os_iocp_event_bytes(uint64_t index) {
+  if (index >= anl_iocp_ready_count) return 0u;
+  return anl_iocp_ready[(size_t)index].bytes;
+}
+
+uint64_t anl_os_iocp_event_status(uint64_t index) {
+  if (index >= anl_iocp_ready_count) return 0u;
+  return anl_iocp_ready[(size_t)index].status;
+}
+
+uint64_t anl_os_iocp_event_token(uint64_t index) {
+  if (index >= anl_iocp_ready_count) return 0u;
+  return anl_iocp_ready[(size_t)index].token;
+}
+
+int anl_os_iocp_close(long iocp) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  HANDLE port = slot->port;
+  BOOL ok = CloseHandle(port);
+  int saved = ok ? 0 : os_iocp_map_error((unsigned long)GetLastError());
+  slot->port = NULL;
+  slot->in_use = 0;
+  uint32_t gen = slot->gen;
+  ++gen;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  slot->gen = gen;
+  if (!ok) {
+    errno = saved;
+    return 0;
+  }
+  return 1;
+}
+#else
+long anl_os_iocp_create(uint32_t concurrency) {
+  (void)concurrency;
+  errno = ENOSYS;
+  return -1;
+}
+
+int anl_os_iocp_associate(long iocp, long handle, uint64_t key) {
+  (void)iocp;
+  (void)handle;
+  (void)key;
+  errno = ENOSYS;
+  return 0;
+}
+
+long anl_os_iocp_wait(long iocp, long timeout_ms) {
+  (void)iocp;
+  (void)timeout_ms;
+  errno = ENOSYS;
+  return -1;
+}
+
+uint64_t anl_os_iocp_event_key(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+uint64_t anl_os_iocp_event_bytes(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+uint64_t anl_os_iocp_event_status(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+uint64_t anl_os_iocp_event_token(uint64_t index) {
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+}
+
+int anl_os_iocp_close(long iocp) {
+  (void)iocp;
+  errno = ENOSYS;
+  return 0;
+}
+#endif
 
 long anl_os_eventfd_create(void) {
 #ifdef __linux__

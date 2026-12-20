@@ -521,6 +521,9 @@ hash-test: all
 async-timer-test: all
 	python3 tests/async_timer_smoke.py
 
+async-provider-test: all
+	python3 tests/async_provider_smoke.py
+
 os-test: all
 	python3 tests/os_smoke.py
 
@@ -544,6 +547,15 @@ io-uring-ops-test: all
 
 io-uring-sock-test: all
 	python3 tests/io_uring_sock_smoke.py
+
+kqueue-stub-test: all
+	python3 tests/kqueue_stub_smoke.py
+
+iocp-stub-test: all
+	python3 tests/iocp_stub_smoke.py
+
+kqueue-compile-guard:
+	clang -fsyntax-only -std=c17 -D_GNU_SOURCE runtime/anl_os_runtime.c
 
 fs-walk-test: all
 	python3 tests/fs_walk_smoke.py

@@ -83,4 +83,36 @@ long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
 unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
                                  unsigned long len);
 int anl_os_munmap(uint64_t addr, unsigned long len);
+
+long anl_os_kqueue_create(void);
+int anl_os_kqueue_close(long handle);
+int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
+                      uint32_t fflags, int64_t data, uint64_t token);
+int anl_os_kqueue_remove(long handle, long fd, int32_t filter);
+long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms);
+uint64_t anl_os_kqueue_event_token(uint64_t index);
+int32_t anl_os_kqueue_event_filter(uint64_t index);
+uint32_t anl_os_kqueue_event_flags(uint64_t index);
+int64_t anl_os_kqueue_event_data(uint64_t index);
+int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
+                            int64_t interval_ms);
+int anl_os_kqueue_user_trigger(long handle, uint64_t token);
+
+long anl_os_iocp_create(uint32_t concurrency);
+int anl_os_iocp_associate(long iocp, long handle, uint64_t key);
+long anl_os_iocp_wait(long iocp, long timeout_ms);
+uint64_t anl_os_iocp_event_key(uint64_t index);
+uint64_t anl_os_iocp_event_bytes(uint64_t index);
+uint64_t anl_os_iocp_event_status(uint64_t index);
+uint64_t anl_os_iocp_event_token(uint64_t index);
+int anl_os_iocp_close(long handle);
+#ifdef _WIN32
+/* Windows AnLang handle table hooks. The current tree keeps std.os file and
+   socket primitives as ENOSYS stubs on Windows; the future Windows std.os
+   implementation registers our handles here so os.iocp_associate resolves
+   AnLang handle values instead of accepting raw HANDLE/SOCKET values.
+   kind: 1 = file HANDLE, 2 = socket SOCKET (stored as uintptr_t). */
+long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind);
+int anl_os_win_handle_unregister(long handle);
+#endif
 #endif

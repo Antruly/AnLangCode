@@ -101,6 +101,7 @@ make net-udp-test      # UDP 连接/收发安全封装测试
 make net-udp-server-test # UDP 服务端 bind/recvfrom/send_last 测试
 make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
+make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make os-net-test       # std.os 非阻塞套接字/文件原语与 std.errno 双后端测试
 make os-fd-test        # std.os 管道/dup/dup2/fcntl 与 FD_CLOEXEC 包装双后端测试
@@ -109,6 +110,8 @@ make io-uring-test     # std.os io_uring 原始系统调用、环映射与 IORIN
 make io-uring-ring-test # std.os io_uring 高层环生命周期（init/prep/submit/peek/destroy）双后端与 fd 泄漏测试
 make io-uring-ops-test # std.os io_uring 读写/轮询/关闭操作（prep_read/prep_write/prep_poll/prep_close）双后端测试
 make io-uring-sock-test # std.os io_uring accept/connect 操作（prep_accept/prep_connect）双后端测试
+make kqueue-stub-test  # std.os kqueue 原语桩契约双后端测试（Linux 断言 ENOSYS；macOS/BSD 真实路径目标平台未验证）
+make iocp-stub-test    # std.os IOCP 完成端口原语桩契约双后端测试（Linux 断言 ENOSYS；Windows 真实路径目标平台未验证）
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make time-test         # std.time 时钟/休眠测试
