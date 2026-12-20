@@ -321,6 +321,9 @@ path-relative-test: all
 path-extension-test: all
 	python3 tests/path_extension_smoke.py
 
+path-subpath-test: all
+	python3 tests/path_subpath_smoke.py
+
 utf8-test: all
 	python3 tests/utf8_smoke.py
 

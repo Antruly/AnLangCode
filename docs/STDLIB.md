@@ -290,6 +290,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `relative_or(from, to, fallback) -> string`：纯词法计算从 `from` 到 `to` 的相对路径（两侧先经 `normalize_or` 规范化，去掉公共前缀分量后用 `../` 回退并连接剩余分量；两侧相同返回 `"."`）；空输入、含 NUL、一绝对一相对、规范化后含开头 `..` 分量时返回 `fallback`。
 - `stem_or(path, fallback) -> string`：纯词法返回路径最后分量的去扩展名文件名（与 `extension` 同口径：整条路径最后一个 `.` 在最后 `/` 之后且不在末尾才视为扩展名；空路径、含 NUL 返回 `fallback`）；
 - `with_extension_or(path, ext, fallback) -> string`：纯词法替换路径最后分量的扩展名（`ext` 为空则去掉扩展名；非空 `ext` 须为 1..16 个 ASCII 字母或数字，否则返回 `fallback`；空路径、含 NUL、路径以 `/` 结尾返回 `fallback`）；
+- `paths_equal(a, b) -> bool`：词法路径等价判断（两侧先经 `normalize_or` 规范化后逐字节比较；空输入或含 NUL 返回 false）；
+- `is_subpath(parent, child) -> bool`：词法路径包含判断（两侧先规范化；相等为 true，根目录包含任意绝对路径，绝对/相对混用为 false，其余要求 `child` 以 `parent + "/"` 为前缀；空输入或含 NUL 返回 false）；
 
 ## `std.utf8`
 
