@@ -24,7 +24,7 @@ def py_encode(s: str) -> bytes:
 def py_decode(data: bytes):
     try:
         return data.decode("punycode")
-    except UnicodeDecodeError:
+    except UnicodeError:
         return None
 
 
@@ -92,7 +92,7 @@ invalid_utf8 = [
 for raw in invalid_utf8:
     try:
         raw.decode("utf-8")
-    except UnicodeDecodeError:
+    except UnicodeError:
         pass
     else:
         raise AssertionError(raw)
