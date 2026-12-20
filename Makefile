@@ -274,6 +274,9 @@ vec64-test: all
 gvec-test: all
 	python3 tests/gvec_smoke.py
 
+gopt-test: all
+	python3 tests/gopt_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

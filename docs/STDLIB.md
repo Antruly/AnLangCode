@@ -416,6 +416,17 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `max_cap() -> u64`（1048576）、`initial_cap() -> u64`（4）与辅助函数 `header_len`、`supported`、`valid`、`grow`、`load_elem`、`store_elem`、`invalid`。
 - 头部校验拒绝错误长度、`cap` 越界（`< 1` 或 `> 1048576`）、`len > cap` 以及伪造 `bytes` 句柄；`u16` 等非支持步长类型在 `new` 返回无效哨兵且所有操作保持哨兵/`fallback` 语义；空向量 `pop`、越界 `set` 与失败写入保持缓冲逐字节不变，`pop` 从不缩小容量且后续 `push` 复用既有容量。
 
+## `std.gopt`
+
+纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`std.gvec` 的迭代器/`each`/回调、借用/引用（`(ref ...)`）元素访问、`Pair` 与其他通用容器仍留待阶段 12(f2b2)。
+
+- `opt_none<T>() -> (Option T)`：构造 `none`；
+- `opt_some<T>(value T) -> (Option T)`：构造 `some` 并保存 `value`；
+- `is_some<T>(o (Option T)) -> bool`：消费 `o`，`some` 丢弃载荷返回 `true`，`none` 返回 `false`；
+- `is_none<T>(o (Option T)) -> bool`：消费 `o`，`some` 丢弃载荷返回 `false`，`none` 返回 `true`；
+- `unwrap_or<T>(o (Option T), fallback T) -> T`：消费 `o`，`some v` 丢弃 `fallback` 并返回 `v`，`none` 返回 `fallback`；
+- `flatten<T>(o (Option (Option T))) -> (Option T)`：消费 `o`，外层 `none` 返回 `none`，外层 `some inner` 原样返回 `inner`（覆盖嵌套泛型类型实例化）。
+
 ## `std.mem`
 
 纯 AnLang 内存管理模块，提供 arena（bump）分配子面与 generational 句柄表子面；完整设计与后续迁移计划（10(d)）见 `docs/STDLIB_MEM.md`。
