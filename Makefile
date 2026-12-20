@@ -438,6 +438,9 @@ hash-crc32-bzip2-test: all
 hash-crc8-test: all
 	python3 tests/hash_crc8_smoke.py
 
+hash-murmur3-test: all
+	python3 tests/hash_murmur3_smoke.py
+
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 
