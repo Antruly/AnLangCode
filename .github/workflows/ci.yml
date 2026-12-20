@@ -125,140 +125,144 @@ jobs:
         run: make provider-test
       - name: MCP, sync, .uvi and fuzz checks
         run: |
-          make mcp-test
-          make sync-test
-          make uvi-test
-          make fuzz-test
-          make visibility-test
-          make diag-test
-          make vec-test
-          make vec-bound-test
-          make strbuf-test
-          make strbuf-hex-test
-          make set-test
-          make set-ops-test
-          make hash-test
-          make map-test
-          make map-helpers-test
-          make for-test
-          make safety-test
-          make deps-test
-          make property-test
-          make codec-test
-          make base32-test
-          make base64-mime-test
-          make base32hex-test
-          make base45-test
-          make ascii85-test
-          make quoted-printable-test
-          make punycode-test
-          make base58-test
-          make b85-test
-          make random-test
-          make json-test
-          make json-writer-test
-          make json-unescape-test
-          make json-query-test
-          make json-pointer-test
-          make regex-test
-          make zlib-test
-          make crypto-test
-          make aead-test
-          make tls-test
-          make tls-server-test
-          make backends-test
-          make net-test
-          make net-resolve-test
-          make net-udp-test
-          make net-udp-server-test
-          make ipv4-test
-          make ipv6-test
-          make cidr-v4-range-test
-          make cidr-v6-range-test
-          make net-mac-test
-          make net-mac-u64-test
-          make net-ptr-test
-          make net-hostname-test
-          make z85-test
-          make base36-test
-          make crockford32-test
-          make zbase32-test
-          make base62-test
-          make cidr-overlap-test
-          make async-test
-          make async-timer-test
-          make coro-test
-          make coro-yield-test
-          make time-test
-          make time-parse-test
-          make time-from-parts-test
-          make time-offset-test
-          make time-format-test
-          make time-http-test
-          make time-iso-week-test
-          make time-offset-format-test
-          make time-rfc2822-test
-          make time-date-test
-          make time-week-date-test
-          make time-of-day-test
-          make process-test
-          make fs-result-test
-          make path-test
-          make glob-test
-          make path-relative-test
-          make path-extension-test
-          make path-subpath-test
-          make path-components-test
-          make fs-list-test
-          make fs-stat-test
-          make fs-walk-test
-          make fs-link-test
-          make utf8-test
-          make utf8-sanitize-test
-          make utf16-test
-          make utf16be-test
-          make utf32le-test
-          make utf32be-test
-          make utf8-truncate-test
-          make utf8-props-test
-          make math-f64-test
-          make math-int-test
-          make math-prime-test
-          make math-next-prime-test
-          make math-prev-prime-test
-          make math-ceil-test
-          make math-nth-root-test
-          make parse-f64-test
-          make hash-crc-test
-          make adler-test
-          make string-escape-test
-          make string-case-test
-          make string-ci-test
-          make string-uuid-test
-          make string-strip-test
-          make fmt-radix-test
-          make loop-let-test
-          make simd-test
-          make simd32-test
-          make bit-ext-test
-          make bit-gray-test
-          make hash-crc32c-test
-          make hash-crc16-test
-          make hash-crc16-arc-test
-          make hash-crc16-modbus-test
-          make hash-crc16-x25-kermit-test
-          make hash-crc16-dnp-usb-test
-          make hash-crc16-t10-dect-test
-          make hash-crc16-cdma-gsm-test
-          make hash-crc64-test
-          make hash-crc32-bzip2-test
-          make hash-crc8-test
-          make hash-crc8-dvb-sae-test
-          make hash-crc32-variants-test
-          make hash-murmur3-test
-          make hash-xxhash32-test
-          make hash-siphash-test
-          make hash-xxhash64-test
+          # Each target uses its own temp directory; run them in parallel
+          # (4 jobs) so the gates lane stays well below the review window.
+          xargs -P 4 -n 1 make <<'EOF'
+          mcp-test
+          sync-test
+          uvi-test
+          fuzz-test
+          visibility-test
+          diag-test
+          vec-test
+          vec-bound-test
+          strbuf-test
+          strbuf-hex-test
+          set-test
+          set-ops-test
+          hash-test
+          map-test
+          map-helpers-test
+          for-test
+          safety-test
+          deps-test
+          property-test
+          codec-test
+          base32-test
+          base64-mime-test
+          base32hex-test
+          base45-test
+          ascii85-test
+          quoted-printable-test
+          punycode-test
+          base58-test
+          b85-test
+          random-test
+          json-test
+          json-writer-test
+          json-unescape-test
+          json-query-test
+          json-pointer-test
+          regex-test
+          zlib-test
+          crypto-test
+          aead-test
+          tls-test
+          tls-server-test
+          backends-test
+          net-test
+          net-resolve-test
+          net-udp-test
+          net-udp-server-test
+          ipv4-test
+          ipv6-test
+          cidr-v4-range-test
+          cidr-v6-range-test
+          net-mac-test
+          net-mac-u64-test
+          net-ptr-test
+          net-hostname-test
+          z85-test
+          base36-test
+          crockford32-test
+          zbase32-test
+          base62-test
+          cidr-overlap-test
+          async-test
+          async-timer-test
+          coro-test
+          coro-yield-test
+          time-test
+          time-parse-test
+          time-from-parts-test
+          time-offset-test
+          time-format-test
+          time-http-test
+          time-iso-week-test
+          time-offset-format-test
+          time-rfc2822-test
+          time-date-test
+          time-week-date-test
+          time-of-day-test
+          process-test
+          fs-result-test
+          path-test
+          glob-test
+          path-relative-test
+          path-extension-test
+          path-subpath-test
+          path-components-test
+          fs-list-test
+          fs-stat-test
+          fs-walk-test
+          fs-link-test
+          utf8-test
+          utf8-sanitize-test
+          utf16-test
+          utf16be-test
+          utf32le-test
+          utf32be-test
+          utf8-truncate-test
+          utf8-props-test
+          math-f64-test
+          math-int-test
+          math-prime-test
+          math-next-prime-test
+          math-prev-prime-test
+          math-ceil-test
+          math-nth-root-test
+          parse-f64-test
+          hash-crc-test
+          adler-test
+          string-escape-test
+          string-case-test
+          string-ci-test
+          string-uuid-test
+          string-strip-test
+          fmt-radix-test
+          loop-let-test
+          simd-test
+          simd32-test
+          bit-ext-test
+          bit-gray-test
+          hash-crc32c-test
+          hash-crc16-test
+          hash-crc16-arc-test
+          hash-crc16-modbus-test
+          hash-crc16-x25-kermit-test
+          hash-crc16-dnp-usb-test
+          hash-crc16-t10-dect-test
+          hash-crc16-cdma-gsm-test
+          hash-crc64-test
+          hash-crc32-bzip2-test
+          hash-crc8-test
+          hash-crc8-dvb-sae-test
+          hash-crc32-variants-test
+          hash-murmur3-test
+          hash-xxhash32-test
+          hash-siphash-test
+          hash-xxhash64-test
+          EOF
       - name: File/stdin/args/env smoke test
         run: make io-test
 
