@@ -4740,6 +4740,17 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "bytes.data_addr")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "bytes.data_addr takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "bytes.data_addr requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.new_u32 takes capacity");
     anl_sem_type *n = NULL;
@@ -4763,6 +4774,17 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     anl_sem_type *h = NULL;
     if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "vec.len_u32 requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "vec.data_addr_u32")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "vec.data_addr_u32 takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "vec.data_addr_u32 requires i64 handle");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }

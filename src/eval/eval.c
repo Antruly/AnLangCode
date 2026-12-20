@@ -105,6 +105,9 @@ typedef struct eval_alloc {
   anl_eval_value **root_slot;
   anl_sem_type *root_type;
   const anl_sexpr *region;
+  bool backing;
+  bool backing_is_vec;
+  void *backing_owner;
   struct eval_alloc *next;
 } eval_alloc;
 
@@ -715,6 +718,128 @@ static void eval_alloc_init_mark(eval_alloc *a, size_t off, size_t count) {
   for (size_t i = 0; i < count && off + i < a->size; ++i) {
     size_t pos = off + i;
     a->initialized[pos / 8u] |= (uint8_t)(1u << (pos % 8u));
+  }
+}
+
+static void eval_backing_owner_view(const eval_alloc *a, uint8_t **data,
+                                    size_t *used, size_t *total) {
+  if (a->backing_is_vec) {
+    eval_vec_u32 *v = (eval_vec_u32 *)a->backing_owner;
+    *data = v != NULL ? (uint8_t *)v->data : NULL;
+    *used = v != NULL ? v->len * sizeof(uint32_t) : 0u;
+    *total = v != NULL ? v->cap * sizeof(uint32_t) : 0u;
+  } else {
+    eval_bytes *v = (eval_bytes *)a->backing_owner;
+    *data = v != NULL ? v->data : NULL;
+    *used = v != NULL ? v->len : 0u;
+    *total = v != NULL ? v->cap : 0u;
+  }
+}
+
+/* Keep a simulated allocation that aliases a vec/bytes buffer in sync with
+ * the backing buffer's current pointer, capacity and initialized prefix. */
+static void eval_backing_sync(anl_eval_ctx *ev, eval_alloc *a) {
+  if (a == NULL || !a->backing || a->state != EVAL_ALLOC_ALIVE) {
+    return;
+  }
+  uint8_t *cur = NULL;
+  size_t used = 0;
+  size_t total = 0;
+  eval_backing_owner_view(a, &cur, &used, &total);
+  if (cur != a->bytes) {
+    a->state = EVAL_ALLOC_FREED;
+    return;
+  }
+  if (total != a->size) {
+    const size_t ninit = (total + 7u) / 8u;
+    uint8_t *init = (uint8_t *)ev_alloc(ev, ninit > 0u ? ninit : 1u, 1);
+    if (init == NULL) {
+      return;
+    }
+    memset(init, 0, ninit > 0u ? ninit : 1u);
+    const size_t oldinit = (a->size + 7u) / 8u;
+    const size_t copy = oldinit < ninit ? oldinit : ninit;
+    if (a->initialized != NULL && copy > 0u) {
+      memcpy(init, a->initialized, copy);
+    }
+    a->initialized = init;
+    a->size = total;
+  }
+  if (used > a->size) {
+    used = a->size;
+  }
+  eval_alloc_init_mark(a, 0, used);
+  (void)ev;
+}
+
+static eval_alloc *eval_backing_attach(anl_eval_ctx *ev, void *owner,
+                                       bool is_vec, uint8_t *data,
+                                       size_t total) {
+  for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
+    if (!a->backing || a->backing_owner != owner ||
+        a->backing_is_vec != is_vec) {
+      continue;
+    }
+    if (a->state != EVAL_ALLOC_ALIVE) {
+      continue;
+    }
+    if (a->bytes == data) {
+      eval_backing_sync(ev, a);
+      return ev->failed ? NULL : a;
+    }
+    a->state = EVAL_ALLOC_FREED;
+  }
+  if (ev->next_alloc_base == 0u) {
+    ev->next_alloc_base = 0x10000u;
+  }
+  const size_t span = total > 0u ? total : 1u;
+  const size_t base_align = 16u;
+  uint64_t base = (uint64_t)eval_align_up((size_t)ev->next_alloc_base,
+                                         base_align);
+  if (base > (uint64_t)INT64_MAX ||
+      (uint64_t)span > (uint64_t)INT64_MAX - base) {
+    ev_fail(ev, NULL, ANL_DIAG_E_CONTROL_FLOW,
+            "simulated address space exhausted");
+    return NULL;
+  }
+  const size_t ninit = (total + 7u) / 8u;
+  eval_alloc *a = (eval_alloc *)ev_alloc(ev, sizeof(eval_alloc),
+                                         _Alignof(eval_alloc));
+  uint8_t *init = (uint8_t *)ev_alloc(ev, ninit > 0u ? ninit : 1u, 1);
+  if (a == NULL || init == NULL) {
+    return NULL;
+  }
+  memset(a, 0, sizeof(*a));
+  memset(init, 0, ninit > 0u ? ninit : 1u);
+  ev->next_alloc_id += 1u;
+  a->id = ev->next_alloc_id;
+  a->base = base;
+  a->size = total;
+  a->align = is_vec ? 4u : 1u;
+  a->generation = a->id;
+  a->state = EVAL_ALLOC_ALIVE;
+  a->origin = EVAL_ORIGIN_OWN;
+  a->bytes = data;
+  a->initialized = init;
+  a->backing = true;
+  a->backing_is_vec = is_vec;
+  a->backing_owner = owner;
+  a->next = ev->allocs;
+  ev->allocs = a;
+  ev->next_alloc_base = base + (uint64_t)span + 16u;
+  if (ev->next_alloc_base > (uint64_t)INT64_MAX) {
+    ev->next_alloc_base = (uint64_t)INT64_MAX;
+  }
+  eval_backing_sync(ev, a);
+  return ev->failed ? NULL : a;
+}
+
+static void eval_backing_detach(anl_eval_ctx *ev, void *owner, bool is_vec) {
+  for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
+    if (a->backing && a->backing_owner == owner &&
+        a->backing_is_vec == is_vec && a->state == EVAL_ALLOC_ALIVE) {
+      a->state = EVAL_ALLOC_FREED;
+    }
   }
 }
 
@@ -2945,6 +3070,12 @@ static anl_eval_value *eval_ptr_check_access(anl_eval_ctx *ev, uint64_t addr,
   eval_alloc *alloc = eval_alloc_find(ev, addr, &off);
   if (alloc == NULL) {
     return eval_trap(ev, "raw memory error: unknown external allocation");
+  }
+  if (alloc->backing) {
+    eval_backing_sync(ev, alloc);
+    if (ev->failed) {
+      return NULL;
+    }
   }
   if (alloc->state != EVAL_ALLOC_ALIVE) {
     const char *what = alloc->state == EVAL_ALLOC_CLOSED ? "closed" : "freed";
@@ -5550,7 +5681,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.free requires handle"); return NULL; }
     eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
-    if (v != NULL) { free(v->data); free(v); }
+    if (v != NULL) {
+      eval_backing_detach(ev, v, false);
+      free(v->data);
+      free(v);
+    }
     return val_unit(ev);
   }
   if (atom_is(head, "bytes.get_u8")) {
@@ -6000,6 +6135,23 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     eval_bytes *v = (eval_bytes *)hraw;
     return val_u64(ev, (uint64_t)v->cap);
   }
+  if (atom_is(head, "bytes.data_addr")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.data_addr"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.data_addr requires handle");
+      return NULL;
+    }
+    const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
+    if (hraw <= 0) return val_u64(ev, 0u);
+    eval_bytes *v = (eval_bytes *)hraw;
+    if (v == NULL || v->data == NULL || v->cap == 0u) {
+      return val_u64(ev, 0u);
+    }
+    eval_alloc *a = eval_backing_attach(ev, v, false, v->data, v->cap);
+    if (a == NULL) return NULL;
+    return val_u64(ev, a->base);
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.new_u32"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
@@ -6039,6 +6191,25 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.len_u32 requires handle"); return NULL; }
     eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_u64(ev, v ? (uint64_t)v->len : 0u);
+  }
+  if (atom_is(head, "vec.data_addr_u32")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.data_addr_u32"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.data_addr_u32 requires handle");
+      return NULL;
+    }
+    const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
+    if (hraw <= 0) return val_u64(ev, 0u);
+    eval_vec_u32 *v = (eval_vec_u32 *)hraw;
+    if (v == NULL || v->data == NULL || v->cap == 0u) {
+      return val_u64(ev, 0u);
+    }
+    const size_t total = v->cap * sizeof(uint32_t);
+    eval_alloc *a = eval_backing_attach(ev, v, true, (uint8_t *)v->data,
+                                        total);
+    if (a == NULL) return NULL;
+    return val_u64(ev, a->base);
   }
   if (atom_is(head, "vec.append_str_u32")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.append_str_u32"); return NULL; }
@@ -6577,7 +6748,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "vec.free_u32 requires handle"); return NULL; }
     eval_vec_u32 *v = (eval_vec_u32 *)(intptr_t)raw_signed(hv->as.integer, 64);
-    if (v != NULL) { free(v->data); free(v); }
+    if (v != NULL) {
+      eval_backing_detach(ev, v, true);
+      free(v->data);
+      free(v);
+    }
     return val_unit(ev);
   }
   if (atom_is(head, "process.run")) {

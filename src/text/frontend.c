@@ -4147,6 +4147,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (bytes.capacity %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.data_addr")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.data_addr takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "bytes.data_addr requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.data_addr %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
     const anl_sexpr *nt = NULL; size_t nv = 0;
@@ -4170,6 +4179,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.len_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.len_u32 %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.data_addr_u32")) {
+    if (len != 2) return fail(g->ctx, expr, "vec.data_addr_u32 takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.data_addr_u32 requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.data_addr_u32 %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
   if (atom_is(head, "vec.get_u32")) {

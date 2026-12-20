@@ -3439,6 +3439,35 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i64 @anl_vec_len(i64 %s)", r, v1);
     b->need_vec = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
+  if (atom_eq(head, "vec.data_addr_u32") || atom_eq(head, "bytes.data_addr")) {
+    const bool is_vec = atom_eq(head, "vec.data_addr_u32");
+    if (len != 2)
+      return bfail(b, op, is_vec ? "vec.data_addr_u32 takes handle"
+                                 : "bytes.data_addr takes handle");
+    char *t1 = NULL, *v1 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL)) return false;
+    if (is_vec) { if (!ensure_vec_decls(b)) return false; }
+    else { if (!ensure_bytes_decls(b)) return false; }
+    size_t id = f->cc_label++;
+    char *bad = new_val(f);
+    em(f, "  %s = icmp sle i64 %s, 0", bad, v1);
+    em(f, "  br i1 %s, label %%bb_da_fail_%zu, label %%bb_da_ok_%zu",
+       bad, id, id);
+    em(f, "bb_da_fail_%zu:", id);
+    em(f, "  br label %%bb_da_join_%zu", id);
+    em(f, "bb_da_ok_%zu:", id);
+    char *hdr = new_val(f), *data = new_val(f), *addr = new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hdr, v1);
+    em(f, "  %s = load ptr, ptr %s", data, hdr);
+    em(f, "  %s = ptrtoint ptr %s to i64", addr, data);
+    em(f, "  br label %%bb_da_join_%zu", id);
+    em(f, "bb_da_join_%zu:", id);
+    char *r = new_val(f);
+    em(f, "  %s = phi i64 [ 0, %%bb_da_fail_%zu ], [ %s, %%bb_da_ok_%zu ]",
+       r, id, addr, id);
+    if (is_vec) b->need_vec = true; else b->need_bytes = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
   if (atom_eq(head, "vec.get_u32")) {
     if (len != 4) return bfail(b, op, "vec.get_u32 takes handle, index, fallback");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;

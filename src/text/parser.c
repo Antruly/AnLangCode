@@ -676,6 +676,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "vec.write_u32_5", "vec.exchange_u32_2", "vec.set_len_u32", "vec.append_u32_4",
       "vec.get_u32_unchecked", "vec.set_u32_unchecked", "vec.append_u32_unchecked",
       "vec.append_u32_4_unchecked", "vec.append_u32_5_unchecked",
+      "vec.data_addr_u32", "bytes.data_addr",
       "bytes.new", "bytes.append_u8", "bytes.append2_u8", "bytes.append_str", "bytes.append_range",
       "bytes.append_range_u8", "bytes.append_range2_u8",
       "bytes.get_u8", "bytes.set_u8", "bytes.copy_within", "bytes.slice_to_string",
