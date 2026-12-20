@@ -24,6 +24,7 @@
 - `div_ceil_u64(a, b)`：无符号 64 位向上取整除法 `ceil(a / b)`，`b = 0` 返回 0（不触发错误）
 - `ceil_sqrt_u64(x)`：不小于 `sqrt(x)` 的最小整数（最小 `r` 使 `r*r >= x`），`x = 0` 返回 0，u64 最大值返回 4294967296
 - `nth_root_u64(x, n u32)`：整数 n 次方根下取整（满足 `r^n <= x` 的最大 `r`，即 `floor(x^(1/n))`，防 u64 溢出；`n = 0` 返回 0、`n = 1` 返回 `x`）
+- `div_floor_i64(a, b)`、`div_ceil_i64(a, b)`、`mod_floor_i64(a, b)`：有符号向下/向上取整除法与向下取整余数（Python `//`、`%` 语义，`b = 0` 返回 0；`a = -9223372036854775808` 且 `b = -1` 时两个除法返回 `-9223372036854775808`、余数返回 0）
 - `clamp_u64`
 - `min_f64`、`max_f64`、`abs_f64`、`clamp_f64`
 - `gcd_u64`
@@ -180,6 +181,7 @@
 - `std.fmt`: `decimal_u64`、`decimal_i64`、`hex_u64`、`boolean`。
 - `std.fmt`: `binary_u64(x)`、`octal_u64(x)`、`binary_u64_padded(x, width)`：最小二进制/八进制表示（`x = 0` 返回 `0`），`binary_u64_padded` 左侧补 `0` 到 width（不截断）。
 - `std.fmt`: `grouped_u64(x)`、`grouped_i64(x)`：十进制表示每 3 位从右插入逗号分组（如 `1234567` → `1,234,567`），负数保留 `-` 且符号不参与分组。
+- `std.fmt`: `radix_u64(x, base)`、`radix_u64_upper(x, base)`：任意进制 2..36 最小表示（小写/大写字母，`x = 0` 返回 `0`，非法 base 返回空串）。
 
 ## `std.fs` 与 `stdin`（文件 I/O）
 

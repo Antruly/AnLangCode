@@ -480,6 +480,9 @@ math-ceil-test: all
 math-nth-root-test: all
 	python3 tests/math_nth_root_smoke.py
 
+math-div-test: all
+	python3 tests/math_div_smoke.py
+
 tls-test: all
 	python3 tests/tls_smoke.py
 
@@ -605,3 +608,6 @@ fmt-radix-test: all
 
 fmt-grouped-test: all
 	python3 tests/fmt_grouped_smoke.py
+
+fmt-base-test: all
+	python3 tests/fmt_base_smoke.py
