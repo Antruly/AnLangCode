@@ -1,0 +1,9 @@
+(anl 1
+  (module example.sync_bad_mutex)
+
+  (fn main
+    (params)
+    (ret bool)
+    (effects task)
+    (let h (const u32 1))
+    (return (sync.mutex_lock h))))

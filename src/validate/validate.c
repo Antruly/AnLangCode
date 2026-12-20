@@ -3272,6 +3272,23 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[3], report) &&
            consume_temp_operand(fnv, state, items[4], report);
   }
+  if ((atom_is(head, "sync.mutex_new") || atom_is(head, "sync.condvar_new") ||
+       atom_is(head, "sync.thread_id")) && len == 1) {
+    return true;
+  }
+  if ((atom_is(head, "sync.mutex_free") || atom_is(head, "sync.condvar_free") ||
+       atom_is(head, "sync.mutex_lock") || atom_is(head, "sync.mutex_try_lock") ||
+       atom_is(head, "sync.mutex_unlock") ||
+       atom_is(head, "sync.condvar_signal") ||
+       atom_is(head, "sync.condvar_broadcast") ||
+       atom_is(head, "sync.tls_get")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "sync.condvar_wait") || atom_is(head, "sync.tls_set")) &&
+      len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
   if ((atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
        atom_is(head, "os.errno")) && len == 1) {
     return true;
@@ -4245,6 +4262,22 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "sync.atomic_cas_u64") ||
                  atom_is(head, "sync.atomic_cas_u32")) {
         needed = 8u;
+      } else if (atom_is(head, "sync.mutex_new") ||
+                 atom_is(head, "sync.mutex_free") ||
+                 atom_is(head, "sync.condvar_new") ||
+                 atom_is(head, "sync.condvar_free")) {
+        needed = 2u | 8u;
+      } else if (atom_is(head, "sync.mutex_lock") ||
+                 atom_is(head, "sync.mutex_try_lock") ||
+                 atom_is(head, "sync.mutex_unlock") ||
+                 atom_is(head, "sync.condvar_wait") ||
+                 atom_is(head, "sync.condvar_signal") ||
+                 atom_is(head, "sync.condvar_broadcast") ||
+                 atom_is(head, "sync.tls_get") ||
+                 atom_is(head, "sync.tls_set")) {
+        needed = 8u;
+      } else if (atom_is(head, "sync.thread_id")) {
+        needed = 0u;
       } else if (atom_is(head, "extern.global.get") ||
                  atom_is(head, "extern.global.set")) {
         needed = 1u;

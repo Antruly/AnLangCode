@@ -4851,6 +4851,71 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          hv, ev, dv, ov)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "sync.mutex_new") || atom_is(head, "sync.condvar_new")) {
+    if (len != 1) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync mutex/condvar op has wrong arity");
+    const char *op = atom_is(head, "sync.mutex_new") ? "sync.mutex_new" : "sync.condvar_new";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s))", t, op)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.mutex_free") || atom_is(head, "sync.condvar_free") ||
+      atom_is(head, "sync.mutex_lock") || atom_is(head, "sync.mutex_try_lock") ||
+      atom_is(head, "sync.mutex_unlock") || atom_is(head, "sync.condvar_signal") ||
+      atom_is(head, "sync.condvar_broadcast")) {
+    if (len != 2) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync mutex/condvar op has wrong arity");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync mutex/condvar handle must be i64");
+    const char *op = atom_is(head, "sync.mutex_free") ? "sync.mutex_free" :
+                     atom_is(head, "sync.condvar_free") ? "sync.condvar_free" :
+                     atom_is(head, "sync.mutex_lock") ? "sync.mutex_lock" :
+                     atom_is(head, "sync.mutex_try_lock") ? "sync.mutex_try_lock" :
+                     atom_is(head, "sync.mutex_unlock") ? "sync.mutex_unlock" :
+                     atom_is(head, "sync.condvar_signal") ? "sync.condvar_signal"
+                                                          : "sync.condvar_broadcast";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.condvar_wait")) {
+    if (len != 3) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync.condvar_wait has wrong arity");
+    const anl_sexpr *ct = NULL, *mt = NULL; size_t cv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ct, &cv) || !lower_expr(g, items[2], &mt, &mv)) return false;
+    if (!atom_is(ct, "i64") || !atom_is(mt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync condvar/mutex handle must be i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (sync.condvar_wait %%%zu %%%zu))", t, cv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.thread_id")) {
+    if (len != 1) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync.thread_id takes no arguments");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (sync.thread_id))", t)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.tls_get")) {
+    if (len != 2) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync.tls_get has wrong arity");
+    const anl_sexpr *st = NULL; size_t sv = 0;
+    if (!lower_expr(g, items[1], &st, &sv)) return false;
+    if (!atom_is(st, "u32"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync tls slot must be u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (sync.tls_get %%%zu))", t, sv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.tls_set")) {
+    if (len != 3) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync.tls_set has wrong arity");
+    const anl_sexpr *st = NULL, *vt = NULL; size_t sv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &vt, &vv)) return false;
+    if (!atom_is(st, "u32"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync tls slot must be u32");
+    if (!atom_is(vt, "u64"))
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync tls value must be u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (sync.tls_set %%%zu %%%zu))", t, sv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "file.chmod")) {
     if (len != 3) return fail(g->ctx, expr, "file.chmod takes path and mode");
     const anl_sexpr *pt=NULL,*mt=NULL; size_t pv=0,mv=0;

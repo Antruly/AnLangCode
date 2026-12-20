@@ -3278,6 +3278,90 @@ static bool check_sync_atomic(anl_fn_ctx *fc, const anl_sexpr *form,
   return true;
 }
 
+static bool check_sync_context(anl_fn_ctx *fc, const anl_sexpr *form,
+                               const anl_sexpr *head, size_t len,
+                               const anl_sexpr **items,
+                               anl_sem_type **result_type, bool *produces) {
+  const bool is_mutex_new = atom_is(head, "sync.mutex_new");
+  const bool is_condvar_new = atom_is(head, "sync.condvar_new");
+  const bool is_thread_id = atom_is(head, "sync.thread_id");
+  const bool is_free = atom_is(head, "sync.mutex_free") ||
+                       atom_is(head, "sync.condvar_free");
+  const bool is_handle_op = atom_is(head, "sync.mutex_lock") ||
+                            atom_is(head, "sync.mutex_try_lock") ||
+                            atom_is(head, "sync.mutex_unlock") ||
+                            atom_is(head, "sync.condvar_signal") ||
+                            atom_is(head, "sync.condvar_broadcast");
+  const bool is_condvar_wait = atom_is(head, "sync.condvar_wait");
+  const bool is_tls_get = atom_is(head, "sync.tls_get");
+  const bool is_tls_set = atom_is(head, "sync.tls_set");
+  const size_t want = (is_mutex_new || is_condvar_new || is_thread_id) ? 1u
+                      : (is_free || is_handle_op || is_tls_get)       ? 2u
+                      : (is_condvar_wait || is_tls_set)                ? 3u
+                                                                       : 0u;
+  if (want == 0u || len != want) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "sync builtin has the wrong shape");
+  }
+  if (is_mutex_new || is_condvar_new) {
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true;
+    return true;
+  }
+  if (is_thread_id) {
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true;
+    return true;
+  }
+  anl_sem_type *a = NULL;
+  if (!lookup_temp(fc, items[1], &a)) {
+    return false;
+  }
+  if (is_tls_get) {
+    if (!sem_is_int_width(a, 32, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync tls slot requires u32");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true;
+    return true;
+  }
+  if (is_tls_set) {
+    anl_sem_type *v = NULL;
+    if (!lookup_temp(fc, items[2], &v)) {
+      return false;
+    }
+    if (!sem_is_int_width(a, 32, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync tls slot requires u32");
+    }
+    if (!sem_is_int_width(v, 64, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync tls value requires u64");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (!sem_is_int_width(a, 64, true)) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "sync mutex/condvar handle requires i64");
+  }
+  if (is_condvar_wait) {
+    anl_sem_type *m = NULL;
+    if (!lookup_temp(fc, items[2], &m)) {
+      return false;
+    }
+    if (!sem_is_int_width(m, 64, true)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync condvar/mutex handle requires i64");
+    }
+  }
+  *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+  *produces = true;
+  return true;
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -4991,6 +5075,17 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       atom_is(head, "sync.atomic_sub_u64") || atom_is(head, "sync.atomic_sub_u32") ||
       atom_is(head, "sync.atomic_cas_u64") || atom_is(head, "sync.atomic_cas_u32")) {
     return check_sync_atomic(fc, form, head, len, items, result_type, produces);
+  }
+  if (atom_is(head, "sync.mutex_new") || atom_is(head, "sync.mutex_free") ||
+      atom_is(head, "sync.mutex_lock") || atom_is(head, "sync.mutex_try_lock") ||
+      atom_is(head, "sync.mutex_unlock") ||
+      atom_is(head, "sync.condvar_new") || atom_is(head, "sync.condvar_free") ||
+      atom_is(head, "sync.condvar_wait") || atom_is(head, "sync.condvar_signal") ||
+      atom_is(head, "sync.condvar_broadcast") ||
+      atom_is(head, "sync.thread_id") ||
+      atom_is(head, "sync.tls_get") || atom_is(head, "sync.tls_set")) {
+    return check_sync_context(fc, form, head, len, items, result_type,
+                              produces);
   }
   if (atom_is(head, "net.udp_bind")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.udp_bind takes host and port");

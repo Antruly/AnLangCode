@@ -141,6 +141,7 @@ jobs:
           rawptr-layout-test
           rawptr-ops-test
           sync-atomic-test
+          sync-mutex-test
           rawptr-eval-test
           rawptr-llvm-test
           rawptr-smoke-test

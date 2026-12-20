@@ -1,0 +1,41 @@
+(anl 1
+  (module example.sync_mutex)
+
+  (fn mutex_ops
+    (params)
+    (ret bool)
+    (effects alloc task)
+    (let m (sync.mutex_new))
+    (let locked (sync.mutex_lock m))
+    (let tried (sync.mutex_try_lock m))
+    (let unlocked (sync.mutex_unlock m))
+    (return (sync.mutex_free m)))
+
+  (fn condvar_ops
+    (params)
+    (ret bool)
+    (effects alloc task)
+    (let cv (sync.condvar_new))
+    (let m (sync.mutex_new))
+    (let locked (sync.mutex_lock m))
+    (let waited (sync.condvar_wait cv m))
+    (let signaled (sync.condvar_signal cv))
+    (let broadcast (sync.condvar_broadcast cv))
+    (let unlocked (sync.mutex_unlock m))
+    (let freed_m (sync.mutex_free m))
+    (return (sync.condvar_free cv)))
+
+  (fn current_thread
+    (params)
+    (ret u64)
+    (effects)
+    (return (sync.thread_id)))
+
+  (fn thread_ctx
+    (params)
+    (ret u64)
+    (effects task)
+    (let id (sync.thread_id))
+    (let set (sync.tls_set (const u32 3) (const u64 42)))
+    (let got (sync.tls_get (const u32 3)))
+    (return got)))

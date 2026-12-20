@@ -227,6 +227,9 @@ rawptr-ops-test: all
 sync-atomic-test: all
 	python3 tests/sync_atomic_smoke.py
 
+sync-mutex-test: all
+	python3 tests/sync_mutex_smoke.py
+
 rawptr-eval-test: all
 	python3 tests/rawptr_eval_smoke.py
 
