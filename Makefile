@@ -661,3 +661,6 @@ vec-dedup-test: all
 
 set-helpers-test: all
 	python3 tests/set_helpers_smoke.py
+
+vec-sorted-test: all
+	python3 tests/vec_sorted_smoke.py

@@ -282,6 +282,7 @@ jobs:
           hash-combine-test
           math-comb-test
           vec-dedup-test
+          vec-sorted-test
           math-div-test
           EOF
       - name: File/stdin/args/env smoke test
