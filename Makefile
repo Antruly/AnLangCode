@@ -1,7 +1,14 @@
 CC ?= cc
 AR ?= ar
 
-CSTD ?= c23
+ifeq ($(origin CSTD), undefined)
+C23_SUPPORTED := $(shell printf 'int main(void) { return 0; }\n' | $(CC) -x c -std=c23 -fsyntax-only - >/dev/null 2>&1 && echo yes || echo no)
+ifeq ($(C23_SUPPORTED),yes)
+CSTD := c23
+else
+CSTD := c17
+endif
+endif
 CFLAGS ?= -O2 -g
 CPPFLAGS += -Iinclude -D_GNU_SOURCE
 WARNINGS := -std=$(CSTD) -Wall -Wextra -Wpedantic -Werror -Wconversion \
