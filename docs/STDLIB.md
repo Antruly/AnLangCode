@@ -363,6 +363,10 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `format_rfc2822(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_rfc2822_or(t, offset_minutes, "")`），越界返回空串；
 - `parse_rfc2822_or(s, fallback) -> i64`：严格解析固定 31 字节的 RFC 2822 日期 `Wdy, DD Mon YYYY HH:MM:SS ±HHMM`（大写英文星期/月缩写、严格零填充、星期须等于该本地日期的真实 Gregorian 星期、日期时间合法、偏移 `±HHMM` 小时 00..23 分钟 00..59、`-0000` 视为零偏移，拒绝小写、缺零、多余空白、尾随换行、秒小数与括号注释），返回 UTC Unix 秒；本地与换算后的 UTC 时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`，否则返回 `fallback`；
 - `parse_rfc2822(s) -> i64`：同上便捷封装（等价于 `parse_rfc2822_or(s, 0)`），失败返回 `0`；
+- `format_iso8601_date_or(t, fallback) -> string`：把 Unix 秒转换为固定 10 字符的 UTC 日期文本 `YYYY-MM-DD`（纯 AnLang，范围 `1970-01-01` 至 `9999-12-31`）；越界返回 `fallback`；
+- `format_iso8601_date(t) -> string`：同上便捷封装（等价于 `format_iso8601_date_or(t, "")`），越界返回空串；
+- `parse_iso8601_date_or(s, fallback) -> i64`：严格解析固定 10 字节的 `YYYY-MM-DD` UTC 日期（严格数字与 `-` 位置、真实 Gregorian 日期、年份 1970..9999）为当日 `00:00:00Z` 的 Unix 秒；非法返回 `fallback`；
+- `parse_iso8601_date(s) -> i64`：同上便捷封装（等价于 `parse_iso8601_date_or(s, 0)`），失败返回 `0`（注意合法 `1970-01-01` 也为 `0`）；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
