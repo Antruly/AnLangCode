@@ -24,6 +24,7 @@ make simd32-test     # u8x32 / simd.shuffle_u8 / vec bulk copy / --cpu parity + 
 make simd-prims2-test # unchecked SIMD loads, per-byte shifts, nibble tables, bytes buffer ops
 make bytes-prims3-test # in-place bytes SIMD xor_pattern, copy_from_str, load/store_u64_le, objdump evidence
 make bytes-prims4-test # 128B-unrolled bytes xor_pattern/unchecked, set_len/capacity, load/store_u32_le, objdump evidence
+make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copies, dual-backend parity, objdump evidence
 ```
 
 ## Language/compiler workflow

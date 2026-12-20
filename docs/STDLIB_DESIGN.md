@@ -41,8 +41,14 @@ We do not port or transliterate code. Every module uses anlang-native idioms:
   `slice_to_string`/`as_string`/`truncate`/`reserve`/`set_len`/`capacity`/`xor_pattern`/
   `xor_pattern_unchecked`/`copy_from_str`/`load_u64_le`/`store_u64_le`/`load_u32_le`/
   `store_u32_le`) stay explicit; the safe
-  forms remain bounded while `simd.load_str16/32_unchecked` documents its
-  caller-checked contract and emits a single unaligned vector load. Target-
+  forms remain bounded while the caller-checked unchecked forms
+  (`simd.load_str16/32_unchecked`, `str.load_u64_le_unchecked`/`str.load_u32_le_unchecked`/
+  `str.load_u16_le_unchecked`/`str.byte_at_unchecked`/`str.slice_unchecked`,
+  `vec.get_u32_unchecked`/`set_u32_unchecked`/`append_u32_unchecked`/`append_u32_4_unchecked`/
+  `append_u32_5_unchecked`, `bytes.copy_within_unchecked`/`copy_from_str_unchecked`/
+  `load_u64_le_unchecked`/`store_u64_le_unchecked`/`slice_to_string_unchecked`) document their
+  preconditions (violations are UB on the native backend; the interpreter stays memory-safe)
+  and emit direct pointer loads/stores or `llvm.memmove` without bounds branches. Target-
   specific instruction selection is a backend choice controlled by `--cpu`,
   never a semantics change.
 - Document algorithmic complexity and allocation behavior for every public API.

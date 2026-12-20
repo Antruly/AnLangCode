@@ -291,6 +291,7 @@ place := $NAME
 | `(vec.fill_u32 %h %dst %val %n)` | `bool` | 把从 `%dst` 起 `%n` 个元素设为 `%val`（`u32`）；要求 `dst <= len` 且 `n <= len - dst`，越界返回 `false` 且不写入 |
 
 - LLVM 后端对 `copy_within_u32` 调用 `@llvm.memmove.p0.p0.i64`（无重叠要求），对 `fill_u32` 使用直接循环；解释器使用 `memmove` 与元素循环，边界与重叠语义和原生后端一致。
+- 无检查热路径指令（均需 `alloc` 效果；前提不满足为未定义行为，解释器安全兜底）：`(vec.get_u32_unchecked %h %idx)` 返回 `u32`、`(vec.set_u32_unchecked %h %idx %v)` 返回 `bool`（无效句柄返回 `false`）、`(vec.append_u32_unchecked %h %v)`、`(vec.append_u32_4_unchecked %h %a %b %c %d)`、`(vec.append_u32_5_unchecked %h %a %b %c %d %e)` 均返回 `bool`。读写前提 `idx < len(h)`，追加前提容量足够（先用 `(vec.reserve_u32 %h (add (vec.len_u32 %h) EXTRA))` 预留绝对容量）；原生后端跳过下标/容量检查，直接指针运算 + `align 4` load/store，批量追加用两条小端 i64 store（前 4 个 u32）加可选的尾 i32 store 与 len 更新；无效句柄返回 0/false。
 - `vec.new_u32`/`push_u32`/`len_u32`/`get_u32`/`set_u32`/`pop_u32`/`clear_u32`/`reserve_u32`/`capacity_u32`/`shrink_u32`/`swap_u32`/`to_string_u32`/`free_u32` 语义见 `docs/STDLIB.md`。
 
 ### 4.11 `bytes` 缓冲原语
@@ -318,6 +319,7 @@ place := $NAME
 
 - LLVM 后端为这些原语发射内部 helper（保持与解释器一致的边界/无效句柄语义）；`get_u8/set_u8` 走直接索引，`copy_within` 使用 LLVM `memmove`，`slice_to_string` 分配独立副本，`as_string` 直接返回缓冲内部指针与截断长度。
 - `bytes.xor_pattern`/`bytes.xor_pattern_unchecked` 的 LLVM helper 标记 `alwaysinline`，入口只做必要检查（安全版检查句柄与无溢出范围；unchecked 仅检查无效句柄）并一次性取出缓冲数据指针；对 `str.len(pat)` 为 1/4/16 时先用 splat/`shufflevector` 预展开一次 32 字节重复图案，随后以 128 字节展开热循环（4 个独立的 `load <32 x i8>, align 1` → `xor <32 x i8>` → `store <32 x i8>, align 1`），再接 32 字节向量循环与标量尾部；`--cpu native`/AVX2 下生成 4 个独立 `ymm` 的 `vpxor`/`vxorps` 与 `vmovups/vmovdqu` 128 字节循环，`baseline` 拆为 SSE2 16 字节操作对。其余图案长度逐字节标量处理。`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`，`set_len` 扩容部分用 `@llvm.memset` 填 0，`load_u64_le`/`store_u64_le` 与 `load_u32_le`/`store_u32_le` 使用 `align 1` 小端读写。
+- 无检查热路径指令（均需 `alloc` 效果）：`(bytes.copy_within_unchecked %h %dst %src %n)` 前提 `dst + n <= len(h)` 且 `src + n <= len(h)`，跳过边界检查直接调用 `@llvm.memmove.p0.p0.i64`（无效句柄返回 `false`）；`(bytes.copy_from_str_unchecked %h %dst %s %start %n)` 前提 `dst + n <= len(h)` 且 `start + n <= str.len(s)`（无效句柄返回 `false`）；`(bytes.load_u64_le_unchecked %h %off)` 与 `(bytes.store_u64_le_unchecked %h %off %v)` 前提 `off + 8 <= len(h)`，原生后端直接 `inttoptr` + 指针运算 + `align 1` load/store，无无效句柄或边界分支（无效句柄/越界为 UB）；`(bytes.slice_to_string_unchecked %h %off %len)` 前提 `off + len <= len(h)`，零拷贝视图直接指向缓冲内部。`str` 侧对应 `(str.load_u64_le_unchecked %s %off)`、`(str.load_u32_le_unchecked %s %off)`、`(str.load_u16_le_unchecked %s %off)`（零扩展为 `u32`）、`(str.byte_at_unchecked %s %off)`（`u32`）与 `(str.slice_unchecked %s %start %end)`（零拷贝视图），原生后端同样直接发射 `getelementptr` + `align 1` load 或无检查切片构造，不生成边界/default 分支。解释器对越界/无效句柄安全返回 0、`false` 或空视图。
 - 原有 `bytes.new/append_u8/append2_u8/append_str/append_range*/len/to_string/take_string/free` 语义见 `docs/STDLIB.md`。
 
 ## 5. 完整示例
