@@ -225,6 +225,7 @@ jobs:
           make string-case-test
           make string-ci-test
           make string-uuid-test
+          make string-strip-test
           make loop-let-test
           make simd-test
           make bit-ext-test
