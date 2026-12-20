@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvsb-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlsb-"))
 src = tmp / "sb.anl"
 src.write_text(f'''(anl 1 (module sbtest)
   (import "{ROOT}/lib/std/strbuf.anl" (only new append append_byte append_u64 append_i64 append_line finish len clear free))

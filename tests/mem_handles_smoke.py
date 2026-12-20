@@ -42,7 +42,7 @@ def check_sanitizer(label, stderr):
             fail(f"{label}: sanitizer report: {needle}", stderr)
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvmemhandles-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmemhandles-"))
 src = tmp / "mem_handles.anl"
 src.write_text(f'''(anl 1 (module mem_handles_test)
   (import "{ROOT}/anlang/lib/std/mem.anl"

@@ -16,7 +16,7 @@ if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 U64_MAX = (1 << 64) - 1
 U32_MAX = (1 << 32) - 1
-TMP = Path(tempfile.mkdtemp(prefix="uvsimd32-"))
+TMP = Path(tempfile.mkdtemp(prefix="anlsimd32-"))
 
 
 def anl_lit(data):

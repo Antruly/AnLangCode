@@ -14,7 +14,7 @@ cases = {
 "double_borrow_mut": "(anlir 1 (module t.e) (functions (fn f (params (x u32)) (ret unit) (effects) (blocks (block @entry (let %0 (borrow.mut !a frame $x)) (let %1 (borrow.mut !b frame $x)) (loan.end !b) (loan.end !a) (return))))))",
 "use_after_loan_end": "(anlir 1 (module t.f) (functions (fn f (params (x u32)) (ret unit) (effects) (blocks (block @entry (let %0 (borrow.shared !a frame $x)) (loan.end !a) (let %1 (copy (deref %0))) (return))))))",
 }
-with tempfile.TemporaryDirectory(prefix="uvsafety-") as td:
+with tempfile.TemporaryDirectory(prefix="anlsafety-") as td:
     for name, src in cases.items():
         p = Path(td) / (name + ".anlir")
         p.write_text(src + "\n")

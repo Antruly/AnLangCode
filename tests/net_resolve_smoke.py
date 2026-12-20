@@ -3,7 +3,7 @@ import subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvresolve-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlresolve-"))
 src = tmp / "resolve.anl"
 src.write_text(f'''(anl 1 (module resolvetest)
   (import "{ROOT}/lib/std/net.anl" (only resolve resolve_or))

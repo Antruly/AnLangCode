@@ -15,7 +15,7 @@ ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 U64_MAX = (1 << 64) - 1
-TMP = Path(tempfile.mkdtemp(prefix="uvbytesprims3-"))
+TMP = Path(tempfile.mkdtemp(prefix="anlbytesprims3-"))
 
 
 def anl_lit(data):

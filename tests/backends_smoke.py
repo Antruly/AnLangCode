@@ -3,7 +3,7 @@ import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvbackends-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlbackends-"))
 src = tmp / "backends.anl"
 src.write_text(f'''(anl 1 (module backends)
   (import "{ROOT}/lib/std/backend.anl" (only selected is))

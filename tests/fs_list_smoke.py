@@ -3,7 +3,7 @@ import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvfslist-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlfslist-"))
 data = tmp / "data"; data.mkdir()
 (data / "b.txt").write_text("b")
 (data / "a.txt").write_text("a")

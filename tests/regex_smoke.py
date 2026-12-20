@@ -3,7 +3,7 @@ import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvregex-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlregex-"))
 src = tmp / "regex.anl"
 src.write_text(f'''(anl 1 (module regextest)
   (import "{ROOT}/lib/std/regex.anl" (only compile match matches free))

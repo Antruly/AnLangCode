@@ -191,7 +191,7 @@ def main():
     if current:
         chunks.append(current)
 
-    tmp = Path(tempfile.mkdtemp(prefix="uvvecbound-"))
+    tmp = Path(tempfile.mkdtemp(prefix="anlvecbound-"))
     env = dict(os.environ)
     libasan = next(
         (

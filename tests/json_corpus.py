@@ -48,7 +48,7 @@ for text, ok in cases:
     expected.append('true' if ok else 'false')
 lines.append('    (return (const u32 0))))\n')
 exp = ('\n'.join(expected) + '\n').encode()
-tmp = Path(tempfile.mkdtemp(prefix="uvjsoncorp-"))
+tmp = Path(tempfile.mkdtemp(prefix="anljsoncorp-"))
 src = tmp / "corpus.anl"
 src.write_text(''.join(lines))
 ri = subprocess.run([str(ANLANG), "run", str(src)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)

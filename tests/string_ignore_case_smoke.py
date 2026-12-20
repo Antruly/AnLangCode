@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvstringci-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlstringci-"))
 src = tmp / "stringci.anl"
 
 U64_MAX = 18446744073709551615

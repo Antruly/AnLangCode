@@ -160,7 +160,7 @@ for s in random_strings:
     expected_lines.append(s.encode("utf-8").hex())
 
 src_lines.append('    (return (const u32 0))))')
-tmp = Path(tempfile.mkdtemp(prefix="uvutf32le-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlutf32le-"))
 src = tmp / "utf32le.anl"
 src.write_text("\n".join(src_lines) + "\n")
 expected = ("\n".join(expected_lines) + "\n").encode()

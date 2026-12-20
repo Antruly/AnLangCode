@@ -20,7 +20,7 @@ ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 
-TMP = Path(tempfile.mkdtemp(prefix="uvjsonparity-"))
+TMP = Path(tempfile.mkdtemp(prefix="anljsonparity-"))
 PATHS = [
     b"", b"a", b"b", b"arr", b"arr/0", b"arr/1", b"arr/01", b"arr/2/k",
     b"arr/3", b"arr/-1", b"arr/99999999999999999999999999999999999", b"/",

@@ -3,7 +3,7 @@ import subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvtimer-"))
+tmp = Path(tempfile.mkdtemp(prefix="anltimer-"))
 src = tmp / "timer.anl"
 src.write_text(f'''(anl 1 (module timertest)
   (import "{ROOT}/lib/std/async.anl" (only new add remove wait ready_handle ready_events timer_new timer_read timer_close read_event (close async_close)))

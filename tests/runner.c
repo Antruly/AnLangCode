@@ -97,9 +97,9 @@ static void test_buf(void) {
   CHECK(buf.len == 0);
   CHECK(buf.cap == 0);
 
-  CHECK(anl_buf_append(&buf, "uv", 2));
+  CHECK(anl_buf_append(&buf, "an", 2));
   CHECK(buf.len == 2);
-  CHECK(memcmp(buf.data, "uv", 2) == 0);
+  CHECK(memcmp(buf.data, "an", 2) == 0);
 
   CHECK(anl_buf_append_byte(&buf, (unsigned char)'!'));
   CHECK(buf.len == 3);

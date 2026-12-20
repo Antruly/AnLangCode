@@ -42,7 +42,7 @@ def check_sanitizer(label, stderr):
             fail(f"{label}: sanitizer report: {needle}", stderr)
 
 
-tmp = Path(tempfile.mkdtemp(prefix="uvmstrview-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmstrview-"))
 src = tmp / "mstr_view_smoke.anl"
 src.write_text(f'''(anl 1 (module mstr_view_smoke_test)
   (import "{ROOT}/anlang/lib/std/mstr.anl"

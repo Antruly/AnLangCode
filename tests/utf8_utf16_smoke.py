@@ -28,7 +28,7 @@ src_lines.append('    (call println_string (call hex_encode (call utf16le_encode
 for b in bad_hex:
     src_lines.append(f'    (call println_string (call utf16le_decode_or (call hex_decode_or "{b}" "BAD") "BAD"))')
 src_lines.append('    (return (const u32 0))))')
-tmp = Path(tempfile.mkdtemp(prefix="uvutf16-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlutf16-"))
 src = tmp / "utf16.anl"
 src.write_text("\n".join(src_lines) + "\n")
 expected_lines = [s.encode("utf-16-le").hex() for s in vectors]

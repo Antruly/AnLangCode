@@ -40,7 +40,7 @@ for n in range(40):
         expected.append(str(model[i] if i < len(model) else fb))
 ops.append('    (call println_u64 (call sum v))')
 expected.append(str(sum(model)))
-tmp = Path(tempfile.mkdtemp(prefix="uvpropvec-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlpropvec-"))
 src = tmp / "pvec.anl"
 src.write_text(f'''(anl 1 (module propvec)
   (import "{ROOT}/lib/std/vec.anl" (only new push set pop len get_or sum free))

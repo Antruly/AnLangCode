@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-tmp = Path(tempfile.mkdtemp(prefix="uvvec64-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlvec64-"))
 src = tmp / "vec64.anl"
 src.write_text(f'''(anl 1 (module vec64test)
   (import "{ROOT}/lib/std/vec64.anl"

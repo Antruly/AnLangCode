@@ -16,7 +16,7 @@ for script in ["json_smoke.py", "json_corpus.py", "json_query_smoke.py", "regex_
     if r.returncode != 0:
         print("FAILED", script, r.stdout.decode(), r.stderr.decode()); sys.exit(1)
 # 2. Malformed config robustness + unknown provider fail-safe
-tmp = Path(tempfile.mkdtemp(prefix="uvprovconf-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlprovconf-"))
 cfg = tmp / "bad.conf"
 cfg.write_text("# comment\n" + "x" * 300 + "\nno_equals_line\nduplicate=first\nduplicate=second\n"
                "json=native # inline comment\nmap=hash\n")

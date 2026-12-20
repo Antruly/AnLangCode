@@ -46,7 +46,7 @@ s64 = "0123456789" * 6 + "abcd"
 s100 = "0123456789" * 10
 chunk = "a" * 16384
 
-tmp = Path(tempfile.mkdtemp(prefix="uvmstr-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlmstr-"))
 src = tmp / "mstr_smoke.anl"
 src.write_text(f'''(anl 1 (module mstr_smoke_test)
   (import "{ROOT}/anlang/lib/std/mstr.anl"

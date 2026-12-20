@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
-TMP = Path(tempfile.mkdtemp(prefix="uvprims6-"))
+TMP = Path(tempfile.mkdtemp(prefix="anlprims6-"))
 
 
 def anl_lit(data):

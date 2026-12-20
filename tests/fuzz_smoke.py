@@ -33,9 +33,9 @@ def mutate(src: str) -> str:
         i = rng.randrange(len(src))
         return src[:i] + rng.choice(tokens) + src[i + 1:]
     return src[: rng.randrange(len(src) + 1)]
-tmp = Path(tempfile.mkdtemp(prefix="uvfuzz-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlfuzz-"))
 count = 0
-with tempfile.TemporaryDirectory(prefix="uvfuzz-") as td:
+with tempfile.TemporaryDirectory(prefix="anlfuzz-") as td:
     for i in range(160):
         src = mutate(rng.choice(seeds))
         p = Path(td) / f"f{i}.anl"

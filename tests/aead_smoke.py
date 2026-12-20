@@ -3,7 +3,7 @@ import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvaead-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlaead-"))
 src = tmp / "aead.anl"
 src.write_text(f'''(anl 1 (module aeadtest)
   (import "{ROOT}/lib/std/crypto.anl" (only aes256_gcm_encrypt aes256_gcm_decrypt aes256_gcm_decrypt_or aes256_gcm_encrypt_or))

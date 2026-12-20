@@ -3,7 +3,7 @@ import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
-tmp = Path(tempfile.mkdtemp(prefix="uvzlib-"))
+tmp = Path(tempfile.mkdtemp(prefix="anlzlib-"))
 src = tmp / "zlib.anl"
 src.write_text(f'''(anl 1 (module zlibtest)
   (import "{ROOT}/lib/std/zlib.anl" (only compress decompress decompress_or gzip_compress gzip_decompress gzip_decompress_or))
