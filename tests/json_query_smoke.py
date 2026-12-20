@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify yyjson-backed std.json parse/path APIs on interpreter and native."""
+"""Verify std.json parse/path APIs on interpreter and native."""
 import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]

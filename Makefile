@@ -45,8 +45,7 @@ TEST_OBJ := $(patsubst tests/%.c,$(BUILD_DIR)/testobj/%.o,$(TEST_SRC))
 
 LIB := $(BUILD_DIR)/libanlangc.a
 JSON_LIB := $(BUILD_DIR)/libanlangrt.a
-JSON_OBJ := $(BUILD_DIR)/jsonobj/yyjson.o $(BUILD_DIR)/jsonobj/anl_json_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o \
+JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o $(BUILD_DIR)/jsonobj/anl_backends.o \
             $(BUILD_DIR)/jsonobj/mt_md.o $(BUILD_DIR)/jsonobj/mt_sha256.o \
             $(BUILD_DIR)/jsonobj/mt_sha1.o $(BUILD_DIR)/jsonobj/mt_sha512.o \
@@ -74,14 +73,6 @@ $(LIB): $(LIB_OBJ) | $(BUILD_DIR)
 
 $(JSON_LIB): $(JSON_OBJ) | $(BUILD_DIR)
 	$(AR) rcs $@ $(JSON_OBJ)
-
-$(BUILD_DIR)/jsonobj/yyjson.o: third_party/yyjson/yyjson.c | $(BUILD_DIR)
-	@mkdir -p $(dir $@)
-	$(CC) -O2 -Ithird_party/yyjson -w -c $< -o $@
-
-$(BUILD_DIR)/jsonobj/anl_json_runtime.o: runtime/anl_json_runtime.c | $(BUILD_DIR)
-	@mkdir -p $(dir $@)
-	$(CC) -O2 -D_GNU_SOURCE -Ithird_party/yyjson -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_regex_runtime.o: runtime/anl_regex_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)

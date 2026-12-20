@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Parity gate for the pure AnLang std.json DOM vs the yyjson backend.
+"""Consistency gate for the pure AnLang std.json DOM.
 
-Compares value_type/path_* /parse_result error offsets byte-for-byte across the
-native DOM parser and the yyjson C backend for a generated corpus, edge cases,
-deep nesting, and repeated parse/free reuse. Also runs a subset on the
-interpreter for both backends.
+Compares value_type/path_* /parse_result error offsets byte-for-byte between
+the compiled native binary and the reference interpreter for a generated
+corpus and edge cases, and checks deep nesting and repeated parse/free reuse
+(including ASan leak checks).
 """
 import json
 import os
@@ -107,7 +107,7 @@ def make_cases():
     return cases
 
 
-def build_program(cases, paths, stem):
+def build_program(cases, paths, stem, do_build=True):
     lines = [
         '(anl 1 (module parity)',
         f'  (import "{ROOT}/lib/std/json.anl" (only parse_result free_handle path_u64 path_i64 path_f64 path_bool path_string value_type path_type path_len valid))',
@@ -147,6 +147,8 @@ def build_program(cases, paths, stem):
     src = ('\n'.join(lines) + '\n').encode('latin-1')
     srcp = TMP / (stem + '.anl')
     srcp.write_bytes(src)
+    if not do_build:
+        return srcp, None
     exe = TMP / stem
     rb = subprocess.run([str(ANLANG), 'build', str(srcp), '-o', str(exe)],
                         cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -156,37 +158,46 @@ def build_program(cases, paths, stem):
     return srcp, exe
 
 
-def run_backend(exe, backend):
-    env = dict(os.environ)
-    env["ANLANG_JSON_BACKEND"] = backend
+def run_binary(exe):
     r = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE,
-                       stderr=subprocess.PIPE, env=env)
+                       stderr=subprocess.PIPE)
     if r.returncode != 0:
         print(r.stderr.decode('utf-8', 'replace')[:1000])
-        raise SystemExit(f"{backend} run failed")
+        raise SystemExit("native run failed")
     return r.stdout
 
 
 def check_binary_parity(cases, paths, stem, asan=False):
     srcp, exe = build_program(cases, paths, stem)
-    native = run_backend(exe, "native")
-    yyjson = run_backend(exe, "yyjson")
-    if native != yyjson:
-        al, bl = native.split(b'\n'), yyjson.split(b'\n')
+    native = run_binary(exe)
+    interp = b""
+    for ci in range(0, len(cases), 8):
+        chunk = cases[ci:ci + 8]
+        csrc, _ = build_program(chunk, paths, f"{stem}_chunk{ci}", do_build=False)
+        r = subprocess.run([str(ANLANG), "run", str(csrc)], cwd=str(ROOT),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+        if r.returncode != 0:
+            print(r.stderr.decode('utf-8', 'replace')[:1000])
+            raise SystemExit(f"interpreter run failed ({stem})")
+        out = r.stdout
+        if out.endswith(b"0\n"):
+            out = out[:-2]
+        interp += out
+    if native != interp:
+        al, bl = native.split(b'\n'), interp.split(b'\n')
         for i, (x, y) in enumerate(zip(al, bl)):
             if x != y:
                 idx = sum(1 for z in al[:i] if z == b'<END>')
-                print("first diff line", i, "native=", x, "yyjson=", y,
+                print("first diff line", i, "native=", x, "interp=", y,
                       "case", idx, cases[idx] if idx < len(cases) else b'?')
                 break
-        raise SystemExit(f"parity mismatch ({stem})")
+        raise SystemExit(f"native/interpreter mismatch ({stem})")
     if asan:
         libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                                     "/usr/lib/x86_64-linux-gnu/libasan.so.6"]
                         if Path(p).exists()), None)
         if libasan:
             env = dict(os.environ)
-            env["ANLANG_JSON_BACKEND"] = "native"
             env["LD_PRELOAD"] = libasan
             env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=0"
             r = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE,
@@ -196,26 +207,6 @@ def check_binary_parity(cases, paths, stem, asan=False):
                 print(err[:2000])
                 raise SystemExit(f"ASan parity failed ({stem})")
     return native
-
-
-def check_interpreter_parity(cases, paths):
-    srcp, _ = build_program(cases, paths, "parity_interp")
-    outs = {}
-    for backend in ("native", "yyjson"):
-        env = dict(os.environ)
-        env["ANLANG_JSON_BACKEND"] = backend
-        r = subprocess.run([str(ANLANG), "run", str(srcp)], cwd=str(ROOT),
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           env=env, timeout=120)
-        if r.returncode != 0:
-            print(r.stderr.decode('utf-8', 'replace')[:1000])
-            raise SystemExit(f"interpreter parity failed ({backend})")
-        out = r.stdout
-        if out.endswith(b"0\n"):
-            out = out[:-2]
-        outs[backend] = out
-    if outs["native"] != outs["yyjson"]:
-        raise SystemExit("interpreter parity mismatch")
 
 
 def check_deep(depth):
@@ -243,11 +234,10 @@ def check_deep(depth):
     if rb.returncode != 0:
         print((rb.stdout + rb.stderr).decode('utf-8', 'replace')[:1000])
         raise SystemExit(f"deep build failed ({depth})")
-    native = run_backend(exe, "native")
-    yyjson = run_backend(exe, "yyjson")
+    native = run_binary(exe)
     expected = b"true\n0\n6\n1\n"
-    if native != expected or yyjson != expected:
-        raise SystemExit(f"deep parity mismatch ({depth}): {native!r} vs {yyjson!r}")
+    if native != expected:
+        raise SystemExit(f"deep parity mismatch ({depth}): {native!r}")
 
 
 def check_reuse():
@@ -287,17 +277,15 @@ def check_reuse():
     if rb.returncode != 0:
         print((rb.stdout + rb.stderr).decode('utf-8', 'replace')[:1000])
         raise SystemExit("reuse build failed")
-    native = run_backend(exe, "native")
-    yyjson = run_backend(exe, "yyjson")
+    native = run_binary(exe)
     expected = b"1000\n3000\n"
-    if native != expected or yyjson != expected:
-        raise SystemExit(f"reuse mismatch: {native!r} {yyjson!r}")
+    if native != expected:
+        raise SystemExit(f"reuse mismatch: {native!r}")
     libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                                 "/usr/lib/x86_64-linux-gnu/libasan.so.6"]
                     if Path(p).exists()), None)
     if libasan:
         env = dict(os.environ)
-        env["ANLANG_JSON_BACKEND"] = "native"
         env["LD_PRELOAD"] = libasan
         env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=0"
         r = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE,
@@ -313,10 +301,6 @@ def main():
     full = check_binary_parity(cases, PATHS, "parity_full", asan=True)
     if full.count(b"<END>") != len(cases):
         raise SystemExit("missing case output")
-    interp_cases = cases[:3] + [cases[39], cases[43], cases[44], cases[45],
-                                cases[84], cases[85], cases[86], cases[87],
-                                cases[88], cases[89]]
-    check_interpreter_parity(interp_cases, PATHS)
     check_deep(2000)
     check_deep(10000)
     check_reuse()

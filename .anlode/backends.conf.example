@@ -2,7 +2,7 @@
 #   ANLANG_JSON_BACKEND, ANLANG_CRYPTO_BACKEND, ANLANG_REGEX_BACKEND,
 #   ANLANG_ZLIB_BACKEND, ANLANG_TLS_BACKEND
 # Defaults (when no config/env is set):
-json=yyjson
+json=native
 crypto=openssl
 regex=posix
 zlib=zlib

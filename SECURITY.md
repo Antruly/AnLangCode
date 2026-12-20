@@ -49,7 +49,7 @@ the invoking user's permissions. **It is not a sandbox.**
   libraries safely wrapped by the standard library or by user code. Once inside
   an `unsafe` block or a foreign call, memory safety is the wrapper's
   responsibility, as with C.
-- **Vendored third-party code** (`third_party/mbedtls`, `third_party/yyjson`) is
+- **Vendored third-party code** (`third_party/mbedtls`) is
   built into parts of the runtime. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - **MCP server and AI skills** operate on files and processes you point them at.
   The MCP server does not listen on a network socket; it speaks stdio. Review

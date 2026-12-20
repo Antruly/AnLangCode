@@ -2690,6 +2690,116 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", ut)) return false;
     *out_type = make_type_atom("unit"); *out_temp = ut; return true;
   }
+  if (atom_is(head, "bytes.new")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.new takes u64 capacity");
+    const anl_sexpr *nt = NULL; size_t nv = 0;
+    if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "bytes.new requires u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.new %%%zu))", t, nv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append_u8")) {
+    if (len != 3) return fail(g->ctx, expr, "bytes.append_u8 takes handle and u32");
+    const anl_sexpr *ht = NULL, *vt = NULL; size_t hv = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &vt, &vv)) return false;
+    if (!atom_is(ht, "i64") || !atom_is(vt, "u32")) return fail(g->ctx, expr, "bytes.append_u8 requires i64 and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.append_u8 %%%zu %%%zu))", t, hv, vv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append2_u8")) {
+    if (len != 4) return fail(g->ctx, expr, "bytes.append2_u8 takes handle and two u32");
+    const anl_sexpr *ht = NULL, *at = NULL, *bt = NULL; size_t hv = 0, av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &at, &av) ||
+        !lower_expr(g, items[3], &bt, &bv) || !atom_is(ht, "i64") ||
+        !atom_is(at, "u32") || !atom_is(bt, "u32"))
+      return fail(g->ctx, expr, "bytes.append2_u8 requires i64, u32, u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.append2_u8 %%%zu %%%zu %%%zu))", t, hv, av, bv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append_str")) {
+    if (len != 3) return fail(g->ctx, expr, "bytes.append_str takes handle and string");
+    const anl_sexpr *ht = NULL, *st = NULL; size_t hv = 0, sv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "string"))
+      return fail(g->ctx, expr, "bytes.append_str requires i64 and string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.append_str %%%zu %%%zu))", t, hv, sv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append_range")) {
+    if (len != 5) return fail(g->ctx, expr, "bytes.append_range takes handle, string, start, end");
+    const anl_sexpr *ht = NULL, *st = NULL, *at = NULL, *et = NULL;
+    size_t hv = 0, sv = 0, av = 0, ev = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !lower_expr(g, items[3], &at, &av) || !lower_expr(g, items[4], &et, &ev) ||
+        !atom_is(ht, "i64") || !atom_is(st, "string") ||
+        !atom_is(at, "u64") || !atom_is(et, "u64"))
+      return fail(g->ctx, expr, "bytes.append_range requires i64, string, u64, u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.append_range %%%zu %%%zu %%%zu %%%zu))", t, hv, sv, av, ev)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8")) {
+    const bool two = atom_is(head, "bytes.append_range2_u8");
+    size_t arity = two ? 7u : 6u;
+    if (len != arity) return fail(g->ctx, expr, "bytes range u8 append arity");
+    const anl_sexpr *ht = NULL, *st = NULL; size_t hv = 0, sv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "string"))
+      return fail(g->ctx, expr, "bytes range u8 append requires i64 and string");
+    size_t a1 = 0, a2 = 0, a3 = 0, a4 = 0;
+    const anl_sexpr *t1 = NULL, *t2 = NULL, *t3 = NULL, *t4 = NULL;
+    if (!lower_expr(g, items[3], &t1, &a1) || !lower_expr(g, items[4], &t2, &a2) ||
+        !lower_expr(g, items[5], &t3, &a3) ||
+        !atom_is(t1, "u64") || !atom_is(t2, "u64") || !atom_is(t3, "u32"))
+      return fail(g->ctx, expr, "bytes range u8 append requires u64, u64, u32");
+    const size_t t = g->temp_counter++;
+    if (two) {
+      if (!lower_expr(g, items[6], &t4, &a4) || !atom_is(t4, "u32"))
+        return fail(g->ctx, expr, "bytes.append_range2_u8 requires second u32");
+      if (!emit_block_line(g, "(let %%%zu (bytes.append_range2_u8 %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                           t, hv, sv, a1, a2, a3, a4)) return false;
+    } else {
+      if (!emit_block_line(g, "(let %%%zu (bytes.append_range_u8 %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                           t, hv, sv, a1, a2, a3)) return false;
+    }
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.len")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.len takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "bytes.len requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.len %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.to_string")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.to_string takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "bytes.to_string requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.to_string %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.take_string")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.take_string takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "bytes.take_string requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.take_string %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "bytes.free")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.free takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "bytes.free requires i64");
+    if (!emit_block_line(g, "(bytes.free %%%zu)", hv)) return false;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
+    *out_type = make_type_atom("unit"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
     const anl_sexpr *nt = NULL; size_t nv = 0;
@@ -3074,25 +3184,6 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, nv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
-  }
-  if (atom_is(head, "json.type")) {
-    if (len != 2) return fail(g->ctx, expr, "json.type takes handle");
-    const anl_sexpr *ht = NULL; size_t hv = 0;
-    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "json.type requires i64");
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (json.type %%%zu))", t, hv)) return false;
-    *out_type = make_type_atom("u32"); *out_temp = t; return true;
-  }
-  if (atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) {
-    if (len != 3) return fail(g->ctx, expr, "json path query takes handle and path");
-    const anl_sexpr *ht = NULL, *pt = NULL; size_t hv = 0, pv = 0;
-    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &pt, &pv)) return false;
-    if (!atom_is(ht, "i64") || !atom_is(pt, "string")) return fail(g->ctx, expr, "json path query requires i64 and string");
-    const char *op = atom_is(head, "json.path_type") ? "json.path_type" : "json.path_len";
-    const char *rt = atom_is(head, "json.path_type") ? "u32" : "i64";
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, hv, pv)) return false;
-    *out_type = make_type_atom(rt); *out_temp = t; return true;
   }
   if (atom_is(head, "coro.new")) {
     if (len != 3) return fail(g->ctx, expr, "coro.new takes state and slots");
@@ -3607,51 +3698,6 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, dv, pv, fv)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
-  }
-  if (atom_is(head, "json.is_valid")) {
-    if (len != 2) return fail(g->ctx, expr, "json.is_valid takes string");
-    const anl_sexpr *st = NULL; size_t sv = 0;
-    if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string")) return fail(g->ctx, expr, "json.is_valid requires string");
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (json.is_valid %%%zu))", t, sv)) return false;
-    *out_type = make_type_atom("bool"); *out_temp = t; return true;
-  }
-  if (atom_is(head, "json.parse")) {
-    if (len != 2) return fail(g->ctx, expr, "json.parse takes string");
-    const anl_sexpr *st = NULL; size_t sv = 0;
-    if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string")) return fail(g->ctx, expr, "json.parse requires string");
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (json.parse %%%zu))", t, sv)) return false;
-    *out_type = make_type_atom("i64"); *out_temp = t; return true;
-  }
-  if (atom_is(head, "json.free")) {
-    if (len != 2) return fail(g->ctx, expr, "json.free takes handle");
-    const anl_sexpr *ht = NULL; size_t hv = 0;
-    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "json.free requires i64");
-    if (!emit_block_line(g, "(json.free %%%zu)", hv)) return false;
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
-    *out_type = make_type_atom("unit"); *out_temp = t; return true;
-  }
-  if ((atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
-       atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
-       atom_is(head, "json.path_string"))) {
-    if (len != 4) return fail(g->ctx, expr, "json path query takes handle, path, fallback");
-    const anl_sexpr *ht = NULL, *pt = NULL, *ft = NULL; size_t hv = 0, pv = 0, fv = 0;
-    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &pt, &pv) || !lower_expr(g, items[3], &ft, &fv)) return false;
-    if (!atom_is(ht, "i64") || !atom_is(pt, "string")) return fail(g->ctx, expr, "json path query requires i64 handle and string path");
-    const char *op = atom_is(head, "json.path_u64") ? "json.path_u64" :
-                     atom_is(head, "json.path_i64") ? "json.path_i64" :
-                     atom_is(head, "json.path_f64") ? "json.path_f64" :
-                     atom_is(head, "json.path_bool") ? "json.path_bool" : "json.path_string";
-    const char *rtype = atom_is(head, "json.path_bool") ? "bool" :
-                        atom_is(head, "json.path_f64") ? "f64" :
-                        atom_is(head, "json.path_i64") ? "i64" :
-                        atom_is(head, "json.path_u64") ? "u64" : "string";
-    if (!atom_is(ft, rtype)) return fail(g->ctx, expr, "json path fallback type mismatch");
-    const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, hv, pv, fv)) return false;
-    *out_type = make_type_atom(rtype); *out_temp = t; return true;
   }
   if (atom_is(head, "time.unix_s")) {
     if (len != 1) return fail(g->ctx, expr, "time.unix_s takes no operands");

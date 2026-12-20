@@ -12,12 +12,10 @@ The authoritative licence for any dependency is the one distributed with it.
 | Component | Location | Licence | Used for |
 | --- | --- | --- | --- |
 | mbedTLS (crypto subset) | `third_party/mbedtls/` | Dual Apache-2.0 OR GPL-2.0-or-later | Built-in crypto provider primitives for SHA/HMAC/AES/PBKDF2 and TLS material |
-| yyjson | `third_party/yyjson/` | MIT | JSON parser used by the safe JSON runtime |
 
 Full texts ship next to each component:
 
 - `third_party/mbedtls/LICENSE`
-- `third_party/yyjson/LICENSE`
 
 ## System libraries loaded at runtime
 

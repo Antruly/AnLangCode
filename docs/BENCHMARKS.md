@@ -101,59 +101,79 @@ make bench-json
 
 说明：Python 的 `json.loads` 会构建完整 DOM，其余语言/anlang 为校验器，因此只作量级参考；AnLang 校验速度与 C/C++/Rust 同档，明显快于 Python。脚本为 `tests/bench/bench_json.py`，输入输出会自清理。
 
-### 与第三方 JSON 库对比（yyjson / jsoncpp / nlohmann-json）
+### 与第三方 JSON 库的历史对照（yyjson / jsoncpp / nlohmann-json）
 
-将 yyjson、jsoncpp、nlohmann/json 源码放入 `$JSON_LIBS_DIR`（默认 `build/jsonlibs`，结构：
-`yyjson/src/yyjson.c`、`jsoncpp/include/json/json.h` + `jsoncpp-build/lib/libjsoncpp.a`、`nlohmann/json.hpp`）后
-执行：
+项目早期曾以 yyjson C 库作为默认 JSON 后端；在纯 AnLang SIMD DOM 通过
+`tests/json_native_parity.py` 语义校验后已移除 yyjson 依赖（源码不再内置
+`third_party/yyjson`、`runtime/anl_json_runtime.c` 或 `json.*` Core 内建）。
+如需复现 C 对照，可将外部 yyjson 源码放入 `$JSON_LIBS_DIR/yyjson/src`
+（或旧的 `build/jsonlibs/yyjson/src`）后运行本节的对照脚本；缺少源码时 C 列标注跳过。
 
-```sh
-JSON_LIBS_DIR=... python3 tests/bench/bench_json.py
-```
+### 纯 AnLang JSON DOM 与 C yyjson 对照（DOM 解析）
 
-同一份 34KB JSON × 100 次解析/校验的最新结果（代表性运行）：
+脚本：`tests/bench/bench_dom_parity.py`（C 对照 `tests/bench/json/bench_yyjson_dom.c`）。
 
-| toolchain | run_ms | 说明 |
-|---|---:|---|
-| yyjson | 3.850 | C，构造 DOM |
-| AnLang | 4.478 | 仅严格校验（无 DOM 构建） |
-| C/gcc 手写校验 | 4.001 | 仅校验 |
-| Rust 手写校验 | 4.870 | 仅校验 |
-| Go encoding/json.Valid | 6.203 | 仅校验 |
-| nlohmann/json | 32.183 | C++，构造 DOM |
-| Python json.loads | 37.830 | 构造 DOM |
-| jsoncpp | 55.229 | C++，构造 DOM |
+方法：两份输入（34,297 字节嵌套文档与脚本生成的 5,000,000 字节字符串/数组/数字混合文档）；
+`parse_result + free_handle + 读 /count 与 /items 长度` 预热 50 次（5MB 预热 2 次），
+1000 次解析/轮（5MB 为 10 次/轮）× 5 轮，`taskset -c 0` 绑定单核，取最小值与中位数。
+机器：Linux 6.14 x86_64，Intel Core Ultra 5 125H，clang 18.1.3，`anlangc build`（clang -O2）；
+测量时机器负载约 2–3（噪声明显，故同时给出 min/median 与逐轮数据，JSON 结果见
+`build/bench_dom_parity.json`）。
 
-注意：anlang/C/Rust/Go 是验证器，而 yyjson/jsoncpp/nlohmann/Python 构造完整 DOM，二者工作量不同，仅作量级对比。
+| backend | 34KB min µs | 34KB med µs | 34KB med ns/B | 5MB min µs | 5MB med µs | 5MB med ns/B |
+|---|---:|---:|---:|---:|---:|---:|
+| AnLang native | 25.414 | 25.482 | 0.743 | 677.980 | 731.271 | 0.146 |
+| C yyjson | 25.064 | 25.458 | 0.742 | 2303.166 | 2325.592 | 0.465 |
 
-### 纯 AnLang JSON DOM（`ANLANG_JSON_BACKEND=native`）与 yyjson 对比
+- 34KB：AnLang native 中位数与 C yyjson 基本持平（-0.10%；另一轮负载较轻时为 +1.68%），
+  **未达到 ≤19.0µs（领先 30%）的目标**。原因：该维度是 250 个短对象/短字符串/小整数的高密度
+  小 token 文档，纯 AnLang 校验解析器需要逐 token 做字符串/UTF-8/数字合法性判断、父帧状态
+  转移与 4×u32 节点写入；SIMD 扫描摊薄有限，而 yyjson C 使用表驱动与指针跳跃。已把解析器
+  改为 3 模式迭代状态机并保留整段扫描，指令数较上一轮下降约 9%，但距离 30% 仍有明显差距。
+- 5MB：native 比 C yyjson 快 **+68.6%（min +70.6%）**（长字符串/大数组下 SIMD 扫描优势）。
+- C 校验对照（`bench_c_valid.c`，无 DOM）：34KB native 68.33µs vs C 54.63µs（native 慢 25.1%）；
+  5MB native 848.5µs vs C 4518.9µs（native 快 81.2%）。
 
-运行：
+### 路径查询（100,000 × 6 混合查询）与写入/格式化（1000 次）
 
-```sh
-python3 tests/bench/bench_json.py
-```
+脚本：`tests/bench/bench_json_dimensions.py`；C 对照 `bench_yyjson_query.c`、
+`bench_c_ops.c`（自写等价 C：完整移植 `validate/minify_or/pretty_or(indent=2)/escape/quote/unescape_or`
+语义；C 对照复用输出缓冲区，AnLang API 每次返回新分配的 string）。
+所有写入操作先以 `emit` 模式做**字节级 parity** 校验（全部 `ok`）。绑定 CPU0，5 轮取最小/中位数。
+写入实现改为 16 字节 SIMD 分块扫描、普通段整段追加与紧凑 `bytes.*` 字节缓冲
+（`bytes.take_string` 零拷贝交付；`minify_or` 对无空白文档直接返回原串；`str.eq` 小串内联快速比较）。
 
-同一份 34,297 字节嵌套 JSON × 100 次 DOM 解析（`bench_dom.anl` 额外读取 `/count` 与 `/items` 长度做校验和；`anlang` 行为仅校验）。实测环境：
-Linux x86_64（`6.14.0-37-generic`），Intel(R) Core(TM) Ultra 5 125H，Ubuntu clang 18.1.3，`anlangc build`（clang `-O2`）。Go 工具链本机缺失，脚本标注 `skipped`。下表为 3 轮 `bench_json.py` 的中位数（机器负载有波动）：
+| 维度 | AnLang native min / med | C 对照 min / med | 倍数（C / AnLang med） | 中位数降幅 |
+|---|---:|---:|---:|---:|
+| 路径查询 ns/mix | 181.1 / 183.9 | 292.7 / 300.1 | 1.63x | +38.7% |
+| 路径查询 ns/query（med） | 30.7 | 50.0 | 1.63x | +38.7% |
+| minify µs/op | 28.5 / 29.8 | 110.2 / 113.3 | 3.80x | +73.7% |
+| pretty(indent=2) µs/op | 110.6 / 114.6 | 170.4 / 175.3 | 1.53x | +34.6% |
+| escape µs/op | 42.3 / 43.8 | 67.7 / 68.3 | 1.56x | +35.9% |
+| quote µs/op | 43.4 / 45.7 | 62.7 / 68.2 | 1.49x | +33.0% |
+| unescape µs/op | 52.4 / 52.7 | 57.9 / 59.9 | 1.14x | +12.0% |
 
-| toolchain | run_ms | compile_ms | binary_kb | 说明 |
-|---|---:|---:|---:|---|
-| yyjson | 4.561 | 4614.987 | 292.6 | C，DOM 构造（C/clang -O2，含 yyjson.c 编译） |
-| anlang-yyjson-dom | 4.614 | 611.528 | 319.7 | `std.json` 读路径走 yyjson C 后端 + `/count`、`/items` 查询 |
-| anlang-native-dom | 4.183 | 613.705 | 319.7 | 纯 AnLang 迭代单遍解析 + 原生字符串扫描 + 10×u32 头 / 4×u32 节点 arena + 查询 |
-| anlang | 4.696 | 345.555 | 307.1 | 仅 `std.json.valid` 校验 |
-| C/clang 手写校验 | 5.883 | 110.868 | 16.2 | 仅校验 |
-| C/gcc 手写校验 | 7.180 | 82.412 | 16.1 | 仅校验 |
-| C++/g++ 手写校验 | 6.041 | 113.845 | 16.0 | 仅校验 |
-| C++/clang++ 手写校验 | 6.837 | 168.786 | 16.2 | 仅校验 |
-| Rust/rustc 手写校验 | 5.524 | 151.440 | 4398.0 | 仅校验 |
-| Go/go | - | - | - | skipped（工具链缺失） |
-| Python/json.loads | 45.645 | 45.980 | 0.0 | DOM 构造 |
-| nlohmann/json | - | - | - | 本机 `build/jsonlibs` 未提供 |
-| jsoncpp | - | - | - | 本机 `build/jsonlibs` 未提供 |
+- 34KB DOM 解析：未达 30% 目标（见上，基本持平）。
+- 5MB DOM 解析：min/med 领先 70.6% / 68.6%，达标。
+- 路径查询：min/med 领先 38.1% / 38.7%，达标。
+- minify / pretty / escape / quote：中位数降幅 73.7%、34.6%、35.9%、33.0%，均达到 ≥30%。
+- unescape：已反超 C（中位数快 12.0%），但未达 30%。剩余瓶颈是每次调用返回新分配 string
+  的页错误/首次写入开销（约 14–17µs，C 对照复用固定输出缓冲区）以及每个 `\` 转义仍需
+  一次范围追加与一字节日志；继续压缩需要在保持纯 AnLang 语义的前提下减少逐转义分支。
 
-**结论（如实）：** 纯 AnLang DOM 的语义已通过 `tests/json_native_parity.py` 与 yyjson 逐项对齐（113 个用例覆盖 corpus/边界/重复键/`\uXXXX` 代理对/UTF-8/数字 int-real 溢出/`1e999`、2000 与 10000 层深嵌套、1000 次 parse/free 复用及 ASan 泄漏检查）。第二轮优化（10×u32 句柄头 + 4×u32 节点 arena、父帧编码进容器节点字段、批量 `str/vec` Core 原语）后，`anlang-native-dom` 三轮为 4.116/4.183/4.986ms，中位数 4.183ms，已与 yyjson C（4.582/4.276/4.561ms，中位数 4.561ms）和 `anlang-yyjson-dom`（4.832/4.614/3.651ms，中位数 4.614ms）基本持平/略快，但单轮波动范围有重叠，不能宣称稳定领先。剩余工作：补充其它 JSON 维度/文档形状的 bench、把默认后端切换到 `native`、再移除 yyjson 依赖。当前默认后端仍为 `yyjson`，`native` 为可选后端。
+| 维度 | AnLang native | C yyjson / C 对照 |
+|---|---:|---:|
+| 峰值 RSS 34KB（KB） | 2108 | 1804 |
+| 峰值 RSS 5MB（KB） | 7436 | 11632 |
+| strip 后二进制（dom harness，KB） | 34.3 | 290.4 |
+| strip 后二进制（query harness，KB） | 38.3 | 294.4 |
+| 编译耗时（median ms，anlangc build） | 1091.1（dom）/ 1104.3（query） | 5861.5（clang -O2 bench_yyjson_dom.c + yyjson.c） |
+
+说明：进程级 `tests/bench/bench_json.py` 最新一轮 `anlang-native-dom` 为 4.264ms/100 次
+（仅校验 `anlang` 9.225ms，C/clang 手写校验 6.989ms；机器负载波动大，代表性数值）。
+路径查询通过每句柄 16 槽固定路径缓存（命中时校验完整路径字节）与 SWAR 段扫描优化；
+语义一致性由 `tests/json_native_parity.py` 对完整 113 用例逐一比较 **native 二进制与参考解释器**
+（含 ASan 泄漏检查、2000/10000 层深嵌套、1000 次 parse/free 复用）覆盖。
 
 ## Latest full-suite cross-language results
 

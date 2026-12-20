@@ -99,15 +99,10 @@ else:
     table.append(("anlang", times[1], ct, (tmp / "uv").stat().st_size / 1024.0,
                   "ok" if out == DEFAULT_EXPECTED else "MISMATCH"))
 
-# AnLang native DOM (opt-in pure AnLang parser) and yyjson DOM backends
-env_native = dict(os.environ, ANLANG_JSON_BACKEND="native")
-env_yyjson = dict(os.environ, ANLANG_JSON_BACKEND="yyjson")
-bench("anlang-yyjson-dom",
-      [str(ANLANG), "build", str(BENCH / "bench_dom.anl"), "-o", str(tmp / "dom_yy")],
-      [str(tmp / "dom_yy")], tmp / "dom_yy", expected=DOM_EXPECTED, env=env_yyjson)
+# AnLang native DOM (pure AnLang parser)
 bench("anlang-native-dom",
       [str(ANLANG), "build", str(BENCH / "bench_dom.anl"), "-o", str(tmp / "dom_native")],
-      [str(tmp / "dom_native")], tmp / "dom_native", expected=DOM_EXPECTED, env=env_native)
+      [str(tmp / "dom_native")], tmp / "dom_native", expected=DOM_EXPECTED)
 
 bench("C/clang", [clang, "-O2", str(BENCH / "bench.c"), "-o", str(tmp / "c_clang")],
       [str(tmp / "c_clang")], tmp / "c_clang")
@@ -127,16 +122,11 @@ bench("Go/go", [go, "build", "-o", str(tmp / "go"), str(BENCH / "bench.go")],
 bench("Python", ["python3", "-B", os.path.relpath(BENCH / "bench.py", ROOT)],
       ["python3", "-B", os.path.relpath(BENCH / "bench.py", ROOT)], None)
 
-# Optional third-party JSON libraries (yyjson / jsoncpp / nlohmann/json).
+# Optional third-party JSON libraries (jsoncpp / nlohmann/json).
 # Set JSON_LIBS_DIR to a directory containing:
-#   yyjson/src/{yyjson.h,yyjson.c}
 #   jsoncpp/include/json/json.h, jsoncpp-build/lib/libjsoncpp.a
 #   nlohmann/json.hpp
 libs = Path(os.environ.get("JSON_LIBS_DIR", str(ROOT / "build" / "jsonlibs")))
-if (libs / "yyjson" / "src" / "yyjson.c").exists():
-    bench("yyjson", [clang, "-O2", f"-I{libs}/yyjson/src", str(BENCH / "bench_yyjson.c"),
-                     str(libs / "yyjson/src/yyjson.c"), "-o", str(tmp / "yyjson")],
-          [str(tmp / "yyjson")], tmp / "yyjson")
 if (libs / "jsoncpp" / "include" / "json" / "json.h").exists() and (libs / "jsoncpp-build" / "lib" / "libjsoncpp.a").exists():
     bench("jsoncpp", [cxx, "-O2", f"-I{libs}/jsoncpp/include", str(BENCH / "bench_jsoncpp.cpp"),
                       str(libs / "jsoncpp-build/lib/libjsoncpp.a"), "-o", str(tmp / "jsoncpp")],

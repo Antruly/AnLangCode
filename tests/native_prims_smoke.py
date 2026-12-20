@@ -85,6 +85,7 @@ def build_source():
     lines = [
         '(anl 1 (module nativeprims)',
         f'  (import "{ROOT}/lib/std/io.anl" (only println_u64 println_i64 println_u32 println_bool))',
+        f'  (import "{ROOT}/lib/std/string.anl" (only println_string))',
         '  (fn main (params) (ret u32) (effects io alloc)',
     ]
     expected = []
@@ -168,6 +169,24 @@ def build_source():
         '    (call println_u64 (vec.len_u32 h))',
         '    (call println_u32 (vec.get_u32 h (const u64 20) (const u32 0)))',
         '    (call println_u32 (vec.get_u32 h (const u64 24) (const u32 0)))',
+        '    (let b (bytes.new (const u64 2)))',
+        '    (call println_bool (bytes.append_str b "hello"))',
+        '    (call println_bool (bytes.append_range b "XXworldYY" (const u64 2) (const u64 7)))',
+        '    (call println_bool (bytes.append_range b "abcdef" (const u64 4) (const u64 99)))',
+        '    (call println_bool (bytes.append_range b "abc" (const u64 9) (const u64 10)))',
+        '    (call println_bool (bytes.append_range_u8 b "0123" (const u64 1) (const u64 3) (const u32 33)))',
+        '    (call println_bool (bytes.append_range2_u8 b "0123" (const u64 0) (const u64 2) (const u32 44) (const u32 45)))',
+        '    (call println_bool (bytes.append_u8 b (const u32 33)))',
+        '    (call println_bool (bytes.append2_u8 b (const u32 63) (const u32 33)))',
+        '    (call println_u64 (bytes.len b))',
+        '    (let bs (bytes.take_string b))',
+        '    (call println_string bs)',
+        '    (bytes.free b)',
+        '    (let b2 (bytes.new (const u64 1)))',
+        '    (let okb (bytes.append_str b2 "ok"))',
+        '    (call println_string (bytes.to_string b2))',
+        '    (bytes.free b2)',
+        '    (drop okb)',
         '    (vec.free_u32 h)',
     ]
     expected += [
@@ -175,6 +194,8 @@ def build_source():
         str(2 | (30 << 32)).encode(), b"20",
         str(1 | (20 << 32)).encode(), b"11", b"22",
         b"true", b"3", b"false", b"true", b"3", b"true", b"25", b"100", b"104",
+        b"true", b"true", b"true", b"true", b"true", b"true", b"true", b"true",
+        b"22", b"helloworldef12!01,-!?!", b"ok",
     ]
     lines += [
         '    (return (const u32 0))))',

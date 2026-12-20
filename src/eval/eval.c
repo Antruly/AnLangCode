@@ -9,7 +9,6 @@
 #include <time.h>
 #include <errno.h>
 #include <math.h>
-#include "../../runtime/anl_json_runtime.h"
 #include "../../runtime/anl_regex_runtime.h"
 #include "../../runtime/anl_zlib_runtime.h"
 #include "../../runtime/anl_crypto_runtime.h"
@@ -292,6 +291,28 @@ typedef struct eval_vec_u32 {
   size_t len;
   size_t cap;
 } eval_vec_u32;
+typedef struct eval_bytes {
+  unsigned char *data;
+  size_t len;
+  size_t cap;
+} eval_bytes;
+
+static bool eval_bytes_room(eval_bytes *v, size_t add) {
+  if (v == NULL) return false;
+  if (add > (size_t)-1 - v->len) return false;
+  size_t need = v->len + add;
+  if (need <= v->cap) return true;
+  size_t nc = v->cap ? v->cap : 4u;
+  while (nc < need) {
+    if (nc > (size_t)-1 / 2u) { nc = need; break; }
+    nc *= 2u;
+  }
+  if (nc < need) nc = need;
+  unsigned char *nd = (unsigned char *)realloc(v->data, nc);
+  if (nd == NULL) return false;
+  v->data = nd; v->cap = nc;
+  return true;
+}
 
 static anl_eval_value *val_u32(anl_eval_ctx *ev, uint32_t x) {
   return val_int(ev, rt_type_basic(ev, ANL_SEM_INT, 32, false), x);
@@ -831,7 +852,7 @@ static anl_eval_value *eval_cmp(anl_eval_ctx *ev, anl_eval_frame *frame,
     const double a = va->as.floating;
     const double b = vb->as.floating;
     if (atom_is(items[1], "eq")) result = a == b;
-    else if (atom_is(items[1], "ne")) result = a != b;
+    else if (atom_is(items[1], "ne")) result = (a != b) && !isnan(a) && !isnan(b);
     else if (atom_is(items[1], "lt")) result = a < b;
     else if (atom_is(items[1], "le")) result = a <= b;
     else if (atom_is(items[1], "gt")) result = a > b;
@@ -3161,6 +3182,166 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return val_string(ev, buf, total);
   }
+  if (atom_is(head, "bytes.new")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.new"); return NULL; }
+    anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
+    if (nv == NULL || nv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.new requires u64"); return NULL; }
+    size_t cap = (size_t)nv->as.integer;
+    if (cap == 0) cap = 4;
+    eval_bytes *v = (eval_bytes *)calloc(1, sizeof(eval_bytes));
+    if (v == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->data = (unsigned char *)malloc(cap);
+    if (v->data == NULL) { free(v); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    v->len = 0; v->cap = cap;
+    return val_i64(ev, (intptr_t)v);
+  }
+  if (atom_is(head, "bytes.append_u8")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_u8"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || vv == NULL || hv->type->kind != ANL_SEM_INT || vv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_u8 requires handle and u32"); return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, 1u)) return val_bool(ev, false);
+    v->data[v->len++] = (unsigned char)(vv->as.integer & 0xffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append2_u8")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append2_u8"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *av = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || av == NULL || bv == NULL ||
+        hv->type->kind != ANL_SEM_INT || av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append2_u8 requires handle and two u32"); return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, 2u)) return val_bool(ev, false);
+    v->data[v->len++] = (unsigned char)(av->as.integer & 0xffu);
+    v->data[v->len++] = (unsigned char)(bv->as.integer & 0xffu);
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_str")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_str"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || sv == NULL || hv->type->kind != ANL_SEM_INT ||
+        sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_str requires handle and string");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = sv->as.string_value.len;
+    if (!eval_bytes_room(v, n)) return val_bool(ev, false);
+    if (n > 0) memcpy(v->data + v->len, sv->as.string_value.data, n);
+    v->len += n;
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_range")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.append_range"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *evv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || sv == NULL || av == NULL || evv == NULL ||
+        hv->type->kind != ANL_SEM_INT || sv->type->kind != ANL_SEM_STRING ||
+        av->type->kind != ANL_SEM_INT || evv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_range requires handle, string, u64, u64");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v == NULL) return val_bool(ev, false);
+    size_t n = sv->as.string_value.len;
+    size_t s0 = (size_t)av->as.integer;
+    size_t e0 = (size_t)evv->as.integer;
+    if (s0 > n) s0 = n;
+    if (e0 > n) e0 = n;
+    if (e0 > s0) {
+      size_t cnt = e0 - s0;
+      if (!eval_bytes_room(v, cnt)) return val_bool(ev, false);
+      memcpy(v->data + v->len, sv->as.string_value.data + s0, cnt);
+      v->len += cnt;
+    }
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8")) {
+    const bool two = atom_is(head, "bytes.append_range2_u8");
+    size_t arity = two ? 7u : 6u;
+    if (len != arity) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes range u8 append"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *av = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *v0v = frame_temp(ev, frame, items[5], items[5]);
+    if (hv == NULL || sv == NULL || av == NULL || bv == NULL || v0v == NULL ||
+        hv->type->kind != ANL_SEM_INT || sv->type->kind != ANL_SEM_STRING ||
+        av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT ||
+        v0v->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes range u8 append requires handle, string, u64, u64, u32");
+      return NULL;
+    }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (!eval_bytes_room(v, two ? 2u : 1u)) return val_bool(ev, false);
+    size_t n = sv->as.string_value.len;
+    size_t s0 = (size_t)av->as.integer;
+    size_t e0 = (size_t)bv->as.integer;
+    if (s0 > n) s0 = n;
+    if (e0 > n) e0 = n;
+    if (e0 > s0) {
+      size_t cnt = e0 - s0;
+      if (!eval_bytes_room(v, cnt)) return val_bool(ev, false);
+      memcpy(v->data + v->len, sv->as.string_value.data + s0, cnt);
+      v->len += cnt;
+    }
+    v->data[v->len++] = (unsigned char)(v0v->as.integer & 0xffu);
+    if (two) {
+      anl_eval_value *v1v = frame_temp(ev, frame, items[6], items[6]);
+      if (v1v == NULL || v1v->type->kind != ANL_SEM_INT) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_range2_u8 requires second u32");
+        return NULL;
+      }
+      v->data[v->len++] = (unsigned char)(v1v->as.integer & 0xffu);
+    }
+    return val_bool(ev, true);
+  }
+  if (atom_is(head, "bytes.len")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.len"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.len requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u64(ev, v ? (uint64_t)v->len : 0u);
+  }
+  if (atom_is(head, "bytes.to_string")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.to_string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.to_string requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(buf, v->data, n);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "bytes.take_string")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.take_string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.take_string requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    size_t n = v != NULL ? v->len : 0u;
+    char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (n > 0) memcpy(buf, v->data, n);
+    return val_string(ev, buf, n);
+  }
+  if (atom_is(head, "bytes.free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.free"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.free requires handle"); return NULL; }
+    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    if (v != NULL) { free(v->data); free(v); }
+    return val_unit(ev);
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.new_u32"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
@@ -3663,25 +3844,6 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                  atom_is(head, "bit.clz_u64") ? (x ? (uint64_t)__builtin_clzll(x) : (uint64_t)64) :
                                                 (x ? (uint64_t)__builtin_ctzll(x) : (uint64_t)64);
     return val_u64(ev, r);
-  }
-  if (atom_is(head, "json.type")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.type"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.type requires handle"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    return val_u32(ev, (uint32_t)anl_json_type(h));
-  }
-  if (atom_is(head, "json.path_type") || atom_is(head, "json.path_len")) {
-    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
-    if (hv == NULL || pv == NULL || pv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json path query requires handle and string"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
-    if (pc == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    long plen = (long)pv->as.string_value.len;
-    if (atom_is(head, "json.path_type")) return val_u32(ev, (uint32_t)anl_json_path_type(h, pc, plen));
-    return val_i64(ev, (int64_t)anl_json_path_len(h, pc, plen));
   }
   if (atom_is(head, "coro.new")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro.new"); return NULL; }
@@ -4343,73 +4505,6 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (copy == NULL) { anl_zlib_free(out); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     if (l > 0u) memcpy(copy, out, l);
     anl_zlib_free(out);
-    return val_string(ev, copy, l);
-  }
-  if (atom_is(head, "json.is_valid")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.is_valid"); return NULL; }
-    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
-    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.is_valid requires string"); return NULL; }
-    return val_bool(ev, anl_json_is_valid(sv->as.string_value.data, (long)sv->as.string_value.len) != 0);
-  }
-  if (atom_is(head, "json.parse")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.parse"); return NULL; }
-    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
-    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.parse requires string"); return NULL; }
-    void *h = anl_json_parse(sv->as.string_value.data, (long)sv->as.string_value.len);
-    return val_i64(ev, (int64_t)(intptr_t)h);
-  }
-  if (atom_is(head, "json.free")) {
-    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json.free"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json.free requires handle"); return NULL; }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    anl_json_free(h);
-    return val_unit(ev);
-  }
-  if (atom_is(head, "json.path_u64") || atom_is(head, "json.path_i64") ||
-      atom_is(head, "json.path_f64") || atom_is(head, "json.path_bool") ||
-      atom_is(head, "json.path_string")) {
-    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid json path query"); return NULL; }
-    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
-    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
-    anl_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
-    if (hv == NULL || pv == NULL || fv == NULL || pv->type->kind != ANL_SEM_STRING) {
-      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "json path query requires handle and string path"); return NULL;
-    }
-    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    char *pc = eval_cstr(ev, pv->as.string_value.data, pv->as.string_value.len);
-    if (pc == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    long plen = (long)pv->as.string_value.len;
-    if (atom_is(head, "json.path_u64")) {
-      unsigned long long fb = (unsigned long long)fv->as.integer;
-      return val_u64(ev, (uint64_t)anl_json_path_u64(h, pc, plen, (long)fb));
-    }
-    if (atom_is(head, "json.path_i64")) {
-      int64_t fb = raw_signed(fv->as.integer, 64);
-      return val_i64(ev, (int64_t)anl_json_path_i64(h, pc, plen, (long)fb));
-    }
-    if (atom_is(head, "json.path_f64")) {
-      double fb = fv->as.floating;
-      return val_float(ev, rt_type_basic(ev, ANL_SEM_FLOAT, 64, false),
-                       anl_json_path_f64(h, pc, plen, fb));
-    }
-    if (atom_is(head, "json.path_bool")) {
-      long fb = fv->as.boolean ? 1 : 0;
-      return val_bool(ev, anl_json_path_bool(h, pc, plen, fb) != 0);
-    }
-    long outlen = -1;
-    const char *sp = anl_json_path_cstr(h, pc, plen, &outlen);
-    if (sp == NULL || outlen < 0) {
-      size_t l = fv->as.string_value.len;
-      char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
-      if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-      if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
-      return val_string(ev, copy, l);
-    }
-    size_t l = (size_t)outlen;
-    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
-    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
-    if (l > 0u) memcpy(copy, sp, l);
     return val_string(ev, copy, l);
   }
   if (atom_is(head, "time.unix_s")) {

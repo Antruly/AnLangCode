@@ -166,7 +166,7 @@ See [docs/AI_TOOLING.md](docs/AI_TOOLING.md).
 - `include/anlangc/` — internal compiler headers
 - `runtime/` — safe provider runtimes (FFI, network, async, coroutine, TLS, FS,
   time, file helpers)
-- `third_party/` — vendored yyjson and mbedTLS crypto subset (licences included,
+- `third_party/` — vendored mbedTLS crypto subset (licences included,
   see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md))
 - `tests/` — compiler tests, smoke tests, provider conformance, property/fuzz
   checks, benchmarks
@@ -206,7 +206,6 @@ larger ecosystems and runtimes.
 
 | Toolchain | Run ms | Work |
 |---|---:|---|
-| yyjson | 2.24 | DOM parse |
 | AnLang | 2.98 | strict validation only |
 | C++ / g++ hand validator | 3.81 | validation |
 | C / gcc hand validator | 4.51 | validation |
@@ -217,14 +216,13 @@ larger ecosystems and runtimes.
 | Python json.loads | 32.14 | DOM parse |
 | jsoncpp | 49.97 | DOM parse |
 
-Caveat: AnLang/C/Rust/Go rows validate syntax only; yyjson/jsoncpp/nlohmann/Python
+Caveat: AnLang/C/Rust/Go rows validate syntax only; jsoncpp/nlohmann/Python
 construct a DOM.
 
-`std.json` also ships an opt-in pure AnLang SIMD DOM backend
-(`ANLANG_JSON_BACKEND=native`), verified item-by-item against yyjson by
-`tests/json_native_parity.py`; see `docs/BENCHMARKS.md` for its current
-benchmark numbers (parity complete; performance is still ~21% slower than
-yyjson C, so yyjson remains the default until further optimization).
+`std.json` now uses the pure AnLang SIMD DOM/validator by default. The earlier
+bound yyjson C backend was removed after parity and benchmark sign-off
+(`tests/json_native_parity.py` compares the compiled native DOM against the
+reference interpreter; see `docs/BENCHMARKS.md` for cross-backend history).
 
 ### Gaps vs other languages (honest view)
 
