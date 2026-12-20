@@ -1,6 +1,6 @@
 # 可变 String、每字符串内存回收与 `std.strbuf` 统一设计 v0.1
 
-- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；阶段 11(b) 已实现池、世代槽表与最小可变字符串 API；11(c)..11(f) 仍为计划）
+- 状态：设计草案 0.1（阶段 11(a) 已完成本文档；阶段 11(b) 已实现池、世代槽表与最小可变字符串 API；阶段 11(c) 已实现 `replace`/`trim`/`trim_end`/`append_range` 与固定种子双后端 fuzz 测试；11(d)..11(f) 仍为计划）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #7（"Mutable String / per-string memory reclamation and result-style file errors"，由 `Antruly/uvcode#55` 迁移）
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`std.mem` 纯 AnLang 内存管理模块设计](STDLIB_MEM.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[线程与同步原语设计](CONCURRENCY.md)
