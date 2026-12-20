@@ -202,10 +202,12 @@ SQE 字段布局按 [RAW_MEMORY.md](RAW_MEMORY.md) 8.2 节的 `repr(C)` 布局�
 | `os.iocp_wait` | `iocp i64, timeout_ms i64` | `i64` | 等待完成事件到线程局部 64 项缓冲 |
 | `os.iocp_event_key` / `_bytes` / `_status` / `_token` | `i u64` | `u64` | 读取最近一次等待的第 `i` 项完成信息，越界返回 `0` |
 | `os.iocp_close` | `iocp i64` | `bool` | 关闭完成端口，不关闭已关联的底层句柄 |
-| `os.iocp_overlapped_recv` | `iocp i64, fd i64, max_len u64` | `bool` | 发起 `WSARecv`，缓冲与 `OVERLAPPED` 由运行时分配并登记 |
-| `os.iocp_overlapped_send` | `iocp i64, fd i64, data string` | `bool` | 发起 `WSASend`，数据复制到请求缓冲直到完成 |
-| `os.iocp_overlapped_accept` | `iocp i64, listen_fd i64` | `bool` | 经 `AcceptEx` 发起异步接受，完成时返回新连接 fd 句柄 |
-| `os.iocp_overlapped_connect` | `iocp i64, fd i64, ip string, port u32` | `bool` | 经 `ConnectEx` 发起异步连接 |
+| `os.iocp_overlapped_recv` | `iocp i64, fd i64, max_len u64` | `bool` | 发起 `WSARecv`，缓冲与 `OVERLAPPED` 由运行时分配并登记（已实现；Windows 真实路径目标平台未验证；非 Windows 为 `ENOSYS` 桩） |
+| `os.iocp_overlapped_send` | `iocp i64, fd i64, data string` | `bool` | 发起 `WSASend`，数据复制到请求缓冲直到完成（已实现；Windows 真实路径目标平台未验证；非 Windows 为 `ENOSYS` 桩） |
+| `os.iocp_overlapped_accept` | `iocp i64, listen_fd i64` | `bool` | 经 `AcceptEx` 发起异步接受，完成时返回新连接 fd 句柄（已实现；Windows 真实路径目标平台未验证；非 Windows 为 `ENOSYS` 桩） |
+| `os.iocp_overlapped_connect` | `iocp i64, fd i64, ip string, port u32` | `bool` | 经 `ConnectEx` 发起异步连接（已实现；Windows 真实路径目标平台未验证；非 Windows 为 `ENOSYS` 桩） |
+| `os.iocp_event_fd` | `i u64` | `i64` | 读取最近一次等待第 `i` 项完成收获的新连接 fd（仅成功 accept 非零，其余/越界返回 `0`；已实现；Windows 真实路径目标平台未验证） |
+| `os.iocp_recv_data` | `i u64` | `string` | 读取第 `i` 项 recv 完成数据（长度 `iocp_event_bytes(i)`；下次 `iocp_wait` 释放；已实现；Windows 真实路径目标平台未验证） |
 
 ## 7. Provider 选择与回退契约
 

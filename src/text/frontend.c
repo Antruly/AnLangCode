@@ -6110,6 +6110,86 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (os.iocp_close %%%zu))", t, iv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.iocp_overlapped_recv")) {
+    if (len != 4) return fail(g->ctx, expr, "os.iocp_overlapped_recv takes iocp, fd and max_len");
+    const anl_sexpr *it = NULL, *ft = NULL, *mt = NULL;
+    size_t iv = 0, fv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &ft, &fv) ||
+        !lower_expr(g, items[3], &mt, &mv) ||
+        !atom_is(it, "i64") || !atom_is(ft, "i64") || !atom_is(mt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_overlapped_recv requires i64 iocp, i64 fd, u64 max_len");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_overlapped_recv %%%zu %%%zu %%%zu))",
+                         t, iv, fv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_send")) {
+    if (len != 4) return fail(g->ctx, expr, "os.iocp_overlapped_send takes iocp, fd and data");
+    const anl_sexpr *it = NULL, *ft = NULL, *dt = NULL;
+    size_t iv = 0, fv = 0, dv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &ft, &fv) ||
+        !lower_expr(g, items[3], &dt, &dv) ||
+        !atom_is(it, "i64") || !atom_is(ft, "i64") || !atom_is(dt, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_overlapped_send requires i64 iocp, i64 fd, string data");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_overlapped_send %%%zu %%%zu %%%zu))",
+                         t, iv, fv, dv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_accept")) {
+    if (len != 3) return fail(g->ctx, expr, "os.iocp_overlapped_accept takes iocp and listen_fd");
+    const anl_sexpr *it = NULL, *lt = NULL; size_t iv = 0, lv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &lt, &lv) ||
+        !atom_is(it, "i64") || !atom_is(lt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_overlapped_accept requires i64 iocp and i64 listen_fd");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_overlapped_accept %%%zu %%%zu))",
+                         t, iv, lv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_connect")) {
+    if (len != 5) return fail(g->ctx, expr, "os.iocp_overlapped_connect takes iocp, fd, ip and port");
+    const anl_sexpr *it = NULL, *ft = NULL, *ipt = NULL, *pt = NULL;
+    size_t iv = 0, fv = 0, ipv = 0, pv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &ft, &fv) ||
+        !lower_expr(g, items[3], &ipt, &ipv) ||
+        !lower_expr(g, items[4], &pt, &pv) ||
+        !atom_is(it, "i64") || !atom_is(ft, "i64") ||
+        !atom_is(ipt, "string") || !atom_is(pt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_overlapped_connect requires i64 iocp, i64 fd, string ip, u32 port");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_overlapped_connect %%%zu %%%zu %%%zu %%%zu))",
+                         t, iv, fv, ipv, pv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_event_fd")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_event_fd takes index");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_event_fd requires u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_event_fd %%%zu))", t, iv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_recv_data")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_recv_data takes index");
+    const anl_sexpr *it = NULL; size_t iv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_recv_data requires u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_recv_data %%%zu))", t, iv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

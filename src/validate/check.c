@@ -6331,6 +6331,77 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.iocp_overlapped_recv")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_overlapped_recv takes iocp, fd and max_len");
+    anl_sem_type *iocp = NULL, *f = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &f) ||
+        !lookup_temp(fc, items[3], &m) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_overlapped_recv requires i64 iocp, i64 fd, u64 max_len");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_send")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_overlapped_send takes iocp, fd and data");
+    anl_sem_type *iocp = NULL, *f = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &f) ||
+        !lookup_temp(fc, items[3], &d) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        d->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_overlapped_send requires i64 iocp, i64 fd, string data");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_accept")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_overlapped_accept takes iocp and listen_fd");
+    anl_sem_type *iocp = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &f) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_overlapped_accept requires i64 iocp and i64 listen_fd");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_overlapped_connect")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_overlapped_connect takes iocp, fd, ip and port");
+    anl_sem_type *iocp = NULL, *f = NULL, *ip = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &f) ||
+        !lookup_temp(fc, items[3], &ip) || !lookup_temp(fc, items[4], &p) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        ip->kind != ANL_SEM_STRING ||
+        p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_overlapped_connect requires i64 iocp, i64 fd, string ip, u32 port");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_event_fd")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_event_fd takes u64 index");
+    anl_sem_type *i = NULL;
+    if (!lookup_temp(fc, items[1], &i) || i->kind != ANL_SEM_INT ||
+        i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_event_fd requires u64 index");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_recv_data")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_recv_data takes u64 index");
+    anl_sem_type *i = NULL;
+    if (!lookup_temp(fc, items[1], &i) || i->kind != ANL_SEM_INT ||
+        i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_recv_data requires u64 index");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "args.count takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);

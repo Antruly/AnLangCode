@@ -3485,6 +3485,26 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "os.iocp_close")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "os.iocp_event_fd") ||
+       atom_is(head, "os.iocp_recv_data")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.iocp_overlapped_recv") ||
+       atom_is(head, "os.iocp_overlapped_send")) && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.iocp_overlapped_accept") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "os.iocp_overlapped_connect") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4406,6 +4426,12 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.iocp_event_status") ||
                  atom_is(head, "os.iocp_event_token") ||
                  atom_is(head, "os.iocp_close") ||
+                 atom_is(head, "os.iocp_overlapped_recv") ||
+                 atom_is(head, "os.iocp_overlapped_send") ||
+                 atom_is(head, "os.iocp_overlapped_accept") ||
+                 atom_is(head, "os.iocp_overlapped_connect") ||
+                 atom_is(head, "os.iocp_event_fd") ||
+                 atom_is(head, "os.iocp_recv_data") ||
                  atom_is(head, "os.mmap_shared") ||
                  atom_is(head, "os.munmap")) {
         needed = 1u;

@@ -1653,7 +1653,13 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_iocp_event_bytes", "declare i64 @anl_os_iocp_event_bytes(i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_event_status", "declare i64 @anl_os_iocp_event_status(i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_event_token", "declare i64 @anl_os_iocp_event_token(i64)") &&
-         ensure_plain_decl(b, "R:anl_os_iocp_close", "declare i32 @anl_os_iocp_close(i64)");
+         ensure_plain_decl(b, "R:anl_os_iocp_close", "declare i32 @anl_os_iocp_close(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_overlapped_recv", "declare i32 @anl_os_iocp_overlapped_recv(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_overlapped_send", "declare i32 @anl_os_iocp_overlapped_send(i64, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_overlapped_accept", "declare i32 @anl_os_iocp_overlapped_accept(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_overlapped_connect", "declare i32 @anl_os_iocp_overlapped_connect(i64, i64, ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_event_fd", "declare i64 @anl_os_iocp_event_fd(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_recv_data", "declare i64 @anl_os_iocp_recv_data(i64, ptr, i64)");
 }
 static bool ensure_sync_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
@@ -5897,6 +5903,81 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i32 @anl_os_iocp_close(i64 %s)", r, v1);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_overlapped_recv")) {
+    if (len != 4) return bfail(b, op, "os.iocp_overlapped_recv takes iocp, fd and max_len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_overlapped_recv(i64 %s, i64 %s, i64 %s)",
+       r, v1, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_overlapped_send")) {
+    if (len != 4) return bfail(b, op, "os.iocp_overlapped_send takes iocp, fd and data");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v3);
+    em(f, "  %s = call i32 @anl_os_iocp_overlapped_send(i64 %s, i64 %s, ptr %s, i64 %s)",
+       r, v1, v2, dp, dl);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_overlapped_accept")) {
+    if (len != 3) return bfail(b, op, "os.iocp_overlapped_accept takes iocp and listen_fd");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_overlapped_accept(i64 %s, i64 %s)",
+       r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_overlapped_connect")) {
+    if (len != 5) return bfail(b, op, "os.iocp_overlapped_connect takes iocp, fd, ip and port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *ip=new_val(f),*ipl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ipl, v3);
+    em(f, "  %s = call i32 @anl_os_iocp_overlapped_connect(i64 %s, i64 %s, ptr %s, i64 %s, i32 %s)",
+       r, v1, v2, ip, ipl, v4);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_event_fd")) {
+    if (len != 2) return bfail(b, op, "os.iocp_event_fd takes index");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_iocp_event_fd(i64 %s)", r, v1);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.iocp_recv_data")) {
+    if (len != 2) return bfail(b, op, "os.iocp_recv_data takes index");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_os_iocp_recv_data_string(i64 %s)", r, v1);
+    b->need_os = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "args.count")) {
     if (len != 1) return bfail(b, op, "args.count takes no operands");
@@ -11635,6 +11716,29 @@ static const char k_anl_os_helpers[] =
 "  %n1 = select i1 %toomuch, i64 %clamped, i64 %n0\n"
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n1, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_os_iocp_recv_data_string(i64 %idx) nounwind {\n"
+"entry:\n"
+"  %need = call i64 @anl_os_iocp_recv_data(i64 %idx, ptr null, i64 0)\n"
+"  %has = icmp sgt i64 %need, 0\n"
+"  br i1 %has, label %alloc, label %empty\n"
+"empty:\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
+"  %zcall = call i64 @anl_os_iocp_recv_data(i64 %idx, ptr %zbuf, i64 0)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %need)\n"
+"  %got = call i64 @anl_os_iocp_recv_data(i64 %idx, ptr %buf, i64 %need)\n"
+"  %neg = icmp slt i64 %got, 0\n"
+"  %g0 = select i1 %neg, i64 0, i64 %got\n"
+"  %toomuch = icmp sgt i64 %g0, %need\n"
+"  %glen = select i1 %toomuch, i64 %need, i64 %g0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %glen, 1\n"
 "  ret { ptr, i64 } %r2\n"
 "}\n"
 "\n"
