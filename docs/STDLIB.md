@@ -79,7 +79,7 @@
 - `replace_all_ignore_case(s string, from string, to string) -> string`（ASCII 大小写不敏感替换所有出现，`from` 为空时返回原串，`to` 原样插入）
 - `rfind(s string, needle string, start u64) -> u64`（向后查找，未找到返回 U64_MAX）
 - `byte_at(s string, idx u64) -> u8`（越界安全返回 0）
-- `pin(s string) -> i64`、`pinned(id i64) -> string`、`unpin(id i64)`：通用字符串引用原语（对应 Core `str.pin/str.pinned/str.unpin`）；`pin` 保存 `s` 的不透明引用 id（不复制字节；AnLang 字符串生命周期覆盖整个程序），`pinned` 取回原字符串引用，`unpin` 归还 id 以便复用；id 在 `unpin` 后不得再次使用
+- `pin(s string) -> i64`、`pinned(id i64) -> string`、`unpin(id i64)`：通用字符串引用原语（对应 Core `str.pin/str.pinned/str.unpin`）；`pin` 保存 `s` 的不透明引用 id，`pinned` 取回原字符串引用，`unpin` 归还 id 以便复用；id 在 `unpin` 后不得再次使用（AnLang 字符串生命周期覆盖整个程序；解释器在 `pin` 时持有字节副本、`pinned` 返回独立副本、`unpin` 时释放 pin 副本，确保 pin 住来自 `bytes.as_string` 等零拷贝视图的字符串后不会因底层缓冲复用/释放而失效）
 - 底层 Core 字符串扫描原语（供 `std.json` 原生 DOM 等内部热路径使用，解释器与原生行为一致）：`str.load_u32_le/str.load_u64_le(s, pos)` 小端读取 4/8 字节，越界返回 0；`str.find_special(s, from, c1, c2, lo, hi)` 返回首个等于 `c1`/`c2` 或 `< lo`/`> hi` 的字节下标，未找到返回 `U64_MAX`（`str.find_special_slow` 为同语义纯标量版本）；`str.parse_digits8(s, pos)` 从 `pos` 解析最多 8 位十进制数字，返回 `(value << 4) | digit_count`，无数字返回 0；`str.scan_quoted(s, from, quote, esc, lo, hi)` 返回首个 `quote` 位置 + 1（正值），或首个 `esc`/越界字节位置 + 1 的负值，未命中返回 0
 - 无检查热路径 Core 字符串原语（调用方保证前提，违反前提在原生后端为未定义行为，解释器安全兜底返回 0/截断）：`str.load_u64_le_unchecked(s, off u64) -> u64`、`str.load_u32_le_unchecked(s, off u64) -> u32`、`str.load_u16_le_unchecked(s, off u64) -> u32`（零扩展 16 位小端值）分别要求 `off + 8/4/2 <= str.len(s)`；`str.byte_at_unchecked(s, off u64) -> u32` 要求 `off < str.len(s)`；`str.slice_unchecked(s, start u64, end u64) -> string` 返回 `s[start:end)` 的零拷贝视图，要求 `start <= end <= str.len(s)`。原生后端直接生成 `getelementptr` + `align 1` load（无边界分支/default/helper 调用），`str.slice_unchecked` 只做指针偏移与长度减法；均需要 `alloc` 效果。
 - `parse_u64(s)` / `parse_u64_or(s, fallback)`（十进制解析，失败返回 0/fallback）
@@ -1443,3 +1443,939 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `join(h i64) -> u64`（`task`）：等待线程结束并返回工作函数的 `u64` 结果，消耗并释放句柄；未知句柄、已 join 句柄或 `h <= 0` 返回 0；`join` 返回 0 与工作函数真实返回 0 不可区分；
 - 句柄语义：`spawn*` 成功返回正整数线程句柄，线程表（容量 256）满或 `pthread_create` 失败返回 0；v1 不提供 `detach`，未 join 的句柄在线程结束后仍占表项直到进程退出或后续 `join`；同一句柄只能被 `join` 消耗一次，join 后旧句柄副本全部失效；
 - 效果：调用者须在函数签名中声明覆盖包装效果的 `alloc`/`io`/`task`，否则触发 V11 `E_EFFECT_MISMATCH`。
+
+## `std.http3`（HTTP/3）
+
+基于 vendored 自 [Antruly/anhttp3](https://github.com/Antruly/anhttp3) 的实现（`lib/vendor/anhttp3/`，由 `scripts/vendor_anhttp3.sh` 同步；薄适配层 `lib/std/http3.anl` 由 `scripts/gen_std_adapter.py` 生成）。导出函数/类型/常量保持 vendor 模块原名、签名与 effects；`conn_config`、`h3_frame`、`qpack_result`、`h3_recv_result` 等结构体在适配层重声明并在调用边界转换。
+
+- 覆盖 `anhttp3` 全部非 `main` 模块：372 个函数、13 个类型（由 `scripts/gen_std_adapter.py` 生成适配层）。
+
+### 模块 `api.anl`
+
+- `api_abi_version() -> u64`（effects: 无） — ABI/semantic version of the anhttp3 AnLang API.
+- `h3_conn_open(cfg: conn_config) -> i64`（effects: alloc） — Create a connection from a conn_config struct.
+- `h3_conn_close(h: i64) -> unit`（effects: alloc）
+- `h3_conn_size(h: i64) -> u64`（effects: alloc）
+- `qpack_pair_new(max_capacity: u64, max_blocked: u64) -> i64`（effects: alloc） — Create a matched QPACK decoder/encoder pair for capacity/blocked limits; result is an opaque vec-free pair packed as two i64 fields in a 2-element vec.
+- `qpack_pair_free(v: i64) -> unit`（effects: alloc）
+
+### 模块 `conn.anl`
+
+- `cf_settings_recv() -> u64`（effects: 无）
+- `cf_control_open() -> u64`（effects: 无）
+- `cf_qenc_open() -> u64`（effects: 无）
+- `cf_qdec_open() -> u64`（effects: 无）
+- `cf_goaway_recv() -> u64`（effects: 无）
+- `cf_settings_sent() -> u64`（effects: 无）
+- `cf_qenc_sent() -> u64`（effects: 无）
+- `cf_qdec_sent() -> u64`（effects: 无）
+- `rf_fin() -> u64`（effects: 无）
+- `rf_initial_seen() -> u64`（effects: 无）
+- `rf_trailers_seen() -> u64`（effects: 无）
+- `rf_blocked() -> u64`（effects: 无）
+- `rf_last_info() -> u64`（effects: 无）
+- `rf_done() -> u64`（effects: 无）
+- `rf_no_body() -> u64`（effects: 无）
+- `rf_tunnel() -> u64`（effects: 无）
+- `c_get(c: i64, i: u64) -> u64`（effects: alloc）
+- `c_set(c: i64, i: u64, v: u64) -> unit`（effects: alloc）
+- `c_get64(c: i64, i: u64) -> u64`（effects: alloc）
+- `c_set64(c: i64, i: u64, v: u64) -> unit`（effects: alloc）
+- `c_get_h(c: i64, i: u64) -> i64`（effects: alloc）
+- `c_set_h(c: i64, i: u64, vh: i64) -> unit`（effects: alloc）
+- `conn_is_dead(c: i64) -> bool`（effects: alloc）
+- `conn_mark_fatal(c: i64, err: u64) -> unit`（effects: alloc）
+- `conn_fatal_code(c: i64) -> u64`（effects: alloc）
+- `c_flag(c: i64, bit: u64) -> bool`（effects: alloc）
+- `c_set_flag(c: i64, bit: u64) -> unit`（effects: alloc）
+- `rr_ok(consumed: u64, sid: u64) -> h3_recv_result`（effects: 无）
+- `rr_conn(err: u64) -> h3_recv_result`（effects: 无）
+- `rr_stream(err: u64, sid: u64) -> h3_recv_result`（effects: 无）
+- `ev_append(c: i64, etype: i64, sid: u64, flags: u64, data: string, has_data: bool, p1: u64, p2: u64) -> unit`（effects: alloc）
+- `ev_append_data(c: i64, sid: u64, data: string) -> unit`（effects: alloc）
+- `ev_spans_append(c: i64, spans: i64, hc: u64) -> u64`（effects: alloc）
+- `ev_kv_append(c: i64, id: u64, val: u64) -> unit`（effects: alloc）
+- `h3_event_count(c: i64) -> u64`（effects: alloc）
+- `ev_rec_offset(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_type(c: i64, idx: u64) -> i64`（effects: alloc）
+- `h3_event_stream_id(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_flags(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_data(c: i64, idx: u64) -> string`（effects: alloc）
+- `h3_event_hdr_count(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_kv_count(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_kv_id(c: i64, idx: u64, j: u64) -> u64`（effects: alloc）
+- `h3_event_kv_value(c: i64, idx: u64, j: u64) -> u64`（effects: alloc）
+- `h3_event_id(c: i64, idx: u64) -> u64`（effects: alloc）
+- `h3_event_hdr_name(c: i64, idx: u64, j: u64) -> string`（effects: alloc）
+- `h3_event_hdr_value(c: i64, idx: u64, j: u64) -> string`（effects: alloc）
+- `ev_hdr_val_off(c: i64, idx: u64, j: u64, which: u64) -> u64`（effects: alloc）
+- `h3_event_pop(c: i64) -> unit`（effects: alloc）
+- `h3_event_pop_summary(c: i64) -> u64`（effects: alloc） — Pop the next event and return (type << 32) \| summary (hdr_count for HEADERS, data length for DATA, else 0); 0 when empty.
+- `h3_events_drain(c: i64) -> h3_drain_stats`（effects: alloc） — Drain all queued events, unpinning payloads, and return aggregated counts: events, header field count, and data bytes.
+- `h3_event_clear(c: i64) -> unit`（effects: alloc）
+- `conn_process_settings(c: i64, payload: string) -> u64`（effects: alloc）
+- `conn_process_goaway(c: i64, payload: string) -> u64`（effects: alloc）
+- `conn_process_max_push(c: i64, payload: string) -> u64`（effects: alloc）
+- `conn_process_cancel_push(c: i64, payload: string) -> u64`（effects: alloc）
+- `conn_is_ctrl_unexpected(ft: u64) -> bool`（effects: 无）
+- `conn_process_control_frame(c: i64, ft: u64, payload: string) -> u64`（effects: alloc）
+- `qv_put_varint(vh: i64, v: u64) -> bool`（effects: alloc）
+- `h3_send_frame(c: i64, ft: u64, payload: string, off: u64, len: u64) -> bool`（effects: alloc） — Append a complete HTTP/3 frame to the pending output buffer drained by h3_emit.
+- `h3_emit(c: i64) -> string`（effects: alloc） — Drain the generic outbound frame buffer produced by h3_send_frame.
+- `bytes_result_take(hb: i64) -> string`（effects: alloc）
+- `h3_emit_control_frame1(c: i64, ft: u64, id: u64) -> string`（effects: alloc）
+- `h3_emit_goaway(c: i64, id: u64) -> string`（effects: alloc）
+- `h3_emit_max_push_id(c: i64, id: u64) -> string`（effects: alloc）
+- `h3_emit_cancel_push(c: i64, id: u64) -> string`（effects: alloc）
+- `h3_emit_settings(c: i64) -> string`（effects: alloc） — Return the control-stream bytes for the first SETTINGS frame (stream type 0x00 included); subsequent calls return empty.
+- `h3_emit_headers(c: i64, block: string) -> string`（effects: alloc） — Return a complete HEADERS frame carrying an encoded field section block.
+- `h3_emit_headers_fin(c: i64, block: string) -> string`（effects: alloc） — Alias of h3_emit_headers; FIN is a QUIC stream signal, not an HTTP/3 frame bit.
+- `h3_emit_data(c: i64, data: string, off: u64, len: u64) -> string`（effects: alloc）
+- `h3_emit_push_promise(c: i64, push_id: u64, block: string) -> string`（effects: alloc）
+- `h3_emit_qpack_enc(c: i64) -> string`（effects: alloc） — Drain the QPACK encoder stream; prepends stream type 0x02 on the first call.
+- `h3_emit_qpack_dec(c: i64) -> string`（effects: alloc） — Drain the QPACK decoder stream; prepends stream type 0x03 on the first call.
+- `conn_emit_headers_event(c: i64, si: u64, flags: u64, body: string, spans: i64, hc: u64) -> unit`（effects: alloc）
+- `conn_apply_decoded(c: i64, si: u64, body: string, spans: i64, hc: u64, pending_trailers: bool) -> h3_recv_result`（effects: alloc）
+- `conn_finish_headers(c: i64, si: u64, block: string) -> h3_recv_result`（effects: alloc）
+- `conn_finish_push_promise(c: i64, si: u64, payload: string) -> h3_recv_result`（effects: alloc）
+- `conn_finish_control(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `conn_resume_stream(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `conn_resume_all_blocked(c: i64) -> h3_recv_result`（effects: alloc）
+- `conn_handle_uni_type(c: i64, si: u64, utv: u64) -> u64`（effects: alloc）
+- `conn_begin_frame(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `conn_complete_buffered(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `feed_state_type(c: i64, si: u64, data: string, p: u64) -> h3_recv_result`（effects: alloc）
+- `feed_state_len(c: i64, si: u64, data: string, p: u64) -> h3_recv_result`（effects: alloc）
+- `feed_state_uni(c: i64, si: u64, data: string, p: u64) -> h3_recv_result`（effects: alloc）
+- `feed_state_ignore(c: i64, si: u64, p: u64, end: u64) -> h3_recv_result`（effects: alloc）
+- `feed_state_payload(c: i64, si: u64, data: string, p: u64, end: u64) -> h3_recv_result`（effects: alloc）
+- `feed_dispatch(c: i64, si: u64, data: string, p: u64, end: u64) -> h3_recv_result`（effects: alloc）
+- `conn_len_begin(c: i64, si: u64, kind: u64, flen: u64) -> u64`（effects: alloc） — Handle a completed frame length varint for a bidirectional or control stream; returns 0 or packed error (err<<2 \| stream_kind).
+- `conn_data_chunk(c: i64, si: u64, sid: u64, data: string, off: u64, end: u64, rem: u64) -> unit`（effects: alloc） — Emit a DATA event for a complete or partial payload chunk and advance the stream remaining count.
+- `conn_feed_bytes(c: i64, si: u64, kind: u64, data: string, off: u64, end: u64) -> h3_recv_result`（effects: alloc） — Feed bytes for a stream into the connection state machine.
+- `conn_finish_bidi(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `h3_conn_new(role: u64, max_table_capacity: u64, max_blocked: u64, max_field_section_size: u64) -> i64`（effects: alloc） — Create an HTTP/3 connection state. role: 0=client, 1=server; max_table_capacity/max_blocked/max_field_section_size are local receiver limits.
+- `h3_conn_free(c: i64) -> unit`（effects: alloc）
+- `h3_set_request_method(c: i64, stream_id: u64, is_head: bool, is_connect: bool) -> unit`（effects: alloc） — Record the request method (HEAD/CONNECT) for a client-side request stream so response body rules match.
+- `conn_finish_uni_stream(c: i64, si: u64) -> h3_recv_result`（effects: alloc）
+- `h3_recv_stream_full(c: i64, stream_id: u64, data: string, off: u64, len: u64, fin: bool) -> h3_recv_result`（effects: alloc） — Feed bytes from a received QUIC stream (optionally with FIN) into the HTTP/3 connection.
+- `h3_recv_stream_fast(c: i64, stream_id: u64, data: string, off: u64, len: u64, fin: bool) -> h3_recv_result`（effects: alloc） — Fast wrapper around h3_recv_stream_full for cached bidirectional DATA continuation chunks; falls back to h3_recv_stream_full for all other inputs.
+- `h3_recv_stream(c: i64, stream_id: u64, data: string, off: u64, len: u64) -> h3_recv_result`（effects: alloc） — Feed received bytes for stream_id (no FIN).
+- `h3_fin_stream(c: i64, stream_id: u64) -> h3_recv_result`（effects: alloc） — Signal FIN on stream_id with no additional bytes.
+- `h3_recv_encoder_stream(c: i64, data: string, off: u64, len: u64) -> h3_recv_result`（effects: alloc） — Feed bytes from the peer QPACK encoder stream directly (when not using stream IDs) and resume unblocked headers.
+- `h3_cancel_stream(c: i64, stream_id: u64) -> unit`（effects: alloc） — Cancel stream processing locally: send a QPACK Stream Cancellation and drop the stream record.
+- `h3_send_headers(c: i64, block: string) -> bool`（effects: alloc）
+- `h3_send_data(c: i64, data: string, off: u64, len: u64) -> bool`（effects: alloc）
+- `h3_conn_role(c: i64) -> u64`（effects: alloc）
+- `h3_conn_stream_count(c: i64) -> u64`（effects: alloc）
+- `h3_conn_qpack_insert_count(c: i64) -> u64`（effects: alloc）
+
+### 模块 `frame.anl`
+
+- `varint_size(v: u64) -> u64`（effects: 无）
+- `varint_put(hb: i64, v: u64) -> bool`（effects: alloc） — Append v as a QUIC varint to bytes handle hb; false when v exceeds 2^62-1.
+- `varint_get(s: string, off: u64, limit: u64) -> u64_result`（effects: alloc） — Read a QUIC varint from s[off..limit); status 0 means incomplete.
+- `varint_read_value(s: string, off: u64, limit: u64) -> u64`（effects: alloc） — Read a complete QUIC varint from s[off..limit). If incomplete, value is 0 and next is off; ok is false; return value and next via caller pattern not available, so this helper returns value or 0.
+- `frame_header_put(hb: i64, ftype: u64, payload_len: u64) -> bool`（effects: alloc） — Append an HTTP/3 frame header (type, length QUIC varints) to hb.
+- `frame_parse(s: string, off: u64, len: u64) -> h3_frame`（effects: alloc） — Parse one complete HTTP/3 frame from s[off..off+len]. status: 0 incomplete, 1 frame, 2 error.
+- `settings_validate(s: string, off: u64, len: u64, role: u64) -> u64`（effects: alloc） — Validate a SETTINGS payload; returns 0 or H3_FRAME_ERROR / H3_SETTINGS_ERROR. role selects client-side validation of ENABLE_CONNECT_PROTOCOL.
+- `settings_put_entry(hb: i64, id: u64, value: u64) -> bool`（effects: alloc）
+
+### 模块 `http.anl`
+
+- `hx_is_tchar(b: u32) -> bool`（effects: 无）
+- `hx_name_valid(name: string) -> bool`（effects: 无）
+- `hx_name_action(name: string) -> u64`（effects: 无） — Classify a regular field name: 0 keep, 1 drop, 2 malformed (uppercase).
+- `hx_authority_ok(v: string) -> bool`（effects: 无）
+- `hx_in_extra(c: u32, extra: string) -> bool`（effects: 无）
+- `hx_value_valid(v: string) -> bool`（effects: 无）
+- `hx_eq_lit(s: string, lit: string) -> bool`（effects: 无）
+- `hx_parse_u64(s: string) -> i64`（effects: 无）
+- `hx_parse_status(s: string) -> i64`（effects: 无）
+- `hx_forbidden_field(name: string) -> bool`（effects: 无）
+- `hx_info_err() -> http_msg_info`（effects: 无）
+- `hv_bool(h: i64, idx: u64) -> bool`（effects: alloc）
+- `hv_setb(h: i64, idx: u64, b: bool) -> unit`（effects: alloc）
+- `hv_step_pseudo(st: i64, is_request: bool, name: string, value: string) -> u64`（effects: alloc）
+- `hv_step_regular(st: i64, is_request: bool, trailers: bool, name: string, value: string) -> u64`（effects: alloc） — Process a regular field; returns 0 keep, 1 drop (nghttp3 REMOVE_HTTP_HEADER), 2 malformed.
+- `st_get64_http(st: i64) -> u64`（effects: alloc）
+- `st_set64_http(st: i64, v: u64) -> unit`（effects: alloc）
+- `http_validate_trailers(body: string, spans: i64) -> http_msg_info`（effects: alloc）
+- `http_validate(is_request: bool, trailers: bool, body: string, spans: i64) -> http_msg_info`（effects: alloc） — Validate a decoded HTTP/3 header or trailer list. is_request selects request vs response rules.
+
+### 模块 `huffman.anl`
+
+- `huff_bswap32(x: u32) -> u32`（effects: 无）
+- `huffman_encoded_len(s: string, off: u64, len: u64) -> u64`（effects: 无） — Encoded length in bytes of the Huffman-coded string s[off..off+len].
+- `huffman_encode_append(hb: i64, s: string, off: u64, len: u64) -> bool`（effects: alloc） — Append the Huffman encoding of s[off..off+len] to bytes handle hb.
+- `huffman_encode(s: string, off: u64, len: u64) -> string`（effects: alloc） — Huffman-encode s[off..off+len] into a new string.
+- `huffman_decode_append(hb: i64, s: string, off: u64, len: u64) -> bool`（effects: alloc） — Huffman-decode s[off..off+len] into bytes handle hb; false on invalid code, EOS or padding.
+- `huffman_decode(s: string, off: u64, len: u64) -> buf_result`（effects: alloc） — Huffman-decode s[off..off+len]; result.ok is false on invalid input.
+
+### 模块 `model.anl`
+
+- 类型：`qpack_result`、`encode_result`、`buf_result`、`u64_result`、`h3_recv_result`、`http_msg_info`、`field_line_result`、`field_line_span`、`h3_drain_stats`、`str_result`、`h3_frame`、`setting_entry`、`conn_config`
+- `ft_data() -> u64`（effects: 无）
+- `ft_headers() -> u64`（effects: 无）
+- `ft_cancel_push() -> u64`（effects: 无）
+- `ft_settings() -> u64`（effects: 无）
+- `ft_push_promise() -> u64`（effects: 无）
+- `ft_goaway() -> u64`（effects: 无）
+- `ft_max_push_id() -> u64`（effects: 无）
+- `ft_priority_update() -> u64`（effects: 无）
+- `ft_priority_update_push() -> u64`（effects: 无）
+- `ft_origin() -> u64`（effects: 无）
+- `st_control() -> u64`（effects: 无）
+- `st_push() -> u64`（effects: 无）
+- `st_qpack_encoder() -> u64`（effects: 无）
+- `st_qpack_decoder() -> u64`（effects: 无）
+- `set_qpack_max_table_capacity() -> u64`（effects: 无）
+- `set_max_field_section_size() -> u64`（effects: 无）
+- `set_qpack_blocked_streams() -> u64`（effects: 无）
+- `set_enable_connect_protocol() -> u64`（effects: 无）
+- `set_h3_datagram() -> u64`（effects: 无）
+- `err_h3_no_error() -> u64`（effects: 无）
+- `err_h3_general_protocol() -> u64`（effects: 无）
+- `err_h3_internal() -> u64`（effects: 无）
+- `err_h3_stream_creation() -> u64`（effects: 无）
+- `err_h3_closed_critical_stream() -> u64`（effects: 无）
+- `err_h3_frame_unexpected() -> u64`（effects: 无）
+- `err_h3_frame_error() -> u64`（effects: 无）
+- `err_h3_excessive_load() -> u64`（effects: 无）
+- `err_h3_id_error() -> u64`（effects: 无）
+- `err_h3_settings_error() -> u64`（effects: 无）
+- `err_h3_missing_settings() -> u64`（effects: 无）
+- `err_h3_request_rejected() -> u64`（effects: 无）
+- `err_h3_request_cancelled() -> u64`（effects: 无）
+- `err_h3_request_incomplete() -> u64`（effects: 无）
+- `err_h3_message_error() -> u64`（effects: 无）
+- `err_h3_connect_error() -> u64`（effects: 无）
+- `err_h3_version_fallback() -> u64`（effects: 无）
+- `err_qpack_decompression() -> u64`（effects: 无）
+- `err_qpack_encoder_stream() -> u64`（effects: 无）
+- `err_qpack_decoder_stream() -> u64`（effects: 无）
+- `role_client() -> u64`（effects: 无）
+- `role_server() -> u64`（effects: 无）
+- `qp_err() -> i64`（effects: 无）
+- `qp_ok() -> i64`（effects: 无）
+- `qp_blocked() -> i64`（effects: 无）
+- `rx_ok() -> i64`（effects: 无）
+- `rx_conn_error() -> i64`（effects: 无）
+- `rx_stream_error() -> i64`（effects: 无）
+- `ev_headers() -> i64`（effects: 无）
+- `ev_data() -> i64`（effects: 无）
+- `ev_settings() -> i64`（effects: 无）
+- `ev_goaway() -> i64`（effects: 无）
+- `ev_max_push_id() -> i64`（effects: 无）
+- `ev_cancel_push() -> i64`（effects: 无）
+- `ev_push_promise() -> i64`（effects: 无）
+- `ev_frame() -> i64`（effects: 无）
+- `ev_end_stream() -> i64`（effects: 无）
+- `ev_stream_closed() -> i64`（effects: 无）
+- `hf_initial() -> u64`（effects: 无）
+- `hf_trailers() -> u64`（effects: 无）
+- `hf_fin() -> u64`（effects: 无）
+- `hf_blocked_resumed() -> u64`（effects: 无）
+- `hf_informational() -> u64`（effects: 无）
+- `udiv(a: u64, b: u64) -> u64`（effects: 无）
+- `handle_to_lo(h: i64) -> u32`（effects: 无）
+- `handle_to_hi(h: i64) -> u32`（effects: 无）
+- `handle_from(lo: u32, hi: u32) -> i64`（effects: 无）
+- `st_get64(h: i64, idx: u64) -> u64`（effects: alloc）
+- `st_set64(h: i64, idx: u64, v: u64) -> unit`（effects: alloc）
+- `st_get(h: i64, idx: u64) -> u64`（effects: alloc）
+- `st_set(h: i64, idx: u64, v: u64) -> unit`（effects: alloc）
+- `st_get_handle(h: i64, idx: u64) -> i64`（effects: alloc）
+- `st_set_handle(h: i64, idx: u64, vh: i64) -> unit`（effects: alloc）
+- `vec_ensure(h: i64, n: u64) -> bool`（effects: alloc）
+- `put_prefixed_int(hb: i64, first: u32, value: u64, prefix: u64) -> bool`（effects: alloc）
+- `append_range(hb: i64, s: string, off: u64, len: u64) -> bool`（effects: alloc）
+
+### 模块 `qpack_common.anl`
+
+- `static_count() -> u64`（effects: 无）
+- `static_name(idx: u64) -> string`（effects: alloc）
+- `static_value(idx: u64) -> string`（effects: alloc）
+- `static_hash_name(name: string) -> u64`（effects: alloc） — 32-bit hash of a field name used by static_name_slots (first/last word + length).
+- `static_lookup_name(name: string) -> u64`（effects: alloc） — First static table index (0..98) with this name, or U64_MAX.
+- `static_lookup_exact_from(first_idx: u64, value: string) -> u64`（effects: alloc） — Walk the same-name chain from first_idx looking for value; returns index or U64_MAX.
+- `static_lookup_exact(name: string, value: string) -> u64`（effects: alloc） — First static table index (0..98) matching name and value, or U64_MAX.
+- `dt_max_abs() -> u64`（effects: 无）
+- `dt_init(h: i64, hard_max: u64) -> unit`（effects: alloc）
+- `dt_count(h: i64) -> u64`（effects: alloc）
+- `dt_head(h: i64) -> u64`（effects: alloc）
+- `dt_bytes(h: i64) -> u64`（effects: alloc）
+- `dt_insert_count(h: i64) -> u64`（effects: alloc）
+- `dt_capacity(h: i64) -> u64`（effects: alloc）
+- `dt_hard_max(h: i64) -> u64`（effects: alloc）
+- `dt_entry_pos(h: i64, logical: u64) -> u64`（effects: alloc）
+- `dt_entry_name(h: i64, logical: u64) -> string`（effects: alloc）
+- `dt_entry_value(h: i64, logical: u64) -> string`（effects: alloc）
+- `dt_unpin_entry(h: i64, p: u64) -> unit`（effects: alloc）
+- `dt_compact(h: i64) -> unit`（effects: alloc）
+- `dt_evict_one(h: i64, min_abs: u64) -> bool`（effects: alloc） — Evict the oldest dynamic table entry. min_abs: oldest absolute index must be < min_abs (use U64_MAX-ish to always allow). Returns false if pinned by min_abs.
+- `dt_evict_to_fit(h: i64, need: u64, min_abs: u64) -> bool`（effects: alloc） — Evict until need bytes fit in current capacity. min_abs protects unacknowledged entries.
+- `dt_add_entry(h: i64, name: string, value: string, nbuf: i64, vbuf: i64) -> bool`（effects: alloc） — Append a name/value entry, evicting as permitted by min_abs. Capacity check is performed by caller via dt_evict_to_fit. nbuf/vbuf are optional owned bytes handles transferred to the entry.
+- `dt_rel_entry_logical(h: i64, rel: u64) -> u64`（effects: alloc） — Map relative index (0 = newest) to a logical index, or U64_MAX when absent.
+- `dt_get_name_rel(h: i64, rel: u64) -> string`（effects: alloc）
+- `dt_get_value_rel(h: i64, rel: u64) -> string`（effects: alloc）
+- `dt_lookup_exact(h: i64, name: string, value: string) -> u64`（effects: alloc） — Find relative index of an entry with matching name and value, or U64_MAX.
+- `dt_lookup_name(h: i64, name: string) -> u64`（effects: alloc） — Find relative index of the newest entry with matching name, or U64_MAX.
+- `dt_free(h: i64) -> unit`（effects: alloc）
+- `qpack_read_int(s: string, off: u64, limit: u64, prefix: u64) -> u64_result`（effects: alloc） — Read a prefixed integer from s[off..limit). status 0 incomplete, 1 ok, 2 overflow.
+- `qv_put_byte(vh: i64, b: u64) -> bool`（effects: alloc）
+- `qv_put_int(vh: i64, first: u64, value: u64, prefix: u64) -> bool`（effects: alloc） — Append a prefixed integer to a byte queue vector.
+- `qv_put_string(vh: i64, s: string) -> bool`（effects: alloc）
+- `qv_take_string(vh: i64) -> string`（effects: alloc） — Move the queued bytes into a string and clear the queue.
+
+### 模块 `qpack_dec.anl`
+
+- `dec_bad_code(h: i64) -> u64`（effects: alloc）
+- `dec_mark_bad(h: i64, code: u64) -> unit`（effects: alloc）
+- `qpack_dec_new(max_capacity: u64, max_blocked: u64) -> i64`（effects: alloc） — Create a QPACK decoder with a hard maximum dynamic table capacity and max blocked streams.
+- `qpack_dec_set_max_field_section_size(h: i64, limit: u64) -> unit`（effects: alloc） — Set the maximum uncompressed field section size (default unlimited).
+- `qpack_dec_free(h: i64) -> unit`（effects: alloc）
+- `qpack_dec_insert_count(h: i64) -> u64`（effects: alloc）
+- `pending_find(vh: i64, stream_id: u64) -> u64`（effects: alloc）
+- `pending_pin_handle_at(vh: i64, idx: u64) -> i64`（effects: alloc）
+- `pending_release_at(vh: i64, idx: u64) -> unit`（effects: alloc）
+- `pending_store(vh: i64, stream_id: u64, block: string) -> bool`（effects: alloc）
+- `pending_get(vh: i64, idx: u64) -> string`（effects: alloc）
+- `pending_remove(vh: i64, idx: u64) -> unit`（effects: alloc）
+- `dec_huff_buf(h: i64, s: string, off: u64, len: u64) -> i64`（effects: alloc）
+- `clone_buf_pool(h: i64, s: string) -> i64`（effects: alloc）
+- `qpack_read_string(h: i64, s: string, off: u64, limit: u64) -> str_result`（effects: alloc） — Read a QPACK string (Huffman flag + 7-bit length). status 0 incomplete, 1 ok, 2 error.
+- `dec_dyn_lookup(h: i64, abs: u64, ric: u64) -> u64`（effects: alloc） — Map an absolute index to a logical table index, validating RIC and eviction. Returns U64_MAX when invalid.
+- `fls_ok(npos: u64, noff: u64, nlen: u64, voff: u64, vlen: u64) -> field_line_span`（effects: 无）
+- `fls_err(err: u64) -> field_line_span`（effects: 无）
+- `dec_read_string_into(hb: i64, s: string, off: u64, limit: u64) -> u64_result`（effects: alloc）
+- `dec_read_name_into(hb: i64, s: string, off: u64, limit: u64) -> u64_result`（effects: alloc）
+- `dec_one_indexed(h: i64, hb: i64, block: string, pos: u64, limit: u64, ric: u64, base: u64) -> field_line_span`（effects: alloc）
+- `dec_one_literal_name_ref(h: i64, hb: i64, block: string, pos: u64, limit: u64, ric: u64, base: u64) -> field_line_span`（effects: alloc）
+- `dec_one_literal_name(h: i64, hb: i64, block: string, pos: u64, limit: u64) -> field_line_span`（effects: alloc）
+- `dec_one_postbase_indexed(h: i64, hb: i64, block: string, pos: u64, limit: u64, ric: u64, base: u64) -> field_line_span`（effects: alloc）
+- `dec_one_postbase_name_ref(h: i64, hb: i64, block: string, pos: u64, limit: u64, ric: u64, base: u64) -> field_line_span`（effects: alloc）
+- `dec_one_field(h: i64, hb: i64, block: string, pos: u64, limit: u64, ric: u64, base: u64) -> field_line_span`（effects: alloc）
+- `qpack_ric_decode(h: i64, enc: u64) -> u64_result`（effects: alloc） — Decode Encoded Insert Count into Required Insert Count; status 1 ok, 0 invalid.
+- `dec_base_decode(ric: u64, block: string, pos: u64, limit: u64) -> u64_result`（effects: alloc） — Decode Delta Base and sign into Base; status 1 ok, 0 invalid.
+- `dec_decode_block(h: i64, stream_id: u64, block: string, spans: i64, hb: i64) -> qpack_result`（effects: alloc） — Decode a complete QPACK field section block into spans and the bytes buffer hb; body is a view into hb on success.
+- `dec_emit_ack(h: i64, stream_id: u64, ric: u64) -> unit`（effects: alloc）
+- `qpack_dec_blocked(h: i64, stream_id: u64) -> bool`（effects: alloc） — Return true when stream_id has a stored blocked field section.
+- `qpack_dec_blocked_count(h: i64) -> u64`（effects: alloc）
+- `qpack_dec_decode_section_into(h: i64, stream_id: u64, block: string, spans: i64, hb: i64) -> qpack_result`（effects: alloc） — Decode a QPACK field section into spans and caller-provided bytes buffer hb; result.body is a view valid until hb is modified.
+- `qpack_dec_decode_section(h: i64, stream_id: u64, block: string, spans: i64) -> qpack_result`（effects: alloc） — Decode a complete QPACK field section from block; appends 4 u32 spans per field to spans.
+- `qpack_dec_resume_into(h: i64, stream_id: u64, spans: i64, hb: i64) -> qpack_result`（effects: alloc） — Resume decoding a blocked stream section into caller bytes buffer hb; result.body is a view valid until hb is modified.
+- `qpack_dec_resume(h: i64, stream_id: u64, spans: i64) -> qpack_result`（effects: alloc） — Resume decoding a blocked stream section. Returns qp_ok, qp_blocked or qp_err (err=0 when no pending section).
+- `qpack_dec_cancel_stream(h: i64, stream_id: u64) -> unit`（effects: alloc） — Send a Stream Cancellation and discard any pending blocked section for stream_id.
+- `qpack_dec_decoder_stream(h: i64) -> string`（effects: alloc） — Drain queued decoder stream bytes; appends an Insert Count Increment when inserts are unacknowledged.
+- `es_err() -> i64`（effects: 无）
+- `es_parse_capacity(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `es_parse_duplicate(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `es_parse_insert_literal(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `es_parse_insert_name_ref(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `es_parse_buffer(h: i64, s: string) -> i64`（effects: alloc） — Parse as many complete encoder stream instructions as possible; returns consumed bytes or negative error code.
+- `qpack_dec_recv_encoder_stream(h: i64, data: string, off: u64, len: u64) -> u64`（effects: alloc） — Feed bytes from the QPACK encoder stream. Returns 0 or an HTTP/3 connection error code.
+
+### 模块 `qpack_enc.anl`
+
+- `enc_mark_bad(h: i64, code: u64) -> unit`（effects: alloc）
+- `enc_bad_code(h: i64) -> u64`（effects: alloc）
+- `qpack_enc_new(max_capacity: u64, max_blocked: u64) -> i64`（effects: alloc） — Create a QPACK encoder. max_capacity is the peer's QPACK_MAX_TABLE_CAPACITY; the initial dynamic table capacity is set to it and a capacity instruction is queued.
+- `qpack_enc_set_huffman(h: i64, on: bool) -> unit`（effects: alloc） — Enable or disable Huffman coding of field strings (enabled by default).
+- `qpack_enc_set_auto_insert(h: i64, on: bool) -> unit`（effects: alloc） — Enable or disable automatic insertion of non-static fields (disabled by default).
+- `qpack_enc_set_base(h: i64, base: u64) -> unit`（effects: alloc） — Force Base for subsequent field sections; U64_MAX restores automatic base.
+- `qpack_enc_free(h: i64) -> unit`（effects: alloc）
+- `qpack_enc_insert_count(h: i64) -> u64`（effects: alloc）
+- `qpack_enc_known_received(h: i64) -> u64`（effects: alloc）
+- `qpack_enc_blocked_streams(h: i64) -> u64`（effects: alloc） — Number of streams with outstanding dynamic-table references.
+- `qpack_enc_encoder_stream(h: i64) -> string`（effects: alloc） — Drain pending encoder stream bytes (capacity updates, inserts, duplicates).
+- `enc_b_put_str(hb: i64, s: string, allow_huff: bool) -> bool`（effects: alloc）
+- `enc_qv_put_str(vh: i64, s: string, allow_huff: bool) -> bool`（effects: alloc）
+- `enc_qv_put_name_literal(vh: i64, name: string, allow_huff: bool) -> bool`（effects: alloc）
+- `enc_qv_put_name_literal_blk(hb: i64, name: string, allow_huff: bool) -> bool`（effects: alloc）
+- `enc_do_insert(h: i64, name: string, value: string) -> bool`（effects: alloc）
+- `qpack_enc_set_capacity(h: i64, cap: u64) -> u64`（effects: alloc） — Queue a Set Dynamic Table Capacity instruction and change the encoder capacity.
+- `qpack_enc_insert_literal(h: i64, name: string, value: string) -> u64`（effects: alloc） — Queue Insert With Literal Name and apply the insertion to the encoder dynamic table.
+- `qpack_enc_insert_name_ref_static(h: i64, idx: u64, value: string) -> u64`（effects: alloc） — Queue Insert With Name Reference (static) and apply the insertion.
+- `qpack_enc_insert_name_ref_dynamic(h: i64, rel: u64, value: string) -> u64`（effects: alloc） — Queue Insert With Name Reference (dynamic) and apply the insertion.
+- `qpack_enc_duplicate(h: i64, rel: u64) -> u64`（effects: alloc） — Queue Duplicate and copy the referenced dynamic table entry.
+- `qpack_enc_get_value_rel(h: i64, rel: u64) -> string`（effects: alloc）
+- `enc_add_dyn_indexed(hb: i64, abs: u64, base: u64) -> bool`（effects: alloc）
+- `enc_add_literal_name_dyn(hb: i64, abs: u64, base: u64, value: string, huff: bool) -> bool`（effects: alloc）
+- `enc_add_literal_name_static(hb: i64, idx: u64, value: string, huff: bool) -> bool`（effects: alloc）
+- `enc_add_literal_literal(hb: i64, name: string, value: string, huff: bool) -> bool`（effects: alloc）
+- `enc_encode_field(h: i64, hb: i64, stream_id: u64, name: string, value: string, base: u64, ric_in: u64, huff: bool, auto: bool, dcnt: u64) -> u64`（effects: alloc） — Encode one field into hb, inserting when auto_insert is on. Returns updated required insert count or U64_MAX on error.
+- `enc_hash_str(s: string) -> u64`（effects: alloc）
+- `enc_cache_hash(name: string, value: string) -> u64`（effects: alloc）
+- `enc_cache_get(cv: i64, name: string, value: string, hh: u64, huff: bool) -> i64`（effects: alloc）
+- `enc_cache_put(cv: i64, name: string, value: string, hh: u64, huff: bool, src: i64, soff: u64, slen: u64) -> unit`（effects: alloc）
+- `qpack_enc_encode_into(h: i64, stream_id: u64, body: string, spans: i64, out_hb: i64) -> encode_result`（effects: alloc） — Encode a header list (body + 4-u32 spans) for stream_id into caller-provided bytes buffer out_hb; result.data is a view valid until out_hb is modified.
+- `qpack_enc_encode(h: i64, stream_id: u64, body: string, spans: i64) -> encode_result`（effects: alloc） — Encode a header list (body + 4-u32 spans) for stream_id. Returns the field section block.
+- `psec_find(vh: i64, stream_id: u64) -> u64`（effects: alloc）
+- `psec_ric(vh: i64, idx: u64) -> u64`（effects: alloc）
+- `psec_remove(vh: i64, idx: u64) -> unit`（effects: alloc）
+- `enc_ds_parse_inc(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `enc_ds_parse_ack(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `enc_ds_parse_cancel(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `enc_ds_parse_one(h: i64, s: string, pos: u64, limit: u64) -> i64`（effects: alloc）
+- `enc_ds_parse_buffer(h: i64, s: string) -> i64`（effects: alloc）
+- `qpack_enc_recv_decoder_stream(h: i64, data: string, off: u64, len: u64) -> u64`（effects: alloc） — Feed bytes from the QPACK decoder stream. Returns 0 or QPACK_DECODER_STREAM_ERROR.
+- `qpack_enc_set_max_capacity(h: i64, cap: u64, max_blocked: u64) -> u64`（effects: alloc） — Apply the peer's QPACK_MAX_TABLE_CAPACITY/QPACK_BLOCKED_STREAMS settings to the encoder.
+
+### 模块 `stream.anl`
+
+- `stream_base(si: u64) -> u64`（effects: 无）
+- `conn_stream_count(c: i64) -> u64`（effects: alloc）
+- `stream_get(c: i64, si: u64, off: u64) -> u64`（effects: alloc）
+- `stream_set(c: i64, si: u64, off: u64, v: u64) -> unit`（effects: alloc）
+- `stream_get64(c: i64, si: u64, off: u64) -> u64`（effects: alloc）
+- `stream_set64(c: i64, si: u64, off: u64, v: u64) -> unit`（effects: alloc）
+- `stream_flag(c: i64, si: u64, bit: u64) -> bool`（effects: alloc）
+- `stream_set_flag(c: i64, si: u64, bit: u64) -> unit`（effects: alloc）
+- `stream_clear_flag(c: i64, si: u64, bit: u64) -> unit`（effects: alloc）
+- `stream_find(c: i64, stream_id: u64) -> u64`（effects: alloc） — Find the active stream record index for stream_id, or U64_MAX.
+- `stream_new(c: i64, stream_id: u64, kind: u64, utype: u64) -> u64`（effects: alloc） — Allocate a stream record and return its slot index.
+- `stream_remove(c: i64, si: u64) -> unit`（effects: alloc） — Remove stream slot si by swapping the last record into it.
+- `stream_varint_step(c: i64, si: u64, b: u64) -> i64`（effects: alloc） — Feed one byte into the record varint reader; returns 1 and stores value in VVAL when complete, 0 if more bytes are needed.
+- `stream_buf_reset(c: i64, si: u64) -> unit`（effects: alloc）
+- `stream_set_handle(c: i64, si: u64, off: u64, vh: i64) -> unit`（effects: alloc）
+- `stream_buf_ensure(c: i64, si: u64) -> i64`（effects: alloc）
+- `stream_buf_append(c: i64, si: u64, data: string, off: u64, len: u64) -> bool`（effects: alloc）
+- `stream_buf_take(c: i64, si: u64) -> string`（effects: alloc） — Return a zero-copy view of the buffered bytes and reset the buffer length; the bytes handle stays with the stream record and is reused by later frames.
+
+### 模块 `tables.anl`
+
+- `static_data() -> string`（effects: 无） — Concatenated QPACK static table names and values (99 entries, 0-based).
+- `static_meta() -> string`（effects: 无） — Static table metadata: 4 little-endian u16 per entry (name off/len, value off/len).
+- `static_name_slots() -> string`（effects: 无） — Open-addressed hash slots (256 x u32 LE) mapping field name to static index+1.
+- `static_same_next() -> string`（effects: 无） — For each static table entry, index of the next entry with the same name or U64_MAX.
+- `huff_pack() -> string`（effects: 无） — Huffman encoder combined table: 257 little-endian u64 values (right-aligned code \| nbits<<32).
+- `huff_trie() -> string`（effects: 无） — Huffman decoder binary trie: internal nodes, each two u16 children (high bit = leaf sym).
+- `huff_root() -> string`（effects: 无） — Huffman decoder 14-bit peek table: 16384 u32 entries (payload/node low 16, kind bits 30..31, bit count bits 25..29), followed by 1024 zero pad bytes at offset 65536.
+
+### 模块 `util.anl`
+
+- `hex_val(c: u8) -> u32`（effects: 无）
+- `hex_decode(s: string) -> string`（effects: alloc）
+- `hex_encode(s: string) -> string`（effects: alloc）
+
+## `std.grpc`（gRPC）
+
+基于 vendored 自 [Antruly/angrpc](https://github.com/Antruly/angrpc) 的实现（`lib/vendor/angrpc/`，由 `scripts/vendor_angrpc.sh` 同步；薄适配层 `lib/std/grpc.anl` 由 `scripts/gen_std_adapter.py` 生成）。导出函数/类型/常量保持 vendor 模块原名、签名与 effects；`grpc_status_result`、`pb_decode_result`、`pb_field_info`、`grpc_meta_entry` 等结构体在适配层重声明并在调用边界转换。gRPC 压缩转发到 `std.zlib`，UTF-8 校验转发到 `std.utf8`（`lib/vendor/angrpc/` 中的兼容 shim）。
+
+- 覆盖 `angrpc` 全部非 `main` 模块：473 个函数、14 个类型（由 `scripts/gen_std_adapter.py` 生成适配层）。
+
+### 模块 `api.anl`
+
+- `angrpc_pb_roundtrip(schema_bytes: string, msg_name: string, msg_bytes: string) -> string`（effects: alloc） — Load a FileDescriptorSet, decode msg_name from bytes, and return canonical re-encoded bytes (empty on error).
+- `angrpc_grpc_request_headers_check(meta: string) -> i64`（effects: alloc） — Validate gRPC request headers; returns 0 or a grpc_err_* code.
+- `angrpc_grpc_response_headers_check(meta: string) -> i64`（effects: alloc）
+- `angrpc_grpc_status_code(http_status: u64, saw_trailers: bool, meta: string) -> i64`（effects: alloc） — Resolve the final gRPC status code from HTTP status, trailers presence, and trailers metadata.
+- `angrpc_grpc_timeout_canonical(s: string) -> string`（effects: alloc） — Parse and re-format a grpc-timeout string; empty string when invalid.
+- `angrpc_grpc_first_message(buf: string, encoding: u32, max_msg: u64) -> string`（effects: alloc） — Feed buf to a fresh frame parser and return the first decoded message (empty on error/none).
+
+### 模块 `float_bits.anl`
+
+- `w_u64_to_f64(u: u64) -> f64`（effects: 无）
+- `w_pow2(e: i64) -> f64`（effects: 无） — Compute 2^e exactly for e in [-1074, 1023] using f64 multiplication.
+- `w_bits_to_f64(bits: u64) -> f64`（effects: 无） — Interpret an IEEE-754 binary64 bit pattern as f64.
+- `w_f64_to_bits(x: f64) -> u64`（effects: 无） — Return the IEEE-754 binary64 bit pattern of a finite/NaN/Inf f64.
+- `w_f32_bits_to_f64_bits(bits: u32) -> u64`（effects: 无） — Widen an IEEE-754 binary32 bit pattern to binary64 bits exactly.
+- `w_f32_to_f64_bits(x: f32) -> u64`（effects: 无）
+- `w_pow2_f32(e: i64) -> f32`（effects: 无） — Compute 2^e as f32 for e in [-149, 127].
+- `w_bits_to_f32(bits: u32) -> f32`（effects: 无） — Interpret an IEEE-754 binary32 bit pattern as f32 without f64 conversion.
+- `w_f32_to_bits(x: f32) -> u32`（effects: 无） — Return the IEEE-754 binary32 bit pattern of an f32.
+- `w_f64_bits_to_f32_bits(b: u64) -> u32`（effects: 无） — Narrow a binary64 bit pattern to binary32 bits (round-to-nearest-even).
+- `w_f64_to_f32_bits(x: f64) -> u32`（effects: 无）
+
+### 模块 `grpc_call.anl`
+
+- `grpc_rpc_unary() -> u32`（effects: 无）
+- `grpc_rpc_server_streaming() -> u32`（effects: 无）
+- `grpc_rpc_client_streaming() -> u32`（effects: 无）
+- `grpc_rpc_bidi() -> u32`（effects: 无）
+- `grpc_call_init() -> u32`（effects: 无）
+- `grpc_call_req_headers() -> u32`（effects: 无）
+- `grpc_call_req_closed() -> u32`（effects: 无）
+- `grpc_call_resp_headers() -> u32`（effects: 无）
+- `grpc_call_done() -> u32`（effects: 无）
+- `grpc_call_failed_state() -> u32`（effects: 无）
+- `grpc_ev_request_headers() -> u32`（effects: 无）
+- `grpc_ev_response_headers() -> u32`（effects: 无）
+- `grpc_ev_message() -> u32`（effects: 无）
+- `grpc_ev_trailers() -> u32`（effects: 无）
+- `grpc_ev_status() -> u32`（effects: 无）
+- `grpc_ev_error() -> u32`（effects: 无）
+- `gc_sh() -> u64`（effects: 无）
+- `gc_get(h: i64, i: u64) -> u32`（effects: alloc）
+- `gc_set(h: i64, i: u64, x: u32) -> unit`（effects: alloc）
+- `gc_push(h: i64, x: u32) -> unit`（effects: alloc）
+- `gc_set_h(h: i64, slot: u64, v: i64) -> unit`（effects: alloc）
+- `gc_get_h(h: i64, slot: u64) -> i64`（effects: alloc）
+- `grpc_call_event_count(h: i64) -> u64`（effects: alloc）
+- `gc_ev_base(idx: u64) -> u64`（effects: 无）
+- `gc_ev_get(h: i64, idx: u64, slot: u64) -> u32`（effects: alloc）
+- `grpc_call_events_clear(h: i64) -> unit`（effects: alloc）
+- `gc_push_event(h: i64, etype: u32, code: i64, seq: u32, data: string, aux: u32) -> unit`（effects: alloc）
+- `grpc_call_event_type(h: i64, i: u64) -> u32`（effects: alloc）
+- `grpc_call_event_code(h: i64, i: u64) -> i64`（effects: alloc）
+- `grpc_call_event_seq(h: i64, i: u64) -> u32`（effects: alloc）
+- `grpc_call_event_len(h: i64, i: u64) -> u64`（effects: alloc）
+- `grpc_call_event_compressed(h: i64, i: u64) -> bool`（effects: alloc）
+- `grpc_call_event_data(h: i64, i: u64) -> string`（effects: alloc）
+- `grpc_call_state(h: i64) -> u32`（effects: alloc）
+- `grpc_call_failed(h: i64) -> i64`（effects: alloc）
+- `grpc_call_http_status(h: i64) -> u64`（effects: alloc）
+- `grpc_call_encoding(h: i64) -> u32`（effects: alloc）
+- `grpc_call_message_count(h: i64) -> u64`（effects: alloc）
+- `grpc_call_new_typed(role: u32, rpc_type: u32) -> i64`（effects: alloc） — Create a sans-IO call state. role 0=client, 1=server; rpc_type 0..3.
+- `grpc_call_new(role: u32) -> i64`（effects: alloc）
+- `grpc_call_state_new(role: u32) -> i64`（effects: alloc）
+- `gc_unpin_final_meta(h: i64) -> unit`（effects: alloc）
+- `grpc_call_reset(h: i64) -> unit`（effects: alloc）
+- `grpc_call_free(h: i64) -> unit`（effects: alloc）
+- `grpc_call_set_limits(h: i64, max_frame: u64, max_msg: u64) -> bool`（effects: alloc）
+- `gc_fail(h: i64, code: i64) -> i64`（effects: alloc）
+- `gc_set_parser_encoding(h: i64, enc: u32) -> unit`（effects: alloc）
+- `gc_store_status(h: i64, r: grpc_status_result, saw_trailers: bool, meta: string) -> unit`（effects: alloc）
+- `grpc_call_final_status(h: i64) -> grpc_status_result`（effects: alloc） — Reparse and return the final status from stored trailers/HTTP status.
+- `grpc_call_set_request(h: i64, meta: string) -> i64`（effects: alloc） — Client helper: validate request headers before receiving the response.
+- `grpc_call_request_close(h: i64) -> i64`（effects: alloc） — Client helper: mark the request stream half-closed.
+- `grpc_call_request_end(h: i64) -> i64`（effects: alloc）
+- `grpc_on_headers(h: i64, meta: string) -> i64`（effects: alloc） — Feed HTTP/2 HEADERS (metadata list). Server: request headers then optional response headers after request half-close. Client: response headers.
+- `grpc_on_trailers(h: i64, meta: string) -> i64`（effects: alloc） — Feed trailing HEADERS (metadata list). Before response headers on a client this is a Trailers-Only response.
+- `gc_accept_message(h: i64, msg: string, compressed: bool) -> i64`（effects: alloc）
+- `grpc_on_message(h: i64, msg: string) -> i64`（effects: alloc） — Feed one decoded (unframed) message payload for the inbound side.
+- `grpc_on_data(h: i64, buf: string, off: u64, len: u64, end_stream: bool) -> i64`（effects: alloc） — Feed raw DATA bytes: frames messages and optionally marks end_stream.
+- `grpc_on_end_stream(h: i64) -> i64`（effects: alloc） — Signal END_STREAM on the inbound stream (server: request half-close; client: response end).
+
+### 模块 `grpc_frame.anl`
+
+- `gf_hdr() -> u64`（effects: 无）
+- `gf_ev_size() -> u64`（effects: 无）
+- `gf_get(h: i64, i: u64) -> u32`（effects: alloc）
+- `gf_set(h: i64, i: u64, x: u32) -> unit`（effects: alloc）
+- `gf_push(h: i64, x: u32) -> unit`（effects: alloc）
+- `gf_set_handle(h: i64, slot: u64, v: i64) -> unit`（effects: alloc）
+- `gf_get_handle(h: i64, slot: u64) -> i64`（effects: alloc）
+- `grpc_event_count(h: i64) -> u64`（effects: alloc）
+- `gf_event_slot(h: i64, idx: u64, slot: u64) -> u64`（effects: alloc）
+- `gf_event_get(h: i64, idx: u64, slot: u64) -> u32`（effects: alloc）
+- `grpc_events_clear(h: i64) -> unit`（effects: alloc） — Drop queued events and release their payload pins.
+- `gf_push_event(h: i64, etype: u32, seq: u32, code: i64, comp: u32, decl: u32, pin: i64, off: u64, len: u64, flags: u32) -> unit`（effects: alloc）
+- `grpc_frames_new_ex(max_frame: u64, encoding: u32, max_msg: u64, strict: bool) -> i64`（effects: alloc） — Create incremental parser: max_frame_len, encoding 0/1/2, max_message_size, strict.
+- `grpc_frames_new(max_frame: u64, encoding: u32, max_msg: u64) -> i64`（effects: alloc） — Create strict incremental parser (compressed flag must match grpc-encoding).
+- `gf_fail(h: i64, code: i64) -> unit`（effects: alloc）
+- `gf_sentinel() -> string`（effects: 无）
+- `gf_streq(a: string, b: string) -> bool`（effects: 无）
+- `gf_complete(h: i64, payload: string, comp: u32, decl: u32) -> unit`（effects: alloc）
+- `gf_try_bulk(h: i64, buf: string, off: u64, len: u64) -> bool`（effects: alloc）
+- `grpc_message_frames(h: i64, buf: string, off: u64, len: u64) -> i64`（effects: alloc） — Feed buf[off:off+len] incrementally. Clears old events; returns 0 or a grpc_err_* code.
+- `grpc_frames_end(h: i64) -> i64`（effects: alloc） — Signal end of the DATA stream; flags a truncated header/message.
+- `grpc_frames_reset(h: i64) -> unit`（effects: alloc）
+- `grpc_frames_set_encoding(h: i64, encoding: u32) -> bool`（effects: alloc）
+- `grpc_frames_free(h: i64) -> unit`（effects: alloc）
+- `grpc_event_type(h: i64, i: u64) -> u32`（effects: alloc）
+- `grpc_event_seq(h: i64, i: u64) -> u32`（effects: alloc）
+- `grpc_event_code(h: i64, i: u64) -> i64`（effects: alloc）
+- `grpc_event_compressed(h: i64, i: u64) -> bool`（effects: alloc）
+- `grpc_event_declared_len(h: i64, i: u64) -> u64`（effects: alloc）
+- `grpc_event_off(h: i64, i: u64) -> u64`（effects: alloc）
+- `grpc_event_len(h: i64, i: u64) -> u64`（effects: alloc）
+- `grpc_event_msg(h: i64, i: u64) -> string`（effects: alloc）
+- `grpc_frame_peek(buf: string, off: u64, len: u64) -> u64`（effects: 无） — Stateless single-frame header/payload check; returns packed status/flag/len.
+- `grpc_frame_peek_status(packed: u64) -> i64`（effects: 无）
+- `grpc_frame_peek_flag(packed: u64) -> u32`（effects: 无）
+- `grpc_frame_peek_len(packed: u64) -> u64`（effects: 无）
+- `grpc_frame_build(flag: u32, payload: string) -> string`（effects: alloc）
+- `grpc_frame_encode(msg: string) -> string`（effects: alloc） — Encode an uncompressed length-prefixed gRPC message (flag=0).
+- `grpc_frame_encode_compressed(msg: string, encoding: u32) -> string`（effects: alloc） — Encode a message with gzip (1) or deflate/zlib (2); encoding 0 is identity.
+- `grpc_frame_encode_to_buffer(hb: i64, msg: string) -> u64`（effects: alloc） — Write an uncompressed frame into a reusable bytes buffer (truncated first); returns frame length.
+
+### 模块 `grpc_headers.anl`
+
+- 类型：`grpc_req_info`、`grpc_resp_info`
+- `h_streq(a: string, b: string) -> bool`（effects: 无）
+- `h_lower_byte(c: u8) -> u8`（effects: 无）
+- `h_prefix_ci(s: string, prefix: string) -> bool`（effects: 无）
+- `h_eq_ci_trim(a: string, b: string) -> bool`（effects: 无）
+- `h_parse_enc(v: string) -> i64`（effects: 无）
+- `h_path_valid(p: string) -> bool`（effects: 无）
+- `h_status_digits(s: string) -> i64`（effects: 无）
+- `grpc_custom_value_valid(nm: string, vl: string) -> i64`（effects: 无）
+- `grpc_request_headers_validate(meta: string) -> grpc_req_info`（effects: alloc） — Validate gRPC request headers (pseudo headers, te, content-type, timeout, metadata).
+- `grpc_response_headers_validate(meta: string) -> grpc_resp_info`（effects: alloc） — Validate gRPC response headers; detects Trailers-Only via grpc-status.
+
+### 模块 `grpc_meta.anl`
+
+- 类型：`grpc_meta_entry`
+- `g_streq(a: string, b: string) -> bool`（effects: 无）
+- `grpc_meta_new() -> i64`（effects: alloc） — Create a metadata builder handle (bytes buffer).
+- `grpc_meta_add(h: i64, name: string, value: string) -> bool`（effects: alloc） — Append one name/value pair to a metadata builder.
+- `grpc_meta_to_string(h: i64) -> string`（effects: alloc）
+- `grpc_meta_take_string(h: i64) -> string`（effects: alloc）
+- `grpc_meta_free(h: i64) -> unit`（effects: alloc）
+- `grpc_meta_next(meta: string, pos: u64) -> grpc_meta_entry`（effects: 无）
+- `grpc_meta_count(meta: string) -> u64`（effects: 无）
+- `grpc_meta_nth(meta: string, idx: u64) -> grpc_meta_entry`（effects: 无） — Return the idx-th metadata entry. ok=false when out of range/malformed.
+- `grpc_meta_name_at(meta: string, idx: u64) -> string`（effects: alloc）
+- `grpc_meta_value_at(meta: string, idx: u64) -> string`（effects: alloc）
+- `grpc_meta_get(meta: string, name: string) -> string`（effects: alloc） — First value for name, or empty string when absent.
+- `grpc_meta_has(meta: string, name: string) -> bool`（effects: alloc）
+- `grpc_meta_count_name(meta: string, name: string) -> u64`（effects: alloc）
+- `grpc_meta_join(meta: string, name: string) -> string`（effects: alloc） — All values for name joined with commas (HTTP/2 duplicate semantics).
+- `grpc_name_char_ok(c: u8) -> bool`（effects: 无）
+- `grpc_meta_name_valid(name: string, allow_pseudo: bool) -> bool`（effects: 无） — Validate an HTTP/2/gRPC header name (allow_pseudo permits a leading colon).
+- `grpc_meta_name_is_bin(name: string) -> bool`（effects: 无）
+- `grpc_meta_ascii_valid(value: string) -> bool`（effects: 无）
+- `grpc_b64_val(c: u8) -> i64`（effects: 无）
+- `grpc_b64_segment_valid(s: string) -> bool`（effects: 无） — Validate one Base64 segment (standard alphabet, padded or unpadded).
+- `grpc_meta_bin_valid(value: string) -> bool`（effects: 无） — Validate a -bin header value: comma-separated Base64 segments.
+- `grpc_b64_decode_segment(s: string) -> string`（effects: alloc）
+- `grpc_meta_bin_decode(value: string) -> string`（effects: alloc） — Decode all comma-separated Base64 values of a -bin header and concatenate the bytes.
+- `grpc_meta_validate(meta: string) -> i64`（effects: alloc） — Validate a custom metadata list. Returns grpc_err_* (0 = valid).
+
+### 模块 `grpc_status.anl`
+
+- 类型：`grpc_status_result`、`grpc_details_info`、`grpc_timeout_result`
+- `gs_ok() -> i64`（effects: 无）
+- `gs_bad() -> i64`（effects: 无）
+- `gs_streq(a: string, b: string) -> bool`（effects: 无）
+- `gs_hex_val(c: u8) -> i64`（effects: 无）
+- `grpc_status_known(code: i64) -> bool`（effects: 无）
+- `grpc_message_escape(msg: string) -> string`（effects: alloc） — Percent-encode a status message per the gRPC HTTP/2 grammar.
+- `grpc_message_unescape(msg: string) -> string`（effects: alloc） — Permissive percent-decoding: invalid escapes are kept literally, never an error.
+- `grpc_timeout_parse(s: string) -> grpc_timeout_result`（effects: 无） — Parse a grpc-timeout header value (1..8 digits + H/M/S/m/u/n).
+- `grpc_timeout_validate(s: string) -> bool`（effects: 无）
+- `grpc_timeout_format(ns: u64) -> string`（effects: alloc） — Format nanoseconds as a canonical grpc-timeout using the largest fitting unit.
+- `gs_sext32(u: u64) -> i64`（effects: 无）
+- `grpc_rpc_status_parse(s: string) -> grpc_details_info`（effects: alloc） — Parse a google.rpc.Status protobuf payload (fields 1 code, 2 message).
+- `gs_parse_dec_i64(s: string) -> i64`（effects: 无） — Parse a non-negative decimal status string; returns -1 on invalid/overflow.
+- `grpc_status_default() -> grpc_status_result`（effects: 无）
+- `grpc_status_parse(meta: string) -> grpc_status_result`（effects: alloc） — Parse gRPC trailers/headers: grpc-status, grpc-message, grpc-status-details-bin.
+- `grpc_http_status_to_code(http_status: u64) -> i64`（effects: 无） — Map a non-200 HTTP status code to a gRPC status (gRPC HTTP/2 mapping).
+- `grpc_status_resolve(http_status: u64, saw_trailers: bool, meta: string) -> grpc_status_result`（effects: alloc） — Resolve final status from HTTP status, whether trailers arrived, and trailers metadata.
+
+### 模块 `hex.anl`
+
+- `hex_val(c: u8) -> i64`（effects: 无）
+- `hex_encode(s: string) -> string`（effects: alloc） — Lowercase hex encoding of arbitrary bytes.
+- `hex_decode_or(s: string, fallback: string) -> string`（effects: alloc） — Decode an even-length hex string; returns fallback on invalid input.
+
+### 模块 `model.anl`
+
+- 类型：`pb_decode_result`、`pb_size_result`、`pb_uint_result`、`pb_schema_result`、`pb_field_info`
+- `pb_ok() -> i64`（effects: 无）
+- `pb_err_truncated() -> i64`（effects: 无）
+- `pb_err_varint_overflow() -> i64`（effects: 无）
+- `pb_err_wire_type() -> i64`（effects: 无）
+- `pb_err_field_number() -> i64`（effects: 无）
+- `pb_err_length() -> i64`（effects: 无）
+- `pb_err_utf8() -> i64`（effects: 无）
+- `pb_err_depth() -> i64`（effects: 无）
+- `pb_err_size() -> i64`（effects: 无）
+- `pb_err_group() -> i64`（effects: 无）
+- `pb_err_packed() -> i64`（effects: 无）
+- `pb_err_schema() -> i64`（effects: 无）
+- `pb_err_field() -> i64`（effects: 无）
+- `pb_err_type() -> i64`（effects: 无）
+- `pb_err_arg() -> i64`（effects: 无）
+- `pb_err_unknown() -> i64`（effects: 无）
+- `pb_err_required() -> i64`（effects: 无）
+- `pb_error_message(code: i64) -> string`（effects: 无）
+- `pb_type_double() -> u32`（effects: 无）
+- `pb_type_float() -> u32`（effects: 无）
+- `pb_type_int64() -> u32`（effects: 无）
+- `pb_type_uint64() -> u32`（effects: 无）
+- `pb_type_int32() -> u32`（effects: 无）
+- `pb_type_fixed64() -> u32`（effects: 无）
+- `pb_type_fixed32() -> u32`（effects: 无）
+- `pb_type_bool() -> u32`（effects: 无）
+- `pb_type_string() -> u32`（effects: 无）
+- `pb_type_group() -> u32`（effects: 无）
+- `pb_type_message() -> u32`（effects: 无）
+- `pb_type_bytes() -> u32`（effects: 无）
+- `pb_type_uint32() -> u32`（effects: 无）
+- `pb_type_enum() -> u32`（effects: 无）
+- `pb_type_sfixed32() -> u32`（effects: 无）
+- `pb_type_sfixed64() -> u32`（effects: 无）
+- `pb_type_sint32() -> u32`（effects: 无）
+- `pb_type_sint64() -> u32`（effects: 无）
+- `pb_label_optional() -> u32`（effects: 无）
+- `pb_label_required() -> u32`（effects: 无）
+- `pb_label_repeated() -> u32`（effects: 无）
+- `pb_wire_varint() -> u32`（effects: 无）
+- `pb_wire_fixed64() -> u32`（effects: 无）
+- `pb_wire_len() -> u32`（effects: 无）
+- `pb_wire_sgroup() -> u32`（effects: 无）
+- `pb_wire_egroup() -> u32`（effects: 无）
+- `pb_wire_fixed32() -> u32`（effects: 无）
+- `grpc_code_ok() -> i64`（effects: 无）
+- `grpc_code_cancelled() -> i64`（effects: 无）
+- `grpc_code_unknown() -> i64`（effects: 无）
+- `grpc_code_invalid_argument() -> i64`（effects: 无）
+- `grpc_code_deadline_exceeded() -> i64`（effects: 无）
+- `grpc_code_not_found() -> i64`（effects: 无）
+- `grpc_code_already_exists() -> i64`（effects: 无）
+- `grpc_code_permission_denied() -> i64`（effects: 无）
+- `grpc_code_resource_exhausted() -> i64`（effects: 无）
+- `grpc_code_failed_precondition() -> i64`（effects: 无）
+- `grpc_code_aborted() -> i64`（effects: 无）
+- `grpc_code_out_of_range() -> i64`（effects: 无）
+- `grpc_code_unimplemented() -> i64`（effects: 无）
+- `grpc_code_internal() -> i64`（effects: 无）
+- `grpc_code_unavailable() -> i64`（effects: 无）
+- `grpc_code_data_loss() -> i64`（effects: 无）
+- `grpc_code_unauthenticated() -> i64`（effects: 无）
+- `grpc_code_name(code: i64) -> string`（effects: 无）
+- `grpc_err_ok() -> i64`（effects: 无）
+- `grpc_err_flag() -> i64`（effects: 无）
+- `grpc_err_frame_size() -> i64`（effects: 无）
+- `grpc_err_encoding() -> i64`（effects: 无）
+- `grpc_err_compress_flag() -> i64`（effects: 无）
+- `grpc_err_decompress() -> i64`（effects: 无）
+- `grpc_err_decompressed_size() -> i64`（effects: 无）
+- `grpc_err_truncated() -> i64`（effects: 无）
+- `grpc_err_meta_name() -> i64`（effects: 无）
+- `grpc_err_meta_value() -> i64`（effects: 无）
+- `grpc_err_meta_base64() -> i64`（effects: 无）
+- `grpc_err_meta_duplicate() -> i64`（effects: 无）
+- `grpc_err_http_status() -> i64`（effects: 无）
+- `grpc_err_content_type() -> i64`（effects: 无）
+- `grpc_err_state() -> i64`（effects: 无）
+- `grpc_err_trailers() -> i64`（effects: 无）
+- `grpc_err_timeout() -> i64`（effects: 无）
+- `grpc_err_message_size() -> i64`（effects: 无）
+- `grpc_err_missing_te() -> i64`（effects: 无）
+- `grpc_err_pseudo() -> i64`（effects: 无）
+- `grpc_err_status_details() -> i64`（effects: 无）
+- `grpc_err_arg() -> i64`（effects: 无）
+- `grpc_error_message(code: i64) -> string`（effects: 无）
+- `pb_default_max_size() -> u64`（effects: 无）
+- `pb_default_max_depth() -> u64`（effects: 无）
+- `grpc_default_max_message() -> u64`（effects: 无）
+- `grpc_default_max_frame() -> u64`（effects: 无）
+- `lo32(x: u64) -> u32`（effects: 无）
+- `hi32(x: u64) -> u32`（effects: 无）
+- `join64(lo: u32, hi: u32) -> u64`（effects: 无）
+- `none32() -> u32`（effects: 无）
+- `none64() -> i64`（effects: 无）
+
+### 模块 `pb.anl`
+
+- 类型：`pb_dec_res`、`pb_skip_res`
+- `pb_hdr_size() -> u64`（effects: 无）
+- `pb_rec_size() -> u64`（effects: 无）
+- `pvg(h: i64, idx: u64) -> u32`（effects: alloc）
+- `pvs(h: i64, idx: u64, x: u32) -> unit`（effects: alloc）
+- `pvp(h: i64, x: u32) -> unit`（effects: alloc）
+- `pb_h_simple(h: i64) -> bool`（effects: alloc）
+- `pb_h_has_unknown(h: i64) -> bool`（effects: alloc）
+- `pb_msg_schema(h: i64) -> i64`（effects: alloc）
+- `pb_msg_id(h: i64) -> u64`（effects: alloc）
+- `pb_h_fcount(h: i64) -> u64`（effects: alloc）
+- `pb_h_set_fcount(h: i64, c: u64) -> unit`（effects: alloc）
+- `pb_rec_get(h: i64, ri: u64, slot: u64) -> u32`（effects: alloc）
+- `pb_rec_set(h: i64, ri: u64, slot: u64, x: u32) -> unit`（effects: alloc）
+- `pb_rec_val(h: i64, ri: u64) -> u64`（effects: alloc）
+- `pb_rec_pin(h: i64, ri: u64) -> i64`（effects: alloc）
+- `pb_rec_child(h: i64, ri: u64) -> i64`（effects: alloc）
+- `pb_rec_fidx(h: i64, ri: u64) -> u64`（effects: alloc）
+- `pb_rec_flags(h: i64, ri: u64) -> u32`（effects: alloc）
+- `pb_msg_new(schema: i64, msg_id: u64) -> i64`（effects: alloc） — Create an empty message handle for schema message id. Returns 0 on invalid schema/id.
+- `pb_msg_set_input_pin(h: i64, pin: i64, owns: bool) -> unit`（effects: alloc）
+- `pb_record_free_res(h: i64, ri: u64) -> unit`（effects: alloc）
+- `pb_msg_clear_records(h: i64) -> unit`（effects: alloc）
+- `pb_msg_clear(h: i64) -> unit`（effects: alloc） — Remove all fields and release decoded input pin/children; schema and msg id are kept.
+- `pb_msg_free(h: i64) -> unit`（effects: alloc） — Free a message handle, its owned child handles and pins.
+- `pb_remove_at(h: i64, ri: u64) -> unit`（effects: alloc）
+- `pb_clear_for_set(h: i64, schema: i64, fidx: u64) -> unit`（effects: alloc）
+- `pb_prepare_field(h: i64, schema: i64, fidx: u64) -> unit`（effects: alloc）
+- `pb_append_record(h: i64, fno: u32, wire: u32, sfp: u32, val: u64, pin: i64, off: u64, len: u64, flags: u32, child: i64) -> u64`（effects: alloc）
+- `pb_zext32_bits(u: u64) -> u64`（effects: 无）
+- `pb_norm_decode_varint(ty: u32, raw: u64) -> u64`（effects: 无）
+- `pb_norm_set_u64(ty: u32, v: u64) -> u64`（effects: 无）
+- `pb_norm_set_i64(ty: u32, v: i64) -> u64`（effects: 无）
+- `pb_varint_scalar_size(ty: u32, val: u64) -> u64`（effects: 无）
+- `pb_emit_varint_scalar(hb: i64, ty: u32, val: u64) -> unit`（effects: alloc）
+- `pb_put_varint_u(hb: i64, x: u64) -> unit`（effects: alloc）
+- `pb_store_scalar(h: i64, schema: i64, fidx: u64, ty: u32, fno: u32, val: u64) -> unit`（effects: alloc）
+- `pb_store_bytes(h: i64, schema: i64, fidx: u64, fno: u32, pin: i64, off: u64, len: u64) -> unit`（effects: alloc）
+- `pb_move_record(dst: i64, src: i64, ri: u64) -> unit`（effects: alloc）
+- `pb_find_record_by_fidx(h: i64, fidx: u64) -> i64`（effects: alloc）
+- `pb_merge_into(dst: i64, src: i64) -> unit`（effects: alloc） — Merge src records into dst following protobuf merge semantics (used for duplicate singular messages).
+- `pb_store_child(h: i64, schema: i64, fidx: u64, ty: u32, fno: u32, pin: i64, off: u64, len: u64, child: i64) -> unit`（effects: alloc）
+- `pb_decode_packed(h: i64, schema: i64, fidx: u64, ty: u32, fno: u32, s: string, start: u64, end: u64, pin: i64) -> i64`（effects: alloc）
+- `pb_skip_unknown(s: string, p: u64, end: u64, fno: u32, wire: u32, depth: u64, max_depth: u64) -> pb_skip_res`（effects: 无）
+- `pb_ensure_pin(h: i64, s: string) -> i64`（effects: alloc）
+- `pb_store_unknown_field(h: i64, s: string, tag_start: u64, p: u64, end: u64, fno: u32, wire: u32, depth: u64, max_depth: u64, pin: i64) -> pb_dec_res`（effects: alloc）
+- `pb_check_required(h: i64, schema: i64, msg_id: u64) -> i64`（effects: alloc）
+- `pb_decode_span(h: i64, schema: i64, msg_id: u64, s: string, off: u64, end: u64, depth: u64, max_depth: u64, pin: i64, stop_group: u32) -> pb_dec_res`（effects: alloc）
+- `pb_decode_field(h: i64, schema: i64, msg_id: u64, s: string, tag_start: u64, p: u64, end: u64, fno: u64, wire: u32, depth: u64, max_depth: u64, pin: i64) -> pb_dec_res`（effects: alloc）
+- `pb_decode_simple_attempt(h: i64, data: string, n: u64) -> i64`（effects: alloc）
+- `pb_decode_with_limits(h: i64, data: string, max_size: u64, max_depth: u64) -> pb_decode_result`（effects: alloc） — Decode a protobuf message into an existing handle with explicit size and recursion limits.
+- `pb_decode(h: i64, data: string) -> pb_decode_result`（effects: alloc） — Decode a protobuf message using default 64 MiB / depth 100 limits.
+- `pb_has_records_for(h: i64, fidx: u64) -> bool`（effects: alloc）
+- `pb_emit_default_value(hb: i64, ty: u32, fno: u32) -> unit`（effects: alloc） — Emit tag + default value for a missing map-entry key/value.
+- `pb_default_value_size(ty: u32, fno: u32) -> u64`（effects: 无）
+- `pb_record_present(h: i64, schema: i64, fidx: u64, ty: u32, ri: u64) -> bool`（effects: alloc）
+- `pb_emit_scalar_body(hb: i64, ty: u32, val: u64) -> unit`（effects: alloc）
+- `pb_scalar_body_size(ty: u32, val: u64) -> u64`（effects: 无）
+- `pb_emit_value(h: i64, ri: u64, ty: u32, hb: i64) -> unit`（effects: alloc）
+- `pb_value_size(h: i64, ri: u64, ty: u32) -> u64`（effects: alloc）
+- `pb_packed_payload_size(h: i64, fidx: u64, ty: u32) -> u64`（effects: alloc）
+- `pb_put_varint_fast(hb: i64, v: u64) -> unit`（effects: alloc）
+- `pb_emit_tag_fast(hb: i64, tag: u64) -> unit`（effects: alloc）
+- `pb_encode_simple_into(h: i64, hb: i64) -> unit`（effects: alloc）
+- `pb_encode_into(h: i64, hb: i64) -> unit`（effects: alloc）
+- `pb_calc_size_into(h: i64) -> u64`（effects: alloc）
+- `pb_calc_size(h: i64) -> u64`（effects: alloc） — Serialized size in bytes of the message handle's canonical encoding.
+- `pb_encode(h: i64) -> string`（effects: alloc） — Serialize the message handle to canonical protobuf bytes.
+- `pb_field_count(h: i64) -> u64`（effects: alloc） — Number of decoded/constructed field records, including preserved unknown fields.
+- `pb_field_number(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_wire_type(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_is_unknown(h: i64, i: u64) -> bool`（effects: alloc）
+- `pb_field_schema_index(h: i64, i: u64) -> i64`（effects: alloc）
+- `pb_field_type(h: i64, i: u64) -> u32`（effects: alloc）
+- `pb_field_u64(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_i64(h: i64, i: u64) -> i64`（effects: alloc）
+- `pb_field_f64(h: i64, i: u64) -> f64`（effects: alloc）
+- `pb_field_f32(h: i64, i: u64) -> f32`（effects: alloc）
+- `pb_field_span_off(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_span_len(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_bytes(h: i64, i: u64) -> string`（effects: alloc） — Zero-copy bytes/string payload span as a string; empty if not length-delimited.
+- `pb_field_string(h: i64, i: u64) -> string`（effects: alloc）
+- `pb_submsg(h: i64, i: u64) -> i64`（effects: alloc） — Borrowed child handle for a nested message/group record; do not free while parent lives.
+- `pb_field_message_id(h: i64, i: u64) -> u64`（effects: alloc）
+- `pb_field_find(h: i64, number: u32, occ: u64) -> i64`（effects: alloc） — Find the occurrence-th (0-based) record with field number; -1 when not found.
+- `pb_validate_required(h: i64) -> bool`（effects: alloc）
+- `pb_is_int_like(ty: u32) -> bool`（effects: 无）
+- `pb_set_scalar_impl(h: i64, number: u32, val: u64, mode: u32) -> bool`（effects: alloc）
+- `pb_set_u64(h: i64, number: u32, val: u64) -> bool`（effects: alloc） — Set a scalar integer/bool/enum field from an unsigned/two's-complement value.
+- `pb_set_i64(h: i64, number: u32, val: i64) -> bool`（effects: alloc）
+- `pb_set_bool(h: i64, number: u32, val: bool) -> bool`（effects: alloc）
+- `pb_set_float_impl(h: i64, number: u32, f64bits: u64) -> bool`（effects: alloc）
+- `pb_set_f64(h: i64, number: u32, val: f64) -> bool`（effects: alloc）
+- `pb_set_f32(h: i64, number: u32, val: f32) -> bool`（effects: alloc） — Set a float or double field from an f32 value.
+- `pb_set_bytes_impl(h: i64, number: u32, data: string, check_utf8: bool) -> bool`（effects: alloc）
+- `pb_set_bytes(h: i64, number: u32, data: string) -> bool`（effects: alloc） — Set a bytes/string field without UTF-8 validation; pins the data zero-copy.
+- `pb_set_string(h: i64, number: u32, data: string) -> bool`（effects: alloc） — Set a string/bytes field; requires valid UTF-8.
+- `pb_set_msg(h: i64, number: u32, child: i64) -> bool`（effects: alloc） — Set a message/group field and transfer ownership of child to the parent.
+- `pb_add_scalar_impl(h: i64, number: u32, val: u64, mode: u32) -> bool`（effects: alloc）
+- `pb_add_u64(h: i64, number: u32, val: u64) -> bool`（effects: alloc）
+- `pb_add_i64(h: i64, number: u32, val: i64) -> bool`（effects: alloc）
+- `pb_add_bool(h: i64, number: u32, val: bool) -> bool`（effects: alloc）
+- `pb_add_float_impl(h: i64, number: u32, f64bits: u64) -> bool`（effects: alloc）
+- `pb_add_f64(h: i64, number: u32, val: f64) -> bool`（effects: alloc）
+- `pb_add_f32(h: i64, number: u32, val: f32) -> bool`（effects: alloc）
+- `pb_add_bytes_impl(h: i64, number: u32, data: string, check_utf8: bool) -> bool`（effects: alloc）
+- `pb_add_bytes(h: i64, number: u32, data: string) -> bool`（effects: alloc）
+- `pb_add_string(h: i64, number: u32, data: string) -> bool`（effects: alloc）
+- `pb_add_msg(h: i64, number: u32, child: i64) -> bool`（effects: alloc） — Append a child message/group to a repeated field and transfer ownership.
+- `pb_encode_simple_fast(h: i64, hb: i64) -> i64`（effects: alloc）
+- `pb_encode_flat_at(h: i64, hb: i64, pos: u64) -> u64`（effects: alloc）
+- `pb_encode_buffer_general(h: i64, hb: i64, eh7: u32) -> u64`（effects: alloc）
+- `pb_encode_to_buffer(h: i64, hb: i64) -> u64`（effects: alloc） — Encode into a caller-supplied reusable bytes buffer (truncated first); returns byte length.
+
+### 模块 `schema.anl`
+
+- 类型：`fds_raw`
+- `vg(v: i64, i: u64) -> u32`（effects: alloc）
+- `vs(v: i64, i: u64, x: u32) -> unit`（effects: alloc）
+- `vp(v: i64, x: u32) -> unit`（effects: alloc）
+- `vp0n(v: i64, n: u64) -> unit`（effects: alloc）
+- `udiv(a: u64, b: u64) -> u64`（effects: 无）
+- `s_streq(a: string, b: string) -> bool`（effects: 无）
+- `pb_schema_msg_count(s: i64) -> u64`（effects: alloc）
+- `pb_schema_field_count_all(s: i64) -> u64`（effects: alloc）
+- `pb_schema_enum_count(s: i64) -> u64`（effects: alloc）
+- `pb_schema_msg_table(s: i64) -> u64`（effects: alloc）
+- `pb_schema_field_table(s: i64) -> u64`（effects: alloc）
+- `pb_schema_oneof_table(s: i64) -> u64`（effects: alloc）
+- `pb_schema_enum_table(s: i64) -> u64`（effects: alloc）
+- `pb_schema_eval_table(s: i64) -> u64`（effects: alloc）
+- `pb_schema_any_proto3(s: i64) -> bool`（effects: alloc）
+- `s_msg_slot(s: i64, mid: u64, slot: u64) -> u32`（effects: alloc）
+- `s_msg_set(s: i64, mid: u64, slot: u64, x: u32) -> unit`（effects: alloc）
+- `s_field_slot(s: i64, fidx: u64, slot: u64) -> u32`（effects: alloc）
+- `s_field_set(s: i64, fidx: u64, slot: u64, x: u32) -> unit`（effects: alloc）
+- `s_oneof_slot(s: i64, oid: u64, slot: u64) -> u32`（effects: alloc）
+- `s_enum_slot(s: i64, eid: u64, slot: u64) -> u32`（effects: alloc）
+- `s_name_str(s: i64) -> string`（effects: alloc）
+- `s_src_str(s: i64) -> string`（effects: alloc）
+- `pb_schema_msg_name(s: i64, mid: u64) -> string`（effects: alloc）
+- `pb_schema_msg_full_name(s: i64, mid: u64) -> string`（effects: alloc）
+- `pb_schema_enum_full_name(s: i64, eid: u64) -> string`（effects: alloc）
+- `pb_schema_msg_proto3(s: i64, mid: u64) -> bool`（effects: alloc）
+- `pb_schema_msg_map_entry(s: i64, mid: u64) -> bool`（effects: alloc）
+- `pb_schema_msg_flags(s: i64, mid: u64) -> u32`（effects: alloc）
+- `pb_schema_msg_field_start(s: i64, mid: u64) -> u64`（effects: alloc）
+- `pb_schema_msg_field_count(s: i64, mid: u64) -> u64`（effects: alloc）
+- `pb_schema_msg_oneof_start(s: i64, mid: u64) -> u64`（effects: alloc）
+- `pb_schema_msg_oneof_count(s: i64, mid: u64) -> u64`（effects: alloc）
+- `pb_schema_field_name(s: i64, fidx: u64) -> string`（effects: alloc）
+- `pb_schema_field_number(s: i64, fidx: u64) -> u32`（effects: alloc）
+- `pb_schema_field_type(s: i64, fidx: u64) -> u32`（effects: alloc）
+- `pb_schema_field_label(s: i64, fidx: u64) -> u32`（effects: alloc）
+- `pb_schema_field_oneof(s: i64, fidx: u64) -> i64`（effects: alloc）
+- `pb_schema_field_packed_opt(s: i64, fidx: u64) -> u32`（effects: alloc）
+- `pb_schema_field_msg_id(s: i64, fidx: u64) -> u64`（effects: alloc）
+- `pb_schema_field_enum_id(s: i64, fidx: u64) -> u64`（effects: alloc）
+- `pb_schema_field_flags(s: i64, fidx: u64) -> u32`（effects: alloc）
+- `pb_schema_field_proto3(s: i64, fidx: u64) -> bool`（effects: alloc）
+- `pb_schema_field_is_map(s: i64, fidx: u64) -> bool`（effects: alloc）
+- `pb_schema_field_in_oneof(s: i64, fidx: u64) -> bool`（effects: alloc）
+- `pb_schema_field_is_packed(s: i64, fidx: u64) -> bool`（effects: alloc）
+- `pb_schema_field_has_presence(s: i64, fidx: u64) -> bool`（effects: alloc） — True when an explicitly present default value must be serialized.
+- `pb_schema_find_msg(s: i64, name: string) -> u64`（effects: alloc） — Find a message id by fully qualified name (no leading dot). U64_MAX if absent.
+- `pb_schema_find_field(s: i64, mid: u64, number: u32) -> u64`（effects: alloc） — Find a field index inside a message by field number. U64_MAX if absent.
+- `fds_raw_zero() -> fds_raw`（effects: 无）
+- `fds_raw_next(src: string, pos: u64, end: u64) -> fds_raw`（effects: 无）
+- `fds_msg_options_map_entry(src: string, off: u64, end: u64) -> bool`（effects: 无）
+- `fds_field_options_packed(src: string, off: u64, end: u64) -> u32`（effects: 无）
+- `fds_parse_enum_value(src: string, off: u64, end: u64, evalv: i64) -> i64`（effects: alloc）
+- `fds_parse_enum_desc(src: string, off: u64, end: u64, parent_full: string, enumv: i64, evalv: i64, names: i64) -> i64`（effects: alloc）
+- `fds_parse_field_desc(src: string, off: u64, end: u64, oneof_base: u64, oneof_count: u64, proto3: bool, fieldv: i64) -> i64`（effects: alloc）
+- `fds_parse_message_desc(src: string, off: u64, end: u64, parent_full: string, proto3: bool, msgv: i64, fieldv: i64, oneofv: i64, enumv: i64, evalv: i64, names: i64) -> i64`（effects: alloc）
+- `fds_load_file(src: string, off: u64, end: u64, msgv: i64, fieldv: i64, oneofv: i64, enumv: i64, evalv: i64, names: i64) -> i64`（effects: alloc）
+- `fds_field_type_name(src: string, fidx: u64, fieldv: i64) -> string`（effects: alloc）
+- `fds_resolve_fields(src: string, names_str: string, msgv: i64, fieldv: i64, enumv: i64) -> i64`（effects: alloc）
+- `fds_validate_and_sort(msgv: i64, fieldv: i64) -> i64`（effects: alloc）
+- `vappend_all(dst: i64, src: i64) -> unit`（effects: alloc）
+- `fds_compile_metadata(msgv: i64, fieldv: i64) -> unit`（effects: alloc）
+- `fds_build_schema(src: string, src_pin: i64, names_str: string, names_pin: i64, msgv: i64, fieldv: i64, oneofv: i64, enumv: i64, evalv: i64) -> i64`（effects: alloc）
+- `pb_schema_load_checked(desc: string) -> pb_schema_result`（effects: alloc） — Load a google.protobuf.FileDescriptorSet (protoc --descriptor_set_out) into a schema handle.
+- `pb_schema_load(desc: string) -> i64`（effects: alloc） — Load a FileDescriptorSet; returns 0 on error. See pb_schema_load_checked for the error code.
+- `pb_schema_free(s: i64) -> unit`（effects: alloc）
+- `pb_schema_enum_value_count(s: i64, eid: u64) -> u64`（effects: alloc）
+- `pb_schema_enum_value_number(s: i64, eid: u64, idx: u64) -> i64`（effects: alloc）
+- `pb_schema_enum_has_value(s: i64, eid: u64, num: i64) -> bool`（effects: alloc）
+
+### 模块 `wire.anl`
+
+- `w_varint_get(s: string, pos: u64, end: u64) -> pb_uint_result`（effects: 无） — Decode one unsigned 64-bit varint from s[pos:end]. Up to 10 bytes; overflow rejected.
+- `w_varint_size(x: u64) -> u64`（effects: 无） — Number of bytes in the canonical varint encoding of x (1..10).
+- `w_varint_put(hb: i64, x: u64) -> bool`（effects: alloc） — Append canonical varint bytes for x to a bytes buffer.
+- `w_varint_put_n(hb: i64, x: u64) -> unit`（effects: alloc） — Append canonical varint bytes; caller discards the bool result.
+- `w_zigzag32_encode(v: i64) -> u64`（effects: 无）
+- `w_zigzag32_decode(u: u32) -> i64`（effects: 无）
+- `w_zigzag64_encode(v: i64) -> u64`（effects: 无）
+- `w_zigzag64_decode(u: u64) -> i64`（effects: 无）
+- `w_sext32(u: u64) -> i64`（effects: 无）
+- `w_i32_bits(v: i64) -> u64`（effects: 无） — Low 32 bits of v, sign-extended to 64 bits (canonical int32 varint bits).
+- `w_sint32_bits(v: i64) -> u64`（effects: 无）
+- `w_read_u32_le(s: string, pos: u64) -> u32`（effects: 无）
+- `w_read_u64_le(s: string, pos: u64) -> u64`（effects: 无）
+- `w_put_u32_le(hb: i64, v: u32) -> unit`（effects: alloc）
+- `w_put_u64_le(hb: i64, v: u64) -> unit`（effects: alloc）
+- `w_read_u32_be(s: string, pos: u64) -> u32`（effects: 无）
+- `w_put_u32_be(hb: i64, v: u32) -> unit`（effects: alloc）
+- `w_tag_valid_number(field_no: u64) -> bool`（effects: 无）
+- `w_tag_number(tag: u64) -> u64`（effects: 无）
+- `w_tag_wire(tag: u64) -> u32`（effects: 无）
+- `w_tag_make(field_no: u64, wire: u32) -> u64`（effects: 无）
+- `w_type_wire(ty: u32) -> u32`（effects: 无）
+- `w_type_packable(ty: u32) -> bool`（effects: 无）
+- `w_field_is_map_entry(flags: u32) -> bool`（effects: 无）
+- `w_len_delim_size(payload_len: u64) -> u64`（effects: 无）
+- `w_tag_size(field_no: u64, wire: u32) -> u64`（effects: 无）

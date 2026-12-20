@@ -72,10 +72,13 @@ make bench               # 跨语言基准与基线门禁
 `git submodule update --init`。`std.json` 是
 [Antruly/anjson](https://github.com/Antruly/anjson) vendored 副本
 （`anlang/lib/vendor/anjson/`，链接为 `lib/vendor`）之上的薄适配层。
-`std.http1` 与 `std.http2` 同样是
-[Antruly/anhttp1](https://github.com/Antruly/anhttp1) 和
-[Antruly/anhttp2](https://github.com/Antruly/anhttp2) vendored 副本
-（`anlang/lib/vendor/anhttp1/`、`anlang/lib/vendor/anhttp2/`）之上的薄适配层。
+`std.http1`、`std.http2`、`std.http3` 与 `std.grpc` 同样是
+[Antruly/anhttp1](https://github.com/Antruly/anhttp1)、
+[Antruly/anhttp2](https://github.com/Antruly/anhttp2)、
+[Antruly/anhttp3](https://github.com/Antruly/anhttp3) 和
+[Antruly/angrpc](https://github.com/Antruly/angrpc) vendored 副本
+（`anlang/lib/vendor/anhttp1/`、`anlang/lib/vendor/anhttp2/`、
+`anlang/lib/vendor/anhttp3/`、`anlang/lib/vendor/angrpc/`）之上的薄适配层。
 
 ### 编译、运行、检查
 
@@ -235,7 +238,7 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 42 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 44 stdlib modules
 make provider-test       -> provider conformance ok
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
 ```
@@ -244,7 +247,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `consistency-test`、`uvi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
 `vec-test`、`strbuf-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
-`json-query-test`、`std-http1-test`、`std-http2-test`、`std-protocols-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
+`json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、
 `regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、
 `tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
