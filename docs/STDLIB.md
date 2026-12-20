@@ -505,6 +505,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `mac_from_u64(v u64) -> string`：取 `v` 低 48 位格式化为小写冒号分隔 MAC-48 文本（每字节 2 位零填充十六进制，高位被忽略）；
 - `ipv4_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv4 文本并返回其反向 DNS 查询名（四段逆序 + `.in-addr.arpa`，如 `192.0.2.1` → `1.2.0.192.in-addr.arpa`），非法返回 fallback；
 - `ipv6_ptr_name_or(s string, fallback string) -> string`：严格校验 IPv6 文本并返回其反向 DNS 查询名（展开为 32 位小写十六进制半字节逆序点分 + `.ip6.arpa`），非法返回 fallback；
+- `hostname_is_valid(s string) -> bool`：按 RFC 1035/1123 语法校验 ASCII 主机名（允许单个结尾点；去掉结尾点后总长 1..253；每个 label 1..63 字节，仅字母/数字/连字符，首尾不得为连字符；空 label、下划线、非 ASCII 均非法）；
+- `hostname_canonical_or(s string, fallback string) -> string`：校验主机名并返回 ASCII 小写、去掉结尾单个点的规范名；非法返回 `fallback`；
 
 后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
 

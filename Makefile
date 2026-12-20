@@ -429,6 +429,9 @@ net-mac-u64-test: all
 net-ptr-test: all
 	python3 tests/net_ptr_smoke.py
 
+net-hostname-test: all
+	python3 tests/net_hostname_smoke.py
+
 cidr-overlap-test: all
 	python3 tests/cidr_overlap_smoke.py
 
