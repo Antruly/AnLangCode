@@ -139,6 +139,7 @@ jobs:
           make set-ops-test
           make hash-test
           make map-test
+          make map-helpers-test
           make for-test
           make safety-test
           make deps-test

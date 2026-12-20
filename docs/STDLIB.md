@@ -271,6 +271,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `remove(h, key) -> bool`（末尾交换删除）；
 - `keys(h) -> i64`、`values(h) -> i64`（返回新 `std.vec` 句柄）；
 - `merge_into(dst, src) -> bool`；
+- `set_if_absent(h, key, fallback) -> bool`：仅当 key 不存在时插入 fallback 并返回 true，已存在则不修改并返回 false；
+- `get_or_insert(h, key, fallback) -> u32`：key 存在返回其值，否则插入 fallback 并返回 fallback；
+- `increment(h, key, delta) -> bool`：key 存在时将其值加上 delta（u32 模 2^32 回绕），不存在时插入 delta；返回写入是否成功；
 - `len(h) -> u64`、`clear(h)`、`free(h)`；
 - 基于开放寻址哈希表实现（负载因子 0.7、tombstone、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；`keys/values` 返回新 `std.vec`；需要 `alloc` 效果。
 
