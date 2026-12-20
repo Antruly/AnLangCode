@@ -436,7 +436,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 ### 9.1 `call.extern` / `call.fnptr` 的参数与返回
 - 绑定参数类型 `(ptr-const T)` 在语言侧匹配 `(rawptr T)`，也接受 `(rawptr-mut T)` 的单向弱化；绑定参数 `(ptr T)` 在语言侧对应 `(rawptr-mut T)`，只读 `(rawptr T)` 实参报 `E_TYPE_MISMATCH`。绑定返回值 `(ptr T)`/`(ptr-const T)` 分别产生 `(rawptr-mut T)`/`(rawptr T)`，可包含 null。
 - `call.extern BINDING FN args...` 与 `call.fnptr PTR args...` 仍只能出现在不安全上下文；绑定声明的效果必须由调用者声明覆盖，带 `alloc` 的绑定（如分配函数）要求调用者声明 `alloc`，否则报 `E_EFFECT_MISMATCH`。绑定作者的效果断言沿用现有 `E_FFI_EFFECT`/审计规则。
-- 普通 AnLang 值不会自动转换为指针：`string` 不隐式转成 `(rawptr u8)` 或 C `char *`；需要把缓冲区传给 C 时，安全包装函数应使用 `repr(C)` 局部结构体/固定数组或带长度与地址获取操作的缓冲区 API（后续在标准库中扩展），并确保传给 C 的指针在调用期间地址稳定且不被移动。
+- 普通 AnLang 值不会自动转换为指针：`string` 不隐式转成 `(rawptr u8)` 或 C `char *`；需要把缓冲区传给 C 时，安全包装函数应使用 `repr(C)` 局部结构体/固定数组或带长度与地址获取操作的缓冲区 API；Core 提供 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 作为原始内存与拥有 `bytes` 缓冲之间的桥接原语（同样要求 `unsafe` 上下文和 `alloc` 效果，见 [C_FFI.md](C_FFI.md) 第 7 节与 [STDLIB.md](STDLIB.md)），并确保传给 C 的指针在调用期间地址稳定且不被移动。
 - `.uvb` 函数接收 `(ptr struct_x)` 时，语言侧只能传原始指针；如果该指针来自 AnLang `(repr c)` 结构体，不要求绑定声明同名结构体，若做布局兼容检查则比较大小、对齐和字段偏移。按值传结构体仍受第 8.3 节限制。
 - FFI 不会隐式接管或释放指针：调用只传递地址位；C 是否保存指针、是否释放内存由绑定契约和包装函数负责。
 
