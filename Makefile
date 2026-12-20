@@ -435,6 +435,9 @@ hash-crc16-test: all
 hash-crc16-arc-test: all
 	python3 tests/hash_crc16_arc_smoke.py
 
+hash-crc16-modbus-test: all
+	python3 tests/hash_crc16_modbus_smoke.py
+
 hash-crc64-test: all
 	python3 tests/hash_crc64_smoke.py
 
