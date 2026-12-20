@@ -270,6 +270,9 @@ base58-test: all
 b85-test: all
 	python3 tests/b85_smoke.py
 
+base32hex-test: all
+	python3 tests/base32hex_smoke.py
+
 process-test: all
 	python3 tests/process_smoke.py
 
