@@ -5891,6 +5891,156 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.io_uring_setup")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_setup takes entries and params_addr");
+    anl_sem_type *e = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &e) || !lookup_temp(fc, items[2], &p) ||
+        e->kind != ANL_SEM_INT || e->bits != 32 || e->is_signed ||
+        p->kind != ANL_SEM_INT || p->bits != 64 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_setup requires u32 entries and u64 params_addr");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_enter")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_enter takes fd, to_submit, min_complete, flags");
+    anl_sem_type *f = NULL, *s = NULL, *m = NULL, *g = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &s) ||
+        !lookup_temp(fc, items[3], &m) || !lookup_temp(fc, items[4], &g) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        s->kind != ANL_SEM_INT || s->bits != 32 || s->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed ||
+        g->kind != ANL_SEM_INT || g->bits != 32 || g->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_enter requires i64 fd, u32 to_submit, u32 min_complete, u32 flags");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_register")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_register takes fd, opcode, arg_addr, nr_args");
+    anl_sem_type *f = NULL, *o = NULL, *a = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &a) || !lookup_temp(fc, items[4], &n) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 32 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_register requires i64 fd, u32 opcode, u64 arg_addr, u32 nr_args");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.mmap_shared")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.mmap_shared takes fd, offset, len");
+    anl_sem_type *f = NULL, *o = NULL, *l = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &l) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.mmap_shared requires i64 fd, u64 offset, u64 len");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.munmap")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.munmap takes addr and len");
+    anl_sem_type *a = NULL, *l = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &l) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || a->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.munmap requires u64 addr and u64 len");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_init")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_init takes entries");
+    anl_sem_type *e = NULL;
+    if (!lookup_temp(fc, items[1], &e) || e->kind != ANL_SEM_INT ||
+        e->bits != 32 || e->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_init requires u32 entries");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_prep_nop")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_prep_nop takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_prep_nop requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_prep_timeout")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_prep_timeout takes handle and timeout_ms");
+    anl_sem_type *h = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_prep_timeout requires i64 handle and u64 timeout_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_submit")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_submit takes handle, min_complete and timeout_ms");
+    anl_sem_type *h = NULL, *m = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) ||
+        !lookup_temp(fc, items[3], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || !m->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_submit requires i64 handle, i64 min_complete, i64 timeout_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_peek")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_peek takes handle and max_events");
+    anl_sem_type *h = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_peek requires i64 handle and u32 max_events");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_result")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_result takes handle and index");
+    anl_sem_type *h = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_result requires i64 handle and u64 index");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_user_data")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_user_data takes handle and index");
+    anl_sem_type *h = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &i) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        i->kind != ANL_SEM_INT || i->bits != 64 || i->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_user_data requires i64 handle and u64 index");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.io_uring_destroy")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.io_uring_destroy takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.io_uring_destroy requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.set_reuseaddr")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.set_reuseaddr takes fd");
     anl_sem_type *f = NULL;

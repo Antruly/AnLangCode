@@ -3348,6 +3348,43 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "os.io_uring_setup") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.io_uring_enter") ||
+       atom_is(head, "os.io_uring_register")) && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
+  if (atom_is(head, "os.mmap_shared") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.munmap") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.io_uring_init") ||
+       atom_is(head, "os.io_uring_prep_nop") ||
+       atom_is(head, "os.io_uring_destroy")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.io_uring_prep_timeout") ||
+       atom_is(head, "os.io_uring_peek") ||
+       atom_is(head, "os.io_uring_result") ||
+       atom_is(head, "os.io_uring_user_data")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "os.io_uring_submit") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
   if (atom_is(head, "tls.listen") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4232,7 +4269,20 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
                  atom_is(head, "os.rename") || atom_is(head, "os.unlink") ||
                  atom_is(head, "os.mkdir") || atom_is(head, "os.rmdir") ||
-                 atom_is(head, "os.symlink")) {
+                 atom_is(head, "os.symlink") ||
+                 atom_is(head, "os.io_uring_setup") ||
+                 atom_is(head, "os.io_uring_enter") ||
+                 atom_is(head, "os.io_uring_register") ||
+                 atom_is(head, "os.io_uring_init") ||
+                 atom_is(head, "os.io_uring_prep_nop") ||
+                 atom_is(head, "os.io_uring_prep_timeout") ||
+                 atom_is(head, "os.io_uring_submit") ||
+                 atom_is(head, "os.io_uring_peek") ||
+                 atom_is(head, "os.io_uring_result") ||
+                 atom_is(head, "os.io_uring_user_data") ||
+                 atom_is(head, "os.io_uring_destroy") ||
+                 atom_is(head, "os.mmap_shared") ||
+                 atom_is(head, "os.munmap")) {
         needed = 1u;
       } else if (atom_is(head, "coro.new") || atom_is(head, "coro.free") ||
                  atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||

@@ -5635,6 +5635,159 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (os.mkdir %%%zu %%%zu))", t, pv, mv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.io_uring_setup")) {
+    if (len != 3) return fail(g->ctx, expr, "os.io_uring_setup takes entries and params_addr");
+    const anl_sexpr *et = NULL, *pt = NULL; size_t ev = 0, pv = 0;
+    if (!lower_expr(g, items[1], &et, &ev) || !lower_expr(g, items[2], &pt, &pv) ||
+        !atom_is(et, "u32") || !atom_is(pt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_setup requires u32 entries and u64 params_addr");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_setup %%%zu %%%zu))", t, ev, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_enter")) {
+    if (len != 5) return fail(g->ctx, expr, "os.io_uring_enter takes fd, to_submit, min_complete, flags");
+    const anl_sexpr *ft = NULL, *st = NULL, *mt = NULL, *gt = NULL;
+    size_t fv = 0, sv = 0, mv = 0, gv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &st, &sv) ||
+        !lower_expr(g, items[3], &mt, &mv) || !lower_expr(g, items[4], &gt, &gv) ||
+        !atom_is(ft, "i64") || !atom_is(st, "u32") || !atom_is(mt, "u32") ||
+        !atom_is(gt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_enter requires i64 fd, u32 to_submit, u32 min_complete, u32 flags");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_enter %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, sv, mv, gv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_register")) {
+    if (len != 5) return fail(g->ctx, expr, "os.io_uring_register takes fd, opcode, arg_addr, nr_args");
+    const anl_sexpr *ft = NULL, *ot = NULL, *at = NULL, *nt = NULL;
+    size_t fv = 0, ov = 0, av = 0, nv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &at, &av) || !lower_expr(g, items[4], &nt, &nv) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "u32") || !atom_is(at, "u64") ||
+        !atom_is(nt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_register requires i64 fd, u32 opcode, u64 arg_addr, u32 nr_args");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_register %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, ov, av, nv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.mmap_shared")) {
+    if (len != 4) return fail(g->ctx, expr, "os.mmap_shared takes fd, offset, len");
+    const anl_sexpr *ft = NULL, *ot = NULL, *lt = NULL;
+    size_t fv = 0, ov = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &lt, &lv) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "u64") || !atom_is(lt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.mmap_shared requires i64 fd, u64 offset, u64 len");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.mmap_shared %%%zu %%%zu %%%zu))",
+                         t, fv, ov, lv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.munmap")) {
+    if (len != 3) return fail(g->ctx, expr, "os.munmap takes addr and len");
+    const anl_sexpr *at = NULL, *lt = NULL; size_t av = 0, lv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &lt, &lv) ||
+        !atom_is(at, "u64") || !atom_is(lt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.munmap requires u64 addr and u64 len");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.munmap %%%zu %%%zu))", t, av, lv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_init")) {
+    if (len != 2) return fail(g->ctx, expr, "os.io_uring_init takes entries");
+    const anl_sexpr *et = NULL; size_t ev = 0;
+    if (!lower_expr(g, items[1], &et, &ev) || !atom_is(et, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_init requires u32 entries");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_init %%%zu))", t, ev)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_prep_nop")) {
+    if (len != 2) return fail(g->ctx, expr, "os.io_uring_prep_nop takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_prep_nop requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_prep_nop %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_prep_timeout")) {
+    if (len != 3) return fail(g->ctx, expr, "os.io_uring_prep_timeout takes handle and timeout_ms");
+    const anl_sexpr *ht = NULL, *tt = NULL; size_t hv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &tt, &tv) ||
+        !atom_is(ht, "i64") || !atom_is(tt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_prep_timeout requires i64 handle and u64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_prep_timeout %%%zu %%%zu))", t, hv, tv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_submit")) {
+    if (len != 4) return fail(g->ctx, expr, "os.io_uring_submit takes handle, min_complete and timeout_ms");
+    const anl_sexpr *ht = NULL, *mt = NULL, *tt = NULL; size_t hv = 0, mv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !lower_expr(g, items[3], &tt, &tv) ||
+        !atom_is(ht, "i64") || !atom_is(mt, "i64") || !atom_is(tt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_submit requires i64 handle, i64 min_complete, i64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_submit %%%zu %%%zu %%%zu))",
+                         t, hv, mv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_peek")) {
+    if (len != 3) return fail(g->ctx, expr, "os.io_uring_peek takes handle and max_events");
+    const anl_sexpr *ht = NULL, *mt = NULL; size_t hv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(ht, "i64") || !atom_is(mt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_peek requires i64 handle and u32 max_events");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_peek %%%zu %%%zu))", t, hv, mv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_result")) {
+    if (len != 3) return fail(g->ctx, expr, "os.io_uring_result takes handle and index");
+    const anl_sexpr *ht = NULL, *it = NULL; size_t hv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !atom_is(ht, "i64") || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_result requires i64 handle and u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_result %%%zu %%%zu))", t, hv, iv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_user_data")) {
+    if (len != 3) return fail(g->ctx, expr, "os.io_uring_user_data takes handle and index");
+    const anl_sexpr *ht = NULL, *it = NULL; size_t hv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &it, &iv) ||
+        !atom_is(ht, "i64") || !atom_is(it, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_user_data requires i64 handle and u64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_user_data %%%zu %%%zu))", t, hv, iv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.io_uring_destroy")) {
+    if (len != 2) return fail(g->ctx, expr, "os.io_uring_destroy takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.io_uring_destroy requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.io_uring_destroy %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "args.count")) {
     if (len != 1) return fail(g->ctx, expr, "args.count takes no operands");
     const size_t t = g->temp_counter++;

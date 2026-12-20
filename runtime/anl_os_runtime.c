@@ -12,9 +12,12 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -950,6 +953,770 @@ int anl_os_symlink(const char *target, long tlen, const char *path, long plen) {
   (void)tlen;
   (void)path;
   (void)plen;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+#define ANL_IO_URING_MAX_RINGS 64
+#define ANL_IO_URING_MAX_REQUESTS 128
+#define ANL_IO_URING_MAX_PEEK 64
+
+#ifdef __linux__
+#include <stdlib.h>
+
+#define ANL_IO_URING_OFF_SQ_RING 0ULL
+#define ANL_IO_URING_OFF_CQ_RING 0x8000000ULL
+#define ANL_IO_URING_OFF_SQES 0x10000000ULL
+#define ANL_IO_URING_FEAT_SINGLE_MMAP (1U << 0)
+#define ANL_IO_URING_ENTER_GETEVENTS 1U
+#define ANL_IO_URING_OP_NOP 0
+#define ANL_IO_URING_OP_TIMEOUT 11
+
+struct anl_io_sqring_offsets {
+  uint32_t head;
+  uint32_t tail;
+  uint32_t ring_mask;
+  uint32_t ring_entries;
+  uint32_t flags;
+  uint32_t dropped;
+  uint32_t array;
+  uint32_t resv1;
+  uint64_t resv2;
+};
+
+struct anl_io_cqring_offsets {
+  uint32_t head;
+  uint32_t tail;
+  uint32_t ring_mask;
+  uint32_t ring_entries;
+  uint32_t overflow;
+  uint32_t cqes;
+  uint32_t flags;
+  uint32_t resv1;
+  uint64_t resv2;
+};
+
+struct anl_io_uring_params {
+  uint32_t sq_entries;
+  uint32_t cq_entries;
+  uint32_t flags;
+  uint32_t sq_thread_cpu;
+  uint32_t sq_thread_idle;
+  uint32_t features;
+  uint32_t wq_fd;
+  uint32_t resv[3];
+  struct anl_io_sqring_offsets sq_off;
+  struct anl_io_cqring_offsets cq_off;
+};
+
+struct anl_io_uring_sqe {
+  uint8_t opcode;
+  uint8_t flags;
+  uint16_t ioprio;
+  int32_t fd;
+  uint64_t off;
+  uint64_t addr;
+  uint32_t len;
+  uint32_t op_flags;
+  uint64_t user_data;
+  uint16_t buf_index;
+  uint16_t personality;
+  int32_t splice_fd_in;
+  uint64_t addr3;
+  uint64_t pad2;
+};
+
+struct anl_io_uring_cqe {
+  uint64_t user_data;
+  int32_t res;
+  uint32_t flags;
+};
+
+struct anl_kernel_timespec {
+  int64_t tv_sec;
+  int64_t tv_nsec;
+};
+
+_Static_assert(sizeof(struct anl_io_uring_params) == 120,
+               "io_uring_params layout");
+_Static_assert(sizeof(struct anl_io_uring_sqe) == 64,
+               "io_uring_sqe layout");
+_Static_assert(sizeof(struct anl_io_uring_cqe) == 16,
+               "io_uring_cqe layout");
+
+struct anl_io_ring_req {
+  int in_use;
+  uint64_t user_data;
+  struct anl_kernel_timespec ts;
+};
+
+struct anl_io_ring {
+  int in_use;
+  uint32_t gen;
+  int fd;
+  void *sq_ptr;
+  size_t sq_len;
+  void *cq_ptr;
+  size_t cq_len;
+  void *sqes_ptr;
+  size_t sqes_len;
+  uint32_t *sq_head;
+  uint32_t *sq_tail;
+  uint32_t *sq_mask;
+  uint32_t *sq_array;
+  uint32_t *cq_head;
+  uint32_t *cq_tail;
+  uint32_t *cq_mask;
+  uint32_t *cq_overflow;
+  struct anl_io_uring_sqe *sqes;
+  struct anl_io_uring_cqe *cqes;
+  uint32_t sq_entries;
+  uint32_t cq_entries;
+  uint64_t next_user_data;
+  struct anl_io_ring_req reqs[ANL_IO_URING_MAX_REQUESTS];
+};
+
+typedef struct anl_io_cqe_snapshot {
+  uint64_t user_data;
+  int32_t res;
+  uint32_t flags;
+} anl_io_cqe_snapshot;
+
+/* One fixed 64-entry completion snapshot per thread for the most recent
+ * io_uring_peek call, matching the os.epoll_wait ready-buffer model. */
+static _Thread_local anl_io_cqe_snapshot anl_io_peek[ANL_IO_URING_MAX_PEEK];
+static _Thread_local uint64_t anl_io_peek_count = 0;
+
+static struct anl_io_ring anl_io_rings[ANL_IO_URING_MAX_RINGS];
+
+static size_t os_io_page_align(size_t n) {
+  long ps = sysconf(_SC_PAGESIZE);
+  size_t page = (ps > 0) ? (size_t)ps : (size_t)4096;
+  if (page == 0u || (page & (page - 1u)) != 0u) page = (size_t)4096;
+  size_t rem = n % page;
+  if (rem == 0u) return n;
+  return n + (page - rem);
+}
+
+static int os_io_off_in_bounds(uint32_t off, size_t width, size_t len) {
+  size_t o = (size_t)off;
+  return o <= len && len - o >= width;
+}
+
+static int64_t os_io_monotonic_ns(void) {
+  struct timespec ts;
+  memset(&ts, 0, sizeof ts);
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+static int64_t os_io_ring_encode(const struct anl_io_ring *r, size_t slot) {
+  uint32_t gen = r->gen != 0u ? r->gen : 1u;
+  uint64_t h = ((uint64_t)gen << 32) | (uint64_t)(slot + 1u);
+  return (int64_t)h;
+}
+
+static struct anl_io_ring *os_io_ring_get(int64_t handle, size_t *slot_out) {
+  if (handle <= 0) {
+    errno = EBADF;
+    return NULL;
+  }
+  uint64_t u = (uint64_t)handle;
+  uint32_t low = (uint32_t)(u & 0xffffffffu);
+  uint32_t gen = (uint32_t)(u >> 32);
+  if (low == 0u || low > (uint32_t)ANL_IO_URING_MAX_RINGS) {
+    errno = EBADF;
+    return NULL;
+  }
+  size_t slot = (size_t)(low - 1u);
+  struct anl_io_ring *r = &anl_io_rings[slot];
+  if (r->in_use == 0 || r->gen != gen) {
+    errno = EBADF;
+    return NULL;
+  }
+  if (slot_out != NULL) *slot_out = slot;
+  return r;
+}
+
+static uint64_t os_io_ring_next_user_data(struct anl_io_ring *r) {
+  uint64_t ud = r->next_user_data;
+  if (ud == 0u) ud = 1u;
+  r->next_user_data = ud + 1u;
+  if (r->next_user_data == 0u) r->next_user_data = 1u;
+  return ud;
+}
+
+static int os_io_ring_reserve_sqe(struct anl_io_ring *r, uint32_t *out_tail,
+                                  uint32_t *out_idx) {
+  uint32_t head = __atomic_load_n(r->sq_head, __ATOMIC_ACQUIRE);
+  uint32_t tail = __atomic_load_n(r->sq_tail, __ATOMIC_ACQUIRE);
+  if ((uint32_t)(tail - head) >= r->sq_entries) {
+#if defined(SYS_io_uring_enter)
+    uint32_t pending = tail - head;
+    long rr;
+    do {
+      rr = syscall(SYS_io_uring_enter, (int)r->fd, (unsigned)pending,
+                   0u, 0u, (void *)0, 0);
+    } while (rr < 0 && errno == EINTR);
+#else
+    errno = ENOSYS;
+#endif
+    head = __atomic_load_n(r->sq_head, __ATOMIC_ACQUIRE);
+    tail = __atomic_load_n(r->sq_tail, __ATOMIC_ACQUIRE);
+    if ((uint32_t)(tail - head) >= r->sq_entries) {
+      errno = EAGAIN;
+      return 0;
+    }
+  }
+  uint32_t mask = __atomic_load_n(r->sq_mask, __ATOMIC_RELAXED);
+  *out_tail = tail;
+  *out_idx = tail & mask;
+  return 1;
+}
+
+static void os_io_ring_fill_timeout_sqe(struct anl_io_uring_sqe *sqe,
+                                        struct anl_kernel_timespec *ts,
+                                        uint64_t ud) {
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_TIMEOUT;
+  sqe->fd = -1;
+  sqe->addr = (uint64_t)(uintptr_t)ts;
+  sqe->len = 1u;
+  sqe->off = 0u;
+  sqe->user_data = ud;
+}
+#endif
+
+long anl_os_io_uring_init(uint32_t entries) {
+#ifdef __linux__
+#if defined(SYS_io_uring_setup)
+  if (entries == 0u || entries > 4096u) {
+    errno = EINVAL;
+    return -1;
+  }
+  size_t slot = (size_t)ANL_IO_URING_MAX_RINGS;
+  for (size_t i = 0; i < (size_t)ANL_IO_URING_MAX_RINGS; ++i) {
+    if (anl_io_rings[i].in_use == 0) {
+      slot = i;
+      break;
+    }
+  }
+  if (slot == (size_t)ANL_IO_URING_MAX_RINGS) {
+    errno = EMFILE;
+    return -1;
+  }
+  uint32_t want = 1u;
+  while (want < entries) want <<= 1;
+  _Alignas(8) unsigned char params_raw[256];
+  memset(params_raw, 0, sizeof params_raw);
+  struct anl_io_uring_params *p =
+      (struct anl_io_uring_params *)(void *)params_raw;
+  long fd = syscall(SYS_io_uring_setup, (unsigned)want, p);
+  if (fd < 0) return -1;
+  int fail = 0;
+  if (p->sq_entries != want ||
+      (p->sq_entries & (p->sq_entries - 1u)) != 0u ||
+      p->cq_entries < p->sq_entries ||
+      (p->cq_entries & (p->cq_entries - 1u)) != 0u) {
+    fail = 1;
+  }
+  size_t raw_sq_len = (size_t)p->sq_off.array +
+                      (size_t)p->sq_entries * (size_t)4u;
+  size_t raw_cq_len = (size_t)p->cq_off.cqes +
+                      (size_t)p->cq_entries * (size_t)16u;
+  size_t raw_sqes_len = (size_t)p->sq_entries * (size_t)64u;
+  if (!fail) {
+    if (!os_io_off_in_bounds(p->sq_off.head, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.tail, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.ring_mask, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.ring_entries, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.flags, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.dropped, 4u, raw_sq_len) ||
+        !os_io_off_in_bounds(p->sq_off.array, 4u, raw_sq_len) ||
+        (p->sq_off.head % 4u) != 0u || (p->sq_off.tail % 4u) != 0u ||
+        (p->sq_off.ring_mask % 4u) != 0u ||
+        (p->sq_off.array % 4u) != 0u ||
+        !os_io_off_in_bounds(p->cq_off.head, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.tail, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.ring_mask, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.ring_entries, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.overflow, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.flags, 4u, raw_cq_len) ||
+        !os_io_off_in_bounds(p->cq_off.cqes, 16u, raw_cq_len) ||
+        (p->cq_off.head % 4u) != 0u || (p->cq_off.tail % 4u) != 0u ||
+        (p->cq_off.ring_mask % 4u) != 0u ||
+        (p->cq_off.overflow % 4u) != 0u ||
+        (p->cq_off.cqes % 8u) != 0u) {
+      fail = 1;
+    }
+  }
+  if (fail) {
+    close((int)fd);
+    errno = EINVAL;
+    return -1;
+  }
+  size_t sq_len = os_io_page_align(raw_sq_len);
+  size_t cq_len = os_io_page_align(raw_cq_len);
+  size_t sqes_len = os_io_page_align(raw_sqes_len);
+  void *sq_ptr = NULL;
+  void *cq_ptr = NULL;
+  void *sqes_ptr = NULL;
+  int single = (p->features & ANL_IO_URING_FEAT_SINGLE_MMAP) != 0u;
+  if (single) {
+    size_t ring_len = sq_len > cq_len ? sq_len : cq_len;
+    void *m = mmap(NULL, ring_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                   (int)fd, (off_t)ANL_IO_URING_OFF_SQ_RING);
+    if (m == MAP_FAILED) {
+      int e = errno != 0 ? errno : ENOMEM;
+      close((int)fd);
+      errno = e;
+      return -1;
+    }
+    sq_ptr = m;
+    cq_ptr = m;
+    sq_len = ring_len;
+    cq_len = ring_len;
+  } else {
+    sq_ptr = mmap(NULL, sq_len, PROT_READ | PROT_WRITE, MAP_SHARED, (int)fd,
+                  (off_t)ANL_IO_URING_OFF_SQ_RING);
+    if (sq_ptr == MAP_FAILED) {
+      int e = errno != 0 ? errno : ENOMEM;
+      close((int)fd);
+      errno = e;
+      return -1;
+    }
+    cq_ptr = mmap(NULL, cq_len, PROT_READ | PROT_WRITE, MAP_SHARED, (int)fd,
+                  (off_t)ANL_IO_URING_OFF_CQ_RING);
+    if (cq_ptr == MAP_FAILED) {
+      int e = errno != 0 ? errno : ENOMEM;
+      munmap(sq_ptr, sq_len);
+      close((int)fd);
+      errno = e;
+      return -1;
+    }
+  }
+  sqes_ptr = mmap(NULL, sqes_len, PROT_READ | PROT_WRITE, MAP_SHARED, (int)fd,
+                  (off_t)ANL_IO_URING_OFF_SQES);
+  if (sqes_ptr == MAP_FAILED) {
+    int e = errno != 0 ? errno : ENOMEM;
+    if (sq_ptr != NULL && sq_ptr == cq_ptr) {
+      munmap(sq_ptr, sq_len);
+    } else {
+      if (cq_ptr != NULL) munmap(cq_ptr, cq_len);
+      if (sq_ptr != NULL) munmap(sq_ptr, sq_len);
+    }
+    close((int)fd);
+    errno = e;
+    return -1;
+  }
+  struct anl_io_ring *r = &anl_io_rings[slot];
+  if (r->gen == 0u || r->gen >= 0x7fffffffu) r->gen = 1u;
+  memset(r->reqs, 0, sizeof r->reqs);
+  r->fd = (int)fd;
+  r->sq_ptr = sq_ptr;
+  r->sq_len = sq_len;
+  r->cq_ptr = cq_ptr;
+  r->cq_len = cq_len;
+  r->sqes_ptr = sqes_ptr;
+  r->sqes_len = sqes_len;
+  unsigned char *sq_base = (unsigned char *)sq_ptr;
+  unsigned char *cq_base = (unsigned char *)cq_ptr;
+  uint32_t *sq_ring_mask = (uint32_t *)(void *)(sq_base + p->sq_off.ring_mask);
+  uint32_t *sq_ring_entries =
+      (uint32_t *)(void *)(sq_base + p->sq_off.ring_entries);
+  uint32_t *cq_ring_mask = (uint32_t *)(void *)(cq_base + p->cq_off.ring_mask);
+  uint32_t *cq_ring_entries =
+      (uint32_t *)(void *)(cq_base + p->cq_off.ring_entries);
+  uint32_t sq_mask_val = *sq_ring_mask;
+  uint32_t sq_entries_val = *sq_ring_entries;
+  uint32_t cq_mask_val = *cq_ring_mask;
+  uint32_t cq_entries_val = *cq_ring_entries;
+  if (sq_entries_val != p->sq_entries ||
+      sq_mask_val + 1u != sq_entries_val ||
+      cq_entries_val != p->cq_entries ||
+      cq_mask_val + 1u != cq_entries_val) {
+    if (sq_ptr != NULL && sq_ptr == cq_ptr) {
+      munmap(sq_ptr, sq_len);
+    } else {
+      if (cq_ptr != NULL) munmap(cq_ptr, cq_len);
+      if (sq_ptr != NULL) munmap(sq_ptr, sq_len);
+    }
+    munmap(sqes_ptr, sqes_len);
+    close((int)fd);
+    errno = EINVAL;
+    return -1;
+  }
+  r->sq_head = (uint32_t *)(void *)(sq_base + p->sq_off.head);
+  r->sq_tail = (uint32_t *)(void *)(sq_base + p->sq_off.tail);
+  r->sq_mask = (uint32_t *)(void *)(sq_base + p->sq_off.ring_mask);
+  r->sq_array = (uint32_t *)(void *)(sq_base + p->sq_off.array);
+  r->cq_head = (uint32_t *)(void *)(cq_base + p->cq_off.head);
+  r->cq_tail = (uint32_t *)(void *)(cq_base + p->cq_off.tail);
+  r->cq_mask = (uint32_t *)(void *)(cq_base + p->cq_off.ring_mask);
+  r->cq_overflow = (uint32_t *)(void *)(cq_base + p->cq_off.overflow);
+  r->sqes = (struct anl_io_uring_sqe *)(void *)sqes_ptr;
+  r->cqes = (struct anl_io_uring_cqe *)(void *)(cq_base + p->cq_off.cqes);
+  r->sq_entries = p->sq_entries;
+  r->cq_entries = p->cq_entries;
+  r->next_user_data = 1u;
+  r->in_use = 1;
+  return (long)os_io_ring_encode(r, slot);
+#else
+  (void)entries;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)entries;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_nop(int64_t handle) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_next_user_data(r);
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  memset(sqe, 0, sizeof *sqe);
+  sqe->opcode = (uint8_t)ANL_IO_URING_OP_NOP;
+  sqe->fd = -1;
+  sqe->user_data = ud;
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+uint64_t anl_os_io_uring_prep_timeout(int64_t handle, uint64_t timeout_ms) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (timeout_ms == 0u) {
+    errno = EINVAL;
+    return 0u;
+  }
+  uint32_t tail = 0u;
+  uint32_t idx = 0u;
+  if (!os_io_ring_reserve_sqe(r, &tail, &idx)) return 0u;
+  if (idx >= r->sq_entries) {
+    errno = EINVAL;
+    return 0u;
+  }
+  struct anl_io_ring_req *slot = NULL;
+  for (size_t i = 0; i < (size_t)ANL_IO_URING_MAX_REQUESTS; ++i) {
+    if (r->reqs[i].in_use == 0) {
+      slot = &r->reqs[i];
+      break;
+    }
+  }
+  if (slot == NULL) {
+    errno = EAGAIN;
+    return 0u;
+  }
+  uint64_t ud = os_io_ring_next_user_data(r);
+  slot->in_use = 1;
+  slot->user_data = ud;
+  slot->ts.tv_sec = (int64_t)(timeout_ms / 1000u);
+  slot->ts.tv_nsec = (int64_t)((timeout_ms % 1000u) * 1000000u);
+  struct anl_io_uring_sqe *sqe = &r->sqes[idx];
+  os_io_ring_fill_timeout_sqe(sqe, &slot->ts, ud);
+  __atomic_store_n(&r->sq_array[idx], idx, __ATOMIC_RELEASE);
+  __atomic_store_n(r->sq_tail, tail + 1u, __ATOMIC_RELEASE);
+  return ud;
+#else
+  (void)handle;
+  (void)timeout_ms;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
+                            int64_t timeout_ms) {
+#ifdef __linux__
+#if defined(SYS_io_uring_enter)
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return -1;
+  if (min_complete < 0 || min_complete > (int64_t)0xffffffffLL) {
+    errno = EINVAL;
+    return -1;
+  }
+  uint32_t flags =
+      (min_complete > 0 || timeout_ms != 0) ? ANL_IO_URING_ENTER_GETEVENTS : 0u;
+  int64_t start_ns = timeout_ms > 0 ? os_io_monotonic_ns() : 0;
+  for (;;) {
+    uint32_t tail = __atomic_load_n(r->sq_tail, __ATOMIC_ACQUIRE);
+    uint32_t head = __atomic_load_n(r->sq_head, __ATOMIC_ACQUIRE);
+    uint32_t pending = tail - head;
+    uint32_t cq_tail = __atomic_load_n(r->cq_tail, __ATOMIC_ACQUIRE);
+    uint32_t cq_head = __atomic_load_n(r->cq_head, __ATOMIC_ACQUIRE);
+    uint32_t avail = cq_tail - cq_head;
+    uint32_t want = (uint32_t)min_complete;
+    uint32_t wait_nr = want > avail ? want - avail : 0u;
+    long res = syscall(SYS_io_uring_enter, (int)r->fd, (unsigned)pending,
+                       (unsigned)wait_nr, (unsigned)flags, (void *)0, 0);
+    if (res >= 0) return res;
+    if (errno != EINTR) return -1;
+    if (timeout_ms == 0) return -1;
+    if (timeout_ms > 0) {
+      int64_t now_ns = os_io_monotonic_ns();
+      int64_t elapsed_ns = now_ns - start_ns;
+      int64_t elapsed_ms =
+          elapsed_ns > 0 ? elapsed_ns / 1000000LL : 0;
+      if (elapsed_ms >= timeout_ms) return -1;
+    }
+  }
+#else
+  (void)handle;
+  (void)min_complete;
+  (void)timeout_ms;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)handle;
+  (void)min_complete;
+  (void)timeout_ms;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_peek(int64_t handle, uint32_t max_events) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return -1;
+  if (max_events == 0u) {
+    anl_io_peek_count = 0u;
+    return 0;
+  }
+  uint32_t overflow = __atomic_load_n(r->cq_overflow, __ATOMIC_ACQUIRE);
+  if (overflow != 0u) {
+    errno = EOVERFLOW;
+    return -1;
+  }
+  uint32_t limit = max_events > (uint32_t)ANL_IO_URING_MAX_PEEK
+                       ? (uint32_t)ANL_IO_URING_MAX_PEEK
+                       : max_events;
+  uint32_t head = __atomic_load_n(r->cq_head, __ATOMIC_ACQUIRE);
+  uint32_t tail = __atomic_load_n(r->cq_tail, __ATOMIC_ACQUIRE);
+  uint32_t avail = tail - head;
+  uint32_t count = avail < limit ? avail : limit;
+  uint32_t mask = __atomic_load_n(r->cq_mask, __ATOMIC_RELAXED);
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t pos = (head + i) & mask;
+    struct anl_io_uring_cqe *cqe = &r->cqes[pos];
+    uint64_t ud = cqe->user_data;
+    int32_t res = cqe->res;
+    uint32_t cflags = cqe->flags;
+    anl_io_peek[i].user_data = ud;
+    anl_io_peek[i].res = res;
+    anl_io_peek[i].flags = cflags;
+    for (size_t k = 0; k < (size_t)ANL_IO_URING_MAX_REQUESTS; ++k) {
+      if (r->reqs[k].in_use != 0 && r->reqs[k].user_data == ud) {
+        r->reqs[k].in_use = 0;
+        break;
+      }
+    }
+  }
+  if (count > 0u) {
+    __atomic_store_n(r->cq_head, head + count, __ATOMIC_RELEASE);
+  }
+  anl_io_peek_count = (uint64_t)count;
+  return (long)count;
+#else
+  (void)handle;
+  (void)max_events;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_result(int64_t handle, uint64_t index) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return -1;
+  if (index >= anl_io_peek_count) {
+    errno = EINVAL;
+    return -1;
+  }
+  return (long)anl_io_peek[index].res;
+#else
+  (void)handle;
+  (void)index;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+uint64_t anl_os_io_uring_user_data(int64_t handle, uint64_t index) {
+#ifdef __linux__
+  struct anl_io_ring *r = os_io_ring_get(handle, NULL);
+  if (r == NULL) return 0u;
+  if (index >= anl_io_peek_count) return 0u;
+  return anl_io_peek[index].user_data;
+#else
+  (void)handle;
+  (void)index;
+  errno = ENOSYS;
+  return 0u;
+#endif
+}
+
+int anl_os_io_uring_destroy(int64_t handle) {
+#ifdef __linux__
+  size_t slot = 0u;
+  struct anl_io_ring *r = os_io_ring_get(handle, &slot);
+  if (r == NULL) return 0;
+  int fd = r->fd;
+  void *sq_ptr = r->sq_ptr;
+  void *cq_ptr = r->cq_ptr;
+  void *sqes_ptr = r->sqes_ptr;
+  size_t sq_len = r->sq_len;
+  size_t cq_len = r->cq_len;
+  size_t sqes_len = r->sqes_len;
+  if (sq_ptr != NULL && sq_ptr == cq_ptr) {
+    (void)munmap(sq_ptr, sq_len);
+  } else {
+    if (cq_ptr != NULL) (void)munmap(cq_ptr, cq_len);
+    if (sq_ptr != NULL) (void)munmap(sq_ptr, sq_len);
+  }
+  if (sqes_ptr != NULL) (void)munmap(sqes_ptr, sqes_len);
+  if (fd >= 0) (void)close(fd);
+  uint32_t gen = r->gen;
+  memset(r, 0, sizeof *r);
+  ++gen;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  r->gen = gen;
+  r->in_use = 0;
+  return 1;
+#else
+  (void)handle;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr) {
+#ifdef __linux__
+  if (params_addr == 0) {
+    errno = EINVAL;
+    return -1;
+  }
+#if defined(SYS_io_uring_setup)
+  return syscall(SYS_io_uring_setup, (unsigned)entries,
+                 (void *)(uintptr_t)params_addr);
+#else
+  (void)entries;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)entries;
+  (void)params_addr;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_enter(long fd, uint32_t to_submit,
+                           uint32_t min_complete, uint32_t flags) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+#if defined(SYS_io_uring_enter)
+  return syscall(SYS_io_uring_enter, (int)fd, (unsigned)to_submit,
+                 (unsigned)min_complete, (unsigned)flags, (void *)0, 0);
+#else
+  (void)to_submit;
+  (void)min_complete;
+  (void)flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)fd;
+  (void)to_submit;
+  (void)min_complete;
+  (void)flags;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
+                              uint32_t nr_args) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+#if defined(SYS_io_uring_register)
+  return syscall(SYS_io_uring_register, (int)fd, (unsigned)opcode,
+                 (void *)(uintptr_t)arg_addr, (unsigned)nr_args);
+#else
+  (void)opcode;
+  (void)arg_addr;
+  (void)nr_args;
+  errno = ENOSYS;
+  return -1;
+#endif
+#else
+  (void)fd;
+  (void)opcode;
+  (void)arg_addr;
+  (void)nr_args;
+  errno = ENOSYS;
+  return -1;
+#endif
+}
+
+unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
+                                 unsigned long len) {
+#ifdef __linux__
+  if (len == 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  void *p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                 (int)fd, (off_t)offset);
+  if (p == MAP_FAILED) return 0;
+  return (unsigned long)(uintptr_t)p;
+#else
+  (void)fd;
+  (void)offset;
+  (void)len;
+  errno = ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_munmap(uint64_t addr, unsigned long len) {
+#ifdef __linux__
+  if (addr == 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  return munmap((void *)(uintptr_t)addr, (size_t)len) == 0 ? 1 : 0;
+#else
+  (void)addr;
+  (void)len;
   errno = ENOSYS;
   return 0;
 #endif

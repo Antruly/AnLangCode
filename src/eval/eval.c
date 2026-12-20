@@ -100,6 +100,7 @@ typedef struct eval_alloc {
   uint64_t generation;
   eval_alloc_state state;
   eval_alloc_origin origin;
+  bool external;
   uint8_t *bytes;
   uint8_t *initialized;
   anl_eval_value **root_slot;
@@ -729,6 +730,68 @@ static eval_alloc *eval_alloc_find(anl_eval_ctx *ev, uint64_t addr,
     }
   }
   return NULL;
+}
+
+static eval_alloc *eval_alloc_register_external(anl_eval_ctx *ev,
+                                                uint64_t base, size_t size) {
+  eval_alloc *a = (eval_alloc *)ev_alloc(ev, sizeof(eval_alloc),
+                                         _Alignof(eval_alloc));
+  if (a == NULL) {
+    return NULL;
+  }
+  memset(a, 0, sizeof(*a));
+  if (size == 0u) {
+    size = 1u;
+  }
+  size_t init_bytes = (size + 7u) / 8u;
+  uint8_t *init = (uint8_t *)ev_alloc(ev, init_bytes, 1);
+  if (init == NULL) {
+    return NULL;
+  }
+  memset(init, 0xff, init_bytes);
+  ev->next_alloc_id += 1u;
+  a->id = ev->next_alloc_id;
+  a->base = base;
+  a->size = size;
+  a->align = 8u;
+  a->generation = a->id;
+  a->state = EVAL_ALLOC_ALIVE;
+  a->origin = EVAL_ORIGIN_SHARED;
+  a->external = true;
+  a->bytes = (uint8_t *)(uintptr_t)base;
+  a->initialized = init;
+  a->next = ev->allocs;
+  ev->allocs = a;
+  return a;
+}
+
+static uint64_t eval_externalize_args(anl_eval_ctx *ev, uint64_t addr,
+                                      size_t need, uint8_t **tmp_out,
+                                      eval_alloc **alloc_out,
+                                      size_t *off_out) {
+  if (tmp_out != NULL) *tmp_out = NULL;
+  if (alloc_out != NULL) *alloc_out = NULL;
+  if (off_out != NULL) *off_out = 0;
+  if (addr == 0) {
+    return 0;
+  }
+  size_t off = 0;
+  eval_alloc *a = eval_alloc_find(ev, addr, &off);
+  if (a == NULL || a->state != EVAL_ALLOC_ALIVE || a->external) {
+    return addr;
+  }
+  if (off > a->size || need > a->size - off) {
+    return addr;
+  }
+  uint8_t *tmp = (uint8_t *)ev_alloc(ev, need, 16);
+  if (tmp == NULL) {
+    return addr;
+  }
+  memcpy(tmp, a->bytes + off, need);
+  if (tmp_out != NULL) *tmp_out = tmp;
+  if (alloc_out != NULL) *alloc_out = a;
+  if (off_out != NULL) *off_out = off;
+  return (uint64_t)(uintptr_t)tmp;
 }
 
 static void eval_write_le(uint8_t *p, uint64_t value, size_t width) {
@@ -7619,6 +7682,234 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     uint32_t mode = (uint32_t)(m->as.integer & 0xffffffffu);
     int ok = anl_os_mkdir(p->as.string_value.data,
                           (long)p->as.string_value.len, mode);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.io_uring_setup")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_setup"); return NULL; }
+    anl_eval_value *e = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *p = frame_temp(ev, frame, items[2], items[2]);
+    if (e == NULL || p == NULL || e->type->kind != ANL_SEM_INT ||
+        p->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_setup requires u32, u64");
+      return NULL;
+    }
+    uint32_t entries = (uint32_t)(e->as.integer & 0xffffffffu);
+    uint64_t params_addr = p->as.integer;
+    uint8_t *tmp = NULL;
+    eval_alloc *alloc = NULL;
+    size_t off = 0;
+    uint64_t host = eval_externalize_args(ev, params_addr, 120u, &tmp, &alloc, &off);
+    long r = anl_os_io_uring_setup(entries, host);
+    int saved = errno;
+    if (tmp != NULL && alloc != NULL) {
+      memcpy(alloc->bytes + off, tmp, 120u);
+      eval_alloc_init_mark(alloc, off, 120u);
+    }
+    errno = saved;
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_enter")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_enter"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_enter requires i64, u32, u32, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t to_submit = (uint32_t)(b->as.integer & 0xffffffffu);
+    uint32_t min_complete = (uint32_t)(c->as.integer & 0xffffffffu);
+    uint32_t flags = (uint32_t)(d->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_enter(fd, to_submit, min_complete, flags);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_register")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_register"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_register requires i64, u32, u64, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t opcode = (uint32_t)(b->as.integer & 0xffffffffu);
+    uint64_t arg_addr = c->as.integer;
+    uint32_t nr_args = (uint32_t)(d->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_register(fd, opcode, arg_addr, nr_args);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.mmap_shared")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.mmap_shared"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || c == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.mmap_shared requires i64, u64, u64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint64_t offset = b->as.integer;
+    uint64_t mlen = c->as.integer;
+    unsigned long r = anl_os_mmap_shared(fd, (unsigned long)offset,
+                                         (unsigned long)mlen);
+    int saved = errno;
+    if (r != 0 && mlen > 0u && mlen <= (uint64_t)SIZE_MAX) {
+      if (eval_alloc_register_external(ev, (uint64_t)r, (size_t)mlen) == NULL) {
+        errno = saved;
+        return NULL;
+      }
+    }
+    anl_eval_value *rv = val_u64(ev, (uint64_t)r);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.munmap")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.munmap"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.munmap requires u64, u64");
+      return NULL;
+    }
+    uint64_t addr = a->as.integer;
+    uint64_t ulen = b->as.integer;
+    int ok = anl_os_munmap(addr, (unsigned long)ulen);
+    int saved = errno;
+    if (ok != 0) {
+      for (eval_alloc *al = ev->allocs; al != NULL; al = al->next) {
+        if (al->external && al->state == EVAL_ALLOC_ALIVE &&
+            al->base == addr) {
+          al->state = EVAL_ALLOC_CLOSED;
+        }
+      }
+    }
+    errno = saved;
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.io_uring_init")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_init"); return NULL; }
+    anl_eval_value *e = frame_temp(ev, frame, items[1], items[1]);
+    if (e == NULL || e->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_init requires u32 entries");
+      return NULL;
+    }
+    uint32_t entries = (uint32_t)(e->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_init(entries);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_prep_nop")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_nop"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    if (h == NULL || h->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_nop requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t ud = anl_os_io_uring_prep_nop(handle);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_prep_timeout")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_prep_timeout"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *t = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || t == NULL || h->type->kind != ANL_SEM_INT ||
+        t->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_prep_timeout requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t timeout_ms = t->as.integer;
+    uint64_t ud = anl_os_io_uring_prep_timeout(handle, timeout_ms);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_submit")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_submit"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *t = frame_temp(ev, frame, items[3], items[3]);
+    if (h == NULL || m == NULL || t == NULL ||
+        h->type->kind != ANL_SEM_INT || m->type->kind != ANL_SEM_INT ||
+        t->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_submit requires i64, i64, i64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int64_t min_complete = raw_signed(m->as.integer, 64);
+    int64_t timeout_ms = raw_signed(t->as.integer, 64);
+    long r = anl_os_io_uring_submit(handle, min_complete, timeout_ms);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_peek")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_peek"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || m == NULL || h->type->kind != ANL_SEM_INT ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_peek requires i64, u32");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint32_t max_events = (uint32_t)(m->as.integer & 0xffffffffu);
+    long r = anl_os_io_uring_peek(handle, max_events);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_result")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_result"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *i = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || i == NULL || h->type->kind != ANL_SEM_INT ||
+        i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_result requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t index = i->as.integer;
+    long r = anl_os_io_uring_result(handle, index);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.io_uring_user_data")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_user_data"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *i = frame_temp(ev, frame, items[2], items[2]);
+    if (h == NULL || i == NULL || h->type->kind != ANL_SEM_INT ||
+        i->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_user_data requires i64, u64");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    uint64_t index = i->as.integer;
+    uint64_t ud = anl_os_io_uring_user_data(handle, index);
+    int saved = errno;
+    anl_eval_value *rv = val_u64(ev, ud);
+    errno = saved;
+    return rv;
+  }
+  if (atom_is(head, "os.io_uring_destroy")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.io_uring_destroy"); return NULL; }
+    anl_eval_value *h = frame_temp(ev, frame, items[1], items[1]);
+    if (h == NULL || h->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.io_uring_destroy requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(h->as.integer, 64);
+    int ok = anl_os_io_uring_destroy(handle);
     return val_bool_keep_errno(ev, ok != 0);
   }
   if (atom_is(head, "args.count")) {

@@ -210,6 +210,8 @@ jobs:
           os-net-test
           os-fd-test
           os-meta-test
+          io-uring-test
+          io-uring-ring-test
           coro-test
           coro-yield-test
           time-test
