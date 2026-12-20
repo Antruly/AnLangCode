@@ -182,6 +182,7 @@ jobs:
           make utf16-test
           make utf16be-test
           make utf32le-test
+          make utf32be-test
           make math-f64-test
           make parse-f64-test
           make hash-crc-test
