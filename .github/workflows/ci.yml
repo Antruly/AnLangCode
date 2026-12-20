@@ -271,6 +271,7 @@ jobs:
           string-parse-radix-test
           vec-ops-test
           string-distance-test
+          path-common-prefix-test
           math-div-test
           EOF
       - name: File/stdin/args/env smoke test

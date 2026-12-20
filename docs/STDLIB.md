@@ -355,6 +355,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `is_subpath(parent, child) -> bool`：词法路径包含判断（两侧先规范化；相等为 true，根目录包含任意绝对路径，绝对/相对混用为 false，其余要求 `child` 以 `parent + "/"` 为前缀；空输入或含 NUL 返回 false）；
 - `component_count(path) -> u64`：返回路径规范化后的分量个数（根 `/` 与 `.` 为 0，绝对路径不把根算作分量，`..` 计为分量；空输入或含 NUL 返回 0）；
 - `component_part(path, index) -> string`：返回规范化后从 0 开始的第 index 个分量；越界、空输入、含 NUL、`/`、`.` 返回空串；
+- `common_prefix_or(a, b, fallback) -> string`：词法返回两个路径按分量比较的最长公共前缀（先 `normalize_or`；绝对路径无公共分量为 `/`，相对路径无公共分量为 `.`；空输入、含 NUL、一绝对一相对返回 `fallback`）；
+- `common_prefix_components(a, b) -> u64`：返回上述最长公共前缀的分量个数（`/`、`.` 与无效输入或绝对/相对混用返回 0）；
 
 ## `std.utf8`
 

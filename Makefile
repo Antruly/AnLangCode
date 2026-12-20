@@ -623,3 +623,6 @@ string-distance-test: all
 
 fmt-radix-i64-test: all
 	python3 tests/fmt_radix_i64_smoke.py
+
+path-common-prefix-test: all
+	python3 tests/path_common_prefix_smoke.py
