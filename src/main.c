@@ -587,6 +587,7 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     argv[ai++] = "-lz";
     argv[ai++] = "-ldl";
     argv[ai++] = "-lm";
+    argv[ai++] = "-lpthread";
     argv[ai++] = "-o";
     argv[ai++] = (char *)output;
     argv[ai] = NULL;

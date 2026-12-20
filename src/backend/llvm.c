@@ -1599,6 +1599,34 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
          ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)");
 }
+static bool ensure_sync_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:anl_sync_atomic_new_u64", "declare i64 @anl_sync_atomic_new_u64(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_new_u32", "declare i64 @anl_sync_atomic_new_u32(i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_free", "declare i32 @anl_sync_atomic_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_load_u64", "declare i64 @anl_sync_atomic_load_u64(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_load_u32", "declare i32 @anl_sync_atomic_load_u32(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_store_u64", "declare i32 @anl_sync_atomic_store_u64(i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_store_u32", "declare i32 @anl_sync_atomic_store_u32(i64, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_add_u64", "declare i64 @anl_sync_atomic_add_u64(i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_sub_u64", "declare i64 @anl_sync_atomic_sub_u64(i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_add_u32", "declare i32 @anl_sync_atomic_add_u32(i64, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_sub_u32", "declare i32 @anl_sync_atomic_sub_u32(i64, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_cas_u64", "declare i32 @anl_sync_atomic_cas_u64(i64, i64, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_atomic_cas_u32", "declare i32 @anl_sync_atomic_cas_u32(i64, i32, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_mutex_new", "declare i64 @anl_sync_mutex_new()") &&
+         ensure_plain_decl(b, "R:anl_sync_mutex_free", "declare i32 @anl_sync_mutex_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_mutex_lock", "declare i32 @anl_sync_mutex_lock(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_mutex_try_lock", "declare i32 @anl_sync_mutex_try_lock(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_mutex_unlock", "declare i32 @anl_sync_mutex_unlock(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_condvar_new", "declare i64 @anl_sync_condvar_new()") &&
+         ensure_plain_decl(b, "R:anl_sync_condvar_free", "declare i32 @anl_sync_condvar_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_condvar_signal", "declare i32 @anl_sync_condvar_signal(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_condvar_broadcast", "declare i32 @anl_sync_condvar_broadcast(i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_condvar_wait", "declare i32 @anl_sync_condvar_wait(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_sync_thread_id", "declare i64 @anl_sync_thread_id()") &&
+         ensure_plain_decl(b, "R:anl_sync_tls_get", "declare i64 @anl_sync_tls_get(i32)") &&
+         ensure_plain_decl(b, "R:anl_sync_tls_set", "declare i32 @anl_sync_tls_set(i32, i64)");
+}
 static bool ensure_vec_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
 }
@@ -4131,6 +4159,134 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     }
     em(f, "  %s = call i64 @anl_coro_slot_get(ptr %s, i64 %s)", r, hp, i64v);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "sync.atomic_new_u64") || atom_eq(head, "sync.atomic_new_u32")) {
+    const bool u64 = atom_eq(head, "sync.atomic_new_u64");
+    if (len != 2) return bfail(b, op, "sync.atomic_new takes initial value");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_sync_atomic_new_%s(%s %s)", r, u64 ? "u64" : "u32", u64 ? "i64" : "i32", v1);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "sync.atomic_free")) {
+    if (len != 2) return bfail(b, op, "sync.atomic_free takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_sync_atomic_free(i64 %s)", r, v1);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "sync.atomic_load_u64") || atom_eq(head, "sync.atomic_load_u32")) {
+    const bool u64 = atom_eq(head, "sync.atomic_load_u64");
+    if (len != 3) return bfail(b, op, "sync.atomic_load takes handle and ordering");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call %s @anl_sync_atomic_load_%s(i64 %s, i32 %s)", r, u64 ? "i64" : "i32", u64 ? "u64" : "u32", v1, v2);
+    b->need_json = true; *ot = u64 ? "i64" : "i32"; *ov=r; *oct = btype_atom(u64 ? "u64" : "u32"); return true;
+  }
+  if (atom_eq(head, "sync.atomic_store_u64") || atom_eq(head, "sync.atomic_store_u32") ||
+      atom_eq(head, "sync.atomic_add_u64") || atom_eq(head, "sync.atomic_add_u32") ||
+      atom_eq(head, "sync.atomic_sub_u64") || atom_eq(head, "sync.atomic_sub_u32")) {
+    const bool u64 = atom_eq(head, "sync.atomic_store_u64") || atom_eq(head, "sync.atomic_add_u64") ||
+                     atom_eq(head, "sync.atomic_sub_u64");
+    const char *opname = (atom_eq(head, "sync.atomic_store_u64") || atom_eq(head, "sync.atomic_store_u32")) ? "store" :
+                         (atom_eq(head, "sync.atomic_add_u64") || atom_eq(head, "sync.atomic_add_u32")) ? "add" : "sub";
+    if (len != 4) return bfail(b, op, "sync atomic update takes handle, value and ordering");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    if (atom_eq(head, "sync.atomic_store_u64") || atom_eq(head, "sync.atomic_store_u32")) {
+      em(f, "  %s = call i32 @anl_sync_atomic_store_%s(i64 %s, %s %s, i32 %s)", r, u64 ? "u64" : "u32", v1,
+         u64 ? "i64" : "i32", v2, v3);
+      char *c=new_val(f); em(f, "  %s = icmp ne i32 %s, 0", c, r);
+      b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    em(f, "  %s = call %s @anl_sync_atomic_%s_%s(i64 %s, %s %s, i32 %s)", r, u64 ? "i64" : "i32", opname,
+       u64 ? "u64" : "u32", v1, u64 ? "i64" : "i32", v2, v3);
+    b->need_json = true; *ot = u64 ? "i64" : "i32"; *ov=r; *oct = btype_atom(u64 ? "u64" : "u32"); return true;
+  }
+  if (atom_eq(head, "sync.atomic_cas_u64") || atom_eq(head, "sync.atomic_cas_u32")) {
+    const bool u64 = atom_eq(head, "sync.atomic_cas_u64");
+    if (len != 5) return bfail(b, op, "sync.atomic_cas takes handle, expected, desired and ordering");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_sync_atomic_cas_%s(i64 %s, %s %s, %s %s, i32 %s)", r,
+       u64 ? "u64" : "u32", v1, u64 ? "i64" : "i32", v2, u64 ? "i64" : "i32", v3, v4);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "sync.mutex_new") || atom_eq(head, "sync.condvar_new")) {
+    if (len != 1) return bfail(b, op, "sync mutex/condvar new takes no operands");
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_sync_%s()", r, atom_eq(head, "sync.mutex_new") ? "mutex_new" : "condvar_new");
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "sync.mutex_free") || atom_eq(head, "sync.mutex_lock") ||
+      atom_eq(head, "sync.mutex_try_lock") || atom_eq(head, "sync.mutex_unlock") ||
+      atom_eq(head, "sync.condvar_free") || atom_eq(head, "sync.condvar_signal") ||
+      atom_eq(head, "sync.condvar_broadcast")) {
+    if (len != 2) return bfail(b, op, "sync handle op takes one handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    const char *fn = atom_eq(head, "sync.mutex_free") ? "anl_sync_mutex_free" :
+                     atom_eq(head, "sync.mutex_lock") ? "anl_sync_mutex_lock" :
+                     atom_eq(head, "sync.mutex_try_lock") ? "anl_sync_mutex_try_lock" :
+                     atom_eq(head, "sync.mutex_unlock") ? "anl_sync_mutex_unlock" :
+                     atom_eq(head, "sync.condvar_free") ? "anl_sync_condvar_free" :
+                     atom_eq(head, "sync.condvar_signal") ? "anl_sync_condvar_signal" : "anl_sync_condvar_broadcast";
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @%s(i64 %s)", r, fn, v1);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "sync.condvar_wait")) {
+    if (len != 3) return bfail(b, op, "sync.condvar_wait takes condvar and mutex");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_sync_condvar_wait(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "sync.thread_id")) {
+    if (len != 1) return bfail(b, op, "sync.thread_id takes no operands");
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_sync_thread_id()", r);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "sync.tls_get")) {
+    if (len != 2) return bfail(b, op, "sync.tls_get takes slot");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_sync_tls_get(i32 %s)", r, v1);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "sync.tls_set")) {
+    if (len != 3) return bfail(b, op, "sync.tls_set takes slot and value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_sync_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_sync_tls_set(i32 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "async.timer_new")) {
     if (len != 3) return bfail(b, op, "async.timer_new takes delay and interval");

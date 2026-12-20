@@ -27,7 +27,7 @@ endif
 ALL_CFLAGS := $(WARNINGS) $(CFLAGS) $(SAN_FLAGS)
 LDFLAGS += $(SAN_FLAGS)
 ifeq ($(shell uname -s),Linux)
-LDLIBS += -ldl -lz -lm
+LDLIBS += -ldl -lz -lm -lpthread
 endif
 
 LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
@@ -56,7 +56,8 @@ JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/js
             $(BUILD_DIR)/jsonobj/anl_net_runtime.o $(BUILD_DIR)/jsonobj/anl_async_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_time_runtime.o $(BUILD_DIR)/jsonobj/anl_parse_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_os_runtime.o
+            $(BUILD_DIR)/jsonobj/anl_os_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_sync_runtime.o
 TARGET := $(BUILD_DIR)/anlangc
 TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
@@ -122,6 +123,10 @@ $(BUILD_DIR)/jsonobj/anl_parse_runtime.o: runtime/anl_parse_runtime.c | $(BUILD_
 $(BUILD_DIR)/jsonobj/anl_os_runtime.o: runtime/anl_os_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_sync_runtime.o: runtime/anl_sync_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -D_GNU_SOURCE -pthread -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
@@ -232,6 +237,9 @@ sync-mutex-test: all
 
 sync-eval-test: all
 	python3 tests/sync_eval_smoke.py
+
+sync-runtime-test: all
+	python3 tests/sync_runtime_smoke.py
 
 rawptr-eval-test: all
 	python3 tests/rawptr_eval_smoke.py
