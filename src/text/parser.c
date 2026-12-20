@@ -681,6 +681,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "vec.write_u32_5", "vec.exchange_u32_2", "vec.set_len_u32", "vec.append_u32_4",
       "vec.get_u32_unchecked", "vec.set_u32_unchecked", "vec.append_u32_unchecked",
       "vec.append_u32_4_unchecked", "vec.append_u32_5_unchecked",
+      "vec.data_addr_u32", "bytes.data_addr",
       "bytes.new", "bytes.append_u8", "bytes.append2_u8", "bytes.append_str", "bytes.append_range",
       "bytes.append_range_u8", "bytes.append_range2_u8",
       "bytes.get_u8", "bytes.set_u8", "bytes.copy_within", "bytes.slice_to_string",
@@ -699,6 +700,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "str.load_u32_le_unchecked", "str.load_u64_le_unchecked", "str.load_u16_le_unchecked",
       "str.byte_at_unchecked", "str.slice_unchecked",
       "str.find_special", "str.find_special_slow", "str.parse_digits8", "str.scan_quoted",
+      "str.count_digits8_unchecked", "str.parse_digits8_unchecked",
       "str.from_u64", "str.from_i64", "str.from_u64_hex", "str.from_f64",
       "slice.sum_u32", "slice.count_u32", "slice.max_u32", "slice.min_u32",
       "slice.fill_u32", "slice.copy_u32", "slice.set_u32", "slice.swap_u32",
@@ -710,6 +712,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "simd.eq", "simd.lt", "simd.gt",
       "simd.and", "simd.or", "simd.xor", "simd.not", "simd.movemask",
       "simd.shr_u8", "simd.shl_u8",
+      "simd.sub_u8", "simd.add_u8",
       "simd.extract", "simd.shuffle_u8"};
   const size_t count = sizeof(opcodes) / sizeof(opcodes[0]);
   for (size_t i = 0; i < count; ++i) {

@@ -111,6 +111,8 @@
 | `(simd.load_str16_unchecked s off)` | 未检查读取 16 字节，结果 `u8x16`；调用者保证 `off + 16 <= str.len(s)`，原生后端直接发射未对齐向量 load，越界为未定义行为（解释器仍安全按越界补 0） |
 | `(simd.load_str32_unchecked s off)` | 未检查读取 32 字节，结果 `u8x32`；调用者保证 `off + 32 <= str.len(s)`，其余同 `load_str16_unchecked` |
 | `(simd.shr_u8 v n)`、`(simd.shl_u8 v n)` | 逐字节逻辑右/左移，`n` 为 `u32`（运行时值或常量）；每字节独立移入 0，`n >= 8` 时所有字节为 0；操作数与结果同宽（`u8x16` 或 `u8x32`） |
+| `(simd.sub_u8_16 v k)`、`(simd.sub_u8_32 v k)` | 逐字节回绕减法 `(v[i] - (k & 0xFF)) & 0xFF`，`k` 为 `u32`（常量或运行时值）；也接受通用写法 `(simd.sub_u8 v k)`；需要 `alloc` 效果 |
+| `(simd.add_u8_16 v k)`、`(simd.add_u8_32 v k)`、`(simd.add_u8 v k)` | 逐字节回绕加法 `(v[i] + (k & 0xFF)) & 0xFF`；需要 `alloc` 效果 |
 | `(simd.eq a b)`、`(simd.lt a b)`、`(simd.gt a b)` | 逐字节比较（`lt`/`gt` 无符号），真为 `0xFF`、假为 `0x00`，结果与操作数同宽（要求两个操作数同为 `u8x16` 或同为 `u8x32`） |
 | `(simd.and a b)`、`(simd.or a b)`、`(simd.xor a b)`、`(simd.not a)` | 逐位向量运算，结果与操作数同宽 |
 | `(simd.shuffle_u8 v mask)` | 逐字节查表（`pshufb`/AVX2 `vpshufb`）：`mask` 最高位为 1 输出 0，否则取 `v` 对应 16 字节 lane 内 `mask & 15` 位置；`u8x32` 按两个 128 位 lane 独立查表，结果与操作数同宽 |
@@ -121,6 +123,10 @@
 | `(str.load_u64_le_unchecked s off)`、`(str.load_u32_le_unchecked s off)`、`(str.load_u16_le_unchecked s off)` | 未检查小端读取 8/4/2 字节（结果 `u64`/`u32`/`u32`，16 位零扩展）；调用者保证 `off + 8/4/2 <= str.len(s)`，原生后端直接发射单条 `align 1` load，越界为未定义行为（解释器安全返回 0） |
 | `(str.byte_at_unchecked s off)` | 未检查读取 1 字节并零扩展为 `u32`；前提 `off < str.len(s)`，原生后端单条 `load i8`，越界为未定义行为（解释器安全返回 0） |
 | `(str.slice_unchecked s start end)` | 返回 `s[start:end)` 的零拷贝视图，结果 `string`；前提 `start <= end <= str.len(s)`，原生后端只做指针偏移与长度减法 |
+| `(str.count_digits8_unchecked s off)` | 统计 `s[off..off+8]` 开头连续 ASCII 数字（0–8），遇非数字停止，结果 `u64`；前提 `off + 8 <= str.len(s)`，越界为未定义行为（解释器安全截断）；需要 `alloc` 效果 |
+| `(str.parse_digits8_unchecked s off count)` | 解析 `s[off..off+count)` 的 `count` 个数字为 `u64`（前提 `off + count <= str.len(s)`、`1 <= count <= 8`、全部为数字）；原生后端 64 位 load + SWAR 打包，剩余不足 8 字节时以内联标量循环兜底；需要 `alloc` 效果 |
+| `(vec.data_addr_u32 h)` | 返回 `vec<u32>` 数据区首字节原始地址（元素 4 字节对齐），结果 `u64`；无效句柄返回 0；任何改变容量的操作（push/append/reserve/shrink/free 等）后地址失效；需要 `alloc` 效果 |
+| `(bytes.data_addr h)` | 返回 bytes 数据区首字节原始地址，结果 `u64`；无效句柄返回 0；任何可能重分配/迁移缓冲的操作后地址失效；需要 `alloc` 效果 |
 | `(vec.get_u32_unchecked h idx)`、`(vec.set_u32_unchecked h idx v)` | 未检查读取/写入 `u32` 元素（`idx u64`），前提 `idx < vec.len(h)`；读返回 `u32`（无效句柄返回 0），写返回 `bool`（无效句柄返回 `false`），原生后端直接指针运算 + load/store |
 | `(vec.append_u32_unchecked h v)`、`(vec.append_u32_4_unchecked h a b c d)`、`(vec.append_u32_5_unchecked h a b c d e)` | 未检查追加 1/4/5 个 `u32`，结果 `bool`；前提容量足够（可先用 `(vec.reserve_u32 h (add (vec.len_u32 h) EXTRA))`），原生后端直接写元素并更新 len，批量版用 8 字节打包 store |
 | `(bytes.copy_within_unchecked h dst src n)`、`(bytes.copy_from_str_unchecked h dst s start n)` | 未检查区间拷贝（`llvm.memmove`）；前者前提 `dst + n <= bytes.len(h)`、`src + n <= bytes.len(h)`，后者从 `s[start:start+n)` 拷到 `h[dst:dst+n)` 且前提两端范围合法；结果 `bool`，无效句柄返回 `false` |
@@ -177,6 +183,7 @@
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
 - `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）。
+- `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr` 降级为同名 Core 指令。
 - `(call.fn FVAL a...)` 降级为 `(let %t (call.indirect %f a...))`（非 `unit` 返回），返回 `unit` 时降级为 `(call.indirect %f a...)`。
 - 函数类型在 Core 文本中保持 `(fn (params ...) (ret ...) (effects ...))` 形态，LLVM 后端映射为 `ptr`。
 - 生成结果继续经过完整验证器，因此移动后使用、未消费拥有值、错误区域和 FFI 边界仍由 Core 层规则拒绝。

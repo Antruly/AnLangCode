@@ -3598,6 +3598,27 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (str.parse_digits8 %%%zu %%%zu))", t, sv, pv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "str.count_digits8_unchecked")) {
+    if (len != 3) return fail(g->ctx, expr, "str.count_digits8_unchecked takes string and u64");
+    const anl_sexpr *st = NULL, *ot = NULL; size_t sv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !atom_is(st, "string") || !atom_is(ot, "u64"))
+      return fail(g->ctx, expr, "str.count_digits8_unchecked requires string and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.count_digits8_unchecked %%%zu %%%zu))", t, sv, ov)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "str.parse_digits8_unchecked")) {
+    if (len != 4) return fail(g->ctx, expr, "str.parse_digits8_unchecked takes string, offset and count u64");
+    const anl_sexpr *st = NULL, *ot = NULL, *ct = NULL; size_t sv = 0, ov = 0, cv = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &ct, &cv) ||
+        !atom_is(st, "string") || !atom_is(ot, "u64") || !atom_is(ct, "u64"))
+      return fail(g->ctx, expr, "str.parse_digits8_unchecked requires string, u64 and u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (str.parse_digits8_unchecked %%%zu %%%zu %%%zu))", t, sv, ov, cv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "str.find_special_slow")) {
     if (len != 7) return fail(g->ctx, expr, "str.find_special_slow takes string, from u64, c1/c2/lo/hi u32");
     const anl_sexpr *st = NULL, *ft = NULL; size_t sv = 0, fv = 0;
@@ -4126,6 +4147,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (bytes.capacity %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.data_addr")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.data_addr takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "bytes.data_addr requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.data_addr %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
     const anl_sexpr *nt = NULL; size_t nv = 0;
@@ -4149,6 +4179,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "vec.len_u32 requires i64");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (vec.len_u32 %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "vec.data_addr_u32")) {
+    if (len != 2) return fail(g->ctx, expr, "vec.data_addr_u32 takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "vec.data_addr_u32 requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (vec.data_addr_u32 %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
   if (atom_is(head, "vec.get_u32")) {
@@ -4564,6 +4603,31 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t,
                          is_shl ? "simd.shl_u8" : "simd.shr_u8", vv, nv)) return false;
     *out_type = make_type_atom(atom_is(vt, "u8x32") ? "u8x32" : "u8x16");
+    *out_temp = t; return true;
+  }
+  if (atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8") ||
+      atom_is(head, "simd.sub_u8_16") || atom_is(head, "simd.sub_u8_32") ||
+      atom_is(head, "simd.add_u8_16") || atom_is(head, "simd.add_u8_32")) {
+    const bool is_add = atom_is(head, "simd.add_u8") || atom_is(head, "simd.add_u8_16") ||
+                        atom_is(head, "simd.add_u8_32");
+    const bool force16 = atom_is(head, "simd.sub_u8_16") || atom_is(head, "simd.add_u8_16");
+    const bool force32 = atom_is(head, "simd.sub_u8_32") || atom_is(head, "simd.add_u8_32");
+    const char *opname = is_add ? "simd.add_u8" : "simd.sub_u8";
+    if (len != 3)
+      return fail(g->ctx, expr, is_add ? "simd.add_u8 takes vector and u32"
+                                       : "simd.sub_u8 takes vector and u32");
+    const anl_sexpr *vt = NULL, *kt = NULL; size_t vv = 0, kv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) ||
+        !lower_expr(g, items[2], &kt, &kv)) return false;
+    const bool vwide = atom_is(vt, "u8x32");
+    const bool vok = (atom_is(vt, "u8x16") || vwide) &&
+                     !(force16 && vwide) && !(force32 && !vwide);
+    if (!vok || !atom_is(kt, "u32"))
+      return fail(g->ctx, expr, is_add ? "simd.add_u8 requires u8x16/u8x32 and u32"
+                                       : "simd.sub_u8 requires u8x16/u8x32 and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, opname, vv, kv)) return false;
+    *out_type = make_type_atom(vwide ? "u8x32" : "u8x16");
     *out_temp = t; return true;
   }
   if (atom_is(head, "simd.eq") || atom_is(head, "simd.lt") ||
