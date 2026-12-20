@@ -69,7 +69,9 @@ make bench               # 跨语言基准与基线门禁
 
 标准库位于独立的 [AnLang](https://github.com/Antruly/AnLang) 仓库，检出到
 `anlang/` 并链接为 `lib/std`。使用 `--recurse-submodules` 克隆，或在克隆后执行
-`git submodule update --init`。
+`git submodule update --init`。`std.json` 是
+[Antruly/anjson](https://github.com/Antruly/anjson) vendored 副本
+（`anlang/lib/vendor/anjson/`，链接为 `lib/vendor`）之上的薄适配层。
 
 ### 编译、运行、检查
 

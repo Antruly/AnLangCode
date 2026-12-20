@@ -12,6 +12,7 @@ The authoritative licence for any dependency is the one distributed with it.
 | Component | Location | Licence | Used for |
 | --- | --- | --- | --- |
 | mbedTLS (crypto subset) | `third_party/mbedtls/` | Dual Apache-2.0 OR GPL-2.0-or-later | Built-in crypto provider primitives for SHA/HMAC/AES/PBKDF2 and TLS material |
+| anjson (JSON DOM/validator/writer) | `anlang/lib/vendor/anjson/anjson.anl` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.json` implementation; synced with `anlang/scripts/vendor_anjson.sh` from [Antruly/anjson](https://github.com/Antruly/anjson) |
 
 Full texts ship next to each component:
 

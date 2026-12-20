@@ -614,3 +614,15 @@ fmt-grouped-test: all
 
 fmt-base-test: all
 	python3 tests/fmt_base_smoke.py
+
+string-parse-radix-test: all
+	python3 tests/string_parse_radix_smoke.py
+
+vec-ops-test: all
+	python3 tests/vec_ops_smoke.py
+
+string-distance-test: all
+	python3 tests/string_distance_smoke.py
+
+fmt-radix-i64-test: all
+	python3 tests/fmt_radix_i64_smoke.py

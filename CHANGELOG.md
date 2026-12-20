@@ -14,6 +14,10 @@ conventional commit subjects.
 
 ### Changed
 
+- `std.json` implementation is vendored from the standalone Antruly/anjson
+  repository at `anlang/lib/vendor/anjson/anjson.anl` (synced by
+  `anlang/scripts/vendor_anjson.sh`); `anlang/lib/std/json.anl` is now a thin
+  forwarding adapter preserving all exported names, signatures and effects.
 - `std.json` `unescape_or` fast paths (control-byte mask, single-pass escape handling, padded
   `bytes` buffer short-range copy) cut median unescape time by ~33–43% vs the C control.
 - Path cache uses an 8-slot tail-byte hash with fewer collisions, node arena initial capacity
