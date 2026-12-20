@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_unbound_sig)
+  (fn f (type-params (T)) (params (x U)) (ret T) (effects) (return x))
+  (fn main (params) (ret unit) (effects) (return)))

@@ -1,0 +1,20 @@
+(anlir 1
+  (module a.b)
+  (functions
+    (fn f
+      (type-params (T))
+      (params (x T))
+      (ret T)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (move $x))
+          (return %0))))
+    (fn main
+      (params)
+      (ret unit)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (fnref f))
+          (return))))))

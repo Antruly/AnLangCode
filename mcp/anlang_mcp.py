@@ -47,14 +47,15 @@ TOOLS = [
     },
     {
         "name": "anlang_build",
-        "description": "Compile a .anl/.anlir program to a native executable or C ABI shared library (clang via anlangc build; --shared adds -shared -fPIC and does not require main; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native).",
+        "description": "Compile a .anl/.anlir program to a native executable, C ABI shared library, or C ABI static library archive (clang/ar via anlangc build; --shared adds -shared -fPIC and does not require main; --static builds a .anla archive bundling libanlangrt.a and does not require main; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {"type": "string"},
                 "source": {"type": "string"},
-                "output": {"type": "string", "description": "Output executable or shared library path"},
+                "output": {"type": "string", "description": "Output executable, shared library, or static archive path"},
                 "shared": {"type": "boolean", "description": "Build a C ABI shared library (-shared -fPIC)"},
+                "static": {"type": "boolean", "description": "Build a C ABI static library archive (.anla bundling runtime)"},
                 "cpu": {"type": "string", "description": "Target CPU profile: baseline, x86-64-v2, x86-64-v3, or native"}
             }
         }
@@ -261,6 +262,8 @@ def tool_call(name, args):
             cmd = [str(ANLANG), "build", str(path), "-o", output]
             if args.get("shared") is True:
                 cmd.append("--shared")
+            if args.get("static") is True:
+                cmd.append("--static")
             cpu = args.get("cpu")
             if isinstance(cpu, str) and cpu:
                 cmd.extend(["--cpu", cpu])

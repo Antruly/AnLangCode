@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_arity)
+  (type struct Box (type-params (T)) (field value T))
+  (fn main (params (b (Box u64 u32))) (ret unit) (effects) (return)))

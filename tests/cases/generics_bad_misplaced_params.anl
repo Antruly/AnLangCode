@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_misplaced_params)
+  (fn f (params) (ret unit) (effects) (type-params (T)) (return))
+  (fn main (params) (ret unit) (effects) (return)))

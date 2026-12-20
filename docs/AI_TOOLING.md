@@ -15,7 +15,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
 | `anlang_run` | 参考解释器运行，可指定 entry 和 args |
 | `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
-| `anlang_build` | 编译原生可执行文件或 C ABI 动态库（`--shared`）到指定路径 |
+| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）或静态库归档（`--static`）到指定路径 |
 | `anlang_emit_llvm` | 返回生成的 LLVM IR 文本 |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
@@ -75,7 +75,7 @@ make bytes-prims3-test # bytes 原地 xor_pattern / copy_from_str / load/store_u
 make bytes-prims4-test # bytes 128B 展开 xor_pattern/unchecked、set_len/capacity、load/store_u32_le 双后端与 objdump 证据测试
 make unchecked-prims5-test # unchecked str/vec/bytes 热路径读写、copy/append、双后端与 objdump 无检查分支证据测试
 make prims6-test       # simd.sub_u8/add_u8、unchecked 数字解析、vec/bytes data_addr 与 ptr 读写、objdump 证据测试
-make c-abi-test        # anlangc build --shared C ABI 动态库与 bytes ↔ C 缓冲桥接测试
+make c-abi-test        # anlangc build --shared/--static C ABI 库与 bytes ↔ C 缓冲桥接测试
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test
@@ -131,6 +131,7 @@ make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
+make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
 make io-test           # 文件/stdin/args/env 双后端测试
 ```

@@ -1,6 +1,6 @@
 # 泛型、单态化与最小 trait 设计 v0.1
 
-- 状态：设计草案 0.1（阶段 12(a) 设计文档，尚未实现）
+- 状态：设计草案 0.1（阶段 12(a) 设计文档；阶段 12(b) 语法与结构检查已实现，单态化与执行留待 12(c)+）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[标准库文档](STDLIB.md)、[`std.mem` 设计](STDLIB_MEM.md)、[可变字符串设计](MUTABLE_STRING.md)、[LLVM 后端](LLVM_BACKEND.md)
@@ -338,6 +338,21 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 阶段 2 的 trait 必须保持可叠加性：不改变 v1 已定义的 `(type-params ...)`、`(inst ...)` 与类型应用语法；`(bounds ...)` 只作为可选附加子句出现在 `(type-params ...)` 与 `(params ...)` 之间。v1 模板体内若对 `T` 使用具体操作（如 `(add a b)` 或 `(eq a b)`），该操作只在实例化时检查：若某个具体类型实参不支持该操作，报告类型检查错误并附带模板位置与实例化链（见 §7）。
 
+### 3.5 阶段 12(b) 实现澄清
+
+以下细节是对 §3、§5、§7 的最小澄清，不改变既有设计：
+
+- **标识符形态**：类型参数名使用 `[A-Za-z][A-Za-z0-9_]*`（与 §3.3 示例中的 `T`/`U` 及 `duplicate type parameter T` 诊断一致）；泛型声明示例中的首字母大写类型名（`Pair`、`Option`、`Box`）同样按 `[A-Za-z][A-Za-z0-9_]*` 接受。既有函数名、字段名、变体名、局部名与区域名仍保持 `[a-z][a-z0-9_]*`；非泛型程序行为不变。
+- **诊断码映射**：
+  - 空、形状错误或位置错误的 `(type-params ...)`（包括 `(type-params ())`、写在 `params` 之后、写在 `opaque` 上）→ `E_TYPE_INVALID`；重复类型参数名 → `E_DUPLICATE_NAME`（消息 `duplicate type parameter T`）。
+  - 保留的 `trait`/`impl`/`where`/`(bounds ...)` 形式 → `E_UNSUPPORTED`（如 `trait declarations are not supported in this version`、`impl blocks are not supported in this version`、`trait bounds are not supported in this version`、`where clauses are not supported in this version`）。
+  - 无参数类型写成应用或把类型参数当作构造器应用 → `E_TYPE_INVALID`（`type Point is not generic`、`type parameter T cannot be applied to type arguments`）；泛型类型缺少或多余类型实参（裸写 `Box`、`(Box)`、`(Box u64 u32)`）→ `E_TYPE_MISMATCH`（`type Box expects 1 type argument, got 2`）；类型位置或类型应用实参中的未知类型/未绑定类型参数 → `E_UNKNOWN_NAME`（`unknown type Nope`）。
+  - `(call (inst ...))` 元数不符 → `E_TYPE_MISMATCH`；未知目标函数 → `E_UNKNOWN_NAME`；对非泛型函数用 `inst`、对泛型函数省略 `inst`（`function map has type parameters; use (call (inst map T...) ...)`）、在 `let`/`fnref` 等非调用目标位置使用 `inst` → `E_TYPE_INVALID`；类型实参中未绑定的类型参数 → `E_TYPE_INVALID`（`type argument contains unbound type parameter U`）。
+  - 泛型函数 `(export c)`、`(fn ...)` 函数类型中的类型参数、不透明类型的类型参数、原始类型同名的类型参数 → `E_TYPE_INVALID`。
+- **保留前缀**：§5.3 的实现选择在 12(b) 固定为 `anl_mono_`；用户声明的函数名或类型名以 `anl_mono_` 开头报 `E_DUPLICATE_NAME`（`name anl_mono_x uses reserved prefix anl_mono_`）。
+- **中间 Core 形态**：泛型类型声明与函数模板在 Core 文本中保留 `(type-params (T...))`（函数位于函数名之后、`regions`/`params` 之前；类型位于类型名之后、`repr`/字段之前），类型应用写作 `(Ctor TYPE...)`，调用目标写作 `(call (inst NAME TYPE...) ...)`。模板体内的布局内建以 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令形式保留，不在模板阶段折叠。无类型参数的非泛型声明逐字节保持不变。
+- **12(b) 检查边界**：结构检查在前端 `.anl` 解析/降级、Core 文本解析器与 `check.c` 模板结构检查三处一致执行（元数、绑定、重复名、非法位置、`export c` 互斥、保留前缀与保留 trait 语法）。模板声明本身通过 `anlangc parse` 并可在不含具体泛型应用的模块中通过 `anlangc check`；模板函数不进入类型/效果/所有权检查与验证器，也不生成实例。具体函数或模板体中的泛型类型应用/显式实例化在检查阶段以 `E_UNSUPPORTED` 明确拒绝（`generic type application requires monomorphization`、`generic function instantiation requires monomorphization`），解释器与原生路径在 12(b) 中仍只接受非泛型程序。阶段 12(b) 验收脚本为 `tests/generics_syntax_smoke.py`（`make generics-syntax-test`）。
+
 ## 4. 语义与类型系统
 
 ### 4.1 参数多态与单态化语义
@@ -388,7 +403,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 2. 解释器（`src/eval/eval.c:9285`）与 LLVM（`src/backend/llvm.c:12157`）消费同一份检查后的具体 Core，天然共享单态化语义与实例命名，避免双后端各自实现实例化而产生分歧。
 3. 单态化只需要模板与类型实参，不需要先知道类型/效果/所有权检查结果；检查在具体实例上按 [VALIDATOR.md](VALIDATOR.md) 第 2 节执行，失败时报告实例位置（含模板来源映射）。
 
-实现位置：在 `src/text/frontend.c` 的降级流程中新增模板提取与单态化阶段（计划实现为 `anl_generic_extract` / `anl_generic_monomorphize` 等函数，或独立 `src/text/generics.c` 并在阶段 12(b) 首次接入构建；本文不修改构建文件）。`anl_anl_lower` 对外仍返回**具体 Core**（无 `type-params`、无 `(inst ...)`），同时通过新的内部/辅助接口暴露模板表供 `.anh` 生成与缓存使用。
+实现位置：在 `src/text/frontend.c` 的降级流程中新增模板提取与单态化阶段（计划实现为 `anl_generic_extract` / `anl_generic_monomorphize` 等函数，或独立 `src/text/generics.c` 并在阶段 12(b) 首次接入构建；本文不修改构建文件）。`anl_anl_lower` 对外仍返回**具体 Core**（无 `type-params`、无 `(inst ...)`），同时通过新的内部/辅助接口暴露模板表供 `.anh` 生成与缓存使用。（阶段 12(b) 尚未实现单态化：`anl_anl_lower` 暂在中间 Core 中保留模板与显式实例化/类型应用节点，见 §3.5 与 §8；阶段 12(c) 完成后再恢复此不变量。）
 
 ### 5.2 流水线阶段
 
@@ -410,7 +425,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 ### 5.3 实例符号命名与规范化
 
 - **展示名**（诊断、调试信息、文档）：`module.Name<TypeArgs...>`，如 `example.pair.Pair<u64,i32>`、`example.pair.pair_swap<u64,i32>`；类型实参使用规范化 Core 文本，逗号分隔、无多余空白。
-- **符号标识**（Core 函数名、LLVM 符号、缓存条目）：使用保留命名空间 `anl_mono_`（或模块级保留前缀 `anl.gen.`；实现阶段 12(b) 在标识符保留规则中固定其中一种并写进 docs）。编码必须无歧义且跨平台确定：
+- **符号标识**（Core 函数名、LLVM 符号、缓存条目）：使用保留命名空间 `anl_mono_`（阶段 12(b) 已在标识符保留规则中固定为 `anl_mono_` 并写入 docs）。编码必须无歧义且跨平台确定：
   - 原始字符串 `s` 编码为 `len(s)_escaped(s)`，其中 `len(s)` 是十进制字节长度，`escaped(s)` 保留 ASCII 字母数字，其他每个字节写为 `_XX`（两位大写十六进制，`_` 自身编码为 `_5F`，`.` 编码为 `_2E`）。
   - 函数实例名 = `anl_mono_` + 编码(模块 ID) + `__` + 编码(函数名) + `__` + 类型实参个数 + 每个实参的编码(规范化类型文本)。
   - 类型实例名 = `anl_mono_t_` + 编码(模块 ID) + `__` + 编码(类型名) + `__` + 类型实参个数 + 各实参编码(规范化类型文本)。
@@ -523,7 +538,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 | 阶段 | 交付物 | 约束与边界 | 验收命令 |
 |---|---|---|---|
 | 12(a) | 本文档 `docs/GENERICS.md`：现状、语法、语义、流水线、接口/缓存、诊断、标准库策略、阶段 12(a..f) 与风险 | 不修改任何 `.c`/`.h`、`.anl`、测试、`docs/STDLIB.md`、Makefile、CI、MCP；可仅在 `docs/COMPILER.md` 追加一行指向本文的链接；说明双后端路径（本阶段无实现，解释器与原生均保持现状并依赖同一 Core 管线）；不削弱既有测试；纯 AnLang/零代码改动 | `wc -l docs/GENERICS.md`；链接检查脚本无缺失；`make -j4`；`make test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`git status --short` 与 `git -C anlang status --short` |
-| 12(b) | 语法与结构检查：扩展 `src/text/parser.c` 解析 `(type-params ...)`、泛型 `type` 声明、类型应用 `(Ctor T...)`、`(call (inst NAME T...) ...)`，保留 trait 语法并明确拒绝；新增模板结构检查（重复/未绑定类型变量、元数、非法位置、`export c` 互斥、保留前缀冲突）；新增负例测试（语法/元数/未绑定/保留 trait 等）并确认解释器与原生路径仍只接受非泛型程序（两者均不产生泛型实例，现有行为一致） | 不可自行放宽既有检查与测试；尽量只做解析/结构层最小 C 改动，不做标准库泛型实现；双后端路径说明：本阶段不改变执行，二者均拒绝未实现的泛型执行并按现有诊断输出；纯 AnLang 部分为零，C 改动限于解析与结构检查不可避免部分 | `make -j4`；`make test`；`python3 tests/generics_syntax.py`（计划新增）；`make consistency-test`；`make sync-test`；`make sanitize` |
+| 12(b) | 语法与结构检查：扩展 `src/text/parser.c` 解析 `(type-params ...)`、泛型 `type` 声明、类型应用 `(Ctor T...)`、`(call (inst NAME T...) ...)`，保留 trait 语法并明确拒绝；新增模板结构检查（重复/未绑定类型变量、元数、非法位置、`export c` 互斥、保留前缀冲突）；新增负例测试（语法/元数/未绑定/保留 trait 等）并确认解释器与原生路径仍只接受非泛型程序（两者均不产生泛型实例，现有行为一致） | 不可自行放宽既有检查与测试；尽量只做解析/结构层最小 C 改动，不做标准库泛型实现；双后端路径说明：本阶段不改变执行，二者均拒绝未实现的泛型执行并按现有诊断输出；纯 AnLang 部分为零，C 改动限于解析与结构检查不可避免部分 | `make -j4`；`make test`；`make generics-syntax-test`（`tests/generics_syntax_smoke.py`）；`make consistency-test`；`make sync-test`；`make sanitize`（已实现） |
 | 12(c) | 前端单态化与检查：实现模板提取、显式实例化闭包、闭合性/终止性/预算检查、确定性符号命名与类型/函数实例生成；实例类型/效果/所有权检查按现有规则在具体 Core 上运行（解释器路径先跑通，`anlangc check/run` 能检查并解释执行泛型示例；原生路径明确在 12(e) 接入，但本阶段要保证 Core 形态可直接供 LLVM 后端和解释器共用并对既有非泛型原生路径无影响）；新增正反例测试覆盖终止性、预算、效果与借用错误 | 不削弱既有检查；纯 AnLang 优先，C 改动仅限于前端单态化与必要诊断；解释器与原生路径说明：解释器消费同一具体 Core，原生在 12(e) 打开前拒绝/不生成泛型实例并保持原有非泛型行为；不改变 stdlib 模块计数 | `make -j4`；`make test`；`make sanitize`；`python3 tests/generics_check.py`（计划新增）；`python3 tests/generics_run.py`（计划新增，解释器）；`make consistency-test`；`make sync-test` |
 | 12(d) | 解释器完整语义：覆盖泛型函数/类型的值构造、模式匹配、借用/区域实例化、`sizeof`/`alignof` 折叠、`Option<T>`/`Pair<T,U>` 等示例的解释执行；与 12(c) 的检查输出一致；新增双后端对照用例的“解释器侧预期”并准备与 12(e) 原生输出逐行比较 | 不改变解释器语义特例来绕过检查；不新增仅解释器支持的语言特性；纯 AnLang 示例优先，C 改动仅限解释器所需的通用实例信息读取；双后端路径说明：解释器为现有 `src/eval/eval.c:9094`/`9285` 对具体 Core 的执行（不感知泛型语法），原生路径在 12(e) 前保持非泛型语义不变；不削弱既有测试 | `make -j4`；`make test`；`python3 tests/generics_run.py`；`make sanitize`；`make consistency-test`；`make sync-test` |
 | 12(e) | LLVM 后端 + `.anh` 模板持久化 + 增量缓存键：单态化实例进入 `src/backend/llvm.c:12157`/`12432` 代码生成；调试构建实例 DWARF 行映射，发布构建不含调试信息；`.anh` 输出/校验包含公开模板并使非泛型输出不变；实例缓存键纳入类型实参、区域参数形状、模板代码生成哈希、目标 ABI/`--cpu` 与 debug 模式；新增解释器/原生 parity 测试（固定输入、逐行输出一致）与接口/缓存测试 | 不削弱既有测试与安全边界；纯 AnLang 优先，C 改动仅限于后端/接口/缓存不可避免部分（若需新诊断码，须同步诊断表、文档与 MCP/技能）；双后端路径说明：解释器继续执行同一具体 Core，原生由 LLVM 后端生成实例并与解释器对照；不改变非泛型 `.anh` 与 `.anlcache` 兼容路径 | `make -j4`；`make test`；`make debug-test`；`make anh-test`；`make sanitize`；`python3 tests/generics_parity.py`（计划新增，双后端）；`python3 tests/generics_interface.py`（计划新增）；`make consistency-test`；`make sync-test` |

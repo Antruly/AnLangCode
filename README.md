@@ -98,6 +98,8 @@ anlangc build file.anl -o program --cpu native  # target CPU profile (baseline|x
 anlangc build file.anl -o program --force   # ignore incremental cache
 anlangc build --shared lib.anl -o libfoo.so # C ABI shared library (no main needed)
 anlangc build --shared lib.anl              # default output: ./lib<stem>.so
+anlangc build --static lib.anl -o libfoo.anla # C ABI static library (bundles runtime, no main)
+anlangc build --static lib.anl              # default output: ./lib<stem>.anla
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # emit a module interface
 anlangc anh --check file.anh                # validate an interface file
@@ -106,12 +108,14 @@ anlangc anh --check file.anh                # validate an interface file
 `anlangc build` records an expanded-source fingerprint next to the output in
 `<output>.anlcache`. When nothing that affects the build changed, it skips clang
 and prints `anlangc: up to date (<output>)`; pass `--force` to rebuild
-unconditionally. The `--cpu` target profile and the `--shared` mode are part of
-the cache key. Debug and release builds should use separate output paths so each
+unconditionally. The `--cpu` target profile and the `--shared`/`--static` modes are
+part of the cache key. Debug and release builds should use separate output paths so each
 has its own cache file. `--shared` builds a Linux ELF C ABI shared library from
 `(export c)` functions, links the runtime archive, and writes `lib<stem>.so` in
-the current directory when `-o` is omitted; see [docs/C_FFI.md](docs/C_FFI.md)
-for the export and buffer-ownership rules.
+the current directory when `-o` is omitted; `--static` builds a
+`lib<stem>.anla` static archive that bundles `libanlangrt.a` so C programs can
+link with `cc app.c libfoo.anla -lz -ldl -lm -lpthread`. See
+[docs/C_FFI.md](docs/C_FFI.md) for the export and buffer-ownership rules.
 
 ## How AnLangCode works
 

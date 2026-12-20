@@ -86,6 +86,8 @@ jobs:
         run: make
       - name: Functional tests
         run: make test
+      - name: Generics syntax smoke test
+        run: make generics-syntax-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

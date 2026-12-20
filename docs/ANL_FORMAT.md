@@ -89,6 +89,19 @@
 
 详见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)。
 
+### 2.2 泛型声明与显式实例化（阶段 12(b)）
+
+阶段 12(b) 仅实现泛型声明语法与结构检查，不做单态化或实例执行。
+
+- 函数签名可在可选属性（`private`/`pub`、`inline`、`doc`）之后、`(params ...)` 之前写一个 `(type-params (T ...))`，例如：
+  `(fn box_get (type-params (T)) (params (b (Box T))) (ret T) (effects) (return (get b value)))`。
+  类型参数列表必须非空、名字为 `[A-Za-z][A-Za-z0-9_]*` 且不得重复、不得与原始类型原子同名；泛型函数不得带 `(export c)`。
+- 结构体和枚举在类型名之后、可选 `(repr ...)` 之前允许 `(type-params (T ...))`；`(type opaque ...)` 不支持类型参数。类型名允许首字母大写（如 `Pair`、`Option`、`Box`），既有小写命名保持不变。
+- 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数不得出现在函数值类型 `(fn ...)` 中，也不得本身再被应用；`(inst ...)` 只能作为 `(call ...)` 目标。
+- 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`；省略 `(inst ...)`、对非泛型函数写 `(inst ...)`、类型实参元数不符或在 `let`/`fnref` 等非调用位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
+- 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
+- 阶段 12(b) 中泛型模板经降级保留在 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 可用，纯声明模块可通过 `anlangc check`，而具体函数中的泛型类型应用或显式实例化会在检查阶段报 `E_UNSUPPORTED`，等待后续单态化阶段。完整语义见 [GENERICS.md](GENERICS.md)。
+
 ## 3. 表达式
 
 | 形式 | 说明 |

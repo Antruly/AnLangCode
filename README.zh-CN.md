@@ -91,6 +91,8 @@ anlangc build file.anl -o program --cpu native  # 目标 CPU 配置（baseline|x
 anlangc build file.anl -o program --force   # 忽略增量缓存强制重建
 anlangc build --shared lib.anl -o libfoo.so # 生成 C ABI 动态库（无需 main）
 anlangc build --shared lib.anl              # 默认输出当前目录的 lib<stem>.so
+anlangc build --static lib.anl -o libfoo.anla # 生成 C ABI 静态库（打包 runtime，无需 main）
+anlangc build --static lib.anl              # 默认输出当前目录的 lib<stem>.anla
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
 anlangc anh --check file.anh                # 校验接口文件
@@ -98,10 +100,12 @@ anlangc anh --check file.anh                # 校验接口文件
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的
 输入未变化，则跳过 clang 并打印 `anlangc: up to date (<output>)`；加 `--force`
-强制重建。`--cpu` 目标配置与 `--shared` 模式也计入缓存键。Debug 与 Release
+强制重建。`--cpu` 目标配置与 `--shared`/`--static` 模式也计入缓存键。Debug 与 Release
 构建应使用不同的输出路径以各自维护缓存。`--shared` 从 `(export c)` 函数生成
 Linux ELF C ABI 动态库并链入 runtime 静态库，未给 `-o` 时在当前目录写出
-`lib<stem>.so`；导出限制与缓冲区所有权规则见
+`lib<stem>.so`；`--static` 生成打包了 `libanlangrt.a` 的
+`lib<stem>.anla` 静态归档，C 程序可直接用
+`cc app.c libfoo.anla -lz -ldl -lm -lpthread` 链接。导出限制与缓冲区所有权规则见
 [docs/C_FFI.md](docs/C_FFI.md) 第 7 节。
 
 ## AnLangCode 如何工作

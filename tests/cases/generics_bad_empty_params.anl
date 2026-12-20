@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_empty_params)
+  (fn f (type-params ()) (params) (ret unit) (effects) (return))
+  (fn main (params) (ret unit) (effects) (return)))

@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_unbound_body)
+  (fn f (type-params (T)) (params) (ret u64) (effects) (return (sizeof U)))
+  (fn main (params) (ret unit) (effects) (return)))

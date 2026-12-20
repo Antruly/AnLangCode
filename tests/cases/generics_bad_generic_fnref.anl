@@ -1,0 +1,6 @@
+(anl 1
+  (module example.generics_bad_generic_fnref)
+  (fn f (type-params (T)) (params (x T)) (ret T) (effects) (return x))
+  (fn main (params) (ret unit) (effects)
+    (let g (fnref f))
+    (return)))

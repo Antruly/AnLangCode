@@ -1,0 +1,24 @@
+(anl 1
+  (module example.generics_positive_use)
+  (type struct Pair
+    (type-params (T U))
+    (field left T)
+    (field right U))
+  (fn pair_swap
+    (type-params (T U))
+    (params (p (Pair T U)))
+    (ret (Pair U T))
+    (effects)
+    (return
+      (make (Pair U T)
+        (field left (get p right))
+        (field right (get p left)))))
+  (fn main
+    (params)
+    (ret u32)
+    (effects)
+    (let p (make (Pair u64 i32)
+              (field left (const u64 7))
+              (field right (const i32 -3))))
+    (let q (call (inst pair_swap u64 i32) p))
+    (return (const u32 0))))

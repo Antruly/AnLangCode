@@ -211,6 +211,9 @@ debug-test: all
 incremental-test: all
 	python3 tests/incremental_smoke.py
 
+generics-syntax-test: all
+	python3 tests/generics_syntax_smoke.py
+
 consistency-test: all
 	python3 tests/consistency.py
 
