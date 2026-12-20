@@ -178,6 +178,7 @@ jobs:
           make time-format-test
           make time-http-test
           make time-iso-week-test
+          make time-offset-format-test
           make process-test
           make fs-result-test
           make path-test

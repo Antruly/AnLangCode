@@ -267,6 +267,9 @@ time-http-test: all
 time-iso-week-test: all
 	python3 tests/time_iso_week_smoke.py
 
+time-offset-format-test: all
+	python3 tests/time_offset_format_smoke.py
+
 codec-test: all
 	python3 tests/codec_smoke.py
 

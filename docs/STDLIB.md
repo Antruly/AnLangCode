@@ -326,6 +326,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `iso_weekday(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 星期编号（1=Monday … 7=Sunday，纯 AnLang）；`unix_s < 0` 或 `unix_s > 253402300799`（即 `9999-12-31T23:59:59Z`）返回 `0`；
 - `iso_week_year(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周编号年份（week-numbering year，年界附近可能与日历年不同，例如 `2016-01-01` 属于 2015 周年的第 53 周、`2019-12-30` 属于 2020 周年的第 1 周，纯 AnLang）；越界返回 `0`；
 - `iso_week_number(unix_s i64) -> i64`：返回 Unix 秒对应 UTC 日期的 ISO 8601 周号（`1..53`，纯 AnLang）；越界返回 `0`；
+- `format_iso8601_offset_or(t, offset_minutes, fallback) -> string`：把 Unix 秒转换为固定 25 字符的带时区偏移 ISO-8601 文本 `YYYY-MM-DDTHH:MM:SS±HH:MM`（纯 AnLang，不依赖系统时区）；本地墙钟时刻为 `t + offset_minutes * 60`，`offset_minutes` 范围 `-1439..1439`（分钟，`±HH:MM` 两位零填充，`0` 输出 `+00:00`，负偏移取绝对值），`t` 与本地时刻均须落在 `1970-01-01T00:00:00Z` 至 `9999-12-31T23:59:59Z`（含端点）；无 BOM/小数秒/空格/换行，与 `parse_iso8601_offset_or` 严格往返；越界返回 `fallback`；
+- `format_iso8601_offset(t, offset_minutes) -> string`：同上便捷封装（等价于 `format_iso8601_offset_or(t, offset_minutes, "")`），越界返回空串；
 - 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
 
 ## `std.codec`
