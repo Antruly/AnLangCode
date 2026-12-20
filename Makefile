@@ -216,6 +216,9 @@ strbuf-test: all
 set-test: all
 	python3 tests/set_smoke.py
 
+set-ops-test: all
+	python3 tests/set_ops_smoke.py
+
 map-test: all
 	python3 tests/map_smoke.py
 
@@ -507,6 +510,9 @@ hash-crc32-bzip2-test: all
 hash-crc8-test: all
 	python3 tests/hash_crc8_smoke.py
 
+hash-crc8-dvb-sae-test: all
+	python3 tests/hash_crc8_dvb_sae_smoke.py
+
 hash-murmur3-test: all
 	python3 tests/hash_murmur3_smoke.py
 
@@ -554,6 +560,9 @@ crockford32-test: all
 
 zbase32-test: all
 	python3 tests/codec_zbase32_smoke.py
+
+base62-test: all
+	python3 tests/codec_base62_smoke.py
 
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py

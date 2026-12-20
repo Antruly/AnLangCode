@@ -134,6 +134,7 @@ jobs:
           make vec-test
           make strbuf-test
           make set-test
+          make set-ops-test
           make hash-test
           make map-test
           make for-test
@@ -179,6 +180,7 @@ jobs:
           make base36-test
           make crockford32-test
           make zbase32-test
+          make base62-test
           make cidr-overlap-test
           make async-test
           make async-timer-test
@@ -243,6 +245,7 @@ jobs:
           make hash-crc64-test
           make hash-crc32-bzip2-test
           make hash-crc8-test
+          make hash-crc8-dvb-sae-test
           make hash-murmur3-test
           make hash-xxhash32-test
           make hash-siphash-test

@@ -252,7 +252,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `contains(h, val) -> bool`；
 - `remove(h, val) -> bool`（末尾交换删除）；
 - `len(h) -> u64`、`clear(h)`、`free(h)`；
-- 集合运算：`is_subset(h, other)`、`equals(a, b)`、`union_into(dst, src)`、`intersection_into(dst, src)`、`union_new(a, b)`、`intersection_new(a, b)`、`difference_into(dst, other)`；
+- 集合运算：`is_subset(h, other)`、`equals(a, b)`、`union_into(dst, src)`、`intersection_into(dst, src)`、`union_new(a, b)`、`intersection_new(a, b)`、`difference_into(dst, other)`、`symmetric_difference_into(dst, other)`（就地变为 `dst Δ other`，同一句柄时清空）、`symmetric_difference_new(a, b)`、`is_disjoint(a, b)`；
 - 基于开放寻址哈希表实现（幂次容量、0.7 装载因子、tombstone 删除、自动扩容、最多 1,048,576 容量），平均 O(1) 查找；需要 `alloc` 效果。
 
 ## `std.map`（动态 `u32 -> u32` 映射，Issue #2）
@@ -293,6 +293,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `crc32_mpeg2(s string) -> u32`：CRC-32/MPEG-2 校验和（多项式 0x04C11DB7、初值 0xFFFFFFFF、不反转、xorout 0，空串返回 0xFFFFFFFF）；
 - `crc8_atm(s string) -> u32`：CRC-8/ATM 校验和（多项式 0x07、初值 0x00、不反转、xorout 0x00，空串返回 0）；
 - `crc8_maxim(s string) -> u32`：CRC-8/MAXIM-DOW 校验和（反射多项式 0x8C，初值 0x00、输入输出反转、xorout 0x00，空串返回 0）。
+- `crc8_dvb_s2(s string) -> u32`：CRC-8/DVB-S2 校验和（多项式 0xD5、初值 0x00、不反转、xorout 0x00，空串返回 0）；
+- `crc8_sae_j1850(s string) -> u32`：CRC-8/SAE-J1850 校验和（多项式 0x1D、初值 0xFF、不反转、xorout 0xFF，空串返回 0）；
 - `murmur3_32(s string, seed u32) -> u32`：MurmurHash3 x86_32 非加密哈希（4 字节小端块，seed 为 32 位初值，空串 seed 0 返回 0）；
 - `xxhash32(s string, seed u32) -> u32`：xxHash32 非加密哈希（16 字节步进四 lane 累加，4 字节小端块，剩余字节逐字节混入，seed 为 32 位初值，空串 seed 0 返回 0x02cc5d05）；
 - `siphash24(s string, k0 u64, k1 u64) -> u64`：SipHash-2-4 带密钥伪随机函数（8 字节小端块，尾块含长度字节，k0/k1 为 128 位密钥的两半，空串 k0=0x0706050403020100 k1=0x0f0e0d0c0b0a0908 返回 0x726fdb47dd0e0e31）；
@@ -411,6 +413,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `z85_decode_or(s, fallback) -> string`：严格 Z85 解码（长度须为 5 的倍数，字母表外字符或 5 字符组数值超过 32 位返回 fallback；输出 4 字节大端；输入为空返回空串）；
 - `base36_encode(s) -> string`：Base36 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ`，输入按大端无符号大整数转换，每个前导 `0x00` 字节输出一个前导 `'0'`，空串输出空串）；
 - `base36_decode_or(s, fallback) -> string`：严格 Base36 解码（仅接受 `0-9A-Za-z`，大小写等价；每个前导 `'0'` 输出一个 `0x00` 字节，其余按大端大整数转为无多余前导零的字节串；空串返回空串；非法字符返回 fallback）；
+- `base62_encode(s) -> string`：Base62 编码（字母表 `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz`，大小写敏感，输入按大端无符号大整数转换，每个前导 `0x00` 字节输出一个前导 `'0'`，空串输出空串）；
+- `base62_decode_or(s, fallback) -> string`：严格 Base62 解码（仅接受上述字母表且大小写敏感；每个前导 `'0'` 输出一个 `0x00` 字节，其余按大端大整数转为无多余前导零的字节串；空串返回空串；非法字符返回 fallback）；
 - `crockford32_encode(s) -> string`：Crockford Base32 编码（字母表 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`，不含 I/L/O/U；输出大写、无填充、无 check symbol；按 MSB-first 位流每 5 位一组，末组右侧补零位；空串输出空串）；
 - `crockford32_decode_or(s, fallback) -> string`：严格 Crockford Base32 解码（大小写不敏感，忽略所有 `-`，`I`/`L` 视为 `1`、`O` 视为 `0`，`U` 与其他字符非法；结尾剩余位须少于 5 位且全为 0，否则返回 `fallback`；输入为空或仅含 `-` 返回空串）；
 - `base32_encode(s) -> string`：RFC 4648 Base32（字母表 `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`，带 `=` 填充，输出长度为 8 的倍数）；
