@@ -512,3 +512,6 @@ base36-test: all
 
 string-ci-test: all
 	python3 tests/string_ignore_case_smoke.py
+
+simd32-test: all
+	python3 tests/simd32_smoke.py

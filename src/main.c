@@ -38,8 +38,9 @@ static void print_usage(FILE *stream) {
         "                 print generated Core text for a .anl file\n"
         "  emit-llvm <file> [out.ll]\n"
         "                 emit textual LLVM IR\n"
-        "  build <file> [-o output] [--debug|-O0|-O2] [--force]\n"
+        "  build <file> [-o output] [--debug|-O0|-O2] [--cpu PROFILE] [--force]\n"
         "                 compile a native executable with clang\n"
+        "                 (--cpu: baseline|x86-64-v2|x86-64-v3|native; default baseline)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
         "  ffi-check <abi> <binding.uvb> <file> [manifest.uvd]\n"
@@ -60,6 +61,7 @@ static void print_usage(FILE *stream) {
         "  anh --check <interface.anh> <file>\n"
         "                 regenerate interface and compare with .anh file\n"
         "                 machine-readable JSON summary\n"
+        "  --cpu PROFILE  target CPU profile (baseline|x86-64-v2|x86-64-v3|native)\n"
         "  --json         emit diagnostics as JSON lines\n"
         "  --version      print compiler version\n"
         "  --help         show this message\n",
@@ -124,6 +126,7 @@ static anl_anl_line_map g_map;
 static anl_expand_origin *g_exp_origins = NULL;
 static size_t g_exp_origin_count = 0;
 static bool g_json_diags = false;
+static const char *g_cpu = "baseline";
 static const char *g_diag_file = "";
 static const char *g_map_src = NULL;
 static size_t g_map_src_len = 0;
@@ -503,7 +506,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   return exit_code;
 }
 
-static int emit_llvm_file(const char *path, const char *out_path, bool debug);
+static int emit_llvm_file(const char *path, const char *out_path, bool debug,
+                          const char *cpu);
 
 static int run_process(char *const argv[]) {
   pid_t pid = fork();
@@ -549,7 +553,8 @@ static bool runtime_archive_path(char *buf, size_t n) {
   return false;
 }
 
-static int build_native_file_opt(const char *input, const char *output, bool debug) {
+static int build_native_file_opt(const char *input, const char *output, bool debug,
+                                 const char *cpu) {
   char tmpl[] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
@@ -557,14 +562,19 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     return 1;
   }
   close(fd);
-  int rc = emit_llvm_file(input, tmpl, debug);
+  int rc = emit_llvm_file(input, tmpl, debug, cpu);
   if (rc == 0) {
-    char *argv[16];
+    char *argv[24];
     int ai = 0;
     char lib[1024];
+    char march[64];
     argv[ai++] = (char *)clang_command();
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
+    if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
+      snprintf(march, sizeof march, "-march=%s", cpu);
+      argv[ai++] = march;
+    }
     argv[ai++] = "-x";
     argv[ai++] = "ir";
     argv[ai++] = tmpl;
@@ -744,7 +754,8 @@ static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
   snprintf(out, cap, "%s", cmd);
 }
 
-static bool build_fingerprint(const char *input, bool debug, char out_hex[65]) {
+static bool build_fingerprint(const char *input, bool debug, const char *cpu,
+                              char out_hex[65]) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
@@ -791,6 +802,8 @@ static bool build_fingerprint(const char *input, bool debug, char out_hex[65]) {
     hash_field(&ctx, "input", abs_path, strlen(abs_path));
     hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
     hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
+    hash_field(&ctx, "cpu", cpu != NULL ? cpu : "baseline",
+               strlen(cpu != NULL ? cpu : "baseline"));
     hash_field(&ctx, "source", src, src_len);
     sha256_final_hex(&ctx, out_hex);
     free(abs);
@@ -871,13 +884,13 @@ static void write_cache_file(const char *cache_path, const char *fingerprint) {
 static int build_verify_interfaces(const char *input);
 
 static int build_native_file_cached(const char *input, const char *output,
-                                    bool debug, bool force) {
+                                    bool debug, bool force, const char *cpu) {
   if (path_has_suffix(input, ".anl")) {
     int vrc = build_verify_interfaces(input);
     if (vrc != 0) return vrc;
   }
   char fingerprint[65];
-  bool have_fp = build_fingerprint(input, debug, fingerprint);
+  bool have_fp = build_fingerprint(input, debug, cpu, fingerprint);
   const size_t olen = strlen(output);
   const size_t clen = olen + 10u;
   char *cache_path = (char *)malloc(clen);
@@ -891,7 +904,7 @@ static int build_native_file_cached(const char *input, const char *output,
     free(cache_path);
     return 0;
   }
-  int rc = build_native_file_opt(input, output, debug);
+  int rc = build_native_file_opt(input, output, debug, cpu);
   if (rc == 0 && cache_path != NULL && have_fp) {
     write_cache_file(cache_path, fingerprint);
   }
@@ -899,11 +912,13 @@ static int build_native_file_cached(const char *input, const char *output,
   return rc;
 }
 
-static int build_native_file(const char *input, const char *output) {
-  return build_native_file_opt(input, output, false);
+static int build_native_file(const char *input, const char *output,
+                             const char *cpu) {
+  return build_native_file_opt(input, output, false, cpu);
 }
 
-static int native_run_file(const char *input, int extra_count, char **extra) {
+static int native_run_file(const char *input, int extra_count, char **extra,
+                           const char *cpu) {
   char tmpl[] = "/tmp/anlangc-exe-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
@@ -912,7 +927,7 @@ static int native_run_file(const char *input, int extra_count, char **extra) {
   }
   close(fd);
   unlink(tmpl);
-  int rc = build_native_file(input, tmpl);
+  int rc = build_native_file(input, tmpl, cpu);
   if (rc == 0) {
     int total = extra_count + 2;
     char **exec_argv = (char **)malloc(sizeof(char *) * (size_t)total);
@@ -2083,7 +2098,8 @@ static void split_debug_path(const char *path, char *dir, size_t dir_size,
   }
 }
 
-static int emit_llvm_file(const char *path, const char *out_path, bool debug) {
+static int emit_llvm_file(const char *path, const char *out_path, bool debug,
+                          const char *cpu) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diagnostics;
@@ -2123,9 +2139,9 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug) {
     dbg.map_count = g_map.count;
     dbg.origins = g_exp_origins;
     dbg.origin_count = g_exp_origin_count;
-    status = anl_llvm_emit_debug(&arena, &module, &dbg, &ll, &diagnostics);
+    status = anl_llvm_emit_debug_cpu(&arena, &module, &dbg, cpu, &ll, &diagnostics);
   } else if (status == ANL_OK) {
-    status = anl_llvm_emit(&arena, &module, &ll, &diagnostics);
+    status = anl_llvm_emit_cpu(&arena, &module, cpu, &ll, &diagnostics);
   }
   int exit_code = 0;
   if (status != ANL_OK) {
@@ -2258,9 +2274,46 @@ static int run_file(const char *path, const char *entry,
 
 int main(int argc, char **argv);
 
+static bool valid_cpu_profile(const char *cpu) {
+  return strcmp(cpu, "baseline") == 0 || strcmp(cpu, "x86-64-v2") == 0 ||
+         strcmp(cpu, "x86-64-v3") == 0 || strcmp(cpu, "native") == 0;
+}
+
 int main(int argc, char **argv) {
   int out_argc = 1;
+  bool opts_done = false;
   for (int i = 1; i < argc; ++i) {
+    if (strcmp(argv[i], "--") == 0) {
+      opts_done = true;
+      argv[out_argc++] = argv[i];
+      continue;
+    }
+    if (!opts_done && strcmp(argv[i], "--cpu") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "anlangc: --cpu requires a value\n");
+        return 2;
+      }
+      const char *cpu = argv[++i];
+      if (!valid_cpu_profile(cpu)) {
+        fprintf(stderr,
+                "anlangc: invalid --cpu value '%s' (expected baseline|x86-64-v2|x86-64-v3|native)\n",
+                cpu);
+        return 2;
+      }
+      g_cpu = cpu;
+      continue;
+    }
+    if (!opts_done && strncmp(argv[i], "--cpu=", 6) == 0) {
+      const char *cpu = argv[i] + 6;
+      if (!valid_cpu_profile(cpu)) {
+        fprintf(stderr,
+                "anlangc: invalid --cpu value '%s' (expected baseline|x86-64-v2|x86-64-v3|native)\n",
+                cpu);
+        return 2;
+      }
+      g_cpu = cpu;
+      continue;
+    }
     if (strcmp(argv[i], "--json") == 0) { g_json_diags = true; continue; }
     argv[out_argc++] = argv[i];
   }
@@ -2285,7 +2338,7 @@ int main(int argc, char **argv) {
     return lower_file(argv[2]);
   }
   if ((argc == 3 || argc == 4) && strcmp(argv[1], "emit-llvm") == 0) {
-    return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL, false);
+    return emit_llvm_file(argv[2], argc == 4 ? argv[3] : NULL, false, g_cpu);
   }
   if (argc >= 3 && strcmp(argv[1], "build") == 0) {
     const char *in = NULL, *out = "a.out";
@@ -2307,11 +2360,11 @@ int main(int argc, char **argv) {
       }
     }
     if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
-    return build_native_file_cached(in, out, debug, force);
+    return build_native_file_cached(in, out, debug, force, g_cpu);
   }
   if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
                     strcmp(argv[1], "run-native") == 0)) {
-    return native_run_file(argv[2], argc - 3, &argv[3]);
+    return native_run_file(argv[2], argc - 3, &argv[3], g_cpu);
   }
   if ((argc == 5 || argc == 6) && strcmp(argv[1], "ffi-emit-llvm") == 0) {
     return ffi_emit_llvm_files(argv[2], argv[3], argv[4],

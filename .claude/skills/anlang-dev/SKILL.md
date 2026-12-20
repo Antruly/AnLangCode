@@ -19,6 +19,8 @@ make io-test         # file/stdin/args/env dual-backend smoke test
 make backend-test    # native backend own/shared/region/reborrow/check.cond
 make consistency-test # interpreter/native output consistency + leak checks
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
+make simd-test       # u8x16 SIMD builtins and std.simd parity
+make simd32-test     # u8x32 / simd.shuffle_u8 / vec bulk copy / --cpu parity + objdump evidence
 ```
 
 ## Language/compiler workflow

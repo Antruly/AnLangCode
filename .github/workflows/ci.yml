@@ -219,6 +219,7 @@ jobs:
           make loop-let-test
           make simd-test
           make bit-ext-test
+          make simd32-test
           make hash-crc32c-test
           make hash-crc16-test
           make hash-crc16-arc-test

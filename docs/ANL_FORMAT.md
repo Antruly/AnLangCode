@@ -84,11 +84,16 @@
 | `(add.sat a b)`、`(sub.sat ...)`、`(mul.sat ...)` | 饱和算术 |
 | `(cast MODE TYPE expr)`、`(select cond a b)` | 数值转换与条件选择 |
 | `(simd.splat_u8 x)` | 把 `u32` 低 8 位铺满 16 字节，结果 `u8x16` |
+| `(simd.splat_u8_32 x)` | 把 `u32` 低 8 位铺满 32 字节，结果 `u8x32` |
 | `(simd.load_str16 s off)` | 从 `string` 的 `u64` 偏移读取 16 字节，越界位置补 0，结果 `u8x16` |
-| `(simd.eq a b)`、`(simd.lt a b)`、`(simd.gt a b)` | 逐字节比较（`lt`/`gt` 无符号），真为 `0xFF`、假为 `0x00`，结果 `u8x16` |
-| `(simd.and a b)`、`(simd.or a b)`、`(simd.xor a b)`、`(simd.not a)` | 逐位向量运算，结果 `u8x16` |
-| `(simd.movemask v)` | 取 16 个字节的最高位组成低 16 位掩码，结果 `u32` |
-| `(simd.extract v idx)` | 读取 `u64` 下标处的字节（0..255），`idx >= 16` 返回 0，结果 `u32` |
+| `(simd.load_str32 s off)` | 从 `string` 的 `u64` 偏移读取 32 字节，越界位置补 0，结果 `u8x32` |
+| `(simd.eq a b)`、`(simd.lt a b)`、`(simd.gt a b)` | 逐字节比较（`lt`/`gt` 无符号），真为 `0xFF`、假为 `0x00`，结果与操作数同宽（要求两个操作数同为 `u8x16` 或同为 `u8x32`） |
+| `(simd.and a b)`、`(simd.or a b)`、`(simd.xor a b)`、`(simd.not a)` | 逐位向量运算，结果与操作数同宽 |
+| `(simd.shuffle_u8 v mask)` | 逐字节查表（`pshufb`/AVX2 `vpshufb`）：`mask` 最高位为 1 输出 0，否则取 `v` 对应 16 字节 lane 内 `mask & 15` 位置；`u8x32` 按两个 128 位 lane 独立查表，结果与操作数同宽 |
+| `(simd.movemask v)` | 取 16 或 32 个字节的最高位组成掩码（`u8x16` 用低 16 位、`u8x32` 用 32 位），结果 `u32` |
+| `(simd.extract v idx)` | 读取 `u64` 下标处的字节（0..255）；`idx >= 16`（`u8x16`）或 `idx >= 32`（`u8x32`）返回 0，结果 `u32` |
+| `(vec.copy_within_u32 h dst src n)` | 在 `u32` 向量内做 `memmove` 语义区间拷贝（允许重叠），下标/数量为 `u64`；越界返回 `false` 且不写入，结果 `bool` |
+| `(vec.fill_u32 h dst value n)` | 用 `value u32` 填充从 `dst` 起 `n` 个元素；越界返回 `false` 且不写入，结果 `bool` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
@@ -97,7 +102,7 @@
 | `(make StructType (field NAME expr)...)` | 构造结构体 |
 | `(get var field)` | 读取结构体变量的字段；字段为 Copy 时复制，否则移动 |
 
-`u8x16` 是 16 字节向量的内建 Copy 类型，只能由 `simd.*` 表达式产出和消费；普通算术、比较、`const`、`cast`、打印、结构体/枚举字段和 C 导出接口都拒绝它（检查期报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`）。没有 `(const u8x16 ...)` 字面量。
+`u8x16` 是 16 字节向量、`u8x32` 是 32 字节向量的内建 Copy 类型，只能由 `simd.*` 表达式产出和消费；普通算术、比较、`const`、`cast`、打印、结构体/枚举字段和 C 导出接口都拒绝它们（检查期报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`）。没有 `(const u8x16 ...)` / `(const u8x32 ...)` 字面量。`simd.shuffle_u8` 在 `--cpu baseline` 下降级为等价标量 IR helper，在 `x86-64-v2` 上 16 字节用 `pshufb`，在 `x86-64-v3`/`native` 上 16/32 字节用 `pshufb`/`vpshufb`；具体见 `docs/LLVM_BACKEND.md`。
 
 变量是不可变绑定。非 Copy 变量被读取一次后即被移动；需要重复使用时应复制字段或重新构造，不能隐式克隆。
 

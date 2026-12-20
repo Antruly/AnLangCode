@@ -27,6 +27,12 @@ typedef struct anl_llvm_debug {
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
                       anl_buf *out, anl_diag_list *diags);
 
+/* Emit textual LLVM IR for a target CPU profile
+ * (baseline, x86-64-v2, x86-64-v3, native). */
+anl_status anl_llvm_emit_cpu(anl_arena *arena, const anl_core_module *module,
+                             const char *cpu, anl_buf *out,
+                             anl_diag_list *diags);
+
 /* Emit LLVM IR with a binding environment for FFI and dynamic library ops. */
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
@@ -36,5 +42,9 @@ anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
 anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
                                const anl_llvm_debug *dbg, anl_buf *out,
                                anl_diag_list *diags);
+
+anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,
+                                   const anl_llvm_debug *dbg, const char *cpu,
+                                   anl_buf *out, anl_diag_list *diags);
 
 #endif

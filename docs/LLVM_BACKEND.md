@@ -25,6 +25,8 @@
 | `(own T)`、`(shared T)`、`(ref ...)`、`(ref-mut ...)`、指针 | `ptr` |
 | `(slice ...)` | `{ ptr, i64 }` |
 | `(result T)` | `{ i1, T }` |
+| `u8x16` | `<16 x i8>` |
+| `u8x32` | `<32 x i8>`（`--cpu x86-64-v3|native` 下使用 `ymm`） |
 
 参数和 Core 局部变量默认在入口块分配 `alloca` 槽；对于**未取地址的标量局部变量**，后端直接在 SSA 中维护当前值并在多前驱基本块开头发射 `phi`，不再生成 alloca/load/store。被借用、切片、字段/索引/变体投影引用的局部仍保留内存槽。Core 临时值映射为 LLVM SSA 值（常量临时值直接内联）。
 
@@ -39,7 +41,8 @@
 - `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（共享引用计数，payload 前 8 字节为计数）；
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径 abort）；
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；
-- 终结指令 `br`、`switch`、`return`、`abort`。
+- 终结指令 `br`、`switch`、`return`、`abort`；
+- `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`eq/lt/gt/and/or/xor/not/movemask/extract`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`。
 
 ## 3.1 FFI 和动态库
 
@@ -54,6 +57,8 @@
 
 - 动态区域、`own.*`/`shared.*`、`reborrow.*`、`check.cond` 已支持降级；`region.close` 释放区域中所有分配，`own.drop`/`own.take` 释放对象，`shared` 使用引用计数；复杂的别名跟踪仍由验证器静态保证；
 - 后端以文本 IR 为目标，不直接链接 LLVM 库；通过 `clang -O2` 编译原生程序；
+- `simd.shuffle_u8` 的 intrinsic 需要目标特性：`--cpu x86-64-v2` 在 16 字节上使用 `@llvm.x86.ssse3.pshuf.b.128`，`--cpu x86-64-v3|native` 在 16/32 字节上使用 `pshuf.b.128`/`@llvm.x86.avx2.pshuf.b`（native 假设宿主支持 AVX2）；`--cpu baseline`（默认）以及 `x86-64-v2` 的 32 字节路径改发等价标量/双 128 位 IR helper，保证无需 SSSE3/AVX2 也能正确编译运行；
+- `simd.load_str16/32` 在偏移完整落在串内时使用 `load <N x i8>, align 1`，否则逐字节标量拼装并补 0；`vec.copy_within_u32` 降级为对 `@llvm.memmove.p0.p0.i64` 的调用；
 - 结果值中错误负载被省略，仅保留 `(ok, payload)` 结构；
 - 不适合把返回 `unit` 的函数按 C ABI 导出。
 
@@ -72,3 +77,14 @@ anlangc native-run examples/hello/hello.anl
 ```
 
 `build`/`native-run` 默认在 `PATH` 中查找 `clang`，也可以用环境变量 `ANLANG_CLANG` 指定编译器路径。
+
+## 6. 目标 CPU 配置（`--cpu`）
+
+`anlangc build <file> -o out --cpu PROFILE` 选择目标 CPU 配置，可选值：
+
+- `baseline`（默认）：不向 clang 传 `-march`，生成通用 x86-64 代码；`u8x32` 由 clang 合法拆成 128 位操作，`simd.shuffle_u8` 使用标量 IR helper。
+- `x86-64-v2`：传 `-march=x86-64-v2`（SSE4.2/SSSE3）；16 字节 `simd.shuffle_u8` 使用 `pshufb`，32 字节由两个 128 位 `pshufb` 组成。
+- `x86-64-v3`：传 `-march=x86-64-v3`（AVX2）；`<32 x i8>` 使用 `ymm`，`simd.shuffle_u8` 使用 `vpshufb`。
+- `native`：传 `-march=native`；后端按宿主具备 AVX2 发射 AVX2 intrinsic（在支持 AVX2 的机器上可验证 `vpcmpeqb`/`vpmovmskb`/`vpshufb` 的 `ymm` 指令）。
+
+`emit-llvm` 也接受 `--cpu` 以选择对应的 IR 降级；`run`/`check` 接受 `--cpu` 但解释器语义不受影响。`--cpu` 的值写入 `.anlcache` 指纹，切换配置会触发重新编译。`anlangc --help` 列出该选项。

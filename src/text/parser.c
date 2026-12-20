@@ -158,7 +158,7 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
       "u8",   "u16",      "u32",  "u64", "u128", "f32", "f64",
-      "u8x16", "region-token"};
+      "u8x16", "u8x32", "region-token"};
   const size_t count = sizeof(names) / sizeof(names[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(expr, names[i])) {
@@ -557,6 +557,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "bytes.new", "bytes.append_u8", "bytes.append2_u8", "bytes.append_str", "bytes.append_range",
       "bytes.append_range_u8", "bytes.append_range2_u8",
       "bytes.len", "bytes.to_string", "bytes.take_string", "bytes.free",
+      "vec.copy_within_u32", "vec.fill_u32",
       "string", "str.len", "str.eq", "str.concat", "str.slice", "str.find", "str.join", "str.replace", "str.repeat", "str.trim",
       "str.pin", "str.unpin", "str.pinned",
       "str.trim_start", "str.trim_end", "str.to_upper", "str.to_lower",
@@ -568,9 +569,10 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "slice.reverse_u32", "slice.sort_u32",
       "slice.index_of_u32", "slice.last_index_of_u32", "slice.binary_search_u32",
       "slice.rotate_left_u32", "slice.rotate_right_u32",
-      "simd.splat_u8", "simd.load_str16", "simd.eq", "simd.lt", "simd.gt",
+      "simd.splat_u8", "simd.splat_u8_32", "simd.load_str16", "simd.load_str32",
+      "simd.eq", "simd.lt", "simd.gt",
       "simd.and", "simd.or", "simd.xor", "simd.not", "simd.movemask",
-      "simd.extract"};
+      "simd.extract", "simd.shuffle_u8"};
   const size_t count = sizeof(opcodes) / sizeof(opcodes[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(head, opcodes[i])) {

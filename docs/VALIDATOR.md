@@ -61,7 +61,7 @@
 ### 4.2 临时的所有权状态
 
 每个临时值记录定义点、类型和是否已消费。Copy 类型可以在定义后不再使用；Droppable 和 Linear 类型必须在离开作用域前被消费；引用和视图记录其来源贷款集合和区域。临时值不能被存储操作重复使用而未经显式复制或移动。
-- `u8x16` 使用独立的语义类型种类（不是整数），按 Copy 值类型跟踪：可复制、可释放，不要求消费；临时值可被多个 `simd.*` 指令读取。它只能作为 `simd.splat_u8`/`simd.load_str16` 的结果或 `simd.eq/lt/gt/and/or/xor/not/extract/movemask` 的输入；普通算术、比较、`const`、`cast`、`print`/`eprint` 消费它时报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`。结构体和枚举字段类型解析遇到 `u8x16` 直接拒绝（`E_TYPE_INVALID`，消息 `u8x16 is not allowed as a struct or enum field type`）。
+- `u8x16`/`u8x32` 使用独立的语义类型种类（不是整数，以 128/256 位宽度区分），按 Copy 值类型跟踪：可复制、可释放，不要求消费；临时值可被多个 `simd.*` 指令读取。它们只能作为 `simd.splat_u8`/`simd.splat_u8_32`/`simd.load_str16`/`simd.load_str32` 的结果或 `simd.eq/lt/gt/and/or/xor/not/extract/movemask/shuffle_u8` 的输入（二元指令要求两个操作数同宽）；普通算术、比较、`const`、`cast`、`print`/`eprint` 消费它时报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`。结构体和枚举字段类型解析遇到向量类型直接拒绝（`E_TYPE_INVALID`，消息分别为 `u8x16 is not allowed as a struct or enum field type` / `u8x32 is not allowed as a struct or enum field type`）。
 
 ### 4.3 贷款表
 

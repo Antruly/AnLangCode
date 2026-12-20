@@ -97,14 +97,18 @@
 
 ## `std.simd`
 
-`u8x16` 向量扫描助手（纯 AnLang 实现，底层使用 Core `simd.*` 原语）。所有函数标注 `(effects alloc)` 作为保守效果声明，当前实现不分配内存。
+`u8x16` / `u8x32` 向量扫描与查表助手（纯 AnLang 实现，底层使用 Core `simd.*` 原语）。所有函数标注 `(effects alloc)` 作为保守效果声明，当前实现不分配内存。`u8x32` 对应 32 字节（AVX2 `ymm`）向量；`--cpu` 控制后端目标特性（见 `docs/LLVM_BACKEND.md`）。
 
 - `find_any(s string, set string, from u64) -> u64`：从字节下标 `from` 起查找第一个属于 `set` 字节集合的位置；找不到、`from >= len(s)` 或 `set` 为空返回 `U64_MAX`。`set` 长度 1..8 时使用 16 字节块 SIMD 快路径（`load_str16` + 逐字节 `splat_u8`/`eq`/`or` 合并 + `movemask` + `ctz_u32`），尾部不足 16 字节走标量；`set` 长度大于 8 时回退 `scalar_find_any`。
 - `find_byte(s string, b u32, from u64) -> u64`：按单个字节值（只使用 `b & 0xFF`）查找首个位置；SIMD 块 + 标量尾部，找不到/`from >= len(s)` 返回 `U64_MAX`。
 - `count_byte(s string, b u32) -> u64`：统计字节 `b & 0xFF` 出现次数（SIMD 块用 `movemask` + `popcount_u32`，尾部标量）。
 - `scalar_find_any(s string, set string, from u64) -> u64`：纯标量参考实现，语义与 `find_any` 相同，供测试对照和基准比较。
-- `u8x16` 类型只允许被 Core `simd.*` 内建产出和消费；普通算术、比较、打印、`const` 以及结构体/枚举字段类型均会报类型错误（`E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
-- 示例：`(import "../../lib/std/simd.anl" (only find_any find_byte count_byte scalar_find_any))`。
+- `splat_u8_32(b u32) -> u8x32`：把 `b & 0xFF` 广播到 32 字节（Core `simd.splat_u8_32`）。
+- `load_str32(s string, off u64) -> u8x32`：从 `off` 读取 32 字节，越界位置补 0（Core `simd.load_str32`，越界安全）。
+- `shuffle_u8_16(v u8x16, mask u8x16) -> u8x16`、`shuffle_u8_32(v u8x32, mask u8x32) -> u8x32`：按字节查表（`pshufb`/AVX2 `vpshufb`，32 字节按两个 128 位 lane 独立查表）；`mask` 字节最高位为 1 时输出 0，否则输出 `v` 对应 lane 内 `mask & 15` 位置的字节（Core `simd.shuffle_u8`）。基线 `--cpu baseline` 构建会降级为等价的标量 IR helper；`x86-64-v2` 使用 SSE3 `pshufb`，`x86-64-v3`/`native` 使用 AVX2 `vpshufb`。
+- `find_byte32(s string, b u32, from u64) -> u64`、`count_byte32(s string, b u32) -> u64`、`find_any32(s string, set string, from u64) -> u64`：`u8x32` 版本的按字节查找/计数，块大小 32 字节，尾部走标量；返回值语义与 `find_byte`/`count_byte`/`find_any` 一致。
+- `u8x16`/`u8x32` 类型只允许被 Core `simd.*` 内建产出和消费；普通算术、比较、打印、`const` 以及结构体/枚举字段类型均会报类型错误（`E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
+- 示例：`(import "../../lib/std/simd.anl" (only find_any find_any32 find_byte find_byte32 count_byte count_byte32 scalar_find_any splat_u8_32 load_str32 shuffle_u8_16 shuffle_u8_32))`。
 
 ## `std.testing`
 
@@ -225,9 +229,12 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `set3(h, idx u64, a,b,c u32) -> bool`（要求 `idx + 3 <= len`，一次写入 3 个连续 u32；Core `vec.set_u32_3`）；
 - `append5(h, a,b,c,d,e u32) -> bool`（单次调用追加 5 个 u32；Core `vec.append_u32_5`）；
 - `set2(h, idx u64, a,b u32) -> bool`（要求 `idx + 2 <= len`，一次写入 2 个连续 u32；Core `vec.set_u32_2`）；
-- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/append_u32_5/append_u32_4/pop_u32_2/set_u32_3/set_u32_2/replace_u32_2/write_u32_5/exchange_u32_2/set_len_u32`，需要 `alloc` 效果，解释器与原生行为一致（其中 `replace_u32_2/exchange_u32_2` 返回被覆盖的两个旧值打包为低/高 32 位 i64，失败返回 0；`exchange_u32_2` 按容量检查；`write_u32_5` 只保证容量并按索引写入、不修改长度，`set_len_u32` 在容量内设置长度）。
+- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/capacity_u32/shrink_u32/swap_u32/to_string_u32/free_u32/append_str_u32/slice_to_string_u32/append_u32_6/append_u32_2/append_u32_5/append_u32_4/pop_u32_2/set_u32_3/set_u32_2/replace_u32_2/write_u32_5/exchange_u32_2/set_len_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致（其中 `replace_u32_2/exchange_u32_2` 返回被覆盖的两个旧值打包为低/高 32 位 i64，失败返回 0；`exchange_u32_2` 按容量检查；`write_u32_5` 只保证容量并按索引写入、不修改长度，`set_len_u32` 在容量内设置长度）。
 
 - 紧凑字节缓冲 Core 内建（供 `std.json` 写入路径等热路径使用，解释器与原生行为一致）：`bytes.new(cap u64) -> i64`（容量不足自动增长，底层数据按字符串跟踪并在程序退出时统一释放）、`bytes.append_u8(h, b u32) -> bool`、`bytes.append2_u8(h, a, b u32) -> bool`、`bytes.append_str(h, s string) -> bool`、`bytes.append_range(h, s, start, end) -> bool`、`bytes.append_range_u8(h, s, start, end, b) -> bool`、`bytes.append_range2_u8(h, s, start, end, a, b) -> bool`（后三者对 `[start, end)` 做安全截断，空区间仅追加尾部字节）、`bytes.len(h) -> u64`、`bytes.to_string(h) -> string`（独立副本）、`bytes.take_string(h) -> string`（零拷贝转移缓冲所有权，之后不得再写入该句柄）、`bytes.free(h)`；均需要 `alloc` 效果。
+- `copy_within(h, dst u64, src u64, n u64) -> bool`：在 `u32` 向量内做 `memmove` 语义的区间拷贝（支持重叠，`dst == src` 为无操作）；按元素下标检查 `dst + n <= len` 且 `src + n <= len`（`n == 0` 时要求 `dst <= len`、`src <= len`），越界返回 `false` 且不修改数据；对应 Core `vec.copy_within_u32`（原生后端调用 LLVM `llvm.memmove`）。
+- `fill_range(h, dst u64, value u32, n u64) -> bool`：把从 `dst` 开始的 `n` 个元素设为 `value`；要求 `dst + n <= len`，越界返回 `false` 且不修改数据；对应 Core `vec.fill_u32`。
+- 对应 Core 内建 `vec.new_u32/push_u32/len_u32/get_u32/set_u32/pop_u32/clear_u32/reserve_u32/free_u32/copy_within_u32/fill_u32`，需要 `alloc` 效果，解释器与原生行为一致。
 
 ## `std.strbuf`（动态字符串构建器，Issue #2）
 
