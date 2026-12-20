@@ -142,10 +142,12 @@ jobs:
           make property-test
           make codec-test
           make base32-test
+          make base64-mime-test
           make base32hex-test
           make base45-test
           make ascii85-test
           make quoted-printable-test
+          make punycode-test
           make base58-test
           make b85-test
           make random-test
@@ -153,6 +155,7 @@ jobs:
           make json-writer-test
           make json-unescape-test
           make json-query-test
+          make json-pointer-test
           make regex-test
           make zlib-test
           make crypto-test
@@ -164,6 +167,19 @@ jobs:
           make net-resolve-test
           make net-udp-test
           make net-udp-server-test
+          make ipv4-test
+          make ipv6-test
+          make cidr-v4-range-test
+          make cidr-v6-range-test
+          make net-mac-test
+          make net-mac-u64-test
+          make net-ptr-test
+          make net-hostname-test
+          make z85-test
+          make base36-test
+          make crockford32-test
+          make zbase32-test
+          make cidr-overlap-test
           make async-test
           make async-timer-test
           make coro-test
@@ -175,30 +191,58 @@ jobs:
           make time-format-test
           make time-http-test
           make time-iso-week-test
+          make time-offset-format-test
+          make time-rfc2822-test
+          make time-date-test
+          make time-week-date-test
+          make time-of-day-test
           make process-test
           make fs-result-test
           make path-test
           make glob-test
           make path-relative-test
+          make path-extension-test
+          make path-subpath-test
           make fs-list-test
           make fs-stat-test
           make fs-walk-test
           make fs-link-test
           make utf8-test
+          make utf8-sanitize-test
           make utf16-test
           make utf16be-test
           make utf32le-test
           make utf32be-test
           make math-f64-test
+          make math-int-test
+          make math-prime-test
+          make math-next-prime-test
+          make math-prev-prime-test
           make parse-f64-test
           make hash-crc-test
           make adler-test
           make string-escape-test
+          make string-case-test
+          make string-ci-test
+          make string-uuid-test
           make loop-let-test
           make simd-test
           make simd32-test
+          make bit-ext-test
           make hash-crc32c-test
           make hash-crc16-test
+          make hash-crc16-arc-test
+          make hash-crc16-modbus-test
+          make hash-crc16-x25-kermit-test
+          make hash-crc16-dnp-usb-test
+          make hash-crc16-t10-dect-test
+          make hash-crc64-test
+          make hash-crc32-bzip2-test
+          make hash-crc8-test
+          make hash-murmur3-test
+          make hash-xxhash32-test
+          make hash-siphash-test
+          make hash-xxhash64-test
       - name: File/stdin/args/env smoke test
         run: make io-test
 
