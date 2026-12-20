@@ -4916,6 +4916,31 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (sync.tls_set %%%zu %%%zu))", t, sv, vv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "thread.spawn")) {
+    if (len != 3)
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "thread.spawn takes a function value and u64");
+    const anl_sexpr *ft = NULL, *at = NULL; size_t fv = 0, av = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &at, &av)) return false;
+    (void)ft; (void)at;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (thread.spawn %%%zu %%%zu))",
+                         t, fv, av)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "thread.join")) {
+    if (len != 2)
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "thread.join takes one handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv)) return false;
+    (void)ht;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (thread.join %%%zu))", t, hv))
+      return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "file.chmod")) {
     if (len != 3) return fail(g->ctx, expr, "file.chmod takes path and mode");
     const anl_sexpr *pt=NULL,*mt=NULL; size_t pv=0,mv=0;
@@ -5928,6 +5953,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       memcmp(head->as.atom.data, "sync.", 5) == 0) {
     return fail_code(g->ctx, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
                      "unknown sync builtin");
+  }
+  if (is_atom(head) && head->as.atom.len >= 7 &&
+      memcmp(head->as.atom.data, "thread.", 7) == 0) {
+    return fail_code(g->ctx, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                     "unknown thread builtin");
   }
   return fail(g->ctx, expr, "unknown expression form");
 }

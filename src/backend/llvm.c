@@ -1627,6 +1627,10 @@ static bool ensure_sync_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_sync_tls_get", "declare i64 @anl_sync_tls_get(i32)") &&
          ensure_plain_decl(b, "R:anl_sync_tls_set", "declare i32 @anl_sync_tls_set(i32, i64)");
 }
+static bool ensure_thread_decls(bctx *b) {
+  return ensure_plain_decl(b, "R:anl_thread_spawn", "declare i64 @anl_thread_spawn(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_thread_join", "declare i64 @anl_thread_join(i64)");
+}
 static bool ensure_vec_decls(bctx *b) {
   return ensure_plain_decl(b, "R:realloc", "declare ptr @realloc(ptr, i64)");
 }
@@ -4287,6 +4291,27 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i32 @anl_sync_tls_set(i32 %s, i64 %s)", r, v1, v2);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "thread.spawn")) {
+    if (len != 3) return bfail(b, op, "thread.spawn takes a function value and u64");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (strcmp(t1, "ptr") != 0) return bfail(b, op, "thread.spawn requires a function value");
+    if (strcmp(t2, "i64") != 0) return bfail(b, op, "thread.spawn argument requires u64");
+    if (!ensure_thread_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_thread_spawn(ptr %s, i64 %s)", r, v1, v2);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "thread.join")) {
+    if (len != 2) return bfail(b, op, "thread.join takes one handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (strcmp(t1, "i64") != 0) return bfail(b, op, "thread.join handle requires i64");
+    if (!ensure_thread_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_thread_join(i64 %s)", r, v1);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "async.timer_new")) {
     if (len != 3) return bfail(b, op, "async.timer_new takes delay and interval");

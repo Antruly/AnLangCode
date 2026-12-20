@@ -1,0 +1,9 @@
+(anl 1
+  (module example.thread_bad_join)
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects task)
+    (let r (thread.join (const u32 1)))
+    (return (const u32 0))))

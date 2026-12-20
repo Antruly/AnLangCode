@@ -1406,3 +1406,15 @@ DOM 读 API：
 - `append_u64_dec(hb: i64, x: u64) -> bool`（effects: alloc）
 - `bool_digit(b: bool) -> string`（effects: 无）
 
+## `std.thread`
+
+基于 `thread.spawn` / `thread.join` 内建原语的纯 AnLang 薄包装模块（无状态、无算法），用于创建和汇合原生线程：
+
+- 工作函数值类型固定为 `(fn (params u64) (ret u64) (effects ... task))`，参数与返回值均为 Copy 的 `u64`；
+- `spawn(f, arg u64) -> i64`（`alloc task`）：工作函数效果须为 `task`；
+- `spawn_alloc(f, arg u64) -> i64`（`alloc task`）：工作函数效果须为 `alloc task`；
+- `spawn_io(f, arg u64) -> i64`（`io alloc task`）：工作函数效果须为 `io task`；
+- `spawn_io_alloc(f, arg u64) -> i64`（`io alloc task`）：工作函数效果须为 `io alloc task`；
+- `join(h i64) -> u64`（`task`）：等待线程结束并返回工作函数的 `u64` 结果，消耗并释放句柄；未知句柄、已 join 句柄或 `h <= 0` 返回 0；`join` 返回 0 与工作函数真实返回 0 不可区分；
+- 句柄语义：`spawn*` 成功返回正整数线程句柄，线程表（容量 256）满或 `pthread_create` 失败返回 0；v1 不提供 `detach`，未 join 的句柄在线程结束后仍占表项直到进程退出或后续 `join`；同一句柄只能被 `join` 消耗一次，join 后旧句柄副本全部失效；
+- 效果：调用者须在函数签名中声明覆盖包装效果的 `alloc`/`io`/`task`，否则触发 V11 `E_EFFECT_MISMATCH`。

@@ -139,6 +139,12 @@ typedef struct eval_sync_condvar_slot {
   bool used;
 } eval_sync_condvar_slot;
 
+typedef struct eval_sync_thread_slot {
+  uint64_t result;
+  uint32_t generation;
+  bool used;
+} eval_sync_thread_slot;
+
 typedef struct anl_eval_ctx anl_eval_ctx;
 
 typedef struct anl_eval_frame {
@@ -172,8 +178,10 @@ struct anl_eval_ctx {
   eval_sync_atomic_slot sync_atomics[EVAL_SYNC_SLOT_COUNT];
   eval_sync_mutex_slot sync_mutexes[EVAL_SYNC_SLOT_COUNT];
   eval_sync_condvar_slot sync_condvars[EVAL_SYNC_SLOT_COUNT];
+  eval_sync_thread_slot sync_threads[EVAL_SYNC_SLOT_COUNT];
   uint64_t sync_tls[EVAL_SYNC_TLS_COUNT];
   uint64_t sync_thread;
+  uint64_t sync_next_thread_id;
 };
 
 static char g_eval_trap_message[256];
@@ -3379,6 +3387,35 @@ static int64_t sync_condvar_alloc(anl_eval_ctx *ev) {
   return 0;
 }
 
+static eval_sync_thread_slot *sync_thread_lookup(anl_eval_ctx *ev,
+                                                 int64_t handle) {
+  size_t slot = 0;
+  uint32_t generation = 0;
+  if (!sync_handle_decode(handle, &slot, &generation)) {
+    return NULL;
+  }
+  eval_sync_thread_slot *s = &ev->sync_threads[slot];
+  if (!s->used || s->generation != generation) {
+    return NULL;
+  }
+  return s;
+}
+
+static int64_t sync_thread_alloc(anl_eval_ctx *ev) {
+  for (size_t i = 0; i < EVAL_SYNC_SLOT_COUNT; ++i) {
+    eval_sync_thread_slot *s = &ev->sync_threads[i];
+    if (!s->used) {
+      if (s->generation == 0u) {
+        s->generation = 1u;
+      }
+      s->used = true;
+      s->result = 0u;
+      return sync_handle_make(i, s->generation);
+    }
+  }
+  return 0;
+}
+
 static bool sync_int_operand(anl_eval_ctx *ev, anl_eval_frame *frame,
                              const anl_sexpr *form, const anl_sexpr *item,
                              anl_eval_value **out) {
@@ -3722,6 +3759,143 @@ static anl_eval_value *eval_sync_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   return NULL;
 }
 
+static bool sync_thread_fn_signature_ok(const anl_eval_value *fv) {
+  if (fv == NULL || fv->type == NULL || fv->type->kind != ANL_SEM_FN) {
+    return false;
+  }
+  const anl_sem_type *t = fv->type;
+  if (t->fn_param_count != 1u || t->fn_params == NULL ||
+      t->fn_params[0] == NULL || t->fn_ret == NULL) {
+    return false;
+  }
+  const anl_sem_type *p = t->fn_params[0];
+  const anl_sem_type *r = t->fn_ret;
+  return p->kind == ANL_SEM_INT && p->bits == 64u && !p->is_signed &&
+         r->kind == ANL_SEM_INT && r->bits == 64u && !r->is_signed &&
+         (t->fn_effects & ANL_EFFECT_TASK) != 0u;
+}
+
+static anl_eval_value *eval_thread_op(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                      const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "thread.spawn")) {
+    if (len != 3) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid thread.spawn");
+      return NULL;
+    }
+    anl_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    if (fv == NULL) {
+      return NULL;
+    }
+    if (!sync_thread_fn_signature_ok(fv)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "thread.spawn worker must be (fn (params u64) (ret u64) "
+              "(effects ... task))");
+      return NULL;
+    }
+    anl_eval_value *arg = frame_temp(ev, frame, items[2], items[2]);
+    if (arg == NULL) {
+      return NULL;
+    }
+    if (arg->type == NULL || arg->type->kind != ANL_SEM_INT ||
+        arg->type->bits != 64u || arg->type->is_signed) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "thread.spawn argument requires u64");
+      return NULL;
+    }
+    if (!eval_build_fn_table(ev)) {
+      return NULL;
+    }
+    const size_t index = fv->as.fn_index;
+    if (index >= ev->fn_count) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "function value index out of range");
+      return NULL;
+    }
+    const anl_fn_entry *entry = ev->fn_table[index];
+    if (entry == NULL || entry->name == NULL || !is_atom(entry->name)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid function table entry");
+      return NULL;
+    }
+    anl_sem_type *target_sig = NULL;
+    if (!anl_check_resolve_fn_signature(ev->chk, entry->name, &target_sig) ||
+        target_sig == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot resolve thread.spawn worker signature");
+      return NULL;
+    }
+    if (!anl_sem_type_equal(fv->type, target_sig)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "function value signature mismatch");
+      return NULL;
+    }
+    int64_t handle = sync_thread_alloc(ev);
+    if (handle == 0) {
+      return val_i64(ev, 0);
+    }
+    eval_sync_thread_slot *slot = sync_thread_lookup(ev, handle);
+    if (slot == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "thread handle allocation failed");
+      return NULL;
+    }
+    const uint64_t new_id = ev->sync_next_thread_id;
+    ev->sync_next_thread_id += 1u;
+    const uint64_t saved_thread = ev->sync_thread;
+    uint64_t saved_tls[EVAL_SYNC_TLS_COUNT];
+    memcpy(saved_tls, ev->sync_tls, sizeof(saved_tls));
+    ev->sync_thread = new_id;
+    memset(ev->sync_tls, 0, sizeof(ev->sync_tls));
+    anl_eval_value *result = NULL;
+    const bool ok = eval_function(ev, entry->name->as.atom.data,
+                                  entry->name->as.atom.len, &arg, 1u,
+                                  &result);
+    ev->sync_thread = saved_thread;
+    memcpy(ev->sync_tls, saved_tls, sizeof(saved_tls));
+    if (!ok || result == NULL) {
+      slot->used = false;
+      slot->result = 0u;
+      slot->generation = sync_next_generation(slot->generation);
+      return NULL;
+    }
+    if (result->type == NULL || result->type->kind != ANL_SEM_INT ||
+        result->type->bits != 64u || result->type->is_signed) {
+      slot->used = false;
+      slot->result = 0u;
+      slot->generation = sync_next_generation(slot->generation);
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "thread.spawn worker must return u64");
+      return NULL;
+    }
+    slot->result = sync_u64_value(result);
+    return val_i64(ev, handle);
+  }
+  if (atom_is(head, "thread.join")) {
+    if (len != 2) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid thread.join");
+      return NULL;
+    }
+    anl_eval_value *hv = NULL;
+    if (!sync_int_operand(ev, frame, form, items[1], &hv)) {
+      return NULL;
+    }
+    eval_sync_thread_slot *slot = sync_thread_lookup(ev, sync_handle_value(hv));
+    if (slot == NULL) {
+      return val_u64(ev, 0u);
+    }
+    const uint64_t result = slot->result;
+    slot->used = false;
+    slot->result = 0u;
+    slot->generation = sync_next_generation(slot->generation);
+    return val_u64(ev, result);
+  }
+  ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+          "unsupported thread instruction in eval");
+  return NULL;
+}
+
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                               const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -3743,6 +3917,10 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   if (is_atom(head) && head->as.atom.len >= 5u &&
       memcmp(head->as.atom.data, "sync.", 5u) == 0) {
     return eval_sync_op(ev, frame, form);
+  }
+  if (is_atom(head) && head->as.atom.len >= 7u &&
+      memcmp(head->as.atom.data, "thread.", 7u) == 0) {
+    return eval_thread_op(ev, frame, form);
   }
   if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||
       atom_is(head, "ptr.store") || atom_is(head, "ptr.offset") ||
@@ -7869,6 +8047,7 @@ anl_status anl_core_eval_args(const anl_checked_program *program,
   ev.arena = runtime_arena;
   ev.diags = diags;
   ev.sync_thread = 1u;
+  ev.sync_next_thread_id = 2u;
 
   const anl_sexpr *decl = find_function_decl(ev.chk, function_name,
                                             function_name_len);

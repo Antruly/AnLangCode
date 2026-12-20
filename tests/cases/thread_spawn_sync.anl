@@ -1,0 +1,28 @@
+(anl 1
+  (module example.thread_spawn_sync)
+  (import "../../anlang/lib/std/io.anl" (only println_u64))
+
+  (fn worker
+    (params (arg u64))
+    (ret u64)
+    (effects task)
+    (let h (cast wrap i64 arg))
+    (for i (const u32 0) (const u32 1000)
+      (do
+        (let old (sync.atomic_add_u64 h (const u64 1)
+                   (const u32 0)))))
+    (return (const u64 0)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc task)
+    (let a (sync.atomic_new_u64 (const u64 0)))
+    (let h1 (thread.spawn (fnref worker) (cast wrap u64 a)))
+    (let h2 (thread.spawn (fnref worker) (cast wrap u64 a)))
+    (let r1 (thread.join h1))
+    (let r2 (thread.join h2))
+    (let total (sync.atomic_load_u64 a (const u32 4)))
+    (call println_u64 total)
+    (let freed (sync.atomic_free a))
+    (return (const u32 0))))
