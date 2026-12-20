@@ -96,6 +96,8 @@
 - `uuid_canonical_or(s string, fallback string) -> string`：同上口径校验合法 UUID 文本，返回小写 36 字符短横线规范形式，非法返回 fallback；
 - `uuid_format(hi u64, lo u64) -> string`：由大端 128 位两半（hi 为高 64 位、lo 为低 64 位）格式化小写短横线规范 UUID 文本；
 - `uuid_version_or(s string, fallback u64) -> u64`：合法 UUID 文本返回版本半字节（32 位十六进制串第 13 位，值 0..15），非法返回 fallback；
+- `strip_prefix_or(s string, prefix string, fallback string) -> string`：若 `s` 以字节前缀 `prefix` 开头则返回去掉该前缀后的剩余串（空前缀返回原串），否则返回 fallback；
+- `strip_suffix_or(s string, suffix string, fallback string) -> string`：若 `s` 以字节后缀 `suffix` 结尾则返回去掉该后缀后的剩余串（空后缀返回原串），否则返回 fallback；
 - `print_string(s)` / `println_string(s)`
 
 对应表面表达式为 `(str.concat a b)`、`(str.slice s start len)`；字符串字面量和字符串变量都是 `string` 类型。

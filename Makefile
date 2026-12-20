@@ -554,3 +554,6 @@ string-ci-test: all
 
 string-uuid-test: all
 	python3 tests/string_uuid_smoke.py
+
+string-strip-test: all
+	python3 tests/string_strip_smoke.py
