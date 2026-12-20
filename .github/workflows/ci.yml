@@ -170,6 +170,7 @@ jobs:
           make cidr-v4-range-test
           make cidr-v6-range-test
           make net-mac-test
+          make cidr-overlap-test
           make async-test
           make async-timer-test
           make coro-test

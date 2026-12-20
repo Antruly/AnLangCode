@@ -466,6 +466,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `ipv6_canonical_or(s, fallback) -> string`：合法时返回 RFC 5952 规范短文本（小写、去前导零、压缩最长连续零组且平局取最左，mapped 地址仍用十六进制组而非点分十进制），非法返回 fallback。
 - `cidr_v6_network_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR `ip/prefix`（prefix 0..128、无前导零、ipv6 仅接受纯十六进制组写法），返回主机位清零后的 RFC 5952 规范文本 `<canonical>/<prefix>`，非法返回 fallback；
 - `cidr_v6_contains_or(cidr, ip, fallback) -> bool`：按掩码判断 IPv6 地址是否属于 CIDR 块（cidr 或 ip 任一非法返回 fallback）；
+- `cidr_v4_overlap_or(a, b, fallback) -> bool`：严格解析两个 IPv4 CIDR `ip/prefix`，返回两个地址块是否有交集（存在同时属于两块的 IPv4）；任一输入非法（与 `cidr_v4_contains_or` 同口径）返回 fallback；
+- `cidr_v6_overlap_or(a, b, fallback) -> bool`：严格解析两个 IPv6 CIDR `ip/prefix`（仅接受纯十六进制组写法），返回两个地址块是否有交集；任一输入非法（与 `cidr_v6_contains_or` 同口径）返回 fallback；
 - `cidr_v6_broadcast_or(cidr, fallback) -> string`：严格解析 IPv6 CIDR，返回该块最后一个地址（主机位全 1，RFC 5952 规范文本、不带 `/prefix`；`/128` 返回原地址、`/0` 返回 `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`），非法返回 fallback；
 - `mac_is_valid(s string) -> bool`：严格校验 MAC-48 文本（17 字节，6 组 2 位十六进制数字，组间分隔符全部为 `:` 或全部为 `-`，不可混用，不允许空白/换行/点分格式），合法返回 true；
 - `mac_canonical_or(s string, fallback string) -> string`：合法 MAC-48 返回小写冒号分隔规范文本 `xx:xx:xx:xx:xx:xx`，非法返回 fallback；
