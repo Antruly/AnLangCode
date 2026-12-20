@@ -140,6 +140,7 @@ jobs:
           vec64-test
           rawptr-layout-test
           rawptr-ops-test
+          sync-atomic-test
           rawptr-eval-test
           rawptr-llvm-test
           rawptr-smoke-test

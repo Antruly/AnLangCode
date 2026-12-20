@@ -4758,6 +4758,99 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "sync.atomic_new_u64") || atom_is(head, "sync.atomic_new_u32")) {
+    if (len != 2) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const bool u64 = atom_is(head, "sync.atomic_new_u64");
+    const anl_sexpr *vt = NULL; size_t vv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv)) return false;
+    if (!atom_is(vt, u64 ? "u64" : "u32"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic value width mismatch");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t,
+                         u64 ? "sync.atomic_new_u64" : "sync.atomic_new_u32", vv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.atomic_free")) {
+    if (len != 2) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic handle must be i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (sync.atomic_free %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.atomic_load_u64") || atom_is(head, "sync.atomic_load_u32")) {
+    if (len != 3) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const bool u64 = atom_is(head, "sync.atomic_load_u64");
+    const anl_sexpr *ht = NULL, *ot = NULL; size_t hv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ot, &ov)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic handle must be i64");
+    if (!atom_is(ot, "u32"))
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic ordering must be u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t,
+                         u64 ? "sync.atomic_load_u64" : "sync.atomic_load_u32", hv, ov)) return false;
+    *out_type = make_type_atom(u64 ? "u64" : "u32"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.atomic_store_u64") || atom_is(head, "sync.atomic_store_u32")) {
+    if (len != 4) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const bool u64 = atom_is(head, "sync.atomic_store_u64");
+    const anl_sexpr *ht = NULL, *vt = NULL, *ot = NULL; size_t hv = 0, vv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &vt, &vv) ||
+        !lower_expr(g, items[3], &ot, &ov)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic handle must be i64");
+    if (!atom_is(vt, u64 ? "u64" : "u32"))
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic value width mismatch");
+    if (!atom_is(ot, "u32"))
+      return fail_code(g->ctx, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic ordering must be u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t,
+                         u64 ? "sync.atomic_store_u64" : "sync.atomic_store_u32",
+                         hv, vv, ov)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.atomic_add_u64") || atom_is(head, "sync.atomic_add_u32") ||
+      atom_is(head, "sync.atomic_sub_u64") || atom_is(head, "sync.atomic_sub_u32")) {
+    if (len != 4) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const bool u64 = atom_is(head, "sync.atomic_add_u64") || atom_is(head, "sync.atomic_sub_u64");
+    const bool add = atom_is(head, "sync.atomic_add_u64") || atom_is(head, "sync.atomic_add_u32");
+    const char *op = add ? (u64 ? "sync.atomic_add_u64" : "sync.atomic_add_u32")
+                         : (u64 ? "sync.atomic_sub_u64" : "sync.atomic_sub_u32");
+    const anl_sexpr *ht = NULL, *vt = NULL, *ot = NULL; size_t hv = 0, vv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &vt, &vv) ||
+        !lower_expr(g, items[3], &ot, &ov)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic handle must be i64");
+    if (!atom_is(vt, u64 ? "u64" : "u32"))
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic value width mismatch");
+    if (!atom_is(ot, "u32"))
+      return fail_code(g->ctx, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic ordering must be u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, hv, vv, ov)) return false;
+    *out_type = make_type_atom(u64 ? "u64" : "u32"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "sync.atomic_cas_u64") || atom_is(head, "sync.atomic_cas_u32")) {
+    if (len != 5) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
+    const bool u64 = atom_is(head, "sync.atomic_cas_u64");
+    const anl_sexpr *ht = NULL, *et = NULL, *dt = NULL, *ot = NULL;
+    size_t hv = 0, ev = 0, dv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &et, &ev) ||
+        !lower_expr(g, items[3], &dt, &dv) || !lower_expr(g, items[4], &ot, &ov)) return false;
+    if (!atom_is(ht, "i64"))
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic handle must be i64");
+    if (!atom_is(et, u64 ? "u64" : "u32") || !atom_is(dt, u64 ? "u64" : "u32"))
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic value width mismatch");
+    if (!atom_is(ot, "u32"))
+      return fail_code(g->ctx, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE", "sync atomic ordering must be u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))", t,
+                         u64 ? "sync.atomic_cas_u64" : "sync.atomic_cas_u32",
+                         hv, ev, dv, ov)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "file.chmod")) {
     if (len != 3) return fail(g->ctx, expr, "file.chmod takes path and mode");
     const anl_sexpr *pt=NULL,*mt=NULL; size_t pv=0,mv=0;
@@ -5766,6 +5859,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return lower_call(g, expr, out_type, out_temp, false);
   }
 
+  if (is_atom(head) && head->as.atom.len >= 5 &&
+      memcmp(head->as.atom.data, "sync.", 5) == 0) {
+    return fail_code(g->ctx, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                     "unknown sync builtin");
+  }
   return fail(g->ctx, expr, "unknown expression form");
 }
 

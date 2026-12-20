@@ -3245,6 +3245,33 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "async.close") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "sync.atomic_new_u64") ||
+       atom_is(head, "sync.atomic_new_u32") ||
+       atom_is(head, "sync.atomic_free")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "sync.atomic_load_u64") ||
+       atom_is(head, "sync.atomic_load_u32")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "sync.atomic_store_u64") ||
+       atom_is(head, "sync.atomic_store_u32") ||
+       atom_is(head, "sync.atomic_add_u64") ||
+       atom_is(head, "sync.atomic_add_u32") ||
+       atom_is(head, "sync.atomic_sub_u64") ||
+       atom_is(head, "sync.atomic_sub_u32")) && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "sync.atomic_cas_u64") ||
+       atom_is(head, "sync.atomic_cas_u32")) && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if ((atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
        atom_is(head, "os.errno")) && len == 1) {
     return true;
@@ -4203,6 +4230,21 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
+      } else if (atom_is(head, "sync.atomic_new_u64") ||
+                 atom_is(head, "sync.atomic_new_u32") ||
+                 atom_is(head, "sync.atomic_free")) {
+        needed = 2u | 8u;
+      } else if (atom_is(head, "sync.atomic_load_u64") ||
+                 atom_is(head, "sync.atomic_load_u32") ||
+                 atom_is(head, "sync.atomic_store_u64") ||
+                 atom_is(head, "sync.atomic_store_u32") ||
+                 atom_is(head, "sync.atomic_add_u64") ||
+                 atom_is(head, "sync.atomic_add_u32") ||
+                 atom_is(head, "sync.atomic_sub_u64") ||
+                 atom_is(head, "sync.atomic_sub_u32") ||
+                 atom_is(head, "sync.atomic_cas_u64") ||
+                 atom_is(head, "sync.atomic_cas_u32")) {
+        needed = 8u;
       } else if (atom_is(head, "extern.global.get") ||
                  atom_is(head, "extern.global.set")) {
         needed = 1u;

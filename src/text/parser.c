@@ -62,6 +62,23 @@ static bool atom_eq_n(const anl_sexpr *expr, const char *text, size_t length) {
          memcmp(expr->as.atom.data, text, length) == 0;
 }
 
+static bool core_fail_unknown_name(anl_core_parser *p,
+                                   const anl_sexpr *expr,
+                                   const char *message) {
+  if (!p->failed && p->diags != NULL) {
+    anl_diag diag = {.code = ANL_DIAG_UNKNOWN_NAME,
+                    .rule = "NAME",
+                    .node = (size_t)-1,
+                    .span = expr->span,
+                    .message = message};
+    if (!anl_diag_list_push(p->diags, diag)) {
+      p->oom = true;
+    }
+  }
+  p->failed = true;
+  return false;
+}
+
 static bool atom_is(const anl_sexpr *expr, const char *text) {
   return atom_eq_n(expr, text, strlen(text));
 }
@@ -631,6 +648,12 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "async.new", "async.add", "async.remove", "async.wait",
       "async.ready_handle", "async.ready_events", "async.close",
       "async.timer_new", "async.timer_read", "async.timer_close",
+      "sync.atomic_new_u64", "sync.atomic_new_u32", "sync.atomic_free",
+      "sync.atomic_load_u64", "sync.atomic_load_u32",
+      "sync.atomic_store_u64", "sync.atomic_store_u32",
+      "sync.atomic_add_u64", "sync.atomic_add_u32",
+      "sync.atomic_sub_u64", "sync.atomic_sub_u32",
+      "sync.atomic_cas_u64", "sync.atomic_cas_u32",
       "coro.new", "coro.free", "coro.state", "coro.set_state",
       "coro.slot_get", "coro.slot_set", "coro.done", "coro.set_done",
       "bit.popcount_u64", "bit.clz_u64", "bit.ctz_u64",
@@ -833,6 +856,10 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
     return core_fail(p, form, "terminator is not allowed in this position");
   }
   if (!is_known_opcode(head)) {
+    if (is_atom(head) && head->as.atom.len >= 5 &&
+        memcmp(head->as.atom.data, "sync.", 5) == 0) {
+      return core_fail_unknown_name(p, head, "unknown sync builtin");
+    }
     return core_fail(p, head, "unknown instruction");
   }
   if (atom_is(head, "ptr.addr") || atom_is(head, "ptr.load") ||

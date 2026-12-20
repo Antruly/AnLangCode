@@ -3105,6 +3105,179 @@ static bool check_ptr_op(anl_fn_ctx *fc, const anl_sexpr *form,
                   "unknown ptr instruction");
 }
 
+static bool sem_is_int_width(const anl_sem_type *type, unsigned bits,
+                             bool is_signed) {
+  return type != NULL && type->kind == ANL_SEM_INT && type->bits == bits &&
+         type->is_signed == is_signed;
+}
+
+static bool sync_ordering_range_ok(anl_fn_ctx *fc, const anl_sexpr *form,
+                                   const anl_sexpr *ord) {
+  for (size_t i = 0; i < fc->block_count; ++i) {
+    const anl_sexpr *block = fc->blocks[i].form;
+    if (!is_list(block)) {
+      continue;
+    }
+    for (size_t j = 2; j + 1 < block->as.list.len; ++j) {
+      const anl_sexpr *instr = block->as.list.items[j];
+      if (!is_form(instr, "let") || instr->as.list.len != 3 ||
+          !atoms_equal(instr->as.list.items[1], ord)) {
+        continue;
+      }
+      const anl_sexpr *rhs = instr->as.list.items[2];
+      if (!is_form(rhs, "const") || rhs->as.list.len != 3) {
+        return true;
+      }
+      const anl_sexpr *lit = rhs->as.list.items[2];
+      if (!is_atom(lit) || lit->as.atom.len == 0) {
+        return true;
+      }
+      uint64_t val = 0;
+      bool out_of_range = false;
+      for (size_t k = 0; k < lit->as.atom.len; ++k) {
+        const unsigned char c = (unsigned char)lit->as.atom.data[k];
+        if (!is_digit(c)) {
+          return true;
+        }
+        val = val * 10u + (uint64_t)(c - '0');
+        if (val > 4u) {
+          out_of_range = true;
+          break;
+        }
+      }
+      if (out_of_range) {
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "memory ordering constant must be in 0..4");
+      }
+      return true;
+    }
+  }
+  return true;
+}
+
+static bool check_sync_atomic(anl_fn_ctx *fc, const anl_sexpr *form,
+                              const anl_sexpr *head, size_t len,
+                              const anl_sexpr **items,
+                              anl_sem_type **result_type, bool *produces) {
+  const bool is_new = atom_is(head, "sync.atomic_new_u64") ||
+                      atom_is(head, "sync.atomic_new_u32");
+  const bool is_free = atom_is(head, "sync.atomic_free");
+  const bool is_load = atom_is(head, "sync.atomic_load_u64") ||
+                       atom_is(head, "sync.atomic_load_u32");
+  const bool is_store = atom_is(head, "sync.atomic_store_u64") ||
+                        atom_is(head, "sync.atomic_store_u32");
+  const bool is_addsub = atom_is(head, "sync.atomic_add_u64") ||
+                         atom_is(head, "sync.atomic_add_u32") ||
+                         atom_is(head, "sync.atomic_sub_u64") ||
+                         atom_is(head, "sync.atomic_sub_u32");
+  const bool is_cas = atom_is(head, "sync.atomic_cas_u64") ||
+                      atom_is(head, "sync.atomic_cas_u32");
+  const bool u64 = atom_is(head, "sync.atomic_new_u64") ||
+                   atom_is(head, "sync.atomic_load_u64") ||
+                   atom_is(head, "sync.atomic_store_u64") ||
+                   atom_is(head, "sync.atomic_add_u64") ||
+                   atom_is(head, "sync.atomic_sub_u64") ||
+                   atom_is(head, "sync.atomic_cas_u64");
+  const unsigned width = u64 ? 64u : 32u;
+  const size_t want = (is_new || is_free) ? 2u
+                      : is_load             ? 3u
+                      : (is_store || is_addsub) ? 4u
+                                                : 5u;
+  if (len != want) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "sync atomic operation has the wrong shape");
+  }
+  anl_sem_type *h = NULL, *v = NULL, *e = NULL, *d = NULL, *o = NULL;
+  if (is_new) {
+    if (!lookup_temp(fc, items[1], &v)) {
+      return false;
+    }
+    if (!sem_is_int_width(v, width, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync atomic value width mismatch");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true;
+    return true;
+  }
+  if (!lookup_temp(fc, items[1], &h)) {
+    return false;
+  }
+  if (!sem_is_int_width(h, 64, true)) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "sync atomic handle requires i64");
+  }
+  if (is_free) {
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true;
+    return true;
+  }
+  if (is_load) {
+    if (!lookup_temp(fc, items[2], &o)) {
+      return false;
+    }
+    if (!sem_is_int_width(o, 32, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync atomic ordering requires u32");
+    }
+    if (!sync_ordering_range_ok(fc, form, items[2])) {
+      return false;
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, width, false);
+    *produces = true;
+    return true;
+  }
+  if (is_store || is_addsub) {
+    if (!lookup_temp(fc, items[2], &v)) {
+      return false;
+    }
+    if (!sem_is_int_width(v, width, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync atomic value width mismatch");
+    }
+    if (!lookup_temp(fc, items[3], &o)) {
+      return false;
+    }
+    if (!sem_is_int_width(o, 32, false)) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "sync atomic ordering requires u32");
+    }
+    if (!sync_ordering_range_ok(fc, form, items[3])) {
+      return false;
+    }
+    *result_type = is_store
+                       ? type_basic(fc->checker, ANL_SEM_BOOL, 0, false)
+                       : type_basic(fc->checker, ANL_SEM_INT, width, false);
+    *produces = true;
+    return true;
+  }
+  if (!is_cas) {
+    return chk_fail(fc->checker, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown sync builtin");
+  }
+  if (!lookup_temp(fc, items[2], &e) || !lookup_temp(fc, items[3], &d)) {
+    return false;
+  }
+  if (!sem_is_int_width(e, width, false) ||
+      !sem_is_int_width(d, width, false)) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "sync atomic value width mismatch");
+  }
+  if (!lookup_temp(fc, items[4], &o)) {
+    return false;
+  }
+  if (!sem_is_int_width(o, 32, false)) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "sync atomic ordering requires u32");
+  }
+  if (!sync_ordering_range_ok(fc, form, items[4])) {
+    return false;
+  }
+  *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+  *produces = true;
+  return true;
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -4810,6 +4983,15 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "async.close requires i64");
     *produces = false; return true;
   }
+  if (atom_is(head, "sync.atomic_new_u64") || atom_is(head, "sync.atomic_new_u32") ||
+      atom_is(head, "sync.atomic_free") ||
+      atom_is(head, "sync.atomic_load_u64") || atom_is(head, "sync.atomic_load_u32") ||
+      atom_is(head, "sync.atomic_store_u64") || atom_is(head, "sync.atomic_store_u32") ||
+      atom_is(head, "sync.atomic_add_u64") || atom_is(head, "sync.atomic_add_u32") ||
+      atom_is(head, "sync.atomic_sub_u64") || atom_is(head, "sync.atomic_sub_u32") ||
+      atom_is(head, "sync.atomic_cas_u64") || atom_is(head, "sync.atomic_cas_u32")) {
+    return check_sync_atomic(fc, form, head, len, items, result_type, produces);
+  }
   if (atom_is(head, "net.udp_bind")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.udp_bind takes host and port");
     anl_sem_type *h = NULL, *p = NULL;
@@ -5722,6 +5904,11 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     return check_slice_op(fc, form, result_type, produces);
   }
 
+  if (is_atom(head) && head->as.atom.len >= 5 &&
+      memcmp(head->as.atom.data, "sync.", 5) == 0) {
+    return chk_fail(fc->checker, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown sync builtin");
+  }
   return chk_fail(fc->checker, head, ANL_DIAG_TYPE_INVALID, "TYPE",
                   "unknown instruction");
 }

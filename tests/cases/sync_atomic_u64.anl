@@ -1,0 +1,30 @@
+(anl 1
+  (module example.sync_atomic)
+
+  (fn atomic_u64
+    (params)
+    (ret u64)
+    (effects alloc task)
+    (let order (const u32 2))
+    (let h (sync.atomic_new_u64 (const u64 5)))
+    (let loaded (sync.atomic_load_u64 h order))
+    (let stored (sync.atomic_store_u64 h loaded order))
+    (let added (sync.atomic_add_u64 h (const u64 3) order))
+    (let subbed (sync.atomic_sub_u64 h (const u64 2) order))
+    (let casd (sync.atomic_cas_u64 h (const u64 6) (const u64 7) order))
+    (let freed (sync.atomic_free h))
+    (return subbed))
+
+  (fn atomic_u32
+    (params)
+    (ret u32)
+    (effects alloc task)
+    (let order (const u32 0))
+    (let h (sync.atomic_new_u32 (const u32 5)))
+    (let loaded (sync.atomic_load_u32 h order))
+    (let stored (sync.atomic_store_u32 h loaded order))
+    (let added (sync.atomic_add_u32 h (const u32 3) order))
+    (let subbed (sync.atomic_sub_u32 h (const u32 2) order))
+    (let casd (sync.atomic_cas_u32 h (const u32 6) (const u32 7) order))
+    (let freed (sync.atomic_free h))
+    (return subbed)))

@@ -1,0 +1,9 @@
+(anl 1
+  (module example.sync_bad_order)
+
+  (fn main
+    (params)
+    (ret u64)
+    (effects task)
+    (let h (const i64 0))
+    (return (sync.atomic_load_u64 h (const u32 5)))))
