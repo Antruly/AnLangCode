@@ -102,6 +102,8 @@ jobs:
         run: make mstr-test
       - name: Mutable string fuzz test
         run: make mstr-fuzz-test
+      - name: Mutable string view smoke test
+        run: make mstr-view-test
       - name: VS Code extension smoke test
         run: node editors/vscode/test/extension_smoke.js
       - name: VS Code debug adapter smoke test

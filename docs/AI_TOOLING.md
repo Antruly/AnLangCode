@@ -63,6 +63,7 @@ make mem-test          # 内存泄漏 smoke 与 std.mem arena 双后端测试（
 make mem-handles-test  # std.mem generational 句柄表双后端测试（含负例与精确输出断言）
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）
 make mstr-fuzz-test    # std.mstr 固定种子 fuzz：双后端逐行一致并与 Python 模型比对
+make mstr-view-test    # std.mstr slice/view/finish/dup 借用视图生命周期与独立副本双后端测试
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
 make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试
