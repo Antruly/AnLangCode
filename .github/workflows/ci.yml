@@ -250,6 +250,7 @@ jobs:
           simd-prims2-test
           bytes-prims3-test
           bytes-prims4-test
+          unchecked-prims5-test
           bit-ext-test
           bit-gray-test
           hash-crc32c-test
