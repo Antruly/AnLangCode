@@ -2,21 +2,29 @@
 #include "anlangc/checked.h"
 #include "anlangc/layout.h"
 
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct anl_core_parser {
+  anl_arena *arena;
   anl_diag_list *diags;
   bool failed;
   bool oom;
+  const anl_sexpr *types_section;
+  const anl_sexpr *imports_section;
+  const anl_sexpr *functions_section;
+  const anl_sexpr *cur_type_params;
 } anl_core_parser;
 
-static bool core_fail_span(anl_core_parser *p, anl_span span,
+static bool core_fail_code(anl_core_parser *p, anl_span span,
+                           anl_diag_code code, const char *rule,
                            const char *message) {
   if (!p->failed && p->diags != NULL) {
-    anl_diag diag = {.code = ANL_DIAG_FORMAT,
-                    .rule = "SYNTAX",
+    anl_diag diag = {.code = code,
+                    .rule = rule,
                     .node = (size_t)-1,
                     .span = span,
                     .message = message};
@@ -26,6 +34,39 @@ static bool core_fail_span(anl_core_parser *p, anl_span span,
   }
   p->failed = true;
   return false;
+}
+
+static bool core_fail_span(anl_core_parser *p, anl_span span,
+                           const char *message) {
+  return core_fail_code(p, span, ANL_DIAG_FORMAT, "SYNTAX", message);
+}
+
+static bool core_fail_at_code(anl_core_parser *p, const anl_sexpr *expr,
+                              anl_diag_code code, const char *rule,
+                              const char *message) {
+  anl_span span = expr != NULL ? expr->span : (anl_span){0, 0};
+  return core_fail_code(p, span, code, rule, message);
+}
+
+static bool core_fail_fmt(anl_core_parser *p, const anl_sexpr *expr,
+                          anl_diag_code code, const char *rule,
+                          const char *fmt, ...) {
+  char tmp[512];
+  va_list args;
+  va_start(args, fmt);
+  int written = vsnprintf(tmp, sizeof(tmp), fmt, args);
+  va_end(args);
+  if (written < 0) written = 0;
+  if ((size_t)written >= sizeof(tmp)) written = (int)sizeof(tmp) - 1;
+  char *copy = (char *)anl_arena_alloc(p->arena, (size_t)written + 1u, 1);
+  if (copy == NULL) {
+    p->oom = true;
+    p->failed = true;
+    return false;
+  }
+  memcpy(copy, tmp, (size_t)written);
+  copy[written] = '\0';
+  return core_fail_at_code(p, expr, code, rule, copy);
 }
 
 static bool core_fail(anl_core_parser *p, const anl_sexpr *expr,
@@ -192,7 +233,7 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
       "u8",   "u16",      "u32",  "u64", "u128", "f32", "f64",
-      "u8x16", "u8x32", "region-token"};
+      "string", "u8x16", "u8x32", "region-token"};
   const size_t count = sizeof(names) / sizeof(names[0]);
   for (size_t i = 0; i < count; ++i) {
     if (atom_is(expr, names[i])) {
@@ -202,14 +243,201 @@ static bool is_primitive_type_atom(const anl_sexpr *expr) {
   return false;
 }
 
+static bool is_builtin_type_form_atom_core(const anl_sexpr *atom) {
+  static const char *const names[] = {
+      "ptr-const", "own", "shared", "result", "ptr", "ptr-mut",
+      "rawptr", "rawptr-mut", "array", "ref", "ref-mut", "slice",
+      "slice-mut", "ffi", "fn"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    if (atom_is(atom, names[i])) return true;
+  }
+  return false;
+}
+
+static bool is_type_param_name_atom_core(const anl_sexpr *e) {
+  if (!is_atom(e) || e->as.atom.len == 0) return false;
+  char c0 = e->as.atom.data[0];
+  if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) {
+    return false;
+  }
+  for (size_t i = 1; i < e->as.atom.len; ++i) {
+    char c = e->as.atom.data[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool is_type_name_atom_core(const anl_sexpr *e) {
+  return is_type_param_name_atom_core(e);
+}
+
+static bool name_has_reserved_prefix_core(const anl_sexpr *e) {
+  return is_atom(e) && e->as.atom.len >= 9u &&
+         memcmp(e->as.atom.data, "anl_mono_", 9u) == 0;
+}
+
+static bool type_params_contains_core(const anl_sexpr *params_inner,
+                                      const anl_sexpr *name) {
+  if (!is_list(params_inner) || !is_atom(name)) return false;
+  for (size_t i = 0; i < params_inner->as.list.len; ++i) {
+    if (atoms_equal(params_inner->as.list.items[i], name)) return true;
+  }
+  return false;
+}
+
+static const anl_sexpr *core_type_params_form(const anl_sexpr *decl) {
+  if (!is_list(decl) || decl->as.list.len <= 3u) return NULL;
+  const anl_sexpr *p = decl->as.list.items[3];
+  return is_form(p, "type-params") ? p : NULL;
+}
+
+static const anl_sexpr *core_type_params_inner(const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len != 2u) return NULL;
+  const anl_sexpr *inner = form->as.list.items[1];
+  return is_list(inner) ? inner : NULL;
+}
+
+static const anl_sexpr *core_find_type_decl(anl_core_parser *p,
+                                            const anl_sexpr *name) {
+  if (p->types_section == NULL || !is_atom(name)) return NULL;
+  for (size_t i = 1; i < p->types_section->as.list.len; ++i) {
+    const anl_sexpr *decl = p->types_section->as.list.items[i];
+    if (is_list(decl) && decl->as.list.len >= 3u &&
+        atom_is(decl->as.list.items[0], "type") &&
+        atoms_equal(decl->as.list.items[2], name)) {
+      return decl;
+    }
+  }
+  return NULL;
+}
+
+static size_t core_type_decl_arity(const anl_sexpr *decl) {
+  const anl_sexpr *inner =
+      core_type_params_inner(core_type_params_form(decl));
+  return is_list(inner) ? inner->as.list.len : 0u;
+}
+
+static const anl_sexpr *core_find_fn_decl(anl_core_parser *p,
+                                          const anl_sexpr *name) {
+  const anl_sexpr *sections[2] = {p->imports_section, p->functions_section};
+  for (size_t s = 0; s < 2; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (is_list(fn) && fn->as.list.len >= 2u &&
+          atoms_equal(fn->as.list.items[1], name)) {
+        return fn;
+      }
+    }
+  }
+  return NULL;
+}
+
+static const anl_sexpr *core_fn_type_params_form(const anl_sexpr *fn) {
+  if (!is_list(fn) || fn->as.list.len <= 2u) return NULL;
+  const anl_sexpr *form = fn->as.list.items[2];
+  return is_form(form, "type-params") ? form : NULL;
+}
+
+static const anl_sexpr *validate_core_type_params_form(anl_core_parser *p,
+                                                       const anl_sexpr *form) {
+  if (!is_form(form, "type-params") || form->as.list.len != 2u ||
+      !is_list(form->as.list.items[1])) {
+    core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "type-params must be (type-params (T ...))");
+    return NULL;
+  }
+  const anl_sexpr *inner = form->as.list.items[1];
+  if (inner->as.list.len == 0) {
+    core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "type-params must not be empty");
+    return NULL;
+  }
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    const anl_sexpr *name = inner->as.list.items[i];
+    if (!is_type_param_name_atom_core(name)) {
+      core_fail_at_code(p, is_atom(name) ? name : form,
+                        ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "invalid type parameter name");
+      return NULL;
+    }
+    if (is_primitive_type_atom(name)) {
+      core_fail_fmt(p, name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "type parameter name %.*s collides with a primitive type",
+                    (int)name->as.atom.len, name->as.atom.data);
+      return NULL;
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (atoms_equal(name, inner->as.list.items[j])) {
+        core_fail_fmt(p, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate type parameter %.*s",
+                      (int)name->as.atom.len, name->as.atom.data);
+        return NULL;
+      }
+    }
+  }
+  return inner;
+}
+
 static bool validate_effects_field(anl_core_parser *p,
                                    const anl_sexpr *form);
 
+static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
+                                const anl_sexpr *type_params,
+                                bool forbid_type_params, bool inst_arg,
+                                bool in_type_app);
 static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
+  return validate_type_flags(p, expr, p->cur_type_params, false, false, false);
+}
+
+static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
+                                const anl_sexpr *type_params,
+                                bool forbid_type_params, bool inst_arg,
+                                bool in_type_app) {
   if (is_atom(expr)) {
-    if (is_primitive_type_atom(expr) || is_ident_atom(expr)) {
+    if (is_primitive_type_atom(expr)) {
       return true;
     }
+    if (type_params_contains_core(type_params, expr)) {
+      if (forbid_type_params) {
+        core_fail_fmt(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "type parameter %.*s is not allowed in function types",
+                      (int)expr->as.atom.len, expr->as.atom.data);
+        return false;
+      }
+      return true;
+    }
+    const anl_sexpr *decl = core_find_type_decl(p, expr);
+    if (decl != NULL) {
+      size_t arity = core_type_decl_arity(decl);
+      if (arity > 0) {
+        core_fail_fmt(p, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "type %.*s expects %zu type argument%s, got 0",
+                      (int)expr->as.atom.len, expr->as.atom.data, arity,
+                      arity == 1 ? "" : "s");
+        return false;
+      }
+      return true;
+    }
+    if (inst_arg) {
+      core_fail_fmt(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "type argument contains unbound type parameter %.*s",
+                    (int)expr->as.atom.len, expr->as.atom.data);
+      return false;
+    }
+    if (type_params != NULL || in_type_app ||
+        (expr->as.atom.len > 0 && expr->as.atom.data[0] >= 'A' &&
+         expr->as.atom.data[0] <= 'Z')) {
+      core_fail_fmt(p, expr, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown type %.*s",
+                    (int)expr->as.atom.len, expr->as.atom.data);
+      return false;
+    }
+    if (is_ident_atom(expr)) return true;
     return core_fail(p, expr, "invalid type name");
   }
   if (!is_list(expr) || expr->as.list.len == 0) {
@@ -229,11 +457,13 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
   }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||
-      atom_is(head, "ptr-mut")) {
+      atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
+      atom_is(head, "rawptr-mut")) {
     if (len != 2) {
       return core_fail(p, expr, "type form takes one argument");
     }
-    return validate_type(p, items[1]);
+    return validate_type_flags(p, items[1], type_params,
+                               forbid_type_params, inst_arg, in_type_app);
   }
 
   if (atom_is(head, "array")) {
@@ -241,7 +471,8 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
       return core_fail(p, expr, "array type takes an element type and length");
     }
     size_t length = 0;
-    if (!validate_type(p, items[1]) ||
+    if (!validate_type_flags(p, items[1], type_params,
+                             forbid_type_params, inst_arg, in_type_app) ||
         !parse_positive_size_atom(items[2], &length)) {
       if (!p->failed) {
         core_fail(p, items[2], "array length must be a positive integer");
@@ -260,7 +491,8 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
     if (!is_ident_atom(items[1])) {
       return core_fail(p, items[1], "invalid region name");
     }
-    return validate_type(p, items[2]);
+    return validate_type_flags(p, items[2], type_params,
+                               forbid_type_params, inst_arg, in_type_app);
   }
 
   if (atom_is(head, "ffi")) {
@@ -282,7 +514,8 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
                        "function type params must be (params TYPE...)");
     }
     for (size_t i = 1; i < params->as.list.len; ++i) {
-      if (!validate_type(p, params->as.list.items[i])) {
+      if (!validate_type_flags(p, params->as.list.items[i], type_params,
+                               true, inst_arg, in_type_app)) {
         return false;
       }
     }
@@ -290,13 +523,46 @@ static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
     if (!is_form(ret, "ret") || ret->as.list.len != 2) {
       return core_fail(p, ret, "function type ret must be (ret TYPE)");
     }
-    if (!validate_type(p, ret->as.list.items[1])) {
+    if (!validate_type_flags(p, ret->as.list.items[1], type_params,
+                             true, inst_arg, in_type_app)) {
       return false;
     }
     return validate_effects_field(p, items[3]);
   }
 
-  return core_fail(p, expr, "unknown type form");
+  if (type_params_contains_core(type_params, head)) {
+    return core_fail_fmt(p, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "type parameter %.*s cannot be applied to type arguments",
+                         (int)head->as.atom.len, head->as.atom.data);
+  }
+  const anl_sexpr *decl = core_find_type_decl(p, head);
+  if (decl == NULL) {
+    if (!inst_arg && !in_type_app && type_params == NULL) {
+      return core_fail(p, expr, "unknown type form");
+    }
+    return core_fail_fmt(p, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown type %.*s", (int)head->as.atom.len,
+                         head->as.atom.data);
+  }
+  const size_t arity = core_type_decl_arity(decl);
+  if (arity == 0) {
+    return core_fail_fmt(p, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "type %.*s is not generic",
+                         (int)head->as.atom.len, head->as.atom.data);
+  }
+  if (len - 1u != arity) {
+    return core_fail_fmt(p, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "type %.*s expects %zu type argument%s, got %zu",
+                         (int)head->as.atom.len, head->as.atom.data, arity,
+                         arity == 1 ? "" : "s", len - 1u);
+  }
+  for (size_t i = 1; i < len; ++i) {
+    if (!validate_type_flags(p, items[i], type_params,
+                             forbid_type_params, inst_arg, true)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 static bool validate_field(anl_core_parser *p, const anl_sexpr *form) {
@@ -328,25 +594,46 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
   const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
   const size_t len = decl->as.list.len;
   const anl_sexpr *kind = items[1];
+  const anl_sexpr *name = items[2];
+
+  const anl_sexpr *saved_params = p->cur_type_params;
+  const anl_sexpr *type_params_form = NULL;
+  if (len > 3u && is_form(items[3], "type-params")) {
+    type_params_form = items[3];
+  }
+  const anl_sexpr *params_inner = NULL;
+  if (type_params_form != NULL) {
+    params_inner = validate_core_type_params_form(p, type_params_form);
+    if (params_inner == NULL) return false;
+  }
+  p->cur_type_params = params_inner;
 
   if (atom_is(kind, "struct")) {
     size_t start = 3;
+    if (type_params_form != NULL) start = 4;
     bool has_repr = false;
-    if (len > 3 && is_form(items[3], "repr")) {
+    if (len > start && is_form(items[start], "repr")) {
       anl_repr_kind repr = ANL_REPR_NONE;
-      if (!anl_layout_parse_repr(items[3], &repr)) {
-        return core_fail_type(p, items[3],
-                              "repr must be (repr c) or (repr c packed)");
+      if (!anl_layout_parse_repr(items[start], &repr)) {
+        core_fail_type(p, items[start],
+                       "repr must be (repr c) or (repr c packed)");
+        return false;
       }
       has_repr = true;
-      start = 4;
+      start += 1u;
     }
     for (size_t i = start; i < len; ++i) {
+      if (is_form(items[i], "type-params")) {
+        core_fail_at_code(p, items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type-params must appear after the type name");
+        return false;
+      }
       if (is_form(items[i], "repr")) {
-        return core_fail_type(
+        core_fail_type(
             p, items[i],
             has_repr ? "duplicate repr annotation on struct"
                      : "repr annotation must appear before struct fields");
+        return false;
       }
     }
     if (len <= start) {
@@ -362,6 +649,7 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
     if (fields_have_duplicate_name(fields, field_count)) {
       return core_fail(p, decl, "duplicate field name in struct");
     }
+    p->cur_type_params = saved_params;
     return true;
   }
 
@@ -375,11 +663,18 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
   }
 
   if (atom_is(kind, "enum")) {
-    if (len < 4) {
+    size_t start = 3;
+    if (type_params_form != NULL) start = 4;
+    if (len <= start) {
       return core_fail(p, decl, "enum needs at least one variant");
     }
-    for (size_t i = 3; i < len; ++i) {
+    for (size_t i = start; i < len; ++i) {
       const anl_sexpr *variant = items[i];
+      if (is_form(variant, "type-params")) {
+        core_fail_at_code(p, variant, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type-params must appear after the type name");
+        return false;
+      }
       if (!is_list(variant) || variant->as.list.len < 2 ||
           !atom_is(variant->as.list.items[0], "variant")) {
         return core_fail(p, variant, "variant must be (variant NAME ...)");
@@ -388,9 +683,11 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
         return core_fail(p, variant->as.list.items[1],
                          "invalid variant name");
       }
-      for (size_t j = 3; j < i; ++j) {
+      for (size_t j = start; j < i; ++j) {
         const anl_sexpr *previous = items[j];
-        if (atoms_equal(variant->as.list.items[1],
+        if (is_list(previous) && previous->as.list.len >= 2u &&
+            atom_is(previous->as.list.items[0], "variant") &&
+            atoms_equal(variant->as.list.items[1],
                         previous->as.list.items[1])) {
           return core_fail(p, variant, "duplicate variant name in enum");
         }
@@ -406,13 +703,28 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
         return core_fail(p, variant, "duplicate field name in variant");
       }
     }
+    p->cur_type_params = saved_params;
     return true;
   }
 
   if (atom_is(kind, "opaque")) {
+    if (type_params_form != NULL) {
+      core_fail_fmt(p, type_params_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "opaque type %.*s cannot have type parameters",
+                    (int)name->as.atom.len, name->as.atom.data);
+      return false;
+    }
+    for (size_t i = 4; i < len; ++i) {
+      if (is_form(items[i], "type-params")) {
+        core_fail_at_code(p, items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type-params must appear after the type name");
+        return false;
+      }
+    }
     if (len != 3) {
       return core_fail(p, decl, "opaque type takes only a name");
     }
+    p->cur_type_params = saved_params;
     return true;
   }
 
@@ -423,26 +735,56 @@ static bool validate_types_section(anl_core_parser *p, const anl_sexpr *section)
   if (!is_form(section, "types")) {
     return core_fail(p, section, "expected (types ...)");
   }
+  p->types_section = section;
   const anl_sexpr **items = (const anl_sexpr **)section->as.list.items;
   const size_t len = section->as.list.len;
 
   for (size_t i = 1; i < len; ++i) {
     const anl_sexpr *decl = items[i];
+    if (is_form(decl, "trait")) {
+      return core_fail_at_code(p, decl, ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "trait declarations are not supported in this version");
+    }
+    if (is_form(decl, "impl")) {
+      return core_fail_at_code(p, decl, ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "impl blocks are not supported in this version");
+    }
     if (!is_list(decl) || decl->as.list.len < 3 ||
         !atom_is(decl->as.list.items[0], "type")) {
       return core_fail(p, decl, "type declaration must be (type ...)");
     }
     const anl_sexpr *name = decl->as.list.items[2];
-    if (!is_ident_atom(name)) {
+    if (!is_type_name_atom_core(name)) {
       return core_fail(p, name, "invalid type name");
     }
-    for (size_t j = 1; j < i; ++j) {
-      const anl_sexpr *previous = items[j];
-      if (atoms_equal(name, previous->as.list.items[2])) {
-        return core_fail(p, name, "duplicate type name");
+    if (name_has_reserved_prefix_core(name)) {
+      core_fail_fmt(p, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "name %.*s uses reserved prefix anl_mono_",
+                    (int)name->as.atom.len, name->as.atom.data);
+      return false;
+    }
+    if (is_primitive_type_atom(name) ||
+        is_builtin_type_form_atom_core(name)) {
+      core_fail_fmt(p, name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "type name %.*s is reserved",
+                    (int)name->as.atom.len, name->as.atom.data);
+      return false;
+    }
+    for (size_t j = 1; j < len; ++j) {
+      if (j == i) continue;
+      const anl_sexpr *other = items[j];
+      if (is_list(other) && other->as.list.len >= 3u &&
+          atom_is(other->as.list.items[0], "type") &&
+          atoms_equal(name, other->as.list.items[2])) {
+        core_fail_fmt(p, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate type name %.*s",
+                      (int)name->as.atom.len, name->as.atom.data);
+        return false;
       }
     }
-    if (!validate_type_body(p, decl)) {
+  }
+  for (size_t i = 1; i < len; ++i) {
+    if (!validate_type_body(p, items[i])) {
       return false;
     }
   }
@@ -605,6 +947,7 @@ static bool is_terminator_head(const anl_sexpr *form) {
 static bool is_known_opcode(const anl_sexpr *head) {
   static const char *const opcodes[] = {
       "const", "copy", "move", "store", "drop",
+      "sizeof", "alignof", "offsetof",
       "ptr.addr", "ptr.load", "ptr.store", "ptr.offset", "ptr.to_u64",
       "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq",
       "arith", "shift", "bit", "unary", "float", "cmp", "cast", "select",
@@ -866,6 +1209,64 @@ static bool validate_ptr_op(anl_core_parser *p, const anl_sexpr *form,
   return core_fail_type(p, form, "invalid ptr.* instruction");
 }
 
+static bool validate_call_form(anl_core_parser *p, const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len < 2) {
+    return true;
+  }
+  const anl_sexpr *target = form->as.list.items[1];
+  if (is_list(target)) {
+    if (!is_form(target, "inst")) {
+      return core_fail_at_code(
+          p, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "call target must be a function name or (inst NAME TYPE...)");
+    }
+    if (target->as.list.len < 2 || !is_ident_atom(target->as.list.items[1])) {
+      return core_fail_at_code(p, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "inst must be (inst NAME TYPE...)");
+    }
+    const anl_sexpr *name = target->as.list.items[1];
+    const anl_sexpr *decl = core_find_fn_decl(p, name);
+    if (decl == NULL) {
+      return core_fail_fmt(p, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                           "unknown function %.*s",
+                           (int)name->as.atom.len, name->as.atom.data);
+    }
+    const anl_sexpr *tparams_form = core_fn_type_params_form(decl);
+    if (tparams_form == NULL) {
+      return core_fail_fmt(p, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                           "function %.*s is not generic",
+                           (int)name->as.atom.len, name->as.atom.data);
+    }
+    const anl_sexpr *inner = core_type_params_inner(tparams_form);
+    const size_t arity = is_list(inner) ? inner->as.list.len : 0u;
+    const size_t actual = target->as.list.len - 2u;
+    if (actual != arity) {
+      return core_fail_fmt(p, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                           "function %.*s expects %zu type argument%s, got %zu",
+                           (int)name->as.atom.len, name->as.atom.data, arity,
+                           arity == 1 ? "" : "s", actual);
+    }
+    for (size_t i = 2; i < target->as.list.len; ++i) {
+      if (!validate_type_flags(p, target->as.list.items[i],
+                               p->cur_type_params, false, true, false)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (is_atom(target) && is_ident_atom(target)) {
+    const anl_sexpr *decl = core_find_fn_decl(p, target);
+    if (decl != NULL && core_fn_type_params_form(decl) != NULL) {
+      return core_fail_fmt(
+          p, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "function %.*s has type parameters; use (call (inst %.*s T...) ...)",
+          (int)target->as.atom.len, target->as.atom.data,
+          (int)target->as.atom.len, target->as.atom.data);
+    }
+  }
+  return true;
+}
+
 static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                         bool allow_unsafe, bool bound_result) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -889,6 +1290,10 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   if (is_terminator_head(form)) {
     return core_fail(p, form, "terminator is not allowed in this position");
   }
+  if (atom_is(head, "inst")) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "(inst ...) is only allowed as a call target");
+  }
   if (!is_known_opcode(head)) {
     if (is_atom(head) && head->as.atom.len >= 5 &&
         memcmp(head->as.atom.data, "sync.", 5) == 0) {
@@ -903,13 +1308,56 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
       atom_is(head, "ptr.eq")) {
     return validate_ptr_op(p, form, head, bound_result);
   }
+  if (atom_is(head, "sizeof") || atom_is(head, "alignof")) {
+    if (form->as.list.len != 2 || !validate_type(p, form->as.list.items[1])) {
+      if (!p->failed) {
+        core_fail_type(p, form, "sizeof/alignof must be (sizeof TYPE)");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form,
+                            "sizeof/alignof must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "offsetof")) {
+    if (form->as.list.len != 3 ||
+        !validate_type(p, form->as.list.items[1]) ||
+        !is_ident_atom(form->as.list.items[2])) {
+      if (!p->failed) {
+        core_fail_type(p, form,
+                       "offsetof must be (offsetof TYPE FIELD)");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail_type(p, form, "offsetof must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "call")) {
+    return validate_call_form(p, form);
+  }
   if (atom_is(head, "fnref")) {
+    if (form->as.list.len == 2 && is_form(form->as.list.items[1], "inst")) {
+      return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "generic function cannot be used as a function value");
+    }
     if (form->as.list.len != 2 || !is_atom(form->as.list.items[1]) ||
         form->as.list.items[1]->as.atom.len == 0) {
       return core_fail(p, form, "fnref must be (fnref FUNC)");
     }
     if (!bound_result) {
       return core_fail(p, form, "fnref must be bound with let");
+    }
+    const anl_sexpr *target = form->as.list.items[1];
+    const anl_sexpr *decl = core_find_fn_decl(p, target);
+    if (decl != NULL && core_fn_type_params_form(decl) != NULL) {
+      return core_fail_fmt(
+          p, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "generic function %.*s cannot be used as a function value",
+          (int)target->as.atom.len, target->as.atom.data);
     }
   }
   if (atom_is(head, "call.indirect")) {
@@ -1104,6 +1552,32 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
   const anl_sexpr **items = (const anl_sexpr **)fn->as.list.items;
   const size_t len = fn->as.list.len;
   size_t pos = 2;
+  const anl_sexpr *type_params_form = NULL;
+  const anl_sexpr *params_inner = NULL;
+  if (pos < len && is_form(items[pos], "type-params")) {
+    type_params_form = items[pos];
+    params_inner = validate_core_type_params_form(p, type_params_form);
+    if (params_inner == NULL) return false;
+    pos += 1;
+  }
+  for (size_t i = 2; i < len; ++i) {
+    const anl_sexpr *it = items[i];
+    if (is_form(it, "type-params") && it != type_params_form) {
+      return core_fail_at_code(
+          p, it, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "type-params must appear immediately after the function name");
+    }
+    if (is_form(it, "bounds")) {
+      return core_fail_at_code(p, it, ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "trait bounds are not supported in this version");
+    }
+    if (is_form(it, "where")) {
+      return core_fail_at_code(p, it, ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "where clauses are not supported in this version");
+    }
+  }
+  const anl_sexpr *saved_type_params = p->cur_type_params;
+  p->cur_type_params = params_inner;
 
   const anl_sexpr *regions_form = NULL;
   if (pos < len && is_form(items[pos], "regions")) {
@@ -1178,6 +1652,13 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
     if (form->as.list.len != 2 || !atom_is(form->as.list.items[1], "c")) {
       return core_fail(p, form, "export must be (export c)");
     }
+    if (params_inner != NULL) {
+      const anl_sexpr *fname = items[1];
+      core_fail_fmt(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "generic function %.*s cannot be exported with (export c)",
+                    (int)fname->as.atom.len, fname->as.atom.data);
+      return false;
+    }
     pos += 1;
   }
 
@@ -1185,6 +1666,7 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
     if (pos != len) {
       return core_fail(p, fn, "unexpected field in imported function");
     }
+    p->cur_type_params = saved_type_params;
     return true;
   }
 
@@ -1207,6 +1689,7 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
   if (pos != len) {
     return core_fail(p, items[pos], "unexpected field after function blocks");
   }
+  p->cur_type_params = saved_type_params;
   return true;
 }
 
@@ -1236,11 +1719,19 @@ static bool validate_imports_section(anl_core_parser *p,
   if (!is_form(section, "imports")) {
     return core_fail(p, section, "expected (imports ...)");
   }
+  p->imports_section = section;
   for (size_t i = 1; i < section->as.list.len; ++i) {
     const anl_sexpr *fn = section->as.list.items[i];
     if (!is_form(fn, "fn") || fn->as.list.len < 2 ||
         !is_ident_atom(fn->as.list.items[1])) {
       return core_fail(p, fn, "import must be (fn NAME ...)");
+    }
+    if (name_has_reserved_prefix_core(fn->as.list.items[1])) {
+      return core_fail_fmt(p, fn->as.list.items[1],
+                           ANL_DIAG_DUPLICATE_NAME, "NAME",
+                           "name %.*s uses reserved prefix anl_mono_",
+                           (int)fn->as.list.items[1]->as.atom.len,
+                           fn->as.list.items[1]->as.atom.data);
     }
     for (size_t j = 1; j < i; ++j) {
       const anl_sexpr *previous = section->as.list.items[j];
@@ -1262,6 +1753,8 @@ static bool validate_functions_section(anl_core_parser *p,
   if (!is_form(section, "functions") || section->as.list.len < 2) {
     return core_fail(p, section, "functions must contain at least one fn");
   }
+  p->imports_section = imports_section;
+  p->functions_section = section;
   for (size_t i = 1; i < section->as.list.len; ++i) {
     const anl_sexpr *fn = section->as.list.items[i];
     if (!is_form(fn, "fn") || fn->as.list.len < 2 ||
@@ -1269,6 +1762,11 @@ static bool validate_functions_section(anl_core_parser *p,
       return core_fail(p, fn, "function must be (fn NAME ...)");
     }
     const anl_sexpr *name = fn->as.list.items[1];
+    if (name_has_reserved_prefix_core(name)) {
+      return core_fail_fmt(p, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                           "name %.*s uses reserved prefix anl_mono_",
+                           (int)name->as.atom.len, name->as.atom.data);
+    }
     if (section_has_function_name(imports_section, name)) {
       return core_fail(p, name, "function name collides with import");
     }
@@ -1297,6 +1795,20 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
     return core_fail(p, root, "expected (anlir 1 ...)");
   }
   size_t pos = 2;
+  for (size_t i = 2; i < len; ++i) {
+    if (is_form(items[i], "trait")) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "trait declarations are not supported in this version");
+    }
+    if (is_form(items[i], "impl")) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "impl blocks are not supported in this version");
+    }
+    if (is_form(items[i], "where")) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_UNSUPPORTED, "TYPE",
+                               "where clauses are not supported in this version");
+    }
+  }
 
   if (pos >= len || !is_form(items[pos], "module") ||
       items[pos]->as.list.len != 2 ||
@@ -1361,9 +1873,9 @@ anl_status anl_core_parse(anl_arena *arena, const char *source, size_t length,
   }
 
   anl_core_parser parser;
+  memset(&parser, 0, sizeof(parser));
+  parser.arena = arena;
   parser.diags = diags;
-  parser.failed = false;
-  parser.oom = false;
 
   anl_core_module module;
   module.span.start = 0;

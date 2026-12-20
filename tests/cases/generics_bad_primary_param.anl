@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_primary_param)
+  (fn f (type-params (u64)) (params) (ret unit) (effects) (return))
+  (fn main (params) (ret unit) (effects) (return)))

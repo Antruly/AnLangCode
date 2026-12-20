@@ -1,0 +1,12 @@
+(anlir 1
+  (module a.b)
+  (functions
+    (fn f
+      (type-params (T))
+      (params (x T))
+      (ret T)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (const U 1))
+          (return %0))))))

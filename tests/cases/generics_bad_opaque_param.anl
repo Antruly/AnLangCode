@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_opaque_param)
+  (type opaque O (type-params (T)))
+  (fn main (params) (ret unit) (effects) (return)))

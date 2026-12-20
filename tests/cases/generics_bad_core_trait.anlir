@@ -1,0 +1,6 @@
+(anlir 1
+  (module a.b)
+  (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
+  (functions
+    (fn main (params) (ret unit) (effects)
+      (blocks (block @entry (return))))))

@@ -34,7 +34,7 @@ anlangc fmt -w file.anl            # canonical format
 anlangc summary file.anl [symbol]  # JSON module summary
 anlangc uvi file.anl [out.uvi]     # machine-readable interface JSON
 anlangc --json check file.anl      # JSON diagnostics
-make test && make consistency-test && make mcp-test   # repo verification
+make test && make consistency-test && make generics-syntax-test && make mcp-test   # repo verification
 ```
 Inspect relevant docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEND.md`, `docs/C_FFI.md`, `docs/BENCHMARKS.md`.
 

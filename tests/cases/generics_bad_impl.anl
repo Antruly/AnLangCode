@@ -1,0 +1,6 @@
+(anl 1
+  (module example.generics_bad_impl)
+  (impl Eq u64
+    (fn eq (params (a u64) (b u64)) (ret bool) (effects)
+      (return (eq a b))))
+  (fn main (params) (ret unit) (effects) (return)))

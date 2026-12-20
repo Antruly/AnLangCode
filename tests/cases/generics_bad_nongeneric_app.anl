@@ -1,0 +1,4 @@
+(anl 1
+  (module example.generics_bad_nongeneric_app)
+  (type struct Point (field x u64))
+  (fn main (params (p (Point u64))) (ret unit) (effects) (return)))

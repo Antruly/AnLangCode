@@ -131,6 +131,7 @@ make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
+make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
 make io-test           # 文件/stdin/args/env 双后端测试
 ```

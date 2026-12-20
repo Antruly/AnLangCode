@@ -40,6 +40,7 @@ v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值�
 unit bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 u8x16 u8x32
 region-token
 named-type
+(Ctor TYPE...)                 ; 泛型类型应用，Ctor 为已声明泛型类型；类型名可首字母大写
 (array TYPE N)
 (own TYPE)
 (shared TYPE)
@@ -66,11 +67,16 @@ named-type
 
 ```text
 (type struct NAME (field FIELD TYPE)...)
+(type struct NAME (type-params (T...)) (field FIELD TYPE)...)
 (type struct NAME (repr c) (field FIELD TYPE)...)
+(type struct NAME (type-params (T...)) (repr c) (field FIELD TYPE)...)
 (type struct NAME (repr c packed) (field FIELD TYPE)...)
 (type enum NAME (variant NAME)? (variant NAME (field FIELD TYPE)...)...)
-(type opaque NAME)?             ; 仅外部接口摘要需要时允许
+(type enum NAME (type-params (T...)) (variant NAME)? (variant NAME (field FIELD TYPE)...)...)
+(type opaque NAME)?             ; 仅外部接口摘要需要时允许；不支持 type-params
 ```
+
+带 `(type-params (T...))` 的类型声明是泛型模板；`type-params` 位于类型名之后、`(repr ...)` 与字段/变体之前，列表非空且名字不重复、不与原始类型同名。`opaque` 类型带 `type-params` 报 `E_TYPE_INVALID`。类型参数在字段与载荷类型中按名字绑定；类型名/类型参数名允许 `[A-Za-z][A-Za-z0-9_]*`。
 
 `(repr c)` 和 `(repr c packed)` 是结构体布局标注，位于名字之后、字段之前；不带标注的结构体保持原有 AnLang 布局，不参与 `sizeof`/`alignof`/`offsetof` 和原始内存布局兼容计算。`repr(C)` 字段类型限于 Copy 标量（不含 128 位）、原始指针、固定数组和嵌套布局结构体；`(repr c)` 静态布局与 packed 打包规则见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 6、8 节。
 
@@ -84,6 +90,7 @@ named-type
 
 ```text
 (fn NAME
+  (type-params (T...))?          ; 泛型函数模板；位于函数名之后、regions 之前
   (regions REGION...)?
   (outlives LONGER SHORTER)*
   (params (NAME TYPE)...)
@@ -104,6 +111,7 @@ named-type
 
 规则：
 
+- 泛型函数可带 `(type-params (T...))`（非空、无重复、不得与原始类型同名）；泛型函数模板不得带 `(export c)`，其类型参数不得出现在 `(fn ...)` 函数类型中。阶段 12(b) 只做模板结构检查，模板函数不进入完整类型/验证检查；具体函数中的泛型类型应用或 `(call (inst NAME TYPE...) ...)` 在检查阶段以 `E_UNSUPPORTED` 拒绝，等待单态化。模板内可保留 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令供后续单态化折叠。
 - 签名字段按上面列出的顺序出现；`regions` 可以省略或为空；`outlives` 可以出现零次或多次，每次写一条约束 `(outlives r0 r1)`，表示 `r0` 至少和 `r1` 一样长。
 - 参数名和局部名共用命名空间，不得重名，也不能与区域参数重名。参数和局部槽在 Core 层都是局部位置，通过 `$name` 访问。参数初始已初始化，局部初始未初始化。
 - 效果按固定顺序写出，取自 `io`、`alloc`、`abort`、`task`；`(effects)` 表示空集合。省略 `safety` 等价于 `safe`；不安全函数写 `(safety unsafe)`。
@@ -229,8 +237,9 @@ place := $NAME
 
 | 形式 | 结果 | 说明 |
 |---|---|---|
-| `(call F %arg...)` | `F` 的返回类型，`unit` 时无结果 | 调用本地函数或导入函数 |
-| `(fnref FUNC)` | `FUNC` 签名对应的 `(fn (params ...) (ret ...) (effects ...))` | 取得函数值，必须写成 `(let %N (fnref FUNC))`；无效果，不需要不安全上下文；函数值为 Copy，可任意复制，`FUNC` 必须是已声明函数 |
+| `(call F %arg...)` | `F` 的返回类型，`unit` 时无结果 | 调用本地函数或导入函数；泛型函数必须显式写 `(call (inst F T...) %arg...)`，省略 `(inst ...)` 报 `E_TYPE_INVALID` |
+| `(call (inst F T...) %arg...)` | 实例化后的返回类型 | 显式实例化泛型函数；`T...` 为闭合或模板内可见的类型参数，个数必须等于 `F` 的 `type-params` 元数；`(inst ...)` 只能出现在 `call` 目标位置 |
+| `(fnref FUNC)` | `FUNC` 签名对应的 `(fn (params ...) (ret ...) (effects ...))` | 取得函数值，必须写成 `(let %N (fnref FUNC))`；无效果，不需要不安全上下文；函数值为 Copy，可任意复制，`FUNC` 必须是已声明的非泛型函数，泛型函数或 `(fnref (inst ...))` 报 `E_TYPE_INVALID` |
 | `(call.indirect %f %arg...)` | 被调函数签名的返回类型，`unit` 时无结果 | 通过函数值临时值 `%f` 间接调用；实参数量与类型必须与被调签名匹配，效果取被调签名并受当前函数声明约束；`%f` 不被消费；返回 `unit` 时直接作为语句，不写 `let` |
 | `(call.extern BINDING F %arg...)` | 绑定返回类型，`unit` 时无结果 | 调用链接时绑定的 C 函数；只能在不安全上下文 |
 | `(call.fnptr %fn %arg...)` | 函数指针签名的返回类型 | 通过 `lib.symbol` 得到的函数指针调用；只能在不安全上下文 |

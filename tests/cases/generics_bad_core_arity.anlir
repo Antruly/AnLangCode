@@ -1,0 +1,14 @@
+(anlir 1
+  (module a.b)
+  (types
+    (type struct Box (type-params (T)) (field value T)))
+  (functions
+    (fn box_get
+      (type-params (T))
+      (params (b (Box T)) (c Box))
+      (ret T)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (move (field $b value)))
+          (return %0))))))
