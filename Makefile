@@ -590,3 +590,6 @@ string-uuid-test: all
 
 string-strip-test: all
 	python3 tests/string_strip_smoke.py
+
+fmt-radix-test: all
+	python3 tests/fmt_radix_smoke.py

@@ -235,6 +235,7 @@ jobs:
           make string-ci-test
           make string-uuid-test
           make string-strip-test
+          make fmt-radix-test
           make loop-let-test
           make simd-test
           make bit-ext-test
