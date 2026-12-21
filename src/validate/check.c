@@ -6516,6 +6516,54 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "net.unix_listen")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.unix_listen takes path and backlog");
+    anl_sem_type *path = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &path) || !lookup_temp(fc, items[2], &b) ||
+        path->kind != ANL_SEM_STRING || b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "net.unix_listen requires string and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.unix_connect")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.unix_connect takes path and timeout");
+    anl_sem_type *path = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &path) || !lookup_temp(fc, items[2], &to) ||
+        path->kind != ANL_SEM_STRING || to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "net.unix_connect requires string and i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.unix_accept")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.unix_accept takes handle and timeout");
+    anl_sem_type *h = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &to) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "net.unix_accept requires i64 handle and timeout");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net unix dgram endpoint op takes path");
+    anl_sem_type *path = NULL;
+    if (!lookup_temp(fc, items[1], &path) || path->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "net unix dgram endpoint op requires string path");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "net.unix_dgram_send_to")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net.unix_dgram_send_to takes handle, path, data, timeout");
+    anl_sem_type *h = NULL, *path = NULL, *d = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &path) ||
+        !lookup_temp(fc, items[3], &d) || !lookup_temp(fc, items[4], &to) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        path->kind != ANL_SEM_STRING || d->kind != ANL_SEM_STRING ||
+        to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "net.unix_dgram_send_to requires i64, string, string, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "tls.listen")) {
     if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.listen takes host, port, backlog, cert, key");
     anl_sem_type *h = NULL, *p = NULL, *b = NULL, *c = NULL, *k = NULL;

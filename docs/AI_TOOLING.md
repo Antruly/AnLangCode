@@ -131,6 +131,7 @@ make net-test          # POSIX TCP 客户端/服务端与 poll 异步等待测�
 make net-resolve-test  # DNS 解析安全封装测试
 make net-udp-test      # UDP 连接/收发安全封装测试
 make net-udp-server-test # UDP 服务端 bind/recvfrom/send_last 测试
+make net-unix-test     # Unix domain stream/dgram socket 双后端 smoke（echo/错误路径/边界/句柄清理）
 make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
 make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试

@@ -994,13 +994,25 @@ provider 一致性与安全门禁：`make provider-conformance-test` 运行可�
 
 ## `std.net`
 
-基于 POSIX sockets 的安全 TCP 封装，不向普通调用方暴露 fd（仅提供 provider 适配所需的受校验 `fd(h)` 能力），所有阻塞操作支持超时，接收有 1 MiB 上限。该同步阻塞路径不依赖 `async` provider，是异步 loop 不可用/配置非法时的阻塞回退路径（显式失败只发生在 `std.async`，不会静默回退）；句柄使用线程局部存活表校验（伪造/陈旧/关闭句柄在解引用前拒绝），句柄不跨线程共享：
+基于 POSIX sockets 的安全 TCP/UDP 与 Unix domain socket（stream/dgram）封装，不向普通调用方暴露 fd（仅提供 provider 适配所需的受校验 `fd(h)` 能力），所有阻塞操作支持超时，接收有 1 MiB 上限。该同步阻塞路径不依赖 `async` provider，是异步 loop 不可用/配置非法时的阻塞回退路径（显式失败只发生在 `std.async`，不会静默回退）；句柄使用线程局部存活表校验（伪造/陈旧/关闭句柄在解引用前拒绝），句柄不跨线程共享：
 
 - `tcp_connect(host, port, timeout_ms) -> i64`：连接成功返回句柄，失败返回 `0`；
 - `tcp_listen(host, port, backlog) -> i64`：监听成功返回句柄，失败返回 `0`；
 - `tcp_accept(listener, timeout_ms) -> i64`：带超时接受连接，失败/超时返回 `0`；
 - `udp_connect(host, port) -> i64`：连接型 UDP 句柄，可复用 send/recv/wait_read/close；
 - `udp_bind(host, port) -> i64`、`udp_recvfrom_or(h, max_len, timeout, fallback)`（记住发送方）、`udp_send_last(h, data, timeout)`：UDP 服务端安全封装；
+- `unix_listen(path, backlog) -> i64`：在文件系统路径上绑定并监听 Unix domain stream socket（`AF_UNIX`/`SOCK_STREAM`，`backlog` 夹取同 TCP），成功返回句柄，失败返回 `0` 并保留 `errno`；路径须容纳于 `sun_path`（Linux 为 107 字节文本加 NUL，超长返回 `0` 且 `errno=ENAMETOOLONG`；空路径或内嵌 NUL 返回 `0` 且 `errno=EINVAL`），路径已存在返回 `0` 且 `errno=EADDRINUSE`（不自动删除已有文件/旧 socket），权限不足/父目录缺失分别保留 `EACCES`/`ENOENT`；`unix_close` 会清理本句柄绑定创建的 socket 文件（按 `lstat` 设备/inode 校验，不删除被替换的其他文件）；
+- `unix_connect(path, timeout_ms) -> i64`：连接 Unix domain stream socket 路径，成功返回句柄，失败返回 `0` 并保留 `errno`（路径校验与错误同上；超时返回 `0` 且 `errno=ETIMEDOUT`）；
+- `unix_accept(listener, timeout_ms) -> i64`：接受连接（`timeout_ms < 0` 阻塞、`0` 非阻塞轮询、`>0` 最多等待毫秒），失败/超时返回 `0`，伪造/已关闭句柄 `errno=EBADF`，超时 `errno=ETIMEDOUT`；
+- `unix_send(h, data, timeout_ms) -> i64`：在 Unix stream 或已连接 dgram 句柄上发送全部字节（超时语义同 `send`），返回发送字节数，失败返回 `-1`；
+- `unix_recv_or(h, max_len, timeout_ms, fallback) -> string` / `unix_recv(h, max_len, timeout_ms) -> string`：在 Unix 句柄上接收最多 `max_len` 字节（上限 1 MiB，超出直接返回 fallback / 空串；EOF 返回空串，超时/错误返回 fallback / 空串）；
+- `unix_close(h)`：安全关闭 Unix 句柄；绑定型监听/dgram 句柄会清理其拥有的 socket 路径；重复关闭/伪造/已关闭句柄为安全空操作；
+- `unix_dgram_bind(path) -> i64`：绑定 Unix domain datagram socket（`AF_UNIX`/`SOCK_DGRAM`）到文件系统路径，路径长度/空路径/已存在/权限错误语义同 `unix_listen`，关闭时清理 socket 路径；
+- `unix_dgram_connect(path) -> i64`：创建已连接 Unix domain datagram 句柄，失败返回 `0` 并保留 `errno`；
+- `unix_dgram_send_to(h, path, data, timeout_ms) -> i64`：从 dgram 句柄向显式文件系统路径发送数据报（路径校验同上），返回发送字节数，失败返回 `-1`；
+- `unix_dgram_recvfrom_or(h, max_len, timeout_ms, fallback) -> string` / `unix_dgram_recvfrom(h, max_len, timeout_ms) -> string`：接收 Unix datagram 并记住发送方路径（供 `unix_dgram_send_last` 回复），超时/错误返回 fallback / 空串；
+- `unix_dgram_send_last(h, data, timeout_ms) -> i64`：向最近收到的 Unix datagram 发送方回复，失败返回 `-1`；
+- 通用句柄能力复用：`wait_read`/`wait_write`/`fd`/`local_port` 对 Unix 句柄同样有效（`local_port` 对 `AF_UNIX` 返回 `-1`）；Unix 句柄与 TCP/UDP 句柄共享线程局部存活表校验与超时/阻塞语义，非阻塞轮询、阻塞等待与超时行为一致；Windows 构建中 Unix socket 入口为返回失败并把 `errno` 设为 `ENOSYS` 的桩；
 - `resolve(host) -> string` / `resolve_or(host, fallback)`：DNS 解析为首选 IPv4/IPv6 地址字符串；
 - `local_port(h) -> i64`：本端端口，失败返回 `-1`；
 - `send(h, data, timeout_ms) -> i64`：返回发送字节数，失败返回 `-1`；

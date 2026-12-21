@@ -735,6 +735,9 @@ net-udp-test: all
 net-udp-server-test: all
 	python3 tests/net_udp_server_smoke.py
 
+net-unix-test: all
+	python3 tests/net_unix_smoke.py
+
 ipv4-test: all
 	python3 tests/ipv4_smoke.py
 

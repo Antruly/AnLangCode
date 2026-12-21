@@ -1640,6 +1640,12 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_time_utc_part", "declare i64 @anl_time_utc_part(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_parse_f64", "declare i64 @anl_parse_f64(ptr, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_net_resolve", "declare i64 @anl_net_resolve(ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_listen", "declare ptr @anl_net_unix_listen(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_connect", "declare ptr @anl_net_unix_connect(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_accept", "declare ptr @anl_net_unix_accept(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_dgram_bind", "declare ptr @anl_net_unix_dgram_bind(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_dgram_connect", "declare ptr @anl_net_unix_dgram_connect(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_unix_dgram_send_to", "declare i64 @anl_net_unix_dgram_send_to(ptr, ptr, i64, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_async_new", "declare ptr @anl_async_new()") &&
          ensure_plain_decl(b, "R:anl_async_close", "declare void @anl_async_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_async_add", "declare i64 @anl_async_add(ptr, ptr, i64)") &&
@@ -5101,6 +5107,74 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call { ptr, i64 } @anl_net_resolve_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, hl, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "net.unix_listen")) {
+    if (len != 3) return bfail(b, op, "net.unix_listen takes path and backlog");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*b64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = zext i32 %s to i64", b64, v2);
+    em(f, "  %s = call ptr @anl_net_unix_listen(ptr %s, i64 %s, i64 %s)", rh, pp, pl, b64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.unix_connect")) {
+    if (len != 3) return bfail(b, op, "net.unix_connect takes path and timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*to64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = add i64 %s, 0", to64, v2);
+    em(f, "  %s = call ptr @anl_net_unix_connect(ptr %s, i64 %s, i64 %s)", rh, pp, pl, to64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.unix_accept")) {
+    if (len != 3) return bfail(b, op, "net.unix_accept takes handle and timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*to64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = add i64 %s, 0", to64, v2);
+    em(f, "  %s = call ptr @anl_net_unix_accept(ptr %s, i64 %s)", rh, hp, to64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.unix_dgram_bind") || atom_eq(head, "net.unix_dgram_connect")) {
+    const bool bind_op = atom_eq(head, "net.unix_dgram_bind");
+    if (len != 2) return bfail(b, op, "net unix dgram endpoint op takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = call ptr @%s(ptr %s, i64 %s)", rh, bind_op ? "anl_net_unix_dgram_bind" : "anl_net_unix_dgram_connect", pp, pl);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.unix_dgram_send_to")) {
+    if (len != 5) return bfail(b, op, "net.unix_dgram_send_to takes handle, path, data, timeout");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*pp=new_val(f),*pl=new_val(f),*dp=new_val(f),*dl=new_val(f),*to64=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v3);
+    em(f, "  %s = add i64 %s, 0", to64, v4);
+    em(f, "  %s = call i64 @anl_net_unix_dgram_send_to(ptr %s, ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+       r, hp, pp, pl, dp, dl, to64);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "tls.listen")) {
     if (len != 6) return bfail(b, op, "tls.listen takes host, port, backlog, cert, key");

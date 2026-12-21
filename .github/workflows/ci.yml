@@ -275,6 +275,7 @@ jobs:
           net-resolve-test
           net-udp-test
           net-udp-server-test
+          net-unix-test
           ipv4-test
           ipv6-test
           cidr-v4-range-test

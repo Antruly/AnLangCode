@@ -37,6 +37,7 @@ make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull strea
 make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)
 make win-iocp-test     # std.os IOCP post/cancel builtins: Linux ENOSYS stubs, diagnostics and LLVM lowering
 make win-native-test   # Windows IR triple/datalayout, Linux IR fixture, driver dry-run, cross PE build
+make net-unix-test     # std.net Unix domain stream/dgram socket 双后端 smoke（echo/错误路径/边界/句柄清理）
 ```
 
 ## Language/compiler workflow

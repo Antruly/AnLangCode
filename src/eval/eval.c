@@ -7689,6 +7689,58 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (outlen > 0u) memcpy(copy, src, outlen);
     return val_string(ev, copy, outlen);
   }
+  if (atom_is(head, "net.unix_listen")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.unix_listen"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || bv == NULL || pv->type->kind != ANL_SEM_STRING || bv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.unix_listen requires string and u32"); return NULL; }
+    void *h = anl_net_unix_listen(pv->as.string_value.data, (long)pv->as.string_value.len, (long)(bv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.unix_connect")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.unix_connect"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (pv == NULL || tv == NULL || pv->type->kind != ANL_SEM_STRING || tv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.unix_connect requires string and i64"); return NULL; }
+    void *h = anl_net_unix_connect(pv->as.string_value.data, (long)pv->as.string_value.len, (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.unix_accept")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.unix_accept"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || tv == NULL || hv->type->kind != ANL_SEM_INT || tv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.unix_accept requires handle and timeout"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    void *r = anl_net_unix_accept(h, (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)r);
+  }
+  if (atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net unix dgram endpoint op"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net unix dgram endpoint op requires string path"); return NULL; }
+    void *h = atom_is(head, "net.unix_dgram_bind")
+      ? anl_net_unix_dgram_bind(pv->as.string_value.data, (long)pv->as.string_value.len)
+      : anl_net_unix_dgram_connect(pv->as.string_value.data, (long)pv->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "net.unix_dgram_send_to")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.unix_dgram_send_to"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || pv == NULL || dv == NULL || tv == NULL ||
+        hv->type->kind != ANL_SEM_INT || pv->type->kind != ANL_SEM_STRING ||
+        dv->type->kind != ANL_SEM_STRING || tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.unix_dgram_send_to requires i64, string, string, i64"); return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long n = anl_net_unix_dgram_send_to(h, pv->as.string_value.data, (long)pv->as.string_value.len,
+                                        (const unsigned char *)dv->as.string_value.data,
+                                        (long)dv->as.string_value.len,
+                                        (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)n);
+  }
   if (atom_is(head, "tls.listen")) {
     if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.listen"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

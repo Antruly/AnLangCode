@@ -15,5 +15,13 @@ int64_t anl_net_resolve(const char *host, int64_t hlen, char *out, int64_t cap);
 int anl_net_fd(void *handle);
 int64_t anl_net_handle_fd(void *handle);
 int64_t anl_net_wait(void *handle, int64_t timeout_ms, int64_t write_ready);
+void *anl_net_unix_listen(const char *path, int64_t hlen, int64_t backlog);
+void *anl_net_unix_connect(const char *path, int64_t hlen, int64_t timeout_ms);
+void *anl_net_unix_accept(void *listener, int64_t timeout_ms);
+void *anl_net_unix_dgram_bind(const char *path, int64_t hlen);
+void *anl_net_unix_dgram_connect(const char *path, int64_t hlen);
+int64_t anl_net_unix_dgram_send_to(void *handle, const char *path, int64_t plen,
+                                   const unsigned char *data, int64_t len,
+                                   int64_t timeout_ms);
 void anl_net_close(void *handle);
 #endif

@@ -3933,6 +3933,23 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if ((atom_is(head, "net.unix_listen") || atom_is(head, "net.unix_connect")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "net.unix_accept") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "net.unix_dgram_send_to") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if (atom_is(head, "async.timer_new") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
@@ -5431,6 +5448,8 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "tls.session_ticket") || atom_is(head, "tls.session_set") ||
                  atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen") || atom_is(head, "net.udp_connect") ||
                  atom_is(head, "net.udp_bind") || atom_is(head, "net.udp_recvfrom_or") || atom_is(head, "net.udp_send_last") ||
+                 atom_is(head, "net.unix_listen") || atom_is(head, "net.unix_connect") || atom_is(head, "net.unix_accept") ||
+                 atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect") || atom_is(head, "net.unix_dgram_send_to") ||
                  atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||
                  atom_is(head, "net.send") || atom_is(head, "net.recv_or") ||
                  atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write") ||

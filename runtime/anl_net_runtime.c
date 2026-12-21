@@ -6,13 +6,16 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <unistd.h>
 typedef int net_sock_t;
 typedef socklen_t net_socklen_t;
@@ -21,6 +24,11 @@ typedef socklen_t net_socklen_t;
 #define NET_EINTR EINTR
 #define NET_EINPROGRESS EINPROGRESS
 #define NET_ECONNREFUSED ECONNREFUSED
+#define NET_EBADF EBADF
+#define NET_ETIMEDOUT ETIMEDOUT
+#define NET_EIO EIO
+#define NET_ENOMEM ENOMEM
+#define ANL_NET_UNIX_PATH_CAP (sizeof(((struct sockaddr_un *)0)->sun_path))
 static int net_last_errno(void) { return errno; }
 static int net_sock_close(net_sock_t fd) { return close(fd); }
 static int net_retryable_wouldblock(int e) { return e == EAGAIN || e == EWOULDBLOCK; }
@@ -34,6 +42,11 @@ typedef int net_socklen_t;
 #define NET_EINTR ANL_EINTR
 #define NET_EINPROGRESS ANL_EINPROGRESS
 #define NET_ECONNREFUSED ANL_ECONNREFUSED
+#define NET_EBADF ANL_EBADF
+#define NET_ETIMEDOUT ANL_ETIMEDOUT
+#define NET_EIO ANL_EIO
+#define NET_ENOMEM ANL_ENOMEM
+#define ANL_NET_UNIX_PATH_CAP 108u
 static int net_last_errno(void) { return anl_win_map_wsa(WSAGetLastError()); }
 static int net_sock_close(net_sock_t fd) { return closesocket(fd); }
 static int net_retryable_wouldblock(int e) { return e == ANL_EAGAIN; }
@@ -60,6 +73,11 @@ typedef struct anl_net_handle {
   struct sockaddr_storage peer;
   net_socklen_t peer_len;
   int has_peer;
+  char unix_path[ANL_NET_UNIX_PATH_CAP];
+  int64_t unix_path_len;
+  int unix_unlink;
+  uint64_t unix_ino;
+  uint64_t unix_dev;
   struct anl_net_handle *next_live;
 } anl_net_handle;
 
@@ -84,16 +102,87 @@ static anl_net_handle *net_check(void *h) {
 static void *net_wrap(net_sock_t fd) {
   if (fd == NET_INVALID_SOCK) return NULL;
   anl_net_handle *h = (anl_net_handle *)malloc(sizeof(*h));
-  if (!h) { (void)net_sock_close(fd); return NULL; }
+  if (!h) { (void)net_sock_close(fd); errno = NET_ENOMEM; return NULL; }
   h->fd = fd;
   h->magic = ANL_NET_MAGIC;
   memset(&h->peer, 0, sizeof(h->peer));
   h->peer_len = 0;
   h->has_peer = 0;
+  memset(h->unix_path, 0, sizeof(h->unix_path));
+  h->unix_path_len = 0;
+  h->unix_unlink = 0;
+  h->unix_ino = 0;
+  h->unix_dev = 0;
   h->next_live = g_net_live;
   g_net_live = h;
   return h;
 }
+
+static void net_unlink_bound(anl_net_handle *h) {
+#ifndef _WIN32
+  if (!h || !h->unix_unlink || h->unix_path_len <= 0) return;
+  int saved = errno;
+  struct stat st;
+  if (lstat(h->unix_path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+      (h->unix_ino == 0 || (uint64_t)st.st_ino == h->unix_ino) &&
+      (h->unix_dev == 0 || (uint64_t)st.st_dev == h->unix_dev)) {
+    (void)unlink(h->unix_path);
+  }
+  errno = saved;
+#else
+  (void)h;
+#endif
+}
+
+static void *net_wrap_unix_bound(net_sock_t fd, const char *path, int64_t hlen) {
+  void *vp = net_wrap(fd);
+  if (!vp) return NULL;
+  if (path && hlen > 0 && hlen < (int64_t)ANL_NET_UNIX_PATH_CAP) {
+    anl_net_handle *h = (anl_net_handle *)vp;
+    memcpy(h->unix_path, path, (size_t)hlen);
+    h->unix_path[hlen] = '\0';
+    h->unix_path_len = hlen;
+#ifndef _WIN32
+    struct stat st;
+    if (lstat(h->unix_path, &st) == 0) {
+      h->unix_ino = (uint64_t)st.st_ino;
+      h->unix_dev = (uint64_t)st.st_dev;
+    }
+#endif
+    h->unix_unlink = 1;
+  }
+  return vp;
+}
+
+#ifndef _WIN32
+static int net_unix_addr(const char *path, int64_t hlen,
+                         struct sockaddr_un *sa, net_socklen_t *salen) {
+  if (!path || hlen <= 0) { errno = EINVAL; return 0; }
+  if (hlen >= (int64_t)sizeof(sa->sun_path)) {
+    errno = ENAMETOOLONG;
+    return 0;
+  }
+  if (memchr(path, '\0', (size_t)hlen) != NULL) {
+    errno = EINVAL;
+    return 0;
+  }
+  memset(sa, 0, sizeof(*sa));
+  sa->sun_family = AF_UNIX;
+  memcpy(sa->sun_path, path, (size_t)hlen);
+  sa->sun_path[hlen] = '\0';
+  *salen = (net_socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+                           (size_t)hlen + 1u);
+  return 1;
+}
+
+static net_sock_t net_unix_socket(int type) {
+  net_sock_t s = socket(AF_UNIX, type, 0);
+  if (s == NET_INVALID_SOCK) return s;
+  int flags = fcntl(s, F_GETFD, 0);
+  if (flags >= 0) (void)fcntl(s, F_SETFD, flags | FD_CLOEXEC);
+  return s;
+}
+#endif
 
 static char *net_dup(const char *s, int64_t len) {
   if (!s || len < 0 || len > 1024) return NULL;
@@ -319,6 +408,204 @@ void *anl_net_udp_bind(const char *host, int64_t hlen, int64_t port) {
   return net_wrap(fd);
 }
 
+void *anl_net_unix_listen(const char *path, int64_t hlen, int64_t backlog) {
+#ifdef _WIN32
+  (void)path;
+  (void)hlen;
+  (void)backlog;
+  errno = ANL_ENOSYS;
+  return NULL;
+#else
+  struct sockaddr_un sa;
+  net_socklen_t sl = 0;
+  if (!net_unix_addr(path, hlen, &sa, &sl)) return NULL;
+  if (net_ensure_init() != 0) return NULL;
+  net_sock_t fd = net_unix_socket(SOCK_STREAM);
+  if (fd == NET_INVALID_SOCK) { errno = net_last_errno(); return NULL; }
+  if (net_sock_bind(fd, (struct sockaddr *)&sa, sl) != 0) {
+    int e = net_last_errno();
+    (void)net_sock_close(fd);
+    errno = e;
+    return NULL;
+  }
+  int bl = (backlog > 0 && backlog < 1024) ? (int)backlog : 16;
+  if (listen(fd, bl) != 0) {
+    int e = net_last_errno();
+    (void)unlink(sa.sun_path);
+    (void)net_sock_close(fd);
+    errno = e;
+    return NULL;
+  }
+  void *vh = net_wrap_unix_bound(fd, path, hlen);
+  if (!vh) {
+    int e = errno;
+    (void)unlink(sa.sun_path);
+    errno = e;
+    return NULL;
+  }
+  return vh;
+#endif
+}
+
+void *anl_net_unix_connect(const char *path, int64_t hlen, int64_t timeout_ms) {
+#ifdef _WIN32
+  (void)path;
+  (void)hlen;
+  (void)timeout_ms;
+  errno = ANL_ENOSYS;
+  return NULL;
+#else
+  struct sockaddr_un sa;
+  net_socklen_t sl = 0;
+  if (!net_unix_addr(path, hlen, &sa, &sl)) return NULL;
+  if (net_ensure_init() != 0) return NULL;
+  net_sock_t fd = net_unix_socket(SOCK_STREAM);
+  if (fd == NET_INVALID_SOCK) { errno = net_last_errno(); return NULL; }
+  net_set_nonblock(fd, 1);
+  int rc = net_sock_connect(fd, (struct sockaddr *)&sa, sl);
+  int ok = rc == 0 ? 1 : 0;
+  int e = ok ? 0 : net_last_errno();
+  if (!ok && (net_retryable_inprogress(e) || net_retryable_wouldblock(e))) {
+    int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 5000;
+    int wr = net_wait_fd(fd, wait_ms, 2);
+    if (wr > 0) {
+      int err = 0;
+      socklen_t elen = (socklen_t)sizeof(err);
+      if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+        ok = 1;
+      } else {
+        if (err != 0) e = err;
+        else e = net_last_errno();
+        if (e == 0) e = NET_EIO;
+      }
+    } else if (wr == 0) {
+      e = NET_ETIMEDOUT;
+    } else {
+      int pe = net_last_errno();
+      e = pe != 0 ? pe : NET_EIO;
+    }
+  }
+  if (!ok) {
+    (void)net_sock_close(fd);
+    errno = e;
+    return NULL;
+  }
+  net_set_nonblock(fd, 0);
+  return net_wrap(fd);
+#endif
+}
+
+void *anl_net_unix_accept(void *listener, int64_t timeout_ms) {
+#ifdef _WIN32
+  (void)listener;
+  (void)timeout_ms;
+  errno = ANL_ENOSYS;
+  return NULL;
+#else
+  anl_net_handle *l = net_check(listener);
+  if (!l) { errno = NET_EBADF; return NULL; }
+  int rc = net_wait_fd(l->fd, timeout_ms, 1);
+  if (rc == 0) { errno = NET_ETIMEDOUT; return NULL; }
+  if (rc < 0) {
+    int e = net_last_errno();
+    errno = e != 0 ? e : NET_EIO;
+    return NULL;
+  }
+  net_sock_t cfd;
+  do {
+    cfd = accept(l->fd, NULL, NULL);
+  } while (cfd == NET_INVALID_SOCK && net_last_errno() == NET_EINTR);
+  if (cfd == NET_INVALID_SOCK) { errno = net_last_errno(); return NULL; }
+  int flags = fcntl(cfd, F_GETFD, 0);
+  if (flags >= 0) (void)fcntl(cfd, F_SETFD, flags | FD_CLOEXEC);
+  return net_wrap(cfd);
+#endif
+}
+
+void *anl_net_unix_dgram_bind(const char *path, int64_t hlen) {
+#ifdef _WIN32
+  (void)path;
+  (void)hlen;
+  errno = ANL_ENOSYS;
+  return NULL;
+#else
+  struct sockaddr_un sa;
+  net_socklen_t sl = 0;
+  if (!net_unix_addr(path, hlen, &sa, &sl)) return NULL;
+  if (net_ensure_init() != 0) return NULL;
+  net_sock_t fd = net_unix_socket(SOCK_DGRAM);
+  if (fd == NET_INVALID_SOCK) { errno = net_last_errno(); return NULL; }
+  if (net_sock_bind(fd, (struct sockaddr *)&sa, sl) != 0) {
+    int e = net_last_errno();
+    (void)net_sock_close(fd);
+    errno = e;
+    return NULL;
+  }
+  void *vh = net_wrap_unix_bound(fd, path, hlen);
+  if (!vh) {
+    int e = errno;
+    (void)unlink(sa.sun_path);
+    errno = e;
+    return NULL;
+  }
+  return vh;
+#endif
+}
+
+void *anl_net_unix_dgram_connect(const char *path, int64_t hlen) {
+#ifdef _WIN32
+  (void)path;
+  (void)hlen;
+  errno = ANL_ENOSYS;
+  return NULL;
+#else
+  struct sockaddr_un sa;
+  net_socklen_t sl = 0;
+  if (!net_unix_addr(path, hlen, &sa, &sl)) return NULL;
+  if (net_ensure_init() != 0) return NULL;
+  net_sock_t fd = net_unix_socket(SOCK_DGRAM);
+  if (fd == NET_INVALID_SOCK) { errno = net_last_errno(); return NULL; }
+  if (net_sock_connect(fd, (struct sockaddr *)&sa, sl) != 0) {
+    int e = net_last_errno();
+    (void)net_sock_close(fd);
+    errno = e;
+    return NULL;
+  }
+  return net_wrap(fd);
+#endif
+}
+
+int64_t anl_net_unix_dgram_send_to(void *handle, const char *path, int64_t plen,
+                                   const unsigned char *data, int64_t len,
+                                   int64_t timeout_ms) {
+#ifdef _WIN32
+  (void)handle;
+  (void)path;
+  (void)plen;
+  (void)data;
+  (void)len;
+  (void)timeout_ms;
+  errno = ANL_ENOSYS;
+  return -1;
+#else
+  anl_net_handle *h = net_check(handle);
+  if (!h) { errno = NET_EBADF; return -1; }
+  if (!data || len < 0) { errno = EINVAL; return -1; }
+  struct sockaddr_un sa;
+  net_socklen_t sl = 0;
+  if (!net_unix_addr(path, plen, &sa, &sl)) return -1;
+  if (len == 0) return 0;
+  net_set_timeout(h->fd, SO_SNDTIMEO, timeout_ms);
+  int n;
+  do {
+    n = (int)sendto(h->fd, (const char *)data, (int)len, NET_MSG_NOSIGNAL,
+                    (struct sockaddr *)&sa, sl);
+  } while (n < 0 && net_last_errno() == NET_EINTR);
+  if (n < 0) { errno = net_last_errno(); return -1; }
+  return (int64_t)n;
+#endif
+}
+
 int64_t anl_net_udp_recvfrom(void *handle, unsigned char *buf, int64_t maxlen, int64_t timeout_ms) {
   anl_net_handle *h = net_check(handle);
   if (!h || !buf || maxlen <= 0 || maxlen > ANL_NET_MAX_RECV) return -1;
@@ -526,5 +813,6 @@ void anl_net_close(void *handle) {
   h->magic = 0;
   if (h->fd != NET_INVALID_SOCK) (void)net_sock_close(h->fd);
   h->fd = NET_INVALID_SOCK;
+  net_unlink_bound(h);
   free(h);
 }

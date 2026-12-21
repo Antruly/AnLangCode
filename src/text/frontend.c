@@ -6350,6 +6350,54 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (net.resolve_or %%%zu %%%zu))", t, hv, fv)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
+  if (atom_is(head, "net.unix_listen")) {
+    if (len != 3) return fail(g->ctx, expr, "net.unix_listen takes path and backlog");
+    const anl_sexpr *pt=NULL,*bt=NULL; size_t pv=0,bv=0;
+    if (!lower_expr(g,items[1],&pt,&pv) || !lower_expr(g,items[2],&bt,&bv) || !atom_is(pt,"string") || !atom_is(bt,"u32"))
+      return fail(g->ctx, expr, "net.unix_listen requires string and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.unix_listen %%%zu %%%zu))", t, pv, bv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "net.unix_connect")) {
+    if (len != 3) return fail(g->ctx, expr, "net.unix_connect takes path and timeout");
+    const anl_sexpr *pt=NULL,*tt=NULL; size_t pv=0,tv=0;
+    if (!lower_expr(g,items[1],&pt,&pv) || !lower_expr(g,items[2],&tt,&tv) || !atom_is(pt,"string") || !atom_is(tt,"i64"))
+      return fail(g->ctx, expr, "net.unix_connect requires string and i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.unix_connect %%%zu %%%zu))", t, pv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "net.unix_accept")) {
+    if (len != 3) return fail(g->ctx, expr, "net.unix_accept takes handle and timeout");
+    const anl_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&tt,&tv) || !atom_is(ht,"i64") || !atom_is(tt,"i64"))
+      return fail(g->ctx, expr, "net.unix_accept requires i64 handle and timeout");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.unix_accept %%%zu %%%zu))", t, hv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect")) {
+    if (len != 2) return fail(g->ctx, expr, "net unix dgram endpoint op takes path");
+    const anl_sexpr *pt=NULL; size_t pv=0;
+    if (!lower_expr(g,items[1],&pt,&pv) || !atom_is(pt,"string"))
+      return fail(g->ctx, expr, "net unix dgram endpoint op requires string path");
+    const char *op = atom_is(head, "net.unix_dgram_bind") ? "net.unix_dgram_bind" : "net.unix_dgram_connect";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "net.unix_dgram_send_to")) {
+    if (len != 5) return fail(g->ctx, expr, "net.unix_dgram_send_to takes handle, path, data, timeout");
+    const anl_sexpr *ht=NULL,*pt=NULL,*dt=NULL,*tt=NULL; size_t hv=0,pv=0,dv=0,tv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&pt,&pv) ||
+        !lower_expr(g,items[3],&dt,&dv) || !lower_expr(g,items[4],&tt,&tv) ||
+        !atom_is(ht,"i64") || !atom_is(pt,"string") || !atom_is(dt,"string") || !atom_is(tt,"i64"))
+      return fail(g->ctx, expr, "net.unix_dgram_send_to requires i64, string, string, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.unix_dgram_send_to %%%zu %%%zu %%%zu %%%zu))", t, hv, pv, dv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "tls.listen")) {
     if (len != 6) return fail(g->ctx, expr, "tls.listen takes host, port, backlog, cert, key");
     const anl_sexpr *ts[5]; size_t vs[5];
