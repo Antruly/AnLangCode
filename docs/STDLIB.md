@@ -717,7 +717,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `range_u64(state, bound)`、`range_u32(state, bound)`：确定性范围映射（bound 为 0 返回 0）；
 - `unit_f64(state) -> f64`：确定性 `[0,1)` 浮点值。
 
-## `std.json`（JSON 写入 API + 纯 AnLang SIMD DOM 读路径）
+## `std.json`（JSON 写入/校验 API + 纯 AnLang SIMD DOM 构建/修改/序列化与查询）
 
 > 实现 vendored 自 [Antruly/anjson](https://github.com/Antruly/anjson)：完整实现位于
 > `lib/vendor/anjson/anjson.anl`（由 `scripts/vendor_anjson.sh` 从 anjson 仓库
@@ -741,8 +741,12 @@ DOM 读 API：
 
 - `parse_result(s) -> doc_result`：解析为不透明 i64 句柄；成功 `ok(handle)`，失败 `err(offset)`（错误偏移由 `validate` 给出）；
 - `free_handle(h)`、`value_type(h) -> u32`、`path_type(h, path) -> u32`、`path_len(h, path) -> i64`、`path_u64/i64/f64/bool/string(h, path, fallback)`；路径以 `/` 分段（连续 `/` 跳过、空路径为根、数组段必须全数字、对象取首个匹配键），类型码 0/1/2/3/4/5/6/7 分别为无效/null/bool/int/real/string/array/object；
-- DOM 实现为纯 AnLang：单遍迭代解析（父帧编码在容器节点字段中，支持任意嵌套深度；无递归栈限制）、`simd.*` 与 `str.find_special/str.load_*_le/str.parse_digits8` 原语扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、12×u32 句柄头（含数组与路径结果缓存）+ 4×u32 节点 arena（`std.vec` 批量原语）；重复 parse/free 复用句柄内存；写入器（`escape/quote/unescape_or/minify_or/pretty_or`）使用 16 字节 SIMD 分块扫描、整段批量追加与 `bytes.*` 紧凑字节缓冲（`take_string` 零拷贝交付，避免 `u32` 展开与二次拷贝），`minify_or` 对无空白输入直接返回原串；`path_f64` 对可精确表示的短小数走无 `strtod` 快路径；
-- 解析语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0` 等）由 `tests/json_native_parity.py` 比较原生二进制与参考解释器逐项校验；历史 yyjson 后端已移除；
+- RFC 6901 JSON Pointer 查询（悬空/非法 `~` 转义或含 NUL 的 pointer 视为无效）：`pointer_type(h, pointer) -> u32`、`pointer_len(h, pointer) -> i64`、`pointer_u64/i64/f64/bool/string(h, pointer, fallback)`；空 pointer 为根，非空必须以 `/` 开头，令牌按单遍 `~1` → `/`、`~0` → `~` 解码（支持空令牌与空键，数组段须为十进制下标且不溢出），对象取首个匹配键；
+- DOM 构建/修改（全部返回不透明 i64 句柄或 bool，不暴露裸指针）：`dom_new() -> i64` 创建根为 null 的 DOM（分配失败返回 0）；`dom_reset(h) -> bool` 释放已解码字符串、固定源串与路径/数组缓存并把句柄重置为 null 根（句柄保持有效，可继续复用）；`dom_set_null/bool/u64/i64/f64/string/array/object(h, path[, value]) -> bool` 替换 `path` 处已有值（空 `path` 为根，路径语义同 `path_*`）；`dom_array_push_null/bool/u64/i64/f64/string/array/object(h, path[, value]) -> bool` 向 `path` 处数组末尾追加值；`dom_object_put_null/bool/u64/i64/f64/string/array/object(h, path, key[, value]) -> bool` 设置 `path` 处对象的原始 `key` 成员（已存在则替换并保持成员位置，否则追加到末尾；`key` 可为任意有效 UTF-8 字节串，含 `/`、`~`、NUL 时可通过 pointer 查询访问）；`dom_array_remove(h, path, index u64) -> bool`、`dom_object_remove(h, path, key) -> bool` 删除元素/成员；字符串与键要求有效 UTF-8（写入后保持原始字节，仅序列化时转义），`f64` 仅接受有限值（NaN/±Infinity 返回 false），uint 覆盖完整 `u64`，int 覆盖完整 `i64`；非法/伪造/尺寸过小/未对齐或 magic 不匹配的句柄、缺失路径、类型不匹配或非法输入均返回 false 且不修改已有树；
+- DOM 序列化：`dom_compact_or(h, fallback) -> string` 输出紧凑 JSON，`dom_pretty_or(h, indent u32, fallback) -> string` 以 `indent`（0..8）空格缩进输出；无效句柄或越界 indent 返回 fallback；解析得到的简单字符串/数字尽可能原样输出，转义字符串与构建写入的字符串按 JSON 规则转义，`i64` 负数保留符号，`u64` 支持完整范围，构建的有限 `f64` 输出可被严格解析的十进制/科学计数法字面量；序列化支持任意嵌套深度（迭代栈，无递归限制）；
+- 句柄所有权：`parse_result` 成功返回的句柄与 `dom_new()` 返回的句柄均归调用者所有，必须且只能通过 `free_handle(h)` 释放（释放其节点 arena、解码存储、源串 pin 与缓存）；释放后句柄失效，不得再次使用；`dom_reset` 仅重置内容而不释放句柄本身；对无效/伪造句柄调用 `free_handle`、查询、修改或序列化均安全返回空值/fallback 而不访问非法内存；
+- DOM 实现为纯 AnLang：单遍迭代解析（父帧编码在容器节点字段中，支持任意嵌套深度；无递归栈限制）、`simd.*` 与 `str.find_special/str.load_*_le/str.parse_digits8` 原语扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、12×u32 句柄头（含数组与路径结果缓存）+ 4×u32 节点 arena（`std.vec` 批量原语）；DOM 构建/修改把字符串写入句柄内解码字节 vec（偏移高位标记），修改通过迭代栈在新临时 arena 中复制树并替换/删除/注入节点，成功后一次提交并清空路径与数组缓存，失败时保留原树；序列化使用迭代栈输出；重复 parse/free 复用句柄内存；写入器（`escape/quote/unescape_or/minify_or/pretty_or/dom_compact_or/dom_pretty_or`）使用 16 字节 SIMD 分块扫描、整段批量追加与 `bytes.*` 紧凑字节缓冲（`take_string` 零拷贝交付，避免 `u32` 展开与二次拷贝），`minify_or` 对无空白输入直接返回原串；`path_f64` 对可精确表示的短小数走无 `strtod` 快路径；
+- 解析/构建/修改/序列化语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0`、DOM 构建与修改往返、RFC 6901 指针转义查询、伪造/无效句柄、错误偏移、约 1 MiB 大文档）由 `tests/json_native_parity.py` 与 `tests/json_dom_smoke.py` 在解释器与原生后端及 ASan/LSAN 下逐项校验；历史 yyjson 后端已移除；
 - `tests/bench/bench_json.py` 测量 `anlang-native-dom`，`tests/bench/bench_dom_parity.py` 与 `tests/bench/bench_json_dimensions.py` 提供可选的 C 对照（外部 yyjson 源码）。
 
 ## `std.time`

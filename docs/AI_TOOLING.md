@@ -106,6 +106,7 @@ make codec-test        # hex/base64 跨语言对拍测试
 make random-test       # SplitMix64 随机辅助测试
 make json-test         # JSON 转义/字面量序列化测试
 make json-query-test   # JSON DOM 解析/路径查询测试
+make json-dom-test     # std.json DOM 构建/修改/紧凑与缩进序列化/RFC 6901 指针转义查询双后端测试（含 Python json 语料、伪造句柄、错误偏移、1MB 大文档与 ASan/LSAN）
 make std-http1-test    # std.http1 适配层逻辑测试双后端
 make std-http2-test    # std.http2 适配层逻辑测试双后端
 make std-http3-test    # std.http3 适配层逻辑测试双后端（qpack/frame/conn）

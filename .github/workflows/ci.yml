@@ -255,6 +255,7 @@ jobs:
           json-unescape-test
           json-query-test
           json-pointer-test
+          json-dom-test
           regex-test
           zlib-test
           crypto-test
