@@ -114,8 +114,35 @@ expected_lines.extend([
     "forged", "forged ok",
     "mismatch", "mismatch ok",
     "bounds", "bounds ok",
-    "gdeque smoke ok",
+    "invalid_b", "invalid_b ok",
+    "forged_b", "forged_b ok",
+    "u16_b", "u16_b ok",
 ])
+for label, base, fb in [
+    ("u8", 10, 200),
+    ("u32", 1000, 3000000000),
+    ("u64", 100000, 9000000000000),
+]:
+    expected_lines.extend([
+        label,
+        "pop",
+        str(base + 10), str(base + 11), str(base + 12),
+        str(base + 30), str(base + 4), str(base + 3), str(base + 2),
+        str(base + 1), str(base + 0), str(base + 20),
+        "single",
+        str(base + 61), "0", str(base + 60), "0",
+        "capboundary",
+        str(base), "8", "8", str(base + 50),
+        str(base + 50), str(base + 7), "8",
+        "clear",
+        "0", "8", "0", str(base + 72), str(base + 73), "0",
+        "set",
+        "true", str(base + 90), str(base + 91), "true",
+        "handles",
+        str(base + 80), str(base + 81), str(base + 82),
+        str(fb), str(fb), "true", "false", str(base + 84),
+    ])
+expected_lines.append("gdeque smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
 # ---------------------------------------------------------------------------
@@ -125,8 +152,9 @@ tmp = Path(tempfile.mkdtemp(prefix="anlgdeque-"))
 src = tmp / "gdeque_smoke.anl"
 body = f'''(anl 1 (module gdeque_smoke_test)
   (import "{ANLS}/gdeque.anl"
-    (only Deque new len_h capacity_h get_or_h len capacity get_or
-          push_back push_front free max_cap initial_cap header_len
+    (only Deque DequePop new len_h capacity_h get_or_h len capacity get_or
+          push_back push_front pop_front pop_back pop_front_h pop_back_h
+          set set_h clear free max_cap initial_cap header_len
           supported slot_of elem_offset valid grow_h invalid))
   (import "{ANLS}/testing.anl"
     (only assert_true assert_false assert_eq_u64 assert_eq_i64))
@@ -160,6 +188,31 @@ body = f'''(anl 1 (module gdeque_smoke_test)
     (return
       (add b
         (call buf_sum h (add off (const u64 1)) end))))
+
+  (fn copy_bytes
+    (params (h i64) (off u64) (end u64) (dst i64)) (ret unit) (effects alloc)
+    (if (ge off end) (do (return (const unit))) (do))
+    (let b (bytes.get_u8 h off (const u32 0)))
+    (let s (bytes.set_u8 dst off b))
+    (call copy_bytes h (add off (const u64 1)) end dst)
+    (return (const unit)))
+
+  (fn same_bytes
+    (params (a i64) (b i64) (off u64) (end u64)) (ret bool) (effects alloc)
+    (if (ge off end) (do (return (const bool true))) (do))
+    (let x (cast wrap u64 (bytes.get_u8 a off (const u32 0))))
+    (let y (cast wrap u64 (bytes.get_u8 b off (const u32 0))))
+    (if (ne x y) (do (return (const bool false))) (do))
+    (return (call same_bytes a b (add off (const u64 1)) end)))
+
+  (fn snapshot_bytes
+    (params (h i64) (n u64)) (ret i64) (effects alloc)
+    (let dst (bytes.new n))
+    (if (le dst (const i64 0)) (do (return dst)) (do))
+    (let t (bytes.set_len dst n))
+    (if (not t) (do (bytes.free dst) (return (const i64 0))) (do))
+    (call copy_bytes h (const u64 0) n dst)
+    (return dst))
 
   (fn fill_back
     (type-params (T))
@@ -763,6 +816,568 @@ body = f'''(anl 1 (module gdeque_smoke_test)
     (println "mismatch ok")
     (return (const unit)))
 
+  (fn expect_pop_fail
+    (type-params (T))
+    (params (p (DequePop T)) (eb i64) (el u64) (ec u64) (eh u64) (fb T))
+    (ret unit) (effects alloc abort)
+    (let d (get p deque))
+    (let val (get p value))
+    (drop p)
+    (call (inst check_fields T) d eb el ec eh)
+    (call assert_eq_u64 (cast wrap u64 val) (cast wrap u64 fb))
+    (return (const unit)))
+
+  (fn mismatch_one
+    (type-params (T))
+    (params (h i64) (ec u64) (el u64) (eh u64) (xv u64) (fb T))
+    (ret unit) (effects alloc abort)
+    (let total (add (const u64 24) (mul (const u64 8) (sizeof T))))
+    (let snap (call snapshot_bytes h total))
+    (let pf
+      (call (inst pop_front T)
+        (call (inst snap T) h el ec eh) fb))
+    (call (inst expect_pop_fail T) pf h el ec eh fb)
+    (let pb
+      (call (inst pop_back T)
+        (call (inst snap T) h el ec eh) fb))
+    (call (inst expect_pop_fail T) pb h el ec eh fb)
+    (let st
+      (call (inst set T)
+        (call (inst snap T) h el ec eh) (const u64 0)
+        (cast wrap T xv)))
+    (call (inst check_fields T) st h el ec eh)
+    (let cl
+      (call (inst clear T)
+        (call (inst snap T) h el ec eh)))
+    (call (inst check_fields T) cl h el ec eh)
+    (call assert_true (call same_bytes h snap (const u64 0) total))
+    (bytes.free snap)
+    (return (const unit)))
+
+  (fn guard_forged
+    (type-params (T))
+    (params (h i64) (n u64) (fb T) (xval T)) (ret unit) (effects alloc abort)
+    (let snap (call snapshot_bytes h n))
+    (call assert_false (call (inst valid T) h))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst pop_front_h T) h fb))
+      (cast wrap u64 fb))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst pop_back_h T) h fb))
+      (cast wrap u64 fb))
+    (call assert_false (call (inst set_h T) h (const u64 0) xval))
+    (call assert_true (call same_bytes h snap (const u64 0) n))
+    (bytes.free snap)
+    (return (const unit)))
+
+  (fn guard_forged_value
+    (type-params (T))
+    (params (h i64) (n u64) (ec u64) (el u64) (eh u64) (fb T) (xval T))
+    (ret unit) (effects alloc abort)
+    (let snap (call snapshot_bytes h n))
+    (let pf
+      (call (inst pop_front T)
+        (call (inst snap T) h el ec eh) fb))
+    (call (inst expect_pop_fail T) pf h el ec eh fb)
+    (let pb
+      (call (inst pop_back T)
+        (call (inst snap T) h el ec eh) fb))
+    (call (inst expect_pop_fail T) pb h el ec eh fb)
+    (let st
+      (call (inst set T)
+        (call (inst snap T) h el ec eh) (const u64 0) xval))
+    (call (inst check_fields T) st h el ec eh)
+    (let cl
+      (call (inst clear T)
+        (call (inst snap T) h el ec eh)))
+    (call (inst check_fields T) cl h el ec eh)
+    (call assert_true (call same_bytes h snap (const u64 0) n))
+    (bytes.free snap)
+    (return (const unit)))
+
+  (fn check_stageb_type
+    (type-params (T))
+    (params (label string) (base u64) (fb T))
+    (ret unit) (effects io alloc abort)
+    (println label)
+
+    ; Wrap-around ordering for pop_front and pop_back.
+    (let w0 (call (inst new T)))
+    (let w1 (call (inst fill_back T) w0 (const u64 5) base))
+    (let w2
+      (call (inst push_front T) w1 (cast wrap T (add base (const u64 12)))))
+    (let w3
+      (call (inst push_front T) w2 (cast wrap T (add base (const u64 11)))))
+    (let w4
+      (call (inst push_front T) w3 (cast wrap T (add base (const u64 10)))))
+    (let pf1 (call (inst pop_front T) w4 fb))
+    (let pf1d (get pf1 deque))
+    (let pf1v (get pf1 value))
+    (drop pf1)
+    (let pf2 (call (inst pop_front T) pf1d fb))
+    (let pf2d (get pf2 deque))
+    (let pf2v (get pf2 value))
+    (drop pf2)
+    (let pf3 (call (inst pop_front T) pf2d fb))
+    (let pf3d (get pf3 deque))
+    (let pf3v (get pf3 value))
+    (drop pf3)
+    (call assert_eq_u64 (get pf3d head) (const u64 0))
+    (call assert_eq_u64 (get pf3d len) (const u64 5))
+    (call assert_eq_u64 (get pf3d cap) (const u64 8))
+    (println "pop")
+    (call println_u64 (cast wrap u64 pf1v))
+    (call println_u64 (cast wrap u64 pf2v))
+    (call println_u64 (cast wrap u64 pf3v))
+    (let w5
+      (call (inst push_front T) pf3d
+        (cast wrap T (add base (const u64 20)))))
+    (let w6
+      (call (inst push_back T) w5 (cast wrap T (add base (const u64 30)))))
+    (let pb1 (call (inst pop_back T) w6 fb))
+    (let pb1d (get pb1 deque))
+    (let pb1v (get pb1 value))
+    (drop pb1)
+    (call println_u64 (cast wrap u64 pb1v))
+    (let pb2 (call (inst pop_back T) pb1d fb))
+    (let pb2d (get pb2 deque))
+    (let pb2v (get pb2 value))
+    (drop pb2)
+    (call println_u64 (cast wrap u64 pb2v))
+    (let pb3 (call (inst pop_back T) pb2d fb))
+    (let pb3d (get pb3 deque))
+    (let pb3v (get pb3 value))
+    (drop pb3)
+    (call println_u64 (cast wrap u64 pb3v))
+    (let pb4 (call (inst pop_back T) pb3d fb))
+    (let pb4d (get pb4 deque))
+    (let pb4v (get pb4 value))
+    (drop pb4)
+    (call println_u64 (cast wrap u64 pb4v))
+    (let pb5 (call (inst pop_back T) pb4d fb))
+    (let pb5d (get pb5 deque))
+    (let pb5v (get pb5 value))
+    (drop pb5)
+    (call println_u64 (cast wrap u64 pb5v))
+    (let pb6 (call (inst pop_back T) pb5d fb))
+    (let pb6d (get pb6 deque))
+    (let pb6v (get pb6 value))
+    (drop pb6)
+    (call println_u64 (cast wrap u64 pb6v))
+    (let pb7 (call (inst pop_back T) pb6d fb))
+    (let pb7d (get pb7 deque))
+    (let pb7v (get pb7 value))
+    (drop pb7)
+    (call assert_eq_u64 (get pb7d len) (const u64 0))
+    (call assert_eq_u64 (get pb7d head) (const u64 0))
+    (call assert_eq_u64 (get pb7d cap) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le (get pb7d buf) (const u64 16) (const u64 0))
+      (const u64 0))
+    (call println_u64 (cast wrap u64 pb7v))
+    (call (inst free T) pb7d)
+
+    ; Single-element pop normalizes head to 0.
+    (println "single")
+    (let s0 (call (inst new T)))
+    (let s1
+      (call (inst push_back T) s0 (cast wrap T (add base (const u64 60)))))
+    (let s2
+      (call (inst push_front T) s1 (cast wrap T (add base (const u64 61)))))
+    (let sp1 (call (inst pop_front T) s2 fb))
+    (let sp1d (get sp1 deque))
+    (let sp1v (get sp1 value))
+    (drop sp1)
+    (call assert_eq_u64 (get sp1d head) (const u64 0))
+    (call assert_eq_u64 (get sp1d len) (const u64 1))
+    (call assert_eq_u64
+      (bytes.load_u64_le (get sp1d buf) (const u64 16) (const u64 0))
+      (const u64 0))
+    (call println_u64 (cast wrap u64 sp1v))
+    (call println_u64 (get sp1d head))
+    (let sp2 (call (inst pop_front T) sp1d fb))
+    (let sp2d (get sp2 deque))
+    (let sp2v (get sp2 value))
+    (drop sp2)
+    (call assert_eq_u64 (get sp2d len) (const u64 0))
+    (call assert_eq_u64 (get sp2d head) (const u64 0))
+    (call println_u64 (cast wrap u64 sp2v))
+    (call println_u64 (get sp2d head))
+    (call (inst free T) sp2d)
+
+    ; Pop at capacity boundary then push reuses capacity without growth.
+    (let c0 (call (inst new T)))
+    (let c1 (call (inst fill_back T) c0 (const u64 8) base))
+    (let ch (get c1 buf))
+    (let cp1 (call (inst pop_front T) c1 fb))
+    (let cp1d (get cp1 deque))
+    (let cp1v (get cp1 value))
+    (drop cp1)
+    (call assert_eq_i64 (get cp1d buf) ch)
+    (call assert_eq_u64 (get cp1d len) (const u64 7))
+    (call assert_eq_u64 (get cp1d cap) (const u64 8))
+    (call assert_eq_u64 (get cp1d head) (const u64 1))
+    (let c2
+      (call (inst push_back T) cp1d
+        (cast wrap T (add base (const u64 50)))))
+    (call assert_eq_i64 (get c2 buf) ch)
+    (call assert_eq_u64 (get c2 len) (const u64 8))
+    (call assert_eq_u64 (get c2 cap) (const u64 8))
+    (call assert_eq_u64 (get c2 head) (const u64 1))
+    (call assert_eq_u64 (call (inst len_h T) ch) (const u64 8))
+    (call assert_eq_u64 (call (inst capacity_h T) ch) (const u64 8))
+    (println "capboundary")
+    (call println_u64 (cast wrap u64 cp1v))
+    (call println_u64 (get c2 cap))
+    (call println_u64 (get c2 len))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or_h T) ch (const u64 7) fb)))
+    (let cpb1 (call (inst pop_back T) c2 fb))
+    (let cpb1d (get cpb1 deque))
+    (let cpb1v (get cpb1 value))
+    (drop cpb1)
+    (let cpb2 (call (inst pop_back T) cpb1d fb))
+    (let cpb2d (get cpb2 deque))
+    (let cpb2v (get cpb2 value))
+    (drop cpb2)
+    (call assert_eq_u64 (get cpb2d cap) (const u64 8))
+    (call assert_eq_u64 (get cpb2d len) (const u64 6))
+    (call assert_eq_u64 (get cpb2d head) (const u64 1))
+    (call println_u64 (cast wrap u64 cpb1v))
+    (call println_u64 (cast wrap u64 cpb2v))
+    (call println_u64 (get cpb2d cap))
+    (call (inst free T) cpb2d)
+
+    ; clear resets len/head while keeping cap and buffer, then allows re-push.
+    (let cl0 (call (inst new T)))
+    (let cl1
+      (call (inst push_front T) cl0 (cast wrap T (add base (const u64 70)))))
+    (let cl2
+      (call (inst push_back T) cl1 (cast wrap T (add base (const u64 71)))))
+    (let clh (get cl2 buf))
+    (let cl3 (call (inst clear T) cl2))
+    (call assert_eq_i64 (get cl3 buf) clh)
+    (call assert_eq_u64 (get cl3 len) (const u64 0))
+    (call assert_eq_u64 (get cl3 cap) (const u64 8))
+    (call assert_eq_u64 (get cl3 head) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le clh (const u64 0) (const u64 0))
+      (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le clh (const u64 8) (const u64 0))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le clh (const u64 16) (const u64 0))
+      (const u64 0))
+    (call assert_eq_u64 (call (inst len_h T) clh) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h T) clh) (const u64 8))
+    (println "clear")
+    (call println_u64 (get cl3 len))
+    (call println_u64 (get cl3 cap))
+    (call println_u64 (get cl3 head))
+    (let cl4
+      (call (inst push_back T) cl3 (cast wrap T (add base (const u64 72)))))
+    (let cl5
+      (call (inst push_back T) cl4 (cast wrap T (add base (const u64 73)))))
+    (call assert_eq_i64 (get cl5 buf) clh)
+    (call assert_eq_u64 (get cl5 len) (const u64 2))
+    (call assert_eq_u64 (get cl5 cap) (const u64 8))
+    (call assert_eq_u64 (get cl5 head) (const u64 0))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or_h T) clh (const u64 0) fb))
+      (add base (const u64 72)))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or_h T) clh (const u64 1) fb))
+      (add base (const u64 73)))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or_h T) clh (const u64 0) fb)))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or_h T) clh (const u64 1) fb)))
+    (call println_u64 (get cl5 head))
+    (call (inst free T) cl5)
+
+    ; set and set_h in range; out-of-range leaves the buffer unchanged.
+    (let se0 (call (inst new T)))
+    (let se1 (call (inst fill_back T) se0 (const u64 4) base))
+    (let seh (get se1 buf))
+    (let se2
+      (call (inst set T) se1 (const u64 2)
+        (cast wrap T (add base (const u64 90)))))
+    (call assert_eq_i64 (get se2 buf) seh)
+    (call assert_eq_u64 (get se2 len) (const u64 4))
+    (call assert_eq_u64 (get se2 cap) (const u64 8))
+    (call assert_eq_u64 (get se2 head) (const u64 0))
+    (let setidx2 (call (inst get_or_h T) seh (const u64 2) fb))
+    (call assert_eq_u64 (cast wrap u64 setidx2)
+      (add base (const u64 90)))
+    (let setok
+      (call (inst set_h T) seh (const u64 3)
+        (cast wrap T (add base (const u64 91)))))
+    (call assert_true setok)
+    (let setidx3 (call (inst get_or_h T) seh (const u64 3) fb))
+    (call assert_eq_u64 (cast wrap u64 setidx3)
+      (add base (const u64 91)))
+    (let snapse (call snapshot_bytes seh (bytes.len seh)))
+    (let oob
+      (call (inst set T) se2 (const u64 4)
+        (cast wrap T (add base (const u64 99)))))
+    (call (inst check_fields T) oob seh (const u64 4) (const u64 8)
+      (const u64 0))
+    (call assert_false
+      (call (inst set_h T) seh (const u64 4)
+        (cast wrap T (add base (const u64 98)))))
+    (call assert_false
+      (call (inst set_h T) seh (const u64 999)
+        (cast wrap T (add base (const u64 97)))))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or_h T) seh (const u64 2) fb))
+      (add base (const u64 90)))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or_h T) seh (const u64 3) fb))
+      (add base (const u64 91)))
+    (let same_se (call same_bytes seh snapse (const u64 0) (bytes.len seh)))
+    (call assert_true same_se)
+    (println "set")
+    (call println_bool setok)
+    (call println_u64 (cast wrap u64 setidx2))
+    (call println_u64 (cast wrap u64 setidx3))
+    (call println_bool same_se)
+    (bytes.free snapse)
+    (call (inst free T)
+      (call (inst snap T) seh (const u64 4) (const u64 8)
+        (const u64 0)))
+
+    ; Non-consuming handle helpers: pop_front_h/pop_back_h/set_h.
+    (let hh0 (call (inst new T)))
+    (let hh1
+      (call (inst fill_back T) hh0 (const u64 3) (add base (const u64 80))))
+    (let hxh (get hh1 buf))
+    (drop hh1)
+    (let hv1 (call (inst pop_front_h T) hxh fb))
+    (call assert_eq_u64 (call (inst len_h T) hxh) (const u64 2))
+    (call assert_eq_u64 (bytes.load_u64_le hxh (const u64 16) (const u64 0))
+      (const u64 1))
+    (let hv2 (call (inst pop_front_h T) hxh fb))
+    (call assert_eq_u64 (call (inst len_h T) hxh) (const u64 1))
+    (call assert_eq_u64 (bytes.load_u64_le hxh (const u64 16) (const u64 0))
+      (const u64 2))
+    (let hv3 (call (inst pop_back_h T) hxh fb))
+    (call assert_eq_u64 (call (inst len_h T) hxh) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le hxh (const u64 16) (const u64 0))
+      (const u64 0))
+    (let hv4 (call (inst pop_front_h T) hxh fb))
+    (call assert_eq_u64 (cast wrap u64 hv4) (cast wrap u64 fb))
+    (let hv5 (call (inst pop_back_h T) hxh fb))
+    (call assert_eq_u64 (cast wrap u64 hv5) (cast wrap u64 fb))
+    (let hh2
+      (call (inst push_back T)
+        (call (inst snap T) hxh (const u64 0) (const u64 8)
+          (const u64 0))
+        (cast wrap T (add base (const u64 83)))))
+    (let h2h (get hh2 buf))
+    (let sh1
+      (call (inst set_h T) h2h (const u64 0)
+        (cast wrap T (add base (const u64 84)))))
+    (let sh2
+      (call (inst set_h T) h2h (const u64 1)
+        (cast wrap T (add base (const u64 85)))))
+    (call assert_true sh1)
+    (call assert_false sh2)
+    (let hval (call (inst get_or_h T) h2h (const u64 0) fb))
+    (call assert_eq_u64 (cast wrap u64 hval)
+      (add base (const u64 84)))
+    (println "handles")
+    (call println_u64 (cast wrap u64 hv1))
+    (call println_u64 (cast wrap u64 hv2))
+    (call println_u64 (cast wrap u64 hv3))
+    (call println_u64 (cast wrap u64 hv4))
+    (call println_u64 (cast wrap u64 hv5))
+    (call println_bool sh1)
+    (call println_bool sh2)
+    (call println_u64 (cast wrap u64 hval))
+    (call (inst free T) hh2)
+
+    ; Empty pop fails with fallback and leaves the header/buffer untouched.
+    (let em0 (call (inst new T)))
+    (let emh (get em0 buf))
+    (let emsum (call snapshot_bytes emh (bytes.len emh)))
+    (let epf (call (inst pop_front T) em0 fb))
+    (call (inst expect_pop_fail T) epf emh (const u64 0) (const u64 8)
+      (const u64 0) fb)
+    (let epb
+      (call (inst pop_back T)
+        (call (inst snap T) emh (const u64 0) (const u64 8)
+          (const u64 0)) fb))
+    (call (inst expect_pop_fail T) epb emh (const u64 0) (const u64 8)
+      (const u64 0) fb)
+    (call assert_true
+      (call same_bytes emh emsum (const u64 0) (bytes.len emh)))
+    (bytes.free emsum)
+    (call (inst free T)
+      (call (inst snap T) emh (const u64 0) (const u64 8)
+        (const u64 0)))
+
+    ; Header/field mismatch rejection for value APIs.
+    (let dm0 (call (inst new T)))
+    (let dm1 (call (inst push_back T) dm0 (cast wrap T base)))
+    (let dm2
+      (call (inst push_back T) dm1 (cast wrap T (add base (const u64 1)))))
+    (let dmh (get dm2 buf))
+    (call (inst mismatch_one T) dmh (const u64 9) (const u64 2)
+      (const u64 0) (add base (const u64 5)) fb)
+    (call (inst mismatch_one T) dmh (const u64 8) (const u64 1)
+      (const u64 0) (add base (const u64 5)) fb)
+    (call (inst mismatch_one T) dmh (const u64 8) (const u64 2)
+      (const u64 1) (add base (const u64 5)) fb)
+    (call (inst free T) dm2)
+    (return (const unit)))
+
+  (fn check_stageb_invalid
+    (params) (ret unit) (effects io alloc abort)
+    (println "invalid_b")
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_front_h u64) (const i64 0) (const u64 4321)))
+      (const u64 4321))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_front_h u64) (const i64 -1) (const u64 4322)))
+      (const u64 4322))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_back_h u64) (const i64 0) (const u64 4323)))
+      (const u64 4323))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_back_h u64) (const i64 -1) (const u64 4324)))
+      (const u64 4324))
+    (call assert_false
+      (call (inst set_h u64) (const i64 0) (const u64 0) (const u64 7)))
+    (call assert_false
+      (call (inst set_h u64) (const i64 -1) (const u64 0) (const u64 7)))
+    (let ipf
+      (call (inst pop_front u64) (call (inst invalid u64)) (const u64 4325)))
+    (call (inst expect_pop_fail u64) ipf (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0) (const u64 4325))
+    (let ipb
+      (call (inst pop_back u64) (call (inst invalid u64)) (const u64 4326)))
+    (call (inst expect_pop_fail u64) ipb (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0) (const u64 4326))
+    (let ist
+      (call (inst set u64) (call (inst invalid u64)) (const u64 0)
+        (const u64 9)))
+    (call (inst check_fields u64) ist (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (let icl (call (inst clear u64) (call (inst invalid u64))))
+    (call (inst check_fields u64) icl (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (println "invalid_b ok")
+    (return (const unit)))
+
+  (fn check_stageb_forged
+    (params) (ret unit) (effects io alloc abort)
+    (println "forged_b")
+    (let b1 (bytes.new (const u64 24)))
+    (let t1 (bytes.set_len b1 (const u64 24)))
+    (let a1 (bytes.store_u64_le b1 (const u64 0) (const u64 1048577)))
+    (let a2 (bytes.store_u64_le b1 (const u64 8) (const u64 0)))
+    (let a3 (bytes.store_u64_le b1 (const u64 16) (const u64 0)))
+    (call (inst guard_forged u8) b1 (const u64 24) (const u8 9)
+      (const u8 5))
+    (bytes.free b1)
+    (let b2 (call forged_header (const u64 3) (const u64 1)
+      (const u64 0) (const u64 27)))
+    (call (inst guard_forged u8) b2 (const u64 27) (const u8 9)
+      (const u8 5))
+    (call (inst guard_forged_value u8) b2 (const u64 27) (const u64 3)
+      (const u64 1) (const u64 0) (const u8 9) (const u8 5))
+    (bytes.free b2)
+    (let b3 (call forged_header (const u64 4) (const u64 5)
+      (const u64 0) (const u64 28)))
+    (call (inst guard_forged u8) b3 (const u64 28) (const u8 9)
+      (const u8 5))
+    (call (inst guard_forged_value u8) b3 (const u64 28) (const u64 4)
+      (const u64 5) (const u64 0) (const u8 9) (const u8 5))
+    (bytes.free b3)
+    (let b4 (call forged_header (const u64 4) (const u64 1)
+      (const u64 4) (const u64 28)))
+    (call (inst guard_forged u8) b4 (const u64 28) (const u8 9)
+      (const u8 5))
+    (call (inst guard_forged_value u8) b4 (const u64 28) (const u64 4)
+      (const u64 1) (const u64 4) (const u8 9) (const u8 5))
+    (bytes.free b4)
+    (let b5 (call forged_header (const u64 4) (const u64 1)
+      (const u64 0) (const u64 20)))
+    (call (inst guard_forged u8) b5 (const u64 20) (const u8 9)
+      (const u8 5))
+    (bytes.free b5)
+    (let b6 (call forged_header (const u64 4) (const u64 1)
+      (const u64 0) (const u64 32)))
+    (call (inst guard_forged u8) b6 (const u64 32) (const u8 9)
+      (const u8 5))
+    (bytes.free b6)
+    (let b7 (bytes.new (const u64 8)))
+    (let t7 (bytes.set_len b7 (const u64 8)))
+    (call (inst guard_forged u8) b7 (const u64 8) (const u8 9)
+      (const u8 5))
+    (bytes.free b7)
+    (let b8 (call forged_header (const u64 2) (const u64 1)
+      (const u64 0) (const u64 36)))
+    (call (inst guard_forged u64) b8 (const u64 36) (const u64 77)
+      (const u64 5))
+    (bytes.free b8)
+    (let b9 (call forged_header (const u64 6) (const u64 1)
+      (const u64 0) (const u64 72)))
+    (call (inst guard_forged u64) b9 (const u64 72) (const u64 77)
+      (const u64 5))
+    (call (inst guard_forged_value u64) b9 (const u64 72) (const u64 6)
+      (const u64 1) (const u64 0) (const u64 77) (const u64 5))
+    (bytes.free b9)
+    (println "forged_b ok")
+    (return (const unit)))
+
+  (fn check_stageb_u16
+    (params) (ret unit) (effects io alloc abort)
+    (println "u16_b")
+    (let s0 (call (inst new u16)))
+    (let pf (call (inst pop_front u16) s0 (const u16 77)))
+    (let pfd (get pf deque))
+    (let pfv (get pf value))
+    (drop pf)
+    (call (inst check_fields u16) pfd (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 pfv) (const u64 77))
+    (let pb
+      (call (inst pop_back u16) (call (inst invalid u16)) (const u16 78)))
+    (let pbd (get pb deque))
+    (let pbv (get pb value))
+    (drop pb)
+    (call (inst check_fields u16) pbd (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 pbv) (const u64 78))
+    (let st
+      (call (inst set u16) (call (inst invalid u16)) (const u64 0)
+        (const u16 5)))
+    (call (inst check_fields u16) st (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (let cl (call (inst clear u16) (call (inst invalid u16))))
+    (call (inst check_fields u16) cl (const i64 0) (const u64 0)
+      (const u64 0) (const u64 0))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_front_h u16) (const i64 0) (const u16 77)))
+      (const u64 77))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst pop_back_h u16) (const i64 0) (const u16 77)))
+      (const u64 77))
+    (call assert_false
+      (call (inst set_h u16) (const i64 0) (const u64 0) (const u16 5)))
+    (let b8 (call forged_header (const u64 4) (const u64 1)
+      (const u64 0) (const u64 32)))
+    (call (inst guard_forged u16) b8 (const u64 32) (const u16 77)
+      (const u16 5))
+    (bytes.free b8)
+    (println "u16_b ok")
+    (return (const unit)))
+
   (fn check_bounds
     (params) (ret unit) (effects io alloc abort)
     (println "bounds")
@@ -819,6 +1434,15 @@ body = f'''(anl 1 (module gdeque_smoke_test)
     (call check_forged)
     (call check_mismatch)
     (call check_bounds)
+    (call check_stageb_invalid)
+    (call check_stageb_forged)
+    (call check_stageb_u16)
+    (call (inst check_stageb_type u8) "u8" (const u64 10)
+      (const u8 200))
+    (call (inst check_stageb_type u32) "u32" (const u64 1000)
+      (const u32 3000000000))
+    (call (inst check_stageb_type u64) "u64" (const u64 100000)
+      (const u64 9000000000000))
     (println "gdeque smoke ok")
     (return (const u32 0))))
 '''
@@ -875,6 +1499,15 @@ for forbidden in (b"(type-params", b"(inst "):
         fail(f"emit-llvm leaked {forbidden!r}")
 syms = sorted(set(m.decode() for m in
                   re.findall(rb"anl_mono_[A-Za-z0-9_]+", ll1.stdout)))
+for needle in ("gdeque_5F_5Fpop_5Ffront__",
+               "gdeque_5F_5Fpop_5Fback__",
+               "gdeque_5F_5Fpop_5Ffront_5Fh__",
+               "gdeque_5F_5Fpop_5Fback_5Fh__",
+               "gdeque_5F_5Fset__",
+               "gdeque_5F_5Fset_5Fh__",
+               "gdeque_5F_5Fclear__"):
+    if not any(needle in sym for sym in syms):
+        fail(f"emit-llvm missing monomorphized instance for {needle}")
 print(f"emit-llvm sha256 run1={h1} run2={h2} identical=yes")
 print(f"emit-llvm anl_mono symbols ({len(syms)}):",
       ", ".join(syms[:10]))
@@ -947,6 +1580,7 @@ anh_text = lib_anh.read_text()
 anh_needles = [
     "(templates",
     "(type struct std__gdeque__Deque (type-params (T))",
+    "(type struct std__gdeque__DequePop (type-params (T)) (field deque (std__gdeque__Deque T)) (field value T))",
     "(field buf i64)",
     "(field len u64)",
     "(field cap u64)",
@@ -971,6 +1605,13 @@ anh_needles = [
     "(fn std__gdeque__get_or (type-params (T))",
     "(fn std__gdeque__push_back (type-params (T))",
     "(fn std__gdeque__push_front (type-params (T))",
+    "(fn std__gdeque__pop_front_h (type-params (T))",
+    "(fn std__gdeque__pop_back_h (type-params (T))",
+    "(fn std__gdeque__set_h (type-params (T))",
+    "(fn std__gdeque__pop_front (type-params (T))",
+    "(fn std__gdeque__pop_back (type-params (T))",
+    "(fn std__gdeque__set (type-params (T))",
+    "(fn std__gdeque__clear (type-params (T))",
     "(fn std__gdeque__free (type-params (T))",
 ]
 for needle in anh_needles:
@@ -1112,6 +1753,61 @@ probes = [
     (return (const u32 0))))
 ''',
      ("E_TYPE_INVALID", "has type parameters; use (call (inst")),
+    ("set wrong value type",
+     f'''(anl 1 (module gdeque_bad_set_type)
+  (import "{ANLS}/gdeque.anl" (only Deque new set))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (call (inst new u64)))
+    (let d2 (call (inst set u64) d (const u64 0) (const u32 1)))
+    (drop d2)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "call argument type mismatch")),
+    ("pop_front wrong fallback type",
+     f'''(anl 1 (module gdeque_bad_pop_type)
+  (import "{ANLS}/gdeque.anl" (only Deque new pop_front))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (call (inst new u64)))
+    (let r (call (inst pop_front u64) d (const u32 0)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "call argument type mismatch")),
+    ("set_h wrong value type",
+     f'''(anl 1 (module gdeque_bad_set_h_type)
+  (import "{ANLS}/gdeque.anl" (only Deque new set_h))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (call (inst new u64)))
+    (let h (get d buf))
+    (let ok (call (inst set_h u64) h (const u64 0) (const u32 1)))
+    (drop d)
+    (drop ok)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "call argument type mismatch")),
+    ("pop_back_h wrong arity",
+     f'''(anl 1 (module gdeque_bad_pop_back_h_arity)
+  (import "{ANLS}/gdeque.anl" (only Deque new pop_back_h))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (call (inst new u64)))
+    (let h (get d buf))
+    (let x (call (inst pop_back_h u64) h))
+    (drop d)
+    (drop x)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID",)),
+    ("consumed deque after pop_front",
+     f'''(anl 1 (module gdeque_bad_moved_pop)
+  (import "{ANLS}/gdeque.anl" (only Deque new pop_front))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (call (inst new u64)))
+    (let r (call (inst pop_front u64) d (const u64 0)))
+    (let h (get d buf))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_INIT_READ", "use of moved local")),
 ]
 for idx, (label, text, needles) in enumerate(probes):
     probe = tmp / f"gdeque_probe_{idx}.anl"

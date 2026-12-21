@@ -66,7 +66,7 @@ make generics-borrow-alias-test # 缓冲贷款表与 i64 句柄来源/别名追�
 make gopt-test         # std.gopt 泛型 Option<T> 双后端测试
 make gpair-test        # std.gpair 泛型 Pair<T, U> 双后端测试
 make gres-test         # std.gres 泛型 Res<T, E> 双后端测试
-make gdeque-test       # std.gdeque 泛型 Deque<T> 双后端测试
+make gdeque-test       # std.gdeque 泛型 Deque<T>（含 pop/set/clear）双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
 make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试
