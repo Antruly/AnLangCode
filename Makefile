@@ -605,6 +605,9 @@ std-protocols2-test: all
 anio-adapter-test: all
 	python3 tests/anio_adapter_smoke.py
 
+anio-revendor-test: all
+	python3 tests/anio_revendor_smoke.py
+
 
 regex-test: all
 	python3 tests/regex_smoke.py

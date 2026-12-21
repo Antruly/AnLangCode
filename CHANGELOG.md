@@ -10,6 +10,15 @@ conventional commit subjects.
 
 ### Added
 
+- `std.anio`, `std.anio_tcp`, `std.anio_udp`, `std.anio_pipe` and
+  `std.anio_op_tcp` standard-library modules as thin adapters over the
+  vendored Antruly/anio snapshot (`anlang/lib/vendor/anio/`, all five source
+  modules at `245d051`): loop/timers/fd registration, the operation model
+  (`op_*`, completion queue, cancellation, deadlines, `err_timeout()`),
+  raw IPv4 TCP/UDP/pipe helpers and operation-submitting TCP helpers.
+  `anlang/scripts/vendor_anio.sh` syncs every module with a commit header
+  and regenerates all five adapters deterministically; tests:
+  `anio-adapter-test` and `anio-revendor-test` (interpreter + native).
 - `anlangc build --static` builds C ABI static library archives (`.anla`) from
   `(export c)` functions without requiring `main`: compiles IR to an object with
   clang and merges it with the runtime archive `libanlangrt.a` via GNU `ar`,
@@ -51,6 +60,10 @@ conventional commit subjects.
 
 ### Changed
 
+- Re-vendored `anlang/lib/vendor/anio/` from Antruly/anio `ecb4328` to
+  `245d051` (`245d051d9cfdcda94a82030f5b97c9eafc9cfee7`) and regenerated the
+  thin `std.anio*` adapters; `std.anio` now exposes the op-id/completion/
+  cancel/deadline surface in addition to the loop/timer/fd helpers.
 - Re-synced `anlang/lib/vendor/anhttp1/` to Antruly/anhttp1 `bf7e02891e86`
   (exported API unchanged, `std.http1` adapter unchanged); vendor scripts now
   restore mode `0644` after copying files.

@@ -50,6 +50,13 @@ make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-ba
   `scripts/vendor_anhttp3.sh` and `scripts/vendor_angrpc.sh`; after syncing,
   regenerate `lib/std/http1.anl`, `http2.anl`, `http3.anl` and `grpc.anl` with
   `scripts/gen_std_adapter.py` instead of editing the wrappers by hand.
+- The vendored anio engine (`lib/vendor/anio/`, all five modules
+  `anio.anl`, `anio_tcp.anl`, `anio_udp.anl`, `anio_pipe.anl`,
+  `anio_op_tcp.anl`) is synced with `scripts/vendor_anio.sh`; the script also
+  regenerates the thin adapters `lib/std/anio.anl` (`std.anio`),
+  `lib/std/anio_tcp.anl`, `lib/std/anio_udp.anl`, `lib/std/anio_pipe.anl` and
+  `lib/std/anio_op_tcp.anl` from the public vendor functions. Do not edit those
+  adapters by hand; keep the vendored headers and script output idempotent.
 
 - Prefer native optimized Core builtins/helpers for hot operations (slice sum/count/min/max/fill/copy/set, str.join/replace/repeat/trim, memmem/memcmp readonly, internal linkage) instead of per-element bounds-result branches or repeated concat allocations.
 - Every new stdlib function must have `(doc "...")`, an entry in `docs/STDLIB.md`, a test in `examples/stdlib/coverage.anl` or `demo.anl`, and updated expected output in `tests/runner.c`.

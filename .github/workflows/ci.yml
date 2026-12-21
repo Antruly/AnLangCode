@@ -422,7 +422,7 @@ jobs:
         run: |
           printf '%s\n' std-http1-test std-http2-test std-http3-test \
             std-grpc-test std-protocols-test std-protocols2-test \
-            anio-adapter-test \
+            anio-adapter-test anio-revendor-test \
             | xargs -P 4 -n 1 make
       - name: CRC-16/64 interpreter sweeps (serial, wall-clock sensitive)
         run: >-

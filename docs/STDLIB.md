@@ -1020,26 +1020,52 @@ provider 一致性与安全门禁：`make provider-conformance-test` 运行可�
 
 ## `std.anio`
 
-异步事件循环与定时器引擎 `anio` 的薄适配层，vendored 自
-[Antruly/anio](https://github.com/Antruly/anio)（`lib/vendor/anio/anio.anl`，
-文件头记录 `; vendored from Antruly/anio @ <sha>`）。`lib/std/anio.anl` 只做
-别名导入与转发，不包含 loop、定时器堆或调度逻辑；公开函数名、参数/返回类型、
-文档与 effects 与 vendor 模块保持一致。
+异步事件循环、定时器与 op 模型引擎 `anio` 的薄适配层，vendored 自
+[Antruly/anio](https://github.com/Antruly/anio)。vendored 目录
+`lib/vendor/anio/` 包含全部 5 个源模块（当前固定提交 `245d051`，
+完整提交 `245d051d9cfdcda94a82030f5b97c9eafc9cfee7`）：
+
+- `lib/vendor/anio/anio.anl`（模块 `anio`）：loop、定时器、ready/fd 注册、
+  op-id/完成队列/取消/截止时间；
+- `lib/vendor/anio/anio_tcp.anl`（模块 `anio.tcp`）：非阻塞 IPv4 TCP 原始流辅助函数；
+- `lib/vendor/anio/anio_udp.anl`（模块 `anio.udp`）：连接式 IPv4 UDP 数据报辅助函数；
+- `lib/vendor/anio/anio_pipe.anl`（模块 `anio.pipe`）：非阻塞管道辅助函数；
+- `lib/vendor/anio/anio_op_tcp.anl`（模块 `anio.op_tcp`）：基于 op 模型的 TCP
+  操作提交（connect/accept/recv/send）。
+
+每个 vendored 文件首行均记录 `; vendored from Antruly/anio @ <sha>`；模块声明与
+`std/os.anl`、`std/time.anl`、`std/errno.anl` 等导入保持上游原样，通过 include
+路径解析。标准库中的 `lib/std/anio.anl`、`lib/std/anio_tcp.anl`、
+`lib/std/anio_udp.anl`、`lib/std/anio_pipe.anl`、`lib/std/anio_op_tcp.anl`
+只做别名导入与转发，不包含 loop、定时器堆、op 表、TCP/UDP/pipe 或调度逻辑；
+公开函数名、参数/返回类型、文档与 effects 与 vendor 模块保持一致。
 
 - 更新流程：`scripts/vendor_anio.sh [--from PATH]`（默认源为 `$ANIO_SRC` 或
-  `~/dev/anio`）从源仓库 `git rev-parse --short=7 HEAD` 解析提交（可用
-  `ANIO_SHA` 覆盖），把 `src/anio.anl` 复制到 `lib/vendor/anio/anio.anl` 并加上
-  `; vendored from Antruly/anio @ <sha>` 头部，同时由脚本内 here-doc 重新生成
-  `lib/std/anio.anl`；脚本幂等、不访问网络，从仓库根目录或 `anlang/` 目录运行均可。
+  `~/dev/anio`）从源仓库 `git rev-parse --short=7 HEAD` 解析固定提交（可用
+  `ANIO_SHA` 覆盖并用 `git cat-file blob` 读取该提交的字节），把 5 个
+  `src/*.anl` 模块逐一同步到 `lib/vendor/anio/` 并加上
+  `; vendored from Antruly/anio @ <sha>` 头部，再由脚本内确定性模板从 vendored
+  模块的公开（非 `private`）函数重新生成 5 个薄适配层：
+  `lib/std/anio.anl`（`std.anio`）、`lib/std/anio_tcp.anl`（`std.anio_tcp`）、
+  `lib/std/anio_udp.anl`（`std.anio_udp`）、`lib/std/anio_pipe.anl`
+  （`std.anio_pipe`）与 `lib/std/anio_op_tcp.anl`（`std.anio_op_tcp`）。脚本幂等
+  （重复运行无 diff）、不访问网络，从仓库根目录或 `anlang/` 目录运行均可。
 - 依赖方向无环：`std.os`（AnLangCode 运行时系统调用包装）← `anio`（vendored，
-  导入 `std/os.anl` 与 `std/time.anl`）← `std.anio`（薄适配层）。标准库只通过
-  `std.anio` 公开表面使用 anio，不导入 anio 私有模块；同步阻塞 I/O 留在标准库
-  （`std.net`/`std.fs`），不依赖事件循环。
+  导入 `std/os.anl`、`std/time.anl`、`std/errno.anl`）← `std.anio*`（薄适配层）。
+  标准库只通过 `std.anio*` 公开表面使用 anio，不导入 anio 私有模块；同步阻塞 I/O
+  留在标准库（`std.net`/`std.fs`），不依赖事件循环。
 - 协程与同步边界遵循 RFC Antruly/anio#6（边界契约见 anio 仓库
   `docs/STDLIB_CONTRACT.md`）：anio 拥有事件循环、定时器、op-id/token、完成队列
   与取消/超时等传输和调度原语；无栈协程状态机及调度策略属于标准库（`std.coro`
   通过稳定 token 驱动 `anio.poll`，anio 不依赖 `std.coro`）；同步阻塞 API 不进入
   anio。
+- 测试：`make anio-adapter-test`（loop/定时器双后端 smoke）与
+  `make anio-revendor-test`（导入全部 5 个适配层，覆盖 loop/定时器、op 模型
+  begin/finish/cancel 与完成队列/截止时间、TCP loopback、连接式 UDP 收发、
+  pipe 读写及 op_tcp submit/complete，解释器 + 原生双后端）。
+
+### `std.anio`（loop、定时器、fd 注册与 op 模型）
+
 - `loop_new() -> i64`（effects: io alloc）：创建带 epoll、wakeup eventfd 与定时器/
   就绪缓冲的 loop；失败返回 0；
 - `loop_free(loop i64) -> unit`（effects: io alloc）：关闭 fd 并释放定时器/就绪
@@ -1052,6 +1078,9 @@ provider 一致性与安全门禁：`make provider-conformance-test` 运行可�
 - `timer_stop(loop i64, id i64) -> bool`（effects: io alloc）：取消待触发定时器；
   未知、已触发或无效 loop 返回 false；
 - `timer_count(loop i64) -> i64`（effects: io alloc）：当前待触发定时器数量；
+- `add_fd(loop i64, fd i64, events u32, token u64) -> bool`（effects: io alloc）：
+  以事件掩码（1 read、2 write）和非零 token 注册 fd；无效参数或注册失败返回 false；
+- `remove_fd(loop i64, fd i64) -> bool`（effects: io alloc）：注销 fd；
 - `poll(loop i64, timeout_ms i64) -> i64`（effects: io alloc）：执行一轮循环，
   返回就绪事件数，syscall 错误返回 -1；
 - `ready_count(loop i64) -> i64`（effects: io alloc）：最近一次 `poll` 存储的就绪
@@ -1061,7 +1090,65 @@ provider 一致性与安全门禁：`make provider-conformance-test` 运行可�
 - `ready_events(loop i64, index u64) -> u32`（effects: io alloc）：就绪项事件位掩码
   （1 read、2 write、4 error、8 timer）；
 - `event_read() -> u32`、`event_write() -> u32`、`event_error() -> u32`、
-  `event_timer() -> u32`（effects: 无）：常量事件位 1/2/4/8。
+  `event_timer() -> u32`（effects: 无）：常量事件位 1/2/4/8；
+- op 模型（均声明 effects: io alloc，除 `err_timeout` 无 effects）：
+  `err_timeout() -> i64`（稳定超时错误码 110）；
+  `op_begin(loop i64, kind u32, token u64, deadline_ms i64) -> i64` 开始挂起操作并
+  返回稳定 id（无效/停止 loop、非法或溢出 deadline、表满返回 -1）；
+  `op_finish(loop, op, result, err) -> bool` 完成操作并追加一条完成记录；
+  `op_cancel(loop, op) -> bool` 取消挂起操作且不追加完成记录；
+  `op_state(loop, op) -> u32`（0 unknown、1 pending、2 completed、3 cancelled）、
+  `op_token(loop, op) -> u64`、`op_kind(loop, op) -> u32`、
+  `op_result(loop, op) -> i64`、`op_error(loop, op) -> i64`；
+  `op_set_aux(loop, op, a0, a1, a2, a3) -> bool` 与 `op_aux(loop, op, idx) -> u64`
+  读写 4 个 u64 扩展字段；`op_pending_count(loop) -> u64` 挂起操作数；
+- 完成队列：`completion_count(loop) -> u64`、`completion_op(loop, idx) -> i64`、
+  `completion_token(loop, idx) -> u64`、`completion_kind(loop, idx) -> u32`、
+  `completion_result(loop, idx) -> i64`、`completion_error(loop, idx) -> i64`
+  （越界返回 0）、`clear_completions(loop) -> u64` 清空并返回清空条数。
+
+### `std.anio_tcp`
+
+`lib/std/anio_tcp.anl`（module `std.anio_tcp`，vendored 自
+`lib/vendor/anio/anio_tcp.anl`）导出原始非阻塞 IPv4 TCP 流辅助函数（均含
+effects: io alloc）：`socket_v4() -> i64`、`listen_v4(ip string, port u32, backlog u32) -> i64`、
+`local_port(fd i64) -> i64`、`accept(fd i64) -> i64`、
+`connect_start(fd i64, ip string, port u32) -> bool`、`send(fd i64, data string) -> i64`、
+`recv(fd i64, max_len u64) -> string`、`shutdown_write(fd i64) -> bool`、
+`close(fd i64) -> unit`、`last_errno() -> i64`。
+
+### `std.anio_udp`
+
+`lib/std/anio_udp.anl`（module `std.anio_udp`，vendored 自
+`lib/vendor/anio/anio_udp.anl`）导出连接式 IPv4 UDP 数据报辅助函数（effects:
+io alloc）：`socket_v4() -> i64`、`bind_v4(fd i64, ip string, port u32) -> bool`、
+`local_port(fd i64) -> i64`、`connect_peer(fd i64, ip string, port u32) -> bool`、
+`send(fd i64, data string) -> i64`、`recv(fd i64, max_len u64) -> string`、
+`last_errno() -> i64`、`set_reuseaddr(fd i64) -> bool`、`close(fd i64) -> unit`、
+`listen_new_v4(ip string, port u32) -> i64`。
+
+### `std.anio_pipe`
+
+`lib/std/anio_pipe.anl`（module `std.anio_pipe`，vendored 自
+`lib/vendor/anio/anio_pipe.anl`）导出非阻塞管道辅助函数（effects: io alloc）：
+`set_nonblock(fd i64) -> bool`、`create() -> i64`（返回编码后的管道对句柄，编码
+低 32 位读 fd、高 32 位写 fd）、`read_fd(pair i64) -> i64`、`write_fd(pair i64) -> i64`、
+`read(fd i64, max_len u64) -> string`、`write(fd i64, data string) -> i64`、
+`close(fd i64) -> unit`、`close_pair(pair i64) -> unit`、`last_errno() -> i64`。
+
+### `std.anio_op_tcp`
+
+`lib/std/anio_op_tcp.anl`（module `std.anio_op_tcp`，vendored 自
+`lib/vendor/anio/anio_op_tcp.anl`）导出基于 anio op 模型的 IPv4 TCP 提交辅助函数：
+操作种类常量 `kind_connect() -> u32`（4097）、`kind_accept() -> u32`（4098）、
+`kind_recv() -> u32`（4099）、`kind_send() -> u32`（4100）（均无 effects）；
+提交函数（effects: io alloc）
+`submit_connect(loop, fd, ip string, port u32, token u64, deadline_ms i64) -> i64`、
+`submit_accept(loop, listener_fd i64, token u64, deadline_ms i64) -> i64`、
+`submit_recv(loop, fd i64, max_len u64, token u64, deadline_ms i64) -> i64`、
+`submit_send(loop, fd i64, data string, token u64, deadline_ms i64) -> i64`
+（返回稳定 op id 或 -1）；以及
+`op_data(loop i64, op i64) -> string`（返回已完成 recv 操作收到的字节副本）。
 
 ## `std.os`
 
@@ -1248,7 +1335,7 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 
 基于平台异步循环的协作式无栈协程调度器（`std.coro` 状态机 + `std.async` 事件循环）。调度器拥有协程句柄、稳定任务 id、任务状态、等待条件（句柄读写就绪与单调时钟截止时间）、公平就绪 FIFO、取消/完成/释放与截止时间超时策略；平台循环（`std.async`，Linux 默认 epoll，可通过 `ANLANG_ASYNC_BACKEND` 或配置文件选择 `io_uring`，保留未来 `kqueue`/`IOCP` provider 槽位）负责就绪等待与阻塞超时，本模块不复制 epoll/io_uring 系统调用或轮询实现。
 
-- 边界与 anio op model：遵循 RFC Antruly/anio#6 与 anio `docs/STDLIB_CONTRACT.md`。上游 anio main 已实现 op-id/完成队列/取消/截止时间（`3216ad4`，见 `docs/OP_MODEL.md`），但 AnLangCode main 当前 vendored `std.anio` 快照仍为 `ecb4328`、尚未暴露 `op_*` 表面；本调度器按回退路径驱动现有 `std.async` 循环，并保持与 anio op model 一致的任务状态、确定性取消与 `err_timeout()` 110 语义。后续 vendor bump 可把任务直接映射到 `std.anio` 的 op id/token poll（协作式调度与公平性策略仍留在标准库）。
+- 边界与 anio op model：遵循 RFC Antruly/anio#6 与 anio `docs/STDLIB_CONTRACT.md`。上游 anio main 已实现 op-id/完成队列/取消/截止时间（`3216ad4`，见 `docs/OP_MODEL.md`），vendored `std.anio` 快照已更新到 `245d051` 并通过薄适配层暴露 `op_*`、`completion_*` 与 `err_timeout()` 表面；本调度器当前仍按回退路径驱动现有 `std.async` 循环，并保持与 anio op model 一致的任务状态、确定性取消与 `err_timeout()` 110 语义。后续可把任务直接映射到 `std.anio` 的 op id/token poll（协作式调度与公平性策略仍留在标准库）。
 - 句柄与生命周期：`new() -> i64`（effects: io alloc）创建调度器及其 `std.async` 循环，provider 选择沿用 `std.async`（未知/不可用 provider 返回 0，不静默回退）；`free(h) -> bool` 注销所有等待、释放全部协程状态并关闭循环；成功后保留 128 字节无效墓碑头（magic=0），因此重复释放或对已释放句柄的查询/取消/调度调用确定性返回 `false`/`0`/`-1` 而不发生 use-after-free。
 - 任务句柄为 `(generation << 16) | (slot + 1)` 的正 `i64`，绝不重用；任务表初始 64 槽、按需倍增到上限 16384 槽；就绪队列为 `bytes` 缓冲中的 FIFO（head/len 线性区间，满时压缩或倍增，上限 16384）。
 - 状态常量（无效果）：`state_free() = 0`（未知/空闲）、`state_ready() = 1`、`state_waiting_io() = 2`、`state_waiting_timer() = 3`、`state_running() = 4`、`state_done() = 5`、`state_cancelled() = 6`；`err_timeout() -> i64` 返回稳定超时码 `110`；`max_tasks() = 16384`、`header_len() = 128`、`slot_size() = 64`。

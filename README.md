@@ -80,9 +80,10 @@ The standard library lives in the separate
 `anlang/` (linked as `lib/std`). Clone with `--recurse-submodules`, or run
 `git submodule update --init` after cloning. `std.json` is a thin adapter over
 the vendored copy of [Antruly/anjson](https://github.com/Antruly/anjson) in
-`anlang/lib/vendor/anjson/` (linked as `lib/vendor`). `std.anio` is a thin
-adapter over the vendored copy of [Antruly/anio](https://github.com/Antruly/anio)
-in `anlang/lib/vendor/anio/` (synced by `anlang/scripts/vendor_anio.sh`).
+`anlang/lib/vendor/anjson/` (linked as `lib/vendor`). `std.anio`, `std.anio_tcp`, `std.anio_udp`, `std.anio_pipe` and
+`std.anio_op_tcp` are thin adapters over the vendored copy of
+[Antruly/anio](https://github.com/Antruly/anio) in `anlang/lib/vendor/anio/`
+(synced by `anlang/scripts/vendor_anio.sh`).
 `std.http1`, `std.http2`, `std.http3` and `std.grpc` are thin adapters over the
 vendored copies of [Antruly/anhttp1](https://github.com/Antruly/anhttp1),
 [Antruly/anhttp2](https://github.com/Antruly/anhttp2),
@@ -282,7 +283,7 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 62 stdlib modules
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
@@ -293,7 +294,7 @@ Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
-`json-test`, `json-query-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `time-test`, `codec-test`, `process-test`, `process-time-test`,
+`json-test`, `json-query-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `anio-revendor-test`, `time-test`, `codec-test`, `process-test`, `process-time-test`,
 `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`, `fs-adv-test`,
 `utf8-test`, `unicode-case-test`, `regex-test`, `zlib-test`, `crypto-test`, `aead-test`, `tls-test`,
 `tls-server-test`, `tls-next-test`, `net-test`, `net-resolve-test`, `net-udp-test`,

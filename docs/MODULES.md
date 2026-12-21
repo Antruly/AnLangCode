@@ -328,7 +328,7 @@ typedef struct anl_import_context {
 
 ### 4.6 与 `anio`、`vendor_anio.sh`（gap plan 第 15/16 项）的关系
 
-- 仓库中的 vendored 快照保持普通目录与单文件：`anlang/lib/vendor/anio/anio.anl` 仍是纯 `.anl` 文件，首行保留 `; vendored from Antruly/anio @ <sha>` 头注释；`anlang/lib/std/anio.anl` 薄适配层与 `anlang/scripts/vendor_anio.sh` 的复制/生成流程不变，脚本不访问网络，也不读写 `anlang.toml`。
+- 仓库中的 vendored 快照保持普通目录与纯 `.anl` 文件：`anlang/lib/vendor/anio/` 下的 5 个模块（`anio.anl`、`anio_tcp.anl`、`anio_udp.anl`、`anio_pipe.anl`、`anio_op_tcp.anl`）均保留 `; vendored from Antruly/anio @ <sha>` 头注释；`anlang/lib/std/anio*.anl` 5 个薄适配层与 `anlang/scripts/vendor_anio.sh` 的同步/生成流程不访问网络，也不读写 `anlang.toml`。
 - 解析器不识别 `; vendored from ...` 头注释，只按路径与模块声明处理文件；vendored 目录不需要清单，且即使其中放置清单也会被根清单模式忽略（2.1）。
 - 第 15/16 项若需要让引用方定位 vendored 快照，消费方清单用 `include = ["lib"]`（若快照位于包内）或 `[dependencies]` 指向包含 `std/` 与 `vendor/` 的目录（例如 `anlang = { path = "../AnLangCode/anlang/lib" }`）；vendored 文件内部的 `(import "std/os.anl" ...)` 通过同一清单依赖根解析，无需修改 vendored 快照或适配层。
 - 现有测试不创建清单，继续走遗留模式与 `ANLANG_INCLUDE_PATH`（例如 `tests/anio_adapter_smoke.py`），逐字节兼容。
