@@ -538,7 +538,7 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "ffi")) {
-    if (len != 3 || !is_ident_atom(items[1]) || !is_ident_atom(items[2])) {
+    if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
       return core_fail(p, expr, "ffi type must be (ffi BINDING TYPE)");
     }
     return true;

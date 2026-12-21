@@ -867,12 +867,15 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
       bool b = false;
       int64_t sv = 0;
       uint64_t u64v = 0;
+      double f64v = 0.0;
       if (anl_eval_value_as_bool(value, &b)) {
         puts(b ? "true" : "false");
       } else if (anl_eval_value_as_i64(value, &sv)) {
         printf("%lld\n", (long long)sv);
       } else if (anl_eval_value_as_u64(value, &u64v)) {
         printf("%llu\n", (unsigned long long)u64v);
+      } else if (anl_eval_value_as_f64(value, &f64v)) {
+        printf("%g\n", f64v);
       } else {
         puts("<value>");
       }
@@ -5602,12 +5605,15 @@ static int run_file(const char *path, const char *entry,
     bool b = false;
     int64_t sv = 0;
     uint64_t u64v = 0;
+    double f64v = 0.0;
     if (anl_eval_value_as_bool(value, &b)) {
       puts(b ? "true" : "false");
     } else if (anl_eval_value_as_i64(value, &sv)) {
       printf("%lld\n", (long long)sv);
     } else if (anl_eval_value_as_u64(value, &u64v)) {
       printf("%llu\n", (unsigned long long)u64v);
+    } else if (anl_eval_value_as_f64(value, &f64v)) {
+      printf("%g\n", f64v);
     } else {
       puts("<value>");
     }

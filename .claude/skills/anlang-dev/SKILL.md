@@ -31,6 +31,7 @@ make bytes-prims4-test # 128B-unrolled bytes xor_pattern/unchecked, set_len/capa
 make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copies, dual-backend parity, objdump evidence
 make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes data_addr + ptr access, objdump evidence
 make c-abi-test       # anlangc build --shared/--static C ABI libraries + bytes <-> C bridge
+make ffi-test         # .anlbind parse/layout/effects/unsafe, ffi-check/ffi-run/ffi-emit-llvm interpreter vs clang parity, libc/libm, float/small aggregate returns, callbacks, globals, .anldep policy, explicit rejections and ASan/LSan
 make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
 make unicode-grapheme-test # Unicode UAX #29 grapheme clusters + NFC/NFD normalization dual-backend vectors + linear performance sanity

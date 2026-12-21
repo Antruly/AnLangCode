@@ -969,6 +969,9 @@ prims6-test: all
 c-abi-test: all
 	python3 tests/c_abi_smoke.py
 
+ffi-test: all $(TEST_FFI_LIB)
+	python3 tests/ffi_smoke.py
+
 bytes-raw-test: all
 	python3 tests/bytes_raw_smoke.py
 

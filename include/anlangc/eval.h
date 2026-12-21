@@ -47,5 +47,6 @@ bool anl_eval_value_is_unit(const anl_eval_value *value);
 bool anl_eval_value_as_bool(const anl_eval_value *value, bool *out);
 bool anl_eval_value_as_i64(const anl_eval_value *value, int64_t *out);
 bool anl_eval_value_as_u64(const anl_eval_value *value, uint64_t *out);
+bool anl_eval_value_as_f64(const anl_eval_value *value, double *out);
 
 #endif

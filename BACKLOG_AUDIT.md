@@ -68,6 +68,7 @@
 - 现状：`src/eval/eval.c` 对 >6 参数、float/aggregate 返回、部分全局类型报 `E_UNSUPPORTED`；`docs/C_FFI.md` §9 仍列复杂聚合按值/变参/回调线程模型/动态库搜索/多线程回调重入等待决定事项；本轮 smoke 新增 `ffi-check`/`ffi-run`/`ffi-emit-llvm` libc abs 端到端双后端小切片，但仓库缺独立 `make ffi-test` 全量门禁。
 - 建议：新增 `tests/ffi_smoke.py` 与 `make ffi-test` 覆盖绑定解析/布局/effects/unsafe/回调/全局/`.anldep`/`ffi-emit-llvm` 原生编译运行；补齐解释器 float/aggregate 返回与回调参数；确定并实现 `docs/C_FFI.md` §9 决策。
 - 验收：`make ffi-test` 正反例 + ASan/LSan；`docs/C_FFI.md` 更新；与 `tests/runner.c` FFI 单元测试互补。
+- 进展（2026-12-22）：已新增 `tests/ffi_smoke.py`、`tests/ffi/x86_64-linux.anlabi`、`make ffi-test` 与 CI/docs/AI_TOOLING/check_sync 同步；参考解释器补齐 float/f32 参数与返回、小型标量字段聚合返回（x86-64 System V 八字节分类）、常用标量/浮点/指针/void 回调、全局和库句柄缓存，并对未支持边界以 `E_UNSUPPORTED` 显式拒绝；原生后端补齐小型聚合 ABI coercion 与大聚合 sret/byval；`docs/C_FFI.md` 状态与 §9 决策已更新。
 
 ### BA-013 文档同步与过时说明清理
 - 已确认漂移（已修复）：`docs/FUNCTION_VALUES.md` 与 `docs/CONCURRENCY.md` 的状态行/章节已更新为 v1 已实现并补齐测试入口；`docs/ANL_FORMAT.md` §7 已改为浮点/位运算已支持并标注 128 位限制；`docs/DEBUGGING.md` 限制节已说明 DAP/VS Code 适配已接入及剩余限制；`docs/LLVM_BACKEND.md` §4 已补 128 位/新修复/函数值与并发降级；`docs/DUAL_ABI.md`/`docs/WINDOWS.md` 已同步原生 ABI 的 Linux 基线、`--target windows anlo` 元数据限制与 C ABI PE32+ DLL 状态；同时清理 `RAW_MEMORY.md`、`C_FFI.md`、`GENERIC_*`、`STDLIB_MEM.md`、`OS_BACKENDS.md` 与 `docs/STDLIB.md` 中同类过时状态。

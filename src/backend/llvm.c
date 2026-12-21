@@ -1905,6 +1905,124 @@ static char *ffi_ll(bctx *b, const anl_ffi_type *ft) {
   anl_buf_free(&o);
   return r;
 }
+
+static bool ffi_abi_walk(const anl_ffi_type *ft, size_t base,
+                         unsigned marks[2], unsigned has_double[2],
+                         unsigned float_count[2], unsigned depth) {
+  if (ft == NULL || depth > 16u || ft->size == 0 || base > 16u ||
+      ft->size > 16u - base) {
+    return false;
+  }
+  if (ft->kind == ANL_FFI_AGGREGATE) {
+    if (ft->desc == NULL) return false;
+    size_t fc = anl_ffi_type_desc_field_count(ft->desc);
+    if (fc == 0) return false;
+    for (size_t i = 0; i < fc; ++i) {
+      const anl_ffi_field_info *fi = anl_ffi_type_desc_field(ft->desc, i);
+      if (!fi || fi->offset > ft->size ||
+          fi->type.size > ft->size - fi->offset) {
+        return false;
+      }
+      if (!ffi_abi_walk(&fi->type, base + fi->offset, marks, has_double,
+                        float_count, depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (ft->kind == ANL_FFI_FLOAT) {
+    if (!((ft->bits == 32 && ft->size == 4) ||
+          (ft->bits == 64 && ft->size == 8))) {
+      return false;
+    }
+    size_t chunk = base / 8u;
+    if (chunk >= 2u) return false;
+    marks[chunk] |= 2u;
+    if (ft->bits == 64) has_double[chunk] = 1u;
+    else float_count[chunk] += 1u;
+    return true;
+  }
+  if (ft->kind == ANL_FFI_INT || ft->kind == ANL_FFI_BOOL ||
+      ft->kind == ANL_FFI_POINTER) {
+    if (ft->size == 0 || ft->size > 8) return false;
+    for (size_t i = 0; i < ft->size; ++i) {
+      size_t chunk = (base + i) / 8u;
+      if (chunk >= 2u) return false;
+      marks[chunk] |= 1u;
+    }
+    return true;
+  }
+  return false;
+}
+
+static bool ffi_abi_chunk_put(bctx *b, const anl_ffi_type *ft, unsigned chunk,
+                              size_t chunk_off, size_t chunk_bytes,
+                              unsigned marks, unsigned has_double,
+                              unsigned float_count, anl_buf *o) {
+  (void)b;
+  (void)ft;
+  (void)chunk_off;
+  if ((marks & 1u) != 0u || (marks & 2u) == 0u) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "i%u",
+                     (unsigned)(chunk_bytes * 8u));
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
+    return anl_buf_append(o, tmp, (size_t)n);
+  }
+  (void)chunk;
+  if (has_double != 0u) {
+    return anl_buf_append(o, "double", 6);
+  }
+  if (float_count >= 2u) {
+    char tmp[32];
+    int n = snprintf(tmp, sizeof(tmp), "<%u x float>", float_count);
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
+    return anl_buf_append(o, tmp, (size_t)n);
+  }
+  if (float_count == 1u) {
+    return anl_buf_append(o, "float", 5);
+  }
+  return chunk_bytes >= 8u ? anl_buf_append(o, "double", 6)
+                           : anl_buf_append(o, "float", 5);
+}
+
+static bool ffi_abi_type_put(const anl_ffi_type *ft, anl_buf *o) {
+  if (ft->kind != ANL_FFI_AGGREGATE) {
+    return ffi_type_put(NULL, ft, o);
+  }
+  if (ft->desc == NULL || ft->size == 0 || ft->size > 16u) return false;
+  unsigned marks[2] = {0u, 0u};
+  unsigned has_double[2] = {0u, 0u};
+  unsigned float_count[2] = {0u, 0u};
+  if (!ffi_abi_walk(ft, 0, marks, has_double, float_count, 0)) return false;
+  const unsigned ne = ft->size <= 8u ? 1u : 2u;
+  if (ne == 2u && !anl_buf_append(o, "{ ", 2)) return false;
+  for (unsigned c = 0; c < ne; ++c) {
+    size_t off = (size_t)c * 8u;
+    size_t bytes = ft->size - off;
+    if (bytes > 8u) bytes = 8u;
+    if (c > 0u && !anl_buf_append(o, ", ", 2)) return false;
+    if (!ffi_abi_chunk_put(NULL, ft, c, off, bytes, marks[c],
+                           has_double[c], float_count[c], o)) {
+      return false;
+    }
+  }
+  if (ne == 2u && !anl_buf_append(o, " }", 2)) return false;
+  return true;
+}
+
+static char *ffi_abi_ll(bctx *b, const anl_ffi_type *ft) {
+  anl_buf o;
+  anl_buf_init(&o);
+  if (!ffi_abi_type_put(ft, &o)) {
+    anl_buf_free(&o);
+    bfail(b, NULL, "unsupported FFI aggregate ABI type");
+    return NULL;
+  }
+  char *r = afmt(b, "%.*s", (int)o.len, o.data ? (char *)o.data : "");
+  anl_buf_free(&o);
+  return r;
+}
 static bool decl_exists(bctx *b, const char *key) {
   for (size_t i = 0; i < b->decl_count; ++i)
     if (strcmp(b->decl_names[i], key) == 0) return true;
@@ -2335,6 +2453,194 @@ static const anl_ffi_binding *lookup_bind(bfn *f, const anl_sexpr *id) {
   if (!bnd) bfail(f->b, id, "unknown FFI binding");
   return bnd;
 }
+static bool ffi_desc_from_type(bfn *f, const anl_sexpr *cty,
+                               const anl_ffi_type_desc **out_desc,
+                               const anl_ffi_binding **out_bind) {
+  if (!is_list(cty) || cty->as.list.len != 3 ||
+      !atom_eq(cty->as.list.items[0], "ffi") ||
+      !is_atom(cty->as.list.items[1]) || !is_atom(cty->as.list.items[2])) {
+    return false;
+  }
+  const anl_ffi_binding *bnd = lookup_bind(f, cty->as.list.items[1]);
+  if (bnd == NULL) {
+    return false;
+  }
+  const anl_ffi_type_desc *desc = anl_ffi_find_type_desc(
+      bnd, cty->as.list.items[2]->as.atom.data,
+      cty->as.list.items[2]->as.atom.len);
+  if (desc == NULL) {
+    bfail(f->b, cty, "unknown FFI aggregate type");
+    return false;
+  }
+  *out_desc = desc;
+  *out_bind = bnd;
+  return true;
+}
+
+static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
+                               const char *val, const char *vty,
+                               anl_buf *pts, anl_buf *args, bool *first) {
+  if (ft->kind == ANL_FFI_AGGREGATE) {
+    char *ity = ffi_ll(b, ft);
+    if (!ity) return false;
+    const char *store_ty = vty != NULL ? vty : ity;
+    if (ft->size > 16u) {
+      char *slot = new_val(f);
+      if (!slot) return false;
+      em(f, "  %s = alloca %s", slot, ity);
+      em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+      if (!b_append(b, pts, "%sptr byval(%s)", *first ? "" : ", ", ity) ||
+          !b_append(b, args, "%sptr %s", *first ? "" : ", ", slot)) {
+        return false;
+      }
+    } else {
+      char *pt = ffi_abi_ll(b, ft);
+      if (!pt) return false;
+      const char *cv = val;
+      if (strcmp(store_ty, pt) != 0) {
+        char *slot = new_val(f);
+        if (!slot) return false;
+        em(f, "  %s = alloca %s", slot, ity);
+        em(f, "  store %s %s, ptr %s", store_ty, val, slot);
+        char *abi_v = new_val(f);
+        if (!abi_v) return false;
+        em(f, "  %s = load %s, ptr %s", abi_v, pt, slot);
+        cv = abi_v;
+      }
+      if (!b_append(b, pts, "%s%s", *first ? "" : ", ", pt) ||
+          !b_append(b, args, "%s%s %s", *first ? "" : ", ", pt, cv)) {
+        return false;
+      }
+    }
+    *first = false;
+    return true;
+  }
+  char *pt = ffi_ll(b, ft);
+  if (!pt) return false;
+  if (!b_append(b, pts, "%s%s", *first ? "" : ", ", pt) ||
+      !b_append(b, args, "%s%s %s", *first ? "" : ", ", pt, val)) {
+    return false;
+  }
+  *first = false;
+  return true;
+}
+
+static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
+                               const anl_sexpr **arg_items, size_t arg_start,
+                               const char *sym, size_t syml, bool direct,
+                               const anl_ffi_binding *bnd, char **ot, char **ov,
+                               const anl_ffi_type_desc **ofdesc,
+                               const anl_ffi_binding **ofbind) {
+  bctx *b = f->b;
+  const bool ret_agg = fn->ret.kind == ANL_FFI_AGGREGATE;
+  const bool ret_large = ret_agg && fn->ret.size > 16u;
+  char *ret_internal = NULL;
+  char *ret_abi = NULL;
+  char *sret_slot = NULL;
+  anl_buf pts, args;
+  anl_buf_init(&pts);
+  anl_buf_init(&args);
+  bool first = true;
+  if (ret_agg) {
+    ret_internal = ffi_ll(b, &fn->ret);
+    if (!ret_internal) goto fail;
+    if (ret_large) {
+      sret_slot = new_val(f);
+      if (!sret_slot) goto fail;
+      em(f, "  %s = alloca %s", sret_slot, ret_internal);
+      if (!b_append(b, &pts, "ptr sret(%s)", ret_internal) ||
+          !b_append(b, &args, "ptr %s", sret_slot)) {
+        goto fail;
+      }
+      first = false;
+    } else {
+      ret_abi = ffi_abi_ll(b, &fn->ret);
+      if (!ret_abi) goto fail;
+    }
+  }
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    char *vty = NULL, *val = NULL;
+    if (!resolve_operand(f, arg_items[arg_start + i], &vty, &val, NULL)) {
+      goto fail;
+    }
+    if (!emit_ffi_param_abi(f, b, &fn->params[i], val, vty, &pts, &args,
+                            &first)) {
+      goto fail;
+    }
+  }
+  if (fn->ret.kind == ANL_FFI_VOID) {
+    if (direct && !add_func_decl(b, sym, syml, "void", &pts)) goto fail;
+    if (direct) {
+      em(f, "  call void @\"%.*s\"(%.*s)", (int)syml, sym,
+         (int)args.len, args.data ? (char *)args.data : "");
+    } else {
+      em(f, "  call void %s(%.*s)", sym, (int)args.len,
+         args.data ? (char *)args.data : "");
+    }
+    anl_buf_free(&pts);
+    anl_buf_free(&args);
+    return true;
+  }
+  if (ret_large) {
+    if (direct && !add_func_decl(b, sym, syml, "void", &pts)) goto fail;
+    if (direct) {
+      em(f, "  call void @\"%.*s\"(%.*s)", (int)syml, sym,
+         (int)args.len, args.data ? (char *)args.data : "");
+    } else {
+      em(f, "  call void %s(%.*s)", sym, (int)args.len,
+         args.data ? (char *)args.data : "");
+    }
+    char *v = new_val(f);
+    if (!v) goto fail;
+    em(f, "  %s = load %s, ptr %s", v, ret_internal, sret_slot);
+    anl_buf_free(&pts);
+    anl_buf_free(&args);
+    *ot = ret_internal;
+    *ov = v;
+    if (fn->ret.desc) { *ofdesc = fn->ret.desc; *ofbind = bnd; }
+    return true;
+  }
+  const char *rty = ret_agg ? ret_abi : ffi_ll(b, &fn->ret);
+  if (rty == NULL) goto fail;
+  if (direct && !add_func_decl(b, sym, syml, rty, &pts)) goto fail;
+  char *v = new_val(f);
+  if (!v) goto fail;
+  if (direct) {
+    em(f, "  %s = call %s @\"%.*s\"(%.*s)", v, rty, (int)syml, sym,
+       (int)args.len, args.data ? (char *)args.data : "");
+  } else {
+    em(f, "  %s = call %s %s(%.*s)", v, rty, sym, (int)args.len,
+       args.data ? (char *)args.data : "");
+  }
+  if (ret_agg) {
+    char *internal_v = v;
+    if (strcmp(rty, ret_internal) != 0) {
+      char *slot = new_val(f);
+      if (!slot) goto fail;
+      em(f, "  %s = alloca %s", slot, ret_internal);
+      em(f, "  store %s %s, ptr %s", rty, v, slot);
+      internal_v = new_val(f);
+      if (!internal_v) goto fail;
+      em(f, "  %s = load %s, ptr %s", internal_v, ret_internal, slot);
+    }
+    *ot = ret_internal;
+    *ov = internal_v;
+  } else {
+    *ot = (char *)rty;
+    *ov = v;
+  }
+  if (fn->ret.kind == ANL_FFI_AGGREGATE && fn->ret.desc) {
+    *ofdesc = fn->ret.desc;
+    *ofbind = bnd;
+  }
+  anl_buf_free(&pts);
+  anl_buf_free(&args);
+  return true;
+fail:
+  anl_buf_free(&pts);
+  anl_buf_free(&args);
+  return false;
+}
 
 static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **oct, const anl_sexpr **oderef,
@@ -2435,6 +2741,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, e, ot, ov, &cty)) return false;
     *oct = cty;
+    if (cty != NULL) {
+      (void)ffi_desc_from_type(f, cty, ofdesc, ofbind);
+    }
     size_t ri = 0;
     if (temp_index(e, &ri) && f->temp_deref[ri] != NULL) {
       *oderef = f->temp_deref[ri];
@@ -8322,44 +8631,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                                                      it[2]->as.atom.len);
     if (!fn) return bfail(b, it[2], "unknown FFI function");
     if (len - 3u != fn->param_count) return bfail(b, op, "FFI call argument count");
-    anl_buf pts, args;
-    anl_buf_init(&pts); anl_buf_init(&args);
-    for (size_t i = 0; i < fn->param_count; ++i) {
-      char *pt = ffi_ll(b, &fn->params[i]);
-      if (!pt) { anl_buf_free(&pts); anl_buf_free(&args); return false; }
-      char *vty = NULL, *val = NULL;
-      if (!resolve_operand(f, it[3 + i], &vty, &val, NULL)) {
-        anl_buf_free(&pts); anl_buf_free(&args); return false;
-      }
-      if (!b_append(b, &pts, "%s%s", i ? ", " : "", pt) ||
-          !b_append(b, &args, "%s%s %s", i ? ", " : "", pt, val)) {
-        anl_buf_free(&pts); anl_buf_free(&args); return false;
-      }
-    }
     const char *sym = fn->symbol_len ? fn->symbol : fn->name;
     size_t syml = fn->symbol_len ? fn->symbol_len : fn->name_len;
-    if (fn->ret.kind == ANL_FFI_VOID) {
-      if (!add_func_decl(b, sym, syml, "void", &pts)) {
-        anl_buf_free(&pts); anl_buf_free(&args); return false;
-      }
-      em(f, "  call void @\"%.*s\"(%.*s)", (int)syml, sym,
-         (int)args.len, args.data ? (char *)args.data : "");
-      anl_buf_free(&pts); anl_buf_free(&args);
-      return true;
-    }
-    char *rt = ffi_ll(b, &fn->ret);
-    if (!rt || !add_func_decl(b, sym, syml, rt, &pts)) {
-      anl_buf_free(&pts); anl_buf_free(&args); return false;
-    }
-    char *v = new_val(f);
-    em(f, "  %s = call %s @\"%.*s\"(%.*s)", v, rt, (int)syml, sym,
-       (int)args.len, args.data ? (char *)args.data : "");
-    anl_buf_free(&pts); anl_buf_free(&args);
-    *ot = rt; *ov = v;
-    if (fn->ret.kind == ANL_FFI_AGGREGATE && fn->ret.desc) {
-      *ofdesc = fn->ret.desc; *ofbind = bnd;
-    }
-    return true;
+    return emit_ffi_call_expr(f, fn, it, 3, sym, syml, true, bnd, ot, ov,
+                              ofdesc, ofbind);
   }
   if (atom_eq(head, "call.fnptr")) {
     if (len < 2) return bfail(b, op, "invalid call.fnptr");
@@ -8371,33 +8646,8 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *vty = NULL, *fnval = NULL;
     if (!resolve_operand(f, it[1], &vty, &fnval, NULL)) return false;
     if (len - 2u != fn->param_count) return bfail(b, op, "fnptr argument count");
-    anl_buf args; anl_buf_init(&args);
-    for (size_t i = 0; i < fn->param_count; ++i) {
-      char *pt = ffi_ll(b, &fn->params[i]);
-      if (!pt) { anl_buf_free(&args); return false; }
-      char *aty = NULL, *av = NULL;
-      if (!resolve_operand(f, it[2 + i], &aty, &av, NULL)) { anl_buf_free(&args); return false; }
-      if (!b_append(b, &args, "%s%s %s", i ? ", " : "", pt, av)) {
-        anl_buf_free(&args); return false;
-      }
-    }
-    if (fn->ret.kind == ANL_FFI_VOID) {
-      em(f, "  call void %s(%.*s)", fnval, (int)args.len,
-         args.data ? (char *)args.data : "");
-      anl_buf_free(&args);
-      return true;
-    }
-    char *rt = ffi_ll(b, &fn->ret);
-    if (!rt) { anl_buf_free(&args); return false; }
-    char *v = new_val(f);
-    em(f, "  %s = call %s %s(%.*s)", v, rt, fnval, (int)args.len,
-       args.data ? (char *)args.data : "");
-    anl_buf_free(&args);
-    *ot = rt; *ov = v;
-    if (fn->ret.kind == ANL_FFI_AGGREGATE && fn->ret.desc) {
-      *ofdesc = fn->ret.desc; *ofbind = bnd;
-    }
-    return true;
+    return emit_ffi_call_expr(f, fn, it, 2, fnval, 0, false, bnd, ot, ov,
+                              ofdesc, ofbind);
   }
   if (atom_eq(head, "lib.open")) {
     if (len != 3) return bfail(b, op, "invalid lib.open");

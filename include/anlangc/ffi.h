@@ -131,6 +131,7 @@ bool anl_ffi_target_matches(const anl_ffi_env *env, const char *target,
                            size_t target_len);
 const anl_ffi_type_desc *anl_ffi_find_type_desc(const anl_ffi_binding *binding,
                                               const char *name, size_t name_len);
+const char *anl_ffi_type_desc_name(const anl_ffi_type_desc *desc, size_t *len);
 bool anl_ffi_type_desc_info(const anl_ffi_type_desc *desc, anl_ffi_type *out);
 size_t anl_ffi_type_desc_field_count(const anl_ffi_type_desc *desc);
 const anl_ffi_field_info *anl_ffi_type_desc_field(const anl_ffi_type_desc *desc,

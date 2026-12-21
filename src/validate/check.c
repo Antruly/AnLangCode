@@ -3471,11 +3471,11 @@ static bool ffi_core_type(anl_type_checker *chk, const anl_ffi_type *ffi_type,
       if (ffi_type->sig != NULL) {
         return false;
       }
-      anl_sem_type *unit = type_basic(chk, ANL_SEM_UNIT, 0, false);
-      if (unit == NULL) {
+      anl_sem_type *byte = type_basic(chk, ANL_SEM_INT, 8, false);
+      if (byte == NULL) {
         return false;
       }
-      *out = type_wrapped(chk, ANL_SEM_PTR, unit);
+      *out = type_wrapped(chk, ANL_SEM_PTR, byte);
       return *out != NULL;
     }
     case ANL_FFI_AGGREGATE:
@@ -3504,6 +3504,9 @@ static bool core_type_matches_ffi(anl_fn_ctx *fc, const anl_sem_type *core,
     return core->kind == ANL_SEM_CALLBACK_FN && core->callback_fn != NULL &&
            callback_signature_matches(
                fc, (const anl_fn_entry *)core->callback_fn, ffi->sig, depth + 1);
+  }
+  if (ffi->kind == ANL_FFI_POINTER && ffi->sig == NULL) {
+    return core->kind == ANL_SEM_PTR || core->kind == ANL_SEM_PTR_MUT;
   }
   anl_sem_type *expected = NULL;
   if (!ffi_core_type(fc->checker, ffi, &expected)) {

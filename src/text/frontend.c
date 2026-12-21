@@ -2220,6 +2220,7 @@ static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
 }
 
 static const anl_sexpr *ffi_surface_type(anl_fn_gen *g,
+                                        const anl_sexpr *binding_atom,
                                         const anl_ffi_type *ffi) {
   switch (ffi->kind) {
     case ANL_FFI_VOID: return make_type_atom("unit");
@@ -2233,7 +2234,16 @@ static const anl_sexpr *ffi_surface_type(anl_fn_gen *g,
       return NULL;
     case ANL_FFI_POINTER:
       if (ffi->sig != NULL) return make_type_atom("__callback");
-      return make_type_list(g, "ptr", make_type_atom("unit"), NULL, 2);
+      return make_type_list(g, "ptr", make_type_atom("u8"), NULL, 2);
+    case ANL_FFI_AGGREGATE: {
+      if (binding_atom == NULL) return NULL;
+      size_t name_len = 0;
+      const char *name = anl_ffi_type_desc_name(ffi->desc, &name_len);
+      if (name == NULL || name_len == 0) return NULL;
+      const anl_sexpr *name_atom = make_atom_copy(g, name, name_len);
+      if (name_atom == NULL) return NULL;
+      return make_type_list(g, "ffi", binding_atom, name_atom, 3);
+    }
     default:
       return NULL;
   }
@@ -2255,9 +2265,9 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, expr->as.list.items[arg_start + i], &atype, &atemps[i]))
       return false;
   }
-  const anl_sexpr *ret = ffi_surface_type(g, &fn->ret);
+  const anl_sexpr *ret = ffi_surface_type(g, binding_atom, &fn->ret);
   if (ret == NULL)
-    return fail(g->ctx, expr, "FFI aggregate return type not supported in .anl");
+    return fail(g->ctx, expr, "FFI return type not supported in .anl");
   const bool is_void = fn->ret.kind == ANL_FFI_VOID;
   anl_buf line;
   anl_buf_init(&line);
@@ -3885,7 +3895,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const anl_ffi_global *glob = anl_ffi_find_global(
         binding, items[2]->as.atom.data, items[2]->as.atom.len);
     if (glob == NULL) return fail(g->ctx, items[2], "unknown FFI global");
-    const anl_sexpr *rtype = ffi_surface_type(g, &glob->type);
+    const anl_sexpr *rtype = ffi_surface_type(g, items[1], &glob->type);
     if (rtype == NULL)
       return fail(g->ctx, expr, "unsupported FFI global type in .anl");
     const size_t t = g->temp_counter++;
@@ -4201,7 +4211,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       const anl_ffi_field_info *fi = anl_ffi_type_desc_field(desc, i);
       if (fi != NULL && fi->name_len == items[2]->as.atom.len &&
           memcmp(fi->name, items[2]->as.atom.data, fi->name_len) == 0) {
-        field_type = ffi_surface_type(g, &fi->type);
+        field_type = ffi_surface_type(g, batom, &fi->type);
         break;
       }
     }

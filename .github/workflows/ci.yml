@@ -170,6 +170,8 @@ jobs:
         run: make i128-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
+      - name: C FFI binding, interpreter and native smoke test
+        run: make ffi-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

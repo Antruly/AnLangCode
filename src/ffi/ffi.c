@@ -1170,3 +1170,17 @@ const anl_ffi_field_info *anl_ffi_type_desc_field(const anl_ffi_type_desc *desc,
   }
   return &desc->fields[index];
 }
+
+const char *anl_ffi_type_desc_name(const anl_ffi_type_desc *desc,
+                                   size_t *len) {
+  if (desc == NULL || desc->name == NULL || desc->name->kind != ANL_SEXPR_ATOM) {
+    if (len != NULL) {
+      *len = 0;
+    }
+    return NULL;
+  }
+  if (len != NULL) {
+    *len = desc->name->as.atom.len;
+  }
+  return desc->name->as.atom.data;
+}
