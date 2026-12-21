@@ -947,7 +947,7 @@ DOM 读 API：
   - `close(loop)`；
   - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 loop（epoll 或 `io_uring`）；
 - provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器，已在 Linux 验证）；`std.os` 的 `kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）原语已实现，Linux 等其他平台编译为返回 `ENOSYS` 的桩（Linux 上由 `make kqueue-stub-test`/`make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证，`make kqueue-compile-guard` 验证守卫关闭时的编译），但 `std.async` 对 `kqueue`/`iocp` 的 provider 集成尚未接入，在 Linux 上选择 `kqueue`/`iocp` 仍返回失败（`errno=ENOSYS`）；macOS/BSD/Windows 真实路径标记为“目标平台未验证”；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
-- 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
+- 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件与超时原语；协作式调度器见 `std.sched`。
 
 ## `std.anio`
 
@@ -1141,7 +1141,7 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `done(h) -> bool`、`set_done(h, flag)`：完成标记；
 - `free(h)`：释放状态句柄，runtime 带 magic 校验与槽位越界检查。
 
-用户函数作为 `step` 状态机按 `state` 执行一段并切换状态，配合 `std.async` 的 epoll 就绪事件即可做协作式任务循环；无栈、无外部协程库依赖。后续编译器可把 `yield` 语法糖降低到该状态机 ABI。
+用户函数作为 `step` 状态机按 `state` 执行一段并切换状态，配合 `std.async` 的平台就绪事件与 `std.sched` 调度器即可做协作式任务循环；无栈、无外部协程库依赖。`coro.*` 运行时带线程局部存活表，伪造/陈旧句柄在解引用前被拒绝（`state` 返回 `-1`、`done` 返回 `true`、`slot_get` 返回 `0`、`free` 为安全空操作）。后续编译器可把 `yield` 语法糖降低到该状态机 ABI。
 
 ### `coro` / `yield` 语法糖
 
@@ -1174,6 +1174,30 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - 暂不支持字符串/结构体槽位与 `break`/`continue` 语法糖（手工 `std.coro` 状态机不受此限制）。
 
 实现位于导入展开阶段，把 `coro` 声明降级为调用 `coro.*` 状态运行时，不引入 C 栈切换。
+
+## `std.sched`
+
+基于平台异步循环的协作式无栈协程调度器（`std.coro` 状态机 + `std.async` 事件循环）。调度器拥有协程句柄、稳定任务 id、任务状态、等待条件（句柄读写就绪与单调时钟截止时间）、公平就绪 FIFO、取消/完成/释放与截止时间超时策略；平台循环（`std.async`，Linux 默认 epoll，可通过 `ANLANG_ASYNC_BACKEND` 或配置文件选择 `io_uring`，保留未来 `kqueue`/`IOCP` provider 槽位）负责就绪等待与阻塞超时，本模块不复制 epoll/io_uring 系统调用或轮询实现。
+
+- 边界与 anio op model：遵循 RFC Antruly/anio#6 与 anio `docs/STDLIB_CONTRACT.md`。上游 anio main 已实现 op-id/完成队列/取消/截止时间（`3216ad4`，见 `docs/OP_MODEL.md`），但 AnLangCode main 当前 vendored `std.anio` 快照仍为 `ecb4328`、尚未暴露 `op_*` 表面；本调度器按回退路径驱动现有 `std.async` 循环，并保持与 anio op model 一致的任务状态、确定性取消与 `err_timeout()` 110 语义。后续 vendor bump 可把任务直接映射到 `std.anio` 的 op id/token poll（协作式调度与公平性策略仍留在标准库）。
+- 句柄与生命周期：`new() -> i64`（effects: io alloc）创建调度器及其 `std.async` 循环，provider 选择沿用 `std.async`（未知/不可用 provider 返回 0，不静默回退）；`free(h) -> bool` 注销所有等待、释放全部协程状态并关闭循环；成功后保留 128 字节无效墓碑头（magic=0），因此重复释放或对已释放句柄的查询/取消/调度调用确定性返回 `false`/`0`/`-1` 而不发生 use-after-free。
+- 任务句柄为 `(generation << 16) | (slot + 1)` 的正 `i64`，绝不重用；任务表初始 64 槽、按需倍增到上限 16384 槽；就绪队列为 `bytes` 缓冲中的 FIFO（head/len 线性区间，满时压缩或倍增，上限 16384）。
+- 状态常量（无效果）：`state_free() = 0`（未知/空闲）、`state_ready() = 1`、`state_waiting_io() = 2`、`state_waiting_timer() = 3`、`state_running() = 4`、`state_done() = 5`、`state_cancelled() = 6`；`err_timeout() -> i64` 返回稳定超时码 `110`；`max_tasks() = 16384`、`header_len() = 128`、`slot_size() = 64`。
+- 任务 API（均含 `(doc ...)`，触碰状态/循环/分配的函数声明 `(effects io alloc)`）：
+  - `add(h i64, coro i64) -> i64`：接管无栈协程句柄并作为就绪任务追加到公平队列尾；拒绝无效/已完成/重复的协程句柄、表满或分配失败时返回 0（失败时调用者仍拥有 coro）。
+  - `task_state(h, task) -> u32`（无效返回 0）、`task_coro(h, task) -> i64`（活动任务拥有的协程句柄，终态/无效返回 0）、`task_result(h, task) -> i64`（完成结果，其他返回 0）、`task_timed_out(h, task) -> bool`（最近一次是否被定时器截止唤醒）。
+  - `wait_read(h, task, handle) -> bool`、`wait_write(h, task, handle) -> bool`、`wait_io(h, task, handle, events u32) -> bool`：仅运行中的任务可挂起；`events` 仅允许 `1=read`、`2=write`、`3=both`，`handle` 必须为正；经 `std.async.add` 注册就绪，拒绝同一句柄的重复并发注册，失败时不改变任务状态；成功进入 `waiting_io`。
+  - `wait_timer(h, task, delay_ms u64) -> bool`、`wait_deadline(h, task, deadline_ms u64) -> bool`：挂起到相对/绝对单调毫秒截止时间（`0` 视为立即到期，`delay_ms` 使用饱和加法）；进入 `waiting_timer`；无需每任务 timerfd，截止时间与 `wait` 超时合并驱动，取得最早截止时间并限制平台 `wait` 的阻塞时长。
+  - `cancel(h, task) -> bool`：将活动任务（ready/waiting/running）确定性转为 `cancelled`：注销循环等待、从就绪队列移除、释放协程状态并减少活动计数；未知/终态/重复取消返回 `false` 且不修改状态。终态记录保留到 `release` 或调度器 `free`。
+  - `complete(h, task, result) -> bool`：将活动任务转为 `done` 并记录 `i64` 结果，清理语义同 `cancel`；未知/终态返回 `false`。
+  - `release(h, task) -> bool`：仅释放 `done`/`cancelled` 槽位并推进世代号，之后旧任务句柄永久失效；活动/未知/重复释放返回 `false`。
+  - `active_count(h) -> u64`（ready/waiting/running 活动任务数）、`ready_count(h) -> u64`（当前就绪 FIFO 长度）。
+- 调度 API：
+  - `run_once(h i64, timeout_ms i64, step (fn (params i64 i64) (ret unit) (effects io alloc))) -> i64`：`step(sched, task)` 由调用者提供；有就绪任务时仅在存在 IO 等待时非阻塞轮询平台循环（无 IO 等待则跳过 syscall）并恢复队首任务；无就绪任务时调用平台 `wait`，超时取 `timeout_ms` 与最早定时截止时间的最小值（`timeout_ms < 0` 阻塞到事件或最近截止时间，`0` 非阻塞）。就绪 IO 事件会先注销该句柄等待并把任务追加到就绪队尾；到期定时器任务置 `timed_out` 标志并追加队尾。恢复前任务状态为 `running`；`step` 返回后若协程 `done` 为真则自动完成（result 0），若仍为 `running` 则视作让出并重新追加队尾，若进入等待/完成/取消则不再入队。返回 `1` 表示恢复了 1 个任务，`0` 表示空闲/超时（无活动任务时立即返回 0 不阻塞），`-1` 表示调度器无效或平台 `wait` 错误。
+  - `run_until_idle(h, step) -> i64`：以 `timeout_ms = 0` 反复 `run_once` 直到返回 0，返回恢复的任务步数（无效/错误返回 `-1`）；等待中的 socket/timer 任务保持活动但不再阻塞该调用。
+- 公平性与饥饿上界：就绪队列严格 FIFO，任务让出或事件/定时器唤醒都追加到队尾；N 个持续可运行任务中每个任务在每 N 步内至少获得一次恢复机会；取消就绪任务会立即从队列移除，避免陈旧条目占用队列。
+- 安全边界：`std.sched` 为纯 AnLang，不使用 `unsafe`/`ptr.*`；调度器句柄校验 magic/version/长度/容量/计数一致性，任务句柄校验槽位、占用状态与世代号；`std.coro`、`std.net` 与 `std.async` timerfd 句柄在 runtime 增加线程局部存活表，关闭/陈旧/伪造句柄在解引用前安全返回失败哨兵（对已关闭 socket 注册就绪返回 `false` 而不崩溃）；超时/截止时间计算对无符号溢出做饱和与 `i64` 上界夹取。
+- 测试：`make coro-sched-test` 覆盖解释器/原生双后端与 epoll/io_uring provider 双后端：单线程协程 echo server（两个并发客户端）、多任务同时等待 socket 与定时器、等待任务取消清理与已关闭 socket 注册失败、无效/重复取消/释放/伪造句柄、公平轮转与饥饿上界、固定流程槽位复用/重建 churn 与 ASan/LSan 泄漏检查、以及 1k/10k 切换微基准（原生计时，解释器做小规模切换一致性验证）。
 
 ## `std.codec` 补充
 

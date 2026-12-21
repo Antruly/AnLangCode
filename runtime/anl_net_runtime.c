@@ -60,15 +60,25 @@ typedef struct anl_net_handle {
   struct sockaddr_storage peer;
   net_socklen_t peer_len;
   int has_peer;
+  struct anl_net_handle *next_live;
 } anl_net_handle;
 
 #define ANL_NET_MAGIC 0x554e4554
 #define ANL_NET_MAX_RECV 1048576L
 
+/* Thread-local liveness list so closed, stale or forged handles are rejected
+   before any dereference (safe event registration on closed sockets). */
+static _Thread_local anl_net_handle *g_net_live = NULL;
+
 static anl_net_handle *net_check(void *h) {
-  anl_net_handle *n = (anl_net_handle *)h;
-  if (!n || n->magic != ANL_NET_MAGIC || n->fd == NET_INVALID_SOCK) return NULL;
-  return n;
+  if (!h) return NULL;
+  for (anl_net_handle *p = g_net_live; p != NULL; p = p->next_live) {
+    if ((void *)p == h) {
+      if (p->magic != ANL_NET_MAGIC || p->fd == NET_INVALID_SOCK) return NULL;
+      return p;
+    }
+  }
+  return NULL;
 }
 
 static void *net_wrap(net_sock_t fd) {
@@ -80,6 +90,8 @@ static void *net_wrap(net_sock_t fd) {
   memset(&h->peer, 0, sizeof(h->peer));
   h->peer_len = 0;
   h->has_peer = 0;
+  h->next_live = g_net_live;
+  g_net_live = h;
   return h;
 }
 
@@ -487,8 +499,13 @@ long anl_net_wait(void *handle, long timeout_ms, long write_ready) {
 }
 
 void anl_net_close(void *handle) {
-  anl_net_handle *h = (anl_net_handle *)handle;
-  if (!h || h->magic != ANL_NET_MAGIC) return;
+  anl_net_handle *h = net_check(handle);
+  if (!h) return;
+  anl_net_handle **pp = &g_net_live;
+  while (*pp != NULL && *pp != h) pp = &(*pp)->next_live;
+  if (*pp != h) return;
+  *pp = h->next_live;
+  h->next_live = NULL;
   h->magic = 0;
   if (h->fd != NET_INVALID_SOCK) (void)net_sock_close(h->fd);
   h->fd = NET_INVALID_SOCK;

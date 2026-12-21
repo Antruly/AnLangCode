@@ -616,6 +616,9 @@ coro-test: all
 coro-yield-test: all
 	python3 tests/coro_yield_smoke.py
 
+coro-sched-test: all
+	python3 tests/coro_sched_smoke.py
+
 fs-list-test: all
 	python3 tests/fs_list_smoke.py
 

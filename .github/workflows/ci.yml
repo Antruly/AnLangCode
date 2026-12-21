@@ -297,6 +297,7 @@ jobs:
           iocp-overlapped-stub-test
           coro-test
           coro-yield-test
+          coro-sched-test
           time-test
           time-parse-test
           time-from-parts-test

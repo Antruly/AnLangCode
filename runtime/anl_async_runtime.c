@@ -32,13 +32,23 @@ typedef struct anl_async_event { void *net; unsigned events; } anl_async_event;
 typedef struct anl_timer_handle {
   int fd;
   int magic;
+  struct anl_timer_handle *next_live;
 } anl_timer_handle;
 #define ANL_TIMER_MAGIC 0x5554494d
 
+/* Thread-local liveness list: closed, stale or forged timer handles are
+   rejected before any dereference. */
+static _Thread_local anl_timer_handle *g_timer_live = NULL;
+
 static anl_timer_handle *timer_check(void *h) {
-  anl_timer_handle *t = (anl_timer_handle *)h;
-  if (!t || t->magic != ANL_TIMER_MAGIC || t->fd < 0) return NULL;
-  return t;
+  if (!h) return NULL;
+  for (anl_timer_handle *p = g_timer_live; p != NULL; p = p->next_live) {
+    if ((void *)p == h) {
+      if (p->magic != ANL_TIMER_MAGIC || p->fd < 0) return NULL;
+      return p;
+    }
+  }
+  return NULL;
 }
 
 int anl_timer_fd(void *h) {
@@ -65,6 +75,8 @@ void *anl_timer_new(long delay_ms, long interval_ms) {
   anl_timer_handle *t = (anl_timer_handle *)malloc(sizeof(*t));
   if (!t) { close(fd); return NULL; }
   t->fd = fd; t->magic = ANL_TIMER_MAGIC;
+  t->next_live = g_timer_live;
+  g_timer_live = t;
   return t;
 #else
   (void)delay_ms; (void)interval_ms; return NULL;
@@ -86,8 +98,13 @@ long anl_timer_read(void *h) {
 }
 
 void anl_timer_close(void *h) {
-  anl_timer_handle *t = (anl_timer_handle *)h;
-  if (!t || t->magic != ANL_TIMER_MAGIC) return;
+  anl_timer_handle *t = timer_check(h);
+  if (!t) return;
+  anl_timer_handle **pp = &g_timer_live;
+  while (*pp != NULL && *pp != t) pp = &(*pp)->next_live;
+  if (*pp != t) return;
+  *pp = t->next_live;
+  t->next_live = NULL;
   t->magic = 0;
 #ifdef __linux__
   if (t->fd >= 0) close(t->fd);

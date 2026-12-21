@@ -217,3 +217,31 @@ LLVM IR 中对 `simd.eq` 生成 `icmp eq <16 x i8>` + `sext <16 x i1> to <16 x i
 对 `simd.movemask` 生成 `icmp slt <16 x i8> ... zeroinitializer` + `bitcast <16 x i1> to i16`；
 `clang -O2` 后的 x86-64 汇编可见 `pcmpeqb`、`pmovmskb` 和 `tzcnt`（仅作为参考，不是测试硬门禁）。
 不同机器负载下数字会有波动；脚本不做回归门禁。
+
+## 协程调度器切换微基准（`std.sched`）
+
+运行：
+
+```sh
+make coro-sched-test
+```
+
+`tests/coro_sched_smoke.py` 生成两个可运行任务（每个任务在 `step` 中让出并计数），
+用 `std.sched.run_until_idle` 完成 N 次协作式恢复/切换，程序内用
+`std.time.monotonic_ns` 计时并打印 `N`、`elapsed_ns`、`active_count` 与释放结果；
+测试脚本检查步数、活动任务归零、释放成功并报告每次切换耗时。计时路径不包含
+socket/timer 就绪等待（纯就绪队列礼貌轮转），解释器因固定 `ANL_EVAL_MAX_STEPS`
+单进程预算仅做 `N=100` 小规模一致性验证。
+
+实测环境：Intel Core i7-14700K，Linux 7.3.0 x86_64，clang 22.1.8，`anlangc build`
+（`-O2`）。原生重复 7 次的中位数（范围）：
+
+| backend | switches | median | range | median ns/switch |
+|---|---:|---:|---:|---:|
+| native | 1,000 | 47,836 ns | 46,533–52,656 ns | 47.8 |
+| native | 10,000 | 474,723 ns | 340,603–477,542 ns | 47.5 |
+| interpreter | 100 | ~212 ms | — | ~2.1 ms |
+
+同一次 `make coro-sched-test` 还覆盖 epoll 默认与 `io_uring`（可用时）provider 下的
+socket/timer 多任务等待、单线程协程 echo server、取消清理与 ASan/LSan 泄漏检查；
+这些用例以功能正确性为主，不作为延迟基线。

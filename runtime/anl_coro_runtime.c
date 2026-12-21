@@ -10,13 +10,25 @@ typedef struct anl_coro_handle {
   long state;
   long done;
   long nslots;
+  struct anl_coro_handle *next_live;
   long slots[];
 } anl_coro_handle;
 
+/* Thread-local liveness list: forged/stale handles are rejected by pointer
+   membership before any dereference, so invalid handles are safe (no crash or
+   use-after-free). Valid handles are only used from their owning thread. */
+static _Thread_local anl_coro_handle *g_coro_live = NULL;
+
 static anl_coro_handle *coro_check(void *h) {
-  anl_coro_handle *c = (anl_coro_handle *)h;
-  if (!c || c->magic != ANL_CORO_MAGIC || c->nslots < 0 || c->nslots > ANL_CORO_MAX_SLOTS) return NULL;
-  return c;
+  if (!h) return NULL;
+  for (anl_coro_handle *p = g_coro_live; p != NULL; p = p->next_live) {
+    if ((void *)p == h) {
+      if (p->magic != ANL_CORO_MAGIC || p->nslots < 0 || p->nslots > ANL_CORO_MAX_SLOTS)
+        return NULL;
+      return p;
+    }
+  }
+  return NULL;
 }
 
 void *anl_coro_new(long initial_state, long nslots) {
@@ -27,12 +39,19 @@ void *anl_coro_new(long initial_state, long nslots) {
   c->state = initial_state;
   c->done = 0;
   c->nslots = nslots;
+  c->next_live = g_coro_live;
+  g_coro_live = c;
   return c;
 }
 
 void anl_coro_free(void *h) {
-  anl_coro_handle *c = (anl_coro_handle *)h;
-  if (!c || c->magic != ANL_CORO_MAGIC) return;
+  anl_coro_handle *c = coro_check(h);
+  if (!c) return;
+  anl_coro_handle **pp = &g_coro_live;
+  while (*pp != NULL && *pp != c) pp = &(*pp)->next_live;
+  if (*pp != c) return;
+  *pp = c->next_live;
+  c->next_live = NULL;
   c->magic = 0;
   free(c);
 }
