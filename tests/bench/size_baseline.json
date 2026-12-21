@@ -1,0 +1,43 @@
+{
+  "format": "anlang-bench-size 1",
+  "platform": "Linux-7.3.0-15-generic-x86_64-with-glibc2.44",
+  "machine": "x86_64",
+  "cpu": "Intel(R) Core(TM) i7-14700K",
+  "clang": "Ubuntu clang version 22.1.8 (1ubuntu1)",
+  "tolerance_factor": 3.0,
+  "floor_ms": 25.0,
+  "binary_tolerance_factor": 1.15,
+  "binary_floor_bytes": 4096,
+  "results": {
+    "startup": {
+      "source": "tests/bench/startup.anl",
+      "compile_ms": 48.764,
+      "binary_bytes": 15888
+    },
+    "fib": {
+      "source": "tests/bench/fib.anl",
+      "compile_ms": 56.262,
+      "binary_bytes": 16160
+    },
+    "loop": {
+      "source": "tests/bench/loop.anl",
+      "compile_ms": 52.724,
+      "binary_bytes": 16136
+    },
+    "array": {
+      "source": "tests/bench/array.anl",
+      "compile_ms": 56.782,
+      "binary_bytes": 16136
+    },
+    "string": {
+      "source": "tests/bench/string.anl",
+      "compile_ms": 117.687,
+      "binary_bytes": 16184
+    },
+    "all": {
+      "source": "tests/bench/all.anl",
+      "compile_ms": 226.695,
+      "binary_bytes": 16448
+    }
+  }
+}

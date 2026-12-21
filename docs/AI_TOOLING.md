@@ -55,6 +55,8 @@ make stdlib-evidence-test # 运行标准库验收证据仪表盘 gate：模块/�
 make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词法/语法、JSON、path、UTF-8 纯函数双后端 + ASan/LSan + 资源有界，see docs/SECURITY_TESTING.md）
+make ir-fuzz-test      # 固定种子 Core IR/.anl 变异 fuzz 门禁（tests/ir_fuzz_smoke.py）：解析/验证/解释器/LLVM 后端不崩溃，坏输入稳定错误码，正例双后端对拍 + ASan/UBSan 二轮，支持 FUZZ_SEED/FUZZ_ITERS
+make ir-fuzz-bench-test # ir-fuzz 与 bench-size 门禁正反例 smoke（注入坏输入拒绝、基线篡改触发失败）
 make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
@@ -84,6 +86,8 @@ make mstr-fuzz-test    # std.mstr 固定种子 fuzz：双后端逐行一致并�
 make mstr-view-test    # std.mstr slice/view/finish/dup 借用视图生命周期与独立副本双后端测试
 make mstr-reclaim-test # std.mstr detach/clear_and_release/free 回收生命周期、大字符串/别名/小基准与 std.fs result 错误路径双后端 ASan/UBSan 测试
 make bench-mstr        # std.strbuf / std.mstr 可变字符串基准（双后端校验、复用与 replace）
+make bench-size        # 固定 -O2 样例编译时间/二进制大小 JSON 基线门禁（tests/bench_size_smoke.py，tests/bench/size_baseline.json，超阈值非零退出并打印原始数值；make bench 语义不变）
+make bench-size-update # 重新生成 tests/bench/size_baseline.json
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
 make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试

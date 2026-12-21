@@ -148,6 +148,10 @@ jobs:
         run: make gset-test
       - name: Sanitizer tests
         run: make sanitize
+      - name: Core IR and surface fuzz gate with ASan/UBSan
+        run: make ir-fuzz-test
+      - name: IR fuzz and bench-size gate smoke tests
+        run: make ir-fuzz-bench-test
       - name: C17 compatibility
         run: make CSTD=c17 test
       - name: Debug line, import, incremental and .anh gates
@@ -496,6 +500,8 @@ jobs:
             clang build-essential python3
       - name: Benchmark baseline gate
         run: make bench
+      - name: Compile-time and binary-size baseline gate
+        run: make bench-size
 
   extension:
     name: VS Code extension package

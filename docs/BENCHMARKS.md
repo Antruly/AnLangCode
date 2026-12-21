@@ -5,7 +5,32 @@
 ```sh
 make bench          # 编译并运行基准，对比 tests/bench/baseline.json
 make bench-update   # 重新生成性能基线
+make bench-size     # 固定 -O2 样例编译时间与二进制大小 JSON 基线门禁
+make bench-size-update # 重新生成 tests/bench/size_baseline.json
 ```
+
+## 编译时间与二进制大小门禁（`make bench-size`）
+
+`make bench-size` 运行 `python3 tests/bench_size_smoke.py`，在 `-O2` 下对
+固定样例 `tests/bench/{startup,fib,loop,array,string,all}.anl` 执行
+`anlangc build <src> -O2 --force`，每个样例重复 3 次取编译时间中位数，并记录
+最终可执行文件的字节数。该门禁独立于 `make bench`，不改变 `make bench` 的
+10 工具链性能基线语义。
+
+输出在 stdout 打印 JSON（包含每个样例的 `source`、`compile_ms`、
+`baseline_compile_ms`、`compile_limit_ms`、`compile_ok`、`binary_bytes`、
+`baseline_binary_bytes`、`binary_limit_bytes`、`binary_ok`，以及顶层 `ok`），
+stderr 同时打印原始数值与阈值对比行。基线保存在
+`tests/bench/size_baseline.json`；默认阈值：
+
+- 编译时间：`limit = max(baseline * tolerance_factor, baseline + floor_ms)`，
+  默认 `tolerance_factor = 3.0`、`floor_ms = 25.0`；
+- 二进制大小：`limit = max(baseline * binary_tolerance_factor, baseline + binary_floor_bytes)`，
+  默认 `binary_tolerance_factor = 1.15`、`binary_floor_bytes = 4096`。
+
+任一指标超出阈值时仍会完整打印 JSON 原始数值与基线值，然后以非零状态退出
+并输出 `bench-size regression detected`。如需有意变更样例或编译器输出，运行
+`make bench-size-update` 更新基线并在同一变更中说明原因。
 
 ## 基准程序
 

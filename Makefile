@@ -188,6 +188,12 @@ bench-update: all
 bench-mstr: all
 	python3 tests/bench/bench_mstr.py
 
+bench-size: all
+	@python3 tests/bench_size_smoke.py
+
+bench-size-update: all
+	@python3 tests/bench_size_smoke.py --update
+
 mcp-test: all
 	python3 tests/mcp_smoke.py
 
@@ -317,6 +323,14 @@ fuzz-test: all
 
 fuzz-gate-test: all
 	python3 tests/fuzz_gate_smoke.py
+
+ir-fuzz-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	@python3 tests/ir_fuzz_smoke.py
+
+ir-fuzz-bench-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	@python3 tests/ir_fuzz_bench_smoke.py
 
 visibility-test: all
 	python3 tests/visibility_smoke.py
