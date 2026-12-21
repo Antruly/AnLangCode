@@ -11,6 +11,28 @@ conventional commit subjects.
 
 ### Added
 
+- Release readiness audit and gate (`docs/RELEASE_READINESS.md`,
+  `scripts/release_readiness.py`, `tests/release-readiness_smoke.py`,
+  `make release-readiness-test`): checks both repositories' versions and
+  changelogs, build scripts, VSIX/.deb/Windows packaging, the
+  ubuntu/macOS/Windows/sanitizers CI matrix and archived evidence, security
+  policy/known limitations, and benchmark/Windows/stdlib evidence against the
+  audit table; every failed/unverified item requires a `BA-NNN` backlog
+  follow-up, and CI evidence is validated by the offline `ci_evidence.py`
+  validator so locally simulated logs cannot be promoted to `passed`.
+- Linux `.deb` packaging (`scripts/package_deb.py`, `make deb`): packages
+  `anlangc`, `libanlangrt.so.1`/`libanlangrt.a`, the standard library and
+  docs from local build outputs using `dpkg-deb`; the readiness gate builds
+  the package in a temp directory, inspects control/contents, unpacks it and
+  runs interpreter and native probes with the installed compiler.
+- Canonical `anlang/VERSION` (`0.1.0`) in the standard-library submodule,
+  machine-checked against the compiler version and both changelogs; README
+  VS Code badges now match `editors/vscode/package.json` (`0.1.6`), and the
+  generated `.vsix` is no longer committed. `Makefile.win` source lists now
+  include `src/abi/anla_archive.c`, `src/repro_manifest.c` and
+  `runtime/anl_module_runtime.c`, matching the POSIX `Makefile` (verified by
+  the readiness gate; Windows VM execution for the current baseline remains
+  tracked in `BACKLOG_AUDIT.md` BA-017).
 - BA-005 stage 3 trait default methods: trait methods may carry default bodies
   (only `Self`, parameters, and existing pure functions), impls may omit
   defaulted methods (missing required methods keep `E_TRAIT_METHOD`) or

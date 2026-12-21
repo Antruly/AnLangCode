@@ -17,7 +17,7 @@
 [![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
 [![编译器](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#环境要求)
 [![LLVM 后端](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#anlangcode-如何工作)
-[![VS Code 扩展](https://img.shields.io/badge/VS%20Code-0.1.5-007acc?style=flat-square)](editors/vscode)
+[![VS Code 扩展](https://img.shields.io/badge/VS%20Code-0.1.6-007acc?style=flat-square)](editors/vscode)
 [![状态](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#当前状态)
 
 [快速开始](#快速开始) · [AnLangCode 如何工作](#anlangcode-如何工作) · [能做什么](#anlangcode-能做什么) · [调试](#vs-code-调试) · [性能基准](#性能基准) · [当前状态](#当前状态) · [文档](#文档)

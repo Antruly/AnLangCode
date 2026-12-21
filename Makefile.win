@@ -27,7 +27,7 @@ LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
            src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/anl_module_graph.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
            src/ffi/ffi.c src/ffi/anldep.c \
-           src/abi/dual_abi.c \
+           src/abi/dual_abi.c src/abi/anla_archive.c src/repro_manifest.c \
            src/eval/eval.c src/backend/llvm.c
 APP_SRC := src/main.c
 
@@ -49,7 +49,8 @@ RT_OBJ := $(BUILD_DIR)/rtobj/anl_win32_libc.o \
           $(BUILD_DIR)/rtobj/anl_parse_runtime.o \
           $(BUILD_DIR)/rtobj/anl_os_runtime.o \
           $(BUILD_DIR)/rtobj/anl_sync_runtime.o \
-          $(BUILD_DIR)/rtobj/anl_thread_runtime.o
+          $(BUILD_DIR)/rtobj/anl_thread_runtime.o \
+          $(BUILD_DIR)/rtobj/anl_module_runtime.o
 MT_SRC := third_party/mbedtls/library/md.c third_party/mbedtls/library/sha256.c \
           third_party/mbedtls/library/sha1.c third_party/mbedtls/library/sha512.c \
           third_party/mbedtls/library/md5.c third_party/mbedtls/library/md2.c \

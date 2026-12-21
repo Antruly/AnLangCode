@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package editors/vscode as a VSIX using only the Python standard library."""
 
+import argparse
 import json
 import os
 import sys
@@ -64,13 +65,15 @@ def collect_files(ext_dir: Path):
     return files
 
 
-def main():
+def package(out_dir: Path | None = None) -> Path:
     pkg_path = EXT_DIR / "package.json"
     pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
     version = pkg["version"]
     publisher = pkg.get("publisher", "Antruly")
     engine = pkg.get("engines", {}).get("vscode", "^1.75.0")
-    out_path = EXT_DIR / f"anlang-{version}.vsix"
+    dest_dir = out_dir if out_dir is not None else EXT_DIR
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = dest_dir / f"anlang-{version}.vsix"
 
     manifest = MANIFEST_TEMPLATE.format(version=version, publisher=publisher, engine=engine)
     files = collect_files(EXT_DIR)
@@ -81,7 +84,20 @@ def main():
         for rel in files:
             zf.write(EXT_DIR / rel, "extension/" + rel.as_posix())
 
-    print(f"packaged {out_path.relative_to(ROOT)} ({len(files)} extension files, version {version})")
+    try:
+        shown = out_path.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        shown = out_path
+    print(f"packaged {shown} ({len(files)} extension files, version {version})")
+    return out_path
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out-dir", default=None,
+                        help="output directory (default: editors/vscode)")
+    args = parser.parse_args(argv)
+    package(Path(args.out_dir) if args.out_dir else None)
 
 
 if __name__ == "__main__":

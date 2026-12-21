@@ -224,6 +224,8 @@ make llvm-own-region-test # LLVM 后端 region/own/shared/reborrow 生命周期�
 make io-test           # 文件/stdin/args/env 双后端测试
 make win-suite-test    # Windows 平台无关标准库测试清单/驱动脚本门禁 + 宿主解释器/原生黄金输出校验
 make ci-evidence-test  # 跨平台 CI 权威证据门禁：证据矩阵/真实 run 日志/链接与阻塞项校验
+make release-readiness-test # 发布就绪审计门禁：版本/CHANGELOG、构建脚本、VSIX/deb 打包、CI 矩阵与证据、文档/安全/限制、RELEASE_READINESS 表与 backlog 跟进一致性（`tests/release-readiness_smoke.py`、`docs/RELEASE_READINESS.md`）
+make deb               # 生成 anlangc .deb 包到 dist/（`scripts/package_deb.py`，需要 build 产物与 dpkg-deb）
 ```
 
 ## 风格约束

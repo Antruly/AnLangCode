@@ -92,6 +92,8 @@ jobs:
         run: make kqueue-compile-guard
       - name: Functional tests
         run: make test
+      - name: Release readiness audit and packaging gate
+        run: make release-readiness-test
       - name: Generics syntax smoke test
         run: make generics-syntax-test
       - name: Generics callback syntax test

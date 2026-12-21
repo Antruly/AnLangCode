@@ -17,7 +17,7 @@
 [![CI](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Antruly/AnLangCode/actions/workflows/ci.yml)
 [![Compiler](https://img.shields.io/badge/compiler-C23%20%C2%B7%20C17%20fallback-2c3e50?style=flat-square)](#requirements)
 [![LLVM backend](https://img.shields.io/badge/backend-LLVM%20via%20clang-5c4ee5?style=flat-square)](#how-anlangcode-works)
-[![VS Code extension](https://img.shields.io/badge/VS%20Code-0.1.5-007acc?style=flat-square)](editors/vscode)
+[![VS Code extension](https://img.shields.io/badge/VS%20Code-0.1.6-007acc?style=flat-square)](editors/vscode)
 [![Status](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#current-status)
 
 [Quick start](#quick-start) · [How AnLangCode works](#how-anlangcode-works) · [What it can do](#what-anlangcode-can-do) · [Debugging](#debugging-in-vs-code) · [Benchmarks](#benchmarks) · [Current status](#current-status) · [Documentation](#documentation)

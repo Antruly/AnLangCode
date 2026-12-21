@@ -348,6 +348,12 @@ win-suite-test: all
 sync-test:
 	python3 scripts/check_sync.py
 
+release-readiness-test: all
+	python3 tests/release-readiness_smoke.py
+
+deb: all
+	python3 scripts/package_deb.py
+
 ci-evidence-test:
 	python3 tests/ci-crossplatform-evidence_smoke.py
 

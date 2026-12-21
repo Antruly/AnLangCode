@@ -9,3 +9,6 @@ __pycache__/
 *.pyc
 .claude/scheduled_tasks.lock
 build-win/
+*.vsix
+*.deb
+dist/

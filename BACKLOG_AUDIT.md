@@ -1,6 +1,6 @@
 # AnLang Backlog Audit
 
-本文件记录语言完成度审计（`docs/LANGUAGE_COMPLETION.md`，2026-12-22）发现并整理的具体 backlog 任务建议；未在本轮修复或未验证的项目不得在能力矩阵中标记为完成。相关 open issues：#1、#2、#3、#4、#109。
+本文件记录语言完成度审计（`docs/LANGUAGE_COMPLETION.md`，2026-12-22）发现并整理的具体 backlog 任务建议；未在本轮修复或未验证的项目不得在能力矩阵中标记为完成。相关 open issues：#1、#2、#3、#4、#109、#16。
 
 ## P0 / P1（正式完成前必须闭环）
 
@@ -86,3 +86,13 @@
 - #3：完成本文件/`docs/AI_TOOLING.md`/`scripts/check_sync.py` 同步门禁持续绿灯并覆盖新工具后关闭。
 - #4：在 CI 持续运行 sanitize/C17/fuzz/property/provider conformance/benchmark 门禁并把本轮新增算术/边界回归纳入安全测试清单后关闭。
 - #109：按 BA-004 完成双 ABI 剩余项与平台/签名边界后关闭；当前 #20（`for` 循环）已 CLOSED，由 `tests/for_smoke.py` 覆盖。
+
+### BA-016 发布就绪 CI 矩阵补全与最新归档证据刷新（AnLang#16）
+- 现状：`docs/RELEASE_READINESS.md` 与 `make release-readiness-test` 记录 `CI-CODE-UBUNTU`（188/AnLangCode 最新归档 main run `50870413331` docs/build job 失败）、`CI-ANLANG-UBUNTU`（AnLang 最新归档 main run `50876171491` stdlib job 成功但 docs job 失败）、`CI-CODE-MACOS`、`CI-CODE-WINDOWS`、`CI-ANLANG-MACOS`、`CI-ANLANG-WINDOWS`、`CI-ANLANG-SANITIZERS` 为 `failed`；两个仓库 `.github/workflows/ci.yml` 仍只有 `ubuntu-24.04` runner，AnLang 仓库没有 `make sanitize` job。`docs/evidence/CI_EVIDENCE.md` 已用 blocker 文件如实记录，禁止以本地模拟日志冒充真实 runner。
+- 任务：修复并刷新 ubuntu 归档证据（修复 AnLang docs job 相对链接失败与 AnLangCode 归档 run 中旧期望）；为 AnLangCode/AnLang 增加 macOS/Windows job 与 AnLang sanitizer job，或由维护者在 issue 中明确平台支持政策并保留 blocker；推送后在真实 GitHub runner 运行并使用 `scripts/ci_evidence.py collect` / `collect-blocker` 刷新证据；更新 `docs/RELEASE_READINESS.md` 与门禁预期。
+- 验收：`CI-*` 行有真实 run 日志/明确 blocker 支撑且状态与事实一致；`make ci-evidence-test`、`make release-readiness-test`、`make sync-test` 通过；不得新增本地模拟日志或虚标 `passed`。
+
+### BA-017 Windows 发布打包产物与当前基线 VM 复验（AnLang#16）
+- 现状：`Makefile.win` 已与 POSIX `Makefile` 对齐编译库（含 `src/abi/anla_archive.c`、`src/repro_manifest.c`）、运行时（含 `runtime/anl_module_runtime.c`）与 mbedTLS 源列表并由 `BLD-002` 校验，但仓库尚无 Windows 发布包脚本/产物（zip/installer），`PKG-003` 为 `failed`；`docs/WINDOWS.md`/`docs/WINDOWS_TEST_LOG.md` 仍是历史基线证据，当前 rebase 基线未在 Windows 10 VM 复跑且宿主缺 MinGW-w64，`WIN-VERIFY-001` 为 `unverified`。
+- 任务：实现可复现 Windows 打包脚本或 `Makefile.win` 的 `dist` 目标（包含 `anlangc.exe`、`libanlangrt.a`、`lib/std` 与文档，带版本/校验和）；在具备 MinGW-w64 工具链的主机交叉构建并在 Windows 10 VM 运行 `anlangc.exe` 与原生程序，归档原始输出到 `docs/evidence/windows/current-baseline.log`（需含 `Windows 10` 与 `anlangc.exe` 标记）；更新 `docs/WINDOWS.md`、`docs/WINDOWS_TEST_LOG.md`、`docs/RELEASE_READINESS.md`。
+- 验收：打包产物脚本正反例与内容校验通过；当前基线 VM 原始日志归档；`make release-readiness-test` 中 `PKG-003` / `WIN-VERIFY-001` 在真实证据齐备后升级为 `passed`，否则保持 `failed`/`unverified`，不得虚标。
