@@ -46,8 +46,23 @@ anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
                                const anl_llvm_debug *dbg, anl_buf *out,
                                anl_diag_list *diags);
 
+typedef struct anl_llvm_native_config {
+  const char *module_id;       /* NULL disables native export renaming */
+  size_t module_id_len;
+  const char *const *exports;  /* public unqualified function names */
+  size_t export_count;
+  bool shared_runtime;         /* emit helpers as merged linkonce_odr */
+} anl_llvm_native_config;
+
 anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,
                                    const anl_llvm_debug *dbg, const char *cpu,
                                    anl_buf *out, anl_diag_list *diags);
+
+/* Emit textual LLVM IR for native ABI modules/consumers (dual ABI slice). */
+anl_status anl_llvm_emit_native_cpu(anl_arena *arena,
+                                    const anl_core_module *module,
+                                    const anl_llvm_debug *dbg, const char *cpu,
+                                    const anl_llvm_native_config *native,
+                                    anl_buf *out, anl_diag_list *diags);
 
 #endif

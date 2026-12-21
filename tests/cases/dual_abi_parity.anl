@@ -1,0 +1,32 @@
+(anl 1
+  (module example.dual_abi_parity)
+  (type struct pair (repr c)
+    (field left u32)
+    (field right u32))
+  (type enum maybe
+    (variant none)
+    (variant some (field value u32)))
+  (fn pair_sum
+    (params (p pair))
+    (ret u32)
+    (effects)
+    (let l (get p left))
+    (let r (get p right))
+    (return (add l r)))
+  (fn maybe_or
+    (params (m maybe) (fallback u32))
+    (ret u32)
+    (effects)
+    (return (match m
+      (some v) v
+      (none) fallback)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let p (make pair (field left (const u32 20)) (field right (const u32 22))))
+    (println (call pair_sum p))
+    (let a (call maybe_or (make maybe some (field value (const u32 7))) (const u32 0)))
+    (let b (call maybe_or (make maybe none) (const u32 9)))
+    (println (add a b))
+    (return (const u32 0))))

@@ -20,6 +20,7 @@
 #include "anlangc/version.h"
 #include "anlangc/sha256.h"
 #include "anlangc/anl_manifest.h"
+#include "anlangc/dual_abi.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -72,9 +73,13 @@ static void print_usage(FILE *stream) {
         "                 emit machine-readable .anhi interface JSON\n"
         "  anh <file> [out.anh] | anh <file> -o <out.anh>\n"
         "                 emit canonical S-expression .anh module interface\n"
+        "  anh --native <file> [out.anh] | anh --native <file> -o <out.anh>\n"
+        "                 emit native ABI .anh interface with metadata/hashes\n"
         "  anh --check <interface.anh> <file>\n"
         "                 regenerate interface and compare with .anh file\n"
-        "                 machine-readable JSON summary\n"
+        "  anlo <file.anl> [-o out.anlo] [--anh out.anh] [--debug|-O0|-O2]\n"
+        "                 emit a native ABI object (.anlo) with .anlmeta\n"
+        "                 metadata and a companion .anh interface\n"
         "  --cpu PROFILE  target CPU profile (baseline|x86-64-v2|x86-64-v3|native)\n"
         "  --manifest PATH  load manifest from PATH instead of searching upward\n"
         "  --json         emit diagnostics as JSON lines\n"
@@ -554,8 +559,26 @@ static const char *cli_entry_path(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[2], "--check") == 0) {
       return argc == 5 ? argv[4] : NULL;
     }
+    if (argc >= 4 && strcmp(argv[2], "--native") == 0) {
+      if (argc == 4) return argv[3];
+      if (argc == 5 && strcmp(argv[4], "-o") == 0) return argv[3];
+      if (argc == 5) return argv[3];
+      if (argc == 6 && strcmp(argv[4], "-o") == 0) return argv[3];
+      return NULL;
+    }
     if (argc == 3 || argc == 4) return argv[2];
     if (argc == 5 && strcmp(argv[3], "-o") == 0) return argv[2];
+    return NULL;
+  }
+  if (strcmp(cmd, "anlo") == 0) {
+    for (int i = 2; i < argc; ++i) {
+      if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--anh") == 0) {
+        i += 1;
+        continue;
+      }
+      if (argv[i][0] == '-') continue;
+      return argv[i];
+    }
     return NULL;
   }
   if (strcmp(cmd, "ffi-check") == 0 || strcmp(cmd, "ffi-run") == 0) {
@@ -855,7 +878,6 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
 
 static int emit_llvm_file(const char *path, const char *out_path, bool debug,
                           const char *cpu);
-
 static int run_process(char *const argv[]) {
 #ifdef _WIN32
   errno = 0;
@@ -916,6 +938,28 @@ typedef enum {
   BUILD_KIND_SHARED = 1,
   BUILD_KIND_STATIC = 2,
 } build_kind;
+
+typedef struct build_native_lib {
+  char *anh_path;
+  char *bin_path;
+  char *module_id;
+  char anh_sha[65];
+  char bin_sha[65];
+} build_native_lib;
+
+typedef struct build_native_lib_list {
+  build_native_lib *items;
+  size_t len;
+  size_t cap;
+} build_native_lib_list;
+
+static void build_native_lib_list_free(build_native_lib_list *l);
+static int build_collect_native_libs(const char *input,
+                                     build_native_lib_list *out);
+
+static int emit_llvm_file_ex(const char *path, const char *out_path,
+                             bool debug, const char *cpu,
+                             const anl_llvm_native_config *native);
 
 static const char *build_kind_name(build_kind kind) {
   switch (kind) {
@@ -990,7 +1034,8 @@ static int run_process_stdin(char *const argv[], const char *stdin_path) {
 }
 
 static int build_static_archive(const char *input, const char *output,
-                                bool debug, const char *cpu) {
+                                bool debug, const char *cpu,
+                                const build_native_lib_list *libs) {
   char dir_tmpl[1024] = "/tmp/anlangc-static-XXXXXX";
   char *dir = mkdtemp(dir_tmpl);
   if (dir == NULL) {
@@ -1004,7 +1049,11 @@ static int build_static_archive(const char *input, const char *output,
   snprintf(ir_path, sizeof ir_path, "%s/module.ll", dir);
   snprintf(obj_path, sizeof obj_path, "%s/module.o", dir);
   snprintf(mri_path, sizeof mri_path, "%s/link.mri", dir);
-  int rc = emit_llvm_file(input, ir_path, debug, cpu);
+  anl_llvm_native_config ncfg;
+  memset(&ncfg, 0, sizeof ncfg);
+  ncfg.shared_runtime = libs != NULL && libs->len > 0u;
+  const anl_llvm_native_config *nptr = ncfg.shared_runtime ? &ncfg : NULL;
+  int rc = emit_llvm_file_ex(input, ir_path, debug, cpu, nptr);
   if (rc == 0) {
     char *argv[24];
     int ai = 0;
@@ -1041,6 +1090,15 @@ static int build_static_archive(const char *input, const char *output,
     } else {
       fprintf(f, "CREATE %s\n", output);
       fprintf(f, "ADDMOD %s\n", obj_path);
+      if (libs != NULL) {
+        for (size_t i = 0; i < libs->len; ++i) {
+          if (path_has_suffix(libs->items[i].bin_path, ".anlo")) {
+            fprintf(f, "ADDMOD %s\n", libs->items[i].bin_path);
+          } else {
+            fprintf(f, "ADDLIB %s\n", libs->items[i].bin_path);
+          }
+        }
+      }
       if (have_runtime) fprintf(f, "ADDLIB %s\n", runtime);
       fprintf(f, "SAVE\nEND\n");
       if (fclose(f) != 0) {
@@ -1065,9 +1123,10 @@ static int build_static_archive(const char *input, const char *output,
 }
 
 static int build_native_file_opt(const char *input, const char *output, bool debug,
-                                 const char *cpu, build_kind kind) {
+                                 const char *cpu, build_kind kind,
+                                 const build_native_lib_list *libs) {
   if (kind == BUILD_KIND_STATIC) {
-    return build_static_archive(input, output, debug, cpu);
+    return build_static_archive(input, output, debug, cpu, libs);
   }
   char tmpl[1024] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
@@ -1076,9 +1135,13 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     return 1;
   }
   close(fd);
-  int rc = emit_llvm_file(input, tmpl, debug, cpu);
+  anl_llvm_native_config ncfg;
+  memset(&ncfg, 0, sizeof ncfg);
+  ncfg.shared_runtime = libs != NULL && libs->len > 0u;
+  const anl_llvm_native_config *nptr = ncfg.shared_runtime ? &ncfg : NULL;
+  int rc = emit_llvm_file_ex(input, tmpl, debug, cpu, nptr);
   if (rc == 0) {
-    char *argv[32];
+    char *argv[160];
     int ai = 0;
     char lib[1024];
     char march[64];
@@ -1097,10 +1160,18 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
     argv[ai++] = "-x";
     argv[ai++] = "ir";
     argv[ai++] = tmpl;
-    if (runtime_archive_path(lib, sizeof(lib))) {
+    bool have_runtime = runtime_archive_path(lib, sizeof(lib));
+    if (have_runtime || (libs != NULL && libs->len > 0u)) {
       argv[ai++] = "-x";
       argv[ai++] = "none";
+    }
+    if (have_runtime) {
       argv[ai++] = lib;
+    }
+    if (libs != NULL) {
+      for (size_t i = 0; i < libs->len && ai < 150; ++i) {
+        argv[ai++] = libs->items[i].bin_path;
+      }
     }
     argv[ai++] = "-lz";
     argv[ai++] = "-ldl";
@@ -1450,7 +1521,9 @@ static bool build_manifest_fingerprint_fields(anl_sha256_ctx *hf) {
 }
 
 static bool build_fingerprint(const char *input, bool debug, const char *cpu,
-                              build_kind kind, build_inst_list *insts_out,
+                              build_kind kind,
+                              const build_native_lib_list *libs,
+                              build_inst_list *insts_out,
                               char out_hex[65]) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
@@ -1518,6 +1591,15 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     hash_field(&ctx, "cpu", cpu != NULL ? cpu : "baseline",
                strlen(cpu != NULL ? cpu : "baseline"));
     hash_field(&ctx, "source", src, src_len);
+    if (libs != NULL) {
+      for (size_t i = 0; i < libs->len; ++i) {
+        const build_native_lib *nl = &libs->items[i];
+        hash_field(&ctx, "native.module", nl->module_id,
+                   strlen(nl->module_id));
+        hash_field(&ctx, "native.interface", nl->anh_sha, 64u);
+        hash_field(&ctx, "native.object", nl->bin_sha, 64u);
+      }
+    }
     if (insts_out != NULL && insts_out->len > 0u) {
       anl_buf lines;
       anl_buf_init(&lines);
@@ -1692,10 +1774,15 @@ static int build_native_file_cached(const char *input, const char *output,
     int vrc = build_verify_interfaces(input);
     if (vrc != 0) return vrc;
   }
+  build_native_lib_list libs = {0};
+  if (build_collect_native_libs(input, &libs) != 0) {
+    build_native_lib_list_free(&libs);
+    return 1;
+  }
   char fingerprint[65];
   build_inst_list insts = {0};
   bool have_fp =
-      build_fingerprint(input, debug, cpu, kind, &insts, fingerprint);
+      build_fingerprint(input, debug, cpu, kind, &libs, &insts, fingerprint);
   const size_t olen = strlen(output);
   const size_t clen = olen + 10u;
   char *cache_path = (char *)malloc(clen);
@@ -1718,9 +1805,10 @@ static int build_native_file_cached(const char *input, const char *output,
     free(cache_path);
     free(manifest_path);
     build_inst_list_free(&insts);
+    build_native_lib_list_free(&libs);
     return 0;
   }
-  int rc = build_native_file_opt(input, output, debug, cpu, kind);
+  int rc = build_native_file_opt(input, output, debug, cpu, kind, &libs);
   if (rc == 0) {
     if (cache_path != NULL && have_fp) {
       write_cache_file(cache_path, fingerprint);
@@ -1736,12 +1824,21 @@ static int build_native_file_cached(const char *input, const char *output,
   free(cache_path);
   free(manifest_path);
   build_inst_list_free(&insts);
+  build_native_lib_list_free(&libs);
   return rc;
 }
 
 static int build_native_file(const char *input, const char *output,
                              const char *cpu) {
-  return build_native_file_opt(input, output, false, cpu, BUILD_KIND_EXE);
+  build_native_lib_list libs = {0};
+  if (build_collect_native_libs(input, &libs) != 0) {
+    build_native_lib_list_free(&libs);
+    return 1;
+  }
+  int rc = build_native_file_opt(input, output, false, cpu, BUILD_KIND_EXE,
+                                 &libs);
+  build_native_lib_list_free(&libs);
+  return rc;
 }
 
 static int native_run_file(const char *input, int extra_count, char **extra,
@@ -2098,6 +2195,155 @@ static bool anh_decl_has_form(const anl_sexpr *decl, const char *name) {
   for (size_t i = 1; i < decl->as.list.len; ++i)
     if (anh_form(decl->as.list.items[i], name)) return true;
   return false;
+}
+
+typedef struct native_source_info {
+  anh_priv_name *private_fns;
+  anh_priv_name *private_types;
+  char *export_names[512];
+  const char *exports[512];
+  size_t export_count;
+  bool has_import;
+  bool has_coro;
+  bool public_generic;
+  char generic_kind[16];
+  char generic_name[128];
+  bool ok;
+} native_source_info;
+
+static char *native_dup_atom(anl_arena *arena, const anl_sexpr *atom) {
+  if (!atom || atom->kind != ANL_SEXPR_ATOM) return NULL;
+  return anl_arena_strndup(arena, atom->as.atom.data, atom->as.atom.len);
+}
+
+static bool native_scan_source(anl_arena *arena, const char *path,
+                               native_source_info *info, char *err,
+                               size_t errcap) {
+  memset(info, 0, sizeof *info);
+  if (arena == NULL || path == NULL) return false;
+  if (!path_has_suffix(path, ".anl")) {
+    snprintf(err, errcap, "native ABI v1 requires .anl source input");
+    return false;
+  }
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (read_file(path, &raw) != ANL_OK) {
+    anl_buf_free(&raw);
+    snprintf(err, errcap, "cannot read source file");
+    return false;
+  }
+  char *text = (char *)anl_arena_alloc(arena, raw.len + 1u, 1);
+  if (text == NULL) {
+    anl_buf_free(&raw);
+    snprintf(err, errcap, "out of memory");
+    return false;
+  }
+  if (raw.len > 0) memcpy(text, raw.data, raw.len);
+  text[raw.len] = '\0';
+  size_t text_len = raw.len;
+  anl_buf_free(&raw);
+  anl_sexpr *root = NULL;
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_status st = anl_sexpr_parse_comments(arena, text, text_len, &root, &diags);
+  anl_diag_list_free(&diags);
+  if (st != ANL_OK || root == NULL || root->kind != ANL_SEXPR_LIST ||
+      root->as.list.len < 3 || !anh_atom_eq(root->as.list.items[0], "anl") ||
+      !anh_atom_eq(root->as.list.items[1], "1")) {
+    snprintf(err, errcap, "invalid .anl source");
+    return false;
+  }
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (anh_form(item, "import")) {
+      info->has_import = true;
+      continue;
+    }
+    if (anh_form(item, "coro")) {
+      info->has_coro = true;
+      continue;
+    }
+    if (anh_form(item, "type") && item->as.list.len >= 3 &&
+        item->as.list.items[2]->kind == ANL_SEXPR_ATOM) {
+      const anl_sexpr *name = item->as.list.items[2];
+      bool priv = anh_decl_has_form(item, "private");
+      bool generic = anh_decl_has_form(item, "type-params");
+      if (priv) {
+        if (!anh_priv_push(arena, &info->private_types, name)) {
+          snprintf(err, errcap, "out of memory");
+          return false;
+        }
+      } else if (generic) {
+        if (!info->public_generic) {
+          snprintf(info->generic_kind, sizeof info->generic_kind, "type");
+          snprintf(info->generic_name, sizeof info->generic_name, "%.*s",
+                   (int)name->as.atom.len, name->as.atom.data);
+        }
+        info->public_generic = true;
+      }
+      continue;
+    }
+    if (anh_form(item, "fn") && item->as.list.len >= 2 &&
+        item->as.list.items[1]->kind == ANL_SEXPR_ATOM) {
+      const anl_sexpr *name = item->as.list.items[1];
+      bool priv = anh_decl_has_form(item, "private");
+      bool generic = anh_decl_has_form(item, "type-params");
+      if (priv) {
+        if (!anh_priv_push(arena, &info->private_fns, name)) {
+          snprintf(err, errcap, "out of memory");
+          return false;
+        }
+      } else if (generic) {
+        if (!info->public_generic) {
+          snprintf(info->generic_kind, sizeof info->generic_kind, "function");
+          snprintf(info->generic_name, sizeof info->generic_name, "%.*s",
+                   (int)name->as.atom.len, name->as.atom.data);
+        }
+        info->public_generic = true;
+      } else if (!anh_atom_eq(name, "main")) {
+        if (info->export_count >= 512u) {
+          snprintf(err, errcap, "too many native exports");
+          return false;
+        }
+        char *copy = native_dup_atom(arena, name);
+        if (copy == NULL) {
+          snprintf(err, errcap, "out of memory");
+          return false;
+        }
+        info->export_names[info->export_count] = copy;
+        info->exports[info->export_count] = copy;
+        info->export_count += 1u;
+      }
+      continue;
+    }
+  }
+  info->ok = true;
+  return true;
+}
+
+static bool native_source_check_supported(const native_source_info *info,
+                                          const char *path, char *err,
+                                          size_t errcap) {
+  if (info->has_import) {
+    snprintf(err, errcap,
+             "native module %s: imports are not supported in native ABI v1",
+             path);
+    return false;
+  }
+  if (info->has_coro) {
+    snprintf(err, errcap,
+             "native module %s: coroutines are not supported in native ABI v1",
+             path);
+    return false;
+  }
+  if (info->public_generic) {
+    snprintf(err, errcap,
+             "native module %s: public generic %s %s is not supported in "
+             "native ABI v1",
+             path, info->generic_kind, info->generic_name);
+    return false;
+  }
+  return true;
 }
 
 static bool anh_scan_private_file(anl_arena *arena,
@@ -2542,22 +2788,27 @@ static bool anh_source_fn_ok(const anl_sexpr *fn) {
 
 static bool anh_emit_type_canonical(anl_buf *o, const anl_sexpr *t,
                                     bool from_source) {
-  size_t name_idx = from_source ? 2u : 1u;
-  if (!t || t->kind != ANL_SEXPR_LIST || t->as.list.len <= name_idx) return false;
-  const anl_sexpr *nm = t->as.list.items[name_idx];
-  if (!nm || nm->kind != ANL_SEXPR_ATOM) return false;
+  (void)from_source;
+  if (!t || t->kind != ANL_SEXPR_LIST || t->as.list.len < 3u) return false;
+  const anl_sexpr *kind = t->as.list.items[1];
+  const anl_sexpr *nm = t->as.list.items[2];
+  if (!kind || kind->kind != ANL_SEXPR_ATOM ||
+      !nm || nm->kind != ANL_SEXPR_ATOM) return false;
   if (!anh_puts(o, "(type ") ||
+      !anl_buf_append(o, kind->as.atom.data, kind->as.atom.len) ||
+      !anh_puts(o, " ") ||
       !anl_buf_append(o, nm->as.atom.data, nm->as.atom.len)) return false;
-  for (size_t j = name_idx + 1u; j < t->as.list.len; ++j) {
-    const anl_sexpr *f = t->as.list.items[j];
-    if (!anh_form(f, "field") || f->as.list.len != 3 ||
-        f->as.list.items[1]->kind != ANL_SEXPR_ATOM) return false;
-    const anl_sexpr *fn = f->as.list.items[1];
-    if (!anh_puts(o, " (field ") ||
-        !anl_buf_append(o, fn->as.atom.data, fn->as.atom.len) ||
-        !anl_buf_append_byte(o, (unsigned char)' ') ||
-        !anh_write_expr(o, f->as.list.items[2], 0) ||
-        !anl_buf_append_byte(o, (unsigned char)')')) return false;
+  for (size_t j = 3u; j < t->as.list.len; ++j) {
+    const anl_sexpr *part = t->as.list.items[j];
+    if (anh_form(part, "private") || anh_form(part, "pub") ||
+        anh_form(part, "type-params")) {
+      continue;
+    }
+    if (!anh_form(part, "field") && !anh_form(part, "variant") &&
+        !anh_form(part, "repr")) {
+      return false;
+    }
+    if (!anh_puts(o, " ") || !anh_write_expr(o, part, 0)) return false;
   }
   return anl_buf_append_byte(o, (unsigned char)')');
 }
@@ -2566,13 +2817,23 @@ static bool anh_emit_fn_canonical(anl_buf *o, const anl_sexpr *fn,
                                   const char *name, size_t name_len,
                                   bool *ok) {
   *ok = false;
+  const anl_sexpr *regions = anh_find_child(fn, "regions");
+  const anl_sexpr *outlives = anh_find_child(fn, "outlives");
   const anl_sexpr *params = anh_find_child(fn, "params");
   const anl_sexpr *ret = anh_find_child(fn, "ret");
   const anl_sexpr *eff = anh_find_child(fn, "effects");
+  const anl_sexpr *safety = anh_find_child(fn, "safety");
+  const anl_sexpr *exp = anh_find_child(fn, "export");
   const anl_sexpr *doc = anh_find_child(fn, "doc");
   if (!anh_puts(o, "(fn ") ||
-      !anl_buf_append(o, name, name_len) ||
-      !anh_puts(o, " (params")) return false;
+      !anl_buf_append(o, name, name_len)) return false;
+  if (regions && regions->kind == ANL_SEXPR_LIST) {
+    if (!anh_puts(o, " ") || !anh_write_expr(o, regions, 0)) return false;
+  }
+  if (outlives && outlives->kind == ANL_SEXPR_LIST) {
+    if (!anh_puts(o, " ") || !anh_write_expr(o, outlives, 0)) return false;
+  }
+  if (!anh_puts(o, " (params")) return false;
   if (params && params->kind == ANL_SEXPR_LIST) {
     for (size_t j = 1; j < params->as.list.len; ++j) {
       const anl_sexpr *p = params->as.list.items[j];
@@ -2603,6 +2864,12 @@ static bool anh_emit_fn_canonical(anl_buf *o, const anl_sexpr *fn,
     }
   }
   if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
+  if (safety && safety->kind == ANL_SEXPR_LIST) {
+    if (!anh_puts(o, " ") || !anh_write_expr(o, safety, 0)) return false;
+  }
+  if (exp && exp->kind == ANL_SEXPR_LIST) {
+    if (!anh_puts(o, " ") || !anh_write_expr(o, exp, 0)) return false;
+  }
   if (doc && doc->kind == ANL_SEXPR_LIST && doc->as.list.len == 2 &&
       doc->as.list.items[1]->kind == ANL_SEXPR_STRING) {
     if (!anh_puts(o, " (doc ") ||
@@ -2627,13 +2894,36 @@ static bool anh_valid_type_expr(const anl_sexpr *e, size_t depth) {
 }
 
 static bool anh_validate_type(const anl_sexpr *t) {
-  if (!anh_form(t, "type") || t->as.list.len < 2 ||
-      t->as.list.items[1]->kind != ANL_SEXPR_ATOM) return false;
-  for (size_t i = 2; i < t->as.list.len; ++i) {
+  if (!anh_form(t, "type") || t->as.list.len < 3 ||
+      t->as.list.items[1]->kind != ANL_SEXPR_ATOM ||
+      t->as.list.items[2]->kind != ANL_SEXPR_ATOM) return false;
+  const anl_sexpr *kind = t->as.list.items[1];
+  if (!anh_atom_eq(kind, "struct") && !anh_atom_eq(kind, "enum") &&
+      !anh_atom_eq(kind, "opaque")) return false;
+  if (anh_atom_eq(kind, "opaque")) return t->as.list.len == 3;
+  for (size_t i = 3; i < t->as.list.len; ++i) {
     const anl_sexpr *f = t->as.list.items[i];
-    if (!anh_form(f, "field") || f->as.list.len != 3 ||
-        f->as.list.items[1]->kind != ANL_SEXPR_ATOM ||
-        !anh_valid_type_expr(f->as.list.items[2], 0)) return false;
+    if (anh_form(f, "repr")) {
+      if (!anh_atom_eq(kind, "struct") || f->as.list.len < 2 ||
+          f->as.list.len > 3 || !anh_atom_eq(f->as.list.items[1], "c") ||
+          (f->as.list.len == 3 && !anh_atom_eq(f->as.list.items[2], "packed")))
+        return false;
+    } else if (anh_form(f, "field")) {
+      if (!anh_atom_eq(kind, "struct") || f->as.list.len != 3 ||
+          f->as.list.items[1]->kind != ANL_SEXPR_ATOM ||
+          !anh_valid_type_expr(f->as.list.items[2], 0)) return false;
+    } else if (anh_form(f, "variant")) {
+      if (!anh_atom_eq(kind, "enum") || f->as.list.len < 2 ||
+          f->as.list.items[1]->kind != ANL_SEXPR_ATOM) return false;
+      for (size_t j = 2; j < f->as.list.len; ++j) {
+        const anl_sexpr *vf = f->as.list.items[j];
+        if (!anh_form(vf, "field") || vf->as.list.len != 3 ||
+            vf->as.list.items[1]->kind != ANL_SEXPR_ATOM ||
+            !anh_valid_type_expr(vf->as.list.items[2], 0)) return false;
+      }
+    } else {
+      return false;
+    }
   }
   return true;
 }
@@ -2642,9 +2932,22 @@ static bool anh_validate_fn(const anl_sexpr *fn) {
   if (!anh_form(fn, "fn") || fn->as.list.len < 2 ||
       fn->as.list.items[1]->kind != ANL_SEXPR_ATOM) return false;
   bool seen_params = false, seen_ret = false, seen_eff = false, seen_doc = false;
+  bool seen_regions = false, seen_outlives = false, seen_safety = false;
+  bool seen_export = false;
   for (size_t i = 2; i < fn->as.list.len; ++i) {
     const anl_sexpr *c = fn->as.list.items[i];
-    if (anh_form(c, "params")) {
+    if (anh_form(c, "regions")) {
+      if (seen_regions) return false;
+      seen_regions = true;
+      for (size_t j = 1; j < c->as.list.len; ++j) {
+        if (c->as.list.items[j]->kind != ANL_SEXPR_ATOM) return false;
+      }
+    } else if (anh_form(c, "outlives")) {
+      if (seen_outlives || c->as.list.len != 3 ||
+          c->as.list.items[1]->kind != ANL_SEXPR_ATOM ||
+          c->as.list.items[2]->kind != ANL_SEXPR_ATOM) return false;
+      seen_outlives = true;
+    } else if (anh_form(c, "params")) {
       if (seen_params) return false;
       seen_params = true;
       for (size_t j = 1; j < c->as.list.len; ++j) {
@@ -2664,6 +2967,15 @@ static bool anh_validate_fn(const anl_sexpr *fn) {
         if (!c->as.list.items[j] ||
             c->as.list.items[j]->kind != ANL_SEXPR_ATOM) return false;
       }
+    } else if (anh_form(c, "safety")) {
+      if (seen_safety || c->as.list.len != 2 ||
+          (!anh_atom_eq(c->as.list.items[1], "safe") &&
+           !anh_atom_eq(c->as.list.items[1], "unsafe"))) return false;
+      seen_safety = true;
+    } else if (anh_form(c, "export")) {
+      if (seen_export || c->as.list.len != 2 ||
+          !anh_atom_eq(c->as.list.items[1], "c")) return false;
+      seen_export = true;
     } else if (anh_form(c, "doc")) {
       if (seen_doc || c->as.list.len != 2 ||
           c->as.list.items[1]->kind != ANL_SEXPR_STRING) return false;
@@ -2836,9 +3148,11 @@ static void anh_report_entries(FILE *out, const char *kind,
   }
 }
 
-static anl_status anh_generate(const anl_core_module *m,
-                               const anh_private_generics *priv,
-                               anl_buf *out) {
+static anl_status anh_generate_ex(const anl_core_module *m,
+                                  const anh_private_generics *priv,
+                                  const native_source_info *native,
+                                  anl_buf *out, char contract_hex[65],
+                                  char codegen_hex[65]) {
   out->len = 0;
   if (!anh_puts(out, "(anh 1\n") ||
       !anh_puts(out, "  (module ") ||
@@ -2848,7 +3162,10 @@ static anl_status anh_generate(const anl_core_module *m,
   if (m->types && m->types->kind == ANL_SEXPR_LIST) {
     for (size_t i = 1; i < m->types->as.list.len; ++i) {
       const anl_sexpr *t = m->types->as.list.items[i];
-      if (anh_source_type_ok(t) && !anh_type_is_generic(t)) tcount++;
+      if (!anh_source_type_ok(t) || anh_type_is_generic(t)) continue;
+      if (native != NULL &&
+          anh_priv_has(native->private_types, t->as.list.items[2])) continue;
+      tcount++;
     }
   }
   if (tcount == 0) {
@@ -2859,6 +3176,8 @@ static anl_status anh_generate(const anl_core_module *m,
     for (size_t i = 1; i < m->types->as.list.len; ++i) {
       const anl_sexpr *t = m->types->as.list.items[i];
       if (!anh_source_type_ok(t) || anh_type_is_generic(t)) continue;
+      if (native != NULL &&
+          anh_priv_has(native->private_types, t->as.list.items[2])) continue;
       seen++;
       anl_buf b;
       anl_buf_init(&b);
@@ -2877,7 +3196,12 @@ static anl_status anh_generate(const anl_core_module *m,
   if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
     for (size_t i = 1; i < m->functions->as.list.len; ++i) {
       const anl_sexpr *fn = m->functions->as.list.items[i];
-      if (anh_source_fn_ok(fn) && !anh_fn_is_generic(fn)) fcount++;
+      if (!anh_source_fn_ok(fn) || anh_fn_is_generic(fn)) continue;
+      if (native != NULL &&
+          (anh_priv_has(native->private_fns, fn->as.list.items[1]) ||
+           anh_atom_eq(fn->as.list.items[1], "main")))
+        continue;
+      fcount++;
     }
   }
   if (fcount == 0) {
@@ -2888,6 +3212,10 @@ static anl_status anh_generate(const anl_core_module *m,
     for (size_t i = 1; i < m->functions->as.list.len; ++i) {
       const anl_sexpr *fn = m->functions->as.list.items[i];
       if (!anh_source_fn_ok(fn) || anh_fn_is_generic(fn)) continue;
+      if (native != NULL &&
+          (anh_priv_has(native->private_fns, fn->as.list.items[1]) ||
+           anh_atom_eq(fn->as.list.items[1], "main")))
+        continue;
       seen++;
       const anl_sexpr *nm = fn->as.list.items[1];
       anl_buf b;
@@ -2926,7 +3254,7 @@ static anl_status anh_generate(const anl_core_module *m,
     }
   }
   size_t total_templates = ttcount + ftcount;
-  if (total_templates > 0) {
+  if (native == NULL && total_templates > 0) {
     if (!anh_puts(out, "  (templates\n")) return ANL_ERR_OOM;
     size_t seen = 0;
     if (m->types && m->types->kind == ANL_SEXPR_LIST) {
@@ -2973,7 +3301,54 @@ static anl_status anh_generate(const anl_core_module *m,
     }
   }
   if (!anh_puts(out, ")\n")) return ANL_ERR_OOM;
+  if (native != NULL) {
+    anl_sha256_ctx cctx;
+    anl_sha256_init(&cctx);
+    if (out->len > 0u) anl_sha256_update(&cctx, out->data, out->len);
+    char chash[65];
+    anl_sha256_final_hex(&cctx, chash);
+    anl_sha256_ctx gctx;
+    anl_sha256_init(&gctx);
+    char ghash[65];
+    anl_sha256_final_hex(&gctx, ghash);
+    if (contract_hex != NULL) memcpy(contract_hex, chash, 65u);
+    if (codegen_hex != NULL) memcpy(codegen_hex, ghash, 65u);
+    const char *bd = out->data != NULL ? (const char *)out->data : "";
+    size_t blen = out->len;
+    size_t p1 = 0;
+    while (p1 < blen && bd[p1] != '\n') p1 += 1u;
+    size_t p2 = p1 + 1u;
+    while (p2 < blen && bd[p2] != '\n') p2 += 1u;
+    if (p1 >= blen || p2 >= blen) return ANL_ERR_FORMAT;
+    size_t ins = p2 + 1u;
+    char abi[512];
+    int n = snprintf(
+        abi, sizeof abi,
+        "  (abi (version %d) (layout-version %d) (target \"%s\") "
+        "(compiler-version \"%s\") (contract-hash \"%s\") "
+        "(codegen-hash \"%s\"))\n",
+        ANL_DUAL_ABI_VERSION, ANL_DUAL_LAYOUT_VERSION, ANL_DUAL_TARGET,
+        ANLANG_VERSION_STRING, chash, ghash);
+    if (n <= 0 || (size_t)n >= sizeof abi) return ANL_ERR_FORMAT;
+    anl_buf next;
+    anl_buf_init(&next);
+    bool ok = anl_buf_append(&next, bd, ins) &&
+              anl_buf_append(&next, abi, (size_t)n) &&
+              anl_buf_append(&next, bd + ins, blen - ins);
+    if (!ok) {
+      anl_buf_free(&next);
+      return ANL_ERR_OOM;
+    }
+    anl_buf_free(out);
+    *out = next;
+  }
   return ANL_OK;
+}
+
+static anl_status anh_generate(const anl_core_module *m,
+                               const anh_private_generics *priv,
+                               anl_buf *out) {
+  return anh_generate_ex(m, priv, NULL, out, NULL, NULL);
 }
 
 static anl_status anh_load_source(const char *path, anl_arena *arena,
@@ -3143,23 +3518,51 @@ static bool anh_collect_actual(const anl_sexpr *types, const anl_sexpr *fns,
   return true;
 }
 
-static int anh_file(const char *path, const char *out_path) {
+static int anh_file(const char *path, const char *out_path, bool native) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
   anl_diag_list_init(&diags);
   anl_buf raw, lowered;
+  anl_buf_init(&raw);
+  anl_buf_init(&lowered);
   const char *diag_text = NULL;
   size_t diag_len = 0;
   anl_core_module module;
   anh_private_generics priv;
   memset(&priv, 0, sizeof priv);
-  anl_status status = anh_load_source(path, &arena, &diags, &module,
-                                      &diag_text, &diag_len, &raw, &lowered,
-                                      &priv);
+  native_source_info ninfo;
+  memset(&ninfo, 0, sizeof ninfo);
+  char nerr[512];
+  nerr[0] = '\0';
+  anl_status status = ANL_OK;
+  if (native) {
+    if (!native_scan_source(&arena, path, &ninfo, nerr, sizeof nerr)) {
+      fprintf(stderr, "anlangc: %s\n", nerr);
+      anl_arena_destroy(&arena);
+      anl_buf_free(&raw);
+      anl_buf_free(&lowered);
+      anl_diag_list_free(&diags);
+      return 1;
+    }
+    if (!native_source_check_supported(&ninfo, path, nerr, sizeof nerr)) {
+      fprintf(stderr, "anlangc: %s\n", nerr);
+      anl_arena_destroy(&arena);
+      anl_buf_free(&raw);
+      anl_buf_free(&lowered);
+      anl_diag_list_free(&diags);
+      return 1;
+    }
+  }
+  status = anh_load_source(path, &arena, &diags, &module,
+                           &diag_text, &diag_len, &raw, &lowered, &priv);
   anl_buf out;
   anl_buf_init(&out);
-  if (status == ANL_OK) status = anh_generate(&module, &priv, &out);
+  char contract[65], codegen[65];
+  if (status == ANL_OK) {
+    status = anh_generate_ex(&module, &priv, native ? &ninfo : NULL, &out,
+                             contract, codegen);
+  }
   int rc = 0;
   if (status != ANL_OK) {
     report_diags(stderr, diag_text, diag_len, &diags, "anh failed", status);
@@ -3332,6 +3735,142 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   const anl_sexpr *types = NULL;
   const anl_sexpr *fns = NULL;
   const anl_sexpr *templates = NULL;
+  bool native_iface = false;
+  if (root != NULL && root->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 2; i < root->as.list.len; ++i) {
+      if (anh_form(root->as.list.items[i], "abi")) native_iface = true;
+    }
+  }
+  if (native_iface) {
+    anl_dual_interface actual;
+    char nerr[512];
+    nerr[0] = '\0';
+    st = anl_dual_interface_parse(&iarena, itext, iface.len, &actual, nerr,
+                                  sizeof nerr);
+    if (st == ANL_OK) {
+      st = anl_dual_meta_compatible(&actual.meta, nerr, sizeof nerr);
+    }
+    if (st != ANL_OK) {
+      if (for_build)
+        fprintf(stderr, "interface check failed: %s: %s\n", iface_path, nerr);
+      else
+        fprintf(stderr, "anh check failed: %s: %s\n", iface_path, nerr);
+      goto done;
+    }
+    native_source_info ninfo;
+    memset(&ninfo, 0, sizeof ninfo);
+    if (!native_scan_source(&sarena, src_path, &ninfo, nerr, sizeof nerr) ||
+        !native_source_check_supported(&ninfo, src_path, nerr, sizeof nerr)) {
+      if (for_build)
+        fprintf(stderr, "interface check failed: %s: %s\n", iface_path, nerr);
+      else
+        fprintf(stderr, "anh check failed: %s\n", nerr);
+      goto done;
+    }
+    anl_core_module nmod;
+    const char *ndiag_text = NULL;
+    size_t ndiag_len = 0;
+    st = anh_load_source(src_path, &sarena, &sdiags, &nmod, &ndiag_text,
+                         &ndiag_len, &raw, &lowered, &priv);
+    if (st == ANL_OK) {
+      st = anh_generate_ex(&nmod, &priv, &ninfo, &expected, NULL, NULL);
+    }
+    if (st != ANL_OK) {
+      if (for_build)
+        fprintf(stderr, "interface check failed: %s\n", iface_path);
+      report_diags(stderr, ndiag_text, ndiag_len, &sdiags,
+                   for_build ? "interface check failed" : "anh check failed",
+                   st);
+      goto done;
+    }
+    anl_dual_interface exp_iface;
+    nerr[0] = '\0';
+    st = anl_dual_interface_parse(
+        &sarena, expected.data != NULL ? (const char *)expected.data : "",
+        expected.len, &exp_iface, nerr, sizeof nerr);
+    if (st != ANL_OK ||
+        !anh_collect_actual(exp_iface.types, exp_iface.functions, NULL, &et,
+                            &ef, &ett, &eft) ||
+        !anh_collect_actual(actual.types, actual.functions, NULL, &at, &af,
+                            &att, &aft)) {
+      if (for_build)
+        fprintf(stderr, "interface check failed: %s: cannot normalize "
+                        "interface\n", iface_path);
+      else
+        fprintf(stderr, "anh check failed: cannot normalize interface '%s'\n",
+                iface_path);
+      goto done;
+    }
+    bool same_module =
+        strcmp(actual.module_id, exp_iface.module_id) == 0;
+    bool same_meta =
+        actual.meta.abi_version == exp_iface.meta.abi_version &&
+        actual.meta.layout_version == exp_iface.meta.layout_version &&
+        strcmp(actual.meta.target, exp_iface.meta.target) == 0 &&
+        strcmp(actual.meta.compiler, exp_iface.meta.compiler) == 0 &&
+        strcmp(actual.meta.contract_hash, exp_iface.meta.contract_hash) == 0 &&
+        strcmp(actual.meta.codegen_hash, exp_iface.meta.codegen_hash) == 0;
+    bool same_entries = anh_entries_equal(&et, &at) &&
+                        anh_entries_equal(&ef, &af);
+    if (same_module && same_meta && same_entries) {
+      if (!for_build) {
+        fputs("anh check ok: ", stdout);
+        fputs(actual.module_id, stdout);
+        fputc('\n', stdout);
+      }
+      rc = 0;
+    } else {
+      if (for_build)
+        fprintf(stderr, "interface mismatch: %s\n", iface_path);
+      else
+        fputs("anh check failed:\n", stderr);
+      int diffs = 0;
+      if (!same_module) {
+        fprintf(stderr, "  module: expected %s, got %s\n",
+                exp_iface.module_id, actual.module_id);
+        diffs++;
+      }
+      if (!same_meta) {
+        if (actual.meta.abi_version != exp_iface.meta.abi_version) {
+          fprintf(stderr, "  abi.version: expected %d, got %d\n",
+                  exp_iface.meta.abi_version, actual.meta.abi_version);
+          diffs++;
+        }
+        if (actual.meta.layout_version != exp_iface.meta.layout_version) {
+          fprintf(stderr, "  abi.layout-version: expected %d, got %d\n",
+                  exp_iface.meta.layout_version,
+                  actual.meta.layout_version);
+          diffs++;
+        }
+        if (strcmp(actual.meta.target, exp_iface.meta.target) != 0) {
+          fprintf(stderr, "  abi.target: expected %s, got %s\n",
+                  exp_iface.meta.target, actual.meta.target);
+          diffs++;
+        }
+        if (strcmp(actual.meta.compiler, exp_iface.meta.compiler) != 0) {
+          fprintf(stderr, "  abi.compiler-version: expected %s, got %s\n",
+                  exp_iface.meta.compiler, actual.meta.compiler);
+          diffs++;
+        }
+        if (strcmp(actual.meta.contract_hash,
+                   exp_iface.meta.contract_hash) != 0) {
+          fprintf(stderr, "  abi.contract-hash: expected %s, got %s\n",
+                  exp_iface.meta.contract_hash, actual.meta.contract_hash);
+          diffs++;
+        }
+        if (strcmp(actual.meta.codegen_hash,
+                   exp_iface.meta.codegen_hash) != 0) {
+          fprintf(stderr, "  abi.codegen-hash: expected %s, got %s\n",
+                  exp_iface.meta.codegen_hash, actual.meta.codegen_hash);
+          diffs++;
+        }
+      }
+      anh_report_entries(stderr, "type", &et, &at, &diffs);
+      anh_report_entries(stderr, "function", &ef, &af, &diffs);
+      if (diffs == 0) fputs("  interface differs\n", stderr);
+    }
+    goto done;
+  }
   if (!anh_validate_root(root, &types, &fns, &templates, &mod_node)) {
     if (for_build)
       fprintf(stderr, "interface check failed: %s: invalid interface structure\n",
@@ -3594,6 +4133,367 @@ static int build_verify_interfaces(const char *input) {
   build_path_list_free(&checked);
   free(root_canon);
   return rc;
+}
+
+static void build_native_lib_list_free(build_native_lib_list *l) {
+  if (l == NULL) return;
+  for (size_t i = 0; i < l->len; ++i) {
+    free(l->items[i].anh_path);
+    free(l->items[i].bin_path);
+    free(l->items[i].module_id);
+  }
+  free(l->items);
+  l->items = NULL;
+  l->len = 0;
+  l->cap = 0;
+}
+
+static char *native_strdup(const char *s) {
+  size_t n = strlen(s);
+  char *copy = (char *)malloc(n + 1u);
+  if (copy != NULL) memcpy(copy, s, n + 1u);
+  return copy;
+}
+
+static bool build_native_lib_list_push(build_native_lib_list *l,
+                                       const char *anh_path, const char *bin_path,
+                                       const char *module_id,
+                                       const char anh_sha[65],
+                                       const char bin_sha[65]) {
+  if (l->len == l->cap) {
+    size_t ncap = l->cap == 0u ? 4u : l->cap * 2u;
+    build_native_lib *grown =
+        (build_native_lib *)realloc(l->items, ncap * sizeof *grown);
+    if (grown == NULL) return false;
+    l->items = grown;
+    l->cap = ncap;
+  }
+  build_native_lib *slot = &l->items[l->len];
+  memset(slot, 0, sizeof *slot);
+  slot->anh_path = native_strdup(anh_path);
+  slot->bin_path = native_strdup(bin_path);
+  slot->module_id = native_strdup(module_id);
+  if (slot->anh_path == NULL || slot->bin_path == NULL ||
+      slot->module_id == NULL) {
+    free(slot->anh_path);
+    free(slot->bin_path);
+    free(slot->module_id);
+    return false;
+  }
+  memcpy(slot->anh_sha, anh_sha, 65u);
+  memcpy(slot->bin_sha, bin_sha, 65u);
+  l->len += 1u;
+  return true;
+}
+
+static bool native_sha256_bytes(const unsigned char *data, size_t len,
+                                char out[65]) {
+  anl_sha256_ctx ctx;
+  anl_sha256_init(&ctx);
+  if (len > 0u) anl_sha256_update(&ctx, data, len);
+  anl_sha256_final_hex(&ctx, out);
+  return true;
+}
+
+static bool native_regular_readable(const char *path) {
+  struct stat st;
+  return stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+         access(path, R_OK) == 0;
+}
+
+static bool native_join_candidate(char *out, size_t cap, const char *dir,
+                                  const char *mid, const char *stem,
+                                  const char *ext) {
+  size_t dl = strlen(dir), ml = strlen(mid), sl = strlen(stem),
+         el = strlen(ext);
+  if (dl + ml + sl + el + 1u > cap) return false;
+  size_t k = 0;
+  memcpy(out + k, dir, dl); k += dl;
+  memcpy(out + k, mid, ml); k += ml;
+  memcpy(out + k, stem, sl); k += sl;
+  memcpy(out + k, ext, el); k += el;
+  out[k] = '\0';
+  return true;
+}
+
+static void native_err_append(char *err, size_t errcap, size_t *pos,
+                              const char *s) {
+  if (*pos + 1u >= errcap) return;
+  size_t n = strlen(s);
+  if (n > errcap - 1u - *pos) n = errcap - 1u - *pos;
+  memcpy(err + *pos, s, n);
+  *pos += n;
+  err[*pos] = '\0';
+}
+
+static bool native_lib_find_binary(const char *anh_path, char *out,
+                                   size_t cap, char *err, size_t errcap) {
+  const char *slash = strrchr(anh_path, '/');
+  size_t dir_len = slash != NULL ? (size_t)(slash - anh_path) + 1u : 0u;
+  const char *base = slash != NULL ? slash + 1 : anh_path;
+  size_t base_len = strlen(base);
+  size_t stem_len = base_len;
+  if (base_len > 4u && strcmp(base + base_len - 4u, ".anh") == 0) {
+    stem_len -= 4u;
+  }
+  char stem[1024];
+  char dir[1024];
+  if (stem_len >= sizeof stem || dir_len >= sizeof dir) {
+    snprintf(err, errcap, "import path is too long");
+    return false;
+  }
+  memcpy(stem, base, stem_len);
+  stem[stem_len] = '\0';
+  if (dir_len > 0u) memcpy(dir, anh_path, dir_len);
+  dir[dir_len] = '\0';
+  char cand[2048];
+  if (!native_join_candidate(cand, sizeof cand, dir, "", stem, ".anlo") ||
+      !native_regular_readable(cand)) {
+    if (!native_join_candidate(cand, sizeof cand, dir, "lib", stem, ".anla") ||
+        !native_regular_readable(cand)) {
+      if (!native_join_candidate(cand, sizeof cand, dir, "lib", stem, ".anlo") ||
+          !native_regular_readable(cand)) {
+        cand[0] = '\0';
+      }
+    }
+  }
+  if (cand[0] != '\0') {
+    if (strlen(cand) >= cap) {
+      snprintf(err, errcap, "library path is too long");
+      return false;
+    }
+    snprintf(out, cap, "%s", cand);
+    return true;
+  }
+  const char *lib_path = getenv("ANLANG_LIB_PATH");
+  if (lib_path != NULL && lib_path[0] != '\0') {
+    const char *p = lib_path;
+    while (*p != '\0') {
+      const char *colon = strchr(p, ':');
+      size_t seg_len = colon != NULL ? (size_t)(colon - p) : strlen(p);
+      if (seg_len > 0u && seg_len + 1u < 1000u) {
+        char lc[1024];
+        memcpy(lc, p, seg_len);
+        lc[seg_len] = '/';
+        lc[seg_len + 1u] = '\0';
+        char tried[2048];
+        const char *mids[3] = {"", "lib", "lib"};
+        const char *exts[3] = {".anlo", ".anla", ".anlo"};
+        for (size_t i = 0; i < 3u; ++i) {
+          if (native_join_candidate(tried, sizeof tried, lc, mids[i], stem,
+                                   exts[i]) &&
+              native_regular_readable(tried)) {
+            if (strlen(tried) >= cap) {
+              snprintf(err, errcap, "library path is too long");
+              return false;
+            }
+            snprintf(out, cap, "%s", tried);
+            return true;
+          }
+        }
+      }
+      if (colon == NULL) break;
+      p = colon + 1;
+    }
+  }
+  size_t pos = 0;
+  native_err_append(err, errcap, &pos, "expected ");
+  native_err_append(err, errcap, &pos, dir);
+  native_err_append(err, errcap, &pos, stem);
+  native_err_append(err, errcap, &pos, ".anlo or ");
+  native_err_append(err, errcap, &pos, dir);
+  native_err_append(err, errcap, &pos, "lib");
+  native_err_append(err, errcap, &pos, stem);
+  native_err_append(err, errcap, &pos, ".anla (or ANLANG_LIB_PATH)");
+  return false;
+}
+
+static int collect_native_imports_rec(const char *path, int depth,
+                                      anl_arena *arena,
+                                      build_path_list *visited,
+                                      build_native_lib_list *libs) {
+  if (depth >= 32) return 0;
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (read_file(path, &raw) != ANL_OK) {
+    anl_buf_free(&raw);
+    return 0;
+  }
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_sexpr *root = NULL;
+  const char *text = raw.data != NULL ? (const char *)raw.data : "";
+  anl_status st = anl_sexpr_parse_comments(arena, text, raw.len, &root, &diags);
+  int rc = 0;
+  if (st != ANL_OK || root == NULL || root->kind != ANL_SEXPR_LIST) {
+    goto done;
+  }
+  for (size_t i = 2; i < root->as.list.len && rc == 0; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (!build_sexpr_form(item, "import") || item->as.list.len < 2 ||
+        item->as.list.len > 3)
+      continue;
+    const anl_sexpr *str = item->as.list.items[1];
+    if (str == NULL || str->kind != ANL_SEXPR_STRING) continue;
+    size_t line = 1, col = 1;
+    diag_line_col(text, raw.len, str->span.start, &line, &col);
+    char *resolved = NULL;
+    anl_status rst = anl_resolve_import_at(
+        arena, &g_cli_import_context, path, str->as.string.data,
+        str->as.string.len, line, col, &resolved, &diags);
+    if (rst != ANL_OK || resolved == NULL) continue;
+    char *canon = realpath(resolved, NULL);
+    if (canon == NULL) continue;
+    if (build_path_list_has(visited, canon)) {
+      free(canon);
+      continue;
+    }
+    if (!build_path_list_push(visited, canon)) {
+      free(canon);
+      rc = 1;
+      break;
+    }
+    if (path_has_suffix(canon, ".anl")) {
+      rc = collect_native_imports_rec(canon, depth + 1, arena, visited, libs);
+      free(canon);
+      continue;
+    }
+    if (!path_has_suffix(canon, ".anh")) {
+      free(canon);
+      continue;
+    }
+    anl_buf anh_raw;
+    anl_buf_init(&anh_raw);
+    if (read_file(canon, &anh_raw) != ANL_OK) {
+      fprintf(stderr, "native interface check failed: %s: cannot read\n",
+              canon);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    anl_dual_interface iface;
+    char nerr[512];
+    nerr[0] = '\0';
+    st = anl_dual_interface_parse(
+        arena, anh_raw.data != NULL ? (const char *)anh_raw.data : "",
+        anh_raw.len, &iface, nerr, sizeof nerr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native interface check failed: %s: %s\n", canon, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    st = anl_dual_meta_compatible(&iface.meta, nerr, sizeof nerr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native interface ABI mismatch: %s: %s\n", canon, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    char anh_sha[65];
+    native_sha256_bytes(anh_raw.data, anh_raw.len, anh_sha);
+    char bin_path[2048];
+    if (!native_lib_find_binary(canon, bin_path, sizeof bin_path, nerr,
+                                sizeof nerr)) {
+      fprintf(stderr, "native library not found for %s: %s\n", canon, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    anl_dual_meta binmeta;
+    st = anl_dual_read_object_meta(arena, bin_path, &binmeta, nerr,
+                                   sizeof nerr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native library check failed: %s: %s\n", bin_path, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    st = anl_dual_meta_compatible(&binmeta, nerr, sizeof nerr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native library ABI mismatch: %s: %s\n", bin_path, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    st = anl_dual_meta_match(&iface.meta, &binmeta, nerr, sizeof nerr);
+    if (st != ANL_OK) {
+      fprintf(stderr, "native library mismatch: %s: %s\n", bin_path, nerr);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    anl_buf bin_raw;
+    anl_buf_init(&bin_raw);
+    char bin_sha[65];
+    if (read_file(bin_path, &bin_raw) != ANL_OK) {
+      fprintf(stderr, "native library check failed: %s: cannot read\n",
+              bin_path);
+      anl_buf_free(&bin_raw);
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    native_sha256_bytes(bin_raw.data, bin_raw.len, bin_sha);
+    anl_buf_free(&bin_raw);
+    if (!build_native_lib_list_push(libs, canon, bin_path, iface.meta.module_id,
+                                    anh_sha, bin_sha)) {
+      fprintf(stderr, "anlangc: out of memory\n");
+      anl_buf_free(&anh_raw);
+      free(canon);
+      rc = 1;
+      break;
+    }
+    anl_buf_free(&anh_raw);
+    free(canon);
+  }
+done:
+  anl_diag_list_free(&diags);
+  anl_buf_free(&raw);
+  return rc;
+}
+
+static int build_native_lib_cmp(const void *a, const void *b) {
+  const build_native_lib *x = (const build_native_lib *)a;
+  const build_native_lib *y = (const build_native_lib *)b;
+  return strcmp(x->anh_path, y->anh_path);
+}
+
+static int build_collect_native_libs(const char *input,
+                                     build_native_lib_list *out) {
+  if (out == NULL) return 0;
+  memset(out, 0, sizeof *out);
+  if (!path_has_suffix(input, ".anl")) return 0;
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  build_path_list visited = {0};
+  char *root_canon = realpath(input, NULL);
+  const char *root_path = root_canon != NULL ? root_canon : input;
+  int rc = 0;
+  if (!build_path_list_push(&visited, root_path)) {
+    rc = 1;
+  } else {
+    rc = collect_native_imports_rec(root_path, 0, &arena, &visited, out);
+  }
+  build_path_list_free(&visited);
+  free(root_canon);
+  anl_arena_destroy(&arena);
+  if (rc != 0) {
+    build_native_lib_list_free(out);
+    return rc;
+  }
+  if (out->len > 1u) {
+    qsort(out->items, out->len, sizeof *out->items, build_native_lib_cmp);
+  }
+  return 0;
 }
 
 static bool json_buf_append(anl_buf *out, const char *text, size_t len) {
@@ -3865,8 +4765,9 @@ static void split_debug_path(const char *path, char *dir, size_t dir_size,
   }
 }
 
-static int emit_llvm_file(const char *path, const char *out_path, bool debug,
-                          const char *cpu) {
+static int emit_llvm_file_ex(const char *path, const char *out_path,
+                             bool debug, const char *cpu,
+                             const anl_llvm_native_config *native) {
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diagnostics;
@@ -3915,9 +4816,20 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
     dbg.origin_count = g_exp_origin_count;
     dbg.instances = dbg_insts;
     dbg.instance_count = dbg_inst_count;
-    status = anl_llvm_emit_debug_cpu(&arena, effective, &dbg, cpu, &ll, &diagnostics);
+    if (native != NULL) {
+      status = anl_llvm_emit_native_cpu(&arena, effective, &dbg, cpu, native,
+                                        &ll, &diagnostics);
+    } else {
+      status = anl_llvm_emit_debug_cpu(&arena, effective, &dbg, cpu, &ll,
+                                       &diagnostics);
+    }
   } else if (status == ANL_OK) {
-    status = anl_llvm_emit_cpu(&arena, effective, cpu, &ll, &diagnostics);
+    if (native != NULL) {
+      status = anl_llvm_emit_native_cpu(&arena, effective, NULL, cpu, native,
+                                        &ll, &diagnostics);
+    } else {
+      status = anl_llvm_emit_cpu(&arena, effective, cpu, &ll, &diagnostics);
+    }
   }
   int exit_code = 0;
   if (status != ANL_OK) {
@@ -3940,6 +4852,11 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
   anl_buf_free(&lowered);
   anl_arena_destroy(&arena);
   return exit_code;
+}
+
+static int emit_llvm_file(const char *path, const char *out_path, bool debug,
+                          const char *cpu) {
+  return emit_llvm_file_ex(path, out_path, debug, cpu, NULL);
 }
 
 static int lower_file(const char *path) {
@@ -4012,16 +4929,26 @@ static int run_file(const char *path, const char *entry,
   if (status == ANL_OK) {
     status = anl_core_validate(program, &diagnostics);
   }
+  bool native_imports = false;
+  if (status == ANL_OK && module.imports != NULL &&
+      module.imports->kind == ANL_SEXPR_LIST &&
+      module.imports->as.list.len > 1u) {
+    native_imports = true;
+  }
   anl_arena runtime_arena;
   anl_arena_init(&runtime_arena, 0);
   anl_eval_value *value = NULL;
-  if (status == ANL_OK) {
+  if (status == ANL_OK && !native_imports) {
     anl_eval_set_command_args(prog_argc, prog_argv);
     status = anl_core_eval_args(program, entry, strlen(entry), args, arg_count,
                                &runtime_arena, &value, &diagnostics);
   }
   int exit_code = 0;
-  if (status != ANL_OK) {
+  if (native_imports) {
+    fprintf(stderr, "run failed: imported native functions require the LLVM "
+                    "backend (use build or native-run)\n");
+    exit_code = 1;
+  } else if (status != ANL_OK) {
     const char *trap = anl_eval_last_trap_message();
     if (trap != NULL) {
       fprintf(stderr, "%s\n", trap);
@@ -4054,6 +4981,262 @@ static int run_file(const char *path, const char *entry,
   return exit_code;
 }
 
+static bool append_ir_meta_constant(anl_buf *ll, const anl_buf *meta) {
+  size_t total = meta->len + 1u;
+  char head[256];
+  int hn = snprintf(head, sizeof head,
+                    "\n@anl_module_meta = private unnamed_addr constant "
+                    "[%zu x i8] c\"",
+                    total);
+  if (hn <= 0 || (size_t)hn >= sizeof head) return false;
+  if (!anl_buf_append(ll, head, (size_t)hn)) return false;
+  static const char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < meta->len; ++i) {
+    unsigned char c = meta->data[i];
+    if (c == '"' || c == '\\') {
+      char esc[3] = {'\\', hex[(c >> 4) & 15u], hex[c & 15u]};
+      if (!anl_buf_append(ll, esc, 3u)) return false;
+    } else if (c >= 32u && c < 127u) {
+      if (!anl_buf_append_byte(ll, c)) return false;
+    } else {
+      char esc[3] = {'\\', hex[(c >> 4) & 15u], hex[c & 15u]};
+      if (!anl_buf_append(ll, esc, 3u)) return false;
+    }
+  }
+  return anl_buf_append(
+      ll,
+      "\\00\", section \".anlmeta\", align 1\n"
+      "@llvm.compiler.used = appending global [1 x ptr] "
+      "[ptr @anl_module_meta], section \"llvm.metadata\"\n",
+      strlen("\\00\", section \".anlmeta\", align 1\n"
+             "@llvm.compiler.used = appending global [1 x ptr] "
+             "[ptr @anl_module_meta], section \"llvm.metadata\"\n"));
+}
+
+static int anlo_file(const char *input, const char *out_path,
+                     const char *anh_path, bool debug, const char *cpu) {
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  native_source_info ninfo;
+  char nerr[512];
+  nerr[0] = '\0';
+  if (!native_scan_source(&arena, input, &ninfo, nerr, sizeof nerr) ||
+      !native_source_check_supported(&ninfo, input, nerr, sizeof nerr)) {
+    fprintf(stderr, "anlangc: %s\n", nerr);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  anl_buf raw, lowered;
+  anl_buf_init(&raw);
+  anl_buf_init(&lowered);
+  const char *text = NULL, *diag_text = NULL;
+  size_t text_len = 0, diag_len = 0;
+  anl_status status = load_core_source(input, &arena, &raw, &lowered, &diags,
+                                       &text, &text_len, &diag_text, &diag_len);
+  anl_core_module module;
+  anl_checked_program *program = NULL;
+  if (status == ANL_OK)
+    status = anl_core_parse(&arena, text, text_len, &module, &diags);
+  if (status == ANL_OK)
+    status = anl_core_check_program(&arena, &module, &diags, &program);
+  if (status == ANL_OK) status = anl_core_validate(program, &diags);
+  anl_buf anh_out;
+  anl_buf_init(&anh_out);
+  char contract[65], codegen[65];
+  if (status == ANL_OK) {
+    status = anh_generate_ex(&module, NULL, &ninfo, &anh_out, contract,
+                             codegen);
+  }
+  if (status != ANL_OK) {
+    report_diags(stderr, diag_text, diag_len, &diags, "anlo failed", status);
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  anl_dual_meta meta;
+  memset(&meta, 0, sizeof meta);
+  meta.module_id = anl_arena_strndup(&arena, module.id != NULL ? module.id : "",
+                                     module.id != NULL ? module.id_len : 0u);
+  if (meta.module_id == NULL) {
+    fprintf(stderr, "anlangc: out of memory\n");
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  meta.abi_version = ANL_DUAL_ABI_VERSION;
+  meta.layout_version = ANL_DUAL_LAYOUT_VERSION;
+  meta.target = ANL_DUAL_TARGET;
+  meta.compiler = ANLANG_VERSION_STRING;
+  meta.contract_hash = contract;
+  meta.codegen_hash = codegen;
+  meta.exports = ninfo.exports;
+  meta.export_count = ninfo.export_count;
+
+  const anl_core_module *effective =
+      program != NULL ? anl_checked_program_module(program) : NULL;
+  if (effective == NULL) effective = &module;
+  anl_llvm_native_config ncfg;
+  memset(&ncfg, 0, sizeof ncfg);
+  ncfg.module_id = module.id;
+  ncfg.module_id_len = module.id_len;
+  ncfg.exports = ninfo.exports;
+  ncfg.export_count = ninfo.export_count;
+  ncfg.shared_runtime = true;
+  anl_llvm_debug dbg;
+  memset(&dbg, 0, sizeof dbg);
+  char dbg_dir[4096], dbg_name[4096];
+  size_t dbg_inst_count = 0u;
+  const anl_checked_instance *dbg_insts =
+      program != NULL ? anl_checked_program_instances(program, &dbg_inst_count)
+                      : NULL;
+  if (debug) {
+    split_debug_path(input, dbg_dir, sizeof dbg_dir, dbg_name, sizeof dbg_name);
+    dbg.filename = dbg_name;
+    dbg.directory = dbg_dir;
+    dbg.src_text = g_map_src != NULL ? g_map_src : text;
+    dbg.src_len = g_map_src != NULL ? g_map_src_len : text_len;
+    dbg.core_text = text;
+    dbg.core_len = text_len;
+    dbg.map_entries = g_map.entries;
+    dbg.map_count = g_map.count;
+    dbg.origins = g_exp_origins;
+    dbg.origin_count = g_exp_origin_count;
+    dbg.instances = dbg_insts;
+    dbg.instance_count = dbg_inst_count;
+  }
+  anl_buf ll;
+  anl_buf_init(&ll);
+  status = anl_llvm_emit_native_cpu(&arena, effective, debug ? &dbg : NULL,
+                                    cpu, &ncfg, &ll, &diags);
+  if (status != ANL_OK) {
+    report_diags(stderr, diag_text, diag_len, &diags, "anlo failed", status);
+    anl_buf_free(&ll);
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  anl_buf meta_text;
+  anl_buf_init(&meta_text);
+  if (!debug && status == ANL_OK) {
+    anl_buf with_src;
+    anl_buf_init(&with_src);
+    bool ok = anl_buf_append(&with_src, "source_filename = \"",
+                             strlen("source_filename = \"")) &&
+              anl_buf_append(&with_src, module.id != NULL ? module.id : "",
+                             module.id != NULL ? module.id_len : 0u) &&
+              anl_buf_append(&with_src, "\"\n", 2u) &&
+              (ll.len == 0u || anl_buf_append(&with_src, ll.data, ll.len));
+    if (!ok) {
+      anl_buf_free(&with_src);
+      fprintf(stderr, "anlangc: out of memory\n");
+      anl_buf_free(&meta_text);
+      anl_buf_free(&ll);
+      anl_buf_free(&anh_out);
+      anl_buf_free(&raw);
+      anl_buf_free(&lowered);
+      anl_diag_list_free(&diags);
+      anl_arena_destroy(&arena);
+      return 1;
+    }
+    anl_buf_free(&ll);
+    ll = with_src;
+  }
+  status = anl_dual_meta_format(&arena, &meta, &meta_text);
+  if (status != ANL_OK || !append_ir_meta_constant(&ll, &meta_text)) {
+    fprintf(stderr, "anlangc: cannot embed native module metadata\n");
+    anl_buf_free(&meta_text);
+    anl_buf_free(&ll);
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  anl_buf_free(&meta_text);
+  char tmpl[] = "/tmp/anlangc-anlo-XXXXXX";
+  int fd = mkstemp(tmpl);
+  if (fd < 0) {
+    fprintf(stderr, "anlangc: cannot create temporary IR file: %s\n",
+            strerror(errno));
+    anl_buf_free(&ll);
+    anl_buf_free(&anh_out);
+    anl_buf_free(&raw);
+    anl_buf_free(&lowered);
+    anl_diag_list_free(&diags);
+    anl_arena_destroy(&arena);
+    return 1;
+  }
+  FILE *irf = fdopen(fd, "wb");
+  bool ir_ok = irf != NULL;
+  if (irf != NULL) {
+    if (ll.len > 0u && fwrite(ll.data, 1, ll.len, irf) != ll.len) ir_ok = false;
+    if (fclose(irf) != 0) ir_ok = false;
+  } else {
+    close(fd);
+  }
+  int rc = 1;
+  if (!ir_ok) {
+    fprintf(stderr, "anlangc: cannot write temporary IR file\n");
+  } else {
+    char *argv[24];
+    int ai = 0;
+    char march[64];
+    argv[ai++] = (char *)clang_command();
+    argv[ai++] = debug ? "-O0" : "-O2";
+    if (debug) argv[ai++] = "-g";
+    argv[ai++] = "-fPIC";
+    if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
+      snprintf(march, sizeof march, "-march=%s", cpu);
+      argv[ai++] = march;
+    }
+    argv[ai++] = "-c";
+    argv[ai++] = "-x";
+    argv[ai++] = "ir";
+    argv[ai++] = tmpl;
+    argv[ai++] = "-o";
+    argv[ai++] = (char *)out_path;
+    argv[ai] = NULL;
+    rc = run_process(argv);
+  }
+  unlink(tmpl);
+  if (rc == 0 && anh_path != NULL && strcmp(anh_path, "-") != 0) {
+    FILE *f = fopen(anh_path, "wb");
+    if (f == NULL) {
+      fprintf(stderr, "anlangc: cannot write '%s'\n", anh_path);
+      rc = 1;
+    } else {
+      if (anh_out.len > 0u &&
+          fwrite(anh_out.data, 1, anh_out.len, f) != anh_out.len)
+        rc = 1;
+      if (fclose(f) != 0) rc = 1;
+      if (rc != 0) fprintf(stderr, "anlangc: cannot write '%s'\n", anh_path);
+    }
+  } else if (rc == 0 && anh_path != NULL && strcmp(anh_path, "-") == 0 &&
+             anh_out.len > 0u) {
+    fwrite(anh_out.data, 1, anh_out.len, stdout);
+  }
+  anl_buf_free(&ll);
+  anl_buf_free(&anh_out);
+  anl_buf_free(&raw);
+  anl_buf_free(&lowered);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  return rc;
+}
+
 int main(int argc, char **argv);
 
 static bool valid_cpu_profile(const char *cpu) {
@@ -4064,8 +5247,8 @@ static bool valid_cpu_profile(const char *cpu) {
 static bool command_accepts_manifest(const char *cmd) {
   static const char *const commands[] = {
       "parse",   "check",      "run",       "lower",      "summary",
-      "anhi",    "anh",        "build",     "native-run", "run-native",
-      "emit-llvm", "ffi-check", "ffi-run",  "ffi-emit-llvm",
+      "anhi",    "anh",        "anlo",      "build",      "native-run",
+      "run-native", "emit-llvm", "ffi-check", "ffi-run", "ffi-emit-llvm",
       "deps",    "manifest",
   };
   if (cmd == NULL) {
@@ -4270,11 +5453,99 @@ int main(int argc, char **argv) {
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[2], "--check") == 0) {
     return anh_check_file(argv[3], argv[4]);
   }
+  if (argc >= 4 && strcmp(argv[1], "anh") == 0 &&
+      strcmp(argv[2], "--native") == 0) {
+    const char *in = NULL, *out = NULL;
+    if (argc == 4) {
+      in = argv[3];
+    } else if (argc == 5 && strcmp(argv[4], "-o") == 0) {
+      in = argv[3];
+    } else if (argc == 5) {
+      in = argv[3];
+      out = argv[4];
+    } else if (argc == 6 && strcmp(argv[4], "-o") == 0) {
+      in = argv[3];
+      out = argv[5];
+    } else {
+      return 2;
+    }
+    return anh_file(in, out, true);
+  }
   if ((argc == 3 || argc == 4) && strcmp(argv[1], "anh") == 0) {
-    return anh_file(argv[2], argc == 4 ? argv[3] : NULL);
+    return anh_file(argv[2], argc == 4 ? argv[3] : NULL, false);
   }
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[3], "-o") == 0) {
-    return anh_file(argv[2], argv[4]);
+    return anh_file(argv[2], argv[4], false);
+  }
+  if (argc >= 3 && strcmp(argv[1], "anlo") == 0) {
+    const char *in = NULL, *out = NULL, *anh_out = NULL;
+    bool debug = false;
+    for (int i = 2; i < argc; ++i) {
+      if (strcmp(argv[i], "-o") == 0) {
+        if (i + 1 >= argc) {
+          fprintf(stderr, "anlangc: -o requires output path\n");
+          return 2;
+        }
+        out = argv[++i];
+      } else if (strcmp(argv[i], "--anh") == 0) {
+        if (i + 1 >= argc) {
+          fprintf(stderr, "anlangc: --anh requires output path\n");
+          return 2;
+        }
+        anh_out = argv[++i];
+      } else if (strcmp(argv[i], "--debug") == 0 ||
+                 strcmp(argv[i], "-O0") == 0 || strcmp(argv[i], "-g") == 0) {
+        debug = true;
+      } else if (strcmp(argv[i], "--release") == 0 ||
+                 strcmp(argv[i], "-O2") == 0) {
+        debug = false;
+      } else if (!in) {
+        in = argv[i];
+      } else {
+        fprintf(stderr, "anlangc: unexpected anlo argument: %s\n", argv[i]);
+        return 2;
+      }
+    }
+    if (!in) {
+      fprintf(stderr, "anlangc: anlo requires input file\n");
+      return 2;
+    }
+    char def_out[4096];
+    if (out == NULL) {
+      const char *base = strrchr(in, '/');
+      base = base != NULL ? base + 1 : in;
+      size_t stem_len = strlen(base);
+      if (stem_len > 4u && strcmp(base + stem_len - 4u, ".anl") == 0)
+        stem_len -= 4u;
+      if (stem_len + 7u >= sizeof def_out) {
+        fprintf(stderr, "anlangc: input file name too long\n");
+        return 2;
+      }
+      memcpy(def_out, base, stem_len);
+      memcpy(def_out + stem_len, ".anlo", 6u);
+      out = def_out;
+    }
+    char def_anh[4096];
+    if (anh_out == NULL) {
+      size_t olen = strlen(out);
+      if (olen > 5u && strcmp(out + olen - 5u, ".anlo") == 0) {
+        if (olen - 5u + 5u >= sizeof def_anh) {
+          fprintf(stderr, "anlangc: output file name too long\n");
+          return 2;
+        }
+        memcpy(def_anh, out, olen - 5u);
+        memcpy(def_anh + olen - 5u, ".anh", 5u);
+      } else {
+        if (olen + 5u >= sizeof def_anh) {
+          fprintf(stderr, "anlangc: output file name too long\n");
+          return 2;
+        }
+        memcpy(def_anh, out, olen);
+        memcpy(def_anh + olen, ".anh", 5u);
+      }
+      anh_out = def_anh;
+    }
+    return anlo_file(in, out, anh_out, debug, g_cpu);
   }
   if (argc == 3 && strcmp(argv[1], "run") == 0) {
     return run_file(argv[2], "main", NULL, 0, 0, NULL);

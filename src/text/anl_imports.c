@@ -1,5 +1,6 @@
 #include "anlangc/win_compat.h"
 #include "anlangc/anl_imports.h"
+#include "anlangc/dual_abi.h"
 #include <stdarg.h>
 #include "anlangc/sexpr.h"
 
@@ -1024,6 +1025,14 @@ static bool item_is_private(const anl_sexpr *item) {
 }
 static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
                                     imp_module **out_mod);
+static anl_status process_anh_file(imp_ctx *ctx, const char *path,
+                                   imp_module **out_mod);
+
+static bool import_path_has_suffix(const char *path, const char *suffix) {
+  size_t pl = strlen(path);
+  size_t sl = strlen(suffix);
+  return pl >= sl && memcmp(path + pl - sl, suffix, sl) == 0;
+}
 
 static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
                                imp_module **out_mod) {
@@ -1043,6 +1052,9 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
 
 static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
                                     imp_module **out_mod) {
+  if (import_path_has_suffix(path, ".anh")) {
+    return process_anh_file(ctx, path, out_mod);
+  }
   anl_buf raw; anl_buf_init(&raw);
   if (!read_all(path, &raw)) {
     fail(ctx, "cannot read imported file");
@@ -1261,6 +1273,309 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
     const anl_sexpr *item = root->as.list.items[i];
     if (form_is(item, "type") || form_is(item, "fn") || form_is(item, "coro")) {
       if (!write_decl(&rw, item)) return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    }
+  }
+  m->in_progress = false;
+  m->done = true;
+  *out_mod = m;
+  return ANL_OK;
+}
+
+/* --- native .anh interface imports (dual ABI slice) -------------------- */
+
+static char *mangle_atom(imp_ctx *ctx, imp_module *m,
+                         const anl_sexpr *atom) {
+  char *nm = dup_str(ctx, atom->as.atom.data, atom->as.atom.len);
+  if (nm == NULL) return NULL;
+  return mangle(ctx, m->id, nm);
+}
+
+static bool anh_push_diag(imp_ctx *ctx, const char *path, const char *err) {
+  anl_buf msg;
+  anl_buf_init(&msg);
+  bool ok = append_s(ctx, &msg, "native interface ") &&
+            append_s(ctx, &msg, path) &&
+            append_s(ctx, &msg, ": ") &&
+            append_s(ctx, &msg, err != NULL ? err : "invalid interface");
+  char *copy = NULL;
+  if (ok) copy = dup_str(ctx, (const char *)msg.data, msg.len);
+  anl_buf_free(&msg);
+  if (!ok || copy == NULL) return false;
+  if (ctx->diags != NULL) {
+    anl_diag d = {.code = ANL_DIAG_TYPE_INVALID,
+                  .rule = "DUAL_ABI",
+                  .node = (size_t)-1,
+                  .span = {0, 0},
+                  .message = copy};
+    if (!anl_diag_list_push(ctx->diags, d)) return false;
+  }
+  return true;
+}
+
+static bool write_anh_type(imp_ctx *ctx, imp_module *m, anl_buf *out,
+                           const anl_sexpr *e) {
+  if (e == NULL) return fail(ctx, "invalid interface type");
+  if (is_atom(e)) {
+    if (export_has(m, e->as.atom.data, e->as.atom.len, true)) {
+      char *mg = mangle_atom(ctx, m, e);
+      if (mg == NULL) return false;
+      return append_s(ctx, out, mg);
+    }
+    return append(ctx, out, e->as.atom.data, e->as.atom.len);
+  }
+  if (!is_list(e)) return fail(ctx, "invalid interface type expression");
+  if (!append_s(ctx, out, "(")) return false;
+  bool is_array = e->as.list.len == 3u &&
+                  is_atom(e->as.list.items[0]) &&
+                  atom_is(e->as.list.items[0], "array");
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0 && !append_s(ctx, out, " ")) return false;
+    const anl_sexpr *it = e->as.list.items[i];
+    if (is_array && i == 2u && is_atom(it)) {
+      if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false;
+    } else if (!write_anh_type(ctx, m, out, it)) {
+      return false;
+    }
+  }
+  return append_s(ctx, out, ")");
+}
+
+static bool write_anh_atoms(imp_ctx *ctx, anl_buf *out, const anl_sexpr *form,
+                            size_t start) {
+  for (size_t i = start; i < form->as.list.len; ++i) {
+    const anl_sexpr *it = form->as.list.items[i];
+    if (!is_atom(it)) return fail(ctx, "expected atom in interface form");
+    if (!append_s(ctx, out, " ") ||
+        !append(ctx, out, it->as.atom.data, it->as.atom.len)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool write_anh_string(imp_ctx *ctx, anl_buf *out, const char *s,
+                             size_t n) {
+  if (!append_s(ctx, out, "\"")) return false;
+  static const char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '"' || c == '\\') {
+      if (!append_s(ctx, out, "\\") || !append(ctx, out, (const char *)&c, 1))
+        return false;
+    } else if (c == '\n') {
+      if (!append_s(ctx, out, "\\n")) return false;
+    } else if (c == '\r') {
+      if (!append_s(ctx, out, "\\r")) return false;
+    } else if (c == '\t') {
+      if (!append_s(ctx, out, "\\t")) return false;
+    } else if (c < 0x20u) {
+      char esc[6] = {'\\', 'u', '{', hex[(c >> 4) & 15u], hex[c & 15u], '}'};
+      if (!append(ctx, out, esc, sizeof esc)) return false;
+    } else if (!append(ctx, out, (const char *)&c, 1)) {
+      return false;
+    }
+  }
+  return append_s(ctx, out, "\"");
+}
+
+static bool emit_anh_type_decl(imp_ctx *ctx, imp_module *m,
+                               const anl_sexpr *t) {
+  const anl_sexpr *kind = t->as.list.items[1];
+  const anl_sexpr *name = t->as.list.items[2];
+  char *mn = mangle_atom(ctx, m, name);
+  if (mn == NULL) return false;
+  if (!append_s(ctx, &ctx->decls, "    (type ") ||
+      !append(ctx, &ctx->decls, kind->as.atom.data, kind->as.atom.len) ||
+      !append_s(ctx, &ctx->decls, " ") ||
+      !append_s(ctx, &ctx->decls, mn)) {
+    return false;
+  }
+  for (size_t i = 3; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (form_is(part, "repr")) {
+      if (!append_s(ctx, &ctx->decls, " (repr") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "field") && part->as.list.len == 3u) {
+      const anl_sexpr *fn = part->as.list.items[1];
+      if (!append_s(ctx, &ctx->decls, " (field ") ||
+          !append(ctx, &ctx->decls, fn->as.atom.data, fn->as.atom.len) ||
+          !append_s(ctx, &ctx->decls, " ") ||
+          !write_anh_type(ctx, m, &ctx->decls, part->as.list.items[2]) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "variant") && part->as.list.len >= 2u) {
+      const anl_sexpr *vn = part->as.list.items[1];
+      if (!append_s(ctx, &ctx->decls, " (variant ") ||
+          !append(ctx, &ctx->decls, vn->as.atom.data, vn->as.atom.len)) {
+        return false;
+      }
+      for (size_t j = 2; j < part->as.list.len; ++j) {
+        const anl_sexpr *f = part->as.list.items[j];
+        if (!form_is(f, "field") || f->as.list.len != 3u) {
+          return fail(ctx, "invalid variant field in native interface");
+        }
+        const anl_sexpr *fn = f->as.list.items[1];
+        if (!append_s(ctx, &ctx->decls, " (field ") ||
+            !append(ctx, &ctx->decls, fn->as.atom.data, fn->as.atom.len) ||
+            !append_s(ctx, &ctx->decls, " ") ||
+            !write_anh_type(ctx, m, &ctx->decls, f->as.list.items[2]) ||
+            !append_s(ctx, &ctx->decls, ")")) return false;
+      }
+      if (!append_s(ctx, &ctx->decls, ")")) return false;
+    } else {
+      return fail(ctx, "unsupported type part in native interface");
+    }
+  }
+  return append_s(ctx, &ctx->decls, ")\n");
+}
+
+static bool emit_anh_fn_decl(imp_ctx *ctx, imp_module *m,
+                             const anl_sexpr *fn) {
+  const anl_sexpr *name = fn->as.list.items[1];
+  char *mn = mangle_atom(ctx, m, name);
+  if (mn == NULL) return false;
+  if (!append_s(ctx, &ctx->decls, "    (import-fn ") ||
+      !append_s(ctx, &ctx->decls, mn)) {
+    return false;
+  }
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *part = fn->as.list.items[i];
+    if (form_is(part, "regions")) {
+      if (!append_s(ctx, &ctx->decls, " (regions") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "outlives")) {
+      if (!append_s(ctx, &ctx->decls, " (outlives") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "params")) {
+      if (!append_s(ctx, &ctx->decls, " (params")) return false;
+      for (size_t j = 1; j < part->as.list.len; ++j) {
+        const anl_sexpr *p = part->as.list.items[j];
+        const anl_sexpr *pn = p->as.list.items[0];
+        if (!append_s(ctx, &ctx->decls, " (") ||
+            !append(ctx, &ctx->decls, pn->as.atom.data, pn->as.atom.len) ||
+            !append_s(ctx, &ctx->decls, " ") ||
+            !write_anh_type(ctx, m, &ctx->decls, p->as.list.items[1]) ||
+            !append_s(ctx, &ctx->decls, ")")) return false;
+      }
+      if (!append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "ret") && part->as.list.len == 2u) {
+      if (!append_s(ctx, &ctx->decls, " (ret ") ||
+          !write_anh_type(ctx, m, &ctx->decls, part->as.list.items[1]) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "effects")) {
+      if (!append_s(ctx, &ctx->decls, " (effects") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "safety")) {
+      if (!append_s(ctx, &ctx->decls, " (safety") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "export")) {
+      if (!append_s(ctx, &ctx->decls, " (export") ||
+          !write_anh_atoms(ctx, &ctx->decls, part, 1) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else if (form_is(part, "doc") && part->as.list.len == 2u) {
+      const anl_sexpr *s = part->as.list.items[1];
+      if (!append_s(ctx, &ctx->decls, " (doc ") ||
+          !write_anh_string(ctx, &ctx->decls, s->as.string.data,
+                            s->as.string.len) ||
+          !append_s(ctx, &ctx->decls, ")")) return false;
+    } else {
+      return fail(ctx, "unsupported function field in native interface");
+    }
+  }
+  return append_s(ctx, &ctx->decls, ")\n");
+}
+
+static anl_status process_anh_file(imp_ctx *ctx, const char *path,
+                                   imp_module **out_mod) {
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (!read_all(path, &raw)) {
+    anl_buf_free(&raw);
+    fail(ctx, "cannot read imported file");
+    return ANL_ERR_IO;
+  }
+  const size_t text_len = raw.len;
+  char *text = dup_str(ctx, raw.data != NULL ? (const char *)raw.data : "",
+                      raw.len);
+  anl_buf_free(&raw);
+  if (text == NULL) return ANL_ERR_OOM;
+  anl_dual_interface iface;
+  char err[512];
+  err[0] = '\0';
+  anl_status st = anl_dual_interface_parse(ctx->arena, text, text_len, &iface,
+                                           err, sizeof err);
+  if (st != ANL_OK) {
+    anh_push_diag(ctx, path, err);
+    return st;
+  }
+  st = anl_dual_meta_compatible(&iface.meta, err, sizeof err);
+  if (st != ANL_OK) {
+    anh_push_diag(ctx, path, err);
+    return st;
+  }
+  imp_module *m = find_module(ctx, iface.module_id);
+  if (m != NULL && m->done) {
+    *out_mod = m;
+    return ANL_OK;
+  }
+  if (m != NULL && m->in_progress) {
+    fail(ctx, "cyclic module import");
+    return ANL_ERR_CHECK;
+  }
+  if (m == NULL) {
+    if (ctx->module_count >= IMP_MAX_MODULES) {
+      fail(ctx, "too many modules");
+      return ANL_ERR_CHECK;
+    }
+    m = &ctx->modules[ctx->module_count++];
+    memset(m, 0, sizeof(*m));
+    m->id = dup_str(ctx, iface.module_id, strlen(iface.module_id));
+    if (m->id == NULL) return ANL_ERR_OOM;
+  }
+  m->mangled = true;
+  m->in_progress = true;
+  for (size_t i = 1; i < iface.types->as.list.len; ++i) {
+    const anl_sexpr *t = iface.types->as.list.items[i];
+    const anl_sexpr *nm = t->as.list.items[2];
+    if (m->type_count >= IMP_MAX_SYMS) {
+      m->in_progress = false;
+      fail(ctx, "too many type exports");
+      return ANL_ERR_CHECK;
+    }
+    m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    if (m->types[m->type_count - 1u] == NULL) {
+      m->in_progress = false;
+      return ANL_ERR_OOM;
+    }
+  }
+  for (size_t i = 1; i < iface.functions->as.list.len; ++i) {
+    const anl_sexpr *fn = iface.functions->as.list.items[i];
+    const anl_sexpr *nm = fn->as.list.items[1];
+    if (m->fn_count >= IMP_MAX_SYMS) {
+      m->in_progress = false;
+      fail(ctx, "too many function exports");
+      return ANL_ERR_CHECK;
+    }
+    m->fns[m->fn_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    if (m->fns[m->fn_count - 1u] == NULL) {
+      m->in_progress = false;
+      return ANL_ERR_OOM;
+    }
+  }
+  for (size_t i = 1; i < iface.types->as.list.len; ++i) {
+    if (!emit_anh_type_decl(ctx, m, iface.types->as.list.items[i])) {
+      m->in_progress = false;
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    }
+  }
+  for (size_t i = 1; i < iface.functions->as.list.len; ++i) {
+    if (!emit_anh_fn_decl(ctx, m, iface.functions->as.list.items[i])) {
+      m->in_progress = false;
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
   m->in_progress = false;

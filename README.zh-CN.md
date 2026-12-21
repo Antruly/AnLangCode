@@ -98,6 +98,7 @@ anlangc build --static lib.anl              # 默认输出当前目录的 lib<st
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
 anlangc anh --check file.anh                # 校验接口文件
+anlangc anlo lib.anl -o libfoo.anlo         # 生成原生 ABI 对象与 libfoo.anh 伴随头
 ```
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的

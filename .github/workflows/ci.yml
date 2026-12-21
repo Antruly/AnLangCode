@@ -148,6 +148,8 @@ jobs:
         run: make CSTD=c17 test
       - name: Debug line, import, incremental and .anh gates
         run: make debug-test
+      - name: Dual ABI native interface and .anlo tests
+        run: make dual-abi-test
       - name: Backend regression and leak test
         run: make backend-test
       - name: Interpreter/native consistency test

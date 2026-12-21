@@ -27,6 +27,7 @@ typedef struct anl_fn_info {
   const anl_sexpr *inline_form;
   const anl_sexpr *safety_form;
   bool is_unsafe_fn;
+  bool is_import;
   size_t body_start;
 } anl_fn_info;
 
@@ -8490,6 +8491,7 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   info->inline_form = inline_form;
   info->safety_form = safety_form;
   info->is_unsafe_fn = is_unsafe_fn;
+  info->is_import = false;
   info->body_start = idx;
   if (fn->as.list.len > info->body_start &&
       is_form(fn->as.list.items[info->body_start], "export")) {
@@ -8514,6 +8516,82 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
       }
     }
   }
+  return true;
+}
+
+static bool register_import_fn(anl_ctx *ctx, const anl_sexpr *fn) {
+  if (!is_form(fn, "import-fn") || fn->as.list.len < 5u ||
+      !is_atom(fn->as.list.items[1])) {
+    return fail(ctx, fn, "import-fn requires a name and signature");
+  }
+  if (ctx->fn_count >= ANL_MAX_FUNCS) {
+    return fail(ctx, fn, "too many functions");
+  }
+  const anl_sexpr *regions = NULL, *outlives = NULL;
+  const anl_sexpr *params = NULL, *ret = NULL, *effects = NULL;
+  const anl_sexpr *doc = NULL, *safety = NULL, *exp = NULL;
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *part = fn->as.list.items[i];
+    if (is_form(part, "regions")) regions = part;
+    else if (is_form(part, "outlives")) outlives = part;
+    else if (is_form(part, "params")) params = part;
+    else if (is_form(part, "ret")) ret = part;
+    else if (is_form(part, "effects")) effects = part;
+    else if (is_form(part, "doc")) doc = part;
+    else if (is_form(part, "safety")) safety = part;
+    else if (is_form(part, "export")) exp = part;
+    else return fail(ctx, part, "unsupported field in import-fn");
+  }
+  if (params == NULL || ret == NULL || ret->as.list.len != 2 ||
+      effects == NULL) {
+    return fail(ctx, fn, "import-fn requires params, ret and effects");
+  }
+  bool is_unsafe_fn = false;
+  if (safety != NULL) {
+    if (safety->as.list.len != 2 ||
+        !is_atom(safety->as.list.items[1]) ||
+        (!atom_is(safety->as.list.items[1], "safe") &&
+         !atom_is(safety->as.list.items[1], "unsafe"))) {
+      return fail(ctx, safety, "safety must be (safety safe|unsafe)");
+    }
+    is_unsafe_fn = atom_is(safety->as.list.items[1], "unsafe");
+  }
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    const anl_sexpr *param = params->as.list.items[i];
+    if (!is_list(param) || param->as.list.len != 2 ||
+        !is_atom(param->as.list.items[0])) {
+      return fail(ctx, param, "import-fn parameter must be (NAME TYPE)");
+    }
+    if (!validate_type_expr(ctx, param->as.list.items[1])) return false;
+    if (!is_unsafe_fn &&
+        anl_layout_contains_rawptr(ctx->module, param->as.list.items[1])) {
+      return fail(ctx, param->as.list.items[1],
+                  "raw pointer types are not allowed in a safe function "
+                  "signature");
+    }
+  }
+  if (!validate_type_expr(ctx, ret->as.list.items[1])) return false;
+  if (!is_unsafe_fn &&
+      anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    return fail(ctx, ret->as.list.items[1],
+                "raw pointer types are not allowed in a safe function "
+                "signature");
+  }
+  anl_fn_info *info = &ctx->fns[ctx->fn_count++];
+  memset(info, 0, sizeof *info);
+  info->decl = fn;
+  info->name = fn->as.list.items[1];
+  info->regions_form = regions;
+  info->outlives_form = outlives;
+  info->params = params;
+  info->ret_form = ret;
+  info->effects = effects;
+  info->doc_form = doc;
+  info->safety_form = safety;
+  info->export_form = exp;
+  info->is_unsafe_fn = is_unsafe_fn;
+  info->is_import = true;
+  info->body_start = 0;
   return true;
 }
 
@@ -8667,6 +8745,104 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   return ok;
 }
 
+static bool lower_import_fn(anl_ctx *ctx, const anl_sexpr *item,
+                            anl_buf *out) {
+  if (!is_form(item, "import-fn") || item->as.list.len < 5u ||
+      !is_atom(item->as.list.items[1])) {
+    return fail(ctx, item, "import-fn requires a name and signature");
+  }
+  const anl_sexpr *name = item->as.list.items[1];
+  const anl_sexpr *regions = NULL, *outlives = NULL;
+  const anl_sexpr *params = NULL, *ret = NULL, *effects = NULL;
+  const anl_sexpr *doc = NULL, *safety = NULL, *exp = NULL;
+  for (size_t i = 2; i < item->as.list.len; ++i) {
+    const anl_sexpr *part = item->as.list.items[i];
+    if (is_form(part, "regions")) {
+      if (regions != NULL) return fail(ctx, part, "duplicate import-fn regions");
+      regions = part;
+    } else if (is_form(part, "outlives")) {
+      if (outlives != NULL) return fail(ctx, part, "duplicate import-fn outlives");
+      outlives = part;
+    } else if (is_form(part, "params")) {
+      if (params != NULL) return fail(ctx, part, "duplicate import-fn params");
+      params = part;
+    } else if (is_form(part, "ret")) {
+      if (ret != NULL) return fail(ctx, part, "duplicate import-fn ret");
+      ret = part;
+    } else if (is_form(part, "effects")) {
+      if (effects != NULL) return fail(ctx, part, "duplicate import-fn effects");
+      effects = part;
+    } else if (is_form(part, "doc")) {
+      if (doc != NULL) return fail(ctx, part, "duplicate import-fn doc");
+      doc = part;
+    } else if (is_form(part, "safety")) {
+      if (safety != NULL) return fail(ctx, part, "duplicate import-fn safety");
+      safety = part;
+    } else if (is_form(part, "export")) {
+      if (exp != NULL) return fail(ctx, part, "duplicate import-fn export");
+      exp = part;
+    } else {
+      return fail(ctx, part, "unsupported field in import-fn");
+    }
+  }
+  if (params == NULL || ret == NULL || effects == NULL ||
+      ret->as.list.len != 2) {
+    return fail(ctx, item, "import-fn requires params, ret and effects");
+  }
+  if (!emit_append(ctx, out, "    (fn ", 8) ||
+      !write_sexpr(ctx, out, name) ||
+      !emit_append(ctx, out, "\n", 1)) {
+    return false;
+  }
+  if (regions != NULL &&
+      (!emit_str(ctx, out, "      ") || !write_sexpr(ctx, out, regions) ||
+       !emit_append(ctx, out, "\n", 1))) {
+    return false;
+  }
+  if (outlives != NULL &&
+      (!emit_str(ctx, out, "      ") || !write_sexpr(ctx, out, outlives) ||
+       !emit_append(ctx, out, "\n", 1))) {
+    return false;
+  }
+  if (!emit_str(ctx, out, "      (params")) return false;
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    const anl_sexpr *param = params->as.list.items[i];
+    if (!is_list(param) || param->as.list.len != 2 ||
+        !is_atom(param->as.list.items[0])) {
+      return fail(ctx, param, "import-fn parameter must be (NAME TYPE)");
+    }
+    if (!emit_str(ctx, out, " (") || !write_sexpr(ctx, out, param->as.list.items[0]) ||
+        !emit_str(ctx, out, " ") ||
+        !write_core_type(ctx, out, param->as.list.items[1]) ||
+        !emit_str(ctx, out, ")")) {
+      return false;
+    }
+  }
+  if (!emit_str(ctx, out, ")\n      (ret ") ||
+      !write_core_type(ctx, out, ret->as.list.items[1]) ||
+      !emit_str(ctx, out, ")\n      ") ||
+      !write_sexpr(ctx, out, effects) ||
+      !emit_append(ctx, out, "\n", 1)) {
+    return false;
+  }
+  if (doc != NULL &&
+      (!emit_str(ctx, out, "      ") || !write_sexpr(ctx, out, doc) ||
+       !emit_append(ctx, out, "\n", 1))) {
+    return false;
+  }
+  if (safety != NULL &&
+      (!emit_str(ctx, out, "      ") || !write_sexpr(ctx, out, safety) ||
+       !emit_append(ctx, out, "\n", 1))) {
+    return false;
+  }
+  if (exp != NULL &&
+      (!emit_str(ctx, out, "      ") || !write_sexpr(ctx, out, exp) ||
+       !emit_append(ctx, out, "\n", 1))) {
+    return false;
+  }
+  return emit_append(ctx, out, "    )\n", 6);
+}
+
 static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
                                 const char *source, size_t length,
                                 anl_buf *out_core, anl_anl_line_map *map_out,
@@ -8693,6 +8869,8 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
   }
   const anl_sexpr *module_name = NULL;
   size_t type_count = 0;
+  const anl_sexpr *import_fns[512];
+  size_t import_fn_count = 0;
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (is_form(item, "module")) {
@@ -8711,6 +8889,15 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
       if (!parse_fn_info(&ctx, item)) {
         return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
+    } else if (is_form(item, "import-fn")) {
+      if (import_fn_count >= 512u) {
+        fail(&ctx, item, "too many imported function declarations");
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
+      if (!register_import_fn(&ctx, item)) {
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
+      import_fns[import_fn_count++] = item;
     } else if (is_form(item, "doc")) {
       /* documentation attribute: consumed by tools, not lowered to Core */
     } else if (is_form(item, "trait")) {
@@ -8761,10 +8948,24 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
       return ANL_ERR_OOM;
     }
   }
+  if (import_fn_count > 0u) {
+    if (!emit_append(&ctx, out_core, "  (imports\n", 11)) {
+      return ANL_ERR_OOM;
+    }
+    for (size_t i = 0; i < import_fn_count; ++i) {
+      if (!lower_import_fn(&ctx, import_fns[i], out_core)) {
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
+    }
+    if (!emit_append(&ctx, out_core, "  )\n", 4)) {
+      return ANL_ERR_OOM;
+    }
+  }
   if (!emit_append(&ctx, out_core, "  (functions\n", 13)) {
     return ANL_ERR_OOM;
   }
   for (size_t i = 0; i < ctx.fn_count; ++i) {
+    if (ctx.fns[i].is_import) continue;
     if (!lower_one_function(&ctx, &ctx.fns[i], out_core)) {
       return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }

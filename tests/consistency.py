@@ -13,6 +13,7 @@ programs = [
     "examples/advanced/demo.anl",
     "tests/cases/fnvalues_apply.anl",
     "tests/cases/fnvalues_fold.anl",
+    "tests/cases/dual_abi_parity.anl",
 ]
 libasan = next((p for p in ["/usr/lib/x86_64-linux-gnu/libasan.so.8",
                             "/usr/lib/x86_64-linux-gnu/libasan.so.6"] if Path(p).exists()), None)

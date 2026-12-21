@@ -106,6 +106,7 @@ anlangc build --static lib.anl              # default output: ./lib<stem>.anla
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # emit a module interface
 anlangc anh --check file.anh                # validate an interface file
+anlangc anlo lib.anl -o libfoo.anlo         # native ABI object + libfoo.anh companion
 ```
 
 `anlangc build` records an expanded-source fingerprint next to the output in

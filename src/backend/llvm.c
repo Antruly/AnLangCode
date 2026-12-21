@@ -1,4 +1,5 @@
 #include "anlangc/backend.h"
+#include "anlangc/dual_abi.h"
 #include "anlangc/layout.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/ffi.h"
@@ -56,6 +57,7 @@ typedef struct bctx {
   bool failed;
   bool oom;
   const anl_llvm_debug *dbg;
+  const anl_llvm_native_config *native;
   size_t next_md;
   anl_buf dbg_md;
   size_t file_md;
@@ -225,6 +227,38 @@ static const anl_sexpr *fn_part(const anl_sexpr *fn, const char *head) {
   for (size_t i = 2; i < fn->as.list.len; ++i)
     if (form_is(fn->as.list.items[i], head)) return fn->as.list.items[i];
   return NULL;
+}
+static bool native_fn_exported(bctx *b, const anl_sexpr *name) {
+  if (b->native == NULL || b->native->module_id == NULL || !is_atom(name))
+    return false;
+  for (size_t i = 0; i < b->native->export_count; ++i) {
+    const char *ex = b->native->exports != NULL ? b->native->exports[i] : NULL;
+    if (ex == NULL) continue;
+    size_t elen = strlen(ex);
+    if (elen == name->as.atom.len &&
+        memcmp(ex, name->as.atom.data, elen) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+static const char *fn_ll_symbol(bctx *b, const anl_sexpr *name,
+                                size_t *out_len) {
+  if (native_fn_exported(b, name)) {
+    size_t n = 0;
+    char *sym = anl_dual_symbol_name(
+        b->arena, b->native->module_id, b->native->module_id_len,
+        name->as.atom.data, name->as.atom.len, &n);
+    if (sym == NULL) {
+      b->oom = true;
+      *out_len = 0;
+      return NULL;
+    }
+    *out_len = n;
+    return sym;
+  }
+  *out_len = name->as.atom.len;
+  return name->as.atom.data;
 }
 static void scan_fnrefs(bctx *b, const anl_sexpr *e) {
   if (!is_list(e) || e->as.list.len == 0) return;
@@ -1780,7 +1814,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!decl) return bfail(b, it[1], "unknown function in fnref");
     const anl_sexpr *ft = fn_type_expr(b, decl);
     if (!ft) return false;
-    char *v = afmt(b, "@%.*s", (int)it[1]->as.atom.len, it[1]->as.atom.data);
+    size_t syml = 0;
+    const char *sym = fn_ll_symbol(b, it[1], &syml);
+    if (!sym) return false;
+    char *v = afmt(b, "@%.*s", (int)syml, sym);
     if (!v) return false;
     *ot = "ptr"; *ov = v; *oct = ft; return true;
   }
@@ -2406,9 +2443,15 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         anl_buf_free(&args); return false;
       }
     }
+    size_t syml = 0;
+    const char *sym = fn_ll_symbol(b, it[1], &syml);
+    if (!sym) {
+      anl_buf_free(&args);
+      return false;
+    }
     char *v = new_val(f);
     em(f, "  %s = call %s @%.*s(%.*s)", v, rty,
-       (int)it[1]->as.atom.len, it[1]->as.atom.data,
+       (int)syml, sym,
        (int)args.len, args.data ? (char *)args.data : "");
     anl_buf_free(&args);
     *ot = rty; *ov = v; *oct = retp->as.list.items[1]; return true;
@@ -6648,8 +6691,11 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   }
   if (atom_eq(head, "export.fnptr")) {
     if (len != 2 || !is_atom(it[1])) return bfail(b, op, "invalid export.fnptr");
+    size_t syml = 0;
+    const char *sym = fn_ll_symbol(b, it[1], &syml);
+    if (!sym) return false;
     *ot = "ptr";
-    *ov = afmt(b, "@%.*s", (int)it[1]->as.atom.len, it[1]->as.atom.data);
+    *ov = afmt(b, "@%.*s", (int)syml, sym);
     return *ov != NULL;
   }
   if (atom_eq(head, "extern.global.get")) {
@@ -6984,6 +7030,9 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
+  const bool native_export =
+      b->native != NULL && b->native->module_id != NULL && !is_main &&
+      native_fn_exported(b, fn->as.list.items[1]);
   const bool is_inline = fn_part(fn, "inline") != NULL &&
                          !fn_name_address_taken(b, fn->as.list.items[1]);
   if (b->dbg != NULL) {
@@ -7027,13 +7076,40 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
     f.cur_col = f.fn_col;
     f.cur_loc_md = dbg_loc_id(&f, f.fn_line, f.fn_col);
   }
+  anl_buf ptypes;
+  anl_buf_init(&ptypes);
+  if (native_export && is_export) {
+    for (size_t i = 0; i < pc; ++i) {
+      if (!b_append(b, &ptypes, "%s%s", i == 0 ? "" : ", ",
+                    f.locals[i].lltype)) {
+        anl_buf_free(&ptypes);
+        anl_buf_free(&f.body);
+        anl_buf_free(&sig);
+        return false;
+      }
+    }
+  }
+  size_t emit_len = 0;
+  const char *emit_sym = fn_ll_symbol(b, fn->as.list.items[1], &emit_len);
+  if (!emit_sym) {
+    anl_buf_free(&ptypes);
+    anl_buf_free(&f.body);
+    anl_buf_free(&sig);
+    return false;
+  }
+  const char *linkage_name_ll =
+      native_export
+          ? "define dso_local"
+          : ((b->native != NULL && b->native->module_id != NULL && is_main)
+                 ? "define internal dso_local"
+                 : ((is_main || is_export) ? "define dso_local"
+                                           : "define internal dso_local"));
   if (!b_append(b, out, "%s %s @%.*s(%.*s) nounwind%s",
-                (is_main || is_export) ? "define dso_local" : "define internal dso_local",
-                rty,
-                (int)fn->as.list.items[1]->as.atom.len,
-                fn->as.list.items[1]->as.atom.data,
+                linkage_name_ll,
+                rty, (int)emit_len, emit_sym,
                 (int)sig.len, sig.data ? (char *)sig.data : "",
                 is_inline ? " alwaysinline" : "")) {
+    anl_buf_free(&ptypes);
     anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   if (b->dbg != NULL && !b_append(b, out, " !dbg !%zu", f.sub_md)) {
@@ -7098,7 +7174,23 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   em(&f, "  unreachable");
   if (!anl_buf_append(out, f.body.data, f.body.len)) b->oom = true;
   anl_buf_free(&f.body);
-  if (!b_append(b, out, "}\n\n")) return false;
+  if (!b_append(b, out, "}\n")) {
+    anl_buf_free(&ptypes);
+    return false;
+  }
+  if (native_export && is_export) {
+    if (!b_append(b, out, "@%.*s = alias %s (%.*s), ptr @%.*s\n",
+                  (int)fn->as.list.items[1]->as.atom.len,
+                  fn->as.list.items[1]->as.atom.data, rty,
+                  (int)ptypes.len,
+                  ptypes.data ? (char *)ptypes.data : "",
+                  (int)emit_len, emit_sym)) {
+      anl_buf_free(&ptypes);
+      return false;
+    }
+  }
+  anl_buf_free(&ptypes);
+  if (!b_append(b, out, "\n")) return false;
   return !b->oom && !b->failed;
 }
 
@@ -12626,9 +12718,64 @@ static const char k_anl_gzip_helpers[] =
 "\n"
 ;
 
+static bool rewrite_helper_line(const unsigned char *line, size_t len,
+                                anl_buf *out) {
+  if (len >= 16u && memcmp(line, "define internal ", 16u) == 0) {
+    return anl_buf_append(out, "define linkonce_odr ", 20u) &&
+           anl_buf_append(out, line + 16u, len - 16u);
+  }
+  static const char intern_global[] = " = internal global ";
+  static const char intern_const[] = " = internal constant ";
+  static const char weak_global[] = " = linkonce_odr global ";
+  static const char weak_const[] = " = linkonce_odr constant ";
+  size_t rem = len;
+  for (size_t i = 0; i + sizeof(intern_global) - 1u <= rem; ++i) {
+    if (memcmp(line + i, intern_global, sizeof(intern_global) - 1u) == 0) {
+      return anl_buf_append(out, line, i) &&
+             anl_buf_append(out, weak_global, sizeof(weak_global) - 1u) &&
+             anl_buf_append(out, line + i + sizeof(intern_global) - 1u,
+                            rem - i - (sizeof(intern_global) - 1u));
+    }
+    if (memcmp(line + i, intern_const, sizeof(intern_const) - 1u) == 0) {
+      return anl_buf_append(out, line, i) &&
+             anl_buf_append(out, weak_const, sizeof(weak_const) - 1u) &&
+             anl_buf_append(out, line + i + sizeof(intern_const) - 1u,
+                            rem - i - (sizeof(intern_const) - 1u));
+    }
+  }
+  return anl_buf_append(out, line, len);
+}
+
+static bool rewrite_native_helpers(anl_buf *out, size_t begin, size_t end) {
+  if (begin > end || end > out->len) return false;
+  anl_buf next;
+  anl_buf_init(&next);
+  bool ok = (begin == 0u ||
+             anl_buf_append(&next, out->data, begin));
+  size_t pos = begin;
+  while (ok && pos < end) {
+    size_t e = pos;
+    while (e < end && out->data[e] != '\n') e += 1u;
+    ok = rewrite_helper_line(out->data + pos, e - pos, &next);
+    if (ok && e < end) ok = anl_buf_append_byte(&next, (unsigned char)'\n');
+    pos = e < end ? e + 1u : end;
+  }
+  if (ok && end < out->len) {
+    ok = anl_buf_append(&next, out->data + end, out->len - end);
+  }
+  if (!ok) {
+    anl_buf_free(&next);
+    return false;
+  }
+  anl_buf_free(out);
+  *out = next;
+  return true;
+}
+
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
                                 const anl_ffi_env *ffi, const anl_llvm_debug *dbg,
                                 const char *cpu,
+                                const anl_llvm_native_config *native,
                                 anl_buf *out, anl_diag_list *diags) {
   if (!arena || !module || !out) return ANL_ERR_INVALID_ARGUMENT;
   bctx b;
@@ -12638,6 +12785,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   b.module = module;
   b.ffi = ffi;
   b.dbg = dbg;
+  b.native = native;
   if (cpu != NULL && (strcmp(cpu, "x86-64-v2") == 0 ||
                       strcmp(cpu, "x86-64-v3") == 0 ||
                       strcmp(cpu, "native") == 0)) {
@@ -12723,12 +12871,57 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     }
     if (!b_append(&b, out, "\n")) return ANL_ERR_OOM;
   }
+  if (is_list(module->imports)) {
+    for (size_t i = 1; i < module->imports->as.list.len; ++i) {
+      const anl_sexpr *fn = module->imports->as.list.items[i];
+      if (!form_is(fn, "fn") || fn->as.list.len < 2 ||
+          !is_atom(fn->as.list.items[1])) {
+        continue;
+      }
+      const anl_sexpr *params = fn_part(fn, "params");
+      const anl_sexpr *ret = fn_part(fn, "ret");
+      if (!params || !ret || ret->as.list.len != 2) {
+        bfail(&b, fn, "malformed imported function signature");
+        return ANL_ERR_CHECK;
+      }
+      char *rty = lltype(&b, ret->as.list.items[1]);
+      if (!rty) return b.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      anl_buf pts;
+      anl_buf_init(&pts);
+      for (size_t j = 1; j < params->as.list.len; ++j) {
+        const anl_sexpr *p = params->as.list.items[j];
+        if (!is_list(p) || p->as.list.len != 2) {
+          anl_buf_free(&pts);
+          bfail(&b, p, "malformed imported function parameter");
+          return ANL_ERR_CHECK;
+        }
+        char *pty = lltype(&b, p->as.list.items[1]);
+        if (!pty) {
+          anl_buf_free(&pts);
+          return b.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+        }
+        if (!b_append(&b, &pts, "%s%s", j == 1 ? "" : ", ", pty)) {
+          anl_buf_free(&pts);
+          return ANL_ERR_OOM;
+        }
+      }
+      bool ok = b_append(&b, out, "declare %s @%.*s(%.*s) nounwind\n", rty,
+                         (int)fn->as.list.items[1]->as.atom.len,
+                         fn->as.list.items[1]->as.atom.data,
+                         (int)pts.len,
+                         pts.data ? (char *)pts.data : "");
+      anl_buf_free(&pts);
+      if (!ok) return ANL_ERR_OOM;
+    }
+    if (!b_append(&b, out, "\n")) return ANL_ERR_OOM;
+  }
   if (is_list(module->functions)) {
     for (size_t i = 1; i < module->functions->as.list.len; ++i) {
       if (!emit_function(&b, module->functions->as.list.items[i], out))
         return b.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
+  size_t helpers_begin = out->len;
   if (b.need_str_join)
     if (!anl_buf_append(out, k_anl_str_join, strlen(k_anl_str_join))) return ANL_ERR_OOM;
   if (b.need_str_replace)
@@ -12870,6 +13063,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
       !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return ANL_ERR_OOM;
   if (!anl_buf_append(out, k_anl_alloc_helper, strlen(k_anl_alloc_helper))) return ANL_ERR_OOM;
+  size_t helpers_end = out->len;
   if (!b_append(&b, out, "declare void @abort()\n")) return ANL_ERR_OOM;
   if (dbg != NULL &&
       !b_append(&b, out,
@@ -12903,6 +13097,11 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
       "!900011 = !{!900008, !900008, i64 0}\n"
       "!900012 = !{!900009, !900009, i64 0}\n"
       "!900013 = !{!900010, !900010, i64 0}\n")) return ANL_ERR_OOM;
+  if (b.native != NULL && b.native->shared_runtime) {
+    if (!rewrite_native_helpers(out, helpers_begin, helpers_end)) {
+      b.oom = true;
+    }
+  }
   anl_buf_free(&b.globals);
   anl_buf_free(&b.declares);
   anl_buf_free(&b.dbg_md);
@@ -12912,29 +13111,37 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
 
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
                       anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, NULL, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_cpu(anl_arena *arena, const anl_core_module *module,
                              const char *cpu, anl_buf *out,
                              anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, NULL, cpu, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, cpu, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
                            anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, ffi, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, ffi, NULL, NULL, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
                                const anl_llvm_debug *dbg, anl_buf *out,
                                anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, NULL, NULL, out, diags);
 }
 
 anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,
                                    const anl_llvm_debug *dbg, const char *cpu,
                                    anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, cpu, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, NULL, out, diags);
+}
+
+anl_status anl_llvm_emit_native_cpu(anl_arena *arena,
+                                    const anl_core_module *module,
+                                    const anl_llvm_debug *dbg, const char *cpu,
+                                    const anl_llvm_native_config *native,
+                                    anl_buf *out, anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, native, out, diags);
 }

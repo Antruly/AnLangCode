@@ -92,6 +92,7 @@ make bytes-prims4-test # bytes 128B 展开 xor_pattern/unchecked、set_len/capac
 make unchecked-prims5-test # unchecked str/vec/bytes 热路径读写、copy/append、双后端与 objdump 无检查分支证据测试
 make prims6-test       # simd.sub_u8/add_u8、unchecked 数字解析、vec/bytes data_addr 与 ptr 读写、objdump 证据测试
 make c-abi-test        # anlangc build --shared/--static C ABI 库与 bytes ↔ C 缓冲桥接测试
+make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态链接消费、契约/ABI 校验与双后端/负例测试
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test

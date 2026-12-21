@@ -352,6 +352,8 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 模块清单 `anlang.toml` 与独立仓库导入解析设计见 [MODULES.md](MODULES.md)。阶段 13(b) 起，展开、`.anh` 接口校验递归、私有泛型扫描、构建指纹与 `.anlcache` 共用同一个 `anl_import_context` 与内存解析映射：命中清单时按 [MODULES.md](MODULES.md) 第 3 节顺序解析并忽略 `ANLANG_INCLUDE_PATH`，校验阶段的解析失败（缺失、越界、符号链接逃逸、非普通文件）不再静默跳过而是输出 `IO [IMPORT]` 或 `E_TYPE_INVALID [MANIFEST]` 并以非零退出，且不写产物、不更新 `.anlcache`。清单模式在 `build_fingerprint` 末尾（`instances` 之后）按固定顺序追加 `manifest_path`、`manifest_sha256`、`manifest_roots`（`kind:name:canonical_dir` 行）与排序去重的 `resolved_imports`（`from\tspec\tresolved\tkind` 行），因此清单字节或解析目标变化都会使 `.anlcache` 失效；无清单模式不追加任何字段，指纹字节与旧行为一致，`.anlinstcache` 格式、实例键与无路径约束不变。阶段 13(c) 新增全局选项 `--manifest PATH`/`--manifest=PATH`（跳过向上发现直接加载指定清单，缺失、不可读或非普通文件报 `IO [MANIFEST]` 退出码 1，重复、空值或用于 `fmt`/`--help`/`--version` 退出码 2）与查询命令 `anlangc manifest <file>`（成功时输出固定键顺序的单行 JSON：`manifest`、`root`、`package`、`version`、`includes`、`dependencies`、`imports`，无清单时元数据为 `null` 且退出码 0，解析失败时仅向标准错误输出诊断且不输出部分 JSON）；`anlangc deps <file>` 输出保持逐字节不变。`make manifest-resolve-test` 与 `make manifest-cli-test` 分别运行清单解析冒烟测试与 CLI 覆盖/查询测试。
 
+双 ABI 原生二进制接口的第一个垂直切片见 [DUAL_ABI.md](DUAL_ABI.md)：默认 `anh` 输出保持旧格式字节不变，`anh --native` 与 `anlangc anlo` 生成携带 ABI/布局/目标/编译器版本、契约哈希与代码生成哈希的 `.anh`/`.anlo`；`.anh` 可独立导入校验并与 `.anlo` 内嵌 `.anlmeta` 绑定；`build`/`native-run` 消费 `.anh` + `.anlo`/`.anla` 时强制校验元数据，原生模块 helper 以 `linkonce_odr` 合并共享 runtime 状态。`make dual-abi-test` 运行对应双后端与负例测试。
+
 `anlangc build` 在成功构建并至少具化一个泛型实例（函数实例 `anl_mono_*` 或类型实例 `anl_mono_t_*`）时，会在输出文件旁写出确定性的 `<output>.anlinstcache` 清单：
 
 ```text
