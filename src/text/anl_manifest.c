@@ -2475,6 +2475,47 @@ static void res_resolve_manifest(res_state *s, const char *from_canon) {
   anl_buf_free(&tried);
 }
 
+static char *res_legacy_std_ancestor(const char *from_path, const char *spec,
+                                     size_t spec_len) {
+  size_t cut = 0;
+  size_t from_len = strlen(from_path);
+  for (size_t i = from_len; i > 0; --i) {
+    if (from_path[i - 1u] == '/' || from_path[i - 1u] == '\\') {
+      cut = i;
+      break;
+    }
+  }
+  while (cut > 0u) {
+    size_t p = cut;
+    while (p > 0u &&
+           (from_path[p - 1u] == '/' || from_path[p - 1u] == '\\')) {
+      --p;
+    }
+    while (p > 0u &&
+           !(from_path[p - 1u] == '/' || from_path[p - 1u] == '\\')) {
+      --p;
+    }
+    if (p == 0u) {
+      break;
+    }
+    cut = p;
+    anl_buf cand;
+    anl_buf_init(&cand);
+    bool cand_ok = anl_buf_append(&cand, from_path, cut) &&
+                   anl_buf_append(&cand, spec, spec_len) &&
+                   anl_buf_append_byte(&cand, (unsigned char)'\0');
+    if (!cand_ok) {
+      anl_buf_free(&cand);
+      return NULL;
+    }
+    if (res_probe_readable((const char *)cand.data)) {
+      return (char *)cand.data;
+    }
+    anl_buf_free(&cand);
+  }
+  return NULL;
+}
+
 static anl_status res_legacy_impl(anl_arena *arena, const char *from_path,
                                   const char *spec, size_t spec_len,
                                   char **out_canonical) {
@@ -2537,6 +2578,17 @@ static anl_status res_legacy_impl(anl_arena *arena, const char *from_path,
             break;
           }
           scan = sep + 1;
+        }
+      }
+      if (!res_probe_readable((const char *)b.data) && spec_len > 4u &&
+          memcmp(spec, "std/", 4u) == 0) {
+        char *ancestor = res_legacy_std_ancestor(from_path, spec, spec_len);
+        if (ancestor != NULL) {
+          anl_buf_free(&b);
+          b.data = (unsigned char *)ancestor;
+          b.len = strlen(ancestor) + 1u;
+          b.cap = b.len;
+          ok = true;
         }
       }
     }

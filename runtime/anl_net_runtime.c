@@ -778,6 +778,30 @@ int anl_net_fd(void *handle) {
 #endif
 }
 
+void *anl_net_wrap_fd(int64_t fd) {
+  if (fd < 0) {
+#ifdef _WIN32
+    errno = ANL_EBADF;
+#else
+    errno = EBADF;
+#endif
+    return NULL;
+  }
+#ifdef _WIN32
+  if (fd > (int64_t)(uintptr_t)INTPTR_MAX) {
+    errno = ANL_EBADF;
+    return NULL;
+  }
+  return net_wrap((net_sock_t)(uintptr_t)fd);
+#else
+  if (fd > 2147483647LL) {
+    errno = EBADF;
+    return NULL;
+  }
+  return net_wrap((net_sock_t)fd);
+#endif
+}
+
 int64_t anl_net_handle_fd(void *handle) {
   anl_net_handle *h = net_check(handle);
   if (!h) {

@@ -2243,6 +2243,7 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_net_recv", "declare i64 @anl_net_recv(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_net_wait", "declare i64 @anl_net_wait(ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_net_handle_fd", "declare i64 @anl_net_handle_fd(ptr)") &&
+         ensure_plain_decl(b, "R:anl_net_wrap_fd", "declare ptr @anl_net_wrap_fd(i64)") &&
          ensure_plain_decl(b, "R:anl_net_close", "declare void @anl_net_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_tls_connect", "declare ptr @anl_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_connect_alpn", "declare ptr @anl_tls_connect_alpn(ptr, i64, i64, i64, ptr, i64, i64, ptr, i64)") &&
@@ -7018,6 +7019,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *hp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = call i64 @anl_net_handle_fd(ptr %s)", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "net.wrap_fd")) {
+    if (len != 2) return bfail(b, op, "net.wrap_fd takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = call ptr @anl_net_wrap_fd(i64 %s)", rh, v1);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "net.send")) {

@@ -823,6 +823,9 @@ async-provider-test: all
 async-anio-test: all
 	python3 tests/async_anio_smoke.py
 
+net-anio-test: all
+	python3 tests/net_anio_smoke.py
+
 os-test: all
 	python3 tests/os_smoke.py
 

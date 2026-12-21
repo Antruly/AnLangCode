@@ -70,11 +70,12 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 
 | Provider | Capability | Test command / case | Status |
 |---|---|---|---|
-| `net` (`posix`, blocking) | sync TCP echo/listen/connect/accept/send/recv, timeout fallback, EOF, `wait_read`/`wait_write` poll fallback | `provider_conformance_smoke.py` (`blocking net fallback`, run with invalid `ANLANG_ASYNC_BACKEND=foo`) | PASS |
+| `net` (`posix`, blocking) | sync TCP echo/listen/connect/accept/send/recv, timeout fallback, EOF, `wait_read`/`wait_write` poll fallback | `provider_conformance_smoke.py` (`blocking net fallback`, run with `ANLANG_ASYNC_BACKEND=epoll`, `ANLANG_NET_BACKEND=posix`) | PASS |
+| `net` `anio` TCP bridge | `ANLANG_ASYNC_BACKEND=anio`/`ANLANG_NET_BACKEND=anio`, config selection, unknown/reserved explicit failure, connect/accept/send/recv, wait_read/wait_write, deadline `err_timeout()==110`, nonblocking accept cancellation, negative args/handles, large partial-write echo, epoll/io_uring fallback parity | `tests/net_anio_smoke.py` (`make net-anio-test`), interpreter + native ASan/LSan | PASS |
 | `net` | malformed/forged handles, double close, stale handle operations, max_len >1 MiB / 0 handling, UDP no-peer/timeout, overlong/empty resolve | `provider_security_smoke.py` (`net security`) | PASS |
 | `net` | fixed-seed randomized parser differential (IPv4/CIDR/MAC/hostname/IPv6) | `provider_security_smoke.py` (`fuzz-lite differential`) | PASS |
 | `net`/`os` | EAGAIN, short read, partial write, nonblocking accept, zero-copy short IO | `provider_conformance_smoke.py` (`eagain io`, `partial write ok`, `partial write_from ok`) | PASS |
-| `net` | provider key observability (`selected("net")`, `is("net","posix")`, env override) | `provider_conformance_smoke.py` (`backend selection`) | PASS (dispatch gap noted below) |
+| `net` | provider selection (`selected("net")`, `is("net","posix")`, env override, `posix`/`anio` dispatch) | `provider_conformance_smoke.py` (`backend selection`), `tests/net_anio_smoke.py` | PASS |
 
 ### 1.3 OS primitives and zero-copy buffers
 
@@ -102,7 +103,8 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | unknown provider `foo` -> `EINVAL`, reserved `kqueue`/`iocp` -> `ENOSYS`, no silent fallback | `unknown provider`, `reserved provider` | PASS |
 | env overrides `.conf`; empty env falls back to config; missing config falls back to default | `env overrides config`, `empty env uses config`, `missing config fallback` | PASS |
 | malformed config: comments, no-`=`, overlong line, unknown key, duplicate last-wins, inline comment | `malformed config duplicate` | PASS |
-| synchronous `std.net` blocking path unaffected by invalid async provider | `blocking net fallback` with `ANLANG_ASYNC_BACKEND=foo` | PASS |
+| synchronous `std.net` blocking path unaffected by `epoll`/`io_uring` async selection | `blocking net fallback` with `ANLANG_ASYNC_BACKEND=epoll`, `ANLANG_NET_BACKEND=posix` | PASS |
+| invalid `net`/`async` provider fails `std.net` TCP explicitly (`EINVAL`; reserved `kqueue`/`iocp` `ENOSYS`), no silent fallback | `tests/net_anio_smoke.py` provider matrix | PASS |
 | epoll vs io_uring deterministic differential over loopback + timers (fixed seed) | `provider_security_smoke.py` (`provider differential epoll/io_uring`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
 | fixed-seed fuzz-lite interpreter/native differential (parsers, handles, bounds, paths) | `provider_security_smoke.py` (`fuzz-lite differential`, seed `0x5eed1234`) | PASS |
 
@@ -144,11 +146,13 @@ measured without ASan preload to stay representative and stable.
   twice on an `epoll` loop returns `false` with `EEXIST`; the `io_uring`
   provider replaces the previous registration. Portable code should `remove`
   first. This is documented as a gap rather than silently normalized.
-- **Synchronous `std.net` provider selection is observability-only today.**
-  Only the `posix` implementation exists; `ANLANG_NET_BACKEND` is surfaced by
-  `std.backend.selected`/`is` but unknown values do not switch transports or
-  disable the blocking/poll fallback. `std.async` is different: unknown or
-  unavailable providers fail explicitly and never fall back to `epoll`.
+- **`std.net` TCP provider selection and scope.** `net=anio` or `async=anio`
+  selects the anio TCP bridge (`std.anio_tcp`/`std.anio_op_tcp`); `posix` with
+  `async=epoll`/`io_uring` keeps the blocking/poll fallback; unknown `net` or
+  `async` providers fail TCP operations explicitly (`EINVAL`, reserved
+  `kqueue`/`iocp` `ENOSYS`) with no silent fallback. UDP and Unix-domain socket
+  paths remain on the C runtime, and the anio TCP bridge is IPv4-only with a
+  private loop per synchronous call.
 - **Direct Core `bytes.*` forged positive handles.** Sentinel/negative handles
   (`0`/`-1`) are rejected in both backends, the interpreter rejects stale and
   forged handles via its live table, and the `std.os` zero-copy boundary
@@ -236,7 +240,9 @@ make sanitize
 
 `make async-anio-test` verifies the `anio` provider on Linux for `std.async`
 loop/readiness/timerfd registration and `std.sched` op-token deadlines,
-cancellation and echo. It uses the minimal documented `std.net.fd` and
+cancellation and echo. `make net-anio-test` verifies the `std.net` TCP bridge
+(`std.anio_tcp`/`std.anio_op_tcp`), provider selection/fallback and
+deadline/cancel/error mapping. Both use the minimal documented `std.net.fd` and
 `std.async.timer_fd` capabilities; handles without an fd mapping (such as
 `std.tls` handles) fail explicitly with `EBADF`, and `std.async` timers remain
 timerfd-based. See [ASYNC_ANIO_MIGRATION.md](ASYNC_ANIO_MIGRATION.md).
