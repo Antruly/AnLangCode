@@ -190,6 +190,8 @@ jobs:
         run: make coro-typed-test
       - name: Pattern matching language slice dual-backend and ASan smoke
         run: make pattern-match-test
+      - name: Defer scope-exit cleanup dual-backend and ASan smoke
+        run: make defer-test
       - name: Runtime slice bounds and with-index smoke test
         run: make slice-bounds-test
       - name: Process signal self-pipe watch dual-backend and ASan/UBSan/LSan smoke

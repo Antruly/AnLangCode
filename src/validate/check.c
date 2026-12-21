@@ -1338,6 +1338,14 @@ static bool check_template_instruction(anl_type_checker *chk,
     }
     return true;
   }
+  if (atom_is(head, "defer")) {
+    for (size_t i = 1; i < len; ++i) {
+      if (!check_template_instruction(chk, items[i], params_inner)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (atom_is(head, "let")) {
     if (len == 3 && is_list(items[2])) {
       return check_template_instruction(chk, items[2], params_inner);
@@ -4856,6 +4864,32 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                       "unsafe must wrap one instruction");
     }
     return check_op(fc, items[1], false, result_type, produces);
+  }
+  if (atom_is(head, "defer")) {
+    if (len < 2) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "defer requires at least one instruction");
+    }
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *item = items[i];
+      if (is_list(item) && item->as.list.len > 0 &&
+          atom_is(item->as.list.items[0], "defer")) {
+        return chk_fail(fc->checker, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "nested defer is not allowed");
+      }
+      anl_sem_type *item_type = NULL;
+      bool item_produces = false;
+      if (!check_op(fc, item, true, &item_type, &item_produces)) {
+        return false;
+      }
+      if (item_produces) {
+        return chk_fail(fc->checker, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "defer body instruction must not produce a value");
+      }
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_UNIT, 0, false);
+    *produces = false;
+    return true;
   }
   if (atom_is(head, "let")) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -11590,7 +11624,21 @@ static bool gen_module_has_trait_features(anl_gen_ctx *g) {
           if (is_form(instr, "let") && instr->as.list.len == 3u) {
             instr = instr->as.list.items[2];
           }
+          if (is_form(instr, "unsafe") && instr->as.list.len == 2u &&
+              is_list(instr->as.list.items[1])) {
+            instr = instr->as.list.items[1];
+          }
           if (is_form(instr, "call.trait")) return true;
+          if (is_form(instr, "defer")) {
+            for (size_t k = 1; k < instr->as.list.len; ++k) {
+              const anl_sexpr *item = instr->as.list.items[k];
+              if (is_form(item, "unsafe") && item->as.list.len == 2u &&
+                  is_list(item->as.list.items[1])) {
+                item = item->as.list.items[1];
+              }
+              if (is_form(item, "call.trait")) return true;
+            }
+          }
         }
       }
     }
@@ -13447,6 +13495,27 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
     }
     *out = form;
     return true;
+  }
+  if (atom_is(head, "defer")) {
+    if (len < 2u) {
+      *out = form;
+      return true;
+    }
+    const anl_sexpr **body = (const anl_sexpr **)gen_alloc(
+        g, len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+    if (body == NULL) return false;
+    body[0] = items[0];
+    bool changed = false;
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *rewritten = NULL;
+      if (!gen_rewrite_op(g, items[i], subst, requester, &rewritten)) {
+        return false;
+      }
+      body[i] = rewritten;
+      if (rewritten != items[i]) changed = true;
+    }
+    *out = changed ? gen_new_list(g, body, len, form->span) : form;
+    return *out != NULL;
   }
   if (atom_is(head, "call")) {
     if (len < 2u) {

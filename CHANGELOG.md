@@ -11,6 +11,20 @@ conventional commit subjects.
 
 ### Added
 
+- Defer scope-exit cleanup vertical slice (`(defer STMT)`): runs statements
+  LIFO at lexical block exit (normal exit, `return`, `break`/`continue`;
+  function-entry defers run after return-value evaluation; traps/process exit
+  not guaranteed) with per-iteration semantics in loops. Operands are evaluated
+  and owned handles moved at declaration, so later use or duplicate defer of
+  the same handle fails with `E_INIT_READ`; effects merge into the enclosing
+  function (pure functions reject io/alloc with `E_EFFECT_MISMATCH`) and raw
+  operations still require `unsafe`. Frontend lowers to explicit Core
+  `(defer INSTR...)` cleanup bundles handled by parser, checker, validator,
+  interpreter and LLVM backend; stable diagnostics cover non-unit expressions
+  (`E_TYPE_INVALID`), nested `return`/`yield`/`defer` and unsupported
+  statements (`E_UNSUPPORTED`), and uninitialized reads (`E_INIT_READ`).
+  `make defer-test` (`tests/defer_smoke.py`) covers positive/negative/boundary
+  cases, dual-backend parity and ASan/LSan.
 - BA-005 stage 4 generic/blanket trait impls: `(impl (type-params (T ...))
   (bounds (Eq T)...) Trait (Box T) ...)` supports impl-level type parameters,
   optional bounds/where clauses, nested type applications, multiple parameters

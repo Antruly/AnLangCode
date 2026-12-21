@@ -158,6 +158,7 @@ place := $NAME
 | `(move place)` | 位置的类型 | 移动拥有值或视图，位置失效 |
 | `(store place %v)` | 无 | 写入未初始化位置，支持 Copy 和拥有值 |
 | `(drop operand)` | 无 | 消费 Droppable 值；operand 为临时值或位置 |
+| `(defer INSTR...)` | 无 | 清理指令组：按顺序执行一个或多个无结果指令（可含 `(unsafe ...)` 包装）；由前端在源语言作用域退出点按 LIFO 生成，可出现在任意块内，效果与所有权验证递归作用于其指令 |
 | `(arith MODE OP T %a %b)` | `T` 或 `(result T)` | 整数运算；`OP` 为 `add`、`sub`、`mul`、`div`、`rem`；模式规则见下 |
 | `(shift MODE OP T %a %b)` | `T` 或 `(result T)` | `OP` 为 `shl`、`shr`；`MODE` 为 `wrap`、`checked` 或 `proven` |
 | `(bit OP T %a %b)` / `(unary bitnot T %a)` | `T` | 位运算 |
@@ -166,6 +167,8 @@ place := $NAME
 | `(cmp OP T %a %b)` | `bool` | 比较；`OP` 为 `eq`、`ne`、`lt`、`le`、`gt`、`ge` |
 | `(cast MODE FROM TO %a)` | `TO` 或 `(result TO)` | 显式数值转换；`MODE` 为 `checked`、`wrap`、`bits` |
 | `(select T %cond %a %b)` | `T` | 条件选择，`%cond` 为 `bool` |
+
+`(defer INSTR...)` 是显式清理块指令：它本身不产生值，不能绑定到 `let`，嵌套 `defer` 被拒绝；其中每条指令必须不产生值（`check` 拒绝结果值），并遵守普通指令的安全上下文、效果与所有权规则。`INSTR...` 在控制流到达该块的该位置时依次执行，因此前端可把它放在正常块末尾、`return` 之前及 `break`/`continue` 分支之前，用多个嵌套/顺序的 `defer` 指令表达后进先出清理顺序。解释器与 LLVM 后端按顺序执行这些指令；验证器递归转移所有权/效果状态并检查清理后的临时值与局部位。
 
 算术规则：
 

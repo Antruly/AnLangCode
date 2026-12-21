@@ -274,6 +274,7 @@
 | `(let name expr)` | 建立变量绑定并初始化；变量名不得重复或遮蔽参数 |
 | `(set name expr)` | 重新赋值；先移动并释放旧值，再写入新值 |
 | `(drop name)` | 消费一个变量；拥有类型在返回前必须被消费、移动或作为返回值离开 |
+| `(defer STMT)` | 作用域退出清理；在所在 block 退出时按后进先出（LIFO）逆序执行；声明点求值并捕获 STMT 的操作数，实际副作用延后到退出点 |
 | `(ptr.store P V)` | 向可写原始指针 `P` 写入与目标类型匹配的 `V`；要求不安全上下文；不产生值 |
 | `(unsafe STMT)` | 在安全函数中把单条不安全语句（如 `ptr.store`）标记为不安全上下文 |
 | `(return expr)` | 返回与签名类型一致的值 |
@@ -287,12 +288,22 @@
 
 `return` 后的语句是非法的。`let`、`if` 和 `make` 生成的操作会自动编号为 Core 临时值，条件分支隐藏的局部槽名为 `if_tmpN`。
 
+### 4.1 `defer` 作用域退出语句
+
+`(defer STMT)` 在当前词法 block（函数入口、`if` 分支、`while`/`for`/`loop` 循环体与 `(do ...)` 块）退出时执行。同一个作用域内多个 `defer` 按后进先出（LIFO）逆序执行；嵌套作用域从最内层向外执行。正常走到 block 末尾、显式 `return`、以及离开该 block 的 `break`/`continue` 都会触发对应作用域的清理；函数入口 block 的 `defer` 在返回值求值完成后、实际返回前执行；trap 与进程退出不保证执行（`abort` 不触发清理）。循环体内的 `defer` 属于循环体作用域：每轮迭代在离开 body 时执行一次（包括该轮的 `continue`、`break` 与正常结束），下一轮重新登记。
+
+- **声明点捕获与所有权**：`STMT` 的实参/操作数在 `defer` 声明点求值（`Copy` 值复制，非 `Copy` 拥有值移动）并绑定到独立临时值；实际副作用（`drop`/`call`/`ptr.store` 等）在作用域退出点执行。因此 `(defer (drop h))` 或 `(defer (call release h))`（`h` 非 `Copy`）在声明点消费 `h`：之后使用 `h` 或对同一句柄重复 `defer` 由验证器以既有 `E_INIT_READ`（如 `use of moved local`）拒绝；在 defer 中使用未初始化值报 `E_INIT_READ`（`read of uninitialized local`）。被 defer 消费的局部不再自动 `drop`；其余自动 `drop` 在 defer 清理之后执行。
+- **允许的语句形态与限制**：`STMT` 必须是产生 `unit` 的语句形态，支持 `(drop NAME)`、`(call ...)`、`(call.fn ...)`、`(call.trait ...)`、`(ptr.store ...)`、`(write REF EXPR)`、`(print ...)`/`(println ...)`/`(eprint ...)`/`(eprintln ...)`、`(unsafe STMT)` 包装，以及 `bytes.free`/`bytes.zeroize`/`vec.free_u32`/`vec.clear_u32`/`str.unpin`/`async.close`/`async.timer_close`/`tls.close`/`tls.x509_free`/`tls.server_ctx_free`/`net.close`/`crypto.*_free`/`regex.free`/`time.sleep_ms`/`slice.fill_u32`/`slice.copy_u32`/`slice.reverse_u32`/`slice.sort_u32` 等既有无结果内建。嵌套 `return`/`yield` 报 `E_UNSUPPORTED`（消息 `return is not allowed inside defer` / `yield is not allowed inside defer`）；嵌套 `defer` 报 `E_UNSUPPORTED`（`nested defer is not allowed`）；`let`/`set`/`if`/`while`/`for`/`loop`/`break`/`continue`/`abort`/借用作用域等不支持语句报 `E_UNSUPPORTED`（`unsupported statement in defer`）；非 `unit` 表达式或调用报 `E_TYPE_INVALID`（`defer expression must have unit type`）；`defer` 参数个数错误报 `E_TYPE_INVALID`（`defer must be (defer STATEMENT)`）。
+- **效果与安全上下文**：defer 体的指令并入所在函数的 Core 块，效果检查与普通语句一致：纯函数（`(effects)`）中的 `io`/`alloc` 等效果操作报 `E_EFFECT_MISMATCH`（`operation effect is not allowed by function declaration`）；不安全操作仍需处于 `(safety unsafe)` 函数或 `(unsafe ...)` 包装内，否则报 `E_UNSAFE_CONTEXT`（如 `raw pointer operation requires unsafe context: ptr.store`）。
+- **Core 表示**：前端在声明点发出捕获指令（局部 `move`/`copy` 到临时值），并在每个作用域退出点按 LIFO 生成 `(defer INSTR...)` 清理指令组（可含多个无结果指令，如 `println` 的打印与换行）；Core parser/check/validate/eval/LLVM 后端递归校验、统计效果并执行这些清理指令，因此解释器与原生后端逐行一致。
+
 ## 5. 降级规则
 
 - 变量 `x` 绑定到 Core 局部槽 `$x`，`let` 生成 `store $x`。
 - `if`/`while`/`for`/`loop` 的 `(do ...)` 块体是独立作用域：块内 `let` 变量在块结束时自动释放（包括 Copy 标量），因此循环体会在每轮重新初始化局部槽；块结束后再读取会被验证器拒绝。
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
+- `(defer STMT)` 降级为声明点的操作数捕获指令与各作用域退出点（block 末尾、`return`、`break`/`continue`、循环体每轮结束）按 LIFO 顺序发出的 Core `(defer INSTR...)` 清理块组；`return` 路径先求值返回值，再执行所有活动作用域的 defer，最后执行其余自动 `drop` 并返回。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
 - `match` 生成 `switch`/`cmp`/`str.eq`/`select`/`tag`/`variant`/`result.is-ok`/`result.take-ok`/`result.take-err` 与隐藏结果局部槽；分支绑定生成唯一 Core 局部并在分支结束释放。
 - `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，`(fnref (inst NAME TYPE...))` 降级为 `(let %t (fnref (inst RESOLVED_NAME TYPE...)))`（类型实参按当前模板参数解析），名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）；前端/单态化阶段会将其重写为具体实例符号（`anl_mono_...`），目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED`。

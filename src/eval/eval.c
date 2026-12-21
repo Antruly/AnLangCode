@@ -11928,6 +11928,18 @@ static bool exec_instruction(anl_eval_ctx *ev, anl_eval_frame *frame,
   if (!is_list(form) || form->as.list.len == 0) {
     return ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid instruction");
   }
+  if (is_form(form, "defer")) {
+    if (form->as.list.len < 2) {
+      return ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                     "defer requires at least one instruction");
+    }
+    for (size_t i = 1; i < form->as.list.len; ++i) {
+      if (!exec_instruction(ev, frame, form->as.list.items[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (is_form(form, "let")) {
     if (form->as.list.len != 3) {
       return ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid let");

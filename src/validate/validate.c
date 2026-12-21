@@ -2915,6 +2915,15 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   const anl_sexpr *head = items[0];
   const size_t len = op->as.list.len;
 
+  if (atom_is(head, "defer")) {
+    for (size_t i = 1; i < len; ++i) {
+      if (!transfer_op(fnv, items[i], instr_index, state, report)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (report) {
     const char *unsafe_reason = ptr_op_name(head);
     if (unsafe_reason == NULL && atom_is(head, "call") && len >= 2 &&
@@ -5608,6 +5617,330 @@ static const anl_sem_type *fn_ctx_temp_type(const anl_fn_ctx *fc,
   return NULL;
 }
 
+static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
+                                 unsigned declared, const anl_sexpr *form) {
+  const anl_sexpr *op = instruction_op_form(form);
+  if (!is_list(op) || op->as.list.len == 0 ||
+      !is_atom(op->as.list.items[0])) {
+    return true;
+  }
+  const anl_sexpr *head = op->as.list.items[0];
+  if (atom_is(head, "defer")) {
+    for (size_t i = 1; i < op->as.list.len; ++i) {
+      if (!validate_effect_form(val, fc, declared, op->as.list.items[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  unsigned needed = 0;
+  bool is_foreign = false;
+  if (atom_is(head, "own.new") || atom_is(head, "shared.new") ||
+      atom_is(head, "region.open") || atom_is(head, "region.alloc")) {
+    needed = 2u;
+  } else if (atom_is(head, "check.cond")) {
+    needed = 4u;
+  } else if (atom_is(head, "lib.open")) {
+    needed = 3u;
+  } else if (atom_is(head, "print") || atom_is(head, "eprint") ||
+             atom_is(head, "file.open") || atom_is(head, "file.read") ||
+             atom_is(head, "file.write") || atom_is(head, "file.flush") ||
+             atom_is(head, "file.close") || atom_is(head, "file.seek") ||
+             atom_is(head, "file.read_all") || atom_is(head, "file.write_all") ||
+             atom_is(head, "file.append_all") || atom_is(head, "file.exists") ||
+             atom_is(head, "file.remove") || atom_is(head, "file.mkdir") ||
+             atom_is(head, "file.rmdir") || atom_is(head, "file.rename") ||
+             atom_is(head, "file.size") || atom_is(head, "file.last_error") ||
+             atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or") ||
+             atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode") ||
+             atom_is(head, "file.walk_or") || atom_is(head, "file.chmod") || atom_is(head, "file.symlink") ||
+             atom_is(head, "stdin.read") || atom_is(head, "stdin.read_line") ||
+             atom_is(head, "stdin.read_all")) {
+    needed = 1u;
+  } else if (atom_is(head, "args.count") || atom_is(head, "args.get") ||
+             atom_is(head, "env.get") || atom_is(head, "env.has") ||
+             atom_is(head, "env.set") || atom_is(head, "env.unset") ||
+             atom_is(head, "env.count") || atom_is(head, "env.entry_at") ||
+             atom_is(head, "time.unix_s") || atom_is(head, "time.monotonic_ns") || atom_is(head, "time.iso8601_utc_or") ||
+             atom_is(head, "time.sleep_ms") || atom_is(head, "time.local_offset_minutes") ||
+             atom_is(head, "process.run") ||
+             atom_is(head, "process.pid") || atom_is(head, "process.cwd") ||
+             atom_is(head, "process.chdir") || atom_is(head, "process.spawn_argv") ||
+             atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
+             atom_is(head, "process.result_signal") || atom_is(head, "process.result_stdout") ||
+             atom_is(head, "process.result_stderr") || atom_is(head, "process.result_free") ||
+             atom_is(head, "process.spawn_child") || atom_is(head, "process.child_info") ||
+             atom_is(head, "process.child_close_io") || atom_is(head, "process.child_wait") ||
+             atom_is(head, "process.child_free") || atom_is(head, "process.kill_pid") ||
+             atom_is(head, "process.signal_set") || atom_is(head, "process.child_write") ||
+             atom_is(head, "tls.connect") || atom_is(head, "tls.listen") || atom_is(head, "tls.accept") || atom_is(head, "tls.send") ||
+             atom_is(head, "tls.recv_or") || atom_is(head, "tls.close") ||
+             atom_is(head, "tls.connect_ex") || atom_is(head, "tls.listen_alpn") ||
+             atom_is(head, "tls.listen_add_sni") || atom_is(head, "tls.listen_set_client_ca") ||
+             atom_is(head, "tls.server_ctx_add_sni") || atom_is(head, "tls.server_ctx_set_client_ca") ||
+             atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int") ||
+             atom_is(head, "tls.x509_parse") || atom_is(head, "tls.x509_free") ||
+             atom_is(head, "tls.x509_verify") || atom_is(head, "tls.last_error") ||
+             atom_is(head, "tls.connect_session") || atom_is(head, "tls.client_new") ||
+             atom_is(head, "tls.server_ctx_new") || atom_is(head, "tls.server_ctx_free") ||
+             atom_is(head, "tls.server_new") || atom_is(head, "tls.handshake_step") ||
+             atom_is(head, "tls.read_step") || atom_is(head, "tls.write_step") ||
+             atom_is(head, "tls.take_out") || atom_is(head, "tls.handshake_done") ||
+             atom_is(head, "tls.set_deadline") || atom_is(head, "tls.deadline_remaining") ||
+             atom_is(head, "tls.session_ticket") || atom_is(head, "tls.session_set") ||
+             atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen") || atom_is(head, "net.udp_connect") ||
+             atom_is(head, "net.udp_bind") || atom_is(head, "net.udp_recvfrom_or") || atom_is(head, "net.udp_send_last") ||
+             atom_is(head, "net.unix_listen") || atom_is(head, "net.unix_connect") || atom_is(head, "net.unix_accept") ||
+             atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect") || atom_is(head, "net.unix_dgram_send_to") ||
+             atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||
+             atom_is(head, "net.send") || atom_is(head, "net.recv_or") ||
+             atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write") ||
+             atom_is(head, "net.close") || atom_is(head, "net.resolve_or") ||
+             atom_is(head, "net.fd") || atom_is(head, "net.wrap_fd") || atom_is(head, "async.new") ||
+             atom_is(head, "async.add") || atom_is(head, "async.remove") ||
+             atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") ||
+             atom_is(head, "async.ready_events") || atom_is(head, "async.close") ||
+             atom_is(head, "async.timer_new") || atom_is(head, "async.timer_read") ||
+             atom_is(head, "async.timer_close") || atom_is(head, "async.timer_fd") ||
+             atom_is(head, "os.epoll_create") || atom_is(head, "os.epoll_add") ||
+             atom_is(head, "os.epoll_mod") || atom_is(head, "os.epoll_del") ||
+             atom_is(head, "os.epoll_wait") || atom_is(head, "os.epoll_event_token") ||
+             atom_is(head, "os.epoll_event_events") || atom_is(head, "os.eventfd_create") ||
+             atom_is(head, "os.eventfd_signal") || atom_is(head, "os.eventfd_drain") ||
+             atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock") ||
+             atom_is(head, "os.errno") || atom_is(head, "os.set_errno") || atom_is(head, "os.read") ||
+             atom_is(head, "os.write") || atom_is(head, "os.read_into") ||
+             atom_is(head, "os.write_from") || atom_is(head, "os.recv_into") ||
+             atom_is(head, "os.send_from") || atom_is(head, "os.file_open_read") ||
+             atom_is(head, "os.file_open_write") || atom_is(head, "os.file_open_append") ||
+             atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_exclusive") ||
+             atom_is(head, "os.file_open_dir") || atom_is(head, "os.pread") ||
+             atom_is(head, "os.pwrite") || atom_is(head, "os.ftruncate") ||
+             atom_is(head, "os.truncate") || atom_is(head, "os.fsync") ||
+             atom_is(head, "os.fdatasync") || atom_is(head, "os.chmod") ||
+             atom_is(head, "os.fchmod") || atom_is(head, "os.chown") ||
+             atom_is(head, "os.fchown") || atom_is(head, "os.flock") ||
+             atom_is(head, "os.fcntl_lock") ||
+             atom_is(head, "os.seek") || atom_is(head, "os.socket_stream") ||
+             atom_is(head, "os.socket_dgram") || atom_is(head, "os.bind_v4") ||
+             atom_is(head, "os.listen") || atom_is(head, "os.accept") ||
+             atom_is(head, "os.connect_v4") || atom_is(head, "os.send") ||
+             atom_is(head, "os.recv") || atom_is(head, "os.local_port") ||
+             atom_is(head, "os.set_reuseaddr") || atom_is(head, "os.setsockopt") ||
+             atom_is(head, "os.socket_error") ||
+             atom_is(head, "os.shutdown") || atom_is(head, "os.pipe") ||
+             atom_is(head, "os.pipe_write") || atom_is(head, "os.dup") ||
+             atom_is(head, "os.dup2") || atom_is(head, "os.fcntl") ||
+             atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
+             atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
+             atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
+             atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
+             atom_is(head, "os.rename") || atom_is(head, "os.unlink") ||
+             atom_is(head, "os.mkdir") || atom_is(head, "os.rmdir") ||
+             atom_is(head, "os.symlink") ||
+             atom_is(head, "os.io_uring_setup") ||
+             atom_is(head, "os.io_uring_enter") ||
+             atom_is(head, "os.io_uring_register") ||
+             atom_is(head, "os.io_uring_init") ||
+             atom_is(head, "os.io_uring_prep_nop") ||
+             atom_is(head, "os.io_uring_prep_timeout") ||
+             atom_is(head, "os.io_uring_prep_read") ||
+             atom_is(head, "os.io_uring_prep_write") ||
+             atom_is(head, "os.io_uring_prep_poll") ||
+             atom_is(head, "os.io_uring_prep_close") ||
+             atom_is(head, "os.io_uring_prep_accept") ||
+             atom_is(head, "os.io_uring_prep_connect") ||
+             atom_is(head, "os.io_uring_submit") ||
+             atom_is(head, "os.io_uring_peek") ||
+             atom_is(head, "os.io_uring_result") ||
+             atom_is(head, "os.io_uring_user_data") ||
+             atom_is(head, "os.io_uring_destroy") ||
+             atom_is(head, "os.kqueue_create") ||
+             atom_is(head, "os.kqueue_close") ||
+             atom_is(head, "os.kqueue_add") ||
+             atom_is(head, "os.kqueue_remove") ||
+             atom_is(head, "os.kqueue_wait") ||
+             atom_is(head, "os.kqueue_event_token") ||
+             atom_is(head, "os.kqueue_event_filter") ||
+             atom_is(head, "os.kqueue_event_flags") ||
+             atom_is(head, "os.kqueue_event_data") ||
+             atom_is(head, "os.kqueue_timer_set") ||
+             atom_is(head, "os.kqueue_user_trigger") ||
+             atom_is(head, "os.iocp_create") ||
+             atom_is(head, "os.iocp_associate") ||
+             atom_is(head, "os.iocp_post") ||
+             atom_is(head, "os.iocp_cancel") ||
+             atom_is(head, "os.iocp_wait") ||
+             atom_is(head, "os.iocp_event_key") ||
+             atom_is(head, "os.iocp_event_bytes") ||
+             atom_is(head, "os.iocp_event_status") ||
+             atom_is(head, "os.iocp_event_token") ||
+             atom_is(head, "os.iocp_close") ||
+             atom_is(head, "os.iocp_overlapped_recv") ||
+             atom_is(head, "os.iocp_overlapped_send") ||
+             atom_is(head, "os.iocp_overlapped_accept") ||
+             atom_is(head, "os.iocp_overlapped_connect") ||
+             atom_is(head, "os.iocp_event_fd") ||
+             atom_is(head, "os.iocp_recv_data") ||
+             atom_is(head, "os.mmap_shared") ||
+             atom_is(head, "os.munmap")) {
+    needed = 1u;
+  } else if (atom_is(head, "coro.new") || atom_is(head, "coro.new_typed") ||
+             atom_is(head, "coro.free") ||
+             atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||
+             atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_get_typed") ||
+             atom_is(head, "coro.slot_set") || atom_is(head, "coro.slot_set_typed") ||
+             atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
+             atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset") ||
+             atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size") ||
+             atom_is(head, "coro.done") || atom_is(head, "coro.set_done")) {
+    needed = 2u;
+  } else if (atom_is(head, "vec.new_u32") ||
+             atom_is(head, "vec.push_u32") || atom_is(head, "vec.len_u32") ||
+             atom_is(head, "vec.get_u32") || atom_is(head, "vec.set_u32") ||
+             atom_is(head, "vec.pop_u32") || atom_is(head, "vec.clear_u32") ||
+             atom_is(head, "vec.reserve_u32") || atom_is(head, "vec.capacity_u32") || atom_is(head, "vec.swap_u32") ||
+             atom_is(head, "vec.shrink_u32") || atom_is(head, "vec.to_string_u32") ||
+             atom_is(head, "vec.append_str_u32") || atom_is(head, "vec.slice_to_string_u32") ||
+             atom_is(head, "vec.append_u32_6") || atom_is(head, "vec.append_u32_2") ||
+             atom_is(head, "vec.pop_u32_2") || atom_is(head, "vec.set_u32_3") ||
+             atom_is(head, "vec.append_u32_5") || atom_is(head, "vec.set_u32_2") ||
+             atom_is(head, "vec.replace_u32_2") ||
+             atom_is(head, "vec.write_u32_5") || atom_is(head, "vec.exchange_u32_2") ||
+             atom_is(head, "vec.set_len_u32") || atom_is(head, "vec.append_u32_4") ||
+             atom_is(head, "vec.get_u32_unchecked") || atom_is(head, "vec.set_u32_unchecked") ||
+             atom_is(head, "vec.append_u32_unchecked") || atom_is(head, "vec.append_u32_4_unchecked") ||
+             atom_is(head, "vec.append_u32_5_unchecked") ||
+             atom_is(head, "vec.data_addr_u32") || atom_is(head, "bytes.data_addr") ||
+             atom_is(head, "str.count_digits8_unchecked") || atom_is(head, "str.parse_digits8_unchecked") ||
+             atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8") ||
+             atom_is(head, "str.pin") ||
+             atom_is(head, "str.load_u32_le_unchecked") || atom_is(head, "str.load_u64_le_unchecked") ||
+             atom_is(head, "str.load_u16_le_unchecked") || atom_is(head, "str.byte_at_unchecked") ||
+             atom_is(head, "str.slice_unchecked") ||
+             atom_is(head, "bytes.new") || atom_is(head, "bytes.append_u8") ||
+             atom_is(head, "bytes.append2_u8") || atom_is(head, "bytes.append_str") || atom_is(head, "bytes.append_range") || atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8") ||
+             atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.set_u8") || atom_is(head, "bytes.copy_within") ||
+             atom_is(head, "bytes.zeroize") ||
+             atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string") ||
+             atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
+             atom_is(head, "bytes.set_len") || atom_is(head, "bytes.capacity") ||
+             atom_is(head, "bytes.len") || atom_is(head, "bytes.is_live") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
+             atom_is(head, "bytes.free") ||
+             atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked") ||
+             atom_is(head, "bytes.copy_from_str") ||
+             atom_is(head, "bytes.copy_within_unchecked") || atom_is(head, "bytes.copy_from_str_unchecked") ||
+             atom_is(head, "bytes.load_u64_le") || atom_is(head, "bytes.store_u64_le") ||
+             atom_is(head, "bytes.load_u64_le_unchecked") || atom_is(head, "bytes.store_u64_le_unchecked") ||
+             atom_is(head, "bytes.slice_to_string_unchecked") ||
+             atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
+             atom_is(head, "bytes.new_from_raw") || atom_is(head, "bytes.append_raw") ||
+             atom_is(head, "bytes.copy_to_raw") ||
+             atom_is(head, "bytes.borrow_elem.shared") ||
+             atom_is(head, "bytes.borrow_elem.mut") ||
+             atom_is(head, "vec.free_u32")) {
+    needed = 2u;
+  } else if (atom_is(head, "sync.atomic_new_u64") ||
+             atom_is(head, "sync.atomic_new_u32") ||
+             atom_is(head, "sync.atomic_free")) {
+    needed = 2u | 8u;
+  } else if (atom_is(head, "sync.atomic_load_u64") ||
+             atom_is(head, "sync.atomic_load_u32") ||
+             atom_is(head, "sync.atomic_store_u64") ||
+             atom_is(head, "sync.atomic_store_u32") ||
+             atom_is(head, "sync.atomic_add_u64") ||
+             atom_is(head, "sync.atomic_add_u32") ||
+             atom_is(head, "sync.atomic_sub_u64") ||
+             atom_is(head, "sync.atomic_sub_u32") ||
+             atom_is(head, "sync.atomic_cas_u64") ||
+             atom_is(head, "sync.atomic_cas_u32")) {
+    needed = 8u;
+  } else if (atom_is(head, "sync.mutex_new") ||
+             atom_is(head, "sync.mutex_free") ||
+             atom_is(head, "sync.condvar_new") ||
+             atom_is(head, "sync.condvar_free")) {
+    needed = 2u | 8u;
+  } else if (atom_is(head, "sync.mutex_lock") ||
+             atom_is(head, "sync.mutex_try_lock") ||
+             atom_is(head, "sync.mutex_unlock") ||
+             atom_is(head, "sync.condvar_wait") ||
+             atom_is(head, "sync.condvar_signal") ||
+             atom_is(head, "sync.condvar_broadcast") ||
+             atom_is(head, "sync.tls_get") ||
+             atom_is(head, "sync.tls_set")) {
+    needed = 8u;
+  } else if (atom_is(head, "sync.thread_id")) {
+    needed = 0u;
+  } else if (atom_is(head, "thread.join")) {
+    if (op->as.list.len != 2u) {
+      return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "thread.join takes one handle");
+    }
+    needed = 8u;
+  } else if (atom_is(head, "thread.spawn")) {
+    if (op->as.list.len != 3u) {
+      return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "thread.spawn takes a function value and u64");
+    }
+    const anl_sem_type *fn_type =
+        fn_ctx_temp_type(fc, op->as.list.items[1]);
+    if (fn_type == NULL || fn_type->kind != ANL_SEM_FN) {
+      return val_fail(val, op, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "thread.spawn requires a function value");
+    }
+    needed = 2u | 8u | fn_type->fn_effects;
+  } else if (atom_is(head, "extern.global.get") ||
+             atom_is(head, "extern.global.set")) {
+    needed = 1u;
+    is_foreign = true;
+  } else if (atom_is(head, "call.fnptr") && op->as.list.len >= 2) {
+    const anl_sem_type *fn_type =
+        fn_ctx_temp_type(fc, op->as.list.items[1]);
+    if (fn_type != NULL && fn_type->kind == ANL_SEM_EXTERN_FN &&
+        fn_type->ffi_fn != NULL) {
+      needed = (unsigned)fn_type->ffi_fn->effects;
+      is_foreign = true;
+    }
+  } else if (atom_is(head, "call.indirect") && op->as.list.len >= 2) {
+    const anl_sem_type *fn_type =
+        fn_ctx_temp_type(fc, op->as.list.items[1]);
+    if (fn_type != NULL && fn_type->kind == ANL_SEM_FN) {
+      needed = fn_type->fn_effects;
+    }
+  } else if (atom_is(head, "call") && op->as.list.len >= 2) {
+    anl_fn_entry *entry =
+        find_function_entry(val->checker, op->as.list.items[1]);
+    if (entry != NULL) {
+      needed =
+          effect_mask_from_form(find_fn_field(entry->decl, "effects"));
+    }
+  } else if (atom_is(head, "call.extern") && op->as.list.len >= 3 &&
+             val->checker->ffi != NULL && is_atom(op->as.list.items[1]) &&
+             is_atom(op->as.list.items[2])) {
+    const anl_ffi_binding *binding = anl_ffi_find_binding(
+        val->checker->ffi, op->as.list.items[1]->as.atom.data,
+        op->as.list.items[1]->as.atom.len);
+    const anl_ffi_function *ffi_fn =
+        anl_ffi_find_function(binding, op->as.list.items[2]->as.atom.data,
+                             op->as.list.items[2]->as.atom.len);
+    if (ffi_fn != NULL) {
+      needed = ffi_fn->effects;
+      is_foreign = true;
+    }
+  }
+  if (needed != 0) {
+    if (is_foreign) {
+      if ((needed & ~declared) != 0) {
+        return val_fail(val, op, ANL_DIAG_E_FFI_EFFECT, "V16",
+                        "foreign call effect is not allowed by function declaration");
+      }
+    } else if (!check_effect(val, op, declared, needed)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
   const unsigned declared =
       effect_mask_from_form(find_fn_field(fc->fn, "effects"));
@@ -5616,316 +5949,9 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
     const anl_sexpr *block = fc->blocks[b].form;
     const size_t len = block->as.list.len;
     for (size_t j = 2; j + 1 < len; ++j) {
-      const anl_sexpr *op = instruction_op_form(block->as.list.items[j]);
-      if (!is_list(op) || op->as.list.len == 0 ||
-          !is_atom(op->as.list.items[0])) {
-        continue;
-      }
-      const anl_sexpr *head = op->as.list.items[0];
-      unsigned needed = 0;
-      bool is_foreign = false;
-      if (atom_is(head, "own.new") || atom_is(head, "shared.new") ||
-          atom_is(head, "region.open") || atom_is(head, "region.alloc")) {
-        needed = 2u;
-      } else if (atom_is(head, "check.cond")) {
-        needed = 4u;
-      } else if (atom_is(head, "lib.open")) {
-        needed = 3u;
-      } else if (atom_is(head, "print") || atom_is(head, "eprint") ||
-                 atom_is(head, "file.open") || atom_is(head, "file.read") ||
-                 atom_is(head, "file.write") || atom_is(head, "file.flush") ||
-                 atom_is(head, "file.close") || atom_is(head, "file.seek") ||
-                 atom_is(head, "file.read_all") || atom_is(head, "file.write_all") ||
-                 atom_is(head, "file.append_all") || atom_is(head, "file.exists") ||
-                 atom_is(head, "file.remove") || atom_is(head, "file.mkdir") ||
-                 atom_is(head, "file.rmdir") || atom_is(head, "file.rename") ||
-                 atom_is(head, "file.size") || atom_is(head, "file.last_error") ||
-                 atom_is(head, "file.list_dir_or") || atom_is(head, "file.realpath_or") ||
-                 atom_is(head, "file.kind") || atom_is(head, "file.mtime") || atom_is(head, "file.mode") ||
-                 atom_is(head, "file.walk_or") || atom_is(head, "file.chmod") || atom_is(head, "file.symlink") ||
-                 atom_is(head, "stdin.read") || atom_is(head, "stdin.read_line") ||
-                 atom_is(head, "stdin.read_all")) {
-        needed = 1u;
-      } else if (atom_is(head, "args.count") || atom_is(head, "args.get") ||
-                 atom_is(head, "env.get") || atom_is(head, "env.has") ||
-                 atom_is(head, "env.set") || atom_is(head, "env.unset") ||
-                 atom_is(head, "env.count") || atom_is(head, "env.entry_at") ||
-                 atom_is(head, "time.unix_s") || atom_is(head, "time.monotonic_ns") || atom_is(head, "time.iso8601_utc_or") ||
-                 atom_is(head, "time.sleep_ms") || atom_is(head, "time.local_offset_minutes") ||
-                 atom_is(head, "process.run") ||
-                 atom_is(head, "process.pid") || atom_is(head, "process.cwd") ||
-                 atom_is(head, "process.chdir") || atom_is(head, "process.spawn_argv") ||
-                 atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
-                 atom_is(head, "process.result_signal") || atom_is(head, "process.result_stdout") ||
-                 atom_is(head, "process.result_stderr") || atom_is(head, "process.result_free") ||
-                 atom_is(head, "process.spawn_child") || atom_is(head, "process.child_info") ||
-                 atom_is(head, "process.child_close_io") || atom_is(head, "process.child_wait") ||
-                 atom_is(head, "process.child_free") || atom_is(head, "process.kill_pid") ||
-                 atom_is(head, "process.signal_set") || atom_is(head, "process.child_write") ||
-                 atom_is(head, "tls.connect") || atom_is(head, "tls.listen") || atom_is(head, "tls.accept") || atom_is(head, "tls.send") ||
-                 atom_is(head, "tls.recv_or") || atom_is(head, "tls.close") ||
-                 atom_is(head, "tls.connect_ex") || atom_is(head, "tls.listen_alpn") ||
-                 atom_is(head, "tls.listen_add_sni") || atom_is(head, "tls.listen_set_client_ca") ||
-                 atom_is(head, "tls.server_ctx_add_sni") || atom_is(head, "tls.server_ctx_set_client_ca") ||
-                 atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int") ||
-                 atom_is(head, "tls.x509_parse") || atom_is(head, "tls.x509_free") ||
-                 atom_is(head, "tls.x509_verify") || atom_is(head, "tls.last_error") ||
-                 atom_is(head, "tls.connect_session") || atom_is(head, "tls.client_new") ||
-                 atom_is(head, "tls.server_ctx_new") || atom_is(head, "tls.server_ctx_free") ||
-                 atom_is(head, "tls.server_new") || atom_is(head, "tls.handshake_step") ||
-                 atom_is(head, "tls.read_step") || atom_is(head, "tls.write_step") ||
-                 atom_is(head, "tls.take_out") || atom_is(head, "tls.handshake_done") ||
-                 atom_is(head, "tls.set_deadline") || atom_is(head, "tls.deadline_remaining") ||
-                 atom_is(head, "tls.session_ticket") || atom_is(head, "tls.session_set") ||
-                 atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen") || atom_is(head, "net.udp_connect") ||
-                 atom_is(head, "net.udp_bind") || atom_is(head, "net.udp_recvfrom_or") || atom_is(head, "net.udp_send_last") ||
-                 atom_is(head, "net.unix_listen") || atom_is(head, "net.unix_connect") || atom_is(head, "net.unix_accept") ||
-                 atom_is(head, "net.unix_dgram_bind") || atom_is(head, "net.unix_dgram_connect") || atom_is(head, "net.unix_dgram_send_to") ||
-                 atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||
-                 atom_is(head, "net.send") || atom_is(head, "net.recv_or") ||
-                 atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write") ||
-                 atom_is(head, "net.close") || atom_is(head, "net.resolve_or") ||
-                 atom_is(head, "net.fd") || atom_is(head, "net.wrap_fd") || atom_is(head, "async.new") ||
-                 atom_is(head, "async.add") || atom_is(head, "async.remove") ||
-                 atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") ||
-                 atom_is(head, "async.ready_events") || atom_is(head, "async.close") ||
-                 atom_is(head, "async.timer_new") || atom_is(head, "async.timer_read") ||
-                 atom_is(head, "async.timer_close") || atom_is(head, "async.timer_fd") ||
-                 atom_is(head, "os.epoll_create") || atom_is(head, "os.epoll_add") ||
-                 atom_is(head, "os.epoll_mod") || atom_is(head, "os.epoll_del") ||
-                 atom_is(head, "os.epoll_wait") || atom_is(head, "os.epoll_event_token") ||
-                 atom_is(head, "os.epoll_event_events") || atom_is(head, "os.eventfd_create") ||
-                 atom_is(head, "os.eventfd_signal") || atom_is(head, "os.eventfd_drain") ||
-                 atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock") ||
-                 atom_is(head, "os.errno") || atom_is(head, "os.set_errno") || atom_is(head, "os.read") ||
-                 atom_is(head, "os.write") || atom_is(head, "os.read_into") ||
-                 atom_is(head, "os.write_from") || atom_is(head, "os.recv_into") ||
-                 atom_is(head, "os.send_from") || atom_is(head, "os.file_open_read") ||
-                 atom_is(head, "os.file_open_write") || atom_is(head, "os.file_open_append") ||
-                 atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_exclusive") ||
-                 atom_is(head, "os.file_open_dir") || atom_is(head, "os.pread") ||
-                 atom_is(head, "os.pwrite") || atom_is(head, "os.ftruncate") ||
-                 atom_is(head, "os.truncate") || atom_is(head, "os.fsync") ||
-                 atom_is(head, "os.fdatasync") || atom_is(head, "os.chmod") ||
-                 atom_is(head, "os.fchmod") || atom_is(head, "os.chown") ||
-                 atom_is(head, "os.fchown") || atom_is(head, "os.flock") ||
-                 atom_is(head, "os.fcntl_lock") ||
-                 atom_is(head, "os.seek") || atom_is(head, "os.socket_stream") ||
-                 atom_is(head, "os.socket_dgram") || atom_is(head, "os.bind_v4") ||
-                 atom_is(head, "os.listen") || atom_is(head, "os.accept") ||
-                 atom_is(head, "os.connect_v4") || atom_is(head, "os.send") ||
-                 atom_is(head, "os.recv") || atom_is(head, "os.local_port") ||
-                 atom_is(head, "os.set_reuseaddr") || atom_is(head, "os.setsockopt") ||
-                 atom_is(head, "os.socket_error") ||
-                 atom_is(head, "os.shutdown") || atom_is(head, "os.pipe") ||
-                 atom_is(head, "os.pipe_write") || atom_is(head, "os.dup") ||
-                 atom_is(head, "os.dup2") || atom_is(head, "os.fcntl") ||
-                 atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
-                 atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind") ||
-                 atom_is(head, "os.fstat_size") || atom_is(head, "os.fstat_mode") ||
-                 atom_is(head, "os.fstat_mtime") || atom_is(head, "os.fstat_kind") ||
-                 atom_is(head, "os.rename") || atom_is(head, "os.unlink") ||
-                 atom_is(head, "os.mkdir") || atom_is(head, "os.rmdir") ||
-                 atom_is(head, "os.symlink") ||
-                 atom_is(head, "os.io_uring_setup") ||
-                 atom_is(head, "os.io_uring_enter") ||
-                 atom_is(head, "os.io_uring_register") ||
-                 atom_is(head, "os.io_uring_init") ||
-                 atom_is(head, "os.io_uring_prep_nop") ||
-                 atom_is(head, "os.io_uring_prep_timeout") ||
-                 atom_is(head, "os.io_uring_prep_read") ||
-                 atom_is(head, "os.io_uring_prep_write") ||
-                 atom_is(head, "os.io_uring_prep_poll") ||
-                 atom_is(head, "os.io_uring_prep_close") ||
-                 atom_is(head, "os.io_uring_prep_accept") ||
-                 atom_is(head, "os.io_uring_prep_connect") ||
-                 atom_is(head, "os.io_uring_submit") ||
-                 atom_is(head, "os.io_uring_peek") ||
-                 atom_is(head, "os.io_uring_result") ||
-                 atom_is(head, "os.io_uring_user_data") ||
-                 atom_is(head, "os.io_uring_destroy") ||
-                 atom_is(head, "os.kqueue_create") ||
-                 atom_is(head, "os.kqueue_close") ||
-                 atom_is(head, "os.kqueue_add") ||
-                 atom_is(head, "os.kqueue_remove") ||
-                 atom_is(head, "os.kqueue_wait") ||
-                 atom_is(head, "os.kqueue_event_token") ||
-                 atom_is(head, "os.kqueue_event_filter") ||
-                 atom_is(head, "os.kqueue_event_flags") ||
-                 atom_is(head, "os.kqueue_event_data") ||
-                 atom_is(head, "os.kqueue_timer_set") ||
-                 atom_is(head, "os.kqueue_user_trigger") ||
-                 atom_is(head, "os.iocp_create") ||
-                 atom_is(head, "os.iocp_associate") ||
-                 atom_is(head, "os.iocp_post") ||
-                 atom_is(head, "os.iocp_cancel") ||
-                 atom_is(head, "os.iocp_wait") ||
-                 atom_is(head, "os.iocp_event_key") ||
-                 atom_is(head, "os.iocp_event_bytes") ||
-                 atom_is(head, "os.iocp_event_status") ||
-                 atom_is(head, "os.iocp_event_token") ||
-                 atom_is(head, "os.iocp_close") ||
-                 atom_is(head, "os.iocp_overlapped_recv") ||
-                 atom_is(head, "os.iocp_overlapped_send") ||
-                 atom_is(head, "os.iocp_overlapped_accept") ||
-                 atom_is(head, "os.iocp_overlapped_connect") ||
-                 atom_is(head, "os.iocp_event_fd") ||
-                 atom_is(head, "os.iocp_recv_data") ||
-                 atom_is(head, "os.mmap_shared") ||
-                 atom_is(head, "os.munmap")) {
-        needed = 1u;
-      } else if (atom_is(head, "coro.new") || atom_is(head, "coro.new_typed") ||
-                 atom_is(head, "coro.free") ||
-                 atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||
-                 atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_get_typed") ||
-                 atom_is(head, "coro.slot_set") || atom_is(head, "coro.slot_set_typed") ||
-                 atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
-                 atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset") ||
-                 atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size") ||
-                 atom_is(head, "coro.done") || atom_is(head, "coro.set_done")) {
-        needed = 2u;
-      } else if (atom_is(head, "vec.new_u32") ||
-                 atom_is(head, "vec.push_u32") || atom_is(head, "vec.len_u32") ||
-                 atom_is(head, "vec.get_u32") || atom_is(head, "vec.set_u32") ||
-                 atom_is(head, "vec.pop_u32") || atom_is(head, "vec.clear_u32") ||
-                 atom_is(head, "vec.reserve_u32") || atom_is(head, "vec.capacity_u32") || atom_is(head, "vec.swap_u32") ||
-                 atom_is(head, "vec.shrink_u32") || atom_is(head, "vec.to_string_u32") ||
-                 atom_is(head, "vec.append_str_u32") || atom_is(head, "vec.slice_to_string_u32") ||
-                 atom_is(head, "vec.append_u32_6") || atom_is(head, "vec.append_u32_2") ||
-                 atom_is(head, "vec.pop_u32_2") || atom_is(head, "vec.set_u32_3") ||
-                 atom_is(head, "vec.append_u32_5") || atom_is(head, "vec.set_u32_2") ||
-                 atom_is(head, "vec.replace_u32_2") ||
-                 atom_is(head, "vec.write_u32_5") || atom_is(head, "vec.exchange_u32_2") ||
-                 atom_is(head, "vec.set_len_u32") || atom_is(head, "vec.append_u32_4") ||
-                 atom_is(head, "vec.get_u32_unchecked") || atom_is(head, "vec.set_u32_unchecked") ||
-                 atom_is(head, "vec.append_u32_unchecked") || atom_is(head, "vec.append_u32_4_unchecked") ||
-                 atom_is(head, "vec.append_u32_5_unchecked") ||
-                 atom_is(head, "vec.data_addr_u32") || atom_is(head, "bytes.data_addr") ||
-                 atom_is(head, "str.count_digits8_unchecked") || atom_is(head, "str.parse_digits8_unchecked") ||
-                 atom_is(head, "simd.sub_u8") || atom_is(head, "simd.add_u8") ||
-                 atom_is(head, "str.pin") ||
-                 atom_is(head, "str.load_u32_le_unchecked") || atom_is(head, "str.load_u64_le_unchecked") ||
-                 atom_is(head, "str.load_u16_le_unchecked") || atom_is(head, "str.byte_at_unchecked") ||
-                 atom_is(head, "str.slice_unchecked") ||
-                 atom_is(head, "bytes.new") || atom_is(head, "bytes.append_u8") ||
-                 atom_is(head, "bytes.append2_u8") || atom_is(head, "bytes.append_str") || atom_is(head, "bytes.append_range") || atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8") ||
-                 atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.set_u8") || atom_is(head, "bytes.copy_within") ||
-                 atom_is(head, "bytes.zeroize") ||
-                 atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string") ||
-                 atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
-                 atom_is(head, "bytes.set_len") || atom_is(head, "bytes.capacity") ||
-                 atom_is(head, "bytes.len") || atom_is(head, "bytes.is_live") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
-                 atom_is(head, "bytes.free") ||
-                 atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked") ||
-                 atom_is(head, "bytes.copy_from_str") ||
-                 atom_is(head, "bytes.copy_within_unchecked") || atom_is(head, "bytes.copy_from_str_unchecked") ||
-                 atom_is(head, "bytes.load_u64_le") || atom_is(head, "bytes.store_u64_le") ||
-                 atom_is(head, "bytes.load_u64_le_unchecked") || atom_is(head, "bytes.store_u64_le_unchecked") ||
-                 atom_is(head, "bytes.slice_to_string_unchecked") ||
-                 atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
-                 atom_is(head, "bytes.new_from_raw") || atom_is(head, "bytes.append_raw") ||
-                 atom_is(head, "bytes.copy_to_raw") ||
-                 atom_is(head, "bytes.borrow_elem.shared") ||
-                 atom_is(head, "bytes.borrow_elem.mut") ||
-                 atom_is(head, "vec.free_u32")) {
-        needed = 2u;
-      } else if (atom_is(head, "sync.atomic_new_u64") ||
-                 atom_is(head, "sync.atomic_new_u32") ||
-                 atom_is(head, "sync.atomic_free")) {
-        needed = 2u | 8u;
-      } else if (atom_is(head, "sync.atomic_load_u64") ||
-                 atom_is(head, "sync.atomic_load_u32") ||
-                 atom_is(head, "sync.atomic_store_u64") ||
-                 atom_is(head, "sync.atomic_store_u32") ||
-                 atom_is(head, "sync.atomic_add_u64") ||
-                 atom_is(head, "sync.atomic_add_u32") ||
-                 atom_is(head, "sync.atomic_sub_u64") ||
-                 atom_is(head, "sync.atomic_sub_u32") ||
-                 atom_is(head, "sync.atomic_cas_u64") ||
-                 atom_is(head, "sync.atomic_cas_u32")) {
-        needed = 8u;
-      } else if (atom_is(head, "sync.mutex_new") ||
-                 atom_is(head, "sync.mutex_free") ||
-                 atom_is(head, "sync.condvar_new") ||
-                 atom_is(head, "sync.condvar_free")) {
-        needed = 2u | 8u;
-      } else if (atom_is(head, "sync.mutex_lock") ||
-                 atom_is(head, "sync.mutex_try_lock") ||
-                 atom_is(head, "sync.mutex_unlock") ||
-                 atom_is(head, "sync.condvar_wait") ||
-                 atom_is(head, "sync.condvar_signal") ||
-                 atom_is(head, "sync.condvar_broadcast") ||
-                 atom_is(head, "sync.tls_get") ||
-                 atom_is(head, "sync.tls_set")) {
-        needed = 8u;
-      } else if (atom_is(head, "sync.thread_id")) {
-        needed = 0u;
-      } else if (atom_is(head, "thread.join")) {
-        if (op->as.list.len != 2u) {
-          return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
-                          "thread.join takes one handle");
-        }
-        needed = 8u;
-      } else if (atom_is(head, "thread.spawn")) {
-        if (op->as.list.len != 3u) {
-          return val_fail(val, op, ANL_DIAG_TYPE_INVALID, "TYPE",
-                          "thread.spawn takes a function value and u64");
-        }
-        const anl_sem_type *fn_type =
-            fn_ctx_temp_type(fc, op->as.list.items[1]);
-        if (fn_type == NULL || fn_type->kind != ANL_SEM_FN) {
-          return val_fail(val, op, ANL_DIAG_TYPE_MISMATCH, "TYPE",
-                          "thread.spawn requires a function value");
-        }
-        needed = 2u | 8u | fn_type->fn_effects;
-      } else if (atom_is(head, "extern.global.get") ||
-                 atom_is(head, "extern.global.set")) {
-        needed = 1u;
-        is_foreign = true;
-      } else if (atom_is(head, "call.fnptr") && op->as.list.len >= 2) {
-        const anl_sem_type *fn_type =
-            fn_ctx_temp_type(fc, op->as.list.items[1]);
-        if (fn_type != NULL && fn_type->kind == ANL_SEM_EXTERN_FN &&
-            fn_type->ffi_fn != NULL) {
-          needed = (unsigned)fn_type->ffi_fn->effects;
-          is_foreign = true;
-        }
-      } else if (atom_is(head, "call.indirect") && op->as.list.len >= 2) {
-        const anl_sem_type *fn_type =
-            fn_ctx_temp_type(fc, op->as.list.items[1]);
-        if (fn_type != NULL && fn_type->kind == ANL_SEM_FN) {
-          needed = fn_type->fn_effects;
-        }
-      } else if (atom_is(head, "call") && op->as.list.len >= 2) {
-        anl_fn_entry *entry =
-            find_function_entry(val->checker, op->as.list.items[1]);
-        if (entry != NULL) {
-          needed =
-              effect_mask_from_form(find_fn_field(entry->decl, "effects"));
-        }
-      } else if (atom_is(head, "call.extern") && op->as.list.len >= 3 &&
-                 val->checker->ffi != NULL && is_atom(op->as.list.items[1]) &&
-                 is_atom(op->as.list.items[2])) {
-        const anl_ffi_binding *binding = anl_ffi_find_binding(
-            val->checker->ffi, op->as.list.items[1]->as.atom.data,
-            op->as.list.items[1]->as.atom.len);
-        const anl_ffi_function *ffi_fn =
-            anl_ffi_find_function(binding, op->as.list.items[2]->as.atom.data,
-                                 op->as.list.items[2]->as.atom.len);
-        if (ffi_fn != NULL) {
-          needed = ffi_fn->effects;
-          is_foreign = true;
-        }
-      }
-      if (needed != 0) {
-        if (is_foreign) {
-          if ((needed & ~declared) != 0) {
-            return val_fail(val, op, ANL_DIAG_E_FFI_EFFECT, "V16",
-                            "foreign call effect is not allowed by function declaration");
-          }
-        } else if (!check_effect(val, op, declared, needed)) {
-          return false;
-        }
+      if (!validate_effect_form(val, fc, declared,
+                                block->as.list.items[j])) {
+        return false;
       }
     }
     const anl_sexpr *term = block->as.list.items[len - 1];

@@ -15,6 +15,7 @@
 #define ANL_MAX_LOCALS 128u
 #define ANL_MAX_BLOCKS 256u
 #define ANL_MAX_SCOPES 128u
+#define ANL_MAX_DEFERS 128u
 
 typedef struct anl_fn_info {
   const anl_sexpr *decl;
@@ -53,6 +54,13 @@ typedef struct anl_scope {
   size_t id;
   bool is_loop;
 } anl_scope;
+
+typedef struct anl_defer_action {
+  size_t scope_id;
+  const char *code;
+  size_t code_len;
+  anl_span span;
+} anl_defer_action;
 
 typedef struct anl_local {
   const anl_sexpr *name;
@@ -143,6 +151,8 @@ typedef struct anl_fn_gen {
   anl_scope scopes[ANL_MAX_SCOPES];
   size_t scope_depth;
   size_t next_scope_id;
+  anl_defer_action defers[ANL_MAX_DEFERS];
+  size_t defer_count;
   const anl_sexpr *cur_src;
   const anl_ffi_function *native_fn_temps[2048];
 } anl_fn_gen;
@@ -2319,6 +2329,54 @@ static bool scope_active_from(const anl_fn_gen *g, size_t scope_id,
   return false;
 }
 
+/* Deferred cleanup bundles are emitted as Core `(defer INSTR...)` lines at
+ * every scope-exit point, in LIFO order.  The action carries a single already
+ * formatted line (including indentation and trailing newline) so the block
+ * line/span tables stay one-to-one. */
+static bool emit_defer_action(anl_fn_gen *g, const anl_defer_action *action) {
+  anl_block *blk = &g->blocks[g->current_block];
+  if (!anl_buf_append(&blk->code, action->code, action->code_len)) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  if (blk->span_count < 256u) {
+    blk->spans[blk->span_count] = action->span;
+  }
+  blk->span_count += 1u;
+  return true;
+}
+
+static bool emit_defers_from(anl_fn_gen *g, size_t min_depth) {
+  for (size_t i = g->defer_count; i > 0; --i) {
+    const anl_defer_action *action = &g->defers[i - 1u];
+    if (!scope_active_from(g, action->scope_id, min_depth)) {
+      continue;
+    }
+    if (!emit_defer_action(g, action)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool emit_active_defers(anl_fn_gen *g) {
+  return emit_defers_from(g, 0);
+}
+
+static bool emit_scope_defers(anl_fn_gen *g, size_t scope_id) {
+  for (size_t i = g->defer_count; i > 0; --i) {
+    const anl_defer_action *action = &g->defers[i - 1u];
+    if (action->scope_id != scope_id) {
+      continue;
+    }
+    if (!emit_defer_action(g, action)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool type_is_droppable_expr(const anl_sexpr *t) {
   if (!is_list(t) || t->as.list.len == 0) {
     return true;
@@ -2369,16 +2427,25 @@ static bool emit_current_scope_cleanup(anl_fn_gen *g) {
   if (g->scope_depth == 0) {
     return true;
   }
+  if (!emit_scope_defers(g, current_scope_id(g))) {
+    return false;
+  }
   return emit_scope_cleanup_from(g, g->scope_depth - 1u, true);
 }
 
 static bool emit_auto_drops(anl_fn_gen *g) {
+  if (!emit_active_defers(g)) {
+    return false;
+  }
   return emit_scope_cleanup_from(g, 0, false);
 }
 
 static bool emit_loop_exit_drops(anl_fn_gen *g) {
   for (size_t d = g->scope_depth; d > 0; --d) {
     if (g->scopes[d - 1u].is_loop) {
+      if (!emit_defers_from(g, d - 1u)) {
+        return false;
+      }
       return emit_scope_cleanup_from(g, d - 1u, false);
     }
   }
@@ -2643,9 +2710,23 @@ static const anl_sexpr *subst_regions_frontend(anl_ctx *ctx, const anl_sexpr *t,
   return new_type_list(ctx, t, t->as.list.len, out);
 }
 
+static bool defer_body_append(anl_fn_gen *g, anl_buf *body, anl_buf *item) {
+  if (body->len > 0 && !anl_buf_append_byte(body, ' ')) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  if (item->len > 0 && !anl_buf_append(body, item->data, item->len)) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  return true;
+}
+
 static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
                        const anl_sexpr **out_type, size_t *out_temp,
-                       bool as_statement) {
+                       bool as_statement, anl_buf *defer_body) {
   const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
   if (len < 2) {
@@ -2723,6 +2804,10 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
   anl_call_region_map rmap;
   memset(&rmap, 0, sizeof(rmap));
   if (as_statement && !type_is_unit_expr(ret_type)) {
+    if (defer_body != NULL) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "defer expression must have unit type");
+    }
     return fail(g->ctx, expr, "non-unit call result must be used");
   }
   if (!as_statement && type_is_unit_expr(ret_type)) {
@@ -2790,6 +2875,11 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
       *out_type = ret_type;
       *out_temp = result;
     }
+  }
+  if (ok && defer_body != NULL) {
+    ok = defer_body_append(g, defer_body, &line);
+    anl_buf_free(&line);
+    return ok;
   }
   if (!ok ||
       !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
@@ -2891,7 +2981,7 @@ static bool bounds_has_obligation_anl(const anl_sexpr *bounds_form,
 
 static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
                              const anl_sexpr **out_type, size_t *out_temp,
-                             bool as_statement) {
+                             bool as_statement, anl_buf *defer_body) {
   anl_ctx *ctx = g->ctx;
   const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
@@ -3020,6 +3110,10 @@ static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
     if (ret_type == NULL) return false;
   }
   if (as_statement && !type_is_unit_expr(ret_type)) {
+    if (defer_body != NULL) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "defer expression must have unit type");
+    }
     return fail(ctx, expr, "non-unit call.trait result must be used");
   }
   if (!as_statement && type_is_unit_expr(ret_type)) {
@@ -3049,6 +3143,11 @@ static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
     ok = emitf(ctx, &line, " %%%zu", temps[i]);
   }
   ok = ok && emit_str(ctx, &line, as_statement ? ")" : "))");
+  if (ok && defer_body != NULL) {
+    ok = defer_body_append(g, defer_body, &line);
+    anl_buf_free(&line);
+    return ok;
+  }
   if (!ok ||
       !anl_buf_append(&g->blocks[g->current_block].code, "          ", 10) ||
       !anl_buf_append(&g->blocks[g->current_block].code, line.data,
@@ -3163,7 +3262,7 @@ static bool emit_line_buf(anl_fn_gen *g, anl_buf *line);
 
 static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
                                 const anl_sexpr **out_type, size_t *out_temp,
-                                bool as_statement) {
+                                bool as_statement, anl_buf *defer_body) {
   const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
   if (len < 2) {
@@ -3189,6 +3288,10 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
                      "call.fn argument count mismatch");
   }
   if (as_statement && !type_is_unit_expr(ret_type)) {
+    if (defer_body != NULL) {
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                       "defer expression must have unit type");
+    }
     return fail(g->ctx, expr, "non-unit call.fn result must be used");
   }
   if (!as_statement && type_is_unit_expr(ret_type)) {
@@ -3237,6 +3340,11 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
     g->ctx->failed = true;
     return false;
   }
+  if (defer_body != NULL) {
+    ok = defer_body_append(g, defer_body, &line);
+    anl_buf_free(&line);
+    return ok;
+  }
   return emit_line_buf(g, &line);
 }
 
@@ -3251,6 +3359,391 @@ static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
     g->ctx->failed = true;
   }
   return ok;
+}
+
+static bool defer_append_item_buf(anl_fn_gen *g, anl_buf *body,
+                                  anl_buf *item) {
+  bool ok = defer_body_append(g, body, item);
+  anl_buf_free(item);
+  return ok;
+}
+
+static bool lower_defer_body(anl_fn_gen *g, const anl_sexpr *body_expr,
+                             anl_buf *body);
+
+static bool lower_defer_unit_builtin(anl_fn_gen *g, const anl_sexpr *expr,
+                                     anl_buf *body, const char *head_text,
+                                     size_t arity) {
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  if (expr->as.list.len != arity + 1u) {
+    return fail_fmt(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                    "invalid %s in defer", head_text);
+  }
+  size_t temps[8];
+  if (arity > 8u) {
+    return fail(g->ctx, expr, "too many arguments for defer builtin");
+  }
+  for (size_t i = 0; i < arity; ++i) {
+    const anl_sexpr *atype = NULL;
+    if (!lower_expr(g, items[i + 1u], &atype, &temps[i])) {
+      return false;
+    }
+    (void)atype;
+  }
+  anl_buf item;
+  anl_buf_init(&item);
+  bool ok = emitf(g->ctx, &item, "(%s", head_text);
+  for (size_t i = 0; ok && i < arity; ++i) {
+    ok = emitf(g->ctx, &item, " %%%zu", temps[i]);
+  }
+  ok = ok && emit_str(g->ctx, &item, ")");
+  if (!ok) {
+    anl_buf_free(&item);
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  return defer_append_item_buf(g, body, &item);
+}
+
+typedef struct anl_defer_builtin {
+  const char *name;
+  size_t arity;
+} anl_defer_builtin;
+
+static const anl_defer_builtin k_defer_builtins[] = {
+    {"bytes.free", 1},          {"bytes.zeroize", 1},
+    {"vec.free_u32", 1},        {"vec.clear_u32", 1},
+    {"str.unpin", 1},           {"async.close", 1},
+    {"async.timer_close", 1},   {"tls.close", 1},
+    {"tls.x509_free", 1},       {"tls.server_ctx_free", 1},
+    {"net.close", 1},           {"crypto.ed25519_free", 1},
+    {"crypto.x25519_free", 1},  {"regex.free", 1},
+    {"time.sleep_ms", 1},       {"slice.fill_u32", 3},
+    {"slice.copy_u32", 3},      {"slice.reverse_u32", 1},
+    {"slice.sort_u32", 1},
+};
+
+static bool defer_is_forbidden_stmt(const anl_sexpr *head) {
+  static const char *const forbidden[] = {
+      "let", "set", "if", "while", "for", "loop", "break", "continue",
+      "with-borrow", "with-borrow-mut", "with-slice", "with-slice-mut",
+      "abort", "unsafe"};
+  for (size_t i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); ++i) {
+    if (atom_is(head, forbidden[i])) return true;
+  }
+  return false;
+}
+
+static bool defer_head_value_producing(const anl_sexpr *head) {
+  static const char *const names[] = {
+      "const", "string", "add", "sub", "mul", "div", "rem",
+      "add.checked", "sub.checked", "mul.checked", "div.checked",
+      "rem.checked", "and", "or", "not", "cmp", "eq", "ne", "lt", "le",
+      "gt", "ge", "cast", "select", "array", "make", "get", "len",
+      "sizeof", "alignof", "offsetof", "fnref", "deref", "str.len",
+      "str.eq", "str.concat", "str.slice", "str.find", "str.join",
+      "str.replace", "str.repeat", "str.trim", "str.pinned", "str.byte_at",
+      "str.load_u32_le", "str.load_u64_le", "str.from_u64", "str.from_i64",
+      "ptr.load", "ptr.offset", "ptr.to_u64", "ptr.from_u64", "ptr.null",
+      "ptr.is_null", "ptr.eq", "bytes.new", "bytes.len", "bytes.get_u8",
+      "bytes.is_live", "bytes.to_string", "bytes.take_string", "bytes.capacity",
+      "vec.new_u32", "vec.len_u32", "vec.get_u32", "vec.pop_u32",
+      "vec.capacity_u32", "math.sin", "math.cos", "math.tan", "math.exp",
+      "math.log", "math.log10", "math.atan2", "math.pow"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    if (atom_is(head, names[i])) return true;
+  }
+  if (is_atom(head)) {
+    const char *text = head->as.atom.data;
+    const size_t len = head->as.atom.len;
+    if (len >= 4u && memcmp(text, "str.", 4u) == 0) return true;
+    if (len >= 6u && memcmp(text, "slice.", 6u) == 0 &&
+        !atom_is(head, "slice.fill_u32") &&
+        !atom_is(head, "slice.copy_u32") &&
+        !atom_is(head, "slice.reverse_u32") &&
+        !atom_is(head, "slice.sort_u32")) {
+      return true;
+    }
+    if (len >= 6u && memcmp(text, "bytes.", 6u) == 0 &&
+        !atom_is(head, "bytes.free") && !atom_is(head, "bytes.zeroize")) {
+      return true;
+    }
+    if (len >= 4u && memcmp(text, "vec.", 4u) == 0 &&
+        !atom_is(head, "vec.free_u32") && !atom_is(head, "vec.clear_u32")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool lower_defer_body(anl_fn_gen *g, const anl_sexpr *body_expr,
+                             anl_buf *body) {
+  if (body_expr->kind != ANL_SEXPR_LIST) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                     "defer expression must have unit type");
+  }
+  if (body_expr->as.list.len == 0 ||
+      !is_atom(body_expr->as.list.items[0])) {
+    return fail(g->ctx, body_expr, "invalid statement in defer");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)body_expr->as.list.items;
+  const size_t len = body_expr->as.list.len;
+  const anl_sexpr *head = items[0];
+
+  if (atom_is(head, "unsafe")) {
+    if (len != 2 || !is_list(items[1])) {
+      return fail(g->ctx, body_expr, "unsafe takes one statement");
+    }
+    if (g->unsafe_depth > 0) {
+      return fail_code(g->ctx, body_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "nested unsafe wrapper");
+    }
+    g->unsafe_depth += 1u;
+    const bool ok = lower_defer_body(g, items[1], body);
+    g->unsafe_depth -= 1u;
+    return ok;
+  }
+  if (atom_is(head, "return")) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "return is not allowed inside defer");
+  }
+  if (atom_is(head, "yield")) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "yield is not allowed inside defer");
+  }
+  if (atom_is(head, "defer")) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "nested defer is not allowed");
+  }
+  if (atom_is(head, "drop")) {
+    if (len != 2 || !is_atom(items[1])) {
+      return fail(g->ctx, body_expr, "drop takes one variable");
+    }
+    anl_var *dvar = find_var(g, items[1]);
+    if (dvar == NULL) {
+      return fail(g->ctx, items[1], "unknown variable");
+    }
+    const size_t cap = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (move $%.*s))", cap,
+                         (int)dvar->core_name->as.atom.len,
+                         dvar->core_name->as.atom.data)) {
+      return false;
+    }
+    dvar->consumed = true;
+    anl_buf item;
+    anl_buf_init(&item);
+    if (!emitf(g->ctx, &item, "(drop %%%zu)", cap)) {
+      anl_buf_free(&item);
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    return defer_append_item_buf(g, body, &item);
+  }
+  if (atom_is(head, "call")) {
+    const anl_sexpr *rtype = NULL;
+    size_t rtemp = 0;
+    return lower_call(g, body_expr, &rtype, &rtemp, true, body);
+  }
+  if (atom_is(head, "call.fn")) {
+    const anl_sexpr *rtype = NULL;
+    size_t rtemp = 0;
+    return lower_indirect_call(g, body_expr, &rtype, &rtemp, true, body);
+  }
+  if (atom_is(head, "call.trait")) {
+    const anl_sexpr *rtype = NULL;
+    size_t rtemp = 0;
+    return lower_call_trait(g, body_expr, &rtype, &rtemp, true, body);
+  }
+  if (atom_is(head, "ptr.store")) {
+    if (len != 3) {
+      return fail(g->ctx, body_expr, "ptr.store takes a pointer and a value");
+    }
+    const anl_sexpr *ptype = NULL;
+    size_t pt = 0;
+    const anl_sexpr *vtype = NULL;
+    size_t vt = 0;
+    if (!lower_expr(g, items[1], &ptype, &pt) ||
+        !lower_expr(g, items[2], &vtype, &vt)) {
+      return false;
+    }
+    bool is_mut = false;
+    const anl_sexpr *target = NULL;
+    if (!type_is_rawptr_expr(ptype, &is_mut, &target)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store requires a raw pointer");
+    }
+    if (!is_mut) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store requires a mutable raw pointer");
+    }
+    if (!type_assignable_expr(vtype, target)) {
+      return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "ptr.store value type does not match pointer target");
+    }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
+    anl_buf item;
+    anl_buf_init(&item);
+    bool ok = emitf(g->ctx, &item,
+                    wrap_unsafe ? "(unsafe (ptr.store %%%zu %%%zu))"
+                                : "(ptr.store %%%zu %%%zu)",
+                    pt, vt);
+    if (!ok) {
+      anl_buf_free(&item);
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    return defer_append_item_buf(g, body, &item);
+  }
+  if (atom_is(head, "write")) {
+    if (len != 3 || !is_atom(items[1])) {
+      return fail(g->ctx, body_expr, "write must be (write REF EXPR)");
+    }
+    anl_var *ref = find_var(g, items[1]);
+    if (ref == NULL || !ref->is_temp || !is_list(ref->type) ||
+        ref->type->as.list.len != 3 ||
+        !atom_is(ref->type->as.list.items[0], "ref-mut")) {
+      return fail(g->ctx, items[1], "write requires a mutable reference");
+    }
+    const anl_sexpr *value_type = NULL;
+    size_t value_temp = 0;
+    if (!lower_expr(g, items[2], &value_type, &value_temp)) {
+      return false;
+    }
+    if (!sexpr_equal(value_type, ref->type->as.list.items[2])) {
+      return fail(g->ctx, body_expr, "write value type mismatch");
+    }
+    anl_buf item;
+    anl_buf_init(&item);
+    bool ok = emitf(g->ctx, &item, "(store (deref %%%zu) %%%zu)",
+                    ref->temp_id, value_temp);
+    if (!ok) {
+      anl_buf_free(&item);
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    return defer_append_item_buf(g, body, &item);
+  }
+  if (atom_is(head, "print") || atom_is(head, "println") ||
+      atom_is(head, "eprint") || atom_is(head, "eprintln")) {
+    if (len != 2) {
+      return fail(g->ctx, body_expr,
+                  "print/println/eprint/eprintln requires one operand");
+    }
+    const bool is_err = atom_is(head, "eprint") || atom_is(head, "eprintln");
+    anl_buf item;
+    anl_buf_init(&item);
+    bool ok = emit_str(g->ctx, &item, is_err ? "(eprint " : "(print ");
+    if (items[1]->kind == ANL_SEXPR_STRING) {
+      ok = ok && write_sexpr(g->ctx, &item, items[1]);
+    } else {
+      const anl_sexpr *ptype = NULL;
+      size_t ptemp = 0;
+      if (!ok || !lower_expr(g, items[1], &ptype, &ptemp)) {
+        anl_buf_free(&item);
+        return false;
+      }
+      if (type_contains_fn_expr(ptype)) {
+        anl_buf_free(&item);
+        return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "ANL",
+                         "print does not support function values");
+      }
+      ok = emitf(g->ctx, &item, "%%%zu", ptemp);
+    }
+    ok = ok && emit_str(g->ctx, &item, ")");
+    if (!ok) {
+      anl_buf_free(&item);
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    if (!defer_append_item_buf(g, body, &item)) {
+      return false;
+    }
+    if (atom_is(head, "println") || atom_is(head, "eprintln")) {
+      anl_buf nl;
+      anl_buf_init(&nl);
+      ok = emit_str(g->ctx, &nl, is_err ? "(eprint \"\\n\")"
+                                        : "(print \"\\n\")");
+      if (!ok) {
+        anl_buf_free(&nl);
+        g->ctx->oom = true;
+        g->ctx->failed = true;
+        return false;
+      }
+      if (!defer_append_item_buf(g, body, &nl)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (defer_is_forbidden_stmt(head)) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                     "unsupported statement in defer");
+  }
+  for (size_t i = 0; i < sizeof(k_defer_builtins) / sizeof(k_defer_builtins[0]);
+       ++i) {
+    if (atom_is(head, k_defer_builtins[i].name)) {
+      return lower_defer_unit_builtin(g, body_expr, body, k_defer_builtins[i].name,
+                                      k_defer_builtins[i].arity);
+    }
+  }
+  if (defer_head_value_producing(head)) {
+    return fail_code(g->ctx, body_expr, ANL_DIAG_TYPE_INVALID, "ANL",
+                     "defer expression must have unit type");
+  }
+  return fail_code(g->ctx, body_expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                   "unsupported statement in defer");
+}
+
+static bool lower_defer_stmt(anl_fn_gen *g, const anl_sexpr *stmt) {
+  if (stmt->as.list.len != 2) {
+    return fail(g->ctx, stmt, "defer must be (defer STATEMENT)");
+  }
+  if (g->defer_count >= ANL_MAX_DEFERS) {
+    return fail(g->ctx, stmt, "too many defer statements");
+  }
+  anl_buf body;
+  anl_buf_init(&body);
+  if (!lower_defer_body(g, stmt->as.list.items[1], &body)) {
+    anl_buf_free(&body);
+    return false;
+  }
+  if (body.len == 0) {
+    anl_buf_free(&body);
+    return fail(g->ctx, stmt, "defer requires a statement");
+  }
+  anl_buf full;
+  anl_buf_init(&full);
+  bool ok = emit_str(g->ctx, &full, "          (defer ") &&
+            anl_buf_append(&full, body.data, body.len) &&
+            emit_str(g->ctx, &full, ")\n");
+  anl_buf_free(&body);
+  if (!ok) {
+    anl_buf_free(&full);
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  char *copy = (char *)anl_arena_alloc(g->ctx->arena, full.len + 1u, 1u);
+  if (copy == NULL) {
+    anl_buf_free(&full);
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  memcpy(copy, full.data, full.len);
+  copy[full.len] = '\0';
+  anl_defer_action *action = &g->defers[g->defer_count++];
+  action->scope_id = current_scope_id(g);
+  action->code = copy;
+  action->code_len = full.len;
+  action->span = stmt->span;
+  anl_buf_free(&full);
+  return true;
 }
 
 static const anl_sexpr *ffi_surface_type(anl_fn_gen *g,
@@ -7931,6 +8424,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   if (atom_is(head, "do")) {
     if (len < 2) return fail(g->ctx, expr, "do requires a final expression");
     const size_t saved_vars = g->var_count;
+    if (!push_scope(g, false)) return false;
     bool ok = true;
     for (size_t i = 1; ok && i + 1u < len; ++i) {
       bool term = false;
@@ -7940,6 +8434,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (ok) ok = lower_expr(g, items[len - 1u], &body_type, &body_temp);
+    if (ok && !emit_current_scope_cleanup(g)) ok = false;
+    pop_scope(g);
     if (ok) {
       for (size_t i = g->var_count; i > saved_vars; --i) {
         anl_var *v = &g->vars[i - 1u];
@@ -12307,15 +12803,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "call.fn")) {
-    return lower_indirect_call(g, expr, out_type, out_temp, false);
+    return lower_indirect_call(g, expr, out_type, out_temp, false, NULL);
   }
 
   if (atom_is(head, "call.trait")) {
-    return lower_call_trait(g, expr, out_type, out_temp, false);
+    return lower_call_trait(g, expr, out_type, out_temp, false, NULL);
   }
 
   if (atom_is(head, "call")) {
-    return lower_call(g, expr, out_type, out_temp, false);
+    return lower_call(g, expr, out_type, out_temp, false, NULL);
   }
 
   if (is_atom(head) && head->as.atom.len >= 5 &&
@@ -12387,6 +12883,9 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     return emit_block_line(g, "(drop $%.*s)",
                            (int)items[1]->as.atom.len,
                            items[1]->as.atom.data);
+  }
+  if (atom_is(head, "defer")) {
+    return lower_defer_stmt(g, stmt);
   }
   if (atom_is(head, "return")) {
     if (len == 1) {
@@ -12667,7 +13166,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
   if (atom_is(head, "call.trait")) {
     const anl_sexpr *type = NULL;
     size_t temp = 0;
-    if (!lower_call_trait(g, stmt, &type, &temp, true)) {
+    if (!lower_call_trait(g, stmt, &type, &temp, true, NULL)) {
       return false;
     }
     (void)type;
@@ -12677,7 +13176,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
   if (atom_is(head, "call")) {
     const anl_sexpr *type = NULL;
     size_t temp = 0;
-    if (!lower_call(g, stmt, &type, &temp, true)) {
+    if (!lower_call(g, stmt, &type, &temp, true, NULL)) {
       return false;
     }
     (void)temp;
@@ -12686,7 +13185,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
   if (atom_is(head, "call.fn")) {
     const anl_sexpr *type = NULL;
     size_t temp = 0;
-    if (!lower_indirect_call(g, stmt, &type, &temp, true)) {
+    if (!lower_indirect_call(g, stmt, &type, &temp, true, NULL)) {
       return false;
     }
     (void)type;

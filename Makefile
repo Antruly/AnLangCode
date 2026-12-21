@@ -325,6 +325,10 @@ pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py
 
+defer-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/defer_smoke.py
+
 slice-bounds-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/slice_bounds_smoke.py

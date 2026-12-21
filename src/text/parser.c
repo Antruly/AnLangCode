@@ -1615,7 +1615,7 @@ static bool is_terminator_head(const anl_sexpr *form) {
 
 static bool is_known_opcode(const anl_sexpr *head) {
   static const char *const opcodes[] = {
-      "const", "copy", "move", "store", "drop",
+      "const", "copy", "move", "store", "drop", "defer",
       "sizeof", "alignof", "offsetof",
       "ptr.addr", "ptr.load", "ptr.store", "ptr.offset", "ptr.to_u64",
       "ptr.from_u64", "ptr.null", "ptr.is_null", "ptr.eq",
@@ -2025,6 +2025,25 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   }
   const anl_sexpr *head = form->as.list.items[0];
 
+  if (atom_is(head, "defer")) {
+    if (form->as.list.len < 2) {
+      return core_fail(p, form, "defer requires at least one instruction");
+    }
+    if (bound_result) {
+      return core_fail(p, form, "defer cannot be bound with let");
+    }
+    for (size_t i = 1; i < form->as.list.len; ++i) {
+      const anl_sexpr *item = form->as.list.items[i];
+      if (is_list(item) && item->as.list.len > 0 &&
+          atom_is(item->as.list.items[0], "defer")) {
+        return core_fail(p, item, "nested defer is not allowed");
+      }
+      if (!validate_op(p, item, true, false)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (atom_is(head, "unsafe")) {
     if (!allow_unsafe) {
       return core_fail(p, form, "nested unsafe wrapper");

@@ -2780,6 +2780,26 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
     return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind,
                     offn, omodule_handle);
+  if (atom_eq(head, "defer")) {
+    if (len < 2) return bfail(b, op, "defer requires at least one instruction");
+    for (size_t i = 1; i < len; ++i) {
+      char *ity = NULL;
+      char *ival = NULL;
+      const anl_sexpr *ict = NULL;
+      const anl_sexpr *ideref = NULL;
+      const anl_sexpr *ipay = NULL;
+      const anl_sexpr *ipayd = NULL;
+      const anl_ffi_type_desc *ifdesc = NULL;
+      const anl_ffi_binding *ifbind = NULL;
+      const anl_ffi_function *iffn = NULL;
+      char *imodh = NULL;
+      if (!lower_op(f, it[i], &ity, &ival, &ict, &ideref, &ipay, &ipayd,
+                    &ifdesc, &ifbind, &iffn, &imodh)) {
+        return false;
+      }
+    }
+    return true;
+  }
   if (atom_eq(head, "const")) {
     if (len < 2) return bfail(b, op, "const requires a type");
     const anl_sexpr *t = it[1];
