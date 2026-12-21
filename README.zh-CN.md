@@ -64,6 +64,7 @@ make                     # 生成 build/anlangc
 make test                # 24 组编译器/验证器/标准库测试
 make sanitize            # ASan + UBSan
 make provider-test       # provider 一致性 smoke 测试
+make provider-conformance-test # async/net/OS provider 一致性、安全与性能门禁
 make bench               # 跨语言基准与基线门禁
 ```
 
@@ -252,6 +253,7 @@ make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
 make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules
 make provider-test       -> provider conformance ok
+make provider-conformance-test -> provider conformance smoke ok（见 docs/CONFORMANCE.md）
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
 ```
 
@@ -262,7 +264,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
 `json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`time-test`、`codec-test`、`process-test`、`process-time-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`fs-adv-test`、`utf8-test`、`unicode-case-test`、
-`regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、
+`regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、`provider-conformance-test`、
 `tls-server-test`、`tls-next-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`async-test`、`async-timer-test`、`coro-test`、
 `coro-yield-test`、`coro-sched-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、

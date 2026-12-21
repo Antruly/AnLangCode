@@ -122,6 +122,7 @@ make tls-server-test   # TLS 服务端 listen/accept/echo 测试
 make tls-next-test     # X.509 解析/校验、PEM/DER、TLS 1.3 ALPN/SNI 与负例双后端测试
 make aead-test         # AES-256-GCM 向量/篡改/fallback 测试
 make provider-test     # 全 provider 一致性/畸形配置/fallback 门禁
+make provider-conformance-test # async/net/OS provider 一致性/安全负例/固定种子差分/性能 sanity 门禁（docs/CONFORMANCE.md）
 make backends-test     # backend 选择配置与 provider 切换测试
 make net-test          # POSIX TCP 客户端/服务端与 poll 异步等待测试
 make net-resolve-test  # DNS 解析安全封装测试

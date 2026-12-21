@@ -194,6 +194,9 @@ jobs:
       - name: Provider conformance (shard 1)
         if: matrix.shard == 1
         run: make provider-test
+      - name: Provider conformance, security and performance gate (shard 1)
+        if: matrix.shard == 1
+        run: make provider-conformance-test
       - name: MCP, sync, .anhi and fuzz checks (shard 1)
         if: matrix.shard == 1
         run: |

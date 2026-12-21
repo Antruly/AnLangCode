@@ -71,6 +71,7 @@ make                     # builds build/anlangc
 make test                # 24 compiler / validator / stdlib test groups
 make sanitize            # ASan + UBSan run
 make provider-test       # provider conformance smoke tests
+make provider-conformance-test # async/net/OS conformance, security and perf gate
 make bench               # cross-language benchmarks and baseline gate
 ```
 
@@ -283,6 +284,7 @@ make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
 make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules
 make provider-test       -> provider conformance ok
+make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
 ```
 
@@ -297,7 +299,7 @@ Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
 `tls-server-test`, `tls-next-test`, `net-test`, `net-resolve-test`, `net-udp-test`,
 `net-udp-server-test`, `async-test`, `async-timer-test`, `coro-test`,
 `coro-yield-test`, `coro-sched-test`, `math-f64-test`, `parse-f64-test`, `hash-crc-test`,
-`backends-test`, `string-escape-test`, `loop-let-test`, `simd-test`, `simd32-test`, `simd-prims2-test`, `bytes-prims3-test`, `bytes-prims4-test`, `unchecked-prims5-test`, `prims6-test`, `c-abi-test`, `thread-arena-test`, `bytes-raw-test`.
+`backends-test`, `provider-conformance-test`, `string-escape-test`, `loop-let-test`, `simd-test`, `simd32-test`, `simd-prims2-test`, `bytes-prims3-test`, `bytes-prims4-test`, `unchecked-prims5-test`, `prims6-test`, `c-abi-test`, `thread-arena-test`, `bytes-raw-test`.
 
 ## VS Code extension
 

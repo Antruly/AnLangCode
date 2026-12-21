@@ -66,3 +66,5 @@ sizes, sanitizer/dual-backend tests).
 ## Conformance gate
 
 Run `make provider-test` to execute all provider smoke tests plus malformed-config/unknown-provider fallback checks. CI runs this gate with sanitizer/C17/mcp/sync suites.
+
+Run `make provider-conformance-test` for the async/net/OS conformance, security/fuzz-lite and performance sanity gate (handle lifecycle, level-triggered readiness, EAGAIN/short IO/partial writes, timeouts, multiple loops, cross-thread wakeup, malformed handles/indices/lengths/buffers, fixed-seed differential and bounded micro-workload thresholds). The provider x capability matrix, known gaps and security notes live in [CONFORMANCE.md](CONFORMANCE.md).

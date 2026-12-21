@@ -645,6 +645,11 @@ net-resolve-test: all
 provider-test: all
 	python3 tests/provider_conformance.py
 
+provider-conformance-test: all
+	python3 tests/provider_conformance_smoke.py
+	python3 tests/provider_security_smoke.py
+	python3 tests/provider_perf_smoke.py
+
 hash-test: all
 	python3 tests/hash_collections_smoke.py
 

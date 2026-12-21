@@ -6037,8 +6037,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t n = (uint64_t)nv->as.integer;
     if (n == 0u) return val_bool(ev, true);
     if (n > EVAL_RAW_BYTES_MAX) return val_bool(ev, false);
@@ -6071,8 +6071,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t src_off = (uint64_t)ov->as.integer;
     const uint64_t n = (uint64_t)nv->as.integer;
     if (src_off > (uint64_t)v->len ||
@@ -6099,7 +6099,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || vv == NULL || hv->type->kind != ANL_SEM_INT || vv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_u8 requires handle and u32"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (!eval_bytes_room(v, 1u)) return val_bool(ev, false);
     v->data[v->len++] = (unsigned char)(vv->as.integer & 0xffu);
     return val_bool(ev, true);
@@ -6113,7 +6113,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         hv->type->kind != ANL_SEM_INT || av->type->kind != ANL_SEM_INT || bv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append2_u8 requires handle and two u32"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (!eval_bytes_room(v, 2u)) return val_bool(ev, false);
     v->data[v->len++] = (unsigned char)(av->as.integer & 0xffu);
     v->data[v->len++] = (unsigned char)(bv->as.integer & 0xffu);
@@ -6128,7 +6128,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_str requires handle and string");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     size_t n = sv->as.string_value.len;
     if (!eval_bytes_room(v, n)) return val_bool(ev, false);
     if (n > 0) memcpy(v->data + v->len, sv->as.string_value.data, n);
@@ -6147,7 +6147,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.append_range requires handle, string, u64, u64");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_bool(ev, false);
     size_t n = sv->as.string_value.len;
     size_t s0 = (size_t)av->as.integer;
@@ -6178,7 +6178,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes range u8 append requires handle, string, u64, u64, u32");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (!eval_bytes_room(v, two ? 2u : 1u)) return val_bool(ev, false);
     size_t n = sv->as.string_value.len;
     size_t s0 = (size_t)av->as.integer;
@@ -6206,14 +6206,14 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.len"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.len requires handle"); return NULL; }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     return val_u64(ev, v ? (uint64_t)v->len : 0u);
   }
   if (atom_is(head, "bytes.to_string")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.to_string"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.to_string requires handle"); return NULL; }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     size_t n = v != NULL ? v->len : 0u;
     char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
     if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
@@ -6224,7 +6224,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.take_string"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.take_string requires handle"); return NULL; }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     size_t n = v != NULL ? v->len : 0u;
     char *buf = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
     if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
@@ -6254,7 +6254,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         fv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.get_u8 requires handle, index, fallback"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     const uint64_t idx = iv->as.integer;
     if (v == NULL || idx >= (uint64_t)v->len)
       return val_u32(ev, (uint32_t)fv->as.integer);
@@ -6270,7 +6270,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         vv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.set_u8 requires handle, index, value"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     const uint64_t idx = iv->as.integer;
     if (v == NULL || idx >= (uint64_t)v->len) return val_bool(ev, false);
     v->data[(size_t)idx] = (unsigned char)(vv->as.integer & 0xffu);
@@ -6287,7 +6287,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         sv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.copy_within requires handle, dst, src, n"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_bool(ev, false);
     const uint64_t dst = dv->as.integer;
     const uint64_t src = sv->as.integer;
@@ -6313,8 +6313,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t off = ov->as.integer;
     const uint64_t count = nv->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
@@ -6342,8 +6342,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t off = ov->as.integer;
     const uint64_t count = nv->as.integer;
     const size_t plen = pv->as.string_value.len;
@@ -6370,8 +6370,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t slen = (uint64_t)sv->as.string_value.len;
     uint64_t s0 = av->as.integer;
     uint64_t e0 = evv->as.integer;
@@ -6400,8 +6400,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     const uint64_t dflt = dv->as.integer;
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_u64(ev, dflt);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_u64(ev, dflt);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
     if (off > hlen || hlen - off < 8u) return val_u64(ev, dflt);
@@ -6422,8 +6422,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
     if (off > hlen || hlen - off < 8u) return val_bool(ev, false);
@@ -6445,8 +6445,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     const uint64_t dflt = dv->as.integer;
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_u64(ev, dflt);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_u64(ev, dflt);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
     if (off > hlen || hlen - off < 4u) return val_u64(ev, dflt);
@@ -6467,8 +6467,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
     if (off > hlen || hlen - off < 4u) return val_bool(ev, false);
@@ -6491,7 +6491,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                       : "bytes.slice_to_string requires handle, start, len");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     const uint64_t start0 = sv->as.integer;
     const uint64_t take0 = lv->as.integer;
     if (v == NULL) {
@@ -6525,7 +6525,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
               "bytes.slice_to_string_unchecked requires handle, off, len");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_string(ev, "", 0);
     const uint64_t vlen = (uint64_t)v->len;
     const uint64_t off0 = ov->as.integer;
@@ -6549,7 +6549,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
               "bytes.copy_within_unchecked requires handle, dst, src, n");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_bool(ev, false);
     const uint64_t dst = dv->as.integer;
     const uint64_t src = sv->as.integer;
@@ -6576,7 +6576,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
               "bytes.copy_from_str_unchecked requires handle, dst, string, start, len");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_bool(ev, false);
     const uint64_t slen = (uint64_t)sv->as.string_value.len;
     const uint64_t start = av->as.integer;
@@ -6598,7 +6598,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.load_u64_le_unchecked requires handle and off");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_u64(ev, 0u);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
@@ -6620,7 +6620,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
               "bytes.store_u64_le_unchecked requires handle, off, value");
       return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v == NULL) return val_bool(ev, false);
     const uint64_t off = ov->as.integer;
     const uint64_t hlen = (uint64_t)v->len;
@@ -6638,7 +6638,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         hv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.truncate requires handle and newlen"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     const uint64_t newlen = nv->as.integer;
     if (v == NULL || newlen > (uint64_t)v->len) return val_bool(ev, false);
     v->len = (size_t)newlen;
@@ -6652,7 +6652,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         hv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.reserve requires handle and cap"); return NULL;
     }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     const uint64_t cap = nv->as.integer;
     if (v == NULL) return val_bool(ev, false);
     if (cap <= (uint64_t)v->cap) return val_bool(ev, true);
@@ -6672,8 +6672,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
     const uint64_t newlen = nv->as.integer;
-    if (hraw <= 0) return val_bool(ev, false);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
     if (newlen > (uint64_t)v->cap) return val_bool(ev, false);
     if (newlen > (uint64_t)v->len)
       memset(v->data + v->len, 0, (size_t)(newlen - (uint64_t)v->len));
@@ -6687,8 +6687,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.capacity requires handle"); return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_u64(ev, 0u);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_u64(ev, 0u);
     return val_u64(ev, (uint64_t)v->cap);
   }
   if (atom_is(head, "bytes.data_addr")) {
@@ -6699,8 +6699,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
-    if (hraw <= 0) return val_u64(ev, 0u);
-    eval_bytes *v = (eval_bytes *)hraw;
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
     if (v == NULL || v->data == NULL || v->cap == 0u) {
       return val_u64(ev, 0u);
     }

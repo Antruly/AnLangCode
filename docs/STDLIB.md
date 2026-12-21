@@ -947,18 +947,21 @@ DOM 读 API：
 
 统一的后端选择 API。配置来源优先级：环境变量 > `.anlode/backends.conf` > 默认值：
 
-- `selected(provider) -> string`：json / crypto / regex / zlib / tls / map / set / vec；
+- `selected(provider) -> string`：json / crypto / regex / zlib / tls / map / set / vec / net / async / coro；
 - `is(provider, name) -> bool`。
 
 环境变量：`ANLANG_JSON_BACKEND`、`ANLANG_CRYPTO_BACKEND`、`ANLANG_REGEX_BACKEND`、
 `ANLANG_ZLIB_BACKEND`、`ANLANG_TLS_BACKEND`、`ANLANG_MAP_BACKEND`、
-`ANLANG_SET_BACKEND`、`ANLANG_VEC_BACKEND`；也可用 `ANLANG_BACKENDS_FILE` 指定配置文件。
+`ANLANG_SET_BACKEND`、`ANLANG_VEC_BACKEND`、`ANLANG_NET_BACKEND`、
+`ANLANG_ASYNC_BACKEND`、`ANLANG_CORO_BACKEND`；也可用 `ANLANG_BACKENDS_FILE` 指定配置文件。
 
 示例：`json` provider 现为纯 AnLang 实现（`native`，默认）；早期 `yyjson` 后端已移除，`ANLANG_JSON_BACKEND` 仍保留用于 provider 选择接口。容器类后端默认 `native`（当前 std.map/std.set/std.vec），未来可通过相同配置替换为社区/第三方实现，同时保持上层 API 与安全语义不变。
 
+provider 一致性与安全门禁：`make provider-conformance-test` 运行可替换 async/net/OS provider 矩阵（epoll 与 Linux io_uring（若内核可用，否则显式 SKIP）及阻塞回退、句柄生命周期、水平触发就绪语义、EAGAIN/短 IO/部分写、超时、多 loop、跨线程唤醒、provider 选择/回退）、安全负例与固定种子解释器/原生/provider 差分，以及带显式宽松阈值的微基准 sanity 测试；完整矩阵、已知缺口与安全说明见 [CONFORMANCE.md](CONFORMANCE.md)。
+
 ## `std.net`
 
-基于 POSIX sockets 的安全 TCP 封装，不暴露 fd，所有阻塞操作支持超时，接收有 1 MiB 上限：
+基于 POSIX sockets 的安全 TCP 封装，不暴露 fd，所有阻塞操作支持超时，接收有 1 MiB 上限。该同步阻塞路径不依赖 `async` provider，是异步 loop 不可用/配置非法时的阻塞回退路径（显式失败只发生在 `std.async`，不会静默回退）；句柄使用线程局部存活表校验（伪造/陈旧/关闭句柄在解引用前拒绝），句柄不跨线程共享：
 
 - `tcp_connect(host, port, timeout_ms) -> i64`：连接成功返回句柄，失败返回 `0`；
 - `tcp_listen(host, port, backlog) -> i64`：监听成功返回句柄，失败返回 `0`；
@@ -995,14 +998,14 @@ DOM 读 API：
 - `hostname_is_valid(s string) -> bool`：按 RFC 1035/1123 语法校验 ASCII 主机名（允许单个结尾点；去掉结尾点后总长 1..253；每个 label 1..63 字节，仅字母/数字/连字符，首尾不得为连字符；空 label、下划线、非 ASCII 均非法）；
 - `hostname_canonical_or(s string, fallback string) -> string`：校验主机名并返回 ASCII 小写、去掉结尾单个点的规范名；非法返回 `fallback`；
 
-后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）。
+后端 provider 键为 `net`（`ANLANG_NET_BACKEND=posix`）；当前仅 `posix` 实现，provider 键用于可观测配置（`selected`/`is`），未知值不会切换传输或禁用阻塞回退（见 [CONFORMANCE.md](CONFORMANCE.md) 已知缺口）。
 
 ## `std.async`
 
 平台异步 IO 事件循环安全封装：
 
-- Linux 默认使用原生 **epoll**（`epoll_create1`/`epoll_ctl`/`epoll_wait`），可选 Linux `io_uring` provider；句柄带 magic 校验，不暴露 fd；
-- 事件掩码：`1=read`（可读/关闭/错误）、`2=write`（可写）；
+- Linux 默认使用原生 **epoll**（`epoll_create1`/`epoll_ctl`/`epoll_wait`），可选 Linux `io_uring` provider；句柄使用每线程有界 64 槽世代表（编码 `(generation << 32) | (slot + 1)`，`0` 无效），伪造、陈旧或已关闭 loop 句柄在解引用前被拒绝（`add`/`remove` 返回 `false`、`wait` 返回 `-1` 且 `errno=EBADF`，重复 `close` 为安全空操作）；不暴露 fd；
+- 事件掩码：`1=read`（可读/关闭/错误）、`2=write`（可写）；`add` 仅接受 `1..3`，其余值（含 `0`/`4`/`7`）在两个 provider 上一致返回 `false` 且 `errno=EINVAL`；
 - API：
   - `new() -> i64`：创建 loop 句柄，失败返回 0；
   - `add(loop, net_handle, events) -> bool`：注册 `std.net` 句柄；
@@ -1012,7 +1015,7 @@ DOM 读 API：
   - `read_event() -> u32`、`write_event() -> u32`；
   - `close(loop)`；
   - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 loop（epoll 或 `io_uring`）；
-- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器，已在 Linux 验证）；`std.os` 的 `kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）原语已实现，Linux 等其他平台编译为返回 `ENOSYS` 的桩（Linux 上由 `make kqueue-stub-test`/`make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证，`make kqueue-compile-guard` 验证守卫关闭时的编译），但 `std.async` 对 `kqueue`/`iocp` 的 provider 集成尚未接入，在 Linux 上选择 `kqueue`/`iocp` 仍返回失败（`errno=ENOSYS`）；macOS/BSD/Windows 真实路径标记为“目标平台未验证”；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
+- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器，已在 Linux 验证）；io_uring 的一次性 poll 在每次 `wait` 开始时重新挂起，保持与 epoll 一致的水平触发就绪语义（未排空数据/未读取的 timer 会持续报告就绪，排空后不再报告陈旧事件），已关闭的注册句柄会被丢弃；`std.os` 的 `kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）原语已实现，Linux 等其他平台编译为返回 `ENOSYS` 的桩（Linux 上由 `make kqueue-stub-test`/`make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证，`make kqueue-compile-guard` 验证守卫关闭时的编译），但 `std.async` 对 `kqueue`/`iocp` 的 provider 集成尚未接入，在 Linux 上选择 `kqueue`/`iocp` 仍返回失败（`errno=ENOSYS`）；macOS/BSD/Windows 真实路径标记为“目标平台未验证”；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；句柄生命周期、水平触发、EAGAIN/短 IO/部分写、超时、多 loop、跨线程唤醒（`std.anio.loop_stop`）与选择/回退由 `make provider-conformance-test` 覆盖（见 [CONFORMANCE.md](CONFORMANCE.md)）；重复 `add` 同一句柄在当前实现中 provider 行为不同（epoll 返回 `false`+`EEXIST`，io_uring 替换注册），可移植代码应先 `remove`；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件与超时原语；协作式调度器见 `std.sched`。
 
 ## `std.anio`
@@ -1042,7 +1045,7 @@ DOM 读 API：
 - `loop_free(loop i64) -> unit`（effects: io alloc）：关闭 fd 并释放定时器/就绪
   缓冲；对 0 或已释放 loop 安全；
 - `loop_stop(loop i64) -> unit`（effects: io alloc）：标记 loop 停止并唤醒阻塞中的
-  `poll`；
+  `poll`（支持从 `std.thread` 工作线程跨线程唤醒）；
 - `loop_stopped(loop i64) -> bool`（effects: io alloc）：stop 标记是否置位；
 - `timer_start(loop i64, delay_ms u64, repeat_ms u64) -> i64`（effects: io alloc）：
   调度一次性（`repeat_ms == 0`）或重复定时器，返回 timer id 或 0；
