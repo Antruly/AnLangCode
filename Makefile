@@ -294,6 +294,9 @@ dual-abi-dynamic-test: all
 fuzz-test: all
 	python3 tests/fuzz_smoke.py
 
+fuzz-gate-test: all
+	python3 tests/fuzz_gate_smoke.py
+
 visibility-test: all
 	python3 tests/visibility_smoke.py
 

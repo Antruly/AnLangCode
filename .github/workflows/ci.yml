@@ -213,6 +213,7 @@ jobs:
           sync-test
           anhi-test
           fuzz-test
+          fuzz-gate-test
           visibility-test
           diag-test
           win-suite-test

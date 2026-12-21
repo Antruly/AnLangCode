@@ -685,6 +685,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `char_count(s string) -> u64`：统计 UTF-8 码点数（非续字节计数）；
 - `codepoint_at(s, pos u64) -> u32`：从字节位置解码码点，非法/截断返回 U+FFFD；
 - `encode_codepoint(cp u32) -> string`：UTF-8 编码（非法/代理项输出 U+FFFD）；
+- `next_index(s string, pos u64) -> u64`、`char_offset(s string, idx u64) -> u64`、`char_at(s string, idx u64) -> u32`、`char_slice(s string, start u64, count u64) -> string`：按 `next_index` 码点边界推进（跳过续字节）与切片；越界/溢出索引夹取，`char_slice` 对 `start + count` 溢出安全处理，超界返回空串或末尾截断而不越界；
 - `utf16le_encode(s string) -> string`：将 UTF-8 字符串按码点编码为 UTF-16LE 字节串（BMP 2 字节小端，U+10000..U+10FFFF 编码为代理对，非法 UTF-8 按 U+FFFD 处理）；
 - `utf16le_decode_or(s, fallback string) -> string`：严格 UTF-16LE 解码为 UTF-8（输入字节数须为偶数，拒绝孤立或不成对的代理项），非法输入返回 fallback。
 - `utf16be_encode(s string) -> string`：将 UTF-8 字符串按码点编码为 UTF-16BE 字节串（BMP 2 字节大端，U+10000..U+10FFFF 编码为代理对，非法 UTF-8 按 U+FFFD 处理，不加 BOM）；

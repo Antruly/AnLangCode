@@ -168,7 +168,7 @@ TOOLS = [
     },
     {
         "name": "anlang_security_test",
-        "description": "Run safety, property/fuzz, sanitizer and consistency suites (make safety-test, property-test, fuzz-test, sanitize, consistency-test).",
+        "description": "Run safety, property/fuzz, sanitizer and consistency suites (make safety-test, property-test, fuzz-test, fuzz-gate-test, sanitize, consistency-test).",
         "inputSchema": {"type": "object", "properties": {}}
     }
 ]

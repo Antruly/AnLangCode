@@ -295,7 +295,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 ```
 
 Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
-`backend-test`, `llvm-own-region-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `visibility-test`,
+`backend-test`, `llvm-own-region-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,

@@ -29,7 +29,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_io_test` | 运行文件/stdin/args/env 双后端 smoke test（`make io-test`） |
 | `anlang_sync_test` | 校验 Skill/MCP/文档/标准库/Makefile 同步（`make sync-test`） |
 | `anlang_provider_test` | 跨 provider 一致性安全门禁（`make provider-test`） |
-| `anlang_security_test` | 安全/属性/fuzz 测试入口（`make safety-test`） |
+| `anlang_security_test` | 安全/属性/fuzz 测试入口（`make safety-test`、`make fuzz-gate-test`） |
 
 ### 资源
 
@@ -53,6 +53,7 @@ make mcp-test          # 启动 MCP 服务器并验证 initialize/tools/run/stdl
 make sync-test         # 校验 Skill/MCP/文档/标准库/Makefile 同步
 make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
+make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词法/语法、JSON、path、UTF-8 纯函数双后端 + ASan/LSan + 资源有界，see docs/SECURITY_TESTING.md）
 make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
