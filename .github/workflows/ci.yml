@@ -110,6 +110,8 @@ jobs:
         run: make generics-dwarf-test
       - name: Generic vector smoke test
         run: make gvec-test
+      - name: Generic vector callback smoke test
+        run: make gvec-each-test
       - name: Manifest parser smoke test
         run: make manifest-test
       - name: Manifest import resolution smoke test

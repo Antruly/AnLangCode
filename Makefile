@@ -283,6 +283,9 @@ vec64-test: all
 gvec-test: all
 	python3 tests/gvec_smoke.py
 
+gvec-each-test: all
+	python3 tests/gvec_each_smoke.py
+
 manifest-test: all
 	python3 tests/manifest_smoke.py
 
