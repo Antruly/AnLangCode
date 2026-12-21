@@ -134,6 +134,7 @@ make net-udp-server-test # UDP 服务端 bind/recvfrom/send_last 测试
 make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
 make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试
+make async-anio-test   # std.async anio provider（std.anio loop/ready/timer）与 std.sched op token/deadline/取消/echo 双后端 smoke 测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make anio-adapter-test # std.anio 薄适配层事件循环/定时器双后端 smoke 测试
 make anio-revendor-test # std.anio* 全部 5 个适配层（loop/op/TCP/UDP/pipe/op_tcp）双后端 smoke 测试
@@ -151,6 +152,7 @@ make iocp-overlapped-stub-test # std.os IOCP overlapped I/O 原语桩契约双�
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试
+make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队列截止时间 110、IO 取消与 echo（解释器/原生 + anio/epoll 回退）双后端测试
 make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试
 make process-time-test # std.time/std.env/std.process 日历/时长/时区/环境迭代/argv 捕获双后端测试

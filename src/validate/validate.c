@@ -1585,6 +1585,7 @@ static bool bytes_op_handle_access(const anl_sexpr *head, bool *is_mut) {
     return false;
   }
   if (atom_is(head, "bytes.len") || atom_is(head, "bytes.capacity") ||
+      atom_is(head, "bytes.is_live") ||
       atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.load_u64_le") ||
       atom_is(head, "bytes.load_u64_le_unchecked") ||
       atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.as_string") ||
@@ -3799,6 +3800,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[4], report);
   }
   if ((atom_is(head, "bytes.new") || atom_is(head, "bytes.len") ||
+       atom_is(head, "bytes.is_live") ||
        atom_is(head, "bytes.capacity") ||
        atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") || atom_is(head, "bytes.free")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
@@ -3935,7 +3937,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
-  if (atom_is(head, "async.timer_read") && len == 2) {
+  if ((atom_is(head, "async.timer_read") || atom_is(head, "async.timer_fd")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if (atom_is(head, "async.timer_close") && len == 2) {
@@ -4020,7 +4022,8 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   }
   if ((atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events") ||
        atom_is(head, "os.eventfd_drain") || atom_is(head, "os.fd_close") ||
-       atom_is(head, "os.fd_set_nonblock") || atom_is(head, "os.dup")) && len == 2) {
+       atom_is(head, "os.fd_set_nonblock") || atom_is(head, "os.dup") ||
+       atom_is(head, "os.set_errno")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "os.epoll_del") || atom_is(head, "os.epoll_wait") ||
@@ -4346,7 +4349,8 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
   }
-  if ((atom_is(head, "net.local_port") || atom_is(head, "net.close")) && len == 2) {
+  if ((atom_is(head, "net.local_port") || atom_is(head, "net.close") ||
+       atom_is(head, "net.fd")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if (atom_is(head, "net.recv_or") && len == 5) {
@@ -5424,19 +5428,20 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||
                  atom_is(head, "net.send") || atom_is(head, "net.recv_or") ||
                  atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write") ||
-                 atom_is(head, "net.close") || atom_is(head, "net.resolve_or") || atom_is(head, "async.new") ||
+                 atom_is(head, "net.close") || atom_is(head, "net.resolve_or") ||
+                 atom_is(head, "net.fd") || atom_is(head, "async.new") ||
                  atom_is(head, "async.add") || atom_is(head, "async.remove") ||
                  atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") ||
                  atom_is(head, "async.ready_events") || atom_is(head, "async.close") ||
                  atom_is(head, "async.timer_new") || atom_is(head, "async.timer_read") ||
-                 atom_is(head, "async.timer_close") ||
+                 atom_is(head, "async.timer_close") || atom_is(head, "async.timer_fd") ||
                  atom_is(head, "os.epoll_create") || atom_is(head, "os.epoll_add") ||
                  atom_is(head, "os.epoll_mod") || atom_is(head, "os.epoll_del") ||
                  atom_is(head, "os.epoll_wait") || atom_is(head, "os.epoll_event_token") ||
                  atom_is(head, "os.epoll_event_events") || atom_is(head, "os.eventfd_create") ||
                  atom_is(head, "os.eventfd_signal") || atom_is(head, "os.eventfd_drain") ||
                  atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock") ||
-                 atom_is(head, "os.errno") || atom_is(head, "os.read") ||
+                 atom_is(head, "os.errno") || atom_is(head, "os.set_errno") || atom_is(head, "os.read") ||
                  atom_is(head, "os.write") || atom_is(head, "os.read_into") ||
                  atom_is(head, "os.write_from") || atom_is(head, "os.recv_into") ||
                  atom_is(head, "os.send_from") || atom_is(head, "os.file_open_read") ||
@@ -5537,7 +5542,7 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string") ||
                  atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
                  atom_is(head, "bytes.set_len") || atom_is(head, "bytes.capacity") ||
-                 atom_is(head, "bytes.len") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
+                 atom_is(head, "bytes.len") || atom_is(head, "bytes.is_live") || atom_is(head, "bytes.to_string") || atom_is(head, "bytes.take_string") ||
                  atom_is(head, "bytes.free") ||
                  atom_is(head, "bytes.xor_pattern") || atom_is(head, "bytes.xor_pattern_unchecked") ||
                  atom_is(head, "bytes.copy_from_str") ||

@@ -1604,6 +1604,7 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_net_send", "declare i64 @anl_net_send(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_net_recv", "declare i64 @anl_net_recv(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_net_wait", "declare i64 @anl_net_wait(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_net_handle_fd", "declare i64 @anl_net_handle_fd(ptr)") &&
          ensure_plain_decl(b, "R:anl_net_close", "declare void @anl_net_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_tls_connect", "declare ptr @anl_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_connect_alpn", "declare ptr @anl_tls_connect_alpn(ptr, i64, i64, i64, ptr, i64, i64, ptr, i64)") &&
@@ -1647,6 +1648,7 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_async_ready_events", "declare i64 @anl_async_ready_events(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_timer_new", "declare ptr @anl_timer_new(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_timer_read", "declare i64 @anl_timer_read(ptr)") &&
+         ensure_plain_decl(b, "R:anl_timer_handle_fd", "declare i64 @anl_timer_handle_fd(ptr)") &&
          ensure_plain_decl(b, "R:anl_timer_close", "declare void @anl_timer_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_new", "declare ptr @anl_coro_new(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_free", "declare void @anl_coro_free(ptr)") &&
@@ -1686,6 +1688,7 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_fd_close", "declare i32 @anl_os_fd_close(i64)") &&
          ensure_plain_decl(b, "R:anl_os_fd_set_nonblock", "declare i32 @anl_os_fd_set_nonblock(i64)") &&
          ensure_plain_decl(b, "R:anl_os_errno", "declare i64 @anl_os_errno()") &&
+         ensure_plain_decl(b, "R:anl_os_set_errno", "declare i64 @anl_os_set_errno(i64)") &&
          ensure_plain_decl(b, "R:anl_os_read", "declare i64 @anl_os_read(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_read_into", "declare i64 @anl_os_read_into(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_recv_into", "declare i64 @anl_os_recv_into(i64, ptr, i64)") &&
@@ -4259,6 +4262,15 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i64 @anl_bytes_len(i64 %s)", r, v1);
     b->need_bytes = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
+  if (atom_eq(head, "bytes.is_live")) {
+    if (len != 2) return bfail(b, op, "bytes.is_live takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_bytes_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i1 @anl_bytes_is_live(i64 %s)", r, v1);
+    b->need_bytes = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
   if (atom_eq(head, "bytes.to_string")) {
     if (len != 2) return bfail(b, op, "bytes.to_string takes handle");
     char *t1=NULL,*v1=NULL;
@@ -4870,6 +4882,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *hp=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = call i64 @anl_timer_read(ptr %s)", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.timer_fd")) {
+    if (len != 2) return bfail(b, op, "async.timer_fd takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @anl_timer_handle_fd(ptr %s)", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "async.timer_close")) {
@@ -5552,6 +5574,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i64 @anl_net_local_port(ptr %s)", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
+  if (atom_eq(head, "net.fd")) {
+    if (len != 2) return bfail(b, op, "net.fd takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @anl_net_handle_fd(ptr %s)", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
   if (atom_eq(head, "net.send")) {
     if (len != 4) return bfail(b, op, "net.send takes handle, data, timeout");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
@@ -5931,6 +5963,15 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      atom_eq(head, "os.eventfd_create") ? "anl_os_eventfd_create" :
                                                            "anl_os_errno";
     em(f, "  %s = call i64 @%s()", r, fn);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.set_errno")) {
+    if (len != 2) return bfail(b, op, "os.set_errno takes value");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_set_errno(i64 %s)", r, v1);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "os.epoll_add") || atom_eq(head, "os.epoll_mod")) {

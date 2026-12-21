@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-import subprocess, sys, tempfile
+import os, subprocess, sys, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
+_inc = str(ROOT / "lib")
+_old = os.environ.get("ANLANG_INCLUDE_PATH", "")
+os.environ["ANLANG_INCLUDE_PATH"] = f"{_inc}:{_old}" if _old else _inc
 tmp = Path(tempfile.mkdtemp(prefix="anltimer-"))
 src = tmp / "timer.anl"
 src.write_text(f'''(anl 1 (module timertest)

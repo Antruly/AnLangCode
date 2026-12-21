@@ -30,6 +30,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 ANLS = ROOT / "anlang" / "lib" / "std"
+_inc = str(ROOT / "lib")
+_old = os.environ.get("ANLANG_INCLUDE_PATH", "")
+os.environ["ANLANG_INCLUDE_PATH"] = f"{_inc}:{_old}" if _old else _inc
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 

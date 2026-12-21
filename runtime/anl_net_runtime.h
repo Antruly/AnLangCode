@@ -12,6 +12,7 @@ long anl_net_send(void *handle, const unsigned char *data, long len, long timeou
 long anl_net_recv(void *handle, unsigned char *buf, long maxlen, long timeout_ms);
 long anl_net_resolve(const char *host, long hlen, char *out, long cap);
 int anl_net_fd(void *handle);
+long anl_net_handle_fd(void *handle);
 long anl_net_wait(void *handle, long timeout_ms, long write_ready);
 void anl_net_close(void *handle);
 #endif

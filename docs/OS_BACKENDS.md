@@ -33,7 +33,7 @@
 
 ## 2. 与既有文档和 `std.os` 内建的关系
 
-既有 `docs/BACKENDS.md` 的 provider 表已保留 `async` 键：默认 `epoll`（Linux），未来替换为 `kqueue` / IOCP / `io_uring`。本文是该行与“Platform-native loop”架构条目的展开设计，不改变其他 provider 键（`json`、`crypto`、`regex`、`zlib`、`tls`、`map`、`set`、`vec`、`net`、`coro`）。
+既有 `docs/BACKENDS.md` 的 provider 表已保留 `async` 键：默认 `epoll`（Linux），未来替换为 `kqueue` / IOCP / `io_uring`；此外还提供位于 AnLang 标准库层的可选 `anio` provider（复用 vendored `std.anio` loop/op 表面，见 [ASYNC_ANIO_MIGRATION.md](ASYNC_ANIO_MIGRATION.md)），不改变既有平台原生 provider 语义。本文是该行与“Platform-native loop”架构条目的展开设计，不改变其他 provider 键（`json`、`crypto`、`regex`、`zlib`、`tls`、`map`、`set`、`vec`、`net`、`coro`）。
 
 现有 `std.os` 内建按语义分为以下组，本文只在其上增加平台原生封装，不重命名或删除任何现有内建：
 

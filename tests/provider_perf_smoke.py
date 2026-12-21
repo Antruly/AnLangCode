@@ -220,7 +220,7 @@ def main():
     try:
         uring_ok, uring_errno, _ = T.detect_io_uring(tmp)
         src = T.write_source(tmp, "perf.anl", PERF_SOURCE)
-        T.check_source(src, label="perf")
+        T.check_source(src, env=T.clean_env(), label="perf")
         exe = T.build_native(src, tmp / "perf_bin", label="perf")
         expected = expected_checksums()
         run_perf("epoll", exe, {}, expected)

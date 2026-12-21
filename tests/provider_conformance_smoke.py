@@ -640,7 +640,7 @@ def main():
     try:
         # 1. Async provider selection / configuration / fallback matrix.
         provider_src = T.write_source(tmp, "provider.anl", PROVIDER_SOURCE)
-        T.check_source(provider_src, label="provider selection")
+        T.check_source(provider_src, env=T.clean_env(), label="provider selection")
         provider_exe = T.build_native(provider_src, tmp / "provider_bin",
                                       label="provider selection")
         linux = sys.platform.startswith("linux")

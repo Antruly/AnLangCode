@@ -12,5 +12,6 @@ map=native
 set=native
 vec=native
 net=posix
+# async: epoll (default), io_uring, or anio (pure-AnLang std.anio epoll loop provider)
 async=epoll
 coro=native

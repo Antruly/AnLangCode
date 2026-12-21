@@ -491,6 +491,23 @@ int anl_net_fd(void *handle) {
 #endif
 }
 
+long anl_net_handle_fd(void *handle) {
+  anl_net_handle *h = net_check(handle);
+  if (!h) {
+#ifdef _WIN32
+    errno = ANL_EBADF;
+#else
+    errno = EBADF;
+#endif
+    return -1;
+  }
+#ifdef _WIN32
+  return (long)(intptr_t)h->fd;
+#else
+  return (long)h->fd;
+#endif
+}
+
 long anl_net_wait(void *handle, long timeout_ms, long write_ready) {
   anl_net_handle *h = net_check(handle);
   if (!h) return 0;

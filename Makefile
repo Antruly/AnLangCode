@@ -675,6 +675,9 @@ async-timer-test: all
 async-provider-test: all
 	python3 tests/async_provider_smoke.py
 
+async-anio-test: all
+	python3 tests/async_anio_smoke.py
+
 os-test: all
 	python3 tests/os_smoke.py
 

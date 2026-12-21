@@ -15,6 +15,7 @@ uint64_t anl_os_eventfd_drain(long fd);
 int anl_os_fd_close(long fd);
 int anl_os_fd_set_nonblock(long fd);
 long anl_os_errno(void);
+long anl_os_set_errno(long value);
 
 long anl_os_read(long fd, void *buf, long max_len);
 long anl_os_read_into(long fd, void *buf, long len);

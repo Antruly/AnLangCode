@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-import socket, subprocess, sys, tempfile, threading
+import os, socket, subprocess, sys, tempfile, threading
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
+_inc = str(ROOT / "lib")
+_old = os.environ.get("ANLANG_INCLUDE_PATH", "")
+os.environ["ANLANG_INCLUDE_PATH"] = f"{_inc}:{_old}" if _old else _inc
 tmp = Path(tempfile.mkdtemp(prefix="anlasync-"))
 def echo_server():
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

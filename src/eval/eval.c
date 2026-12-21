@@ -6227,6 +6227,13 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     return val_u64(ev, v ? (uint64_t)v->len : 0u);
   }
+  if (atom_is(head, "bytes.is_live")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.is_live"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.is_live requires handle"); return NULL; }
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
+    return val_bool(ev, v != NULL);
+  }
   if (atom_is(head, "bytes.to_string")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.to_string"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
@@ -7506,6 +7513,13 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_i64(ev, (int64_t)anl_timer_read(h));
   }
+  if (atom_is(head, "async.timer_fd")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid async.timer_fd"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "async.timer_fd requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, (int64_t)anl_timer_handle_fd(h));
+  }
   if (atom_is(head, "async.timer_close")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid async.timer_close"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
@@ -8108,6 +8122,13 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_i64(ev, (int64_t)anl_net_local_port(h));
   }
+  if (atom_is(head, "net.fd")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.fd"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.fd requires handle"); return NULL; }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, (int64_t)anl_net_handle_fd(h));
+  }
   if (atom_is(head, "net.send")) {
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.send"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
@@ -8498,6 +8519,12 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (atom_is(head, "os.epoll_create")) return val_i64(ev, (int64_t)anl_os_epoll_create());
     if (atom_is(head, "os.eventfd_create")) return val_i64(ev, (int64_t)anl_os_eventfd_create());
     return val_i64(ev, (int64_t)anl_os_errno());
+  }
+  if (atom_is(head, "os.set_errno")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.set_errno"); return NULL; }
+    anl_eval_value *vv = frame_temp(ev, frame, items[1], items[1]);
+    if (vv == NULL || vv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.set_errno requires i64"); return NULL; }
+    return val_i64(ev, (int64_t)anl_os_set_errno((long)raw_signed(vv->as.integer, 64)));
   }
   if (atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) {
     if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.epoll_add/mod"); return NULL; }

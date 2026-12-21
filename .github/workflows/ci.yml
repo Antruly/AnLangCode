@@ -292,6 +292,7 @@ jobs:
           async-test
           async-timer-test
           async-provider-test
+          async-anio-test
           os-test
           os-net-test
           os-fd-test

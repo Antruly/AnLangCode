@@ -17,8 +17,10 @@
 #ifdef _WIN32
 #include "anl_win32.h"
 #define ANL_ASYNC_ENOSYS ANL_ENOSYS
+#define ANL_ASYNC_EBADF ANL_EBADF
 #else
 #define ANL_ASYNC_ENOSYS ENOSYS
+#define ANL_ASYNC_EBADF EBADF
 #endif
 
 #define ANL_ASYNC_MAGIC 0x55415359
@@ -54,6 +56,15 @@ static anl_timer_handle *timer_check(void *h) {
 int anl_timer_fd(void *h) {
   anl_timer_handle *t = timer_check(h);
   return t ? t->fd : -1;
+}
+
+long anl_timer_handle_fd(void *h) {
+  anl_timer_handle *t = timer_check(h);
+  if (!t) {
+    errno = ANL_ASYNC_EBADF;
+    return -1;
+  }
+  return (long)t->fd;
 }
 
 void *anl_timer_new(long delay_ms, long interval_ms) {

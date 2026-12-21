@@ -5061,6 +5061,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (bytes.len %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.is_live")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.is_live takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "bytes.is_live requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.is_live %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "bytes.to_string")) {
     if (len != 2) return fail(g->ctx, expr, "bytes.to_string takes handle");
     const anl_sexpr *ht = NULL; size_t hv = 0;
@@ -6018,6 +6026,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "async.timer_fd")) {
+    if (len != 2) return fail(g->ctx, expr, "async.timer_fd takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "async.timer_fd requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (async.timer_fd %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "async.new")) {
     if (len != 1) return fail(g->ctx, expr, "async.new takes no args");
     const size_t t = g->temp_counter++;
@@ -6706,6 +6722,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "net.fd")) {
+    if (len != 2) return fail(g->ctx, expr, "net.fd takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "net.fd requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.fd %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "backend.name")) {
     if (len != 2) return fail(g->ctx, expr, "backend.name takes provider");
     const anl_sexpr *pt = NULL; size_t pv = 0;
@@ -6936,6 +6960,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (len != 1) return fail(g->ctx, expr, "os.errno takes no operands");
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (os.errno))", t)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.set_errno")) {
+    if (len != 2) return fail(g->ctx, expr, "os.set_errno takes value");
+    const anl_sexpr *vt = NULL; size_t vv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv) || !atom_is(vt, "i64"))
+      return fail(g->ctx, expr, "os.set_errno requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.set_errno %%%zu))", t, vv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
   if (atom_is(head, "os.epoll_add") || atom_is(head, "os.epoll_mod")) {

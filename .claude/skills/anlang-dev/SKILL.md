@@ -34,6 +34,7 @@ make crypto-safe-test  # SHA-1 legacy/HMAC, AES-128/192/256-GCM, ChaCha20-Poly13
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
 make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
 make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull streaming tokenizer dual-backend/ASan/large/deep smoke
+make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)
 ```
 
 ## Language/compiler workflow

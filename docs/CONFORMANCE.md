@@ -4,12 +4,13 @@ This document is the executable conformance matrix for AnLang's replaceable
 providers (AnLang issues #15 and #4; RFC Antruly/anio#6 section 5 capability
 boundaries). It covers the asynchronous, networking and OS provider surfaces:
 
-- `std.async` loops and timers (`epoll`, Linux `io_uring`, and explicit
-  failure/blocking-fallback boundaries),
+- `std.async` loops and timers (`epoll`, Linux `io_uring`, the AnLang `anio`
+  provider, and explicit failure/blocking-fallback boundaries),
 - `std.net` blocking TCP/UDP handles and vector/address parsers,
 - `std.os` low-level epoll/eventfd/io_uring/socket/file/stat/zero-copy
   primitives, plus `kqueue`/IOCP stubs on Linux,
-- `std.anio` loop/timer/wakeup adapter (vendored from Antruly/anio),
+- `std.anio` loop/timer/wakeup adapter (vendored from Antruly/anio) and the
+  `std.async`/`std.sched` `anio` provider (`make async-anio-test`),
 - provider selection (`ANLANG_ASYNC_BACKEND`, `ANLANG_NET_BACKEND`,
   `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`, `std.backend`).
 
@@ -63,6 +64,7 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | `io_uring` | timers/timeouts/multiple loops | `readiness io_uring` | PASS (same skip rule) |
 | `kqueue` / `iocp` | selection observed, create fails explicitly with `ENOSYS`, no silent fallback to epoll | `provider_conformance_smoke.py` (`reserved provider`), `provider_security_smoke.py` stubs | EXPECTED ENOSYS (Linux); target real path UNVERIFIED |
 | all async | block-handle leak check for repeated loop create/close (io_uring) | existing `tests/async_provider_smoke.py` (`make async-provider-test`), ASan/LSan | PASS |
+| `anio` (AnLang provider) | provider selection via env/config, explicit failure of unknown/reserved values, loop/ready/fd/timer operations via vendored `std.anio`, `std.net.fd`/`std.async.timer_fd` capabilities, `EINVAL`/`EBADF` validation, `std.sched` op-token deadlines (`err_timeout()==110`), timer/io cancellation, echo server, epoll fallback parity | `tests/async_anio_smoke.py` (`make async-anio-test`), interpreter + native ASan/LSan | PASS |
 
 ### 1.2 Networking and blocking fallback
 
@@ -159,22 +161,26 @@ measured without ASan preload to stay representative and stable.
   alive/aligned until completion. The safe `bytes` zero-copy wrappers are
   synchronous and do not expose asynchronous buffer-span/iov operations yet.
 - **RFC anio#6 section 5 capability gaps.** The vendored `std.anio` snapshot
-  does not yet expose op-id/completion-queue/cancel/deadline APIs, zero-copy
-  async spans, async DNS, TLS transport hooks or async UDP; `std.sched`
-  provides a cooperative fallback with cancellation/deadlines, `std.async`
-  provides readiness + timers, and synchronous `std.net` covers blocking
-  TCP/UDP. Those upstream capabilities remain out of scope for this gate.
+  exposes the op-id/completion-queue/cancel/deadline model, and `std.sched`
+  drives it when the `anio` async provider is selected (`make async-anio-test`);
+  zero-copy async spans, async DNS, TLS transport hooks and async UDP remain
+  out of scope for this gate. `std.sched` keeps a cooperative fallback path for
+  `epoll`/`io_uring`, `std.async` provides readiness + timers, and synchronous
+  `std.net` covers blocking TCP/UDP.
 - **Event mask/error mapping nuance.** `std.async` maps error/hangup to the
   read bit (`1`) per its public API; `std.os.epoll_event_events` exposes a
   distinct error bit (`4`). Both are documented in [STDLIB.md](STDLIB.md).
   `std.async.add` rejects masks outside `1..3` with `EINVAL` consistently on
-  both providers.
+  all providers (epoll, io_uring and anio).
 
 ## 4. Security notes
 
 - **Opaque handles and liveness.** `std.async` loops use a bounded 64-slot
   per-thread table with generation encoding; stale/forged/closed handles are
   rejected with `EBADF` before any dereference (and `close` is idempotent).
+  The `anio` provider validates loops via `bytes.is_live` + length/marker/
+  tombstone checks before calling `std.anio`, and maps handles through the
+  liveness-checked `std.net.fd` / `std.async.timer_fd` capabilities.
   `std.net` and timer handles use thread-local live lists checked before
   dereference. `std.os` io_uring rings and kqueue/IOCP tables use bounded
   64-slot generation tables; `0`/negative handles never access memory.
@@ -224,3 +230,13 @@ make kqueue-stub-test && make iocp-stub-test && make iocp-overlapped-stub-test
 make kqueue-compile-guard
 make sanitize
 ```
+
+
+### anio provider scope
+
+`make async-anio-test` verifies the `anio` provider on Linux for `std.async`
+loop/readiness/timerfd registration and `std.sched` op-token deadlines,
+cancellation and echo. It uses the minimal documented `std.net.fd` and
+`std.async.timer_fd` capabilities; handles without an fd mapping (such as
+`std.tls` handles) fail explicitly with `EBADF`, and `std.async` timers remain
+timerfd-based. See [ASYNC_ANIO_MIGRATION.md](ASYNC_ANIO_MIGRATION.md).

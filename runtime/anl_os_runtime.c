@@ -1785,6 +1785,12 @@ long anl_os_errno(void) {
   return (long)errno;
 }
 
+long anl_os_set_errno(long value) {
+  int old = errno;
+  errno = (int)value;
+  return (long)old;
+}
+
 long anl_os_fail_einval(void) {
   errno = ANL_EINVAL;
   return -1;

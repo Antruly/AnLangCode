@@ -9,6 +9,7 @@ long anl_async_ready_handle(void *handle, long index);
 long anl_async_ready_events(void *handle, long index);
 void *anl_timer_new(long delay_ms, long interval_ms);
 int anl_timer_fd(void *h);
+long anl_timer_handle_fd(void *h);
 long anl_timer_read(void *h);
 void anl_timer_close(void *h);
 #endif
