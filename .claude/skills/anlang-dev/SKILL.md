@@ -30,6 +30,7 @@ make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPP
 make traits-test     # trait/impl/bounds/where 静态单态化垂直切片正反例与双后端对拍
 make traits-default-test # trait 默认方法体正反例/impl 省略与覆盖/跨模块 .anh 契约/双后端与 ASan/LSan 对拍
 make traits-generic-test # 泛型/blanket impl type-params/bounds/嵌套类型应用/递归 bound/coherence/孤儿/默认方法/import/.anlir/.anh/双后端与 ASan/LSan
+make traits-assoc-test # 关联类型声明/绑定、trait 方法签名/默认体/call.trait 替换、泛型 impl 绑定、投影单态化、稳定诊断、.anlir/import/.anh、双后端与 ASan/LSan
 make traits-spec-test # trait/impl 诊断契约与设计文档门禁
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests

@@ -4286,11 +4286,31 @@ static bool anh_valid_trait_method(const anl_sexpr *fn) {
   return seen_params && seen_ret && seen_eff;
 }
 
+static bool anh_valid_assoc_decl(const anl_sexpr *e) {
+  if (!anh_form(e, "assoc") || e->as.list.len != 3u ||
+      !anh_atom_eq(e->as.list.items[1], "type") ||
+      !anh_valid_name_atom(e->as.list.items[2])) {
+    return false;
+  }
+  return true;
+}
+
+static bool anh_valid_assoc_binding(const anl_sexpr *e) {
+  if (!anh_form(e, "assoc") || e->as.list.len != 4u ||
+      !anh_atom_eq(e->as.list.items[1], "type") ||
+      !anh_valid_name_atom(e->as.list.items[2]) ||
+      !anh_valid_type_expr(e->as.list.items[3], 0)) {
+    return false;
+  }
+  return true;
+}
+
 static bool anh_validate_trait(const anl_sexpr *t) {
   if (!anh_form(t, "trait") || t->as.list.len < 3u ||
       !anh_valid_name_atom(t->as.list.items[1])) return false;
   for (size_t i = 2; i < t->as.list.len; ++i) {
-    if (!anh_valid_trait_method(t->as.list.items[i])) return false;
+    if (!anh_valid_trait_method(t->as.list.items[i]) &&
+        !anh_valid_assoc_decl(t->as.list.items[i])) return false;
   }
   return true;
 }
@@ -4343,7 +4363,8 @@ static bool anh_validate_impl(const anl_sexpr *impl) {
   if (pos + 2u > len || !anh_valid_name_atom(items[pos]) ||
       !anh_valid_type_expr(items[pos + 1u], 0)) return false;
   for (size_t i = pos + 2u; i < len; ++i) {
-    if (!anh_valid_trait_method(items[i])) return false;
+    if (!anh_valid_trait_method(items[i]) &&
+        !anh_valid_assoc_binding(items[i])) return false;
   }
   return true;
 }
@@ -4392,6 +4413,22 @@ static bool anh_emit_trait_method_canonical(anl_buf *o, const anl_sexpr *fn,
   return true;
 }
 
+static bool anh_emit_assoc_canonical(anl_buf *o, const anl_sexpr *e,
+                                     bool include_type) {
+  if (!anh_form(e, "assoc") || e->as.list.len != (include_type ? 4u : 3u) ||
+      !anh_atom_eq(e->as.list.items[1], "type") ||
+      e->as.list.items[2]->kind != ANL_SEXPR_ATOM) return false;
+  if (!anh_puts(o, "(assoc type ") ||
+      !anl_buf_append(o, e->as.list.items[2]->as.atom.data,
+                      e->as.list.items[2]->as.atom.len)) return false;
+  if (include_type) {
+    if (!anh_puts(o, " ") || !anh_write_expr(o, e->as.list.items[3], 0)) {
+      return false;
+    }
+  }
+  return anl_buf_append_byte(o, (unsigned char)')');
+}
+
 static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
                                           bool *ok) {
   *ok = false;
@@ -4401,11 +4438,15 @@ static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
   if (!anh_puts(o, "(trait ") ||
       !anl_buf_append(o, name->as.atom.data, name->as.atom.len)) return false;
   for (size_t i = 2; i < t->as.list.len; ++i) {
-    bool emitted = false;
-    if (!anh_puts(o, " ") ||
-        !anh_emit_trait_method_canonical(o, t->as.list.items[i], true,
-                                         &emitted) ||
-        !emitted) return false;
+    if (!anh_puts(o, " ")) return false;
+    const anl_sexpr *child = t->as.list.items[i];
+    if (anh_form(child, "assoc")) {
+      if (!anh_emit_assoc_canonical(o, child, false)) return false;
+    } else {
+      bool emitted = false;
+      if (!anh_emit_trait_method_canonical(o, child, true, &emitted) ||
+          !emitted) return false;
+    }
   }
   if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
   *ok = true;
@@ -4439,9 +4480,13 @@ static bool anh_emit_impl_decl_canonical(anl_buf *o, const anl_sexpr *impl,
     return false;
   }
   for (size_t i = pos + 2u; i < len; ++i) {
+    if (!anh_puts(o, " ")) return false;
+    if (anh_form(items[i], "assoc")) {
+      if (!anh_emit_assoc_canonical(o, items[i], true)) return false;
+      continue;
+    }
     bool emitted = false;
-    if (!anh_puts(o, " ") ||
-        !anh_emit_trait_method_canonical(o, items[i], false, &emitted) ||
+    if (!anh_emit_trait_method_canonical(o, items[i], false, &emitted) ||
         !emitted) return false;
   }
   if (!anl_buf_append_byte(o, (unsigned char)')')) return false;

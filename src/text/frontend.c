@@ -120,6 +120,9 @@ typedef struct anl_ctx {
   size_t const_count;
   const anl_sexpr *cur_type_params;
   bool allow_self_type;
+  const anl_sexpr *cur_trait_assoc[64];
+  size_t cur_trait_assoc_count;
+  const anl_sexpr *cur_trait_name;
   const anl_sexpr *traits[256];
   size_t trait_count;
   const anl_sexpr *impls[256];
@@ -522,11 +525,27 @@ static bool type_expr_app_info(const anl_sexpr *t, anl_type_app *out) {
   return false;
 }
 
+static const anl_sexpr *find_trait_decl_anl(anl_ctx *ctx,
+                                            const anl_sexpr *name);
+static const anl_sexpr *trait_find_assoc_decl_anl(const anl_sexpr *trait,
+                                                   const anl_sexpr *name);
+
+static bool ctx_assoc_contains(const anl_ctx *ctx, const anl_sexpr *atom) {
+  if (!is_atom(atom)) return false;
+  for (size_t i = 0; i < ctx->cur_trait_assoc_count; ++i) {
+    if (atoms_equal(ctx->cur_trait_assoc[i], atom)) return true;
+  }
+  return false;
+}
+
 static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                      const anl_sexpr *type_params,
                                      bool inst_arg, bool in_type_app) {
   if (is_atom(t)) {
     if (ctx->allow_self_type && atom_is(t, "Self")) {
+      return true;
+    }
+    if (ctx_assoc_contains(ctx, t)) {
       return true;
     }
     if (is_128bit_int_type_atom_anl(t)) {
@@ -629,6 +648,26 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
     }
     return true;
   }
+  if (atom_is(head, "assoc-type")) {
+    if (len != 4u || !is_atom(items[1]) || !is_atom(items[2])) {
+      return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "assoc-type must be (assoc-type TRAIT ITEM TYPE)");
+    }
+    const anl_sexpr *ptrait = find_trait_decl_anl(ctx, items[1]);
+    if (ptrait == NULL) {
+      return fail_fmt(ctx, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown trait %.*s",
+                      (int)items[1]->as.atom.len, items[1]->as.atom.data);
+    }
+    if (trait_find_assoc_decl_anl(ptrait, items[2]) == NULL) {
+      return fail_fmt(ctx, items[2], ANL_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown associated type %.*s.%.*s",
+                      (int)items[1]->as.atom.len, items[1]->as.atom.data,
+                      (int)items[2]->as.atom.len, items[2]->as.atom.data);
+    }
+    return validate_type_expr_flags(ctx, items[3], type_params, inst_arg,
+                                    in_type_app);
+  }
   if (atom_is(head, "ffi")) {
     if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
       return fail(ctx, t, "ffi type must be (ffi BINDING TYPE)");
@@ -696,6 +735,11 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                     "type parameter %.*s cannot be applied to type arguments",
                     (int)head->as.atom.len, head->as.atom.data);
   }
+  if (ctx_assoc_contains(ctx, head)) {
+    return fail_fmt(ctx, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "associated type %.*s cannot be applied to type arguments",
+                    (int)head->as.atom.len, head->as.atom.data);
+  }
   const anl_sexpr *decl = find_any_type_decl(ctx, head);
   if (decl == NULL) {
     if (inst_arg) {
@@ -752,6 +796,26 @@ static const anl_sexpr *new_type_list(anl_ctx *ctx, const anl_sexpr *like,
   node->as.list.items = copy;
   node->as.list.len = len;
   for (size_t i = 0; i < len; ++i) copy[i] = (anl_sexpr *)items[i];
+  return node;
+}
+
+static const anl_sexpr *new_type_atom_like(anl_ctx *ctx, const char *text,
+                                          const anl_sexpr *like) {
+  size_t len = strlen(text);
+  char *copy = (char *)anl_arena_alloc(ctx->arena, len + 1u, 1);
+  anl_sexpr *node = (anl_sexpr *)anl_arena_alloc(
+      ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  if (copy == NULL || node == NULL) {
+    ctx->oom = true;
+    ctx->failed = true;
+    return NULL;
+  }
+  memcpy(copy, text, len + 1u);
+  memset(node, 0, sizeof(*node));
+  node->kind = ANL_SEXPR_ATOM;
+  node->span = like != NULL ? like->span : (anl_span){0, 0};
+  node->as.atom.data = copy;
+  node->as.atom.len = len;
   return node;
 }
 
@@ -1121,6 +1185,39 @@ static const anl_sexpr *trait_find_method_anl(const anl_sexpr *trait,
   return NULL;
 }
 
+static const anl_sexpr *trait_find_assoc_decl_anl(const anl_sexpr *trait,
+                                                   const anl_sexpr *name) {
+  if (!is_list(trait) || !is_atom(name)) return NULL;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (is_form(item, "assoc") && item->as.list.len == 3u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2]) &&
+        atoms_equal(item->as.list.items[2], name)) {
+      return item;
+    }
+  }
+  return NULL;
+}
+
+static size_t trait_collect_assoc_anl(const anl_sexpr *trait,
+                                      const anl_sexpr **out, size_t cap) {
+  size_t count = 0;
+  if (!is_list(trait)) return 0;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (is_form(item, "assoc") && item->as.list.len == 3u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2])) {
+      if (count < cap) out[count] = item->as.list.items[2];
+      count += 1u;
+    }
+  }
+  return count;
+}
+
 static const anl_sexpr *fn_find_field_anl(const anl_sexpr *fn,
                                           const char *name) {
   if (!is_list(fn)) return NULL;
@@ -1302,29 +1399,110 @@ static bool validate_trait_decl_anl(anl_ctx *ctx, const anl_sexpr *decl) {
       }
     }
   }
+  const anl_sexpr *assoc_names[64];
+  size_t assoc_count = 0;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
-    const anl_sexpr *method = decl->as.list.items[i];
-    if (is_form(method, "type-params")) {
-      return fail_code(ctx, method, ANL_DIAG_UNSUPPORTED, "TYPE",
+    const anl_sexpr *item = decl->as.list.items[i];
+    if (is_form(item, "type-params")) {
+      return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                        "generic traits are not supported in this version");
     }
-    if (!is_form(method, "fn")) {
-      return fail_code(ctx, method, ANL_DIAG_UNSUPPORTED, "TYPE",
+    if (is_form(item, "super") || is_form(item, "supertrait")) {
+      return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "supertraits are not supported in this version");
+    }
+    if (is_form(item, "assoc")) {
+      if (item->as.list.len < 2u || !is_atom(item->as.list.items[1])) {
+        return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "trait associated item must be (assoc type NAME)");
+      }
+      if (atom_is(item->as.list.items[1], "const")) {
+        return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+                         "associated constants are not supported in this version");
+      }
+      if (!atom_is(item->as.list.items[1], "type")) {
+        return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+                         "trait associated items are not supported in this version");
+      }
+      if (item->as.list.len > 3u) {
+        return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+                         "generic associated types are not supported in this version");
+      }
+      if (item->as.list.len != 3u || !is_atom(item->as.list.items[2])) {
+        return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "associated type declaration must be (assoc type NAME)");
+      }
+      const anl_sexpr *aname = item->as.list.items[2];
+      if (!is_type_name_atom_anl(aname)) {
+        return fail_code(ctx, aname, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "invalid associated type name");
+      }
+      if (is_primitive_type_atom_anl(aname)) {
+        return fail_fmt(ctx, aname, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "associated type name %.*s collides with a primitive type",
+                        (int)aname->as.atom.len, aname->as.atom.data);
+      }
+      if (name_has_reserved_prefix(aname)) {
+        return fail_fmt(ctx, aname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                        "name %.*s uses reserved prefix %s",
+                        (int)aname->as.atom.len, aname->as.atom.data,
+                        reserved_prefix_name(aname));
+      }
+      for (size_t j = 0; j < assoc_count; ++j) {
+        if (atoms_equal(assoc_names[j], aname)) {
+          return fail_fmt(ctx, aname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                          "duplicate associated type %.*s",
+                          (int)aname->as.atom.len, aname->as.atom.data);
+        }
+      }
+      if (assoc_count >= 64u) {
+        return fail(ctx, item, "too many associated type declarations");
+      }
+      assoc_names[assoc_count++] = aname;
+      continue;
+    }
+    if (!is_form(item, "fn")) {
+      return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                        "trait associated items are not supported in this version");
     }
+  }
+  const anl_sexpr *saved_assoc[64];
+  size_t saved_count = ctx->cur_trait_assoc_count;
+  const anl_sexpr *saved_trait_name = ctx->cur_trait_name;
+  if (saved_count > 64u) saved_count = 64u;
+  for (size_t k = 0; k < saved_count; ++k) {
+    saved_assoc[k] = ctx->cur_trait_assoc[k];
+  }
+  ctx->cur_trait_assoc_count = assoc_count;
+  for (size_t k = 0; k < assoc_count; ++k) {
+    ctx->cur_trait_assoc[k] = assoc_names[k];
+  }
+  ctx->cur_trait_name = name;
+  bool ok = true;
+  for (size_t i = 2; i < decl->as.list.len && ok; ++i) {
+    const anl_sexpr *method = decl->as.list.items[i];
+    if (!is_form(method, "fn")) continue;
     const anl_sexpr *mname = method->as.list.len >= 2u
                                  ? method->as.list.items[1] : NULL;
     for (size_t j = 2; j < i; ++j) {
       const anl_sexpr *prev = decl->as.list.items[j];
       if (is_form(prev, "fn") && prev->as.list.len >= 2u &&
           atoms_equal(prev->as.list.items[1], mname)) {
-        return fail_fmt(ctx, mname, ANL_DIAG_DUPLICATE_NAME, "NAME",
-                        "duplicate trait method %.*s",
-                        (int)mname->as.atom.len, mname->as.atom.data);
+        ok = fail_fmt(ctx, mname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                      "duplicate trait method %.*s",
+                      (int)mname->as.atom.len, mname->as.atom.data);
+        break;
       }
     }
-    if (!validate_trait_method_anl(ctx, method)) return false;
+    if (!ok) break;
+    ok = validate_trait_method_anl(ctx, method);
   }
+  ctx->cur_trait_assoc_count = saved_count;
+  for (size_t k = 0; k < saved_count; ++k) {
+    ctx->cur_trait_assoc[k] = saved_assoc[k];
+  }
+  ctx->cur_trait_name = saved_trait_name;
+  if (!ok) return false;
   if (ctx->trait_count >= 256u) {
     return fail(ctx, decl, "too many trait declarations");
   }
@@ -1332,7 +1510,8 @@ static bool validate_trait_decl_anl(anl_ctx *ctx, const anl_sexpr *decl) {
   return true;
 }
 
-static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
+static bool validate_impl_target_type_named_anl(anl_ctx *ctx, const anl_sexpr *t,
+                                               const char *invalid_message) {
   if (is_atom(t)) {
     if (is_128bit_int_type_atom_anl(t)) {
       return fail_code(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -1345,7 +1524,7 @@ static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
     }
     if (atom_is(t, "Self") || !is_type_name_atom_anl(t)) {
       return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                       "impl target type must be a concrete non-region type");
+                       invalid_message);
     }
     const anl_sexpr *decl = find_any_type_decl(ctx, t);
     if (decl == NULL) {
@@ -1355,7 +1534,7 @@ static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
                         (int)t->as.atom.len, t->as.atom.data);
       }
       return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                       "impl target type must be a concrete non-region type");
+                       invalid_message);
     }
     const size_t arity = type_decl_arity(decl);
     if (arity > 0u) {
@@ -1368,7 +1547,7 @@ static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
   }
   if (!is_list(t) || t->as.list.len < 2u || !is_atom(t->as.list.items[0])) {
     return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                     "impl target type must be a concrete non-region type");
+                     invalid_message);
   }
   const anl_sexpr *head = t->as.list.items[0];
   if (ctx->cur_type_params != NULL &&
@@ -1380,7 +1559,7 @@ static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
   if (is_builtin_type_form_atom(head) || atom_is(head, "inst") ||
       atom_is(head, "Self") || atom_is(head, "ffi")) {
     return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                     "impl target type must be a concrete non-region type");
+                     invalid_message);
   }
   const anl_sexpr *decl = find_any_type_decl(ctx, head);
   if (decl == NULL) {
@@ -1401,13 +1580,24 @@ static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
                     arity == 1u ? "" : "s", t->as.list.len - 1u);
   }
   for (size_t i = 1; i < t->as.list.len; ++i) {
-    if (!validate_impl_target_type_anl(ctx, t->as.list.items[i])) {
+    if (!validate_impl_target_type_named_anl(ctx, t->as.list.items[i],
+                                                       invalid_message)) {
       return false;
     }
   }
   return true;
 }
 
+
+static bool validate_impl_target_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
+  return validate_impl_target_type_named_anl(
+      ctx, t, "impl target type must be a concrete non-region type");
+}
+
+static bool validate_assoc_binding_type_anl(anl_ctx *ctx, const anl_sexpr *t) {
+  return validate_impl_target_type_named_anl(
+      ctx, t, "impl associated type binding must be a concrete non-region type");
+}
 static bool parse_impl_method_info(anl_ctx *ctx, const anl_sexpr *fn,
                                    const anl_sexpr *impl_type_params_form,
                                    const anl_sexpr *impl_bounds_form,
@@ -1645,8 +1835,54 @@ static bool validate_impl_block_anl_inner(anl_ctx *ctx,
   if (target_text == NULL) return false;
   const char *trait_text = anl_type_text(ctx, trait_name);
   if (trait_text == NULL) return false;
+  const anl_sexpr *bound_assoc[64];
+  size_t bound_assoc_count = 0;
+  for (size_t i = method_start; i < len; ++i) {
+    const anl_sexpr *item = items[i];
+    if (!is_form(item, "assoc")) continue;
+    if (item->as.list.len < 2u || !is_atom(item->as.list.items[1])) {
+      return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "impl associated item must be (assoc type NAME TYPE)");
+    }
+    if (atom_is(item->as.list.items[1], "const")) {
+      return fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "associated constants are not supported in this version");
+    }
+    if (!atom_is(item->as.list.items[1], "type") || item->as.list.len != 4u ||
+        !is_atom(item->as.list.items[2])) {
+      return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "impl associated type binding must be (assoc type NAME TYPE)");
+    }
+    const anl_sexpr *aname = item->as.list.items[2];
+    if (!is_type_name_atom_anl(aname)) {
+      return fail_code(ctx, aname, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid associated type name");
+    }
+    for (size_t j = 0; j < bound_assoc_count; ++j) {
+      if (atoms_equal(bound_assoc[j], aname)) {
+        return fail_fmt(ctx, aname, ANL_DIAG_E_IMPL_CONFLICT, "TYPE",
+                        "conflicting associated type %.*s in impl %s %s",
+                        (int)aname->as.atom.len, aname->as.atom.data,
+                        trait_text, target_text);
+      }
+    }
+    if (trait_find_assoc_decl_anl(trait, aname) == NULL) {
+      return fail_fmt(ctx, aname, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+                      "impl %s %s has extra associated type %.*s",
+                      trait_text, target_text,
+                      (int)aname->as.atom.len, aname->as.atom.data);
+    }
+    if (!validate_assoc_binding_type_anl(ctx, item->as.list.items[3])) {
+      return false;
+    }
+    if (bound_assoc_count >= 64u) {
+      return fail(ctx, item, "too many associated type bindings");
+    }
+    bound_assoc[bound_assoc_count++] = aname;
+  }
   for (size_t i = method_start; i < len; ++i) {
     const anl_sexpr *method = items[i];
+    if (is_form(method, "assoc")) continue;
     if (!is_form(method, "fn") || method->as.list.len < 2u ||
         !is_ident_atom(method->as.list.items[1])) {
       return fail_code(ctx, method, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -1670,6 +1906,30 @@ static bool validate_impl_block_anl_inner(anl_ctx *ctx,
                       "impl %s %s has extra method %.*s", trait_text,
                       target_text, (int)mname->as.atom.len,
                       mname->as.atom.data);
+    }
+  }
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *trait_item = trait->as.list.items[i];
+    if (!is_form(trait_item, "assoc")) continue;
+    if (trait_item->as.list.len != 3u ||
+        !is_atom(trait_item->as.list.items[1]) ||
+        !atom_is(trait_item->as.list.items[1], "type") ||
+        !is_atom(trait_item->as.list.items[2])) {
+      continue;
+    }
+    const anl_sexpr *aname = trait_item->as.list.items[2];
+    bool found = false;
+    for (size_t j = 0; j < bound_assoc_count; ++j) {
+      if (atoms_equal(bound_assoc[j], aname)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      return fail_fmt(ctx, decl, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+                      "impl %s %s is missing associated type %.*s",
+                      trait_text, target_text,
+                      (int)aname->as.atom.len, aname->as.atom.data);
     }
   }
   for (size_t i = 2; i < trait->as.list.len; ++i) {
@@ -2961,6 +3221,249 @@ static bool infer_self_from_param_anl(const anl_sexpr *param_t,
   return true;
 }
 
+static bool sexpr_contains_atom_anl(const anl_sexpr *t, const char *text) {
+  if (t == NULL) return false;
+  if (is_atom(t)) return atom_is(t, text);
+  if (!is_list(t)) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (sexpr_contains_atom_anl(t->as.list.items[i], text)) return true;
+  }
+  return false;
+}
+
+static bool impl_header_parse_anl(const anl_sexpr *decl,
+                                  const anl_sexpr **tp_inner,
+                                  const anl_sexpr **trait_name,
+                                  const anl_sexpr **target,
+                                  size_t *method_start) {
+  *tp_inner = NULL;
+  *trait_name = NULL;
+  *target = NULL;
+  *method_start = 0;
+  if (!is_form(decl, "impl") || decl->as.list.len < 3u) return false;
+  const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
+  const size_t len = decl->as.list.len;
+  size_t pos = 1u;
+  if (pos < len && is_form(items[pos], "type-params")) {
+    *tp_inner = type_params_inner(items[pos]);
+    pos += 1u;
+  }
+  if (pos < len && (is_form(items[pos], "bounds") ||
+                    is_form(items[pos], "where"))) {
+    pos += 1u;
+  }
+  if (pos + 2u > len || !is_atom(items[pos])) return false;
+  *trait_name = items[pos];
+  *target = items[pos + 1u];
+  *method_start = pos + 2u;
+  return true;
+}
+
+static bool impl_find_assoc_binding_anl(const anl_sexpr *decl, size_t method_start,
+                                        const anl_sexpr *assoc_name,
+                                        const anl_sexpr **out_type) {
+  const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
+  const size_t len = decl->as.list.len;
+  for (size_t i = method_start; i < len; ++i) {
+    const anl_sexpr *item = items[i];
+    if (is_form(item, "assoc") && item->as.list.len == 4u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2]) &&
+        atoms_equal(item->as.list.items[2], assoc_name)) {
+      *out_type = item->as.list.items[3];
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool pattern_bind_match_anl(const anl_sexpr *pattern,
+                                   const anl_sexpr *concrete,
+                                   const anl_sexpr *params_inner,
+                                   const anl_sexpr **binds, size_t bind_count) {
+  if (is_atom(pattern)) {
+    size_t idx = type_params_lookup(params_inner, pattern);
+    if (idx != (size_t)-1) {
+      if (idx >= bind_count) return false;
+      if (binds[idx] == NULL) {
+        if (!is_atom(concrete) && !is_list(concrete)) return false;
+        ((const anl_sexpr **)binds)[idx] = concrete;
+        return true;
+      }
+      return sexpr_equal(binds[idx], concrete);
+    }
+    return is_atom(concrete) && atoms_equal(pattern, concrete);
+  }
+  if (!is_list(pattern) || pattern->as.list.len < 2u ||
+      !is_atom(pattern->as.list.items[0])) {
+    return false;
+  }
+  if (!is_list(concrete) || concrete->as.list.len != pattern->as.list.len ||
+      !is_atom(concrete->as.list.items[0])) {
+    return false;
+  }
+  if (!atoms_equal(pattern->as.list.items[0], concrete->as.list.items[0])) {
+    return false;
+  }
+  for (size_t i = 1; i < pattern->as.list.len; ++i) {
+    if (!pattern_bind_match_anl(pattern->as.list.items[i],
+                                concrete->as.list.items[i], params_inner,
+                                binds, bind_count)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool find_impl_assoc_binding_anl(anl_ctx *ctx,
+                                        const anl_sexpr *trait_name,
+                                        const anl_sexpr *assoc_name,
+                                        const anl_sexpr *self_type,
+                                        const anl_sexpr **out_type) {
+  *out_type = NULL;
+  for (size_t i = 0; i < ctx->impl_count; ++i) {
+    const anl_sexpr *decl = ctx->impls[i];
+    const anl_sexpr *tp_inner = NULL;
+    const anl_sexpr *in_trait = NULL;
+    const anl_sexpr *target = NULL;
+    size_t method_start = 0;
+    if (!impl_header_parse_anl(decl, &tp_inner, &in_trait, &target,
+                               &method_start)) {
+      continue;
+    }
+    if (tp_inner != NULL || !atoms_equal(in_trait, trait_name)) continue;
+    if (!sexpr_equal(target, self_type)) continue;
+    if (impl_find_assoc_binding_anl(decl, method_start, assoc_name, out_type)) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < ctx->impl_count; ++i) {
+    const anl_sexpr *decl = ctx->impls[i];
+    const anl_sexpr *tp_inner = NULL;
+    const anl_sexpr *in_trait = NULL;
+    const anl_sexpr *target = NULL;
+    size_t method_start = 0;
+    if (!impl_header_parse_anl(decl, &tp_inner, &in_trait, &target,
+                               &method_start)) {
+      continue;
+    }
+    if (tp_inner == NULL || !atoms_equal(in_trait, trait_name)) continue;
+    if (!is_list(tp_inner) || tp_inner->as.list.len == 0u ||
+        tp_inner->as.list.len > 32u) {
+      continue;
+    }
+    const anl_sexpr *binds[32];
+    memset(binds, 0, sizeof(binds));
+    if (!pattern_bind_match_anl(target, self_type, tp_inner, binds,
+                                tp_inner->as.list.len)) {
+      continue;
+    }
+    bool all_bound = true;
+    for (size_t k = 0; k < tp_inner->as.list.len; ++k) {
+      if (binds[k] == NULL) {
+        all_bound = false;
+        break;
+      }
+    }
+    if (!all_bound) continue;
+    const anl_sexpr *binding = NULL;
+    if (!impl_find_assoc_binding_anl(decl, method_start, assoc_name,
+                                     &binding)) {
+      continue;
+    }
+    const anl_sexpr *sub = subst_type_expr(ctx, binding, tp_inner, binds,
+                                           tp_inner->as.list.len);
+    if (sub == NULL) return false;
+    *out_type = sub;
+    return true;
+  }
+  return true;
+}
+
+static bool sexpr_contains_assoc_atom_anl(const anl_ctx *ctx,
+                                         const anl_sexpr *t) {
+  if (t == NULL) return false;
+  if (is_atom(t)) return ctx_assoc_contains(ctx, t);
+  if (!is_list(t)) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (sexpr_contains_assoc_atom_anl(ctx, t->as.list.items[i])) return true;
+  }
+  return false;
+}
+
+static bool assoc_self_is_symbolic(anl_ctx *ctx, const anl_sexpr *self_type) {
+  if (self_type == NULL) return true;
+  if (sexpr_contains_atom_anl(self_type, "Self")) return true;
+  if (type_expr_mentions_params(self_type, ctx->cur_type_params)) return true;
+  return sexpr_contains_assoc_atom_anl(ctx, self_type);
+}
+
+static bool type_contains_assoc_projection_anl(const anl_sexpr *t) {
+  if (t == NULL) return false;
+  if (is_list(t) && t->as.list.len == 4u && is_atom(t->as.list.items[0]) &&
+      atom_is(t->as.list.items[0], "assoc-type")) {
+    return true;
+  }
+  if (is_list(t)) {
+    for (size_t i = 0; i < t->as.list.len; ++i) {
+      if (type_contains_assoc_projection_anl(t->as.list.items[i])) return true;
+    }
+  }
+  return false;
+}
+
+static const anl_sexpr *assoc_subst_type_anl(anl_ctx *ctx,
+                                             const anl_sexpr *trait_decl,
+                                             const anl_sexpr *trait_name,
+                                             const anl_sexpr *t,
+                                             const anl_sexpr *self_type,
+                                             bool symbolic) {
+  if (t == NULL) return NULL;
+  if (is_atom(t)) {
+    if (trait_find_assoc_decl_anl(trait_decl, t) == NULL) return t;
+    if (!symbolic) {
+      const anl_sexpr *binding = NULL;
+      if (!find_impl_assoc_binding_anl(ctx, trait_name, t, self_type,
+                                       &binding)) {
+        return NULL;
+      }
+      if (binding != NULL) return binding;
+    } else if (ctx->cur_trait_name != NULL &&
+               atoms_equal(ctx->cur_trait_name, trait_name) &&
+               ctx_assoc_contains(ctx, t)) {
+      return t;
+    }
+    const anl_sexpr *head = new_type_atom_like(ctx, "assoc-type", t);
+    if (head == NULL) return NULL;
+    const anl_sexpr *parts[4] = {head, trait_name, t, self_type};
+    return new_type_list(ctx, t, 4u, parts);
+  }
+  if (!is_list(t) || t->as.list.len == 0u) return t;
+  const anl_sexpr *head = t->as.list.items[0];
+  if (is_atom(head) && atom_is(head, "assoc-type")) return t;
+  const anl_sexpr **out = (const anl_sexpr **)anl_arena_alloc(
+      ctx->arena, t->as.list.len * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (out == NULL) {
+    ctx->oom = true;
+    ctx->failed = true;
+    return NULL;
+  }
+  bool changed = false;
+  out[0] = head;
+  for (size_t i = 1u; i < t->as.list.len; ++i) {
+    const anl_sexpr *sub = assoc_subst_type_anl(ctx, trait_decl, trait_name,
+                                                t->as.list.items[i],
+                                                self_type, symbolic);
+    if (sub == NULL) return NULL;
+    out[i] = sub;
+    if (sub != t->as.list.items[i]) changed = true;
+  }
+  if (!changed) return t;
+  return new_type_list(ctx, t, t->as.list.len, out);
+}
+
 static bool bounds_has_obligation_anl(const anl_sexpr *bounds_form,
                                       const anl_sexpr *trait_name,
                                       const anl_sexpr *type) {
@@ -3087,6 +3590,7 @@ static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
     }
   }
   const bool has_regions = mregions != NULL && mregions->as.list.len > 1u;
+  const bool assoc_symbolic = assoc_self_is_symbolic(ctx, self_type);
   anl_call_region_map rmap;
   memset(&rmap, 0, sizeof(rmap));
   for (size_t i = 0; i < param_count; ++i) {
@@ -3094,9 +3598,18 @@ static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
     const anl_sexpr *expected = subst_self_type_anl(
         ctx, param->as.list.items[1], self_type);
     if (expected == NULL) return false;
-    bool type_ok = has_regions
-        ? type_match_regions_frontend(arg_types[i], expected, mregions, &rmap)
-        : type_assignable_expr(arg_types[i], expected);
+    expected = assoc_subst_type_anl(ctx, trait, trait_name, expected,
+                                    self_type, assoc_symbolic);
+    if (expected == NULL) return false;
+    bool type_ok = true;
+    if (type_contains_assoc_projection_anl(expected)) {
+      type_ok = true;
+    } else if (has_regions) {
+      type_ok = type_match_regions_frontend(arg_types[i], expected, mregions,
+                                            &rmap);
+    } else {
+      type_ok = type_assignable_expr(arg_types[i], expected);
+    }
     if (!type_ok) {
       return fail_code(ctx, items[i + 3u], ANL_DIAG_TYPE_MISMATCH, "TYPE",
                        "call.trait argument type mismatch");
@@ -3104,6 +3617,9 @@ static bool lower_call_trait(anl_fn_gen *g, const anl_sexpr *expr,
   }
   const anl_sexpr *ret_type = subst_self_type_anl(
       ctx, mret->as.list.items[1], self_type);
+  if (ret_type == NULL) return false;
+  ret_type = assoc_subst_type_anl(ctx, trait, trait_name, ret_type,
+                                  self_type, assoc_symbolic);
   if (ret_type == NULL) return false;
   if (has_regions && rmap.count > 0u) {
     ret_type = subst_regions_frontend(ctx, ret_type, &rmap);
@@ -14037,17 +14553,24 @@ static bool validate_trait_default_body_pure(anl_ctx *ctx,
   return ok;
 }
 
-static bool emit_trait_decl_frontend(anl_ctx *ctx, anl_buf *out,
-                                     const anl_sexpr *decl) {
-  if (!is_form(decl, "trait") || decl->as.list.len < 3u) {
-    return fail(ctx, decl, "invalid trait declaration");
-  }
-  if (!emit_append(ctx, out, "    (trait ", 11) ||
-      !write_sexpr(ctx, out, decl->as.list.items[1])) {
-    return false;
-  }
+static bool emit_trait_decl_body_frontend(anl_ctx *ctx, anl_buf *out,
+                                          const anl_sexpr *decl) {
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *method = decl->as.list.items[i];
+    if (is_form(method, "assoc")) {
+      if (method->as.list.len != 3u ||
+          !is_atom(method->as.list.items[1]) ||
+          !atom_is(method->as.list.items[1], "type") ||
+          !is_atom(method->as.list.items[2])) {
+        return fail(ctx, method, "invalid associated type declaration");
+      }
+      if (!emit_append(ctx, out, "\n      (assoc type ", 19) ||
+          !write_sexpr(ctx, out, method->as.list.items[2]) ||
+          !emit_append(ctx, out, ")", 1)) {
+        return false;
+      }
+      continue;
+    }
     if (!is_form(method, "fn") || method->as.list.len < 2u) {
       return fail(ctx, method, "invalid trait method declaration");
     }
@@ -14128,6 +14651,39 @@ static bool emit_trait_decl_frontend(anl_ctx *ctx, anl_buf *out,
   return emit_append(ctx, out, ")\n", 2);
 }
 
+static bool emit_trait_decl_frontend(anl_ctx *ctx, anl_buf *out,
+                                     const anl_sexpr *decl) {
+  if (!is_form(decl, "trait") || decl->as.list.len < 3u) {
+    return fail(ctx, decl, "invalid trait declaration");
+  }
+  if (!emit_append(ctx, out, "    (trait ", 11) ||
+      !write_sexpr(ctx, out, decl->as.list.items[1])) {
+    return false;
+  }
+  const anl_sexpr *assoc_names[64];
+  size_t assoc_count = trait_collect_assoc_anl(decl, assoc_names, 64u);
+  if (assoc_count > 64u) assoc_count = 64u;
+  const anl_sexpr *saved_assoc[64];
+  size_t saved_count = ctx->cur_trait_assoc_count;
+  const anl_sexpr *saved_trait_name = ctx->cur_trait_name;
+  if (saved_count > 64u) saved_count = 64u;
+  for (size_t k = 0; k < saved_count; ++k) {
+    saved_assoc[k] = ctx->cur_trait_assoc[k];
+  }
+  ctx->cur_trait_assoc_count = assoc_count;
+  for (size_t k = 0; k < assoc_count; ++k) {
+    ctx->cur_trait_assoc[k] = assoc_names[k];
+  }
+  ctx->cur_trait_name = decl->as.list.items[1];
+  bool ok = emit_trait_decl_body_frontend(ctx, out, decl);
+  ctx->cur_trait_assoc_count = saved_count;
+  for (size_t k = 0; k < saved_count; ++k) {
+    ctx->cur_trait_assoc[k] = saved_assoc[k];
+  }
+  ctx->cur_trait_name = saved_trait_name;
+  return ok;
+}
+
 static bool emit_impl_decl_frontend(anl_ctx *ctx, anl_buf *out,
                                     const anl_sexpr *decl) {
   if (!is_form(decl, "impl") || decl->as.list.len < 3u) {
@@ -14177,6 +14733,24 @@ static bool emit_impl_decl_frontend(anl_ctx *ctx, anl_buf *out,
     }
   }
   for (size_t i = method_start; i < len; ++i) {
+    if (is_form(items[i], "assoc")) {
+      const anl_sexpr *assoc = items[i];
+      if (assoc->as.list.len != 4u ||
+          !is_atom(assoc->as.list.items[1]) ||
+          !atom_is(assoc->as.list.items[1], "type") ||
+          !is_atom(assoc->as.list.items[2])) {
+        return fail(ctx, assoc, "invalid associated type binding");
+      }
+      if (!emit_append(ctx, out, "\n      (assoc type ", 19) ||
+          !write_sexpr(ctx, out, assoc->as.list.items[2]) ||
+          !emit_append(ctx, out, " ", 1) ||
+          !write_core_type(ctx, out, assoc->as.list.items[3]) ||
+          !emit_append(ctx, out, ")", 1) ||
+          !emit_append(ctx, out, "\n", 1)) {
+        return false;
+      }
+      continue;
+    }
     anl_fn_info info;
     if (!parse_impl_method_info(ctx, items[i], type_params_form,
                                 bounds_form, &info)) {

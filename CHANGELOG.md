@@ -25,6 +25,20 @@ conventional commit subjects.
   statements (`E_UNSUPPORTED`), and uninitialized reads (`E_INIT_READ`).
   `make defer-test` (`tests/defer_smoke.py`) covers positive/negative/boundary
   cases, dual-backend parity and ASan/LSan.
+- BA-005 stage 5 associated types: traits declare `(assoc type NAME)` and
+  impls bind `(assoc type NAME TYPE)` (concrete types, existing generic
+  instances, or impl type parameters in generic impls). Trait method
+  signatures/default bodies and `call.trait` resolve associated type names
+  against the concrete impl binding during impl resolution and
+  monomorphization (generic functions carry `(assoc-type Trait Item Self)`
+  projections); missing/extra/duplicate/invalid bindings and signature
+  mismatches keep stable `E_TRAIT_METHOD`/`E_IMPL_CONFLICT`/`E_TYPE_INVALID`/
+  `E_UNKNOWN_NAME`/`E_TRAIT_BOUND` diagnostics. Full `.anl`/`.anlir`/import
+  expansion/`.anh` support preserves assoc declarations and bindings while
+  trait-free `.anh` output stays byte-identical; associated constants, GATs
+  and supertraits remain explicit `E_UNSUPPORTED` rejections. `make
+  traits-assoc-test` (`tests/traits_assoc_smoke.py`) covers positive/negative/
+  boundary cases, dual-backend parity and ASan/LSan.
 - BA-005 stage 4 generic/blanket trait impls: `(impl (type-params (T ...))
   (bounds (Eq T)...) Trait (Box T) ...)` supports impl-level type parameters,
   optional bounds/where clauses, nested type applications, multiple parameters

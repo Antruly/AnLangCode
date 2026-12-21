@@ -115,6 +115,8 @@ typedef struct imp_rew {
   imp_import imports[IMP_MAX_IMPORTS];
   size_t import_count;
   const anl_sexpr *tparams;
+  const anl_sexpr *assoc_names[64];
+  size_t assoc_count;
   bool consts_enabled;
   const coro_ref_table *coro_refs;
 } imp_rew;
@@ -454,10 +456,25 @@ static bool type_params_has(const anl_sexpr *form, const char *s, size_t sl) {
   return false;
 }
 
+static bool rew_assoc_has(const imp_rew *rw, const char *s, size_t sl) {
+  for (size_t i = 0; i < rw->assoc_count; ++i) {
+    const anl_sexpr *a = rw->assoc_names[i];
+    if (is_atom(a) && a->as.atom.len == sl &&
+        memcmp(a->as.atom.data, s, sl) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static const char *resolve_name(imp_rew *rw, const char *s, size_t sl,
                                 bool is_type, size_t *out_len) {
   imp_ctx *ctx = rw->ctx;
   if (is_type && type_params_has(rw->tparams, s, sl)) {
+    *out_len = sl;
+    return s;
+  }
+  if (is_type && rew_assoc_has(rw, s, sl)) {
     *out_len = sl;
     return s;
   }
@@ -614,6 +631,23 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   }
   if (!is_list(e)) return true;
   if (e->as.list.len == 0) return append_s(ctx, out, "()");
+  if (atom_is(e->as.list.items[0], "assoc-type") && e->as.list.len == 4u &&
+      is_atom(e->as.list.items[1]) && is_atom(e->as.list.items[2])) {
+    size_t tl = 0;
+    const anl_sexpr *tr = e->as.list.items[1];
+    const char *tn = resolve_trait_name(rw, tr->as.atom.data,
+                                        tr->as.atom.len, &tl);
+    if (!tn) return false;
+    if (!append_s(ctx, out, "(assoc-type ") || !append(ctx, out, tn, tl) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2]) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, e->as.list.items[3]) ||
+        !append_s(ctx, out, ")")) {
+      return false;
+    }
+    return true;
+  }
   if (atom_is(e->as.list.items[0], "ffi")) {
     if (!append_s(ctx, out, "(")) return false;
     for (size_t i = 0; i < e->as.list.len; ++i) {
@@ -2650,14 +2684,50 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
   }
   const anl_sexpr *saved_tp = rw->tparams;
   rw->tparams = NULL;
+  const anl_sexpr *saved_assoc[64];
+  size_t saved_count = rw->assoc_count;
+  if (saved_count > 64u) saved_count = 64u;
+  for (size_t k = 0; k < saved_count; ++k) {
+    saved_assoc[k] = rw->assoc_names[k];
+  }
+  size_t acount = 0;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
-    if (!append_s(ctx, out, "\n") ||
-        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], true)) {
-      rw->tparams = saved_tp;
-      return false;
+    const anl_sexpr *item = decl->as.list.items[i];
+    if (form_is(item, "assoc") && item->as.list.len == 3u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2])) {
+      if (acount < 64u) rw->assoc_names[acount] = item->as.list.items[2];
+      acount += 1u;
+    }
+  }
+  rw->assoc_count = acount > 64u ? 64u : acount;
+  bool ok = true;
+  for (size_t i = 2; i < decl->as.list.len && ok; ++i) {
+    const anl_sexpr *item = decl->as.list.items[i];
+    if (!append_s(ctx, out, "\n")) {
+      ok = false;
+      break;
+    }
+    if (form_is(item, "assoc") && item->as.list.len == 3u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2])) {
+      ok = append_s(ctx, out, "      (assoc type ") &&
+           write_atom_raw(ctx, out, item->as.list.items[2]) &&
+           append_s(ctx, out, ")");
+    } else if (form_is(item, "fn")) {
+      ok = write_trait_or_impl_method(rw, out, item, true);
+    } else {
+      ok = write_expr(rw, out, item);
     }
   }
   rw->tparams = saved_tp;
+  rw->assoc_count = saved_count;
+  for (size_t k = 0; k < saved_count; ++k) {
+    rw->assoc_names[k] = saved_assoc[k];
+  }
+  if (!ok) return false;
   return append_s(ctx, out, ")\n");
 }
 
@@ -2715,14 +2785,41 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
     rw->tparams = saved_tp;
     return false;
   }
-  for (size_t i = method_start; i < len; ++i) {
-    if (!append_s(ctx, out, "\n") ||
-        !write_trait_or_impl_method(rw, out, items[i], true)) {
-      rw->tparams = saved_tp;
-      return false;
+  const anl_sexpr *saved_assoc[64];
+  size_t saved_assoc_count = rw->assoc_count;
+  if (saved_assoc_count > 64u) saved_assoc_count = 64u;
+  for (size_t k = 0; k < saved_assoc_count; ++k) {
+    saved_assoc[k] = rw->assoc_names[k];
+  }
+  rw->assoc_count = 0;
+  bool impl_ok = true;
+  for (size_t i = method_start; i < len && impl_ok; ++i) {
+    if (!append_s(ctx, out, "\n")) {
+      impl_ok = false;
+      break;
+    }
+    const anl_sexpr *item = items[i];
+    if (form_is(item, "assoc") && item->as.list.len == 4u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "type") &&
+        is_atom(item->as.list.items[2])) {
+      impl_ok = append_s(ctx, out, "      (assoc type ") &&
+                write_atom_raw(ctx, out, item->as.list.items[2]) &&
+                append_s(ctx, out, " ") &&
+                write_type(rw, out, item->as.list.items[3]) &&
+                append_s(ctx, out, ")");
+    } else if (form_is(item, "fn")) {
+      impl_ok = write_trait_or_impl_method(rw, out, item, true);
+    } else {
+      impl_ok = write_expr(rw, out, item);
     }
   }
   rw->tparams = saved_tp;
+  rw->assoc_count = saved_assoc_count;
+  for (size_t k = 0; k < saved_assoc_count; ++k) {
+    rw->assoc_names[k] = saved_assoc[k];
+  }
+  if (!impl_ok) return false;
   return append_s(ctx, out, ")\n");
 }
 
