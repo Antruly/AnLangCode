@@ -2430,7 +2430,13 @@ static void res_resolve_manifest(res_state *s, const char *from_canon) {
     }
   }
 
-  const char *tried_str = tried.len > 0u ? (const char *)tried.data : "(none)";
+  size_t tried_len = tried.len;
+  if (tried_len > 0u && !anl_buf_append_byte(&tried, (unsigned char)'\0')) {
+    anl_buf_free(&tried);
+    res_fail_oom(s);
+    return;
+  }
+  const char *tried_str = tried_len > 0u ? (const char *)tried.data : "(none)";
   (void)res_fail(s, ANL_ERR_IO, ANL_DIAG_IO, "IMPORT",
                  "cannot resolve import '%s' from %s (tried roots: %s)", spec,
                  s->from_loc, tried_str);
@@ -2579,8 +2585,39 @@ anl_status anl_resolve_import_at(anl_arena *arena, anl_import_context *ctx,
     spec = "";
   }
   if (ctx == NULL || ctx->manifest == NULL) {
-    return res_legacy_impl(arena, importing_path, spec, spec_len,
-                           out_canonical);
+    char *legacy_out = NULL;
+    anl_status legacy_status =
+        res_legacy_impl(arena, importing_path, spec, spec_len, &legacy_out);
+    if (legacy_status == ANL_OK && ctx != NULL &&
+        ctx->resolutions != NULL && legacy_out != NULL) {
+      struct anl_resolution_map *map = ctx->resolutions;
+      const char *from_canon = res_canonical_path(&map->arena, importing_path);
+      const char *spec_copy = anl_arena_strndup(&map->arena, spec, spec_len);
+      const char *res_canon = res_canonical_path(&map->arena, legacy_out);
+      if (from_canon == NULL || spec_copy == NULL || res_canon == NULL) {
+        return ANL_ERR_OOM;
+      }
+      if (res_map_find(map, from_canon, spec, spec_len) == NULL) {
+        res_state legacy_state;
+        memset(&legacy_state, 0, sizeof(legacy_state));
+        legacy_state.map = map;
+        legacy_state.from_path = from_canon;
+        legacy_state.spec = spec_copy;
+        legacy_state.spec_len = spec_len;
+        legacy_state.result.ok = true;
+        legacy_state.result.resolved = res_canon;
+        legacy_state.result.kind = "legacy";
+        legacy_state.result.status = ANL_OK;
+        legacy_state.result.code = ANL_DIAG_NONE;
+        if (!res_map_store(map, &legacy_state, 1u, 1u)) {
+          return ANL_ERR_OOM;
+        }
+      }
+    }
+    if (legacy_status == ANL_OK) {
+      *out_canonical = legacy_out;
+    }
+    return legacy_status;
   }
   if (line == 0u) {
     line = 1u;

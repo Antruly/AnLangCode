@@ -63,6 +63,7 @@ make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）双后端测试
 make gopt-test         # std.gopt 泛型 Option<T> 双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
+make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试
 make mem-test          # 内存泄漏 smoke 与 std.mem arena 双后端测试（含负例与精确输出断言）
 make mem-handles-test  # std.mem generational 句柄表双后端测试（含负例与精确输出断言）
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）

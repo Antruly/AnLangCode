@@ -1,9 +1,9 @@
 # 模块清单与模块解析设计 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a)、13(b) 已实现，13(c) 计划）
+- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a)、13(b)、13(c) 已实现）
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[标准库文档](STDLIB.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端设计](LLVM_BACKEND.md)
 - 相关文档：[泛型、模板与单态化设计](GENERICS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[可变 String 与每字符串内存回收设计](MUTABLE_STRING.md)、[标准库设计原则](STDLIB_DESIGN.md)、[调试（Debug 构建与 DWARF 调试信息）](DEBUGGING.md)、[`.anldep` 绑定清单格式](ANLDEP_FORMAT.md)、[AI 工具接口](AI_TOOLING.md)、[C 互操作与动态库](C_FFI.md)、[字符串与运行时内存策略](MEMORY.md)
-- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`src/main.c`（13(a)、13(b) 已实现）
+- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`src/main.c`（13(a)、13(b)、13(c) 已实现）
 
 本文冻结 AnLang 的模块清单 `anlang.toml` v1 与模块解析规则，使独立仓库（例如 `Antruly/anio`）可以直接被导入，而不需要临时环境变量，也不需要把源码复制进编译器源码树。本文是纯设计文档：不创建或修改编译器 C 代码、测试、Makefile、CI、标准库子模块、MCP 描述或 README 计数；文中新增接口、文件、错误与测试均标注为**计划**或**提案**。所有诊断复用 `include/anlangc/diag.h` 已有枚举，不新增错误码。
 
@@ -323,7 +323,7 @@ typedef struct anl_import_context {
 | `ffi-check`、`ffi-run`、`ffi-emit-llvm`（`.anl` 输入） | 是（其内部展开点 `src/main.c:428`、`src/main.c:1400` 接入上下文） | 与主流程一致 |
 | `deps` | 13(a) 仅做入口清单加载校验；不用于导入解析 | 输出形状与字面导入语义不变；13(a) 视为读取 `.anl` 的命令入口（见 6.1 澄清） |
 | `fmt` | 否（纯语法格式化） | 不读取清单，不改变现有行为 |
-| `manifest`（13(c) 计划新增） | 是 | 输出清单与解析映射 JSON |
+| `manifest`（13(c) 已实现） | 是 | 输出清单与解析映射 JSON |
 | `--version`、`--help` | 否 | 不受影响 |
 
 ### 4.6 与 `anio`、`vendor_anio.sh`（gap plan 第 15/16 项）的关系
@@ -399,6 +399,12 @@ typedef struct anl_import_context {
 - 新增 `tests/manifest_cli_smoke.py` 与 Makefile 目标 `manifest-cli-test`，覆盖 `--manifest` 覆盖向上发现、缺失清单报 `IO`、重复选项退出码 2、`manifest` JSON 与 `deps` 输出兼容性。
 
 验收命令：`make manifest-cli-test`（通过时输出 `manifest cli smoke ok`）。
+
+实现状态：13(c) 已实现。实现中的澄清：
+
+- 全局选项 `--manifest PATH` / `--manifest=PATH` 在命令分发前剥离，因此不影响 `build -o`、`run FILE -- args`、`anh --check` 与 `ffi-*` 的位置参数；重复出现、缺少值或空路径、以及 `fmt`/`--help`/`--version` 等不解析清单的命令均以退出码 2 失败。覆盖加载跳过向上发现，清单目标不存在、不可读或不是普通文件时输出文件字段为命令行 `PATH`、行列为 0 的 `IO [MANIFEST]` 诊断并以退出码 1 失败；畸形清单沿用 13(a) 的规范化清单路径与行列诊断。
+- `anlangc manifest <file>` 在成功时输出单行紧凑 JSON，键顺序固定为 `manifest`、`root`、`package`、`version`、`includes`、`dependencies`、`imports`；`imports` 按展开阶段首次解析顺序（同一文件内保持源码顺序、跨文件为首次访问 DFS 顺序，按 `(from, spec)` 去重）列出规范化绝对路径。无清单时保持遗留相对路径与 `ANLANG_INCLUDE_PATH` 解析，`manifest`/`root`/`package`/`version` 为 `null`、列表按实际结果输出（无导入时为空数组）且退出码为 0；清单或导入解析失败时仅向标准错误输出诊断且不输出部分 JSON。
+- 查询命令与展开阶段共用同一解析映射；`anlangc deps <file>` 输出形状与字面导入语义保持不变。`docs/AI_TOOLING.md` 仅新增 `manifest-cli-test` 测试条目，未修改 MCP 工具或 VS Code 扩展。
 
 ### 6.4 明确非目标
 

@@ -108,6 +108,8 @@ jobs:
         run: make manifest-test
       - name: Manifest import resolution smoke test
         run: make manifest-resolve-test
+      - name: Manifest CLI smoke test
+        run: make manifest-cli-test
       - name: Generic option smoke test
         run: make gopt-test
       - name: Sanitizer tests

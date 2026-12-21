@@ -61,6 +61,8 @@ static void print_usage(FILE *stream) {
         "  summary <file> [symbol]\n"
         "  deps <file>\n"
         "                 emit module/import dependency JSON\n"
+        "  manifest <file>\n"
+        "                 emit manifest and resolved import mapping JSON\n"
         "  anhi <file> [out.anhi]\n"
         "                 emit machine-readable .anhi interface JSON\n"
         "  anh <file> [out.anh] | anh <file> -o <out.anh>\n"
@@ -69,6 +71,7 @@ static void print_usage(FILE *stream) {
         "                 regenerate interface and compare with .anh file\n"
         "                 machine-readable JSON summary\n"
         "  --cpu PROFILE  target CPU profile (baseline|x86-64-v2|x86-64-v3|native)\n"
+        "  --manifest PATH  load manifest from PATH instead of searching upward\n"
         "  --json         emit diagnostics as JSON lines\n"
         "  --version      print compiler version\n"
         "  --help         show this message\n",
@@ -240,15 +243,79 @@ static void report_diags(FILE *stream, const char *source, size_t length,
   }
 }
 
+static void print_json_quoted(FILE *stream, const char *text) {
+  fputc('"', stream);
+  const char *s = text != NULL ? text : "";
+  for (; *s != '\0'; ++s) {
+    unsigned char c = (unsigned char)*s;
+    switch (c) {
+      case '"': fputs("\\\"", stream); break;
+      case '\\': fputs("\\\\", stream); break;
+      case '\b': fputs("\\b", stream); break;
+      case '\f': fputs("\\f", stream); break;
+      case '\n': fputs("\\n", stream); break;
+      case '\r': fputs("\\r", stream); break;
+      case '\t': fputs("\\t", stream); break;
+      default:
+        if (c < 0x20u) {
+          fprintf(stream, "\\u%04x", (unsigned)c);
+        } else {
+          fputc((int)c, stream);
+        }
+        break;
+    }
+  }
+  fputc('"', stream);
+}
+
+static void report_cli_manifest_io(const char *path, const char *message) {
+  const char *p = path != NULL ? path : "";
+  const char *m = message != NULL ? message : "cannot load manifest";
+  if (g_json_diags) {
+    fputs("{\"code\":\"IO\",\"rule\":\"MANIFEST\",\"file\":", stderr);
+    print_json_quoted(stderr, p);
+    fputs(",\"line\":0,\"column\":0,\"message\":", stderr);
+    print_json_quoted(stderr, m);
+    fputs("}\n", stderr);
+  } else {
+    fprintf(stderr, "IO [MANIFEST] at %s:0:0: %s\n", p, m);
+  }
+}
+
 static anl_arena g_manifest_arena;
 static anl_manifest *g_manifest = NULL;
 static anl_import_context g_cli_import_context;
+static bool g_import_cleanup_registered = false;
 
 static void free_cli_import_context(void) {
   if (g_cli_import_context.resolutions != NULL) {
     anl_resolution_map_free(g_cli_import_context.resolutions);
     g_cli_import_context.resolutions = NULL;
   }
+}
+
+static int ensure_resolution_map(void) {
+  if (g_cli_import_context.resolutions != NULL) {
+    return 0;
+  }
+  struct anl_resolution_map *map = anl_resolution_map_new();
+  if (map == NULL) {
+    fprintf(stderr, "anlangc: out of memory\n");
+    return 1;
+  }
+  g_cli_import_context.resolutions = map;
+  if (!g_import_cleanup_registered) {
+    g_import_cleanup_registered = true;
+    (void)atexit(free_cli_import_context);
+  }
+  return 0;
+}
+
+static int install_cli_manifest(anl_manifest *manifest) {
+  g_manifest = manifest;
+  g_cli_import_context.manifest = manifest;
+  g_cli_import_context.resolutions = NULL;
+  return ensure_resolution_map();
 }
 
 static anl_diag_code manifest_status_code(anl_status status) {
@@ -310,7 +377,105 @@ static void report_manifest_diags(const char *manifest_path,
   }
 }
 
-static int ensure_entry_manifest(const char *entry) {
+static void manifest_msg_append(anl_buf *buf, const char *text) {
+  if (text != NULL) {
+    (void)anl_buf_append(buf, text, strlen(text));
+  }
+}
+
+static int ensure_manifest_override(const char *override_path) {
+  anl_arena_init(&g_manifest_arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  errno = 0;
+  char *canonical = realpath(override_path, NULL);
+  if (canonical == NULL) {
+    int err = errno;
+    anl_buf msg;
+    anl_buf_init(&msg);
+    manifest_msg_append(&msg, "cannot resolve manifest '");
+    manifest_msg_append(&msg, override_path);
+    manifest_msg_append(&msg, "': ");
+    manifest_msg_append(&msg, strerror(err));
+    anl_buf_append_byte(&msg, (unsigned char)'\0');
+    report_cli_manifest_io(override_path,
+                           msg.data != NULL ? (const char *)msg.data : NULL);
+    anl_buf_free(&msg);
+    anl_diag_list_free(&diags);
+    return 1;
+  }
+  errno = 0;
+  struct stat st;
+  bool stat_ok = stat(canonical, &st) == 0;
+  int stat_err = errno;
+  if (!stat_ok || !S_ISREG(st.st_mode)) {
+    anl_buf msg;
+    anl_buf_init(&msg);
+    if (!stat_ok) {
+      manifest_msg_append(&msg, "cannot inspect manifest '");
+      manifest_msg_append(&msg, override_path);
+      manifest_msg_append(&msg, "': ");
+      manifest_msg_append(&msg, strerror(stat_err));
+    } else {
+      manifest_msg_append(&msg, "manifest path '");
+      manifest_msg_append(&msg, override_path);
+      manifest_msg_append(
+          &msg,
+          "' is not a readable regular file (expected a regular file)");
+    }
+    anl_buf_append_byte(&msg, (unsigned char)'\0');
+    report_cli_manifest_io(override_path,
+                           msg.data != NULL ? (const char *)msg.data : NULL);
+    anl_buf_free(&msg);
+    free(canonical);
+    anl_diag_list_free(&diags);
+    return 1;
+  }
+  anl_buf source;
+  anl_buf_init(&source);
+  if (read_file(canonical, &source) != ANL_OK) {
+    anl_buf msg;
+    anl_buf_init(&msg);
+    manifest_msg_append(&msg, "cannot read manifest '");
+    manifest_msg_append(&msg, override_path);
+    manifest_msg_append(&msg, "'");
+    anl_buf_append_byte(&msg, (unsigned char)'\0');
+    report_cli_manifest_io(override_path,
+                           msg.data != NULL ? (const char *)msg.data : NULL);
+    anl_buf_free(&msg);
+    anl_buf_free(&source);
+    free(canonical);
+    anl_diag_list_free(&diags);
+    return 1;
+  }
+  const char *src = source.data != NULL ? (const char *)source.data : "";
+  g_diag_file = canonical;
+  anl_manifest *manifest = NULL;
+  anl_status status =
+      anl_manifest_load(&g_manifest_arena, canonical, &manifest, &diags);
+  int rc = 0;
+  if (status != ANL_OK) {
+    if (status == ANL_ERR_IO && diags.len > 0 &&
+        diags.items[0].code == ANL_DIAG_IO) {
+      report_cli_manifest_io(override_path, diags.items[0].message);
+    } else {
+      report_manifest_diags(canonical, src, source.len, &diags, status);
+    }
+    rc = 1;
+  } else if (install_cli_manifest(manifest) != 0) {
+    rc = 1;
+  }
+  anl_buf_free(&source);
+  anl_diag_list_free(&diags);
+  free(canonical);
+  return rc;
+}
+
+static int ensure_entry_manifest(const char *entry,
+                                 const char *manifest_override) {
+  if (manifest_override != NULL) {
+    return ensure_manifest_override(manifest_override);
+  }
   if (entry == NULL || !path_has_suffix(entry, ".anl")) {
     return 0;
   }
@@ -347,22 +512,8 @@ static int ensure_entry_manifest(const char *entry) {
   if (status != ANL_OK) {
     report_manifest_diags(manifest_path, src, source.len, &diags, status);
     rc = 1;
-  } else {
-    static bool cleanup_registered = false;
-    g_manifest = manifest;
-    g_cli_import_context.manifest = manifest;
-    g_cli_import_context.resolutions = NULL;
-    struct anl_resolution_map *map = anl_resolution_map_new();
-    if (map == NULL) {
-      fprintf(stderr, "anlangc: out of memory\n");
-      rc = 1;
-    } else {
-      g_cli_import_context.resolutions = map;
-      if (!cleanup_registered) {
-        cleanup_registered = true;
-        (void)atexit(free_cli_import_context);
-      }
-    }
+  } else if (install_cli_manifest(manifest) != 0) {
+    rc = 1;
   }
   anl_buf_free(&source);
   anl_diag_list_free(&diags);
@@ -375,7 +526,8 @@ static const char *cli_entry_path(int argc, char **argv) {
   }
   const char *cmd = argv[1];
   if (strcmp(cmd, "parse") == 0 || strcmp(cmd, "check") == 0 ||
-      strcmp(cmd, "lower") == 0 || strcmp(cmd, "deps") == 0) {
+      strcmp(cmd, "lower") == 0 || strcmp(cmd, "deps") == 0 ||
+      strcmp(cmd, "manifest") == 0) {
     return argc == 3 ? argv[2] : NULL;
   }
   if (strcmp(cmd, "summary") == 0) {
@@ -3389,6 +3541,194 @@ static int build_verify_interfaces(const char *input) {
   return rc;
 }
 
+static bool json_buf_append(anl_buf *out, const char *text, size_t len) {
+  return anl_buf_append(out, text, len);
+}
+
+static bool json_buf_append_cstr(anl_buf *out, const char *text) {
+  return anl_buf_append(out, text, strlen(text));
+}
+
+static bool json_buf_append_string(anl_buf *out, const char *text,
+                                   size_t len) {
+  if (!anl_buf_append_byte(out, (unsigned char)'"')) {
+    return false;
+  }
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    char esc[8];
+    const char *piece = NULL;
+    size_t piece_len = 0;
+    switch (c) {
+      case '"': piece = "\\\""; piece_len = 2u; break;
+      case '\\': piece = "\\\\"; piece_len = 2u; break;
+      case '\b': piece = "\\b"; piece_len = 2u; break;
+      case '\f': piece = "\\f"; piece_len = 2u; break;
+      case '\n': piece = "\\n"; piece_len = 2u; break;
+      case '\r': piece = "\\r"; piece_len = 2u; break;
+      case '\t': piece = "\\t"; piece_len = 2u; break;
+      default:
+        if (c < 0x20u) {
+          snprintf(esc, sizeof esc, "\\u%04x", (unsigned)c);
+          piece = esc;
+          piece_len = 6u;
+        }
+        break;
+    }
+    bool ok;
+    if (piece != NULL) {
+      ok = json_buf_append(out, piece, piece_len);
+    } else {
+      ok = anl_buf_append_byte(out, c);
+    }
+    if (!ok) {
+      return false;
+    }
+  }
+  return anl_buf_append_byte(out, (unsigned char)'"');
+}
+
+static int manifest_file(const char *path) {
+  anl_buf raw;
+  anl_buf_init(&raw);
+  anl_status status = read_file(path, &raw);
+  if (status != ANL_OK) {
+    fprintf(stderr, "anlangc: cannot read '%s': %s\n", path,
+            anl_status_name(status));
+    anl_buf_free(&raw);
+    return 1;
+  }
+  if (ensure_resolution_map() != 0) {
+    anl_buf_free(&raw);
+    return 1;
+  }
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf expanded;
+  anl_buf_init(&expanded);
+  const char *text = raw.data != NULL ? (const char *)raw.data : "";
+  g_diag_file = path;
+  status = anl_anl_expand_file_ctx(&arena, &g_cli_import_context, path,
+                                   &expanded, &diags);
+  int rc = 0;
+  if (status != ANL_OK) {
+    report_diags(stderr, text, raw.len, &diags, "manifest failed", status);
+    rc = 1;
+  } else {
+    anl_buf out;
+    anl_buf_init(&out);
+    const anl_manifest *m = g_cli_import_context.manifest;
+    bool ok = json_buf_append_cstr(&out, "{\"manifest\":");
+    if (ok) {
+      if (m != NULL && m->manifest_path != NULL) {
+        ok = json_buf_append_string(&out, m->manifest_path,
+                                    strlen(m->manifest_path));
+      } else {
+        ok = json_buf_append_cstr(&out, "null");
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, ",\"root\":");
+    if (ok) {
+      if (m != NULL && m->root_dir != NULL) {
+        ok = json_buf_append_string(&out, m->root_dir, strlen(m->root_dir));
+      } else {
+        ok = json_buf_append_cstr(&out, "null");
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, ",\"package\":");
+    if (ok) {
+      if (m != NULL && m->name != NULL) {
+        ok = json_buf_append_string(&out, m->name, strlen(m->name));
+      } else {
+        ok = json_buf_append_cstr(&out, "null");
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, ",\"version\":");
+    if (ok) {
+      if (m != NULL && m->version != NULL) {
+        ok = json_buf_append_string(&out, m->version, strlen(m->version));
+      } else {
+        ok = json_buf_append_cstr(&out, "null");
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, ",\"includes\":[");
+    if (ok && m != NULL) {
+      for (size_t i = 0; i < m->include_count && ok; ++i) {
+        if (i > 0u) ok = anl_buf_append_byte(&out, (unsigned char)',');
+        if (ok) {
+          ok = json_buf_append_string(&out, m->includes[i],
+                                      strlen(m->includes[i]));
+        }
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, "],\"dependencies\":[");
+    if (ok && m != NULL) {
+      for (size_t i = 0; i < m->dep_count && ok; ++i) {
+        if (i > 0u) ok = anl_buf_append_byte(&out, (unsigned char)',');
+        if (ok) ok = json_buf_append_cstr(&out, "{\"name\":");
+        if (ok) {
+          ok = json_buf_append_string(&out, m->deps[i].name,
+                                      strlen(m->deps[i].name));
+        }
+        if (ok) ok = json_buf_append_cstr(&out, ",\"path\":");
+        if (ok) {
+          ok = json_buf_append_string(&out, m->deps[i].canonical_dir,
+                                      strlen(m->deps[i].canonical_dir));
+        }
+        if (ok) ok = anl_buf_append_byte(&out, (unsigned char)'}');
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, "],\"imports\":[");
+    const struct anl_resolution_map *map = g_cli_import_context.resolutions;
+    if (ok) {
+      size_t count = anl_resolution_map_count(map);
+      bool first = true;
+      for (size_t i = 0; i < count && ok; ++i) {
+        const anl_resolved_import *e = anl_resolution_map_at(map, i);
+        if (e == NULL || e->status != ANL_OK || e->resolved_path == NULL ||
+            e->from_path == NULL) {
+          continue;
+        }
+        if (!first) ok = anl_buf_append_byte(&out, (unsigned char)',');
+        if (!ok) break;
+        first = false;
+        ok = json_buf_append_cstr(&out, "{\"from\":");
+        if (ok) {
+          ok = json_buf_append_string(&out, e->from_path,
+                                      strlen(e->from_path));
+        }
+        if (ok) ok = json_buf_append_cstr(&out, ",\"spec\":");
+        if (ok) {
+          ok = json_buf_append_string(&out,
+                                      e->spec != NULL ? e->spec : "",
+                                      e->spec != NULL ? e->spec_len : 0u);
+        }
+        if (ok) ok = json_buf_append_cstr(&out, ",\"resolved\":");
+        if (ok) {
+          ok = json_buf_append_string(&out, e->resolved_path,
+                                      strlen(e->resolved_path));
+        }
+        if (ok) ok = anl_buf_append_byte(&out, (unsigned char)'}');
+      }
+    }
+    if (ok) ok = json_buf_append_cstr(&out, "]}\n");
+    if (!ok) {
+      fprintf(stderr, "anlangc: out of memory\n");
+      rc = 1;
+    } else {
+      fwrite(out.data, 1, out.len, stdout);
+    }
+    anl_buf_free(&out);
+  }
+  anl_buf_free(&expanded);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  anl_buf_free(&raw);
+  return rc;
+}
+
 static int deps_file(const char *path) {
   anl_buf raw; anl_buf_init(&raw);
   anl_status status = read_file(path, &raw);
@@ -3666,13 +4006,57 @@ static bool valid_cpu_profile(const char *cpu) {
          strcmp(cpu, "x86-64-v3") == 0 || strcmp(cpu, "native") == 0;
 }
 
+static bool command_accepts_manifest(const char *cmd) {
+  static const char *const commands[] = {
+      "parse",   "check",      "run",       "lower",      "summary",
+      "anhi",    "anh",        "build",     "native-run", "run-native",
+      "emit-llvm", "ffi-check", "ffi-run",  "ffi-emit-llvm",
+      "deps",    "manifest",
+  };
+  if (cmd == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+    if (strcmp(cmd, commands[i]) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 int main(int argc, char **argv) {
   int out_argc = 1;
   bool opts_done = false;
+  const char *manifest_override = NULL;
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--") == 0) {
       opts_done = true;
       argv[out_argc++] = argv[i];
+      continue;
+    }
+    if (!opts_done && strcmp(argv[i], "--manifest") == 0) {
+      if (manifest_override != NULL) {
+        fprintf(stderr, "anlangc: --manifest specified more than once\n");
+        return 2;
+      }
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        fprintf(stderr, "anlangc: --manifest requires a non-empty path\n");
+        return 2;
+      }
+      manifest_override = argv[++i];
+      continue;
+    }
+    if (!opts_done && strncmp(argv[i], "--manifest=", 11) == 0) {
+      if (manifest_override != NULL) {
+        fprintf(stderr, "anlangc: --manifest specified more than once\n");
+        return 2;
+      }
+      const char *value = argv[i] + 11;
+      if (value[0] == '\0') {
+        fprintf(stderr, "anlangc: --manifest requires a non-empty path\n");
+        return 2;
+      }
+      manifest_override = value;
       continue;
     }
     if (!opts_done && strcmp(argv[i], "--cpu") == 0) {
@@ -3707,15 +4091,29 @@ int main(int argc, char **argv) {
   argc = out_argc;
   if (argc == 2 && (strcmp(argv[1], "--version") == 0 ||
                     strcmp(argv[1], "-V") == 0)) {
+    if (manifest_override != NULL) {
+      fprintf(stderr, "anlangc: --manifest is not supported with --version\n");
+      return 2;
+    }
     printf("anlangc %s\n", ANLANG_VERSION_STRING);
     return 0;
   }
   if (argc == 2 && (strcmp(argv[1], "--help") == 0 ||
                     strcmp(argv[1], "-h") == 0)) {
+    if (manifest_override != NULL) {
+      fprintf(stderr, "anlangc: --manifest is not supported with --help\n");
+      return 2;
+    }
     print_usage(stdout);
     return 0;
   }
-  if (ensure_entry_manifest(cli_entry_path(argc, argv)) != 0) {
+  if (manifest_override != NULL &&
+      (argc < 2 || !command_accepts_manifest(argv[1]))) {
+    fprintf(stderr, "anlangc: --manifest is not supported with this command\n");
+    return 2;
+  }
+  if (ensure_entry_manifest(cli_entry_path(argc, argv), manifest_override) !=
+      0) {
     return 1;
   }
   if (argc == 3 && strcmp(argv[1], "parse") == 0) {
@@ -3804,6 +4202,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 3 && strcmp(argv[1], "deps") == 0) {
     return deps_file(argv[2]);
+  }
+  if (argc == 3 && strcmp(argv[1], "manifest") == 0) {
+    return manifest_file(argv[2]);
   }
   if ((argc == 3 || argc == 4) && strcmp(argv[1], "anhi") == 0) {
     return anhi_file(argv[2], argc == 4 ? argv[3] : NULL);

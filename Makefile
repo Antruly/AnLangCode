@@ -280,6 +280,9 @@ manifest-test: all
 manifest-resolve-test: all
 	python3 tests/manifest_resolve_smoke.py
 
+manifest-cli-test: all
+	python3 tests/manifest_cli_smoke.py
+
 gopt-test: all
 	python3 tests/gopt_smoke.py
 
