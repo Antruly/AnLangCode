@@ -260,6 +260,11 @@ def verify_matrix():
     if ("tests/traits_default_smoke.py" not in gen_row["LLVM 测试"] and
             "tests/traits_default_smoke.py" not in gen_row["负例/安全测试"]):
         fail("generics matrix row missing tests/traits_default_smoke.py reference")
+    if "traits-generic-test" not in gen_row["解释器测试"]:
+        fail("generics matrix row missing make traits-generic-test reference")
+    if ("tests/traits_generic_smoke.py" not in gen_row["LLVM 测试"] and
+            "tests/traits_generic_smoke.py" not in gen_row["负例/安全测试"]):
+        fail("generics matrix row missing tests/traits_generic_smoke.py reference")
 
     # Synced contracts that the matrix promises.
     if STDLIB_DOC.read_bytes() != SUBMODULE_STDLIB_DOC.read_bytes():

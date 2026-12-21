@@ -4295,12 +4295,55 @@ static bool anh_validate_trait(const anl_sexpr *t) {
   return true;
 }
 
+static bool anh_valid_impl_bounds(const anl_sexpr *b) {
+  if (!anh_form(b, "bounds") && !anh_form(b, "where")) return false;
+  if (b->as.list.len < 2u) return false;
+  for (size_t i = 1; i < b->as.list.len; ++i) {
+    const anl_sexpr *ob = b->as.list.items[i];
+    if (!ob || ob->kind != ANL_SEXPR_LIST || ob->as.list.len != 2u ||
+        !anh_valid_name_atom(ob->as.list.items[0]) ||
+        !anh_valid_type_expr(ob->as.list.items[1], 0)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool anh_valid_impl_type_params(const anl_sexpr *tp) {
+  if (!anh_form(tp, "type-params") || tp->as.list.len != 2u) return false;
+  const anl_sexpr *inner = tp->as.list.items[1];
+  if (!inner || inner->kind != ANL_SEXPR_LIST || inner->as.list.len == 0u) {
+    return false;
+  }
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    if (!anh_valid_ident_atom(inner->as.list.items[i])) return false;
+  }
+  return true;
+}
+
 static bool anh_validate_impl(const anl_sexpr *impl) {
-  if (!anh_form(impl, "impl") || impl->as.list.len < 3u ||
-      !anh_valid_name_atom(impl->as.list.items[1]) ||
-      !anh_valid_type_expr(impl->as.list.items[2], 0)) return false;
-  for (size_t i = 3; i < impl->as.list.len; ++i) {
-    if (!anh_valid_trait_method(impl->as.list.items[i])) return false;
+  if (!anh_form(impl, "impl") || impl->as.list.len < 3u) return false;
+  const anl_sexpr **items = (const anl_sexpr **)impl->as.list.items;
+  const size_t len = impl->as.list.len;
+  size_t pos = 1;
+  const anl_sexpr *tp = NULL;
+  if (pos < len && anh_form(items[pos], "type-params")) {
+    tp = items[pos];
+    if (!anh_valid_impl_type_params(tp)) return false;
+    pos += 1u;
+  }
+  const anl_sexpr *bounds = NULL;
+  if (pos < len && (anh_form(items[pos], "bounds") ||
+                    anh_form(items[pos], "where"))) {
+    bounds = items[pos];
+    if (!anh_valid_impl_bounds(bounds)) return false;
+    pos += 1u;
+  }
+  if (bounds != NULL && tp == NULL) return false;
+  if (pos + 2u > len || !anh_valid_name_atom(items[pos]) ||
+      !anh_valid_type_expr(items[pos + 1u], 0)) return false;
+  for (size_t i = pos + 2u; i < len; ++i) {
+    if (!anh_valid_trait_method(items[i])) return false;
   }
   return true;
 }
@@ -4373,15 +4416,32 @@ static bool anh_emit_impl_decl_canonical(anl_buf *o, const anl_sexpr *impl,
                                          bool *ok) {
   *ok = false;
   if (!anh_form(impl, "impl") || impl->as.list.len < 3u) return false;
-  if (!anh_puts(o, "(impl ") ||
-      !anh_write_expr(o, impl->as.list.items[1], 0) ||
-      !anh_puts(o, " ") ||
-      !anh_write_expr(o, impl->as.list.items[2], 0)) return false;
-  for (size_t i = 3; i < impl->as.list.len; ++i) {
+  const anl_sexpr **items = (const anl_sexpr **)impl->as.list.items;
+  const size_t len = impl->as.list.len;
+  size_t pos = 1;
+  const anl_sexpr *tp = NULL;
+  if (pos < len && anh_form(items[pos], "type-params")) {
+    tp = items[pos++];
+  }
+  const anl_sexpr *bounds = NULL;
+  if (pos < len && (anh_form(items[pos], "bounds") ||
+                    anh_form(items[pos], "where"))) {
+    bounds = items[pos++];
+  }
+  if (pos + 2u > len) return false;
+  if (!anh_puts(o, "(impl")) return false;
+  if (tp != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, tp, 0))) return false;
+  if (bounds != NULL &&
+      (!anh_puts(o, " ") || !anh_write_expr(o, bounds, 0))) return false;
+  if (!anh_puts(o, " ") || !anh_write_expr(o, items[pos], 0) ||
+      !anh_puts(o, " ") || !anh_write_expr(o, items[pos + 1u], 0)) {
+    return false;
+  }
+  for (size_t i = pos + 2u; i < len; ++i) {
     bool emitted = false;
     if (!anh_puts(o, " ") ||
-        !anh_emit_trait_method_canonical(o, impl->as.list.items[i], false,
-                                         &emitted) ||
+        !anh_emit_trait_method_canonical(o, items[i], false, &emitted) ||
         !emitted) return false;
   }
   if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
@@ -4391,10 +4451,24 @@ static bool anh_emit_impl_decl_canonical(anl_buf *o, const anl_sexpr *impl,
 
 static bool anh_impl_entry_key(anl_buf *key, const anl_sexpr *impl) {
   if (!anh_form(impl, "impl") || impl->as.list.len < 3u) return false;
-  return anh_puts(key, "impl ") &&
-         anh_write_expr(key, impl->as.list.items[1], 0) &&
-         anh_puts(key, " ") &&
-         anh_write_expr(key, impl->as.list.items[2], 0);
+  const anl_sexpr **items = (const anl_sexpr **)impl->as.list.items;
+  const size_t len = impl->as.list.len;
+  size_t pos = 1;
+  const anl_sexpr *tp = NULL;
+  if (pos < len && anh_form(items[pos], "type-params")) tp = items[pos++];
+  const anl_sexpr *bounds = NULL;
+  if (pos < len && (anh_form(items[pos], "bounds") ||
+                    anh_form(items[pos], "where"))) {
+    bounds = items[pos++];
+  }
+  if (pos + 2u > len) return false;
+  if (!anh_puts(key, "impl")) return false;
+  if (tp != NULL &&
+      (!anh_puts(key, " ") || !anh_write_expr(key, tp, 0))) return false;
+  if (bounds != NULL &&
+      (!anh_puts(key, " ") || !anh_write_expr(key, bounds, 0))) return false;
+  return anh_puts(key, " ") && anh_write_expr(key, items[pos], 0) &&
+         anh_puts(key, " ") && anh_write_expr(key, items[pos + 1u], 0);
 }
 
 static bool anh_validate_root(const anl_sexpr *root, const anl_sexpr **out_types,

@@ -2360,26 +2360,63 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
   return append_s(ctx, out, ")\n");
 }
 
+static bool write_bounds_form(imp_rew *rw, anl_buf *out,
+                              const anl_sexpr *form);
+
 static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
   imp_ctx *ctx = rw->ctx;
   anl_buf *out = &ctx->decls;
-  if (!form_is(decl, "impl") || decl->as.list.len < 3u ||
-      !is_atom(decl->as.list.items[1])) {
+  if (!form_is(decl, "impl") || decl->as.list.len < 3u) {
     return fail(ctx, "malformed impl declaration");
   }
-  const anl_sexpr *tname = decl->as.list.items[1];
+  const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
+  const size_t len = decl->as.list.len;
+  size_t pos = 1;
+  const anl_sexpr *tp_form = NULL;
+  if (pos < len && form_is(items[pos], "type-params")) {
+    tp_form = items[pos];
+    pos += 1u;
+  }
+  const anl_sexpr *bounds_form = NULL;
+  if (pos < len && (form_is(items[pos], "bounds") ||
+                    form_is(items[pos], "where"))) {
+    bounds_form = items[pos];
+    pos += 1u;
+  }
+  if (pos + 2u > len || !is_atom(items[pos])) {
+    return fail(ctx, "malformed impl declaration");
+  }
+  const anl_sexpr *tname = items[pos];
+  const anl_sexpr *target = items[pos + 1u];
+  const size_t method_start = pos + 2u;
   size_t tl = 0;
   const char *tn = resolve_trait_name(rw, tname->as.atom.data,
                                       tname->as.atom.len, &tl);
   if (tn == NULL) return false;
-  if (!append_s(ctx, out, "    (impl ") || !append(ctx, out, tn, tl) ||
-      !append_s(ctx, out, " ") ||
-      !write_type(rw, out, decl->as.list.items[2])) return false;
   const anl_sexpr *saved_tp = rw->tparams;
-  rw->tparams = NULL;
-  for (size_t i = 3; i < decl->as.list.len; ++i) {
+  rw->tparams = tp_form;
+  if (!append_s(ctx, out, "    (impl")) {
+    rw->tparams = saved_tp;
+    return false;
+  }
+  if (tp_form != NULL &&
+      (!append_s(ctx, out, " ") || !write_expr(rw, out, tp_form))) {
+    rw->tparams = saved_tp;
+    return false;
+  }
+  if (bounds_form != NULL &&
+      (!append_s(ctx, out, " ") || !write_bounds_form(rw, out, bounds_form))) {
+    rw->tparams = saved_tp;
+    return false;
+  }
+  if (!append_s(ctx, out, " ") || !append(ctx, out, tn, tl) ||
+      !append_s(ctx, out, " ") || !write_type(rw, out, target)) {
+    rw->tparams = saved_tp;
+    return false;
+  }
+  for (size_t i = method_start; i < len; ++i) {
     if (!append_s(ctx, out, "\n") ||
-        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], true)) {
+        !write_trait_or_impl_method(rw, out, items[i], true)) {
       rw->tparams = saved_tp;
       return false;
     }
@@ -2792,13 +2829,38 @@ static bool check_duplicate_traits(imp_ctx *ctx, const anl_sexpr *root) {
   return true;
 }
 
+static bool append_target_text_raw(imp_ctx *ctx, anl_buf *out,
+                                   const anl_sexpr *e) {
+  if (is_atom(e)) return append(ctx, out, e->as.atom.data, e->as.atom.len);
+  if (!is_list(e)) return append_s(ctx, out, "?");
+  if (!append_s(ctx, out, "(")) return false;
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (i > 0u && !append_s(ctx, out, " ")) return false;
+    if (!append_target_text_raw(ctx, out, e->as.list.items[i])) return false;
+  }
+  return append_s(ctx, out, ")");
+}
+
 static bool check_orphan_impls(imp_ctx *ctx, imp_rew *rw,
                                const anl_sexpr *root) {
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (!form_is(item, "impl") || item->as.list.len < 3u) continue;
-    const anl_sexpr *tname = item->as.list.items[1];
-    const anl_sexpr *target = item->as.list.items[2];
+    const anl_sexpr **items = (const anl_sexpr **)item->as.list.items;
+    const size_t len = item->as.list.len;
+    size_t pos = 1;
+    const anl_sexpr *tp_form = NULL;
+    if (pos < len && form_is(items[pos], "type-params")) {
+      tp_form = items[pos];
+      pos += 1u;
+    }
+    if (pos < len && (form_is(items[pos], "bounds") ||
+                      form_is(items[pos], "where"))) {
+      pos += 1u;
+    }
+    if (pos + 2u > len) continue;
+    const anl_sexpr *tname = items[pos];
+    const anl_sexpr *target = items[pos + 1u];
     if (!is_atom(tname)) continue;
     bool trait_own = own_trait_has_name(root, tname) ||
                      own_decl_has_name(root, "type", tname);
@@ -2812,7 +2874,10 @@ static bool check_orphan_impls(imp_ctx *ctx, imp_rew *rw,
     bool type_own = false;
     bool type_foreign = false;
     if (is_atom(head)) {
-      if (is_builtin_scalar_atom_name(head->as.atom.data, head->as.atom.len)) {
+      if (type_params_has(tp_form, head->as.atom.data, head->as.atom.len)) {
+        type_foreign = true;
+      } else if (is_builtin_scalar_atom_name(head->as.atom.data,
+                                             head->as.atom.len)) {
         type_foreign = true;
       } else {
         type_own = own_decl_has_name(root, "type", head);
@@ -2828,9 +2893,7 @@ static bool check_orphan_impls(imp_ctx *ctx, imp_rew *rw,
       bool ok = append_s(ctx, &msg, "orphan impl of trait ") &&
                 append(ctx, &msg, tname->as.atom.data, tname->as.atom.len) &&
                 append_s(ctx, &msg, " for foreign type ") &&
-                (is_atom(head)
-                     ? append(ctx, &msg, head->as.atom.data, head->as.atom.len)
-                     : append_s(ctx, &msg, "type"));
+                append_target_text_raw(ctx, &msg, target);
       char *copy = NULL;
       if (ok) copy = dup_str(ctx, (const char *)msg.data, msg.len);
       anl_buf_free(&msg);

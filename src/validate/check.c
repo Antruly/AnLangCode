@@ -10029,6 +10029,7 @@ typedef struct anl_gen_temp_type {
 typedef struct anl_gen_impl_method {
   const anl_sexpr *name;
   const anl_sexpr *decl;
+  const anl_sexpr *template_decl;
   const anl_sexpr *symbol_atom;
   char *symbol;
   bool is_default;
@@ -10040,6 +10041,14 @@ typedef struct anl_gen_impl {
   const anl_sexpr *target;
   char *type_key;
   size_t type_key_len;
+  const anl_sexpr *type_params_form;
+  const anl_sexpr *type_params_inner;
+  const anl_sexpr *bounds_form;
+  const anl_sexpr *inst_params;
+  const anl_sexpr **inst_args;
+  size_t inst_arg_count;
+  bool is_template;
+  bool generated;
   anl_gen_impl_method *methods;
   size_t method_count;
   size_t method_cap;
@@ -10102,6 +10111,10 @@ typedef struct anl_gen_ctx {
   anl_gen_impl_fn *impl_fns;
   size_t impl_fn_count;
   size_t impl_fn_cap;
+  const char *impl_stack_keys[64];
+  const anl_sexpr *impl_stack_traits[64];
+  size_t impl_stack_len;
+  size_t impl_resolve_depth;
 } anl_gen_ctx;
 
 static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
@@ -10132,7 +10145,7 @@ static bool gen_check_instance_bounds(anl_gen_ctx *g, const anl_sexpr *tpl_decl,
 static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
                            const anl_gen_subst *subst,
                            anl_gen_instance *requester,
-                           const anl_sexpr *new_name,
+                           const anl_sexpr *new_name, bool include_body,
                            const anl_sexpr **out);
 
 static void *gen_alloc(anl_gen_ctx *g, size_t bytes, size_t align) {
@@ -11016,6 +11029,270 @@ static bool gen_type_keys_equal(anl_gen_ctx *g, const anl_sexpr *a,
   return true;
 }
 
+typedef struct gen_pat_binding {
+  const anl_sexpr *param;
+  const anl_sexpr *value;
+} gen_pat_binding;
+
+static bool gen_type_mentions_param_any(const anl_sexpr *t,
+                                        const anl_sexpr *param) {
+  if (t == NULL || param == NULL) return false;
+  if (is_atom(t)) return atoms_equal(t, param);
+  if (!is_list(t)) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (gen_type_mentions_param_any(t->as.list.items[i], param)) return true;
+  }
+  return false;
+}
+
+static bool gen_param_index(const anl_sexpr *params_inner,
+                            const anl_sexpr *atom, size_t *out_idx) {
+  if (!is_list(params_inner) || !is_atom(atom)) return false;
+  for (size_t i = 0; i < params_inner->as.list.len; ++i) {
+    if (atoms_equal(params_inner->as.list.items[i], atom)) {
+      *out_idx = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool gen_pattern_bind_match(anl_gen_ctx *g, const anl_sexpr *pattern,
+                                   const anl_sexpr *params_inner,
+                                   const anl_sexpr *concrete,
+                                   gen_pat_binding *binds, size_t bind_count) {
+  if (is_atom(pattern)) {
+    size_t idx = 0;
+    if (gen_param_index(params_inner, pattern, &idx)) {
+      if (idx >= bind_count) return false;
+      if (binds[idx].value == NULL) {
+        binds[idx].value = concrete;
+        return true;
+      }
+      bool eq = false;
+      if (!gen_type_keys_equal(g, binds[idx].value, concrete, &eq)) {
+        return false;
+      }
+      return eq;
+    }
+    bool eq = false;
+    if (!gen_type_keys_equal(g, pattern, concrete, &eq)) return false;
+    return eq;
+  }
+  if (!is_list(pattern) || pattern->as.list.len < 2u ||
+      !is_atom(pattern->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = NULL;
+  const anl_sexpr *const *args = NULL;
+  size_t arg_count = 0u;
+  if (is_list(concrete)) {
+    if (concrete->as.list.len < 1u || !is_atom(concrete->as.list.items[0])) {
+      return false;
+    }
+    head = concrete->as.list.items[0];
+    args = (const anl_sexpr *const *)(concrete->as.list.items + 1u);
+    arg_count = concrete->as.list.len - 1u;
+  } else if (is_atom(concrete)) {
+    const anl_gen_instance *inst = gen_find_type_instance_atom(g, concrete);
+    if (inst == NULL) return false;
+    head = inst->tpl_name;
+    args = inst->args;
+    arg_count = inst->arg_count;
+  } else {
+    return false;
+  }
+  if (!is_atom(head) || !atoms_equal(head, pattern->as.list.items[0])) {
+    return false;
+  }
+  if (arg_count != pattern->as.list.len - 1u) return false;
+  for (size_t i = 0; i < arg_count; ++i) {
+    if (!gen_pattern_bind_match(g, pattern->as.list.items[i + 1u],
+                                params_inner, args[i], binds, bind_count)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool gen_impl_pattern_matches(anl_gen_ctx *g,
+                                     const anl_gen_impl *impl,
+                                     const anl_sexpr *concrete,
+                                     const anl_sexpr ***out_args,
+                                     size_t *out_arg_count, bool *matched) {
+  *matched = false;
+  const anl_sexpr *params = impl->type_params_inner;
+  if (!is_list(params)) return false;
+  size_t count = params->as.list.len;
+  gen_pat_binding *binds = (gen_pat_binding *)gen_alloc(
+      g, (count > 0u ? count : 1u) * sizeof(gen_pat_binding),
+      _Alignof(gen_pat_binding));
+  if (binds == NULL) return false;
+  memset(binds, 0, (count > 0u ? count : 1u) * sizeof(gen_pat_binding));
+  for (size_t i = 0; i < count; ++i) {
+    binds[i].param = params->as.list.items[i];
+  }
+  if (!gen_pattern_bind_match(g, impl->target, params, concrete, binds,
+                              count)) {
+    if (g->failed || g->oom) return false;
+    return true;
+  }
+  const anl_sexpr **args = (const anl_sexpr **)gen_alloc(
+      g, (count > 0u ? count : 1u) * sizeof(const anl_sexpr *),
+      _Alignof(const anl_sexpr *));
+  if (args == NULL) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (binds[i].value == NULL) return false;
+    args[i] = binds[i].value;
+  }
+  *out_args = args;
+  *out_arg_count = count;
+  *matched = true;
+  return true;
+}
+
+typedef struct gen_uterm {
+  int side;
+  const anl_sexpr *ast;
+} gen_uterm;
+
+typedef struct gen_ubind {
+  int side;
+  const anl_sexpr *var;
+  gen_uterm val;
+} gen_ubind;
+
+static bool gen_term_is_var(gen_uterm t, const anl_sexpr *params_a,
+                            const anl_sexpr *params_b) {
+  size_t idx = 0;
+  if (!is_atom(t.ast)) return false;
+  if (t.side == 0) return gen_param_index(params_a, t.ast, &idx);
+  if (t.side == 1) return gen_param_index(params_b, t.ast, &idx);
+  return false;
+}
+
+static gen_uterm gen_u_deref(gen_uterm t, const anl_sexpr *params_a,
+                             const anl_sexpr *params_b,
+                             const gen_ubind *binds, size_t bind_count) {
+  for (int guard = 0; guard < 64; ++guard) {
+    if (!gen_term_is_var(t, params_a, params_b)) break;
+    bool found = false;
+    for (size_t i = 0; i < bind_count; ++i) {
+      if (binds[i].side == t.side && atoms_equal(binds[i].var, t.ast)) {
+        t = binds[i].val;
+        found = true;
+        break;
+      }
+    }
+    if (!found) break;
+  }
+  return t;
+}
+
+static bool gen_u_occurs(gen_uterm t, int side, const anl_sexpr *var,
+                         const anl_sexpr *params_a, const anl_sexpr *params_b,
+                         const gen_ubind *binds, size_t bind_count,
+                         int depth) {
+  if (depth > 64) return true;
+  t = gen_u_deref(t, params_a, params_b, binds, bind_count);
+  if (gen_term_is_var(t, params_a, params_b)) {
+    return t.side == side && atoms_equal(t.ast, var);
+  }
+  if (is_list(t.ast)) {
+    for (size_t i = 0; i < t.ast->as.list.len; ++i) {
+      gen_uterm child = {t.side, t.ast->as.list.items[i]};
+      if (gen_u_occurs(child, side, var, params_a, params_b, binds,
+                       bind_count, depth + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool gen_u_unify(anl_gen_ctx *g, gen_uterm a, gen_uterm b,
+                        const anl_sexpr *params_a, const anl_sexpr *params_b,
+                        gen_ubind *binds, size_t *bind_count,
+                        size_t bind_cap) {
+  (void)g;
+  a = gen_u_deref(a, params_a, params_b, binds, *bind_count);
+  b = gen_u_deref(b, params_a, params_b, binds, *bind_count);
+  bool a_var = gen_term_is_var(a, params_a, params_b);
+  bool b_var = gen_term_is_var(b, params_a, params_b);
+  if (a_var && b_var) {
+    if (a.side == b.side && atoms_equal(a.ast, b.ast)) return true;
+    if (gen_u_occurs(b, a.side, a.ast, params_a, params_b, binds,
+                     *bind_count, 0)) {
+      return false;
+    }
+    if (*bind_count >= bind_cap) return false;
+    binds[*bind_count].side = a.side;
+    binds[*bind_count].var = a.ast;
+    binds[*bind_count].val = b;
+    *bind_count += 1u;
+    return true;
+  }
+  if (a_var) {
+    if (gen_u_occurs(b, a.side, a.ast, params_a, params_b, binds,
+                     *bind_count, 0)) {
+      return false;
+    }
+    if (*bind_count >= bind_cap) return false;
+    binds[*bind_count].side = a.side;
+    binds[*bind_count].var = a.ast;
+    binds[*bind_count].val = b;
+    *bind_count += 1u;
+    return true;
+  }
+  if (b_var) {
+    if (gen_u_occurs(a, b.side, b.ast, params_a, params_b, binds,
+                     *bind_count, 0)) {
+      return false;
+    }
+    if (*bind_count >= bind_cap) return false;
+    binds[*bind_count].side = b.side;
+    binds[*bind_count].var = b.ast;
+    binds[*bind_count].val = a;
+    *bind_count += 1u;
+    return true;
+  }
+  if (is_list(a.ast) && is_list(b.ast)) {
+    if (a.ast->as.list.len != b.ast->as.list.len) return false;
+    for (size_t i = 0; i < a.ast->as.list.len; ++i) {
+      gen_uterm ca = {a.side, a.ast->as.list.items[i]};
+      gen_uterm cb = {b.side, b.ast->as.list.items[i]};
+      if (!gen_u_unify(g, ca, cb, params_a, params_b, binds, bind_count,
+                       bind_cap)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (is_atom(a.ast) && is_atom(b.ast)) return atoms_equal(a.ast, b.ast);
+  return false;
+}
+
+static bool gen_impl_patterns_overlap(anl_gen_ctx *g,
+                                      const anl_gen_impl *a,
+                                      const anl_gen_impl *b, bool *overlap) {
+  const anl_sexpr *params_a = a->is_template ? a->type_params_inner : NULL;
+  const anl_sexpr *params_b = b->is_template ? b->type_params_inner : NULL;
+  size_t count_a = is_list(params_a) ? params_a->as.list.len : 0u;
+  size_t count_b = is_list(params_b) ? params_b->as.list.len : 0u;
+  size_t cap = count_a + count_b;
+  if (cap == 0u) cap = 1u;
+  gen_ubind *binds = (gen_ubind *)gen_alloc(
+      g, cap * sizeof(gen_ubind), _Alignof(gen_ubind));
+  if (binds == NULL) return false;
+  memset(binds, 0, cap * sizeof(gen_ubind));
+  size_t bind_count = 0u;
+  gen_uterm ta = {a->is_template ? 0 : -1, a->target};
+  gen_uterm tb = {b->is_template ? 1 : -1, b->target};
+  *overlap = gen_u_unify(g, ta, tb, params_a, params_b, binds, &bind_count,
+                         cap);
+  return true;
+}
+
 static bool gen_collect_outlives(const anl_sexpr *fn,
                                  const anl_sexpr **longs,
                                  const anl_sexpr **shorts,
@@ -11429,13 +11706,42 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
     const anl_sexpr *section = g->module->impls;
     for (size_t i = 1; i < section->as.list.len; ++i) {
       const anl_sexpr *decl = section->as.list.items[i];
-      if (!is_form(decl, "impl") || decl->as.list.len < 3u ||
-          !is_atom(decl->as.list.items[1])) {
+      if (!is_form(decl, "impl") || decl->as.list.len < 3u) {
         return gen_fail(g, decl, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "malformed impl declaration");
       }
-      const anl_sexpr *trait_name = decl->as.list.items[1];
-      const anl_sexpr *target = decl->as.list.items[2];
+      const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
+      const size_t item_count = decl->as.list.len;
+      size_t pos = 1;
+      const anl_sexpr *type_params_form = NULL;
+      const anl_sexpr *type_params_inner = NULL;
+      if (pos < item_count && is_form(items[pos], "type-params")) {
+        type_params_form = items[pos];
+        type_params_inner = type_params_inner_chk(type_params_form);
+        if (!is_list(type_params_inner) ||
+            type_params_inner->as.list.len == 0u) {
+          return gen_fail(g, type_params_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "type-params must be (type-params (T ...))");
+        }
+        pos += 1u;
+      }
+      const anl_sexpr *bounds_form = NULL;
+      if (pos < item_count && (is_form(items[pos], "bounds") ||
+                               is_form(items[pos], "where"))) {
+        bounds_form = items[pos];
+        pos += 1u;
+      }
+      if (bounds_form != NULL && type_params_form == NULL) {
+        return gen_fail(g, bounds_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "impl bounds require type-params");
+      }
+      if (pos + 2u > item_count || !is_atom(items[pos])) {
+        return gen_fail(g, decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "malformed impl declaration");
+      }
+      const anl_sexpr *trait_name = items[pos];
+      const anl_sexpr *target = items[pos + 1u];
+      const size_t method_start = pos + 2u;
       const anl_sexpr *trait = gen_find_trait_decl(g, trait_name);
       if (trait == NULL) {
         return gen_fail_fmt(g, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
@@ -11443,16 +11749,40 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
                             (int)trait_name->as.atom.len,
                             trait_name->as.atom.data);
       }
+      if (type_params_inner != NULL) {
+        for (size_t j = 0; j < type_params_inner->as.list.len; ++j) {
+          const anl_sexpr *param = type_params_inner->as.list.items[j];
+          if (!gen_type_mentions_param_any(target, param)) {
+            return gen_fail_fmt(
+                g, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                "impl type parameter %.*s is not used in target type",
+                (int)param->as.atom.len, param->as.atom.data);
+          }
+        }
+      }
       char *type_key = NULL;
       size_t type_key_len = 0;
       if (!gen_canonical_type_key(g, target, &type_key, &type_key_len)) {
         return false;
       }
+      anl_gen_impl current;
+      memset(&current, 0, sizeof(current));
+      current.trait_name = trait_name;
+      current.target = target;
+      current.type_key = type_key;
+      current.type_key_len = type_key_len;
+      current.type_params_form = type_params_form;
+      current.type_params_inner = type_params_inner;
+      current.bounds_form = bounds_form;
+      current.is_template = type_params_inner != NULL;
       for (size_t k = 0; k < g->impl_count; ++k) {
         const anl_gen_impl *prev = &g->impls[k];
-        if (atoms_equal(prev->trait_name, trait_name) &&
-            prev->type_key_len == type_key_len &&
-            memcmp(prev->type_key, type_key, type_key_len) == 0) {
+        if (!atoms_equal(prev->trait_name, trait_name)) continue;
+        bool overlap = false;
+        if (!gen_impl_patterns_overlap(g, prev, &current, &overlap)) {
+          return false;
+        }
+        if (overlap) {
           return gen_fail_fmt(g, decl, ANL_DIAG_E_IMPL_CONFLICT, "TYPE",
                               "conflicting impl of trait %.*s for type %s (also declared earlier)",
                               (int)trait_name->as.atom.len,
@@ -11460,11 +11790,21 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
         }
       }
       bool trait_foreign = gen_name_has_double_underscore(trait_name);
-      bool type_foreign = gen_type_head_looks_foreign(target);
+      bool type_foreign = false;
+      const anl_sexpr *thead = is_atom(target) ? target
+          : (is_list(target) && target->as.list.len >= 1u
+                 ? target->as.list.items[0] : NULL);
+      if (thead != NULL && is_atom(thead) && type_params_inner != NULL) {
+        size_t pidx = 0;
+        if (gen_param_index(type_params_inner, thead, &pidx)) {
+          type_foreign = true;
+        } else {
+          type_foreign = gen_type_head_looks_foreign(target);
+        }
+      } else {
+        type_foreign = gen_type_head_looks_foreign(target);
+      }
       if (trait_foreign && type_foreign) {
-        const anl_sexpr *thead = is_atom(target) ? target
-            : (is_list(target) && target->as.list.len >= 1u
-                   ? target->as.list.items[0] : NULL);
         const char *tp = NULL;
         const char *yp = NULL;
         size_t tl = 0;
@@ -11492,17 +11832,21 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
       impl->target = target;
       impl->type_key = type_key;
       impl->type_key_len = type_key_len;
+      impl->type_params_form = type_params_form;
+      impl->type_params_inner = type_params_inner;
+      impl->bounds_form = bounds_form;
+      impl->is_template = type_params_inner != NULL;
       /* Method set and signature validation. */
-      for (size_t j = 3; j < decl->as.list.len; ++j) {
-        const anl_sexpr *method = decl->as.list.items[j];
+      for (size_t j = method_start; j < item_count; ++j) {
+        const anl_sexpr *method = items[j];
         if (!is_form(method, "fn") || method->as.list.len < 2u ||
             !is_atom(method->as.list.items[1])) {
           return gen_fail(g, method, ANL_DIAG_TYPE_INVALID, "TYPE",
                           "malformed impl method declaration");
         }
         const anl_sexpr *mname = method->as.list.items[1];
-        for (size_t q = 3; q < j; ++q) {
-          const anl_sexpr *other = decl->as.list.items[q];
+        for (size_t q = method_start; q < j; ++q) {
+          const anl_sexpr *other = items[q];
           if (is_form(other, "fn") && other->as.list.len >= 2u &&
               atoms_equal(other->as.list.items[1], mname)) {
             return gen_fail_fmt(g, mname, ANL_DIAG_DUPLICATE_NAME, "NAME",
@@ -11536,13 +11880,15 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
         }
         char *symbol = NULL;
         size_t symbol_len = 0;
-        if (!gen_make_impl_symbol(g, trait_name, type_key, type_key_len,
-                                  mname, &symbol, &symbol_len)) {
-          return false;
+        anl_sexpr *symbol_atom = NULL;
+        if (!impl->is_template) {
+          if (!gen_make_impl_symbol(g, trait_name, type_key, type_key_len,
+                                    mname, &symbol, &symbol_len)) {
+            return false;
+          }
+          symbol_atom = gen_new_atom(g, symbol, symbol_len, method->span);
+          if (symbol_atom == NULL) return false;
         }
-        anl_sexpr *symbol_atom = gen_new_atom(g, symbol, symbol_len,
-                                              method->span);
-        if (symbol_atom == NULL) return false;
         if (!gen_reserve(g, (void **)&impl->methods, &impl->method_cap,
                          impl->method_count + 1u,
                          sizeof(anl_gen_impl_method),
@@ -11553,6 +11899,7 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
         memset(slot, 0, sizeof(*slot));
         slot->name = mname;
         slot->decl = method;
+        slot->template_decl = method;
         slot->symbol = symbol;
         slot->symbol_atom = symbol_atom;
       }
@@ -11579,13 +11926,16 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
           }
           char *symbol = NULL;
           size_t symbol_len = 0;
-          if (!gen_make_impl_symbol(g, trait_name, type_key, type_key_len,
-                                    mname, &symbol, &symbol_len)) {
-            return false;
+          anl_sexpr *symbol_atom = NULL;
+          if (!impl->is_template) {
+            if (!gen_make_impl_symbol(g, trait_name, type_key, type_key_len,
+                                      mname, &symbol, &symbol_len)) {
+              return false;
+            }
+            symbol_atom = gen_new_atom(g, symbol, symbol_len,
+                                       trait_method->span);
+            if (symbol_atom == NULL) return false;
           }
-          anl_sexpr *symbol_atom = gen_new_atom(g, symbol, symbol_len,
-                                                trait_method->span);
-          if (symbol_atom == NULL) return false;
           if (!gen_reserve(g, (void **)&impl->methods, &impl->method_cap,
                            impl->method_count + 1u,
                            sizeof(anl_gen_impl_method),
@@ -11596,6 +11946,7 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
           memset(slot, 0, sizeof(*slot));
           slot->name = mname;
           slot->decl = trait_method;
+          slot->template_decl = trait_method;
           slot->symbol = symbol;
           slot->symbol_atom = symbol_atom;
           slot->is_default = true;
@@ -11617,6 +11968,7 @@ static const anl_gen_impl *gen_find_impl_by_key(anl_gen_ctx *g,
                                                 size_t type_key_len) {
   for (size_t i = 0; i < g->impl_count; ++i) {
     const anl_gen_impl *impl = &g->impls[i];
+    if (impl->is_template) continue;
     if (atoms_equal(impl->trait_name, trait_name) &&
         impl->type_key_len == type_key_len &&
         memcmp(impl->type_key, type_key, type_key_len) == 0) {
@@ -11635,6 +11987,185 @@ static const anl_gen_impl_method *gen_impl_find_method(
     }
   }
   return NULL;
+}
+
+static bool gen_resolve_impl(anl_gen_ctx *g, const anl_sexpr *trait_name,
+                             const anl_sexpr *concrete_type,
+                             const anl_sexpr *at,
+                             anl_gen_instance *requester,
+                             const anl_gen_impl **out_impl) {
+  if (out_impl != NULL) *out_impl = NULL;
+  char *key = NULL;
+  size_t key_len = 0;
+  if (!gen_canonical_type_key(g, concrete_type, &key, &key_len)) return false;
+  const anl_gen_impl *concrete = gen_find_impl_by_key(
+      g, trait_name, key, key_len);
+  if (concrete != NULL) {
+    if (out_impl != NULL) *out_impl = concrete;
+    return true;
+  }
+  size_t match_idx = (size_t)-1;
+  const anl_sexpr **match_args = NULL;
+  size_t match_arg_count = 0u;
+  for (size_t i = 0; i < g->impl_count; ++i) {
+    const anl_gen_impl *impl = &g->impls[i];
+    if (!impl->is_template) continue;
+    if (!atoms_equal(impl->trait_name, trait_name)) continue;
+    const anl_sexpr **args = NULL;
+    size_t arg_count = 0u;
+    bool matched = false;
+    if (!gen_impl_pattern_matches(g, impl, concrete_type, &args, &arg_count,
+                                  &matched)) {
+      return false;
+    }
+    if (!matched) continue;
+    match_idx = i;
+    match_args = args;
+    match_arg_count = arg_count;
+    break;
+  }
+  if (match_idx == (size_t)-1) {
+    return gen_fail_fmt(g, at, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                        "no impl of trait %.*s for type %s",
+                        (int)trait_name->as.atom.len,
+                        trait_name->as.atom.data, key);
+  }
+  if (g->impl_resolve_depth >= ANL_GEN_MAX_DEPTH ||
+      g->impl_stack_len >= 64u) {
+    anl_span span = at != NULL ? at->span : (anl_span){0, 0};
+    return gen_diag(g, span, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic instantiation depth limit (32) exceeded");
+  }
+  for (size_t s = 0; s < g->impl_stack_len; ++s) {
+    if (g->impl_stack_traits[s] != NULL &&
+        atoms_equal(g->impl_stack_traits[s], trait_name) &&
+        strcmp(g->impl_stack_keys[s], key) == 0) {
+      return gen_fail_fmt(g, at, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                          "recursive impl of trait %.*s for type %s",
+                          (int)trait_name->as.atom.len,
+                          trait_name->as.atom.data, key);
+    }
+  }
+  size_t stack_slot = g->impl_stack_len++;
+  g->impl_stack_traits[stack_slot] = trait_name;
+  g->impl_stack_keys[stack_slot] = key;
+  g->impl_resolve_depth += 1u;
+  anl_gen_impl tpl = g->impls[match_idx];
+  anl_gen_subst subst;
+  subst.params = tpl.type_params_inner;
+  subst.args = match_args;
+  subst.arg_count = match_arg_count;
+  bool ok = true;
+  if (tpl.bounds_form != NULL) {
+    for (size_t i = 1; ok && i < tpl.bounds_form->as.list.len; ++i) {
+      const anl_sexpr *ob = tpl.bounds_form->as.list.items[i];
+      if (!is_list(ob) || ob->as.list.len != 2u ||
+          !is_atom(ob->as.list.items[0])) {
+        ok = gen_fail(g, ob, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed trait bound obligation");
+        break;
+      }
+      const anl_sexpr *bound_trait = ob->as.list.items[0];
+      if (gen_find_trait_decl(g, bound_trait) == NULL) {
+        ok = gen_fail_fmt(g, bound_trait, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                          "unknown trait %.*s",
+                          (int)bound_trait->as.atom.len,
+                          bound_trait->as.atom.data);
+        break;
+      }
+      const anl_sexpr *bound_type = NULL;
+      if (!gen_rewrite_type(g, ob->as.list.items[1], &subst, false,
+                            requester, &bound_type)) {
+        ok = false;
+        break;
+      }
+      const anl_gen_impl *bound_impl = NULL;
+      if (!gen_resolve_impl(g, bound_trait, bound_type, ob, requester,
+                            &bound_impl)) {
+        ok = false;
+        break;
+      }
+    }
+  }
+  anl_gen_impl_method *new_methods = NULL;
+  size_t new_cap = 0u;
+  size_t new_count = 0u;
+  for (size_t j = 0; ok && j < tpl.method_count; ++j) {
+    const anl_gen_impl_method tm = tpl.methods[j];
+    char *symbol = NULL;
+    size_t symbol_len = 0u;
+    if (!gen_make_impl_symbol(g, trait_name, key, key_len, tm.name, &symbol,
+                              &symbol_len)) {
+      ok = false;
+      break;
+    }
+    const anl_sexpr *tdecl = tm.template_decl != NULL
+                                 ? tm.template_decl : tm.decl;
+    anl_span mspan = tdecl != NULL ? tdecl->span : (anl_span){0, 0};
+    anl_sexpr *symbol_atom = gen_new_atom(g, symbol, symbol_len, mspan);
+    if (symbol_atom == NULL) {
+      ok = false;
+      break;
+    }
+    const anl_sexpr *sig_source = tdecl;
+    const anl_sexpr *sig_out = NULL;
+    bool sig_ok = true;
+    if (tm.is_default) {
+      if (!gen_make_default_method_decl(g, sig_source, concrete_type,
+                                        &sig_source)) {
+        sig_ok = false;
+      } else {
+        sig_ok = gen_rewrite_fn(g, sig_source, NULL, requester, symbol_atom,
+                                false, &sig_out);
+      }
+    } else {
+      sig_ok = gen_rewrite_fn(g, sig_source, &subst, requester, symbol_atom,
+                              false, &sig_out);
+    }
+    if (!sig_ok) {
+      ok = false;
+      break;
+    }
+    if (!gen_reserve(g, (void **)&new_methods, &new_cap, new_count + 1u,
+                     sizeof(anl_gen_impl_method),
+                     _Alignof(anl_gen_impl_method))) {
+      ok = false;
+      break;
+    }
+    anl_gen_impl_method *slot = &new_methods[new_count++];
+    memset(slot, 0, sizeof(*slot));
+    slot->name = tm.name;
+    slot->decl = sig_out;
+    slot->template_decl = tdecl;
+    slot->symbol = symbol;
+    slot->symbol_atom = symbol_atom;
+    slot->is_default = tm.is_default;
+  }
+  if (ok && !gen_reserve(g, (void **)&g->impls, &g->impl_cap,
+                         g->impl_count + 1u, sizeof(anl_gen_impl),
+                         _Alignof(anl_gen_impl))) {
+    ok = false;
+  }
+  g->impl_stack_len -= 1u;
+  g->impl_resolve_depth -= 1u;
+  if (!ok) return false;
+  anl_gen_impl *impl = &g->impls[g->impl_count];
+  memset(impl, 0, sizeof(*impl));
+  impl->decl = tpl.decl;
+  impl->trait_name = trait_name;
+  impl->target = concrete_type;
+  impl->type_key = key;
+  impl->type_key_len = key_len;
+  impl->inst_params = tpl.type_params_inner;
+  impl->inst_args = match_args;
+  impl->inst_arg_count = match_arg_count;
+  impl->methods = new_methods;
+  impl->method_count = new_count;
+  impl->method_cap = new_cap;
+  g->impl_count += 1u;
+  g->has_traits = true;
+  if (out_impl != NULL) *out_impl = impl;
+  return true;
 }
 
 static bool gen_check_instance_bounds(anl_gen_ctx *g, const anl_sexpr *tpl_decl,
@@ -11662,14 +12193,9 @@ static bool gen_check_instance_bounds(anl_gen_ctx *g, const anl_sexpr *tpl_decl,
                           &concrete)) {
       return false;
     }
-    char *key = NULL;
-    size_t key_len = 0;
-    if (!gen_canonical_type_key(g, concrete, &key, &key_len)) return false;
-    if (gen_find_impl_by_key(g, trait_name, key, key_len) == NULL) {
-      return gen_fail_fmt(g, ob, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
-                          "no impl of trait %.*s for type %s",
-                          (int)trait_name->as.atom.len,
-                          trait_name->as.atom.data, key);
+    const anl_gen_impl *found = NULL;
+    if (!gen_resolve_impl(g, trait_name, concrete, ob, requester, &found)) {
+      return false;
     }
   }
   return true;
@@ -11677,29 +12203,45 @@ static bool gen_check_instance_bounds(anl_gen_ctx *g, const anl_sexpr *tpl_decl,
 
 static bool gen_generate_impl_fns(anl_gen_ctx *g) {
   for (size_t i = 0; i < g->impl_count; ++i) {
-    anl_gen_impl *impl = &g->impls[i];
-    for (size_t j = 0; j < impl->method_count; ++j) {
-      anl_gen_impl_method *m = &impl->methods[j];
-      const anl_sexpr *source = m->decl;
-      if (m->is_default) {
-        if (!gen_make_default_method_decl(g, m->decl, impl->target,
-                                          &source)) {
+    if (g->impls[i].is_template || g->impls[i].generated) continue;
+    g->impls[i].generated = true;
+    size_t method_count = g->impls[i].method_count;
+    const anl_sexpr *impl_target = g->impls[i].target;
+    const anl_sexpr *inst_params = g->impls[i].inst_params;
+    const anl_sexpr **inst_args = g->impls[i].inst_args;
+    size_t inst_arg_count = g->impls[i].inst_arg_count;
+    for (size_t j = 0; j < method_count; ++j) {
+      const anl_gen_impl_method tm = g->impls[i].methods[j];
+      const anl_sexpr *source = tm.template_decl != NULL
+                                    ? tm.template_decl : tm.decl;
+      const anl_sexpr *concrete = NULL;
+      bool ok = true;
+      if (tm.is_default) {
+        if (!gen_make_default_method_decl(g, source, impl_target, &source)) {
           return false;
         }
+        ok = gen_rewrite_fn(g, source, NULL, NULL, tm.symbol_atom, true,
+                            &concrete);
+      } else if (inst_params != NULL) {
+        anl_gen_subst subst;
+        subst.params = inst_params;
+        subst.args = inst_args;
+        subst.arg_count = inst_arg_count;
+        ok = gen_rewrite_fn(g, source, &subst, NULL, tm.symbol_atom, true,
+                            &concrete);
+      } else {
+        ok = gen_rewrite_fn(g, source, NULL, NULL, tm.symbol_atom, true,
+                            &concrete);
       }
-      const anl_sexpr *concrete = NULL;
-      if (!gen_rewrite_fn(g, source, NULL, NULL, m->symbol_atom,
-                          &concrete)) {
-        return false;
-      }
+      if (!ok) return false;
       if (!gen_reserve(g, (void **)&g->impl_fns, &g->impl_fn_cap,
                        g->impl_fn_count + 1u, sizeof(anl_gen_impl_fn),
                        _Alignof(anl_gen_impl_fn))) {
         return false;
       }
       anl_gen_impl_fn *slot = &g->impl_fns[g->impl_fn_count++];
-      slot->symbol = m->symbol;
-      slot->symbol_len = strlen(m->symbol);
+      slot->symbol = tm.symbol;
+      slot->symbol_len = strlen(tm.symbol);
       slot->decl = concrete;
     }
   }
@@ -12572,6 +13114,7 @@ static bool gen_find_fn_ret_type_concrete(anl_gen_ctx *g,
   }
   for (size_t i = 0; i < g->impl_count; ++i) {
     const anl_gen_impl *impl = &g->impls[i];
+    if (impl->is_template) continue;
     for (size_t j = 0; j < impl->method_count; ++j) {
       const anl_gen_impl_method *m = &impl->methods[j];
       if (m->symbol_atom != NULL && atoms_equal(m->symbol_atom, name)) {
@@ -12949,18 +13492,10 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
       }
       concrete_type = inferred;
     }
-    char *key = NULL;
-    size_t key_len = 0;
-    if (!gen_canonical_type_key(g, concrete_type, &key, &key_len)) {
+    const anl_gen_impl *impl = NULL;
+    if (!gen_resolve_impl(g, trait_name, concrete_type, form, requester,
+                          &impl)) {
       return false;
-    }
-    const anl_gen_impl *impl = gen_find_impl_by_key(
-        g, trait_name, key, key_len);
-    if (impl == NULL) {
-      return gen_fail_fmt(g, form, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
-                          "no impl of trait %.*s for type %s",
-                          (int)trait_name->as.atom.len,
-                          trait_name->as.atom.data, key);
     }
     const anl_gen_impl_method *im =
         gen_impl_find_method(impl, method_name);
@@ -13177,7 +13712,7 @@ static bool gen_rewrite_blocks(anl_gen_ctx *g, const anl_sexpr *blocks_form,
 static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
                            const anl_gen_subst *subst,
                            anl_gen_instance *requester,
-                           const anl_sexpr *new_name,
+                           const anl_sexpr *new_name, bool include_body,
                            const anl_sexpr **out) {
   if (!is_form(decl, "fn") || decl->as.list.len < 2u) {
     *out = decl;
@@ -13255,6 +13790,10 @@ static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
       continue;
     }
     if (is_form(part, "locals")) {
+      if (!include_body) {
+        items[count++] = part;
+        continue;
+      }
       const anl_sexpr **litems = (const anl_sexpr **)gen_alloc(
           g, (part->as.list.len > 0u ? part->as.list.len : 1u) *
                  sizeof(anl_sexpr *),
@@ -13282,6 +13821,10 @@ static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
       continue;
     }
     if (is_form(part, "blocks")) {
+      if (!include_body) {
+        items[count++] = part;
+        continue;
+      }
       const anl_sexpr *new_blocks = NULL;
       if (!gen_rewrite_blocks(g, part, subst, requester, &new_blocks)) {
         return false;
@@ -13379,7 +13922,8 @@ static bool gen_request_function(anl_gen_ctx *g, const anl_gen_fn_tpl *tpl,
     return false;
   }
   const anl_sexpr *decl = NULL;
-  bool ok = gen_rewrite_fn(g, tpl->decl, &subst, inst, inst->name, &decl);
+  bool ok = gen_rewrite_fn(g, tpl->decl, &subst, inst, inst->name, true,
+                           &decl);
   g->stack_len -= 1u;
   if (!ok) return false;
   inst->arg_texts = texts;
@@ -13751,7 +14295,7 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
       if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
       if (fn_type_params_form_chk(fn) != NULL) continue;
       const anl_sexpr *rewritten = NULL;
-      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, &rewritten)) {
+      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, true, &rewritten)) {
         if (g.oom) chk->oom = true;
         chk->failed = true;
         return false;
@@ -13773,7 +14317,7 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
       if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
       if (fn_type_params_form_chk(fn) != NULL) continue;
       const anl_sexpr *rewritten = NULL;
-      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, &rewritten)) {
+      if (!gen_rewrite_fn(&g, fn, NULL, NULL, NULL, true, &rewritten)) {
         if (g.oom) chk->oom = true;
         chk->failed = true;
         return false;
@@ -13787,6 +14331,11 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
       }
       g.orig_fn_decls[g.orig_fn_count++] = (anl_sexpr *)rewritten;
     }
+  }
+  if (!gen_generate_impl_fns(&g)) {
+    if (g.oom) chk->oom = true;
+    chk->failed = true;
+    return false;
   }
   anl_core_module *concrete = (anl_core_module *)gen_alloc(
       &g, sizeof(anl_core_module), _Alignof(anl_core_module));

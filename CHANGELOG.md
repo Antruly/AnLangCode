@@ -11,6 +11,20 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 4 generic/blanket trait impls: `(impl (type-params (T ...))
+  (bounds (Eq T)...) Trait (Box T) ...)` supports impl-level type parameters,
+  optional bounds/where clauses, nested type applications, multiple parameters
+  and bare type-parameter blanket targets, and default methods instantiated per
+  concrete receiver type. Impls are instantiated on demand from templates;
+  impl-level bound obligations propagate and recursively resolve through generic
+  impl chains (`E_TRAIT_BOUND` on missing or recursive obligations),
+  coherence rejects overlapping template/concrete/blanket patterns with
+  `E_IMPL_CONFLICT`, and the orphan rule checks pattern heads/uncovered type
+  parameters (`E_ORPHAN_IMPL`). Full `.anl`/`.anlir`/import-expansion/`.anh`
+  support preserves generic impl headers, method bodies containing
+  `call.trait` are statically rewritten, trait metadata is erased from LLVM IR,
+  and `make traits-generic-test` (`tests/traits_generic_smoke.py`) covers
+  positive/negative/boundary cases, dual-backend parity and ASan/LSan.
 - Release readiness audit and gate (`docs/RELEASE_READINESS.md`,
   `scripts/release_readiness.py`, `tests/release-readiness_smoke.py`,
   `make release-readiness-test`): checks both repositories' versions and

@@ -18,7 +18,7 @@
 - **类型实参（type argument）**：实例化时替换类型参数的具体类型，必须是**闭合类型**（不含自由类型变量）。
 - **实例（instance）**：某个模板加上一组具体类型实参与区域参数形状后生成的具体函数或类型。
 - **显式实例化（explicit instantiation）**：在调用点写 `(call (inst NAME TYPE...) args...)`，v1 不提供隐式类型推断。
-- **trait**：类型类风格的静态约束；本文 §3.4 保留设计与阶段 2 理由，阶段 2 静态单态化垂直切片已在 [TRAITS.md](TRAITS.md) 记录实现状态（`make traits-test`）。
+- **trait**：类型类风格的静态约束；本文 §3.4 保留设计与阶段 2 理由，阶段 2 静态单态化、阶段 3 默认方法与阶段 4 泛型/blanket impl 切片已在 [TRAITS.md](TRAITS.md) 记录实现状态（`make traits-test` / `make traits-default-test` / `make traits-generic-test`）。
 
 ## 1. 需求与目标 / 非目标
 
@@ -310,15 +310,15 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
   (return (get b value)))
 ```
 
-### 3.4 trait / impl：v1 延后到阶段 2，保留语法
+### 3.4 trait / impl：阶段 2/3/4 已实现，v1 保留设计
 
-**决策：v1 核心泛型阶段不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。阶段 2 静态单态化垂直切片现已实现非泛型 trait + 具体 impl + 显式 `(inst ...)` 上的 bounds 求解与 `(call.trait ...)` 改写；阶段 3 默认方法切片进一步允许 trait 方法带默认体并在单态化时按接收者类型替换 `Self` 生成具体 `anl_impl_` 调用（动态分派/trait 对象/泛型 impl/关联项/方法值仍为非目标）。** 完整设计、错误码表、实现状态与迁移路径见 [TRAITS.md](TRAITS.md)，契约测试入口为 `make traits-test`（`tests/traits_smoke.py`）、`make traits-spec-test`（`tests/traits_spec_smoke.py`）与 `make traits-default-test`（`tests/traits_default_smoke.py`）。理由：
+**决策：v1 核心泛型阶段不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。阶段 2 静态单态化垂直切片现已实现非泛型 trait + 具体 impl + 显式 `(inst ...)` 上的 bounds 求解与 `(call.trait ...)` 改写；阶段 3 默认方法切片进一步允许 trait 方法带默认体并在单态化时按接收者类型替换 `Self` 生成具体 `anl_impl_` 调用；阶段 4 泛型/blanket impl 切片支持 `(impl (type-params (T ...)) (bounds (Eq T)...) Trait (Box T) ...)` 形式的 impl 级类型参数、可选 bounds/where、嵌套类型应用与裸类型参数目标，按具体实例类型按需实例化并传递/求解 impl 级 bound 义务，以模式统一执行 coherence 与孤儿规则（仍不支持动态分派/trait 对象/关联项/泛型 trait 方法/特化/方法值）。** 完整设计、错误码表、实现状态与迁移路径见 [TRAITS.md](TRAITS.md)，契约测试入口为 `make traits-test`（`tests/traits_smoke.py`）、`make traits-spec-test`（`tests/traits_spec_smoke.py`）、`make traits-default-test`（`tests/traits_default_smoke.py`）与 `make traits-generic-test`（`tests/traits_generic_smoke.py`）。理由：
 
 - 当前所有类型检查、效果检查、所有权与区域验证都在单态化后的具体实例上执行（[VALIDATOR.md](VALIDATOR.md) 第 2 节）。v1 的泛型模板只做结构检查，模板体内使用的具体操作在实例化后按实参类型检查；这足以实现只需移动/布局/内存读写的容器（`Pair`、`Option`、`Vec<T>`），而不需要约束系统。
 - 引入 trait 需要额外定义一致性（coherence/orphan）规则、`impl` 与 `.anh` 契约哈希的表示、静态分派降级（字典传递或按实例展开）、约束对错误信息和缓存键的影响，以及 trait 与 `own`/`shared`/区域规则的交互；这些应作为独立设计评审，不阻塞 v1 容器。
 - trait 对象、动态分派与运行时反射不是 v1 目标；即使阶段 2 实现 trait，也应先采用静态单态化展开，不引入 vtable。
 
-示例语法（阶段 2 垂直切片已实现静态分派；顶层 `(where ...)` 与未支持扩展仍明确拒绝）：
+示例语法（阶段 2/3/4 垂直切片已实现静态分派、默认方法与泛型 impl；顶层 `(where ...)` 与其余未支持扩展仍明确拒绝）：
 
 ```text
 (trait Eq
@@ -327,6 +327,10 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 (impl Eq u64
   (fn eq (params (a u64) (b u64)) (ret bool) (effects)
     (return (eq a b))))
+
+(impl (type-params (T)) (bounds (Eq T)) Eq (Box T)
+  (fn eq (params (a (Box T)) (b (Box T))) (ret bool) (effects)
+    ... (call.trait Eq eq av bv)))
 
 (fn find
   (type-params (T))
@@ -337,7 +341,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
   ...)
 ```
 
-阶段 2 的 trait 必须保持可叠加性：不改变 v1 已定义的 `(type-params ...)`、`(inst ...)` 与类型应用语法；`(bounds ...)` 只作为可选附加子句出现在 `(type-params ...)` 与 `(params ...)` 之间。v1 模板体内若对 `T` 使用具体操作（如 `(add a b)` 或 `(eq a b)`），该操作只在实例化时检查：若某个具体类型实参不支持该操作，报告类型检查错误并附带模板位置与实例化链（见 §7）。
+阶段 2/3/4 的 trait 必须保持可叠加性：不改变 v1 已定义的 `(type-params ...)`、`(inst ...)` 与类型应用语法；函数签名中的 `(bounds ...)` 只作为可选附加子句出现在 `(type-params ...)` 与 `(regions ...)`/`(params ...)` 之间；泛型 impl 的 `(type-params ...)` 与 `(bounds ...)`/`(where ...)` 只出现在 `(impl ...)` 头部、trait 名之前。v1 模板体内若对 `T` 使用具体操作（如 `(add a b)` 或 `(eq a b)`），该操作只在实例化时检查：若某个具体类型实参不支持该操作，报告类型检查错误并附带模板位置与实例化链（见 §7）。
 
 ### 3.5 阶段 12(b) 实现澄清
 

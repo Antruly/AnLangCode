@@ -200,6 +200,8 @@ jobs:
         run: make traits-test
       - name: Trait default method bodies dual-backend and ASan smoke test
         run: make traits-default-test
+      - name: Generic/blanket impl dual-backend and ASan smoke test
+        run: make traits-generic-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate

@@ -339,6 +339,9 @@ traits-test: all
 traits-default-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_default_smoke.py
+traits-generic-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_generic_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 
