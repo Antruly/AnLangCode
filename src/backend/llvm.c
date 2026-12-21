@@ -1901,7 +1901,16 @@ static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o) {
       return anl_buf_append(o, ft->bits == 32 ? "float" : "double", ft->bits == 32 ? 5 : 6);
     case ANL_FFI_POINTER: return anl_buf_append(o, "ptr", 3);
     case ANL_FFI_AGGREGATE: {
-      if (!ft->desc) return false;
+      if (!ft->desc) {
+        if (ft->array_element == NULL || ft->array_count == 0u) return false;
+        char count_buf[32];
+        int cn = snprintf(count_buf, sizeof(count_buf), "[%zu x ",
+                          ft->array_count);
+        if (cn <= 0 || (size_t)cn >= sizeof(count_buf)) return false;
+        if (!anl_buf_append(o, count_buf, (size_t)cn)) return false;
+        if (!ffi_type_put(b, ft->array_element, o)) return false;
+        return anl_buf_append(o, "]", 1);
+      }
       if (!anl_buf_append(o, "{ ", 2)) return false;
       size_t fc = anl_ffi_type_desc_field_count(ft->desc);
       for (size_t i = 0; i < fc; ++i) {
@@ -1931,7 +1940,24 @@ static bool ffi_abi_walk(const anl_ffi_type *ft, size_t base,
     return false;
   }
   if (ft->kind == ANL_FFI_AGGREGATE) {
-    if (ft->desc == NULL) return false;
+    if (ft->desc == NULL) {
+      if (ft->array_element == NULL || ft->array_count == 0u ||
+          ft->array_element->size == 0u) {
+        return false;
+      }
+      for (size_t i = 0; i < ft->array_count; ++i) {
+        if (i > SIZE_MAX / ft->array_element->size ||
+            i * ft->array_element->size > SIZE_MAX - base) {
+          return false;
+        }
+        if (!ffi_abi_walk(ft->array_element,
+                          base + i * ft->array_element->size, marks,
+                          has_double, float_count, depth + 1u)) {
+          return false;
+        }
+      }
+      return true;
+    }
     size_t fc = anl_ffi_type_desc_field_count(ft->desc);
     if (fc == 0) return false;
     for (size_t i = 0; i < fc; ++i) {
@@ -2545,14 +2571,48 @@ static bool ffi_desc_from_type(bfn *f, const anl_sexpr *cty,
   return true;
 }
 
+static bool ffi_abi_classes_count(const anl_ffi_type *ft, unsigned *gp,
+                                  unsigned *sse) {
+  anl_ffi_abi_type abi;
+  if (!anl_ffi_classify_aggregate(ft, &abi) || abi.memory) {
+    return false;
+  }
+  unsigned g = 0u;
+  unsigned v = 0u;
+  for (unsigned c = 0u; c < abi.eightbytes; ++c) {
+    if (abi.cls[c] == ANL_FFI_ABI_SSE) {
+      v += 1u;
+    } else {
+      g += 1u;
+    }
+  }
+  *gp = g;
+  *sse = v;
+  return true;
+}
+
 static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
                                const char *val, const char *vty,
-                               anl_buf *pts, anl_buf *args, bool *first) {
+                               anl_buf *pts, anl_buf *args, bool *first,
+                               unsigned *gp_left, unsigned *sse_left) {
   if (ft->kind == ANL_FFI_AGGREGATE) {
     char *ity = ffi_ll(b, ft);
     if (!ity) return false;
     const char *store_ty = vty != NULL ? vty : ity;
-    if (ft->size > 16u) {
+    bool byval = ft->size > 16u;
+    if (!byval) {
+      unsigned need_gp = 0u;
+      unsigned need_sse = 0u;
+      if (ffi_abi_classes_count(ft, &need_gp, &need_sse)) {
+        if (need_gp > *gp_left || need_sse > *sse_left) {
+          byval = true;
+        } else {
+          *gp_left -= need_gp;
+          *sse_left -= need_sse;
+        }
+      }
+    }
+    if (byval) {
       char *slot = new_val(f);
       if (!slot) return false;
       em(f, "  %s = alloca %s", slot, ity);
@@ -2583,6 +2643,12 @@ static bool emit_ffi_param_abi(bfn *f, bctx *b, const anl_ffi_type *ft,
     *first = false;
     return true;
   }
+  if (ft->kind == ANL_FFI_FLOAT) {
+    if (*sse_left > 0u) *sse_left -= 1u;
+  } else if (ft->kind == ANL_FFI_INT || ft->kind == ANL_FFI_BOOL ||
+             ft->kind == ANL_FFI_POINTER) {
+    if (*gp_left > 0u) *gp_left -= 1u;
+  }
   char *pt = ffi_ll(b, ft);
   if (!pt) return false;
   if (!b_append(b, pts, "%s%s", *first ? "" : ", ", pt) ||
@@ -2609,6 +2675,8 @@ static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
   anl_buf_init(&pts);
   anl_buf_init(&args);
   bool first = true;
+  unsigned gp_left = ret_large ? 5u : 6u;
+  unsigned sse_left = 8u;
   if (ret_agg) {
     ret_internal = ffi_ll(b, &fn->ret);
     if (!ret_internal) goto fail;
@@ -2632,7 +2700,7 @@ static bool emit_ffi_call_expr(bfn *f, const anl_ffi_function *fn,
       goto fail;
     }
     if (!emit_ffi_param_abi(f, b, &fn->params[i], val, vty, &pts, &args,
-                            &first)) {
+                            &first, &gp_left, &sse_left)) {
       goto fail;
     }
   }

@@ -4279,6 +4279,15 @@ static const anl_sexpr *ffi_surface_type(anl_fn_gen *g,
       if (ffi->sig != NULL) return make_type_atom("__callback");
       return make_type_list(g, "ptr", make_type_atom("u8"), NULL, 2);
     case ANL_FFI_AGGREGATE: {
+      if (ffi->desc == NULL) {
+        if (ffi->array_element == NULL || ffi->array_count == 0u) return NULL;
+        const anl_sexpr *elem = ffi_surface_type(g, binding_atom,
+                                                 ffi->array_element);
+        if (elem == NULL) return NULL;
+        const anl_sexpr *len_atom = make_int_atom(g, ffi->array_count);
+        if (len_atom == NULL) return NULL;
+        return make_type_list(g, "array", elem, len_atom, 3);
+      }
       if (binding_atom == NULL) return NULL;
       size_t name_len = 0;
       const char *name = anl_ffi_type_desc_name(ffi->desc, &name_len);
@@ -4300,9 +4309,9 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
                            const anl_sexpr **out_type, size_t *out_temp) {
   if (expr->as.list.len - arg_start != fn->param_count)
     return fail(g->ctx, expr, "FFI argument count mismatch");
-  if (fn->param_count > 32u)
+  if (fn->param_count > 64u)
     return fail(g->ctx, expr, "too many FFI arguments");
-  size_t atemps[32];
+  size_t atemps[64];
   for (size_t i = 0; i < fn->param_count; ++i) {
     const anl_sexpr *atype = NULL;
     if (!lower_expr(g, expr->as.list.items[arg_start + i], &atype, &atemps[i]))

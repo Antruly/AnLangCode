@@ -684,9 +684,18 @@ static bool ffi_parse_type(anl_ffi_parser *p, const anl_ffi_target *target,
       return ffi_fail(p, expr, ANL_DIAG_E_FFI_ABI, "FFI",
                       "array layout overflow or incomplete element");
     }
+    anl_ffi_type *stored = (anl_ffi_type *)anl_arena_alloc(
+        p->arena, sizeof(anl_ffi_type), _Alignof(anl_ffi_type));
+    if (stored == NULL) {
+      p->oom = true;
+      return false;
+    }
+    *stored = element;
     out->kind = ANL_FFI_AGGREGATE;
     out->size = element.size * count;
     out->align = element.align;
+    out->array_element = stored;
+    out->array_count = count;
     return true;
   }
   return ffi_fail(p, expr, ANL_DIAG_FORMAT, "FFI", "unknown FFI type form");
@@ -1009,6 +1018,21 @@ anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
         } else if (atom_is(head, "unwind") && field->as.list.len == 2 &&
                    atom_is(field->as.list.items[1], "none")) {
           unwind_ok = true;
+        } else if (atom_is(head, "variadic") || atom_is(head, "varargs") ||
+                   atom_is(head, "vararg")) {
+          if (field->as.list.len == 1) {
+            fn->variadic = true;
+          } else if (field->as.list.len == 2 &&
+                     text_is(field->as.list.items[1], "true")) {
+            fn->variadic = true;
+          } else if (field->as.list.len == 2 &&
+                     text_is(field->as.list.items[1], "false")) {
+            /* explicit false */
+          } else {
+            ffi_fail(&p, field, ANL_DIAG_FORMAT, "FFI",
+                     "variadic must be true or false");
+            return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
+          }
         }
       }
       if (fn->symbol == NULL || params_section == NULL || ret_section == NULL ||
@@ -1017,25 +1041,45 @@ anl_status anl_ffi_binding_parse(anl_arena *arena, anl_ffi_env *env,
                  "fn binding is missing required fields");
         return p.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
-      const size_t param_count = params_section->as.list.len - 1u;
+      size_t param_count = 0;
+      for (size_t j = 1; j < params_section->as.list.len; ++j) {
+        const anl_sexpr *param = params_section->as.list.items[j];
+        if (atom_is(param, "...") || atom_is(param, "varargs") ||
+            atom_is(param, "variadic") ||
+            is_form(param, "rest") || is_form(param, "varargs") ||
+            is_form(param, "variadic")) {
+          fn->variadic = true;
+          continue;
+        }
+        param_count += 1u;
+      }
       if (param_count > 0) {
         fn->params = (anl_ffi_type *)anl_arena_alloc(
             arena, param_count * sizeof(anl_ffi_type), _Alignof(anl_ffi_type));
         if (fn->params == NULL) {
           return ANL_ERR_OOM;
         }
+        memset(fn->params, 0, param_count * sizeof(anl_ffi_type));
       }
       fn->param_count = param_count;
-      for (size_t j = 0; j < param_count; ++j) {
-        const anl_sexpr *param = params_section->as.list.items[j + 1];
+      size_t param_index = 0;
+      for (size_t j = 1; j < params_section->as.list.len; ++j) {
+        const anl_sexpr *param = params_section->as.list.items[j];
+        if (atom_is(param, "...") || atom_is(param, "varargs") ||
+            atom_is(param, "variadic") ||
+            is_form(param, "rest") || is_form(param, "varargs") ||
+            is_form(param, "variadic")) {
+          continue;
+        }
         if (!is_list(param) || param->as.list.len != 2 ||
             !is_atom(param->as.list.items[0]) ||
             !ffi_parse_type(&p, env->target, &table, param->as.list.items[1],
-                            &fn->params[j])) {
+                            &fn->params[param_index])) {
           ffi_fail(&p, param, ANL_DIAG_FORMAT, "FFI",
                    "malformed binding parameter");
           return p.oom ? ANL_ERR_OOM : ANL_ERR_FORMAT;
         }
+        param_index += 1u;
       }
       if (!ffi_parse_type(&p, env->target, &table, ret_section->as.list.items[1],
                           &fn->ret) ||
@@ -1321,3 +1365,242 @@ anl_status anl_ffi_function_parse_type(anl_arena *arena, const char *name,
   *out = fn;
   return ANL_OK;
 }
+
+bool anl_ffi_type_desc_is_union(const anl_ffi_type_desc *desc) {
+  return desc != NULL && desc->kind == FFI_NAMED_UNION;
+}
+
+static bool ffi_abi_scalar_supported(const anl_ffi_type *ft) {
+  switch (ft->kind) {
+    case ANL_FFI_INT:
+      return (ft->bits == 8u || ft->bits == 16u || ft->bits == 32u ||
+              ft->bits == 64u) &&
+             ft->size > 0u && ft->size <= 8u;
+    case ANL_FFI_BOOL:
+      return ft->size > 0u && ft->size <= 8u;
+    case ANL_FFI_FLOAT:
+      return (ft->bits == 32u && ft->size == 4u) ||
+             (ft->bits == 64u && ft->size == 8u);
+    case ANL_FFI_POINTER:
+      return ft->size > 0u && ft->size <= 8u;
+    default:
+      return false;
+  }
+}
+
+static bool ffi_abi_validate(const anl_ffi_type *ft, unsigned depth,
+                             anl_ffi_abi_type *out) {
+  if (ft == NULL || out == NULL || depth > 16u) {
+    return false;
+  }
+  if (ft->kind != ANL_FFI_AGGREGATE) {
+    return ffi_abi_scalar_supported(ft);
+  }
+  if (ft->size == 0u || ft->align == 0u) {
+    return false;
+  }
+  if (ft->desc != NULL) {
+    if (ft->desc->kind == FFI_NAMED_UNION) {
+      out->has_union = true;
+      return false;
+    }
+    if (depth > 0u) {
+      out->has_nested = true;
+      return false;
+    }
+    const size_t count = anl_ffi_type_desc_field_count(ft->desc);
+    if (count == 0u) {
+      return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      const anl_ffi_field_info *fi = anl_ffi_type_desc_field(ft->desc, i);
+      if (fi == NULL || fi->offset > ft->size ||
+          fi->type.size == 0u || fi->type.size > ft->size - fi->offset) {
+        return false;
+      }
+      if (!ffi_abi_validate(&fi->type, depth + 1u, out)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (ft->array_element == NULL || ft->array_count == 0u) {
+    return false;
+  }
+  out->has_array = true;
+  if (ft->array_element->size > 0u &&
+      ft->array_count > SIZE_MAX / ft->array_element->size) {
+    return false;
+  }
+  if (ft->array_element->size * ft->array_count != ft->size) {
+    return false;
+  }
+  return ffi_abi_validate(ft->array_element, depth + 1u, out);
+}
+
+static bool ffi_abi_mark(const anl_ffi_type *ft, size_t base,
+                         unsigned marks[2], unsigned depth) {
+  if (ft == NULL || depth > 16u || base > 16u ||
+      ft->size == 0u || ft->size > 16u - base) {
+    return false;
+  }
+  if (ft->kind == ANL_FFI_AGGREGATE) {
+    if (ft->desc != NULL) {
+      const size_t count = anl_ffi_type_desc_field_count(ft->desc);
+      if (count == 0u) {
+        return false;
+      }
+      for (size_t i = 0; i < count; ++i) {
+        const anl_ffi_field_info *fi = anl_ffi_type_desc_field(ft->desc, i);
+        if (fi == NULL || fi->offset > ft->size ||
+            fi->type.size == 0u || fi->type.size > ft->size - fi->offset) {
+          return false;
+        }
+        if (!ffi_abi_mark(&fi->type, base + fi->offset, marks, depth + 1u)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    if (ft->array_element == NULL || ft->array_count == 0u) {
+      return false;
+    }
+    for (size_t i = 0; i < ft->array_count; ++i) {
+      if (ft->array_element->size > 0u &&
+          i > (SIZE_MAX - base) / ft->array_element->size) {
+        return false;
+      }
+      const size_t off = base + i * ft->array_element->size;
+      if (!ffi_abi_mark(ft->array_element, off, marks, depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (!ffi_abi_scalar_supported(ft)) {
+    return false;
+  }
+  const unsigned mark = ft->kind == ANL_FFI_FLOAT ? 2u : 1u;
+  for (size_t i = 0; i < ft->size; ++i) {
+    marks[(base + i) / 8u] |= mark;
+  }
+  return true;
+}
+
+bool anl_ffi_classify_aggregate(const anl_ffi_type *ft,
+                                anl_ffi_abi_type *out) {
+  if (ft == NULL || out == NULL) {
+    return false;
+  }
+  memset(out, 0, sizeof(*out));
+  out->size = ft->size;
+  out->cls[0] = ANL_FFI_ABI_INTEGER;
+  out->cls[1] = ANL_FFI_ABI_INTEGER;
+  if (ft->kind != ANL_FFI_AGGREGATE) {
+    return false;
+  }
+  if (!ffi_abi_validate(ft, 0u, out)) {
+    return false;
+  }
+  out->supported = true;
+  if (ft->size > 16u) {
+    out->memory = true;
+    out->eightbytes = 0u;
+    return true;
+  }
+  unsigned marks[2] = {0u, 0u};
+  if (!ffi_abi_mark(ft, 0u, marks, 0u)) {
+    out->supported = false;
+    return false;
+  }
+  out->eightbytes = ft->size <= 8u ? 1u : 2u;
+  for (unsigned c = 0; c < out->eightbytes; ++c) {
+    if ((marks[c] & 1u) != 0u) {
+      out->cls[c] = ANL_FFI_ABI_INTEGER;
+    } else if ((marks[c] & 2u) != 0u) {
+      out->cls[c] = ANL_FFI_ABI_SSE;
+    } else {
+      out->cls[c] = ANL_FFI_ABI_INTEGER;
+    }
+  }
+  return true;
+}
+
+bool anl_ffi_sysv_call_supported(void) {
+#if defined(__x86_64__) && !defined(_WIN32)
+  return true;
+#else
+  return false;
+#endif
+}
+
+#if defined(__x86_64__) && !defined(_WIN32)
+_Static_assert(offsetof(anl_ffi_call_frame, gp) == 0u, "gp offset");
+_Static_assert(offsetof(anl_ffi_call_frame, sse) == 48u, "sse offset");
+_Static_assert(offsetof(anl_ffi_call_frame, stack) == 112u, "stack offset");
+_Static_assert(offsetof(anl_ffi_call_frame, stack_bytes) == 120u,
+               "stack_bytes offset");
+__asm__(
+    ".text\n"
+    ".globl anl_ffi_sysv_call\n"
+    ".type anl_ffi_sysv_call,@function\n"
+    "anl_ffi_sysv_call:\n"
+    "  push %rbp\n"
+    "  mov %rsp, %rbp\n"
+    "  push %rbx\n"
+    "  push %r12\n"
+    "  push %r13\n"
+    "  push %r14\n"
+    "  mov %rdi, %r14\n"
+    "  mov %rsi, %r12\n"
+    "  mov %rdx, %rbx\n"
+    "  mov %rcx, %r13\n"
+    "  mov 120(%r12), %rax\n"
+    "  add $15, %rax\n"
+    "  and $-16, %rax\n"
+    "  sub %rax, %rsp\n"
+    "  mov 120(%r12), %rcx\n"
+    "  test %rcx, %rcx\n"
+    "  jz 1f\n"
+    "  mov 112(%r12), %rsi\n"
+    "  mov %rsp, %rdi\n"
+    "  cld\n"
+    "  rep movsb\n"
+    "1:\n"
+    "  mov 0(%r12), %rdi\n"
+    "  mov 8(%r12), %rsi\n"
+    "  mov 16(%r12), %rdx\n"
+    "  mov 24(%r12), %rcx\n"
+    "  mov 32(%r12), %r8\n"
+    "  mov 40(%r12), %r9\n"
+    "  movq 48(%r12), %xmm0\n"
+    "  movq 56(%r12), %xmm1\n"
+    "  movq 64(%r12), %xmm2\n"
+    "  movq 72(%r12), %xmm3\n"
+    "  movq 80(%r12), %xmm4\n"
+    "  movq 88(%r12), %xmm5\n"
+    "  movq 96(%r12), %xmm6\n"
+    "  movq 104(%r12), %xmm7\n"
+    "  call *%r14\n"
+    "  mov %rax, 0(%rbx)\n"
+    "  mov %rdx, 8(%rbx)\n"
+    "  movq %xmm0, 0(%r13)\n"
+    "  movq %xmm1, 8(%r13)\n"
+    "  lea -32(%rbp), %rsp\n"
+    "  pop %r14\n"
+    "  pop %r13\n"
+    "  pop %r12\n"
+    "  pop %rbx\n"
+    "  pop %rbp\n"
+    "  ret\n"
+    ".size anl_ffi_sysv_call, .-anl_ffi_sysv_call\n"
+    ".text\n");
+#else
+void anl_ffi_sysv_call(void *fn, const anl_ffi_call_frame *frame,
+                       uint64_t gp_out[2], uint64_t sse_out[2]) {
+  (void)fn;
+  (void)frame;
+  (void)gp_out;
+  (void)sse_out;
+}
+#endif

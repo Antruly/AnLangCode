@@ -3500,8 +3500,19 @@ static bool ffi_core_type(anl_type_checker *chk, const anl_ffi_type *ffi_type,
       return *out != NULL;
     }
     case ANL_FFI_AGGREGATE:
-      if (ffi_type->desc == NULL || ffi_type->size == 0 ||
-          ffi_type->align == 0) {
+      if (ffi_type->desc == NULL) {
+        if (ffi_type->array_element == NULL || ffi_type->array_count == 0u ||
+            ffi_type->size == 0u) {
+          return false;
+        }
+        anl_sem_type *element = NULL;
+        if (!ffi_core_type(chk, ffi_type->array_element, &element)) {
+          return false;
+        }
+        *out = type_array(chk, element, ffi_type->array_count);
+        return *out != NULL;
+      }
+      if (ffi_type->size == 0 || ffi_type->align == 0) {
         return false;
       }
       *out = type_ffi_agg(chk, ffi_type->desc, ffi_type->size,

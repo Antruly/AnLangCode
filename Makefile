@@ -1115,6 +1115,9 @@ c-abi-test: all
 ffi-test: all $(TEST_FFI_LIB)
 	python3 tests/ffi_smoke.py
 
+ffi-aggregate-test: all $(TEST_FFI_LIB)
+	python3 tests/ffi_aggregate_smoke.py
+
 bytes-raw-test: all
 	python3 tests/bytes_raw_smoke.py
 

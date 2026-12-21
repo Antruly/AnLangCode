@@ -40,6 +40,20 @@ conventional commit subjects.
   `docs/COROUTINES.md`, `docs/ANL_FORMAT.md` section 3.2,
   `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/CONCURRENCY.md`,
   `docs/STDLIB.md` (both copies) and CI.
+- Reference interpreter C FFI aggregate/float call-boundary parity on
+  x86-64 System V: by-value aggregate arguments (scalar and scalar-array
+  fields, <=16-byte INTEGER/SSE eightbyte coercion in GP/XMM registers and
+  stack fallback, >16-byte stack passing), small register aggregate returns,
+  >16-byte and array-field sret returns, mixed integer/float argument lists
+  without the old 6-argument/3-float limits, and aligned `.anlbind`/Core
+  array metadata and variadic detection. Unions by value, nested aggregates,
+  variadic calls, multiple callback arguments and aggregate/nested-fnptr
+  callbacks remain explicit `E_UNSUPPORTED` (`reference interpreter ...`)
+  before any C call. Native LLVM aggregate coercion now handles array fields
+  identically. `make ffi-aggregate-test` (`tests/ffi_aggregate_smoke.py`)
+  covers interpreter-vs-clang parity, boundaries, negative no-call cases and
+  ASan/LSan; `docs/C_FFI.md` support matrix, `docs/AI_TOOLING.md`,
+  `docs/LANGUAGE_COMPLETION.md` and CI are synced.
 - Defer scope-exit cleanup vertical slice (`(defer STMT)`): runs statements
   LIFO at lexical block exit (normal exit, `return`, `break`/`continue`;
   function-entry defers run after return-value evaluation; traps/process exit

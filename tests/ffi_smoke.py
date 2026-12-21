@@ -986,8 +986,8 @@ def test_lib_open_and_anldep_policy():
 
 
 def test_interpreter_boundaries():
-    # Aggregate arguments are accepted by checker/native but explicitly
-    # rejected by the reference interpreter.
+    # Aggregate arguments, large/sret returns, float+aggregate combinations
+    # and >6/>3 argument lists now run through the SysV reference bridge.
     agg_arg = '''(anl 1 (module smoke.aggarg)
   (fn main (params) (ret i32) (effects io)
     (let r (unsafe (call.extern example.test point_sum
@@ -996,10 +996,7 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_agg_arg", {"main.anl": agg_arg})
-    run_ffi_check("aggregate arg checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("aggregate arg interpreter rejected", TESTLIB_BINDING,
-                         path, ["by-value FFI aggregate arguments"])
-    native_run("aggregate arg native", TESTLIB_BINDING, path, b"7\n")
+    check_ffi_pair("aggregate arg parity", TESTLIB_BINDING, path, b"7\n")
 
     large = '''(anl 1 (module smoke.large)
   (fn main (params) (ret i32) (effects io)
@@ -1009,10 +1006,8 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_large", {"main.anl": large})
-    run_ffi_check("large aggregate checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("large aggregate interpreter rejected", TESTLIB_BINDING,
-                         path, ["up to 16 bytes with scalar fields"])
-    native_run("large aggregate native", TESTLIB_BINDING, path, b"4\n")
+    check_ffi_pair("large aggregate sret parity", TESTLIB_BINDING, path,
+                   b"4\n")
 
     float_agg = '''(anl 1 (module smoke.floatagg)
   (fn main (params) (ret i32) (effects io)
@@ -1023,10 +1018,8 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_float_agg", {"main.anl": float_agg})
-    run_ffi_check("float arg aggregate return checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("float arg aggregate return rejected", TESTLIB_BINDING,
-                         path, ["floating-point arguments with FFI aggregate returns"])
-    native_run("float arg aggregate return native", TESTLIB_BINDING, path, b"1.5\n")
+    check_ffi_pair("float arg aggregate return parity", TESTLIB_BINDING, path,
+                   b"1.5\n")
 
     seven = '''(anl 1 (module smoke.seven)
   (fn main (params) (ret i32) (effects io)
@@ -1037,10 +1030,7 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_seven", {"main.anl": seven})
-    run_ffi_check("seven arg checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("seven arg interpreter rejected", TESTLIB_BINDING,
-                         path, ["at most 6 FFI arguments"])
-    native_run("seven arg native", TESTLIB_BINDING, path, b"28\n")
+    check_ffi_pair("seven arg parity", TESTLIB_BINDING, path, b"28\n")
 
     four_floats = '''(anl 1 (module smoke.fourfloats)
   (fn main (params) (ret i32) (effects io)
@@ -1050,10 +1040,7 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_four_floats", {"main.anl": four_floats})
-    run_ffi_check("four float args checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("four float args interpreter rejected", TESTLIB_BINDING,
-                         path, ["at most 3 arguments when floating-point"])
-    native_run("four float args native", TESTLIB_BINDING, path, b"10.5\n")
+    check_ffi_pair("four float args parity", TESTLIB_BINDING, path, b"10.5\n")
 
     two_cbs = '''(anl 1 (module smoke.twocbs)
   (fn cb1 (params (a i32)) (ret i32) (effects) (export c)

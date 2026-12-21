@@ -222,6 +222,8 @@ jobs:
         run: make diagnostics-catalog-test
       - name: C FFI binding, interpreter and native smoke test
         run: make ffi-test
+      - name: C FFI aggregate and float SysV ABI parity test
+        run: make ffi-aggregate-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

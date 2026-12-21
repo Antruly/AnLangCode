@@ -3002,11 +3002,6 @@ static bool find_block_index(anl_fn_ctx *fc, const anl_sexpr *label,
 static anl_eval_ctx *g_cb_eval = NULL;
 static const anl_fn_entry *g_cb_entry = NULL;
 
-typedef struct ffi_call_arg {
-  uint64_t bits;
-  double d;
-} ffi_call_arg;
-
 typedef struct ffi_cb_arg {
   uint64_t bits;
   double d;
@@ -3017,53 +3012,26 @@ typedef struct ffi_cb_result {
   double d;
 } ffi_cb_result;
 
-typedef struct ffi_agg_plan {
-  size_t size;
-  size_t eightbytes;
-  unsigned cls[2];
-  unsigned code;
-  const anl_ffi_type_desc *desc;
-} ffi_agg_plan;
-
-typedef struct ffi_ret_ii {
-  uint64_t lo;
-  uint64_t hi;
-} ffi_ret_ii;
-
-typedef struct ffi_ret_is {
-  uint64_t lo;
-  double hi;
-} ffi_ret_is;
-
-typedef struct ffi_ret_si {
-  double lo;
-  uint64_t hi;
-} ffi_ret_si;
-
-typedef struct ffi_ret_ss {
-  double lo;
-  double hi;
-} ffi_ret_ss;
+typedef struct ffi_arg_plan {
+  bool is_callback;
+  bool is_aggregate;
+  bool is_float;
+  bool on_stack;
+  size_t stack_off;
+  size_t stack_size;
+  unsigned eightbytes;
+  anl_ffi_abi_class cls[2];
+  unsigned gp_slot[2];
+  unsigned sse_slot[2];
+  uint64_t callback_bits;
+} ffi_arg_plan;
 
 #define FFI_CTY_I uint64_t
 #define FFI_CTY_F32 float
 #define FFI_CTY_F64 double
-#define FFI_CEXPR_I(i) args[i].bits
-#define FFI_CEXPR_F32(i) ((float)args[i].d)
-#define FFI_CEXPR_F64(i) args[i].d
 #define FFI_CAT_NUM_I 0
 #define FFI_CAT_NUM_F32 1
 #define FFI_CAT_NUM_F64 2
-
-#define FFI_LOAD_FN(fnvar, funcptr)                                           \
-  do {                                                                       \
-    memset(&(fnvar), 0, sizeof(fnvar));                                       \
-    void *ffi_obj_ = (funcptr);                                               \
-    const size_t ffi_n_ = sizeof(fnvar) < sizeof(ffi_obj_)                    \
-                              ? sizeof(fnvar)                                  \
-                              : sizeof(ffi_obj_);                              \
-    memcpy(&(fnvar), &ffi_obj_, ffi_n_);                                      \
-  } while (0)
 
 #define FFI_CAT3(X)                                                            \
   X(0, I, I, I) X(1, I, I, F32) X(2, I, I, F64)                              \
@@ -3075,153 +3043,6 @@ typedef struct ffi_ret_ss {
   X(18, F64, I, I) X(19, F64, I, F32) X(20, F64, I, F64)                     \
   X(21, F64, F32, I) X(22, F64, F32, F32) X(23, F64, F32, F64)               \
   X(24, F64, F64, I) X(25, F64, F64, F32) X(26, F64, F64, F64)
-
-#define FFI_DEF_CALL_MIXED(RET, TAG, C0, C1, C2)                               \
-  static RET ffi_call_##TAG##_##C0##_##C1##_##C2(void *func,                   \
-                                                const ffi_call_arg *args) {    \
-    typedef RET (*ffi_fn_t)(FFI_CTY_##C0, FFI_CTY_##C1, FFI_CTY_##C2);         \
-    ffi_fn_t fn;                                                               \
-    FFI_LOAD_FN(fn, func);                                                     \
-    return fn(FFI_CEXPR_##C0(0), FFI_CEXPR_##C1(1), FFI_CEXPR_##C2(2));        \
-  }
-
-#define FFI_DEF_CALL_MIXED_VOID(TAG, C0, C1, C2)                               \
-  static void ffi_call_##TAG##_##C0##_##C1##_##C2(void *func,                  \
-                                                 const ffi_call_arg *args) {   \
-    typedef void (*ffi_fn_t)(FFI_CTY_##C0, FFI_CTY_##C1, FFI_CTY_##C2);        \
-    ffi_fn_t fn;                                                               \
-    FFI_LOAD_FN(fn, func);                                                     \
-    fn(FFI_CEXPR_##C0(0), FFI_CEXPR_##C1(1), FFI_CEXPR_##C2(2));               \
-  }
-
-#define FFI_DEF_CALL_ALL(C0, C1, C2)                                           \
-  FFI_DEF_CALL_MIXED(uint64_t, i, C0, C1, C2)                                  \
-  FFI_DEF_CALL_MIXED(float, f32, C0, C1, C2)                                   \
-  FFI_DEF_CALL_MIXED(double, f64, C0, C1, C2)                                  \
-  FFI_DEF_CALL_MIXED_VOID(v, C0, C1, C2)
-
-#define FFI_DEF_CALL_IDX(IDX, C0, C1, C2) FFI_DEF_CALL_ALL(C0, C1, C2)
-FFI_CAT3(FFI_DEF_CALL_IDX)
-
-static uint64_t ffi_call_i_i6(void *func, const ffi_call_arg *args) {
-  typedef uint64_t (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                               uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  return fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-            args[4].bits, args[5].bits);
-}
-
-static float ffi_call_f32_i6(void *func, const ffi_call_arg *args) {
-  typedef float (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                            uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  return fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-            args[4].bits, args[5].bits);
-}
-
-static double ffi_call_f64_i6(void *func, const ffi_call_arg *args) {
-  typedef double (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                             uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  return fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-            args[4].bits, args[5].bits);
-}
-
-static void ffi_call_v_i6(void *func, const ffi_call_arg *args) {
-  typedef void (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                           uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-     args[4].bits, args[5].bits);
-}
-
-typedef uint64_t (*ffi_call_ret_i_fn)(void *, const ffi_call_arg *);
-typedef float (*ffi_call_ret_f32_fn)(void *, const ffi_call_arg *);
-typedef double (*ffi_call_ret_f64_fn)(void *, const ffi_call_arg *);
-typedef void (*ffi_call_ret_v_fn)(void *, const ffi_call_arg *);
-typedef void (*ffi_agg_call_fn)(void *, const ffi_call_arg *, uint8_t *);
-
-#define FFI_TBL_I(IDX, C0, C1, C2) [IDX] = ffi_call_i_##C0##_##C1##_##C2,
-#define FFI_TBL_F32(IDX, C0, C1, C2) [IDX] = ffi_call_f32_##C0##_##C1##_##C2,
-#define FFI_TBL_F64(IDX, C0, C1, C2) [IDX] = ffi_call_f64_##C0##_##C1##_##C2,
-#define FFI_TBL_V(IDX, C0, C1, C2) [IDX] = ffi_call_v_##C0##_##C1##_##C2,
-
-static const ffi_call_ret_i_fn ffi_call_table_i[27] = {
-    FFI_CAT3(FFI_TBL_I)};
-static const ffi_call_ret_f32_fn ffi_call_table_f32[27] = {
-    FFI_CAT3(FFI_TBL_F32)};
-static const ffi_call_ret_f64_fn ffi_call_table_f64[27] = {
-    FFI_CAT3(FFI_TBL_F64)};
-static const ffi_call_ret_v_fn ffi_call_table_v[27] = {
-    FFI_CAT3(FFI_TBL_V)};
-
-static void ffi_agg_ret_ii(void *func, const ffi_call_arg *args,
-                           uint8_t *out) {
-  typedef ffi_ret_ii (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  ffi_ret_ii r = fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-                    args[4].bits, args[5].bits);
-  memcpy(out, &r.lo, sizeof(r.lo));
-  memcpy(out + 8, &r.hi, sizeof(r.hi));
-}
-
-static void ffi_agg_ret_is(void *func, const ffi_call_arg *args,
-                           uint8_t *out) {
-  typedef ffi_ret_is (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  ffi_ret_is r = fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-                    args[4].bits, args[5].bits);
-  memcpy(out, &r.lo, sizeof(r.lo));
-  memcpy(out + 8, &r.hi, sizeof(r.hi));
-}
-
-static void ffi_agg_ret_si(void *func, const ffi_call_arg *args,
-                           uint8_t *out) {
-  typedef ffi_ret_si (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  ffi_ret_si r = fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-                    args[4].bits, args[5].bits);
-  memcpy(out, &r.lo, sizeof(r.lo));
-  memcpy(out + 8, &r.hi, sizeof(r.hi));
-}
-
-static void ffi_agg_ret_ss(void *func, const ffi_call_arg *args,
-                           uint8_t *out) {
-  typedef ffi_ret_ss (*ffi_fn_t)(uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint64_t, uint64_t);
-  ffi_fn_t fn;
-  FFI_LOAD_FN(fn, func);
-  ffi_ret_ss r = fn(args[0].bits, args[1].bits, args[2].bits, args[3].bits,
-                    args[4].bits, args[5].bits);
-  memcpy(out, &r.lo, sizeof(r.lo));
-  memcpy(out + 8, &r.hi, sizeof(r.hi));
-}
-
-static void ffi_agg_ret_one_i(void *func, const ffi_call_arg *args,
-                              uint8_t *out) {
-  uint64_t bits = ffi_call_i_i6(func, args);
-  memcpy(out, &bits, sizeof(bits));
-}
-
-static void ffi_agg_ret_one_s(void *func, const ffi_call_arg *args,
-                              uint8_t *out) {
-  double bits = ffi_call_f64_i6(func, args);
-  memcpy(out, &bits, sizeof(bits));
-}
-
-static const ffi_agg_call_fn ffi_agg_call_table[6] = {
-    ffi_agg_ret_one_i, ffi_agg_ret_one_s, ffi_agg_ret_ii,
-    ffi_agg_ret_is,    ffi_agg_ret_si,    ffi_agg_ret_ss};
 
 static anl_sem_type *rt_type_ffi_agg(anl_eval_ctx *ev,
                                     const anl_ffi_type *ffi) {
@@ -3285,7 +3106,25 @@ static bool ffi_runtime_core_type(anl_eval_ctx *ev, const anl_ffi_type *ffi,
                              rt_type_basic(ev, ANL_SEM_INT, 8, false));
       return *out != NULL;
     case ANL_FFI_AGGREGATE:
-      if (ffi->desc == NULL || ffi->size == 0) {
+      if (ffi->desc == NULL) {
+        if (ffi->array_element == NULL || ffi->array_count == 0u ||
+            ffi->size == 0u) {
+          return false;
+        }
+        anl_sem_type *element = NULL;
+        if (!ffi_runtime_core_type(ev, ffi->array_element, &element)) {
+          return false;
+        }
+        anl_sem_type *arr = rt_type_new(ev, ANL_SEM_ARRAY);
+        if (arr == NULL) {
+          return false;
+        }
+        arr->element = element;
+        arr->length = ffi->array_count;
+        *out = arr;
+        return true;
+      }
+      if (ffi->size == 0) {
         return false;
       }
       *out = rt_type_ffi_agg(ev, ffi);
@@ -3365,7 +3204,45 @@ static bool ffi_decode_value(anl_eval_ctx *ev, const anl_ffi_type *ft,
     return ffi_decode_scalar(ev, ft, bytes + base, total - base, out);
   }
   if (ft->desc == NULL) {
-    return false;
+    if (ft->array_element == NULL || ft->array_count == 0u ||
+        ft->array_element->size == 0u) {
+      return false;
+    }
+    const size_t count = ft->array_count;
+    if (count > (size_t)-1 / sizeof(anl_eval_value *)) {
+      return false;
+    }
+    anl_eval_value **items = (anl_eval_value **)ev_alloc(
+        ev, count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (items == NULL) {
+      return false;
+    }
+    memset(items, 0, count * sizeof(anl_eval_value *));
+    for (size_t i = 0; i < count; ++i) {
+      if (ft->array_element->size > 0u &&
+          i > ((size_t)-1 - base) / ft->array_element->size) {
+        return false;
+      }
+      const size_t off = base + i * ft->array_element->size;
+      if (off > total ||
+          ft->array_element->size > total - off ||
+          !ffi_decode_value(ev, ft->array_element, bytes, off, total,
+                            &items[i], depth + 1u)) {
+        return false;
+      }
+    }
+    anl_sem_type *type = NULL;
+    if (!ffi_runtime_core_type(ev, ft, &type) || type == NULL) {
+      return false;
+    }
+    anl_eval_value *agg = val_new(ev, type);
+    if (agg == NULL) {
+      return false;
+    }
+    agg->as.aggregate.items = items;
+    agg->as.aggregate.count = count;
+    *out = agg;
+    return true;
   }
   const size_t count = anl_ffi_type_desc_field_count(ft->desc);
   if (count == 0) {
@@ -3472,8 +3349,30 @@ static bool ffi_encode_value(anl_eval_ctx *ev, const anl_ffi_type *ft,
     }
     return false;
   }
-  if (ft->desc == NULL || value->type == NULL ||
-      value->type->kind != ANL_SEM_FFI_AGG) {
+  if (ft->desc == NULL) {
+    if (ft->array_element == NULL || ft->array_count == 0u ||
+        ft->array_element->size == 0u || value->type == NULL ||
+        value->type->kind != ANL_SEM_ARRAY ||
+        value->as.aggregate.count != ft->array_count ||
+        (ft->array_count > 0u && value->as.aggregate.items == NULL)) {
+      return false;
+    }
+    for (size_t i = 0; i < ft->array_count; ++i) {
+      if (ft->array_element->size > 0u &&
+          i > ((size_t)-1 - base) / ft->array_element->size) {
+        return false;
+      }
+      const size_t off = base + i * ft->array_element->size;
+      if (off > total || ft->array_element->size > total - off ||
+          !ffi_encode_value(ev, ft->array_element,
+                            value->as.aggregate.items[i], bytes, off, total,
+                            depth + 1u)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (value->type == NULL || value->type->kind != ANL_SEM_FFI_AGG) {
     return false;
   }
   const size_t count = anl_ffi_type_desc_field_count(ft->desc);
@@ -3492,75 +3391,6 @@ static bool ffi_encode_value(anl_eval_ctx *ev, const anl_ffi_type *ft,
       return false;
     }
   }
-  return true;
-}
-
-static bool ffi_agg_mark_bytes(const anl_ffi_type *ft, size_t base,
-                               unsigned *marks, unsigned depth) {
-  if (depth > 16u || ft->size == 0 || base > 16u ||
-      ft->size > 16u - base) {
-    return false;
-  }
-  if (ft->kind == ANL_FFI_AGGREGATE) {
-    if (ft->desc == NULL) {
-      return false;
-    }
-    const size_t count = anl_ffi_type_desc_field_count(ft->desc);
-    if (count == 0) {
-      return false;
-    }
-    for (size_t i = 0; i < count; ++i) {
-      const anl_ffi_field_info *fi = anl_ffi_type_desc_field(ft->desc, i);
-      if (fi == NULL || fi->offset > ft->size ||
-          fi->type.size > ft->size - fi->offset) {
-        return false;
-      }
-      if (!ffi_agg_mark_bytes(&fi->type, base + fi->offset, marks,
-                              depth + 1u)) {
-        return false;
-      }
-    }
-    return true;
-  }
-  if (!ffi_scalar_supported(ft)) {
-    return false;
-  }
-  const unsigned mark = ft->kind == ANL_FFI_FLOAT ? 2u : 1u;
-  for (size_t i = 0; i < ft->size; ++i) {
-    marks[(base + i) / 8u] |= mark;
-  }
-  return true;
-}
-
-static bool ffi_agg_plan_build(const anl_ffi_type *ft, ffi_agg_plan *plan) {
-  if (ft == NULL || plan == NULL || ft->kind != ANL_FFI_AGGREGATE ||
-      ft->desc == NULL || ft->size == 0 || ft->size > 16u) {
-    return false;
-  }
-  unsigned marks[2] = {0u, 0u};
-  if (!ffi_agg_mark_bytes(ft, 0, marks, 0)) {
-    return false;
-  }
-  if (marks[0] == 0u) {
-    marks[0] = 1u;
-  }
-  if (marks[1] == 0u) {
-    marks[1] = 1u;
-  }
-  plan->size = ft->size;
-  plan->eightbytes = ft->size <= 8u ? 1u : 2u;
-  const unsigned c0 = (marks[0] & 1u) != 0 ? 0u : 1u;
-  if (plan->eightbytes == 1u) {
-    plan->cls[0] = c0;
-    plan->cls[1] = 0u;
-    plan->code = c0 == 0u ? 0u : 1u;
-  } else {
-    const unsigned c1 = (marks[1] & 1u) != 0 ? 0u : 1u;
-    plan->cls[0] = c0;
-    plan->cls[1] = c1;
-    plan->code = 2u + c0 * 2u + c1;
-  }
-  plan->desc = ft->desc;
   return true;
 }
 
@@ -3907,6 +3737,159 @@ static void eval_ffi_libs_close(anl_eval_ctx *ev) {
   ev->ffi_libs = NULL;
 }
 
+static bool ffi_reject_aggregate(anl_eval_ctx *ev, const anl_sexpr *form,
+                                 const anl_ffi_abi_type *abi, bool is_return) {
+  if (abi->has_union) {
+    return ev_fail(
+        ev, form, ANL_DIAG_UNSUPPORTED,
+        is_return
+            ? "reference interpreter does not support union FFI aggregate returns by value"
+            : "reference interpreter does not support union FFI aggregate arguments by value");
+  }
+  if (abi->has_nested) {
+    return ev_fail(
+        ev, form, ANL_DIAG_UNSUPPORTED,
+        is_return
+            ? "reference interpreter does not support nested FFI aggregate returns by value"
+            : "reference interpreter does not support nested FFI aggregate arguments by value");
+  }
+  return ev_fail(
+      ev, form, ANL_DIAG_UNSUPPORTED,
+      is_return
+          ? "reference interpreter does not support this FFI aggregate return by value"
+          : "reference interpreter does not support this FFI aggregate argument by value");
+}
+
+static bool ffi_plan_param(anl_eval_ctx *ev, const anl_sexpr *form,
+                           const anl_ffi_type *pt, ffi_arg_plan *plan,
+                           unsigned *gp_used, unsigned *sse_used,
+                           size_t *stack_used, size_t *callback_count) {
+  memset(plan, 0, sizeof(*plan));
+  plan->gp_slot[0] = 0xffu;
+  plan->gp_slot[1] = 0xffu;
+  plan->sse_slot[0] = 0xffu;
+  plan->sse_slot[1] = 0xffu;
+  const anl_ffi_type_kind kind = pt->kind;
+  if (kind == ANL_FFI_POINTER && pt->sig != NULL) {
+    plan->is_callback = true;
+    *callback_count += 1u;
+    if (*callback_count > 1u) {
+      return ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                     "reference interpreter supports one callback argument per "
+                     "FFI call");
+    }
+    if (!ffi_callback_trampoline_bits(pt->sig, &plan->callback_bits)) {
+      return ev_fail(
+          ev, form, ANL_DIAG_UNSUPPORTED,
+          "reference interpreter rejects unsupported callback signature in reference interpreter");
+    }
+    if (*gp_used < 6u) {
+      plan->gp_slot[0] = *gp_used;
+      *gp_used += 1u;
+    } else {
+      plan->on_stack = true;
+      plan->stack_off = eval_align_up(*stack_used, 8u);
+      plan->stack_size = 8u;
+      *stack_used = plan->stack_off + plan->stack_size;
+    }
+    return true;
+  }
+  if (kind == ANL_FFI_AGGREGATE) {
+    plan->is_aggregate = true;
+    anl_ffi_abi_type abi;
+    if (!anl_ffi_classify_aggregate(pt, &abi)) {
+      return ffi_reject_aggregate(ev, form, &abi, false);
+    }
+    const size_t align = pt->align > 8u ? pt->align : 8u;
+    if (abi.memory) {
+      plan->on_stack = true;
+      plan->stack_off = eval_align_up(*stack_used, align);
+      plan->stack_size = eval_align_up(pt->size, 8u);
+      *stack_used = plan->stack_off + plan->stack_size;
+      return true;
+    }
+    plan->eightbytes = abi.eightbytes;
+    plan->cls[0] = abi.cls[0];
+    plan->cls[1] = abi.cls[1];
+    unsigned need_gp = 0u;
+    unsigned need_sse = 0u;
+    for (unsigned c = 0u; c < plan->eightbytes; ++c) {
+      if (plan->cls[c] == ANL_FFI_ABI_SSE) {
+        need_sse += 1u;
+      } else {
+        need_gp += 1u;
+      }
+    }
+    if (*gp_used + need_gp <= 6u && *sse_used + need_sse <= 8u) {
+      for (unsigned c = 0u; c < plan->eightbytes; ++c) {
+        if (plan->cls[c] == ANL_FFI_ABI_SSE) {
+          plan->sse_slot[c] = *sse_used;
+          *sse_used += 1u;
+        } else {
+          plan->gp_slot[c] = *gp_used;
+          *gp_used += 1u;
+        }
+      }
+    } else {
+      plan->on_stack = true;
+      plan->stack_off = eval_align_up(*stack_used, align);
+      plan->stack_size = eval_align_up(pt->size, 8u);
+      *stack_used = plan->stack_off + plan->stack_size;
+    }
+    return true;
+  }
+  if (kind != ANL_FFI_INT && kind != ANL_FFI_BOOL &&
+      kind != ANL_FFI_FLOAT && kind != ANL_FFI_POINTER) {
+    return ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                   "reference interpreter does not support this FFI argument "
+                   "type");
+  }
+  if (!ffi_scalar_supported(pt)) {
+    return ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                   "reference interpreter does not support this FFI argument "
+                   "type");
+  }
+  if (kind == ANL_FFI_FLOAT) {
+    plan->is_float = true;
+    if (*sse_used < 8u) {
+      plan->sse_slot[0] = *sse_used;
+      *sse_used += 1u;
+    } else {
+      plan->on_stack = true;
+      plan->stack_off = eval_align_up(*stack_used, 8u);
+      plan->stack_size = 8u;
+      *stack_used = plan->stack_off + plan->stack_size;
+    }
+    return true;
+  }
+  if (*gp_used < 6u) {
+    plan->gp_slot[0] = *gp_used;
+    *gp_used += 1u;
+  } else {
+    plan->on_stack = true;
+    plan->stack_off = eval_align_up(*stack_used, 8u);
+    plan->stack_size = 8u;
+    *stack_used = plan->stack_off + plan->stack_size;
+  }
+  return true;
+}
+
+static void ffi_place_scalar_bits(anl_ffi_call_frame *cframe,
+                                  const ffi_arg_plan *plan, uint8_t *stack,
+                                  uint64_t bits, bool is_float) {
+  if (plan->on_stack) {
+    for (size_t j = 0; j < 8u; ++j) {
+      stack[plan->stack_off + j] = (uint8_t)((bits >> (8u * j)) & 0xffu);
+    }
+    return;
+  }
+  if (is_float) {
+    cframe->sse[plan->sse_slot[0]] = bits;
+  } else {
+    cframe->gp[plan->gp_slot[0]] = bits;
+  }
+}
+
 static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
                                        anl_eval_frame *frame,
                                        const anl_ffi_function *fn, void *func,
@@ -3914,23 +3897,117 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
                                        const anl_sexpr *form) {
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
-  if (func == NULL || len - arg_start != fn->param_count) {
+  if (func == NULL || len < arg_start || len - arg_start != fn->param_count) {
     ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-            "unsupported FFI signature for reference interpreter");
+            "reference interpreter does not support this FFI signature");
     return NULL;
   }
-  if (fn->param_count > 6u) {
+  if (fn->variadic) {
     ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-            "reference interpreter supports at most 6 FFI arguments");
+            "reference interpreter does not support variadic FFI calls");
     return NULL;
   }
-  ffi_call_arg cargs[6];
-  memset(cargs, 0, sizeof(cargs));
-  unsigned cats[6] = {0u, 0u, 0u, 0u, 0u, 0u};
-  bool any_float = false;
-  size_t callback_args = 0;
+  if (!anl_ffi_sysv_call_supported()) {
+    ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+            "reference interpreter does not support this host calling "
+            "convention");
+    return NULL;
+  }
   anl_eval_ctx *saved_ev = g_cb_eval;
   const anl_fn_entry *saved_entry = g_cb_entry;
+  ffi_arg_plan *plans = NULL;
+  if (fn->param_count > 0u) {
+    plans = (ffi_arg_plan *)ev_alloc(
+        ev, fn->param_count * sizeof(ffi_arg_plan), _Alignof(ffi_arg_plan));
+    if (plans == NULL) {
+      return NULL;
+    }
+    memset(plans, 0, fn->param_count * sizeof(ffi_arg_plan));
+  }
+
+  bool ret_sret = false;
+  anl_ffi_abi_type ret_abi;
+  memset(&ret_abi, 0, sizeof(ret_abi));
+  switch (fn->ret.kind) {
+    case ANL_FFI_VOID:
+      break;
+    case ANL_FFI_INT:
+    case ANL_FFI_BOOL:
+    case ANL_FFI_FLOAT:
+      if (!ffi_scalar_supported(&fn->ret)) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                "reference interpreter does not support this FFI return type");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      break;
+    case ANL_FFI_POINTER:
+      if (fn->ret.sig != NULL || !ffi_scalar_supported(&fn->ret)) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                "reference interpreter does not support this FFI return type");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      break;
+    case ANL_FFI_AGGREGATE:
+      if (!anl_ffi_classify_aggregate(&fn->ret, &ret_abi)) {
+        ffi_reject_aggregate(ev, form, &ret_abi, true);
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      ret_sret = ret_abi.memory;
+      break;
+    default:
+      ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+              "reference interpreter does not support this FFI return type");
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+  }
+
+  unsigned gp_used = ret_sret ? 1u : 0u;
+  unsigned sse_used = 0u;
+  size_t stack_used = 0u;
+  size_t callback_count = 0u;
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    if (!ffi_plan_param(ev, form, &fn->params[i], &plans[i], &gp_used,
+                        &sse_used, &stack_used, &callback_count)) {
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+    }
+  }
+
+  anl_ffi_call_frame cframe;
+  memset(&cframe, 0, sizeof(cframe));
+  uint8_t *stack_buf = NULL;
+  if (stack_used > 0u) {
+    stack_buf = (uint8_t *)ev_alloc(ev, stack_used, 1);
+    if (stack_buf == NULL) {
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+    }
+    memset(stack_buf, 0, stack_used);
+    cframe.stack = stack_buf;
+    cframe.stack_bytes = stack_used;
+  }
+  uint8_t *sret_buf = NULL;
+  if (ret_sret) {
+    sret_buf = (uint8_t *)ev_alloc(ev, fn->ret.size, 1);
+    if (sret_buf == NULL) {
+      g_cb_eval = saved_ev;
+      g_cb_entry = saved_entry;
+      return NULL;
+    }
+    memset(sret_buf, 0, fn->ret.size);
+    cframe.gp[0] = (uint64_t)(uintptr_t)sret_buf;
+  }
+
+  anl_eval_value *result = NULL;
   for (size_t i = 0; i < fn->param_count; ++i) {
     anl_eval_value *arg = frame_temp(ev, frame, items[arg_start + i],
                                     items[arg_start + i]);
@@ -3940,6 +4017,69 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       return NULL;
     }
     const anl_ffi_type *pt = &fn->params[i];
+    const ffi_arg_plan *plan = &plans[i];
+    if (plan->is_callback) {
+      if (arg->type == NULL || arg->type->kind != ANL_SEM_CALLBACK_FN ||
+          arg->as.callback_entry == NULL) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                "callback argument requires an exported C function");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      g_cb_eval = ev;
+      g_cb_entry = (const anl_fn_entry *)arg->as.callback_entry;
+      ffi_place_scalar_bits(&cframe, plan, stack_buf, plan->callback_bits,
+                            false);
+      continue;
+    }
+    if (pt->kind == ANL_FFI_AGGREGATE) {
+      if (pt->size == 0u) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                "reference interpreter does not support this FFI aggregate "
+                "argument by value");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      uint8_t *tmp = (uint8_t *)ev_alloc(ev, pt->size, 1);
+      if (tmp == NULL) {
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      memset(tmp, 0, pt->size);
+      if (!ffi_encode_value(ev, pt, arg, tmp, 0, pt->size, 0)) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                "FFI argument does not match binding");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      if (plan->on_stack) {
+        memcpy(stack_buf + plan->stack_off, tmp, pt->size);
+      } else {
+        for (unsigned c = 0u; c < plan->eightbytes; ++c) {
+          const size_t off = (size_t)c * 8u;
+          size_t chunk = pt->size - off;
+          if (chunk > 8u) {
+            chunk = 8u;
+          }
+          uint64_t bits = 0u;
+          for (size_t j = 0; j < chunk; ++j) {
+            bits |= (uint64_t)tmp[off + j] << (8u * j);
+          }
+          if (plan->cls[c] == ANL_FFI_ABI_SSE) {
+            cframe.sse[plan->sse_slot[c]] = bits;
+          } else {
+            cframe.gp[plan->gp_slot[c]] = bits;
+          }
+        }
+      }
+      continue;
+    }
+    uint64_t bits = 0u;
+    bool is_float = false;
     if (pt->kind == ANL_FFI_INT) {
       if (arg->type == NULL || arg->type->kind != ANL_SEM_INT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
@@ -3948,8 +4088,10 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
         g_cb_entry = saved_entry;
         return NULL;
       }
-      cargs[i].bits = arg->as.integer;
-      cats[i] = 0u;
+      bits = arg->as.integer & int_mask(pt->bits);
+      if (pt->size < 8u) {
+        bits &= int_mask((unsigned)(pt->size * 8u));
+      }
     } else if (pt->kind == ANL_FFI_BOOL) {
       if (arg->type == NULL || arg->type->kind != ANL_SEM_BOOL) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
@@ -3958,215 +4100,123 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
         g_cb_entry = saved_entry;
         return NULL;
       }
-      cargs[i].bits = arg->as.boolean ? 1u : 0u;
-      cats[i] = 0u;
+      bits = arg->as.boolean ? 1u : 0u;
     } else if (pt->kind == ANL_FFI_FLOAT) {
-      if (arg->type == NULL || arg->type->kind != ANL_SEM_FLOAT ||
-          (pt->bits != 32u && pt->bits != 64u)) {
+      if (arg->type == NULL || arg->type->kind != ANL_SEM_FLOAT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
         g_cb_eval = saved_ev;
         g_cb_entry = saved_entry;
         return NULL;
       }
-      cargs[i].d = arg->as.floating;
-      cats[i] = pt->bits == 32u ? 1u : 2u;
-      any_float = true;
-    } else if (pt->kind == ANL_FFI_POINTER) {
-      if (pt->sig != NULL) {
-        if (arg->type == NULL || arg->type->kind != ANL_SEM_CALLBACK_FN ||
-            arg->as.callback_entry == NULL) {
-          ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
-                  "callback argument requires an exported C function");
-          g_cb_eval = saved_ev;
-          g_cb_entry = saved_entry;
-          return NULL;
-        }
-        uint64_t trampoline = 0;
-        if (!ffi_callback_trampoline_bits(pt->sig, &trampoline)) {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "unsupported callback signature in reference interpreter");
-          g_cb_eval = saved_ev;
-          g_cb_entry = saved_entry;
-          return NULL;
-        }
-        callback_args += 1u;
-        if (callback_args > 1u) {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "reference interpreter supports one callback argument per "
-                  "FFI call");
-          g_cb_eval = saved_ev;
-          g_cb_entry = saved_entry;
-          return NULL;
-        }
-        g_cb_eval = ev;
-        g_cb_entry = (const anl_fn_entry *)arg->as.callback_entry;
-        cargs[i].bits = trampoline;
-        cats[i] = 0u;
+      is_float = true;
+      if (pt->bits == 32u) {
+        const float f = (float)arg->as.floating;
+        uint32_t raw = 0u;
+        memcpy(&raw, &f, sizeof(raw));
+        bits = (uint64_t)raw;
       } else {
-        if (arg->type == NULL ||
-            (arg->type->kind != ANL_SEM_PTR &&
-             arg->type->kind != ANL_SEM_PTR_MUT)) {
-          ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
-                  "FFI pointer argument requires a raw pointer");
-          g_cb_eval = saved_ev;
-          g_cb_entry = saved_entry;
-          return NULL;
-        }
-        cargs[i].bits = arg->as.integer;
-        cats[i] = 0u;
+        const double d = arg->as.floating;
+        memcpy(&bits, &d, sizeof(bits));
       }
-    } else if (pt->kind == ANL_FFI_AGGREGATE) {
-      ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-              "reference interpreter does not support by-value FFI aggregate "
-              "arguments");
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
-      return NULL;
+    } else if (pt->kind == ANL_FFI_POINTER) {
+      if (arg->type == NULL ||
+          (arg->type->kind != ANL_SEM_PTR &&
+           arg->type->kind != ANL_SEM_PTR_MUT)) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                "FFI pointer argument requires a raw pointer");
+        g_cb_eval = saved_ev;
+        g_cb_entry = saved_entry;
+        return NULL;
+      }
+      bits = arg->as.integer;
     } else {
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-              "unsupported FFI argument type in reference interpreter");
+              "reference interpreter does not support this FFI argument type");
       g_cb_eval = saved_ev;
       g_cb_entry = saved_entry;
       return NULL;
     }
+    ffi_place_scalar_bits(&cframe, plan, stack_buf, bits, is_float);
   }
 
-  anl_eval_value *result = NULL;
-  if (any_float) {
-    if (fn->param_count > 3u) {
-      ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-              "reference interpreter supports at most 3 arguments when "
-              "floating-point FFI arguments are present");
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
-      return NULL;
+  uint64_t gp_out[2] = {0u, 0u};
+  uint64_t sse_out[2] = {0u, 0u};
+  anl_ffi_sysv_call(func, &cframe, gp_out, sse_out);
+
+  switch (fn->ret.kind) {
+    case ANL_FFI_VOID:
+      result = val_unit(ev);
+      break;
+    case ANL_FFI_BOOL:
+      result = val_bool(ev, (gp_out[0] & 0xffu) != 0u);
+      break;
+    case ANL_FFI_INT: {
+      anl_sem_type *t = rt_type_basic(ev, ANL_SEM_INT, fn->ret.bits,
+                                     fn->ret.is_signed);
+      result = val_int(ev, t, gp_out[0]);
+      break;
     }
-    if (fn->ret.kind == ANL_FFI_AGGREGATE) {
-      ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-              "reference interpreter does not support floating-point "
-              "arguments with FFI aggregate returns");
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
-      return NULL;
+    case ANL_FFI_POINTER: {
+      anl_sem_type *byte = rt_type_basic(ev, ANL_SEM_INT, 8, false);
+      anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR, byte);
+      result = val_new(ev, ptype);
+      if (result != NULL) {
+        result->as.integer = gp_out[0];
+      }
+      break;
     }
-    const unsigned c0 = cats[0];
-    const unsigned c1 = fn->param_count > 1u ? cats[1] : 0u;
-    const unsigned c2 = fn->param_count > 2u ? cats[2] : 0u;
-    const unsigned idx = c0 * 9u + c1 * 3u + c2;
-    switch (fn->ret.kind) {
-      case ANL_FFI_VOID:
-        ffi_call_table_v[idx](func, cargs);
-        result = val_unit(ev);
-        break;
-      case ANL_FFI_BOOL: {
-        const uint64_t raw = ffi_call_table_i[idx](func, cargs);
-        result = val_bool(ev, (raw & 0xffu) != 0);
-        break;
-      }
-      case ANL_FFI_INT: {
-        const uint64_t raw = ffi_call_table_i[idx](func, cargs);
-        anl_sem_type *t = rt_type_basic(ev, ANL_SEM_INT, fn->ret.bits,
-                                       fn->ret.is_signed);
-        result = val_int(ev, t, raw);
-        break;
-      }
-      case ANL_FFI_POINTER: {
-        const uint64_t raw = ffi_call_table_i[idx](func, cargs);
-        anl_sem_type *byte = rt_type_basic(ev, ANL_SEM_INT, 8, false);
-        anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR, byte);
-        result = val_new(ev, ptype);
-        if (result != NULL) {
-          result->as.integer = raw;
-        }
-        break;
-      }
-      case ANL_FFI_FLOAT: {
-        if (fn->ret.bits == 32u) {
-          const float f = ffi_call_table_f32[idx](func, cargs);
-          anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 32u, false);
-          result = val_float(ev, t, (double)f);
-        } else if (fn->ret.bits == 64u) {
-          const double d = ffi_call_table_f64[idx](func, cargs);
-          anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 64u, false);
-          result = val_float(ev, t, d);
-        } else {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "unsupported FFI return type in reference interpreter");
-        }
-        break;
-      }
-      default:
+    case ANL_FFI_FLOAT:
+      if (fn->ret.bits == 32u) {
+        const uint32_t raw = (uint32_t)sse_out[0];
+        float f = 0.0f;
+        memcpy(&f, &raw, sizeof(f));
+        anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 32u, false);
+        result = val_float(ev, t, (double)f);
+      } else if (fn->ret.bits == 64u) {
+        double d = 0.0;
+        memcpy(&d, &sse_out[0], sizeof(d));
+        anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 64u, false);
+        result = val_float(ev, t, d);
+      } else {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                "unsupported FFI return type in reference interpreter");
-        break;
-    }
-  } else {
-    switch (fn->ret.kind) {
-      case ANL_FFI_VOID:
-        ffi_call_v_i6(func, cargs);
-        result = val_unit(ev);
-        break;
-      case ANL_FFI_BOOL: {
-        const uint64_t raw = ffi_call_i_i6(func, cargs);
-        result = val_bool(ev, (raw & 0xffu) != 0);
-        break;
+                "reference interpreter does not support this FFI return type");
       }
-      case ANL_FFI_INT: {
-        const uint64_t raw = ffi_call_i_i6(func, cargs);
-        anl_sem_type *t = rt_type_basic(ev, ANL_SEM_INT, fn->ret.bits,
-                                       fn->ret.is_signed);
-        result = val_int(ev, t, raw);
-        break;
+      break;
+    case ANL_FFI_AGGREGATE: {
+      uint8_t small_bytes[16];
+      const uint8_t *raw_bytes = sret_buf;
+      if (!ret_sret) {
+        memset(small_bytes, 0, sizeof(small_bytes));
+        unsigned gi = 0u;
+        unsigned si = 0u;
+        for (unsigned c = 0u; c < ret_abi.eightbytes; ++c) {
+          const uint64_t bits = ret_abi.cls[c] == ANL_FFI_ABI_SSE
+                                    ? sse_out[si++]
+                                    : gp_out[gi++];
+          const size_t off = (size_t)c * 8u;
+          size_t chunk = fn->ret.size - off;
+          if (chunk > 8u) {
+            chunk = 8u;
+          }
+          for (size_t j = 0; j < chunk; ++j) {
+            small_bytes[off + j] = (uint8_t)((bits >> (8u * j)) & 0xffu);
+          }
+        }
+        raw_bytes = small_bytes;
       }
-      case ANL_FFI_POINTER: {
-        const uint64_t raw = ffi_call_i_i6(func, cargs);
-        anl_sem_type *byte = rt_type_basic(ev, ANL_SEM_INT, 8, false);
-        anl_sem_type *ptype = rt_type_wrapped(ev, ANL_SEM_PTR, byte);
-        result = val_new(ev, ptype);
-        if (result != NULL) {
-          result->as.integer = raw;
-        }
-        break;
-      }
-      case ANL_FFI_FLOAT:
-        if (fn->ret.bits == 32u) {
-          const float f = ffi_call_f32_i6(func, cargs);
-          anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 32u, false);
-          result = val_float(ev, t, (double)f);
-        } else if (fn->ret.bits == 64u) {
-          const double d = ffi_call_f64_i6(func, cargs);
-          anl_sem_type *t = rt_type_basic(ev, ANL_SEM_FLOAT, 64u, false);
-          result = val_float(ev, t, d);
-        } else {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "unsupported FFI return type in reference interpreter");
-        }
-        break;
-      case ANL_FFI_AGGREGATE: {
-        ffi_agg_plan plan;
-        if (!ffi_agg_plan_build(&fn->ret, &plan)) {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "reference interpreter only supports FFI aggregate returns "
-                  "up to 16 bytes with scalar fields");
-          break;
-        }
-        uint8_t raw_bytes[16];
-        memset(raw_bytes, 0, sizeof(raw_bytes));
-        ffi_agg_call_table[plan.code](func, cargs, raw_bytes);
-        if (!ffi_decode_value(ev, &fn->ret, raw_bytes, 0, plan.size, &result,
-                              0)) {
-          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                  "reference interpreter cannot decode this FFI aggregate "
-                  "return");
-        }
-        break;
-      }
-      default:
+      if (!ffi_decode_value(ev, &fn->ret, raw_bytes, 0, fn->ret.size, &result,
+                            0)) {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                "unsupported FFI return type in reference interpreter");
-        break;
+                "reference interpreter cannot decode this FFI aggregate "
+                "return");
+      }
+      break;
     }
+    default:
+      ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+              "reference interpreter does not support this FFI return type");
+      break;
   }
   g_cb_eval = saved_ev;
   g_cb_entry = saved_entry;

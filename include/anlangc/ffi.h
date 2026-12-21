@@ -8,6 +8,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct anl_ffi_target anl_ffi_target;
 typedef struct anl_ffi_env anl_ffi_env;
@@ -35,7 +36,33 @@ typedef struct anl_ffi_type {
   size_t align;
   anl_ffi_type_desc *desc;
   const anl_ffi_sig *sig;
+  struct anl_ffi_type *array_element;
+  size_t array_count;
 } anl_ffi_type;
+
+typedef enum anl_ffi_abi_class {
+  ANL_FFI_ABI_INTEGER = 0,
+  ANL_FFI_ABI_SSE = 1,
+  ANL_FFI_ABI_MEMORY = 2
+} anl_ffi_abi_class;
+
+typedef struct anl_ffi_abi_type {
+  bool supported;
+  bool memory;
+  bool has_union;
+  bool has_nested;
+  bool has_array;
+  size_t size;
+  unsigned eightbytes;
+  anl_ffi_abi_class cls[2];
+} anl_ffi_abi_type;
+
+typedef struct anl_ffi_call_frame {
+  uint64_t gp[6];
+  uint64_t sse[8];
+  const uint8_t *stack;
+  size_t stack_bytes;
+} anl_ffi_call_frame;
 
 struct anl_ffi_sig {
   anl_ffi_type *params;
@@ -61,6 +88,7 @@ struct anl_ffi_function {
   size_t param_count;
   anl_ffi_type ret;
   unsigned effects;
+  bool variadic;
   anl_ffi_function *next;
 };
 
@@ -150,5 +178,18 @@ bool anl_ffi_type_desc_info(const anl_ffi_type_desc *desc, anl_ffi_type *out);
 size_t anl_ffi_type_desc_field_count(const anl_ffi_type_desc *desc);
 const anl_ffi_field_info *anl_ffi_type_desc_field(const anl_ffi_type_desc *desc,
                                                 size_t index);
+bool anl_ffi_type_desc_is_union(const anl_ffi_type_desc *desc);
+
+/*
+ * Classify a by-value FFI aggregate according to the x86-64 System V ABI
+ * eightbyte rules used by the reference interpreter.  Unions and nested
+ * aggregates are reported as unsupported; arrays of scalar fields are
+ * classified element-wise and large (>16 byte) values are MEMORY.
+ */
+bool anl_ffi_classify_aggregate(const anl_ffi_type *ft,
+                                anl_ffi_abi_type *out);
+bool anl_ffi_sysv_call_supported(void);
+void anl_ffi_sysv_call(void *fn, const anl_ffi_call_frame *frame,
+                       uint64_t gp_out[2], uint64_t sse_out[2]);
 
 #endif
