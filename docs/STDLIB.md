@@ -687,8 +687,28 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `truncate_bytes(s string, max_bytes u64) -> string`：返回最长前缀且字节数 ≤ max_bytes，不切断合法 UTF-8 多字节序列；非法/截断字节按单字节单元原样保留；
 - `truncate_chars(s string, max_chars u64) -> string`：返回前 max_chars 个码点的前缀（码点不足返回原串）；
 - `is_valid_codepoint(cp u32) -> bool`：判断码点是否为合法 Unicode 标量值（`cp <= 0x10FFFF` 且不在代理区 `0xD800..0xDFFF`）；
-- `is_whitespace(cp u32) -> bool`：按 Unicode `White_Space` 属性判定（25 个码点：`U+0009..U+000D`、`U+0020`、`U+0085`、`U+00A0`、`U+1680`、`U+2000..U+200A`、`U+2028`、`U+2029`、`U+202F`、`U+205F`、`U+3000`；`U+001C..U+001F` 不算空白，非法/代理/越界码点返回 false）；
-- `is_control(cp u32) -> bool`：按 Unicode 通用类别 `Cc` 判定（`U+0000..U+001F` 与 `U+007F..U+009F` 返回 true，代理/越界返回 false）；
+- `is_whitespace(cp u32) -> bool`：按 Unicode `White_Space` 属性判定（25 个码点：`U+0009..U+000D`、`U+0020`、`U+0085`、`U+00A0`、`U+1680`、`U+2000..U+200A`、`U+2028`、`U+2029`、`U+202F`、`U+205F`、`U+3000`；`U+001C..U+001F` 不算空白，非法/代理/越界码点返回 false；由生成表 `std.unicode_data` 提供）；
+- `is_control(cp u32) -> bool`：按 Unicode 通用类别 `Cc` 判定（等价于 `category(cp) == 26`，`U+0000..U+001F` 与 `U+007F..U+009F` 返回 true，代理/越界返回 false）；
+- `is_alphabetic(cp u32) -> bool`：Unicode `Alphabetic` 属性（与 Python `str.isalpha()` 口径一致，含 `Other_Alphabetic` 组合标记/Nl 等）；
+- `is_numeric(cp u32) -> bool`：Unicode `Numeric` 属性（`Nd`/`Nl`/`No`，与 Python `str.isnumeric()` 口径一致）；
+- `is_upper(cp u32) -> bool`：Unicode `Uppercase` 属性（`Lu` 与 `Other_Uppercase`，与 Python `str.isupper()` 口径一致）；
+- `is_lower(cp u32) -> bool`：Unicode `Lowercase` 属性（`Ll` 与 `Other_Lowercase`，与 Python `str.islower()` 口径一致）；
+- `category(cp u32) -> u32`：返回 Unicode 通用类别稳定代码 0..29（0 Cn、1 Lu、2 Ll、3 Lt、4 Lm、5 Lo、6 Mn、7 Mc、8 Me、9 Nd、10 Nl、11 No、12 Pc、13 Pd、14 Ps、15 Pe、16 Pi、17 Pf、18 Po、19 Sm、20 Sc、21 Sk、22 So、23 Zs、24 Zl、25 Zp、26 Cc、27 Cf、28 Cs、29 Co；未分配与 `cp > 0x10FFFF` 返回 0，代理区返回 28）；
+- `to_upper(s string) -> string`：逐码点 Unicode 简单大写映射（1:1、与区域无关）；纯 ASCII 走单次分配快速路径；保持合法 UTF-8 输出，非法/截断 UTF-8 字节原样逐字节复制且不越界；多码点完整映射（如 `ß -> SS`）保持原码点不变；
+- `to_lower(s string) -> string`：逐码点 Unicode 简单小写映射（1:1；如 `İ` 的多码点完整小写保持原码点不变，`Σ` 恒映射为 `σ`，不实现上下文终结 sigma 规则）；ASCII 快速路径、非法 UTF-8 与多码点规则同上；
+- `fold_case(s string) -> string`：逐码点 Unicode 简单 1:1 case folding（如 `ς -> σ`、`ẞ -> ß`；多码点完整折叠如 `ß -> ss` 保持原码点不变）；ASCII 快速路径与非法 UTF-8 规则同上；
+- `trim_whitespace(s string) -> string`：裁剪首尾 Unicode `White_Space` 码点（`is_whitespace` 口径），内部空白保留；全空白返回空串；非法 UTF-8 字节视为非空白并原样保留；
+
+> Unicode 属性与大小写数据由 `scripts/gen_unicode_data.py` 基于 Python `unicodedata`（生成时为 Unicode 16.0.0）离线生成到 `lib/std/unicode_data.anl`，禁止手写或手改范围表；属性表为按起始码点升序的连续区间表，大小写表为按源码点升序的 `(source, target)` 表，所有查询均为 O(log n) 二分查找（无逐字符线性表扫描）。
+
+## `std.unicode_data`
+
+> 生成模块：由 `scripts/gen_unicode_data.py` 从 Python `unicodedata`（Unicode 16.0.0）生成，勿手工编辑。属性表 4282 条连续区间，每条 8 位十六进制字符：`(start << 10) | (category << 5) | flags`，`start` 升序且覆盖 `0..0x10FFFF`；类别码与 `std.utf8.category` 相同，flags 位 1 alphabetic、2 numeric、4 uppercase、8 lowercase、16 White_Space。大小写表按源码点升序，每条 12 位十六进制字符（6 位源码点 + 6 位目标码点），仅记录简单 1:1 映射；Unicode 16.0.0 下 upper/lower/fold 分别为 1450/1459/1453 对。
+
+- `property_record(cp u32) -> u32`：返回 `(category << 5) | flags`（越界返回 0，即 Cn/无属性）；
+- `category_code(cp u32) -> u32`：返回类别码 0..29；
+- `is_alphabetic(cp u32) -> bool`、`is_numeric(cp u32) -> bool`、`is_upper(cp u32) -> bool`、`is_lower(cp u32) -> bool`、`is_whitespace(cp u32) -> bool`：查询对应属性位（越界返回 false）；
+- `upper_cp(cp u32) -> u32`、`lower_cp(cp u32) -> u32`、`fold_cp(cp u32) -> u32`：返回简单 1:1 大写/小写/折叠映射码点，无映射或越界返回原 `cp`。
 
 ## `std.random`
 

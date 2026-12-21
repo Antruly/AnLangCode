@@ -28,6 +28,7 @@ make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copie
 make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes data_addr + ptr access, objdump evidence
 make c-abi-test       # anlangc build --shared/--static C ABI libraries + bytes <-> C bridge
 make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
+make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
 ```
 
 ## Language/compiler workflow
