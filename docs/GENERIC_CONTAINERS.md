@@ -1,6 +1,6 @@
 # 后续泛型容器设计与 `std.gdeque` 冻结规格 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 12 项 12(f2b2) 其余部分设计文档；下一实现目标 `std.gdeque<T>` 规格冻结，尚未实现）
+- 状态：工作草案 0.1（gap plan 第 12 项 12(f2b2) 其余部分设计文档；`std.gdeque<T>` 冻结规格保持；实现 A/B/C 与回调实现 D（12(f2b2)-4f）已完成，见 §5 注记）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[LLVM 后端设计](LLVM_BACKEND.md)
@@ -173,6 +173,8 @@
 ## 5. 阶段拆分与验收
 
 设计阶段（本文档）**已完成**，不产生 `.anl`/C 改动，模块计数保持 51。实现阶段沿用同一验收模式：解释器（`anlangc run`）与原生（`anlangc build` + 执行，ASan/LSan 下的 smoke 测试）消费同一单态化具体 Core，输出逐行一致；`emit-llvm` 输出确定且不泄漏模板形式或 `anl_mono_` 缺失；不削弱、删除或放宽任何既有测试与断言。
+
+> 注（回调实现 D，12(f2b2)-4f，已完成）：§3 冻结规格与实现 A/B/C 行为不变；本节后续的“不提供 `each`/`fold`/回调迭代”等表述描述设计冻结时的初始范围，回调 API 随后按 [GENERIC_CALLBACKS.md](GENERIC_CALLBACKS.md) §4.4 镜像已在 `std.gvec` 落地的纯回调方案追加到 `std.gdeque`：`anlang/lib/std/gdeque.anl` 追加纯 AnLang 模板 `each<T>(v (Deque T), fallback T, f (fn (params T) (ret unit) (effects))) -> unit` 与 `fold<T, U>(v (Deque T), init U, fallback T, f (fn (params U T) (ret U) (effects))) -> U`（均 `(effects alloc)`、零 C 改动、无新原语、无 `unsafe`/`ptr.*`），先经 `valid<T>` 校验 `buf` 且 `Deque` 的 `cap`/`len`/`head` 与字节头部 `cap@0`/`len@8`/`head@16` 一致，有效队列按逻辑下标升序经 `slot_of`/`elem_offset<T>`/`load_elem<T>` 调用纯回调并在遍历后释放 `bytes` 句柄恰好一次（有效空队列不调用回调、`fold` 返回 `init` 并释放一次；无效/字段不一致/损坏头部/`u16` 哨兵不调用回调、不读取元素、不释放句柄、`fold` 原样返回 `init`，`fallback` 消费一次；回调必须精确匹配纯效果签名）。新增 `tests/gdeque_each_smoke.py`、`make gdeque-each-test`、CI 步骤与 `scripts/check_sync.py` 必需目标，覆盖 `u8`/`u32`/`u64` 顺序与取值、回绕/非零 `head` 队列、空/无效/字段不一致/损坏头部/伪造头部/`u16` 哨兵、回调签名/效果/返回/元数/`fallback` 类型/缺失 `(inst ...)`/消费后读取负例、`.anh` 模板往返与跨模块消费、`emit-llvm` 确定性与 `anl_mono_` 实例符号、双后端（ASan/LSan）逐行一致；同步 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（逐字节一致）、`docs/GENERICS.md` §6.2/§8 与 `docs/AI_TOOLING.md`。模块计数保持 53；借用/引用访问器仍不在范围内。
 
 | 阶段 | 交付物 | 边界 | 验收命令与期望成功行 |
 |---|---|---|---|

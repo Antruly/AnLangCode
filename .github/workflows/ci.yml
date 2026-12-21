@@ -132,6 +132,8 @@ jobs:
         run: make gres-test
       - name: Generic deque smoke test
         run: make gdeque-test
+      - name: Generic deque callback smoke test
+        run: make gdeque-each-test
       - name: Generic string map smoke test
         run: make gstrmap-test
       - name: Sanitizer tests
