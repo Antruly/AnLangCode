@@ -37,6 +37,7 @@ typedef struct bctx {
   bool need_args_env;
   bool need_vec;
   bool need_bytes;
+  bool need_bytes_borrow;
   bool need_time;
   bool need_process;
   bool need_bit_ops;
@@ -2427,7 +2428,25 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *v = new_val(f);
     em(f, "  %s = extractvalue %s %s, 1", v, ty, val);
     size_t ri = 0;
-    if (temp_index(it[1], &ri)) { *oct = f->temp_payload[ri]; *oderef = f->temp_payload_deref[ri]; }
+    if (temp_index(it[1], &ri)) {
+      *oct = f->temp_payload[ri];
+      *oderef = f->temp_payload_deref[ri];
+      if (*oct == NULL && *oderef == NULL) {
+        const anl_sexpr *rcty = f->temp_ctype[ri];
+        if (is_list(rcty) && rcty->as.list.len == 2 &&
+            atom_eq(rcty->as.list.items[0], "result")) {
+          const anl_sexpr *inner = rcty->as.list.items[1];
+          if (is_list(inner) && inner->as.list.len == 3 &&
+              is_atom(inner->as.list.items[0]) &&
+              (atom_eq(inner->as.list.items[0], "ref") ||
+               atom_eq(inner->as.list.items[0], "ref-mut"))) {
+            *oderef = inner->as.list.items[2];
+          } else {
+            *oct = inner;
+          }
+        }
+      }
+    }
     if (*oct != NULL) {
       char *pt = lltype(b, *oct); if (!pt) return false;
       *ot = pt;
@@ -3555,6 +3574,77 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
        r, id, addr, id);
     if (is_vec) b->need_vec = true; else b->need_bytes = true;
     *ot = "i64"; *ov = r; *oct = btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "bytes.borrow_elem.shared") ||
+      atom_eq(head, "bytes.borrow_elem.mut")) {
+    if (len != 6)
+      return bfail(b, op, "bytes.borrow_elem takes type, region, loan, source and index");
+    char *sty = NULL, *sval = NULL;
+    const anl_sexpr *scty = NULL;
+    if (!resolve_operand(f, it[4], &sty, &sval, &scty)) return false;
+    const anl_sexpr *vec_ty = NULL;
+    if (is_list(scty) && scty->as.list.len == 3 &&
+        is_atom(scty->as.list.items[0]) &&
+        (atom_eq(scty->as.list.items[0], "ref") ||
+         atom_eq(scty->as.list.items[0], "ref-mut"))) {
+      vec_ty = scty->as.list.items[2];
+    }
+    if (vec_ty == NULL) {
+      size_t ti = 0;
+      if (temp_index(it[4], &ti) && f->temp_deref[ti] != NULL) {
+        vec_ty = f->temp_deref[ti];
+      }
+    }
+    if (vec_ty == NULL || !is_atom(vec_ty))
+      return bfail(b, op, "bytes.borrow_elem requires a Vec<T> reference");
+    const anl_sexpr *vdecl = find_struct_decl(b, vec_ty);
+    if (vdecl == NULL)
+      return bfail(b, op, "bytes.borrow_elem source is not a Vec struct");
+    size_t ibuf = 0, ilen = 0, icap = 0;
+    bool hbuf = false, hlen = false, hcap = false;
+    size_t fidx = 0;
+    for (size_t i = 3; i < vdecl->as.list.len; ++i) {
+      const anl_sexpr *fld = vdecl->as.list.items[i];
+      if (!form_is(fld, "field") || fld->as.list.len != 3) continue;
+      const anl_sexpr *fnm = fld->as.list.items[1];
+      if (atom_eq(fnm, "buf")) { ibuf = fidx; hbuf = true; }
+      else if (atom_eq(fnm, "len")) { ilen = fidx; hlen = true; }
+      else if (atom_eq(fnm, "cap")) { icap = fidx; hcap = true; }
+      fidx += 1u;
+    }
+    if (!hbuf || !hlen || !hcap)
+      return bfail(b, op, "bytes.borrow_elem source Vec fields are invalid");
+    size_t esz = 0, eal = 1;
+    if (!type_size_align(b, it[1], &esz, &eal) ||
+        (esz != 1 && esz != 4 && esz != 8))
+      return bfail(b, op, "bytes.borrow_elem has unsupported element stride");
+    char *vty = lltype(b, vec_ty);
+    if (!vty) return false;
+    char *bp = new_val(f), *lp = new_val(f), *cp = new_val(f);
+    char *bv = new_val(f), *lv = new_val(f), *cv = new_val(f);
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i32 0, i32 %zu",
+       bp, vty, sval, ibuf);
+    em(f, "  %s = load i64, ptr %s", bv, bp);
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i32 0, i32 %zu",
+       lp, vty, sval, ilen);
+    em(f, "  %s = load i64, ptr %s", lv, lp);
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i32 0, i32 %zu",
+       cp, vty, sval, icap);
+    em(f, "  %s = load i64, ptr %s", cv, cp);
+    char *ity = NULL, *ival = NULL;
+    if (!resolve_operand(f, it[5], &ity, &ival, NULL)) return false;
+    if (ity == NULL || strcmp(ity, "i64") != 0)
+      return bfail(b, op, "bytes.borrow_elem index must be u64");
+    if (!ensure_bytes_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { i1, ptr } @anl_bytes_borrow_elem(i64 %s, i64 %s, i64 %s, i64 %s, i64 %zu)",
+       r, bv, lv, cv, ival, esz);
+    b->need_bytes = true;
+    b->need_bytes_borrow = true;
+    *ot = "{ i1, ptr }";
+    *ov = r;
+    *opayd = it[1];
+    return true;
   }
   if (atom_eq(head, "vec.get_u32")) {
     if (len != 4) return bfail(b, op, "vec.get_u32 takes handle, index, fallback");
@@ -10407,6 +10497,64 @@ static const char k_anl_bytes_ops5[] =
 "}\n"
 "\n";
 
+static const char k_anl_bytes_borrow_helpers[] =
+"define internal dso_local { i1, ptr } @anl_bytes_borrow_elem(i64 %h, i64 %vlen, i64 %vcap, i64 %idx, i64 %esz) nounwind alwaysinline {\n"
+"entry:\n"
+"  %badh = icmp sle i64 %h, 0\n"
+"  br i1 %badh, label %fail, label %ck_size\n"
+"ck_size:\n"
+"  %es1 = icmp eq i64 %esz, 1\n"
+"  %es4 = icmp eq i64 %esz, 4\n"
+"  %es8 = icmp eq i64 %esz, 8\n"
+"  %esok1 = or i1 %es1, %es4\n"
+"  %esok = or i1 %esok1, %es8\n"
+"  br i1 %esok, label %ck_cap, label %fail\n"
+"ck_cap:\n"
+"  %cl = icmp sge i64 %vcap, 1\n"
+"  %ch = icmp sle i64 %vcap, 1048576\n"
+"  %cok = and i1 %cl, %ch\n"
+"  br i1 %cok, label %ok, label %fail\n"
+"ok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %dn = icmp eq ptr %data, null\n"
+"  br i1 %dn, label %fail, label %hdr_ok\n"
+"hdr_ok:\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %blen = load i64, ptr %lenp\n"
+"  %hcap = load i64, ptr %data\n"
+"  %hlenp = getelementptr i8, ptr %data, i64 8\n"
+"  %hlen = load i64, ptr %hlenp\n"
+"  %cm1 = icmp sge i64 %hcap, 1\n"
+"  %cm2 = icmp sle i64 %hcap, 1048576\n"
+"  %cm = and i1 %cm1, %cm2\n"
+"  %cmeq = icmp eq i64 %hcap, %vcap\n"
+"  %call = and i1 %cm, %cmeq\n"
+"  br i1 %call, label %ck_len, label %fail\n"
+"ck_len:\n"
+"  %le = icmp ule i64 %hlen, %hcap\n"
+"  %leq = icmp eq i64 %hlen, %vlen\n"
+"  %lall = and i1 %le, %leq\n"
+"  br i1 %lall, label %ck_blen, label %fail\n"
+"ck_blen:\n"
+"  %want = mul i64 %hcap, %esz\n"
+"  %want2 = add i64 %want, 16\n"
+"  %beq = icmp eq i64 %blen, %want2\n"
+"  br i1 %beq, label %ck_idx, label %fail\n"
+"ck_idx:\n"
+"  %in = icmp ult i64 %idx, %hlen\n"
+"  br i1 %in, label %good, label %fail\n"
+"good:\n"
+"  %off = mul i64 %idx, %esz\n"
+"  %off2 = add i64 %off, 16\n"
+"  %ep = getelementptr i8, ptr %data, i64 %off2\n"
+"  %r0 = insertvalue { i1, ptr } undef, i1 true, 0\n"
+"  %r1 = insertvalue { i1, ptr } %r0, ptr %ep, 1\n"
+"  ret { i1, ptr } %r1\n"
+"fail:\n"
+"  ret { i1, ptr } zeroinitializer\n"
+"}\n";
+
 static const char k_anl_bytes_raw_helpers[] =
 "define internal dso_local i64 @anl_bytes_new_from_raw(ptr %p, i64 %len) nounwind {\n"
 "entry:\n"
@@ -12685,6 +12833,10 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_bytes_ops5, strlen(k_anl_bytes_ops5)) ||
         !anl_buf_append(out, k_anl_bytes_raw_helpers, strlen(k_anl_bytes_raw_helpers)) ||
         !anl_buf_append(out, k_anl_bytes_live_helpers, strlen(k_anl_bytes_live_helpers))) return ANL_ERR_OOM;
+  }
+  if (b.need_bytes_borrow) {
+    if (!anl_buf_append(out, k_anl_bytes_borrow_helpers,
+                        strlen(k_anl_bytes_borrow_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
     if (!anl_buf_append(out, k_anl_file_io1, strlen(k_anl_file_io1)) ||

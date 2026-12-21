@@ -200,6 +200,7 @@ struct anl_eval_ctx {
   uint64_t sync_next_thread_id;
   eval_uring_buf *uring_bufs;
   eval_bytes *bytes_live;
+  struct eval_mem_cell *mem_cells;
 };
 
 static char g_eval_trap_message[256];
@@ -466,6 +467,66 @@ static eval_bytes *eval_bytes_find_live(anl_eval_ctx *ev, intptr_t hraw) {
     if ((intptr_t)p == hraw) return p;
   }
   return NULL;
+}
+
+struct eval_mem_cell {
+  anl_eval_value **slot;
+  eval_bytes *owner;
+  size_t offset;
+  size_t width;
+  anl_sem_type *type;
+  struct eval_mem_cell *next;
+};
+
+static struct eval_mem_cell *eval_mem_cell_lookup(anl_eval_ctx *ev,
+                                                  anl_eval_value **slot) {
+  for (struct eval_mem_cell *c = ev->mem_cells; c != NULL; c = c->next) {
+    if (c->slot == slot) {
+      return c;
+    }
+  }
+  return NULL;
+}
+
+static bool eval_mem_cell_refresh(anl_eval_ctx *ev,
+                                  struct eval_mem_cell *cell) {
+  if (cell == NULL || cell->owner == NULL ||
+      eval_bytes_find_live(ev, (intptr_t)cell->owner) != cell->owner) {
+    return false;
+  }
+  if (cell->offset > cell->owner->len ||
+      cell->width > cell->owner->len - cell->offset) {
+    return false;
+  }
+  uint64_t value = 0;
+  for (size_t i = 0; i < cell->width; ++i) {
+    value |= (uint64_t)cell->owner->data[cell->offset + i] << (8u * i);
+  }
+  anl_eval_value *nv = val_new(ev, cell->type);
+  if (nv == NULL) {
+    return false;
+  }
+  nv->as.integer = value & int_mask(cell->type->bits);
+  *cell->slot = nv;
+  return true;
+}
+
+static bool eval_mem_cell_store(anl_eval_ctx *ev, struct eval_mem_cell *cell,
+                                const anl_eval_value *value) {
+  if (cell == NULL || cell->owner == NULL || value == NULL ||
+      eval_bytes_find_live(ev, (intptr_t)cell->owner) != cell->owner) {
+    return false;
+  }
+  if (cell->offset > cell->owner->len ||
+      cell->width > cell->owner->len - cell->offset) {
+    return false;
+  }
+  uint64_t raw = value->as.integer;
+  for (size_t i = 0; i < cell->width; ++i) {
+    cell->owner->data[cell->offset + i] =
+        (unsigned char)((raw >> (8u * i)) & 0xffu);
+  }
+  return true;
 }
 
 static bool eval_bytes_room(eval_bytes *v, size_t add) {
@@ -1323,6 +1384,13 @@ static void eval_sync_store_slot(anl_eval_ctx *ev, anl_eval_value **slot) {
   if (slot == NULL) {
     return;
   }
+  struct eval_mem_cell *cell = eval_mem_cell_lookup(ev, slot);
+  if (cell != NULL) {
+    if (!eval_mem_cell_store(ev, cell, *slot)) {
+      (void)eval_trap(ev, "bytes element reference used after buffer release");
+    }
+    return;
+  }
   for (eval_alloc *a = ev->allocs; a != NULL; a = a->next) {
     if (a->state != EVAL_ALLOC_ALIVE || a->root_slot == NULL) {
       continue;
@@ -1552,7 +1620,21 @@ static bool resolve_place(anl_eval_ctx *ev, anl_eval_frame *frame,
 
 static anl_eval_value *read_place(anl_eval_ctx *ev, anl_eval_value **slot,
                                  const anl_sexpr *at) {
-  if (slot == NULL || *slot == NULL) {
+  if (slot == NULL) {
+    ev_fail(ev, at, ANL_DIAG_E_INIT_READ, "uninitialized place");
+    return NULL;
+  }
+  struct eval_mem_cell *cell = eval_mem_cell_lookup(ev, slot);
+  if (cell != NULL) {
+    if (!eval_mem_cell_refresh(ev, cell)) {
+      if (!ev->failed) {
+        ev_fail(ev, at, ANL_DIAG_E_INIT_READ,
+                "bytes element reference is no longer valid");
+      }
+      return NULL;
+    }
+  }
+  if (*slot == NULL) {
     ev_fail(ev, at, ANL_DIAG_E_INIT_READ, "uninitialized place");
     return NULL;
   }
@@ -2369,6 +2451,159 @@ static anl_eval_value *eval_result_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     return r->as.result.payload;
   }
   return val_unit(ev);
+}
+
+static bool eval_vec_field_lookup(const anl_sem_type *type, const char *name,
+                                  size_t *out) {
+  if (type == NULL || type->kind != ANL_SEM_NAMED || type->named == NULL ||
+      type->named->kind != ANL_NAMED_STRUCT) {
+    return false;
+  }
+  const anl_sexpr *decl = type->named->decl;
+  const size_t n = strlen(name);
+  size_t idx = 0;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field") || field->as.list.len != 3) continue;
+    const anl_sexpr *fname = field->as.list.items[1];
+    if (is_atom(fname) && fname->as.atom.len == n &&
+        memcmp(fname->as.atom.data, name, n) == 0) {
+      *out = idx;
+      return true;
+    }
+    idx += 1u;
+  }
+  return false;
+}
+
+static uint64_t eval_bytes_read_le(const unsigned char *data, size_t off,
+                                   size_t width) {
+  uint64_t value = 0;
+  for (size_t i = 0; i < width; ++i) {
+    value |= (uint64_t)data[off + i] << (8u * i);
+  }
+  return value;
+}
+
+static anl_eval_value *eval_bytes_borrow_elem(anl_eval_ctx *ev,
+                                              anl_eval_frame *frame,
+                                              const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  if (form->as.list.len != 6) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "invalid bytes.borrow_elem instruction");
+    return NULL;
+  }
+  const bool is_mut = atom_is(items[0], "bytes.borrow_elem.mut");
+  anl_sem_type *elem = NULL;
+  if (!eval_resolve_type(ev, items[1], &elem) || elem == NULL) {
+    return NULL;
+  }
+  anl_sem_type *ref_type = rt_type_region_ref(
+      ev, is_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF, items[2], elem);
+  if (ref_type == NULL) {
+    return NULL;
+  }
+  anl_eval_value *src = eval_operand(ev, frame, items[4]);
+  if (src == NULL) {
+    return NULL;
+  }
+  if ((src->type == NULL) ||
+      (is_mut ? src->type->kind != ANL_SEM_REF_MUT
+              : src->type->kind != ANL_SEM_REF) ||
+      src->as.place == NULL || *src->as.place == NULL) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "bytes.borrow_elem requires a compatible reference");
+    return NULL;
+  }
+  anl_eval_value *vec = *src->as.place;
+  anl_eval_value *idx_val = frame_temp(ev, frame, items[5], items[5]);
+  if (idx_val == NULL || idx_val->type == NULL ||
+      idx_val->type->kind != ANL_SEM_INT) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "bytes.borrow_elem requires a u64 index");
+    return NULL;
+  }
+  const uint64_t idx = idx_val->as.integer & int_mask(idx_val->type->bits);
+  size_t sz = 0, al = 1;
+  if (!eval_type_size_align(ev, elem, &sz, &al) ||
+      elem->kind != ANL_SEM_INT || elem->is_signed ||
+      (sz != 1u && sz != 4u && sz != 8u)) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  size_t buf_i = 0, len_i = 0, cap_i = 0;
+  if (vec == NULL || vec->type == NULL ||
+      !eval_vec_field_lookup(vec->type, "buf", &buf_i) ||
+      !eval_vec_field_lookup(vec->type, "len", &len_i) ||
+      !eval_vec_field_lookup(vec->type, "cap", &cap_i) ||
+      buf_i >= vec->as.aggregate.count ||
+      len_i >= vec->as.aggregate.count ||
+      cap_i >= vec->as.aggregate.count ||
+      vec->as.aggregate.items[buf_i] == NULL ||
+      vec->as.aggregate.items[len_i] == NULL ||
+      vec->as.aggregate.items[cap_i] == NULL) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  anl_eval_value *bufv = vec->as.aggregate.items[buf_i];
+  anl_eval_value *lenv = vec->as.aggregate.items[len_i];
+  anl_eval_value *capv = vec->as.aggregate.items[cap_i];
+  if (bufv->type == NULL || lenv->type == NULL || capv->type == NULL ||
+      bufv->type->kind != ANL_SEM_INT || lenv->type->kind != ANL_SEM_INT ||
+      capv->type->kind != ANL_SEM_INT) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  const intptr_t hraw = (intptr_t)raw_signed(bufv->as.integer, 64);
+  const uint64_t vlen = lenv->as.integer & int_mask(lenv->type->bits);
+  const uint64_t vcap = capv->as.integer & int_mask(capv->type->bits);
+  if (hraw <= 0) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  eval_bytes *owner = eval_bytes_find_live(ev, hraw);
+  if (owner == NULL || owner->data == NULL || owner->len < 16u) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  const uint64_t hcap = eval_bytes_read_le(owner->data, 0, 8);
+  const uint64_t hlen = eval_bytes_read_le(owner->data, 8, 8);
+  if (hcap < 1u || hcap > 1048576u) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  const uint64_t need = 16u + hcap * (uint64_t)sz;
+  if ((uint64_t)owner->len != need || hlen > hcap || hcap != vcap ||
+      hlen != vlen || idx >= hlen) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  if (eval_backing_attach(ev, owner, false, owner->data, owner->cap) == NULL) {
+    return NULL;
+  }
+  const size_t off = 16u + (size_t)idx * sz;
+  if (off > owner->len || sz > owner->len - off) {
+    return make_result(ev, ref_type, false, NULL);
+  }
+  anl_eval_value **cell_slot = (anl_eval_value **)ev_alloc(
+      ev, sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+  struct eval_mem_cell *cell = (struct eval_mem_cell *)ev_alloc(
+      ev, sizeof(*cell), _Alignof(struct eval_mem_cell));
+  if (cell_slot == NULL || cell == NULL) {
+    return NULL;
+  }
+  *cell_slot = NULL;
+  memset(cell, 0, sizeof(*cell));
+  cell->slot = cell_slot;
+  cell->owner = owner;
+  cell->offset = off;
+  cell->width = sz;
+  cell->type = elem;
+  cell->next = ev->mem_cells;
+  ev->mem_cells = cell;
+  if (!eval_mem_cell_refresh(ev, cell)) {
+    return NULL;
+  }
+  anl_eval_value *ref = val_new(ev, ref_type);
+  if (ref == NULL) {
+    return NULL;
+  }
+  ref->as.place = cell_slot;
+  return make_result(ev, ref_type, true, ref);
 }
 
 static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
@@ -4677,6 +4912,10 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       atom_is(head, "index.proven.shared") ||
       atom_is(head, "index.proven.mut")) {
     return eval_index(ev, frame, form);
+  }
+  if (atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
+    return eval_bytes_borrow_elem(ev, frame, form);
   }
   if (atom_is(head, "result.is-ok") || atom_is(head, "result.take-ok") ||
       atom_is(head, "result.take-err")) {

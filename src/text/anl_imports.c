@@ -938,6 +938,16 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       tparams_attr = decl->as.list.items[base];
       base += 1;
     }
+    const anl_sexpr *regions_attr = NULL;
+    if (base < decl->as.list.len && form_is(decl->as.list.items[base], "regions")) {
+      regions_attr = decl->as.list.items[base];
+      base += 1;
+    }
+    const anl_sexpr *outlives_attr = NULL;
+    if (base < decl->as.list.len && form_is(decl->as.list.items[base], "outlives")) {
+      outlives_attr = decl->as.list.items[base];
+      base += 1;
+    }
     const anl_sexpr *params = decl->as.list.items[base];
     if (!form_is(params, "params")) return fail(ctx, "invalid fn params");
     rw->tparams = tparams_attr;
@@ -949,6 +959,22 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     }
     if (tparams_attr != NULL) {
       if (!write_expr(rw, out, tparams_attr) || !append_s(ctx, out, "\n      ")) return false;
+    }
+    if (regions_attr != NULL) {
+      if (!append_s(ctx, out, "(regions")) return false;
+      for (size_t i = 1; i < regions_attr->as.list.len; ++i) {
+        if (!append_s(ctx, out, " ") ||
+            !write_atom_raw(ctx, out, regions_attr->as.list.items[i])) return false;
+      }
+      if (!append_s(ctx, out, ")\n      ")) return false;
+    }
+    if (outlives_attr != NULL) {
+      if (!append_s(ctx, out, "(outlives")) return false;
+      for (size_t i = 1; i < outlives_attr->as.list.len; ++i) {
+        if (!append_s(ctx, out, " ") ||
+            !write_atom_raw(ctx, out, outlives_attr->as.list.items[i])) return false;
+      }
+      if (!append_s(ctx, out, ")\n      ")) return false;
     }
     if (!append_s(ctx, out, "(params")) return false;
     for (size_t i = 1; i < params->as.list.len; ++i) {

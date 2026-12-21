@@ -286,6 +286,9 @@ gvec-test: all
 gvec-each-test: all
 	python3 tests/gvec_each_smoke.py
 
+generics-borrow-test: all
+	python3 tests/generics_borrow_smoke.py
+
 manifest-test: all
 	python3 tests/manifest_smoke.py
 

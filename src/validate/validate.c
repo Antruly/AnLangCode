@@ -124,6 +124,7 @@ typedef struct anl_fn_val {
   size_t region_count;
   anl_temp_info *temps;
   size_t temp_count;
+  size_t *local_origins;
   anl_cmp_info *cmps;
   size_t cmp_count;
   size_t fact_words;
@@ -2742,6 +2743,27 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
 
+  if (atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
+    if (len != 6) {
+      return true;
+    }
+    if (!check_region_usable(fnv, state, items[2], report, items[2])) {
+      return false;
+    }
+    const size_t loan_idx = find_loan_index(fnv, items[3]);
+    if (loan_idx != (size_t)-1) {
+      if (!check_loan_key_conflict(
+              fnv, state, fnv->loans[loan_idx].key,
+              fnv->loans[loan_idx].key_len, fnv->loans[loan_idx].is_mut,
+              fnv->loans[loan_idx].parent_loan, report, op)) {
+        return false;
+      }
+      state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
+    }
+    return true;
+  }
+
   if (atom_is(head, "slice.from.shared") || atom_is(head, "slice.from.mut")) {
     if (len != 6) {
       return true;
@@ -3929,6 +3951,19 @@ static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
   return changed;
 }
 
+static bool region_is_formal_param(const anl_fn_ctx *fc,
+                                   const anl_sexpr *region) {
+  if (fc == NULL || fc->regions_form == NULL || region == NULL) {
+    return false;
+  }
+  for (size_t i = 1; i < fc->regions_form->as.list.len; ++i) {
+    if (atoms_equal(fc->regions_form->as.list.items[i], region)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool cleanup_ok(anl_fn_val *fnv, const anl_sexpr *term,
                        const anl_val_state *state) {
   (void)term;
@@ -3948,7 +3983,8 @@ static bool cleanup_ok(anl_fn_val *fnv, const anl_sexpr *term,
     }
   }
   for (size_t i = 0; i < fnv->loan_count; ++i) {
-    if (loan_is_live(state->loans[i])) {
+    if (loan_is_live(state->loans[i]) &&
+        !region_is_formal_param(fnv->fc, fnv->loans[i].region)) {
       return val_fail(fnv->validator, fnv->fc->fn, ANL_DIAG_E_LOAN_END_LIVE_REF,
                       "V6", "loan is still active at return");
     }
@@ -4110,6 +4146,8 @@ static bool is_loan_creation(const anl_sexpr *head) {
          atom_is(head, "index.checked.mut") ||
          atom_is(head, "index.proven.shared") ||
          atom_is(head, "index.proven.mut") ||
+         atom_is(head, "bytes.borrow_elem.shared") ||
+         atom_is(head, "bytes.borrow_elem.mut") ||
          atom_is(head, "slice.from.shared") ||
          atom_is(head, "slice.from.mut");
 }
@@ -4118,6 +4156,7 @@ static bool loan_is_mut_head(const anl_sexpr *head) {
   return atom_is(head, "borrow.mut") || atom_is(head, "reborrow.mut") ||
          atom_is(head, "index.checked.mut") ||
          atom_is(head, "index.proven.mut") ||
+         atom_is(head, "bytes.borrow_elem.mut") ||
          atom_is(head, "slice.from.mut");
 }
 
@@ -4153,14 +4192,21 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
       if (!is_loan_creation(head) || op_len < 4) {
         continue;
       }
+      const bool bytes_elem_op =
+          atom_is(head, "bytes.borrow_elem.shared") ||
+          atom_is(head, "bytes.borrow_elem.mut");
       const bool index_op = atom_is(head, "index.checked.shared") ||
                             atom_is(head, "index.checked.mut") ||
                             atom_is(head, "index.proven.shared") ||
                             atom_is(head, "index.proven.mut") ||
                             atom_is(head, "slice.from.shared") ||
                             atom_is(head, "slice.from.mut");
-      const anl_sexpr *loan_atom = index_op ? items[2] : items[1];
-      const anl_sexpr *region_atom = index_op ? items[1] : items[2];
+      const anl_sexpr *loan_atom =
+          bytes_elem_op ? items[3] : (index_op ? items[2] : items[1]);
+      const anl_sexpr *region_atom =
+          bytes_elem_op ? items[2] : (index_op ? items[1] : items[2]);
+      const anl_sexpr *src_operand =
+          bytes_elem_op ? items[4] : items[3];
       const size_t loan_idx = find_loan_index(fnv, loan_atom);
       if (loan_idx != (size_t)-1) {
         fnv->loans[loan_idx].is_mut = loan_is_mut_head(head);
@@ -4169,9 +4215,30 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
         const char *key = NULL;
         size_t key_len = 0;
         bool has_key = false;
-        if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut") ||
-            index_op) {
-          has_key = place_key_copy(fnv, items[3], &key, &key_len);
+        if (bytes_elem_op) {
+          const size_t src_idx = is_atom(src_operand) &&
+                                         is_temp_atom(src_operand)
+                                     ? find_temp_info(fnv, src_operand)
+                                     : (size_t)-1;
+          if (src_idx != (size_t)-1) {
+            const size_t parent = fnv->temps[src_idx].origin_loan;
+            fnv->loans[loan_idx].parent_loan = parent;
+            if (parent != (size_t)-1 && fnv->loans[parent].key != NULL &&
+                fnv->loans[parent].key_len > 0) {
+              key = fnv->loans[parent].key;
+              key_len = fnv->loans[parent].key_len;
+              has_key = true;
+            }
+          }
+          if (!has_key && is_atom(src_operand)) {
+            has_key = key_copy_text(fnv, "@ref:", src_operand, &key, &key_len);
+          }
+          if (!has_key) {
+            has_key = key_copy_text(fnv, "@loan:", loan_atom, &key, &key_len);
+          }
+        } else if (atom_is(head, "borrow.shared") ||
+                   atom_is(head, "borrow.mut") || index_op) {
+          has_key = place_key_copy(fnv, src_operand, &key, &key_len);
         } else if (atom_is(head, "shared.borrow")) {
           has_key = key_copy_text(fnv, "@handle:", items[3], &key, &key_len);
         } else {
@@ -4204,6 +4271,131 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
           if (ti != (size_t)-1) {
             fnv->temps[ti].origin_loan = loan_idx;
           }
+        }
+      }
+    }
+  }
+
+  /* Propagate loan provenance through result payloads, copies and calls that
+   * return a reference in the same region as a borrowed argument. */
+  if (fnv->local_count > 0u) {
+    fnv->local_origins = (size_t *)val_alloc(
+        fnv->validator, fnv->local_count, sizeof(size_t), _Alignof(size_t));
+    if (fnv->local_origins == NULL) return false;
+    for (size_t i = 0; i < fnv->local_count; ++i) {
+      fnv->local_origins[i] = (size_t)-1;
+    }
+  }
+  bool changed = true;
+  size_t rounds = 0;
+  const size_t max_rounds = fnv->temp_count + fnv->local_count + 4u;
+  while (changed && rounds < max_rounds) {
+    changed = false;
+    rounds += 1u;
+    for (size_t oi = 0; oi < fnv->fc->order_count; ++oi) {
+      const size_t b = fnv->fc->order[oi];
+      const anl_sexpr *block = fnv->fc->blocks[b].form;
+      const size_t blen = block->as.list.len;
+      for (size_t j = 2; j + 1 < blen; ++j) {
+        const anl_sexpr *instr = block->as.list.items[j];
+        const anl_sexpr *op = instruction_op_form(instr);
+        if (!is_list(op) || op->as.list.len == 0 ||
+            !is_atom(op->as.list.items[0])) {
+          continue;
+        }
+        const anl_sexpr **op_items = (const anl_sexpr **)op->as.list.items;
+        const size_t op_len = op->as.list.len;
+        const anl_sexpr *head = op_items[0];
+        if (atom_is(head, "store") && op_len == 3 &&
+            is_atom(op_items[1]) && is_temp_atom(op_items[2])) {
+          if (fnv->local_count > 0u && fnv->local_origins != NULL) {
+            const size_t li = local_index_for_place(fnv, op_items[1]);
+            if (li != (size_t)-1) {
+              const size_t vt = find_temp_info(fnv, op_items[2]);
+              const size_t vo = vt != (size_t)-1
+                                    ? fnv->temps[vt].origin_loan
+                                    : (size_t)-1;
+              if (vo != (size_t)-1) {
+                if (fnv->local_origins[li] == (size_t)-1) {
+                  fnv->local_origins[li] = vo;
+                  changed = true;
+                } else if (fnv->local_origins[li] != vo) {
+                  if (fnv->local_origins[li] != (size_t)-2) {
+                    fnv->local_origins[li] = (size_t)-2;
+                    changed = true;
+                  }
+                }
+              }
+            }
+          }
+          continue;
+        }
+        if (!is_form(instr, "let") || instr->as.list.len != 3 ||
+            !is_temp_atom(instr->as.list.items[1]) ||
+            !is_list(instr->as.list.items[2])) {
+          continue;
+        }
+        const anl_sexpr *rhs = instr->as.list.items[2];
+        const anl_sexpr **rhs_items = (const anl_sexpr **)rhs->as.list.items;
+        const size_t rhs_len = rhs->as.list.len;
+        if (rhs_len == 0 || !is_atom(rhs_items[0])) continue;
+        const anl_sexpr *rhead = rhs_items[0];
+        const size_t dst = find_temp_info(fnv, instr->as.list.items[1]);
+        if (dst == (size_t)-1 || fnv->temps[dst].origin_loan != (size_t)-1) {
+          continue;
+        }
+        size_t cand = (size_t)-1;
+        if (atom_is(rhead, "result.take-ok") && rhs_len == 2 &&
+            is_temp_atom(rhs_items[1])) {
+          const size_t src = find_temp_info(fnv, rhs_items[1]);
+          if (src != (size_t)-1) cand = fnv->temps[src].origin_loan;
+        } else if ((atom_is(rhead, "copy") || atom_is(rhead, "move")) &&
+                   rhs_len == 2) {
+          if (is_temp_atom(rhs_items[1])) {
+            const size_t src = find_temp_info(fnv, rhs_items[1]);
+            if (src != (size_t)-1) cand = fnv->temps[src].origin_loan;
+          } else if (is_atom(rhs_items[1]) && fnv->local_count > 0u &&
+                     fnv->local_origins != NULL) {
+            const size_t li = local_index_for_place(fnv, rhs_items[1]);
+            if (li != (size_t)-1 && fnv->local_origins[li] != (size_t)-1 &&
+                fnv->local_origins[li] != (size_t)-2) {
+              cand = fnv->local_origins[li];
+            }
+          }
+        } else if (atom_is(rhead, "call") && rhs_len >= 2) {
+          const anl_sem_type *dtype = fnv->temps[dst].type;
+          const anl_sexpr *dreg = NULL;
+          if (dtype != NULL && dtype->kind == ANL_SEM_RESULT &&
+              dtype->inner != NULL &&
+              (dtype->inner->kind == ANL_SEM_REF ||
+               dtype->inner->kind == ANL_SEM_REF_MUT)) {
+            dreg = dtype->inner->region;
+          } else if (dtype != NULL &&
+                     (dtype->kind == ANL_SEM_REF ||
+                      dtype->kind == ANL_SEM_REF_MUT)) {
+            dreg = dtype->region;
+          }
+          if (dreg != NULL) {
+            for (size_t ai = 2; ai < rhs_len; ++ai) {
+              if (!is_temp_atom(rhs_items[ai])) continue;
+              const size_t at = find_temp_info(fnv, rhs_items[ai]);
+              if (at == (size_t)-1 || fnv->temps[at].origin_loan == (size_t)-1) {
+                continue;
+              }
+              const anl_sem_type *atype = fnv->temps[at].type;
+              if (atype != NULL &&
+                  (atype->kind == ANL_SEM_REF ||
+                   atype->kind == ANL_SEM_REF_MUT) &&
+                  atoms_equal(atype->region, dreg)) {
+                cand = fnv->temps[at].origin_loan;
+                break;
+              }
+            }
+          }
+        }
+        if (cand != (size_t)-1) {
+          fnv->temps[dst].origin_loan = cand;
+          changed = true;
         }
       }
     }
@@ -4528,6 +4720,8 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.store_u32_le") ||
                  atom_is(head, "bytes.new_from_raw") || atom_is(head, "bytes.append_raw") ||
                  atom_is(head, "bytes.copy_to_raw") ||
+                 atom_is(head, "bytes.borrow_elem.shared") ||
+                 atom_is(head, "bytes.borrow_elem.mut") ||
                  atom_is(head, "vec.free_u32")) {
         needed = 2u;
       } else if (atom_is(head, "sync.atomic_new_u64") ||

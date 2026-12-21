@@ -1371,7 +1371,9 @@ static bool check_template_instruction(anl_type_checker *chk,
       atom_is(head, "make.array") || atom_is(head, "tag") ||
       atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null") ||
       atom_is(head, "sizeof") || atom_is(head, "alignof") ||
-      atom_is(head, "offsetof")) {
+      atom_is(head, "offsetof") ||
+      atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
     type_idx = 1;
     has_type = true;
   } else if (atom_is(head, "bit") || atom_is(head, "float") ||
@@ -3938,6 +3940,9 @@ static bool check_owned_op(anl_fn_ctx *fc, const anl_sexpr *form,
                            anl_sem_type **result_type, bool *produces);
 static bool check_region_index(anl_fn_ctx *fc, const anl_sexpr *form,
                                anl_sem_type **result_type, bool *produces);
+static bool check_bytes_borrow_elem(anl_fn_ctx *fc, const anl_sexpr *form,
+                                    anl_sem_type **result_type,
+                                    bool *produces);
 static bool check_numeric_op(anl_fn_ctx *fc, const anl_sexpr *form,
                              anl_sem_type **result_type, bool *produces);
 static bool check_borrow_op(anl_fn_ctx *fc, const anl_sexpr *form,
@@ -4995,6 +5000,11 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       atom_is(head, "index.proven.shared") ||
       atom_is(head, "index.proven.mut")) {
     return check_region_index(fc, form, result_type, produces);
+  }
+
+  if (atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
+    return check_bytes_borrow_elem(fc, form, result_type, produces);
   }
 
   if (atom_is(head, "call")) {
@@ -8155,6 +8165,118 @@ static bool check_region_index(anl_fn_ctx *fc, const anl_sexpr *form,
   return *result_type != NULL;
 }
 
+static bool sexpr_atom_text_is(const anl_sexpr *e, const char *text) {
+  if (!is_atom(e)) {
+    return false;
+  }
+  const size_t n = strlen(text);
+  return e->as.atom.len == n && memcmp(e->as.atom.data, text, n) == 0;
+}
+
+static const anl_sexpr *struct_field_named_text(const anl_named_type *named,
+                                                const char *name) {
+  const anl_sexpr *decl = named->decl;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (!is_form(field, "field") || field->as.list.len != 3) {
+      continue;
+    }
+    if (sexpr_atom_text_is(field->as.list.items[1], name)) {
+      return field;
+    }
+  }
+  return NULL;
+}
+
+static bool check_bytes_borrow_elem(anl_fn_ctx *fc, const anl_sexpr *form,
+                                    anl_sem_type **result_type,
+                                    bool *produces) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len != 6) {
+    return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem must be (bytes.borrow_elem.OP TYPE REGION !LOAN SRC INDEX)");
+  }
+  const bool is_mut = atom_is(items[0], "bytes.borrow_elem.mut");
+  anl_sem_type *elem = NULL;
+  if (!resolve_inline_type(fc, items[1], &elem)) {
+    return false;
+  }
+  if (elem->kind != ANL_SEM_INT || elem->is_signed ||
+      (elem->bits != 8 && elem->bits != 32 && elem->bits != 64)) {
+    return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem requires u8, u32 or u64 element type");
+  }
+  if (!check_region_atom(fc, items[2]) || !declare_loan(fc, items[3])) {
+    return false;
+  }
+  anl_sem_type *src = NULL;
+  if (!resolve_operand_value(fc, items[4], &src)) {
+    return false;
+  }
+  const anl_sem_kind want = is_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF;
+  if (src->kind != want) {
+    return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "bytes.borrow_elem source reference kind does not match");
+  }
+  if (!atoms_equal(src->region, items[2])) {
+    return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "bytes.borrow_elem source region does not match");
+  }
+  if (src->inner == NULL || src->inner->kind != ANL_SEM_NAMED ||
+      src->inner->named == NULL ||
+      src->inner->named->kind != ANL_NAMED_STRUCT ||
+      struct_field_count(src->inner->named) != 3) {
+    return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem source must reference a Vec<T> value");
+  }
+  const anl_sexpr *buf_field = struct_field_named_text(src->inner->named, "buf");
+  const anl_sexpr *len_field = struct_field_named_text(src->inner->named, "len");
+  const anl_sexpr *cap_field = struct_field_named_text(src->inner->named, "cap");
+  if (buf_field == NULL || len_field == NULL || cap_field == NULL) {
+    return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem source must reference a Vec<T> value");
+  }
+  anl_sem_type *ft = NULL;
+  if (!resolve_named_field_type(fc->checker, buf_field, &ft)) {
+    return false;
+  }
+  if (ft->kind != ANL_SEM_INT || ft->bits != 64 || !ft->is_signed) {
+    return chk_fail(fc->checker, buf_field, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem source Vec field buf must be i64");
+  }
+  if (!resolve_named_field_type(fc->checker, len_field, &ft)) {
+    return false;
+  }
+  if (ft->kind != ANL_SEM_INT || ft->bits != 64 || ft->is_signed) {
+    return chk_fail(fc->checker, len_field, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem source Vec field len must be u64");
+  }
+  if (!resolve_named_field_type(fc->checker, cap_field, &ft)) {
+    return false;
+  }
+  if (ft->kind != ANL_SEM_INT || ft->bits != 64 || ft->is_signed) {
+    return chk_fail(fc->checker, cap_field, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "bytes.borrow_elem source Vec field cap must be u64");
+  }
+  anl_sem_type *index = NULL;
+  if (!lookup_temp(fc, items[5], &index)) {
+    return false;
+  }
+  if (index->kind != ANL_SEM_INT || index->bits != 64 || index->is_signed) {
+    return chk_fail(fc->checker, items[5], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "bytes.borrow_elem index must be u64");
+  }
+  anl_sem_type *ref =
+      type_region_ref(fc->checker, want, items[2], elem);
+  if (ref == NULL) {
+    return false;
+  }
+  *result_type = type_wrapped(fc->checker, ANL_SEM_RESULT, ref);
+  *produces = *result_type != NULL;
+  return *produces;
+}
+
 static bool check_supplied_field_shape(anl_fn_ctx *fc, const anl_sexpr *field,
                                        const anl_sexpr **name,
                                        const anl_sexpr **value) {
@@ -10545,7 +10667,9 @@ static bool gen_rewrite_instruction_slots(anl_gen_ctx *g,
   if (atom_is(head, "const") || atom_is(head, "select") ||
       atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
       atom_is(head, "make.array") || atom_is(head, "tag") ||
-      atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null")) {
+      atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null") ||
+      atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
     if (len > 1u) slots[slot_count++] = 1u;
   } else if (atom_is(head, "bit") || atom_is(head, "float") ||
              atom_is(head, "cmp")) {

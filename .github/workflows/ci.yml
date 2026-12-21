@@ -112,6 +112,8 @@ jobs:
         run: make gvec-test
       - name: Generic vector callback smoke test
         run: make gvec-each-test
+      - name: Generic vector borrowed element access test
+        run: make generics-borrow-test
       - name: Manifest parser smoke test
         run: make manifest-test
       - name: Manifest import resolution smoke test

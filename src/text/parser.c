@@ -987,6 +987,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "loan.end", "region.open", "region.alloc", "region.close",
       "index.checked.shared", "index.checked.mut",
       "index.proven.shared", "index.proven.mut",
+      "bytes.borrow_elem.shared", "bytes.borrow_elem.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
       "call", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
       "extern.global.get", "extern.global.set",

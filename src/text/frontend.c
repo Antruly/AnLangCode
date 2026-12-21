@@ -17,6 +17,8 @@ typedef struct anl_fn_info {
   const anl_sexpr *decl;
   const anl_sexpr *name;
   const anl_sexpr *type_params;
+  const anl_sexpr *regions_form;
+  const anl_sexpr *outlives_form;
   const anl_sexpr *params;
   const anl_sexpr *ret_form;
   const anl_sexpr *effects;
@@ -354,6 +356,42 @@ static const anl_sexpr *validate_type_params_form(anl_ctx *ctx,
     }
   }
   return inner;
+}
+
+static const anl_sexpr *validate_regions_form(anl_ctx *ctx,
+                                              const anl_sexpr *form) {
+  if (!is_form(form, "regions") || !is_list(form)) {
+    fail(ctx, form, "regions must be (regions r...)");
+    return NULL;
+  }
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    const anl_sexpr *name = form->as.list.items[i];
+    if (!is_ident_atom(name) || atom_is(name, "frame") ||
+        atom_is(name, "static")) {
+      fail(ctx, is_atom(name) ? name : form, "invalid region parameter name");
+      return NULL;
+    }
+    for (size_t j = 1; j < i; ++j) {
+      if (atoms_equal(name, form->as.list.items[j])) {
+        fail_fmt(ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                 "duplicate region parameter %.*s",
+                 (int)name->as.atom.len, name->as.atom.data);
+        return NULL;
+      }
+    }
+  }
+  return form;
+}
+
+static const anl_sexpr *validate_outlives_form(anl_ctx *ctx,
+                                               const anl_sexpr *form) {
+  if (!is_form(form, "outlives") || form->as.list.len != 3 ||
+      !is_ident_atom(form->as.list.items[1]) ||
+      !is_ident_atom(form->as.list.items[2])) {
+    fail(ctx, form, "outlives must be (outlives LONGER SHORTER)");
+    return NULL;
+  }
+  return form;
 }
 
 typedef struct anl_type_app {
@@ -1700,6 +1738,130 @@ static bool write_call_target(anl_fn_gen *g, anl_buf *buf,
   return write_sexpr(g->ctx, buf, target);
 }
 
+typedef struct anl_call_region_entry {
+  const anl_sexpr *formal;
+  const anl_sexpr *actual;
+} anl_call_region_entry;
+
+typedef struct anl_call_region_map {
+  anl_call_region_entry entries[16];
+  size_t count;
+} anl_call_region_map;
+
+static bool region_formal_in(const anl_sexpr *regions_form,
+                             const anl_sexpr *name) {
+  if (regions_form == NULL || !is_atom(name)) return false;
+  for (size_t i = 1; i < regions_form->as.list.len; ++i) {
+    if (atoms_equal(regions_form->as.list.items[i], name)) return true;
+  }
+  return false;
+}
+
+static bool region_map_bind_frontend(anl_call_region_map *map,
+                                     const anl_sexpr *formal,
+                                     const anl_sexpr *actual) {
+  for (size_t i = 0; i < map->count; ++i) {
+    if (atoms_equal(map->entries[i].formal, formal)) {
+      return atoms_equal(map->entries[i].actual, actual);
+    }
+  }
+  if (map->count >= 16u) return false;
+  map->entries[map->count].formal = formal;
+  map->entries[map->count].actual = actual;
+  map->count += 1u;
+  return true;
+}
+
+static bool type_match_regions_frontend(const anl_sexpr *actual,
+                                        const anl_sexpr *expected,
+                                        const anl_sexpr *regions_form,
+                                        anl_call_region_map *map) {
+  if (is_atom(expected)) {
+    return sexpr_equal(actual, expected);
+  }
+  if (!is_list(actual) || !is_list(expected) ||
+      actual->as.list.len != expected->as.list.len ||
+      expected->as.list.len == 0 || !is_atom(expected->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = expected->as.list.items[0];
+  if (!is_atom(actual->as.list.items[0]) ||
+      !atoms_equal(actual->as.list.items[0], head)) {
+    return false;
+  }
+  const bool ref_like = atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+                        atom_is(head, "slice") || atom_is(head, "slice-mut");
+  if (ref_like && expected->as.list.len == 3) {
+    if (!is_atom(actual->as.list.items[1]) || !is_atom(expected->as.list.items[1])) {
+      return false;
+    }
+    if (region_formal_in(regions_form, expected->as.list.items[1])) {
+      if (!region_map_bind_frontend(map, expected->as.list.items[1],
+                                    actual->as.list.items[1])) {
+        return false;
+      }
+    } else if (!atoms_equal(actual->as.list.items[1], expected->as.list.items[1])) {
+      return false;
+    }
+    return type_match_regions_frontend(actual->as.list.items[2],
+                                       expected->as.list.items[2],
+                                       regions_form, map);
+  }
+  for (size_t i = 1; i < expected->as.list.len; ++i) {
+    if (!type_match_regions_frontend(actual->as.list.items[i],
+                                     expected->as.list.items[i],
+                                     regions_form, map)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static const anl_sexpr *region_map_lookup_frontend(
+    const anl_call_region_map *map, const anl_sexpr *formal) {
+  for (size_t i = 0; i < map->count; ++i) {
+    if (atoms_equal(map->entries[i].formal, formal)) {
+      return map->entries[i].actual;
+    }
+  }
+  return NULL;
+}
+
+static const anl_sexpr *subst_regions_frontend(anl_ctx *ctx, const anl_sexpr *t,
+                                               const anl_call_region_map *map) {
+  if (t == NULL || map->count == 0u) return t;
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0])) {
+    return t;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
+  const anl_sexpr *head = items[0];
+  if ((atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+       atom_is(head, "slice") || atom_is(head, "slice-mut")) &&
+      t->as.list.len == 3) {
+    const anl_sexpr *actual = region_map_lookup_frontend(map, items[1]);
+    const anl_sexpr *new_region = actual != NULL ? actual : items[1];
+    const anl_sexpr *new_inner = subst_regions_frontend(ctx, items[2], map);
+    const anl_sexpr *parts[3] = {head, new_region, new_inner};
+    return new_type_list(ctx, t, 3u, parts);
+  }
+  bool changed = false;
+  const anl_sexpr **out = (const anl_sexpr **)anl_arena_alloc(
+      ctx->arena, t->as.list.len * sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (out == NULL) {
+    ctx->oom = true;
+    ctx->failed = true;
+    return t;
+  }
+  out[0] = items[0];
+  for (size_t i = 1; i < t->as.list.len; ++i) {
+    out[i] = subst_regions_frontend(ctx, items[i], map);
+    if (out[i] != items[i]) changed = true;
+  }
+  if (!changed) return t;
+  return new_type_list(ctx, t, t->as.list.len, out);
+}
+
 static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
                        const anl_sexpr **out_type, size_t *out_temp,
                        bool as_statement) {
@@ -1775,6 +1937,10 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
     ret_type = subst_type_for_fn(g->ctx, info->type_params, target, ret_type);
     if (ret_type == NULL) return false;
   }
+  const bool has_regions = info->regions_form != NULL &&
+                           info->regions_form->as.list.len > 1u;
+  anl_call_region_map rmap;
+  memset(&rmap, 0, sizeof(rmap));
   if (as_statement && !type_is_unit_expr(ret_type)) {
     return fail(g->ctx, expr, "non-unit call result must be used");
   }
@@ -1797,7 +1963,14 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
                                      param_type);
       if (param_type == NULL) return false;
     }
-    if (!type_assignable_expr(arg_type, param_type)) {
+    bool arg_ok = false;
+    if (has_regions) {
+      arg_ok = type_match_regions_frontend(arg_type, param_type,
+                                           info->regions_form, &rmap);
+    } else {
+      arg_ok = type_assignable_expr(arg_type, param_type);
+    }
+    if (!arg_ok) {
       if (type_involves_rawptr(g->ctx, arg_type) ||
           type_involves_rawptr(g->ctx, param_type)) {
         return fail_code(g->ctx, items[i + 2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
@@ -1805,6 +1978,10 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
       }
       return fail(g->ctx, items[i + 2], "call argument type mismatch");
     }
+  }
+  if (has_regions && rmap.count > 0u) {
+    ret_type = subst_regions_frontend(g->ctx, ret_type, &rmap);
+    if (ret_type == NULL) return false;
   }
   const bool wrap_unsafe =
       !g->is_unsafe_fn && g->unsafe_depth > 0 && info->is_unsafe_fn;
@@ -2175,6 +2352,118 @@ static bool emit_bool_const(anl_fn_gen *g, bool value, size_t *out) {
   if (!emit_block_line(g, "(let %%%zu (const bool %s))", t,
                        value ? "true" : "false")) return false;
   *out = t;
+  return true;
+}
+
+static anl_fn_info *find_gvec_accessor(anl_fn_gen *g, const char *name) {
+  char mangled[96];
+  int n = snprintf(mangled, sizeof(mangled), "std__gvec__%s", name);
+  if (n > 0 && (size_t)n < sizeof(mangled)) {
+    const size_t ml = (size_t)n;
+    for (size_t i = 0; i < g->ctx->fn_count; ++i) {
+      const anl_sexpr *fn_name = g->ctx->fns[i].name;
+      if (is_atom(fn_name) && fn_name->as.atom.len == ml &&
+          memcmp(fn_name->as.atom.data, mangled, ml) == 0) {
+        return &g->ctx->fns[i];
+      }
+    }
+  }
+  const size_t nl = strlen(name);
+  for (size_t i = 0; i < g->ctx->fn_count; ++i) {
+    const anl_sexpr *fn_name = g->ctx->fns[i].name;
+    if (is_atom(fn_name) && fn_name->as.atom.len == nl &&
+        memcmp(fn_name->as.atom.data, name, nl) == 0) {
+      return &g->ctx->fns[i];
+    }
+  }
+  for (size_t i = 0; i < g->ctx->fn_count; ++i) {
+    const anl_sexpr *fn_name = g->ctx->fns[i].name;
+    if (is_atom(fn_name) && fn_name->as.atom.len > nl + 2u &&
+        memcmp(fn_name->as.atom.data + fn_name->as.atom.len - nl, name, nl) == 0 &&
+        memcmp(fn_name->as.atom.data + fn_name->as.atom.len - nl - 2u, "__", 2) == 0) {
+      return &g->ctx->fns[i];
+    }
+  }
+  return NULL;
+}
+
+static bool lower_bytes_borrow_elem(anl_fn_gen *g, const anl_sexpr *expr,
+                                    bool is_mut, const anl_sexpr **out_type,
+                                    size_t *out_temp) {
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  if (len != 3) {
+    return fail(g->ctx, expr, is_mut
+                ? "bytes.borrow_elem.mut takes SOURCE and INDEX"
+                : "bytes.borrow_elem.shared takes SOURCE and INDEX");
+  }
+  const anl_sexpr *srctype = NULL;
+  size_t stemp = 0;
+  anl_var *svar = NULL;
+  if (is_atom(items[1]) && (svar = find_var(g, items[1])) != NULL) {
+    srctype = svar->type;
+    stemp = svar->temp_id;
+  } else if (!lower_expr(g, items[1], &srctype, &stemp)) {
+    return false;
+  }
+  if (!is_list(srctype) || srctype->as.list.len != 3 ||
+      !is_atom(srctype->as.list.items[0]) ||
+      !atom_is(srctype->as.list.items[0], is_mut ? "ref-mut" : "ref")) {
+    return fail(g->ctx, items[1],
+                is_mut ? "bytes.borrow_elem.mut requires a mutable reference"
+                       : "bytes.borrow_elem.shared requires a shared reference");
+  }
+  const anl_sexpr *vec = srctype->as.list.items[2];
+  if (!is_list(vec) || vec->as.list.len != 2 || !is_atom(vec->as.list.items[0])) {
+    return fail(g->ctx, items[1], "bytes.borrow_elem requires a Vec<T> reference");
+  }
+  const anl_sexpr *elem = vec->as.list.items[1];
+  if (!validate_type_expr(g->ctx, elem)) {
+    return false;
+  }
+  const anl_sexpr *region = srctype->as.list.items[1];
+  const anl_sexpr *itype = NULL;
+  size_t itemp = 0;
+  if (!lower_expr(g, items[2], &itype, &itemp)) {
+    return false;
+  }
+  const size_t loan_id = g->loan_counter++;
+  const size_t t = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  bool ok = emitf(g->ctx, &line, "(let %%%zu (bytes.borrow_elem.%s ", t,
+                  is_mut ? "mut" : "shared") &&
+            write_core_type(g->ctx, &line, elem) &&
+            emit_str(g->ctx, &line, " ") &&
+            write_sexpr(g->ctx, &line, region) &&
+            emitf(g->ctx, &line, " !l%zu ", loan_id);
+  if (ok && svar != NULL) {
+    if (svar->is_temp) {
+      ok = emitf(g->ctx, &line, "%%%zu", svar->temp_id);
+    } else {
+      ok = emitf(g->ctx, &line, "$%.*s", (int)svar->core_name->as.atom.len,
+                 svar->core_name->as.atom.data);
+    }
+  } else if (ok) {
+    ok = emitf(g->ctx, &line, "%%%zu", stemp);
+  }
+  ok = ok && emitf(g->ctx, &line, " %%%zu))", itemp);
+  if (!ok || !emit_line_buf(g, &line)) {
+    anl_buf_free(&line);
+    return false;
+  }
+  anl_buf_free(&line);
+  const anl_sexpr *ref_type =
+      make_type_list(g, is_mut ? "ref-mut" : "ref", region, elem, 3);
+  if (ref_type == NULL) {
+    return false;
+  }
+  const anl_sexpr *result_type = make_result_type(g, ref_type);
+  if (result_type == NULL) {
+    return false;
+  }
+  *out_type = result_type;
+  *out_temp = t;
   return true;
 }
 
@@ -3627,6 +3916,137 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", ut)) return false;
     *out_type = make_type_atom("unit");
     *out_temp = ut;
+    return true;
+  }
+
+  if (atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
+    return lower_bytes_borrow_elem(g, expr, atom_is(head, "bytes.borrow_elem.mut"),
+                                   out_type, out_temp);
+  }
+
+  if (atom_is(head, "with-vec-ref") || atom_is(head, "with-vec-ref-mut")) {
+    const bool is_mut = atom_is(head, "with-vec-ref-mut");
+    if (len != 6 || !is_atom(items[1])) {
+      return fail(g->ctx, expr,
+                  "with-vec-ref takes V IDX (R) BODY FALLBACK");
+    }
+    const anl_sexpr *binding_atom = NULL;
+    if (is_atom(items[3])) {
+      binding_atom = items[3];
+    } else if (is_list(items[3]) && items[3]->as.list.len == 1 &&
+               is_atom(items[3]->as.list.items[0])) {
+      binding_atom = items[3]->as.list.items[0];
+    } else {
+      return fail(g->ctx, expr,
+                  "with-vec-ref takes V IDX (R) BODY FALLBACK");
+    }
+    anl_var *vvar = find_var(g, items[1]);
+    if (vvar == NULL || vvar->is_temp) {
+      return fail(g->ctx, items[1], "with-vec-ref requires a vector variable");
+    }
+    const anl_sexpr *vtype = vvar->type;
+    if (!is_list(vtype) || vtype->as.list.len != 2 ||
+        !is_atom(vtype->as.list.items[0])) {
+      return fail(g->ctx, items[1], "with-vec-ref requires a Vec<T> variable");
+    }
+    const anl_sexpr *elem = vtype->as.list.items[1];
+    anl_fn_info *accessor = find_gvec_accessor(g, is_mut ? "get_mut" : "get_ref");
+    if (accessor == NULL) {
+      return fail(g->ctx, expr, is_mut
+                  ? "with-vec-ref-mut requires std.gvec get_mut"
+                  : "with-vec-ref requires std.gvec get_ref");
+    }
+    const anl_sexpr *itype = NULL;
+    size_t itemp = 0;
+    if (!lower_expr(g, items[2], &itype, &itemp)) {
+      return false;
+    }
+    const size_t id = g->match_counter++;
+    const size_t loan_id = g->loan_counter++;
+    const size_t rv_temp = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (borrow.%s !l%zu frame $%.*s))",
+                         rv_temp, is_mut ? "mut" : "shared", loan_id,
+                         (int)vvar->core_name->as.atom.len,
+                         vvar->core_name->as.atom.data)) {
+      return false;
+    }
+    const size_t res_temp = g->temp_counter++;
+    anl_buf call_line;
+    anl_buf_init(&call_line);
+    bool call_ok = emitf(g->ctx, &call_line, "(let %%%zu (call (inst ", res_temp) &&
+                   write_sexpr(g->ctx, &call_line, accessor->name) &&
+                   emit_str(g->ctx, &call_line, " ") &&
+                   write_core_type(g->ctx, &call_line, elem) &&
+                   emitf(g->ctx, &call_line, ") %%%zu %%%zu))", rv_temp, itemp);
+    if (!call_ok || !emit_line_buf(g, &call_line)) {
+      anl_buf_free(&call_line);
+      return false;
+    }
+    anl_buf_free(&call_line);
+    const size_t ok_temp = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (result.is-ok %%%zu))", ok_temp,
+                         res_temp) ||
+        !emit_block_line(g, "(switch %%%zu (case true @vec_ok%zu) "
+                            "(case false @vec_err%zu))", ok_temp, id, id) ||
+        !start_block(g, "vec_ok%zu", id)) {
+      return false;
+    }
+    const size_t ref_temp = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (result.take-ok %%%zu))", ref_temp,
+                         res_temp)) {
+      return false;
+    }
+    const anl_sexpr *ref_type = make_type_list(
+        g, is_mut ? "ref-mut" : "ref", make_type_atom("frame"), elem, 3);
+    const size_t saved_vars = g->var_count;
+    if (ref_type == NULL ||
+        !add_temp_var(g, binding_atom, ref_type, ref_temp)) {
+      return false;
+    }
+    const anl_sexpr *body_type = NULL;
+    size_t body_temp = 0;
+    if (!lower_expr(g, items[4], &body_type, &body_temp)) {
+      return false;
+    }
+    char hidden[32];
+    snprintf(hidden, sizeof(hidden), "vec_tmp%zu", id);
+    const anl_sexpr *hidden_atom = make_atom_copy(g, hidden, strlen(hidden));
+    if (hidden_atom == NULL || !add_local_decl(g, hidden_atom, body_type)) {
+      return false;
+    }
+    if (!emit_block_line(g, "(store $%s %%%zu)", hidden, body_temp) ||
+        !emit_block_line(g, "(br @vec_join%zu)", id)) {
+      return false;
+    }
+    g->var_count = saved_vars;
+    if (!start_block(g, "vec_err%zu", id) ||
+        !emit_block_line(g, "(result.take-err %%%zu)", res_temp)) {
+      return false;
+    }
+    const anl_sexpr *fb_type = NULL;
+    size_t fb_temp = 0;
+    if (!lower_expr(g, items[5], &fb_type, &fb_temp)) {
+      return false;
+    }
+    if (!sexpr_equal(body_type, fb_type)) {
+      return fail(g->ctx, expr,
+                  is_mut ? "with-vec-ref-mut branches have different types"
+                         : "with-vec-ref branches have different types");
+    }
+    if (!emit_block_line(g, "(store $%s %%%zu)", hidden, fb_temp) ||
+        !emit_block_line(g, "(br @vec_join%zu)", id) ||
+        !start_block(g, "vec_join%zu", id) ||
+        !emit_block_line(g, "(loan.end !l%zu)", loan_id)) {
+      return false;
+    }
+    const size_t joined = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (move $%s))", joined, hidden)) {
+      return false;
+    }
+    g->var_count = saved_vars;
+    *out_type = body_type;
+    *out_temp = joined;
     return true;
   }
 
@@ -7966,11 +8386,30 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
     return fail_code(ctx, fn->as.list.items[pos], ANL_DIAG_UNSUPPORTED, "TYPE",
                      "where clauses are not supported in this version");
   }
+  const anl_sexpr *regions_form = NULL;
+  if (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "regions")) {
+    regions_form = validate_regions_form(ctx, fn->as.list.items[pos]);
+    if (regions_form == NULL) return false;
+    pos += 1;
+  }
+  const anl_sexpr *outlives_form = NULL;
+  if (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "outlives")) {
+    outlives_form = validate_outlives_form(ctx, fn->as.list.items[pos]);
+    if (outlives_form == NULL) return false;
+    pos += 1;
+  }
   for (size_t i = 2; i < fn->as.list.len; ++i) {
     const anl_sexpr *it = fn->as.list.items[i];
     if (is_form(it, "type-params") && it != type_params_form) {
       return fail(ctx, it,
                   "type-params must appear immediately after optional function annotations");
+    }
+    if (is_form(it, "regions") && it != regions_form) {
+      return fail(ctx, it,
+                  "regions must appear after type-params and before params");
+    }
+    if (is_form(it, "outlives") && it != outlives_form) {
+      return fail(ctx, it, "outlives must appear after regions and before params");
     }
     if (is_form(it, "bounds")) {
       return fail_code(ctx, it, ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -8041,6 +8480,8 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   info->decl = fn;
   info->name = fn->as.list.items[1];
   info->type_params = type_params_form;
+  info->regions_form = regions_form;
+  info->outlives_form = outlives_form;
   info->params = params;
   info->ret_form = ret;
   info->effects = effects;
@@ -8142,6 +8583,14 @@ static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info, anl_buf *out) {
   if (ok && info->type_params != NULL) {
     ok = emit_str(ctx, &fn_buf, "\n      ") &&
          write_sexpr(ctx, &fn_buf, info->type_params);
+  }
+  if (ok && info->regions_form != NULL) {
+    ok = emit_str(ctx, &fn_buf, "\n      ") &&
+         write_sexpr(ctx, &fn_buf, info->regions_form);
+  }
+  if (ok && info->outlives_form != NULL) {
+    ok = emit_str(ctx, &fn_buf, "\n      ") &&
+         write_sexpr(ctx, &fn_buf, info->outlives_form);
   }
   ok = ok &&
             emit_str(ctx, &fn_buf, "\n      ") &&

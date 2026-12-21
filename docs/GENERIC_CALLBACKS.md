@@ -327,9 +327,9 @@ fnref-expr ::= (fnref NAME)
 
 #### 4.5.1 `.anl` 区域参数与访问器签名
 
-为让 `std.gvec` 在 `.anl` 中书写与 Core 一致的区域签名，4e 提案在 `.anl` 函数签名中允许可选的 `(regions r...)`（以及可选的 `(outlives r1 r2)`）子句，位置与 Core 规范化模板一致：在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前（`src/main.c:2400-2460` 的 `anh_emit_template_fn_canonical` 已支持该顺序）；不写 `(regions ...)` 的既有函数行为不变。类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 区域名按现有 `region_name_known` 规则绑定（`src/validate/check.c:543-560`）。
+为让 `std.gvec` 在 `.anl` 中书写与 Core 一致的区域签名，4e 阶段（4e-1 已实现）在 `.anl` 函数签名中允许可选的 `(regions r...)`（以及可选的单个 `(outlives r1 r2)`）子句，位置与 Core 规范化模板一致：在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前（`src/main.c:2400-2460` 的 `anh_emit_template_fn_canonical` 已支持该顺序）；不写 `(regions ...)` 的既有函数行为保持不变（无新诊断、无代码生成变化）。区域名必须是标识符、不得重复、不得为保留名 `frame`/`static`；它们绑定到该函数签名/函数体类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 区域位置，未声明区域仍由现有 `region_name_known` 规则报 `E_UNKNOWN_NAME` `"unknown region"`（`src/validate/check.c:543-560`）。`.anl` 跨模块调用带 `(regions ...)` 的模板时，前端把形式区域映射到实参引用的实际区域并据此替换返回类型中的区域；`.anh` 规范模板输出、`anh --check`、跨模块导入、实例缓存键的 `region_shape` 与 DWARF 均保留 `(regions r)`/`(outlives r1 r2)` 子句。
 
-建议在 `std.gvec` 新增两个借用访问器（纯 AnLang 模板，模板体通过 4.5.4 的最小原语访问缓冲）：
+在 `std.gvec` 新增两个借用访问器（纯 AnLang 模板，模板体通过 4.5.4 的最小原语访问缓冲，4e-1 已实现）：
 
 ```text
 (fn get_ref
@@ -355,15 +355,16 @@ fnref-expr ::= (fnref NAME)
 
 #### 4.5.2 作用域形式（`.anl` 便利语法）
 
-为了在 `.anl` 中像 `with-index`（`src/text/frontend.c:3630-3678`）一样安全地消费 `result` 并限定引用作用域，4e 提案增加作用域表达式：
+为了在 `.anl` 中像 `with-index`（`src/text/frontend.c:3630-3678`）一样安全地消费 `result` 并限定引用作用域，4e-1 实现两个对称的作用域表达式（冻结语法，含对称的 `FALLBACK`）：
 
 ```text
 (with-vec-ref V IDX (R) BODY FALLBACK)
-(with-vec-ref-mut V IDX (R) BODY)
+(with-vec-ref-mut V IDX (R) BODY FALLBACK)
 ```
 
-- `V` 必须是局部变量或参数位置（与 `with-borrow`/`with-index` 一致）；共享形式要求 `V` 的类型为 `Vec<T>`，通过 `borrow.shared !l frame $V` 创建 `(ref frame (Vec T))` 并调用 `(inst get_ref T)`；成功分支把结果 `ok` 中的 `(ref frame T)` 绑定为 `R` 求值 `BODY`；失败分支计算 `FALLBACK`；两个分支类型必须相同（与 `with-index` 相同）。BODY 结束后自动 `loan.end !l`，若仍有派生元素引用存活报 `E_LOAN_END_LIVE_REF [V6]`（`src/validate/validate.c:2632-2638`）。
-- 可变形式对 `V` 建立 `borrow.mut` 独占贷款，`get_mut` 成功时绑定 `(ref-mut frame T)` 给 `BODY`，失败时返回错误/按约定处理（可提供 `bool` 哨兵 `with-vec-ref-mut` 或在 `BODY` 外返回 `false`，由调用点显式处理；具体语法在 4e 冻结前评审，不改变 `get_mut` 的 `result` 返回）。
+- `V` 必须是局部变量或参数位置（与 `with-borrow`/`with-index` 一致），其类型为 `Vec<T>`；`IDX` 为 `u64` 表达式；`(R)` 是单个绑定原子 `R`（解析器也接受与 `with-index` 一致的裸原子 `R` 写法）。
+- 共享形式通过 `borrow.shared !l frame $V` 创建 `(ref frame (Vec T))` 并调用 `(inst get_ref T)`；成功分支把结果 `ok` 中的 `(ref frame T)` 绑定为 `R` 求值 `BODY`；失败分支（无效向量、步长不支持或 `idx >= len`）用 `result.take-err` 消费错误值后求值 `FALLBACK`，此时 `R` 不在作用域内；两个分支类型必须相同（否则报既有的分支类型不一致诊断，消息前缀 `with-vec-ref` / `with-vec-ref-mut`）。不会因越界中止，总是走 `FALLBACK`。两条路径汇合后自动 `loan.end !l`；若仍有派生元素引用存活报 `E_LOAN_END_LIVE_REF [V6]`（`src/validate/validate.c:2632-2638`）。
+- 可变形式对 `V` 建立 `borrow.mut` 独占贷款并调用 `(inst get_mut T)`；成功时绑定 `(ref-mut frame T)` 给 `BODY`，失败时同样求值 `FALLBACK`；`FALLBACK` 与 `BODY` 类型必须相同，汇合后 `loan.end !l`。冻结决策：不再提供单独的 `bool` 哨兵形态；`get_mut`/`get_ref` 的 `result` 返回保持不变。
 - 作用域形式不改变 `get_ref`/`get_mut` 的函数签名；用户也可在 Core 级直接调用两函数并显式消费 `result`。
 
 #### 4.5.3 借用/区域/生命周期与别名规则
@@ -378,23 +379,25 @@ fnref-expr ::= (fnref NAME)
   4. 若句柄来源无法静态追踪（例如被传入未知调用、存入任意聚合后返回、与外部/`unsafe` 句柄混合或经整数转换），在存在缓冲贷款时创建新元素引用或对可别名句柄执行写入/释放一律保守拒绝（`E_LOAN_CONFLICT`/`E_UNSUPPORTED`），不能静默放行；`unsafe` 边界不因该规则获得豁免，源码不得把元素引用转成原始指针/整数或反向转换。
 - **与 `iter` 的关系**：`iter` 不返回 `(ref ...)`，它消费 `Vec` 取得缓冲句柄所有权并只在 `Iter` 中保存 `buf/len/cap/idx`；`iter_next` 按值复制元素，不产生指向缓冲的引用，因此不登记缓冲贷款。若调用者先持有元素引用，再试图移动/消费 `Vec` 建立 `iter`，被 V5 贷款冲突拒绝；若先调用 `iter`，原 `Vec` 已被消费，也就不存在同时借用的 `Vec` 局部。
 - **逃逸规则**：元素引用与任何其它引用一样不得离开其区域；返回 `(ref frame T)`/`(ref-mut frame T)` 报 `E_REGION_ESCAPE [V8]`（`src/validate/validate.c:1493`）；把元素引用存入返回的结构体字段/枚举载荷、写入更长存续存储或在动态区域关闭后使用，分别沿用现有 `E_REGION_ESCAPE`/`E_LOAN_END_LIVE_REF`/`E_REGION_*` 规则（参见 `tests/cases/generics_interp_region_escape.anl` 与 `tests/generics_interp.py:223`）。函数类型不能携带区域，因此不能把“收元素引用”的回调传给 `each`/`fold`；借用遍历使用显式 `with-vec-ref` 循环或值 API。
+- **4e-1 边界**：本节前两段中的“缓冲贷款与句柄别名”规则（`buf` 复制句柄的来源追踪、经由 `bytes.store_*`/`reserve`/`set_len`/`free` 或 `set_h`/`pop_h` 等别名句柄写入/释放时拒绝、未知来源保守拒绝）属于下一阶段 4e-2，**尚未实现**；4e-1 只提供寄存器内位置贷款（`borrow.shared`/`borrow.mut`/重借用与派生引用）与元素引用的区域/贷款生命周期检查，不宣称对复制出的 `i64` 句柄提供静态别名保护。
 
 #### 4.5.4 实现边界：最小 Core 原语与双后端
 
-现有 `bytes.*` 原语没有“由句柄+偏移产生安全 `(ref r T)`”的操作；`bytes.data_addr` 返回 `u64` 且需 `unsafe`/`ptr.*`（`docs/STDLIB.md:274`），不能作为安全元素引用使用。这是 12(f2b2) 第 4 部分的**不可避免边界**（遵循 `docs/GENERICS.md:547`、`:593` 的最小原语审计原则），4e 提案新增两个仅在单态化后出现于具体 Core、模板阶段保留类型操作数的内建原语：
+现有 `bytes.*` 原语没有“由句柄+偏移产生安全 `(ref r T)`”的操作；`bytes.data_addr` 返回 `u64` 且需 `unsafe`/`ptr.*`（`docs/STDLIB.md:274`），不能作为安全元素引用使用。这是 12(f2b2) 第 4 部分的**不可避免边界**（遵循 `docs/GENERICS.md:547`、`:593` 的最小原语审计原则），4e 新增两个仅在单态化后出现于具体 Core、模板阶段保留类型操作数的内建原语（4e-1 已实现）：
 
 ```text
-(bytes.borrow_elem.shared T !LOAN REGION SRC INDEX)
-(bytes.borrow_elem.mut    T !LOAN REGION SRC INDEX)
+(bytes.borrow_elem.shared T REGION !LOAN SRC INDEX)
+(bytes.borrow_elem.mut    T REGION !LOAN SRC INDEX)
 ```
 
-语义（提案，尚未实现）：
+语义（已实现）：
 
-- `T` 在模板中可以是外层类型参数，单态化后为具体类型；`SRC` 为 `(ref REGION (Vec T))`（共享）或 `(ref-mut REGION (Vec T))`（独占）表达式/位置；`INDEX` 为 `u64`。
-- 结果类型为 `(result (ref REGION T))` / `(result (ref-mut REGION T))`；先按 `valid<T>` 与 `idx < len` 检查（与 `get_or_h`/`set_h` 相同的头部/字段/步长约束），失败返回 `err` 且不登记贷款；成功返回 `ok` 引用与元素地址 `16 + idx*sizeof T`，并在验证器登记 §4.5.3 的缓冲贷款与区域关系。原语不做 `unsafe` 操作、不分配、不修改缓冲、声明 `(effects alloc)`。
-- **解释器**：沿用现有 `bytes.data_addr` 把有效 `bytes` 缓冲映射进模拟地址空间的做法，把元素引用表示成指向模拟地址的元素引用；`deref`/`write`/`copy`/`move` 与 `loan.end` 按现有引用规则执行；越界/无效路径返回 `err` 不映射地址。
-- **LLVM 后端**：复用 `bytes` 缓冲句柄解析为数据指针的内部 helper（类似 `bytes.len`/`bytes.load_*` 使用的 `anl_bytes_*` helper 机制，`src/backend/llvm.c:9710` 起），成功分支生成 `getelementptr` 得到 `ptr` 元素引用；访问宽度按单态化的 `T` 取 1/4/8 字节并保持对齐，失败分支返回错误标记；不生成任何 `unsafe`/原始指针类型暴露给语言层。
-- **验证器**：新增缓冲贷款表与句柄来源追踪（§4.5.3），并在函数调用边界把返回 `(ref r T)` 且区域映射到调用者实参区域的结果与对应贷款关联，使 `loan.end`/使用检查覆盖跨函数借用；`get_ref`/`get_mut` 实例使用具体 Core 检查与验证一次，缓存键包含 `(regions r)` 的 `region_shape`（`src/main.c:1204-1237`）。
+- `T` 在模板中可以是外层类型参数，单态化后为具体类型；`SRC` 为 `(ref REGION (Vec T))`（共享）或 `(ref-mut REGION (Vec T))`（独占）的 `%TEMP` 或 `$local` 位置（必须与 `REGION` 一致、共享/独占种类匹配，且内部具名结构体具有 `buf i64`、`len u64`、`cap u64` 字段）；`INDEX` 为 `u64` 临时值；`!LOAN` 为该函数内唯一的贷款 ID。
+- 结果类型为 `(result (ref REGION T))` / `(result (ref-mut REGION T))`；`T` 在具体检查阶段必须是 `u8`/`u32`/`u64`（其他类型/线性类型按既有 `E_TYPE_INVALID` 拒绝）。运行时按 `valid<T>` 等价约束检查（句柄 `> 0`、步长 1/4/8、`bytes` 长度恰为 `16 + cap*sizeof T`、`1 <= cap <= 1048576`、头部 `cap`/`len` 与 `Vec` 字段一致）且 `idx < len`；失败返回 `err`（不创建引用、不映射地址、不登记运行时贷款）；成功返回 `ok` 引用，指向元素偏移 `16 + idx*sizeof T`，贷款激活且区域绑定到 `REGION`。原语不需要 `unsafe`、不分配、不修改缓冲、声明 `(effects alloc)`（缺 `alloc` 报 `E_EFFECT_MISMATCH`）。
+- `.anl` 表面形式为 `(bytes.borrow_elem.shared SRC INDEX)` / `(bytes.borrow_elem.mut SRC INDEX)`：从 `SRC` 的 `(ref r (Vec T))`/`(ref-mut r (Vec T))` 类型推导 `T` 与区域并生成新的贷款 ID，降级到上面的 Core 形式；`std.gvec` 的 `get_ref`/`get_mut` 即通过该形式实现。
+- **解释器**：沿用 `bytes.data_addr` 把有效 `bytes` 缓冲映射进模拟地址空间的做法，把元素引用表示为指向该缓冲的模拟内存引用（元素读写在 `deref`/`copy`/`write`/`move` 时直接同步底层缓冲字节），因此 `write` 立即对 `get_or_h` 与 `bytes.load_*` 可见；无效/越界路径返回 `err` 且不映射地址。
+- **LLVM 后端**：按 `Vec` 句柄头布局解析数据指针，经内部 helper `@anl_bytes_borrow_elem` 校验后生成 `getelementptr i8` 元素 `ptr`；结果复用现有 `(result T)` 的 `{ i1, T }` 表示（`{ i1, ptr }`），访问宽度按单态化 `T` 取 1/4/8 字节并保持自然对齐；不向语言层暴露原始指针类型。无 `bytes.borrow_elem` 的程序不发射该 helper，非泛型 LLVM IR 字节不变。
+- **验证器（4e-1）**：按贷款创建指令登记 `bytes.borrow_elem.*` 的贷款、区域与来源键（从 `SRC` 引用的贷款继承父贷款/键或登记 `@ref:` 键），激活贷款并传播结果/`result.take-ok`/引用复制/返回同区域引用的调用结果中的贷款来源，使 `loan.end`、`E_LOAN_END_LIVE_REF`、`E_LOAN_AFTER_END`、`E_LOAN_CONFLICT` 与 `E_REGION_ESCAPE` 覆盖元素引用；形式区域参数中的贷款允许在函数返回时保持活跃（调用方贷款结束负责生命周期）。**4e-2 剩余工作**：缓冲贷款表与 `i64` 句柄来源追踪（§4.5.3），包括复制 `buf` 句柄后的 `bytes.store_*`/`set_h`/`pop_h`/`reserve`/`set_len`/`free` 等写入/释放的 `E_LOAN_CONFLICT` 拒绝与未知来源保守拒绝；4e-1 不声称实现该保护，也不写相应断言。
 
 ### 4.6 与现有 27 个 `std.gvec` 导出的关系
 
@@ -466,7 +469,8 @@ fnref-expr ::= (fnref NAME)
 
 ### 6.5 阶段 12(f2b2)-4e：借用/引用元素访问器与验证器规则
 
-- **范围**：实现 §4.5：`.anl` `(regions r...)`/`(outlives ...)` 签名支持、`get_ref`/`get_mut`（及可选的 `with-vec-ref`/`with-vec-ref-mut` 作用域形式）、最小 Core 原语 `bytes.borrow_elem.shared/mut`、解释器与 LLVM 后端引用表示、验证器缓冲贷款与句柄来源追踪/跨调用返回引用检查、约定的诊断（复用既有码）；新增正例（读、写、多个共享引用、独占写入、头部/字段校验）与负例（逃逸、贷款冲突、结束后使用、别名句柄写入/释放、无效/越界返回 `err`）。
+- **4e-1 状态（已完成）**：已实现 `.anl` `(regions r...)`/`(outlives r1 r2)` 签名子句（解析、导入重写、`.anh` 往返、跨模块区域映射）、`std.gvec` `get_ref<T>`/`get_mut<T>` 纯 AnLang 模板、`.anl` 作用域形式 `(with-vec-ref V IDX (R) BODY FALLBACK)` 与 `(with-vec-ref-mut V IDX (R) BODY FALLBACK)`、最小 Core 原语 `(bytes.borrow_elem.shared/mut T REGION !LOAN SRC INDEX)`（解析/前端降级/检查/模板单态化/验证器/解释器/LLVM helper 与 `{i1, ptr}` 结果表示）、贷款来源传播与形式区域贷款返回规则、双后端（解释器与原生 ASan/LSan）测试 `tests/generics_borrow_smoke.py` 与 `make generics-borrow-test`。**4e-2 剩余工作（未实现，不在 4e-1 宣称）**：§4.5.3 的缓冲贷款表、`i64` 句柄来源/可别名校验与传播、经复制 `buf` 句柄写入/扩容/释放/`set_h`/`pop_h` 等的 `E_LOAN_CONFLICT` 拒绝、未知来源保守拒绝；4e-1 不写别名句柄保护断言，也不放宽任何既有检查。
+- **原范围**：实现 §4.5：`.anl` `(regions r...)`/`(outlives ...)` 签名支持、`get_ref`/`get_mut`（及可选的 `with-vec-ref`/`with-vec-ref-mut` 作用域形式）、最小 Core 原语 `bytes.borrow_elem.shared/mut`、解释器与 LLVM 后端引用表示、验证器缓冲贷款与句柄来源追踪/跨调用返回引用检查、约定的诊断（复用既有码）；新增正例（读、写、多个共享引用、独占写入、头部/字段校验）与负例（逃逸、贷款冲突、结束后使用、别名句柄写入/释放、无效/越界返回 `err`）。
 - **非目标**：不实现闭包/函数类型区域、不实现高阶引用返回、不实现跨线程/并发缓冲共享（不新增 `task` 语义）、不实现 `Vec` 之外容器的借用访问、不改 `std.gvec` 既有字段布局/27 个导出、不新增模块（51）、不改变 `bytes` 既有原语语义。
 - **可能改动文件**：`src/text/parser.c`、`src/text/frontend.c`（函数签名 `regions`/`outlives`、`deref`/字段投影、作用域形式降级）、`src/validate/check.c`（区域名绑定、`get_ref`/`get_mut` 模板类型检查、结果类型/引用类型、跨调用区域替换）、`src/validate/validate.c`（缓冲贷款、句柄来源、`deref`/store/call 转移、`E_LOAN_*`/`E_REGION_ESCAPE` 检查）、`src/eval/eval.c`、`src/backend/llvm.c`（元素引用与数据指针 helper）、`anlang/lib/std/gvec.anl`、`docs/STDLIB.md`/`anlang/docs/STDLIB.md`、`docs/VALIDATOR.md`/`docs/GENERICS.md` §6.2/§8（实现后同步）、新增 `tests/cases/generics_borrow_*.anl`/`.anlir` 与 `.stdout`、新增 `tests/generics_borrow_smoke.py`（目标 `generics-borrow-test`）、`Makefile`/CI。
 - **验收命令**：`make -j4`；`make generics-borrow-test`；`make gvec-test`；`make gvec-each-test`；`make generics-parity-test`；`make generics-check-test`；`make generics-run-test`；`make generics-syntax-test`；`make generics-interface-test`；`make generics-instcache-test`；`make generics-dwarf-test`；`make test`；`make consistency-test`；`make sync-test`（51 stdlib modules）；`make mcp-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`（0）；`make sanitize`（含 ASan/LSan）。**不得改变**：既有借用/区域测试 `tests/cases/generics_interp_borrow_region.anl`/`generics_interp_borrow_conflict.anl`/`generics_interp_region_escape.anl` 的期望、既有 `bytes.*` 语义、函数值/泛型检查边界、模块计数与生成字节稳定性。
@@ -481,7 +485,7 @@ fnref-expr ::= (fnref NAME)
 6. **借用/缓冲贷款复杂度**：句柄来源追踪与跨调用返回引用贷款是 4e 的主要复杂度与风险；保守规则可能拒绝某些合法但无法证明不别名的程序（尤其把 `buf` 句柄考入聚合或跨未知函数调用后），必须以确定性 `E_LOAN_CONFLICT`/`E_UNSUPPORTED` 拒绝而不是放行；诊断需解释触发位置与来源。无法在不新增原语的前提下安全产生指向 `bytes` 缓冲的 `(ref ... T)`，所以 4e 的最小 `bytes.borrow_elem.*` 原语属于不可避免边界，必须同步 `docs/CORE_IR.md`/`docs/CORE_TEXT.md`/`docs/VALIDATOR.md` 的后续实现变更与安全审计清单；若评审否决该原语，应回退为仅提供值语义的借用访问（仍不改既有导出），并将真正元素引用延后。
 7. **类型参数/递归实例膨胀**：函数类型引用外层 `T` 与 `fnref (inst ...)` 可能形成递归实例请求；沿用结构大小严格递减与深度 32/实例数 1024 预算，超限报确定错误；`emit-llvm` 确定性与 `anl_mono_` 符号检查继续覆盖新实例；测试 `generics-callbacks-*` 必须包含循环/超限负例。
 8. **跨模块与 DWARF/扩展**：导入别名、`(fnref (inst M.F T...))` 重写与 `.anh` 模板校验必须一致；调试实例名保持可读展示名并保留 `linkageName`；发布构建不含调试信息，VS Code 扩展拒绝调试发布产物的既有规则不变。
-9. **开放问题（4e 冻结前评审）**：`with-vec-ref-mut` 的失败分支返回形态（`bool` 或显式 `result` 消费）、是否允许在共享元素引用存活时调用纯 `bytes.len`/`bytes.get_u8` 读取别名（默认保守拒绝所有写入/释放，只读是否允许需与验证器复杂度和并发语义一并确认）、以及缓冲贷款来源追踪的保守传播边界。
+9. **开放问题**：`with-vec-ref-mut` 的失败分支返回形态已在 4e-1 冻结为与共享形式对称的 `(with-vec-ref-mut V IDX (R) BODY FALLBACK)`（不提供 `bool` 哨兵，`get_mut` 仍返回 `result`）；共享元素引用存活时经别名 `bytes.len`/`bytes.get_u8` 的只读访问，以及缓冲贷款来源追踪的保守传播边界，留待 4e-2 实现时与缓冲贷款表和 `i64` 句柄来源追踪一并评审（4e-1 默认不宣称别名写入/释放保护）。
 
 ## 8. 参考
 
