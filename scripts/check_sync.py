@@ -44,7 +44,7 @@ if f"List {len(mods)} standard library modules" not in mcp_text:
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
-               "test", "sanitize", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "i128-test", "top-level-const-test", "traits-spec-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
+               "test", "sanitize", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "pattern-match-test", "i128-test", "top-level-const-test", "traits-spec-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
     if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
         errors.append(f"Makefile target missing: {target}")
 # key docs must exist and reference the drift gate
@@ -62,9 +62,20 @@ for needle in ("## 8. 错误码表", "trait declarations are not supported in th
                "where clauses are not supported in this version"):
     if needle not in traits_doc:
         errors.append(f"docs/TRAITS.md missing {needle!r}")
-for needle in ("docs/TRAITS.md", "make traits-spec-test", "tests/traits_spec_smoke.py"):
+for needle in ("docs/TRAITS.md", "make traits-spec-test", "tests/traits_spec_smoke.py",
+               "make pattern-match-test", "tests/pattern_match_smoke.py",
+               "pattern-match"):
     if needle not in completion_doc:
         errors.append(f"docs/LANGUAGE_COMPLETION.md missing {needle!r}")
+for needle in ("pattern-match-test", "tests/pattern_match_smoke.py"):
+    if needle not in ai_doc:
+        errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+if not (ROOT / "tests" / "pattern_match_smoke.py").is_file():
+    errors.append("tests/pattern_match_smoke.py missing")
+anl_format_doc = (ROOT / "docs" / "ANL_FORMAT.md").read_text()
+for needle in ("(match", "通配", "穷尽", "不可达", "重复", "struct"):
+    if needle not in anl_format_doc:
+        errors.append(f"docs/ANL_FORMAT.md missing match pattern text {needle!r}")
 for needle in ("traits-spec-test", "tests/traits_spec_smoke.py"):
     if needle not in ai_doc:
         errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
@@ -121,6 +132,9 @@ if "tests/top_level_const_smoke.py" not in makefile:
     errors.append("Makefile does not run tests/top_level_const_smoke.py")
 if "make top-level-const-test" not in ci_text:
     errors.append("CI workflow missing make top-level-const-test step")
+for needle in ("make pattern-match-test",):
+    if needle not in ci_text:
+        errors.append(f"CI workflow missing {needle} step")
 cffi_doc = (ROOT / "docs" / "C_FFI.md").read_text()
 for needle in ("make ffi-test", "tests/ffi_smoke.py"):
     if needle not in cffi_doc:

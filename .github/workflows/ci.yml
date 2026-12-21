@@ -176,6 +176,8 @@ jobs:
         run: make consistency-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
+      - name: Pattern matching language slice dual-backend and ASan smoke
+        run: make pattern-match-test
       - name: 128-bit integer rejection and dual-backend smoke
         run: make i128-test
       - name: Trait spec diagnostics contract and dual-backend corpus

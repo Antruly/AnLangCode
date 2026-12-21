@@ -1242,12 +1242,18 @@ static bool sexpr_equal(const anl_sexpr *a, const anl_sexpr *b) {
 
 static bool type_is_copy_expr(const anl_sexpr *t) {
   if (is_atom(t)) {
-    if (atom_is(t, "unit") || atom_is(t, "bool") || atom_is(t, "string")) {
+    if (atom_is(t, "unit") || atom_is(t, "bool") || atom_is(t, "string") ||
+        atom_is(t, "u8x16") || atom_is(t, "u8x32")) {
       return true;
     }
     if (t->as.atom.len >= 2 &&
         (t->as.atom.data[0] == 'i' || t->as.atom.data[0] == 'u' ||
          t->as.atom.data[0] == 'f')) {
+      for (size_t i = 1; i < t->as.atom.len; ++i) {
+        if (t->as.atom.data[i] < '0' || t->as.atom.data[i] > '9') {
+          return false;
+        }
+      }
       return true;
     }
     return false;
@@ -3610,6 +3616,722 @@ static bool const_check_duplicate_decls(anl_ctx *ctx) {
   return true;
 }
 
+typedef enum anl_pat_kind {
+  ANL_PAT_WILD,
+  ANL_PAT_BIND,
+  ANL_PAT_BOOL,
+  ANL_PAT_INT,
+  ANL_PAT_STRING,
+  ANL_PAT_ENUM,
+  ANL_PAT_RESULT_OK,
+  ANL_PAT_RESULT_ERR,
+  ANL_PAT_STRUCT
+} anl_pat_kind;
+
+typedef struct anl_pattern {
+  anl_pat_kind kind;
+  const anl_sexpr *at;
+  const anl_sexpr *name;
+  const anl_sexpr *variant_name;
+  const anl_sexpr *lit;
+  const anl_sexpr *type;
+  const anl_sexpr *decl;
+  size_t variant_idx;
+  struct anl_pattern **subs;
+  const anl_sexpr **field_names;
+  size_t sub_count;
+  bool irrefutable;
+  uint64_t int_value;
+} anl_pattern;
+
+static anl_pattern *pat_alloc(anl_fn_gen *g, const anl_sexpr *at) {
+  anl_pattern *p = (anl_pattern *)anl_arena_alloc(
+      g->ctx->arena, sizeof(anl_pattern), _Alignof(anl_pattern));
+  if (p == NULL) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return NULL;
+  }
+  memset(p, 0, sizeof(*p));
+  p->at = at;
+  return p;
+}
+
+static bool pat_int_type_info(const anl_sexpr *t, bool *is_signed,
+                              unsigned *bits) {
+  if (!is_atom(t) || t->as.atom.len < 2u) {
+    return false;
+  }
+  char c = t->as.atom.data[0];
+  if (c != 'i' && c != 'u') {
+    return false;
+  }
+  unsigned value = 0;
+  for (size_t i = 1; i < t->as.atom.len; ++i) {
+    char d = t->as.atom.data[i];
+    if (d < '0' || d > '9') {
+      return false;
+    }
+    if (value > 1000u) {
+      return false;
+    }
+    value = value * 10u + (unsigned)(d - '0');
+  }
+  if (value != 8u && value != 16u && value != 32u && value != 64u) {
+    return false;
+  }
+  *is_signed = (c == 'i');
+  *bits = value;
+  return true;
+}
+
+static bool pat_atom_is_int_literal_candidate(const anl_sexpr *atom) {
+  if (!is_atom(atom) || atom->as.atom.len == 0u) {
+    return false;
+  }
+  char c = atom->as.atom.data[0];
+  return c == '-' || (c >= '0' && c <= '9');
+}
+
+static bool pat_parse_int_literal(const anl_sexpr *atom, bool is_signed,
+                                  unsigned bits, uint64_t *out) {
+  const char *s = atom->as.atom.data;
+  const size_t n = atom->as.atom.len;
+  if (n == 0u) {
+    return false;
+  }
+  bool negative = false;
+  size_t i = 0;
+  if (s[0] == '-') {
+    if (!is_signed) {
+      return false;
+    }
+    negative = true;
+    i = 1u;
+    if (i == n) {
+      return false;
+    }
+  }
+  uint64_t max_mag = 0;
+  if (is_signed) {
+    if (negative) {
+      max_mag = bits == 64u ? ((uint64_t)1u << 63)
+                            : ((uint64_t)1u << (bits - 1u));
+    } else {
+      max_mag = bits == 64u ? (((uint64_t)1u << 63) - 1u)
+                            : (((uint64_t)1u << (bits - 1u)) - 1u);
+    }
+  } else {
+    if (negative) {
+      return false;
+    }
+    max_mag = bits == 64u ? UINT64_MAX
+                          : (((uint64_t)1u << bits) - 1u);
+  }
+  uint64_t mag = 0;
+  for (; i < n; ++i) {
+    char c = s[i];
+    if (c < '0' || c > '9') {
+      return false;
+    }
+    uint64_t digit = (uint64_t)(c - '0');
+    if (mag > (max_mag - digit) / 10u) {
+      return false;
+    }
+    mag = mag * 10u + digit;
+  }
+  *out = negative ? (uint64_t)0u - mag : mag;
+  return true;
+}
+
+static bool build_match_pattern(anl_fn_gen *g, const anl_sexpr *node,
+                                const anl_sexpr *value_type,
+                                anl_pattern **out, size_t depth) {
+  if (depth > 32u) {
+    return fail(g->ctx, node, "match pattern is too deeply nested");
+  }
+  if (node == NULL) {
+    return fail(g->ctx, node, "invalid match pattern");
+  }
+  anl_pattern *p = pat_alloc(g, node);
+  if (p == NULL) {
+    return false;
+  }
+  p->type = value_type;
+  anl_type_app vapp;
+  const bool has_app = type_expr_app_info(value_type, &vapp);
+  const anl_sexpr *edecl =
+      has_app ? find_enum_decl(g->ctx, vapp.name) : NULL;
+  const anl_sexpr *sdecl =
+      has_app ? find_type_decl(g->ctx, vapp.name) : NULL;
+  const bool value_bool = atom_is(value_type, "bool");
+  const bool value_string = atom_is(value_type, "string");
+  const bool value_result = type_is_result_expr(value_type);
+  bool value_signed = false;
+  unsigned value_bits = 0;
+  const bool value_int =
+      pat_int_type_info(value_type, &value_signed, &value_bits);
+
+  if (is_atom(node)) {
+    if (atom_is(node, "_")) {
+      p->kind = ANL_PAT_WILD;
+      p->irrefutable = true;
+      *out = p;
+      return true;
+    }
+    if (atom_is(node, "true") || atom_is(node, "false")) {
+      if (!value_bool) {
+        return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "bool pattern requires a bool scrutinee");
+      }
+      p->kind = ANL_PAT_BOOL;
+      p->lit = node;
+      *out = p;
+      return true;
+    }
+    if (pat_atom_is_int_literal_candidate(node)) {
+      if (!value_int) {
+        return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "integer pattern requires an integer scrutinee");
+      }
+      uint64_t value = 0;
+      if (!pat_parse_int_literal(node, value_signed, value_bits, &value)) {
+        return fail_code(g->ctx, node, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "invalid or out-of-range integer literal in match pattern");
+      }
+      p->kind = ANL_PAT_INT;
+      p->lit = node;
+      p->int_value = value;
+      *out = p;
+      return true;
+    }
+    if (is_ident_atom(node)) {
+      p->kind = ANL_PAT_BIND;
+      p->name = node;
+      p->irrefutable = true;
+      *out = p;
+      return true;
+    }
+    return fail(g->ctx, node, "invalid match pattern");
+  }
+  if (node->kind == ANL_SEXPR_STRING) {
+    if (!value_string) {
+      return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "string pattern requires a string scrutinee");
+    }
+    p->kind = ANL_PAT_STRING;
+    p->lit = node;
+    *out = p;
+    return true;
+  }
+  if (!is_list(node) || node->as.list.len == 0u ||
+      !is_atom(node->as.list.items[0])) {
+    return fail(g->ctx, node, "invalid match pattern");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)node->as.list.items;
+  const size_t nlen = node->as.list.len;
+  const anl_sexpr *head = items[0];
+
+  if (atom_is(head, "const")) {
+    if (nlen != 3u || !is_atom(items[1])) {
+      return fail(g->ctx, node,
+                  "const pattern must be (const TYPE LITERAL)");
+    }
+    if (!sexpr_equal(items[1], value_type)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "const pattern type does not match scrutinee type");
+    }
+    if (value_bool) {
+      if (!atom_is(items[2], "true") && !atom_is(items[2], "false")) {
+        return fail(g->ctx, items[2],
+                    "boolean pattern must be true or false");
+      }
+      p->kind = ANL_PAT_BOOL;
+      p->lit = items[2];
+      *out = p;
+      return true;
+    }
+    if (value_int) {
+      if (!pat_atom_is_int_literal_candidate(items[2])) {
+        return fail(g->ctx, items[2],
+                    "invalid integer literal in match pattern");
+      }
+      uint64_t value = 0;
+      if (!pat_parse_int_literal(items[2], value_signed, value_bits, &value)) {
+        return fail_code(g->ctx, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "invalid or out-of-range integer literal in match pattern");
+      }
+      p->kind = ANL_PAT_INT;
+      p->lit = items[2];
+      p->int_value = value;
+      *out = p;
+      return true;
+    }
+    return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                     "const pattern requires a bool or integer scrutinee");
+  }
+  if (atom_is(head, "string")) {
+    if (!value_string) {
+      return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "string pattern requires a string scrutinee");
+    }
+    if (nlen != 2u || items[1]->kind != ANL_SEXPR_STRING) {
+      return fail(g->ctx, node,
+                  "string pattern must be (string \"...\")");
+    }
+    p->kind = ANL_PAT_STRING;
+    p->lit = items[1];
+    *out = p;
+    return true;
+  }
+
+  if (edecl != NULL) {
+    p->kind = ANL_PAT_ENUM;
+    p->decl = edecl;
+    p->variant_name = head;
+    size_t idx = 0;
+    const anl_sexpr *variant = NULL;
+    if (!find_enum_variant(edecl, head, &idx, &variant)) {
+      return fail(g->ctx, head, "unknown enum variant in pattern");
+    }
+    p->variant_idx = idx;
+    const size_t fields = variant->as.list.len - 2u;
+    if (nlen - 1u != fields) {
+      return fail(g->ctx, node,
+                  "pattern binding count does not match variant fields");
+    }
+    p->sub_count = fields;
+    if (fields > 0u) {
+      p->subs = (anl_pattern **)anl_arena_alloc(
+          g->ctx->arena, fields * sizeof(anl_pattern *),
+          _Alignof(anl_pattern *));
+      p->field_names = (const anl_sexpr **)anl_arena_alloc(
+          g->ctx->arena, fields * sizeof(anl_sexpr *),
+          _Alignof(anl_sexpr *));
+      if (p->subs == NULL || p->field_names == NULL) {
+        g->ctx->oom = true;
+        g->ctx->failed = true;
+        return false;
+      }
+    }
+    for (size_t k = 0; k < fields; ++k) {
+      const anl_sexpr *fld = variant->as.list.items[2u + k];
+      if (!is_list(fld) || fld->as.list.len != 3u ||
+          !is_atom(fld->as.list.items[1])) {
+        return fail(g->ctx, variant, "invalid enum field declaration");
+      }
+      const anl_sexpr *ftype = subst_type_for_decl(
+          g->ctx, edecl, value_type, fld->as.list.items[2]);
+      if (ftype == NULL) {
+        return false;
+      }
+      p->field_names[k] = fld->as.list.items[1];
+      anl_pattern *sub = NULL;
+      if (!build_match_pattern(g, items[1u + k], ftype, &sub, depth + 1u)) {
+        return false;
+      }
+      if (!sub->irrefutable) {
+        return fail(g->ctx, items[1u + k],
+                    "enum pattern field must be an irrefutable binding, wildcard, or struct pattern");
+      }
+      p->subs[k] = sub;
+    }
+    p->irrefutable = false;
+    *out = p;
+    return true;
+  }
+
+  if (value_result) {
+    if (atom_is(head, "ok")) {
+      if (nlen != 2u) {
+        return fail(g->ctx, node, "result ok pattern takes one subpattern");
+      }
+      const anl_sexpr *inner = value_type->as.list.items[1];
+      anl_pattern *sub = NULL;
+      if (!build_match_pattern(g, items[1], inner, &sub, depth + 1u)) {
+        return false;
+      }
+      if (sub->kind != ANL_PAT_WILD && sub->kind != ANL_PAT_BIND) {
+        return fail(g->ctx, items[1],
+                    "result ok pattern must be a binding or _");
+      }
+      p->kind = ANL_PAT_RESULT_OK;
+      p->sub_count = 1u;
+      p->subs = (anl_pattern **)anl_arena_alloc(
+          g->ctx->arena, sizeof(anl_pattern *), _Alignof(anl_pattern *));
+      if (p->subs == NULL) {
+        g->ctx->oom = true;
+        g->ctx->failed = true;
+        return false;
+      }
+      p->subs[0] = sub;
+      *out = p;
+      return true;
+    }
+    if (atom_is(head, "err")) {
+      if (nlen != 1u &&
+          !(nlen == 2u && atom_is(items[1], "_"))) {
+        return fail(g->ctx, node, "result err pattern takes no binding");
+      }
+      p->kind = ANL_PAT_RESULT_ERR;
+      *out = p;
+      return true;
+    }
+    return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                     "result pattern must be (ok PATTERN) or (err)");
+  }
+
+  if (sdecl != NULL) {
+    size_t spec_start = 1u;
+    if (atom_is(head, "struct")) {
+      if (nlen == 1u) {
+        spec_start = 1u;
+      } else {
+        anl_type_app papp;
+        const bool explicit_type =
+            type_expr_app_info(items[1], &papp) &&
+            atoms_equal(papp.name, sdecl->as.list.items[2]);
+        if (explicit_type) {
+          spec_start = 2u;
+        } else if (is_list(items[1])) {
+          spec_start = 1u;
+        } else {
+          return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                           "struct pattern type does not match scrutinee type");
+        }
+      }
+    } else {
+      if (!atoms_equal(head, sdecl->as.list.items[2])) {
+        return fail_code(g->ctx, head, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "struct pattern type does not match scrutinee type");
+      }
+    }
+    const anl_sexpr *dfields[128];
+    size_t dfcount = 0;
+    for (size_t i = 3u; i < sdecl->as.list.len; ++i) {
+      if (is_form(sdecl->as.list.items[i], "field")) {
+        if (dfcount >= 128u) {
+          return fail(g->ctx, sdecl, "too many struct fields");
+        }
+        dfields[dfcount++] = sdecl->as.list.items[i];
+      }
+    }
+    const size_t spec_count = nlen - spec_start;
+    if (spec_count == 0u) {
+      p->kind = ANL_PAT_STRUCT;
+      p->decl = sdecl;
+      p->irrefutable = true;
+      *out = p;
+      return true;
+    }
+    bool named = false;
+    for (size_t k = 0; k < spec_count; ++k) {
+      if (is_form(items[spec_start + k], "field")) {
+        named = true;
+        break;
+      }
+    }
+    if (!named) {
+      bool shorthand = true;
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *spec = items[spec_start + k];
+        if (!is_list(spec) || spec->as.list.len != 2u ||
+            !is_atom(spec->as.list.items[0])) {
+          shorthand = false;
+          break;
+        }
+        const anl_sexpr *ftype = NULL;
+        size_t fidx = 0;
+        if (!find_type_field(sdecl, spec->as.list.items[0], &ftype, &fidx)) {
+          shorthand = false;
+          break;
+        }
+      }
+      if (shorthand) {
+        named = true;
+      }
+    }
+    p->sub_count = spec_count;
+    p->subs = (anl_pattern **)anl_arena_alloc(
+        g->ctx->arena, spec_count * sizeof(anl_pattern *),
+        _Alignof(anl_pattern *));
+    p->field_names = (const anl_sexpr **)anl_arena_alloc(
+        g->ctx->arena, spec_count * sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (p->subs == NULL || p->field_names == NULL) {
+      g->ctx->oom = true;
+      g->ctx->failed = true;
+      return false;
+    }
+    if (named) {
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *spec = items[spec_start + k];
+        const anl_sexpr *fname = NULL;
+        const anl_sexpr *fpat = NULL;
+        if (is_form(spec, "field") && spec->as.list.len == 3u &&
+            is_atom(spec->as.list.items[1])) {
+          fname = spec->as.list.items[1];
+          fpat = spec->as.list.items[2];
+        } else if (is_list(spec) && spec->as.list.len == 2u &&
+                   is_atom(spec->as.list.items[0])) {
+          fname = spec->as.list.items[0];
+          fpat = spec->as.list.items[1];
+        } else {
+          return fail(g->ctx, spec,
+                      "named struct pattern fields must be (field NAME PATTERN)");
+        }
+        for (size_t j = 0; j < k; ++j) {
+          if (atoms_equal(p->field_names[j], fname)) {
+            return fail(g->ctx, fname, "duplicate struct field in pattern");
+          }
+        }
+        const anl_sexpr *ftype = NULL;
+        size_t fidx = 0;
+        if (!find_type_field(sdecl, fname, &ftype, &fidx)) {
+          return fail(g->ctx, fname, "unknown struct field in pattern");
+        }
+        ftype = subst_type_for_decl(g->ctx, sdecl, value_type, ftype);
+        if (ftype == NULL) {
+          return false;
+        }
+        p->field_names[k] = fname;
+        anl_pattern *sub = NULL;
+        if (!build_match_pattern(g, fpat, ftype, &sub, depth + 1u)) {
+          return false;
+        }
+        p->subs[k] = sub;
+      }
+    } else {
+      if (spec_count != dfcount) {
+        return fail(g->ctx, node,
+                    "struct pattern field count does not match struct fields");
+      }
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *fld = dfields[k];
+        const anl_sexpr *fname = fld->as.list.items[1];
+        const anl_sexpr *ftype = subst_type_for_decl(
+            g->ctx, sdecl, value_type, fld->as.list.items[2]);
+        if (ftype == NULL) {
+          return false;
+        }
+        p->field_names[k] = fname;
+        anl_pattern *sub = NULL;
+        if (!build_match_pattern(g, items[spec_start + k], ftype, &sub,
+                                 depth + 1u)) {
+          return false;
+        }
+        p->subs[k] = sub;
+      }
+    }
+    bool irref = true;
+    for (size_t k = 0; k < spec_count; ++k) {
+      if (!p->subs[k]->irrefutable) {
+        irref = false;
+        break;
+      }
+    }
+    p->kind = ANL_PAT_STRUCT;
+    p->decl = sdecl;
+    p->irrefutable = irref;
+    *out = p;
+    return true;
+  }
+
+  return fail_code(g->ctx, node, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                   "pattern does not match scrutinee type");
+}
+
+static bool collect_pattern_bindings(anl_fn_gen *g, const anl_pattern *p,
+                                     const anl_sexpr **names, size_t *count) {
+  if (p->kind == ANL_PAT_BIND) {
+    for (size_t i = 0; i < *count; ++i) {
+      if (atoms_equal(names[i], p->name)) {
+        return fail_code(g->ctx, p->name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                         "duplicate pattern binding");
+      }
+    }
+    if (*count >= 64u) {
+      return fail(g->ctx, p->name, "too many pattern bindings");
+    }
+    names[(*count)++] = p->name;
+    return true;
+  }
+  if (p->kind == ANL_PAT_ENUM || p->kind == ANL_PAT_STRUCT) {
+    for (size_t i = 0; i < p->sub_count; ++i) {
+      if (!collect_pattern_bindings(g, p->subs[i], names, count)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (p->kind == ANL_PAT_RESULT_OK && p->sub_count > 0u) {
+    return collect_pattern_bindings(g, p->subs[0], names, count);
+  }
+  return true;
+}
+
+static const anl_sexpr *make_unique_anon_atom(anl_fn_gen *g,
+                                              const char *prefix, size_t id) {
+  for (size_t attempt = 0; attempt < 256u; ++attempt) {
+    char buf[80];
+    int n;
+    if (attempt == 0u) {
+      n = snprintf(buf, sizeof(buf), "%s%zu", prefix, id);
+    } else {
+      n = snprintf(buf, sizeof(buf), "%s%zu_%zu", prefix, id, attempt);
+    }
+    if (n < 0 || (size_t)n >= sizeof(buf)) {
+      fail(g->ctx, g->info->decl, "internal name too long");
+      return NULL;
+    }
+    bool clash = false;
+    for (size_t i = 0; i < g->local_count && !clash; ++i) {
+      const anl_sexpr *ln = g->locals[i].name;
+      if (is_atom(ln) && ln->as.atom.len == (size_t)n &&
+          memcmp(ln->as.atom.data, buf, (size_t)n) == 0) {
+        clash = true;
+      }
+    }
+    for (size_t i = 0; i < g->var_count && !clash; ++i) {
+      if (is_atom(g->vars[i].name) &&
+          g->vars[i].name->as.atom.len == (size_t)n &&
+          memcmp(g->vars[i].name->as.atom.data, buf, (size_t)n) == 0) {
+        clash = true;
+      }
+    }
+    if (!clash) {
+      return make_atom_copy(g, buf, (size_t)n);
+    }
+  }
+  fail(g->ctx, g->info->decl, "too many internal name collisions");
+  return NULL;
+}
+
+static const anl_sexpr *make_dollar_atom(anl_fn_gen *g,
+                                         const anl_sexpr *name) {
+  if (!is_atom(name) || name->as.atom.len + 1u >= 128u) {
+    fail(g->ctx, name, "invalid internal local name");
+    return NULL;
+  }
+  char buf[128];
+  buf[0] = '$';
+  memcpy(buf + 1, name->as.atom.data, name->as.atom.len);
+  return make_atom_copy(g, buf, name->as.atom.len + 1u);
+}
+
+static const anl_sexpr *make_place_field(anl_fn_gen *g,
+                                         const anl_sexpr *base,
+                                         const anl_sexpr *field) {
+  const anl_sexpr *head = make_atom_copy(g, "field", 5u);
+  if (head == NULL) {
+    return NULL;
+  }
+  const anl_sexpr *parts[3] = {head, base, field};
+  return make_list_copy(g, 3u, parts);
+}
+
+static const anl_sexpr *make_place_variant(anl_fn_gen *g,
+                                           const anl_sexpr *base,
+                                           const anl_sexpr *variant,
+                                           const anl_sexpr *field) {
+  const anl_sexpr *head = make_atom_copy(g, "variant", 7u);
+  if (head == NULL) {
+    return NULL;
+  }
+  const anl_sexpr *parts[4] = {head, base, variant, field};
+  return make_list_copy(g, 4u, parts);
+}
+
+static bool emit_bind_from_place(anl_fn_gen *g, const anl_sexpr *name,
+                                 const anl_sexpr *type,
+                                 const anl_sexpr *place) {
+  if (!add_var(g, name, type)) {
+    return false;
+  }
+  const anl_sexpr *core = NULL;
+  if (!add_local_decl_unique(g, name, type, &core)) {
+    return false;
+  }
+  g->vars[g->var_count - 1u].core_name = core;
+  const bool copy = type_is_copy_expr(type);
+  const size_t pt = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  const bool ok = emitf(g->ctx, &line, "(let %%%zu (%s ", pt,
+                        copy ? "copy" : "move") &&
+                   write_sexpr(g->ctx, &line, place) &&
+                   emit_str(g->ctx, &line, "))");
+  if (!ok) {
+    anl_buf_free(&line);
+    return false;
+  }
+  if (!emit_line_buf(g, &line)) {
+    return false;
+  }
+  return emit_block_line(g, "(store $%.*s %%%zu)",
+                         (int)core->as.atom.len, core->as.atom.data, pt);
+}
+
+static bool emit_bind_from_temp(anl_fn_gen *g, const anl_sexpr *name,
+                                const anl_sexpr *type, size_t temp_id) {
+  if (!add_var(g, name, type)) {
+    return false;
+  }
+  const anl_sexpr *core = NULL;
+  if (!add_local_decl_unique(g, name, type, &core)) {
+    return false;
+  }
+  g->vars[g->var_count - 1u].core_name = core;
+  return emit_block_line(g, "(store $%.*s %%%zu)",
+                         (int)core->as.atom.len, core->as.atom.data, temp_id);
+}
+
+static bool emit_pattern_bindings(anl_fn_gen *g, const anl_pattern *pat,
+                                  const anl_sexpr *place) {
+  switch (pat->kind) {
+    case ANL_PAT_WILD:
+    case ANL_PAT_BOOL:
+    case ANL_PAT_INT:
+    case ANL_PAT_STRING:
+    case ANL_PAT_RESULT_ERR:
+      return true;
+    case ANL_PAT_BIND:
+      return emit_bind_from_place(g, pat->name, pat->type, place);
+    case ANL_PAT_ENUM: {
+      for (size_t k = 0; k < pat->sub_count; ++k) {
+        const anl_sexpr *child = make_place_variant(
+            g, place, pat->variant_name, pat->field_names[k]);
+        if (child == NULL) {
+          return false;
+        }
+        if (!emit_pattern_bindings(g, pat->subs[k], child)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case ANL_PAT_STRUCT: {
+      for (size_t k = 0; k < pat->sub_count; ++k) {
+        const anl_sexpr *child =
+            make_place_field(g, place, pat->field_names[k]);
+        if (child == NULL) {
+          return false;
+        }
+        if (!emit_pattern_bindings(g, pat->subs[k], child)) {
+          return false;
+        }
+      }
+      return true;
+    }
+    case ANL_PAT_RESULT_OK:
+      if (pat->sub_count > 0u) {
+        return emit_pattern_bindings(g, pat->subs[0], place);
+      }
+      return true;
+  }
+  return true;
+}
+
 static bool evaluate_top_level_consts(anl_ctx *ctx) {
   for (size_t i = 0; i < ctx->const_count; ++i) {
     anl_const_value v;
@@ -3708,6 +4430,727 @@ static bool lower_const_ref(anl_fn_gen *g, const anl_sexpr *expr, size_t idx,
   }
   *out_type = entry->type;
   *out_temp = t;
+  return true;
+}
+
+static bool emit_copy_place_temp(anl_fn_gen *g, const anl_sexpr *place,
+                                 size_t *out_temp) {
+  const size_t t = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  const bool ok = emitf(g->ctx, &line, "(let %%%zu (copy ", t) &&
+                   write_sexpr(g->ctx, &line, place) &&
+                   emit_str(g->ctx, &line, "))");
+  if (!ok) {
+    anl_buf_free(&line);
+    return false;
+  }
+  if (!emit_line_buf(g, &line)) {
+    return false;
+  }
+  *out_temp = t;
+  return true;
+}
+
+static bool emit_literal_temp(anl_fn_gen *g, const anl_pattern *pat,
+                              size_t *out_temp) {
+  const size_t t = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  bool ok = false;
+  if (pat->kind == ANL_PAT_STRING) {
+    ok = emitf(g->ctx, &line, "(let %%%zu (string ", t) &&
+         write_sexpr(g->ctx, &line, pat->lit) &&
+         emit_str(g->ctx, &line, "))");
+  } else {
+    ok = emitf(g->ctx, &line, "(let %%%zu (const ", t) &&
+         write_sexpr(g->ctx, &line, pat->type) &&
+         emit_str(g->ctx, &line, " ") &&
+         write_sexpr(g->ctx, &line, pat->lit) &&
+         emit_str(g->ctx, &line, "))");
+  }
+  if (!ok) {
+    anl_buf_free(&line);
+    return false;
+  }
+  if (!emit_line_buf(g, &line)) {
+    return false;
+  }
+  *out_temp = t;
+  return true;
+}
+
+static bool emit_literal_eq_temp(anl_fn_gen *g, const anl_pattern *pat,
+                                 size_t value_temp, size_t lit_temp,
+                                 size_t *out_temp) {
+  const size_t t = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  bool ok = false;
+  if (pat->kind == ANL_PAT_STRING) {
+    ok = emitf(g->ctx, &line, "(let %%%zu (str.eq %%%zu %%%zu))", t,
+               value_temp, lit_temp);
+  } else {
+    ok = emitf(g->ctx, &line, "(let %%%zu (cmp eq ", t) &&
+         write_sexpr(g->ctx, &line, pat->type) &&
+         emitf(g->ctx, &line, " %%%zu %%%zu))", value_temp, lit_temp);
+  }
+  if (!ok) {
+    anl_buf_free(&line);
+    return false;
+  }
+  if (!emit_line_buf(g, &line)) {
+    return false;
+  }
+  *out_temp = t;
+  return true;
+}
+
+static bool emit_struct_conditions(anl_fn_gen *g, const anl_pattern *pat,
+                                   const anl_sexpr *place, bool *have_acc,
+                                   size_t *acc_temp) {
+  if (pat->kind == ANL_PAT_WILD || pat->kind == ANL_PAT_BIND) {
+    return true;
+  }
+  if (pat->kind == ANL_PAT_STRUCT) {
+    for (size_t k = 0; k < pat->sub_count; ++k) {
+      const anl_sexpr *child =
+          make_place_field(g, place, pat->field_names[k]);
+      if (child == NULL) {
+        return false;
+      }
+      if (!emit_struct_conditions(g, pat->subs[k], child, have_acc,
+                                  acc_temp)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (pat->kind == ANL_PAT_BOOL || pat->kind == ANL_PAT_INT ||
+      pat->kind == ANL_PAT_STRING) {
+    if (!type_is_copy_expr(pat->type)) {
+      return fail_code(g->ctx, pat->at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "literal field pattern requires a Copy field type");
+    }
+    size_t value_temp = 0;
+    size_t lit_temp = 0;
+    size_t cmp_temp = 0;
+    if (!emit_copy_place_temp(g, place, &value_temp) ||
+        !emit_literal_temp(g, pat, &lit_temp) ||
+        !emit_literal_eq_temp(g, pat, value_temp, lit_temp, &cmp_temp)) {
+      return false;
+    }
+    if (!*have_acc) {
+      *have_acc = true;
+      *acc_temp = cmp_temp;
+    } else {
+      size_t false_temp = 0;
+      if (!emit_bool_const(g, false, &false_temp)) {
+        return false;
+      }
+      const size_t and_temp = g->temp_counter++;
+      if (!emit_block_line(g, "(let %%%zu (select bool %%%zu %%%zu %%%zu))",
+                           and_temp, *acc_temp, cmp_temp, false_temp)) {
+        return false;
+      }
+      *acc_temp = and_temp;
+    }
+    return true;
+  }
+  return fail(g->ctx, pat->at,
+              "nested refutable pattern is not supported inside a struct field");
+}
+
+static bool match_emit_branch_tail(anl_fn_gen *g,
+                                   const anl_sexpr *branch_expr,
+                                   const anl_sexpr *hidden_atom,
+                                   bool *hidden_added,
+                                   const anl_sexpr **result_type,
+                                   const char *type_err, size_t saved_vars,
+                                   bool drop_slot, const anl_sexpr *slot_decl,
+                                   size_t join_id) {
+  const anl_sexpr *btype = NULL;
+  size_t btemp = 0;
+  if (!lower_expr(g, branch_expr, &btype, &btemp)) {
+    return false;
+  }
+  if (!*hidden_added) {
+    if (!add_local_decl(g, hidden_atom, btype)) {
+      return false;
+    }
+    *hidden_added = true;
+    *result_type = btype;
+  } else if (!sexpr_equal(*result_type, btype)) {
+    return fail(g->ctx, branch_expr, type_err);
+  }
+  if (!emit_block_line(g, "(store $%.*s %%%zu)",
+                       (int)hidden_atom->as.atom.len,
+                       hidden_atom->as.atom.data, btemp)) {
+    return false;
+  }
+  for (size_t i = g->var_count; i > saved_vars; --i) {
+    anl_var *v = &g->vars[i - 1u];
+    if (v->consumed || v->is_temp) {
+      continue;
+    }
+    if (!emit_var_release(g, v)) {
+      return false;
+    }
+    v->consumed = true;
+  }
+  g->var_count = saved_vars;
+  if (drop_slot) {
+    if (slot_decl == NULL) {
+      return fail(g->ctx, branch_expr, "internal match slot error");
+    }
+    if (!emit_block_line(g, "(drop $%.*s)",
+                         (int)slot_decl->as.atom.len,
+                         slot_decl->as.atom.data)) {
+      return false;
+    }
+  }
+  return emit_block_line(g, "(br @mj%zu)", join_id);
+}
+
+static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
+                             const anl_sexpr **out_type, size_t *out_temp) {
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  if (len < 4u || ((len - 2u) % 2u) != 0u) {
+    return fail(g->ctx, expr,
+                "match requires a scrutinee and PATTERN EXPR branch pairs");
+  }
+  const size_t branch_count = (len - 2u) / 2u;
+  if (branch_count > 64u) {
+    return fail(g->ctx, expr, "too many match branches");
+  }
+  const anl_sexpr *scrut_type = NULL;
+  size_t scrut_temp = 0;
+  if (!lower_expr(g, items[1], &scrut_type, &scrut_temp)) {
+    return false;
+  }
+  anl_type_app tapp;
+  const bool has_app = type_expr_app_info(scrut_type, &tapp);
+  const anl_sexpr *edecl =
+      has_app ? find_enum_decl(g->ctx, tapp.name) : NULL;
+  const anl_sexpr *sdecl =
+      has_app ? find_type_decl(g->ctx, tapp.name) : NULL;
+  const bool is_bool = atom_is(scrut_type, "bool");
+  const bool is_string = atom_is(scrut_type, "string");
+  const bool is_result = type_is_result_expr(scrut_type);
+  bool is_signed = false;
+  unsigned int_bits = 0;
+  const bool is_int = pat_int_type_info(scrut_type, &is_signed, &int_bits);
+  (void)is_signed;
+  (void)int_bits;
+  if (!is_bool && !is_string && !is_result && !is_int &&
+      edecl == NULL && sdecl == NULL) {
+    return fail(g->ctx, expr,
+                "match requires a bool, integer, string, result, enum, or struct value");
+  }
+
+  size_t variant_count = 0;
+  if (edecl != NULL) {
+    for (size_t i = 3u; i < edecl->as.list.len; ++i) {
+      if (is_form(edecl->as.list.items[i], "variant")) {
+        if (variant_count >= 64u) {
+          return fail(g->ctx, edecl, "too many enum variants for match");
+        }
+        variant_count++;
+      }
+    }
+  }
+
+  anl_pattern *pats[64];
+  const anl_sexpr *binding_names[64];
+  for (size_t i = 0; i < branch_count; ++i) {
+    if (!build_match_pattern(g, items[2u + i * 2u], scrut_type, &pats[i],
+                             0u)) {
+      return false;
+    }
+    size_t bcount = 0;
+    if (!collect_pattern_bindings(g, pats[i], binding_names, &bcount)) {
+      return false;
+    }
+  }
+
+  bool catchall_seen = false;
+  size_t catch_idx = 0;
+  bool seen_true = false;
+  bool seen_false = false;
+  bool seen_ok = false;
+  bool seen_err = false;
+  size_t ok_idx = 0;
+  size_t err_idx = 0;
+  bool variant_seen[64];
+  memset(variant_seen, 0, sizeof(variant_seen));
+  size_t covered_variants = 0;
+  uint64_t int_values[64];
+  size_t int_value_count = 0;
+  const anl_sexpr *string_lits[64];
+  size_t string_lit_count = 0;
+  bool irref_covered = false;
+  (void)irref_covered;
+
+  for (size_t i = 0; i < branch_count; ++i) {
+    const anl_pattern *pt = pats[i];
+    if (catchall_seen) {
+      return fail(g->ctx, pt->at, "unreachable match branch");
+    }
+    if (edecl != NULL) {
+      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+        if (covered_variants == variant_count) {
+          return fail(g->ctx, pt->at, "unreachable match branch");
+        }
+        catchall_seen = true;
+        catch_idx = i;
+        continue;
+      }
+      if (pt->kind != ANL_PAT_ENUM) {
+        return fail_code(g->ctx, pt->at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "enum match pattern must be an enum variant pattern");
+      }
+      if (pt->variant_idx >= 64u || variant_seen[pt->variant_idx]) {
+        return fail(g->ctx, pt->at, "duplicate enum branch");
+      }
+      variant_seen[pt->variant_idx] = true;
+      covered_variants++;
+      continue;
+    }
+    if (is_result) {
+      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+        if (seen_ok && seen_err) {
+          return fail(g->ctx, pt->at, "unreachable match branch");
+        }
+        catchall_seen = true;
+        catch_idx = i;
+        continue;
+      }
+      if (pt->kind == ANL_PAT_RESULT_OK) {
+        if (seen_ok) {
+          return fail(g->ctx, pt->at, "duplicate match branch");
+        }
+        seen_ok = true;
+        ok_idx = i;
+        continue;
+      }
+      if (pt->kind == ANL_PAT_RESULT_ERR) {
+        if (seen_err) {
+          return fail(g->ctx, pt->at, "duplicate match branch");
+        }
+        seen_err = true;
+        err_idx = i;
+        continue;
+      }
+      return fail_code(g->ctx, pt->at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "result match pattern must be (ok PATTERN) or (err)");
+    }
+    if (is_bool) {
+      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+        if (seen_true && seen_false) {
+          return fail(g->ctx, pt->at, "unreachable match branch");
+        }
+        catchall_seen = true;
+        catch_idx = i;
+        continue;
+      }
+      const bool value = atom_is(pt->lit, "true");
+      if (value ? seen_true : seen_false) {
+        return fail(g->ctx, pt->at, "duplicate match branch");
+      }
+      if (value) {
+        seen_true = true;
+      } else {
+        seen_false = true;
+      }
+      continue;
+    }
+    if (is_int) {
+      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+        catchall_seen = true;
+        catch_idx = i;
+        continue;
+      }
+      for (size_t k = 0; k < int_value_count; ++k) {
+        if (int_values[k] == pt->int_value) {
+          return fail(g->ctx, pt->at, "duplicate match branch");
+        }
+      }
+      int_values[int_value_count++] = pt->int_value;
+      continue;
+    }
+    if (is_string) {
+      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+        catchall_seen = true;
+        catch_idx = i;
+        continue;
+      }
+      for (size_t k = 0; k < string_lit_count; ++k) {
+        if (sexpr_equal(string_lits[k], pt->lit)) {
+          return fail(g->ctx, pt->at, "duplicate match branch");
+        }
+      }
+      string_lits[string_lit_count++] = pt->lit;
+      continue;
+    }
+    if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+      catchall_seen = true;
+      catch_idx = i;
+      continue;
+    }
+    if (pt->irrefutable) {
+      if (irref_covered) {
+        return fail(g->ctx, pt->at, "unreachable match branch");
+      }
+      irref_covered = true;
+      continue;
+    }
+  }
+
+  if (edecl != NULL) {
+    if (!catchall_seen && covered_variants < variant_count) {
+      return fail(g->ctx, expr,
+                  "enum match must cover every variant: missing enum branch");
+    }
+  } else if (is_result) {
+    if (!catchall_seen && !(seen_ok && seen_err)) {
+      return fail(g->ctx, expr, "result match must cover ok and err");
+    }
+  } else if (is_bool) {
+    if (!catchall_seen && !(seen_true && seen_false)) {
+      return fail(g->ctx, expr,
+                  "bool match must cover true and false or have a wildcard branch");
+    }
+  } else if (is_int) {
+    if (!catchall_seen) {
+      return fail(g->ctx, expr, "integer match requires a wildcard branch");
+    }
+  } else if (is_string) {
+    if (!catchall_seen) {
+      return fail(g->ctx, expr, "string match requires a wildcard branch");
+    }
+  } else if (!catchall_seen && !irref_covered) {
+    return fail(g->ctx, expr, "struct match requires a wildcard branch");
+  }
+
+  const size_t id = g->match_counter++;
+  const anl_sexpr *hidden_atom =
+      make_unique_anon_atom(g, "match_tmp", id);
+  if (hidden_atom == NULL) {
+    return false;
+  }
+  bool hidden_added = false;
+  const anl_sexpr *result_type = NULL;
+  const char *type_err =
+      edecl != NULL ? "enum match branches have different types"
+                    : "match branches have different types";
+
+  if (is_result) {
+    if (!seen_ok && !seen_err) {
+      if (branch_count != 1u || catch_idx != 0u) {
+        return fail(g->ctx, expr, "internal result match plan error");
+      }
+      const anl_pattern *pt = pats[0];
+      const size_t saved_vars = g->var_count;
+      if (pt->kind == ANL_PAT_BIND) {
+        if (!emit_bind_from_temp(g, pt->name, pt->type, scrut_temp)) {
+          return false;
+        }
+      } else if (type_is_droppable_expr(scrut_type)) {
+        if (!emit_block_line(g, "(drop %%%zu)", scrut_temp)) {
+          return false;
+        }
+      }
+      if (!match_emit_branch_tail(g, items[3], hidden_atom, &hidden_added,
+                                  &result_type, type_err, saved_vars, false,
+                                  NULL, id)) {
+        return false;
+      }
+    } else {
+      const size_t is_ok_temp = g->temp_counter++;
+      if (!emit_block_line(g, "(let %%%zu (result.is-ok %%%zu))", is_ok_temp,
+                           scrut_temp)) {
+        return false;
+      }
+      const size_t true_target = seen_ok ? ok_idx : catch_idx;
+      const size_t false_target = seen_err ? err_idx : catch_idx;
+      if (!emit_block_line(g,
+                           "(switch %%%zu (case true @mb%zu_%zu) "
+                           "(case false @mb%zu_%zu))",
+                           is_ok_temp, id, true_target, id, false_target)) {
+        return false;
+      }
+      for (size_t i = 0; i < branch_count; ++i) {
+        if (!start_block(g, "mb%zu_%zu", id, i)) {
+          return false;
+        }
+        const anl_pattern *pt = pats[i];
+        const size_t saved_vars = g->var_count;
+        if (pt->kind == ANL_PAT_RESULT_OK) {
+          const size_t okv = g->temp_counter++;
+          if (!emit_block_line(g, "(let %%%zu (result.take-ok %%%zu))", okv,
+                               scrut_temp)) {
+            return false;
+          }
+          const anl_pattern *sub = pt->subs[0];
+          if (sub->kind == ANL_PAT_BIND) {
+            if (!emit_bind_from_temp(g, sub->name, sub->type, okv)) {
+              return false;
+            }
+          } else if (type_is_droppable_expr(sub->type)) {
+            if (!emit_block_line(g, "(drop %%%zu)", okv)) {
+              return false;
+            }
+          }
+        } else if (pt->kind == ANL_PAT_RESULT_ERR) {
+          if (!emit_block_line(g, "(result.take-err %%%zu)", scrut_temp)) {
+            return false;
+          }
+        } else if (pt->kind == ANL_PAT_BIND) {
+          if (!emit_bind_from_temp(g, pt->name, pt->type, scrut_temp)) {
+            return false;
+          }
+        } else if (type_is_droppable_expr(scrut_type)) {
+          if (!emit_block_line(g, "(drop %%%zu)", scrut_temp)) {
+            return false;
+          }
+        }
+        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                    &hidden_added, &result_type, type_err,
+                                    saved_vars, false, NULL, id)) {
+          return false;
+        }
+      }
+    }
+  } else {
+    const anl_sexpr *slot_decl =
+        make_unique_anon_atom(g, "match_scrut", id);
+    if (slot_decl == NULL) {
+      return false;
+    }
+    if (!add_local_decl(g, slot_decl, scrut_type) ||
+        !emit_block_line(g, "(store $%.*s %%%zu)",
+                         (int)slot_decl->as.atom.len,
+                         slot_decl->as.atom.data, scrut_temp)) {
+      return false;
+    }
+    const anl_sexpr *slot_place = make_dollar_atom(g, slot_decl);
+    if (slot_place == NULL) {
+      return false;
+    }
+
+    if (edecl != NULL) {
+      const size_t tag_temp = g->temp_counter++;
+      anl_buf tline;
+      anl_buf_init(&tline);
+      const bool tok = emitf(g->ctx, &tline, "(let %%%zu (tag ", tag_temp) &&
+                       write_core_type(g->ctx, &tline, scrut_type) &&
+                       emitf(g->ctx, &tline, " $%.*s))",
+                             (int)slot_decl->as.atom.len,
+                             slot_decl->as.atom.data);
+      if (!tok) {
+        anl_buf_free(&tline);
+        return false;
+      }
+      if (!emit_line_buf(g, &tline)) {
+        return false;
+      }
+      anl_buf sw;
+      anl_buf_init(&sw);
+      bool sok = emitf(g->ctx, &sw, "(switch %%%zu", tag_temp);
+      for (size_t i = 0; sok && i < branch_count; ++i) {
+        if (pats[i]->kind == ANL_PAT_ENUM) {
+          sok = emitf(g->ctx, &sw, " (case %zu @mb%zu_%zu)",
+                      pats[i]->variant_idx, id, i);
+        }
+      }
+      if (sok && catchall_seen) {
+        sok = emitf(g->ctx, &sw, " (default @mb%zu_%zu)", id, catch_idx);
+      }
+      sok = sok && emit_str(g->ctx, &sw, ")");
+      if (!sok) {
+        anl_buf_free(&sw);
+        return false;
+      }
+      if (!emit_line_buf(g, &sw)) {
+        return false;
+      }
+      for (size_t i = 0; i < branch_count; ++i) {
+        if (!start_block(g, "mb%zu_%zu", id, i)) {
+          return false;
+        }
+        const size_t saved_vars = g->var_count;
+        if (!emit_pattern_bindings(g, pats[i], slot_place)) {
+          return false;
+        }
+        const bool moved =
+            pats[i]->kind == ANL_PAT_BIND &&
+            !type_is_copy_expr(pats[i]->type);
+        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                    &hidden_added, &result_type, type_err,
+                                    saved_vars, !moved, slot_decl, id)) {
+          return false;
+        }
+      }
+    } else if (is_bool || is_int) {
+      const size_t sv = g->temp_counter++;
+      if (!emit_block_line(g, "(let %%%zu (copy $%.*s))", sv,
+                           (int)slot_decl->as.atom.len,
+                           slot_decl->as.atom.data)) {
+        return false;
+      }
+      anl_buf sw;
+      anl_buf_init(&sw);
+      bool sok = emitf(g->ctx, &sw, "(switch %%%zu", sv);
+      for (size_t i = 0; sok && i < branch_count; ++i) {
+        if (is_bool && pats[i]->kind == ANL_PAT_BOOL) {
+          sok = emitf(g->ctx, &sw, " (case %.*s @mb%zu_%zu)",
+                      (int)pats[i]->lit->as.atom.len,
+                      pats[i]->lit->as.atom.data, id, i);
+        } else if (is_int && pats[i]->kind == ANL_PAT_INT) {
+          sok = emit_str(g->ctx, &sw, " (case ") &&
+                write_sexpr(g->ctx, &sw, pats[i]->lit) &&
+                emitf(g->ctx, &sw, " @mb%zu_%zu)", id, i);
+        }
+      }
+      if (sok && catchall_seen) {
+        sok = emitf(g->ctx, &sw, " (default @mb%zu_%zu)", id, catch_idx);
+      }
+      sok = sok && emit_str(g->ctx, &sw, ")");
+      if (!sok) {
+        anl_buf_free(&sw);
+        return false;
+      }
+      if (!emit_line_buf(g, &sw)) {
+        return false;
+      }
+      for (size_t i = 0; i < branch_count; ++i) {
+        if (!start_block(g, "mb%zu_%zu", id, i)) {
+          return false;
+        }
+        const size_t saved_vars = g->var_count;
+        if (!emit_pattern_bindings(g, pats[i], slot_place)) {
+          return false;
+        }
+        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                    &hidden_added, &result_type, type_err,
+                                    saved_vars, true, slot_decl, id)) {
+          return false;
+        }
+      }
+    } else if (is_string) {
+      bool finished = false;
+      for (size_t i = 0; i < branch_count; ++i) {
+        const anl_pattern *pt = pats[i];
+        if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+          const size_t saved_vars = g->var_count;
+          if (!emit_pattern_bindings(g, pt, slot_place)) {
+            return false;
+          }
+          if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                      &hidden_added, &result_type, type_err,
+                                      saved_vars, true, slot_decl, id)) {
+            return false;
+          }
+          finished = true;
+          break;
+        }
+        size_t sc = 0;
+        size_t lit = 0;
+        size_t eq = 0;
+        if (!emit_copy_place_temp(g, slot_place, &sc) ||
+            !emit_literal_temp(g, pt, &lit) ||
+            !emit_literal_eq_temp(g, pt, sc, lit, &eq) ||
+            !emit_block_line(g,
+                             "(switch %%%zu (case true @mb%zu_%zu) "
+                             "(case false @mn%zu_%zu))",
+                             eq, id, i, id, i)) {
+          return false;
+        }
+        if (!start_block(g, "mb%zu_%zu", id, i)) {
+          return false;
+        }
+        const size_t saved_vars = g->var_count;
+        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                    &hidden_added, &result_type, type_err,
+                                    saved_vars, true, slot_decl, id)) {
+          return false;
+        }
+        if (!start_block(g, "mn%zu_%zu", id, i)) {
+          return false;
+        }
+      }
+      if (!finished) {
+        return fail(g->ctx, expr, "string match requires a wildcard branch");
+      }
+    } else {
+      bool finished = false;
+      for (size_t i = 0; i < branch_count; ++i) {
+        const anl_pattern *pt = pats[i];
+        if (pt->irrefutable) {
+          const size_t saved_vars = g->var_count;
+          if (!emit_pattern_bindings(g, pt, slot_place)) {
+            return false;
+          }
+          const bool moved =
+              pt->kind == ANL_PAT_BIND && !type_is_copy_expr(pt->type);
+          if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                      &hidden_added, &result_type, type_err,
+                                      saved_vars, !moved, slot_decl, id)) {
+            return false;
+          }
+          finished = true;
+          break;
+        }
+        bool have_acc = false;
+        size_t acc = 0;
+        if (!emit_struct_conditions(g, pt, slot_place, &have_acc, &acc) ||
+            !have_acc) {
+          return fail(g->ctx, pt->at,
+                      "struct match pattern requires at least one test");
+        }
+        if (!emit_block_line(g,
+                             "(switch %%%zu (case true @mb%zu_%zu) "
+                             "(case false @mn%zu_%zu))",
+                             acc, id, i, id, i)) {
+          return false;
+        }
+        if (!start_block(g, "mb%zu_%zu", id, i)) {
+          return false;
+        }
+        const size_t saved_vars = g->var_count;
+        if (!emit_pattern_bindings(g, pt, slot_place)) {
+          return false;
+        }
+        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                    &hidden_added, &result_type, type_err,
+                                    saved_vars, true, slot_decl, id)) {
+          return false;
+        }
+        if (!start_block(g, "mn%zu_%zu", id, i)) {
+          return false;
+        }
+      }
+      if (!finished) {
+        return fail(g->ctx, expr, "struct match requires a wildcard branch");
+      }
+    }
+  }
+
+  if (!hidden_added || result_type == NULL) {
+    return fail(g->ctx, expr, "match has no branches");
+  }
+  if (!start_block(g, "mj%zu", id)) {
+    return false;
+  }
+  const size_t joined = g->temp_counter++;
+  if (!emit_block_line(g, "(let %%%zu (move $%.*s))", joined,
+                       (int)hidden_atom->as.atom.len,
+                       hidden_atom->as.atom.data)) {
+    return false;
+  }
+  *out_type = result_type;
+  *out_temp = joined;
   return true;
 }
 
@@ -4512,229 +5955,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "match")) {
-    if (len < 4) return fail(g->ctx, expr, "match requires a scrutinee and branches");
-    const anl_sexpr *cond_type = NULL;
-    size_t result_temp = 0;
-    if (!lower_expr(g, items[1], &cond_type, &result_temp)) return false;
-    anl_type_app cond_app;
-    if (type_expr_app_info(cond_type, &cond_app)) {
-      const anl_sexpr *edecl = find_enum_decl(g->ctx, cond_app.name);
-      if (edecl != NULL) {
-        const anl_sexpr *vdecls[64];
-        size_t vc = 0;
-        for (size_t i = 3; i < edecl->as.list.len && vc < 64u; ++i)
-          if (is_form(edecl->as.list.items[i], "variant")) vdecls[vc++] = edecl->as.list.items[i];
-        if ((len - 2u) % 2u != 0 || (len - 2u) / 2u != vc)
-          return fail(g->ctx, expr, "enum match must cover every variant");
-        const anl_sexpr *branch_expr[64];
-        const anl_sexpr *pat_vars[64][8];
-        bool seen[64];
-        memset(branch_expr, 0, sizeof(branch_expr));
-        memset(seen, 0, sizeof(seen));
-        for (size_t j = 0; j < vc; ++j) {
-          const anl_sexpr *pat = items[2u + j * 2u];
-          if (!is_list(pat) || pat->as.list.len < 1 || !is_atom(pat->as.list.items[0]))
-            return fail(g->ctx, pat, "match pattern must be (VARIANT bindings...)");
-          size_t idx = 0; const anl_sexpr *vv = NULL;
-          if (!find_enum_variant(edecl, pat->as.list.items[0], &idx, &vv))
-            return fail(g->ctx, pat, "unknown enum variant in pattern");
-          if (idx >= vc || seen[idx]) return fail(g->ctx, pat, "duplicate enum branch");
-          seen[idx] = true;
-          size_t fields = vv->as.list.len - 2u;
-          if (pat->as.list.len - 1u != fields)
-            return fail(g->ctx, pat, "pattern binding count does not match variant fields");
-          branch_expr[idx] = items[3u + j * 2u];
-          for (size_t k = 0; k < fields; ++k) {
-            if (!is_atom(pat->as.list.items[1u + k]))
-              return fail(g->ctx, pat, "pattern bindings must be variable names");
-            pat_vars[idx][k] = pat->as.list.items[1u + k];
-          }
-        }
-        for (size_t j = 0; j < vc; ++j) if (!seen[j]) return fail(g->ctx, expr, "missing enum branch");
-        const size_t id = g->match_counter++;
-        char slot[32]; snprintf(slot, sizeof(slot), "enum_tmp%zu", id);
-        const anl_sexpr *slot_atom = make_atom_copy(g, slot, strlen(slot));
-        if (slot_atom == NULL || !add_local_decl(g, slot_atom, cond_type)) return false;
-        if (!emit_block_line(g, "(store $%s %%%zu)", slot, result_temp)) return false;
-        const size_t tag_temp = g->temp_counter++;
-        anl_buf tline; anl_buf_init(&tline);
-        bool tok = emitf(g->ctx, &tline, "(let %%%zu (tag ", tag_temp) &&
-                   write_core_type(g->ctx, &tline, cond_type) &&
-                   emitf(g->ctx, &tline, " $%s))", slot);
-        if (!tok || !emit_line_buf(g, &tline)) { anl_buf_free(&tline); return false; }
-        anl_buf sw; anl_buf_init(&sw);
-        bool sok = emitf(g->ctx, &sw, "(switch %%%zu", tag_temp);
-        for (size_t j = 0; sok && j < vc; ++j)
-          sok = emitf(g->ctx, &sw, " (case %zu @ematch%zu_%zu)", j, id, j);
-        sok = sok && emit_str(g->ctx, &sw, ")");
-        if (!sok || !emit_line_buf(g, &sw)) { anl_buf_free(&sw); return false; }
-        char hname[32]; snprintf(hname, sizeof(hname), "ematch_tmp%zu", id);
-        const anl_sexpr *hidden_atom = make_atom_copy(g, hname, strlen(hname));
-        if (hidden_atom == NULL) return false;
-        bool hidden_added = false;
-        const anl_sexpr *result_type = NULL;
-        for (size_t idx = 0; idx < vc; ++idx) {
-          if (!start_block(g, "ematch%zu_%zu", id, idx)) return false;
-          const anl_sexpr *vv = vdecls[idx];
-          const anl_sexpr *vname = vv->as.list.items[1];
-          const size_t saved_vars = g->var_count;
-          for (size_t k = 0; k + 2u < vv->as.list.len; ++k) {
-            const anl_sexpr *fld = vv->as.list.items[2u + k];
-            if (!is_list(fld) || fld->as.list.len != 3 || !is_atom(fld->as.list.items[1]))
-              return fail(g->ctx, vv, "invalid enum field declaration");
-            const anl_sexpr *fname = fld->as.list.items[1];
-            const anl_sexpr *ftype = subst_type_for_decl(
-                g->ctx, edecl, cond_type, fld->as.list.items[2]);
-            if (ftype == NULL) return false;
-            const bool copy = type_is_copy_expr(ftype);
-            const size_t pt = g->temp_counter++;
-            anl_buf pline; anl_buf_init(&pline);
-            bool pok = emitf(g->ctx, &pline, "(let %%%zu (%s (variant $%s ",
-                             pt, copy ? "copy" : "move", slot) &&
-                       write_sexpr(g->ctx, &pline, vname) &&
-                       emit_str(g->ctx, &pline, " ") &&
-                       write_sexpr(g->ctx, &pline, fname) &&
-                       emit_str(g->ctx, &pline, ")))");
-            if (!pok || !emit_line_buf(g, &pline)) { anl_buf_free(&pline); return false; }
-            const anl_sexpr *pv = pat_vars[idx][k];
-            if (!add_var(g, pv, ftype)) return false;
-            const anl_sexpr *core = NULL;
-            if (!add_local_decl_unique(g, pv, ftype, &core)) return false;
-            g->vars[g->var_count - 1u].core_name = core;
-            if (!emit_block_line(g, "(store $%.*s %%%zu)",
-                                 (int)core->as.atom.len, core->as.atom.data, pt)) {
-              return false;
-            }
-          }
-          const anl_sexpr *btype = NULL; size_t btemp = 0;
-          if (!lower_expr(g, branch_expr[idx], &btype, &btemp)) return false;
-          if (!hidden_added) {
-            if (!add_local_decl(g, hidden_atom, btype)) return false;
-            hidden_added = true; result_type = btype;
-          } else if (!sexpr_equal(result_type, btype)) {
-            return fail(g->ctx, expr, "enum match branches have different types");
-          }
-          if (!emit_block_line(g, "(store $%s %%%zu)", hname, btemp)) return false;
-          for (size_t i = g->var_count; i > saved_vars; --i) {
-            anl_var *v = &g->vars[i - 1u];
-            if (v->consumed || v->is_temp) continue;
-            if (!emit_var_release(g, v)) return false;
-            v->consumed = true;
-          }
-          g->var_count = saved_vars;
-          if (!emit_block_line(g, "(drop $%s)", slot) ||
-              !emit_block_line(g, "(br @ematch_join%zu)", id)) return false;
-        }
-        if (!start_block(g, "ematch_join%zu", id)) return false;
-        const size_t joined = g->temp_counter++;
-        if (!emit_block_line(g, "(let %%%zu (move $%s))", joined, hname))
-          return false;
-        *out_type = result_type;
-        *out_temp = joined;
-        return true;
-      }
-    }
-    if (!type_is_result_expr(cond_type)) {
-      return fail(g->ctx, expr, "match requires a result or enum value");
-    }
-    if (len != 6 || !is_list(items[2]) || !is_list(items[4])) {
-      return fail(g->ctx, expr,
-                  "result match must be (match RESULT (ok NAME) THEN (err) ELSE)");
-    }
-    const anl_sexpr *ok_pattern = items[2];
-    const anl_sexpr *err_pattern = items[4];
-    if (!is_form(ok_pattern, "ok") || ok_pattern->as.list.len != 2 ||
-        !is_atom(ok_pattern->as.list.items[1]) ||
-        !is_form(err_pattern, "err") || err_pattern->as.list.len != 1) {
-      return fail(g->ctx, expr,
-                  "match patterns must be (ok NAME) and (err)");
-    }
-    const anl_sexpr *inner_type = cond_type->as.list.items[1];
-    const size_t id = g->match_counter++;
-    const size_t ok_temp = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (result.is-ok %%%zu))", ok_temp,
-                         result_temp) ||
-        !emit_block_line(g,
-                         "(switch %%%zu (case true @match_ok%zu) "
-                         "(case false @match_err%zu))",
-                         ok_temp, id, id)) {
-      return false;
-    }
-    if (!start_block(g, "match_ok%zu", id)) {
-      return false;
-    }
-    const size_t value_temp = g->temp_counter++;
-    const size_t match_saved_vars = g->var_count;
-    if (!emit_block_line(g, "(let %%%zu (result.take-ok %%%zu))",
-                         value_temp, result_temp) ||
-        !add_temp_var(g, ok_pattern->as.list.items[1], inner_type,
-                      value_temp)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    const anl_sexpr *ok_type = NULL;
-    size_t ok_expr = 0;
-    if (!lower_expr(g, items[3], &ok_type, &ok_expr)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    char hidden[32];
-    snprintf(hidden, sizeof(hidden), "match_tmp%zu", id);
-    const size_t hidden_len = strlen(hidden);
-    char *hidden_copy = (char *)anl_arena_alloc(g->ctx->arena,
-                                               hidden_len + 1u, 1);
-    anl_sexpr *hidden_atom = (anl_sexpr *)anl_arena_alloc(
-        g->ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
-    if (hidden_copy == NULL || hidden_atom == NULL) {
-      free_gen_blocks(g);
-      g->ctx->oom = true;
-      g->ctx->failed = true;
-      return false;
-    }
-    memcpy(hidden_copy, hidden, hidden_len + 1u);
-    memset(hidden_atom, 0, sizeof(*hidden_atom));
-    hidden_atom->kind = ANL_SEXPR_ATOM;
-    hidden_atom->as.atom.data = hidden_copy;
-    hidden_atom->as.atom.len = hidden_len;
-    if (!add_local_decl(g, hidden_atom, ok_type) ||
-        !emit_block_line(g, "(store $%s %%%zu)", hidden, ok_expr) ||
-        !emit_block_line(g, "(br @match_join%zu)", id)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    g->var_count = match_saved_vars;
-    if (!start_block(g, "match_err%zu", id)) {
-      return false;
-    }
-    if (!emit_block_line(g, "(result.take-err %%%zu)", result_temp)) {
-      return false;
-    }
-    const anl_sexpr *err_type = NULL;
-    size_t err_expr = 0;
-    if (!lower_expr(g, items[5], &err_type, &err_expr)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    if (!sexpr_equal(ok_type, err_type)) {
-      free_gen_blocks(g);
-      return fail(g->ctx, expr, "match branches have different types");
-    }
-    if (!emit_block_line(g, "(store $%s %%%zu)", hidden, err_expr) ||
-        !emit_block_line(g, "(br @match_join%zu)", id)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    if (!start_block(g, "match_join%zu", id)) {
-      return false;
-    }
-    const size_t joined = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (move $%s))", joined, hidden)) {
-      free_gen_blocks(g);
-      return false;
-    }
-    *out_type = ok_type;
-    *out_temp = joined;
-    return true;
+    return lower_match_expr(g, expr, out_type, out_temp);
   }
 
   if (atom_is(head, "with-borrow") || atom_is(head, "with-borrow-mut")) {

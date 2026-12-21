@@ -12447,6 +12447,10 @@ static anl_status check_program_impl(anl_arena *arena,
       return ANL_ERR_OOM;
     }
     *saved = chk;
+    for (anl_fn_ctx *fc = saved->checked_functions; fc != NULL;
+         fc = fc->next_checked) {
+      fc->checker = saved;
+    }
     program->checker = saved;
     program->instances = gen_meta;
     program->instance_count = gen_meta_count;

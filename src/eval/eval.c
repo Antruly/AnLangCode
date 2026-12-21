@@ -1877,7 +1877,17 @@ static int64_t parse_int_atom(const anl_sexpr *atom, bool is_signed,
     value = value * 10u + (uint64_t)(c - '0');
   }
   *ok = true;
-  return negative ? -(int64_t)value : (int64_t)value;
+  if (!negative) {
+    return (int64_t)value;
+  }
+  if (value > ((uint64_t)1u << 63)) {
+    *ok = false;
+    return 0;
+  }
+  if (value == ((uint64_t)1u << 63)) {
+    return INT64_MIN;
+  }
+  return -(int64_t)value;
 }
 
 static bool parse_float_atom(const anl_sexpr *atom, double *out) {

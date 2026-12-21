@@ -285,6 +285,10 @@ consistency-test: all
 language-completion-test: all
 	python3 tests/language_completion_smoke.py
 
+pattern-match-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/pattern_match_smoke.py
+
 i128-test: all
 	python3 tests/i128_smoke.py
 traits-spec-test: all

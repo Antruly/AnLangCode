@@ -20,6 +20,7 @@ make backend-test    # native backend own/shared/region/reborrow/check.cond
 make llvm-own-region-test # LLVM region/own/shared/reborrow lifecycle, dual-backend parity, negative checks and ASan/UBSan smoke
 make consistency-test # interpreter/native output consistency + leak checks
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
+make pattern-match-test # match expression vertical slice: enum payload/bool/int/string/wildcard/struct/result patterns, exhaustiveness/duplicate/unreachable diagnostics, binding types, dual-backend parity + ASan (`tests/pattern_match_smoke.py`)
 make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPPORTED; 64-bit boundary dual-backend + clang IR parity
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests

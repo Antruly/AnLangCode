@@ -245,7 +245,7 @@ def verify_matrix():
         "parse-frontend", "top-level-const", "check-types", "validate",
         "eval", "llvm", "modules", "generics", "fnvalues", "rawptr",
         "regions", "coro", "concurrency", "abi", "windows",
-        "docs-tests-ci",
+        "docs-tests-ci", "pattern-match",
     }
     missing = required_ids - set(rows)
     extra = set(rows) - required_ids
