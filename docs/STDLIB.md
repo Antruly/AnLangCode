@@ -1492,12 +1492,12 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 
 当前语法糖范围与限制：
 
-- 支持全部 Copy 标量宽度 `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool` 作为参数、`yield`、返回值与局部变量（`ret` 与 `yield` 类型必须一致；非 Copy 标量参数/返回/yield/局部以 `E_UNSUPPORTED` 拒绝，值类型不匹配以 `E_TYPE_MISMATCH` 拒绝）；
-- 按类型分槽：参数与局部变量按类型分配 1/2/4/8 字节宽、自然对齐的槽位，展开器使用 `coro.new_typed`（描述符串）与 `coro.slot_get_typed`/`coro.slot_set_typed`；运行时句柄头/槽位描述符布局与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致，`coro.slot_type`/`coro.slot_width`/`coro.slot_align`/`coro.slot_offset`/`coro.data_offset`/`coro.data_size` 查询布局；旧 `coro.new`/`coro.slot_get`/`coro.slot_set` 保持全 `i64` 兼容语义（详见 `docs/COROUTINES.md`）；
+- 支持全部 Copy 标量宽度 `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool` 与浮点标量 `f32`/`f64` 作为参数、`yield`、返回值与局部变量（`ret` 与 `yield` 类型必须一致，含 `f32`≠`f64`/`f32`≠`i32` 报 `E_TYPE_MISMATCH`；非 Copy 标量参数/返回/yield/局部以 `E_UNSUPPORTED` 拒绝，值类型不匹配以 `E_TYPE_MISMATCH` 拒绝）；
+- 按类型分槽：参数与局部变量按类型分配 1/2/4/8 字节宽、自然对齐的槽位（描述符 `c`/`B`/`b`/`h`/`H`/`i`/`I`/`l`/`L`/`f`/`d`，`coro.slot_type` 返回 1..11；`f32`=4/4、`f64`=8/8 按 IEEE-754 位模式原样往返，NaN/Inf/-0.0 保持位模式），展开器使用 `coro.new_typed`（描述符串）与 `coro.slot_get_typed`/`coro.slot_set_typed`；运行时句柄头/槽位描述符布局与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致，`coro.slot_type`/`coro.slot_width`/`coro.slot_align`/`coro.slot_offset`/`coro.data_offset`/`coro.data_size` 查询布局；旧 `coro.new`/`coro.slot_get`/`coro.slot_set` 保持全 `i64` 兼容语义（详见 `docs/COROUTINES.md`）；
 - 支持 `let`、`set`、`yield`、`return`、`break`/`continue`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、`loop`（嵌套/`break`/`continue`/`yield`）、独立 `call`/`call.trait`/`call.fn` 与 `print`/`println`/`eprint`/`eprintln` 语句与 `match` 语句（bool/整数/通配/绑定/const 字面量模式；分支体可为 `(do ...)` 或单条语句），并支持任意嵌套的 `yield` 与跨状态保持；
 - 局部变量按分支作用域分配独立槽位（同名变量可在不同 `if`/`for`/`loop`/`match` 分支重复声明），`yield` 后从类型化槽位恢复；`for` 循环变量与 `match` 绑定同样跨 `yield` 保持；
-- 不支持的语句（如 `unsafe`、嵌套 `coro`、`drop`）给稳定 `E_UNSUPPORTED`；`match` 的 result/enum/struct 模式与浮点/字符串/结构体槽位暂不支持；上限 512 状态/256 槽位/32 参数；
-- 测试：`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖全部 Copy 标量宽度/边界值、类型化槽位布局与类型不匹配/越界/无效描述符、`loop`、导入模块、LLVM 结构体/签名检查、稳定负例与解释器/原生/ASan/LSan 双后端；`make coro-entry-test`（`tests/coro_entry_smoke.py`）覆盖入口文件 coro、`for`/`match`/调用语句、`yield` 值传递、分支局部作用域、伪造/已释放句柄、负例与解释器/原生/ASan 双后端；`make coro-yield-test` 覆盖导入模块 coro。
+- 不支持的语句（如 `unsafe`、嵌套 `coro`、`drop`）给稳定 `E_UNSUPPORTED`；`match` 的 result/enum/struct 模式与字符串/结构体/聚合/引用/指针槽位暂不支持；上限 512 状态/256 槽位/32 参数；
+- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/yield/局部、分支局部跨 yield 保持、IEEE-754 位模式往返（NaN/Inf/-0.0）、描述符/类型编码/布局、导入模块、LLVM `bitcast` lowering、稳定负例与解释器/原生/ASan/LSan 双后端；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖全部整数/bool Copy 标量宽度/边界值、类型化槽位布局与类型不匹配/越界/无效描述符、`loop`、导入模块、LLVM 结构体/签名检查、稳定负例与解释器/原生/ASan/LSan 双后端；`make coro-entry-test`（`tests/coro_entry_smoke.py`）覆盖入口文件 coro、`for`/`match`/调用语句、`yield` 值传递、分支局部作用域、伪造/已释放句柄、负例与解释器/原生/ASan 双后端；`make coro-yield-test` 覆盖导入模块 coro。
 
 实现位于导入展开阶段，把 `coro` 声明降级为调用 `coro.*` 状态运行时，不引入 C 栈切换；入口文件与导入模块共享同一展开器。
 

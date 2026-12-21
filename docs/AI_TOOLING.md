@@ -180,6 +180,7 @@ make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试
 make coro-entry-test   # 入口文件 coro 展开、for/match/独立调用语句、分支局部作用域与 yield 跨状态保持、诊断负例与解释器/原生/ASan 测试（tests/coro_entry_smoke.py）
 make coro-typed-test   # 类型化协程门禁：全部 Copy 标量宽度参数/返回/yield/局部、按类型分槽（槽宽/对齐/偏移与 LLVM 结构体一致）、loop 嵌套/break/continue/yield、导入模块、稳定诊断负例与解释器/原生/ASan 测试（tests/coro_typed_smoke.py）
+make coro-float-test # 浮点类型化协程门禁：f32/f64 参数/返回/yield/局部、分支局部跨 yield 保持、按类型分槽（f32=4/4, f64=8/8）与 IEEE-754 位模式往返（NaN/Inf/-0.0）、LLVM bitcast/结构体、导入模块、稳定诊断负例与解释器/原生/ASan/LSan 测试（tests/coro_float_smoke.py）
 make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队列截止时间 110、IO 取消与 echo（解释器/原生 + anio/epoll 回退）双后端测试
 make net-anio-test     # std.net TCP 传输在 anio provider 下的 connect/accept/send/recv/deadline 110/取消/负例与 provider 选择/回退双后端测试（`tests/net_anio_smoke.py`，含大负载部分写 echo）
 make time-test         # std.time 时钟/休眠测试

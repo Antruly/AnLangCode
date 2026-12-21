@@ -21,8 +21,8 @@
   - `NAME_next(h i64) -> T`：恢复执行到下一个 `yield` 或 `return`，返回 `T`；
   - `NAME_done(h i64) -> bool`：查询完成标记；
   - `NAME_free(h i64)`：释放句柄。
-- `ret` 与 `yield` 类型必须相同（同为 Copy 标量类型 `T`），`NAME_next` 即返回 `T`；不匹配时报 `E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
-- 参数、返回、`yield` 与局部变量支持全部 Copy 标量宽度：`u8`、`u16`、`u32`、`u64`、`i8`、`i16`、`i32`、`i64`、`bool`。`string`、`f32`/`f64`、聚合/引用/指针等其他类型在展开期以稳定 `E_UNSUPPORTED` 拒绝。
+- `ret` 与 `yield` 类型必须相同（同为 Copy 标量类型 `T`），`NAME_next` 即返回 `T`；不匹配（含 `f32`≠`f64`、`f32`≠`i32`）时报 `E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- 参数、返回、`yield` 与局部变量支持全部 Copy 标量宽度：`u8`、`u16`、`u32`、`u64`、`i8`、`i16`、`i32`、`i64`、`bool` 以及浮点标量 `f32`、`f64`。`string`、聚合/引用/指针等其他类型在展开期以稳定 `E_UNSUPPORTED` 拒绝。
 - 保留既有语义：`NAME_next` 从上次 `yield` 的续体恢复，所有局部变量/参数/循环变量/模式绑定通过类型化槽位跨 `yield` 保持；`yield` 与 `return` 值必须与声明类型一致，否则报 `E_TYPE_MISMATCH [TYPE]`。
 
 ## 2. 类型化槽位布局（解释器与 LLVM 一致）
@@ -59,12 +59,15 @@
 | `u32` | `I` | 7 | 4 | 4 | 否 |
 | `i64` | `l` | 8 | 8 | 8 | 是 |
 | `u64` | `L` | 9 | 8 | 8 | 否 |
+| `f32` | `f` | 10 | 4 | 4 | 否（IEEE-754 位模式） |
+| `f64` | `d` | 11 | 8 | 8 | 否（IEEE-754 位模式） |
 
-- 新生成代码在 `NAME_new` 中调用 `(coro.new_typed STATE NSLOTS "描述符串")`，描述符串按参数与局部变量槽位顺序给出（例如 `"cBlHbI"`）；`coro.slot_get_typed`/`coro.slot_set_typed` 按声明类型以精确宽度读写并做有符号/无符号扩展与布尔规范化。
-- 旧的 `coro.new(initial_state, slots)` 等价于全部槽位为 `i64`（`l`），`coro.slot_get`/`coro.slot_set` 保持既有 `i64` 语义并兼容 `std.coro`/`std.sched`；在类型化句柄上按槽位实际类型读写低宽度字节。
+- 新生成代码在 `NAME_new` 中调用 `(coro.new_typed STATE NSLOTS "描述符串")`，描述符串按参数与局部变量槽位顺序给出（例如 `"cBlHbI"`、`"cBdbf"`）；`coro.slot_get_typed`/`coro.slot_set_typed` 按声明类型以精确宽度读写并做有符号/无符号扩展与布尔规范化。
+- 浮点槽位（`f`/`d`，`slot_type` 为 `10`/`11`）按 IEEE-754 位模式原样往返：`f32` 取低 32 位、`f64` 取 64 位作为 `uint64_t` 位模式传输与存储，不经过浮点↔整数数值转换，因此 NaN payload、signaling NaN、`±Inf`、`-0.0`、次正规数与最大有限值均保持精确位模式；typed get/set 类型不匹配（`f32`≠`f64`、`f32`≠`i32` 等）仍按类型编码校验。
+- 旧的 `coro.new(initial_state, slots)` 等价于全部槽位为 `i64`（`l`），`coro.slot_get`/`coro.slot_set` 保持既有 `i64` 语义并兼容 `std.coro`/`std.sched`；在类型化句柄上按槽位实际类型读写低宽度字节（在 `f32`/`f64` 槽位上即原始位模式：`f32` 按键宽零扩展为 32 位位模式，`f64` 为 64 位位模式）。
 - 运行时严格校验句柄存活、槽位索引与类型编码：类型不匹配的 typed get 返回 `0`、typed set 返回 `false` 且不写入；越界/伪造/已释放句柄返回安全哨兵（`state -1`、`done true`、`slot_get 0`、布局查询 `0`、`slot_offset` 无效返回全 1 的 `u64`、`free` 安全空操作）。
 - 布局查询内建（Core 指令与 AnLang 表面语法一致）：`(coro.slot_type h idx) -> u32`、`(coro.slot_width h idx) -> u32`、`(coro.slot_align h idx) -> u32`、`(coro.slot_offset h idx) -> u64`、`(coro.data_offset h) -> u64`、`(coro.data_size h) -> u64`。它们同时由解释器运行时与 LLVM 运行时调用返回同一布局，测试以解释器/原生逐行对拍验证。
-- LLVM 后端为窄类型 lowering 发射精确位宽：`NAME_new` 接收 `i8/i16/i32/i64/i1` 参数，`NAME_next` 返回对应位宽（`bool` 为 `i1`）；typed get 结果按目标宽度 `trunc i64`（`bool` 经 `icmp ne i64 ..., 0`），typed set 值 `zext` 到 `i64` 后调用 `@anl_coro_slot_set_typed`，与运行时描述符宽度/对齐一致。
+- LLVM 后端为窄类型 lowering 发射精确位宽：`NAME_new` 接收 `i8/i16/i32/i64/i1/float/double` 参数，`NAME_next` 返回对应位宽（`bool` 为 `i1`，`f32` 为 `float`，`f64` 为 `double`）；typed get 结果按目标宽度 `trunc i64`（`bool` 经 `icmp ne i64 ..., 0`，`f32` 经 `trunc i64 -> i32` 后 `bitcast i32 to float`，`f64` 经 `bitcast i64 to double`），typed set 整数 `zext` 到 `i64`、布尔 `zext i1`，`f32`/`f64` 分别 `bitcast float to i32` + `zext` 与 `bitcast double to i64` 后调用 `@anl_coro_slot_set_typed`，与运行时描述符宽度/对齐及位模式一致。
 
 ## 3. 语句与作用域
 
@@ -75,7 +78,7 @@
 - 独立调用语句 `(call ...)`/`(call.trait ...)`/`(call.fn ...)` 与 `print`/`println`/`eprint`/`eprintln`；
 - `match` 语句（bool/整数/通配/绑定/const 字面量模式，分支体可为 `(do ...)` 或单条语句，要求整数匹配有通配/绑定分支、bool 覆盖 true/false 或有通配/绑定分支，并检查重复/不可达分支）。
 
-`if`/`while`/`for`/`loop`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域，同名局部变量在不同分支展开为唯一槽位；`yield` 后所有局部变量通过 typed slot get/set 跨状态保持；`match` scrutinee 只求值一次。局部变量类型由表达式推断（常量、算术/比较、`cast`、已知函数调用的返回类型、`match` 分支值等），未知表达式回退 `i64`；`string` 或非 Copy 标量结果报 `E_UNSUPPORTED`。
+`if`/`while`/`for`/`loop`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域，同名局部变量在不同分支展开为唯一槽位；`yield` 后所有局部变量（含 `f32`/`f64`）通过 typed slot get/set 跨状态保持；`match` scrutinee 只求值一次。局部变量类型由表达式推断（常量、`f32`/`f64` 浮点算术与 `fadd`/`fsub`/`fmul`/`fdiv`、整数算术/比较、`cast`、已知函数调用的返回类型、`match` 分支值等），未知表达式回退 `i64`；`string`、聚合、指针或引用等非 Copy 标量结果报 `E_UNSUPPORTED`。
 
 ## 4. 稳定诊断
 
@@ -83,13 +86,13 @@
 - 嵌套 `coro`：`E_UNSUPPORTED [TYPE] unsupported nested coro declaration inside coro`。
 - `unsafe`：`E_UNSUPPORTED [TYPE] unsupported unsafe statement inside coro`。
 - 其他不支持的语句（如 `drop`）：`E_UNSUPPORTED [TYPE] unsupported statement inside coro`。
-- 不支持的参数/返回/`yield`/局部类型：`E_UNSUPPORTED [TYPE] coro <param|ret|yield|local> type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool)`。
-- `ret` 与 `yield` 类型不同：`E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- 不支持的参数/返回/`yield`/局部类型（`string`、聚合、引用/指针等）：`E_UNSUPPORTED [TYPE] coro <param|ret|yield|local> type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)`。
+- `ret` 与 `yield` 类型不同（含 `f32`≠`f64`、`f32`≠`i32`）：`E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
 - `yield`/`return`/`set` 表达式类型不匹配：`E_TYPE_MISMATCH [TYPE] coro <yield|return|set> value must have type <T>`。
 - 非法 `loop` 形式：`E_TYPE_INVALID [TYPE] loop must be (loop (do ...))`；非法 `for` 变量与非穷尽 `match` 保持既有类型诊断。
 - 不支持的模式/槽位类型（result/enum/struct 模式、字符串/结构体槽位）保持稳定 `E_UNSUPPORTED`。
 
 ## 5. 限制与测试
 
-- 固定上限 512 状态 / 256 槽位 / 32 参数；仅支持 Copy 标量（无浮点、字符串、聚合、引用/指针槽位）；不支持 `unsafe` 或嵌套 `coro` 声明；协程 `match` 不含 result/enum/struct 模式；无 async/await 或原生栈协程。
-- 测试：`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖全部 Copy 标量宽度作为参数/返回/yield/局部、边界值、类型化槽位布局与类型不匹配/越界/无效描述符/伪造与已释放句柄、`loop`（嵌套/`break`/`continue`/`yield`）、导入模块类型化协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与函数签名检查、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。
+- 固定上限 512 状态 / 256 槽位 / 32 参数；仅支持 Copy 标量（整数/bool/`f32`/`f64`，无 `string`、聚合、引用/指针槽位）；不支持 `unsafe` 或嵌套 `coro` 声明；协程 `match` 不含 result/enum/struct 模式且 scrutinee 仅支持 bool/整数；无 async/await 或原生栈协程。
+- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/`yield`/局部与 `set`、`if`/`while`/`loop`/`for`/`match` 分支局部跨 `yield` 保持、NaN/Inf/-0.0/次正规/最大有限值等 IEEE-754 位模式往返、描述符 `f`/`d` 与 `slot_type` 10/11/宽高对齐布局、typed get/set 与 legacy 位模式读写/类型不匹配/越界/无效描述符/伪造与已释放句柄、导入模块浮点协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与 `bitcast` lowering、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖整数/bool 宽度作为参数/返回/yield/局部、边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查与稳定负例；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。

@@ -33,6 +33,8 @@ typedef enum coro_type {
   CORO_TY_U32,
   CORO_TY_U64,
   CORO_TY_BOOL,
+  CORO_TY_F32,
+  CORO_TY_F64,
   CORO_TY_STRING,
   CORO_TY_UNSUPPORTED
 } coro_type;
@@ -162,6 +164,8 @@ static coro_type coro_type_from_atom(const anl_sexpr *t) {
   if (atom_is(t, "u32")) return CORO_TY_U32;
   if (atom_is(t, "u64")) return CORO_TY_U64;
   if (atom_is(t, "bool")) return CORO_TY_BOOL;
+  if (atom_is(t, "f32")) return CORO_TY_F32;
+  if (atom_is(t, "f64")) return CORO_TY_F64;
   if (atom_is(t, "string")) return CORO_TY_STRING;
   return CORO_TY_UNSUPPORTED;
 }
@@ -172,8 +176,12 @@ static bool coro_type_is_int(coro_type t) {
          t == CORO_TY_U32 || t == CORO_TY_U64;
 }
 
+static bool coro_type_is_float(coro_type t) {
+  return t == CORO_TY_F32 || t == CORO_TY_F64;
+}
+
 static bool coro_type_is_scalar(coro_type t) {
-  return coro_type_is_int(t) || t == CORO_TY_BOOL;
+  return coro_type_is_int(t) || t == CORO_TY_BOOL || coro_type_is_float(t);
 }
 
 static bool coro_sig_add(imp_ctx *ctx, imp_module *m, const char *name,
@@ -1163,6 +1171,8 @@ static const char *coro_type_name(coro_type t) {
     case CORO_TY_U32: return "u32";
     case CORO_TY_U64: return "u64";
     case CORO_TY_BOOL: return "bool";
+    case CORO_TY_F32: return "f32";
+    case CORO_TY_F64: return "f64";
     case CORO_TY_STRING: return "string";
     default: return "i64";
   }
@@ -1179,6 +1189,8 @@ static char coro_type_desc_char(coro_type t) {
     case CORO_TY_U32: return 'I';
     case CORO_TY_I64: return 'l';
     case CORO_TY_U64: return 'L';
+    case CORO_TY_F32: return 'f';
+    case CORO_TY_F64: return 'd';
     default: return 'l';
   }
 }
@@ -1200,7 +1212,7 @@ static bool coro_fail_scalar_type(imp_ctx *ctx, const anl_sexpr *at,
   char buf[128];
   int n = snprintf(buf, sizeof buf,
                    "coro %s type must be a Copy scalar "
-                   "(i8/i16/i32/i64/u8/u16/u32/u64/bool)", what);
+                   "(i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)", what);
   if (n <= 0 || (size_t)n >= sizeof buf)
     return coro_fail_unsupported(ctx, at, "coro type must be a Copy scalar");
   char *msg = dup_str(ctx, buf, (size_t)n);
@@ -1543,6 +1555,13 @@ static coro_type coro_infer_expr_type(coro_builder *b, const anl_sexpr *e) {
   if (atom_is(head, "const") && len >= 2u)
     return coro_type_from_atom(e->as.list.items[1]);
   if (atom_is(head, "string") && len == 2u) return CORO_TY_STRING;
+  if (atom_is(head, "make") || atom_is(head, "array") ||
+      atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
+      atom_is(head, "make.array") || atom_is(head, "ptr.null") ||
+      atom_is(head, "ptr.from_u64") || atom_is(head, "borrow.shared") ||
+      atom_is(head, "borrow.mut") || atom_is(head, "reborrow.shared") ||
+      atom_is(head, "reborrow.mut"))
+    return CORO_TY_UNSUPPORTED;
   if (atom_is(head, "cast") && len == 4u) {
     if (atom_is(e->as.list.items[1], "checked")) return CORO_TY_UNKNOWN;
     return coro_type_from_atom(e->as.list.items[2]);
@@ -1561,6 +1580,23 @@ static coro_type coro_infer_expr_type(coro_builder *b, const anl_sexpr *e) {
   }
   if (atom_is(head, "bitnot") && len >= 2u)
     return coro_infer_expr_type(b, e->as.list.items[1]);
+  if ((atom_is(head, "fadd") || atom_is(head, "fsub") ||
+       atom_is(head, "fmul") || atom_is(head, "fdiv")) && len >= 3u) {
+    coro_type tt = coro_infer_expr_type(b, e->as.list.items[1]);
+    if (tt != CORO_TY_UNKNOWN) return tt;
+    return coro_infer_expr_type(b, e->as.list.items[2]);
+  }
+  if (atom_is(head, "float") && len >= 3u &&
+      (atom_is(e->as.list.items[1], "add") ||
+       atom_is(e->as.list.items[1], "sub") ||
+       atom_is(e->as.list.items[1], "mul") ||
+       atom_is(e->as.list.items[1], "div")))
+    return coro_type_from_atom(e->as.list.items[2]);
+  if (atom_is(head, "unary") && len >= 3u && is_atom(e->as.list.items[1]) &&
+      atom_is(e->as.list.items[1], "fneg"))
+    return coro_type_from_atom(e->as.list.items[2]);
+  if (atom_is(head, "select") && len >= 3u)
+    return coro_infer_expr_type(b, e->as.list.items[2]);
   if (atom_is(head, "eq") || atom_is(head, "ne") || atom_is(head, "lt") ||
       atom_is(head, "le") || atom_is(head, "gt") || atom_is(head, "ge") ||
       atom_is(head, "and") || atom_is(head, "or") || atom_is(head, "not") ||
@@ -2173,6 +2209,10 @@ static bool coro_emit_store_slot(coro_builder *b, anl_buf *out,
 static bool coro_emit_zero_return(imp_ctx *ctx, anl_buf *out, coro_type t) {
   if (t == CORO_TY_BOOL)
     return append_s(ctx, out, "(return (const bool false))");
+  if (coro_type_is_float(t))
+    return append_s(ctx, out, "(return (const ") &&
+           append_s(ctx, out, coro_type_name(t)) &&
+           append_s(ctx, out, " 0.0))");
   return append_s(ctx, out, "(return (const ") &&
          append_s(ctx, out, coro_type_name(t)) &&
          append_s(ctx, out, " 0))");
@@ -2220,8 +2260,7 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
       !form_is(yield, "yield") || !form_is(effects, "effects"))
     return coro_fail_type(
         ctx, decl, "coro signature must be params/ret/yield/effects");
-  if (ret->as.list.len != 2u || yield->as.list.len != 2u ||
-      !is_atom(ret->as.list.items[1]) || !is_atom(yield->as.list.items[1]))
+  if (ret->as.list.len != 2u || yield->as.list.len != 2u)
     return coro_fail_type(ctx, ret, "coro ret/yield must name a scalar type");
   coro_type ret_ty = coro_type_from_atom(ret->as.list.items[1]);
   coro_type yield_ty = coro_type_from_atom(yield->as.list.items[1]);

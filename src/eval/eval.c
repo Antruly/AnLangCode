@@ -62,6 +62,10 @@ struct anl_eval_value {
   struct eval_alloc *owner_alloc;
   const anl_sexpr *region_name;
   int64_t module_handle;
+  /* Exact f32 IEEE-754 bit pattern for ANL_SEM_FLOAT values with bits==32.
+     Kept alongside the widened double so slot get/set and bits casts never
+     quiet signaling NaNs or alter payload bits through numeric conversion. */
+  uint32_t f32_bits;
   union {
     bool boolean;
     uint64_t integer;
@@ -455,7 +459,26 @@ static anl_eval_value *val_float(anl_eval_ctx *ev, anl_sem_type *type,
                                 double f) {
   anl_eval_value *v = val_new(ev, type);
   if (v != NULL) {
-    v->as.floating = f;
+    if (type != NULL && type->kind == ANL_SEM_FLOAT && type->bits == 32u) {
+      float ff = (float)f;
+      uint32_t bits = 0;
+      memcpy(&bits, &ff, sizeof(bits));
+      v->f32_bits = bits;
+      v->as.floating = (double)ff;
+    } else {
+      v->as.floating = f;
+    }
+  }
+  return v;
+}
+static anl_eval_value *val_float32_bits(anl_eval_ctx *ev, anl_sem_type *type,
+                                       uint32_t bits) {
+  anl_eval_value *v = val_new(ev, type);
+  if (v != NULL) {
+    v->f32_bits = bits;
+    float ff = 0.0f;
+    memcpy(&ff, &bits, sizeof(ff));
+    v->as.floating = (double)ff;
   }
   return v;
 }
@@ -636,6 +659,8 @@ static int eval_coro_type_code(const anl_sexpr *t) {
   if (atom_is(t, "u32")) return 6;
   if (atom_is(t, "i64")) return 7;
   if (atom_is(t, "u64")) return 8;
+  if (atom_is(t, "f32")) return 9;
+  if (atom_is(t, "f64")) return 10;
   return -1;
 }
 
@@ -1340,9 +1365,14 @@ static bool eval_serialize_scalar(anl_eval_ctx *ev, eval_alloc *a,
     eval_write_le(dst, raw, width);
   } else if (type->kind == ANL_SEM_FLOAT) {
     if (type->bits == 32u) {
-      float f = (float)value->as.floating;
       uint32_t bits = 0;
-      memcpy(&bits, &f, sizeof(bits));
+      if (value->type != NULL && value->type->kind == ANL_SEM_FLOAT &&
+          value->type->bits == 32u) {
+        bits = value->f32_bits;
+      } else {
+        float f = (float)value->as.floating;
+        memcpy(&bits, &f, sizeof(bits));
+      }
       eval_write_le(dst, (uint64_t)bits, 4);
     } else {
       double d = value->as.floating;
@@ -1455,6 +1485,7 @@ static bool eval_deserialize_scalar(anl_eval_ctx *ev, const eval_alloc *a,
       uint32_t raw = (uint32_t)bits;
       float f = 0.0f;
       memcpy(&f, &raw, sizeof(f));
+      value->f32_bits = raw;
       value->as.floating = (double)f;
     } else {
       double d = 0.0;
@@ -2339,9 +2370,14 @@ static anl_eval_value *eval_cast(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (from->kind == ANL_SEM_FLOAT && to->kind == ANL_SEM_INT) {
       uint64_t raw = 0;
       if (from->bits == 32) {
-        float f = (float)va->as.floating;
         uint32_t u = 0;
-        memcpy(&u, &f, sizeof(u));
+        if (va->type != NULL && va->type->kind == ANL_SEM_FLOAT &&
+            va->type->bits == 32u) {
+          u = va->f32_bits;
+        } else {
+          float f = (float)va->as.floating;
+          memcpy(&u, &f, sizeof(u));
+        }
         raw = (uint64_t)u;
       } else if (from->bits == 64) {
         double d = va->as.floating;
@@ -2354,13 +2390,11 @@ static anl_eval_value *eval_cast(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     if (from->kind == ANL_SEM_INT && to->kind == ANL_SEM_FLOAT) {
       const uint64_t raw = eval_u64(va) & int_mask(from->bits);
-      double d = 0.0;
       if (to->bits == 32) {
-        uint32_t u = (uint32_t)raw;
-        float f = 0.0f;
-        memcpy(&f, &u, sizeof(f));
-        d = (double)f;
-      } else if (to->bits == 64) {
+        return val_float32_bits(ev, to, (uint32_t)raw);
+      }
+      double d = 0.0;
+      if (to->bits == 64) {
         memcpy(&d, &raw, sizeof(d));
       } else {
         ev_fail(ev, op, ANL_DIAG_UNSUPPORTED, "unsupported cast");
@@ -3304,6 +3338,7 @@ static bool ffi_decode_scalar(anl_eval_ctx *ev, const anl_ffi_type *ft,
       const uint32_t raw = (uint32_t)eval_read_le(bytes, 4);
       float f = 0.0f;
       memcpy(&f, &raw, sizeof(f));
+      v->f32_bits = raw;
       v->as.floating = (double)f;
     } else {
       const uint64_t raw = eval_read_le(bytes, 8);
@@ -3410,9 +3445,13 @@ static bool ffi_encode_value(anl_eval_ctx *ev, const anl_ffi_type *ft,
         return false;
       }
       if (ft->bits == 32) {
-        float f = (float)value->as.floating;
         uint32_t bits = 0;
-        memcpy(&bits, &f, sizeof(bits));
+        if (value->type->kind == ANL_SEM_FLOAT && value->type->bits == 32u) {
+          bits = value->f32_bits;
+        } else {
+          float f = (float)value->as.floating;
+          memcpy(&bits, &f, sizeof(bits));
+        }
         eval_write_le(dst, (uint64_t)bits, 4);
       } else {
         double d = value->as.floating;
@@ -8911,22 +8950,42 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       if (vv == NULL) return NULL;
       bool match = slot_type->kind == ANL_SEM_BOOL
                        ? vv->type->kind == ANL_SEM_BOOL
-                       : (vv->type->kind == ANL_SEM_INT &&
-                          vv->type->bits == slot_type->bits &&
-                          vv->type->is_signed == slot_type->is_signed);
+                       : slot_type->kind == ANL_SEM_FLOAT
+                             ? (vv->type->kind == ANL_SEM_FLOAT &&
+                                vv->type->bits == slot_type->bits)
+                             : (vv->type->kind == ANL_SEM_INT &&
+                                vv->type->bits == slot_type->bits &&
+                                vv->type->is_signed == slot_type->is_signed);
       if (!match) {
         ev_fail(ev, items[4], ANL_DIAG_TYPE_MISMATCH,
                 "coro.slot_set_typed value type mismatch");
         return NULL;
       }
-      uint64_t raw = vv->type->kind == ANL_SEM_BOOL
-                         ? (vv->as.boolean ? 1u : 0u)
-                         : vv->as.integer;
+      uint64_t raw = 0;
+      if (vv->type->kind == ANL_SEM_BOOL) {
+        raw = vv->as.boolean ? 1u : 0u;
+      } else if (slot_type->kind == ANL_SEM_FLOAT) {
+        if (slot_type->bits == 32u) {
+          raw = (uint64_t)vv->f32_bits;
+        } else {
+          double d = vv->as.floating;
+          memcpy(&raw, &d, sizeof(raw));
+        }
+      } else {
+        raw = vv->as.integer;
+      }
       return val_bool(ev, anl_coro_slot_set_typed(h, idx, code, raw) != 0);
     }
     uint64_t raw = anl_coro_slot_get_typed(h, idx, code);
     if (slot_type->kind == ANL_SEM_BOOL)
       return val_bool(ev, raw != 0u);
+    if (slot_type->kind == ANL_SEM_FLOAT) {
+      if (slot_type->bits == 32u)
+        return val_float32_bits(ev, slot_type, (uint32_t)raw);
+      double d = 0.0;
+      memcpy(&d, &raw, sizeof(d));
+      return val_float(ev, slot_type, d);
+    }
     return val_int(ev, slot_type, raw);
   }
   if (atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||

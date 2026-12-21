@@ -839,6 +839,10 @@ coro-typed-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/coro_typed_smoke.py
 
+coro-float-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/coro_float_smoke.py
+
 fs-list-test: all
 	python3 tests/fs_list_smoke.py
 

@@ -11,6 +11,24 @@ conventional commit subjects.
 
 ### Added
 
+- Typed coroutine float slots: `(coro ...)` now accepts `f32`/`f64` for
+  params, returns, yields and locals (including `let`/`set` and branch locals
+  in `if`/`while`/`loop`/`for`/`match` preserved across `yield`) alongside
+  existing integer/bool Copy scalars. Descriptor chars `'f'`/`'d'` and
+  `coro.slot_type` codes 10/11 allocate 4/4 and 8/8 width/alignment slots;
+  typed get/set transports IEEE-754 bit patterns verbatim (low 32 bits for
+  `f32`, 8 bytes for `f64`) without numeric i64 conversion, so NaN payloads,
+  signaling NaNs, `+/-Inf`, `-0.0`, subnormals and max finite values
+  round-trip identically across the interpreter runtime and LLVM
+  `%anl.coro.state` / `%anl.coro.slot` bitcast lowering. `ret`/`yield`
+  mismatch (`f32` != `f64`, `f32` != `i32`) remains `E_TYPE_MISMATCH`;
+  string/aggregate/reference/pointer slots remain `E_UNSUPPORTED`. New
+  `make coro-float-test` (`tests/coro_float_smoke.py`) covers
+  positive/negative/boundary cases, imported modules, LLVM IR layout/lowering
+  checks, dual-backend parity and ASan/LSan; docs synced in
+  `docs/COROUTINES.md`, `docs/ANL_FORMAT.md` section 3.2,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/CONCURRENCY.md`,
+  `docs/STDLIB.md` (both copies) and CI.
 - Defer scope-exit cleanup vertical slice (`(defer STMT)`): runs statements
   LIFO at lexical block exit (normal exit, `return`, `break`/`continue`;
   function-entry defers run after return-value evaluation; traps/process exit

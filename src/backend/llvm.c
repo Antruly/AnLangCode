@@ -180,6 +180,8 @@ static int coro_type_code_ll(const anl_sexpr *t) {
   if (atom_eq(t, "u32")) return 6;
   if (atom_eq(t, "i64")) return 7;
   if (atom_eq(t, "u64")) return 8;
+  if (atom_eq(t, "f32")) return 9;
+  if (atom_eq(t, "f64")) return 10;
   return -1;
 }
 static bool form_is(const anl_sexpr *e, const char *t) {
@@ -6127,7 +6129,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (slt == NULL) return false;
     if (setop) {
       char *ext = v3;
-      if (strcmp(slt, "i64") != 0) {
+      if (atom_eq(it[3], "f32")) {
+        /* Transport IEEE-754 bits verbatim: float <-> i32 <-> i64. */
+        char *b32 = new_val(f);
+        em(f, "  %s = bitcast float %s to i32", b32, v3);
+        ext = new_val(f);
+        em(f, "  %s = zext i32 %s to i64", ext, b32);
+      } else if (atom_eq(it[3], "f64")) {
+        ext = new_val(f);
+        em(f, "  %s = bitcast double %s to i64", ext, v3);
+      } else if (strcmp(slt, "i64") != 0) {
         ext = new_val(f);
         em(f, "  %s = zext %s %s to i64", ext, slt, v3);
       }
@@ -6143,6 +6154,17 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (atom_eq(it[3], "bool")) {
       char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
       b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    if (atom_eq(it[3], "f32")) {
+      char *tr=new_val(f), *bc=new_val(f);
+      em(f, "  %s = trunc i64 %s to i32", tr, r);
+      em(f, "  %s = bitcast i32 %s to float", bc, tr);
+      b->need_json = true; *ot="float"; *ov=bc; *oct=it[3]; return true;
+    }
+    if (atom_eq(it[3], "f64")) {
+      char *bc=new_val(f);
+      em(f, "  %s = bitcast i64 %s to double", bc, r);
+      b->need_json = true; *ot="double"; *ov=bc; *oct=it[3]; return true;
     }
     if (strcmp(slt, "i64") != 0) {
       char *tr=new_val(f);

@@ -4841,6 +4841,8 @@ static anl_sem_type *coro_scalar_sem_type(anl_type_checker *chk,
   if (atom_is(t, "u16")) return type_basic(chk, ANL_SEM_INT, 16, false);
   if (atom_is(t, "u32")) return type_basic(chk, ANL_SEM_INT, 32, false);
   if (atom_is(t, "u64")) return type_basic(chk, ANL_SEM_INT, 64, false);
+  if (atom_is(t, "f32")) return type_basic(chk, ANL_SEM_FLOAT, 32, false);
+  if (atom_is(t, "f64")) return type_basic(chk, ANL_SEM_FLOAT, 64, false);
   return NULL;
 }
 

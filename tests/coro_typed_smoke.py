@@ -647,9 +647,9 @@ def test_negative_cases():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "Copy scalar", "i64")
 
-    expect_reject("unsupported_ret_float", '''(anl 1 (module smoke.typedfloat)
-  (coro g (params) (ret f32) (yield f32) (effects alloc)
-    (return (const f32 1.0)))
+    expect_reject("unsupported_ret_string", '''(anl 1 (module smoke.typedfloat)
+  (coro g (params) (ret string) (yield string) (effects alloc)
+    (return "x"))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "Copy scalar")
 

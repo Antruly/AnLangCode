@@ -11,7 +11,11 @@
      'c' i8    'B' u8    'b' bool
      'h' i16   'H' u16
      'i' i32   'I' u32
-     'l' i64   'L' u64 */
+     'l' i64   'L' u64
+     'f' f32   'd' f64
+   Float slots store raw IEEE-754 bit patterns (low 32 bits for f32) and
+   are transported through the typed API as uint64_t bit patterns, never as
+   numeric i64 conversions. */
 typedef enum anl_coro_type_code {
   ANL_CORO_T_I8 = 0,
   ANL_CORO_T_U8 = 1,
@@ -21,7 +25,9 @@ typedef enum anl_coro_type_code {
   ANL_CORO_T_I32 = 5,
   ANL_CORO_T_U32 = 6,
   ANL_CORO_T_I64 = 7,
-  ANL_CORO_T_U64 = 8
+  ANL_CORO_T_U64 = 8,
+  ANL_CORO_T_F32 = 9,
+  ANL_CORO_T_F64 = 10
 } anl_coro_type_code;
 
 /* Runtime state header layout mirrored by LLVM `%anl.coro.state`:
@@ -69,6 +75,8 @@ static bool coro_type_info(uint8_t type, uint8_t *width, uint8_t *align,
     case ANL_CORO_T_U32: *width = 4; *align = 4; *is_signed = false; *is_bool = false; return true;
     case ANL_CORO_T_I64: *width = 8; *align = 8; *is_signed = true; *is_bool = false; return true;
     case ANL_CORO_T_U64: *width = 8; *align = 8; *is_signed = false; *is_bool = false; return true;
+    case ANL_CORO_T_F32: *width = 4; *align = 4; *is_signed = false; *is_bool = false; return true;
+    case ANL_CORO_T_F64: *width = 8; *align = 8; *is_signed = false; *is_bool = false; return true;
     default: return false;
   }
 }
@@ -84,6 +92,8 @@ static bool coro_desc_char_code(uint8_t ch, uint8_t *out) {
     case 'I': *out = ANL_CORO_T_U32; return true;
     case 'l': *out = ANL_CORO_T_I64; return true;
     case 'L': *out = ANL_CORO_T_U64; return true;
+    case 'f': *out = ANL_CORO_T_F32; return true;
+    case 'd': *out = ANL_CORO_T_F64; return true;
     default: return false;
   }
 }
@@ -267,7 +277,7 @@ int64_t anl_coro_slot_set(void *h, int64_t idx, int64_t value) {
 uint64_t anl_coro_slot_get_typed(void *h, int64_t idx, int64_t typecode) {
   anl_coro_handle *c = coro_check(h);
   if (!c || typecode < (int64_t)ANL_CORO_T_I8 ||
-      typecode > (int64_t)ANL_CORO_T_U64)
+      typecode > (int64_t)ANL_CORO_T_F64)
     return 0;
   uint64_t raw = 0;
   if (!coro_slot_read(c, idx, (uint8_t)typecode, &raw)) return 0;
@@ -278,7 +288,7 @@ int64_t anl_coro_slot_set_typed(void *h, int64_t idx, int64_t typecode,
                                 uint64_t value) {
   anl_coro_handle *c = coro_check(h);
   if (!c || typecode < (int64_t)ANL_CORO_T_I8 ||
-      typecode > (int64_t)ANL_CORO_T_U64)
+      typecode > (int64_t)ANL_CORO_T_F64)
     return 0;
   return coro_slot_write(c, idx, (uint8_t)typecode, value) ? 1 : 0;
 }

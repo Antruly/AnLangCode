@@ -188,6 +188,8 @@ jobs:
         run: make coro-entry-test
       - name: Typed coroutine scalar types, typed slots, loop and ASan smoke
         run: make coro-typed-test
+      - name: Typed coroutine f32/f64 slots, IEEE-754 bit round-trip and ASan smoke
+        run: make coro-float-test
       - name: Pattern matching language slice dual-backend and ASan smoke
         run: make pattern-match-test
       - name: Defer scope-exit cleanup dual-backend and ASan smoke
