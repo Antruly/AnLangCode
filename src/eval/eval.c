@@ -3,6 +3,7 @@
 #endif
 #include "anlangc/win_compat.h"
 #include "anlangc/eval.h"
+#include "anlangc/trap.h"
 #include "anlangc/layout.h"
 
 #include "../validate/semantic.h"
@@ -218,9 +219,14 @@ struct anl_eval_ctx {
 };
 
 static char g_eval_trap_message[256];
+static int g_eval_trap_exit_code = 1;
 
 const char *anl_eval_last_trap_message(void) {
   return g_eval_trap_message[0] != '\0' ? g_eval_trap_message : NULL;
+}
+
+int anl_eval_last_trap_exit_code(void) {
+  return g_eval_trap_exit_code;
 }
 
 static anl_eval_value *eval_trap(anl_eval_ctx *ev, const char *fmt, ...) {
@@ -235,6 +241,13 @@ static anl_eval_value *eval_trap(anl_eval_ctx *ev, const char *fmt, ...) {
     ev->failed = true;
   }
   return NULL;
+}
+
+static anl_eval_value *eval_proven_trap(anl_eval_ctx *ev, const char *text) {
+  if (!ev->trap_failed) {
+    g_eval_trap_exit_code = ANL_TRAP_EXIT_CODE;
+  }
+  return eval_trap(ev, "%s", text);
 }
 
 static bool ev_fail(anl_eval_ctx *ev, const anl_sexpr *at, anl_diag_code code,
@@ -1943,8 +1956,10 @@ static anl_eval_value *eval_fail_value(anl_eval_ctx *ev, anl_sem_type *type,
     return make_result(ev, type, false, NULL);
   }
   (void)mode;
-  ev_fail(ev, at, ANL_DIAG_E_ARITH_PROOF_MISSING, message);
-  return NULL;
+  char text[256];
+  snprintf(text, sizeof(text), ANL_TRAP_PREFIX "E_ARITH_PROOF_MISSING: %s",
+           message);
+  return eval_proven_trap(ev, text);
 }
 
 static anl_eval_value *eval_arith(anl_eval_ctx *ev, anl_eval_frame *frame,
@@ -2033,9 +2048,7 @@ static anl_eval_value *eval_arith(anl_eval_ctx *ev, anl_eval_frame *frame,
       return make_result(ev, type, false, NULL);
     }
     if (!wrap) {
-      ev_fail(ev, items[1], ANL_DIAG_E_ARITH_PROOF_MISSING,
-              "arithmetic proof failed at runtime");
-      return NULL;
+      return eval_proven_trap(ev, ANL_TRAP_ARITH_MESSAGE);
     }
   }
   anl_eval_value *out = val_int(ev, type, (uint64_t)result & mask);
@@ -2068,9 +2081,7 @@ static anl_eval_value *eval_shift(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (atom_is(items[1], "wrap")) {
       count %= type->bits;
     } else {
-      ev_fail(ev, items[5], ANL_DIAG_E_ARITH_PROOF_MISSING,
-              "shift proof failed at runtime");
-      return NULL;
+      return eval_proven_trap(ev, ANL_TRAP_SHIFT_MESSAGE);
     }
   }
   const uint64_t mask = int_mask(type->bits);
@@ -2216,6 +2227,9 @@ static anl_eval_value *eval_unary(anl_eval_ctx *ev, anl_eval_frame *frame,
       if (atom_is(items[2], "sat")) {
         anl_eval_value *v = val_int(ev, type, (uint64_t)(-min - 1));
         return v;
+      }
+      if (atom_is(items[2], "proven")) {
+        return eval_proven_trap(ev, ANL_TRAP_NEG_MESSAGE);
       }
       ev_fail(ev, items[2], ANL_DIAG_E_ARITH_PROOF_MISSING,
               "negation proof failed at runtime");
@@ -2630,9 +2644,7 @@ static anl_eval_value *eval_index(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (checked) {
       return make_result(ev, reftype, false, NULL);
     }
-    ev_fail(ev, op, ANL_DIAG_E_BOUNDS_PROOF_MISSING,
-            "bounds proof failed at runtime");
-    return NULL;
+    return eval_proven_trap(ev, ANL_TRAP_BOUNDS_MESSAGE);
   }
   anl_eval_value *ref = val_new(ev, reftype);
   if (ref == NULL) {
@@ -11830,6 +11842,7 @@ anl_status anl_core_eval_args(const anl_checked_program *program,
   anl_eval_ctx ev;
   memset(&ev, 0, sizeof(ev));
   g_eval_trap_message[0] = '\0';
+  g_eval_trap_exit_code = 1;
   ev.chk = program->checker;
   ev.arena = runtime_arena;
   ev.diags = diags;

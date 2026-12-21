@@ -182,6 +182,17 @@ x.*                  堆句柄、共享句柄或引用的解引用位置
 
 检查形式的算术是 `pure`，不会自动带上 `abort`。需要中止的策略由调用者检查错误值后显式分支到 `abort`。
 
+已证明形式（`arith`/`shift`/`unary neg`/`index` 的 `proven` 模式）的静态证明义务由验证器检查；缺少证明时 `check`/`run`/`emit-llvm`/`build`/`native-run` 必须以 `E_ARITH_PROOF_MISSING` 或 `E_BOUNDS_PROOF_MISSING` 拒绝，且不得写出 LLVM IR 或二进制。若已通过验证的程序运行时仍到达证明条件不成立的已证明指令（例如验证器事实不健全或实现缺陷），解释器和 LLVM 后端都必须执行确定性 trap：向 stderr 输出一行 `anl trap: <CODE>: <message>` 并以退出码 `70` 结束，不得静默继续或执行未定义行为。规范消息为：
+
+- `anl trap: E_BOUNDS_PROOF_MISSING: bounds proof failed at runtime`
+- `anl trap: E_ARITH_PROOF_MISSING: arithmetic proof failed at runtime`
+- `anl trap: E_ARITH_PROOF_MISSING: division by zero was not proven away`
+- `anl trap: E_ARITH_PROOF_MISSING: signed division overflow was not proven away`
+- `anl trap: E_ARITH_PROOF_MISSING: shift proof failed at runtime`
+- `anl trap: E_ARITH_PROOF_MISSING: negation proof failed at runtime`
+
+`wrap`、`sat` 和 `checked` 模式不触发这些 trap，保持原有回绕、饱和和错误结果语义。已证明形式的后端降级保留运行时守卫（有符号 `add`/`sub`/`mul` 的溢出检查、`div`/`rem` 的零与 `MIN / -1` 检查、移位量范围检查、取负的 `MIN` 检查、索引的 `i < len` 检查），守卫失败即进入上述 trap；解释器与原生对拍由 `make proven-trap-test`（`tests/proven_trap_smoke.py`）覆盖。
+
 ### 4.3 存储、移动和释放
 
 | 指令 | 行为 | 规则 |
@@ -225,7 +236,7 @@ x.*                  堆句柄、共享句柄或引用的解引用位置
 | `index.checked P, %i` | 带边界检查取得数组或切片元素引用 | `%i` 在边界内时产生引用，否则产生错误值；不中止；区域和所有权规则与借用一致 |
 | `index.proven P, %i` | 取得元素引用 | 必须携带验证器能确认的 `0 <= i < len` 事实；否则验证失败 |
 
-`index.checked` 失败时是普通错误值，不产生引用。`index.proven` 没有运行时边界检查；相同下标若出现在多个投影中，必须分别证明或共享同一事实。
+`index.checked` 失败时是普通错误值，不产生引用。`index.proven` 同样依赖验证器的 `0 <= i < len(P)` 证明；验证器拒绝缺少证明的程序，解释器和 LLVM 后端保留确定性边界守卫，运行时越界时输出 `anl trap: E_BOUNDS_PROOF_MISSING: bounds proof failed at runtime` 并以退出码 `70` 终止。相同下标若出现在多个投影中，必须分别证明或共享同一事实。
 
 动态区域分配的单元由区域释放，不需要也不允许单独释放。通过 `region.alloc` 得到的引用独占该单元；对其写入和借用遵循普通引用规则。区域关闭后，分配单元和其中的值都不存在。
 

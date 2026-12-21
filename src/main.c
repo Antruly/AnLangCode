@@ -865,10 +865,15 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
     status = anl_core_eval(program, "main", 4, &runtime_arena, &value,
                           &diagnostics);
     if (status != ANL_OK) {
-      exit_code = 1;
-      if (diagnostics.len == 0) {
+      const char *trap = anl_eval_last_trap_message();
+      if (trap != NULL) {
+        fprintf(stderr, "%s\n", trap);
+        exit_code = anl_eval_last_trap_exit_code();
+      } else if (diagnostics.len == 0) {
+        exit_code = 1;
         fprintf(stderr, "anlangc: run failed: %s\n", anl_status_name(status));
       } else {
+        exit_code = 1;
         for (size_t i = 0; i < diagnostics.len; ++i) {
           print_diagnostic(stderr, core_text, core_source.len,
                            &diagnostics.items[i]);
@@ -5627,11 +5632,12 @@ static int run_file(const char *path, const char *entry,
     const char *trap = anl_eval_last_trap_message();
     if (trap != NULL) {
       fprintf(stderr, "%s\n", trap);
+      exit_code = anl_eval_last_trap_exit_code();
     } else {
       report_diags(stderr, diag_text, diag_len, &diagnostics, "run failed",
                    status);
+      exit_code = 1;
     }
-    exit_code = 1;
   } else if (anl_eval_value_is_unit(value)) {
     puts("unit");
   } else {

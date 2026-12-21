@@ -6,8 +6,8 @@
 
 ### BA-001 LLVM 后端补齐完整语义与门禁（#1）
 - 现状：`src/backend/llvm.c` 已支持文本 IR、own/shared/region/reborrow/check.cond、rawptr/repr(C)、泛型实例、C ABI、--cpu/--target、DWARF；本轮修复 `mul.sat`、`div.checked`/`rem.checked`、checked cast、`cast bits`、移位计数 poisons（回归见 `tests/language_completion_smoke.py`）。
-- 缺口：issue #1 要求的完整 region/own/shared 边界与 alias 假设审查、Core IR 形式 fuzz、`proven` 模式运行时证明失败行为统一、编译时间与二进制大小基准门禁尚未闭环；`i128/u128` 已在解析/检查期明确拒绝（见 BA-002）。
-- 建议：在 `src/backend/llvm.c` 增加 IR 级 fuzz 入口（解析→check→validate→emit-llvm→clang），为 `proven` 除零/溢出/移位加入运行时 trap 或明确检查期拒绝；建立 compile-time/binary-size 基准（`tests/bench`）。
+- 缺口（BA-001b 后）：issue #1 要求的完整 region/own/shared 边界与 alias 假设审查、Core IR 形式 fuzz、编译时间与二进制大小基准门禁尚未闭环；`proven` 模式运行时证明失败语义已统一为解释器/LLVM 确定性 trap（`anl trap: <CODE>: ...`，退出码 70，见 `docs/CORE_IR.md` 与 `tests/proven_trap_smoke.py`）；`i128/u128` 已在解析/检查期明确拒绝（见 BA-002）。
+- 建议：在 `src/backend/llvm.c` 增加 IR 级 fuzz 入口（解析→check→validate→emit-llvm→clang）；`proven` 除零/溢出/移位/越界/取负的运行时 trap 与非证明拒绝已由 `make proven-trap-test` 覆盖，后续保持新原语同步；建立 compile-time/binary-size 基准（`tests/bench`）。
 - 验收：`make fuzz-test` 覆盖随机 IR 形状；`make llvm-own-region-test`、`make consistency-test`、新基准门禁通过；负例证明不会产生 UB/poison；文档 `docs/LLVM_BACKEND.md` 同步。
 
 ### BA-002 128 位整数语义或检查期拒绝（已闭环：选择 b）

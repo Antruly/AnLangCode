@@ -170,6 +170,8 @@ jobs:
         run: make backend-test
       - name: LLVM own/region lifecycle smoke test
         run: make llvm-own-region-test
+      - name: Proven proof-failure runtime trap smoke test
+        run: make proven-trap-test
       - name: Interpreter/native consistency test
         run: make consistency-test
       - name: Language completion matrix and dual-backend smoke

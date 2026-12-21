@@ -228,6 +228,9 @@ backend-test: all
 llvm-own-region-test: all
 	python3 tests/llvm_own_region_smoke.py
 
+proven-trap-test: all
+	python3 tests/proven_trap_smoke.py
+
 debug-test: all
 	python3 tests/debug_line_smoke.py
 	python3 tests/debug_import_smoke.py

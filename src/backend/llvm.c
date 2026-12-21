@@ -3,6 +3,7 @@
 #include "anlangc/layout.h"
 #include "anlangc/sexpr.h"
 #include "anlangc/ffi.h"
+#include "anlangc/trap.h"
 
 #include <limits.h>
 #include <math.h>
@@ -2062,6 +2063,30 @@ static char *add_cstring(bctx *b, const char *s, size_t len) {
   if (!b_append(b, &b->globals, "\\00\"\n")) return NULL;
   return name;
 }
+/* Emit the canonical deterministic trap for a violated `proven` proof
+ * obligation: write the stable message line to stderr, clean up tracked
+ * runtime allocations, then exit with ANL_TRAP_EXIT_CODE. Followed by
+ * `unreachable`; control never continues past a trap site. */
+static bool emit_proven_trap(bfn *f, const char *message) {
+  bctx *b = f->b;
+  char line[512];
+  int line_len = snprintf(line, sizeof(line), "%s\n", message);
+  if (line_len <= 0 || (size_t)line_len >= sizeof(line)) return false;
+  size_t len = (size_t)line_len;
+  char *cn = add_cstring(b, line, len);
+  if (cn == NULL) return false;
+  if (!ensure_plain_decl(b, "R:fwrite", "declare i64 @fwrite(ptr, i64, i64, ptr)") ||
+      !ensure_plain_decl(b, "R:stderr", "@stderr = external global ptr") ||
+      !ensure_plain_decl(b, "R:exit", "declare void @exit(i32)"))
+    return false;
+  em(f, "  call void @anl_str_cleanup()");
+  char *fp = new_val(f), *w = new_val(f);
+  em(f, "  %s = load ptr, ptr @stderr", fp);
+  em(f, "  %s = call i64 @fwrite(ptr %s, i64 1, i64 %zu, ptr %s)", w, cn, len, fp);
+  em(f, "  call void @exit(i32 %d)", ANL_TRAP_EXIT_CODE);
+  em(f, "  unreachable");
+  return !b->oom;
+}
 static bool add_func_decl(bctx *b, const char *sym, size_t slen, const char *ret,
                           const anl_buf *ptypes) {
   char key[256];
@@ -3250,6 +3275,52 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
          ty, ty, av, ty, bv);
       *ot = ty; *ov = v; *oct = t; return true;
     }
+    if (atom_eq(mode, "proven") && !is_float && bits > 0 && bits <= 64) {
+      if (atom_eq(aop, "div") || atom_eq(aop, "rem")) {
+        char *bad = new_val(f);
+        em(f, "  %s = icmp eq %s %s, 0", bad, ty, bv);
+        size_t id = f->cc_label++;
+        em(f, "  br i1 %s, label %%bb_prov_divzero_%zu, label %%bb_prov_divchk_%zu",
+           bad, id, id);
+        em(f, "bb_prov_divzero_%zu:", id);
+        if (!emit_proven_trap(f, ANL_TRAP_DIV_ZERO_MESSAGE)) return false;
+        em(f, "bb_prov_divchk_%zu:", id);
+        if (sgn) {
+          char *minc = fmt_signed_limit(b, bits, false);
+          if (minc == NULL) return false;
+          char *is_min = new_val(f), *is_neg1 = new_val(f), *ovf = new_val(f);
+          em(f, "  %s = icmp eq %s %s, %s", is_min, ty, av, minc);
+          em(f, "  %s = icmp eq %s %s, -1", is_neg1, ty, bv);
+          em(f, "  %s = and i1 %s, %s", ovf, is_min, is_neg1);
+          size_t id2 = f->cc_label++;
+          em(f, "  br i1 %s, label %%bb_prov_divovf_%zu, label %%bb_prov_divok_%zu",
+             ovf, id2, id2);
+          em(f, "bb_prov_divovf_%zu:", id2);
+          if (!emit_proven_trap(f, ANL_TRAP_DIV_OVERFLOW_MESSAGE)) return false;
+          em(f, "bb_prov_divok_%zu:", id2);
+        }
+        char *v = new_val(f);
+        em(f, "  %s = %s %s %s, %s", v, iop, ty, av, bv);
+        *ot = ty; *ov = v; *oct = t; return true;
+      }
+      if (atom_eq(aop, "add") || atom_eq(aop, "sub") || atom_eq(aop, "mul")) {
+        const char *pre = sgn ? "s" : "u";
+        const char *opn = atom_eq(aop, "add") ? "add" : atom_eq(aop, "sub") ? "sub" : "mul";
+        char *pair = new_val(f);
+        char *ovf = new_val(f), *vv = new_val(f);
+        em(f, "  %s = call { %s, i1 } @llvm.%s%s.with.overflow.%s(%s %s, %s %s)",
+           pair, ty, pre, opn, ty, ty, av, ty, bv);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 1", ovf, ty, pair);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 0", vv, ty, pair);
+        size_t id = f->cc_label++;
+        em(f, "  br i1 %s, label %%bb_prov_arith_%zu, label %%bb_prov_arith_ok_%zu",
+           ovf, id, id);
+        em(f, "bb_prov_arith_%zu:", id);
+        if (!emit_proven_trap(f, ANL_TRAP_ARITH_MESSAGE)) return false;
+        em(f, "bb_prov_arith_ok_%zu:", id);
+        *ot = ty; *ov = vv; *oct = t; return true;
+      }
+    }
     char *v = new_val(f);
     em(f, "  %s = %s %s %s, %s", v, iop, ty, av, bv);
     *ot = ty; *ov = v; *oct = t; return true;
@@ -3276,6 +3347,18 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, okv);
         em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, v);
         *ot = res_ty; *ov = r2; *opay = t; return true;
+      }
+      if (atom_eq(mode, "proven")) {
+        char *okv = new_val(f);
+        em(f, "  %s = icmp ult %s %s, %u", okv, ty, bv, bits);
+        size_t id = f->cc_label++;
+        em(f, "  br i1 %s, label %%bb_prov_shift_ok_%zu, label %%bb_prov_shift_trap_%zu",
+           okv, id, id);
+        em(f, "bb_prov_shift_trap_%zu:", id);
+        if (!emit_proven_trap(f, ANL_TRAP_SHIFT_MESSAGE)) return false;
+        em(f, "bb_prov_shift_ok_%zu:", id);
+        em(f, "  %s = %s %s %s, %s", v, llop, ty, av, bv);
+        *ot = ty; *ov = v; *oct = t; return true;
       }
       char *cnt = new_val(f);
       em(f, "  %s = and %s %s, %u", cnt, ty, bv, bits - 1u);
@@ -3346,6 +3429,21 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
         em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
         *ot = res_ty; *ov = r2; *opay = t; return true;
+      }
+      if (atom_eq(mode, "proven")) {
+        unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
+        if (sgn && bits > 0 && bits <= 64) {
+          char *minc = fmt_signed_limit(b, bits, false);
+          if (minc == NULL) return false;
+          char *is_min = new_val(f);
+          em(f, "  %s = icmp eq %s %s, %s", is_min, ty, av, minc);
+          size_t id = f->cc_label++;
+          em(f, "  br i1 %s, label %%bb_prov_neg_trap_%zu, label %%bb_prov_neg_ok_%zu",
+             is_min, id, id);
+          em(f, "bb_prov_neg_trap_%zu:", id);
+          if (!emit_proven_trap(f, ANL_TRAP_NEG_MESSAGE)) return false;
+          em(f, "bb_prov_neg_ok_%zu:", id);
+        }
       }
       char *v = new_val(f);
       em(f, "  %s = sub %s 0, %s", v, ty, av);
@@ -3618,6 +3716,7 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "index.proven.shared") || atom_eq(head, "index.proven.mut") ||
       atom_eq(head, "index.checked.shared") || atom_eq(head, "index.checked.mut")) {
     bool checked = atom_eq(head, "index.checked.shared") || atom_eq(head, "index.checked.mut");
+    bool proven = atom_eq(head, "index.proven.shared") || atom_eq(head, "index.proven.mut");
     if (len != 5) return bfail(b, op, "invalid index instruction");
     /* Resolve place to a base pointer and element/len info. */
     const anl_sexpr *cty = NULL; char *base_ptr = NULL;
@@ -3658,6 +3757,16 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       em(f, "  %s = %s %s %s to i64", idx64, bits < 64 ? "zext" : "trunc", ity, iv);
     }
     char *elty = lltype(b, elem); if (!elty) return false;
+    if (proven) {
+      char *ok = new_val(f);
+      em(f, "  %s = icmp ult i64 %s, %s", ok, idx64, len_val);
+      size_t id = f->cc_label++;
+      em(f, "  br i1 %s, label %%bb_prov_index_ok_%zu, label %%bb_prov_index_trap_%zu",
+         ok, id, id);
+      em(f, "bb_prov_index_trap_%zu:", id);
+      if (!emit_proven_trap(f, ANL_TRAP_BOUNDS_MESSAGE)) return false;
+      em(f, "bb_prov_index_ok_%zu:", id);
+    }
     char *ep = new_val(f);
     em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 %s", ep, elty, data, idx64);
     if (!checked) {
