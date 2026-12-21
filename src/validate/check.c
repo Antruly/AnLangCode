@@ -7082,6 +7082,55 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "crypto.ed25519_keygen") || atom_is(head, "crypto.x25519_keygen")) {
+    if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto keygen takes no arguments");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_key_from_seed") || atom_is(head, "crypto.x25519_key_from_secret")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto key import takes 32-byte string");
+    anl_sem_type *seed = NULL;
+    if (!lookup_temp(fc, items[1], &seed) || seed->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto key import requires string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_public_key_or") || atom_is(head, "crypto.x25519_public_key_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto public key takes handle and fallback");
+    anl_sem_type *h = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &f) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || f->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto public key requires i64 and string");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_sign_or") || atom_is(head, "crypto.x25519_shared_secret_or")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto key op takes handle, string, fallback");
+    anl_sem_type *h = NULL, *m = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &m) || !lookup_temp(fc, items[3], &f) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        m->kind != ANL_SEM_STRING || f->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto key op requires i64, string, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_verify")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto.ed25519_verify takes public key, message, signature");
+    for (size_t i = 1; i < 4; ++i) {
+      anl_sem_type *t = NULL;
+      if (!lookup_temp(fc, items[i], &t) || t->kind != ANL_SEM_STRING)
+        return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto.ed25519_verify requires strings");
+    }
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_free") || atom_is(head, "crypto.x25519_free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto key free takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto key free requires i64");
+    *produces = false; return true;
+  }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "regex.compile takes string");
     anl_sem_type *s = NULL;

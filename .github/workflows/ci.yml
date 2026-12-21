@@ -267,6 +267,7 @@ jobs:
           zlib-test
           crypto-test
           crypto-safe-test
+          crypto-sign-test
           aead-test
           tls-test
           tls-server-test

@@ -8482,6 +8482,104 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                                   (const unsigned char *)bv->as.string_value.data, (long)bv->as.string_value.len);
     return val_bool(ev, eq != 0);
   }
+  if (atom_is(head, "crypto.ed25519_keygen") || atom_is(head, "crypto.x25519_keygen")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto keygen"); return NULL; }
+    int64_t h = atom_is(head, "crypto.ed25519_keygen")
+        ? anl_crypto_ed25519_keygen() : anl_crypto_x25519_keygen();
+    return val_i64(ev, h);
+  }
+  if (atom_is(head, "crypto.ed25519_key_from_seed") || atom_is(head, "crypto.x25519_key_from_secret")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto key import"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    if (sv == NULL || sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto key import requires string"); return NULL;
+    }
+    int64_t h = atom_is(head, "crypto.ed25519_key_from_seed")
+        ? anl_crypto_ed25519_key_from_seed((const unsigned char *)sv->as.string_value.data, (long)sv->as.string_value.len)
+        : anl_crypto_x25519_key_from_secret((const unsigned char *)sv->as.string_value.data, (long)sv->as.string_value.len);
+    return val_i64(ev, h);
+  }
+  if (atom_is(head, "crypto.ed25519_public_key_or") || atom_is(head, "crypto.x25519_public_key_or") ||
+      atom_is(head, "crypto.ed25519_sign_or") || atom_is(head, "crypto.x25519_shared_secret_or")) {
+    const bool is_sign = atom_is(head, "crypto.ed25519_sign_or");
+    const bool is_shared = atom_is(head, "crypto.x25519_shared_secret_or");
+    if (len != (is_sign || is_shared ? 4u : 3u)) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto key op"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *mv = NULL;
+    anl_eval_value *fb = NULL;
+    if (is_sign || is_shared) {
+      mv = frame_temp(ev, frame, items[2], items[2]);
+      fb = frame_temp(ev, frame, items[3], items[3]);
+    } else {
+      fb = frame_temp(ev, frame, items[2], items[2]);
+    }
+    if (hv == NULL || fb == NULL || hv->type->kind != ANL_SEM_INT || fb->type->kind != ANL_SEM_STRING ||
+        ((is_sign || is_shared) && (mv == NULL || mv->type->kind != ANL_SEM_STRING))) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto key op requires handle, string, fallback"); return NULL;
+    }
+    unsigned char out[64];
+    long rc = 0;
+    size_t olen = 0;
+    if (atom_is(head, "crypto.ed25519_public_key_or")) {
+      rc = anl_crypto_ed25519_public_key((int64_t)raw_signed(hv->as.integer, 64), out);
+      olen = 32;
+    } else if (atom_is(head, "crypto.x25519_public_key_or")) {
+      rc = anl_crypto_x25519_public_key((int64_t)raw_signed(hv->as.integer, 64), out);
+      olen = 32;
+    } else if (is_sign) {
+      rc = anl_crypto_ed25519_sign((int64_t)raw_signed(hv->as.integer, 64),
+                                   (const unsigned char *)mv->as.string_value.data,
+                                   (long)mv->as.string_value.len, out);
+      olen = 64;
+    } else {
+      rc = anl_crypto_x25519_shared_secret((int64_t)raw_signed(hv->as.integer, 64),
+                                           (const unsigned char *)mv->as.string_value.data,
+                                           (long)mv->as.string_value.len, out);
+      olen = 32;
+    }
+    if (rc != 0) {
+      char *copy = (char *)ev_alloc(ev, olen, 1);
+      if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      memcpy(copy, out, olen);
+      if (is_shared) anl_crypto_zeroize(out, (int64_t)sizeof(out));
+      return val_string(ev, copy, olen);
+    }
+    if (is_shared) anl_crypto_zeroize(out, (int64_t)sizeof(out));
+    size_t l = fb->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.ed25519_verify")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto.ed25519_verify"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[3], items[3]);
+    if (pv == NULL || mv == NULL || sv == NULL ||
+        pv->type->kind != ANL_SEM_STRING || mv->type->kind != ANL_SEM_STRING ||
+        sv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto.ed25519_verify requires strings"); return NULL;
+    }
+    long ok = anl_crypto_ed25519_verify((const unsigned char *)pv->as.string_value.data,
+                                        (long)pv->as.string_value.len,
+                                        (const unsigned char *)mv->as.string_value.data,
+                                        (long)mv->as.string_value.len,
+                                        (const unsigned char *)sv->as.string_value.data,
+                                        (long)sv->as.string_value.len);
+    return val_bool(ev, ok != 0);
+  }
+  if (atom_is(head, "crypto.ed25519_free") || atom_is(head, "crypto.x25519_free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto key free"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto key free requires handle"); return NULL;
+    }
+    int64_t h = (int64_t)raw_signed(hv->as.integer, 64);
+    if (atom_is(head, "crypto.ed25519_free")) anl_crypto_ed25519_free(h);
+    else anl_crypto_x25519_free(h);
+    return val_unit(ev);
+  }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid regex.compile"); return NULL; }
     anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);

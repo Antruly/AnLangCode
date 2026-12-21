@@ -9,6 +9,8 @@
 #include <string.h>
 #include <limits.h>
 #include "anl_backends.h"
+#include "anl_crypto_runtime.h"
+#include "anl_curve25519.h"
 #include "mbedtls/sha1.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/md.h"
@@ -44,6 +46,19 @@ typedef struct anl_crypto_api {
   int (*dec_final_ex)(void *, unsigned char *, int *);
   int (*rand_bytes)(unsigned char *, int);
   int (*pbkdf2)(const char *, int, const unsigned char *, int, int, const void *, int, unsigned char *);
+  void *(*pkey_new_raw_private_key)(int, void *, const unsigned char *, size_t);
+  void *(*pkey_new_raw_public_key)(int, void *, const unsigned char *, size_t);
+  int (*pkey_get_raw_public_key)(const void *, unsigned char *, size_t *);
+  void (*pkey_free)(void *);
+  void *(*pkey_ctx_new)(void *, void *);
+  void (*pkey_ctx_free)(void *);
+  int (*digest_sign_init)(void *, void *, const void *, void *, void *);
+  int (*digest_sign)(void *, unsigned char *, size_t *, const unsigned char *, size_t);
+  int (*digest_verify_init)(void *, void *, const void *, void *, void *);
+  int (*digest_verify)(void *, const unsigned char *, size_t, const unsigned char *, size_t);
+  int (*pkey_derive_init)(void *);
+  int (*pkey_derive_set_peer)(void *, void *);
+  int (*pkey_derive)(void *, unsigned char *, size_t *);
   int loaded;
   int available;
 } anl_crypto_api;
@@ -92,6 +107,19 @@ static int crypto_load(void) {
     g_api.dec_init_ex = (int (*)(void *, void *, void *, const void *, const void *))dlsym(lib, "EVP_DecryptInit_ex");
     g_api.dec_update = (int (*)(void *, unsigned char *, int *, const unsigned char *, int))dlsym(lib, "EVP_DecryptUpdate");
     g_api.dec_final_ex = (int (*)(void *, unsigned char *, int *))dlsym(lib, "EVP_DecryptFinal_ex");
+    g_api.pkey_new_raw_private_key = (void *(*)(int, void *, const unsigned char *, size_t))dlsym(lib, "EVP_PKEY_new_raw_private_key");
+    g_api.pkey_new_raw_public_key = (void *(*)(int, void *, const unsigned char *, size_t))dlsym(lib, "EVP_PKEY_new_raw_public_key");
+    g_api.pkey_get_raw_public_key = (int (*)(const void *, unsigned char *, size_t *))dlsym(lib, "EVP_PKEY_get_raw_public_key");
+    g_api.pkey_free = (void (*)(void *))dlsym(lib, "EVP_PKEY_free");
+    g_api.pkey_ctx_new = (void *(*)(void *, void *))dlsym(lib, "EVP_PKEY_CTX_new");
+    g_api.pkey_ctx_free = (void (*)(void *))dlsym(lib, "EVP_PKEY_CTX_free");
+    g_api.digest_sign_init = (int (*)(void *, void *, const void *, void *, void *))dlsym(lib, "EVP_DigestSignInit");
+    g_api.digest_sign = (int (*)(void *, unsigned char *, size_t *, const unsigned char *, size_t))dlsym(lib, "EVP_DigestSign");
+    g_api.digest_verify_init = (int (*)(void *, void *, const void *, void *, void *))dlsym(lib, "EVP_DigestVerifyInit");
+    g_api.digest_verify = (int (*)(void *, const unsigned char *, size_t, const unsigned char *, size_t))dlsym(lib, "EVP_DigestVerify");
+    g_api.pkey_derive_init = (int (*)(void *))dlsym(lib, "EVP_PKEY_derive_init");
+    g_api.pkey_derive_set_peer = (int (*)(void *, void *))dlsym(lib, "EVP_PKEY_derive_set_peer");
+    g_api.pkey_derive = (int (*)(void *, unsigned char *, size_t *))dlsym(lib, "EVP_PKEY_derive");
     if (g_api.md_ctx_new && g_api.md_ctx_free && g_api.evp_sha256 && g_api.evp_sha512 && g_api.evp_sha384 &&
         g_api.digest_init_ex && g_api.digest_update && g_api.digest_final_ex &&
         g_api.hmac && g_api.rand_bytes && g_api.pbkdf2 &&
@@ -735,3 +763,228 @@ void anl_crypto_zeroize(void *p, int64_t len) {
     --len;
   }
 }
+
+
+/* ------------------------------------------------------------------ */
+/* Ed25519 / X25519 key handles.                                       */
+/* ------------------------------------------------------------------ */
+
+#define ANL_CRYPTO_KEY_MAGIC 0x414E4C4B /* "ANLK" */
+#define ANL_KEY_ED25519 1
+#define ANL_KEY_X25519 2
+#define ANL_EVP_PKEY_X25519 1034
+#define ANL_EVP_PKEY_ED25519 1087
+
+typedef struct anl_crypto_key {
+  int type;
+  int magic;
+  unsigned char secret[32];
+  unsigned char pub[32];
+  struct anl_crypto_key *next_live;
+} anl_crypto_key;
+
+static _Thread_local anl_crypto_key *g_key_live = NULL;
+
+static anl_crypto_key *key_find(int64_t handle) {
+  if (handle <= 0) return NULL;
+  for (anl_crypto_key *p = g_key_live; p != NULL; p = p->next_live) {
+    if ((int64_t)(intptr_t)p == handle && p->magic == ANL_CRYPTO_KEY_MAGIC)
+      return p;
+  }
+  return NULL;
+}
+
+static anl_crypto_key *key_register(int type, const unsigned char secret[32],
+                                    const unsigned char pub[32]) {
+  anl_crypto_key *k = (anl_crypto_key *)calloc(1, sizeof(*k));
+  if (!k) return NULL;
+  k->type = type;
+  k->magic = ANL_CRYPTO_KEY_MAGIC;
+  memcpy(k->secret, secret, 32);
+  memcpy(k->pub, pub, 32);
+  k->next_live = g_key_live;
+  g_key_live = k;
+  return k;
+}
+
+static void key_release(int64_t handle, int type) {
+  anl_crypto_key *k = key_find(handle);
+  if (!k || k->type != type) return;
+  anl_crypto_key **pp = &g_key_live;
+  while (*pp != NULL && *pp != k) pp = &(*pp)->next_live;
+  if (*pp == k) *pp = k->next_live;
+  k->next_live = NULL;
+  k->magic = 0;
+  memset(k->secret, 0, sizeof(k->secret));
+  memset(k->pub, 0, sizeof(k->pub));
+  free(k);
+}
+
+static int crypto_pkey_available(void) {
+  if (use_mbedtls()) return 1;
+  if (!crypto_load()) return 0;
+  return g_api.pkey_new_raw_private_key != NULL &&
+         g_api.pkey_new_raw_public_key != NULL &&
+         g_api.pkey_get_raw_public_key != NULL &&
+         g_api.pkey_free != NULL &&
+         g_api.pkey_ctx_new != NULL &&
+         g_api.pkey_ctx_free != NULL &&
+         g_api.md_ctx_new != NULL && g_api.md_ctx_free != NULL &&
+         g_api.digest_sign_init != NULL && g_api.digest_sign != NULL &&
+         g_api.digest_verify_init != NULL && g_api.digest_verify != NULL &&
+         g_api.pkey_derive_init != NULL && g_api.pkey_derive_set_peer != NULL &&
+         g_api.pkey_derive != NULL;
+}
+
+static int openssl_public_from_raw(int pkey_type, const unsigned char secret[32],
+                                   unsigned char pub[32]) {
+  if (!crypto_pkey_available()) return 0;
+  void *pkey = g_api.pkey_new_raw_private_key(pkey_type, NULL, secret, 32);
+  if (!pkey) return 0;
+  size_t len = 32;
+  int ok = g_api.pkey_get_raw_public_key(pkey, pub, &len) == 1 && len == 32;
+  g_api.pkey_free(pkey);
+  return ok;
+}
+
+static int bytes_all_zero(const unsigned char *p, size_t n) {
+  unsigned char acc = 0;
+  for (size_t i = 0; i < n; ++i) acc |= p[i];
+  return acc == 0;
+}
+
+int64_t anl_crypto_ed25519_keygen(void) {
+  unsigned char seed[32];
+  if (!anl_crypto_random(seed, 32)) return 0;
+  int64_t h = anl_crypto_ed25519_key_from_seed(seed, 32);
+  anl_crypto_zeroize(seed, 32);
+  return h;
+}
+
+int64_t anl_crypto_ed25519_key_from_seed(const unsigned char *seed, int64_t seedlen) {
+  if (!seed || seedlen != 32) return 0;
+  if (!crypto_pkey_available()) return 0;
+  unsigned char pub[32];
+  int ok = use_mbedtls() ? anl_curve25519_ed25519_public(seed, pub)
+                         : openssl_public_from_raw(ANL_EVP_PKEY_ED25519, seed, pub);
+  if (!ok) return 0;
+  anl_crypto_key *k = key_register(ANL_KEY_ED25519, seed, pub);
+  return k ? (int64_t)(intptr_t)k : 0;
+}
+
+int64_t anl_crypto_ed25519_public_key(int64_t handle, unsigned char out[32]) {
+  if (!out) return 0;
+  anl_crypto_key *k = key_find(handle);
+  if (!k || k->type != ANL_KEY_ED25519) return 0;
+  memcpy(out, k->pub, 32);
+  return 1;
+}
+
+int64_t anl_crypto_ed25519_sign(int64_t handle, const unsigned char *msg, int64_t msglen,
+                                unsigned char out[64]) {
+  if (!out || msglen < 0 || (msglen > 0 && !msg)) return 0;
+  anl_crypto_key *k = key_find(handle);
+  if (!k || k->type != ANL_KEY_ED25519) return 0;
+  if (use_mbedtls()) {
+    return anl_curve25519_ed25519_sign(k->secret, k->pub, msg, msglen, out);
+  }
+  if (!crypto_pkey_available()) return 0;
+  void *pkey = g_api.pkey_new_raw_private_key(ANL_EVP_PKEY_ED25519, NULL, k->secret, 32);
+  if (!pkey) return 0;
+  void *ctx = g_api.md_ctx_new();
+  if (!ctx) { g_api.pkey_free(pkey); return 0; }
+  int ok = 0;
+  const unsigned char *m = msglen > 0 ? msg : (const unsigned char *)"";
+  size_t siglen = 64;
+  if (g_api.digest_sign_init(ctx, NULL, NULL, NULL, pkey) == 1 &&
+      g_api.digest_sign(ctx, out, &siglen, m, (size_t)msglen) == 1 &&
+      siglen == 64) {
+    ok = 1;
+  }
+  g_api.md_ctx_free(ctx);
+  g_api.pkey_free(pkey);
+  if (!ok) memset(out, 0, 64);
+  return ok;
+}
+
+int64_t anl_crypto_ed25519_verify(const unsigned char *pk, int64_t pklen,
+                                  const unsigned char *msg, int64_t msglen,
+                                  const unsigned char *sig, int64_t siglen) {
+  if (!pk || !sig || pklen != 32 || siglen != 64 || msglen < 0 ||
+      (msglen > 0 && !msg)) return 0;
+  if (use_mbedtls()) {
+    return anl_curve25519_ed25519_verify(pk, msg, msglen, sig);
+  }
+  if (!crypto_pkey_available()) return 0;
+  void *pkey = g_api.pkey_new_raw_public_key(ANL_EVP_PKEY_ED25519, NULL, pk, 32);
+  if (!pkey) return 0;
+  void *ctx = g_api.md_ctx_new();
+  if (!ctx) { g_api.pkey_free(pkey); return 0; }
+  const unsigned char *m = msglen > 0 ? msg : (const unsigned char *)"";
+  int ok = g_api.digest_verify_init(ctx, NULL, NULL, NULL, pkey) == 1 &&
+           g_api.digest_verify(ctx, sig, 64, m, (size_t)msglen) == 1;
+  g_api.md_ctx_free(ctx);
+  g_api.pkey_free(pkey);
+  return ok ? 1 : 0;
+}
+
+void anl_crypto_ed25519_free(int64_t handle) { key_release(handle, ANL_KEY_ED25519); }
+
+int64_t anl_crypto_x25519_keygen(void) {
+  unsigned char secret[32];
+  if (!anl_crypto_random(secret, 32)) return 0;
+  int64_t h = anl_crypto_x25519_key_from_secret(secret, 32);
+  anl_crypto_zeroize(secret, 32);
+  return h;
+}
+
+int64_t anl_crypto_x25519_key_from_secret(const unsigned char *secret, int64_t secretlen) {
+  if (!secret || secretlen != 32) return 0;
+  if (!crypto_pkey_available()) return 0;
+  unsigned char pub[32];
+  int ok = use_mbedtls() ? anl_curve25519_x25519_public(secret, pub)
+                         : openssl_public_from_raw(ANL_EVP_PKEY_X25519, secret, pub);
+  if (!ok) return 0;
+  anl_crypto_key *k = key_register(ANL_KEY_X25519, secret, pub);
+  return k ? (int64_t)(intptr_t)k : 0;
+}
+
+int64_t anl_crypto_x25519_public_key(int64_t handle, unsigned char out[32]) {
+  if (!out) return 0;
+  anl_crypto_key *k = key_find(handle);
+  if (!k || k->type != ANL_KEY_X25519) return 0;
+  memcpy(out, k->pub, 32);
+  return 1;
+}
+
+int64_t anl_crypto_x25519_shared_secret(int64_t handle, const unsigned char *peer,
+                                        int64_t peerlen, unsigned char out[32]) {
+  if (!out || !peer || peerlen != 32) return 0;
+  anl_crypto_key *k = key_find(handle);
+  if (!k || k->type != ANL_KEY_X25519) return 0;
+  memset(out, 0, 32);
+  int ok = 0;
+  if (use_mbedtls()) {
+    ok = anl_curve25519_x25519(k->secret, peer, out);
+  } else {
+    if (!crypto_pkey_available()) return 0;
+    void *priv = g_api.pkey_new_raw_private_key(ANL_EVP_PKEY_X25519, NULL, k->secret, 32);
+    void *pub = priv ? g_api.pkey_new_raw_public_key(ANL_EVP_PKEY_X25519, NULL, peer, 32) : NULL;
+    void *ctx = priv ? g_api.pkey_ctx_new(priv, NULL) : NULL;
+    if (ctx && pub && g_api.pkey_derive_init(ctx) == 1 &&
+        g_api.pkey_derive_set_peer(ctx, pub) == 1) {
+      size_t len = 32;
+      if (g_api.pkey_derive(ctx, out, &len) == 1 && len == 32) ok = 1;
+    }
+    if (ctx) g_api.pkey_ctx_free(ctx);
+    if (pub) g_api.pkey_free(pub);
+    if (priv) g_api.pkey_free(priv);
+  }
+  if (!ok || bytes_all_zero(out, 32)) {
+    memset(out, 0, 32);
+    return 0;
+  }
+  return 1;
+}
+
+void anl_crypto_x25519_free(int64_t handle) { key_release(handle, ANL_KEY_X25519); }

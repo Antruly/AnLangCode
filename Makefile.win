@@ -37,6 +37,7 @@ RT_OBJ := $(BUILD_DIR)/rtobj/anl_win32_libc.o \
           $(BUILD_DIR)/rtobj/anl_regex_runtime.o \
           $(BUILD_DIR)/rtobj/anl_zlib_runtime.o \
           $(BUILD_DIR)/rtobj/anl_crypto_runtime.o \
+          $(BUILD_DIR)/rtobj/anl_curve25519.o \
           $(BUILD_DIR)/rtobj/anl_backends.o \
           $(BUILD_DIR)/rtobj/anl_net_runtime.o \
           $(BUILD_DIR)/rtobj/anl_async_runtime.o \

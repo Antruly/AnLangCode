@@ -10,7 +10,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | Provider | Env var | Default | Available now | Future/replacement |
 |---|---|---|---|---|
 | json | `ANLANG_JSON_BACKEND` | `native` | `native` (pure AnLang SIMD DOM + validate) | community providers |
-| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305) | community providers |
+| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305, plus bundled RFC 8032 Ed25519 / RFC 7748 X25519 on vendored SHA-512) | community providers |
 | regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
 | zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
 | tls | `ANLANG_TLS_BACKEND` | `openssl` | reserved | `openssl` / `mbedtls` (next) |

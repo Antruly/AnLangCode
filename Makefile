@@ -47,7 +47,7 @@ TEST_OBJ := $(patsubst tests/%.c,$(BUILD_DIR)/testobj/%.o,$(TEST_SRC))
 LIB := $(BUILD_DIR)/libanlangc.a
 JSON_LIB := $(BUILD_DIR)/libanlangrt.a
 JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o $(BUILD_DIR)/jsonobj/anl_backends.o \
+            $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o $(BUILD_DIR)/jsonobj/anl_curve25519.o $(BUILD_DIR)/jsonobj/anl_backends.o \
             $(BUILD_DIR)/jsonobj/mt_md.o $(BUILD_DIR)/jsonobj/mt_sha256.o \
             $(BUILD_DIR)/jsonobj/mt_sha1.o $(BUILD_DIR)/jsonobj/mt_sha512.o \
             $(BUILD_DIR)/jsonobj/mt_md5.o $(BUILD_DIR)/jsonobj/mt_md2.o \
@@ -92,6 +92,10 @@ $(BUILD_DIR)/jsonobj/anl_zlib_runtime.o: runtime/anl_zlib_runtime.c | $(BUILD_DI
 	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_crypto_runtime.o: runtime/anl_crypto_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_curve25519.o: runtime/anl_curve25519.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c $< -o $@
 
@@ -636,6 +640,9 @@ crypto-test: all
 
 crypto-safe-test: all
 	python3 tests/crypto_safe_smoke.py
+
+crypto-sign-test: all
+	python3 tests/crypto_sign_smoke.py
 
 backends-test: all
 	python3 tests/backends_smoke.py

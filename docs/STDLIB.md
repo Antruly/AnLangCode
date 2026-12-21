@@ -978,10 +978,14 @@ DOM 读 API：
 - `random_bytes(len) -> string`：CSPRNG 随机字节，单次请求上限 16 MiB；超限/失败返回空串；`random_bytes_or(len, fallback)` 失败返回 fallback；
 - `ct_equal(a, b) -> bool`：等长字符串常量时间比较；长度不等立即返回 `false`（长度本身不视为秘密），用于 tag/摘要/公钥 pin 等比较；
 - `zeroize_bytes(h i64) -> bool`：对存活可变的 `bytes` 句柄当前长度及完整容量执行 volatile 写 0（长度不变；无效/已释放句柄返回 `false`）；AnLang 字符串不可变且可能共享/复制，无法安全原地擦除，长期密钥应保存在 `bytes` 缓冲中并用本函数清零，避免复制到字符串；
+- 非对称签名与密钥交换（密钥句柄为不透明 `i64`；私钥材料只保存在运行时句柄中，不导出为 AnLang 字符串，`free` 时易失清零；句柄经线程局部存活表校验，伪造、过期、重复释放与类型不匹配的句柄均安全拒绝）：
+  - Ed25519（RFC 8032，确定性签名，64 字节签名）：`ed25519_keygen() -> i64`（CSPRNG 生成种子）、`ed25519_key_from_seed(seed) -> i64`（32 字节种子，长度错误返回 0）、`ed25519_public_key(h)` / `_or`（32 字节公钥）、`ed25519_sign(h, message)` / `_or`（64 字节签名，消息可为空）、`ed25519_verify(public_key, message, signature) -> bool`（公钥 32 字节、签名 64 字节；篡改消息/签名/公钥、非规范公钥编码、错误长度或运行时失败返回 `false`）、`ed25519_free(h)`；
+  - X25519（RFC 7748，32 字节共享密钥）：`x25519_keygen() -> i64`、`x25519_key_from_secret(secret) -> i64`（32 字节标量，使用时按 RFC 7748 clamp）、`x25519_public_key(h)` / `_or`、`x25519_shared_secret(h, peer_public)` / `_or`（peer 必须为 32 字节；拒绝全零/低阶点产生的全零共享密钥，返回 fallback/空串）、`x25519_free(h)`；
+  - 签名与共享密钥以不可变字符串返回原始字节（与既有 HKDF 等原始字节 API 一致）；共享密钥需长期保存时应立即复制到可变 `bytes` 并使用 `zeroize_bytes` 清零，避免留在字符串中；密钥句柄表为线程局部，不跨线程共享；
 - `pem_encode(data, label) -> string`：纯 AnLang 生成 PEM 块（64 列 base64、LF 换行与结尾换行）；空数据或非法标签（空、含 CR/LF/非可见 ASCII/连字符）返回空串；
 - `pem_decode_or(pem, label, fallback) -> string`：按标签查找 `-----BEGIN/END <label>-----` 块，解码时忽略 CR/LF；标签不匹配、缺少起止标记、非法 base64 或结果为空时返回 fallback；
 - 错误语义：`*_or` 返回调用方提供的 fallback；非 `_or` 变体与既有 `std.crypto` 契约保持一致，失败返回空串（`bool` 返回 `false`），不提供 abort/panic 变体；
-- 后端与安全说明：`ANLANG_CRYPTO_BACKEND=openssl|mbedtls` 或 `.anlode/backends.conf` 切换；`openssl` 通过 dlopen 调用系统 `libcrypto`（缺少特定算法符号时显式 fallback），`mbedtls` 使用 vendored mbedTLS 2.28.8 子集（摘要/HMAC/random/PBKDF2/AES-GCM/ChaCha20-Poly1305/constant-time，配置仅启用所需模块）；两后端执行相同算法与错误路径。**FIPS 与非目标**：不声明 FIPS 140 合规或认证（OpenSSL 可继承系统 FIPS provider 策略，但本封装不做合规自检）；不保证抗侧信道/微架构攻击（依赖底层库实现，`ct_equal` 仅保证等长字节比较不提前返回，清零不覆盖运行时副本、栈、OS 交换、核心转储或第三方库内部缓冲）；不提供裸分组/流密码模式、数字签名、X.509 封装（见 `std.tls`）、密钥生命周期/硬件密钥或口令强度策略。测试（`make crypto-safe-test`）使用 NIST/RFC 标准向量、篡改/短缓冲/错误长度负例与双后端解释器+原生执行，不等同于生产安全审计。
+- 后端与安全说明：`ANLANG_CRYPTO_BACKEND=openssl|mbedtls` 或 `.anlode/backends.conf` 切换；`openssl` 通过 dlopen 调用系统 `libcrypto`（缺少特定算法符号时显式 fallback；Ed25519/X25519 走 `EVP_PKEY` raw key API），`mbedtls` 使用 vendored mbedTLS 2.28.8 子集（摘要/HMAC/random/PBKDF2/AES-GCM/ChaCha20-Poly1305/constant-time，配置仅启用所需模块），其中 Ed25519/X25519 因 mbedTLS 2.28.8 未实现 Ed25519，使用 bundled `runtime/anl_curve25519.c`（RFC 8032 Ed25519 与 RFC 7748 X25519，固定循环选择与常数时间标量路径，Ed25519 哈希复用 vendored mbedTLS SHA-512）；两后端执行相同算法与错误路径。**FIPS 与非目标**：不声明 FIPS 140 合规或认证（OpenSSL 可继承系统 FIPS provider 策略，但本封装不做合规自检）；不保证抗侧信道/微架构攻击（依赖底层库实现，`ct_equal` 仅保证等长字节比较不提前返回，清零不覆盖运行时副本、栈、OS 交换、核心转储或第三方库内部缓冲）；不提供裸分组/流密码模式、ECDSA/SHA-1 legacy 签名（SHA-1 哈希/HMAC 仅以已明确标注的遗留兼容接口保留）、RSA、X.509 封装/证书签名（见 `std.tls`）、私钥导入导出、跨线程密钥句柄、硬件密钥或口令强度策略。测试（`make crypto-safe-test`、`make crypto-sign-test`）使用 NIST/RFC 标准向量、篡改/短缓冲/错误长度/低阶点/伪造句柄负例与双后端解释器+原生执行，不等同于生产安全审计。
 
 ## `std.backend`
 

@@ -1592,6 +1592,17 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_crypto_aes256_gcm_decrypt", "declare ptr @anl_crypto_aes256_gcm_decrypt(ptr, i64, ptr, i64, ptr, i64, ptr, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_crypto_free", "declare void @anl_crypto_free(ptr)") &&
          ensure_plain_decl(b, "R:anl_crypto_pbkdf2_sha256_hex", "declare i64 @anl_crypto_pbkdf2_sha256_hex(ptr, i64, ptr, i64, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_keygen", "declare i64 @anl_crypto_ed25519_keygen()") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_key_from_seed", "declare i64 @anl_crypto_ed25519_key_from_seed(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_public_key", "declare i64 @anl_crypto_ed25519_public_key(i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_sign", "declare i64 @anl_crypto_ed25519_sign(i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_verify", "declare i64 @anl_crypto_ed25519_verify(ptr, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_crypto_ed25519_free", "declare void @anl_crypto_ed25519_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_crypto_x25519_keygen", "declare i64 @anl_crypto_x25519_keygen()") &&
+         ensure_plain_decl(b, "R:anl_crypto_x25519_key_from_secret", "declare i64 @anl_crypto_x25519_key_from_secret(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_crypto_x25519_public_key", "declare i64 @anl_crypto_x25519_public_key(i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_x25519_shared_secret", "declare i64 @anl_crypto_x25519_shared_secret(i64, ptr, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_crypto_x25519_free", "declare void @anl_crypto_x25519_free(i64)") &&
          ensure_plain_decl(b, "R:anl_backend_name_copy", "declare i64 @anl_backend_name_copy(ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_backend_is", "declare i64 @anl_backend_is(ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_net_tcp_connect", "declare ptr @anl_net_tcp_connect(ptr, i64, i64, i64)") &&
@@ -5941,6 +5952,95 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; b->need_crypto = true;
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_keygen") || atom_eq(head, "crypto.x25519_keygen")) {
+    if (len != 1) return bfail(b, op, "crypto keygen takes no arguments");
+    if (!ensure_json_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @%s()", r,
+       atom_eq(head, "crypto.ed25519_keygen") ? "anl_crypto_ed25519_keygen" : "anl_crypto_x25519_keygen");
+    b->need_json = true; b->need_crypto = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_key_from_seed") || atom_eq(head, "crypto.x25519_key_from_secret")) {
+    if (len != 2) return bfail(b, op, "crypto key import takes string");
+    char *t0 = NULL, *v0 = NULL;
+    if (!resolve_operand(f, it[1], &t0, &v0, NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *sp = new_val(f), *sl = new_val(f), *r = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sp, v0);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sl, v0);
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r,
+       atom_eq(head, "crypto.ed25519_key_from_seed") ? "anl_crypto_ed25519_key_from_seed" : "anl_crypto_x25519_key_from_secret",
+       sp, sl);
+    b->need_json = true; b->need_crypto = true;
+    *ot = "i64"; *ov = r; *oct = btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_public_key_or") || atom_eq(head, "crypto.x25519_public_key_or")) {
+    if (len != 3) return bfail(b, op, "crypto public key takes handle and fallback");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *fp = new_val(f), *fl = new_val(f), *r = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v2);
+    em(f, "  %s = call { ptr, i64 } @%s(i64 %s, ptr %s, i64 %s)", r,
+       atom_eq(head, "crypto.ed25519_public_key_or") ? "anl_crypto_ed25519_public_key_string" : "anl_crypto_x25519_public_key_string",
+       v1, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_sign_or") || atom_eq(head, "crypto.x25519_shared_secret_or")) {
+    if (len != 4) return bfail(b, op, "crypto key op takes handle, string, fallback");
+    char *t1 = NULL, *v1 = NULL, *t2 = NULL, *v2 = NULL, *t3 = NULL, *v3 = NULL;
+    if (!resolve_operand(f, it[1], &t1, &v1, NULL) ||
+        !resolve_operand(f, it[2], &t2, &v2, NULL) ||
+        !resolve_operand(f, it[3], &t3, &v3, NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *mp = new_val(f), *ml = new_val(f), *fp = new_val(f), *fl = new_val(f), *r = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", mp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v3);
+    em(f, "  %s = call { ptr, i64 } @%s(i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)", r,
+       atom_eq(head, "crypto.ed25519_sign_or") ? "anl_crypto_ed25519_sign_string" : "anl_crypto_x25519_shared_secret_string",
+       v1, mp, ml, fp, fl);
+    b->need_json = true; b->need_crypto = true;
+    *ot = "{ ptr, i64 }"; *ov = r; *oct = btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_verify")) {
+    if (len != 4) return bfail(b, op, "crypto.ed25519_verify takes public key, message, signature");
+    char *tp[3] = {NULL, NULL, NULL};
+    char *vp[3] = {NULL, NULL, NULL};
+    for (size_t i = 0; i < 3; ++i) {
+      if (!resolve_operand(f, it[i + 1], &tp[i], &vp[i], NULL)) return false;
+    }
+    if (!ensure_json_decls(b)) return false;
+    char *pkp = new_val(f), *pkl = new_val(f);
+    char *mp = new_val(f), *ml = new_val(f);
+    char *sgp = new_val(f), *sgl = new_val(f);
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pkp, vp[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pkl, vp[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", mp, vp[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ml, vp[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", sgp, vp[2]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", sgl, vp[2]);
+    em(f, "  %s = call i64 @anl_crypto_ed25519_verify(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, pkp, pkl, mp, ml, sgp, sgl);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; b->need_crypto = true;
+    *ot = "i1"; *ov = c; *oct = btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "crypto.ed25519_free") || atom_eq(head, "crypto.x25519_free")) {
+    if (len != 2) return bfail(b, op, "crypto key free takes handle");
+    char *t = NULL, *v = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    em(f, "  call void @%s(i64 %s)",
+       atom_eq(head, "crypto.ed25519_free") ? "anl_crypto_ed25519_free" : "anl_crypto_x25519_free", v);
+    b->need_json = true; b->need_crypto = true; return true;
   }
   if (atom_eq(head, "regex.compile")) {
     if (len != 2) return bfail(b, op, "regex.compile takes string");
@@ -13669,6 +13769,90 @@ static const char k_anl_crypto_pbkdf2[] =
 "\n"
 ;
 
+static const char k_anl_crypto_pkey[] =
+"define internal dso_local { ptr, i64 } @anl_crypto_ed25519_public_key_string(i64 %h, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 32\n"
+"  %rc = call i64 @anl_crypto_ed25519_public_key(i64 %h, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 32)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 32)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 32, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_x25519_public_key_string(i64 %h, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 32\n"
+"  %rc = call i64 @anl_crypto_x25519_public_key(i64 %h, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 32)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 32)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 32, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_ed25519_sign_string(i64 %h, ptr %msg, i64 %mlen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 64\n"
+"  %rc = call i64 @anl_crypto_ed25519_sign(i64 %h, ptr %msg, i64 %mlen, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 64)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 64)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 64, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_crypto_x25519_shared_secret_string(i64 %h, ptr %peer, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %out = alloca i8, i64 32\n"
+"  %rc = call i64 @anl_crypto_x25519_shared_secret(i64 %h, ptr %peer, i64 %plen, ptr %out)\n"
+"  %ok = icmp ne i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 32)\n"
+"  %cp = call ptr @memcpy(ptr %buf, ptr %out, i64 32)\n"
+"  call void @anl_crypto_zeroize(ptr %out, i64 32)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 32, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"fallback:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+;
+
 static const char k_anl_tls_helper[] =
 "define internal dso_local { ptr, i64 } @anl_tls_recv_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
@@ -14101,7 +14285,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_crypto_aead, strlen(k_anl_crypto_aead)) ||
         !anl_buf_append(out, k_anl_crypto_safe_helpers_a, strlen(k_anl_crypto_safe_helpers_a)) ||
         !anl_buf_append(out, k_anl_crypto_safe_helpers_b, strlen(k_anl_crypto_safe_helpers_b)) ||
-        !anl_buf_append(out, k_anl_crypto_pbkdf2, strlen(k_anl_crypto_pbkdf2))) return ANL_ERR_OOM;
+        !anl_buf_append(out, k_anl_crypto_pbkdf2, strlen(k_anl_crypto_pbkdf2)) ||
+        !anl_buf_append(out, k_anl_crypto_pkey, strlen(k_anl_crypto_pkey))) return ANL_ERR_OOM;
   }
   if (b.need_backend) {
     if (!anl_buf_append(out, k_anl_backend_helpers, strlen(k_anl_backend_helpers))) return ANL_ERR_OOM;

@@ -4457,6 +4457,29 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if ((atom_is(head, "crypto.ed25519_keygen") || atom_is(head, "crypto.x25519_keygen")) && len == 1) {
+    return true;
+  }
+  if ((atom_is(head, "crypto.ed25519_key_from_seed") || atom_is(head, "crypto.x25519_key_from_secret")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "crypto.ed25519_public_key_or") || atom_is(head, "crypto.x25519_public_key_or")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "crypto.ed25519_sign_or") || atom_is(head, "crypto.x25519_shared_secret_or")) && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "crypto.ed25519_verify") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "crypto.ed25519_free") || atom_is(head, "crypto.x25519_free")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if (atom_is(head, "bytes.zeroize") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }

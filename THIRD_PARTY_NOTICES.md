@@ -11,7 +11,7 @@ The authoritative licence for any dependency is the one distributed with it.
 
 | Component | Location | Licence | Used for |
 | --- | --- | --- | --- |
-| mbedTLS (crypto subset) | `third_party/mbedtls/` | Dual Apache-2.0 OR GPL-2.0-or-later | Built-in crypto provider primitives for SHA/HMAC/AES-GCM/ChaCha20-Poly1305/PBKDF2/CSPRNG and TLS material |
+| mbedTLS (crypto subset) | `third_party/mbedtls/` | Dual Apache-2.0 OR GPL-2.0-or-later | Built-in crypto provider primitives for SHA/HMAC/AES-GCM/ChaCha20-Poly1305/PBKDF2/CSPRNG; Ed25519/X25519 curve arithmetic is AnLang's bundled runtime implementation on top of vendored SHA-512 |
 | anjson (JSON DOM/validator/writer) | `anlang/lib/vendor/anjson/anjson.anl` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.json` implementation; synced with `anlang/scripts/vendor_anjson.sh` from [Antruly/anjson](https://github.com/Antruly/anjson) |
 | anhttp1 (HTTP/1.1 parser and chunked decoder) | `anlang/lib/vendor/anhttp1/` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.http1` implementation; synced with `anlang/scripts/vendor_anhttp1.sh` from [Antruly/anhttp1](https://github.com/Antruly/anhttp1) |
 | anhttp2 (HTTP/2 frames, HPACK and connection) | `anlang/lib/vendor/anhttp2/` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.http2` implementation; synced with `anlang/scripts/vendor_anhttp2.sh` from [Antruly/anhttp2](https://github.com/Antruly/anhttp2) |

@@ -6928,6 +6928,68 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (crypto.ct_equal %%%zu %%%zu))", t, av, bv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "crypto.ed25519_keygen") || atom_is(head, "crypto.x25519_keygen")) {
+    if (len != 1) return fail(g->ctx, expr, "crypto keygen takes no arguments");
+    const char *op = atom_is(head, "crypto.ed25519_keygen") ? "crypto.ed25519_keygen" : "crypto.x25519_keygen";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s))", t, op)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_key_from_seed") || atom_is(head, "crypto.x25519_key_from_secret")) {
+    if (len != 2) return fail(g->ctx, expr, "crypto key import takes string");
+    const anl_sexpr *st = NULL; size_t sv = 0;
+    if (!lower_expr(g, items[1], &st, &sv) || !atom_is(st, "string"))
+      return fail(g->ctx, expr, "crypto key import requires string");
+    const char *op = atom_is(head, "crypto.ed25519_key_from_seed") ? "crypto.ed25519_key_from_seed" : "crypto.x25519_key_from_secret";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, sv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_public_key_or") || atom_is(head, "crypto.x25519_public_key_or")) {
+    if (len != 3) return fail(g->ctx, expr, "crypto public key takes handle and fallback");
+    const anl_sexpr *ht = NULL, *ft = NULL; size_t hv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &ft, &fv) ||
+        !atom_is(ht, "i64") || !atom_is(ft, "string"))
+      return fail(g->ctx, expr, "crypto public key requires i64 and string");
+    const char *op = atom_is(head, "crypto.ed25519_public_key_or") ? "crypto.ed25519_public_key_or" : "crypto.x25519_public_key_or";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, hv, fv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_sign_or") || atom_is(head, "crypto.x25519_shared_secret_or")) {
+    if (len != 4) return fail(g->ctx, expr, "crypto key op takes handle, string, fallback");
+    const anl_sexpr *ht = NULL, *mt = NULL, *ft = NULL; size_t hv = 0, mv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !lower_expr(g, items[3], &ft, &fv) || !atom_is(ht, "i64") ||
+        !atom_is(mt, "string") || !atom_is(ft, "string"))
+      return fail(g->ctx, expr, "crypto key op requires i64, string, string");
+    const char *op = atom_is(head, "crypto.ed25519_sign_or") ? "crypto.ed25519_sign_or" : "crypto.x25519_shared_secret_or";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, hv, mv, fv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_verify")) {
+    if (len != 4) return fail(g->ctx, expr, "crypto.ed25519_verify takes public key, message, signature");
+    const anl_sexpr *ts[3]; size_t vs[3];
+    for (size_t i = 0; i < 3; ++i) {
+      if (!lower_expr(g, items[i + 1], &ts[i], &vs[i]) || !atom_is(ts[i], "string"))
+        return fail(g->ctx, expr, "crypto.ed25519_verify requires strings");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (crypto.ed25519_verify %%%zu %%%zu %%%zu))", t, vs[0], vs[1], vs[2])) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ed25519_free") || atom_is(head, "crypto.x25519_free")) {
+    if (len != 2) return fail(g->ctx, expr, "crypto key free takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "crypto key free requires i64");
+    const char *op = atom_is(head, "crypto.ed25519_free") ? "crypto.ed25519_free" : "crypto.x25519_free";
+    if (!emit_block_line(g, "(%s %%%zu)", op, hv)) return false;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
+    *out_type = make_type_atom("unit"); *out_temp = t; return true;
+  }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) return fail(g->ctx, expr, "regex.compile takes string");
     const anl_sexpr *pt = NULL; size_t pv = 0;

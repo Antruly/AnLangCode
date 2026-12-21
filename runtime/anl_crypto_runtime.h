@@ -57,4 +57,22 @@ int64_t anl_crypto_ct_equal(const unsigned char *a, int64_t alen,
                          const unsigned char *b, int64_t blen);
 void anl_crypto_zeroize(void *p, int64_t len);
 void anl_crypto_free(void *p);
+
+/* Asymmetric key handles (opaque i64 values; private material is zeroized on
+   free and stale/forged handles are rejected through a live-handle list). */
+int64_t anl_crypto_ed25519_keygen(void);
+int64_t anl_crypto_ed25519_key_from_seed(const unsigned char *seed, int64_t seedlen);
+int64_t anl_crypto_ed25519_public_key(int64_t handle, unsigned char out[32]);
+int64_t anl_crypto_ed25519_sign(int64_t handle, const unsigned char *msg, int64_t msglen,
+                                unsigned char out[64]);
+int64_t anl_crypto_ed25519_verify(const unsigned char *pk, int64_t pklen,
+                                  const unsigned char *msg, int64_t msglen,
+                                  const unsigned char *sig, int64_t siglen);
+void anl_crypto_ed25519_free(int64_t handle);
+int64_t anl_crypto_x25519_keygen(void);
+int64_t anl_crypto_x25519_key_from_secret(const unsigned char *secret, int64_t secretlen);
+int64_t anl_crypto_x25519_public_key(int64_t handle, unsigned char out[32]);
+int64_t anl_crypto_x25519_shared_secret(int64_t handle, const unsigned char *peer,
+                                        int64_t peerlen, unsigned char out[32]);
+void anl_crypto_x25519_free(int64_t handle);
 #endif
