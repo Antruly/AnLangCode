@@ -6,6 +6,8 @@
 
 编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
 
+Windows 分发包（`scripts/win_package.py build` / `scripts/win_package.sh`）会原样打包 `lib/std` 与 `lib/vendor` 的全部标准库模块，并在包内 `manifest.json` 与外部 `.manifest.json` 记录每个模块文件的尺寸与 SHA-256；`make win-packaging-test` 校验产物清单/哈希、版本一致性、脚本语法与跨目录可复现性，布局与 VM 验证步骤见 `docs/WINDOWS.md`。
+
 模块也可以声明顶层只读常量 `(const NAME TYPE EXPR)`：支持纯效果的整数/浮点标量、`bool` 与 `string` 字面量或已知常量组合（编译期求值与类型/效果检查），`(private)` 常量仅在模块内可见，其余常量可被导入方限定或选择性导入；详见 `docs/ANL_FORMAT.md` §1.1。
 
 ## `std.io`

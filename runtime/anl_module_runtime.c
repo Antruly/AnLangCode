@@ -5,7 +5,12 @@
 #include "anl_module_runtime.h"
 #include "anlangc/version.h"
 
+#ifdef _WIN32
+#include "anl_win32.h"
+#include "anlangc/win_compat.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <errno.h>
 #include <pthread.h>
 #include <stdarg.h>

@@ -13,13 +13,14 @@ CC = x86_64-w64-mingw32-gcc
 AR = x86_64-w64-mingw32-ar
 
 BUILD_DIR ?= build-win
-CFLAGS ?= -O2 -g
+CFLAGS ?= -O2
 CPPFLAGS += -Iinclude -D_WIN32_WINNT=0x0600 -DWINVER=0x0600 -D__USE_MINGW_ANSI_STDIO=1
+REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=.
 WARNINGS := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
             -Wno-deprecated-declarations
 
-ALL_CFLAGS := $(WARNINGS) $(CFLAGS)
-LDFLAGS += -static -Wl,--stack,16777216
+ALL_CFLAGS := $(WARNINGS) $(CFLAGS) $(REPRO_CFLAGS)
+LDFLAGS += -static -Wl,--stack,16777216 -Wl,--no-insert-timestamp
 LDLIBS += -lws2_32 -ladvapi32 -lz -lm -lpthread
 
 LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
@@ -48,6 +49,7 @@ RT_OBJ := $(BUILD_DIR)/rtobj/anl_win32_libc.o \
           $(BUILD_DIR)/rtobj/anl_process_runtime.o \
           $(BUILD_DIR)/rtobj/anl_parse_runtime.o \
           $(BUILD_DIR)/rtobj/anl_os_runtime.o \
+          $(BUILD_DIR)/rtobj/anl_module_runtime.o \
           $(BUILD_DIR)/rtobj/anl_sync_runtime.o \
           $(BUILD_DIR)/rtobj/anl_thread_runtime.o \
           $(BUILD_DIR)/rtobj/anl_module_runtime.o
@@ -76,10 +78,10 @@ $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
 $(LIB): $(LIB_OBJ) | $(BUILD_DIR)
-	$(AR) rcs $@ $(LIB_OBJ)
+	$(AR) rcsD $@ $(LIB_OBJ)
 
 $(RT_LIB): $(RT_OBJ) $(MT_OBJ) | $(BUILD_DIR)
-	$(AR) rcs $@ $(RT_OBJ) $(MT_OBJ)
+	$(AR) rcsD $@ $(RT_OBJ) $(MT_OBJ)
 
 $(TARGET): $(APP_OBJ) $(LIB) $(RT_OBJ) $(MT_OBJ) | $(BUILD_DIR)
 	$(CC) $(LDFLAGS) -o $@ $(APP_OBJ) $(LIB) $(RT_OBJ) $(MT_OBJ) $(LDLIBS)
@@ -94,7 +96,7 @@ $(BUILD_DIR)/rtobj/%.o: runtime/%.c | $(BUILD_DIR)
 
 $(BUILD_DIR)/mtobj/%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
-	$(CC) -O2 -Ithird_party/mbedtls/include -w -c $< -o $@
+	$(CC) -O2 $(REPRO_CFLAGS) -Ithird_party/mbedtls/include -w -c $< -o $@
 
 clean:
 	@rm -rf $(BUILD_DIR)

@@ -354,6 +354,9 @@ win-native-test: all
 win-suite-test: all
 	python3 tests/win_suite_smoke.py
 
+win-packaging-test: all
+	python3 tests/win_packaging_smoke.py
+
 sync-test:
 	python3 scripts/check_sync.py
 

@@ -2540,3 +2540,430 @@ threads-ok
 threads_NATIVE_RC=0 
 == WIN_SUITE_DONE == 
 ```
+
+## Windows distribution packaging slice (2026-12-22)
+
+Built the deterministic Windows distribution zip on the Linux host with
+`scripts/win_package.sh --skip-build --out dist/windows` (Makefile.win a
+release `-O2` build with `-ffile-prefix-map`, `ar rcsD` and
+`-Wl,--no-insert-timestamp`), then verified it on the Windows 10
+10.0.19045.2965 QEMU guest through the share:
+
+```sh
+STAGE=/home/zwy/vms/share/win_packaging
+cp dist/windows/anlangc-0.1.0-windows-x86_64.zip \
+   dist/windows/anlangc-0.1.0-windows-x86_64.zip.sha256 \
+   dist/windows/anlangc-0.1.0-windows-x86_64.manifest.json "$STAGE"/
+# guest: copy the three files to C:\win_packaging, certutil SHA-256,
+# PowerShell Expand-Archive, anlangc.exe --version / run hello,
+# run examples\stdlib\demo.anl, run tests\win_suite\containers.anl,
+# smoke.cmd, install.cmd C:\anlang-installed (run installed hello),
+# PowerShell Get-FileHash over manifest.json, uninstall.cmd.
+```
+
+Package SHA-256:
+`4eda2d1d7ed3099aadd5d296d575f6ef3392b8d46fa79e03218de4e68eee8e58`
+(2,459,312 bytes). Raw guest report (3,290 bytes, SHA-256
+`827241b19aa8373400a9ba6f1f03ab65e9705755fe4eacb0fcb6c9aa6efb7724`,
+CRLF preserved) and console screenshot
+(SHA-256 `d40fc06b0a9fabb38e3593572ac4ef6e0036afe2fcc4303997b5ec2aabae88ee`)
+are stored in
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/) with
+per-artifact details in its `README.md`. Every guest section exited `0`:
+`CERTUTIL_RC=0`, `EXTRACT_RC=0`, `VERSION_RC=0`, `HELLO_RC=0`,
+`STDLIB_DEMO_RC=0`, `STDLIB_SMOKE_RC=0`, `SMOKE_CMD_RC=0`, `INSTALL_RC=0`,
+`INSTALLED_VERSION_RC=0`, `INSTALLED_HELLO_RC=0`,
+`MANIFEST_CHECK_RC=0` (`FILES_CHECKED=263 BAD=0`), `UNINSTALL_RC=0`,
+`UNINSTALL_CLEAN`.
+
+Raw guest output (CRLF normalized to LF; trailing spaces trimmed; verbatim
+CRLF copy in docs/evidence/windows/win-packaging/raw_output.txt):
+
+```text
+== WIN PACKAGING START ==
+
+Microsoft Windows [Version 10.0.19045.2965]
+== COPY ==
+        1 file(s) copied.
+        1 file(s) copied.
+        1 file(s) copied.
+== SHA256_FILE ==
+4eda2d1d7ed3099aadd5d296d575f6ef3392b8d46fa79e03218de4e68eee8e58  anlangc-0.1.0-windows-x86_64.zip
+== SHA256_CERTUTIL ==
+SHA256 hash of anlangc-0.1.0-windows-x86_64.zip:
+4eda2d1d7ed3099aadd5d296d575f6ef3392b8d46fa79e03218de4e68eee8e58
+CertUtil: -hashfile command completed successfully.
+CERTUTIL_RC=0
+== EXTRACT ==
+EXTRACT_RC=0
+== FILES ==
+anlangc.exe
+examples
+install.cmd
+lib
+libanlangrt.a
+LICENSE
+manifest.json
+README.md
+README.zh-CN.md
+smoke.cmd
+tests
+third_party
+THIRD_PARTY_NOTICES.md
+uninstall.cmd
+VERSION
+== VERSION ==
+anlangc 0.1.0
+VERSION_RC=0
+== HELLO ==
+Hello, World!
+0
+HELLO_RC=0
+== STDLIB_DEMO ==
+stdlib demo
+6
+5
+true
+8
+anlang
+6
+true
+Hello, anlang
+anlang
+7
+true
+true
+true
+Hello, anlang-lang
+3
+beta
+3
+alpha-beta-gamma
+6
+1
+1
+true
+true
+13
+21
+0
+STDLIB_DEMO_RC=0
+== STDLIB_SMOKE ==
+containers-vec
+true
+true
+true
+true
+3
+20
+99
+true
+30
+87
+true
+false
+77
+10
+77
+true
+false
+99
+7
+10
+true
+14
+true
+1
+0
+true
+3
+bc
+containers-deque
+true
+8
+true
+true
+true
+3
+0
+2
+9
+0
+2
+1
+true
+42
+false
+true
+0
+7
+0
+8
+containers-bitset
+true
+72
+true
+true
+true
+true
+true
+false
+true
+4
+0
+70
+true
+false
+true
+true
+2
+true
+-1
+-1
+0
+containers-pq
+true
+true
+true
+3
+1
+10
+true
+1
+11
+true
+5
+50
+true
+0
+99
+false
+true
+containers-map-set
+true
+true
+true
+2
+111
+7
+true
+true
+false
+1
+1
+2
+1
+200
+0
+true
+true
+false
+true
+true
+2
+true
+true
+false
+true
+3
+true
+true
+true
+1
+true
+false
+true
+2
+false
+true
+false
+0
+containers-ok
+0
+STDLIB_SMOKE_RC=0
+== SMOKE_CMD ==
+== AnLangCode smoke: version ==
+anlangc 0.1.0
+== AnLangCode smoke: hello ==
+check ok: example.hello
+Hello, World!
+0
+== AnLangCode smoke: stdlib ==
+stdlib demo
+6
+5
+true
+8
+anlang
+6
+true
+Hello, anlang
+anlang
+7
+true
+true
+true
+Hello, anlang-lang
+3
+beta
+3
+alpha-beta-gamma
+6
+1
+1
+true
+true
+13
+21
+0
+containers-vec
+true
+true
+true
+true
+3
+20
+99
+true
+30
+87
+true
+false
+77
+10
+77
+true
+false
+99
+7
+10
+true
+14
+true
+1
+0
+true
+3
+bc
+containers-deque
+true
+8
+true
+true
+true
+3
+0
+2
+9
+0
+2
+1
+true
+42
+false
+true
+0
+7
+0
+8
+containers-bitset
+true
+72
+true
+true
+true
+true
+true
+false
+true
+4
+0
+70
+true
+false
+true
+true
+2
+true
+-1
+-1
+0
+containers-pq
+true
+true
+true
+3
+1
+10
+true
+1
+11
+true
+5
+50
+true
+0
+99
+false
+true
+containers-map-set
+true
+true
+true
+2
+111
+7
+true
+true
+false
+1
+1
+2
+1
+200
+0
+true
+true
+false
+true
+true
+2
+true
+true
+false
+true
+3
+true
+true
+true
+1
+true
+false
+true
+2
+false
+true
+false
+0
+containers-ok
+0
+AnLangCode smoke ok
+SMOKE_CMD_RC=0
+== INSTALL ==
+Installed AnLangCode to "C:\anlang-installed"
+Run "C:\anlang-installed\anlangc.exe --version" or add "C:\anlang-installed" to PATH.
+INSTALL_RC=0
+anlangc 0.1.0
+INSTALLED_VERSION_RC=0
+Hello, World!
+0
+INSTALLED_HELLO_RC=0
+== MANIFEST_CHECK ==
+FILES_CHECKED=263 BAD=0
+MANIFEST_CHECK_RC=0
+== UNINSTALL ==
+Removed "C:\anlang-installed"
+UNINSTALL_RC=0
+UNINSTALL_CLEAN
+== END WIN PACKAGING ==
+```

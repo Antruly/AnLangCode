@@ -7,7 +7,8 @@ explicitly marked **unverified**. Raw guest output and the exact commands are in
 [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md); the Windows-specific probe programs
 live in `tests/win32/`, and the platform-independent standard-library suite
 live in `tests/win_suite/` with the host/guest driver
-`scripts/win_test_suite.sh`.
+`scripts/win_test_suite.sh`. Distribution packaging is built and verified by
+`scripts/win_package.sh`, `scripts/win_package.py` and `make win-packaging-test`.
 
 ## Summary
 
@@ -32,6 +33,21 @@ live in `tests/win_suite/` with the host/guest driver
   script syntax/negative cases and all 11 programs on the host interpreter and
   native backend. Raw guest output:
   [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
+- Reproducible Windows distribution package added on 2026-12-22:
+  `scripts/win_package.sh` cross-builds with `Makefile.win` and
+  `scripts/win_package.py` emits a deterministic
+  `anlangc-<version>-windows-x86_64.zip` plus `.manifest.json` and
+  `.zip.sha256` sidecars. The zip contains `anlangc.exe`, `libanlangrt.a`,
+  `lib/std` + `lib/vendor`, the vendored mbedTLS subset with its license,
+  `LICENSE`/`README`/notices, examples, `tests/win_suite`, and CRLF
+  `install.cmd`/`uninstall.cmd`/`smoke.cmd`; internal `manifest.json` hashes
+  every payload file. Version consistency is checked across
+  `include/anlangc/version.h`, `anlangc.exe --version`, `VERSION`, the
+  manifest, the zip filename and the mbedTLS README. Verified on the Windows
+  10 VM by SHA-256 check, `Expand-Archive`, hello/stdlib smoke, installer run
+  and manifest hash verification; raw output and screenshot are in
+  [docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).
+  Linux gate: `make win-packaging-test`.
 - Native code generation is ported for the Windows GNU target:
   `emit-llvm` emits `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`
   and `target triple = "x86_64-pc-windows-gnu"` when targeting Windows (the
@@ -101,9 +117,22 @@ imports `ADVAPI32.dll`, `KERNEL32.dll`, `msvcrt.dll`, `WS2_32.dll`). An earlier
 slice also built with MinGW-w64 GCC 8.1.0 (`x86_64-posix-seh`).
 
 The compiler library list in `Makefile.win` must track the POSIX `Makefile`:
-this change adds `src/abi/dual_abi.c`, which is required for the `.anh`/`.anlo`
-dual-ABI symbols (`anl_dual_*`). Without it the Windows link fails with
-undefined references from `main.c` and `anl_imports.c`.
+it includes `src/abi/dual_abi.c` for the `.anh`/`.anlo` dual-ABI symbols
+(`anl_dual_*`), `src/abi/anla_archive.c` for the deterministic `.anla` CLI,
+`src/repro_manifest.c` for `--repro-manifest`/`verify-repro-manifest`, and
+`runtime/anl_module_runtime.c` in the runtime archive (with the Windows
+`win_compat.h` `LoadLibraryA` dynamic-loading shim). Without them the Windows
+link fails with undefined references from `main.c`, `eval.c` and
+`anl_imports.c`.
+
+`Makefile.win` defaults to a release `-O2` build (no `-g` DWARF tables) and
+carries deterministic build flags for packaging: `-ffile-prefix-map=$(CURDIR)=.`
+on compiler/runtime/mbedTLS objects, `ar rcsD` (zero timestamps/uid/gid in
+archives) and `-Wl,--no-insert-timestamp` (deterministic PE header). The
+2026-12-22 build with the same portable MinGW-w64 GCC 16 produced
+`build-win/anlangc.exe` (3,079,205 bytes, PE32+, 18 sections, imports
+`ADVAPI32.dll`, `KERNEL32.dll`, `msvcrt.dll`, `WS2_32.dll`) and
+`build-win/libanlangrt.a` (427,554 bytes).
 
 ### Native code generation (`--target windows`) cross-compile from Linux (verified)
 
@@ -184,9 +213,82 @@ GCC/Clang extensions such as `__int128`, `__atomic` builtins, `_Thread_local`).
 
 ### CI notes
 
-CI currently runs Linux jobs only; there is no Windows build or VM job yet.
-Adding a Linux cross-compile job (`gcc-mingw-w64-x86-64` plus Windows zlib)
-and/or an MSYS2 native job remains on the task list.
+CI runs Linux jobs only; there is no native Windows runner or VM job yet.
+The Linux gates shard (shard 1) installs `gcc-mingw-w64-x86-64` and
+`libz-mingw-w64-dev`, cross-builds `build-win/anlangc.exe` +
+`build-win/libanlangrt.a` with `make -f Makefile.win -j4`, and runs
+`make win-packaging-test` to verify manifest/hashes/version consistency,
+script syntax, negative/tamper cases and Linux-side zip reproducibility.
+Adding an MSYS2 native job and a Windows-host/VM CI runner remains on the
+task list.
+
+### Windows distribution package (verified)
+
+`scripts/win_package.sh` builds `build-win/anlangc.exe` + `libanlangrt.a`
+through `Makefile.win` (unless `--skip-build`) and calls
+`scripts/win_package.py build`. The result is written to `dist/windows/`
+(override with `--out`):
+
+- `anlangc-<version>-windows-x86_64.zip`: deterministic archive (entries
+  sorted by path, fixed 1980-01-01 timestamps, fixed `0644` attributes,
+  DEFLATE level 9, no directory/symlink entries). Layout:
+  - `anlangc.exe`, `libanlangrt.a` (sibling runtime archive, so an
+    on-Windows `anlangc.exe build` can find it);
+  - `lib/std/` (all 63 modules) and `lib/vendor/` (anjson, anhttp1/2/3,
+    angrpc, anio);
+  - `third_party/mbedtls/` (vendored subset sources + headers, `LICENSE`,
+    `README.md` with version `2.28.8`);
+  - `examples/hello/hello.anl`, `examples/stdlib/demo.anl` (plus other
+    examples), `tests/win_suite/` (11 stdlib programs and golden outputs);
+  - `LICENSE`, `THIRD_PARTY_NOTICES.md`, `README.md`, `README.zh-CN.md`,
+    `VERSION`;
+  - CRLF `install.cmd` (`xcopy` to `%LOCALAPPDATA%\AnLangCode` or an explicit
+    destination), `uninstall.cmd` (refuses to remove a directory without
+    `anlangc.exe`) and `smoke.cmd` (version, hello check/run, stdlib demo and
+    `tests/win_suite/containers.anl`);
+  - `manifest.json` (canonical compact JSON, schema
+    `anlang.windows-package/1`) listing every other payload file with
+    `path`/`size`/`sha256`, plus compiler/runtime/stdlib/vendor/mbedTLS
+    metadata and `install_scripts`.
+- `anlangc-<version>-windows-x86_64.manifest.json`: the internal manifest
+  plus an `archive` block (`file`, `size`, `sha256`, `sha256_file`) binding
+  the external sidecars.
+- `anlangc-<version>-windows-x86_64.zip.sha256`: standard
+  `<hex>  <filename>\n` sidecar.
+
+Version consistency is enforced at build and verify time:
+`include/anlangc/version.h` numeric macros must equal its
+`ANLANG_VERSION_STRING`; `anlangc.exe` must be PE32+ x86-64 and report the
+same version via `--version` (direct on Windows, through Wine on Linux when
+available, otherwise the version string must exist in the PE bytes);
+`libanlangrt.a` must be an ar archive containing `anl_win32_libc` and
+`anl_module_runtime`; `VERSION`, manifest `version`, zip filename and
+mbedTLS README version must all agree. `win_package.py verify --zip ...`
+re-verifies the sidecar, canonical external/internal manifests, sorted zip
+entries/timestamps, every member size/SHA-256, required files, PE/ar checks,
+compiler version and mbedTLS metadata.
+
+The Windows distribution zip was verified on the Windows 10 19045 VM on
+2026-12-22: the SHA-256 sidecar matched `certutil -hashfile`, PowerShell
+`Expand-Archive` extracted the zip, `anlangc.exe --version` printed
+`anlangc 0.1.0`, `anlangc.exe run examples\hello\hello.anl` printed
+`Hello, World!`, `anlangc.exe run examples\stdlib\demo.anl` and
+`anlangc.exe run tests\win_suite\containers.anl` matched golden output,
+`smoke.cmd` exited `0`, `install.cmd C:\anlang-installed` installed and ran
+the compiler, and a PowerShell manifest check verified all 263 hashed files
+(`BAD=0`). Raw guest output and a console screenshot:
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).
+
+`make win-packaging-test` (`tests/win_packaging_smoke.py`) builds the real
+package twice into different output directories, `TMPDIR`s and working
+directories and requires byte-identical zip/manifest/sha256; checks the
+manifest schema/hashes, required payload, zip determinism invariants, version
+and mbedTLS consistency; extracts the package and runs hello + stdlib
+(`demo.anl`, `tests/win_suite/containers.anl`) on the host interpreter; and
+covers negative/boundary cases (missing args, bad PE/ar, version mismatch,
+bad/missing sidecars, tampered zip/member, extra/missing member, path
+traversal, non-canonical/malformed manifests). It requires the cross-built
+`build-win` artifacts (CI builds them before running the gate).
 
 ## Verified Windows evidence
 
@@ -246,6 +348,17 @@ Raw guest transcript, commands and test-program inventory:
     native output matched the Windows interpreter output line-for-line
     (ignoring `anlangc run`'s trailing printed return value and the differing
     working-directory path).
+
+### Windows distribution package (2026-12-22)
+
+The final released zip for this slice was built with
+`scripts/win_package.sh --skip-build` from the deterministic
+`build-win/anlangc.exe` + `build-win/libanlangrt.a` and verified on the
+Windows 10 10.0.19045.2965 QEMU guest. The guest output, exact script and
+screenshot are stored under
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/)
+(`raw_output.txt`, `console.png`, `README.md`); the full transcript is also in
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
 
 ### Platform-independent stdlib suite (2026-12-22)
 
@@ -315,6 +428,7 @@ make win-native-test        -> win native smoke ok (Linux IR fixture, Windows IR
                                when MinGW + build-win/libanlangrt.a are available)
 make win-suite-test         -> win suite smoke ok
 scripts/win_test_suite.sh linux -> win suite linux ok: 11 tests
+make win-packaging-test     -> win packaging smoke ok
 make test                   -> anlangc tests: 24 run, 0 failed, version 0.1.0
 make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
 make consistency-test       -> consistency ok: 7 programs
@@ -493,11 +607,10 @@ Windows-specific failures):
    clang toolchain (the VM currently has no compiler), `--static` Windows
    archive creation, and debug/DWARF debugging of Windows `.exe` programs in
    the VS Code extension (release builds must still refuse debug).
-3. Add a native/cross Windows CI job (Linux MinGW-w64 cross-build and/or
-   MSYS2 native) and run the test suites there, including `make
-   win-native-test` and `make win-suite-test`; currently only cross-compiled
-   binaries (`build-win/win_suite/`, `winverify`) are executed in the local
-   win10 VM, while CI runs the Linux gate.
+3. Add a native Windows/MSYS2 CI job and a Windows-host/VM runner; CI now
+   runs a Linux MinGW-w64 cross-build plus `make win-packaging-test` in
+   gates shard 1, but `make win-native-test`/`make win-suite-test` real PE
+   paths and VM execution still rely on the local win10 VM.
 4. Wire `std.async` to IOCP and verify `os.iocp_*` overlapped accept/recv/send/
    connect paths on Windows. Decide whether `std.os.file_open_*` needs an
    overlapped variant (regular file handles currently cannot associate with an
@@ -575,3 +688,23 @@ run.cmd
 The guest writes raw output to `\\host.lan\Data\win_suite_out.txt`; the
 2026-12-22 transcript (22 interpreter/native sections, all exit `0`) is in
 [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
+
+### Windows distribution package VM check
+
+```sh
+make -f Makefile.win -j4 \
+  CC=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-gcc-16-posix \
+  AR=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-ar
+scripts/win_package.sh --skip-build --out dist/windows
+python3 scripts/win_package.py verify \
+  --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+```
+
+Copy the `.zip`, `.zip.sha256` and `.manifest.json` into the guest share, then
+in the Windows 10 guest Administrator console verify `certutil -hashfile`,
+extract with PowerShell `Expand-Archive`, run `anlangc.exe --version`,
+`run examples\hello\hello.anl`, `run examples\stdlib\demo.anl`,
+`run tests\win_suite\containers.anl`, `smoke.cmd` and
+`install.cmd C:\anlang-installed`, and check every manifest hash with
+PowerShell `Get-FileHash`. The 2026-12-22 raw output and screenshot are in
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).

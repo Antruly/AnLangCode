@@ -246,9 +246,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
-            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev \
+            gcc-mingw-w64-x86-64 libz-mingw-w64-dev
       - name: Build
         run: make
+      - name: Windows cross-build and packaging reproducibility test (shard 1)
+        if: matrix.shard == 1
+        run: |
+          make -f Makefile.win -j4
+          make win-packaging-test
       - name: Provider conformance (shard 1)
         if: matrix.shard == 1
         run: make provider-test

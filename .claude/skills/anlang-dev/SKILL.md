@@ -59,6 +59,7 @@ make win-iocp-test     # std.os IOCP post/cancel builtins: Linux ENOSYS stubs, d
 make win-native-test   # Windows IR triple/datalayout, Linux IR fixture, driver dry-run, cross PE build
 make net-unix-test     # std.net Unix domain stream/dgram socket 双后端 smoke（echo/错误路径/边界/句柄清理）
 make win-suite-test    # Windows stdlib suite manifest/script gate + host interpreter/native golden runs
+make win-packaging-test # reproducible Windows distribution zip/manifest/SHA-256, version consistency, script/tamper negatives, host layout smoke
 make ci-evidence-test  # cross-platform GitHub Actions evidence matrix + real run log/blocker gate
 make dual-abi-test     # native .anh/.anlo static ABI, metadata validation, link/reject tests
 make dual-abi-dynamic-test # native .anl.so dynamic ABI, companion .anh, load-time guard, static/dynamic interop

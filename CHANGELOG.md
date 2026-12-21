@@ -33,6 +33,20 @@ conventional commit subjects.
   `runtime/anl_module_runtime.c`, matching the POSIX `Makefile` (verified by
   the readiness gate; Windows VM execution for the current baseline remains
   tracked in `BACKLOG_AUDIT.md` BA-017).
+- Reproducible Windows distribution packaging: `scripts/win_package.py` and
+  `scripts/win_package.sh` build a deterministic `anlangc-<version>-windows-x86_64.zip`
+  containing `anlangc.exe`, `libanlangrt.a`, `lib/std` + `lib/vendor`, the
+  vendored mbedTLS subset, licenses/READMEs, examples, the Windows stdlib
+  suite and CRLF `install.cmd`/`uninstall.cmd`/`smoke.cmd`, plus internal
+  `manifest.json`, external `.manifest.json` and `.zip.sha256`, version
+  consistency checks and `verify`. `Makefile.win` tracks the current compiler
+  sources (`anla_archive.c`, `repro_manifest.c`, `anl_module_runtime.c`) and
+  emits a release `-O2` build with deterministic flags. New `make
+  win-packaging-test` gate covers manifest/hash/version/mbedTLS consistency,
+  tamper negatives, script syntax and cross-directory/TMPDIR reproducibility;
+  verified by extracting the zip on the Windows 10 VM and running hello,
+  stdlib smoke and the installer (raw output and screenshot under
+  `docs/evidence/windows/win-packaging/`).
 - BA-005 stage 3 trait default methods: trait methods may carry default bodies
   (only `Self`, parameters, and existing pure functions), impls may omit
   defaulted methods (missing required methods keep `E_TRAIT_METHOD`) or

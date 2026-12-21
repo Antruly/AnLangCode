@@ -93,6 +93,27 @@ vendored copies of [Antruly/anhttp1](https://github.com/Antruly/anhttp1),
 `anlang/lib/vendor/anhttp2/`, `anlang/lib/vendor/anhttp3/` and
 `anlang/lib/vendor/angrpc/`.
 
+### Windows distribution
+
+Cross-compile the Windows compiler/runtime and build the reproducible
+distribution zip (requires MinGW-w64 `gcc`/`ar` with zlib and winpthreads):
+
+```sh
+scripts/win_package.sh          # Makefile.win + dist/windows/anlangc-<version>-windows-x86_64.zip
+scripts/win_package.sh verify --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+make win-packaging-test         # manifest/hash/version/reproducibility and script gate
+```
+
+The zip contains `anlangc.exe`, `libanlangrt.a`, `lib/std` + `lib/vendor`, the
+vendored mbedTLS subset with its license, `LICENSE`/`README`/notices, examples,
+the Windows stdlib suite, and `install.cmd`/`uninstall.cmd`/`smoke.cmd`. A
+`manifest.json` lists every file's size and SHA-256; the external
+`.manifest.json` and `.zip.sha256` sidecars bind the archive identity. Builds
+are byte-reproducible across output directories and `TMPDIR`s, and version
+consistency is checked across `include/anlangc/version.h`, `anlangc.exe
+--version`, `VERSION`, the manifest and the zip filename. See
+[docs/WINDOWS.md](docs/WINDOWS.md) for the layout and Windows 10 VM evidence.
+
 ### Compile, run, check
 
 ```sh

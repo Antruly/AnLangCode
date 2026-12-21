@@ -85,6 +85,25 @@ make collections-bench-test # 集合基准/属性 smoke 与 25% 回归门禁
 （`anlang/lib/vendor/anhttp1/`、`anlang/lib/vendor/anhttp2/`、
 `anlang/lib/vendor/anhttp3/`、`anlang/lib/vendor/angrpc/`）之上的薄适配层。
 
+### Windows 分发
+
+交叉编译 Windows 编译器/runtime 并生成可复现的分发 zip（需要带 zlib 与 winpthreads 的
+MinGW-w64 `gcc`/`ar`）：
+
+```sh
+scripts/win_package.sh          # Makefile.win + dist/windows/anlangc-<version>-windows-x86_64.zip
+scripts/win_package.sh verify --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+make win-packaging-test         # 清单/哈希/版本一致性/可复现性与脚本门禁
+```
+
+压缩包包含 `anlangc.exe`、`libanlangrt.a`、`lib/std` + `lib/vendor`、带许可证的
+vendored mbedTLS 子集、`LICENSE`/`README`/第三方声明、示例、Windows 标准库测试套件以及
+`install.cmd`/`uninstall.cmd`/`smoke.cmd`。包内 `manifest.json` 记录每个文件的尺寸与
+SHA-256；外部 `.manifest.json` 与 `.zip.sha256` 绑定归档身份。不同输出目录与 `TMPDIR`
+下构建字节一致，并校验 `include/anlangc/version.h`、`anlangc.exe --version`、`VERSION`、
+manifest 与 zip 文件名之间的版本一致性。布局与 Windows 10 VM 证据见
+[docs/WINDOWS.md](docs/WINDOWS.md)。
+
 ### 编译、运行、检查
 
 ```sh
