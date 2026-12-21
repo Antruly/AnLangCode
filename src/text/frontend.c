@@ -4,10 +4,13 @@
 #include "anlangc/layout.h"
 
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define ANL_MAX_FUNCS 2048u
+#define ANL_MAX_CONSTS 1024u
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u
 #define ANL_MAX_BLOCKS 128u
@@ -29,6 +32,7 @@ typedef struct anl_fn_info {
   bool is_unsafe_fn;
   bool is_import;
   size_t body_start;
+  size_t order;
 } anl_fn_info;
 
 typedef struct anl_var {
@@ -59,6 +63,37 @@ typedef struct anl_block {
   size_t span_count;
 } anl_block;
 
+typedef enum anl_const_kind {
+  ANL_CONST_INT = 0,
+  ANL_CONST_FLOAT,
+  ANL_CONST_BOOL,
+  ANL_CONST_STRING
+} anl_const_kind;
+
+typedef struct anl_const_value {
+  anl_const_kind kind;
+  unsigned bits;
+  bool is_signed;
+  uint64_t raw;
+  double f;
+  bool b;
+  const char *data;
+  size_t len;
+} anl_const_value;
+
+typedef struct anl_const_entry {
+  const anl_sexpr *decl;
+  const anl_sexpr *name;
+  const anl_sexpr *type;
+  const anl_sexpr *expr;
+  size_t order;
+  int state;
+  const anl_sexpr *forward_at;
+  const anl_sexpr *forward_name;
+  anl_const_value type_desc;
+  anl_const_value value;
+} anl_const_entry;
+
 typedef struct anl_ctx {
   anl_arena *arena;
   anl_diag_list *diags;
@@ -70,6 +105,8 @@ typedef struct anl_ctx {
   size_t map_count;
   anl_fn_info fns[ANL_MAX_FUNCS];
   size_t fn_count;
+  anl_const_entry consts[ANL_MAX_CONSTS];
+  size_t const_count;
   const anl_sexpr *cur_type_params;
 } anl_ctx;
 
@@ -159,6 +196,38 @@ static bool atom_is(const anl_sexpr *e, const char *text) {
 static bool atoms_equal(const anl_sexpr *a, const anl_sexpr *b) {
   return is_atom(a) && is_atom(b) && a->as.atom.len == b->as.atom.len &&
          memcmp(a->as.atom.data, b->as.atom.data, a->as.atom.len) == 0;
+}
+
+static bool is_const_name_atom(const anl_sexpr *e) {
+  if (!is_atom(e) || e->as.atom.len == 0) return false;
+  char c0 = e->as.atom.data[0];
+  if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) {
+    return false;
+  }
+  for (size_t i = 1; i < e->as.atom.len; ++i) {
+    char c = e->as.atom.data[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+          (c >= '0' && c <= '9') || c == '_')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool const_lookup_name(const anl_ctx *ctx, const anl_sexpr *name,
+                              size_t *out) {
+  if (!is_atom(name)) return false;
+  for (size_t i = 0; i < ctx->const_count; ++i) {
+    if (atoms_equal(ctx->consts[i].name, name)) {
+      if (out != NULL) *out = i;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool const_name_collides(const anl_ctx *ctx, const anl_sexpr *name) {
+  return const_lookup_name(ctx, name, NULL);
 }
 static bool is_form(const anl_sexpr *e, const char *name) {
   return is_list(e) && e->as.list.len > 0 &&
@@ -1400,6 +1469,11 @@ static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type)
   if (find_var(g, name) != NULL) {
     return fail(g->ctx, name, "duplicate variable");
   }
+  if (const_name_collides(g->ctx, name)) {
+    return fail_fmt(g->ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "local name %.*s collides with top-level const",
+                    (int)name->as.atom.len, name->as.atom.data);
+  }
   g->vars[g->var_count].name = name;
   g->vars[g->var_count].core_name = name;
   g->vars[g->var_count].type = type;
@@ -1420,6 +1494,11 @@ static bool add_temp_var(anl_fn_gen *g, const anl_sexpr *name,
   if (find_var(g, name) != NULL) {
     return fail(g->ctx, name, "duplicate variable");
   }
+  if (const_name_collides(g->ctx, name)) {
+    return fail_fmt(g->ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "local name %.*s collides with top-level const",
+                    (int)name->as.atom.len, name->as.atom.data);
+  }
   g->vars[g->var_count].name = name;
   g->vars[g->var_count].core_name = name;
   g->vars[g->var_count].type = type;
@@ -1436,6 +1515,11 @@ static bool add_local_decl(anl_fn_gen *g, const anl_sexpr *name,
                            const anl_sexpr *type) {
   if (g->local_count >= ANL_MAX_LOCALS) {
     return fail(g->ctx, name, "too many locals");
+  }
+  if (const_name_collides(g->ctx, name)) {
+    return fail_fmt(g->ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "local name %.*s collides with top-level const",
+                    (int)name->as.atom.len, name->as.atom.data);
   }
   g->locals[g->local_count].name = name;
   g->locals[g->local_count].type = type;
@@ -2486,11 +2570,1156 @@ static bool lower_bytes_borrow_elem(anl_fn_gen *g, const anl_sexpr *expr,
   return true;
 }
 
+__extension__ typedef __int128 anl_const_i128;
+__extension__ typedef unsigned __int128 anl_const_u128;
+
+static uint64_t const_int_mask(unsigned bits) {
+  return bits >= 64u ? UINT64_MAX : (((uint64_t)1u << bits) - 1u);
+}
+
+static int64_t const_raw_signed(uint64_t raw, unsigned bits) {
+  raw &= const_int_mask(bits);
+  if (bits < 64u && (raw & ((uint64_t)1u << (bits - 1u))) != 0u) {
+    raw |= ~const_int_mask(bits);
+  }
+  return (int64_t)raw;
+}
+
+static void const_type_label(anl_const_kind kind, unsigned bits, bool is_signed,
+                             char *buf, size_t cap) {
+  if (kind == ANL_CONST_INT) {
+    snprintf(buf, cap, "%c%u", is_signed ? 'i' : 'u', bits);
+  } else if (kind == ANL_CONST_FLOAT) {
+    snprintf(buf, cap, "f%u", bits);
+  } else if (kind == ANL_CONST_BOOL) {
+    snprintf(buf, cap, "bool");
+  } else {
+    snprintf(buf, cap, "string");
+  }
+}
+
+static bool const_parse_type_desc(anl_ctx *ctx, const anl_sexpr *t,
+                                 anl_const_value *desc) {
+  memset(desc, 0, sizeof(*desc));
+  if (is_atom(t)) {
+    if (atom_is(t, "bool")) {
+      desc->kind = ANL_CONST_BOOL;
+      return true;
+    }
+    if (atom_is(t, "string")) {
+      desc->kind = ANL_CONST_STRING;
+      return true;
+    }
+    static const struct {
+      const char *name;
+      anl_const_kind kind;
+      unsigned bits;
+      bool is_signed;
+    } table[] = {
+        {"i8", ANL_CONST_INT, 8, true},
+        {"i16", ANL_CONST_INT, 16, true},
+        {"i32", ANL_CONST_INT, 32, true},
+        {"i64", ANL_CONST_INT, 64, true},
+        {"u8", ANL_CONST_INT, 8, false},
+        {"u16", ANL_CONST_INT, 16, false},
+        {"u32", ANL_CONST_INT, 32, false},
+        {"u64", ANL_CONST_INT, 64, false},
+        {"f32", ANL_CONST_FLOAT, 32, false},
+        {"f64", ANL_CONST_FLOAT, 64, false},
+    };
+    for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+      if (atom_is(t, table[i].name)) {
+        desc->kind = table[i].kind;
+        desc->bits = table[i].bits;
+        desc->is_signed = table[i].is_signed;
+        return true;
+      }
+    }
+    if (atom_is(t, "i128") || atom_is(t, "u128")) {
+      return fail_code(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "128-bit integer types (i128/u128) are not supported");
+    }
+    return fail_fmt(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "unsupported top-level const type %.*s",
+                    (int)t->as.atom.len, t->as.atom.data);
+  }
+  return fail_code(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                   "unsupported top-level const type (allowed: integer scalars, "
+                   "f32/f64, bool, string)");
+}
+
+static bool const_value_matches_desc(const anl_const_value *v,
+                                     const anl_const_value *desc) {
+  if (v->kind != desc->kind) return false;
+  if (v->kind == ANL_CONST_INT) {
+    return v->bits == desc->bits && v->is_signed == desc->is_signed;
+  }
+  if (v->kind == ANL_CONST_FLOAT) {
+    return v->bits == desc->bits;
+  }
+  return true;
+}
+
+static bool const_parse_int_literal(anl_ctx *ctx, const anl_sexpr *lit,
+                                    unsigned bits, bool is_signed,
+                                    uint64_t *out_raw) {
+  if (!is_atom(lit) || lit->as.atom.len == 0) {
+    return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "invalid integer literal in top-level const");
+  }
+  const char *text = lit->as.atom.data;
+  const size_t len = lit->as.atom.len;
+  size_t start = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    if (!is_signed || len == 1) {
+      return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid integer literal in top-level const");
+    }
+    negative = true;
+    start = 1;
+  }
+  uint64_t magnitude = 0;
+  for (size_t i = start; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c < '0' || c > '9') {
+      return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid integer literal in top-level const");
+    }
+    unsigned digit = (unsigned)(c - '0');
+    if (magnitude > (UINT64_MAX - digit) / 10u) {
+      return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "integer literal overflows in top-level const");
+    }
+    magnitude = magnitude * 10u + digit;
+  }
+  const uint64_t mask = const_int_mask(bits);
+  if (is_signed) {
+    const uint64_t min_mag = bits == 64u ? ((uint64_t)1u << 63u)
+                                         : ((uint64_t)1u << (bits - 1u));
+    const uint64_t max_mag = min_mag - 1u;
+    if (negative) {
+      if (magnitude > min_mag) {
+        return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "integer literal out of range in top-level const");
+      }
+      *out_raw = (uint64_t)(0u - magnitude) & mask;
+    } else {
+      if (magnitude > max_mag) {
+        return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "integer literal out of range in top-level const");
+      }
+      *out_raw = magnitude & mask;
+    }
+  } else {
+    if (negative || magnitude > mask) {
+      return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "integer literal out of range in top-level const");
+    }
+    *out_raw = magnitude;
+  }
+  return true;
+}
+
+static bool const_parse_float_literal(anl_ctx *ctx, const anl_sexpr *lit,
+                                      unsigned bits, double *out) {
+  if (!is_atom(lit) || lit->as.atom.len == 0 || lit->as.atom.len >= 64u) {
+    return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "invalid floating literal in top-level const");
+  }
+  const char *text = lit->as.atom.data;
+  const size_t len = lit->as.atom.len;
+  bool has_digit = false;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c >= '0' && c <= '9') {
+      has_digit = true;
+    } else if (c != '+' && c != '-' && c != '.' && c != 'e' && c != 'E') {
+      return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid floating literal in top-level const");
+    }
+  }
+  if (!has_digit) {
+    return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "invalid floating literal in top-level const");
+  }
+  char buffer[64];
+  memcpy(buffer, text, len);
+  buffer[len] = '\0';
+  char *end = NULL;
+  double value = strtod(buffer, &end);
+  if (end == buffer || *end != '\0') {
+    return fail_code(ctx, lit, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "invalid floating literal in top-level const");
+  }
+  if (bits == 32u) value = (double)(float)value;
+  *out = value;
+  return true;
+}
+
+static bool const_eval_expr_h(anl_ctx *ctx, size_t owner,
+                              const anl_sexpr *expr,
+                              const anl_const_value *hint,
+                              anl_const_value *out);
+static bool const_eval_entry(anl_ctx *ctx, size_t idx, const anl_sexpr *at,
+                             anl_const_value *out);
+
+static bool const_eval_require_kind(anl_ctx *ctx, const anl_sexpr *at,
+                                    const anl_const_value *v,
+                                    anl_const_kind kind, const char *what) {
+  if (v->kind != kind) {
+    return fail_fmt(ctx, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "top-level const %s requires %s", what,
+                    kind == ANL_CONST_INT ? "an integer" :
+                    kind == ANL_CONST_FLOAT ? "a float" :
+                    kind == ANL_CONST_BOOL ? "a bool" : "a string");
+  }
+  return true;
+}
+
+static bool const_atom_numeric_like(const anl_sexpr *e) {
+  if (!is_atom(e) || e->as.atom.len == 0) return false;
+  char c = e->as.atom.data[0];
+  return (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.';
+}
+
+static bool const_atom_looks_float(const anl_sexpr *e) {
+  if (!is_atom(e)) return false;
+  for (size_t i = 0; i < e->as.atom.len; ++i) {
+    char c = e->as.atom.data[i];
+    if (c == '.' || c == 'e' || c == 'E') return true;
+  }
+  return false;
+}
+
+static bool const_eval_pair(anl_ctx *ctx, size_t owner,
+                            const anl_sexpr *ea, const anl_sexpr *eb,
+                            const anl_const_value *hint,
+                            anl_const_value *a, anl_const_value *b) {
+  memset(a, 0, sizeof(*a));
+  memset(b, 0, sizeof(*b));
+  const bool a_bare = const_atom_numeric_like(ea);
+  const bool b_bare = const_atom_numeric_like(eb);
+  if (a_bare && !b_bare) {
+    if (!const_eval_expr_h(ctx, owner, eb, hint, b)) return false;
+    return const_eval_expr_h(ctx, owner, ea, b, a);
+  }
+  if (!a_bare && b_bare) {
+    if (!const_eval_expr_h(ctx, owner, ea, hint, a)) return false;
+    return const_eval_expr_h(ctx, owner, eb, a, b);
+  }
+  if (a_bare && b_bare &&
+      (hint == NULL ||
+       (hint->kind != ANL_CONST_INT && hint->kind != ANL_CONST_FLOAT))) {
+    anl_const_value def;
+    memset(&def, 0, sizeof(def));
+    if (const_atom_looks_float(ea) || const_atom_looks_float(eb)) {
+      def.kind = ANL_CONST_FLOAT;
+      def.bits = 64;
+    } else {
+      def.kind = ANL_CONST_INT;
+      def.bits = 64;
+      def.is_signed = true;
+    }
+    return const_eval_expr_h(ctx, owner, ea, &def, a) &&
+           const_eval_expr_h(ctx, owner, eb, &def, b);
+  }
+  if (!const_eval_expr_h(ctx, owner, ea, hint, a)) return false;
+  const anl_const_value *bhint = hint;
+  if (bhint == NULL ||
+      (bhint->kind != ANL_CONST_INT && bhint->kind != ANL_CONST_FLOAT)) {
+    bhint = a;
+  }
+  return const_eval_expr_h(ctx, owner, eb, bhint, b);
+}
+
+static bool const_eval_expr_h(anl_ctx *ctx, size_t owner,
+                              const anl_sexpr *expr,
+                              const anl_const_value *hint,
+                              anl_const_value *out) {
+  memset(out, 0, sizeof(*out));
+  if (expr == NULL) {
+    return fail_code(ctx, NULL, ANL_DIAG_UNSUPPORTED, "ANL",
+                     "cannot evaluate empty top-level const expression");
+  }
+  if (expr->kind == ANL_SEXPR_STRING) {
+    out->kind = ANL_CONST_STRING;
+    out->data = expr->as.string.data;
+    out->len = expr->as.string.len;
+    return true;
+  }
+  if (is_atom(expr)) {
+    if (atom_is(expr, "true") || atom_is(expr, "false")) {
+      out->kind = ANL_CONST_BOOL;
+      out->b = atom_is(expr, "true");
+      return true;
+    }
+    size_t idx = 0;
+    if (const_lookup_name(ctx, expr, &idx)) {
+      if (idx > owner && ctx->consts[owner].forward_at == NULL) {
+        ctx->consts[owner].forward_at = expr;
+        ctx->consts[owner].forward_name = ctx->consts[idx].name;
+      }
+      return const_eval_entry(ctx, idx, expr, out);
+    }
+    if (const_atom_numeric_like(expr)) {
+      anl_const_value def;
+      memset(&def, 0, sizeof(def));
+      const anl_const_value *desc = hint;
+      if (desc == NULL ||
+          (desc->kind != ANL_CONST_INT && desc->kind != ANL_CONST_FLOAT)) {
+        if (const_atom_looks_float(expr)) {
+          def.kind = ANL_CONST_FLOAT;
+          def.bits = 64;
+        } else {
+          def.kind = ANL_CONST_INT;
+          def.bits = 64;
+          def.is_signed = true;
+        }
+        desc = &def;
+      }
+      if (desc->kind == ANL_CONST_INT) {
+        out->kind = ANL_CONST_INT;
+        out->bits = desc->bits;
+        out->is_signed = desc->is_signed;
+        return const_parse_int_literal(ctx, expr, desc->bits,
+                                       desc->is_signed, &out->raw);
+      }
+      out->kind = ANL_CONST_FLOAT;
+      out->bits = desc->bits;
+      return const_parse_float_literal(ctx, expr, desc->bits, &out->f);
+    }
+    return fail_fmt(ctx, expr, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "unknown top-level const %.*s",
+                    (int)expr->as.atom.len, expr->as.atom.data);
+  }
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "invalid top-level const expression");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const size_t len = expr->as.list.len;
+  const anl_sexpr *head = items[0];
+
+  if (atom_is(head, "const")) {
+    if (len < 2) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "const literal requires a type");
+    }
+    anl_const_value desc;
+    if (!const_parse_type_desc(ctx, items[1], &desc)) return false;
+    if (desc.kind == ANL_CONST_BOOL) {
+      if (len != 3 || (!atom_is(items[2], "true") &&
+                       !atom_is(items[2], "false"))) {
+        return fail_code(ctx, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "boolean literal must be true or false");
+      }
+      out->kind = ANL_CONST_BOOL;
+      out->b = atom_is(items[2], "true");
+      return true;
+    }
+    if (desc.kind == ANL_CONST_INT) {
+      if (len != 3) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "integer literal takes a type and one literal");
+      }
+      out->kind = ANL_CONST_INT;
+      out->bits = desc.bits;
+      out->is_signed = desc.is_signed;
+      return const_parse_int_literal(ctx, items[2], desc.bits,
+                                     desc.is_signed, &out->raw);
+    }
+    if (desc.kind == ANL_CONST_FLOAT) {
+      if (len != 3) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "floating literal takes a type and one literal");
+      }
+      out->kind = ANL_CONST_FLOAT;
+      out->bits = desc.bits;
+      return const_parse_float_literal(ctx, items[2], desc.bits, &out->f);
+    }
+    if (len != 3 || items[2]->kind != ANL_SEXPR_STRING) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "string literal requires one string");
+    }
+    out->kind = ANL_CONST_STRING;
+    out->data = items[2]->as.string.data;
+    out->len = items[2]->as.string.len;
+    return true;
+  }
+
+  if (atom_is(head, "str.concat") || atom_is(head, "str.eq") ||
+      atom_is(head, "str.len") || atom_is(head, "str.slice")) {
+    if (atom_is(head, "str.len")) {
+      if (len != 2) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "str.len takes one string");
+      }
+      anl_const_value a;
+      memset(&a, 0, sizeof(a));
+      if (!const_eval_expr_h(ctx, owner, items[1], NULL, &a)) return false;
+      if (!const_eval_require_kind(ctx, items[1], &a, ANL_CONST_STRING,
+                                   "str.len")) {
+        return false;
+      }
+      out->kind = ANL_CONST_INT;
+      out->bits = 64;
+      out->is_signed = false;
+      out->raw = (uint64_t)a.len;
+      return true;
+    }
+    if (atom_is(head, "str.slice")) {
+      if (len != 4) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "str.slice takes string, start, len");
+      }
+      anl_const_value a;
+      anl_const_value st;
+      anl_const_value ln;
+      anl_const_value u64hint;
+      memset(&a, 0, sizeof(a));
+      memset(&st, 0, sizeof(st));
+      memset(&ln, 0, sizeof(ln));
+      memset(&u64hint, 0, sizeof(u64hint));
+      u64hint.kind = ANL_CONST_INT;
+      u64hint.bits = 64;
+      u64hint.is_signed = false;
+      if (!const_eval_expr_h(ctx, owner, items[1], NULL, &a) ||
+          !const_eval_expr_h(ctx, owner, items[2], &u64hint, &st) ||
+          !const_eval_expr_h(ctx, owner, items[3], &u64hint, &ln)) {
+        return false;
+      }
+      if (a.kind != ANL_CONST_STRING) {
+        return fail_code(ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "str.slice requires a string");
+      }
+      if (st.kind != ANL_CONST_INT || st.bits != 64u || st.is_signed ||
+          ln.kind != ANL_CONST_INT || ln.bits != 64u || ln.is_signed) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "str.slice bounds must be u64 in top-level const");
+      }
+      size_t start = (size_t)st.raw;
+      size_t take = (size_t)ln.raw;
+      if (start > a.len) start = a.len;
+      if (take > a.len - start) take = a.len - start;
+      out->kind = ANL_CONST_STRING;
+      out->data = a.data + start;
+      out->len = take;
+      return true;
+    }
+    if (len != 3) {
+      return fail_fmt(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "%.*s takes two operands in top-level const",
+                      (int)head->as.atom.len, head->as.atom.data);
+    }
+    anl_const_value a;
+    anl_const_value b;
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (!const_eval_expr_h(ctx, owner, items[1], NULL, &a) ||
+        !const_eval_expr_h(ctx, owner, items[2], NULL, &b)) {
+      return false;
+    }
+    if (!const_eval_require_kind(ctx, items[1], &a, ANL_CONST_STRING,
+                                 "string operation") ||
+        !const_eval_require_kind(ctx, items[2], &b, ANL_CONST_STRING,
+                                 "string operation")) {
+      return false;
+    }
+    if (atom_is(head, "str.eq")) {
+      out->kind = ANL_CONST_BOOL;
+      out->b = a.len == b.len &&
+               (a.len == 0u || memcmp(a.data, b.data, a.len) == 0);
+      return true;
+    }
+    if (a.len > (size_t)-1 - b.len) {
+      return fail_code(ctx, expr, ANL_DIAG_OUT_OF_MEMORY, "ANL",
+                       "string concat length overflow");
+    }
+    size_t total = a.len + b.len;
+    char *buf = (char *)anl_arena_alloc(ctx->arena, total + 1u, 1);
+    if (buf == NULL) {
+      ctx->oom = true;
+      ctx->failed = true;
+      return false;
+    }
+    if (a.len > 0u) memcpy(buf, a.data, a.len);
+    if (b.len > 0u) memcpy(buf + a.len, b.data, b.len);
+    buf[total] = '\0';
+    out->kind = ANL_CONST_STRING;
+    out->data = buf;
+    out->len = total;
+    return true;
+  }
+
+  if (atom_is(head, "add") || atom_is(head, "sub") || atom_is(head, "mul") ||
+      atom_is(head, "add.sat") || atom_is(head, "sub.sat") ||
+      atom_is(head, "mul.sat") || atom_is(head, "band") ||
+      atom_is(head, "bor") || atom_is(head, "bxor") ||
+      atom_is(head, "shl") || atom_is(head, "shr")) {
+    if (len != 3) {
+      return fail_fmt(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "%.*s takes two operands in top-level const",
+                      (int)head->as.atom.len, head->as.atom.data);
+    }
+    anl_const_value a;
+    anl_const_value b;
+    if (!const_eval_pair(ctx, owner, items[1], items[2], hint, &a, &b)) {
+      return false;
+    }
+    if (a.kind != ANL_CONST_INT || b.kind != ANL_CONST_INT ||
+        a.bits != b.bits || a.is_signed != b.is_signed) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "arithmetic operands must have the same integer type");
+    }
+    const unsigned bits = a.bits;
+    const uint64_t mask = const_int_mask(bits);
+    out->kind = ANL_CONST_INT;
+    out->bits = bits;
+    out->is_signed = a.is_signed;
+    if (atom_is(head, "band")) {
+      out->raw = (a.raw & b.raw) & mask;
+      return true;
+    }
+    if (atom_is(head, "bor")) {
+      out->raw = (a.raw | b.raw) & mask;
+      return true;
+    }
+    if (atom_is(head, "bxor")) {
+      out->raw = (a.raw ^ b.raw) & mask;
+      return true;
+    }
+    if (atom_is(head, "shl") || atom_is(head, "shr")) {
+      uint64_t count = b.raw & mask;
+      if (count >= bits) count %= bits;
+      if (atom_is(head, "shl")) {
+        out->raw = (uint64_t)((anl_const_u128)(a.raw & mask) << count) & mask;
+      } else if (a.is_signed) {
+        out->raw = (uint64_t)(const_raw_signed(a.raw, bits) >> count) & mask;
+      } else {
+        out->raw = (a.raw & mask) >> count;
+      }
+      return true;
+    }
+    const bool sat = atom_is(head, "add.sat") || atom_is(head, "sub.sat") ||
+                     atom_is(head, "mul.sat");
+    const bool is_add = atom_is(head, "add") || atom_is(head, "add.sat");
+    const bool is_sub = atom_is(head, "sub") || atom_is(head, "sub.sat");
+    anl_const_i128 result = 0;
+    if (a.is_signed) {
+      anl_const_i128 x = (anl_const_i128)const_raw_signed(a.raw, bits);
+      anl_const_i128 y = (anl_const_i128)const_raw_signed(b.raw, bits);
+      result = is_add ? x + y : is_sub ? x - y : x * y;
+      if (sat) {
+        const anl_const_i128 min = -((anl_const_i128)1 << (bits - 1u));
+        const anl_const_i128 max = ((anl_const_i128)1 << (bits - 1u)) - 1;
+        if (result < min) result = min;
+        if (result > max) result = max;
+      }
+    } else {
+      anl_const_u128 x = (anl_const_u128)(a.raw & mask);
+      anl_const_u128 y = (anl_const_u128)(b.raw & mask);
+      if (is_sub && x < y) {
+        if (sat) {
+          result = 0;
+        } else {
+          result = (anl_const_i128)(x - y);
+        }
+      } else {
+        anl_const_u128 ures = is_add ? x + y : is_sub ? x - y : x * y;
+        if (sat && ures > (anl_const_u128)mask) ures = (anl_const_u128)mask;
+        result = (anl_const_i128)ures;
+      }
+    }
+    out->raw = (uint64_t)result & mask;
+    return true;
+  }
+
+  if (atom_is(head, "bitnot")) {
+    if (len != 2) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "bitnot takes one operand in top-level const");
+    }
+    anl_const_value a;
+    memset(&a, 0, sizeof(a));
+    if (!const_eval_expr_h(ctx, owner, items[1], hint, &a)) return false;
+    if (a.kind != ANL_CONST_INT) {
+      return fail_code(ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "bitnot requires an integer");
+    }
+    out->kind = ANL_CONST_INT;
+    out->bits = a.bits;
+    out->is_signed = a.is_signed;
+    out->raw = (~a.raw) & const_int_mask(a.bits);
+    return true;
+  }
+
+  if (atom_is(head, "fadd") || atom_is(head, "fsub") ||
+      atom_is(head, "fmul") || atom_is(head, "fdiv")) {
+    if (len != 3) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "float operation takes two operands");
+    }
+    anl_const_value a;
+    anl_const_value b;
+    if (!const_eval_pair(ctx, owner, items[1], items[2], hint, &a, &b)) {
+      return false;
+    }
+    if (a.kind != ANL_CONST_FLOAT || b.kind != ANL_CONST_FLOAT ||
+        a.bits != b.bits) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "float operands must be f32 or f64 of the same type");
+    }
+    double r = 0.0;
+    if (atom_is(head, "fadd")) r = a.f + b.f;
+    else if (atom_is(head, "fsub")) r = a.f - b.f;
+    else if (atom_is(head, "fmul")) r = a.f * b.f;
+    else r = a.f / b.f;
+    if (a.bits == 32u) r = (double)(float)r;
+    out->kind = ANL_CONST_FLOAT;
+    out->bits = a.bits;
+    out->f = r;
+    return true;
+  }
+
+  if (atom_is(head, "eq") || atom_is(head, "ne") || atom_is(head, "lt") ||
+      atom_is(head, "le") || atom_is(head, "gt") || atom_is(head, "ge")) {
+    if (len != 3) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "comparison takes two operands");
+    }
+    anl_const_value a;
+    anl_const_value b;
+    if (!const_eval_pair(ctx, owner, items[1], items[2], hint, &a, &b)) {
+      return false;
+    }
+    const bool eq = atom_is(head, "eq");
+    const bool ne = atom_is(head, "ne");
+    const bool lt = atom_is(head, "lt");
+    const bool le = atom_is(head, "le");
+    const bool gt = atom_is(head, "gt");
+    bool result = false;
+    if (a.kind == ANL_CONST_INT && b.kind == ANL_CONST_INT) {
+      if (a.bits != b.bits || a.is_signed != b.is_signed) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "comparison operands must have the same type");
+      }
+      if (a.is_signed) {
+        int64_t x = const_raw_signed(a.raw, a.bits);
+        int64_t y = const_raw_signed(b.raw, b.bits);
+        result = eq ? x == y : ne ? x != y : lt ? x < y :
+                 le ? x <= y : gt ? x > y : x >= y;
+      } else {
+        uint64_t x = a.raw & const_int_mask(a.bits);
+        uint64_t y = b.raw & const_int_mask(b.bits);
+        result = eq ? x == y : ne ? x != y : lt ? x < y :
+                 le ? x <= y : gt ? x > y : x >= y;
+      }
+    } else if (a.kind == ANL_CONST_FLOAT && b.kind == ANL_CONST_FLOAT) {
+      if (a.bits != b.bits) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "comparison operands must have the same type");
+      }
+      double x = a.f;
+      double y = b.f;
+      if (eq) result = x == y;
+      else if (ne) result = (x != y) && x == x && y == y;
+      else if (lt) result = x < y;
+      else if (le) result = x <= y;
+      else if (gt) result = x > y;
+      else result = x >= y;
+    } else if (a.kind == ANL_CONST_BOOL && b.kind == ANL_CONST_BOOL) {
+      if (!eq && !ne) {
+        return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "bool comparison supports only eq and ne");
+      }
+      result = eq ? a.b == b.b : a.b != b.b;
+    } else if (a.kind == ANL_CONST_STRING && b.kind == ANL_CONST_STRING) {
+      size_t n = a.len < b.len ? a.len : b.len;
+      int cmp = n == 0u ? 0 : memcmp(a.data, b.data, n);
+      if (cmp == 0) cmp = a.len < b.len ? -1 : a.len > b.len ? 1 : 0;
+      result = eq ? cmp == 0 : ne ? cmp != 0 : lt ? cmp < 0 :
+               le ? cmp <= 0 : gt ? cmp > 0 : cmp >= 0;
+    } else {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "comparison operands must have the same type");
+    }
+    out->kind = ANL_CONST_BOOL;
+    out->b = result;
+    return true;
+  }
+
+  if (atom_is(head, "not") || atom_is(head, "and") || atom_is(head, "or")) {
+    const bool unary = atom_is(head, "not");
+    if (len != (unary ? 2u : 3u)) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid boolean operation");
+    }
+    anl_const_value a;
+    memset(&a, 0, sizeof(a));
+    if (!const_eval_expr_h(ctx, owner, items[1], NULL, &a)) return false;
+    if (a.kind != ANL_CONST_BOOL) {
+      return fail_code(ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "boolean operands must have type bool");
+    }
+    bool r = false;
+    if (unary) {
+      r = !a.b;
+    } else {
+      anl_const_value b;
+      memset(&b, 0, sizeof(b));
+      if (!const_eval_expr_h(ctx, owner, items[2], NULL, &b)) return false;
+      if (b.kind != ANL_CONST_BOOL) {
+        return fail_code(ctx, items[2], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                         "boolean operands must have type bool");
+      }
+      r = atom_is(head, "and") ? (a.b && b.b) : (a.b || b.b);
+    }
+    out->kind = ANL_CONST_BOOL;
+    out->b = r;
+    return true;
+  }
+
+  if (atom_is(head, "select") || atom_is(head, "if")) {
+    if (len != 4) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "conditional takes condition, then, else");
+    }
+    anl_const_value c;
+    anl_const_value a;
+    anl_const_value b;
+    memset(&c, 0, sizeof(c));
+    memset(&a, 0, sizeof(a));
+    memset(&b, 0, sizeof(b));
+    if (!const_eval_expr_h(ctx, owner, items[1], NULL, &c)) return false;
+    if (c.kind != ANL_CONST_BOOL) {
+      return fail_code(ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "condition must have type bool");
+    }
+    if (!const_eval_pair(ctx, owner, items[2], items[3], hint, &a, &b)) {
+      return false;
+    }
+    if (a.kind != b.kind ||
+        (a.kind == ANL_CONST_INT &&
+         (a.bits != b.bits || a.is_signed != b.is_signed)) ||
+        (a.kind == ANL_CONST_FLOAT && a.bits != b.bits)) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "conditional branches must have the same type");
+    }
+    *out = c.b ? a : b;
+    return true;
+  }
+
+  if (atom_is(head, "cast")) {
+    if (len != 4 || !is_atom(items[1])) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "cast must be (cast MODE TYPE EXPR) in top-level const");
+    }
+    const anl_sexpr *mode = items[1];
+    if (atom_is(mode, "checked")) {
+      return fail_code(ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                       "cannot evaluate top-level const: checked cast has result type");
+    }
+    if (!atom_is(mode, "wrap") && !atom_is(mode, "bits")) {
+      return fail_code(ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                       "cannot evaluate top-level const: unsupported cast mode");
+    }
+    anl_const_value to;
+    if (!const_parse_type_desc(ctx, items[2], &to)) return false;
+    if (to.kind != ANL_CONST_INT && to.kind != ANL_CONST_FLOAT) {
+      return fail_code(ctx, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "cast requires numeric source and target types");
+    }
+    anl_const_value a;
+    memset(&a, 0, sizeof(a));
+    if (!const_eval_expr_h(ctx, owner, items[3], &to, &a)) return false;
+    if (a.kind != ANL_CONST_INT && a.kind != ANL_CONST_FLOAT) {
+      return fail_code(ctx, items[3], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "cast requires numeric source and target types");
+    }
+    if (atom_is(mode, "wrap")) {
+      if (a.kind != ANL_CONST_INT || to.kind != ANL_CONST_INT) {
+        return fail_code(ctx, mode, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "wrap cast requires integer types");
+      }
+      const anl_const_i128 numeric =
+          a.is_signed ? (anl_const_i128)const_raw_signed(a.raw, a.bits)
+                      : (anl_const_i128)(a.raw & const_int_mask(a.bits));
+      out->kind = ANL_CONST_INT;
+      out->bits = to.bits;
+      out->is_signed = to.is_signed;
+      out->raw = (uint64_t)numeric & const_int_mask(to.bits);
+      return true;
+    }
+    if (a.bits != to.bits || a.bits == 0u) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "bits cast requires equal bit widths");
+    }
+    if (a.kind == ANL_CONST_INT && to.kind == ANL_CONST_INT) {
+      const anl_const_i128 numeric =
+          a.is_signed ? (anl_const_i128)const_raw_signed(a.raw, a.bits)
+                      : (anl_const_i128)(a.raw & const_int_mask(a.bits));
+      out->kind = ANL_CONST_INT;
+      out->bits = to.bits;
+      out->is_signed = to.is_signed;
+      out->raw = (uint64_t)numeric & const_int_mask(to.bits);
+      return true;
+    }
+    if (a.kind == ANL_CONST_FLOAT && to.kind == ANL_CONST_INT) {
+      uint64_t raw = 0;
+      if (a.bits == 32u) {
+        float f = (float)a.f;
+        uint32_t u = 0;
+        memcpy(&u, &f, sizeof(u));
+        raw = (uint64_t)u;
+      } else {
+        double d = a.f;
+        memcpy(&raw, &d, sizeof(raw));
+      }
+      out->kind = ANL_CONST_INT;
+      out->bits = to.bits;
+      out->is_signed = to.is_signed;
+      out->raw = raw & const_int_mask(to.bits);
+      return true;
+    }
+    if (a.kind == ANL_CONST_INT && to.kind == ANL_CONST_FLOAT) {
+      uint64_t raw = a.raw & const_int_mask(a.bits);
+      double d = 0.0;
+      if (to.bits == 32u) {
+        uint32_t u = (uint32_t)raw;
+        float f = 0.0f;
+        memcpy(&f, &u, sizeof(f));
+        d = (double)f;
+      } else {
+        memcpy(&d, &raw, sizeof(d));
+      }
+      out->kind = ANL_CONST_FLOAT;
+      out->bits = to.bits;
+      out->f = d;
+      return true;
+    }
+    if (a.kind == ANL_CONST_FLOAT && to.kind == ANL_CONST_FLOAT) {
+      double d = a.f;
+      if (to.bits == 32u) d = (double)(float)d;
+      out->kind = ANL_CONST_FLOAT;
+      out->bits = to.bits;
+      out->f = d;
+      return true;
+    }
+    return fail_code(ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                     "cannot evaluate top-level const cast");
+  }
+
+  if (atom_is(head, "call")) {
+    if (len < 2) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "call in top-level const requires a target");
+    }
+    const anl_sexpr *target = items[1];
+    const anl_sexpr *fname = target;
+    if (is_list(target) && is_form(target, "inst") &&
+        target->as.list.len >= 2 && is_atom(target->as.list.items[1])) {
+      fname = target->as.list.items[1];
+    }
+    if (!is_atom(fname)) {
+      return fail_code(ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "invalid call target in top-level const");
+    }
+    anl_fn_info *info = find_fn_info(ctx, fname);
+    if (info == NULL) {
+      return fail_fmt(ctx, fname, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                      "unknown function %.*s in top-level const initializer",
+                      (int)fname->as.atom.len, fname->as.atom.data);
+    }
+    if (effects_mask_expr(info->effects) != 0u) {
+      return fail_fmt(ctx, expr, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                      "top-level const initializer must be pure: call to %.*s "
+                      "declares effects",
+                      (int)fname->as.atom.len, fname->as.atom.data);
+    }
+    return fail_fmt(ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                    "cannot evaluate top-level const: call to %.*s is not a "
+                    "literal or constant combination",
+                    (int)fname->as.atom.len, fname->as.atom.data);
+  }
+
+  if (atom_is(head, "print") || atom_is(head, "println") ||
+      atom_is(head, "eprint") || atom_is(head, "call.fn") ||
+      atom_is(head, "call.extern") || atom_is(head, "call.fnptr")) {
+    return fail_code(ctx, expr, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                     "top-level const initializer must be pure");
+  }
+  if (is_atom(head) &&
+      ((head->as.atom.len >= 5u &&
+        memcmp(head->as.atom.data, "file.", 5u) == 0) ||
+       (head->as.atom.len >= 6u &&
+        memcmp(head->as.atom.data, "stdin.", 6u) == 0) ||
+       (head->as.atom.len >= 7u &&
+        memcmp(head->as.atom.data, "stdout.", 7u) == 0) ||
+       (head->as.atom.len >= 7u &&
+        memcmp(head->as.atom.data, "stderr.", 7u) == 0) ||
+       (head->as.atom.len >= 7u &&
+        memcmp(head->as.atom.data, "stderr.", 7u) == 0) ||
+       (head->as.atom.len >= 4u &&
+        memcmp(head->as.atom.data, "env.", 4u) == 0) ||
+       (head->as.atom.len >= 4u &&
+        memcmp(head->as.atom.data, "net.", 4u) == 0) ||
+       (head->as.atom.len >= 4u &&
+        memcmp(head->as.atom.data, "tls.", 4u) == 0) ||
+       (head->as.atom.len >= 8u &&
+        memcmp(head->as.atom.data, "process.", 8u) == 0) ||
+       (head->as.atom.len >= 3u &&
+        memcmp(head->as.atom.data, "os.", 3u) == 0) ||
+       (head->as.atom.len >= 5u &&
+        memcmp(head->as.atom.data, "sync.", 5u) == 0) ||
+       (head->as.atom.len >= 7u &&
+        memcmp(head->as.atom.data, "thread.", 7u) == 0) ||
+       (head->as.atom.len >= 4u &&
+        memcmp(head->as.atom.data, "lib.", 4u) == 0))) {
+    return fail_code(ctx, expr, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                     "top-level const initializer must be pure");
+  }
+  return fail_fmt(ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                  "cannot evaluate top-level const: unsupported operation %.*s",
+                  (int)head->as.atom.len, head->as.atom.data);
+}
+
+static bool const_eval_entry(anl_ctx *ctx, size_t idx, const anl_sexpr *at,
+                             anl_const_value *out) {
+  anl_const_entry *entry = &ctx->consts[idx];
+  if (entry->state == 1) {
+    return fail_fmt(ctx, at, ANL_DIAG_UNSUPPORTED, "ANL",
+                    "cannot evaluate top-level const: circular reference "
+                    "(cycle) involving %.*s",
+                    (int)entry->name->as.atom.len,
+                    entry->name->as.atom.data);
+  }
+  if (entry->state == 2) {
+    if (out != NULL) *out = entry->value;
+    return true;
+  }
+  entry->state = 1;
+  anl_const_value v;
+  memset(&v, 0, sizeof(v));
+  if (!const_eval_expr_h(ctx, idx, entry->expr, &entry->type_desc, &v)) {
+    return false;
+  }
+  if (!const_value_matches_desc(&v, &entry->type_desc)) {
+    char got[16];
+    char want[16];
+    const_type_label(v.kind, v.bits, v.is_signed, got, sizeof(got));
+    const_type_label(entry->type_desc.kind, entry->type_desc.bits,
+                     entry->type_desc.is_signed, want, sizeof(want));
+    return fail_fmt(ctx, entry->expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "top-level const %.*s initializer has type %s, expected %s",
+                    (int)entry->name->as.atom.len, entry->name->as.atom.data,
+                    got, want);
+  }
+  entry->value = v;
+  entry->state = 2;
+  if (out != NULL) *out = v;
+  return true;
+}
+
+static bool parse_const_decl(anl_ctx *ctx, const anl_sexpr *item,
+                             size_t order) {
+  if (!is_form(item, "const") || item->as.list.len < 4u ||
+      !is_const_name_atom(item->as.list.items[1])) {
+    return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "top-level const must be (const NAME TYPE EXPR)");
+  }
+  const anl_sexpr *name = item->as.list.items[1];
+  if (name_has_reserved_prefix(name)) {
+    return fail_fmt(ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "name %.*s uses reserved prefix anl_mono_",
+                    (int)name->as.atom.len, name->as.atom.data);
+  }
+  if (is_primitive_type_atom_anl(name) ||
+      is_builtin_type_form_atom(name) || atom_is(name, "true") ||
+      atom_is(name, "false")) {
+    return fail_fmt(ctx, name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "const name %.*s is reserved",
+                    (int)name->as.atom.len, name->as.atom.data);
+  }
+  size_t pos = 2u;
+  if (pos < item->as.list.len &&
+      (is_form(item->as.list.items[pos], "private") ||
+       is_form(item->as.list.items[pos], "pub"))) {
+    if (item->as.list.items[pos]->as.list.len != 1u) {
+      return fail(ctx, item->as.list.items[pos],
+                  "visibility annotation takes no arguments");
+    }
+    pos += 1u;
+  }
+  if (item->as.list.len != pos + 2u) {
+    return fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "top-level const must be (const NAME TYPE EXPR)");
+  }
+  const anl_sexpr *type = item->as.list.items[pos];
+  const anl_sexpr *expr = item->as.list.items[pos + 1u];
+  if (const_lookup_name(ctx, name, NULL)) {
+    return fail_fmt(ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                    "duplicate top-level const name %.*s",
+                    (int)name->as.atom.len, name->as.atom.data);
+  }
+  if (ctx->const_count >= ANL_MAX_CONSTS) {
+    return fail(ctx, item, "too many top-level constants");
+  }
+  const anl_sexpr *saved = ctx->cur_type_params;
+  ctx->cur_type_params = NULL;
+  bool type_ok = validate_type_expr(ctx, type);
+  ctx->cur_type_params = saved;
+  if (!type_ok) return false;
+  anl_const_value desc;
+  if (!const_parse_type_desc(ctx, type, &desc)) return false;
+  anl_const_entry *entry = &ctx->consts[ctx->const_count++];
+  memset(entry, 0, sizeof(*entry));
+  entry->decl = item;
+  entry->name = name;
+  entry->type = type;
+  entry->expr = expr;
+  entry->order = order;
+  entry->type_desc = desc;
+  return true;
+}
+
+static bool const_check_duplicate_decls(anl_ctx *ctx) {
+  for (size_t i = 0; i < ctx->const_count; ++i) {
+    const anl_sexpr *name = ctx->consts[i].name;
+    for (size_t f = 0; f < ctx->fn_count; ++f) {
+      if (atoms_equal(ctx->fns[f].name, name)) {
+        return fail_fmt(ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                        "top-level const name %.*s duplicates a function name",
+                        (int)name->as.atom.len, name->as.atom.data);
+      }
+    }
+    if (is_list(ctx->module)) {
+      for (size_t k = 2; k < ctx->module->as.list.len; ++k) {
+        const anl_sexpr *item = ctx->module->as.list.items[k];
+        if (is_form(item, "type") && item->as.list.len >= 3u &&
+            is_atom(item->as.list.items[2]) &&
+            atoms_equal(item->as.list.items[2], name)) {
+          return fail_fmt(ctx, name, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                          "top-level const name %.*s duplicates a type name",
+                          (int)name->as.atom.len, name->as.atom.data);
+        }
+      }
+    }
+  }
+  return true;
+}
+
+static bool evaluate_top_level_consts(anl_ctx *ctx) {
+  for (size_t i = 0; i < ctx->const_count; ++i) {
+    anl_const_value v;
+    memset(&v, 0, sizeof(v));
+    if (!const_eval_entry(ctx, i, ctx->consts[i].decl, &v)) return false;
+  }
+  for (size_t i = 0; i < ctx->const_count; ++i) {
+    if (ctx->consts[i].forward_at != NULL) {
+      const anl_sexpr *target = ctx->consts[i].forward_name;
+      return fail_fmt(ctx, ctx->consts[i].forward_at, ANL_DIAG_UNKNOWN_NAME,
+                      "NAME",
+                      "forward reference to top-level const %.*s before its "
+                      "declaration",
+                      (int)target->as.atom.len, target->as.atom.data);
+    }
+  }
+  return true;
+}
+
+static bool const_format_float_literal(double value, char *buf, size_t cap) {
+  int n = snprintf(buf, cap, "%.17g", value);
+  if (n <= 0 || (size_t)n >= cap) return false;
+  bool has_dot_or_exp = false;
+  for (size_t i = 0; i < (size_t)n; ++i) {
+    if (buf[i] == '.' || buf[i] == 'e' || buf[i] == 'E') {
+      has_dot_or_exp = true;
+      break;
+    }
+  }
+  if (!has_dot_or_exp) {
+    if ((size_t)n + 2u >= cap) return false;
+    buf[n++] = '.';
+    buf[n++] = '0';
+    buf[n] = '\0';
+  }
+  return true;
+}
+
+static bool lower_const_ref(anl_fn_gen *g, const anl_sexpr *expr, size_t idx,
+                            const anl_sexpr **out_type, size_t *out_temp) {
+  anl_const_entry *entry = &g->ctx->consts[idx];
+  if (g->info->order < entry->order) {
+    return fail_fmt(g->ctx, expr, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                    "forward reference to top-level const %.*s before its "
+                    "declaration",
+                    (int)entry->name->as.atom.len,
+                    entry->name->as.atom.data);
+  }
+  const anl_const_value *v = &entry->value;
+  const size_t t = g->temp_counter++;
+  if (v->kind == ANL_CONST_INT) {
+    char lit[64];
+    if (v->is_signed) {
+      snprintf(lit, sizeof(lit), "%lld",
+               (long long)const_raw_signed(v->raw, v->bits));
+    } else {
+      snprintf(lit, sizeof(lit), "%llu",
+               (unsigned long long)(v->raw & const_int_mask(v->bits)));
+    }
+    if (!emit_block_line(g, "(let %%%zu (const %.*s %s))", t,
+                         (int)entry->type->as.atom.len,
+                         entry->type->as.atom.data, lit)) {
+      return false;
+    }
+  } else if (v->kind == ANL_CONST_FLOAT) {
+    char lit[80];
+    if (!const_format_float_literal(v->f, lit, sizeof(lit))) {
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                       "cannot emit floating constant literal");
+    }
+    if (!emit_block_line(g, "(let %%%zu (const %.*s %s))", t,
+                         (int)entry->type->as.atom.len,
+                         entry->type->as.atom.data, lit)) {
+      return false;
+    }
+  } else if (v->kind == ANL_CONST_BOOL) {
+    if (!emit_block_line(g, "(let %%%zu (const bool %s))", t,
+                         v->b ? "true" : "false")) {
+      return false;
+    }
+  } else {
+    anl_sexpr str_node;
+    memset(&str_node, 0, sizeof(str_node));
+    str_node.kind = ANL_SEXPR_STRING;
+    str_node.as.string.data = v->data;
+    str_node.as.string.len = v->len;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line, "(let %%%zu (string ", t) &&
+               write_sexpr(g->ctx, &line, &str_node) &&
+               emit_str(g->ctx, &line, "))");
+    if (!ok || !emit_line_buf(g, &line)) {
+      anl_buf_free(&line);
+      return false;
+    }
+  }
+  *out_type = entry->type;
+  *out_temp = t;
+  return true;
+}
+
 static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                              const anl_sexpr **out_type, size_t *out_temp) {
   if (is_atom(expr)) {
     anl_var *var = find_var(g, expr);
     if (var == NULL) {
+      size_t const_idx = 0;
+      if (const_lookup_name(g->ctx, expr, &const_idx)) {
+        return lower_const_ref(g, expr, const_idx, out_type, out_temp);
+      }
       return fail(g->ctx, expr, "unknown variable");
     }
     if (var->is_temp) {
@@ -9106,7 +10335,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
   }
 }
 
-static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
+static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn, size_t order) {
   if (!is_form(fn, "fn") || fn->as.list.len < 5 ||
       !is_atom(fn->as.list.items[1])) {
     return fail(ctx, fn, "function must be (fn NAME (params ...) (ret T) (effects ...) BODY)");
@@ -9263,6 +10492,7 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn) {
   info->is_unsafe_fn = is_unsafe_fn;
   info->is_import = false;
   info->body_start = idx;
+  info->order = order;
   if (fn->as.list.len > info->body_start &&
       is_form(fn->as.list.items[info->body_start], "export")) {
     info->export_form = fn->as.list.items[info->body_start];
@@ -9362,6 +10592,7 @@ static bool register_import_fn(anl_ctx *ctx, const anl_sexpr *fn) {
   info->is_unsafe_fn = is_unsafe_fn;
   info->is_import = true;
   info->body_start = 0;
+  info->order = 0;
   return true;
 }
 
@@ -9656,7 +10887,11 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
       }
       type_count += 1;
     } else if (is_form(item, "fn")) {
-      if (!parse_fn_info(&ctx, item)) {
+      if (!parse_fn_info(&ctx, item, i)) {
+        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
+    } else if (is_form(item, "const")) {
+      if (!parse_const_decl(&ctx, item, i)) {
         return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     } else if (is_form(item, "import-fn")) {
@@ -9689,6 +10924,10 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
   }
   if (module_name == NULL || ctx.fn_count == 0) {
     fail(&ctx, root, "anl requires a module and at least one function");
+    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  }
+  if (!const_check_duplicate_decls(&ctx) ||
+      !evaluate_top_level_consts(&ctx)) {
     return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   out_core->len = 0;

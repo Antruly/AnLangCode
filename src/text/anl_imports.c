@@ -31,6 +31,10 @@ typedef struct imp_module {
   size_t type_count;
   char *fns[IMP_MAX_SYMS];
   size_t fn_count;
+  char *decl_consts[IMP_MAX_SYMS];
+  size_t decl_const_count;
+  char *consts[IMP_MAX_SYMS];
+  size_t const_count;
   char cache_key[65];
   bool cache_key_ready;
 } imp_module;
@@ -74,6 +78,7 @@ typedef struct imp_rew {
   imp_import imports[IMP_MAX_IMPORTS];
   size_t import_count;
   const anl_sexpr *tparams;
+  bool consts_enabled;
 } imp_rew;
 
 static bool is_list(const anl_sexpr *e) { return e && e->kind == ANL_SEXPR_LIST; }
@@ -232,6 +237,9 @@ static bool export_has(imp_module *m, const char *s, size_t sl, bool is_type) {
   return is_type ? list_has(m->types, m->type_count, s, sl)
                  : list_has(m->fns, m->fn_count, s, sl);
 }
+static bool const_export_has(imp_module *m, const char *s, size_t sl) {
+  return list_has(m->consts, m->const_count, s, sl);
+}
 static imp_module *find_module(imp_ctx *ctx, const char *id) {
   for (size_t i = 0; i < ctx->module_count; ++i)
     if (strcmp(ctx->modules[i].id, id) == 0) return &ctx->modules[i];
@@ -315,6 +323,81 @@ static const char *resolve_name(imp_rew *rw, const char *s, size_t sl,
   /* Primitive type, region, literal, binding id, etc. */
   *out_len = sl;
   return s;
+}
+
+static const char *resolve_const_name(imp_rew *rw, const char *s, size_t sl,
+                                      size_t *out_len) {
+  imp_ctx *ctx = rw->ctx;
+  /* Qualified reference: module.namespace.NAME */
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_module *t = rw->imports[i].target;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      size_t rl = sl - idl - 1u;
+      if (const_export_has(t, rest, rl)) {
+        if (!t->mangled) {
+          *out_len = rl;
+          return rest;
+        }
+        char *restz = dup_str(ctx, rest, rl);
+        if (!restz) return NULL;
+        char *m = mangle(ctx, t->id, restz);
+        if (!m) return NULL;
+        *out_len = strlen(m);
+        return m;
+      }
+    }
+  }
+  /* Own constant declaration (including private constants). */
+  if (list_has(rw->mod->decl_consts, rw->mod->decl_const_count, s, sl)) {
+    if (!rw->mod->mangled) {
+      *out_len = sl;
+      return s;
+    }
+    char *nm = dup_str(ctx, s, sl);
+    if (!nm) return NULL;
+    char *m = mangle(ctx, rw->mod->id, nm);
+    if (!m) return NULL;
+    *out_len = strlen(m);
+    return m;
+  }
+  /* Selective import alias for a constant. */
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al != sl || memcmp(im->alias[j], s, sl) != 0) continue;
+      const char *orig = im->orig[j];
+      if (!const_export_has(im->target, orig, strlen(orig))) continue;
+      char *m = mangle(ctx, im->target->id, orig);
+      if (!m) return NULL;
+      *out_len = strlen(m);
+      return m;
+    }
+  }
+  return NULL;
+}
+
+static bool write_atom_raw(imp_ctx *ctx, anl_buf *out, const anl_sexpr *e);
+
+static bool write_binding_atom(imp_rew *rw, anl_buf *out,
+                               const anl_sexpr *atom) {
+  imp_ctx *ctx = rw->ctx;
+  if (is_atom(atom)) {
+    size_t nl = 0;
+    const char *nm = resolve_const_name(rw, atom->as.atom.data,
+                                        atom->as.atom.len, &nl);
+    if (nm != NULL) {
+      size_t start = out->len;
+      bool rec = note_origin(ctx, out, atom, start);
+      bool ok = append(ctx, out, nm, nl);
+      finish_origin(ctx, out, rec);
+      return ok;
+    }
+  }
+  return write_atom_raw(ctx, out, atom);
 }
 
 static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
@@ -471,6 +554,7 @@ static bool write_call_target(imp_rew *rw, anl_buf *out, const anl_sexpr *target
 static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   imp_ctx *ctx = rw->ctx;
   if (is_atom(e)) {
+    if (rw->consts_enabled) return write_binding_atom(rw, out, e);
     size_t start = out->len;
     bool rec = note_origin(ctx, out, e, start);
     bool ok = append(ctx, out, e->as.atom.data, e->as.atom.len);
@@ -537,6 +621,74 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
     }
     return append_s(ctx, out, ")");
   }
+  if (atom_is(head, "field") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(field ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_expr(rw, out, e->as.list.items[2])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "get") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(get ") ||
+        !write_expr(rw, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "call.extern") && e->as.list.len >= 3) {
+    if (!append_s(ctx, out, "(call.extern ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
+    for (size_t i = 3; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "extern.global.get") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(extern.global.get ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "extern.global.set") && e->as.list.len == 4) {
+    if (!append_s(ctx, out, "(extern.global.set ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2]) ||
+        !append_s(ctx, out, " ") ||
+        !write_expr(rw, out, e->as.list.items[3])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "lib.symbol") && e->as.list.len == 4) {
+    if (!append_s(ctx, out, "(lib.symbol ") ||
+        !write_expr(rw, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[3])) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "ffi.make") && e->as.list.len >= 3) {
+    if (!append_s(ctx, out, "(ffi.make ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
+    for (size_t i = 3; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "ffi.get") && e->as.list.len == 3) {
+    if (!append_s(ctx, out, "(ffi.get ") ||
+        !write_expr(rw, out, e->as.list.items[1]) ||
+        !append_s(ctx, out, " ") ||
+        !write_atom_raw(ctx, out, e->as.list.items[2])) return false;
+    return append_s(ctx, out, ")");
+  }
   if (atom_is(head, "cast") && e->as.list.len == 4 && is_atom(e->as.list.items[1])) {
     if (!append_s(ctx, out, "(cast ") ||
         !write_atom_raw(ctx, out, e->as.list.items[1]) ||
@@ -577,7 +729,11 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   if (!append_s(ctx, out, "(")) return false;
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
-    if (!write_expr(rw, out, e->as.list.items[i])) return false;
+    if (i == 0 && is_atom(e->as.list.items[i])) {
+      if (!write_atom_raw(ctx, out, e->as.list.items[i])) return false;
+    } else if (!write_expr(rw, out, e->as.list.items[i])) {
+      return false;
+    }
   }
   return append_s(ctx, out, ")");
 }
@@ -931,6 +1087,39 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
   imp_ctx *ctx = rw->ctx;
   anl_buf *out = &ctx->decls;
   if (form_is(decl, "coro")) return write_coro_decl(rw, decl);
+  if (form_is(decl, "const") && decl->as.list.len >= 4 &&
+      is_atom(decl->as.list.items[1])) {
+    size_t pos = 2u;
+    while (pos < decl->as.list.len &&
+           (form_is(decl->as.list.items[pos], "private") ||
+            form_is(decl->as.list.items[pos], "pub"))) {
+      if (decl->as.list.items[pos]->as.list.len != 1u)
+        return fail(ctx, "visibility annotation takes no arguments");
+      pos += 1u;
+    }
+    if (decl->as.list.len != pos + 2u)
+      return fail(ctx, "top-level const must be (const NAME TYPE EXPR)");
+    if (!append_s(ctx, out, "    (const ")) return false;
+    const anl_sexpr *nm = decl->as.list.items[1];
+    if (rw->mod->mangled) {
+      char *local = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!local) return false;
+      char *mg = mangle(ctx, rw->mod->id, local);
+      if (!mg) return false;
+      if (!append_s(ctx, out, mg)) return false;
+    } else if (!write_atom_raw(ctx, out, nm)) {
+      return false;
+    }
+    if (!append_s(ctx, out, " ") ||
+        !write_type(rw, out, decl->as.list.items[pos]) ||
+        !append_s(ctx, out, " ")) return false;
+    bool saved_consts = rw->consts_enabled;
+    rw->consts_enabled = true;
+    bool ok = write_expr(rw, out, decl->as.list.items[pos + 1u]);
+    rw->consts_enabled = saved_consts;
+    if (!ok) return false;
+    return append_s(ctx, out, ")\n");
+  }
   if (form_is(decl, "type") && decl->as.list.len >= 3) {
     if (!append_s(ctx, out, "    (type ") ||
         !write_atom_raw(ctx, out, decl->as.list.items[1]) ||
@@ -1040,7 +1229,7 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       const anl_sexpr *p = params->as.list.items[i];
       if (!is_list(p) || p->as.list.len != 2) return fail(ctx, "invalid param");
       if (!append_s(ctx, out, " (") ||
-          !write_atom_raw(ctx, out, p->as.list.items[0]) ||
+          !write_binding_atom(rw, out, p->as.list.items[0]) ||
           !append_s(ctx, out, " ") ||
           !write_type(rw, out, p->as.list.items[1]) ||
           !append_s(ctx, out, ")")) return false;
@@ -1064,11 +1253,16 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       idx += 1u;
     }
     if (!append_s(ctx, out, "      ")) return false;
+    bool saved_consts = rw->consts_enabled;
+    rw->consts_enabled = true;
+    bool body_ok = true;
     for (size_t i = idx; i < decl->as.list.len; ++i) {
-      if (i > idx && !append_s(ctx, out, " ")) return false;
-      if (!write_expr(rw, out, decl->as.list.items[i])) return false;
+      if (i > idx && !append_s(ctx, out, " ")) { body_ok = false; break; }
+      if (!write_expr(rw, out, decl->as.list.items[i])) { body_ok = false; break; }
     }
+    rw->consts_enabled = saved_consts;
     rw->tparams = NULL;
+    if (!body_ok) return false;
     return append_s(ctx, out, ")\n");
   }
   return fail(ctx, "unsupported top-level declaration");
@@ -1218,6 +1412,22 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
       const anl_sexpr *nm = item->as.list.items[1];
       m->fns[m->fn_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    } else if (form_is(item, "const") && item->as.list.len >= 4 && is_atom(item->as.list.items[1])) {
+      const anl_sexpr *nm = item->as.list.items[1];
+      if (m->decl_const_count >= IMP_MAX_SYMS) {
+        fail(ctx, "too many const declarations");
+        return ANL_ERR_CHECK;
+      }
+      m->decl_consts[m->decl_const_count++] =
+          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!item_is_private(item)) {
+        if (m->const_count >= IMP_MAX_SYMS) {
+          fail(ctx, "too many const exports");
+          return ANL_ERR_CHECK;
+        }
+        m->consts[m->const_count++] =
+            dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      }
     } else if (form_is(item, "coro") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       if (item_is_private(item)) continue;
       const char *suffixes[4] = {"_new", "_next", "_done", "_free"};
@@ -1343,7 +1553,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
         }
         bool is_type = export_has(target, orig->as.atom.data, orig->as.atom.len, true);
         bool is_fn = export_has(target, orig->as.atom.data, orig->as.atom.len, false);
-        if (!is_type && !is_fn) {
+        bool is_const = const_export_has(target, orig->as.atom.data, orig->as.atom.len);
+        if (!is_type && !is_fn && !is_const) {
           fail(ctx, "imported name is not exported by target module");
           return ANL_ERR_CHECK;
         }
@@ -1361,7 +1572,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
             }
         }
         if (list_has(m->types, m->type_count, im->alias[im->count], strlen(im->alias[im->count])) ||
-            list_has(m->fns, m->fn_count, im->alias[im->count], strlen(im->alias[im->count]))) {
+            list_has(m->fns, m->fn_count, im->alias[im->count], strlen(im->alias[im->count])) ||
+            list_has(m->decl_consts, m->decl_const_count, im->alias[im->count], strlen(im->alias[im->count]))) {
           fail(ctx, "selective import alias collides with module declaration");
           return ANL_ERR_CHECK;
         }
@@ -1478,7 +1690,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   /* Rewrite own declarations. */
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
-    if (form_is(item, "type") || form_is(item, "fn") || form_is(item, "coro")) {
+    if (form_is(item, "type") || form_is(item, "fn") ||
+        form_is(item, "const") || form_is(item, "coro")) {
       if (!write_decl(&rw, item)) {
         anl_buf_free(&mg_cached);
         anl_buf_free(&mg_desc);
@@ -1915,7 +2128,7 @@ anl_status anl_anl_expand_file_mapped_ctx(
     const size_t prefix = strlen("(anl 1\n  ");
     const size_t decl_base = prefix + ctx.root_module_form.len + 1u;
     anl_expand_origin *arr = (anl_expand_origin *)anl_arena_alloc(
-        arena, ctx.origin_count * sizeof(*arr), 1);
+        arena, ctx.origin_count * sizeof(*arr), _Alignof(anl_expand_origin));
     if (arr == NULL) {
       status = ANL_ERR_OOM;
     } else {

@@ -289,6 +289,9 @@ i128-test: all
 	python3 tests/i128_smoke.py
 traits-spec-test: all
 	python3 tests/traits_spec_smoke.py
+top-level-const-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/top_level_const_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

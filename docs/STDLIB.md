@@ -6,6 +6,8 @@
 
 编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
 
+模块也可以声明顶层只读常量 `(const NAME TYPE EXPR)`：支持纯效果的整数/浮点标量、`bool` 与 `string` 字面量或已知常量组合（编译期求值与类型/效果检查），`(private)` 常量仅在模块内可见，其余常量可被导入方限定或选择性导入；详见 `docs/ANL_FORMAT.md` §1.1。
+
 ## `std.io`
 
 - `newline()`

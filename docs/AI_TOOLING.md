@@ -191,6 +191,7 @@ make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COM
 make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
 make traits-spec-test  # trait/impl/where/bounds 设计先行契约：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、保留语法在 .anl/.anlir/导入展开统一 E_UNSUPPORTED 稳定诊断（全命令与 --json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
 make proven-trap-test  # proven 证明失败确定性 trap 门禁：解释器与 clang 原生对拍规范 stderr `anl trap: E_*: ...`、退出码 70、ASan/UBSan；覆盖越界/算术/除零/移位/取负运行时 trap 与 verifier 静态拒绝（越界/loan/未初始化/region 逃逸）+ wrap/checked 不变性
+make top-level-const-test # 顶层常量门禁：`(const NAME TYPE EXPR)` 纯效果标量/字符串/bool 编译期求值与类型/效果检查、跨模块导入可见性、重名/类型不匹配/循环引用/前向引用/非纯调用/unsupported 类型稳定诊断、解释器与 LLVM 原生对拍及 ASan/LSan（`tests/top_level_const_smoke.py`）
 make docs-drift-test   # 文档漂移门禁：校验关键文档断言与实际 Makefile 目标/测试/实现符号、过时措辞、相对链接、STDLIB 双副本字节一致（含 MCP 模块计数）及文档示例双后端执行（`tests/docs_drift_smoke.py`）
 make fixture-discovery-test # 负例夹具发现门禁：扫描 tests/cases 全部 .anl/.anlir，校验每个夹具被测试/清单/传递导入引用、负例被 check 拒绝且错误码前缀匹配 tests/cases/EXPECTED.json、运行时 trap 输出匹配，并自测孤立夹具与错误期望会失败（`tests/fixture_discovery_smoke.py`）
 make diagnostics-catalog-test # 编译诊断错误码目录门禁：扫描 src/ 全部 E_ 错误码与 docs/DIAGNOSTICS.md 双向一致，每个最小负例在 check/run/emit-llvm/native-run 或 FFI 命令上触发对应错误码前缀，运行时/保留码与工具平台跳过显式标注，并自测漏登记/错前缀/多余引用会失败（`tests/diagnostics_catalog_smoke.py`）

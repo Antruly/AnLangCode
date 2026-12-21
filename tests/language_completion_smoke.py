@@ -242,9 +242,10 @@ def verify_matrix():
         CHECK_COUNT += 1
 
     required_ids = {
-        "parse-frontend", "check-types", "validate", "eval", "llvm",
-        "modules", "generics", "fnvalues", "rawptr", "regions", "coro",
-        "concurrency", "abi", "windows", "docs-tests-ci",
+        "parse-frontend", "top-level-const", "check-types", "validate",
+        "eval", "llvm", "modules", "generics", "fnvalues", "rawptr",
+        "regions", "coro", "concurrency", "abi", "windows",
+        "docs-tests-ci",
     }
     missing = required_ids - set(rows)
     extra = set(rows) - required_ids
@@ -323,6 +324,52 @@ def test_parser_frontend_modules():
     r = run([ANLANG, "check", bpath])
     if r.returncode == 0 or not r.stderr:
         fail("private import accepted", r.stdout, r.stderr)
+
+
+def test_top_level_const():
+    src = """(anl 1
+  (module smoke.toplevelconst)
+  (const BASE u32 40)
+  (const ANSWER u32 (add BASE 2))
+  (const LABEL string (str.concat "ans" "wer"))
+  (const FLAG bool (gt ANSWER BASE))
+  (fn main (params) (ret u32) (effects io)
+    (println ANSWER)
+    (println FLAG)
+    (println LABEL)
+    (println (str.eq LABEL "answer"))
+    (return (const u32 0))))
+"""
+    _, path = write_project("top_level_const", src)
+    run_pair("top_level_const", path, b"42\ntrue\nanswer\ntrue\n", 0)
+    bad = """(anl 1
+  (module smoke.toplevelconst_impure)
+  (fn side (params) (ret u32) (effects io)
+    (println "x") (return (const u32 1)))
+  (const BAD u32 (call side))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+"""
+    _, bad_path = write_project("top_level_const_impure", bad)
+    expect_check_reject("top-level const impure call", [bad_path],
+                        "E_EFFECT_MISMATCH", "must be pure")
+    cycle = """(anl 1
+  (module smoke.toplevelconst_cycle)
+  (const A u32 (add B 1))
+  (const B u32 (add A 1))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+"""
+    _, cyc_path = write_project("top_level_const_cycle", cycle)
+    expect_check_reject("top-level const cycle", [cyc_path],
+                        "E_UNSUPPORTED", "circular")
+    unsupported = """(anl 1
+  (module smoke.toplevelconst_type)
+  (type struct S (field x u32))
+  (const BAD S (const u32 1))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+"""
+    _, type_path = write_project("top_level_const_type", unsupported)
+    expect_check_reject("top-level const unsupported type", [type_path],
+                        "E_UNSUPPORTED", "unsupported top-level const type")
 
 
 def test_arith_edges():
@@ -714,10 +761,6 @@ def test_windows_target():
 
 
 def test_gap_probes():
-    expect_gap("top_level_const",
-               "(anl 1 (module smoke.g1) (const X u32 1) "
-               "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_TYPE_INVALID", "unknown top-level")
     expect_gap("trait",
                "(anl 1 (module smoke.g2) "
                "(trait Eq (fn eq (params (a u32)) (ret bool) (effects))) "
@@ -779,6 +822,7 @@ def test_gap_probes():
 def main():
     verify_matrix()
     test_parser_frontend_modules()
+    test_top_level_const()
     test_arith_edges()
     test_ownership_regions_rawptr()
     test_generics_fnvalues()

@@ -44,6 +44,7 @@
 (anl 1
   (module <qname>)
   (type ...)*
+  (const ...)*
   (fn ...)*)
 ```
 
@@ -54,6 +55,28 @@
 - 整数标量类型为 `i8`/`i16`/`i32`/`i64`（有符号）与 `u8`/`u16`/`u32`/`u64`（无符号）；`i128`/`u128` 是保留但未实现的 128 位整数类型名，在 `.anl` 前端、Core parser 与 checker 的类型位置统一以 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`）拒绝，不进入解释器或 LLVM 后端（包括常量、算术、比较、`cast`、布局 `sizeof`/`alignof`/`offsetof`、打印与 FFI/`export c` 签名）。
 - 结构体在名字后可带 `(repr c)` 或 `(repr c packed)` 布局标注，字段列出方式不变；带标注的结构体是布局已知类型，可按目标 ABI 计算 `sizeof`/`alignof`/`offsetof` 并与 FFI 布局对应（见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节）。未标注结构体保持现有 AnLang 布局。
 - 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
+- 顶层只允许类型、函数和只读常量声明；不支持可变全局变量。
+
+### 1.1 顶层常量
+
+声明语法为 `(const NAME TYPE EXPR)`，也可在名字后写可选可见性 `(pub)`/`(private)`（默认 `pub`）：`(const NAME [(private|pub)] TYPE EXPR)`。
+
+- `NAME` 为 `[A-Za-z][A-Za-z0-9_]*` 标识符，不得以 `anl_mono_` 开头，也不得与已有函数、类型或其他常量重名（重名报 `E_DUPLICATE_NAME`）。
+- `TYPE` 仅允许整数标量 `i8`/`i16`/`i32`/`i64`/`u8`/`u16`/`u32`/`u64`、`f32`/`f64`、`bool` 与 `string`；结构体、枚举、数组、引用/指针、`unit`、`u8x16`/`u8x32` 等类型报 `E_UNSUPPORTED`。`i128`/`u128` 继续按既有约定报 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`）。
+- `EXPR` 仅允许纯编译期可求值表达式：字面量（`(const TYPE LITERAL)`、顶层或组合中按目标类型推断的整数字面量/浮点字面量、`true`/`false`、字符串字面量 `"..."`）、先前声明的已知常量名，以及它们的纯组合：`add`/`sub`/`mul` 与 `.sat` 变体、`band`/`bor`/`bxor`/`bitnot`、`shl`/`shr`、`fadd`/`fsub`/`fmul`/`fdiv`、`eq`/`ne`/`lt`/`le`/`gt`/`ge`、`not`/`and`/`or`、`select`、`if`、`cast wrap`/`cast bits`、`str.concat`/`str.eq`/`str.len`/`str.slice`。常量在编译期完成类型与效果检查并求值，使用时内联为对应的 Core 字面量/字符串指令，因此解释器与 LLVM 原生后端得到相同值。
+- 常量初始化器必须无效果/纯：调用声明了效果（`io`/`alloc`/`abort`/`task`）的函数或 `print`/`println`/`eprint` 等副作用操作报 `E_EFFECT_MISMATCH`（消息含 `must be pure`）；调用无效果函数也不在允许的组合内，报 `E_UNSUPPORTED`（消息含 `cannot evaluate`）；其他无法求值的表达式同样报 `E_UNSUPPORTED`。
+- 初始化器只能引用在其之前声明的常量（含函数体中对常量的引用）；引用尚未声明的后续常量报 `E_UNKNOWN_NAME`（消息含 `forward reference`），自引用或互相引用成环报 `E_UNSUPPORTED`（消息含 `circular reference` 与 `cycle`）。类型不匹配（声明类型与求值结果不一致，或运算/比较操作数类型不一致）报 `E_TYPE_MISMATCH`；未知常量名报 `E_UNKNOWN_NAME`。
+- 跨模块导入：非 `(private)` 常量与函数/类型一样可由其他模块导入，支持限定访问 `<module-id>.NAME`、`(only NAME)` 与 `(only (NAME ALIAS))` 别名；模块内常量在合并后的程序中按模块名前缀隔离，`(private)` 常量不能被其他模块导入或限定访问。
+- 例：
+  ```text
+  (const BASE u32 40)
+  (const ANSWER u32 (add BASE 2))
+  (const LABEL string (str.concat "ans" "wer"))
+  (fn main (params) (ret u32) (effects io)
+    (println ANSWER)
+    (println (str.eq LABEL "answer"))
+    (return (const u32 0)))
+  ```
 
 ## 2. 函数
 
@@ -400,7 +423,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - FFI 聚合按值函数参数/返回和嵌套聚合字段的 `.anl` 类型映射仍有限；FFI 函数参数类型由生成的 Core 检查；
 - 浮点（`f32`/`f64` 的 `fadd`/`fsub`/`fmul`/`fdiv`、比较与 `cast`）与位运算（`band`/`bor`/`bxor`/`bitnot`、`shl`/`shr`）已支持并由解释器与原生双后端测试覆盖；`i128`/`u128` 128 位整数目前仅能被解析/检查接受，解释器算术报 `E_UNSUPPORTED`、LLVM 后端不具备完整 128 位代码生成/打印支持（见 [LLVM_BACKEND.md](LLVM_BACKEND.md) §4）；
 - 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
-- 可见性：函数或类型名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；
+- 可见性：函数、类型或常量名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；
 - 选择性导入：`(import "a.anl" (only sum pair (point p)))` 把选中的符号引入当前模块的非限定作用域，列表项 `(原名 别名)` 可重命名；别名冲突会被拒绝；
 - 无 `anlang.toml` 时导入路径沿用相对导入文件目录 + `ANLANG_INCLUDE_PATH` 的遗留规则；入口 `.anl` 向上找到 `anlang.toml` 后进入清单模式：按绝对路径（0a）、显式 `./`/`../`（0b）、包根、`include` 数组顺序、依赖名 ASCII 序、导入文件目录（4）解析，忽略 `ANLANG_INCLUDE_PATH`，`std/` 仅允许显式/include/依赖路径，越出声明根或符号链接逃逸报 `E_TYPE_INVALID [MANIFEST]`，全部未命中报 `IO [IMPORT]`；导入目标若声明 `std.*` 模块 ID 则只能经 `std/` 路径导入。详见 [MODULES.md](MODULES.md) 第 3 节。
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；

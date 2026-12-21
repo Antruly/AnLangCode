@@ -180,6 +180,8 @@ jobs:
         run: make i128-test
       - name: Trait spec diagnostics contract and dual-backend corpus
         run: make traits-spec-test
+      - name: Top-level const declarations and dual-backend smoke
+        run: make top-level-const-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
