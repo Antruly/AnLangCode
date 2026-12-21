@@ -263,7 +263,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `vec-test`、`strbuf-test`、`strbuf-hex-test`、`strbuf-slice-test`、`mstr-test`、
 `mstr-fuzz-test`、`mstr-view-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
-`json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`anio-revendor-test`、`time-test`、`codec-test`、`process-test`、`process-time-test`、`fs-result-test`、
+`json-query-test`、`json-stream-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`anio-revendor-test`、`time-test`、`codec-test`、`process-test`、`process-time-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`fs-adv-test`、`fs-async-test`、`utf8-test`、`unicode-case-test`、`unicode-grapheme-test`、
 `regex-test`、`zlib-test`、`crypto-test`、`crypto-safe-test`、`aead-test`、`tls-test`、`provider-conformance-test`、
 `tls-server-test`、`tls-next-test`、`tls-handshake-test`、`net-test`、`net-resolve-test`、`net-udp-test`、

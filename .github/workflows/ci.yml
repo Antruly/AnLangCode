@@ -260,6 +260,7 @@ jobs:
           json-query-test
           json-pointer-test
           json-dom-test
+          json-stream-test
           regex-test
           zlib-test
           crypto-test

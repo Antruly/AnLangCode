@@ -737,7 +737,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `range_u64(state, bound)`、`range_u32(state, bound)`：确定性范围映射（bound 为 0 返回 0）；
 - `unit_f64(state) -> f64`：确定性 `[0,1)` 浮点值。
 
-## `std.json`（JSON 写入/校验 API + 纯 AnLang SIMD DOM 构建/修改/序列化与查询）
+## `std.json`（JSON 写入/校验 API + 纯 AnLang SIMD DOM 构建/修改/序列化、RFC 6901 指针读写与流式分词器）
 
 > 实现 vendored 自 [Antruly/anjson](https://github.com/Antruly/anjson)：完整实现位于
 > `lib/vendor/anjson/anjson.anl`（由 `scripts/vendor_anjson.sh` 从 anjson 仓库
@@ -762,11 +762,26 @@ DOM 读 API：
 - `parse_result(s) -> doc_result`：解析为不透明 i64 句柄；成功 `ok(handle)`，失败 `err(offset)`（错误偏移由 `validate` 给出）；
 - `free_handle(h)`、`value_type(h) -> u32`、`path_type(h, path) -> u32`、`path_len(h, path) -> i64`、`path_u64/i64/f64/bool/string(h, path, fallback)`；路径以 `/` 分段（连续 `/` 跳过、空路径为根、数组段必须全数字、对象取首个匹配键），类型码 0/1/2/3/4/5/6/7 分别为无效/null/bool/int/real/string/array/object；
 - RFC 6901 JSON Pointer 查询（悬空/非法 `~` 转义或含 NUL 的 pointer 视为无效）：`pointer_type(h, pointer) -> u32`、`pointer_len(h, pointer) -> i64`、`pointer_u64/i64/f64/bool/string(h, pointer, fallback)`；空 pointer 为根，非空必须以 `/` 开头，令牌按单遍 `~1` → `/`、`~0` → `~` 解码（支持空令牌与空键，数组段须为十进制下标且不溢出），对象取首个匹配键；
+- RFC 6901 JSON Pointer 类型化读写（全部校验不透明句柄；非法/伪造句柄、非法 pointer、缺失路径、类型不匹配均以独立枚举变体返回，不访问非法内存）：
+  - `ptr_result` 枚举：`ok_null`、`ok_bool(value bool)`、`ok_int(value i64)`、`ok_uint(value u64)`、`ok_real(value f64)`、`ok_string(value string)`（解码后的字符串）、`ok_array(len u64)`、`ok_object(len u64)`，错误为 `err_invalid_handle`、`err_invalid_pointer`、`err_missing`、`err_type_mismatch`、`err_invalid_value`；
+  - `ptr_status` 枚举：`ok` 或 `err_invalid_handle`/`err_invalid_pointer`/`err_missing`/`err_type_mismatch`/`err_invalid_value`；
+  - `ptr_get(h, pointer) -> ptr_result`：按 RFC 6901 取目标值；空 pointer 为根，非空须以 `/` 开头，令牌以单遍 `~1` → `/`、`~0` → `~` 解码（支持空令牌/空键/数组下标，含 `~` 与 `/` 的键）；非负 JSON 整数返回 `ok_uint`，负整数返回 `ok_int`，带小数/指数返回 `ok_real`；指针含 NUL、悬空 `~` 或非法 `~x` 返回 `err_invalid_pointer`；路径不存在/数组越界/数组令牌 `-` 返回 `err_missing`；沿标量继续下钻、空数组令牌或非十进制数组令牌返回 `err_type_mismatch`；
+  - `ptr_exists(h, pointer) -> bool`：句柄有效、pointer 合法且目标存在时为 true，否则 false；
+  - `ptr_escape(token) -> ptr_result`：转义单个引用令牌（`~` → `~0`、`/` → `~1`，其余字节直通），返回 `ok_string`；`ptr_unescape(token) -> ptr_result`：单遍反转义引用令牌，含 NUL、末尾孤立 `~` 或 `~` 后非 `0`/`1` 返回 `err_invalid_pointer`，否则 `ok_string`；
+  - `ptr_set_null/bool/u64/i64/f64/string/array/object(h, pointer[, value]) -> ptr_status`：空 pointer 替换根；对象路径替换已有成员或在父对象末尾新建成员；数组路径替换已有下标（支持 `0`/前导零十进制解析），最终令牌 `-` 表示向父数组末尾追加；父路径缺失返回 `err_missing`，沿标量或非十进制数组令牌下行返回 `err_type_mismatch`，数组越界/`-` 用于替换以外场景返回 `err_missing`，字符串值/新对象键要求有效 UTF-8、`f64` 仅接受有限值（否则 `err_invalid_value`）；失败不修改已有树；
+  - `ptr_remove(h, pointer) -> ptr_status`：删除对象成员或数组元素；根（空 pointer）返回 `err_invalid_value`；缺失成员/越界下标/`-` 返回 `err_missing`；标量父路径或非十进制数组令牌返回 `err_type_mismatch`；失败不修改已有树；
 - DOM 构建/修改（全部返回不透明 i64 句柄或 bool，不暴露裸指针）：`dom_new() -> i64` 创建根为 null 的 DOM（分配失败返回 0）；`dom_reset(h) -> bool` 释放已解码字符串、固定源串与路径/数组缓存并把句柄重置为 null 根（句柄保持有效，可继续复用）；`dom_set_null/bool/u64/i64/f64/string/array/object(h, path[, value]) -> bool` 替换 `path` 处已有值（空 `path` 为根，路径语义同 `path_*`）；`dom_array_push_null/bool/u64/i64/f64/string/array/object(h, path[, value]) -> bool` 向 `path` 处数组末尾追加值；`dom_object_put_null/bool/u64/i64/f64/string/array/object(h, path, key[, value]) -> bool` 设置 `path` 处对象的原始 `key` 成员（已存在则替换并保持成员位置，否则追加到末尾；`key` 可为任意有效 UTF-8 字节串，含 `/`、`~`、NUL 时可通过 pointer 查询访问）；`dom_array_remove(h, path, index u64) -> bool`、`dom_object_remove(h, path, key) -> bool` 删除元素/成员；字符串与键要求有效 UTF-8（写入后保持原始字节，仅序列化时转义），`f64` 仅接受有限值（NaN/±Infinity 返回 false），uint 覆盖完整 `u64`，int 覆盖完整 `i64`；非法/伪造/尺寸过小/未对齐或 magic 不匹配的句柄、缺失路径、类型不匹配或非法输入均返回 false 且不修改已有树；
 - DOM 序列化：`dom_compact_or(h, fallback) -> string` 输出紧凑 JSON，`dom_pretty_or(h, indent u32, fallback) -> string` 以 `indent`（0..8）空格缩进输出；无效句柄或越界 indent 返回 fallback；解析得到的简单字符串/数字尽可能原样输出，转义字符串与构建写入的字符串按 JSON 规则转义，`i64` 负数保留符号，`u64` 支持完整范围，构建的有限 `f64` 输出可被严格解析的十进制/科学计数法字面量；序列化支持任意嵌套深度（迭代栈，无递归限制）；
 - 句柄所有权：`parse_result` 成功返回的句柄与 `dom_new()` 返回的句柄均归调用者所有，必须且只能通过 `free_handle(h)` 释放（释放其节点 arena、解码存储、源串 pin 与缓存）；释放后句柄失效，不得再次使用；`dom_reset` 仅重置内容而不释放句柄本身；对无效/伪造句柄调用 `free_handle`、查询、修改或序列化均安全返回空值/fallback 而不访问非法内存；
 - DOM 实现为纯 AnLang：单遍迭代解析（父帧编码在容器节点字段中，支持任意嵌套深度；无递归栈限制）、`simd.*` 与 `str.find_special/str.load_*_le/str.parse_digits8` 原语扫描、零拷贝字符串/数字偏移、输入字符串经 `str.pin` 固定而不复制、仅转义字符串写入按需分配的 scratch vec（`vec.append_str_u32/slice_to_string_u32`）、12×u32 句柄头（含数组与路径结果缓存）+ 4×u32 节点 arena（`std.vec` 批量原语）；DOM 构建/修改把字符串写入句柄内解码字节 vec（偏移高位标记），修改通过迭代栈在新临时 arena 中复制树并替换/删除/注入节点，成功后一次提交并清空路径与数组缓存，失败时保留原树；序列化使用迭代栈输出；重复 parse/free 复用句柄内存；写入器（`escape/quote/unescape_or/minify_or/pretty_or/dom_compact_or/dom_pretty_or`）使用 16 字节 SIMD 分块扫描、整段批量追加与 `bytes.*` 紧凑字节缓冲（`take_string` 零拷贝交付，避免 `u32` 展开与二次拷贝），`minify_or` 对无空白输入直接返回原串；`path_f64` 对可精确表示的短小数走无 `strtod` 快路径；
 - 解析/构建/修改/序列化语义（重复键首项、UTF-8/代理对、数字 int/real 分类与溢出、`1e999` 拒绝、`-0`、DOM 构建与修改往返、RFC 6901 指针转义查询、伪造/无效句柄、错误偏移、约 1 MiB 大文档）由 `tests/json_native_parity.py` 与 `tests/json_dom_smoke.py` 在解释器与原生后端及 ASan/LSAN 下逐项校验；历史 yyjson 后端已移除；
+- DOM/解析边界：输入字符串长度上限 2,147,483,000 字节（超限 `parse_result` 返回 `err(offset)`，`stream_new*` 返回 0）；DOM 节点 arena 以 4×u32 节点存储，解析、路径查询、修改复制与序列化均为迭代实现（无递归栈限制），内存为 O(节点数 + 解码字符串字节数)，输入字符串经 `str.pin` 零拷贝固定；
+- 流式拉取分词器（不构建 DOM/节点树，按需返回下一个 token）：
+  - `stream_token` 枚举：`token(kind u32, start u64, end u64)`、`end`、`err(offset u64)`、`err_invalid_handle`；kind 码：1 `object_begin`（`{`）、2 `object_end`（`}`）、3 `array_begin`（`[`）、4 `array_end`（`]`）、5 `key`、6 `value_string`、7 `value_number`、8 `value_true`、9 `value_false`、10 `value_null`；`start`/`end` 为原输入中 0-based 字节区间 `[start, end)`（字符串 key/value 含两侧引号；容器开闭与数字/字面量为自身字节范围）；
+  - `stream_new(text) -> i64`（默认最大嵌套深度 65536）、`stream_new_depth(text, max_depth u64) -> i64`（`max_depth` 须为 1..1,000,000，否则或分配失败/输入超长返回 0）；`stream_reset(h) -> bool` 回到输入起点重放；`stream_free(h)` 释放句柄并解除输入 pin（对无效/伪造句柄安全空操作）；`stream_next(h) -> stream_token` 拉取下一个 token；
+  - 严格校验与 `validate` 一致（字符串 UTF-8/转义/代理对、数字范围 `1e999` 拒绝、对象冒号/逗号、数组逗号、尾随数据），非法输入返回 `err(offset)`，`offset` 为 1-based 字节偏移并与 `validate(s)` 返回值一致；超深输入在超限容器开括号处返回该字节 1-based 偏移；结束后再次调用返回 `end`，出错后再次调用返回同一错误偏移；无效句柄返回 `err_invalid_handle`；
+  - 内存行为与限制：输入字符串经 `str.pin` 零拷贝固定（不复制整串），句柄头 10×u32 + 每层嵌套 1×u32 栈帧（O(depth)，受 `max_depth` 限制），不分配节点/DOM/token 列表，每个 token 仅校验自身字节范围并即时返回；整串 API 不做分块 feed 缓冲；字符串与数字扫描复用 `parse_string`/`parse_number` 的 SIMD/快路径校验器；
+- 指针读写与流式分词器语义（Python `json` 语料对拍：`ptr_get`/`ptr_exists`/`ptr_escape`/`ptr_unescape`、`ptr_set_*`/`ptr_remove` 全类型与 `-` 追加、`~0`/`~1`/空键/Unicode/非法指针、轮转与重解析、流式 token 序列与偏移、非法 JSON 偏移与 `validate` 一致、10k 深度嵌套、约 4.6 MiB 大文档、伪造/无效句柄、ASan/LSAN 泄漏检查）由 `tests/json_stream_smoke.py`（`make json-stream-test`）在解释器与原生后端及 ASan/LSAN 下逐项校验；
 - `tests/bench/bench_json.py` 测量 `anlang-native-dom`，`tests/bench/bench_dom_parity.py` 与 `tests/bench/bench_json_dimensions.py` 提供可选的 C 对照（外部 yyjson 源码）。
 
 ## `std.time`

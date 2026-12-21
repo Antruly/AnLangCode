@@ -437,6 +437,9 @@ json-writer-test: all
 json-dom-test: all
 	python3 tests/json_dom_smoke.py
 
+json-stream-test: all
+	python3 tests/json_stream_smoke.py
+
 json-unescape-test: all
 	python3 tests/json_unescape_smoke.py
 
