@@ -169,6 +169,19 @@ static const anl_sexpr *btype_atom(const char *s) {
   a->as.atom.len = strlen(s);
   return a;
 }
+static int coro_type_code_ll(const anl_sexpr *t) {
+  if (!is_atom(t)) return -1;
+  if (atom_eq(t, "i8")) return 0;
+  if (atom_eq(t, "u8")) return 1;
+  if (atom_eq(t, "bool")) return 2;
+  if (atom_eq(t, "i16")) return 3;
+  if (atom_eq(t, "u16")) return 4;
+  if (atom_eq(t, "i32")) return 5;
+  if (atom_eq(t, "u32")) return 6;
+  if (atom_eq(t, "i64")) return 7;
+  if (atom_eq(t, "u64")) return 8;
+  return -1;
+}
 static bool form_is(const anl_sexpr *e, const char *t) {
   return is_list(e) && e->as.list.len > 0 && atom_eq(e->as.list.items[0], t);
 }
@@ -2189,7 +2202,11 @@ static bool ensure_process_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_process_free_buf", "declare void @anl_process_free_buf(ptr)");
 }
 static bool ensure_json_decls(bctx *b) {
-  return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
+  return add_decl(b, "T:anl.coro.state",
+                  "%anl.coro.state = type { i32, i32, i64, i64, i64, i64, ptr }") &&
+         add_decl(b, "T:anl.coro.slot",
+                  "%anl.coro.slot = type { i8, i8, i8, i8, i32 }") &&
+         ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_regex_compile", "declare ptr @anl_regex_compile(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_regex_free", "declare void @anl_regex_free(ptr)") &&
          ensure_plain_decl(b, "R:anl_regex_match", "declare i64 @anl_regex_match(ptr, ptr, i64)") &&
@@ -2300,11 +2317,20 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_timer_handle_fd", "declare i64 @anl_timer_handle_fd(ptr)") &&
          ensure_plain_decl(b, "R:anl_timer_close", "declare void @anl_timer_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_new", "declare ptr @anl_coro_new(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_new_typed", "declare ptr @anl_coro_new_typed(i64, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_free", "declare void @anl_coro_free(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_get_state", "declare i64 @anl_coro_get_state(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_set_state", "declare void @anl_coro_set_state(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_get", "declare i64 @anl_coro_slot_get(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_set", "declare i64 @anl_coro_slot_set(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_get_typed", "declare i64 @anl_coro_slot_get_typed(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_set_typed", "declare i64 @anl_coro_slot_set_typed(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_type", "declare i64 @anl_coro_slot_type(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_width", "declare i64 @anl_coro_slot_width(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_align", "declare i64 @anl_coro_slot_align(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_offset", "declare i64 @anl_coro_slot_offset(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_data_offset", "declare i64 @anl_coro_data_offset(ptr)") &&
+         ensure_plain_decl(b, "R:anl_coro_data_size", "declare i64 @anl_coro_data_size(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_get_done", "declare i64 @anl_coro_get_done(ptr)") &&
          ensure_plain_decl(b, "R:anl_coro_set_done", "declare void @anl_coro_set_done(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_fs_list_dir", "declare ptr @anl_fs_list_dir(ptr, i64, ptr)") &&
@@ -5994,6 +6020,22 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
+  if (atom_eq(head, "coro.new_typed")) {
+    if (len != 4) return bfail(b, op, "coro.new_typed takes state, slots and type descriptor");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*s64=new_val(f),*hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v3);
+    em(f, "  %s = zext i32 %s to i64", s64, v2);
+    em(f, "  %s = call ptr @anl_coro_new_typed(i64 %s, i64 %s, ptr %s, i64 %s)",
+       hp, v1, s64, dp, dl);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
   if (atom_eq(head, "coro.free")) {
     if (len != 2) return bfail(b, op, "coro.free takes handle");
     char *t1=NULL,*v1=NULL;
@@ -6047,6 +6089,81 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     }
     em(f, "  %s = call i64 @anl_coro_slot_get(ptr %s, i64 %s)", r, hp, i64v);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "coro.slot_get_typed") || atom_eq(head, "coro.slot_set_typed")) {
+    const bool setop = atom_eq(head, "coro.slot_set_typed");
+    if (len != (setop ? 5u : 4u) || !is_atom(it[3]))
+      return bfail(b, op, "invalid coro typed slot op");
+    int code = coro_type_code_ll(it[3]);
+    if (code < 0) return bfail(b, it[3], "coro typed slots require a Copy scalar type");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (setop && !resolve_operand(f,it[4],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*i64v=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = zext i32 %s to i64", i64v, v2);
+    char *slt = lltype(b, it[3]);
+    if (slt == NULL) return false;
+    if (setop) {
+      char *ext = v3;
+      if (strcmp(slt, "i64") != 0) {
+        ext = new_val(f);
+        em(f, "  %s = zext %s %s to i64", ext, slt, v3);
+      }
+      char *r=new_val(f);
+      em(f, "  %s = call i64 @anl_coro_slot_set_typed(ptr %s, i64 %s, i64 %d, i64 %s)",
+         r, hp, i64v, code, ext);
+      char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
+      b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_coro_slot_get_typed(ptr %s, i64 %s, i64 %d)",
+       r, hp, i64v, code);
+    if (atom_eq(it[3], "bool")) {
+      char *c=new_val(f); em(f, "  %s = icmp ne i64 %s, 0", c, r);
+      b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+    }
+    if (strcmp(slt, "i64") != 0) {
+      char *tr=new_val(f);
+      em(f, "  %s = trunc i64 %s to %s", tr, r, slt);
+      b->need_json = true; *ot=slt; *ov=tr; *oct=it[3]; return true;
+    }
+    b->need_json = true; *ot="i64"; *ov=r; *oct=it[3]; return true;
+  }
+  if (atom_eq(head, "coro.slot_type") || atom_eq(head, "coro.slot_width") ||
+      atom_eq(head, "coro.slot_align") || atom_eq(head, "coro.slot_offset")) {
+    if (len != 3) return bfail(b, op, "coro slot layout query takes handle and index");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    const char *fn = atom_eq(head, "coro.slot_type") ? "anl_coro_slot_type" :
+                     atom_eq(head, "coro.slot_width") ? "anl_coro_slot_width" :
+                     atom_eq(head, "coro.slot_align") ? "anl_coro_slot_align" :
+                                                        "anl_coro_slot_offset";
+    char *hp=new_val(f),*i64v=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = zext i32 %s to i64", i64v, v2);
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, hp, i64v);
+    b->need_json = true;
+    if (atom_eq(head, "coro.slot_offset")) {
+      *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+    }
+    char *tr=new_val(f);
+    em(f, "  %s = trunc i64 %s to i32", tr, r);
+    *ot="i32"; *ov=tr; *oct=btype_atom("u32"); return true;
+  }
+  if (atom_eq(head, "coro.data_offset") || atom_eq(head, "coro.data_size")) {
+    if (len != 2) return bfail(b, op, "coro handle layout query takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    const char *fn = atom_eq(head, "coro.data_offset") ? "anl_coro_data_offset"
+                                                        : "anl_coro_data_size";
+    char *hp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = call i64 @%s(ptr %s)", r, fn, hp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
   }
   if (atom_eq(head, "sync.atomic_new_u64") || atom_eq(head, "sync.atomic_new_u32")) {
     const bool u64 = atom_eq(head, "sync.atomic_new_u64");

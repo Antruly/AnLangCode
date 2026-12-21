@@ -625,6 +625,20 @@ static int64_t raw_signed(uint64_t raw, unsigned bits) {
   return (int64_t)raw;
 }
 
+static int eval_coro_type_code(const anl_sexpr *t) {
+  if (!is_atom(t)) return -1;
+  if (atom_is(t, "i8")) return 0;
+  if (atom_is(t, "u8")) return 1;
+  if (atom_is(t, "bool")) return 2;
+  if (atom_is(t, "i16")) return 3;
+  if (atom_is(t, "u16")) return 4;
+  if (atom_is(t, "i32")) return 5;
+  if (atom_is(t, "u32")) return 6;
+  if (atom_is(t, "i64")) return 7;
+  if (atom_is(t, "u64")) return 8;
+  return -1;
+}
+
 static bool eval_resolve_type(anl_eval_ctx *ev, const anl_sexpr *expr,
                               anl_sem_type **out) {
   *out = NULL;
@@ -8813,6 +8827,25 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     void *h = anl_coro_new((long)raw_signed(sv->as.integer, 64), (long)(nv->as.integer & 0xffffffffu));
     return val_i64(ev, (int64_t)(intptr_t)h);
   }
+  if (atom_is(head, "coro.new_typed")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro.new_typed"); return NULL; }
+    anl_eval_value *sv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[3], items[3]);
+    if (sv == NULL || nv == NULL || dv == NULL ||
+        sv->type->kind != ANL_SEM_INT || nv->type->kind != ANL_SEM_INT ||
+        dv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "coro.new_typed requires i64 state, u32 slots and string type descriptor");
+      return NULL;
+    }
+    void *h = anl_coro_new_typed(
+        (int64_t)raw_signed(sv->as.integer, 64),
+        (int64_t)(nv->as.integer & 0xffffffffu),
+        (const uint8_t *)dv->as.string_value.data,
+        (int64_t)dv->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
   if (atom_is(head, "coro.free") || atom_is(head, "coro.set_state") || atom_is(head, "coro.set_done")) {
     if ((atom_is(head, "coro.free") && len != 2) || (!atom_is(head, "coro.free") && len != 3)) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro statement"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
@@ -8849,6 +8882,84 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return val_bool(ev, anl_coro_slot_set(h, idx, (long)raw_signed(vv->as.integer, 64)) != 0);
     }
     return val_i64(ev, (int64_t)anl_coro_slot_get(h, idx));
+  }
+  if (atom_is(head, "coro.slot_get_typed") || atom_is(head, "coro.slot_set_typed")) {
+    const bool setop = atom_is(head, "coro.slot_set_typed");
+    if (len != (setop ? 5u : 4u)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro typed slot op");
+      return NULL;
+    }
+    int code = eval_coro_type_code(items[3]);
+    anl_sem_type *slot_type = NULL;
+    if (code < 0) {
+      ev_fail(ev, items[3], ANL_DIAG_TYPE_INVALID,
+              "coro typed slots require a Copy scalar type");
+      return NULL;
+    }
+    if (!eval_resolve_type(ev, items[3], &slot_type)) return NULL;
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || iv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "coro typed slot op requires handle and index");
+      return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long idx = (long)(iv->as.integer & 0xffffffffu);
+    if (setop) {
+      anl_eval_value *vv = frame_temp(ev, frame, items[4], items[4]);
+      if (vv == NULL) return NULL;
+      bool match = slot_type->kind == ANL_SEM_BOOL
+                       ? vv->type->kind == ANL_SEM_BOOL
+                       : (vv->type->kind == ANL_SEM_INT &&
+                          vv->type->bits == slot_type->bits &&
+                          vv->type->is_signed == slot_type->is_signed);
+      if (!match) {
+        ev_fail(ev, items[4], ANL_DIAG_TYPE_MISMATCH,
+                "coro.slot_set_typed value type mismatch");
+        return NULL;
+      }
+      uint64_t raw = vv->type->kind == ANL_SEM_BOOL
+                         ? (vv->as.boolean ? 1u : 0u)
+                         : vv->as.integer;
+      return val_bool(ev, anl_coro_slot_set_typed(h, idx, code, raw) != 0);
+    }
+    uint64_t raw = anl_coro_slot_get_typed(h, idx, code);
+    if (slot_type->kind == ANL_SEM_BOOL)
+      return val_bool(ev, raw != 0u);
+    return val_int(ev, slot_type, raw);
+  }
+  if (atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
+      atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro slot layout query"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    if (hv == NULL || iv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "coro slot layout query requires handle and index");
+      return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    int64_t idx = (int64_t)(iv->as.integer & 0xffffffffu);
+    if (atom_is(head, "coro.slot_offset"))
+      return val_u64(ev, (uint64_t)anl_coro_slot_offset(h, idx));
+    int64_t r = atom_is(head, "coro.slot_type") ? anl_coro_slot_type(h, idx)
+              : atom_is(head, "coro.slot_width") ? anl_coro_slot_width(h, idx)
+                                                 : anl_coro_slot_align(h, idx);
+    return val_u32(ev, (uint32_t)r);
+  }
+  if (atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid coro layout query"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "coro layout query requires handle");
+      return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_u64(ev, (uint64_t)(atom_is(head, "coro.data_offset")
+                                    ? anl_coro_data_offset(h)
+                                    : anl_coro_data_size(h)));
   }
   if (atom_is(head, "async.timer_new")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid async.timer_new"); return NULL; }

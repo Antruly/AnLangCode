@@ -4813,6 +4813,26 @@ static bool check_thread_op(anl_fn_ctx *fc, const anl_sexpr *form,
   return true;
 }
 
+static anl_sem_type *coro_scalar_sem_type(anl_type_checker *chk,
+                                          const anl_sexpr *t) {
+  if (!is_atom(t)) return NULL;
+  if (atom_is(t, "bool")) return type_basic(chk, ANL_SEM_BOOL, 0, false);
+  if (atom_is(t, "i8")) return type_basic(chk, ANL_SEM_INT, 8, true);
+  if (atom_is(t, "i16")) return type_basic(chk, ANL_SEM_INT, 16, true);
+  if (atom_is(t, "i32")) return type_basic(chk, ANL_SEM_INT, 32, true);
+  if (atom_is(t, "i64")) return type_basic(chk, ANL_SEM_INT, 64, true);
+  if (atom_is(t, "u8")) return type_basic(chk, ANL_SEM_INT, 8, false);
+  if (atom_is(t, "u16")) return type_basic(chk, ANL_SEM_INT, 16, false);
+  if (atom_is(t, "u32")) return type_basic(chk, ANL_SEM_INT, 32, false);
+  if (atom_is(t, "u64")) return type_basic(chk, ANL_SEM_INT, 64, false);
+  return NULL;
+}
+
+static bool coro_sem_same_scalar(const anl_sem_type *a, const anl_sem_type *b) {
+  return a != NULL && b != NULL && a->kind == b->kind && a->bits == b->bits &&
+         a->is_signed == b->is_signed;
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -6620,6 +6640,59 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     anl_sem_type *n = NULL;
     if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "bit intrinsic requires u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.new_typed")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "coro.new_typed takes state, slots and type descriptor");
+    anl_sem_type *st = NULL, *n = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &st) || !lookup_temp(fc, items[2], &n) ||
+        !lookup_temp(fc, items[3], &d) ||
+        st->kind != ANL_SEM_INT || st->bits != 64 || !st->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 32 || n->is_signed ||
+        d->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro.new_typed requires i64 state, u32 slots and string type descriptor");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.slot_get_typed") || atom_is(head, "coro.slot_set_typed")) {
+    const bool setop = atom_is(head, "coro.slot_set_typed");
+    if (len != (setop ? 5u : 4u) || !is_atom(items[3]))
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "invalid coro typed slot op");
+    anl_sem_type *slot_type = coro_scalar_sem_type(fc->checker, items[3]);
+    if (slot_type == NULL)
+      return chk_fail(fc->checker, items[3], ANL_DIAG_TYPE_INVALID, "TYPE", "coro typed slots require a Copy scalar type");
+    anl_sem_type *h = NULL, *ix = NULL, *vv = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &ix) ||
+        (setop && !lookup_temp(fc, items[4], &vv)) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        ix->kind != ANL_SEM_INT || ix->bits != 32 || ix->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro typed slot op requires i64 handle and u32 index");
+    if (setop && !coro_sem_same_scalar(slot_type, vv))
+      return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro.slot_set_typed value type mismatch");
+    *result_type = setop ? type_basic(fc->checker, ANL_SEM_BOOL, 0, false)
+                         : slot_type;
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
+      atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "coro slot layout query takes handle and index");
+    anl_sem_type *h = NULL, *ix = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &ix) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        ix->kind != ANL_SEM_INT || ix->bits != 32 || ix->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro slot layout query requires i64 handle and u32 index");
+    *result_type = atom_is(head, "coro.slot_offset")
+        ? type_basic(fc->checker, ANL_SEM_INT, 64, false)
+        : type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "coro handle layout query takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro handle layout query requires i64 handle");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }

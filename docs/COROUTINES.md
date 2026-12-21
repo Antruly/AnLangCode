@@ -1,0 +1,95 @@
+# 无栈协程与类型化槽位
+
+本文描述 AnLang 语言级 `(coro ...)` 协程的语法、标量类型面、按类型分槽的运行时布局、LLVM 降级与诊断契约。语法上位于 `.anl` 顶层声明，实现在 `src/text/anl_imports.c` 的展开阶段、`src/text/frontend.c` / `src/validate/check.c` / `src/eval/eval.c` / `src/backend/llvm.c` 的内建与 `runtime/anl_coro_runtime.c` 的状态机运行时。
+
+相关文档：[`ANL_FORMAT.md` §3.2](ANL_FORMAT.md)、[`STDLIB.md`](STDLIB.md) 的 `std.coro`、[`CONCURRENCY.md` §13](CONCURRENCY.md)、[`LLVM_BACKEND.md`](LLVM_BACKEND.md)。
+
+## 1. 语法与生成函数
+
+```lisp
+(coro NAME
+  (params (P1 T1) (P2 T2)...)
+  (ret T)
+  (yield T)
+  (effects EFFECT...)
+  BODY...)
+```
+
+- 声明可出现在入口文件（无需 import）或导入模块顶层；导入模块按模块名前缀导出生成函数。
+- 展开器生成四个普通函数：
+  - `NAME_new(P1, ...) -> i64`：创建类型化状态句柄并把参数写入对应槽位；
+  - `NAME_next(h i64) -> T`：恢复执行到下一个 `yield` 或 `return`，返回 `T`；
+  - `NAME_done(h i64) -> bool`：查询完成标记；
+  - `NAME_free(h i64)`：释放句柄。
+- `ret` 与 `yield` 类型必须相同（同为 Copy 标量类型 `T`），`NAME_next` 即返回 `T`；不匹配时报 `E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- 参数、返回、`yield` 与局部变量支持全部 Copy 标量宽度：`u8`、`u16`、`u32`、`u64`、`i8`、`i16`、`i32`、`i64`、`bool`。`string`、`f32`/`f64`、聚合/引用/指针等其他类型在展开期以稳定 `E_UNSUPPORTED` 拒绝。
+- 保留既有语义：`NAME_next` 从上次 `yield` 的续体恢复，所有局部变量/参数/循环变量/模式绑定通过类型化槽位跨 `yield` 保持；`yield` 与 `return` 值必须与声明类型一致，否则报 `E_TYPE_MISMATCH [TYPE]`。
+
+## 2. 类型化槽位布局（解释器与 LLVM 一致）
+
+状态句柄是一块连续分配内存，布局由 `runtime/anl_coro_runtime.c` 冻结，并被 LLVM 后端以同名结构体类型镜像：
+
+```text
+%anl.coro.state = type { i32, i32, i64, i64, i64, i64, ptr }   ; 48 字节，8 字节对齐
+%anl.coro.slot  = type { i8, i8, i8, i8, i32 }                 ; 8 字节，4 字节对齐
+```
+
+运行时句柄头字段顺序（偏移固定）：
+
+| 偏移 | 字段 | 类型 |
+|---|---|---|
+| 0 | `magic` | `u32` |
+| 4 | `nslots` | `u32` |
+| 8 | `state` | `i64` |
+| 16 | `done` | `i64` |
+| 24 | `data_offset` | `u64`（相对句柄起点的 8 字节对齐槽位数据区偏移） |
+| 32 | `data_size` | `u64`（槽位数据区字节数） |
+| 40 | `next_live` | `ptr`（线程局部存活链表） |
+
+紧随头部是描述符表（每槽 8 字节：`type`、`width`、`align`、`reserved`、`offset u32`，`offset` 相对数据区起点），起始偏移 48；槽位数据区起点 `data_offset = align_up(48 + nslots * 8, 8)`。槽位按声明顺序依次布局：每槽先按自身对齐向上取整偏移，再占用 `width` 字节。槽位类型编码、描述符字符、宽度与对齐一一对应：
+
+| 类型 | 描述符字符 | `coro.slot_type` 返回值 | 宽度 | 对齐 | 有符号 |
+|---|---|---|---|---|---|
+| `i8` | `c` | 1 | 1 | 1 | 是 |
+| `u8` | `B` | 2 | 1 | 1 | 否 |
+| `bool` | `b` | 3 | 1 | 1 | 否（规范化为 0/1） |
+| `i16` | `h` | 4 | 2 | 2 | 是 |
+| `u16` | `H` | 5 | 2 | 2 | 否 |
+| `i32` | `i` | 6 | 4 | 4 | 是 |
+| `u32` | `I` | 7 | 4 | 4 | 否 |
+| `i64` | `l` | 8 | 8 | 8 | 是 |
+| `u64` | `L` | 9 | 8 | 8 | 否 |
+
+- 新生成代码在 `NAME_new` 中调用 `(coro.new_typed STATE NSLOTS "描述符串")`，描述符串按参数与局部变量槽位顺序给出（例如 `"cBlHbI"`）；`coro.slot_get_typed`/`coro.slot_set_typed` 按声明类型以精确宽度读写并做有符号/无符号扩展与布尔规范化。
+- 旧的 `coro.new(initial_state, slots)` 等价于全部槽位为 `i64`（`l`），`coro.slot_get`/`coro.slot_set` 保持既有 `i64` 语义并兼容 `std.coro`/`std.sched`；在类型化句柄上按槽位实际类型读写低宽度字节。
+- 运行时严格校验句柄存活、槽位索引与类型编码：类型不匹配的 typed get 返回 `0`、typed set 返回 `false` 且不写入；越界/伪造/已释放句柄返回安全哨兵（`state -1`、`done true`、`slot_get 0`、布局查询 `0`、`slot_offset` 无效返回全 1 的 `u64`、`free` 安全空操作）。
+- 布局查询内建（Core 指令与 AnLang 表面语法一致）：`(coro.slot_type h idx) -> u32`、`(coro.slot_width h idx) -> u32`、`(coro.slot_align h idx) -> u32`、`(coro.slot_offset h idx) -> u64`、`(coro.data_offset h) -> u64`、`(coro.data_size h) -> u64`。它们同时由解释器运行时与 LLVM 运行时调用返回同一布局，测试以解释器/原生逐行对拍验证。
+- LLVM 后端为窄类型 lowering 发射精确位宽：`NAME_new` 接收 `i8/i16/i32/i64/i1` 参数，`NAME_next` 返回对应位宽（`bool` 为 `i1`）；typed get 结果按目标宽度 `trunc i64`（`bool` 经 `icmp ne i64 ..., 0`），typed set 值 `zext` 到 `i64` 后调用 `@anl_coro_slot_set_typed`，与运行时描述符宽度/对齐一致。
+
+## 3. 语句与作用域
+
+支持的协程体语句：
+
+- `let`、`set`、`yield`、`return`、`break`/`continue`；
+- `if`/`while`、`for`（循环变量必须为 `u32` 或 `u64`，起止类型一致）、`loop`（`(loop (do ...))` 无限循环，支持嵌套、`break`/`continue` 与内部 `yield`）；
+- 独立调用语句 `(call ...)`/`(call.trait ...)`/`(call.fn ...)` 与 `print`/`println`/`eprint`/`eprintln`；
+- `match` 语句（bool/整数/通配/绑定/const 字面量模式，分支体可为 `(do ...)` 或单条语句，要求整数匹配有通配/绑定分支、bool 覆盖 true/false 或有通配/绑定分支，并检查重复/不可达分支）。
+
+`if`/`while`/`for`/`loop`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域，同名局部变量在不同分支展开为唯一槽位；`yield` 后所有局部变量通过 typed slot get/set 跨状态保持；`match` scrutinee 只求值一次。局部变量类型由表达式推断（常量、算术/比较、`cast`、已知函数调用的返回类型、`match` 分支值等），未知表达式回退 `i64`；`string` 或非 Copy 标量结果报 `E_UNSUPPORTED`。
+
+## 4. 稳定诊断
+
+- `yield` 位于 `coro` 外：`E_UNSUPPORTED [TYPE] yield is only allowed inside a (coro ...) body`。
+- 嵌套 `coro`：`E_UNSUPPORTED [TYPE] unsupported nested coro declaration inside coro`。
+- `unsafe`：`E_UNSUPPORTED [TYPE] unsupported unsafe statement inside coro`。
+- 其他不支持的语句（如 `drop`）：`E_UNSUPPORTED [TYPE] unsupported statement inside coro`。
+- 不支持的参数/返回/`yield`/局部类型：`E_UNSUPPORTED [TYPE] coro <param|ret|yield|local> type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool)`。
+- `ret` 与 `yield` 类型不同：`E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- `yield`/`return`/`set` 表达式类型不匹配：`E_TYPE_MISMATCH [TYPE] coro <yield|return|set> value must have type <T>`。
+- 非法 `loop` 形式：`E_TYPE_INVALID [TYPE] loop must be (loop (do ...))`；非法 `for` 变量与非穷尽 `match` 保持既有类型诊断。
+- 不支持的模式/槽位类型（result/enum/struct 模式、字符串/结构体槽位）保持稳定 `E_UNSUPPORTED`。
+
+## 5. 限制与测试
+
+- 固定上限 512 状态 / 256 槽位 / 32 参数；仅支持 Copy 标量（无浮点、字符串、聚合、引用/指针槽位）；不支持 `unsafe` 或嵌套 `coro` 声明；协程 `match` 不含 result/enum/struct 模式；无 async/await 或原生栈协程。
+- 测试：`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖全部 Copy 标量宽度作为参数/返回/yield/局部、边界值、类型化槽位布局与类型不匹配/越界/无效描述符/伪造与已释放句柄、`loop`（嵌套/`break`/`continue`/`yield`）、导入模块类型化协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与函数签名检查、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。

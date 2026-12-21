@@ -589,17 +589,17 @@ def test_coroutines():
     _, path = write_project("coro_entry", entry)
     run_pair("coro_entry", path, b"2\n4\n100\n7\n", 0)
     badlib = '''(anl 1 (module smoke.corobad)
-  (coro gen (params (n u32)) (ret u32) (yield u32) (effects alloc)
-    (yield n) (return n)))
+  (coro gen (params (n string)) (ret i64) (yield i64) (effects alloc)
+    (return (const i64 0))))
 '''
     badmain = '''(anl 1 (module smoke.corobadmain)
   (import "corolib.anl" (only gen_new gen_next gen_done gen_free))
   (fn main (params) (ret u32) (effects io alloc) (return (const u32 0))))
 '''
-    _, path = write_project("coro_bad_u32", badmain, {"corolib.anl": badlib})
+    _, path = write_project("coro_bad_string", badmain, {"corolib.anl": badlib})
     r = run([ANLANG, "check", path])
     if r.returncode == 0 or b"i64" not in r.stderr:
-        fail("coro non-i64 accepted", r.stdout, r.stderr)
+        fail("coro unsupported scalar type accepted", r.stdout, r.stderr)
     global NEG_COUNT
     NEG_COUNT += 1
 

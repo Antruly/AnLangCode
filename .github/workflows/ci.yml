@@ -186,6 +186,8 @@ jobs:
         run: make language-completion-test
       - name: Coroutine entry module, for/match/call and branch scope slice
         run: make coro-entry-test
+      - name: Typed coroutine scalar types, typed slots, loop and ASan smoke
+        run: make coro-typed-test
       - name: Pattern matching language slice dual-backend and ASan smoke
         run: make pattern-match-test
       - name: Runtime slice bounds and with-index smoke test

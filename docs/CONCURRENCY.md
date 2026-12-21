@@ -443,9 +443,9 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 
 ## 13. 协程语言面（`coro` / `yield`）
 
-语言级无栈协程语法 `(coro NAME (params ...) (ret i64) (yield i64) (effects ...) BODY...)` 已作为 `std.coro` 状态机 ABI 之上的展开语法糖落地，位于 `src/text/anl_imports.c` 的展开阶段，入口文件与导入模块均可声明；生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 均为普通函数，解释器与 LLVM 后端逐行一致。
+语言级无栈协程语法 `(coro NAME (params ...) (ret SCALAR) (yield SCALAR) (effects ...) BODY...)` 已作为 `std.coro` 状态机 ABI 之上的展开语法糖落地，位于 `src/text/anl_imports.c` 的展开阶段，入口文件与导入模块均可声明；生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 均为普通函数，解释器与 LLVM 后端逐行一致。
 
-- 语法范围：`i64` 参数/返回/`yield`；语句支持 `let`、`set`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、独立 `call`/`call.trait`/`call.fn`/`print`/`println`、`match` 语句（bool/整数/通配/绑定/const 字面量模式）、`yield`/`return`/`break`/`continue`；支持 `if`/`for`/`match` 分支内独立作用域与局部变量/循环变量/模式绑定跨 `yield` 槽位保持（槽位仍为运行时 `i64`，Copy 整数/bool 局部变量经 `cast wrap`/布尔转换存取）。
-- 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/`loop`/嵌套 `coro` 语句、非支持模式报稳定 `E_UNSUPPORTED`；非 `i64` 签名或 `yield`/`return` 值、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表）。
-- 限制：固定 512 状态/256 槽位/32 参数；无 `loop`/`unsafe` 协程语句、字符串/结构体槽位、result/enum/struct 的协程 `match` 语句模式、async/await 或原生栈协程。
-- 测试：`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。
+- 语法范围：参数/返回/`yield`/局部变量支持全部 Copy 标量宽度 `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool`（`ret` 与 `yield` 类型必须一致），按类型分槽（槽宽/对齐 1/2/4/8 字节，运行时句柄头/描述符布局与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致，详见 `docs/COROUTINES.md`）；语句支持 `let`、`set`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、`loop`（嵌套/`break`/`continue`/`yield`）、独立 `call`/`call.trait`/`call.fn`/`print`/`println`、`match` 语句（bool/整数/通配/绑定/const 字面量模式）、`yield`/`return`/`break`/`continue`；支持 `if`/`for`/`loop`/`match` 分支内独立作用域与局部变量/循环变量/模式绑定跨 `yield` 类型化槽位保持。
+- 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/嵌套 `coro`/其他不支持语句、非支持模式报稳定 `E_UNSUPPORTED`；非 Copy 标量签名/局部类型报 `E_UNSUPPORTED`，`ret`/`yield` 类型不一致与 `yield`/`return`/`set` 值类型不匹配、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表），类型化槽位 get/set 校验类型编码，不匹配返回 `0`/`false`。
+- 限制：固定 512 状态/256 槽位/32 参数；无浮点/字符串/结构体/引用槽位、协程 `unsafe` 或嵌套 `coro`、result/enum/struct 的协程 `match` 语句模式、async/await 或原生栈协程。
+- 测试：`make coro-typed-test`（`tests/coro_typed_smoke.py`，全部 Copy 标量宽度/边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查、伪造/已释放句柄、稳定负例与解释器/原生/ASan/LSan）；`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。

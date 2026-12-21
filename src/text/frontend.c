@@ -9583,6 +9583,88 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (coro.new %%%zu %%%zu))", t, sv, nv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "coro.new_typed")) {
+    if (len != 4)
+      return fail(g->ctx, expr, "coro.new_typed takes state, slots and type descriptor");
+    const anl_sexpr *st=NULL,*nt=NULL,*dt=NULL; size_t sv=0,nv=0,dv=0;
+    if (!lower_expr(g,items[1],&st,&sv) || !lower_expr(g,items[2],&nt,&nv) ||
+        !lower_expr(g,items[3],&dt,&dv) || !atom_is(st,"i64") ||
+        !atom_is(nt,"u32") || !atom_is(dt,"string"))
+      return fail(g->ctx, expr,
+                  "coro.new_typed requires i64 state, u32 slots and string type descriptor");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (coro.new_typed %%%zu %%%zu %%%zu))", t, sv, nv, dv))
+      return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "coro.slot_get_typed") || atom_is(head, "coro.slot_set_typed")) {
+    const bool setop = atom_is(head, "coro.slot_set_typed");
+    const bool coro_scalar =
+        (len > 3u && is_atom(items[3]) &&
+         (atom_is(items[3], "i8") || atom_is(items[3], "i16") ||
+          atom_is(items[3], "i32") || atom_is(items[3], "i64") ||
+          atom_is(items[3], "u8") || atom_is(items[3], "u16") ||
+          atom_is(items[3], "u32") || atom_is(items[3], "u64") ||
+          atom_is(items[3], "bool")));
+    if (len != (setop ? 5u : 4u) || !coro_scalar)
+      return fail(g->ctx, expr,
+                  setop ? "coro.slot_set_typed requires handle, index, Copy scalar type and value"
+                        : "coro.slot_get_typed requires handle, index and Copy scalar type");
+    const anl_sexpr *ht=NULL,*it=NULL,*vt=NULL; size_t hv=0,iv=0,vv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&it,&iv) ||
+        !atom_is(ht,"i64") || !atom_is(it,"u32"))
+      return fail(g->ctx, expr, "coro typed slot op requires i64 handle and u32 index");
+    const size_t t = g->temp_counter++;
+    if (setop) {
+      if (!lower_expr(g,items[4],&vt,&vv) || !atoms_equal(vt, items[3]))
+        return fail(g->ctx, expr, "coro.slot_set_typed value type mismatch");
+      anl_buf line; anl_buf_init(&line);
+      bool ok = emitf(g->ctx, &line,
+                      "(let %%%zu (coro.slot_set_typed %%%zu %%%zu ", t, hv, iv) &&
+                write_sexpr(g->ctx, &line, items[3]) &&
+                emitf(g->ctx, &line, " %%%zu))", vv) &&
+                emit_line_buf(g, &line);
+      if (!ok) { anl_buf_free(&line); return false; }
+      *out_type = make_type_atom("bool");
+    } else {
+      anl_buf line; anl_buf_init(&line);
+      bool ok = emitf(g->ctx, &line,
+                      "(let %%%zu (coro.slot_get_typed %%%zu %%%zu ", t, hv, iv) &&
+                write_sexpr(g->ctx, &line, items[3]) &&
+                emit_str(g->ctx, &line, "))") &&
+                emit_line_buf(g, &line);
+      if (!ok) { anl_buf_free(&line); return false; }
+      *out_type = items[3];
+    }
+    *out_temp = t; return true;
+  }
+  if (atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
+      atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset")) {
+    if (len != 3) return fail(g->ctx, expr, "coro slot layout query takes handle and index");
+    const anl_sexpr *ht=NULL,*it=NULL; size_t hv=0,iv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&it,&iv) ||
+        !atom_is(ht,"i64") || !atom_is(it,"u32"))
+      return fail(g->ctx, expr, "coro slot layout query requires i64 handle and u32 index");
+    const size_t t = g->temp_counter++;
+    const char *op = atom_is(head, "coro.slot_type") ? "coro.slot_type" :
+                     atom_is(head, "coro.slot_width") ? "coro.slot_width" :
+                     atom_is(head, "coro.slot_align") ? "coro.slot_align" :
+                                                        "coro.slot_offset";
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, hv, iv))
+      return false;
+    *out_type = make_type_atom(atom_is(head, "coro.slot_offset") ? "u64" : "u32");
+    *out_temp = t; return true;
+  }
+  if (atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size")) {
+    if (len != 2) return fail(g->ctx, expr, "coro handle layout query takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64"))
+      return fail(g->ctx, expr, "coro handle layout query requires i64 handle");
+    const size_t t = g->temp_counter++;
+    const char *op = atom_is(head, "coro.data_offset") ? "coro.data_offset" : "coro.data_size";
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "coro.free") || atom_is(head, "coro.set_state") || atom_is(head, "coro.set_done")) {
     const bool set_s = atom_is(head, "coro.set_state");
     const bool set_d = atom_is(head, "coro.set_done");

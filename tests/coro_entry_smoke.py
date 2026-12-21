@@ -10,8 +10,8 @@ surface on both the reference interpreter and the LLVM/native backend:
   `match` statements (bool/integer/binding/wildcard), branch-local scoping and
   local state preserved across yields;
 - negative diagnostics: yield outside coro, unsupported statements (`unsafe`,
-  nested coro, `loop`), non-i64 return/yield signatures and values, invalid for
-  loop variable type, non-exhaustive match;
+  nested coro, `drop`), unsupported non-Copy-scalar signatures, yield/return
+  value type mismatches, invalid for loop variable type, non-exhaustive match;
 - forged/freed coroutine handles safely return deterministic sentinels;
 - interpreter/native line-by-line parity, native exit codes, ASan/LSan on the
   sanitized compiler and native binaries, and docs/Makefile/CI/sync checks.
@@ -299,13 +299,14 @@ def test_negative_cases():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "unsupported nested coro declaration inside coro")
 
-    expect_reject("unsupported_loop_statement", '''(anl 1
-  (module smoke.coroloop)
+    expect_reject("unsupported_drop_statement", '''(anl 1
+  (module smoke.corodrop)
   (coro g (params) (ret i64) (yield i64) (effects alloc)
-    (loop (do (break)))
+    (let x (const i64 1))
+    (drop x)
     (return (const i64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "unsupported loop statement inside coro")
+''', "E_UNSUPPORTED", "unsupported statement inside coro")
 
     expect_reject("non_i64_return_value", '''(anl 1
   (module smoke.cororeturn)
@@ -321,12 +322,12 @@ def test_negative_cases():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_TYPE_MISMATCH", "i64")
 
-    expect_reject("non_i64_signature", '''(anl 1
+    expect_reject("unsupported_signature", '''(anl 1
   (module smoke.corosig)
-  (coro g (params (n u32)) (ret u32) (yield u32) (effects alloc)
-    (yield n) (return n))
+  (coro g (params (s string)) (ret i64) (yield i64) (effects alloc)
+    (return (const i64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "i64")
+''', "E_UNSUPPORTED", "i64")
 
     expect_reject("for_var_i64", '''(anl 1
   (module smoke.corofor)

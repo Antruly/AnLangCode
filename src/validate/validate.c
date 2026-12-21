@@ -3977,14 +3977,27 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
-  if ((atom_is(head, "coro.free") || atom_is(head, "coro.state") || atom_is(head, "coro.done")) && len == 2) {
+  if (atom_is(head, "coro.new_typed") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "coro.free") || atom_is(head, "coro.state") ||
+       atom_is(head, "coro.done") || atom_is(head, "coro.data_offset") ||
+       atom_is(head, "coro.data_size")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if ((atom_is(head, "coro.set_state") || atom_is(head, "coro.set_done")) && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
-  if (atom_is(head, "coro.slot_get") && len == 3) {
+  if ((atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_type") ||
+       atom_is(head, "coro.slot_width") || atom_is(head, "coro.slot_align") ||
+       atom_is(head, "coro.slot_offset")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "coro.slot_get_typed") && len == 4) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
@@ -3992,6 +4005,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "coro.slot_set_typed") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
   }
   if (atom_is(head, "net.udp_bind") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
@@ -5756,9 +5774,14 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.mmap_shared") ||
                  atom_is(head, "os.munmap")) {
         needed = 1u;
-      } else if (atom_is(head, "coro.new") || atom_is(head, "coro.free") ||
+      } else if (atom_is(head, "coro.new") || atom_is(head, "coro.new_typed") ||
+                 atom_is(head, "coro.free") ||
                  atom_is(head, "coro.state") || atom_is(head, "coro.set_state") ||
-                 atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_set") ||
+                 atom_is(head, "coro.slot_get") || atom_is(head, "coro.slot_get_typed") ||
+                 atom_is(head, "coro.slot_set") || atom_is(head, "coro.slot_set_typed") ||
+                 atom_is(head, "coro.slot_type") || atom_is(head, "coro.slot_width") ||
+                 atom_is(head, "coro.slot_align") || atom_is(head, "coro.slot_offset") ||
+                 atom_is(head, "coro.data_offset") || atom_is(head, "coro.data_size") ||
                  atom_is(head, "coro.done") || atom_is(head, "coro.set_done")) {
         needed = 2u;
       } else if (atom_is(head, "vec.new_u32") ||

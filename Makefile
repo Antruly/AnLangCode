@@ -828,6 +828,10 @@ coro-entry-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/coro_entry_smoke.py
 
+coro-typed-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/coro_typed_smoke.py
+
 fs-list-test: all
 	python3 tests/fs_list_smoke.py
 

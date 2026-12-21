@@ -1472,31 +1472,32 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 
 ```lisp
 (coro gen
-  (params (n i64))
-  (ret i64)
-  (yield i64)
+  (params (n u16))
+  (ret i32)
+  (yield i32)
   (effects alloc)
-  (let base (mul n (const i64 10)))
-  (yield (add base (const i64 1)))
-  (set base (add base (const i64 1)))
+  (let base (cast wrap i32 n))
+  (yield (add base (const i32 10)))
+  (set base (add base (const i32 1)))
   (yield base)
-  (return (add base (const i64 5))))
+  (return (add base (const i32 5))))
 ```
 
 编译器自动生成四个普通函数：
 
-- `gen_new(params...) -> i64`：创建协程状态句柄，把参数写入槽位；
-- `gen_next(h i64) -> i64`：恢复并执行到下一个 `yield` 或 `return`，返回对应 i64；
+- `gen_new(params...) -> i64`：创建类型化状态句柄，把参数写入对应宽度/对齐的槽位；
+- `gen_next(h i64) -> SCALAR`：恢复并执行到下一个 `yield` 或 `return`，返回声明标量类型值；
 - `gen_done(h i64) -> bool`：是否已完成；
 - `gen_free(h i64)`：释放句柄。
 
 当前语法糖范围与限制：
 
-- 支持 `i64` 参数、`yield` 值和返回值，以及 Copy 整数/bool 标量局部变量（参数/返回/yield 仍为 `i64`，非 `i64` 值给出类型诊断，`E_UNSUPPORTED`/`E_TYPE_MISMATCH`）；
-- 支持 `let`、`set`、`yield`、`return`、`break`/`continue`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、独立 `call`/`call.trait`/`call.fn` 与 `print`/`println`/`eprint`/`eprintln` 语句与 `match` 语句（bool/整数/通配/绑定/const 字面量模式；分支体可为 `(do ...)` 或单条语句），并支持任意嵌套的 `yield` 与跨状态保持；
-- 局部变量按分支作用域分配独立槽位（同名变量可在不同 `if`/`for`/`match` 分支重复声明），`yield` 后从 `coro.slot_get` 恢复；`for` 循环变量与 `match` 绑定同样跨 `yield` 保持；
-- 不支持的语句（如 `unsafe`、`loop`、嵌套 `coro`）给稳定 `E_UNSUPPORTED`；`match` 的 result/enum/struct 模式、字符串/结构体槽位与 `i64` 之外参数/返回/yield 暂不支持；上限 512 状态/256 槽位/32 参数；
-- 测试：`make coro-entry-test`（`tests/coro_entry_smoke.py`）覆盖入口文件 coro、`for`/`match`/调用语句、`yield` 值传递、分支局部作用域、伪造/已释放句柄、负例与解释器/原生/ASan 双后端；`make coro-yield-test` 覆盖导入模块 coro。
+- 支持全部 Copy 标量宽度 `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool` 作为参数、`yield`、返回值与局部变量（`ret` 与 `yield` 类型必须一致；非 Copy 标量参数/返回/yield/局部以 `E_UNSUPPORTED` 拒绝，值类型不匹配以 `E_TYPE_MISMATCH` 拒绝）；
+- 按类型分槽：参数与局部变量按类型分配 1/2/4/8 字节宽、自然对齐的槽位，展开器使用 `coro.new_typed`（描述符串）与 `coro.slot_get_typed`/`coro.slot_set_typed`；运行时句柄头/槽位描述符布局与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致，`coro.slot_type`/`coro.slot_width`/`coro.slot_align`/`coro.slot_offset`/`coro.data_offset`/`coro.data_size` 查询布局；旧 `coro.new`/`coro.slot_get`/`coro.slot_set` 保持全 `i64` 兼容语义（详见 `docs/COROUTINES.md`）；
+- 支持 `let`、`set`、`yield`、`return`、`break`/`continue`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、`loop`（嵌套/`break`/`continue`/`yield`）、独立 `call`/`call.trait`/`call.fn` 与 `print`/`println`/`eprint`/`eprintln` 语句与 `match` 语句（bool/整数/通配/绑定/const 字面量模式；分支体可为 `(do ...)` 或单条语句），并支持任意嵌套的 `yield` 与跨状态保持；
+- 局部变量按分支作用域分配独立槽位（同名变量可在不同 `if`/`for`/`loop`/`match` 分支重复声明），`yield` 后从类型化槽位恢复；`for` 循环变量与 `match` 绑定同样跨 `yield` 保持；
+- 不支持的语句（如 `unsafe`、嵌套 `coro`、`drop`）给稳定 `E_UNSUPPORTED`；`match` 的 result/enum/struct 模式与浮点/字符串/结构体槽位暂不支持；上限 512 状态/256 槽位/32 参数；
+- 测试：`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖全部 Copy 标量宽度/边界值、类型化槽位布局与类型不匹配/越界/无效描述符、`loop`、导入模块、LLVM 结构体/签名检查、稳定负例与解释器/原生/ASan/LSan 双后端；`make coro-entry-test`（`tests/coro_entry_smoke.py`）覆盖入口文件 coro、`for`/`match`/调用语句、`yield` 值传递、分支局部作用域、伪造/已释放句柄、负例与解释器/原生/ASan 双后端；`make coro-yield-test` 覆盖导入模块 coro。
 
 实现位于导入展开阶段，把 `coro` 声明降级为调用 `coro.*` 状态运行时，不引入 C 栈切换；入口文件与导入模块共享同一展开器。
 

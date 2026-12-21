@@ -25,6 +25,25 @@ conventional commit subjects.
   `call.trait` are statically rewritten, trait metadata is erased from LLVM IR,
   and `make traits-generic-test` (`tests/traits_generic_smoke.py`) covers
   positive/negative/boundary cases, dual-backend parity and ASan/LSan.
+- BA-009 typed coroutine expansion: `(coro ...)` params, return values,
+  yields and locals now support all Copy scalar widths
+  (`u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool`) with ret/yield type
+  matching, type-allocated slots (`coro.new_typed` descriptor strings,
+  `coro.slot_get_typed`/`coro.slot_set_typed`, layout queries) whose 1/2/4/8
+  byte widths/alignments and 48-byte header / 8-byte slot descriptor layout
+  are shared by the interpreter runtime and LLVM `%anl.coro.state` /
+  `%anl.coro.slot` structs, `loop` statements (nested loop, yield, break and
+  continue), imported-module typed coroutines, and stable `E_UNSUPPORTED`/
+  `E_TYPE_MISMATCH`/`E_TYPE_INVALID` diagnostics for nested coro, `unsafe`,
+  unsupported statements, non-Copy-scalar slots and type mismatches.
+  Existing `coro.new`/`slot_get`/`slot_set` all-i64 behavior and
+  `std.coro`/`std.sched` remain unchanged. New `make coro-typed-test`
+  (`tests/coro_typed_smoke.py`) covers all widths, boundary values, typed
+  slot layout/API, loop, imported-module expansion, LLVM IR struct and
+  signature checks, negatives, dual-backend parity and ASan/LSan; docs synced
+  in `docs/COROUTINES.md` (linked from `docs/COMPILER.md`),
+  `docs/ANL_FORMAT.md`, `docs/CONCURRENCY.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/AI_TOOLING.md`, `docs/STDLIB.md` (both copies) and CI.
 - Release readiness audit and gate (`docs/RELEASE_READINESS.md`,
   `scripts/release_readiness.py`, `tests/release-readiness_smoke.py`,
   `make release-readiness-test`): checks both repositories' versions and
