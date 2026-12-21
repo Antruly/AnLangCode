@@ -148,6 +148,7 @@ make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试
 make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试
+make process-time-test # std.time/std.env/std.process 日历/时长/时区/环境迭代/argv 捕获双后端测试
 make fs-result-test
 make fs-list-test        # 目录遍历与 realpath 安全封装测试
 make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试

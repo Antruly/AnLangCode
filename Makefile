@@ -57,6 +57,7 @@ JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/js
             $(BUILD_DIR)/jsonobj/anl_net_runtime.o $(BUILD_DIR)/jsonobj/anl_async_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_time_runtime.o $(BUILD_DIR)/jsonobj/anl_parse_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_process_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_os_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_sync_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_thread_runtime.o
@@ -115,6 +116,10 @@ $(BUILD_DIR)/jsonobj/anl_tls_runtime.o: runtime/anl_tls_runtime.c | $(BUILD_DIR)
 	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
 $(BUILD_DIR)/jsonobj/anl_time_runtime.o: runtime/anl_time_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_process_runtime.o: runtime/anl_process_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -D_GNU_SOURCE -c $< -o $@
 
@@ -499,6 +504,9 @@ base64-mime-test: all
 
 process-test: all
 	python3 tests/process_smoke.py
+
+process-time-test: all
+	python3 tests/process_time_smoke.py
 
 fs-result-test: all
 	python3 tests/fs_result_smoke.py

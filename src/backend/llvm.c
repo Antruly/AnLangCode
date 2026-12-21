@@ -41,6 +41,7 @@ typedef struct bctx {
   bool need_bytes_borrow;
   bool need_time;
   bool need_process;
+  bool need_process_ext;
   bool need_bit_ops;
   bool need_simd;
   bool need_simd_shuffle_scalar;
@@ -1539,14 +1540,25 @@ static bool ensure_args_decls(bctx *b) {
          ensure_plain_decl(b, "R:strlen", "declare i64 @strlen(ptr)") &&
          ensure_plain_decl(b, "R:getenv", "declare ptr @getenv(ptr)") &&
          ensure_plain_decl(b, "R:setenv", "declare i32 @setenv(ptr, ptr, i32)") &&
-         ensure_plain_decl(b, "R:unsetenv", "declare i32 @unsetenv(ptr)");
+         ensure_plain_decl(b, "R:unsetenv", "declare i32 @unsetenv(ptr)") &&
+         ensure_plain_decl(b, "R:anl_env_count", "declare i64 @anl_env_count()") &&
+         ensure_plain_decl(b, "R:anl_env_entry_at", "declare ptr @anl_env_entry_at(i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_process_free_buf", "declare void @anl_process_free_buf(ptr)");
 }
 static bool ensure_process_decls(bctx *b) {
   return ensure_plain_decl(b, "R:system", "declare i32 @system(ptr)") &&
          ensure_plain_decl(b, "R:getpid", "declare i32 @getpid()") &&
          ensure_plain_decl(b, "R:getcwd", "declare ptr @getcwd(ptr, i64)") &&
          ensure_plain_decl(b, "R:strlen", "declare i64 @strlen(ptr)") &&
-         ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)");
+         ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_chdir", "declare i64 @anl_process_chdir(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_capture", "declare i64 @anl_process_capture(ptr, i64, ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_result_error", "declare i64 @anl_process_result_error(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_result_exit_code", "declare i64 @anl_process_result_exit_code(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_result_signal", "declare i64 @anl_process_result_signal(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_result_string", "declare ptr @anl_process_result_string(i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_process_result_free", "declare i32 @anl_process_result_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_free_buf", "declare void @anl_process_free_buf(ptr)");
 }
 static bool ensure_json_decls(bctx *b) {
   return ensure_plain_decl(b, "R:memcpy", "declare ptr @memcpy(ptr, ptr, i64)") &&
@@ -1631,7 +1643,8 @@ static bool ensure_json_decls(bctx *b) {
 static bool ensure_time_decls(bctx *b) {
   return ensure_plain_decl(b, "R:time", "declare i64 @time(ptr)") &&
          ensure_plain_decl(b, "R:clock_gettime", "declare i32 @clock_gettime(i32, ptr)") &&
-         ensure_plain_decl(b, "R:nanosleep", "declare i32 @nanosleep(ptr, ptr)");
+         ensure_plain_decl(b, "R:nanosleep", "declare i32 @nanosleep(ptr, ptr)") &&
+         ensure_plain_decl(b, "R:anl_time_local_offset_minutes", "declare i64 @anl_time_local_offset_minutes(i64, i64)");
 }
 static bool ensure_os_decls(bctx *b) {
   return ensure_plain_decl(b, "R:anl_os_epoll_create", "declare i64 @anl_os_epoll_create()") &&
@@ -4508,6 +4521,71 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call { ptr, i64 } @anl_process_cwd()", r);
     b->need_process = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
+  if (atom_eq(head, "process.chdir")) {
+    if (len != 2) return bfail(b, op, "process.chdir takes path string");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *p=new_val(f),*l=new_val(f),*r=new_val(f),*ok=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", p, v);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l, v);
+    em(f, "  %s = call i64 @anl_process_chdir(ptr %s, i64 %s)", r, p, l);
+    em(f, "  %s = icmp sgt i64 %s, 0", ok, r);
+    b->need_process = true; *ot="i1"; *ov=ok; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "process.spawn_argv")) {
+    if (len != 5) return bfail(b, op, "process.spawn_argv takes argv, input, max_output, timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *ap=new_val(f),*al=new_val(f),*ip=new_val(f),*il=new_val(f);
+    char *pos=new_val(f),*tout=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ap, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", al, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", il, v2);
+    em(f, "  %s = icmp sgt i64 %s, 0", pos, v4);
+    em(f, "  %s = select i1 %s, i64 %s, i64 0", tout, pos, v4);
+    em(f, "  %s = call i64 @anl_process_capture(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s, i64 %s)",
+       r, ap, al, ip, il, v3, tout);
+    b->need_process = true; b->need_process_ext = true;
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "process.result_error") || atom_eq(head, "process.result_exit_code") ||
+      atom_eq(head, "process.result_signal")) {
+    if (len != 2) return bfail(b, op, "process result accessor takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    const char *fn = atom_eq(head, "process.result_error") ? "anl_process_result_error" :
+                     atom_eq(head, "process.result_exit_code") ? "anl_process_result_exit_code" :
+                     "anl_process_result_signal";
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "process.result_stdout") || atom_eq(head, "process.result_stderr")) {
+    if (len != 2) return bfail(b, op, "process result string takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f);
+    const char *which = atom_eq(head, "process.result_stdout") ? "0" : "1";
+    em(f, "  %s = call { ptr, i64 } @anl_proc_result_string(i64 %s, i64 %s)", r, v, which);
+    b->need_process = true; b->need_process_ext = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "process.result_free")) {
+    if (len != 2) return bfail(b, op, "process.result_free takes handle");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f),*ok=new_val(f);
+    em(f, "  %s = call i32 @anl_process_result_free(i64 %s)", r, v);
+    em(f, "  %s = icmp ne i32 %s, 0", ok, r);
+    b->need_process = true; *ot="i1"; *ov=ok; *oct=btype_atom("bool"); return true;
+  }
   if (atom_eq(head, "bit.popcount_u32") || atom_eq(head, "bit.clz_u32") || atom_eq(head, "bit.ctz_u32") ||
       atom_eq(head, "bit.popcount_u64") || atom_eq(head, "bit.clz_u64") || atom_eq(head, "bit.ctz_u64")) {
     if (len != 2) return bfail(b, op, "bit intrinsic takes one operand");
@@ -5549,6 +5627,15 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  call void @anl_time_sleep_ms(i64 %s)", v);
     b->need_time = true; return true;
   }
+  if (atom_eq(head, "time.local_offset_minutes")) {
+    if (len != 3) return bfail(b, op, "time.local_offset_minutes takes unix seconds and fallback");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_time_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_time_local_offset_minutes(i64 %s, i64 %s)", r, v1, v2);
+    b->need_time = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
   if (atom_eq(head, "os.epoll_create") || atom_eq(head, "os.eventfd_create") ||
       atom_eq(head, "os.errno")) {
     if (len != 1) return bfail(b, op, "os op takes no operands");
@@ -6403,6 +6490,22 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", l2, v2);
     em(f, "  %s = call i1 @anl_env_set(ptr %s, i64 %s, ptr %s, i64 %s)", r, p1, l1, p2, l2);
     b->need_args_env = true; *ot="i1"; *ov=r; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "env.count")) {
+    if (len != 1) return bfail(b, op, "env.count takes no operands");
+    if (!ensure_args_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_env_count()", r);
+    b->need_args_env = true; *ot="i64"; *ov=r; *oct=btype_atom("u64"); return true;
+  }
+  if (atom_eq(head, "env.entry_at")) {
+    if (len != 2) return bfail(b, op, "env.entry_at takes u64 index");
+    char *t=NULL,*v=NULL;
+    if (!resolve_operand(f,it[1],&t,&v,NULL)) return false;
+    if (!ensure_args_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_env_entry_string(i64 %s)", r, v);
+    b->need_args_env = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
   if (atom_eq(head, "file.open")) {
     if (len != 3) return bfail(b, op, "file.open takes path and mode");
@@ -11287,6 +11390,41 @@ static const char k_anl_env_unset[] =
 "\n"
 ;
 
+static const char k_anl_env_ext[] =
+"define internal dso_local { ptr, i64 } @anl_env_take_string(ptr %p, ptr %lenp) nounwind {\n"
+"entry:\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %empty, label %nonnull\n"
+"empty:\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
+"  %e1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %e2 = insertvalue { ptr, i64 } %e1, i64 0, 1\n"
+"  ret { ptr, i64 } %e2\n"
+"nonnull:\n"
+"  %n = load i64, ptr %lenp\n"
+"  %dst = call ptr @anl_alloc_or_abort(i64 %n)\n"
+"  %nz = icmp sgt i64 %n, 0\n"
+"  br i1 %nz, label %copy, label %done\n"
+"copy:\n"
+"  %cp = call ptr @memcpy(ptr %dst, ptr %p, i64 %n)\n"
+"  br label %done\n"
+"done:\n"
+"  call void @anl_process_free_buf(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @anl_env_entry_string(i64 %idx) nounwind {\n"
+"entry:\n"
+"  %lenp = alloca i64\n"
+"  store i64 0, ptr %lenp\n"
+"  %p = call ptr @anl_env_entry_at(i64 %idx, ptr %lenp)\n"
+"  %r = call { ptr, i64 } @anl_env_take_string(ptr %p, ptr %lenp)\n"
+"  ret { ptr, i64 } %r\n"
+"}\n"
+"\n"
+;
+
 static const char k_anl_time[] =
 "define internal dso_local i64 @anl_time_unix_s() nounwind {\n"
 "entry:\n"
@@ -11366,6 +11504,41 @@ static const char k_anl_process[] =
 "  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
 "  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
 "  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
+static const char k_anl_process_ext[] =
+"define internal dso_local { ptr, i64 } @anl_proc_take_string(ptr %p, ptr %lenp) nounwind {\n"
+"entry:\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %empty, label %nonnull\n"
+"empty:\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
+"  %e1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %e2 = insertvalue { ptr, i64 } %e1, i64 0, 1\n"
+"  ret { ptr, i64 } %e2\n"
+"nonnull:\n"
+"  %n = load i64, ptr %lenp\n"
+"  %dst = call ptr @anl_alloc_or_abort(i64 %n)\n"
+"  %nz = icmp sgt i64 %n, 0\n"
+"  br i1 %nz, label %copy, label %done\n"
+"copy:\n"
+"  %cp = call ptr @memcpy(ptr %dst, ptr %p, i64 %n)\n"
+"  br label %done\n"
+"done:\n"
+"  call void @anl_process_free_buf(ptr %p)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @anl_proc_result_string(i64 %h, i64 %which) nounwind {\n"
+"entry:\n"
+"  %lenp = alloca i64\n"
+"  store i64 0, ptr %lenp\n"
+"  %p = call ptr @anl_process_result_string(i64 %h, i64 %which, ptr %lenp)\n"
+"  %r = call { ptr, i64 } @anl_proc_take_string(ptr %p, ptr %lenp)\n"
+"  ret { ptr, i64 } %r\n"
 "}\n"
 "\n"
 ;
@@ -13152,7 +13325,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   if (b.need_args_env) {
     if (!anl_buf_append(out, k_anl_args_env, strlen(k_anl_args_env)) ||
-        !anl_buf_append(out, k_anl_env_unset, strlen(k_anl_env_unset))) return ANL_ERR_OOM;
+        !anl_buf_append(out, k_anl_env_unset, strlen(k_anl_env_unset)) ||
+        !anl_buf_append(out, k_anl_env_ext, strlen(k_anl_env_ext))) return ANL_ERR_OOM;
   }
   if (b.need_zlib) {
     if (!anl_buf_append(out, k_anl_zlib_helpers, strlen(k_anl_zlib_helpers)) ||
@@ -13197,6 +13371,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   if (b.need_process) {
     if (!anl_buf_append(out, k_anl_process, strlen(k_anl_process))) return ANL_ERR_OOM;
+  }
+  if (b.need_process_ext) {
+    if (!anl_buf_append(out, k_anl_process_ext, strlen(k_anl_process_ext))) return ANL_ERR_OOM;
   }
   if (b.need_time) {
     if (!anl_buf_append(out, k_anl_time, strlen(k_anl_time))) return ANL_ERR_OOM;

@@ -25,6 +25,7 @@
 #include "../../runtime/anl_fs_runtime.h"
 #include "../../runtime/anl_tls_runtime.h"
 #include "../../runtime/anl_time_runtime.h"
+#include "../../runtime/anl_process_runtime.h"
 #include "../../runtime/anl_parse_runtime.h"
 #include "../../runtime/anl_os_runtime.h"
 #include <stdlib.h>
@@ -7339,6 +7340,61 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (n > 0u) memcpy(out, buf, n);
     return val_string(ev, out, n);
   }
+  if (atom_is(head, "process.chdir")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.chdir"); return NULL; }
+    anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
+    if (pv == NULL || pv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process.chdir requires string"); return NULL; }
+    long rc = anl_process_chdir(pv->as.string_value.data, (long)pv->as.string_value.len);
+    return val_bool(ev, rc != 0);
+  }
+  if (atom_is(head, "process.spawn_argv")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.spawn_argv"); return NULL; }
+    anl_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *iv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *mv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[4], items[4]);
+    if (av == NULL || iv == NULL || mv == NULL || tv == NULL ||
+        av->type->kind != ANL_SEM_STRING || iv->type->kind != ANL_SEM_STRING ||
+        mv->type->kind != ANL_SEM_INT || tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process.spawn_argv requires string, string, u64, i64"); return NULL;
+    }
+    uint64_t max_out = mv->as.integer;
+    int64_t timeout = raw_signed(tv->as.integer, 64);
+    unsigned long timeout_ms = timeout > 0 ? (unsigned long)timeout : 0ul;
+    long h = anl_process_capture(av->as.string_value.data, (long)av->as.string_value.len,
+                                 iv->as.string_value.data, (long)iv->as.string_value.len,
+                                 (unsigned long)max_out, timeout_ms);
+    return val_i64(ev, (int64_t)h);
+  }
+  if (atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
+      atom_is(head, "process.result_signal") || atom_is(head, "process.result_free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process result operation"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process result operation requires handle"); return NULL; }
+    long h = (long)raw_signed(hv->as.integer, 64);
+    if (atom_is(head, "process.result_error")) return val_i64(ev, (int64_t)anl_process_result_error(h));
+    if (atom_is(head, "process.result_exit_code")) return val_i64(ev, (int64_t)anl_process_result_exit_code(h));
+    if (atom_is(head, "process.result_signal")) return val_i64(ev, (int64_t)anl_process_result_signal(h));
+    return val_bool(ev, anl_process_result_free(h) != 0);
+  }
+  if (atom_is(head, "process.result_stdout") || atom_is(head, "process.result_stderr")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process result string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process result string requires handle"); return NULL; }
+    long h = (long)raw_signed(hv->as.integer, 64);
+    long which = atom_is(head, "process.result_stdout") ? 0l : 1l;
+    long n = 0;
+    char *buf = anl_process_result_string(h, which, &n);
+    if (buf == NULL || n <= 0) {
+      if (buf != NULL) anl_process_free_buf(buf);
+      return val_string(ev, "", 0);
+    }
+    char *copy = (char *)ev_alloc(ev, (size_t)n, 1);
+    if (copy == NULL) { anl_process_free_buf(buf); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    memcpy(copy, buf, (size_t)n);
+    anl_process_free_buf(buf);
+    return val_string(ev, copy, (size_t)n);
+  }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bit intrinsic"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
@@ -7643,6 +7699,15 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     if (slen > 0u) memcpy(copy, src, slen);
     return val_string(ev, copy, slen);
+  }
+  if (atom_is(head, "time.local_offset_minutes")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid time.local_offset_minutes"); return NULL; }
+    anl_eval_value *tv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (tv == NULL || fv == NULL || tv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "time.local_offset_minutes requires i64 and i64"); return NULL; }
+    long r = anl_time_local_offset_minutes((long)raw_signed(tv->as.integer, 64),
+                                           (long)raw_signed(fv->as.integer, 64));
+    return val_i64(ev, (int64_t)r);
   }
   if (atom_is(head, "tls.connect")) {
     if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.connect"); return NULL; }
@@ -9345,6 +9410,28 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     char *vc = eval_cstr(ev, vv->as.string_value.data, vv->as.string_value.len);
     if (nc == NULL || vc == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     return val_bool(ev, setenv(nc, vc, 1) == 0);
+  }
+  if (atom_is(head, "env.count")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid env.count"); return NULL; }
+    return val_u64(ev, (uint64_t)anl_env_count());
+  }
+  if (atom_is(head, "env.entry_at")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid env.entry_at"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    if (iv == NULL || iv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "env.entry_at requires u64"); return NULL; }
+    uint64_t idx = iv->as.integer;
+    if (idx > (uint64_t)INT64_MAX) return val_string(ev, "", 0);
+    long n = 0;
+    char *buf = anl_env_entry_at((long)idx, &n);
+    if (buf == NULL || n <= 0) {
+      if (buf != NULL) anl_process_free_buf(buf);
+      return val_string(ev, "", 0);
+    }
+    char *copy = (char *)ev_alloc(ev, (size_t)n, 1);
+    if (copy == NULL) { anl_process_free_buf(buf); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    memcpy(copy, buf, (size_t)n);
+    anl_process_free_buf(buf);
+    return val_string(ev, copy, (size_t)n);
   }
   if (atom_is(head, "file.open")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid file.open"); return NULL; }

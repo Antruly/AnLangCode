@@ -6247,6 +6247,52 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "process.chdir")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.chdir takes path string");
+    anl_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "process.chdir requires string");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.spawn_argv")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.spawn_argv takes argv, input, max_output, timeout_ms");
+    anl_sem_type *a = NULL, *in = NULL, *m = NULL, *to = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &in) ||
+        !lookup_temp(fc, items[3], &m) || !lookup_temp(fc, items[4], &to) ||
+        a->kind != ANL_SEM_STRING || in->kind != ANL_SEM_STRING ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || m->is_signed ||
+        to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "process.spawn_argv requires string, string, u64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
+      atom_is(head, "process.result_signal")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process result accessor takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "process result accessor requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.result_stdout") || atom_is(head, "process.result_stderr")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process result string takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "process result string requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.result_free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.result_free takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "process.result_free requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bit intrinsic takes u32");
     anl_sem_type *n = NULL;
@@ -6877,6 +6923,16 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "time.sleep_ms requires u64");
     *produces = false; return true;
+  }
+  if (atom_is(head, "time.local_offset_minutes")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "time.local_offset_minutes takes unix seconds and fallback");
+    anl_sem_type *t = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &t) || !lookup_temp(fc, items[2], &f) ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "time.local_offset_minutes requires i64 and i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
   }
   if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create") ||
       atom_is(head, "os.errno") || atom_is(head, "os.pipe") ||
@@ -7639,6 +7695,19 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
         n->kind != ANL_SEM_STRING || v->kind != ANL_SEM_STRING)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "env.set requires strings");
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.count")) {
+    if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "env.count takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "env.entry_at")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "env.entry_at takes u64 index");
+    anl_sem_type *n = NULL;
+    if (!lookup_temp(fc, items[1], &n) || n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "env.entry_at requires u64");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
     *produces = true; return true;
   }
   if (atom_is(head, "file.open")) {

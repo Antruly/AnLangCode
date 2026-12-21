@@ -314,6 +314,7 @@ jobs:
           time-week-date-test
           time-of-day-test
           process-test
+          process-time-test
           fs-result-test
           path-test
           glob-test

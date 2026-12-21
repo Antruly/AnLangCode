@@ -43,6 +43,7 @@ RT_OBJ := $(BUILD_DIR)/rtobj/anl_regex_runtime.o \
           $(BUILD_DIR)/rtobj/anl_fs_runtime.o \
           $(BUILD_DIR)/rtobj/anl_tls_runtime.o \
           $(BUILD_DIR)/rtobj/anl_time_runtime.o \
+          $(BUILD_DIR)/rtobj/anl_process_runtime.o \
           $(BUILD_DIR)/rtobj/anl_parse_runtime.o \
           $(BUILD_DIR)/rtobj/anl_os_runtime.o \
           $(BUILD_DIR)/rtobj/anl_sync_runtime.o \

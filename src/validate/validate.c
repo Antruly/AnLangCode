@@ -3862,6 +3862,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "env.entry_at") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "env.count") && len == 1) return true;
   if (atom_is(head, "args.count") && len == 1) return true;
   if (atom_is(head, "file.chmod") && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
@@ -4230,6 +4234,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "time.local_offset_minutes") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
   if (atom_is(head, "tls.connect") && len == 6) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
@@ -4391,6 +4399,23 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return len == 1;
   }
   if (atom_is(head, "process.run") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "process.chdir") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "process.spawn_argv") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
+  if ((atom_is(head, "process.result_error") ||
+       atom_is(head, "process.result_exit_code") ||
+       atom_is(head, "process.result_signal") ||
+       atom_is(head, "process.result_stdout") ||
+       atom_is(head, "process.result_stderr") ||
+       atom_is(head, "process.result_free")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if (atom_is(head, "time.sleep_ms") && len == 2) {
@@ -5313,9 +5338,15 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
       } else if (atom_is(head, "args.count") || atom_is(head, "args.get") ||
                  atom_is(head, "env.get") || atom_is(head, "env.has") ||
                  atom_is(head, "env.set") || atom_is(head, "env.unset") ||
+                 atom_is(head, "env.count") || atom_is(head, "env.entry_at") ||
                  atom_is(head, "time.unix_s") || atom_is(head, "time.monotonic_ns") || atom_is(head, "time.iso8601_utc_or") ||
-                 atom_is(head, "time.sleep_ms") || atom_is(head, "process.run") ||
+                 atom_is(head, "time.sleep_ms") || atom_is(head, "time.local_offset_minutes") ||
+                 atom_is(head, "process.run") ||
                  atom_is(head, "process.pid") || atom_is(head, "process.cwd") ||
+                 atom_is(head, "process.chdir") || atom_is(head, "process.spawn_argv") ||
+                 atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
+                 atom_is(head, "process.result_signal") || atom_is(head, "process.result_stdout") ||
+                 atom_is(head, "process.result_stderr") || atom_is(head, "process.result_free") ||
                  atom_is(head, "tls.connect") || atom_is(head, "tls.listen") || atom_is(head, "tls.accept") || atom_is(head, "tls.send") ||
                  atom_is(head, "tls.recv_or") || atom_is(head, "tls.close") ||
                  atom_is(head, "tls.connect_ex") || atom_is(head, "tls.listen_alpn") ||

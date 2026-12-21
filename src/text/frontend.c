@@ -5725,6 +5725,56 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (process.cwd))", t)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
+  if (atom_is(head, "process.chdir")) {
+    if (len != 2) return fail(g->ctx, expr, "process.chdir takes path string");
+    const anl_sexpr *pt = NULL; size_t pv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string")) return fail(g->ctx, expr, "process.chdir requires string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.chdir %%%zu))", t, pv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.spawn_argv")) {
+    if (len != 5) return fail(g->ctx, expr, "process.spawn_argv takes argv blob, input, max_output, timeout_ms");
+    const anl_sexpr *at = NULL, *it = NULL, *mt = NULL, *tt = NULL;
+    size_t av = 0, iv = 0, mv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &it, &iv) ||
+        !lower_expr(g, items[3], &mt, &mv) || !lower_expr(g, items[4], &tt, &tv)) return false;
+    if (!atom_is(at, "string") || !atom_is(it, "string")) return fail(g->ctx, expr, "process.spawn_argv requires string argv and input");
+    if (!atom_is(mt, "u64")) return fail(g->ctx, expr, "process.spawn_argv requires u64 max_output");
+    if (!atom_is(tt, "i64")) return fail(g->ctx, expr, "process.spawn_argv requires i64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.spawn_argv %%%zu %%%zu %%%zu %%%zu))", t, av, iv, mv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
+      atom_is(head, "process.result_signal")) {
+    const char *op = atom_is(head, "process.result_error") ? "process.result_error" :
+                     atom_is(head, "process.result_exit_code") ? "process.result_exit_code" :
+                     "process.result_signal";
+    if (len != 2) return fail(g->ctx, expr, "process result accessor takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "process result accessor requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.result_stdout") || atom_is(head, "process.result_stderr")) {
+    const char *op = atom_is(head, "process.result_stdout") ? "process.result_stdout" : "process.result_stderr";
+    if (len != 2) return fail(g->ctx, expr, "process result string takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "process result string requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.result_free")) {
+    if (len != 2) return fail(g->ctx, expr, "process.result_free takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64")) return fail(g->ctx, expr, "process.result_free requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.result_free %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "simd.splat_u8") || atom_is(head, "simd.splat_u8_32")) {
     const bool wide = atom_is(head, "simd.splat_u8_32");
     const char *op = wide ? "simd.splat_u8_32" : "simd.splat_u8";
@@ -6680,6 +6730,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "time.local_offset_minutes")) {
+    if (len != 3) return fail(g->ctx, expr, "time.local_offset_minutes takes unix seconds and fallback");
+    const anl_sexpr *tt = NULL, *ft = NULL; size_t tv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &tt, &tv) || !lower_expr(g, items[2], &ft, &fv) ||
+        !atom_is(tt, "i64") || !atom_is(ft, "i64"))
+      return fail(g->ctx, expr, "time.local_offset_minutes requires i64 and i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (time.local_offset_minutes %%%zu %%%zu))", t, tv, fv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.epoll_create") || atom_is(head, "os.eventfd_create")) {
     if (len != 1) return fail(g->ctx, expr, "os creation op takes no operands");
     const char *op = atom_is(head, "os.epoll_create") ? "os.epoll_create" : "os.eventfd_create";
@@ -7517,6 +7577,20 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (env.set %%%zu %%%zu))", t, nv, vv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "env.count")) {
+    if (len != 1) return fail(g->ctx, expr, "env.count takes no operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (env.count))", t)) return false;
+    *out_type = make_type_atom("u64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "env.entry_at")) {
+    if (len != 2) return fail(g->ctx, expr, "env.entry_at takes u64 index");
+    const anl_sexpr *nt = NULL; size_t nv = 0;
+    if (!lower_expr(g, items[1], &nt, &nv) || !atom_is(nt, "u64")) return fail(g->ctx, expr, "env.entry_at requires u64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (env.entry_at %%%zu))", t, nv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
   }
   if (atom_is(head, "file.open")) {
     if (len != 3) return fail(g->ctx, expr, "file.open takes path and mode");

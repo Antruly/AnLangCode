@@ -1,8 +1,10 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "anl_time_runtime.h"
 #include <stdio.h>
 #include <time.h>
+#include <errno.h>
 
 static int anl_time_gmtime_utc(long unix_s, struct tm *out) {
   time_t t = (time_t)unix_s;
@@ -38,4 +40,25 @@ long anl_time_utc_part(long unix_s, long part) {
     case 7: return (long)tm.tm_yday + 1;
     default: return -1;
   }
+}
+
+long anl_time_local_offset_minutes(long unix_s, long fallback) {
+  time_t t = (time_t)unix_s;
+  struct tm local_tm;
+#ifdef _WIN32
+  _tzset();
+  if (localtime_s(&local_tm, &t) != 0) return fallback;
+  struct tm as_utc = local_tm;
+  time_t local_as_epoch = _mkgmtime(&as_utc);
+  if (local_as_epoch == (time_t)-1 && t != (time_t)-1) return fallback;
+#else
+  tzset();
+  if (localtime_r(&t, &local_tm) == NULL) return fallback;
+  struct tm as_utc = local_tm;
+  errno = 0;
+  time_t local_as_epoch = timegm(&as_utc);
+  if (local_as_epoch == (time_t)-1 && t != (time_t)-1) return fallback;
+#endif
+  long long diff = (long long)local_as_epoch - (long long)t;
+  return (long)(diff / 60);
 }

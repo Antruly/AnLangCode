@@ -220,8 +220,9 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 ## `std.args` 与 `std.env`（命令行参数和环境变量）
 
 - `std.args`: `count() -> u64`、`get(i u64) -> string`（越界返回空串）、`get_or(i, fallback)`
-- `std.env`: `get(name) -> string`（不存在返回空串）、`get_or(name, fallback)`、`has(name) -> bool`、`set(name, value) -> bool`、`unset(name) -> bool`
-- Core 内建：`args.count`、`args.get`、`env.get`、`env.has`、`env.set`，效果为 `io`；
+- `std.env`: `get(name) -> string`（不存在返回空串）、`get_or(name, fallback)`、`has(name) -> bool`、`set(name, value) -> bool`、`unset(name) -> bool`、`remove(name) -> bool`（`unset` 别名，便于按移除语义调用）、`count() -> u64`、`entry(i u64) -> string`（第 `i` 项 `KEY=VALUE`，越界返回空串）、`name(i u64) -> string`、`value(i u64) -> string`（按 `entry(i)` 的首个 `=` 切分，越界或格式异常返回空串）
+- Core 内建：`args.count`、`args.get`、`env.get`、`env.has`、`env.set`、`env.unset`、`env.count`、`env.entry_at`，效果为 `io`；
+- `env.count` / `env.entry_at(i u64)` 直接遍历当前进程环境（顺序由宿主 OS 决定，不保证与插入顺序一致；环境可变期间不保证快照稳定；`KEY=VALUE` 中不含 NUL，`entry_at` 越界返回空串）；解释器与原生行为一致；
 - 解释器传参: `anlangc run program.anl -- arg1 arg2`；
 - 原生运行: `anlangc native-run program.anl arg1 arg2` 或直接运行生成的可执行文件；
 - `args.get(0)` 返回第一个用户参数（不包含程序自身路径），解释器和原生行为一致。
@@ -793,7 +794,18 @@ DOM 读 API：
 - `format_time_of_day(hour, minute, second) -> string`：同上便捷封装（等价于 `format_time_of_day_or(hour, minute, second, "")`），越界返回空串；
 - `parse_time_of_day_or(s, fallback) -> i64`：严格解析固定 8 字节 `HH:MM:SS`（冒号固定在第 3、6 字节，其余为 ASCII 数字，hour 0..23、minute 0..59、second 0..59）为自午夜起的秒数（0..86399）；格式或范围非法返回 `fallback`；
 - `parse_time_of_day(s) -> i64`：同上便捷封装（等价于 `parse_time_of_day_or(s, 0)`），失败返回 `0`（注意合法 `00:00:00` 也为 `0`）；
-- 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` 原生调用，效果 `io`；解析与日历函数为纯 AnLang，无额外效果。
+- `ns_to_us(ns u64) -> u64`、`ns_to_ms(ns u64) -> u64`、`ns_to_s(ns u64) -> u64`：纳秒向下取整转换为微秒/毫秒/秒；
+- `ms_to_ns_or(ms, fallback)`、`us_to_ns_or(us, fallback)`、`s_to_ns_or(s, fallback)`：转换为纳秒，乘以 `1000000` / `1000` / `1000000000` 时若超出 `u64` 最大值返回 `fallback`；
+- `ms_to_ns(ms)`、`us_to_ns(us)`、`s_to_ns(s)`：同上便捷封装，溢出时饱和到 `u64` 最大值（`18446744073709551615`）；
+- `duration_add_ns_or(a, b, fallback)`、`duration_add_ns(a, b)`：两个非负纳秒时长相加；`_or` 溢出返回 `fallback`，简版饱和到 `u64` 最大值；
+- `duration_sub_ns_or(a, b, fallback)`、`duration_sub_ns(a, b)`：非负纳秒时长相减；`b > a` 时 `_or` 返回 `fallback`，简版饱和到 `0`；
+- `duration_ns_from_parts_or(seconds, millis, nanos, fallback)`、`duration_ns_from_parts(seconds, millis, nanos)`：把秒/毫秒/纳秒组合为 `u64` 纳秒时长；各步乘法/加法溢出时 `_or` 返回 `fallback`，简版饱和到 `u64` 最大值（无负值输入）；
+- `sleep_ns(ns u64)`：阻塞休眠至少 `ns` 纳秒，按毫秒向上取整调用 `sleep_ms`（POSIX 休眠不早于请求时长；不会声称异步非阻塞）；
+- `monotonic_elapsed_ns(since_ns u64) -> u64`、`monotonic_elapsed_ms(since_ns u64) -> u64`：读取单调时钟并返回自 `since_ns` 起经过的纳秒/毫秒数（时钟回退或 `since_ns` 在未来时安全饱和为 `0`）；
+- `local_offset_minutes_or(unix_s i64, fallback i64) -> i64`、`local_offset_minutes(unix_s i64) -> i64`：返回 `unix_s` 时刻 OS 本地时区相对 UTC 的偏移分钟数（东为正，如 UTC+08:00 为 `480`，UTC-05:00 为 `-300`），通过 C 库 `localtime_r`/`localtime_s` 与 `timegm`/`_mkgmtime` 计算（不内置外部 tzdata，也不在 AnLang 内解析 tz 文件；便携方式依赖宿主 libc 的 POSIX `TZ`/系统时区配置）；转换失败时 `_or` 返回 `fallback`，简版返回 `0`；偏移按整分钟截断；Core 内建 `time.local_offset_minutes(unix_s, fallback) -> i64` 提供同一能力；
+- `format_iso8601_local_or(t, fallback)`、`format_iso8601_local(t)`：在 `t` 时刻查询本地偏移并用 `format_iso8601_offset_or` 格式化为 25 字符 `YYYY-MM-DDTHH:MM:SS±HH:MM`（固定按该时刻的 OS 本地偏移，不在 AnLang 内做 DST 规则切换）；偏移或本地时刻越界/查询失败返回 `fallback` / 空串，否则与 `parse_iso8601_offset_or` 严格往返；
+- `format_rfc2822_local_or(t, fallback)`、`format_rfc2822_local(t)`：同上使用本地偏移调用 `format_rfc2822_or` 输出 RFC 2822 本地日期；失败返回 `fallback` / 空串；
+- 基于 `time` / `clock_gettime(CLOCK_MONOTONIC)` / `nanosleep` / libc 本地时区原生调用，效果 `io`；解析、日历、时长换算与偏移格式化函数为纯 AnLang（仅 `local_offset_minutes*` 与格式化/解析封装按需声明 `io`/`alloc`），无额外效果。
 
 ## `std.codec`
 
@@ -832,11 +844,18 @@ DOM 读 API：
 
 ## `std.process`
 
-- `run_command(cmd) -> i64`：通过 shell 执行命令，返回退出码（异常/信号返回 -1）；
+- 类型 `exec_result`：`ok` 携带 `stdout string`、`stderr string`、`exit_code i64`、`signal i64`；`err` 携带 `code i64`（POSIX errno；`110` 为 `ETIMEDOUT`）；
+- `run_command(cmd) -> i64`：通过 shell 执行命令，返回退出码（异常/信号返回 -1）；仅用于受信任命令，不用于拼接外部输入；
 - `run_ok(cmd) -> bool`：退出码为 0 返回 true；
 - `pid() -> u64`：当前进程 ID；
 - `cwd() -> string`：当前工作目录；
-- 效果 `io`；外部命令能力应仅在受信任环境使用。
+- `chdir(path) -> bool`：切换当前工作目录，成功返回 true（路径含 NUL 或失败返回 false，不改变 cwd）；
+- `argv_new() -> i64`、`argv_add(h, arg) -> bool`、`argv_finish(h) -> string`、`argv_free(h)`：构建 NUL 分隔的 argv blob 句柄（`bytes` 缓冲）；每个 `argv_add` 追加一个参数及其结尾 NUL（空字符串参数合法；参数内的 shell 元字符、空格、`$`、反引号均原样作为单个 argv 元素，不经 shell 解释）；`argv_finish` 返回当前 blob 副本，句柄仍由调用者用 `argv_free` 释放；
+- `exec(argv_blob, input, max_output u64, timeout_ms i64) -> exec_result`：直接 `fork` + `execvp`（不走 shell，`argv_blob` 第一项为可执行文件路径，后续项为参数，按 NUL 分隔且末尾可带终结 NUL），同时把 `input` 字节写入子进程 stdin，捕获 stdout/stderr 与退出状态；`max_output` 为每个输出流的字节上限（必须 `1..268435456`，即 256 MiB；为 `0` 或越界返回 `EINVAL`），超出返回 `EFBIG`（`27`）并终止/回收子进程；`timeout_ms > 0` 时按单调时钟截止，超时 `SIGKILL` 子进程并回收，返回 `ETIMEDOUT`（`110`）；`timeout_ms <= 0` 不设超时；缺失可执行文件返回 `ENOENT`（`2`），不可执行/无权限返回 `EACCES`；正常退出时 `exit_code >= 0`、`signal == 0`；被信号终止时 `exit_code == -1`、`signal == 终止信号编号`（Linux 实测 `SIGTERM` = 15）；所有失败路径（参数错误、管道/fork/exec 失败、超时、输出超限）都关闭管道、回收子进程并释放结果句柄，不遗留僵尸进程；stdout/stderr 捕获在子进程退出前通过 `poll` 同时读写 stdin/stdout/stderr，避免大输入与大输出互相阻塞；stdin 写端被提前关闭（子进程不读完输入）按正常流程继续；
+- `exec_simple(argv_blob) -> exec_result`：`exec(argv_blob, "", 16777216, 0)` 便捷封装（空 stdin、每流 16 MiB 上限、不设超时）；
+- `error_name(code i64) -> string`：常见错误码名（`ok/EPERM/ENOENT/EIO/EAGAIN/ENOMEM/EACCES/EINVAL/EMFILE/EFBIG/ETIMEDOUT/EUNKNOWN`）；
+- Core 内建：`process.run`、`process.pid`、`process.cwd`、`process.chdir`、`process.spawn_argv(argv_blob, input, max_output, timeout_ms) -> i64`、`process.result_error(h)`、`process.result_exit_code(h)`、`process.result_signal(h)`、`process.result_stdout(h)`、`process.result_stderr(h)`、`process.result_free(h)`，效果均为 `io`；`process.spawn_argv` 返回不透明结果句柄（>0），失败也返回带 errno 的句柄；结果句柄由 runtime 固定槽表 + 世代号校验，`result_free` 成功后旧句柄失效，重复释放返回 `false`，已释放/伪造句柄的数值访问返回 `-1`、字符串访问返回空串；调用者必须成对释放句柄（`std.process.exec` 已负责释放）；
+- 效果 `io`；外部命令能力应仅在受信任环境使用；平台说明：argv 捕获路径为 POSIX `fork/execvp/pipe/poll/waitpid` 实现（Linux 验证），Windows 构建的该内建返回 `ENOSYS`。
 
 ### `std.fs` result 风格错误 API
 
