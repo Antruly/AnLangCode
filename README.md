@@ -315,11 +315,11 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 64 stdlib modules
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
-make stdlib-evidence-test -> stdlib evidence smoke ok (63 modules; see docs/evidence/STDLIB_EVIDENCE.md)
+make stdlib-evidence-test -> stdlib evidence smoke ok (64 modules; see docs/evidence/STDLIB_EVIDENCE.md)
 ```
 
 Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,

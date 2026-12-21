@@ -6,7 +6,7 @@
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[LLVM 后端设计](LLVM_BACKEND.md)
 - 实现入口（已落地）：`anlang/lib/std/gdeque.anl`、`tests/gdeque_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、仓库技能文档（`skills/anlang/SKILL.md`）、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`
 
-本文原为设计规格，`std.gdeque<T>` 实现 A/B/C 与回调实现 D 已落地（见 §5 注记）；`std.gpq`、`std.gmap`、`std.gset` 等后续容器也已落地并由各自 smoke 测试覆盖。文中冻结 API 与测试要求保留，模块计数以当前 `docs/STDLIB.md` 为准（当前 63 个模块）。
+本文原为设计规格，`std.gdeque<T>` 实现 A/B/C 与回调实现 D 已落地（见 §5 注记）；`std.gpq`、`std.gmap`、`std.gset` 等后续容器也已落地并由各自 smoke 测试覆盖。文中冻结 API 与测试要求保留，模块计数以当前 `docs/STDLIB.md` 为准（当前 64 个模块）。
 
 本文使用以下术语：
 

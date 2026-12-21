@@ -2,9 +2,9 @@
 
 本文件由 `tests/stdlib_evidence_smoke.py --write` 从仓库事实生成，禁止手工填写或留空。
 
-- 标准库模块数：63（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明）
+- 标准库模块数：64（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`ba45a5d`（2026-12-22）
+- 证据基线提交（anlang 子模块）：`94f1031`（2026-12-22）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -12,7 +12,7 @@
 
 ## 1. 方法与判定口径
 
-- **模块/能力**：覆盖全部 63 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
+- **模块/能力**：覆盖全部 64 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
 - **测试命令**：全部为仓库中真实存在的 Makefile 目标；脚本逐项解析 `Makefile` 确认目标存在。
 - **双后端标记**：由脚本扫描每个目标的 Makefile 命令与测试源码，确认同时包含解释器 `run` 与原生 `build` 路径；含 `LD_PRELOAD`/`libasan` 的目标标记 ASan/LSan。
 - **安全/负例测试**：列出该模块测试中实际存在的非法句柄、越界、畸形输入、fuzz/向量/中止等负例；不足部分写入未证明项与 audit backlog。
@@ -27,6 +27,7 @@
 
 | 模块/能力 | 测试命令 | 双后端标记 | 安全/负例测试 | 性能数据（如有） | commit | CI 结果 | 关联 open issue | 未证明项 |
 |---|---|---|---|---|---|---|---|---|
+| `std.agent` Agent-Native 垂直切片：类型化工具 schema/参数校验、最小权限策略、HMAC 审计日志 | `make agent-native-test` | 解释器+原生（I+N）+ASan/LSan | schema/参数未知键/缺失/类型/范围/超限、默认拒绝/效果拒绝/预算耗尽、日志篡改/非规范/截断与策略重放不一致，源码无 unsafe/ptr.* | 无独立性能门禁 | `94f1031` | 本地 PASS（fresh: agent-native-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #18 | 仅宿主机 Linux x86_64 双后端 smoke；无跨平台、持久化、密钥轮换或工具执行器集成证据 |
 | `std.anio` anio 异步事件循环/op 薄适配层 | `make anio-adapter-test anio-revendor-test async-anio-test provider-conformance-test` | 解释器+原生（I+N）+ASan/LSan | 陈旧/非法 loop 句柄、重复释放、未知 provider EINVAL、保留 provider ENOSYS | provider_perf_smoke.py 的 loop_ready 等延迟报告（非门禁） | `fa75a81` | 本地 PASS（log: async-anio-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15/#16；AnLang #11/#14/#19 | Windows/macOS/BSD 真实 provider 仅桩验证；CI 远端未运行 |
 | `std.anio_op_tcp` anio op-TCP 适配层 | `make anio-revendor-test` | 解释器+原生（I+N） | 薄适配层 smoke 含非法参数/句柄路径校验 | 无独立性能门禁 | `fa75a81` | 本地本轮未重跑（命令与测试脚本已校验）；GitHub Actions 待运行（分支未推送） | AnLang #19 | 仅宿主机 Linux 双后端 smoke；无独立负例矩阵与性能数据 |
 | `std.anio_pipe` anio pipe 适配层 | `make anio-revendor-test` | 解释器+原生（I+N） | 薄适配层 smoke 含非法参数/句柄路径校验 | 无独立性能门禁 | `fa75a81` | 本地本轮未重跑（命令与测试脚本已校验）；GitHub Actions 待运行（分支未推送） | AnLang #19 | 仅宿主机 Linux 双后端 smoke；无独立负例矩阵与性能数据 |
@@ -67,11 +68,11 @@
 | `std.math` 整数/浮点/素数/组合/取整数学函数 | `make math-int-test math-f64-test math-prime-test math-next-prime-test math-prev-prime-test math-ceil-test math-nth-root-test math-div-test math-comb-test parse-f64-test` | 解释器+原生（I+N） | u64/i64 极值、除零/mod 0、溢出回绕、f64 特殊值与非法解析 | docs/BENCHMARKS.md 主基准包含 gcd_u32；素数/组合大用例计时见日志 | `9dd31be` | 本地 PASS（fresh: math-f64-test, math-ceil-test, math-comb-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | math-int/prime/next-prime 等长目标未纳入每轮 fresh gate；无独立门禁阈值 |
 | `std.mem` arena 与 generational 句柄表 | `make mem-test mem-arena-test mem-handles-test` | 解释器+原生（I+N）+ASan/LSan | 非法/伪造/陈旧句柄、双释放、容量上限、ASan/LSan 泄漏检查 | 无独立性能门禁 | `a57a5bd` | 本地 PASS（fresh: mem-arena-test, mem-handles-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #7 | 无独立性能基准 |
 | `std.mstr` 池化可变字符串、回收与别名生命周期 | `make mstr-test mstr-fuzz-test mstr-view-test mstr-reclaim-test bench-mstr` | 解释器+原生（I+N）+ASan/LSan | 固定种子 fuzz、Python 模型对拍、非法/陈旧句柄、别名与 16 MiB 上限、ASan/UBSan | docs/MUTABLE_STRING.md 与 make bench-mstr：append/reuse/replace 实测数据 | `06869e7` | 本地 PASS（fresh: mstr-reclaim-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15；AnLang #7 | 无长期跨机器基准基线（仅阶段记录） |
-| `std.net` TCP/UDP/DNS/Unix 域套接字/地址解析 | `make net-test net-resolve-test net-udp-test net-udp-server-test net-unix-test ipv4-test ipv6-test cidr-v4-range-test cidr-v6-range-test cidr-overlap-test net-mac-test net-mac-u64-test net-ptr-test net-hostname-test provider-conformance-test` | 解释器+原生（I+N） | 伪造句柄、非法地址/端口/CIDR、EAGAIN/短 IO、NUL/超长 Unix 路径 | provider_perf_smoke.py 提供网络/事件循环延迟报告（非严格 SLA） | `4c90c4f` | 本地 PASS（log: net-unix-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15/#16；AnLang #11 | Windows 套接字路径与真实 TLS 集成未完整验证；无长期吞吐基准 |
+| `std.net` TCP/UDP/DNS/Unix 域套接字/地址解析 | `make net-test net-resolve-test net-udp-test net-udp-server-test net-unix-test ipv4-test ipv6-test cidr-v4-range-test cidr-v6-range-test cidr-overlap-test net-mac-test net-mac-u64-test net-ptr-test net-hostname-test provider-conformance-test` | 解释器+原生（I+N） | 伪造句柄、非法地址/端口/CIDR、EAGAIN/短 IO、NUL/超长 Unix 路径 | provider_perf_smoke.py 提供网络/事件循环延迟报告（非严格 SLA） | `c697aea` | 本地 PASS（log: net-unix-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15/#16；AnLang #11 | Windows 套接字路径与真实 TLS 集成未完整验证；无长期吞吐基准 |
 | `std.os` 低层 POSIX/io_uring/epoll/套接字/文件原语 | `make os-test os-net-test os-fd-test os-meta-test os-zero-copy-test io-uring-test io-uring-ring-test io-uring-ops-test io-uring-sock-test kqueue-stub-test iocp-stub-test iocp-overlapped-stub-test win-iocp-test fs-locking-test provider-conformance-test` | 解释器+原生（I+N）+ASan/LSan | 非法 fd/参数、NUL/超长路径、越界缓冲、伪造句柄、io_uring 不可用跳过 | 无独立性能门禁 | `60c72b8` | 本地 PASS（fresh: fs-locking-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15；AnLang #11/#15 | kqueue/IOCP 仅 Linux 桩；macOS/BSD/Windows 真实路径未验证 |
 | `std.path` 路径规范化/相对/扩展名/glob 组件 | `make path-test glob-test path-relative-test path-extension-test path-subpath-test path-components-test path-common-prefix-test path-with-stem-test` | 解释器+原生（I+N） | NUL 路径、`.``..` 边界、glob 非法模式与无匹配 | 无独立性能门禁 | `a880a03` | 本地 PASS（fresh: path-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #13 | 无独立性能与 fuzz 基准 |
 | `std.pq` u32 优先队列 | `make containers-test` | 解释器+原生（I+N）+ASan/LSan | 零/非法句柄、空队列弹出回退、优先级边界 | 无独立性能门禁 | `728a087` | 本地 PASS（fresh: containers-test）；GitHub Actions 待运行（分支未推送） | AnLang #2/#9 | 无独立 fuzz 与性能数据 |
-| `std.process` 进程运行/cwd/argv/exec 捕获/信号 | `make process-test process-time-test` | 解释器+原生（I+N）+ASan/LSan | 空/超长 argv、NUL 参数、超时 kill/reap、退出码/信号、输出上限 | 无独立性能门禁 | `4045687` | 本地 PASS（fresh: process-time-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #6 | Windows 进程创建/信号路径未完整验证；无异步进程测试 |
+| `std.process` 进程运行/cwd/argv/exec 捕获/信号 | `make process-test process-time-test` | 解释器+原生（I+N）+ASan/LSan | 空/超长 argv、NUL 参数、超时 kill/reap、退出码/信号、输出上限 | 无独立性能门禁 | `4bb338a` | 本地 PASS（fresh: process-time-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #6 | Windows 进程创建/信号路径未完整验证；无异步进程测试 |
 | `std.random` SplitMix64 随机辅助 | `make random-test` | 解释器+原生（I+N） | 固定种子向量、确定性输出、边界输入 | 无独立性能门禁 | `6debe80` | 本地 PASS（fresh: random-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4 | 无独立统计/性能测试 |
 | `std.regex` POSIX 正则安全封装 | `make regex-test` | 解释器+原生（I+N） | 非法 pattern 返回 0、空串/不匹配、编译/匹配/释放生命周期 | 无独立性能门禁 | `6debe80` | 本地 PASS（fresh: regex-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | Windows 上返回 ENOSYS（win-suite 契约覆盖，真实实现未证明） |
 | `std.sched` 协作式协程调度器/定时器/取消 | `make coro-sched-test async-anio-test` | 解释器+原生（I+N）+ASan/LSan | 非法/双取消/双释放、定时器边界、deadline 超时、公平 FIFO | coro-sched-test 输出 1k/10k 切换计时（captured log） | `71abed8` | 本地 PASS（log: coro-sched-test, async-anio-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #14/#15；AnLang #11 | 长时稳定性与跨平台后端性能门禁未建立 |
@@ -130,6 +131,7 @@
 | fresh（每次执行） | `make mstr-reclaim-test` | `mstr reclaim smoke ok` | `docs/evidence/logs/mstr-reclaim-test.log` |
 | fresh（每次执行） | `make fs-locking-test` | `fs locking smoke ok` | `docs/evidence/logs/fs-locking-test.log` |
 | fresh（每次执行） | `make crypto-safe-test` | `crypto safe smoke ok` | `docs/evidence/logs/crypto-safe-test.log` |
+| fresh（每次执行） | `make agent-native-test` | `agent native smoke ok:` | `docs/evidence/logs/agent-native-test.log` |
 | logged（已捕获原始输出） | `make unicode-case-test` | `unicode case smoke ok` | `docs/evidence/logs/unicode-case-test.log` |
 | logged（已捕获原始输出） | `make unicode-grapheme-test` | `unicode grapheme smoke ok` | `docs/evidence/logs/unicode-grapheme-test.log` |
 | logged（已捕获原始输出） | `make unicode-wordbreak-test` | `unicode wordbreak smoke ok:` | `docs/evidence/logs/unicode-wordbreak-test.log` |
@@ -167,7 +169,7 @@
 
 ## 5. 本轮修复的真实缺口
 
-1. **测试与文档计数漂移**：`tests/gmap_smoke.py`、`tests/gpq_smoke.py`、`tests/gset_smoke.py` 硬编码 `58 stdlib modules`，与当前 63 个模块及 README/MCP/sync-test 不一致（会导致 CI 失败）。现改为从 `anlang/lib/std/*.anl` 动态计算数量并校验 README/MCP/sync 输出。
+1. **测试与文档计数漂移**：`tests/gmap_smoke.py`、`tests/gpq_smoke.py`、`tests/gset_smoke.py` 硬编码 `58 stdlib modules`，与当前模块清单及 README/MCP/sync-test 不一致（会导致 CI 失败）。现改为从 `anlang/lib/std/*.anl` 动态计算数量并校验 README/MCP/sync 输出。
 2. **文档缺失**：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 补齐 `std.io` 的全部标量输出/错误输出/`stdin_*` 说明，以及 `std.bit` 的 `is_power_of_two_u64`、`next_power_of_two_u64`、`bswap_u64`、`bit_reverse_u32` 等已实现 API；两份文档保持逐字节一致。
 3. **同步门禁增强**：`scripts/check_sync.py` 新增 `docs/STDLIB.md` 与子模块副本逐字节一致检查及 MCP 模块数一致检查；`docs/AI_TOOLING.md`、技能与 README 同步加入本目标。
 4. **缺失测试**：新增 `make stdlib-evidence-test` 内建双后端测试，直接覆盖 `std.testing` 全部断言的正例与失败 abort 负例、`std.io` `print_*/eprint*` 全标量路径、`std.bit` 缺失的 u64/u32 扩展边界。

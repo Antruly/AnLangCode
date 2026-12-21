@@ -6,7 +6,7 @@
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[后续泛型容器设计与 `std.gdeque` 冻结规格](GENERIC_CONTAINERS.md)、[泛型字符串键映射 `std.gstrmap<V>` 设计](GENERIC_STRMAP.md)、[标准库文档](STDLIB.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值设计](FUNCTION_VALUES.md)
 - 实现入口（已落地）：`anlang/lib/std/gpq.anl`、`tests/gpq_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
 
-本文原为纯设计规格，实现已落地：`std.gpq` 作为标准库模块由 `make gpq-test`（`tests/gpq_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步且模块计数随当前标准库更新（当前为 63 个模块）。文中下列接口、布局与测试要求保留为冻结规格。
+本文原为纯设计规格，实现已落地：`std.gpq` 作为标准库模块由 `make gpq-test`（`tests/gpq_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步且模块计数随当前标准库更新（当前为 64 个模块）。文中下列接口、布局与测试要求保留为冻结规格。
 
 本文使用以下术语：
 

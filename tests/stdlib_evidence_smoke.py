@@ -91,6 +91,7 @@ MARKERS = {
     "test": "anlangc tests: 24 run, 0 failed",
     "sync-test": "sync check ok:",
     "consistency-test": "consistency ok:",
+    "agent-native-test": "agent native smoke ok:",
 }
 
 # Fast key targets that are executed fresh on every evidence run.
@@ -130,6 +131,7 @@ FRESH_TARGETS = [
     "mstr-reclaim-test",
     "fs-locking-test",
     "crypto-safe-test",
+    "agent-native-test",
 ]
 
 # Heavier key targets whose raw logs are captured once and validated by marker.
@@ -154,6 +156,12 @@ LOG_TARGETS = [
 # module, capability, make targets, safety/negative coverage, perf data,
 # open issues, unproven items.
 ROWS = [
+    ("std.agent", "Agent-Native 垂直切片：类型化工具 schema/参数校验、最小权限策略、HMAC 审计日志",
+     ["agent-native-test"],
+     "schema/参数未知键/缺失/类型/范围/超限、默认拒绝/效果拒绝/预算耗尽、日志篡改/非规范/截断与策略重放不一致，源码无 unsafe/ptr.*",
+     "无独立性能门禁",
+     "AnLang Code #18",
+     "仅宿主机 Linux x86_64 双后端 smoke；无跨平台、持久化、密钥轮换或工具执行器集成证据"),
     ("std.anio", "anio 异步事件循环/op 薄适配层",
      ["anio-adapter-test", "anio-revendor-test", "async-anio-test", "provider-conformance-test"],
      "陈旧/非法 loop 句柄、重复释放、未知 provider EINVAL、保留 provider ENOSYS",
@@ -846,7 +854,7 @@ def render_doc(inventory, commits=None):
     lines.append("")
     lines.append("## 1. 方法与判定口径")
     lines.append("")
-    lines.append("- **模块/能力**：覆盖全部 63 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。")
+    lines.append(f"- **模块/能力**：覆盖全部 {len(inventory)} 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。")
     lines.append("- **测试命令**：全部为仓库中真实存在的 Makefile 目标；脚本逐项解析 `Makefile` 确认目标存在。")
     lines.append("- **双后端标记**：由脚本扫描每个目标的 Makefile 命令与测试源码，确认同时包含解释器 `run` 与原生 `build` 路径；含 `LD_PRELOAD`/`libasan` 的目标标记 ASan/LSan。")
     lines.append("- **安全/负例测试**：列出该模块测试中实际存在的非法句柄、越界、畸形输入、fuzz/向量/中止等负例；不足部分写入未证明项与 audit backlog。")
@@ -889,7 +897,7 @@ def render_doc(inventory, commits=None):
     lines.append("")
     lines.append("## 5. 本轮修复的真实缺口")
     lines.append("")
-    lines.append("1. **测试与文档计数漂移**：`tests/gmap_smoke.py`、`tests/gpq_smoke.py`、`tests/gset_smoke.py` 硬编码 `58 stdlib modules`，与当前 63 个模块及 README/MCP/sync-test 不一致（会导致 CI 失败）。现改为从 `anlang/lib/std/*.anl` 动态计算数量并校验 README/MCP/sync 输出。")
+    lines.append("1. **测试与文档计数漂移**：`tests/gmap_smoke.py`、`tests/gpq_smoke.py`、`tests/gset_smoke.py` 硬编码 `58 stdlib modules`，与当前模块清单及 README/MCP/sync-test 不一致（会导致 CI 失败）。现改为从 `anlang/lib/std/*.anl` 动态计算数量并校验 README/MCP/sync 输出。")
     lines.append("2. **文档缺失**：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 补齐 `std.io` 的全部标量输出/错误输出/`stdin_*` 说明，以及 `std.bit` 的 `is_power_of_two_u64`、`next_power_of_two_u64`、`bswap_u64`、`bit_reverse_u32` 等已实现 API；两份文档保持逐字节一致。")
     lines.append("3. **同步门禁增强**：`scripts/check_sync.py` 新增 `docs/STDLIB.md` 与子模块副本逐字节一致检查及 MCP 模块数一致检查；`docs/AI_TOOLING.md`、技能与 README 同步加入本目标。")
     lines.append("4. **缺失测试**：新增 `make stdlib-evidence-test` 内建双后端测试，直接覆盖 `std.testing` 全部断言的正例与失败 abort 负例、`std.io` `print_*/eprint*` 全标量路径、`std.bit` 缺失的 u64/u32 扩展边界。")

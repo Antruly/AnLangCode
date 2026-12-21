@@ -69,6 +69,7 @@ make anla-cli-test     # deterministic .anla archive CLI (create/list/extract, f
 make repro-manifest-test # deterministic build manifest (`build --repro-manifest`, `verify-repro-manifest`; source/toolchain/artifact hashes, cross-dir/TMPDIR reproducibility, debug/release declarations, tamper negatives; docs/REPRODUCIBLE_BUILDS.md)
 make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke
 make process-signal-watch-test # std.process signal_watch/signal_unwatch POSIX self-pipe dual-backend + ASan/UBSan/LSan smoke
+make agent-native-test # std.agent typed tool schema/args validation, least-privilege policy, HMAC audit chain/verify/replay dual-backend + ASan/LSan smoke
 make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and stream state-machine validation dual-backend smoke
 ```
 
@@ -79,7 +80,7 @@ make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and s
 - Reference evaluator: `src/eval/eval.c`.
 - LLVM IR backend: `src/backend/llvm.c`.
 - CLI: `src/main.c`.
-- Docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEND.md`, `docs/BENCHMARKS.md`, `docs/C_FFI.md`.
+- Docs: `docs/ANL_FORMAT.md`, `docs/STDLIB.md`, `docs/LLVM_BACKEND.md`, `docs/BENCHMARKS.md`, `docs/C_FFI.md`, `docs/AGENT_NATIVE.md`.
 - New Core instructions must be added consistently to parser opcode whitelist, checker, validator (effects/consumption), evaluator, LLVM backend, frontend, docs, tests and if relevant MCP/stdlib metadata.
 
 ## Standard library rules

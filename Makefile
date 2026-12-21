@@ -315,6 +315,9 @@ generics-dwarf-test: all
 consistency-test: all
 	python3 tests/consistency.py
 
+agent-native-test: all
+	python3 tests/agent_native_smoke.py
+
 language-completion-test: all
 	python3 tests/language_completion_smoke.py
 

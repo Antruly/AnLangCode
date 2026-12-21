@@ -173,7 +173,7 @@ DOC_ASSERTIONS = [
             "thread-arena-test",
             "runtime/anl_sync_runtime.c",
             "runtime/anl_thread_runtime.c",
-            "63 stdlib modules",
+            "64 stdlib modules",
         ],
         "paths": [
             "runtime/anl_sync_runtime.c",
@@ -318,7 +318,7 @@ DOC_ASSERTIONS = [
             "anlang.windows-package/1",
             "Native AnLang ABI",
             "unverified",
-            "63 stdlib modules",
+            "64 stdlib modules",
         ],
         "paths": [
             "tests/win_native_smoke.py",

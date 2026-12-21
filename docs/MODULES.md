@@ -429,7 +429,7 @@ typedef struct anl_import_context {
 - 版本约束、版本求解、锁文件生成或兼容性矩阵；`version` 仅作为元数据字符串。
 - Cargo 风格工作区、成员包、继承字段、传递依赖图或特性开关。
 - 嵌套清单自动发现、依赖自身清单合并或依赖内相对导入的重新基准（依赖根只是搜索根）。
-- 修改 `(import ...)` / 选择性导入语法、模块 ID 命名规则、stdlib 模块清单或 `docs/STDLIB.md` 的 63 个模块计数。
+- 修改 `(import ...)` / 选择性导入语法、模块 ID 命名规则、stdlib 模块清单或 `docs/STDLIB.md` 的 64 个模块计数。
 - 新增诊断枚举值；只复用 `include/anlangc/diag.h` 现有代码名称。
 - 编译器读取或写入 `.anldep`、`.anlbind` 或其它构建描述文件，除非已有流程已这样做。
 

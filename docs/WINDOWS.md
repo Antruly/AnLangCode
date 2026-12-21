@@ -430,7 +430,7 @@ make win-suite-test         -> win suite smoke ok
 scripts/win_test_suite.sh linux -> win suite linux ok: 11 tests
 make win-packaging-test     -> win packaging smoke ok
 make test                   -> anlangc tests: 24 run, 0 failed, version 0.1.0
-make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
+make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 64 stdlib modules
 make consistency-test       -> consistency ok: 7 programs
 ```
 

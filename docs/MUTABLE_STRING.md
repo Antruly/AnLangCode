@@ -372,7 +372,7 @@
   - 既有阶段记录（§6.3）：`strbuf_append_finish` 14.934 ms、`mstr_append_finish` 14.549 ms、`strbuf_vs_mstr_ratio=1.0265`；`mstr_reset_reuse` 每轮 1.085 ms、`reuse_speedup=13.7608`，容量跨轮恒定；`replace` 各用例中位数见 §6.3；多次运行 ratio 约 0.99–1.16，均满足 `>= 0.952` 等价阈值。
   - 11(f) 复核（§6.3 原始输出）：`strbuf_append_finish` 14.905 ms、`mstr_append_finish` 20.312 ms、`strbuf_vs_mstr_ratio=0.7338`、`reuse_speedup=10.4773`；所有校验和与既有记录一致；本轮 `PERF verdict FAIL (informational in stage 11(d2))` 仅反映 `mstr_append_finish` 的 5% 等价门槛未通过，属 informational（测量随机器负载有波动），不构成需要 C/运行时内建才能解除的功能或容量阻塞。
 - **容量/槽数证据**：池槽表固定大小，`free` 后墓碑槽进入自由链表复用，数据缓冲在 `free` 时立即 `bytes.free`，重复 create/free 不增长元数据；`ANL_MSTR_MAX_CAP = 16777216`（16 MiB）与 `std.mem` 对齐，基准工作负载最高 16,384,000 字节未触及上限；未观察到 16 MiB 或槽数上限阻塞现有需求。
-- **决策**：不启动 11(e)，不修改 C 编译器/运行时、Core 内建、`std.mem` 公开常量或 `std.strbuf` 公开签名；纯 AnLang `std.mstr` 方案保持为唯一实现，当时模块总数保持 50（当前标准库模块总数为 62）。
+- **决策**：不启动 11(e)，不修改 C 编译器/运行时、Core 内建、`std.mem` 公开常量或 `std.strbuf` 公开签名；纯 AnLang `std.mstr` 方案保持为唯一实现，当时模块总数保持 50（当前标准库模块总数为 64）。
 - **后续条件**：若后续独立 profiling 证明纯 AnLang `append+finish` 的等价门槛持续不达标并阻塞需求，或 16 MiB/槽数上限阻塞实际用例，应按 §7 单独立项并附带 profiling/基准证据评审“Core/运行时内建可变字符串”或“扩展 `std.mem` 固定 payload 槽表”方案；不得在无实测证据时提前修改 C 代码。本轮 informational FAIL 作为后续 profiling/优化跟踪项记录，不在 11(f) 中宣称该性能门槛已通过。
 
 ### 7.2 阶段 11(f) 完成记录

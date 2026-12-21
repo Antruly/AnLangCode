@@ -180,6 +180,8 @@ jobs:
         run: make proven-trap-test
       - name: Interpreter/native consistency test
         run: make consistency-test
+      - name: Agent-native vertical slice dual-backend and ASan/LSan smoke
+        run: make agent-native-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
       - name: Coroutine entry module, for/match/call and branch scope slice

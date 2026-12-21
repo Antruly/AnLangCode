@@ -93,7 +93,7 @@ make consistency-test
 本轮实跑结果（2026-12-22）：
 
 - `make docs-drift-test`：`docs drift smoke ok: 17 key docs, 53 linked markdown files, 17 doc assertions, 303 Makefile targets, 5 scanner self-test groups, 6 dual-backend doc checks`。
-- `make traits-spec-test`：`docs contract: 9 sections, 4 implemented message contracts, 4 implemented codes, 63 stdlib modules`；`sync contract: Makefile/CI/AI_TOOLING/check_sync/LANGUAGE_COMPLETION ok`；`TRAITS_SPEC_OK: 4 doc contract checks, 2 sync checks, 22 negative diagnostic checks, 42 command-consistency checks, 23 dual-backend positive checks`；`traits spec smoke ok`。
+- `make traits-spec-test`：`docs contract: 9 sections, 4 implemented message contracts, 4 implemented codes, 64 stdlib modules`；`sync contract: Makefile/CI/AI_TOOLING/check_sync/LANGUAGE_COMPLETION ok`；`TRAITS_SPEC_OK: 4 doc contract checks, 2 sync checks, 22 negative diagnostic checks, 42 command-consistency checks, 23 dual-backend positive checks`；`traits spec smoke ok`。
 - `make top-level-const-test`：`top-level const smoke ok: 3 dual-backend positives, 1 cross-module positives, 1 boundary cases, 42 negative checks, 6 sanitized compiler checks`。
 - `make pattern-match-test`：`pattern match smoke ok: 11 positive cases (10 native dual-backend parity), 38 negative checks, 5 boundary checks, 7 sanitized checks`（含解释器/原生逐行对拍、绑定类型 lower 断言与 sanitized 编译器 ASan/LSan）。
 - `make -j4 && make language-completion-test`：`language completion smoke ok: 17 matrix rows, 16 dual-backend checks, 17 negative checks, 10 gap probes, 1 explicit skip notes`（skip 原因为本机缺 MinGW gcc/`build-win/libanlangrt.a`）。
@@ -101,4 +101,5 @@ make consistency-test
 - `make traits-test`：`TRAITS_OK: 24 dual-backend positive checks, 53 negative diagnostic checks, 20 contract checks, ASan/LSan preload`；`traits smoke ok`。
 - `make traits-generic-test`：`TRAITS_GENERIC_OK: 8 dual-backend positive checks, 48 negative diagnostic checks, 13 contract checks, 4 sanitized compiler checks, ASan/LSan preload`；`traits generic smoke ok`。
 - `make test`：`anlangc tests: 24 run, 0 failed, version 0.1.0`；`make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules`；`make consistency-test`：8 个程序全部 `consistency ok`。
+- `make test`：`anlangc tests: 24 run, 0 failed, version 0.1.0`；`make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 65 stdlib modules`；`make consistency-test`：8 个程序全部 `consistency ok`。
 - 额外回归：`make fnvalue-test rawptr-layout-test rawptr-ops-test rawptr-eval-test rawptr-llvm-test rawptr-smoke-test bytes-raw-test backend-test llvm-own-region-test generics-parity-test generics-callbacks-backend-test sync-eval-test thread-eval-test coro-test coro-yield-test c-abi-test dual-abi-test dual-abi-dynamic-test win-native-test win-suite-test mcp-test` 全部通过（Windows 真实交叉链接在 `win-native-test` 中显式 skip）。

@@ -1,0 +1,158 @@
+# Agent-Native 垂直切片（`std.agent`）
+
+本文记录 AnLang Agent-Native 垂直切片（Antruly/AnLang Issue #18）的设计、当前状态、
+错误诊断与未验证项。实现位于标准库模块 `std.agent`（`anlang/lib/std/agent.anl`，
+纯 AnLang，不新增编译器或运行时原语，不使用 `unsafe` 或 `ptr.*`），测试入口为
+`make agent-native-test`（`tests/agent_native_smoke.py`）。
+
+## 1. 目标与范围
+
+第一个垂直切片聚焦 Agent 工具调用的三个最小必要能力，并保持确定性与可回放：
+
+1. **类型化工具 schema 与参数校验**：声明并规范化工具名称、版本、效果与字段
+   类型/约束；按 schema 校验运行时 JSON 参数并输出规范 JSON。
+2. **最小权限策略**：显式声明允许的 `tool` + `effect` 精确配对与 `max_calls`
+   调用预算；默认拒绝，策略与 schema 任一畸形都返回结构化拒绝/错误。
+3. **防篡改可回放审计日志**：对每次策略决策追加规范事件，使用 HMAC-SHA256
+   与前一条链哈希串联；支持仅校验日志完整性、以及结合策略确定性重放每个决策。
+
+本切片提供纯函数式原语，不执行真实工具、不访问网络/文件系统、不管理进程级
+状态；调用方把 `gate_result` 返回的新日志持久化或传递给下一次调用。
+
+## 2. 公共 API
+
+`std.agent` 的结果类型为枚举：
+
+- `schema_result`：`ok canonical` / `err code detail`
+- `args_result`：`ok canonical` / `err code detail`
+- `policy_result`：`ok canonical` / `err code detail`
+- `decision`：`allow` / `deny code detail`
+- `gate_result`：`allow log` / `deny log code detail` / `err code detail`
+- `replay_result`：`ok events head` / `err code seq detail`
+
+公开函数：
+
+- `tool_schema_canonical(spec_json) -> schema_result`：校验 `anlang.tool/1`
+  声明并返回规范 JSON。根对象仅允许 `name`、`version`、`effect`、`fields`
+  （以及固定值 `"schema":"anlang.tool/1"`）；字段类型为 `string`、`u64`、
+  `bool`，`required` 必填；`string` 支持 `min_len`/`max_len`，`u64` 支持
+  `min`/`max`，`bool` 不接受额外边界键。拒绝未知键、重复或非法字段名、
+  越界边界与超限输入。
+- `tool_args_validate(schema_json, args_json) -> args_result`：按 schema 校验
+  JSON 对象参数，返回按 schema 字段顺序、仅包含已提供字段的规范 JSON。
+- `policy_canonical(spec_json) -> policy_result`：校验 `anlang.policy/1` 声明
+  （`allow` 数组为精确 `tool`/`effect` 对，无通配符；`max_calls` 为调用预算）
+  并返回规范 JSON；拒绝未知键与重复规则。
+- `policy_authorize(policy_json, schema_json, calls_so_far) -> decision`：
+  按默认拒绝原则授权；先检查预算，再匹配工具与效果，分别以
+  `denied_tool`、`denied_effect` 拒绝。
+- `audit_gate(log, key, actor, policy_json, schema_json, args_json) -> gate_result`：
+  校验输入、验证既有日志链、评估策略（默认拒绝 + `max_calls`），然后追加
+  一条规范 HMAC-SHA256 链式审计事件（记录 allow/deny）。任何失败返回结构化
+  错误且不修改输入日志；成功时返回包含新日志的 `allow`/`deny` 结果。
+- `audit_verify(log, key) -> replay_result`：校验日志格式、规范事件与
+  HMAC-SHA256 链，不重新评估策略；返回事件数与链头哈希。
+- `audit_replay(log, key, policy_json) -> replay_result`：在 `audit_verify`
+  基础上按策略确定性重放每个记录决策；不一致返回 `replay_mismatch` 与事件序号。
+- `audit_count(log) -> u64`、`audit_head(log) -> string`：返回有效事件数与链头哈希。
+- 常量/上限查询：`max_fields`（32）、`max_schema_bytes`（65536）、
+  `max_args_bytes`（65536）、`max_policy_rules`（64）、`max_policy_calls`
+  （1000000）、`max_events`（1024）、`max_log_bytes`（4194304）、
+  `max_name_len`（64）、`max_actor_len`（128）、`max_key_len`（1024）、
+  `max_string_len`（65536）、`default_string_max`（4096）、`max_version`
+  （4294967295）、`tag_schema`（`anlang.tool/1`）、`tag_policy`
+  （`anlang.policy/1`）、`zero_hash`（64 个 `0`）。
+
+## 3. 确定性规范化与序列化
+
+- 规范化输出使用固定字典序键、补全默认值/省略未提供字段，并严格按 schema
+  字段顺序序列化；相同输入在参考解释器与原生后端产生逐字节一致的输出。
+- 规范化结果是不动点：对已规范化输出再次调用得到相同字符串。
+- 所有 JSON 解析基于 `std.json`，HMAC 与常量时间比较基于 `std.crypto`
+  （`crypto.hmac_sha256_hex_or`、`crypto.ct_equal`），没有新增 Core 指令。
+
+## 4. 审计日志格式与链
+
+每条事件占一行：
+
+```text
+<规范事件 JSON>\t<64 位小写十六进制 HMAC>\n
+```
+
+事件 JSON 的字段固定为 `actor`、`args`、`code`、`decision`、`detail`、
+`effect`、`seq`、`tool`、`version`，键按字典序输出；`decision` 为 `allow`
+或 `deny`，`allow` 时 `code` 为 0 且 `detail` 为空串。
+
+链哈希计算为：
+
+```text
+HMAC-SHA256(key, prev_hash + "\n" + body_line)
+```
+
+其中 `prev_hash` 初始为 `zero_hash`（64 个 `0`），之后为上一行末尾的
+64 位十六进制哈希。HMAC key 长度为 1–1024 字节；key 仅参与 HMAC 计算，
+不写入事件体或日志行。
+
+校验路径：
+
+- `audit_verify` 逐行检查换行/制表符结构、64 位小写十六进制哈希、HMAC
+  常量时间比较、事件规范形式（字段集合、标识符、序号递增、`allow`/`deny`
+  与 `code`/`detail` 一致性）与链连续性。
+- `audit_replay` 另外按策略与序号重新计算每个事件应有的决策，
+  与记录不一致时返回 `replay_mismatch`。
+- 篡改事件体（即使重算有效 HMAC 链以翻转决策）会被 `audit_replay` 捕获；
+  仅篡改哈希链会被 `audit_verify` 以 `audit_tampered` 捕获。
+
+## 5. 诊断与错误码
+
+错误以 `u64` 稳定码返回，`error_name(code)` 给出稳定名称（未知码返回
+`unknown`）；`detail` 为稳定短标识或字段/路径（如 `schema`、`args`、
+`policy`、`key`、`actor`、`fields`、`fields[0]`、`allow[0]`、`version`、
+`max_calls`、`hash`、`tab`、`empty`、`unterminated`、`canonical`、
+`duplicate rule`、具体字段名等）。
+
+| 码 | 名称 | 含义 |
+|---|---|---|
+| 0 | `ok` | 成功 |
+| 1 | `invalid_json` | 输入 JSON 语法错误 |
+| 2 | `invalid_argument` | API 参数非法（key/actor/输入尺寸等） |
+| 3 | `invalid_schema` | 工具 schema 声明非法 |
+| 4 | `unknown_field` | 对象出现未知键或未知参数 |
+| 5 | `missing_field` | 缺少必填字段/成员 |
+| 6 | `type_mismatch` | JSON/类型不匹配 |
+| 7 | `range` | 值越界 |
+| 8 | `denied_tool` | 策略未允许该工具 |
+| 9 | `denied_effect` | 策略未允许该工具对应效果 |
+| 10 | `budget_exceeded` | `max_calls` 预算耗尽 |
+| 11 | `audit_format` | 审计日志格式或规范形式非法 |
+| 12 | `audit_tampered` | 审计日志哈希链校验失败 |
+| 13 | `replay_mismatch` | 确定性策略重放与记录决策不一致 |
+| 14 | `limit_exceeded` | 超出配置/大小上限 |
+| 15 | `invalid_policy` | 权限策略声明非法 |
+
+## 6. 当前状态与验证
+
+- 状态：v1 垂直切片已实现，`make agent-native-test` 通过 66 项检查，输出
+  `agent native smoke ok: ...` 成功行；该目标已接入 `Makefile`、
+  `.github/workflows/ci.yml`、`scripts/check_sync.py`、`docs/AI_TOOLING.md`、
+  `docs/STDLIB.md`（仓库与 `anlang/` 子模块逐字节一致）与标准库证据清单。
+- 测试覆盖：正例与负例（畸形 JSON、未知/缺失字段、类型/范围错误、超限、
+  非法 schema/policy 与重复规则、默认拒绝、工具/效果拒绝、预算耗尽、日志
+  截断/非规范/篡改/策略重放不一致、key/actor 边界），解释器与原生后端逐行
+  对拍；期望输出由独立 Python 参考模型（含 HMAC-SHA256 链）生成并逐字节比较。
+- 确定性与泄漏检查：原生二进制两次运行输出逐字节一致；在 ASan/LSan 下运行
+  无报告；测试检查 `agent.anl` 源码不含 `unsafe`/`ptr.*`。
+- 测试 fixture 使用固定测试密钥；事件体与日志结构不包含 HMAC key。
+
+## 7. 未验证项与限制
+
+- 仅在当前 Linux x86_64 宿主机上验证解释器与 clang 原生双后端；Windows、
+  macOS、BSD 未单独验证。
+- 不包含真实工具执行器、进程/网络/文件 IO 集成或会话/记忆/协作原语；
+  日志持久化、并发追加与崩溃恢复由调用方负责。
+- 不提供审计日志机密性（仅完整性与防篡改）、密钥管理/轮换或跨进程密钥
+  隔离；HMAC key 为调用方传入的字符串。
+- 未建立独立性能基准/吞吐门禁与固定种子 fuzz 语料；当前为功能与负例 smoke。
+- 非标准 JSON Schema/OpenAPI 兼容层；schema 声明是本切片自定义的
+  `anlang.tool/1` 子集。
+- 未接入 MCP 工具调用路径、VS Code 扩展或编译器诊断目录。
