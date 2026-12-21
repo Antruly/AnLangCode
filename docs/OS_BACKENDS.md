@@ -1,6 +1,6 @@
 # `std.os` 平台后端设计 v0.1
 
-- 状态：阶段 0–5 已按第 11 节实施完成；Linux `io_uring`（原始系统调用、环生命周期、操作子集、`std.async` provider）已验证；`kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）运行时原语已实现，但仅在 Linux 上通过 `ENOSYS` 桩与 `make kqueue-compile-guard` 验证；macOS/BSD/Windows 真实路径尚未验证（未接入对应 runner）；Linux 上 `std.async` 的 `kqueue`/`iocp` provider 仍返回 `ENOSYS`
+- 状态：阶段 0–5 已按第 11 节实施完成；Linux `io_uring`（原始系统调用、环生命周期、操作子集、`std.async` provider）已验证；`kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）运行时原语已实现，但仅在 Linux 上通过 `ENOSYS` 桩与 `make kqueue-compile-guard` 验证；macOS/BSD/Windows 真实路径尚未验证（未接入对应 runner），其中 Windows 首阶段已额外交叉构建 `anlangc.exe` 并在 win10 VM 运行 `std.os` 文件/套接字基础路径（详见 [WINDOWS.md](WINDOWS.md)），IOCP/overlapped 与 `std.async` 真实路径仍未验证；Linux 上 `std.async` 的 `kqueue`/`iocp` provider 仍返回 `ENOSYS`
 - 日期：2026-12-21
 - 依赖：[后端 provider 选择](BACKENDS.md)、[标准库文档](STDLIB.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[线程与同步原语设计](CONCURRENCY.md)
 - 实现入口（计划）：`runtime/anl_os_runtime.c`、`runtime/anl_async_runtime.c`、`runtime/anl_backends.c`、`include/anlangc/diag.h`、`anlang/lib/std/os.anl`、`anlang/lib/std/async.anl`、`anlang/lib/std/backend.anl`

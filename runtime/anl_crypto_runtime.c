@@ -1,4 +1,9 @@
+#ifdef _WIN32
+#include "anl_win32.h"
+#include "anlangc/win_compat.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,7 +50,12 @@ static int use_mbedtls(void) {
 static int crypto_load(void) {
   if (g_api.loaded) return g_api.available;
   g_api.loaded = 1;
+#ifdef _WIN32
+  const char *names[] = {"libcrypto-3-x64.dll", "libcrypto-3.dll",
+                         "libcrypto-1_1-x64.dll", "libeay32.dll"};
+#else
   const char *names[] = {"libcrypto.so.3", "libcrypto.so", "libcrypto.so.4"};
+#endif
   for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
     void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     if (!lib) continue;

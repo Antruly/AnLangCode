@@ -1,3 +1,41 @@
+#ifdef _WIN32
+#include "anl_win32.h"
+#include "anl_tls_runtime.h"
+
+/* TLS code dynamically loads OpenSSL and passes its int fd handle to
+   SSL_set_fd; the Windows socket handle type and OpenSSL DLL layout are not
+   adapted in this slice, so report unsupported explicitly. */
+void *anl_tls_connect(const char *host, long hlen, long port, long timeout_ms,
+                     const char *ca_file, long calen, long verify) {
+  (void)host; (void)hlen; (void)port; (void)timeout_ms;
+  (void)ca_file; (void)calen; (void)verify;
+  errno = ANL_ENOSYS;
+  return NULL;
+}
+long anl_tls_send(void *handle, const unsigned char *data, long len) {
+  (void)handle; (void)data; (void)len;
+  errno = ANL_ENOSYS;
+  return -1;
+}
+long anl_tls_recv(void *handle, unsigned char *buf, long maxlen) {
+  (void)handle; (void)buf; (void)maxlen;
+  errno = ANL_ENOSYS;
+  return -1;
+}
+void *anl_tls_listen(const char *host, long hlen, long port, long backlog,
+                    const char *cert, long certlen, const char *key, long keylen) {
+  (void)host; (void)hlen; (void)port; (void)backlog;
+  (void)cert; (void)certlen; (void)key; (void)keylen;
+  errno = ANL_ENOSYS;
+  return NULL;
+}
+void *anl_tls_accept(void *listener, long timeout_ms) {
+  (void)listener; (void)timeout_ms;
+  errno = ANL_ENOSYS;
+  return NULL;
+}
+void anl_tls_close(void *handle) { (void)handle; }
+#else
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -245,3 +283,5 @@ void anl_tls_close(void *handle) {
     free(l);
   }
 }
+
+#endif /* _WIN32 */

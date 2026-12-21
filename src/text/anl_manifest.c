@@ -1,3 +1,4 @@
+#include "anlangc/win_compat.h"
 #include "anlangc/anl_manifest.h"
 #include "anlangc/buf.h"
 #include "anlangc/checked.h"
@@ -1014,7 +1015,11 @@ static bool manifest_path_within(const char *root, const char *path) {
 static char *manifest_join_root(const char *root, const char *rel) {
   size_t rl = strlen(root);
   size_t nl = strlen(rel);
-  bool root_only_slash = rl == 1u && root[0] == '/';
+  bool root_only_slash = (rl == 1u && root[0] == '/')
+#ifdef _WIN32
+                         || (rl == 3u && root[1] == ':' && root[2] == '/')
+#endif
+      ;
   size_t need = rl + (root_only_slash ? 0u : 1u) + nl + 1u;
   char *out = (char *)malloc(need);
   if (out == NULL) {
@@ -1633,6 +1638,11 @@ static char *manifest_dirname_arena(anl_arena *arena, const char *path) {
   if (slash == path) {
     return anl_arena_strndup(arena, "/", 1u);
   }
+#ifdef _WIN32
+  if (slash == path + 2 && path[1] == ':') {
+    return anl_arena_strndup(arena, path, 3u);
+  }
+#endif
   return anl_arena_strndup(arena, path, (size_t)(slash - path));
 }
 
@@ -1747,7 +1757,7 @@ anl_status anl_manifest_load(anl_arena *arena, const char *manifest_path,
 }
 
 static char *manifest_abs_path(const char *path) {
-  if (path[0] == '/') {
+  if (anl_path_is_absolute(path)) {
     size_t n = strlen(path);
     char *copy = (char *)malloc(n + 1u);
     if (copy != NULL) {
@@ -1860,6 +1870,11 @@ static char *manifest_entry_dir(const char *entry_path) {
   }
   if (slash == abs) {
     abs[1] = '\0';
+#ifdef _WIN32
+  } else if (slash == abs + 2 && abs[1] == ':') {
+    abs[2] = '/';
+    abs[3] = '\0';
+#endif
   } else {
     *slash = '\0';
   }
@@ -1896,6 +1911,18 @@ anl_status anl_manifest_find_root(anl_arena *arena, const char *entry_path,
   for (;;) {
     size_t dlen = strlen(dir);
     bool at_root = dlen == 1u && dir[0] == '/';
+#ifdef _WIN32
+    if (dlen == 2u && dir[1] == ':' &&
+        ((dir[0] >= 'A' && dir[0] <= 'Z') ||
+         (dir[0] >= 'a' && dir[0] <= 'z'))) {
+      at_root = true;
+    }
+    if (dlen == 3u && dir[1] == ':' && dir[2] == '/' &&
+        ((dir[0] >= 'A' && dir[0] <= 'Z') ||
+         (dir[0] >= 'a' && dir[0] <= 'z'))) {
+      at_root = true;
+    }
+#endif
     const char *suffix = at_root ? "anlang.toml" : "/anlang.toml";
     size_t slen = strlen(suffix);
     char *candidate = (char *)malloc(dlen + slen + 1u);
@@ -1967,6 +1994,11 @@ anl_status anl_manifest_find_root(anl_arena *arena, const char *entry_path,
     }
     if (slash == dir) {
       dir[1] = '\0';
+#ifdef _WIN32
+    } else if (slash == dir + 2 && dir[1] == ':') {
+      dir[2] = '/';
+      dir[3] = '\0';
+#endif
     } else {
       *slash = '\0';
     }
@@ -2293,7 +2325,7 @@ static void res_resolve_manifest(res_state *s, const char *from_canon) {
   const anl_manifest *m = s->manifest;
   const char *spec = s->spec;
   size_t spec_len = s->spec_len;
-  if (spec_len > 0u && spec[0] == '/') {
+  if (spec_len > 0u && anl_path_is_absolute(spec)) {
     char *joined = res_join_n("", spec, spec_len);
     char *canon = NULL;
     res_cand c =
@@ -2454,7 +2486,7 @@ static anl_status res_legacy_impl(anl_arena *arena, const char *from_path,
   anl_buf b;
   anl_buf_init(&b);
   bool ok = true;
-  if (spec_len > 0u && spec[0] == '/') {
+  if (spec_len > 0u && anl_path_is_absolute(spec)) {
     ok = anl_buf_append(&b, spec, spec_len);
   } else {
     size_t from_len = strlen(from_path);

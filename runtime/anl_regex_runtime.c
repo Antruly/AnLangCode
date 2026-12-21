@@ -1,3 +1,27 @@
+/* std.regex relies on POSIX regcomp/regexec; MinGW does not provide
+   <regex.h>, so the first Windows slice reports the operation as
+   unsupported instead of failing to compile. */
+#ifdef _WIN32
+#include "anl_win32.h"
+#include "anl_regex_runtime.h"
+
+void *anl_regex_compile(const char *pat, long len) {
+  (void)pat;
+  (void)len;
+  errno = ANL_ENOSYS;
+  return NULL;
+}
+
+void anl_regex_free(void *handle) { (void)handle; }
+
+long anl_regex_match(void *handle, const char *text, long len) {
+  (void)handle;
+  (void)text;
+  (void)len;
+  errno = ANL_ENOSYS;
+  return 0;
+}
+#else
 #include <regex.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,3 +69,5 @@ long anl_regex_match(void *handle, const char *text, long len) {
   free(t);
   return rc == 0 ? 1 : 0;
 }
+
+#endif /* _WIN32 */

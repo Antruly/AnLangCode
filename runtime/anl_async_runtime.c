@@ -14,6 +14,13 @@
 #include "anl_os_runtime.h"
 #include "anl_backends.h"
 
+#ifdef _WIN32
+#include "anl_win32.h"
+#define ANL_ASYNC_ENOSYS ANL_ENOSYS
+#else
+#define ANL_ASYNC_ENOSYS ENOSYS
+#endif
+
 #define ANL_ASYNC_MAGIC 0x55415359
 #define ANL_ASYNC_MAX_READY 64
 #define ANL_ASYNC_MAX_SLOTS 64
@@ -82,7 +89,9 @@ void anl_timer_close(void *h) {
   anl_timer_handle *t = (anl_timer_handle *)h;
   if (!t || t->magic != ANL_TIMER_MAGIC) return;
   t->magic = 0;
+#ifdef __linux__
   if (t->fd >= 0) close(t->fd);
+#endif
   t->fd = -1;
   free(t);
 }
@@ -136,7 +145,7 @@ void *anl_async_new(void) {
     l->timeout_count = 0;
     return l;
 #else
-    errno = ENOSYS;
+    errno = ANL_ASYNC_ENOSYS;
     return NULL;
 #endif
   }
@@ -164,12 +173,12 @@ void *anl_async_new(void) {
     l->timeout_count = 0;
     return l;
 #else
-    errno = ENOSYS;
+    errno = ANL_ASYNC_ENOSYS;
     return NULL;
 #endif
   }
   if (strcmp(provider, "kqueue") == 0 || strcmp(provider, "iocp") == 0) {
-    errno = ENOSYS;
+    errno = ANL_ASYNC_ENOSYS;
     return NULL;
   }
   errno = EINVAL;

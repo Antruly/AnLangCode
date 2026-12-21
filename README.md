@@ -351,6 +351,7 @@ code --extensionDevelopmentPath=editors/vscode
 - [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP server, agent skills and sync checks
 - [docs/TARGET_ABI.md](docs/TARGET_ABI.md), [docs/ANLBIND_FORMAT.md](docs/ANLBIND_FORMAT.md),
   [docs/ANLDEP_FORMAT.md](docs/ANLDEP_FORMAT.md) — ABI and binary formats
+- [docs/WINDOWS.md](docs/WINDOWS.md) — Windows build/runtime status matrix
 - [AnLang language docs](https://github.com/Antruly/AnLang#language-documentation) —
   language format, naming, memory and stdlib design in the language repository
 

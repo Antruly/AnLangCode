@@ -1,12 +1,22 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 #include <stdio.h>
 #include <time.h>
 
+static int anl_time_gmtime_utc(long unix_s, struct tm *out) {
+  time_t t = (time_t)unix_s;
+#ifdef _WIN32
+  return gmtime_s(out, &t) == 0;
+#else
+  return gmtime_r(&t, out) != NULL;
+#endif
+}
+
 long anl_time_format_utc(long unix_s, char *out, long cap) {
   if (!out || cap <= 0) return -1;
-  time_t t = (time_t)unix_s;
   struct tm tm;
-  if (gmtime_r(&t, &tm) == NULL) return -1;
+  if (!anl_time_gmtime_utc(unix_s, &tm)) return -1;
   int n = snprintf(out, (size_t)cap, "%04d-%02d-%02dT%02d:%02d:%02dZ",
                    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
                    tm.tm_hour, tm.tm_min, tm.tm_sec);
@@ -15,9 +25,8 @@ long anl_time_format_utc(long unix_s, char *out, long cap) {
 }
 
 long anl_time_utc_part(long unix_s, long part) {
-  time_t t = (time_t)unix_s;
   struct tm tm;
-  if (gmtime_r(&t, &tm) == NULL) return -1;
+  if (!anl_time_gmtime_utc(unix_s, &tm)) return -1;
   switch (part) {
     case 0: return (long)tm.tm_year + 1900;
     case 1: return (long)tm.tm_mon + 1;

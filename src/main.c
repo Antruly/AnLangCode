@@ -1,4 +1,7 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
+#include "anlangc/win_compat.h"
 #include "anlangc/arena.h"
 #include "anlangc/buf.h"
 #include "anlangc/check.h"
@@ -26,8 +29,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 static void print_usage(FILE *stream) {
   fputs("usage: anlangc <command>\n"
@@ -852,6 +857,16 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
                           const char *cpu);
 
 static int run_process(char *const argv[]) {
+#ifdef _WIN32
+  errno = 0;
+  int rc = anl_win_spawnvp(argv);
+  if (rc < 0) {
+    fprintf(stderr, "anlangc: spawn '%s' failed: %s\n", argv[0],
+            strerror(errno));
+    return 127;
+  }
+  return rc;
+#else
   pid_t pid = fork();
   if (pid < 0) {
     fprintf(stderr, "anlangc: fork failed: %s\n", strerror(errno));
@@ -870,6 +885,7 @@ static int run_process(char *const argv[]) {
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
   return 1;
+#endif
 }
 
 static const char *clang_command(void) {
@@ -910,6 +926,37 @@ static const char *build_kind_name(build_kind kind) {
 }
 
 static int run_process_stdin(char *const argv[], const char *stdin_path) {
+#ifdef _WIN32
+  int saved = _dup(0);
+  if (saved < 0) {
+    fprintf(stderr, "anlangc: cannot duplicate stdin: %s\n", strerror(errno));
+    return 1;
+  }
+  int fd = _open(stdin_path, _O_RDONLY | _O_BINARY);
+  if (fd < 0) {
+    fprintf(stderr, "anlangc: cannot open '%s': %s\n", stdin_path,
+            strerror(errno));
+    _close(saved);
+    return 127;
+  }
+  if (_dup2(fd, 0) < 0) {
+    fprintf(stderr, "anlangc: dup2 failed: %s\n", strerror(errno));
+    _close(fd);
+    _close(saved);
+    return 127;
+  }
+  _close(fd);
+  errno = 0;
+  int rc = anl_win_spawnvp(argv);
+  if (rc < 0) {
+    fprintf(stderr, "anlangc: spawn '%s' failed: %s\n", argv[0],
+            strerror(errno));
+    rc = 127;
+  }
+  (void)_dup2(saved, 0);
+  _close(saved);
+  return rc;
+#else
   pid_t pid = fork();
   if (pid < 0) {
     fprintf(stderr, "anlangc: fork failed: %s\n", strerror(errno));
@@ -939,11 +986,12 @@ static int run_process_stdin(char *const argv[], const char *stdin_path) {
   if (WIFEXITED(status)) return WEXITSTATUS(status);
   if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
   return 1;
+#endif
 }
 
 static int build_static_archive(const char *input, const char *output,
                                 bool debug, const char *cpu) {
-  char dir_tmpl[] = "/tmp/anlangc-static-XXXXXX";
+  char dir_tmpl[1024] = "/tmp/anlangc-static-XXXXXX";
   char *dir = mkdtemp(dir_tmpl);
   if (dir == NULL) {
     fprintf(stderr, "anlangc: cannot create temporary directory: %s\n",
@@ -1021,7 +1069,7 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
   if (kind == BUILD_KIND_STATIC) {
     return build_static_archive(input, output, debug, cpu);
   }
-  char tmpl[] = "/tmp/anlangc-ir-XXXXXX";
+  char tmpl[1024] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
     fprintf(stderr, "anlangc: cannot create temporary IR file: %s\n", strerror(errno));
@@ -1437,10 +1485,17 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     char clang_stat[128] = "";
     struct stat cst;
     if (stat(clang_path, &cst) == 0) {
+#ifdef _WIN32
+      snprintf(clang_stat, sizeof clang_stat, "%lld|%lld.%ld|%llu",
+               (long long)cst.st_size,
+               (long long)cst.st_mtime, 0L,
+               (unsigned long long)cst.st_ino);
+#else
       snprintf(clang_stat, sizeof clang_stat, "%lld|%lld.%ld|%llu",
                (long long)cst.st_size,
                (long long)cst.st_mtim.tv_sec, (long)cst.st_mtim.tv_nsec,
                (unsigned long long)cst.st_ino);
+#endif
     }
     if (insts_out != NULL &&
         bytes_contains(src, src_len, "type-params")) {
@@ -1691,7 +1746,7 @@ static int build_native_file(const char *input, const char *output,
 
 static int native_run_file(const char *input, int extra_count, char **extra,
                            const char *cpu) {
-  char tmpl[] = "/tmp/anlangc-exe-XXXXXX";
+  char tmpl[1024] = "/tmp/anlangc-exe-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
     fprintf(stderr, "anlangc: cannot create temporary executable path: %s\n", strerror(errno));

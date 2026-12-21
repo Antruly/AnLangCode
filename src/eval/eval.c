@@ -1,4 +1,7 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
+#include "anlangc/win_compat.h"
 #include "anlangc/eval.h"
 #include "anlangc/layout.h"
 
@@ -26,8 +29,10 @@
 #include "../../runtime/anl_os_runtime.h"
 #include <stdlib.h>
 #include <string.h>
-#if defined(__unix__) || defined(__APPLE__)
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+#ifndef _WIN32
 #include <dlfcn.h>
+#endif
 #include <stdio.h>
 #define ANL_EVAL_HAVE_DLOPEN 1
 #else
@@ -7313,7 +7318,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (cmd == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     int rc = system(cmd);
     int64_t code = -1;
+#ifdef _WIN32
+    if (rc >= 0) code = rc;
+#else
     if (rc >= 0 && ((rc & 0x7f) == 0)) code = (rc >> 8) & 0xff;
+#endif
     return val_i64(ev, code);
   }
   if (atom_is(head, "process.pid")) {

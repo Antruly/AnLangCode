@@ -315,6 +315,7 @@ code --extensionDevelopmentPath=editors/vscode
 - [docs/AI_TOOLING.md](docs/AI_TOOLING.md) — MCP 服务器、Agent 技能与同步检查
 - [docs/TARGET_ABI.md](docs/TARGET_ABI.md)、[docs/ANLBIND_FORMAT.md](docs/ANLBIND_FORMAT.md)、
   [docs/ANLDEP_FORMAT.md](docs/ANLDEP_FORMAT.md) — ABI 与二进制格式
+- [docs/WINDOWS.md](docs/WINDOWS.md) — Windows 构建与运行时状态矩阵
 - [AnLang 语言文档](https://github.com/Antruly/AnLang#语言文档) — 源码格式、命名、
   内存与标准库设计
 
