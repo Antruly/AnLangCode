@@ -350,6 +350,7 @@ jobs:
           utf8-props-test
           unicode-case-test
           unicode-grapheme-test
+          unicode-wordbreak-test
           math-f64-test
           math-int-test
           math-prime-test

@@ -576,6 +576,9 @@ unicode-case-test: all
 unicode-grapheme-test: all
 	python3 tests/unicode_grapheme_smoke.py
 
+unicode-wordbreak-test: all
+	python3 tests/unicode_wordbreak_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 

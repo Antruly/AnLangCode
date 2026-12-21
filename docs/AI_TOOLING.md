@@ -169,6 +169,7 @@ make fs-async-test       # std.fs 异步文件 worker 池/有界队列/取消/�
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
 make unicode-case-test # Unicode 大小写/属性/空白裁剪双后端与查找性能测试
 make unicode-grapheme-test # Unicode 扩展字素簇（UAX #29）与 NFC/NFD 规范化双后端及线性性能测试
+make unicode-wordbreak-test # Unicode 单词边界（UAX #29）/行边界（UAX #14）/完整大小写折叠双后端与线性性能测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
 make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make generics-check-test # 泛型单态化与检查测试：实例命名/诊断/终止性/预算（阶段 12(c)）
