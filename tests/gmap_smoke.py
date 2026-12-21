@@ -4410,7 +4410,7 @@ for idx, (label, text, needles) in enumerate(probes):
     print(f"{label}:", f"rc={rp.returncode}",
           perr.strip().splitlines()[0])
 
-# Sync gate: docs/STDLIB.md copies are byte-identical and module count is 55.
+# Sync gate: docs/STDLIB.md copies are byte-identical and module count is 56.
 stdlib_doc = ROOT / "docs" / "STDLIB.md"
 sub_doc = ROOT / "anlang" / "docs" / "STDLIB.md"
 if stdlib_doc.read_bytes() != sub_doc.read_bytes():
@@ -4420,16 +4420,16 @@ if "## `std.gmap`" not in stdlib_doc.read_text():
 print("STDLIB docs identical and std.gmap documented")
 
 mods = sorted(f.name for f in ANLS.glob("*.anl"))
-if len(mods) != 55:
-    fail("expected 55 stdlib modules", f"got {len(mods)}: {mods}")
+if len(mods) != 56:
+    fail("expected 56 stdlib modules", f"got {len(mods)}: {mods}")
 readme_text = (ROOT / "README.md").read_text()
 readme_cn_text = (ROOT / "README.zh-CN.md").read_text()
-if "7 resources, 55 stdlib modules" not in readme_text:
-    fail("README.md sync-test sample not updated to 55")
-if "7 resources, 55 stdlib modules" not in readme_cn_text:
-    fail("README.zh-CN.md sync-test sample not updated to 55")
+if "7 resources, 56 stdlib modules" not in readme_text:
+    fail("README.md sync-test sample not updated to 56")
+if "7 resources, 56 stdlib modules" not in readme_cn_text:
+    fail("README.zh-CN.md sync-test sample not updated to 56")
 mcp_text = (ROOT / "mcp" / "anlang_mcp.py").read_text()
-if ("List 55 standard library modules" not in mcp_text or
+if ("List 56 standard library modules" not in mcp_text or
         "std.gmap" not in mcp_text):
     fail("mcp/anlang_mcp.py module count/listing not updated")
 skill_text = (ROOT / ".claude" / "skills" / "anlang" / "SKILL.md").read_text()
@@ -4439,8 +4439,8 @@ sync_res = subprocess.run(
     [sys.executable, str(ROOT / "scripts" / "check_sync.py")],
     cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 if (sync_res.returncode != 0 or
-        b"55 stdlib modules" not in sync_res.stdout):
+        b"56 stdlib modules" not in sync_res.stdout):
     fail("sync check failed", sync_res.stdout, sync_res.stderr)
-print("sync check ok: 18 MCP tools, 7 resources, 55 stdlib modules")
+print("sync check ok: 18 MCP tools, 7 resources, 56 stdlib modules")
 
 print("gmap smoke ok")

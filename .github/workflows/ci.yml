@@ -140,6 +140,8 @@ jobs:
         run: make gpq-test
       - name: Generic hash map smoke test
         run: make gmap-test
+      - name: Generic hash set smoke test
+        run: make gset-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

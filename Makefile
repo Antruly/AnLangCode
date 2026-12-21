@@ -325,6 +325,9 @@ gpq-test: all
 gmap-test: all
 	python3 tests/gmap_smoke.py
 
+gset-test: all
+	python3 tests/gset_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 
