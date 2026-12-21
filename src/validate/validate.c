@@ -4055,11 +4055,31 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[4], report);
   }
   if ((atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
-       atom_is(head, "os.file_open_append") || atom_is(head, "os.socket_stream") ||
+       atom_is(head, "os.file_open_append") || atom_is(head, "os.file_open_rw") ||
+       atom_is(head, "os.file_open_dir") || atom_is(head, "os.socket_stream") ||
        atom_is(head, "os.socket_dgram") || atom_is(head, "os.accept") ||
        atom_is(head, "os.local_port") || atom_is(head, "os.set_reuseaddr") ||
-       atom_is(head, "os.socket_error")) && len == 2) {
+       atom_is(head, "os.socket_error") || atom_is(head, "os.fsync") ||
+       atom_is(head, "os.fdatasync")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "os.file_open_exclusive") || atom_is(head, "os.ftruncate") ||
+       atom_is(head, "os.truncate") || atom_is(head, "os.chmod") ||
+       atom_is(head, "os.fchmod") || atom_is(head, "os.flock")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if ((atom_is(head, "os.pread") || atom_is(head, "os.pwrite") ||
+       atom_is(head, "os.chown") || atom_is(head, "os.fchown")) && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if (atom_is(head, "os.fcntl_lock") && len == 7) {
+    for (size_t k = 1; k < len; ++k) {
+      if (!consume_temp_operand(fnv, state, items[k], report)) return false;
+    }
+    return true;
   }
   if ((atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
        atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) && len == 5) {
@@ -5494,6 +5514,14 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.write_from") || atom_is(head, "os.recv_into") ||
                  atom_is(head, "os.send_from") || atom_is(head, "os.file_open_read") ||
                  atom_is(head, "os.file_open_write") || atom_is(head, "os.file_open_append") ||
+                 atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_exclusive") ||
+                 atom_is(head, "os.file_open_dir") || atom_is(head, "os.pread") ||
+                 atom_is(head, "os.pwrite") || atom_is(head, "os.ftruncate") ||
+                 atom_is(head, "os.truncate") || atom_is(head, "os.fsync") ||
+                 atom_is(head, "os.fdatasync") || atom_is(head, "os.chmod") ||
+                 atom_is(head, "os.fchmod") || atom_is(head, "os.chown") ||
+                 atom_is(head, "os.fchown") || atom_is(head, "os.flock") ||
+                 atom_is(head, "os.fcntl_lock") ||
                  atom_is(head, "os.seek") || atom_is(head, "os.socket_stream") ||
                  atom_is(head, "os.socket_dgram") || atom_is(head, "os.bind_v4") ||
                  atom_is(head, "os.listen") || atom_is(head, "os.accept") ||

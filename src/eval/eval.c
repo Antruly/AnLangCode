@@ -8983,6 +8983,207 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     long arg = (long)raw_signed(c->as.integer, 64);
     return val_i64_keep_errno(ev, (int64_t)anl_os_fcntl(fd, cmd, arg));
   }
+  if (atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_dir")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os file open rw/dir"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    if (p == NULL || p->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os file open rw/dir requires string");
+      return NULL;
+    }
+    long fd = atom_is(head, "os.file_open_rw")
+                  ? anl_os_file_open_rw(p->as.string_value.data, (long)p->as.string_value.len)
+                  : anl_os_file_open_dir(p->as.string_value.data, (long)p->as.string_value.len);
+    return val_i64_keep_errno(ev, (int64_t)fd);
+  }
+  if (atom_is(head, "os.file_open_exclusive")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.file_open_exclusive"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (p == NULL || m == NULL || p->type->kind != ANL_SEM_STRING ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.file_open_exclusive requires string and u32");
+      return NULL;
+    }
+    uint32_t mode = (uint32_t)(m->as.integer & 0xffffffffu);
+    long fd = anl_os_file_open_exclusive(p->as.string_value.data,
+                                          (long)p->as.string_value.len, mode);
+    return val_i64_keep_errno(ev, (int64_t)fd);
+  }
+  if (atom_is(head, "os.pread")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.pread"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *d = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.pread requires i64, i64, u64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long off = (long)raw_signed(b->as.integer, 64);
+    uint64_t maxlen = d->as.integer;
+    if (maxlen > (uint64_t)16777216u) maxlen = (uint64_t)16777216u;
+    size_t l = (size_t)maxlen;
+    char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (buf == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    long n = anl_os_pread(fd, buf, (long)l, off);
+    if (n <= 0) return val_string_keep_errno(ev, "", 0);
+    return val_string_keep_errno(ev, buf, (size_t)n);
+  }
+  if (atom_is(head, "os.pwrite")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.pwrite"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *d = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        d->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.pwrite requires i64, i64, string");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long off = (long)raw_signed(b->as.integer, 64);
+    long n = anl_os_pwrite(fd, d->as.string_value.data,
+                            (long)d->as.string_value.len, off);
+    return val_i64_keep_errno(ev, (int64_t)n);
+  }
+  if (atom_is(head, "os.ftruncate")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.ftruncate"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.ftruncate requires i64, i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long length = (long)raw_signed(b->as.integer, 64);
+    return val_bool_keep_errno(ev, anl_os_ftruncate(fd, length) != 0);
+  }
+  if (atom_is(head, "os.truncate")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.truncate"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *l = frame_temp(ev, frame, items[2], items[2]);
+    if (p == NULL || l == NULL || p->type->kind != ANL_SEM_STRING ||
+        l->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.truncate requires string, i64");
+      return NULL;
+    }
+    long length = (long)raw_signed(l->as.integer, 64);
+    int ok = anl_os_truncate(p->as.string_value.data,
+                              (long)p->as.string_value.len, length);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.fsync") || atom_is(head, "os.fdatasync")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os sync op"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os sync op requires i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    int ok = atom_is(head, "os.fsync") ? anl_os_fsync(fd) : anl_os_fdatasync(fd);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.chmod")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.chmod"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (p == NULL || m == NULL || p->type->kind != ANL_SEM_STRING ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.chmod requires string, u32");
+      return NULL;
+    }
+    uint32_t mode = (uint32_t)(m->as.integer & 0xffffffffu);
+    int ok = anl_os_chmod(p->as.string_value.data,
+                           (long)p->as.string_value.len, mode);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.fchmod")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.fchmod"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *m = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || m == NULL || a->type->kind != ANL_SEM_INT ||
+        m->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.fchmod requires i64, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t mode = (uint32_t)(m->as.integer & 0xffffffffu);
+    return val_bool_keep_errno(ev, anl_os_fchmod(fd, mode) != 0);
+  }
+  if (atom_is(head, "os.chown")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.chown"); return NULL; }
+    anl_eval_value *p = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *u = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *g = frame_temp(ev, frame, items[3], items[3]);
+    if (p == NULL || u == NULL || g == NULL ||
+        p->type->kind != ANL_SEM_STRING || u->type->kind != ANL_SEM_INT ||
+        g->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.chown requires string, i64, i64");
+      return NULL;
+    }
+    long uid = (long)raw_signed(u->as.integer, 64);
+    long gid = (long)raw_signed(g->as.integer, 64);
+    int ok = anl_os_chown(p->as.string_value.data,
+                           (long)p->as.string_value.len, uid, gid);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.fchown")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.fchown"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *u = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *g = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || u == NULL || g == NULL ||
+        a->type->kind != ANL_SEM_INT || u->type->kind != ANL_SEM_INT ||
+        g->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.fchown requires i64, i64, i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    long uid = (long)raw_signed(u->as.integer, 64);
+    long gid = (long)raw_signed(g->as.integer, 64);
+    return val_bool_keep_errno(ev, anl_os_fchown(fd, uid, gid) != 0);
+  }
+  if (atom_is(head, "os.flock")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.flock"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *o = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || o == NULL || a->type->kind != ANL_SEM_INT ||
+        o->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.flock requires i64, u32");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t op = (uint32_t)(o->as.integer & 0xffffffffu);
+    return val_i64_keep_errno(ev, (int64_t)anl_os_flock(fd, op));
+  }
+  if (atom_is(head, "os.fcntl_lock")) {
+    if (len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.fcntl_lock"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *e = frame_temp(ev, frame, items[5], items[5]);
+    anl_eval_value *f = frame_temp(ev, frame, items[6], items[6]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL || e == NULL || f == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT ||
+        e->type->kind != ANL_SEM_INT || f->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.fcntl_lock requires i64, u32, u32, u32, i64, i64");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t cmd = (uint32_t)(b->as.integer & 0xffffffffu);
+    uint32_t type = (uint32_t)(c->as.integer & 0xffffffffu);
+    uint32_t whence = (uint32_t)(d->as.integer & 0xffffffffu);
+    long start = (long)raw_signed(e->as.integer, 64);
+    long length = (long)raw_signed(f->as.integer, 64);
+    return val_i64_keep_errno(ev,
+        (int64_t)anl_os_fcntl_lock(fd, cmd, type, whence, start, length));
+  }
   if (atom_is(head, "os.stat_size") || atom_is(head, "os.stat_mode") ||
       atom_is(head, "os.stat_mtime") || atom_is(head, "os.stat_kind")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.stat_*"); return NULL; }

@@ -208,6 +208,7 @@
 - `mkdir(path) -> bool`、`rmdir(path) -> bool`
 - `read_file_or(path, fallback) -> string`、`copy_file(src, dst) -> bool`
 - `last_error() -> i64`：最近一次文件操作失败的 POSIX errno；
+- 原始 fd 随机访问、持久化、权限、文件锁与原子替换：见下文「std.fs 随机访问、持久化、权限、文件锁与原子替换（Issue #13）」（`open_rw`/`open_exclusive`/`open_dir`/`open_append_raw`/`close_fd`/`read_fd`/`write_fd`/`append_fd`/`pread`/`pwrite`/`truncate`/`ftruncate`/`fsync`/`fdatasync`/`sync_dir`/`fchmod`/`chown`/`fchown`/`flock`/`fcntl_lock`/`lock_*`/`atomic_write*` 及对应 `*_result`）；这些函数操作 `std.os` 原始 OS fd，**不得**与返回 `FILE*` 句柄的 `open_read`/`open_write`/`open_append`/`open_read_write`/`read`/`write`/`flush`/`close`/`seek` 混用；
 - 异步文件 IO：见下文「异步文件 IO API（纯 AnLang 线程池，Issue #13）」（`async_pool_new`/`async_read_file`/`async_write_file`/`async_job_*`/`async_pool_*`，`effects alloc task` 或 `io alloc task`）；
 - `std.errno` 常量函数：完整 Linux/通用 POSIX errno 集合（`ok/eperm/enoent/.../ehwpoison/eftype`，数值与 `asm-generic/errno*.h` 一致，含 `eagain`/`ewouldblock`、`edeadlk`/`edeadlock`、`euclean`/`efscorrupted` 等别名），以及 `name(code i64) -> string`（返回符号名如 `"EAGAIN"`，未知值返回 `"UNKNOWN"`，均无副作用）
 
@@ -955,6 +956,35 @@ DOM 读 API：
 - 架构说明（为何对事件循环线程安全，以及 io_uring 如何替换）：提交、轮询与状态查询只在调用线程做短临界区状态操作（入队/检查/派发/回收已完成线程），不执行 `open`/`read`/`write`/`flush`/`close`/`lstat` 等可能阻塞的 syscall；文件操作全部在 `std.thread` worker 上执行，互斥锁不在 syscall 期间持有；完成结果经互斥锁发布后由 `async_job_poll` 非阻塞读取；`async_job_wait` 才会阻塞调用线程。解释器沿用 `thread.spawn` 同步执行 worker 的确定性模型：提交只入队（因此取消未开始 job 在双后端都确定），首次 poll/wait 才驱动 worker 完成。后续 Linux `io_uring` provider 可复用同一 job 状态机/队列/API 与错误码：`async_submit_priv` 改由 `std.os` 的 `io_uring_init`/`io_uring_prep_read`/`io_uring_prep_write`/`io_uring_prep_close`/`io_uring_prep_statx`（或等价原语）向环提交带 runtime 拥有缓冲与 pin 生命周期的 SQE，`async_job_poll` 通过 `io_uring_submit`/`io_uring_peek`/`io_uring_result` 消费 CQE 并映射 `res`/负 errno 到 job 终态，取消未开始 job 直接不提交或移除 SQE，shutdown 排空 CQ 并销毁环；loop 线程仍只做非阻塞完成交接，provider 由 `ANLANG_FS_ASYNC_BACKEND=threadpool|io_uring` 选择，未知或不可用 provider 显式失败不回退。
 - 验收测试：`make fs-async-test`（`tests/fs_async_smoke.py`）在解释器与原生双后端覆盖临时目录读写、并发读写、有界队列/队列满 `-EAGAIN`、取消未开始/释放队列容量、ENOENT/EACCES/EISDIR/EINVAL/ENAMETOOLONG/EFBIG、伪造/陈旧/跨 pool 句柄拒绝、>1 MiB 二进制文件 SHA-256 往返、重复任务 fd 与 worker 无泄漏（`/proc/self/fd`、`active_workers=0`、`live_jobs=0`）、provider 选择显式失败以及 ASan/LSan。
 
+### `std.fs` 随机访问、持久化、权限、文件锁与原子替换（Issue #13）
+
+本组 API 是 `std.os` 原始 fd 原语的纯 AnLang 安全封装（`effects io`，部分分配路径为 `io alloc`），返回或接受**原始 OS fd**（`std.os.file_open_read/write/append/rw/exclusive/dir`、`fd_close`、`read/write`、`seek`、`pread/pwrite` 等）；它们与上文返回 `FILE*` 的 `open_read/open_write/open_append/open_read_write` 及 `read/write/flush/close` 是两套独立句柄体系，不能交叉传递。所有路径参数先经 `path_error` 校验（空串/NUL 为 `EINVAL`，>4096 字节为 `ENAMETOOLONG`），结果型 API 沿用 `i64_result`/`string_result`/`bool_result`（`ok(value)` / `err(errno)`）；错误码以 POSIX errno 表示，可用 `error_name` 或 `last_error` 读取。Linux 为真实系统调用实现；Windows 对文件打开/定位读写/截断/同步与 `flock` 尽力以 Win32 句柄表/`OVERLAPPED`/`LockFileEx` 实现，`fchmod`/`chown`/`fchown` 及 POSIX `fcntl` 记录锁返回 `ENOSYS`。
+
+- 原始 fd 打开与基础读写：
+  - `open_rw(path) -> i64` / `open_rw_result(path)`：`O_RDWR | O_CREAT`（模式 0644，不截断，`O_CLOEXEC`）打开文件，返回 fd 或 `-1`/errno；
+  - `open_exclusive(path, mode) -> i64` / `open_exclusive_result(path, mode)`：`O_CREAT | O_EXCL` 独占新建（模式 `mode & 07777`），已存在为 `EEXIST`；
+  - `open_dir(path) -> i64` / `open_dir_result(path)`：`O_RDONLY | O_DIRECTORY | O_CLOEXEC` 打开目录用于目录同步，非目录为 `ENOTDIR`；
+  - `open_append_raw(path) -> i64`：`O_WRONLY | O_CREAT | O_APPEND`（模式 0644，`O_CLOEXEC`）打开原始追加 fd；
+  - `close_fd(fd) -> bool`、`read_fd(fd, max_len) -> string`、`write_fd(fd, data) -> i64`、`append_fd(fd, data) -> i64`（写入 `O_APPEND` 打开的 fd 时每次写入原子追加）。
+- 随机访问（不改变文件偏移）：
+  - `pread(fd, offset, max_len) -> string` / `pread_result(fd, offset, max_len) -> string_result`：`pread(2)` 至多 `min(max_len, 16 MiB)` 字节；偏移/长度非法返回空串并保留 `EINVAL`，EOF 与错误由 `pread_result` 区分（EOF 为 `ok("")`，错误为 `err(errno)`，内部先将 errno 置 0）；
+  - `pwrite(fd, offset, data) -> i64` / `pwrite_result(fd, offset, data) -> i64_result`：循环 `pwrite(2)` 写完所有字节，遇到 `EINTR` 重试；负偏移为 `EINVAL`，空串写入返回 `0`；不移动共享文件偏移；允许越过 EOF 创建稀疏零洞。
+- 截断与持久化：
+  - `truncate(path, length) -> bool` / `truncate_result`、`ftruncate(fd, length) -> bool` / `ftruncate_result`：缩短或零扩展文件，负长度为 `EINVAL`；
+  - `fsync(fd) -> bool` / `fsync_result`、`fdatasync(fd) -> bool` / `fdatasync_result`：把文件/元数据刷到稳定存储，失败保留 errno（如无效 fd 为 `EBADF`）；
+  - `sync_dir(path) -> bool` / `sync_dir_result(path)`：`open_dir` 后对目录 fd 执行 `fsync` 并关闭，用于持久化创建/重命名/删除目录项；
+  - `realpath_result`/`canonical_result`（已有）继续提供规范化绝对路径与 `ENOENT`/`ELOOP`/`EINVAL` 错误语义。
+- 权限与属主：
+  - `chmod(path, mode) -> bool` / `chmod_result(path, mode) -> bool_result`（已有路径权限封装）；
+  - `fchmod(fd, mode) -> bool` / `fchmod_result(fd, mode) -> bool_result`：对 raw fd 调用 `fchmod(2)`；
+  - `chown(path, uid, gid) -> bool` / `chown_result`、`fchown(fd, uid, gid) -> bool` / `fchown_result`：`uid`/`gid` 为 `-1` 表示不修改对应字段，小于 `-1` 返回 `EINVAL`，非 root 修改他人属主返回 `EPERM`。
+- 文件锁：
+  - BSD `flock(2)`：`flock(fd, op) -> bool` / `flock_result(fd, op)`、`flock_shared(fd, nonblock)`、`flock_exclusive(fd, nonblock)`、`flock_unlock(fd)`；`op` 位由 `std.os` 常量函数提供（Linux 值：`flock_sh()=1`、`flock_ex()=2`、`flock_nb()=4`、`flock_un()=8`，可用 `bor` 组合；非法 op 位返回 `EINVAL`）。锁关联 open file description，同一文件独立的两个 open fd 互相冲突，非阻塞冲突为 `EAGAIN`/`EWOULDBLOCK`；
+  - POSIX 记录锁 `fcntl(F_GETLK/F_SETLK/F_SETLKW)`：`fcntl_lock(fd, cmd, kind, start, length) -> i64`（`whence` 固定 `SEEK_SET=0`）、`fcntl_lock_result(...) -> i64_result`、`lock_shared(fd, start, length, nonblock) -> bool`、`lock_exclusive(fd, start, length, nonblock) -> bool`、`lock_unlock(fd, start, length) -> bool`、`lock_query(fd, kind, start, length) -> i64`；常量函数 `f_getlk()=5`、`f_setlk()=6`、`f_setlkw()=7`、`f_rdlck()=0`、`f_wrclk()=1`、`f_unlck()=2`，`length=0` 表示到 EOF。`fcntl_lock`/`lock_query` 成功返回 `0`，失败返回 `-1` 并保留 errno；`F_GETLK` 查询返回 `0=无冲突`、`1=读锁冲突`、`2=写锁冲突`（不修改自身锁），POSIX 锁按进程归属，同进程内不同 fd 不互斥，跨进程/不同进程的 fd 冲突返回 `EAGAIN`/`EACCES`。
+- 原子替换（可验证的崩溃一致性序列）：
+  - `atomic_write(path, content) -> bool` / `atomic_write_result(path, content) -> bool_result`：在目标同目录以 `open_exclusive` 独占新建唯一临时文件 `.anl-tmp-<16 hex>`（最多 128 次冲突重试；已有目标保留其权限低 12 位，否则 0644），写入全部内容 → `fsync` 临时文件 → `close_fd` → `rename` 原子覆盖目标（`os.rename` 同目录 rename 原子）→ `open_dir` + `fsync` 父目录持久化目录项；任一步失败返回 errno 并尽最大努力清理临时文件，在 `rename` 前目标旧内容保持不变；目标为目录（`EISDIR`）、父目录不存在（`ENOENT`）、无权创建临时文件（`EACCES`，只读目录）时均显式失败且不留下临时文件。`atomic_write` 在目录 fsync 失败时返回 false（此时 rename 已完成，调用者可据此告警）；真实掉电/文件系统日志重放不在测试内模拟，可验证部分为 temp→fsync→rename→dir-fsync 顺序、失败清理、旧内容保留与并发写入原子性。
+- 验收测试：`make fs-locking-test`（`tests/fs_locking_smoke.py`）在解释器与原生双后端覆盖常量/边界、`pread`/`pwrite` 偏移不变与稀疏洞、负偏移/坏 fd/空读写/EOF 区分、`truncate`/`ftruncate` 扩缩、`fsync`/`fdatasync`/`sync_dir`/`open_dir` 错误路径、`append_fd`/`append_file`、`chmod`/`fchmod`/`chown`/`fchown`（含非 root `EPERM`/只读目录 `EACCES`）、`flock` 共享/排他/升级/非阻塞冲突与非法 op、POSIX 记录锁查询/加解锁/参数错误、跨进程 `flock` 与 `fcntl` 冲突（Python 父进程持锁，子进程解释器/原生均返回冲突与 errno）、`realpath` 符号链接规范化、`atomic_write` 失败清理/权限保留/目录目标拒绝，以及 4 线程并发 `pwrite`、`O_APPEND` 追加与并发 `atomic_write`（最终内容完整且无临时文件残留），并检查 ASan/LSan。
+
 ## `std.regex`
 
 基于 POSIX 扩展正则（`regex.h`）的安全封装，不暴露 `regex_t` 指针：
@@ -1263,6 +1293,21 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `mkdir(path string, mode u32) -> bool`：`mkdir(path, mode & 07777)`，成功返回 `true`，失败返回 `false` 并保留 `errno`；
 - `rmdir(path string) -> bool`：`rmdir(path)` 删除空目录，成功返回 `true`，失败返回 `false` 并保留 `errno`；
 - `symlink(target string, path string) -> bool`：`symlink(target, path)` 创建符号链接，成功返回 `true`，失败返回 `false` 并保留 `errno`。
+
+随机访问、持久化、权限与文件锁原语（均需要 `io` 效果；Linux 使用 `pread`/`pwrite`/`truncate`/`ftruncate`/`fsync`/`fdatasync`/`chmod`/`fchmod`/`chown`/`fchown`/`flock`/`fcntl(F_GETLK/F_SETLK/F_SETLKW)`，Windows 对打开/定位读写/截断/同步/`flock` 尽力实现、其余返回 `ENOSYS`；路径参数复用 ptr+len 复制并拒绝 NUL/超长路径，错误时保留 `errno`）：
+
+- `file_open_rw(path string) -> i64`：`open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644)`，不截断已有文件，返回 fd 或 `-1`；
+- `file_open_exclusive(path string, mode u32) -> i64`：`O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC`（模式 `mode & 07777`），已存在返回 `-1` 并保留 `EEXIST`；
+- `file_open_dir(path string) -> i64`：`O_RDONLY | O_DIRECTORY | O_CLOEXEC` 打开目录，非目录返回 `-1` 并保留 `ENOTDIR`；
+- `pread(fd i64, offset i64, max_len u64) -> string`：`pread(2)` 至多 `min(max_len, 16 MiB)` 字节并重试 `EINTR`，不改变偏移；返回读取字节、EOF 或错误为空串并保留 `errno`（负偏移/长度为 `EINVAL`，坏 fd 为 `EBADF`）；
+- `pwrite(fd i64, offset i64, data string) -> i64`：循环 `pwrite(2)` 写完所有字节并重试 `EINTR`，不改变偏移；返回写入字节数或 `-1`（负偏移 `EINVAL`，空数据返回 `0`）；
+- `ftruncate(fd i64, length i64) -> bool`、`truncate(path string, length i64) -> bool`：缩/扩文件，负长度 `EINVAL`，成功 `true`，失败 `false` 并保留 `errno`；
+- `fsync(fd i64) -> bool`、`fdatasync(fd i64) -> bool`：重试 `EINTR` 刷盘（Windows 为 `FlushFileBuffers`），失败保留 `errno`；
+- `chmod(path string, mode u32) -> bool`、`fchmod(fd i64, mode u32) -> bool`：修改权限位（`mode & 07777`）；
+- `chown(path string, uid i64, gid i64) -> bool`、`fchown(fd i64, uid i64, gid i64) -> bool`：修改属主/属组，`uid`/`gid` 为 `-1` 表示不变，小于 `-1` 为 `EINVAL`（Windows 返回 `ENOSYS`）；
+- `flock(fd i64, op u32) -> i64`：BSD `flock(2)`，`op` 为 `flock_sh/flock_ex/flock_nb/flock_un` 常量组合；成功返回 `0`，失败 `-1` 并保留 `errno`（非阻塞冲突 `EAGAIN`/`EWOULDBLOCK`，非法 op 位 `EINVAL`）；
+- `fcntl_lock(fd i64, cmd u32, kind u32, whence u32, start i64, len i64) -> i64`：构造 `struct flock` 调用 `fcntl`（重试 `EINTR`）；`cmd` 为 `f_getlk/f_setlk/f_setlkw`，`kind` 为 `f_rdlck/f_wrclk/f_unlck`，`whence` 为 `0/1/2`；`F_SETLK`/`F_SETLKW` 成功返回 `0`、失败 `-1` 并保留 errno；`F_GETLK` 成功返回 `0=无冲突`、`1=读锁冲突`、`2=写锁冲突`、失败 `-1`；
+- 常量函数：`flock_sh() -> u32`（1）、`flock_ex() -> u32`（2）、`flock_nb() -> u32`（4）、`flock_un() -> u32`（8）、`f_getlk() -> u32`（5）、`f_setlk() -> u32`（6）、`f_setlkw() -> u32`（7）、`f_rdlck() -> u32`（0）、`f_wrclk() -> u32`（1）、`f_unlck() -> u32`（2）（Linux ABI 数值）。
 
 `io_uring` 与共享内存映射原语（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`。这些是原始系统调用封装：地址参数为 `u64` 原始地址，属不安全表面，调用者必须在 `unsafe` 边界内构造地址并保证参数缓冲/目标内存在调用及映射存续期间有效、对齐且不被提前释放；本组只提供原始系统调用与共享内存映射原语，高阶环生命周期 API 见下文，`std.async` 的 `io_uring` provider 已在 Linux 实现并验证）：
 

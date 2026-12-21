@@ -7327,6 +7327,146 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_dir")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os file open rw/dir takes path");
+    anl_sem_type *p = NULL;
+    if (!lookup_temp(fc, items[1], &p) || p->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os file open rw/dir requires string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.file_open_exclusive")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.file_open_exclusive takes path and mode");
+    anl_sem_type *p = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &m) ||
+        p->kind != ANL_SEM_STRING ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.file_open_exclusive requires string and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.pread")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.pread takes fd, offset, max_len");
+    anl_sem_type *f = NULL, *o = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &m) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || !o->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.pread requires i64 fd, i64 offset, u64 max_len");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.pwrite")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.pwrite takes fd, offset, data");
+    anl_sem_type *f = NULL, *o = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &d) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || !o->is_signed ||
+        d->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.pwrite requires i64 fd, i64 offset, string data");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.ftruncate")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.ftruncate takes fd and length");
+    anl_sem_type *f = NULL, *l = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &l) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || !l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.ftruncate requires i64 fd and i64 length");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.truncate")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.truncate takes path and length");
+    anl_sem_type *p = NULL, *l = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &l) ||
+        p->kind != ANL_SEM_STRING ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || !l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.truncate requires string path and i64 length");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fsync") || atom_is(head, "os.fdatasync")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os sync op takes fd");
+    anl_sem_type *f = NULL;
+    if (!lookup_temp(fc, items[1], &f) || f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os sync op requires i64 fd");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.chmod")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.chmod takes path and mode");
+    anl_sem_type *p = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &m) ||
+        p->kind != ANL_SEM_STRING ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.chmod requires string and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fchmod")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fchmod takes fd and mode");
+    anl_sem_type *f = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &m) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 32 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fchmod requires i64 fd and u32 mode");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.chown")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.chown takes path, uid, gid");
+    anl_sem_type *p = NULL, *u = NULL, *g = NULL;
+    if (!lookup_temp(fc, items[1], &p) || !lookup_temp(fc, items[2], &u) ||
+        !lookup_temp(fc, items[3], &g) ||
+        p->kind != ANL_SEM_STRING ||
+        u->kind != ANL_SEM_INT || u->bits != 64 || !u->is_signed ||
+        g->kind != ANL_SEM_INT || g->bits != 64 || !g->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.chown requires string, i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fchown")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fchown takes fd, uid, gid");
+    anl_sem_type *f = NULL, *u = NULL, *g = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &u) ||
+        !lookup_temp(fc, items[3], &g) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        u->kind != ANL_SEM_INT || u->bits != 64 || !u->is_signed ||
+        g->kind != ANL_SEM_INT || g->bits != 64 || !g->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fchown requires i64, i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.flock")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.flock takes fd and op");
+    anl_sem_type *f = NULL, *o = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.flock requires i64 fd and u32 op");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.fcntl_lock")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.fcntl_lock takes fd, cmd, kind, whence, start, len");
+    anl_sem_type *f=NULL,*c=NULL,*k=NULL,*w=NULL,*s=NULL,*l=NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &c) ||
+        !lookup_temp(fc, items[3], &k) || !lookup_temp(fc, items[4], &w) ||
+        !lookup_temp(fc, items[5], &s) || !lookup_temp(fc, items[6], &l) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        c->kind != ANL_SEM_INT || c->bits != 32 || c->is_signed ||
+        k->kind != ANL_SEM_INT || k->bits != 32 || k->is_signed ||
+        w->kind != ANL_SEM_INT || w->bits != 32 || w->is_signed ||
+        s->kind != ANL_SEM_INT || s->bits != 64 || !s->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 64 || !l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fcntl_lock requires i64, u32, u32, u32, i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.seek")) {
     if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.seek takes fd, offset, whence");
     anl_sem_type *f = NULL, *o = NULL, *w = NULL;

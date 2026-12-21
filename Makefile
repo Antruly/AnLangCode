@@ -883,6 +883,9 @@ fs-adv-test: all
 fs-async-test: all
 	python3 tests/fs_async_smoke.py
 
+fs-locking-test: all
+	python3 tests/fs_locking_smoke.py
+
 string-escape-test: all
 	python3 tests/string_escape_smoke.py
 

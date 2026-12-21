@@ -166,6 +166,7 @@ make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试
 make fs-adv-test         # std.fs 条目类型/遍历策略/glob/元数据/临时文件/递归删除双后端测试
 make fs-async-test       # std.fs 异步文件 worker 池/有界队列/取消/错误码/大文件校验和双后端测试
+make fs-locking-test     # std.os/std.fs 随机访问/截断/fsync/权限/文件锁/原子替换双后端测试（含并发与跨进程锁冲突）
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
 make unicode-case-test # Unicode 大小写/属性/空白裁剪双后端与查找性能测试
 make unicode-grapheme-test # Unicode 扩展字素簇（UAX #29）与 NFC/NFD 规范化双后端及线性性能测试
@@ -212,3 +213,4 @@ make fs-link-test      # chmod/symlink 双后端测试
 
 make fs-adv-test       # 目录条目/有界遍历/glob/元数据/临时文件/递归删除双后端测试
 make fs-async-test     # std.fs 异步文件 worker 池/队列/取消/错误码/大文件校验和双后端测试
+make fs-locking-test   # std.fs/std.os 随机访问/截断/fsync/权限/文件锁/原子替换双后端测试（含并发与跨进程锁冲突）

@@ -37,6 +37,7 @@ make fs-result-test    # std.fs result-style error API dual-backend smoke
 make crypto-sign-test  # Ed25519 RFC 8032 sign/verify, X25519 RFC 7748 shared secret, opaque key handle lifecycle dual-backend vectors/negative tests
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
 make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
+make fs-locking-test   # std.os/std.fs pread/pwrite/ftruncate/fsync/chmod/chown/flock/fcntl locks/atomic replace dual-backend smoke
 make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull streaming tokenizer dual-backend/ASan/large/deep smoke
 make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)
 make win-iocp-test     # std.os IOCP post/cancel builtins: Linux ENOSYS stubs, diagnostics and LLVM lowering

@@ -7205,6 +7205,145 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.file_open_rw") || atom_is(head, "os.file_open_dir")) {
+    if (len != 2) return fail(g->ctx, expr, "os file open rw/dir takes path");
+    const anl_sexpr *pt = NULL; size_t pv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !atom_is(pt, "string"))
+      return fail(g->ctx, expr, "os file open rw/dir requires string");
+    const char *op = atom_is(head, "os.file_open_rw") ? "os.file_open_rw" : "os.file_open_dir";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.file_open_exclusive")) {
+    if (len != 3) return fail(g->ctx, expr, "os.file_open_exclusive takes path and mode");
+    const anl_sexpr *pt = NULL, *mt = NULL; size_t pv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(pt, "string") || !atom_is(mt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.file_open_exclusive requires string and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.file_open_exclusive %%%zu %%%zu))", t, pv, mv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.pread")) {
+    if (len != 4) return fail(g->ctx, expr, "os.pread takes fd, offset, max_len");
+    const anl_sexpr *ft = NULL, *ot = NULL, *mt = NULL; size_t fv = 0, ov = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &mt, &mv) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "i64") || !atom_is(mt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.pread requires i64 fd, i64 offset, u64 max_len");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.pread %%%zu %%%zu %%%zu))", t, fv, ov, mv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.pwrite")) {
+    if (len != 4) return fail(g->ctx, expr, "os.pwrite takes fd, offset, data");
+    const anl_sexpr *ft = NULL, *ot = NULL, *dt = NULL; size_t fv = 0, ov = 0, dv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &dt, &dv) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "i64") || !atom_is(dt, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.pwrite requires i64 fd, i64 offset, string data");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.pwrite %%%zu %%%zu %%%zu))", t, fv, ov, dv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.ftruncate")) {
+    if (len != 3) return fail(g->ctx, expr, "os.ftruncate takes fd and length");
+    const anl_sexpr *ft = NULL, *lt = NULL; size_t fv = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &lt, &lv) ||
+        !atom_is(ft, "i64") || !atom_is(lt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.ftruncate requires i64 fd and i64 length");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.ftruncate %%%zu %%%zu))", t, fv, lv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.truncate")) {
+    if (len != 3) return fail(g->ctx, expr, "os.truncate takes path and length");
+    const anl_sexpr *pt = NULL, *lt = NULL; size_t pv = 0, lv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &lt, &lv) ||
+        !atom_is(pt, "string") || !atom_is(lt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.truncate requires string path and i64 length");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.truncate %%%zu %%%zu))", t, pv, lv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fsync") || atom_is(head, "os.fdatasync")) {
+    if (len != 2) return fail(g->ctx, expr, "os sync op takes fd");
+    const anl_sexpr *ft = NULL; size_t fv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !atom_is(ft, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os sync op requires i64 fd");
+    const char *op = atom_is(head, "os.fsync") ? "os.fsync" : "os.fdatasync";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, fv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.chmod")) {
+    if (len != 3) return fail(g->ctx, expr, "os.chmod takes path and mode");
+    const anl_sexpr *pt = NULL, *mt = NULL; size_t pv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(pt, "string") || !atom_is(mt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.chmod requires string and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.chmod %%%zu %%%zu))", t, pv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fchmod")) {
+    if (len != 3) return fail(g->ctx, expr, "os.fchmod takes fd and mode");
+    const anl_sexpr *ft = NULL, *mt = NULL; size_t fv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(ft, "i64") || !atom_is(mt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fchmod requires i64 fd and u32 mode");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.fchmod %%%zu %%%zu))", t, fv, mv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.chown")) {
+    if (len != 4) return fail(g->ctx, expr, "os.chown takes path, uid, gid");
+    const anl_sexpr *pt = NULL, *ut = NULL, *gt = NULL; size_t pv = 0, uv = 0, gv = 0;
+    if (!lower_expr(g, items[1], &pt, &pv) || !lower_expr(g, items[2], &ut, &uv) ||
+        !lower_expr(g, items[3], &gt, &gv) ||
+        !atom_is(pt, "string") || !atom_is(ut, "i64") || !atom_is(gt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.chown requires string, i64, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.chown %%%zu %%%zu %%%zu))", t, pv, uv, gv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fchown")) {
+    if (len != 4) return fail(g->ctx, expr, "os.fchown takes fd, uid, gid");
+    const anl_sexpr *ft = NULL, *ut = NULL, *gt = NULL; size_t fv = 0, uv = 0, gv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ut, &uv) ||
+        !lower_expr(g, items[3], &gt, &gv) ||
+        !atom_is(ft, "i64") || !atom_is(ut, "i64") || !atom_is(gt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fchown requires i64, i64, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.fchown %%%zu %%%zu %%%zu))", t, fv, uv, gv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.flock")) {
+    if (len != 3) return fail(g->ctx, expr, "os.flock takes fd and op");
+    const anl_sexpr *ft = NULL, *ot = NULL; size_t fv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ot, &ov) ||
+        !atom_is(ft, "i64") || !atom_is(ot, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.flock requires i64 fd and u32 op");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.flock %%%zu %%%zu))", t, fv, ov)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.fcntl_lock")) {
+    if (len != 7) return fail(g->ctx, expr, "os.fcntl_lock takes fd, cmd, kind, whence, start, len");
+    const anl_sexpr *ft=NULL,*ct=NULL,*kt=NULL,*wt=NULL,*st=NULL,*lt=NULL;
+    size_t fv=0,cv=0,kv=0,wv=0,sv=0,lv=0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ct, &cv) ||
+        !lower_expr(g, items[3], &kt, &kv) || !lower_expr(g, items[4], &wt, &wv) ||
+        !lower_expr(g, items[5], &st, &sv) || !lower_expr(g, items[6], &lt, &lv) ||
+        !atom_is(ft, "i64") || !atom_is(ct, "u32") || !atom_is(kt, "u32") ||
+        !atom_is(wt, "u32") || !atom_is(st, "i64") || !atom_is(lt, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE", "os.fcntl_lock requires i64, u32, u32, u32, i64, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.fcntl_lock %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, cv, kv, wv, sv, lv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.seek")) {
     if (len != 4) return fail(g->ctx, expr, "os.seek takes fd, offset, whence");
     const anl_sexpr *ft = NULL, *ot = NULL, *wt = NULL; size_t fv = 0, ov = 0, wv = 0;

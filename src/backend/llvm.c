@@ -1715,6 +1715,21 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_file_open_read", "declare i64 @anl_os_file_open_read(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_file_open_write", "declare i64 @anl_os_file_open_write(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_file_open_append", "declare i64 @anl_os_file_open_append(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_rw", "declare i64 @anl_os_file_open_rw(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_exclusive", "declare i64 @anl_os_file_open_exclusive(ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_file_open_dir", "declare i64 @anl_os_file_open_dir(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_pread", "declare i64 @anl_os_pread(i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_pwrite", "declare i64 @anl_os_pwrite(i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_ftruncate", "declare i32 @anl_os_ftruncate(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_truncate", "declare i32 @anl_os_truncate(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fsync", "declare i32 @anl_os_fsync(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fdatasync", "declare i32 @anl_os_fdatasync(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_chmod", "declare i32 @anl_os_chmod(ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_fchmod", "declare i32 @anl_os_fchmod(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_chown", "declare i32 @anl_os_chown(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fchown", "declare i32 @anl_os_fchown(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_flock", "declare i64 @anl_os_flock(i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_fcntl_lock", "declare i64 @anl_os_fcntl_lock(i64, i32, i32, i32, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_os_seek", "declare i64 @anl_os_seek(i64, i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_socket_stream", "declare i64 @anl_os_socket_stream(i32)") &&
          ensure_plain_decl(b, "R:anl_os_socket_dgram", "declare i64 @anl_os_socket_dgram(i32)") &&
@@ -6286,6 +6301,166 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      atom_eq(head, "os.file_open_write") ? "anl_os_file_open_write" :
                                                             "anl_os_file_open_append";
     em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.file_open_rw") || atom_eq(head, "os.file_open_dir")) {
+    if (len != 2) return bfail(b, op, "os file open rw/dir takes path");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    const char *fn = atom_eq(head, "os.file_open_rw") ? "anl_os_file_open_rw" : "anl_os_file_open_dir";
+    em(f, "  %s = call i64 @%s(ptr %s, i64 %s)", r, fn, pp, pl);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.file_open_exclusive")) {
+    if (len != 3) return bfail(b, op, "os.file_open_exclusive takes path and mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = call i64 @anl_os_file_open_exclusive(ptr %s, i64 %s, i32 %s)", r, pp, pl, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.pread")) {
+    if (len != 4) return bfail(b, op, "os.pread takes fd, offset, max_len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_os_pread_string(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    b->need_os = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "os.pwrite")) {
+    if (len != 4) return bfail(b, op, "os.pwrite takes fd, offset, data");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v3);
+    em(f, "  %s = call i64 @anl_os_pwrite(i64 %s, ptr %s, i64 %s, i64 %s)", r, v1, dp, dl, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.ftruncate")) {
+    if (len != 3) return bfail(b, op, "os.ftruncate takes fd and length");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_os_ftruncate(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.truncate")) {
+    if (len != 3) return bfail(b, op, "os.truncate takes path and length");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = call i32 @anl_os_truncate(ptr %s, i64 %s, i64 %s)", r, pp, pl, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.fsync") || atom_eq(head, "os.fdatasync")) {
+    if (len != 2) return bfail(b, op, "os sync op takes fd");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    const char *fn = atom_eq(head, "os.fsync") ? "anl_os_fsync" : "anl_os_fdatasync";
+    em(f, "  %s = call i32 @%s(i64 %s)", r, fn, v1);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.chmod")) {
+    if (len != 3) return bfail(b, op, "os.chmod takes path and mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = call i32 @anl_os_chmod(ptr %s, i64 %s, i32 %s)", r, pp, pl, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.fchmod")) {
+    if (len != 3) return bfail(b, op, "os.fchmod takes fd and mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_os_fchmod(i64 %s, i32 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.chown")) {
+    if (len != 4) return bfail(b, op, "os.chown takes path, uid, gid");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *pp=new_val(f),*pl=new_val(f),*r=new_val(f),*c=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v1);
+    em(f, "  %s = call i32 @anl_os_chown(ptr %s, i64 %s, i64 %s, i64 %s)", r, pp, pl, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.fchown")) {
+    if (len != 4) return bfail(b, op, "os.fchown takes fd, uid, gid");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f),*c=new_val(f);
+    em(f, "  %s = call i32 @anl_os_fchown(i64 %s, i64 %s, i64 %s)", r, v1, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.flock")) {
+    if (len != 3) return bfail(b, op, "os.flock takes fd and op");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_os_flock(i64 %s, i32 %s)", r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.fcntl_lock")) {
+    if (len != 7) return bfail(b, op, "os.fcntl_lock takes fd, cmd, kind, whence, start, len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    char *t4=NULL,*v4=NULL,*t5=NULL,*v5=NULL,*t6=NULL,*v6=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL) ||
+        !resolve_operand(f,it[5],&t5,&v5,NULL) ||
+        !resolve_operand(f,it[6],&t6,&v6,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_os_fcntl_lock(i64 %s, i32 %s, i32 %s, i32 %s, i64 %s, i64 %s)",
+       r, v1, v2, v3, v4, v5, v6);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "os.seek")) {
@@ -13252,6 +13427,30 @@ static const char k_anl_net_helpers[] =
 ;
 
 static const char k_anl_os_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_os_pread_string(i64 %fd, i64 %off, i64 %maxlen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 16777216\n"
+"  %clamped = select i1 %toolarge, i64 16777216, i64 %maxlen\n"
+"  %iszero = icmp eq i64 %clamped, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
+"  %zcall = call i64 @anl_os_pread(i64 %fd, ptr %zbuf, i64 0, i64 %off)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %clamped)\n"
+"  %n = call i64 @anl_os_pread(i64 %fd, ptr %buf, i64 %clamped, i64 %off)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n\n"
+"  %toomuch = icmp sgt i64 %n0, %clamped\n"
+"  %n1 = select i1 %toomuch, i64 %clamped, i64 %n0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n1, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
 "define internal dso_local { ptr, i64 } @anl_os_read_string(i64 %fd, i64 %maxlen) nounwind {\n"
 "entry:\n"
 "  %toolarge = icmp ugt i64 %maxlen, 16777216\n"

@@ -23,6 +23,7 @@
 #define ANL_EBADF EBADF
 #define ANL_EINVAL EINVAL
 #define ANL_EMFILE EMFILE
+#define ANL_EFAULT EFAULT
 #endif
 #ifdef __linux__
 #include <arpa/inet.h>
@@ -32,6 +33,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -2228,6 +2230,576 @@ int64_t anl_os_seek(int64_t fd, int64_t offset, uint32_t whence) {
   (void)fd;
   (void)offset;
   (void)whence;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_file_open_rw(const char *path, int64_t len) {
+#ifdef _WIN32
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
+  HANDLE h = CreateFileA(buf, GENERIC_READ | GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    errno = anl_win_map_winerror(GetLastError());
+    return -1;
+  }
+  int64_t fd = os_win_handle_register_impl((uintptr_t)h,
+                                           ANL_OS_WIN_HANDLE_FILE);
+  if (fd < 0) {
+    int e = errno;
+    CloseHandle(h);
+    errno = e;
+    return -1;
+  }
+  return fd;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+  } while (fd < 0 && errno == EINTR);
+  return (int64_t)fd;
+#else
+  (void)path;
+  (void)len;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_file_open_exclusive(const char *path, int64_t len, uint32_t mode) {
+#ifdef _WIN32
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
+  HANDLE h = CreateFileA(buf, GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    errno = anl_win_map_winerror(GetLastError());
+    return -1;
+  }
+  if ((mode & 0222u) == 0u) {
+    DWORD attrs = GetFileAttributesA(buf);
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+      (void)SetFileAttributesA(buf, attrs | FILE_ATTRIBUTE_READONLY);
+  }
+  int64_t fd = os_win_handle_register_impl((uintptr_t)h,
+                                           ANL_OS_WIN_HANDLE_FILE);
+  if (fd < 0) {
+    int e = errno;
+    CloseHandle(h);
+    errno = e;
+    return -1;
+  }
+  return fd;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+              (mode_t)(mode & 07777u));
+  } while (fd < 0 && errno == EINTR);
+  return (int64_t)fd;
+#else
+  (void)path;
+  (void)len;
+  (void)mode;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_file_open_dir(const char *path, int64_t len) {
+#ifdef _WIN32
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
+  HANDLE h = CreateFileA(buf, GENERIC_READ,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+                         NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    errno = anl_win_map_winerror(GetLastError());
+    return -1;
+  }
+  int64_t fd = os_win_handle_register_impl((uintptr_t)h,
+                                           ANL_OS_WIN_HANDLE_FILE);
+  if (fd < 0) {
+    int e = errno;
+    CloseHandle(h);
+    errno = e;
+    return -1;
+  }
+  return fd;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
+  int fd;
+  do {
+    fd = open(buf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  } while (fd < 0 && errno == EINTR);
+  return (int64_t)fd;
+#else
+  (void)path;
+  (void)len;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_pread(int64_t fd, void *buf, int64_t len, int64_t offset) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (len < 0 || offset < 0) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+#ifdef _WIN32
+  if (buf == NULL) {
+    errno = ANL_EFAULT;
+    return -1;
+  }
+  if (len > ANL_OS_MAX_IO) len = ANL_OS_MAX_IO;
+  anl_win_handle_slot *slot = os_win_handle_get(fd);
+  if (slot == NULL) return -1;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE) {
+    errno = ANL_ESPIPE;
+    return -1;
+  }
+  OVERLAPPED ov;
+  memset(&ov, 0, sizeof ov);
+  ov.Offset = (DWORD)((uint64_t)offset & 0xffffffffu);
+  ov.OffsetHigh = (DWORD)(((uint64_t)offset >> 32) & 0xffffffffu);
+  DWORD got = 0;
+  if (!ReadFile(slot->sys, buf, (DWORD)len, &got, &ov)) {
+    DWORD err = GetLastError();
+    if (err == ERROR_HANDLE_EOF) return 0;
+    errno = anl_win_map_winerror(err);
+    return -1;
+  }
+  return (int64_t)got;
+#elif defined(__linux__)
+  if (buf == NULL) {
+    errno = EFAULT;
+    return -1;
+  }
+  if (len > ANL_OS_MAX_IO) len = ANL_OS_MAX_IO;
+  ssize_t n;
+  do {
+    n = pread((int)fd, buf, (size_t)len, (off_t)offset);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return -1;
+  return (int64_t)n;
+#else
+  (void)buf;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_pwrite(int64_t fd, const void *data, int64_t len, int64_t offset) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (len < 0 || offset < 0) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+  if (data == NULL) {
+    errno = ANL_EFAULT;
+    return -1;
+  }
+#ifdef _WIN32
+  anl_win_handle_slot *slot = os_win_handle_get(fd);
+  if (slot == NULL) return -1;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE) {
+    errno = ANL_ESPIPE;
+    return -1;
+  }
+  const unsigned char *p = (const unsigned char *)data;
+  int64_t total = 0;
+  while (total < len) {
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    uint64_t pos = (uint64_t)(offset + total);
+    ov.Offset = (DWORD)(pos & 0xffffffffu);
+    ov.OffsetHigh = (DWORD)((pos >> 32) & 0xffffffffu);
+    DWORD wrote = 0;
+    if (!WriteFile(slot->sys, p + total, (DWORD)(len - total), &wrote, &ov)) {
+      errno = anl_win_map_winerror(GetLastError());
+      return total > 0 ? total : -1;
+    }
+    if (wrote == 0) break;
+    total += (int64_t)wrote;
+  }
+  return total;
+#elif defined(__linux__)
+  const unsigned char *p = (const unsigned char *)data;
+  int64_t total = 0;
+  while (total < len) {
+    ssize_t n;
+    do {
+      n = pwrite((int)fd, p + total, (size_t)(len - total),
+                 (off_t)(offset + total));
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return total > 0 ? total : -1;
+    if (n == 0) {
+      if (total > 0) return total;
+      errno = EIO;
+      return -1;
+    }
+    total += (int64_t)n;
+  }
+  return total;
+#else
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int anl_os_ftruncate(int64_t fd, int64_t length) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+  if (length < 0) {
+    errno = ANL_EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  anl_win_handle_slot *slot = os_win_handle_get(fd);
+  if (slot == NULL) return 0;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE) {
+    errno = ANL_ESPIPE;
+    return 0;
+  }
+  LARGE_INTEGER pos;
+  pos.QuadPart = (LONGLONG)length;
+  if (!SetFilePointerEx(slot->sys, pos, NULL, FILE_BEGIN)) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  if (!SetEndOfFile(slot->sys)) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  return 1;
+#elif defined(__linux__)
+  int r;
+  do {
+    r = ftruncate((int)fd, (off_t)length);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_truncate(const char *path, int64_t len, int64_t length) {
+  if (length < 0) {
+    errno = ANL_EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
+  HANDLE h = CreateFileA(buf, GENERIC_WRITE,
+                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  LARGE_INTEGER pos;
+  pos.QuadPart = (LONGLONG)length;
+  BOOL ok = SetFilePointerEx(h, pos, NULL, FILE_BEGIN) && SetEndOfFile(h);
+  if (!ok) errno = anl_win_map_winerror(GetLastError());
+  CloseHandle(h);
+  return ok ? 1 : 0;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  int r;
+  do {
+    r = truncate(buf, (off_t)length);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_fsync(int64_t fd) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+#ifdef _WIN32
+  anl_win_handle_slot *slot = os_win_handle_get(fd);
+  if (slot == NULL) return 0;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+  if (!FlushFileBuffers(slot->sys)) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  return 1;
+#elif defined(__linux__)
+  int r;
+  do {
+    r = fsync((int)fd);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_fdatasync(int64_t fd) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+#ifdef _WIN32
+  return anl_os_fsync(fd);
+#elif defined(__linux__)
+  int r;
+  do {
+    r = fdatasync((int)fd);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_chmod(const char *path, int64_t len, uint32_t mode) {
+#ifdef _WIN32
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
+  DWORD attrs = GetFileAttributesA(buf);
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  if ((mode & 0222u) != 0u) attrs &= ~(DWORD)FILE_ATTRIBUTE_READONLY;
+  else attrs |= (DWORD)FILE_ATTRIBUTE_READONLY;
+  if (!SetFileAttributesA(buf, attrs)) {
+    errno = anl_win_map_winerror(GetLastError());
+    return 0;
+  }
+  return 1;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  int r;
+  do {
+    r = chmod(buf, (mode_t)(mode & 07777u));
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  (void)mode;
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_fchmod(int64_t fd, uint32_t mode) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+#ifdef _WIN32
+  (void)mode;
+  errno = OS_ENOSYS;
+  return 0;
+#elif defined(__linux__)
+  int r;
+  do {
+    r = fchmod((int)fd, (mode_t)(mode & 07777u));
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  (void)mode;
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_chown(const char *path, int64_t len, int64_t uid, int64_t gid) {
+  if (uid < -1 || gid < -1) {
+    errno = ANL_EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  (void)path;
+  (void)len;
+  (void)uid;
+  (void)gid;
+  errno = OS_ENOSYS;
+  return 0;
+#elif defined(__linux__)
+  char buf[ANL_OS_PATH_MAX + 1];
+  if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return 0;
+  int r;
+  do {
+    r = chown(buf, (uid_t)uid, (gid_t)gid);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  (void)path;
+  (void)len;
+  (void)uid;
+  (void)gid;
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int anl_os_fchown(int64_t fd, int64_t uid, int64_t gid) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return 0;
+  }
+  if (uid < -1 || gid < -1) {
+    errno = ANL_EINVAL;
+    return 0;
+  }
+#ifdef _WIN32
+  (void)uid;
+  (void)gid;
+  errno = OS_ENOSYS;
+  return 0;
+#elif defined(__linux__)
+  int r;
+  do {
+    r = fchown((int)fd, (uid_t)uid, (gid_t)gid);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 1 : 0;
+#else
+  (void)uid;
+  (void)gid;
+  errno = OS_ENOSYS;
+  return 0;
+#endif
+}
+
+int64_t anl_os_flock(int64_t fd, uint32_t op) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if ((op & ~15u) != 0u) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+#ifdef _WIN32
+  anl_win_handle_slot *slot = os_win_handle_get(fd);
+  if (slot == NULL) return -1;
+  if (slot->kind != ANL_OS_WIN_HANDLE_FILE) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  DWORD lo = 0u, hi = 0xffffffffu;
+  if ((op & 8u) != 0u) {
+    if (!UnlockFile(slot->sys, lo, hi, lo, hi)) {
+      errno = anl_win_map_winerror(GetLastError());
+      return -1;
+    }
+    return 0;
+  }
+  DWORD flags = 0u;
+  if ((op & 2u) != 0u) flags |= LOCKFILE_EXCLUSIVE_LOCK;
+  if ((op & 4u) != 0u) flags |= LOCKFILE_FAIL_IMMEDIATELY;
+  OVERLAPPED ov;
+  memset(&ov, 0, sizeof ov);
+  if (!LockFileEx(slot->sys, flags, 0u, lo, hi, &ov)) {
+    DWORD err = GetLastError();
+    errno = err == ERROR_LOCK_VIOLATION ? ANL_EAGAIN
+             : anl_win_map_winerror(err);
+    return -1;
+  }
+  return 0;
+#elif defined(__linux__)
+  int r;
+  do {
+    r = flock((int)fd, (int)op);
+  } while (r < 0 && errno == EINTR);
+  return r == 0 ? 0 : -1;
+#else
+  (void)op;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_fcntl_lock(int64_t fd, uint32_t cmd, uint32_t type,
+                          uint32_t whence, int64_t start, int64_t len) {
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (whence > 2u || type > 2u) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+#ifdef _WIN32
+  (void)cmd;
+  (void)type;
+  (void)whence;
+  (void)start;
+  (void)len;
+  errno = OS_ENOSYS;
+  return -1;
+#elif defined(__linux__)
+  if (cmd != (uint32_t)F_GETLK && cmd != (uint32_t)F_SETLK &&
+      cmd != (uint32_t)F_SETLKW) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  struct flock fl;
+  memset(&fl, 0, sizeof fl);
+  fl.l_type = (short)type;
+  fl.l_whence = (short)whence;
+  fl.l_start = (off_t)start;
+  fl.l_len = (off_t)len;
+  int r;
+  do {
+    r = fcntl((int)fd, (int)cmd, &fl);
+  } while (r < 0 && errno == EINTR);
+  if (r < 0) return -1;
+  if (cmd == (uint32_t)F_GETLK) {
+    if (fl.l_type == F_RDLCK) return 1;
+    if (fl.l_type == F_WRLCK) return 2;
+    return 0;
+  }
+  return 0;
+#else
+  (void)cmd;
+  (void)type;
+  (void)whence;
+  (void)start;
+  (void)len;
   errno = OS_ENOSYS;
   return -1;
 #endif
