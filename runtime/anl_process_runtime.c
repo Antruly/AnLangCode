@@ -4,6 +4,7 @@
 #include "anl_process_runtime.h"
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,12 +53,13 @@ typedef struct anl_proc_slot {
 } anl_proc_slot;
 
 static anl_proc_slot anl_proc_slots[ANL_PROC_MAX_SLOTS];
+static pthread_mutex_t g_proc_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int64_t anl_proc_encode(size_t idx, uint32_t gen) {
   return (int64_t)(((uint64_t)gen << ANL_PROC_SLOT_BITS) | (uint64_t)(idx + 1u));
 }
 
-static anl_proc_slot *anl_proc_lookup(int64_t handle) {
+static anl_proc_slot *anl_proc_lookup_locked(int64_t handle) {
   if (handle <= 0) return NULL;
   uint64_t raw = (uint64_t)handle;
   uint64_t low = raw & ((1u << ANL_PROC_SLOT_BITS) - 1u);
@@ -69,7 +71,15 @@ static anl_proc_slot *anl_proc_lookup(int64_t handle) {
   return slot;
 }
 
+static anl_proc_slot *anl_proc_lookup(int64_t handle) {
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  pthread_mutex_unlock(&g_proc_lock);
+  return slot;
+}
+
 static int64_t anl_proc_alloc_slot(void) {
+  pthread_mutex_lock(&g_proc_lock);
   for (size_t i = 0; i < ANL_PROC_MAX_SLOTS; ++i) {
     anl_proc_slot *slot = &anl_proc_slots[i];
     if (slot->alive) continue;
@@ -81,8 +91,11 @@ static int64_t anl_proc_alloc_slot(void) {
     slot->error = 0;
     slot->exit_code = -1;
     slot->signal = 0;
-    return anl_proc_encode(i, gen);
+    int64_t handle = anl_proc_encode(i, gen);
+    pthread_mutex_unlock(&g_proc_lock);
+    return handle;
   }
+  pthread_mutex_unlock(&g_proc_lock);
   return 0;
 }
 
@@ -102,6 +115,7 @@ typedef struct anl_proc_child_slot {
 static anl_proc_child_slot anl_proc_child_slots[ANL_PROC_MAX_SLOTS];
 
 static int64_t anl_proc_child_alloc(void) {
+  pthread_mutex_lock(&g_proc_lock);
   for (size_t i = 0; i < ANL_PROC_MAX_SLOTS; ++i) {
     anl_proc_child_slot *slot = &anl_proc_child_slots[i];
     if (slot->alive) continue;
@@ -116,12 +130,15 @@ static int64_t anl_proc_child_alloc(void) {
     slot->fd_err = -1;
     slot->exit_code = -1;
     slot->signal = 0;
-    return anl_proc_encode(i, gen);
+    int64_t handle = anl_proc_encode(i, gen);
+    pthread_mutex_unlock(&g_proc_lock);
+    return handle;
   }
+  pthread_mutex_unlock(&g_proc_lock);
   return 0;
 }
 
-static anl_proc_child_slot *anl_proc_child_lookup(int64_t handle) {
+static anl_proc_child_slot *anl_proc_child_lookup_locked(int64_t handle) {
   if (handle <= 0) return NULL;
   uint64_t raw = (uint64_t)handle;
   uint64_t low = raw & ((1u << ANL_PROC_SLOT_BITS) - 1u);
@@ -130,6 +147,13 @@ static anl_proc_child_slot *anl_proc_child_lookup(int64_t handle) {
   uint64_t gen = raw >> ANL_PROC_SLOT_BITS;
   anl_proc_child_slot *slot = &anl_proc_child_slots[idx];
   if (!slot->alive || (uint64_t)slot->gen != gen) return NULL;
+  return slot;
+}
+
+static anl_proc_child_slot *anl_proc_child_lookup(int64_t handle) {
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_child_slot *slot = anl_proc_child_lookup_locked(handle);
+  pthread_mutex_unlock(&g_proc_lock);
   return slot;
 }
 
@@ -243,24 +267,37 @@ int64_t anl_process_chdir(const char *path, int64_t len) {
 }
 
 int64_t anl_process_result_error(int64_t handle) {
-  anl_proc_slot *slot = anl_proc_lookup(handle);
-  return slot != NULL ? slot->error : -1;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  int64_t value = slot != NULL ? slot->error : -1;
+  pthread_mutex_unlock(&g_proc_lock);
+  return value;
 }
 
 int64_t anl_process_result_exit_code(int64_t handle) {
-  anl_proc_slot *slot = anl_proc_lookup(handle);
-  return slot != NULL ? slot->exit_code : -1;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  int64_t value = slot != NULL ? slot->exit_code : -1;
+  pthread_mutex_unlock(&g_proc_lock);
+  return value;
 }
 
 int64_t anl_process_result_signal(int64_t handle) {
-  anl_proc_slot *slot = anl_proc_lookup(handle);
-  return slot != NULL ? slot->signal : -1;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  int64_t value = slot != NULL ? slot->signal : -1;
+  pthread_mutex_unlock(&g_proc_lock);
+  return value;
 }
 
 char *anl_process_result_string(int64_t handle, int64_t which, int64_t *out_len) {
   if (out_len != NULL) *out_len = 0;
-  anl_proc_slot *slot = anl_proc_lookup(handle);
-  if (slot == NULL) return NULL;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  if (slot == NULL) {
+    pthread_mutex_unlock(&g_proc_lock);
+    return NULL;
+  }
   const char *src = NULL;
   size_t len = 0;
   if (which == 0) {
@@ -270,23 +307,32 @@ char *anl_process_result_string(int64_t handle, int64_t which, int64_t *out_len)
     src = slot->err;
     len = slot->err_len;
   } else {
+    pthread_mutex_unlock(&g_proc_lock);
     return NULL;
   }
   char *copy = anl_proc_copy_bytes(src, len);
+  pthread_mutex_unlock(&g_proc_lock);
   if (copy != NULL && out_len != NULL) *out_len = (int64_t)len;
   return copy;
 }
 
 int anl_process_result_free(int64_t handle) {
-  anl_proc_slot *slot = anl_proc_lookup(handle);
-  if (slot == NULL) return 0;
-  free(slot->out);
-  free(slot->err);
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_slot *slot = anl_proc_lookup_locked(handle);
+  if (slot == NULL) {
+    pthread_mutex_unlock(&g_proc_lock);
+    return 0;
+  }
+  char *out = slot->out;
+  char *err = slot->err;
   slot->out = NULL;
   slot->out_len = 0;
   slot->err = NULL;
   slot->err_len = 0;
   slot->alive = 0;
+  pthread_mutex_unlock(&g_proc_lock);
+  free(out);
+  free(err);
   return 1;
 }
 
@@ -1173,17 +1219,22 @@ int64_t anl_process_capture(const char *argv_blob, int64_t argv_len,
 }
 
 int64_t anl_process_child_info(int64_t handle, int64_t which) {
-  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
-  if (slot == NULL) return -1;
-  switch (which) {
-    case 0: return slot->pid;
-    case 1: return slot->fd_in;
-    case 2: return slot->fd_out;
-    case 3: return slot->fd_err;
-    case 4: return slot->exit_code;
-    case 5: return slot->signal;
-    default: return -1;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_child_slot *slot = anl_proc_child_lookup_locked(handle);
+  int64_t value = -1;
+  if (slot != NULL) {
+    switch (which) {
+      case 0: value = slot->pid; break;
+      case 1: value = slot->fd_in; break;
+      case 2: value = slot->fd_out; break;
+      case 3: value = slot->fd_err; break;
+      case 4: value = slot->exit_code; break;
+      case 5: value = slot->signal; break;
+      default: break;
+    }
   }
+  pthread_mutex_unlock(&g_proc_lock);
+  return value;
 }
 
 int64_t anl_process_child_wait(int64_t handle, int64_t timeout_ms) {
@@ -1261,16 +1312,23 @@ int64_t anl_process_child_wait(int64_t handle, int64_t timeout_ms) {
 }
 
 int anl_process_child_close_io(int64_t handle, int64_t which) {
-  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
-  if (slot == NULL) return 0;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_child_slot *slot = anl_proc_child_lookup_locked(handle);
+  if (slot == NULL) {
+    pthread_mutex_unlock(&g_proc_lock);
+    return 0;
+  }
   int64_t *fdp = NULL;
   if (which == 0) fdp = &slot->fd_in;
   else if (which == 1) fdp = &slot->fd_out;
   else if (which == 2) fdp = &slot->fd_err;
-  else return 0;
-  if (*fdp < 0) return 0;
+  if (fdp == NULL || *fdp < 0) {
+    pthread_mutex_unlock(&g_proc_lock);
+    return 0;
+  }
   int fd = (int)*fdp;
   *fdp = -1;
+  pthread_mutex_unlock(&g_proc_lock);
 #ifndef _WIN32
   if (close(fd) != 0 && errno != EINTR) return 0;
   return 1;
@@ -1281,31 +1339,41 @@ int anl_process_child_close_io(int64_t handle, int64_t which) {
 }
 
 int anl_process_child_free(int64_t handle) {
-  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
-  if (slot == NULL) return 0;
+  pthread_mutex_lock(&g_proc_lock);
+  anl_proc_child_slot *slot = anl_proc_child_lookup_locked(handle);
+  if (slot == NULL) {
+    pthread_mutex_unlock(&g_proc_lock);
+    return 0;
+  }
   int fds[3] = {(int)slot->fd_in, (int)slot->fd_out, (int)slot->fd_err};
+  int64_t pid = slot->pid;
+  int reaped = slot->reaped;
   slot->fd_in = -1;
   slot->fd_out = -1;
   slot->fd_err = -1;
+  slot->reaped = 1;
+  slot->alive = 0;
+  pthread_mutex_unlock(&g_proc_lock);
   for (size_t i = 0; i < 3; ++i) {
 #ifndef _WIN32
     if (fds[i] >= 0) close(fds[i]);
 #endif
   }
 #ifndef _WIN32
-  if (!slot->reaped && slot->pid > 0) {
-    kill((pid_t)slot->pid, SIGKILL);
+  if (!reaped && pid > 0) {
+    kill((pid_t)pid, SIGKILL);
     int st = 0;
     for (;;) {
-      pid_t r = waitpid((pid_t)slot->pid, &st, 0);
-      if (r == (pid_t)slot->pid) break;
+      pid_t r = waitpid((pid_t)pid, &st, 0);
+      if (r == (pid_t)pid) break;
       if (r < 0 && errno == EINTR) continue;
       break;
     }
-    slot->reaped = 1;
   }
+#else
+  (void)pid;
+  (void)reaped;
 #endif
-  slot->alive = 0;
   return 1;
 }
 

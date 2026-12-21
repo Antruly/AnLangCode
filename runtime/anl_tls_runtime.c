@@ -212,6 +212,7 @@ void anl_tls_free_buf(void *p, int64_t len) {
 #include <dlfcn.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -386,9 +387,9 @@ typedef struct anl_tls_api {
 } anl_tls_api;
 
 static anl_tls_api g_tls;
+static pthread_once_t g_tls_once = PTHREAD_ONCE_INIT;
 
-static int tls_load(void) {
-  if (g_tls.loaded) return g_tls.available;
+static void tls_load_impl(void) {
   g_tls.loaded = 1;
   const char *names[] = {"libssl.so.3", "libssl.so.4", "libssl.so"};
   for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
@@ -470,13 +471,17 @@ static int tls_load(void) {
         g_tls.i2d_session && g_tls.d2i_session && g_tls.session_free &&
         g_tls.get_servername) {
       g_tls.available = 1;
-      return 1;
+      return;
     }
     dlclose(lib);
     g_tls.lib = NULL;
   }
   g_tls.available = 0;
-  return 0;
+}
+
+static int tls_load(void) {
+  (void)pthread_once(&g_tls_once, tls_load_impl);
+  return g_tls.available;
 }
 
 typedef struct anl_x509_api {
@@ -537,9 +542,9 @@ typedef struct anl_x509_api {
 } anl_x509_api;
 
 static anl_x509_api g_x509;
+static pthread_once_t g_x509_once = PTHREAD_ONCE_INIT;
 
-static int x509_load(void) {
-  if (g_x509.loaded) return g_x509.available;
+static void x509_load_impl(void) {
   g_x509.loaded = 1;
   const char *names[] = {"libcrypto.so.3", "libcrypto.so.4", "libcrypto.so"};
   for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
@@ -620,13 +625,17 @@ static int x509_load(void) {
         g_x509.sk_new_null && g_x509.sk_push && g_x509.sk_free &&
         g_x509.err_clear_error) {
       g_x509.available = 1;
-      return 1;
+      return;
     }
     dlclose(lib);
     g_x509.lib = NULL;
   }
   g_x509.available = 0;
-  return 0;
+}
+
+static int x509_load(void) {
+  (void)pthread_once(&g_x509_once, x509_load_impl);
+  return g_x509.available;
 }
 
 static char *tls_dup(const char *s, int64_t len, int64_t max) {

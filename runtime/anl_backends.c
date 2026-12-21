@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <pthread.h>
 
 #define ANL_BACKEND_MAX 64
 typedef struct anl_backend_slot { const char *provider; const char *env; const char *fallback; char value[ANL_BACKEND_MAX]; } anl_backend_slot;
@@ -23,7 +24,7 @@ static anl_backend_slot g_slots[] = {
   {"async", "ANLANG_ASYNC_BACKEND", "epoll", {0}},
   {"coro", "ANLANG_CORO_BACKEND", "native", {0}},
 };
-static int g_loaded = 0;
+static pthread_once_t g_backends_once = PTHREAD_ONCE_INIT;
 
 static void trim(char *s) {
   char *p = s;
@@ -43,9 +44,7 @@ static void set_value(const char *provider, const char *value) {
   }
 }
 
-static void load_backends(void) {
-  if (g_loaded) return;
-  g_loaded = 1;
+static void load_backends_impl(void) {
   for (size_t i = 0; i < sizeof(g_slots)/sizeof(g_slots[0]); ++i)
     snprintf(g_slots[i].value, sizeof(g_slots[i].value), "%s", g_slots[i].fallback);
   const char *path = getenv("ANLANG_BACKENDS_FILE");
@@ -71,6 +70,10 @@ static void load_backends(void) {
     const char *env = getenv(g_slots[i].env);
     if (env && *env) snprintf(g_slots[i].value, sizeof(g_slots[i].value), "%s", env);
   }
+}
+
+static void load_backends(void) {
+  (void)pthread_once(&g_backends_once, load_backends_impl);
 }
 
 int64_t anl_backend_name_copy(const char *provider, int64_t plen, char *out, int64_t cap) {

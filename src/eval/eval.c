@@ -6363,7 +6363,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.unpin requires handle"); return NULL;
     }
-    eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
+    const int64_t pin_id = raw_signed(hv->as.integer, 64);
+    eval_pin_ref *pr = pin_id > 0 ? (eval_pin_ref *)(intptr_t)pin_id : NULL;
     if (pr != NULL) {
       free((void *)pr->data);
       free(pr);
@@ -6376,7 +6377,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "str.pinned requires handle"); return NULL;
     }
-    eval_pin_ref *pr = (eval_pin_ref *)(intptr_t)raw_signed(hv->as.integer, 64);
+    const int64_t pin_id = raw_signed(hv->as.integer, 64);
+    eval_pin_ref *pr = pin_id > 0 ? (eval_pin_ref *)(intptr_t)pin_id : NULL;
     if (pr == NULL) return val_string(ev, "", 0);
     /* Return an arena-owned copy so callers may keep the string value after
        str.unpin releases the pin handle (strings live for the whole program

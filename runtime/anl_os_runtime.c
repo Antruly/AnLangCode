@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #ifdef _WIN32
@@ -55,6 +56,8 @@
 #define ANL_OS_MAX_IO 16777216L
 #define ANL_OS_PATH_MAX 4096L
 #define ANL_OS_IP_MAX 63L
+
+static pthread_mutex_t g_os_table_lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct anl_os_ready_event {
   uint32_t events;
@@ -4025,7 +4028,8 @@ static int64_t os_io_ring_encode(const struct anl_io_ring *r, size_t slot) {
   return (int64_t)h;
 }
 
-static struct anl_io_ring *os_io_ring_get(int64_t handle, size_t *slot_out) {
+static struct anl_io_ring *os_io_ring_get_unlocked(int64_t handle,
+                                                    size_t *slot_out) {
   if (handle <= 0) {
     errno = ANL_EBADF;
     return NULL;
@@ -4039,12 +4043,25 @@ static struct anl_io_ring *os_io_ring_get(int64_t handle, size_t *slot_out) {
   }
   size_t slot = (size_t)(low - 1u);
   struct anl_io_ring *r = &anl_io_rings[slot];
-  if (r->in_use == 0 || r->gen != gen) {
+  if (r->in_use != 1 || r->gen != gen) {
     errno = ANL_EBADF;
     return NULL;
   }
   if (slot_out != NULL) *slot_out = slot;
   return r;
+}
+
+static struct anl_io_ring *os_io_ring_get(int64_t handle, size_t *slot_out) {
+  pthread_mutex_lock(&g_os_table_lock);
+  struct anl_io_ring *r = os_io_ring_get_unlocked(handle, slot_out);
+  pthread_mutex_unlock(&g_os_table_lock);
+  return r;
+}
+
+static void os_io_ring_release_reserved(size_t slot) {
+  pthread_mutex_lock(&g_os_table_lock);
+  anl_io_rings[slot].in_use = 0;
+  pthread_mutex_unlock(&g_os_table_lock);
 }
 
 static uint64_t os_io_ring_next_user_data(struct anl_io_ring *r) {
@@ -4123,13 +4140,16 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
     errno = ANL_EINVAL;
     return -1;
   }
+  pthread_mutex_lock(&g_os_table_lock);
   size_t slot = (size_t)ANL_IO_URING_MAX_RINGS;
   for (size_t i = 0; i < (size_t)ANL_IO_URING_MAX_RINGS; ++i) {
     if (anl_io_rings[i].in_use == 0) {
       slot = i;
+      anl_io_rings[i].in_use = 2;
       break;
     }
   }
+  pthread_mutex_unlock(&g_os_table_lock);
   if (slot == (size_t)ANL_IO_URING_MAX_RINGS) {
     errno = ANL_EMFILE;
     return -1;
@@ -4141,7 +4161,10 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
   struct anl_io_uring_params *p =
       (struct anl_io_uring_params *)(void *)params_raw;
   int64_t fd = syscall(SYS_io_uring_setup, (unsigned)want, p);
-  if (fd < 0) return -1;
+  if (fd < 0) {
+    os_io_ring_release_reserved(slot);
+    return -1;
+  }
   int fail = 0;
   if (p->sq_entries != want ||
       (p->sq_entries & (p->sq_entries - 1u)) != 0u ||
@@ -4181,6 +4204,7 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
   }
   if (fail) {
     close((int)fd);
+    os_io_ring_release_reserved(slot);
     errno = ANL_EINVAL;
     return -1;
   }
@@ -4198,6 +4222,7 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
     if (m == MAP_FAILED) {
       int e = errno != 0 ? errno : ENOMEM;
       close((int)fd);
+      os_io_ring_release_reserved(slot);
       errno = e;
       return -1;
     }
@@ -4211,6 +4236,7 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
     if (sq_ptr == MAP_FAILED) {
       int e = errno != 0 ? errno : ENOMEM;
       close((int)fd);
+      os_io_ring_release_reserved(slot);
       errno = e;
       return -1;
     }
@@ -4220,6 +4246,7 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
       int e = errno != 0 ? errno : ENOMEM;
       munmap(sq_ptr, sq_len);
       close((int)fd);
+      os_io_ring_release_reserved(slot);
       errno = e;
       return -1;
     }
@@ -4235,19 +4262,11 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
       if (sq_ptr != NULL) munmap(sq_ptr, sq_len);
     }
     close((int)fd);
+    os_io_ring_release_reserved(slot);
     errno = e;
     return -1;
   }
   struct anl_io_ring *r = &anl_io_rings[slot];
-  if (r->gen == 0u || r->gen >= 0x7fffu) r->gen = 1u;
-  memset(r->reqs, 0, sizeof r->reqs);
-  r->fd = (int)fd;
-  r->sq_ptr = sq_ptr;
-  r->sq_len = sq_len;
-  r->cq_ptr = cq_ptr;
-  r->cq_len = cq_len;
-  r->sqes_ptr = sqes_ptr;
-  r->sqes_len = sqes_len;
   unsigned char *sq_base = (unsigned char *)sq_ptr;
   unsigned char *cq_base = (unsigned char *)cq_ptr;
   uint32_t *sq_ring_mask = (uint32_t *)(void *)(sq_base + p->sq_off.ring_mask);
@@ -4272,9 +4291,20 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
     }
     munmap(sqes_ptr, sqes_len);
     close((int)fd);
+    os_io_ring_release_reserved(slot);
     errno = ANL_EINVAL;
     return -1;
   }
+  pthread_mutex_lock(&g_os_table_lock);
+  if (r->gen == 0u || r->gen >= 0x7fffu) r->gen = 1u;
+  memset(r->reqs, 0, sizeof r->reqs);
+  r->fd = (int)fd;
+  r->sq_ptr = sq_ptr;
+  r->sq_len = sq_len;
+  r->cq_ptr = cq_ptr;
+  r->cq_len = cq_len;
+  r->sqes_ptr = sqes_ptr;
+  r->sqes_len = sqes_len;
   r->sq_head = (uint32_t *)(void *)(sq_base + p->sq_off.head);
   r->sq_tail = (uint32_t *)(void *)(sq_base + p->sq_off.tail);
   r->sq_mask = (uint32_t *)(void *)(sq_base + p->sq_off.ring_mask);
@@ -4289,7 +4319,9 @@ int64_t anl_os_io_uring_init(uint32_t entries) {
   r->cq_entries = p->cq_entries;
   r->next_user_data = 1u;
   r->in_use = 1;
-  return (int64_t)os_io_ring_encode(r, slot);
+  int64_t handle = (int64_t)os_io_ring_encode(r, slot);
+  pthread_mutex_unlock(&g_os_table_lock);
+  return handle;
 #else
   (void)entries;
   errno = OS_ENOSYS;
@@ -4766,9 +4798,13 @@ uint64_t anl_os_io_uring_user_data(int64_t handle, uint64_t index) {
 
 int anl_os_io_uring_destroy(int64_t handle) {
 #ifdef __linux__
+  pthread_mutex_lock(&g_os_table_lock);
   size_t slot = 0u;
-  struct anl_io_ring *r = os_io_ring_get(handle, &slot);
-  if (r == NULL) return 0;
+  struct anl_io_ring *r = os_io_ring_get_unlocked(handle, &slot);
+  if (r == NULL) {
+    pthread_mutex_unlock(&g_os_table_lock);
+    return 0;
+  }
   int fd = r->fd;
   void *sq_ptr = r->sq_ptr;
   void *cq_ptr = r->cq_ptr;
@@ -4776,6 +4812,13 @@ int anl_os_io_uring_destroy(int64_t handle) {
   size_t sq_len = r->sq_len;
   size_t cq_len = r->cq_len;
   size_t sqes_len = r->sqes_len;
+  uint32_t gen = r->gen;
+  memset(r, 0, sizeof *r);
+  ++gen;
+  if (gen == 0u || gen >= 0x7fffu) gen = 1u;
+  r->gen = gen;
+  r->in_use = 0;
+  pthread_mutex_unlock(&g_os_table_lock);
   if (sq_ptr != NULL && sq_ptr == cq_ptr) {
     (void)munmap(sq_ptr, sq_len);
   } else {
@@ -4784,12 +4827,6 @@ int anl_os_io_uring_destroy(int64_t handle) {
   }
   if (sqes_ptr != NULL) (void)munmap(sqes_ptr, sqes_len);
   if (fd >= 0) (void)close(fd);
-  uint32_t gen = r->gen;
-  memset(r, 0, sizeof *r);
-  ++gen;
-  if (gen == 0u || gen >= 0x7fffu) gen = 1u;
-  r->gen = gen;
-  r->in_use = 0;
   return 1;
 #else
   (void)handle;

@@ -4,6 +4,7 @@
 #else
 #include <dlfcn.h>
 #endif
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +70,9 @@ static int use_mbedtls(void) {
   return anl_backend_is("crypto", 6, "mbedtls", 7) != 0;
 }
 
-static int crypto_load(void) {
-  if (g_api.loaded) return g_api.available;
+static pthread_once_t g_api_once = PTHREAD_ONCE_INIT;
+
+static void crypto_load_impl(void) {
   g_api.loaded = 1;
 #ifdef _WIN32
   const char *names[] = {"libcrypto-3-x64.dll", "libcrypto-3.dll",
@@ -127,13 +129,17 @@ static int crypto_load(void) {
         g_api.enc_init_ex && g_api.enc_update && g_api.enc_final_ex && g_api.cipher_ctx_ctrl &&
         g_api.dec_init_ex && g_api.dec_update && g_api.dec_final_ex) {
       g_api.available = 1;
-      return 1;
+      return;
     }
     dlclose(lib);
     g_api.lib = NULL;
   }
   g_api.available = 0;
-  return 0;
+}
+
+static int crypto_load(void) {
+  (void)pthread_once(&g_api_once, crypto_load_impl);
+  return g_api.available;
 }
 
 static void to_hex(const unsigned char *in, size_t n, char *out) {

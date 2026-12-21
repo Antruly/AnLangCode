@@ -62,6 +62,7 @@
 
 `string` 是内置的不可变 UTF-8 字节串 Copy 类型，字面量 `"text"` 的类型就是 `string`。
 
+- 运行时线程安全（Issue #21）：原生后端生成的字符串 arena（`anl_alloc_or_abort`/`anl_str_free_tracked`/`anl_str_cleanup`）、`bytes` 活跃句柄链表和 `str.pin` 空闲链表由内部原子自旋锁 `@anl_str_lock` 保护，支持 `std.thread` 工作线程与 C ABI `--shared`/`--static` `.so`/归档及 `--anl-shared` `.anl.so` 动态库的并发调用；不可变 `string` 可跨线程只读共享，`str.pin` id 可在 `unpin` 前经 `u64` 往返跨线程 `pinned` 读取，非正 id 的 `pinned`/`unpin` 在解释器与原生后端均安全返回空串/无操作；解释器仍为单线程确定性模型（`thread.spawn` 同步执行）但逐项语义与原生一致。字符串 arena 的清理边界仍是生成 `main` 返回前（须先 join 所有线程），`--shared`/`--static`/`--anl-shared` 库无 `main` 清理，保持进程生命周期语义；`make string-thread-test`（`tests/string_thread_safety_smoke.py`）覆盖并发拼接/比较/slice/替换/分配释放压力、跨线程 pin、C ABI `.so` 与 `.anl.so` 并发宿主、解释器/原生正反例与 ASan/UBSan/LSan。
 - `length(s string) -> u64`
 - `is_empty(s string) -> bool`
 - `equals(a string, b string) -> bool`
@@ -2152,7 +2153,8 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `spawn_io_alloc(f, arg u64) -> i64`（`io alloc task`）：工作函数效果须为 `io alloc task`；
 - `join(h i64) -> u64`（`task`）：等待线程结束并返回工作函数的 `u64` 结果，消耗并释放句柄；未知句柄、已 join 句柄或 `h <= 0` 返回 0；`join` 返回 0 与工作函数真实返回 0 不可区分；
 - 句柄语义：`spawn*` 成功返回正整数线程句柄，线程表（容量 256）满或 `pthread_create` 失败返回 0；v1 不提供 `detach`，未 join 的句柄在线程结束后仍占表项直到进程退出或后续 `join`；同一句柄只能被 `join` 消耗一次，join 后旧句柄副本全部失效；
-- 效果：调用者须在函数签名中声明覆盖包装效果的 `alloc`/`io`/`task`，否则触发 V11 `E_EFFECT_MISMATCH`。
+- 效果：调用者须在函数签名中声明覆盖包装效果的 `alloc`/`io`/`task`，否则触发 V11 `E_EFFECT_MISMATCH`；
+- 并发字符串/句柄安全说明与 `std.thread`、C ABI `.so`/`.anl.so` 并发调用验证见 `docs/CONCURRENCY.md` 与 `make string-thread-test`（`tests/string_thread_safety_smoke.py`）。
 
 ## `std.http3`（HTTP/3）
 

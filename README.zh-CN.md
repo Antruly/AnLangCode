@@ -279,7 +279,7 @@ make stdlib-evidence-test -> stdlib evidence smoke ok（63 个模块；证据见
 `tls-server-test`、`tls-next-test`、`tls-handshake-test`、`tls-server-suite-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`net-unix-test`、`async-test`、`async-timer-test`、`async-provider-test`、`async-anio-test`、`coro-test`、
 `coro-yield-test`、`coro-sched-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
-`backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`、`c-abi-test`、`ffi-test`、`thread-arena-test`、`bytes-raw-test`、`incremental-hash-test`。
+`backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`、`c-abi-test`、`ffi-test`、`thread-arena-test`、`string-thread-test`、`bytes-raw-test`、`incremental-hash-test`。
 
 ## VS Code 扩展
 
