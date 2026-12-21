@@ -11,6 +11,17 @@ conventional commit subjects.
 
 ### Added
 
+- Agent-native memory store vertical slice (`std.agent_memory`, pure AnLang,
+  no compiler/runtime primitives or `unsafe`/`ptr.*`): namespaced typed
+  records (`string`/`u64`/`bool`) with key-based get/set/delete/list,
+  per-record versions and monotonic update counter, deterministic canonical
+  JSON serialization (`anlang.memory/1`, fixed key order, sorted records),
+  bounded capacity and stable error codes, cross-module import parity and
+  interpreter/native byte-identical output. New `make agent-memory-test`
+  (`tests/agent_memory_smoke.py`) covers positive/negative/boundary cases,
+  dual-backend parity, deterministic native rerun and ASan/LSan; docs synced
+  in `docs/AGENT_NATIVE.md`, `docs/STDLIB.md` (both byte-identical copies),
+  `docs/AI_TOOLING.md`, MCP stdlib module description/count, skills and CI.
 - Typed coroutine float slots: `(coro ...)` now accepts `f32`/`f64` for
   params, returns, yields and locals (including `let`/`set` and branch locals
   in `if`/`while`/`loop`/`for`/`match` preserved across `yield`) alongside

@@ -92,6 +92,7 @@ MARKERS = {
     "sync-test": "sync check ok:",
     "consistency-test": "consistency ok:",
     "agent-native-test": "agent native smoke ok:",
+    "agent-memory-test": "agent memory smoke ok:",
 }
 
 # Fast key targets that are executed fresh on every evidence run.
@@ -162,6 +163,12 @@ ROWS = [
      "无独立性能门禁",
      "AnLang Code #18",
      "仅宿主机 Linux x86_64 双后端 smoke；无跨平台、持久化、密钥轮换或工具执行器集成证据"),
+    ("std.agent_memory", "Agent 记忆存储垂直切片：命名空间化 string/u64/bool 类型记录、get/set/delete/list、版本与更新计数、规范 JSON",
+     ["agent-memory-test"],
+     "非法存储/非规范序列化/非法命名空间与 key/类型冲突/容量与值长度边界/缺失记录，源码无 unsafe/ptr.*；跨模块导入双后端对拍",
+     "无独立性能门禁",
+     "AnLang Code #18（memory 细则由切片定义）",
+     "仅宿主机 Linux x86_64 双后端 smoke；无跨平台、持久化/并发/事务/TTL 或性能证据"),
     ("std.anio", "anio 异步事件循环/op 薄适配层",
      ["anio-adapter-test", "anio-revendor-test", "async-anio-test", "provider-conformance-test"],
      "陈旧/非法 loop 句柄、重复释放、未知 provider EINVAL、保留 provider ENOSYS",

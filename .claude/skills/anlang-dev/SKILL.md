@@ -73,6 +73,7 @@ make repro-manifest-test # deterministic build manifest (`build --repro-manifest
 make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke
 make process-signal-watch-test # std.process signal_watch/signal_unwatch POSIX self-pipe dual-backend + ASan/UBSan/LSan smoke
 make agent-native-test # std.agent typed tool schema/args validation, least-privilege policy, HMAC audit chain/verify/replay dual-backend + ASan/LSan smoke
+make agent-memory-test # std.agent_memory namespaced typed memory store (string/u64/bool), get/set/delete/list, versions/updates, canonical JSON, capacity + stable error codes dual-backend + ASan/LSan smoke
 make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and stream state-machine validation dual-backend smoke
 ```
 

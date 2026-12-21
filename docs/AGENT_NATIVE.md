@@ -156,3 +156,82 @@ HMAC-SHA256(key, prev_hash + "\n" + body_line)
 - 非标准 JSON Schema/OpenAPI 兼容层；schema 声明是本切片自定义的
   `anlang.tool/1` 子集。
 - 未接入 MCP 工具调用路径、VS Code 扩展或编译器诊断目录。
+
+## 8. 记忆存储垂直切片（`std.agent_memory`）
+
+在 `std.agent` 的工具 schema/权限策略/审计日志之上新增纯 AnLang 记忆存储模块
+`std.agent_memory`（`anlang/lib/std/agent_memory.anl`），测试入口为
+`make agent-memory-test`（`tests/agent_memory_smoke.py`）。当前仓库可读的
+Issue #18 迁移记录（原 PR #22 `std.set`）未包含 memory 的更具体声明，因此本
+切片按任务契约与既有 `std.agent` 约定实现；不新增编译器或运行时原语，不使用
+`unsafe`/`ptr.*`，跨模块导入和解释器/原生双后端输出逐字节一致。
+
+### 8.1 数据模型与语义
+
+- 存储是不可变规范 JSON 字符串（标签 `anlang.memory/1`）：
+  `{"memory":"anlang.memory/1","records":[...],"updates":N}`。
+- 每条 typed 记录属于一个命名空间：`ns` + `key` 唯一标识记录，类型为
+  `string`、`u64` 或 `bool`，并带逐记录 `version`；根 `updates` 为成功变更
+  （set 或 delete）的单调计数。
+- 记录对象固定键序为 `key`、`ns`、`type`、`value`、`version`；`records`
+  按 `(namespace, key)` 的 UTF-8 字节字典序严格升序排列且不得重复。
+- 命名空间与 key 非空，最长分别为 64 / 128 字节，仅接受 ASCII
+  `[A-Za-z0-9_.-]`。string 值最长 4096 字节。
+- `memory_new()` 返回规范空存储；所有变更函数（`memory_set_string` /
+  `memory_set_u64` / `memory_set_bool` / `memory_delete`）返回新存储字符串，
+  失败时返回结构化错误且不修改输入；`memory_canonical(store)` 校验并逐字节
+  返回规范存储。
+- `memory_get(store, ns, key) -> get_result` 返回 `ok_string`/`ok_u64`/
+  `ok_bool`（含值与该记录版本）或 `not_found`；`memory_delete` 删除现存记录
+  并递增 `updates`，缺失返回 `not_found`。
+- 新建记录版本为 1、`updates` 加 1；同类型覆盖使记录版本加 1、`updates`
+  加 1（即使写入相同值也递增）；跨类型覆盖拒绝为 `type_mismatch`。
+- `memory_list(store, ns)` 返回该命名空间规范记录数组与数量；
+  `memory_keys(store, ns)` 返回规范 key 数组；`memory_namespaces(store)` 返回
+  排序后的命名空间数组；`memory_stats(store)` 返回记录数、命名空间数、
+  `updates` 与规范存储字节数。
+
+### 8.2 规范序列化与确定性
+
+- 固定根键序 `memory`/`records`/`updates` 与固定记录键序，所有字符串使用
+  `std.json.quote` 规范化转义（包括引号、反斜杠、控制字符与 UTF-8）。
+- 读取存储时必须严格等于由解析结果重建的规范文本；空白差异、键序/记录序
+  重排、非规范转义、未知/缺失字段、错误标签、重复/乱序记录与超限返回
+  `invalid_store`（容量类错误返回 `limit_exceeded`）。
+- 同一输入序列在解释器与原生 LLVM 后端产生逐字节相同的规范 JSON；原生二次
+  运行输出一致，ASan/LSan 无报告。
+
+### 8.3 容量上限与稳定错误码
+
+常量：`max_records`（8，跨命名空间总记录数）、`max_namespace_len`（64）、
+`max_key_len`（128）、`max_value_len`（4096）、`max_store_bytes`（262144）、
+`tag_memory`（`anlang.memory/1`）。
+
+| 码 | 名称 | 含义 |
+|---|---|---|
+| 0 | `ok` | 成功 |
+| 1 | `invalid_store` | 存储格式非 JSON/非规范、字段/排序/标签/版本非法 |
+| 2 | `invalid_namespace` | 命名空间为空、超长或含非法字符 |
+| 3 | `invalid_key` | key 为空、超长或含非法字符 |
+| 4 | `not_found` | get/delete 目标记录不存在 |
+| 5 | `type_mismatch` | set 试图改变已有记录类型 |
+| 6 | `limit_exceeded` | 记录数/值长度/存储字节/版本或更新计数上限 |
+
+诊断 `detail` 为稳定短标识：`empty`、`json`、`root`、`tag`、`updates`、
+`records`、`record`、`ns`、`key`、`type`、`value`、`version`、`sort`、
+`canonical`、`store`。参数校验顺序固定为命名空间、key、string 值长度，然后
+解析校验存储；`error_name(code)` 返回稳定名称（未知码为 `unknown`）。
+
+### 8.4 当前状态与未验证项
+
+- 状态：`make agent-memory-test` 通过 76 项检查并输出
+  `agent memory smoke ok: ...`；覆盖正例、负例（非法存储/标识符/类型冲突/
+  容量/值长度/非规范序列化）与边界（64/128 字节标识符、4096/4097 string、
+  7/8/9 条记录容量与满容量覆盖），并包含跨模块 helper 导入调用、解释器与
+  原生逐字节对拍、Python 参考模型、原生确定性重跑与 ASan/LSan；源码检查确认
+  无 `unsafe`/`ptr.*` token。
+- 未验证项：仅在当前 Linux x86_64 宿主机验证解释器与 clang 原生双后端，
+  Windows/macOS/BSD 未单独验证；未提供持久化/文件存储、并发访问、跨进程锁、
+  事务、过期/TTL、压缩或性能基准；容量上限 8 条记录为有界垂直切片默认值，
+  更大工作集与索引结构未验证；未接入 `audit_gate` 自动记录/回放记忆变更，
+  未接入 MCP 或 VS Code 扩展。

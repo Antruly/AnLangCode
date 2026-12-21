@@ -182,6 +182,8 @@ jobs:
         run: make consistency-test
       - name: Agent-native vertical slice dual-backend and ASan/LSan smoke
         run: make agent-native-test
+      - name: Agent memory store dual-backend and ASan/LSan smoke
+        run: make agent-memory-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
       - name: Coroutine entry module, for/match/call and branch scope slice

@@ -202,6 +202,7 @@ make unicode-grapheme-test # Unicode 扩展字素簇（UAX #29）与 NFC/NFD 规
 make unicode-wordbreak-test # Unicode 单词边界（UAX #29）/行边界（UAX #14）/完整大小写折叠双后端与线性性能测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
 make agent-native-test # std.agent Agent-Native 垂直切片：类型化工具 schema/参数校验、最小权限策略、HMAC 审计日志与策略重放，解释器/原生双后端逐行对拍、确定性序列化与 ASan/LSan（`tests/agent_native_smoke.py`，见 `docs/AGENT_NATIVE.md`）
+make agent-memory-test # std.agent_memory Agent 记忆存储垂直切片：命名空间化 string/u64/bool 类型记录、get/set/delete/list、版本与更新计数、确定性规范 JSON、容量上限与稳定错误码，跨模块/解释器/原生双后端逐行对拍与 ASan/LSan（`tests/agent_memory_smoke.py`，见 `docs/AGENT_NATIVE.md`）
 make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COMPLETION.md 能力矩阵引用、同步契约与关键正反例双后端 smoke（含算术/区域/协程/并发/ABI/Windows 目标与已记录缺口探针）
 make pattern-match-test # 模式匹配垂直切片门禁：enum 载荷/bool/整数/字符串字面量/通配 `_`/struct 字段绑定/result ok-err 解构、穷尽性与重复/不可达分支诊断、绑定变量类型校验、解释器/原生逐行对拍与 ASan（`tests/pattern_match_smoke.py`）
 make defer-test        # defer 作用域退出清理垂直切片门禁：`(defer STMT)` 后进先出执行（正常/return/break/continue、函数入口返回值求值后、嵌套 block 与循环每轮）、声明点消费句柄 E_INIT_READ、重复 defer、非 unit/不支持语句/效果合并/unsafe 上下文稳定诊断、Core 清理块、解释器/原生逐行对拍与 ASan/LSan（`tests/defer_smoke.py`）
