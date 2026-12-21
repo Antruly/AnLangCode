@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify std.gpq generic GPQ<T> module (stage A) on interpreter and native."""
 import hashlib
+import heapq
 import os
 import re
 import subprocess
@@ -545,6 +546,51 @@ STATIC_OPS = '''  (fn guard_invalid
     (call assert_eq_u64 (cast wrap u64 (get r flags))
       (cast wrap u64 vflags))
     (call (inst free T) r)
+    (let pko
+      (call (inst peek_or T)
+        (call (inst snap T) h vlen vcap vstride vflags)
+        (cast wrap T (const u64 42))
+        (fnref (inst cmp_gt T))))
+    (let pkoq (get pko queue))
+    (let pkov (get pko value))
+    (drop pko)
+    (call assert_eq_i64 (get pkoq buf) h)
+    (call assert_eq_u64 (get pkoq len) vlen)
+    (call assert_eq_u64 (get pkoq cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get pkoq stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get pkoq flags))
+      (cast wrap u64 vflags))
+    (call assert_eq_u64 (cast wrap u64 pkov) (const u64 42))
+    (call (inst free T) pkoq)
+    (let ppo
+      (call (inst pop T)
+        (call (inst snap T) h vlen vcap vstride vflags)
+        (cast wrap T (const u64 43))
+        (fnref (inst cmp_lt T))))
+    (let ppoq (get ppo queue))
+    (let ppov (get ppo value))
+    (drop ppo)
+    (call assert_eq_i64 (get ppoq buf) h)
+    (call assert_eq_u64 (get ppoq len) vlen)
+    (call assert_eq_u64 (get ppoq cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get ppoq stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get ppoq flags))
+      (cast wrap u64 vflags))
+    (call assert_eq_u64 (cast wrap u64 ppov) (const u64 43))
+    (call (inst free T) ppoq)
+    (let clo
+      (call (inst clear T)
+        (call (inst snap T) h vlen vcap vstride vflags)))
+    (call assert_eq_i64 (get clo buf) h)
+    (call assert_eq_u64 (get clo len) vlen)
+    (call assert_eq_u64 (get clo cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get clo stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get clo flags))
+      (cast wrap u64 vflags))
+    (call (inst free T) clo)
     (call assert_true (call same_bytes h snap (const u64 0) n))
     (bytes.free snap)
     (return (const unit)))
@@ -586,6 +632,53 @@ STATIC_OPS = '''  (fn guard_invalid
     (call assert_eq_u64 (cast wrap u64 (get q2 flags)) (const u64 0))
     (call (inst free u16) q2)
     (call (inst free u16) q)
+    (let s16
+      (call (inst snap u16) (const i64 0) (const u64 0)
+        (const u64 0) (const u32 0) (const u32 0)))
+    (let s16pk
+      (call (inst peek_or u16) s16 (const u16 33)
+        (fnref (inst cmp_gt u16))))
+    (let s16pkq (get s16pk queue))
+    (let s16pkv (get s16pk value))
+    (drop s16pk)
+    (call assert_eq_i64 (get s16pkq buf) (const i64 0))
+    (call assert_eq_u64 (get s16pkq len) (const u64 0))
+    (call assert_eq_u64 (get s16pkq cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16pkq stride))
+      (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16pkq flags))
+      (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 s16pkv) (const u64 33))
+    (call (inst free u16) s16pkq)
+    (let s16po
+      (call (inst pop u16)
+        (call (inst snap u16) (const i64 0) (const u64 0)
+          (const u64 0) (const u32 0) (const u32 0))
+        (const u16 34) (fnref (inst cmp_lt u16))))
+    (let s16poq (get s16po queue))
+    (let s16pov (get s16po value))
+    (drop s16po)
+    (call assert_eq_i64 (get s16poq buf) (const i64 0))
+    (call assert_eq_u64 (get s16poq len) (const u64 0))
+    (call assert_eq_u64 (get s16poq cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16poq stride))
+      (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16poq flags))
+      (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 s16pov) (const u64 34))
+    (call (inst free u16) s16poq)
+    (let s16cl
+      (call (inst clear u16)
+        (call (inst snap u16) (const i64 0) (const u64 0)
+          (const u64 0) (const u32 0) (const u32 0))))
+    (call assert_eq_i64 (get s16cl buf) (const i64 0))
+    (call assert_eq_u64 (get s16cl len) (const u64 0))
+    (call assert_eq_u64 (get s16cl cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16cl stride))
+      (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get s16cl flags))
+      (const u64 0))
+    (call (inst free u16) s16cl)
     (let fh
       (call forged_header (const u64 160) (const u64 8) (const u64 0)
         (const u64 0) (const u64 2) (const u64 0)))
@@ -648,6 +741,46 @@ STATIC_OPS = '''  (fn guard_invalid
     (let nb (call (inst new u8)))
     (call assert_true (gt (get nb buf) (const i64 0)))
     (call (inst free u8) nb)
+    (let nzp
+      (call (inst peek_or u64)
+        (call (inst snap u64) (const i64 0) (const u64 0)
+          (const u64 0) (const u32 8) (const u32 0))
+        (const u64 71) (fnref (inst cmp_gt u64))))
+    (let nzpq (get nzp queue))
+    (let nzpv (get nzp value))
+    (drop nzp)
+    (call assert_eq_i64 (get nzpq buf) (const i64 0))
+    (call assert_eq_u64 (get nzpq len) (const u64 0))
+    (call assert_eq_u64 (get nzpq cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get nzpq stride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get nzpq flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 nzpv) (const u64 71))
+    (call (inst free u64) nzpq)
+    (let nzo
+      (call (inst pop u64)
+        (call (inst snap u64) (const i64 -1) (const u64 0)
+          (const u64 0) (const u32 8) (const u32 0))
+        (const u64 72) (fnref (inst cmp_lt u64))))
+    (let nzoq (get nzo queue))
+    (let nzov (get nzo value))
+    (drop nzo)
+    (call assert_eq_i64 (get nzoq buf) (const i64 -1))
+    (call assert_eq_u64 (get nzoq len) (const u64 0))
+    (call assert_eq_u64 (get nzoq cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get nzoq stride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get nzoq flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 nzov) (const u64 72))
+    (call (inst free u64) nzoq)
+    (let nzc
+      (call (inst clear u64)
+        (call (inst snap u64) (const i64 -1) (const u64 0)
+          (const u64 0) (const u32 8) (const u32 0))))
+    (call assert_eq_i64 (get nzc buf) (const i64 -1))
+    (call assert_eq_u64 (get nzc len) (const u64 0))
+    (call assert_eq_u64 (get nzc cap) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 (get nzc stride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get nzc flags)) (const u64 0))
+    (call (inst free u64) nzc)
     (println "negative ok")
     (return (const unit)))
 
@@ -926,6 +1059,851 @@ def build_check_invalid():
 CHECK_INVALID_SRC = build_check_invalid()
 
 # ---------------------------------------------------------------------------
+# Stage B: GPQPop/GPQPeek, pop/peek_or/clear, stability, models and fuzz.
+# ---------------------------------------------------------------------------
+STATIC_B_HELPERS = r"""  (fn cmp_key_lt
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (let ka (shr (cast wrap u64 a) (const u64 4)))
+    (let kb (shr (cast wrap u64 b) (const u64 4)))
+    (return (lt ka kb)))
+
+  (fn cmp_key_gt
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (let ka (shr (cast wrap u64 a) (const u64 4)))
+    (let kb (shr (cast wrap u64 b) (const u64 4)))
+    (return (gt ka kb)))
+
+  (fn check_basic_b
+    (type-params (T))
+    (params (label string) (base u64) (fbv u64))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (println "empty")
+    (let q0 (call (inst new T)))
+    (let h0 (get q0 buf))
+    (let s0 (call snapshot_bytes h0 (const u64 160)))
+    (let pk0
+      (call (inst peek_or T) q0 (cast wrap T fbv)
+        (fnref (inst cmp_gt T))))
+    (let qa (get pk0 queue))
+    (let va (get pk0 value))
+    (drop pk0)
+    (call assert_eq_i64 (get qa buf) h0)
+    (call assert_eq_u64 (get qa len) (const u64 0))
+    (call assert_eq_u64 (get qa cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get qa stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get qa flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 va) fbv)
+    (call assert_true
+      (call same_bytes h0 s0 (const u64 0) (const u64 160)))
+    (call println_u64 (cast wrap u64 va))
+    (call println_u64 (call (inst len_h T) (get qa buf)))
+    (call println_u64 (call (inst capacity_h T) (get qa buf)))
+    (let po0
+      (call (inst pop T) qa (cast wrap T fbv)
+        (fnref (inst cmp_lt T))))
+    (let qb (get po0 queue))
+    (let vb (get po0 value))
+    (drop po0)
+    (call assert_eq_i64 (get qb buf) h0)
+    (call assert_eq_u64 (get qb len) (const u64 0))
+    (call assert_eq_u64 (get qb cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get qb stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get qb flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 vb) fbv)
+    (call assert_true
+      (call same_bytes h0 s0 (const u64 0) (const u64 160)))
+    (call println_u64 (cast wrap u64 vb))
+    (call println_u64 (call (inst len_h T) (get qb buf)))
+    (call println_u64 (call (inst capacity_h T) (get qb buf)))
+    (call println_u64
+      (bytes.load_u64_le h0 (const u64 16) (const u64 0)))
+    (call (inst free T) qb)
+    (bytes.free s0)
+    (println "single")
+    (let x (add base (const u64 7)))
+    (let n0 (call (inst new T)))
+    (let n1
+      (call (inst push T) n0 (cast wrap T x)
+        (fnref (inst cmp_lt T))))
+    (let h1 (get n1 buf))
+    (let s1 (call snapshot_bytes h1 (const u64 160)))
+    (let pk1
+      (call (inst peek_or T) n1 (cast wrap T fbv)
+        (fnref (inst cmp_gt T))))
+    (let qpk (get pk1 queue))
+    (let vpk (get pk1 value))
+    (drop pk1)
+    (call assert_eq_i64 (get qpk buf) h1)
+    (call assert_eq_u64 (get qpk len) (const u64 1))
+    (call assert_eq_u64 (get qpk cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get qpk stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get qpk flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 vpk) x)
+    (call assert_eq_u64
+      (call (inst len T)
+        (call (inst snap T) h1 (const u64 1) (const u64 8)
+          (cast wrap u32 (sizeof T)) (const u32 0)))
+      (const u64 1))
+    (call assert_eq_u64
+      (call (inst capacity T)
+        (call (inst snap T) h1 (const u64 1) (const u64 8)
+          (cast wrap u32 (sizeof T)) (const u32 0)))
+      (const u64 8))
+    (call assert_true
+      (call same_bytes h1 s1 (const u64 0) (const u64 160)))
+    (call println_u64 (cast wrap u64 vpk))
+    (call println_u64 (call (inst len_h T) (get qpk buf)))
+    (call println_u64 (call (inst capacity_h T) (get qpk buf)))
+    (let rp1
+      (call (inst pop T) qpk (cast wrap T fbv)
+        (fnref (inst cmp_lt T))))
+    (let q2 (get rp1 queue))
+    (let v2 (get rp1 value))
+    (drop rp1)
+    (call assert_eq_i64 (get q2 buf) h1)
+    (call assert_eq_u64 (get q2 len) (const u64 0))
+    (call assert_eq_u64 (get q2 cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get q2 stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get q2 flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 v2) x)
+    (call assert_eq_u64 (call (inst len_h T) h1) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h T) h1)
+      (const u64 8))
+    (call assert_eq_u64
+      (call (inst len T)
+        (call (inst snap T) h1 (const u64 0) (const u64 8)
+          (cast wrap u32 (sizeof T)) (const u32 0)))
+      (const u64 0))
+    (call assert_eq_u64
+      (call (inst capacity T)
+        (call (inst snap T) h1 (const u64 0) (const u64 8)
+          (cast wrap u32 (sizeof T)) (const u32 0)))
+      (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le h1 (const u64 0)
+      (const u64 0)) (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le h1 (const u64 8)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h1 (const u64 16)
+      (const u64 0)) (const u64 1))
+    (call assert_eq_u64 (bytes.load_u32_le h1 (const u64 24)
+      (const u64 0)) (sizeof T))
+    (call assert_eq_u64 (bytes.load_u32_le h1 (const u64 28)
+      (const u64 0)) (const u64 0))
+    (call assert_true
+      (call same_bytes h1 s1 (const u64 32) (const u64 160)))
+    (call println_u64 (cast wrap u64 v2))
+    (call println_u64 (call (inst len_h T) h1))
+    (call println_u64 (call (inst capacity_h T) h1))
+    (call println_u64
+      (bytes.load_u64_le h1 (const u64 16) (const u64 0)))
+    (call println_u64 (get q2 len))
+    (call println_u64 (get q2 cap))
+    (let s2 (call snapshot_bytes h1 (const u64 160)))
+    (let rp2
+      (call (inst pop T) q2 (cast wrap T fbv)
+        (fnref (inst cmp_lt T))))
+    (let q3 (get rp2 queue))
+    (let v3 (get rp2 value))
+    (drop rp2)
+    (call assert_eq_i64 (get q3 buf) h1)
+    (call assert_eq_u64 (get q3 len) (const u64 0))
+    (call assert_eq_u64 (get q3 cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get q3 stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get q3 flags)) (const u64 0))
+    (call assert_eq_u64 (cast wrap u64 v3) fbv)
+    (call assert_true
+      (call same_bytes h1 s2 (const u64 0) (const u64 160)))
+    (call println_u64 (cast wrap u64 v3))
+    (call println_u64 (call (inst len_h T) h1))
+    (call println_u64 (call (inst capacity_h T) h1))
+    (call println_u64
+      (bytes.load_u64_le h1 (const u64 16) (const u64 0)))
+    (call (inst free T) q3)
+    (bytes.free s1)
+    (bytes.free s2)
+    (println "basic-b ok")
+    (return (const unit)))
+
+  (fn check_clear_b
+    (type-params (T))
+    (params (label string) (base u64) (bias u64))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (println "emptyclear")
+    (let e0 (call (inst new T)))
+    (let eh (get e0 buf))
+    (let es (call snapshot_bytes eh (const u64 160)))
+    (let e1 (call (inst clear T) e0))
+    (call assert_eq_i64 (get e1 buf) eh)
+    (call assert_eq_u64 (get e1 len) (const u64 0))
+    (call assert_eq_u64 (get e1 cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get e1 stride)) (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get e1 flags)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le eh (const u64 0)
+      (const u64 0)) (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le eh (const u64 8)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le eh (const u64 16)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u32_le eh (const u64 24)
+      (const u64 0)) (sizeof T))
+    (call assert_eq_u64 (bytes.load_u32_le eh (const u64 28)
+      (const u64 0)) (const u64 0))
+    (call assert_true
+      (call same_bytes eh es (const u64 0) (const u64 160)))
+    (call println_u64 (call (inst len_h T) eh))
+    (call println_u64 (call (inst capacity_h T) eh))
+    (call println_u64 (bytes.load_u64_le eh (const u64 8)
+      (const u64 0)))
+    (call println_u64 (bytes.load_u64_le eh (const u64 16)
+      (const u64 0)))
+    (call (inst free T) e1)
+    (bytes.free es)
+    (println "clearreset")
+    (let q0 (call (inst new T)))
+    (let q1
+      (call (inst push T) q0
+        (cast wrap T (add base (const u64 1)))
+        (fnref (inst cmp_lt T))))
+    (let q2
+      (call (inst push T) q1
+        (cast wrap T (add base (const u64 2)))
+        (fnref (inst cmp_lt T))))
+    (let q3
+      (call (inst push T) q2
+        (cast wrap T (add base (const u64 3)))
+        (fnref (inst cmp_lt T))))
+    (let q4
+      (call (inst push T) q3
+        (cast wrap T (add base (const u64 4)))
+        (fnref (inst cmp_lt T))))
+    (let q5
+      (call (inst push T) q4
+        (cast wrap T (add base (const u64 5)))
+        (fnref (inst cmp_lt T))))
+    (let q6
+      (call (inst push T) q5
+        (cast wrap T (add base (const u64 6)))
+        (fnref (inst cmp_lt T))))
+    (let q7
+      (call (inst push T) q6
+        (cast wrap T (add base (const u64 7)))
+        (fnref (inst cmp_lt T))))
+    (let q8
+      (call (inst push T) q7
+        (cast wrap T (add base (const u64 8)))
+        (fnref (inst cmp_lt T))))
+    (let q9
+      (call (inst push T) q8
+        (cast wrap T (add base (const u64 9)))
+        (fnref (inst cmp_lt T))))
+    (let h (get q9 buf))
+    (call assert_eq_u64 (bytes.len h) (const u64 288))
+    (call assert_eq_u64 (call (inst capacity_h T) h)
+      (const u64 16))
+    (call assert_eq_u64 (call (inst len_h T) h) (const u64 9))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) (const u64 9))
+    (let sb (call snapshot_bytes h (const u64 288)))
+    (let q10 (call (inst clear T) q9))
+    (call assert_eq_i64 (get q10 buf) h)
+    (call assert_eq_u64 (get q10 len) (const u64 0))
+    (call assert_eq_u64 (get q10 cap) (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 (get q10 stride))
+      (sizeof T))
+    (call assert_eq_u64 (cast wrap u64 (get q10 flags))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 0)
+      (const u64 0)) (const u64 16))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 8)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u32_le h (const u64 24)
+      (const u64 0)) (sizeof T))
+    (call assert_eq_u64 (bytes.load_u32_le h (const u64 28)
+      (const u64 0)) (const u64 0))
+    (call assert_true
+      (call same_bytes h sb (const u64 32) (const u64 288)))
+    (call println_u64 (call (inst len_h T) h))
+    (call println_u64 (call (inst capacity_h T) h))
+    (call println_u64 (get q10 len))
+    (call println_u64 (get q10 cap))
+    (call println_u64 (bytes.load_u64_le h (const u64 8)
+      (const u64 0)))
+    (call println_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)))
+    (let p1
+      (call (inst push T) q10
+        (cast wrap T (add bias (const u64 55)))
+        (fnref (inst cmp_key_lt T))))
+    (let p2
+      (call (inst push T) p1
+        (cast wrap T (add bias (const u64 49)))
+        (fnref (inst cmp_key_lt T))))
+    (call println_u64
+      (bytes.load_u64_le (get p2 buf) (const u64 16) (const u64 0)))
+    (let r1
+      (call (inst pop T) p2
+        (cast wrap T (add bias (const u64 200)))
+        (fnref (inst cmp_key_lt T))))
+    (let pq1 (get r1 queue))
+    (let pv1 (get r1 value))
+    (drop r1)
+    (call println_u64 (cast wrap u64 pv1))
+    (call println_u64 (call (inst len_h T) (get pq1 buf)))
+    (let r2
+      (call (inst pop T) pq1
+        (cast wrap T (add bias (const u64 200)))
+        (fnref (inst cmp_key_lt T))))
+    (let pq2 (get r2 queue))
+    (let pv2 (get r2 value))
+    (drop r2)
+    (call println_u64 (cast wrap u64 pv2))
+    (call println_u64 (call (inst len_h T) (get pq2 buf)))
+    (call (inst free T) pq2)
+    (bytes.free sb)
+    (println "clear-b ok")
+    (return (const unit)))
+
+  (fn mismatch_one_b
+    (type-params (T))
+    (params (h i64) (vlen u64) (vcap u64) (vstride u32) (vflags u32)
+      (fb u64))
+    (ret unit) (effects alloc abort)
+    (let pko
+      (call (inst peek_or T)
+        (call (inst snap T) h vlen vcap vstride vflags)
+        (cast wrap T fb) (fnref (inst cmp_gt T))))
+    (let pkoq (get pko queue))
+    (let pkov (get pko value))
+    (drop pko)
+    (call assert_eq_i64 (get pkoq buf) h)
+    (call assert_eq_u64 (get pkoq len) vlen)
+    (call assert_eq_u64 (get pkoq cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get pkoq stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get pkoq flags))
+      (cast wrap u64 vflags))
+    (call assert_eq_u64 (cast wrap u64 pkov) fb)
+    (drop pkoq)
+    (let ppo
+      (call (inst pop T)
+        (call (inst snap T) h vlen vcap vstride vflags)
+        (cast wrap T fb) (fnref (inst cmp_lt T))))
+    (let ppoq (get ppo queue))
+    (let ppov (get ppo value))
+    (drop ppo)
+    (call assert_eq_i64 (get ppoq buf) h)
+    (call assert_eq_u64 (get ppoq len) vlen)
+    (call assert_eq_u64 (get ppoq cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get ppoq stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get ppoq flags))
+      (cast wrap u64 vflags))
+    (call assert_eq_u64 (cast wrap u64 ppov) fb)
+    (drop ppoq)
+    (let clo
+      (call (inst clear T)
+        (call (inst snap T) h vlen vcap vstride vflags)))
+    (call assert_eq_i64 (get clo buf) h)
+    (call assert_eq_u64 (get clo len) vlen)
+    (call assert_eq_u64 (get clo cap) vcap)
+    (call assert_eq_u64 (cast wrap u64 (get clo stride))
+      (cast wrap u64 vstride))
+    (call assert_eq_u64 (cast wrap u64 (get clo flags))
+      (cast wrap u64 vflags))
+    (drop clo)
+    (return (const unit)))
+
+  (fn check_mismatch_b
+    (type-params (T))
+    (params (label string) (base u64))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let q0 (call (inst new T)))
+    (let q1
+      (call (inst push T) q0
+        (cast wrap T (add base (const u64 1)))
+        (fnref (inst cmp_lt T))))
+    (let q2
+      (call (inst push T) q1
+        (cast wrap T (add base (const u64 2)))
+        (fnref (inst cmp_lt T))))
+    (let h (get q2 buf))
+    (let sb (call snapshot_bytes h (const u64 160)))
+    (let fb (add base (const u64 170)))
+    (let st (sizeof T))
+    (let badstride (if (eq st (const u64 4)) (const u32 8)
+      (const u32 4)))
+    (call (inst mismatch_one_b T) h (const u64 1) (const u64 8)
+      (cast wrap u32 st) (const u32 0) fb)
+    (call (inst mismatch_one_b T) h (const u64 0) (const u64 8)
+      (cast wrap u32 st) (const u32 0) fb)
+    (call (inst mismatch_one_b T) h (const u64 3) (const u64 8)
+      (cast wrap u32 st) (const u32 0) fb)
+    (call (inst mismatch_one_b T) h (const u64 2) (const u64 9)
+      (cast wrap u32 st) (const u32 0) fb)
+    (call (inst mismatch_one_b T) h (const u64 2) (const u64 8)
+      badstride (const u32 0) fb)
+    (call (inst mismatch_one_b T) h (const u64 2) (const u64 8)
+      (cast wrap u32 st) (const u32 1) fb)
+    (call (inst mismatch_one_b T) h (const u64 2) (const u64 8)
+      (cast wrap u32 st) (const u32 2147483648) fb)
+    (call assert_true (call (inst valid T) h))
+    (call assert_eq_u64 (call (inst len_h T) h) (const u64 2))
+    (call assert_eq_u64 (call (inst capacity_h T) h)
+      (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 8)
+      (const u64 0)) (const u64 2))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) (const u64 2))
+    (call assert_true
+      (call same_bytes h sb (const u64 0) (const u64 160)))
+    (bytes.free sb)
+    (call (inst free T) q2)
+    (println "mismatch-b ok")
+    (return (const unit)))
+
+  (fn check_maxcap_b
+    (params) (ret unit) (effects io alloc abort)
+    (println "maxcap-b")
+    (let cap (call max_cap))
+    (let total (add (call header_len)
+      (mul cap (call slot_size))))
+    (let h
+      (call forged_header total cap cap (const u64 4242)
+        (const u64 8) (const u64 0)))
+    (call assert_true (gt h (const i64 0)))
+    (let last (sub total (const u64 16)))
+    (call assert_true
+      (bytes.store_u64_le h (const u64 32) (const u64 42)))
+    (call assert_true
+      (bytes.store_u64_le h (const u64 40) (const u64 0)))
+    (call assert_true
+      (bytes.store_u64_le h last (const u64 99)))
+    (call assert_true
+      (bytes.store_u64_le h (add last (const u64 8)) (const u64 7)))
+    (let hsnap (call snapshot_bytes h (const u64 32)))
+    (println "peek")
+    (let pk
+      (call (inst peek_or u64)
+        (call (inst snap u64) h cap cap (const u32 8) (const u32 0))
+        (const u64 77) (fnref (inst cmp_lt u64))))
+    (let pkq (get pk queue))
+    (let pv (get pk value))
+    (drop pk)
+    (call assert_eq_i64 (get pkq buf) h)
+    (call assert_eq_u64 (get pkq len) cap)
+    (call assert_eq_u64 (get pkq cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get pkq stride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get pkq flags))
+      (const u64 0))
+    (call assert_eq_u64 pv (const u64 42))
+    (drop pkq)
+    (call assert_true
+      (call same_bytes h hsnap (const u64 0) (const u64 32)))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 32)
+      (const u64 0)) (const u64 42))
+    (call assert_eq_u64 (bytes.load_u64_le h last (const u64 0))
+      (const u64 99))
+    (call println_u64 pv)
+    (call println_u64
+      (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (call println_u64
+      (bytes.load_u64_le h (const u64 16) (const u64 0)))
+    (println "clear")
+    (let cl
+      (call (inst clear u64)
+        (call (inst snap u64) h cap cap (const u32 8) (const u32 0))))
+    (call assert_eq_i64 (get cl buf) h)
+    (call assert_eq_u64 (get cl len) (const u64 0))
+    (call assert_eq_u64 (get cl cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get cl stride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get cl flags))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 0)
+      (const u64 0)) cap)
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 8)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u32_le h (const u64 24)
+      (const u64 0)) (const u64 8))
+    (call assert_eq_u64 (bytes.load_u32_le h (const u64 28)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 32)
+      (const u64 0)) (const u64 42))
+    (call assert_eq_u64 (bytes.load_u64_le h last (const u64 0))
+      (const u64 99))
+    (call println_u64 (get cl len))
+    (call println_u64 (get cl cap))
+    (call println_u64
+      (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (call println_u64
+      (bytes.load_u64_le h (const u64 16) (const u64 0)))
+    (call println_u64
+      (bytes.load_u64_le h (const u64 0) (const u64 0)))
+    (drop cl)
+    (call assert_true
+      (bytes.store_u64_le h (const u64 8) cap))
+    (call assert_true
+      (bytes.store_u64_le h (const u64 16) (const u64 4242)))
+    (println "pop")
+    (let rp
+      (call (inst pop u64)
+        (call (inst snap u64) h cap cap (const u32 8) (const u32 0))
+        (const u64 55) (fnref (inst cmp_lt u64))))
+    (let rpq (get rp queue))
+    (let rpv (get rp value))
+    (drop rp)
+    (call assert_eq_i64 (get rpq buf) h)
+    (call assert_eq_u64 (get rpq len) (sub cap (const u64 1)))
+    (call assert_eq_u64 (get rpq cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get rpq stride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get rpq flags))
+      (const u64 0))
+    (call assert_eq_u64 rpv (const u64 42))
+    (call assert_eq_u64 (call (inst len_h u64) h)
+      (sub cap (const u64 1)))
+    (call assert_eq_u64 (call (inst capacity_h u64) h) cap)
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 8)
+      (const u64 0)) (sub cap (const u64 1)))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) (const u64 4242))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 0)
+      (const u64 0)) cap)
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 32)
+      (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 40)
+      (const u64 0)) (const u64 0))
+    (call println_u64 rpv)
+    (call println_u64 (get rpq len))
+    (call println_u64 (call (inst len_h u64) h))
+    (call println_u64 (call (inst capacity_h u64) h))
+    (call println_u64
+      (bytes.load_u64_le h (const u64 16) (const u64 0)))
+    (call (inst free u64) rpq)
+    (bytes.free hsnap)
+    (println "maxcap-b ok")
+    (return (const unit)))
+"""
+
+MUL64 = 6364136223846793005
+INC64 = 1442695040888963407
+MASK64 = (1 << 64) - 1
+BIAS = {"u8": 0, "u32": 65536, "u64": 4294967296}
+TYPES3 = ("u8", "u32", "u64")
+
+
+class HeapModel:
+    def __init__(self, max_heap):
+        self.heap = []
+        self.cap = 8
+        self.seq = 0
+        self.max_heap = max_heap
+
+    def push(self, value):
+        if len(self.heap) == self.cap:
+            self.cap *= 2
+        key = value >> 4
+        heapq.heappush(self.heap, (-key if self.max_heap else key,
+                                   self.seq, value))
+        self.seq += 1
+
+    def pop(self, fallback):
+        if not self.heap:
+            return fallback
+        return heapq.heappop(self.heap)[2]
+
+    def peek(self, fallback):
+        if not self.heap:
+            return fallback
+        return self.heap[0][2]
+
+    def clear(self):
+        self.heap.clear()
+        self.seq = 0
+
+
+def model_expected(ops, bias, max_heap):
+    m = HeapModel(max_heap)
+    out = []
+    for kind, arg in ops:
+        if kind == "push":
+            m.push(bias + arg)
+            out.extend([str(len(m.heap)), str(m.cap)])
+        elif kind == "pop":
+            out.extend([str(m.pop(bias + 200)), str(len(m.heap)),
+                        str(m.cap), str(m.seq)])
+        elif kind == "peek":
+            out.extend([str(m.peek(bias + 200)), str(len(m.heap)),
+                        str(m.cap)])
+        else:
+            m.clear()
+            out.extend(["0", str(m.cap), "0"])
+    return out
+
+
+def emit_ops_fn(name, ops, cmp_name, max_heap):
+    lines = [
+        f"  (fn {name}",
+        "    (type-params (T))",
+        "    (params (label string) (bias u64))",
+        "    (ret unit) (effects io alloc abort)",
+        "    (println label)",
+        "    (let q0 (call (inst new T)))",
+    ]
+    qvar = "q0"
+    for idx, (kind, arg) in enumerate(ops, 1):
+        if kind == "push":
+            lines.append(
+                f"    (let q{idx} (call (inst push T) {qvar} "
+                f"(cast wrap T (add bias (const u64 {arg}))) "
+                f"(fnref (inst {cmp_name} T))))")
+            qvar = f"q{idx}"
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst len_h T) (get {qvar} buf)))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst capacity_h T) (get {qvar} buf)))")
+        elif kind == "pop":
+            lines.append(
+                f"    (let r{idx} (call (inst pop T) {qvar} "
+                f"(cast wrap T (add bias (const u64 200))) "
+                f"(fnref (inst {cmp_name} T))))")
+            lines.append(f"    (let q{idx} (get r{idx} queue))")
+            lines.append(f"    (let v{idx} (get r{idx} value))")
+            lines.append(f"    (drop r{idx})")
+            qvar = f"q{idx}"
+            lines.append(f"    (call println_u64 (cast wrap u64 v{idx}))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst len_h T) (get {qvar} buf)))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst capacity_h T) (get {qvar} buf)))")
+            lines.append(
+                f"    (call println_u64 (bytes.load_u64_le "
+                f"(get {qvar} buf) (const u64 16) (const u64 0)))")
+        elif kind == "peek":
+            lines.append(
+                f"    (let r{idx} (call (inst peek_or T) {qvar} "
+                f"(cast wrap T (add bias (const u64 200))) "
+                f"(fnref (inst cmp_key_gt T))))")
+            lines.append(f"    (let q{idx} (get r{idx} queue))")
+            lines.append(f"    (let v{idx} (get r{idx} value))")
+            lines.append(f"    (drop r{idx})")
+            qvar = f"q{idx}"
+            lines.append(f"    (call println_u64 (cast wrap u64 v{idx}))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst len_h T) (get {qvar} buf)))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst capacity_h T) (get {qvar} buf)))")
+        else:
+            lines.append(f"    (let q{idx} (call (inst clear T) {qvar}))")
+            qvar = f"q{idx}"
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst len_h T) (get {qvar} buf)))")
+            lines.append(f"    (call println_u64 "
+                         f"(call (inst capacity_h T) (get {qvar} buf)))")
+            lines.append(
+                f"    (call println_u64 (bytes.load_u64_le "
+                f"(get {qvar} buf) (const u64 16) (const u64 0)))")
+    lines.append(f"    (call (inst free T) {qvar})")
+    lines.append(f'    (println "{name} ok")')
+    lines.append("    (return (const unit)))")
+    return "\n".join(lines)
+
+
+STAB_VALS = [55, 18, 49, 52, 25, 5, 48]
+STAB_OPS = ([("push", v) for v in STAB_VALS] +
+            [("pop", 0) for _ in STAB_VALS])
+STAB_MIN_SRC = emit_ops_fn("check_stab_min", STAB_OPS, "cmp_key_lt", False)
+STAB_MAX_SRC = emit_ops_fn("check_stab_max", STAB_OPS, "cmp_key_gt", True)
+
+MODEL_OPS = [
+    ("push", 0x05), ("push", 0x12), ("push", 0x37), ("push", 0x05),
+    ("push", 0x31), ("peek", 0), ("pop", 0), ("push", 0x11), ("pop", 0),
+    ("clear", 0), ("peek", 0), ("pop", 0),
+    ("push", 0x22), ("push", 0x20), ("push", 0x27), ("push", 0x03),
+    ("push", 0x04), ("push", 0x05), ("push", 0x26), ("push", 0x17),
+    ("push", 0x08), ("peek", 0), ("pop", 0), ("pop", 0), ("clear", 0),
+    ("push", 0x11), ("push", 0x10), ("pop", 0), ("pop", 0), ("peek", 0),
+]
+MODEL_SRC = emit_ops_fn("check_model_b", MODEL_OPS, "cmp_key_lt", False)
+
+FUZZ_B_SEED = 0x67707101
+FUZZ_B_STEPS = 48
+fuzz_x = FUZZ_B_SEED
+FUZZ_OPS = []
+for _ in range(FUZZ_B_STEPS):
+    fuzz_x = (fuzz_x * MUL64 + INC64) & MASK64
+    op = (fuzz_x >> 59) & 7
+    ek = (fuzz_x >> 4) & 7
+    ep = (fuzz_x >> 12) & 15
+    val = (ek << 4) | ep
+    if op < 4:
+        FUZZ_OPS.append(("push", val))
+    elif op in (4, 7):
+        FUZZ_OPS.append(("pop", 0))
+    elif op == 5:
+        FUZZ_OPS.append(("peek", 0))
+    else:
+        FUZZ_OPS.append(("clear", 0))
+FUZZ_SRC = emit_ops_fn("check_fuzz_b", FUZZ_OPS, "cmp_key_lt", False)
+
+
+def gpq_valid(blen, cap, n, stride, flags, ty_size):
+    if stride != ty_size or flags != 0:
+        return False
+    if blen < 32 or cap < 1 or cap > 1048576:
+        return False
+    if (cap & (cap - 1)) != 0:
+        return False
+    if blen != 32 + cap * 16 or n > cap:
+        return False
+    return True
+
+
+FORGED_B_SEED = 0x67707102
+frng = FORGED_B_SEED
+forged_cases = []
+blens = [32, 48, 64, 80, 96, 144]
+caps = [0, 1, 2, 3, 4, 5, 7, 8, 16, 1048576, 1048577]
+strides = [0, 1, 2, 4, 8]
+flags_vals = [0, 1, 2, 3, 0x80000000, 0xffffffff]
+while len(forged_cases) < 12:
+    frng = (frng * MUL64 + INC64) & MASK64
+    frng2 = (frng * MUL64 + INC64) & MASK64
+    ty_idx = len(forged_cases) % 3
+    ty = TYPES3[ty_idx]
+    ty_size = {"u8": 1, "u32": 4, "u64": 8}[ty]
+    blen = blens[frng % len(blens)]
+    cap = caps[(frng >> 8) % len(caps)]
+    n = (frng >> 16) % 20
+    seq = frng2
+    stride = strides[(frng >> 24) % len(strides)]
+    flags = flags_vals[(frng >> 32) % len(flags_vals)]
+    if gpq_valid(blen, cap, n, stride, flags, ty_size):
+        flags = 1
+        if gpq_valid(blen, cap, n, stride, flags, ty_size):
+            continue
+    forged_cases.append((ty, blen, cap, n, seq, stride, flags))
+
+forged_lines = [
+    "  (fn check_forged_fuzz",
+    "    (params) (ret unit) (effects io alloc abort)",
+    '    (println "forged-fuzz")',
+]
+for i, (ty, blen, cap, n, seq, stride, flags) in enumerate(forged_cases):
+    forged_lines.extend([
+        f"    (let ff{i} (call forged_header (const u64 {blen})",
+        f"      (const u64 {cap}) (const u64 {n}) (const u64 {seq})",
+        f"      (const u64 {stride}) (const u64 {flags})))",
+        f"    (call assert_true (gt ff{i} (const i64 0)))",
+        f"    (call (inst guard_invalid {ty}) ff{i} "
+        f"(const u64 {blen}) (const u64 {n})",
+        f"      (const u64 {cap}) (cast wrap u32 (const u64 {stride}))",
+        f"      (cast wrap u32 (const u64 {flags})))",
+        f"    (bytes.free ff{i})",
+    ])
+forged_lines.extend([
+    '    (println "forged-fuzz ok")',
+    "    (return (const unit)))",
+])
+FORGED_FUZZ_SRC = "\n".join(forged_lines)
+
+# Ordered calls of stage B generic checks in main plus expected stdout.
+STAGE_B_CALLS = []
+STAGE_B_EXPECTED = []
+
+
+def add_generic_call(fn_name, kind, ops, cmp_name, max_heap):
+    for ty in TYPES3:
+        label = f"{kind} {ty}"
+        bias = BIAS[ty]
+        STAGE_B_CALLS.append(
+            f'    (call (inst {fn_name} {ty}) "{label}" '
+            f'(const u64 {bias}))')
+        STAGE_B_EXPECTED.append(label)
+        STAGE_B_EXPECTED.extend(model_expected(ops, bias, max_heap))
+        STAGE_B_EXPECTED.append(f"{fn_name} ok")
+
+
+add_generic_call("check_stab_min", "stab-min", STAB_OPS,
+                 "cmp_key_lt", False)
+add_generic_call("check_stab_max", "stab-max", STAB_OPS,
+                 "cmp_key_gt", True)
+# basic-b, clear-b and mismatch-b have fixed output computed below.
+for ty in TYPES3:
+    base = {"u8": 10, "u32": 1000, "u64": 100000}[ty]
+    label = f"basic-b {ty}"
+    fb = base + 170
+    STAGE_B_CALLS.append(
+        f'    (call (inst check_basic_b {ty}) "{label}" '
+        f'(const u64 {base}) (const u64 {fb}))')
+    STAGE_B_EXPECTED.extend([
+        label, "empty",
+        str(fb), "0", "8",
+        str(fb), "0", "8", "0",
+        "single",
+        str(base + 7), "1", "8",
+        str(base + 7), "0", "8", "1", "0", "8",
+        str(fb), "0", "8", "1",
+        "basic-b ok",
+    ])
+for ty in TYPES3:
+    base = {"u8": 10, "u32": 1000, "u64": 100000}[ty]
+    bias = BIAS[ty]
+    label = f"clear-b {ty}"
+    STAGE_B_CALLS.append(
+        f'    (call (inst check_clear_b {ty}) "{label}" '
+        f'(const u64 {base}) (const u64 {bias}))')
+    STAGE_B_EXPECTED.extend([
+        label, "emptyclear",
+        "0", "8", "0", "0",
+        "clearreset",
+        "0", "16", "0", "16", "0", "0",
+        "2",
+        str(bias + 55), "1",
+        str(bias + 49), "0",
+        "clear-b ok",
+    ])
+add_generic_call("check_model_b", "model-b", MODEL_OPS,
+                 "cmp_key_lt", False)
+add_generic_call("check_fuzz_b", "fuzz-b", FUZZ_OPS,
+                 "cmp_key_lt", False)
+for ty in TYPES3:
+    base = {"u8": 10, "u32": 1000, "u64": 100000}[ty]
+    label = f"mismatch-b {ty}"
+    STAGE_B_CALLS.append(
+        f'    (call (inst check_mismatch_b {ty}) "{label}" '
+        f'(const u64 {base}))')
+    STAGE_B_EXPECTED.extend([label, "mismatch-b ok"])
+STAGE_B_CALLS.append("    (call check_maxcap_b)")
+STAGE_B_EXPECTED.extend([
+    "maxcap-b", "peek", "42", "1048576", "4242",
+    "clear", "0", "1048576", "0", "0", "1048576",
+    "pop", "42", "1048575", "1048575", "1048576", "4242",
+    "maxcap-b ok",
+])
+STAGE_B_CALLS.append("    (call check_forged_fuzz)")
+STAGE_B_EXPECTED.extend(["forged-fuzz", "forged-fuzz ok"])
+
+STAGE_B_SOURCE = "\n".join([
+    STATIC_B_HELPERS,
+    STAB_MIN_SRC,
+    STAB_MAX_SRC,
+    MODEL_SRC,
+    FUZZ_SRC,
+    FORGED_FUZZ_SRC,
+])
+
+# ---------------------------------------------------------------------------
 # Expected stdout and main smoke program.
 # ---------------------------------------------------------------------------
 expected_lines = ["helpers", "before", "helpers ok"]
@@ -957,15 +1935,17 @@ expected_lines.extend([
     "mismatch", "mismatch ok",
     "grow_direct", "grow_direct ok",
     "maxcap", "maxcap ok",
-    "gpq smoke ok",
 ])
+expected_lines.extend(STAGE_B_EXPECTED)
+expected_lines.append("gpq smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
 tmp = Path(tempfile.mkdtemp(prefix="anlgpq-"))
 src = tmp / "gpq_smoke.anl"
 src.write_text(f'''(anl 1 (module gpq_smoke_test)
   (import "{ANLS}/gpq.anl"
-    (only GPQ new len_h capacity_h len capacity push free max_cap initial_cap
+    (only GPQ GPQPop GPQPeek new len_h capacity_h len capacity push pop
+          peek_or clear free max_cap initial_cap
           header_len slot_size slot_off supported valid load_elem store_elem
           before grow_h invalid))
   (import "{ANLS}/testing.anl"
@@ -977,6 +1957,7 @@ src.write_text(f'''(anl 1 (module gpq_smoke_test)
 {CHECK_INVALID_SRC}
 {CHECK_TYPE_SRC}
 {CHECK_GROWTH_SRC}
+{STAGE_B_SOURCE}
   (fn main
     (params) (ret u32) (effects io alloc abort)
     (call check_helpers)
@@ -992,6 +1973,7 @@ src.write_text(f'''(anl 1 (module gpq_smoke_test)
     (call check_mismatch)
     (call check_grow_direct)
     (call check_maxcap)
+  ''' + "\n".join(STAGE_B_CALLS) + f'''
     (println "gpq smoke ok")
     (return (const u32 0))))
 ''')
@@ -1052,13 +2034,16 @@ for needle in ("gpq_5F_5Fnew__", "gpq_5F_5Fpush__", "gpq_5F_5Ffree__",
                "gpq_5F_5Fvalid__", "gpq_5F_5Fload_5Felem__",
                "gpq_5F_5Fstore_5Felem__", "gpq_5F_5Fbefore__",
                "gpq_5F_5Fgrow_5Fh__", "gpq_5F_5Fsupported__",
-               "gpq_5F_5Finvalid__"):
+               "gpq_5F_5Finvalid__", "gpq_5F_5Fpop__",
+               "gpq_5F_5Fpeek_5For__", "gpq_5F_5Fclear__"):
     if not any(needle in sym for sym in syms):
         fail(f"emit-llvm missing monomorphized instance for {needle}")
 for suffix in ("u8", "u32", "u64"):
-    if not any("gpq_5F_5Fpush__" in sym and sym.endswith(suffix)
-               for sym in syms):
-        fail(f"emit-llvm missing push instance for {suffix}")
+    for fn_needle in ("gpq_5F_5Fpush__", "gpq_5F_5Fpop__",
+                      "gpq_5F_5Fpeek_5For__", "gpq_5F_5Fclear__"):
+        if not any(fn_needle in sym and sym.endswith(suffix)
+                   for sym in syms):
+            fail(f"emit-llvm missing {fn_needle} instance for {suffix}")
 print(f"emit-llvm sha256 run1={h1} run2={h2} identical=yes")
 print(f"emit-llvm anl_mono symbols ({len(syms)}):",
       ", ".join(syms[:10]))
@@ -1356,6 +2341,170 @@ for needle in ("push_5Fgeneric__", "gpq_5F_5Fpush__",
         fail(f"cross emit-llvm missing symbol {needle}")
 print(f"cross emit-llvm sha256 run1={ch1} run2={ch2} identical=yes")
 
+# Cross-module stage B .anh round-trip, pop/peek_or consumption and
+# emit-llvm determinism.
+blib_src = cross / "gpq_b_lib.anl"
+blib_src.write_text(f"""(anl 1
+  (module gpq_b_cross_lib)
+  (import "{ANLS}/gpq.anl"
+    (only GPQ GPQPop GPQPeek new push pop peek_or clear free))
+  (fn cmp
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn push_one
+    (type-params (T))
+    (params (q (GPQ T)) (x T)) (ret (GPQ T)) (effects alloc)
+    (return (call (inst push T) q x (fnref (inst cmp T)))))
+  (fn pop_one
+    (type-params (T))
+    (params (q (GPQ T)) (fallback T)) (ret (GPQPop T)) (effects alloc)
+    (return (call (inst pop T) q fallback (fnref (inst cmp T)))))
+  (fn peek_one
+    (type-params (T))
+    (params (q (GPQ T)) (fallback T)) (ret (GPQPeek T))
+    (effects alloc)
+    (return (call (inst peek_or T) q fallback (fnref (inst cmp T)))))
+  (fn clear_one
+    (type-params (T))
+    (params (q (GPQ T))) (ret (GPQ T)) (effects alloc)
+    (return (call (inst clear T) q))))
+""")
+blib_anh = cross / "gpq_b_lib.anh"
+blib_anh2 = cross / "gpq_b_lib2.anh"
+br1 = run("anh", blib_src, "-o", blib_anh)
+br2 = run("anh", blib_src, "-o", blib_anh2)
+if br1.returncode != 0 or br1.stderr or br2.returncode != 0 or br2.stderr:
+    fail("stage B anh generation failed", br1.stderr, br2.stderr)
+if blib_anh.read_bytes() != blib_anh2.read_bytes():
+    fail("stage B anh output is not deterministic")
+banh_text = blib_anh.read_text()
+b_anh_needles = [
+    "(type struct std__gpq__GPQPop (type-params (T)) "
+    "(field queue (std__gpq__GPQ T)) (field value T))",
+    "(type struct std__gpq__GPQPeek (type-params (T)) "
+    "(field queue (std__gpq__GPQ T)) (field value T))",
+    "(fn std__gpq__pop (type-params (T))",
+    "(fn std__gpq__peek_or (type-params (T))",
+    "(fn std__gpq__clear (type-params (T))",
+    "(fn cmp (type-params (T))",
+    "(call (inst std__gpq__pop T)",
+    "(call (inst std__gpq__peek_or T)",
+    "(call (inst std__gpq__clear T)",
+]
+for needle in b_anh_needles:
+    if needle not in banh_text:
+        fail(f"stage B .anh missing {needle!r}", banh_text)
+print(f"cross stage B .anh sha256={sha256(blib_anh.read_bytes())}")
+
+bcross_src = cross / "gpq_b_cross_main.anl"
+bcross_src.write_text(f"""(anl 1
+  (module gpq_b_cross_main)
+  (import "{blib_src}" (only cmp push_one pop_one peek_one))
+  (import "{ANLS}/gpq.anl"
+    (only GPQ GPQPop GPQPeek new push pop peek_or clear free
+          capacity_h len_h))
+  (import "{ANLS}/io.anl" (only println_u64))
+  (fn main
+    (params) (ret u32) (effects io alloc)
+    (let q0 (call (inst new u64)))
+    (let q1 (call (inst push u64) q0 (const u64 9)
+      (fnref (inst cmp u64))))
+    (let q2 (call (inst push u64) q1 (const u64 4)
+      (fnref (inst cmp u64))))
+    (let pk (call (inst peek_or u64) q2 (const u64 77)
+      (fnref (inst cmp u64))))
+    (let pkq (get pk queue))
+    (let pkv (get pk value))
+    (drop pk)
+    (call println_u64 pkv)
+    (let r1 (call (inst pop u64) pkq (const u64 55)
+      (fnref (inst cmp u64))))
+    (let q3 (get r1 queue))
+    (let v1 (get r1 value))
+    (drop r1)
+    (call println_u64 v1)
+    (let r2 (call (inst pop_one u64) q3 (const u64 66)))
+    (let q4 (get r2 queue))
+    (let v2 (get r2 value))
+    (drop r2)
+    (call println_u64 v2)
+    (let r3 (call (inst pop_one u64) q4 (const u64 66)))
+    (let q5 (get r3 queue))
+    (let v3 (get r3 value))
+    (drop r3)
+    (call println_u64 v3)
+    (let pk2 (call (inst peek_one u64) q5 (const u64 88)))
+    (let q6 (get pk2 queue))
+    (let v4 (get pk2 value))
+    (drop pk2)
+    (call println_u64 v4)
+    (let q7 (call (inst push_one u64) q6 (const u64 3)))
+    (let q8 (call (inst clear u64) q7))
+    (call println_u64 (get q8 len))
+    (call println_u64 (call (inst capacity_h u64) (get q8 buf)))
+    (call println_u64 (call (inst len_h u64) (get q8 buf)))
+    (call (inst free u64) q8)
+    (return (const u32 0))))
+""")
+bcross_expected = b"4\n4\n9\n66\n88\n0\n8\n0\n"
+brc = run("check", bcross_src)
+if (brc.returncode != 0 or brc.stderr or
+        b"check ok: gpq_b_cross_main" not in brc.stdout):
+    fail("stage B cross check failed", brc.stdout, brc.stderr)
+print("cross stage B check:", brc.stdout.decode("utf-8").strip())
+brr = run("run", bcross_src)
+if brr.returncode != 0 or brr.stderr:
+    fail("stage B cross interpreter failed", f"rc={brr.returncode}",
+         brr.stderr)
+bcross_interp_lines = split_interp(brr.stdout, bcross_expected)
+if bcross_interp_lines is None:
+    fail("stage B cross interpreter stdout mismatch",
+         f"expected: {bcross_expected!r}", f"got: {brr.stdout!r}")
+bcross_exe = cross / "gpq_b_cross_main"
+brb = run("build", bcross_src, "-o", bcross_exe)
+if brb.returncode != 0 or brb.stderr:
+    fail("stage B cross native build failed", brb.stderr)
+brxn = subprocess.run([str(bcross_exe)], cwd=str(ROOT),
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                      env=asan_env(), timeout=180)
+if brxn.returncode != 0:
+    fail("stage B cross native executable failed",
+         f"rc={brxn.returncode}", brxn.stderr)
+check_sanitizer("stage B cross native", brxn.stderr)
+if brxn.stderr:
+    fail("stage B cross native executable wrote stderr", brxn.stderr)
+if brxn.stdout != bcross_expected:
+    fail("stage B cross native stdout mismatch",
+         f"expected: {bcross_expected!r}", f"got: {brxn.stdout!r}")
+if bcross_interp_lines != brxn.stdout.splitlines():
+    fail("stage B cross interpreter/native stdout lines differ",
+         bcross_interp_lines, brxn.stdout.splitlines())
+print("cross stage B program stdout:")
+sys.stdout.write(brxn.stdout.decode("utf-8"))
+bll1 = run("emit-llvm", bcross_src)
+bll2 = run("emit-llvm", bcross_src)
+if (bll1.returncode != 0 or bll1.stderr or
+        bll2.returncode != 0 or bll2.stderr):
+    fail("stage B cross emit-llvm failed", bll1.stderr, bll2.stderr)
+if bll1.stdout != bll2.stdout:
+    fail("stage B cross emit-llvm is not deterministic")
+bh1 = sha256(bll1.stdout)
+bh2 = sha256(bll2.stdout)
+if b"anl_mono_" not in bll1.stdout:
+    fail("stage B cross emit-llvm missing monomorphized instances")
+for forbidden in (b"(type-params", b"(inst "):
+    if forbidden in bll1.stdout:
+        fail(f"stage B cross emit-llvm leaked {forbidden!r}")
+bsyms = sorted(set(m.decode() for m in
+                   re.findall(rb"anl_mono_[A-Za-z0-9_]+", bll1.stdout)))
+for needle in ("gpq_5F_5Fpop__", "gpq_5F_5Fpeek_5For__",
+               "gpq_5F_5Fclear__", "pop_5Fone__", "peek_5Fone__",
+               "cmp__"):
+    if not any(needle in sym for sym in bsyms):
+        fail(f"stage B cross emit-llvm missing symbol {needle}")
+print(f"cross stage B emit-llvm sha256 run1={bh1} run2={bh2} identical=yes")
+
 # Negative probes.
 probes = [
     ("omitted inst push",
@@ -1579,6 +2728,129 @@ probes = [
     (let q (call (inst new u64)))
     (let q1 (call pure_push q (const u64 1) (fnref cmp_u64)))
     (call (inst free u64) q1)
+    (return (const u32 0))))
+''',
+     ("E_EFFECT_MISMATCH",
+      "operation effect is not allowed by function declaration")),
+    ("wrong fallback type pop",
+     f'''(anl 1 (module gpq_bad_fb_pop)
+  (import "{ANLS}/gpq.anl" (only GPQ new pop))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call (inst pop u64) q (const u32 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "call argument type mismatch")),
+    ("wrong fallback type peek_or",
+     f'''(anl 1 (module gpq_bad_fb_peek)
+  (import "{ANLS}/gpq.anl" (only GPQ new peek_or))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call (inst peek_or u64) q (const u32 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "call argument type mismatch")),
+    ("consumed queue after pop",
+     f'''(anl 1 (module gpq_bad_moved_pop)
+  (import "{ANLS}/gpq.anl" (only GPQ new push pop len))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let q1 (call (inst push u64) q (const u64 1) (fnref cmp_u64)))
+    (let r (call (inst pop u64) q1 (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (let n (call (inst len u64) q1))
+    (drop n)
+    (return (const u32 0))))
+''',
+     ("E_INIT_READ", "use of moved local")),
+    ("consumed queue after peek_or",
+     f'''(anl 1 (module gpq_bad_moved_peek)
+  (import "{ANLS}/gpq.anl" (only GPQ new push peek_or len))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let q1 (call (inst push u64) q (const u64 1) (fnref cmp_u64)))
+    (let r (call (inst peek_or u64) q1 (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (let n (call (inst len u64) q1))
+    (drop n)
+    (return (const u32 0))))
+''',
+     ("E_INIT_READ", "use of moved local")),
+    ("consumed queue after clear",
+     f'''(anl 1 (module gpq_bad_moved_clear)
+  (import "{ANLS}/gpq.anl" (only GPQ new push clear len))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let q1 (call (inst push u64) q (const u64 1) (fnref cmp_u64)))
+    (let q2 (call (inst clear u64) q1))
+    (drop q2)
+    (let n (call (inst len u64) q1))
+    (drop n)
+    (return (const u32 0))))
+''',
+     ("E_INIT_READ", "use of moved local")),
+    ("omitted inst pop",
+     f'''(anl 1 (module gpq_bad_inst_pop)
+  (import "{ANLS}/gpq.anl" (only GPQ new pop))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call pop q (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "has type parameters; use (call (inst", "pop")),
+    ("omitted inst peek_or",
+     f'''(anl 1 (module gpq_bad_inst_peek)
+  (import "{ANLS}/gpq.anl" (only GPQ new peek_or))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call peek_or q (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "has type parameters; use (call (inst",
+      "peek_or")),
+    ("omitted inst clear",
+     f'''(anl 1 (module gpq_bad_inst_clear)
+  (import "{ANLS}/gpq.anl" (only GPQ new clear))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let q1 (call clear q))
+    (drop q1)
+    (return (const u32 0))))
+''',
+     ("E_TYPE_INVALID", "has type parameters; use (call (inst",
+      "clear")),
+    ("pure caller pop effect mismatch",
+     f'''(anl 1 (module gpq_bad_effect_pop)
+  (import "{ANLS}/gpq.anl" (only GPQ GPQPop new pop))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn pure_pop
+    (params (v (GPQ u64)) (fallback u64)
+      (cmp (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GPQPop u64)) (effects)
+    (return (call (inst pop u64) v fallback cmp)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call pure_pop q (const u64 0) (fnref cmp_u64)))
+    (drop r)
     (return (const u32 0))))
 ''',
      ("E_EFFECT_MISMATCH",
