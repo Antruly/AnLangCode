@@ -204,6 +204,10 @@ anlangc build --shared lib.anl --force            # 忽略增量缓存
 
 `std.http1`/`std.http3`/`std.json` 等依赖 runtime 的功能也会被静态链接进 `.so`，因此导出函数可以调用标准库并保持原有语义；动态符号只包含 `(export c)` 函数和 runtime 必要入口。
 
+**多线程并发调用。** 生成的模块 runtime 用内部原子自旋锁（`@anl_str_lock`）保护进程级字符串 arena（`@anl_str_head`）、`bytes` 活跃句柄链表（`@anl_bytes_live_head`）和字符串 pin 空闲链表（`@anl_str_pin_freelist`）。因此同一个 `--shared` `.so` 或 `--static` 镜像被多个宿主线程并发调用时，字符串连接/格式化等分配、`bytes`/`vec`/`strbuf` 缓冲的分配/扩容/`free`、`str.pin`/`str.unpin` 与 arena 登记/摘链路径是线程安全的，不需要调用方用全局 mutex 串行化，也不需要每线程 `dlmopen` 复制一份 `.so`；每个加载的库镜像各自持有独立的 runtime 状态与锁。`std.sync`/`std.thread` 的句柄表也由运行时内部锁保护。
+
+这条线程安全保证只覆盖运行时内部共享结构，不改变语言对用户数据的规则：不可变 `string` 可跨线程只读共享；跨线程修改同一个 `bytes`/容器/应用状态仍需调用方独占句柄或通过 `std.sync` 互斥锁、原子句柄同步；互斥锁配对、条件变量前置条件、线程 `join` 等协议仍按 [CONCURRENCY.md](CONCURRENCY.md)。其他 runtime provider 的一次性加载或平台状态（如 crypto/TLS provider 初始化、io_uring/kqueue 后端表）以及有状态标准库句柄没有额外的全局并发承诺，除非其文档明确说明；C 宿主应在共享这些句柄时外部加锁或按线程隔离。`--shared`/`--static` 库没有生成的 `main`，不会自动调用 `anl_str_cleanup()`：字符串 arena 块按进程生命周期保留到进程退出，宿主在仍有分配或线程运行时不应卸载库；当前不导出显式 arena 清理/重置 API。
+
 ### 从 AnLang 导出 C ABI 静态库
 
 `anlangc build --static` 同样不需要 `main`：先用 clang 以与可执行构建相同的 `-O0 -g`/`-O2` 与 `--cpu` 规则把模块 IR 编译成目标对象（`clang -c -x ir`，调试/优化选择与可执行构建一致），再用 GNU `ar` 的 MRI 脚本把模块对象和 runtime 归档 `build/libanlangrt.a` 的全部成员合并进单个归档，成员名互不冲突。默认输出当前目录的 `lib<输入文件名去掉 .anl>.anla`，`-o` 可覆盖；`--static` 与 `--shared` 同时给出会以退出码 2 报错。
@@ -240,4 +244,4 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 - 复杂 C 聚合按值传递、返回和变参的 ABI 分类表。
 - 回调线程模型、上下文所有权和注销保证的接口表达。
 - 动态库搜索策略在不同操作系统上的默认规则及可配置范围。
-- 多线程库调用和回调进入时的并发约束如何与 AnLang 任务规则衔接。
+- 多线程库调用与回调进入时的并发约束：字符串/`bytes`/`vec` 分配路径、进程级字符串 arena 链表和 `std.sync`/`std.thread` 句柄表已线程安全（见第 7 节），但回调重入时的应用状态、有状态标准库句柄与部分 runtime provider 的共享契约仍需明确。

@@ -9,11 +9,31 @@ allocate immutable byte buffers from a process-lifetime string arena.
 - Every allocation has a 16-byte header containing a `next` pointer.
 - `anl_alloc_or_abort(size)` links the block into the global `anl_str_head` list and
   returns the 16-byte-aligned payload pointer.
+- The generated native runtime protects `anl_str_head`, the live `bytes` handle list
+  (`anl_bytes_live_head`), and the string pin freelist (`anl_str_pin_freelist`) with
+  an internal atomic spinlock (`@anl_str_lock`). Registration/unregistration is
+  therefore safe under concurrent `std.thread` workers and concurrent calls into one
+  compiled C ABI library (each `.so`/archive image has its own lock and list);
+  `malloc`/`free` execute outside the lock. This does not make mutable user handles
+  shared across threads race-free; callers still follow the rules in
+  [CONCURRENCY.md](CONCURRENCY.md).
+- `anl_alloc_or_abort` and `anl_str_free_tracked` lock only the list link/unlink
+  operations; the reference interpreter's arena remains single-threaded and
+  deterministic (interpreter `thread.spawn` runs workers synchronously).
 - Length arithmetic is checked before allocation; overflow aborts.
 - Allocation failure aborts instead of returning a partially initialized value.
 - The generated `main` calls `anl_str_cleanup()` before returning; abort paths also
   call cleanup before `abort()`, so all registered string blocks are `free`d at
-  process exit. This keeps ASan/LSAN leak checks clean.
+  process exit. This keeps ASan/LSAN leak checks clean. `anl_str_cleanup()` detaches
+  the list under the same lock before freeing, so it cannot corrupt the list or race
+  with concurrent unlink; callers must still join all threads before `main` returns
+  because freeing blocks still referenced by a live worker is a use-after-free.
+- C ABI `--shared` and `--static` libraries have no generated `main`; they never call
+  `anl_str_cleanup()` themselves, so process-lifetime arena blocks remain allocated
+  until process exit. The allocation, formatting, `bytes`/`vec`/`strbuf`, pin/unpin,
+  and free paths are thread-safe for concurrent host threads; an explicit cleanup
+  boundary for long-lived libraries that repeatedly `dlopen`/`dlclose` remains future
+  work.
 
 ### Explicit mutable buffers (`std.mstr`)
 
@@ -48,7 +68,11 @@ for the full deprecation and compatibility timetable.
 - Immutable strings are not reclaimed individually during execution; long-running loops
   that create many distinct strings accumulate memory until process exit.
 - The C-entry `main` wrapper is the current cleanup boundary; callbacks/threads
-  entering through FFI must not outlive the process string arena.
+  entering through FFI must not outlive the process string arena. In C ABI shared or
+  static libraries there is no generated `main`, so the arena stays process-lifetime
+  and has no per-library reset today. The arena list operations are synchronized, but
+  cleanup must still run only after all worker threads are joined and no thread is
+  using a string from the arena.
 - Future work: reference-counted strings or further stack/SSO representations for
   short strings; explicit growable buffers with per-string reclamation are already
   provided by `std.mstr` rather than reference-counted `string` values.

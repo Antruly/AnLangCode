@@ -45,7 +45,7 @@ v1 **不支持**以下内容：
 - **不透明同步句柄**：`std.sync`/`std.thread` 的 `i64` 句柄是 Copy 值，可在任意线程间传递并作为工作函数的 `u64` 实参经 `(cast wrap u64 h)` / `(cast wrap i64 arg)` 往返。句柄指向的对象由进程级句柄表拥有，跨线程使用同一句柄访问同一对象。
 - **`(shared T)`**：可以跨线程共享，但共享本身不提供原子性。读取不可变载荷可以在线程间同时进行；任何可变访问仍必须通过 `std.sync` 的原子句柄或由互斥锁保护的原始内存完成。`(shared T)` 中不允许包含原始指针（沿用 [RAW_MEMORY.md](RAW_MEMORY.md) 的共享字段限制）。
 - **原始指针**：来自 [RAW_MEMORY.md](RAW_MEMORY.md) 的 `(rawptr T)`/`(rawptr-mut T)` 可跨线程传递，但仅表示一个地址；其指向内存必须存活且并发访问必须无数据竞争（使用原子操作或互斥锁）。原始指针不携带线程所有权或生命周期检查，属于不安全契约。
-- **`string`**：不可变 `string` 是 Copy 值，底层缓冲区位于进程生命周期字符串 arena（见 [MEMORY.md](MEMORY.md)），可在多线程间只读共享。实现必须为字符串 arena 分配路径加内部锁，保证工作函数调用字符串构造/连接时线程安全；主线程返回前按 [MEMORY.md](MEMORY.md) 执行清理时必须保证所有线程已 join。
+- **`string`**：不可变 `string` 是 Copy 值，底层缓冲区位于进程生命周期字符串 arena（见 [MEMORY.md](MEMORY.md)），可在多线程间只读共享。原生后端生成的字符串 arena 分配路径（`anl_alloc_or_abort` / `anl_str_free_tracked`）、`bytes` 活跃句柄链表和字符串 pin 空闲链表已用内部原子自旋锁（`@anl_str_lock`）保护，保证工作函数调用字符串构造/连接、`bytes`/`vec`/`strbuf` 分配释放以及 `str.pin`/`str.unpin` 时线程安全；`malloc`/`free` 在锁外执行。解释器仍为单线程确定性模型（`thread.spawn` 同步执行）。主线程返回前按 [MEMORY.md](MEMORY.md) 执行 `anl_str_cleanup()` 时必须保证所有工作线程已 join；清理会在锁内摘链再在锁外释放，不能在仍有线程使用 arena 字符串时执行。C ABI `--shared`/`--static` 库没有生成的 `main`，因此字符串 arena 保持进程生命周期语义，需在宿主进程退出前停止所有并发调用。
 
 ### 2.2 禁止跨线程的值
 
@@ -265,14 +265,14 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 - 互斥锁/条件变量用 `pthread_mutex_init`（非递归 `PTHREAD_MUTEX_ERRORCHECK` 或普通互斥锁加拥有者记录）和 `pthread_cond_init`；运行时维护拥有者线程 id 和等待者计数以支持第 8 节的确定性返回值。`condvar_wait` 必须在持锁时调用，运行时在调用前校验拥有者。
 - 线程创建：`thread.spawn` 在堆上分配 trampoline 记录 `{fn_ptr, arg, result, runtime_state}`，调用 `pthread_create`；入口 trampoline 调用 `fn_ptr(arg)`，保存结果和线程 id，然后线程退出。`thread.join` 对句柄表项调用 `pthread_join`，取回结果、释放记录和表项。线程句柄表容量 256；线程栈使用 pthread 默认栈大小，v1 不提供自定义栈配置。
 - 后端不对同步句柄做栈假设：句柄均为整数索引，所有对象由运行时段表在堆上分配并带引用计数，`free` 先从表中摘除再等未完成查找/操作释放引用后销毁对象，保证并发 `free` 不产生 UAF。
-- ASan/UBSan：正例在 `make sanitize` 下须无泄漏和越界报告；线程句柄、互斥锁、条件变量对象在 `free`/`join` 后必须释放，进程退出时运行时清理残留表项。TSan：原生并发测试可在独立脚本中用 clang `-fsanitize=thread` 链接同一运行时进行可选验证（需运行时对象同样以 TSan 插桩编译）；解释器路径不需要 TSan。字符串 arena 锁与句柄表锁是正例无竞态的前提。
+- ASan/UBSan：正例在 `make sanitize` 下须无泄漏和越界报告；线程句柄、互斥锁、条件变量对象在 `free`/`join` 后必须释放，进程退出时运行时清理残留表项。TSan：原生并发测试可在独立脚本中用 clang `-fsanitize=thread` 链接同一运行时进行可选验证（需运行时对象同样以 TSan 插桩编译）；解释器路径不需要 TSan。字符串 arena 锁（`@anl_str_lock`，保护 `@anl_str_head`、`@anl_bytes_live_head`、`@anl_str_pin_freelist`）与句柄表锁是正例无竞态的前提；`make thread-arena-test`（`tests/thread_string_arena_smoke.py`）用 8 个 `std.thread` 工作线程重复执行字符串连接/格式化/pin/bytes/strbuf 压测，并在 C pthread 宿主中并发调用 `--shared` / `--static` 导出的 C ABI 函数。
 
 ## 7. 只保证什么（安全边界）
 
 - **句柄安全**：句柄 0 与失效/过期句柄永不访问已释放对象；原子/锁/条件变量/线程操作在无效句柄上返回第 8 节的确定值，不崩溃、不 UB。`mutex_free` 拒绝加锁句柄，`condvar_free` 拒绝有等待者的条件变量，`join` 拒绝重复连接。
 - **无隐式内存释放**：安全句柄 API 不暴露指针或内存，100% 由运行时表管理；`std.sync` 句柄生命周期规则不会把 `unsafe` 语义藏进看似安全的函数（原始内存原子操作显式要求 `unsafe` 和 RAW_MEMORY 指针）。
 - **数据竞争由调用者负责**：在原始原子/原始指针层，非原子共享数据的并发读写、错误内存序导致的同步缺失、使用已释放的共享内存都是未定义行为（非原子访问）或调用者契约违反（原始指针）；语言和运行时只保证原子操作自身的原子性/顺序语义以及不透明句柄的结构完整性。
-- **线程安全包装契约**：`condvar_wait` 必须持有对应互斥锁；每个成功 `spawn` 的句柄应恰好 `join` 一次；释放共享互斥锁/条件变量/原子句柄前须保证其他线程不再使用（或接受失效句柄返回失败而不访问对象）；工作函数不得返回指向自身帧或局部数据的原始指针；字符串 arena 等进程级资源在 `join` 所有线程后才清理。
+- **线程安全包装契约**：`condvar_wait` 必须持有对应互斥锁；每个成功 `spawn` 的句柄应恰好 `join` 一次；释放共享互斥锁/条件变量/原子句柄前须保证其他线程不再使用（或接受失效句柄返回失败而不访问对象）；工作函数不得返回指向自身帧或局部数据的原始指针；字符串 arena 等进程级资源的内部链表访问已同步，但清理仍须在所有线程 `join` 之后执行。
 - **panic/abort 语义**：工作函数内调用 `abort`、触发运行时陷阱或未捕获错误会终止整个进程（非零退出），不进行线程局部恢复或锁清理；这是 v1 明确的失败边界。
 - **审计**：`sync.raw_*` 属于不安全原始操作，需列入现有不安全操作审计清单；安全的 `std.sync`/`std.thread` 包装函数不列为 unsafe 调用，但 `thread.spawn`/`join` 可作为并发使用清单记录（不改变 `make sync-test` 的文档同步校验语义）。
 
@@ -409,7 +409,7 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 - 双后端断言：正例要求 `anlangc run`（解释器）与 `anlangc native-run`/`anlangc build` 产物 stdout、返回码一致；原生并发的无竞争用例在解释器同步模型下结果必须相同（例如计数 `2N`、sum 结果与线程执行顺序无关）。依赖真实等待/唤醒或线程交错顺序的用例（条件变量 wait、并发打印顺序、线程 id 交错输出）标记为 native-only，不进入双后端等价断言；native-only 夹具用注释 `; native-only` 及独立预期说明。
 - 负例：检查阶段用 `anlangc check --json` 断言错误码——缺少 `task` 效果调用原子/锁/spawn（`E_EFFECT_MISMATCH`）；向 spawn 传非函数值、参数非 `u64`、返回非 `u64`、缺少 `task` 效果的工作函数（`E_TYPE_MISMATCH`）；Ordering 常量越界、非法内建形状（`E_TYPE_INVALID`）；原始原子操作未包 `unsafe`（`E_UNSAFE_CONTEXT`）；显式 `drop` 句柄（`E_LINEAR_DROP`）；未知 `sync.*` 名称（`E_UNKNOWN_NAME`）。
 - 运行时负例（解释器确定性）：无效/已释放句柄返回 0/false；加锁中 `mutex_free` 返回 `false`；重复 `join` 返回 0；TLS 越界；Ordering 非常量越界不执行操作；原始原子空指针对齐陷阱按 RAW_MEMORY 分类；would_block 诊断（互斥锁重入不同线程、condvar_wait）断言退出码非零且消息含 `sync error: would block`。
-- Makefile 目标：现有 `make sync-test` 已是文档同步检查（`sync check ok: ...`）的基线门禁，不能复用该名字；并发测试目标命名为 `sync-prim-test`（运行 `tests/sync_smoke.py`）与 `thread-test`（运行 `tests/thread_smoke.py`），二者可再汇入一个 `concurrency-test`；测试脚本沿用现有 smoke 模式（`anlangc run` + `anlangc build` + 运行二进制对比），负例走 `check --json`。
+- Makefile 目标：现有 `make sync-test` 已是文档同步检查（`sync check ok: ...`）的基线门禁，不能复用该名字；并发测试目标命名为 `sync-prim-test`（运行 `tests/sync_smoke.py`）与 `thread-test`（运行 `tests/thread_smoke.py`），二者可再汇入一个 `concurrency-test`；字符串 arena / C ABI 并发压测目标为 `thread-arena-test`（运行 `tests/thread_string_arena_smoke.py`）；测试脚本沿用现有 smoke 模式（`anlangc run` + `anlangc build` + 运行二进制对比），负例走 `check --json`。
 - ASan/泄漏守卫：`make sanitize` 下并发生命周期正例（创建/释放原子、锁、条件变量、join 线程）必须通过 ASan+LSan，无泄漏与越界报告；若增加 TSan 目标，仅对原生构建运行，解释器测试不依赖 TSan。
 
 ## 11. 实现清单与拆分

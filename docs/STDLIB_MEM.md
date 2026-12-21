@@ -38,7 +38,7 @@
 ## 2. 非目标
 
 - 不做编译器 GC、引用计数、逃逸分析或自动内存管理；`std.mem` 只提供显式生命周期原语。
-- 不替换 [MEMORY.md](MEMORY.md) 中不可变 `string` 的进程生命周期 `anl_str_head` 分配策略，也不修改字符串内建的清理边界。
+- 不替换 [MEMORY.md](MEMORY.md) 中不可变 `string` 的进程生命周期 `anl_str_head` 分配策略，也不修改字符串内建的清理边界（其链表访问已由 `@anl_str_lock` 同步，见 [MEMORY.md](MEMORY.md)）。
 - 不引入 C runtime、`malloc`/`free` 封装、新内建原语或编译器/后端代码；底层只用现有 `bytes.new`、`bytes.reserve`、`bytes.set_len`、`bytes.len`、`bytes.load_u64_le`、`bytes.store_u64_le`、`bytes.free`（以及测试中可用的 `bytes.get_u8`/`bytes.set_u8`）。
 - 不做线程安全容器或内部锁；不改变 [CONCURRENCY.md](CONCURRENCY.md) 的跨线程规则。
 - 不改变 [RAW_MEMORY.md](RAW_MEMORY.md) 的裸指针/`unsafe` 安全边界；`std.mem` 内部不出现裸指针，不要求调用者使用 `unsafe`。

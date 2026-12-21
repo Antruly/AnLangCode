@@ -59,12 +59,12 @@
 
 ### 2.1 不可变 `string` 的运行时表示与释放时机
 
-文档层面，[MEMORY.md](MEMORY.md) 第 5–16 行说明：不可变 `string` 是 Copy 值，`str.concat`/`str.join`/`str.replace`/`str.repeat`/`str.from_u64`/`str.from_i64`/`str.to_upper`/`str.to_lower` 从进程生命周期字符串 arena 分配；每块有 16 字节头部保存 `next` 指针并链入全局链表，分配失败与长度溢出直接 `abort`，生成的 `main` 在返回前清理整条链表。当前实现中的对应名称为 `anl_alloc_or_abort`、`@anl_str_head`、`anl_str_cleanup`（见下文）。
+文档层面，[MEMORY.md](MEMORY.md) 说明：不可变 `string` 是 Copy 值，`str.concat`/`str.join`/`str.replace`/`str.repeat`/`str.from_u64`/`str.from_i64`/`str.to_upper`/`str.to_lower` 从进程生命周期字符串 arena 分配；每块有 16 字节头部保存 `next` 指针并链入全局链表，分配失败与长度溢出直接 `abort`，生成的 `main` 在返回前清理整条链表。当前实现中的对应名称为 `anl_alloc_or_abort`、`@anl_str_head`、`anl_str_cleanup`（链表操作现由 `@anl_str_lock` 原子自旋锁保护以支持并发线程/C ABI 调用，见下文）。
 
 原生（LLVM）后端：
 
-- `src/backend/llvm.c:8467-8489` 定义全局链表头 `@anl_str_head` 与分配器 `@anl_alloc_or_abort`：每次多分配 16 字节头部，长度加法做溢出检查，`malloc` 失败或溢出走 `abort`（`src/backend/llvm.c:8470-8489`）。
-- `src/backend/llvm.c:8491-8506` 定义 `@anl_str_cleanup`，遍历并 `free` 整条链表；`main`、`check.cond` 失败路径和程序退出路径调用它（`src/backend/llvm.c:1965,6605,6614,6620`）。
+- `src/backend/llvm.c` 定义全局链表头 `@anl_str_head`、原子自旋锁 `@anl_str_lock` 与分配器 `@anl_alloc_or_abort`：每次多分配 16 字节头部，长度加法做溢出检查，`malloc` 失败或溢出走 `abort`；链表登记在锁内完成，`bytes` 活跃句柄链表与 pin 空闲链表使用同一锁。
+- `src/backend/llvm.c` 定义 `@anl_str_cleanup`，在锁内摘链后遍历并 `free` 整条链表；`main`、`check.cond` 失败路径和程序退出路径调用它。
 - `str.slice` 在原生后端返回原指针加偏移的视图而非独立副本（`src/backend/llvm.c:2582-2598`）；`str.concat` 通过 `@anl_alloc_or_abort` 分配新缓冲并复制（`src/backend/llvm.c:7144-7168`）。
 
 解释器（`src/eval/eval.c`）：

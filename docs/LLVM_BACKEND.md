@@ -43,7 +43,8 @@
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；
 - 终结指令 `br`、`switch`、`return`、`abort`；
 - `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`、`sub_u8/add_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`/`vec.get_u32_unchecked`/`vec.set_u32_unchecked`/`vec.append_u32_unchecked`/`vec.append_u32_4_unchecked`/`vec.append_u32_5_unchecked`/`vec.data_addr_u32`；`str.load_u32_le_unchecked`/`str.load_u64_le_unchecked`/`str.load_u16_le_unchecked`/`str.byte_at_unchecked`/`str.slice_unchecked`/`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`；`bytes.get_u8/set_u8/copy_within/copy_within_unchecked/slice_to_string/slice_to_string_unchecked/as_string/truncate/reserve/set_len/capacity/data_addr/xor_pattern/xor_pattern_unchecked/copy_from_str/copy_from_str_unchecked/load_u64_le/store_u64_le/load_u64_le_unchecked/store_u64_le_unchecked/load_u32_le/store_u32_le/new_from_raw/append_raw/copy_to_raw`；
-- 原始指针与 `repr(C)` 布局：`ptr.addr`/`ptr.load`/`ptr.store`/`ptr.offset`/`ptr.to_u64`/`ptr.from_u64`/`ptr.null`/`ptr.is_null`/`ptr.eq`（见第 3.1 节）。
+- 原始指针与 `repr(C)` 布局：`ptr.addr`/`ptr.load`/`ptr.store`/`ptr.offset`/`ptr.to_u64`/`ptr.from_u64`/`ptr.null`/`ptr.is_null`/`ptr.eq`（见第 3.1 节）；
+- 内部字符串/缓冲区运行时：`@anl_alloc_or_abort` 与 `@anl_str_free_tracked` 用 `@anl_str_lock`（`atomicrmw xchg`/原子 store 自旋锁）保护 `@anl_str_head`、`@anl_bytes_live_head` 和 `@anl_str_pin_freelist` 的链表操作，`malloc`/`free` 在锁外执行；`anl_str_cleanup()` 在锁内摘链后释放，支持 `std.thread` 与 C ABI 多线程并发分配（见 [MEMORY.md](MEMORY.md)）。
 
 ## 3.1 原始指针与 `repr(C)` 布局
 
