@@ -76,7 +76,7 @@
 - 验收：`make sync-test`、`make mcp-test`、`make language-completion-test`、`make docs-drift-test` 通过；关键文档无过时状态描述与实现矛盾。
 
 ### BA-014 测试门禁与持续审计
-- 现状：本轮新增 `tests/language_completion_smoke.py` + `make language-completion-test` + CI 步骤 + `docs/AI_TOOLING.md` 条目；矩阵引用路径/Make target 与关键正反例由 smoke 校验。
+- 现状：本轮新增 `tests/language_completion_smoke.py` + `make language-completion-test` + CI 步骤 + `docs/AI_TOOLING.md` 条目；矩阵引用路径/Make target 与关键正反例由 smoke 校验。负例夹具发现门禁已落地：新增 `tests/cases/EXPECTED.json` 清单（92 个诊断负例错误码前缀 + 7 个运行时 trap 期望 + 2 个结构正例覆盖）、`tests/fixture_discovery_smoke.py` 与 `make fixture-discovery-test`，扫描 `tests/cases/**/*.anl|*.anlir` 的测试/清单/传递导入引用，校验负例被 `check` 拒绝及运行时 trap 输出，并对孤立未引用夹具、错误期望、未登记负例做正反例自测；补齐 `tests/cases/eval_add.anlir` 在 `tests/consistency.py` 的引用；CI、`scripts/check_sync.py`、`docs/AI_TOOLING.md` 同步。
 - 建议：把 `make language-completion-test` 加入 CI 的 gates shard 并在每次语言特性/诊断/ABI/Windows 变更时更新矩阵与 backlog；为 `tests/cases/` 负例增加自动发现清单（类似 `rawptr_smoke.py` 的 discovery，防止新增 `*_bad_*`/`*_trap_*` 未登记）；将 `make win-native-test` 等平台跳过项在 CI 输出显式环境原因。
 - 验收：CI 运行新门禁并输出成功标记；新负例 fixture 不会沉默；矩阵状态与实际测试同步。
 

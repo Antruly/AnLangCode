@@ -1,0 +1,413 @@
+{
+  "version": 1,
+  "description": "Expected outcomes for negative fixtures under tests/cases. diagnostic entries must be rejected by `anlangc check` with a diagnostic whose leading error code starts with `code`; runtime-trap entries must pass `check` and abort under `anlangc run` with the recorded exit code and stderr line prefix. Every other fixture must pass `check` unless listed under structural_positive (accepted fixtures whose names contain a negative keyword).",
+  "negative_fixtures": {
+    "tests/cases/fnvalues_bad_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/fnvalues_bad_effect.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/fnvalues_bad_export.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/fnvalues_bad_unknown.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_bad_apply_param.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_bad_bounds.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_bad_core_arity.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_bad_core_fnref.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_core_inst_arity.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_bad_core_trait.anlir": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_bad_core_unbound_body.anlir": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_bad_duplicate_param.anl": {
+      "kind": "diagnostic",
+      "code": "E_DUPLICATE_NAME"
+    },
+    "tests/cases/generics_bad_empty_params.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_export.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_generic_fnref.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_impl.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_bad_inst_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_bad_inst_nongeneric.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_inst_position.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_inst_unbound.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_inst_unknown.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_bad_malformed_params.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_misplaced_params.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_missing_arg.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_bad_nongeneric_app.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_omit_inst.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_opaque_param.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_primary_param.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_bad_reserved.anl": {
+      "kind": "diagnostic",
+      "code": "E_DUPLICATE_NAME"
+    },
+    "tests/cases/generics_bad_trait.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_bad_unbound_body.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_bad_unbound_sig.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_callback_bad_core_fn_type_params.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_core_fnref_arity.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_callback_bad_core_unsafe_fnref.anlir": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_callback_bad_fn_type_params.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_arity0.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_callback_bad_inst_arity2.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_callback_bad_inst_callfn.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_let.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_nongeneric.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_param_type.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_regions.anlir": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_callback_bad_inst_return_type.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_inst_unknown.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_callback_bad_inst_unsafe.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNSUPPORTED"
+    },
+    "tests/cases/generics_callback_bad_rawptr_fn_type.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callback_bad_unbound_fn_type.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_callbacks_interp_infinite.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callbacks_interp_unbound.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_callbacks_interp_unbound_core.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_check_chain.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/generics_check_effect.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/generics_check_infinite.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_infinite_type.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_inst_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/generics_check_ownership.anl": {
+      "kind": "diagnostic",
+      "code": "E_INIT_READ"
+    },
+    "tests/cases/generics_check_size_error.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_type_error.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_unbound.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_check_unknown_inst.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/generics_interp_borrow_conflict.anl": {
+      "kind": "diagnostic",
+      "code": "E_LOAN_CONFLICT"
+    },
+    "tests/cases/generics_interp_opaque_align.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_interp_opaque_size.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/generics_interp_region_escape.anl": {
+      "kind": "diagnostic",
+      "code": "E_REGION_ESCAPE"
+    },
+    "tests/cases/generics_run_bad_effect.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/rawptr_bad_core_unsafe.anlir": {
+      "kind": "diagnostic",
+      "code": "E_UNSAFE_CONTEXT"
+    },
+    "tests/cases/rawptr_bad_escape.anl": {
+      "kind": "diagnostic",
+      "code": "E_REGION_ESCAPE"
+    },
+    "tests/cases/rawptr_bad_offset_ty.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/rawptr_bad_place.anl": {
+      "kind": "diagnostic",
+      "code": "E_PLACE_INVALID"
+    },
+    "tests/cases/rawptr_bad_store_const.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/rawptr_bad_unsafe.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNSAFE_CONTEXT"
+    },
+    "tests/cases/rawptr_bad_weaken.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/rawptr_layout_bad_offsetof_field.anl": {
+      "kind": "diagnostic",
+      "code": "E_UNKNOWN_NAME"
+    },
+    "tests/cases/rawptr_layout_bad_plain_field.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_ptr_const.anlir": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_repr_enum.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_repr_packed_extra.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_repr_unknown.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_safe_ret.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_safe_sig.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_sizeof_plain.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_layout_bad_target_string.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/rawptr_trap_external.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: unknown external allocation"
+    },
+    "tests/cases/rawptr_trap_misaligned.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: misaligned access"
+    },
+    "tests/cases/rawptr_trap_null.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: null dereference"
+    },
+    "tests/cases/rawptr_trap_oob.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: out-of-bounds access"
+    },
+    "tests/cases/rawptr_trap_uaf.anlir": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: use after free"
+    },
+    "tests/cases/rawptr_trap_uninit.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "raw memory error: read of uninitialized memory"
+    },
+    "tests/cases/sync_bad_effect.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/sync_bad_mutex.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/sync_bad_order.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/sync_condvar_wouldblock.anl": {
+      "kind": "runtime-trap",
+      "exit_code": 1,
+      "stderr": "sync error: would block on condvar wait"
+    },
+    "tests/cases/thread_bad_arity.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_INVALID"
+    },
+    "tests/cases/thread_bad_effect.anl": {
+      "kind": "diagnostic",
+      "code": "E_EFFECT_MISMATCH"
+    },
+    "tests/cases/thread_bad_join.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    },
+    "tests/cases/thread_bad_worker.anl": {
+      "kind": "diagnostic",
+      "code": "E_TYPE_MISMATCH"
+    }
+  },
+  "structural_positive": {
+    "tests/cases/generics_bad_fn_type_param.anl": "name contains \"bad\" but the fixture verifies that a scoped function type parameter is accepted by parse/check/lower",
+    "tests/cases/generics_bad_inst_fnref.anl": "name contains \"bad\" but the fixture verifies that (fnref (inst ...)) is structurally accepted"
+  }
+}

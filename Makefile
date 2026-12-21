@@ -289,6 +289,9 @@ traits-spec-test: all
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 
+fixture-discovery-test: all
+	python3 tests/fixture_discovery_smoke.py
+
 win-native-test: all
 	python3 tests/win_native_smoke.py
 

@@ -180,6 +180,8 @@ jobs:
         run: make traits-spec-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
+      - name: Negative fixture discovery and rejection gate
+        run: make fixture-discovery-test
       - name: C FFI binding, interpreter and native smoke test
         run: make ffi-test
       - name: Memory leak smoke test
