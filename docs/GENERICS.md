@@ -18,7 +18,7 @@
 - **类型实参（type argument）**：实例化时替换类型参数的具体类型，必须是**闭合类型**（不含自由类型变量）。
 - **实例（instance）**：某个模板加上一组具体类型实参与区域参数形状后生成的具体函数或类型。
 - **显式实例化（explicit instantiation）**：在调用点写 `(call (inst NAME TYPE...) args...)`，v1 不提供隐式类型推断。
-- **trait**：类型类风格的静态约束；本文 v1 不实现，仅在 §3.4 保留语法与阶段 2 的理由。
+- **trait**：类型类风格的静态约束；本文 §3.4 保留设计与阶段 2 理由，阶段 2 静态单态化垂直切片已在 [TRAITS.md](TRAITS.md) 记录实现状态（`make traits-test`）。
 
 ## 1. 需求与目标 / 非目标
 
@@ -312,13 +312,13 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ### 3.4 trait / impl：v1 延后到阶段 2，保留语法
 
-**决策：v1 不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。** 阶段 2 的完整设计（语法、静态单态化分派语义、coherence/孤儿规则、与泛型/函数值/区域/FFI 交互、解释器与 LLVM 双后端实现计划、非目标、错误码表与迁移路径）见 [TRAITS.md](TRAITS.md)，当前保留语法诊断契约由 `make traits-spec-test`（`tests/traits_spec_smoke.py`）固定。理由：
+**决策：v1 核心泛型阶段不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。阶段 2 静态单态化垂直切片现已实现非泛型 trait + 具体 impl + 显式 `(inst ...)` 上的 bounds 求解与 `(call.trait ...)` 改写（动态分派/trait 对象/泛型 impl/默认方法/关联项仍为非目标）。** 完整设计、错误码表、实现状态与迁移路径见 [TRAITS.md](TRAITS.md)，契约测试入口为 `make traits-test`（`tests/traits_smoke.py`）与 `make traits-spec-test`（`tests/traits_spec_smoke.py`）。理由：
 
 - 当前所有类型检查、效果检查、所有权与区域验证都在单态化后的具体实例上执行（[VALIDATOR.md](VALIDATOR.md) 第 2 节）。v1 的泛型模板只做结构检查，模板体内使用的具体操作在实例化后按实参类型检查；这足以实现只需移动/布局/内存读写的容器（`Pair`、`Option`、`Vec<T>`），而不需要约束系统。
 - 引入 trait 需要额外定义一致性（coherence/orphan）规则、`impl` 与 `.anh` 契约哈希的表示、静态分派降级（字典传递或按实例展开）、约束对错误信息和缓存键的影响，以及 trait 与 `own`/`shared`/区域规则的交互；这些应作为独立设计评审，不阻塞 v1 容器。
 - trait 对象、动态分派与运行时反射不是 v1 目标；即使阶段 2 实现 trait，也应先采用静态单态化展开，不引入 vtable。
 
-保留语法（当前解析器会以 `E_UNSUPPORTED` 明确拒绝，避免被误认为已支持）：
+示例语法（阶段 2 垂直切片已实现静态分派；顶层 `(where ...)` 与未支持扩展仍明确拒绝）：
 
 ```text
 (trait Eq
@@ -346,7 +346,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 - **标识符形态**：类型参数名使用 `[A-Za-z][A-Za-z0-9_]*`（与 §3.3 示例中的 `T`/`U` 及 `duplicate type parameter T` 诊断一致）；泛型声明示例中的首字母大写类型名（`Pair`、`Option`、`Box`）同样按 `[A-Za-z][A-Za-z0-9_]*` 接受。既有函数名、字段名、变体名、局部名与区域名仍保持 `[a-z][a-z0-9_]*`；非泛型程序行为不变。
 - **诊断码映射**：
   - 空、形状错误或位置错误的 `(type-params ...)`（包括 `(type-params ())`、写在 `params` 之后、写在 `opaque` 上）→ `E_TYPE_INVALID`；重复类型参数名 → `E_DUPLICATE_NAME`（消息 `duplicate type parameter T`）。
-  - 保留的 `trait`/`impl`/`where`/`(bounds ...)` 形式 → `E_UNSUPPORTED`（如 `trait declarations are not supported in this version`、`impl blocks are not supported in this version`、`trait bounds are not supported in this version`、`where clauses are not supported in this version`）。
+  - 阶段 2 起 `trait`/`impl`/`bounds`/`where`/`call.trait` 进入语义解析与单态化检查（重复/未知/畸形/缺 impl/重复 impl/孤儿/方法签名不匹配分别报 `E_DUPLICATE_NAME`/`E_UNKNOWN_NAME`/`E_TYPE_INVALID`/`E_TRAIT_BOUND`/`E_IMPL_CONFLICT`/`E_ORPHAN_IMPL`/`E_TRAIT_METHOD`；顶层 `where` 仍报 `E_UNSUPPORTED` `where clauses are not supported in this version`）。
   - 无参数类型写成应用或把类型参数当作构造器应用 → `E_TYPE_INVALID`（`type Point is not generic`、`type parameter T cannot be applied to type arguments`）；泛型类型缺少或多余类型实参（裸写 `Box`、`(Box)`、`(Box u64 u32)`）→ `E_TYPE_MISMATCH`（`type Box expects 1 type argument, got 2`）；类型位置或类型应用实参中的未知类型/未绑定类型参数 → `E_UNKNOWN_NAME`（`unknown type Nope`）。
   - `(call (inst ...))` 与 `(fnref (inst ...))` 元数不符 → `E_TYPE_MISMATCH`；未知目标函数 → `E_UNKNOWN_NAME`；对非泛型函数用 `inst`（`function f is not generic`）、对泛型函数省略 `inst`（`function map has type parameters; use (call (inst map T...) ...)`）、在 `let`/参数/返回/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `inst` → `E_TYPE_INVALID`；类型实参中未绑定的类型参数 → `E_TYPE_INVALID`（`type argument contains unbound type parameter U`）；裸 `(fnref f)` 引用泛型函数保留 `E_TYPE_INVALID`（`generic function f cannot be used as a function value`）。
   - 泛型函数 `(export c)`、不透明类型的类型参数、原始类型同名的类型参数、函数类型自身声明 `(type-params ...)` → `E_TYPE_INVALID`（`function types cannot declare type parameters`）；阶段 12(f2b2)-4a 起泛型声明内 `(fn ...)` 函数类型可以引用外层绑定类型参数（未绑定原子仍报 `E_UNKNOWN_NAME`，原始指针仍报 `raw pointer types are not allowed in function types`）。
@@ -458,7 +458,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ### 5.2 流水线阶段
 
-1. **解析**（`src/text/parser.c`）：`.anl` 与 Core 文本解析器接受 §3 的 `(type-params ...)`、`(type ... (type-params ...))`、类型应用 `(Ctor T...)` 与 `(call (inst NAME T...) ...)`；trait 保留形式解析为明确错误 `E_UNSUPPORTED`。非泛型输入路径不变。
+1. **解析**（`src/text/parser.c`）：`.anl` 与 Core 文本解析器接受 §3 的 `(type-params ...)`、`(type ... (type-params ...))`、类型应用 `(Ctor T...)` 与 `(call (inst NAME T...) ...)`；阶段 2 起还接受 `trait`/`impl`/`bounds`/`where`/`call.trait` 并在单态化阶段求解（顶层 `where` 与未支持扩展仍拒绝）。非泛型输入路径保持不变。
 2. **前端降级与模板提取**（`src/text/frontend.c:7295`）：把 `.anl` 降级为含具体声明、模板声明与实例化请求的中间 Core；导入合并时把依赖模块的公开模板带入模板环境（来源为 `.anh` 模板或本模块模板表）。
 3. **结构检查**（阶段 12(b) 新增）：
    - 检查模板声明与类型应用的语法/元数/绑定/重复名/保留前缀。
@@ -646,7 +646,7 @@ instance=<symbol> key=<64 lowercase hex>
 
 | 类别 | 触发情形 | 现有代码 | 示例消息形态 |
 |---|---|---|---|
-| 语法/形式不支持 | 空的或重复的 `type-params`；`type-params` 位置错误；trait/impl/where 保留语法 | `E_UNSUPPORTED`（解析层无法识别的新形式）、`E_DUPLICATE_NAME`（重复类型参数名）、`E_TYPE_INVALID`（非法类型参数名/位置） | `trait declarations are not supported in this version`；`duplicate type parameter T` |
+| 语法/形式不支持 | 空的或重复的 `type-params`；`type-params` 位置错误；顶层 `where` 保留语法；阶段 2 未支持扩展 | `E_UNSUPPORTED`（解析层无法识别的新形式/顶层 where）、`E_DUPLICATE_NAME`（重复类型参数/trait/方法名）、`E_TYPE_INVALID`（非法类型参数名/位置/impl 目标） | `where clauses are not supported in this version`；`duplicate type parameter T`；`bounds clause must list (TRAIT TYPE) obligations` |
 | 名字未绑定 | 类型位置引用未声明的类型或类型参数；`(inst UNKNOWN ...)` | `E_UNKNOWN_NAME` | `unknown type Nope in type (Box Nope)` |
 | 元数/种类不匹配 | 泛型类型实参个数不符；模式匹配/字段访问引用不存在的类型；无参数类型被写成 `(Point)`；对非泛型函数使用 `(inst F T)`；对泛型函数省略 `(inst ...)` | `E_TYPE_MISMATCH`（参数个数与参数类型层级）或 `E_TYPE_INVALID`（非类型构造器/非法应用位置） | `type Box expects 1 type argument, got 2`；`function map has type parameters; use (call (inst map T...) ...)` |
 | 未绑定/自由类型变量 | 实例请求替换后仍含类型参数；公开模板缺失 | `E_TYPE_INVALID` | `type argument contains unbound type parameter U`；`generic template for module.pair.pair_swap<u64,i32> is missing from interface` |
@@ -656,7 +656,7 @@ instance=<symbol> key=<64 lowercase hex>
 | FFI/函数值边界 | 泛型 `(export c)`；泛型函数取 `fnref`；泛型类型用于 C ABI 位置 | `E_TYPE_INVALID` / `E_FFI_ABI` / `E_FFI_EFFECT`（沿用现有 FFI 诊断） | `generic function map cannot be exported with (export c)`；`generic function cannot be used as a function value` |
 | 模板缺失/接口不一致 | `.anh` 缺少公开模板、模板规范化不一致或损坏 | `E_TYPE_INVALID`（缺失模板）、既有接口校验诊断路径（构建前 `interface mismatch`/`interface check failed`） | `interface mismatch: path (template pair_swap differs)` |
 | 共享载荷/布局约束 | 实例化 `shared T` 含原始指针；`repr c` 实例布局非法或 `sizeof` 作用于无布局类型 | `E_TYPE_INVALID` / `E_FFI_ABI` | `shared payload type (Box (ptr u8)) is not shareable`；`sizeof requires a sized type` |
-| trait 约束（阶段 2） | trait 未满足，若未来实现 trait 后对具体类型无 `impl` | 预留：沿用 `E_TYPE_MISMATCH` 或阶段 2 新增明确码 | 阶段 2 定义；v1 trait 语法本身报 `E_UNSUPPORTED` |
+| trait 约束（阶段 2 已实现） | 义务无匹配 impl、重复 impl、孤儿实现、方法缺失/签名或效果不一致 | `E_TRAIT_BOUND`、`E_IMPL_CONFLICT`、`E_ORPHAN_IMPL`、`E_TRAIT_METHOD`、`E_EFFECT_MISMATCH` | `no impl of trait Eq for type u64`；`conflicting impl of trait Eq for type u64 (also declared earlier)`；`method eq has incompatible signature` |
 
 诊断质量要求：
 

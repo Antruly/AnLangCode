@@ -121,6 +121,14 @@ const char *anl_diag_code_name(anl_diag_code code) {
       return "E_EXTERN_UNSAFE";
     case ANL_DIAG_E_LIBRARY_CLOSE_LIVE:
       return "E_LIBRARY_CLOSE_LIVE";
+    case ANL_DIAG_E_TRAIT_BOUND:
+      return "E_TRAIT_BOUND";
+    case ANL_DIAG_E_ORPHAN_IMPL:
+      return "E_ORPHAN_IMPL";
+    case ANL_DIAG_E_IMPL_CONFLICT:
+      return "E_IMPL_CONFLICT";
+    case ANL_DIAG_E_TRAIT_METHOD:
+      return "E_TRAIT_METHOD";
   }
   return "UNKNOWN";
 }

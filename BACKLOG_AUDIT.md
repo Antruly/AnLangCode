@@ -26,10 +26,9 @@
 - 验收：上述每项有正反例、ASan/LSan 与确定性哈希测试；`docs/DUAL_ABI.md` 状态矩阵更新；`make dual-abi-test dual-abi-dynamic-test` 通过。
 
 ### BA-005 trait / impl / 约束系统（阶段 2）
-- 现状：`trait`/`impl`/`where`/`(bounds ...)` 仅保留语法，统一报 `E_UNSUPPORTED [TYPE]`（由 `tests/generics_syntax_smoke.py`、`tests/language_completion_smoke.py`、`tests/traits_spec_smoke.py` 与 `tests/cases/generics_bad_trait.anl` 等固定；导入展开路径同样拒绝）。v1 泛型仅做单态化后具体检查。
-- 进展（2026-12-22，设计先行）：已完成 `docs/TRAITS.md`（保留语法与解析现状、v1 静态单态化分派语义、coherence/孤儿规则、与泛型/函数值/区域/FFI 交互、解释器与 LLVM 双后端实现计划、动态分派/对象安全等非目标、错误码表、迁移路径）；新增 `tests/traits_spec_smoke.py` + `make traits-spec-test` + CI/`docs/AI_TOOLING.md`/`scripts/check_sync.py`/`docs/LANGUAGE_COMPLETION.md`/STDLIB 双副本同步。不改变运行语义，阶段 2 实现待后续独立变更。
-- 建议：按 `docs/TRAITS.md` §6 阶段 2A–2E 拆分实现；先定义/落地 coherence/orphan、`.anh` 契约哈希表示、静态单态化展开与诊断；实现 `trait`/`impl`/`bounds`/`where` 的解析、检查、单态化与 `.anh` 持久化；保持 `(type-params ...)`/`(inst ...)` 语法兼容。
-- 验收：trait 约束正例/不满足约束负例（模板位置+实例链）双后端；无动态分派/vtable 依赖；`docs/GENERICS.md` 阶段状态与 `docs/ANL_FORMAT.md` 同步；`make generics-*` 扩展通过；`make traits-spec-test` 保持绿。
+- 现状（已实现垂直切片）：`trait`/`impl`/`bounds`/`where`/`call.trait` 在 `.anl` 前端、Core parser 与导入展开中接受并结构化表示；单态化阶段执行 coherence/孤儿规则、方法集合/签名/效果检查、explicit `(inst ...)` 上的 bounds 求解、`call.trait` 静态改写为 `anl_impl_` 具体 Core 调用、同 trait 多 impl 按具体类型选择；解释器与 LLVM 原生双后端逐行一致，IR 不含 `call.trait`/vtable；新增 `tests/traits_smoke.py` + `make traits-test`（正反例/双后端/ASan）。既有 `tests/traits_spec_smoke.py` 22 项负例从 `E_UNSUPPORTED` 升级为明确语义断言（`E_UNKNOWN_NAME`/`E_DUPLICATE_NAME`/`E_TYPE_INVALID`/`E_TRAIT_BOUND`/`E_ORPHAN_IMPL`/`E_IMPL_CONFLICT`/`E_TRAIT_METHOD`/`E_EFFECT_MISMATCH`），未削弱断言；`docs/TRAITS.md`、`docs/ANL_FORMAT.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`scripts/check_sync.py`、Makefile、CI、CHANGELOG、技能文档与夹具清单已同步。
+- 剩余缺口（后续阶段）：`trait` 可选 `.anh` 段/契约哈希与实例缓存失效（2C）；动态分派/trait 对象/对象安全、泛型/blanket impl、关联类型/常量、默认方法、方法值、跨原生 ABI trait/泛型导出继续明确拒绝；标准库容器继续显式单态化，不要求新增模块。
+- 验收：`make traits-test`、`make traits-spec-test`、`make test`、`make sync-test`、`make consistency-test`、`make language-completion-test`、`make fixture-discovery-test`、`make docs-drift-test` 全绿；`docs/GENERICS.md`、`docs/ANL_FORMAT.md`、`docs/TRAITS.md` 与矩阵/backlog 状态同步。
 
 ### BA-006 并发补齐：跨线程唤醒、超时取消、raw atomics、平台 provider
 - 现状：sync/thread/async 已有双后端与 provider conformance；`thread.spawn` 固定 `u64 -> u64` 工作函数；`std.async` 句柄线程局部；Linux 上 kqueue/IOCP 为 ENOSYS 桩。

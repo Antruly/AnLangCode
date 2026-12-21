@@ -2,4 +2,6 @@
   (module example.generics_bad_trait)
   (trait Eq
     (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+  (trait Eq
+    (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
   (fn main (params) (ret unit) (effects) (return)))

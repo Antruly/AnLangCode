@@ -182,12 +182,16 @@ jobs:
         run: make pattern-match-test
       - name: Runtime slice bounds and with-index smoke test
         run: make slice-bounds-test
+      - name: Process signal self-pipe watch dual-backend and ASan/UBSan/LSan smoke
+        run: make process-signal-watch-test
       - name: 128-bit integer rejection and dual-backend smoke
         run: make i128-test
       - name: Trait spec diagnostics contract and dual-backend corpus
         run: make traits-spec-test
       - name: Top-level const declarations and dual-backend smoke
         run: make top-level-const-test
+      - name: Trait/impl static dispatch vertical slice smoke test
+        run: make traits-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate

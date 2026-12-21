@@ -1389,16 +1389,177 @@ int64_t anl_process_kill_pid(int64_t pid, int64_t sig) {
 #endif
 }
 
+#ifndef _WIN32
+#define ANL_SIGNAL_WATCH_MAX_FDS 8
+#define ANL_SIGNAL_WATCH_TAG 0x5754u
+#define ANL_SIGNAL_UNWATCH_TAG 0x5755u
+#define ANL_SIGNAL_MAX 64
+
+/* Self-pipe signal watch state.  The async-signal handler touches only
+   volatile sig_atomic_t state and write(2), and saves/restores errno.  Slots
+   are fixed at MAX_FDS so the handler never runs off the end; -1 marks an
+   empty slot and the count gate keeps uninitialized slots invisible. */
+static volatile sig_atomic_t
+    anl_signal_watch_fds[ANL_SIGNAL_MAX + 1][ANL_SIGNAL_WATCH_MAX_FDS];
+static volatile sig_atomic_t anl_signal_watch_count[ANL_SIGNAL_MAX + 1];
+static int anl_signal_watch_prev_valid[ANL_SIGNAL_MAX + 1];
+static struct sigaction anl_signal_watch_prev[ANL_SIGNAL_MAX + 1];
+
+static void anl_signal_watch_handler(int sig) {
+  if (sig <= 0 || sig > ANL_SIGNAL_MAX) return;
+  int saved_errno = errno;
+  if (anl_signal_watch_count[sig] > 0) {
+    unsigned char byte = (unsigned char)sig;
+    for (int i = 0; i < ANL_SIGNAL_WATCH_MAX_FDS; ++i) {
+      sig_atomic_t fd = anl_signal_watch_fds[sig][i];
+      if (fd >= 0) {
+        ssize_t ignored = write((int)fd, &byte, 1);
+        (void)ignored;
+      }
+    }
+  }
+  errno = saved_errno;
+}
+
+static void anl_signal_watch_clear_fds(int sig) {
+  for (int i = 0; i < ANL_SIGNAL_WATCH_MAX_FDS; ++i) {
+    anl_signal_watch_fds[sig][i] = -1;
+  }
+}
+
+static int64_t anl_signal_block_one(int sig, sigset_t *old) {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, sig);
+  if (sigprocmask(SIG_BLOCK, &set, old) != 0) return -(int64_t)errno;
+  return 0;
+}
+
+static int anl_signal_fd_is_writable(int fd) {
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0) return 0;
+  int access = flags & O_ACCMODE;
+  return access == O_WRONLY || access == O_RDWR;
+}
+
+static int anl_signal_decode_action(int64_t action, int *out_fd,
+                                    int *out_unwatch) {
+  if (action >= 0) return 0;
+  /* Negative magnitude encoding: -( (fd << 16) | tag ).  Restricting fd to
+     INT_MAX keeps the magnitude below 2^47, so negation cannot overflow and
+     the low 16 bits identify the operation without colliding with 0/1 or any
+     future non-negative action. */
+  uint64_t mag = (uint64_t)0 - (uint64_t)action;
+  uint64_t tag = mag & 0xFFFFu;
+  if (tag != ANL_SIGNAL_WATCH_TAG && tag != ANL_SIGNAL_UNWATCH_TAG) return 0;
+  uint64_t fdu = mag >> 16;
+  if (fdu > (uint64_t)INT_MAX) return 0;
+  *out_fd = (int)fdu;
+  *out_unwatch = tag == ANL_SIGNAL_UNWATCH_TAG;
+  return 1;
+}
+#endif
+
 int64_t anl_process_signal_set(int64_t sig, int64_t action) {
 #ifndef _WIN32
-  if (sig <= 0 || sig > 64 || (action != 0 && action != 1)) return -EINVAL;
-  struct sigaction sa;
-  memset(&sa, 0, sizeof sa);
-  sa.sa_handler = action == 0 ? SIG_DFL : SIG_IGN;
-  sigemptyset(&sa.sa_mask);
-  sa.sa_flags = 0;
-  if (sigaction((int)sig, &sa, NULL) != 0) return -(int64_t)errno;
-  return 0;
+  if (sig <= 0 || sig > ANL_SIGNAL_MAX) return -EINVAL;
+  if (action == 0 || action == 1) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = action == 0 ? SIG_DFL : SIG_IGN;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigset_t old;
+    int64_t blocked = anl_signal_block_one((int)sig, &old);
+    if (blocked != 0) return blocked;
+    int rc = sigaction((int)sig, &sa, NULL);
+    int err = errno;
+    if (rc == 0) {
+      anl_signal_watch_count[sig] = 0;
+      anl_signal_watch_prev_valid[sig] = 0;
+      anl_signal_watch_clear_fds((int)sig);
+    }
+    (void)sigprocmask(SIG_SETMASK, &old, NULL);
+    if (rc != 0) return -(int64_t)err;
+    return 0;
+  }
+  int fd = -1;
+  int unwatch = 0;
+  if (!anl_signal_decode_action(action, &fd, &unwatch)) return -EINVAL;
+  if (!anl_signal_fd_is_writable(fd)) return -EBADF;
+  if (!unwatch && (sig == SIGKILL || sig == SIGSTOP)) return -EINVAL;
+
+  sigset_t old;
+  int64_t blocked = anl_signal_block_one((int)sig, &old);
+  if (blocked != 0) return blocked;
+  int count = (int)anl_signal_watch_count[sig];
+  int rc = 0;
+  int64_t ret = 0;
+  if (!unwatch) {
+    if (count == 0) anl_signal_watch_clear_fds((int)sig);
+    int free_slot = -1;
+    int existing = 0;
+    for (int i = 0; i < ANL_SIGNAL_WATCH_MAX_FDS; ++i) {
+      sig_atomic_t cur = anl_signal_watch_fds[sig][i];
+      if (cur >= 0) {
+        if ((int)cur == fd) existing = 1;
+      } else if (free_slot < 0) {
+        free_slot = i;
+      }
+    }
+    if (existing) {
+      (void)sigprocmask(SIG_SETMASK, &old, NULL);
+      return 0;
+    }
+    if (free_slot < 0 || count >= ANL_SIGNAL_WATCH_MAX_FDS) {
+      (void)sigprocmask(SIG_SETMASK, &old, NULL);
+      return -ENOSPC;
+    }
+    if (count == 0) {
+      struct sigaction sa;
+      memset(&sa, 0, sizeof sa);
+      sa.sa_handler = anl_signal_watch_handler;
+      sigemptyset(&sa.sa_mask);
+      sa.sa_flags = SA_RESTART;
+      struct sigaction prev;
+      memset(&prev, 0, sizeof prev);
+      rc = sigaction((int)sig, &sa, &prev);
+      int err = errno;
+      if (rc != 0) {
+        ret = -(int64_t)err;
+      } else {
+        anl_signal_watch_prev[sig] = prev;
+        anl_signal_watch_prev_valid[sig] = 1;
+      }
+    }
+    if (rc == 0) {
+      anl_signal_watch_fds[sig][free_slot] = (sig_atomic_t)fd;
+      anl_signal_watch_count[sig] = count + 1;
+    }
+  } else {
+    int found = 0;
+    for (int i = 0; i < ANL_SIGNAL_WATCH_MAX_FDS; ++i) {
+      sig_atomic_t cur = anl_signal_watch_fds[sig][i];
+      if (cur >= 0 && (int)cur == fd) {
+        anl_signal_watch_fds[sig][i] = -1;
+        found = 1;
+        break;
+      }
+    }
+    if (found && count > 0) {
+      count -= 1;
+      anl_signal_watch_count[sig] = count;
+      if (count == 0) {
+        if (anl_signal_watch_prev_valid[sig]) {
+          (void)sigaction((int)sig, &anl_signal_watch_prev[sig], NULL);
+          anl_signal_watch_prev_valid[sig] = 0;
+        }
+        anl_signal_watch_clear_fds((int)sig);
+      }
+    }
+  }
+  (void)sigprocmask(SIG_SETMASK, &old, NULL);
+  return ret;
 #else
   (void)sig;
   (void)action;

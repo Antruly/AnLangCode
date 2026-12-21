@@ -10,6 +10,19 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 2 static trait/impl vertical slice: `(trait NAME ...)`,
+  `(impl TRAIT TYPE ...)`, template `(bounds (Trait T)...)`/`(where ...)`
+  clauses and `(call.trait ...)` dispatch are parsed in `.anl`/Core/import
+  expansion, validated by the monomorphizer (coherence `E_IMPL_CONFLICT`,
+  orphan rule `E_ORPHAN_IMPL`, method set/signature `E_TRAIT_METHOD`,
+  effect mismatch `E_EFFECT_MISMATCH`, missing impl/bounds `E_TRAIT_BOUND`),
+  and rewritten to ordinary concrete Core calls to internal `anl_impl_`
+  functions with interpreter/LLVM native parity, deterministic `emit-llvm`
+  output without `call.trait`/vtable, and multi-impl selection by type.
+  Tests: `make traits-test` (`tests/traits_smoke.py`) plus the upgraded 22
+  semantic negative checks in `make traits-spec-test`; docs synced in
+  `docs/TRAITS.md`, `docs/ANL_FORMAT.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/AI_TOOLING.md`, `scripts/check_sync.py`, `Makefile` and CI.
 - Standalone native shared runtime `libanlangrt.so.1` and explicit typed
   native module loader lifecycle: `make`/`make runtime-shared` builds a
   reproducible `build/libanlangrt.so.1` (SONAME `libanlangrt.so.1`, symlink

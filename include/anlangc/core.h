@@ -19,6 +19,12 @@ typedef struct anl_core_module {
   anl_sexpr *types;
   anl_sexpr *imports;
   anl_sexpr *functions;
+  /* Trait and impl declarations normalized out of the types section.
+   * Each is a list whose head is "traits" / "impls" and whose remaining
+   * entries are the raw (trait ...) / (impl ...) declarations in source
+   * order. NULL when a module declares neither. */
+  anl_sexpr *traits;
+  anl_sexpr *impls;
 } anl_core_module;
 
 /*
