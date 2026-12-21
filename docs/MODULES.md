@@ -1,9 +1,9 @@
 # 模块清单与模块解析设计 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a)、13(b)、13(c) 已实现）
+- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a)、13(b)、13(c) 已实现；BA-003/#2 模块依赖图与逐模块增量编译已实现）
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[标准库文档](STDLIB.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端设计](LLVM_BACKEND.md)
 - 相关文档：[泛型、模板与单态化设计](GENERICS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[可变 String 与每字符串内存回收设计](MUTABLE_STRING.md)、[标准库设计原则](STDLIB_DESIGN.md)、[调试（Debug 构建与 DWARF 调试信息）](DEBUGGING.md)、[`.anldep` 绑定清单格式](ANLDEP_FORMAT.md)、[AI 工具接口](AI_TOOLING.md)、[C 互操作与动态库](C_FFI.md)、[字符串与运行时内存策略](MEMORY.md)
-- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`src/main.c`（13(a)、13(b)、13(c) 已实现）
+- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`include/anlangc/anl_module_graph.h`、`src/text/anl_module_graph.c`、`src/main.c`（13(a)、13(b)、13(c) 与 BA-003 已实现）
 
 本文冻结 AnLang 的模块清单 `anlang.toml` v1 与模块解析规则，使独立仓库（例如 `Antruly/anio`）可以直接被导入，而不需要临时环境变量，也不需要把源码复制进编译器源码树。本文是纯设计文档：不创建或修改编译器 C 代码、测试、Makefile、CI、标准库子模块、MCP 描述或 README 计数；文中新增接口、文件、错误与测试均标注为**计划**或**提案**。所有诊断复用 `include/anlangc/diag.h` 已有枚举，不新增错误码。
 
@@ -333,6 +333,19 @@ typedef struct anl_import_context {
 - 第 15/16 项若需要让引用方定位 vendored 快照，消费方清单用 `include = ["lib"]`（若快照位于包内）或 `[dependencies]` 指向包含 `std/` 与 `vendor/` 的目录（例如 `anlang = { path = "../AnLangCode/anlang/lib" }`）；vendored 文件内部的 `(import "std/os.anl" ...)` 通过同一清单依赖根解析，无需修改 vendored 快照或适配层。
 - 现有测试不创建清单，继续走遗留模式与 `ANLANG_INCLUDE_PATH`（例如 `tests/anio_adapter_smoke.py`），逐字节兼容。
 
+### 4.7 模块依赖图与逐模块增量编译（BA-003 / issue #2）
+
+`anlangc build` 在 `.anlcache` 整程序缓存之前增加逐模块依赖图与内容寻址缓存对象层：
+
+- **图发现**：导入展开阶段在处理每个 `.anl` 模块时记录其规范化路径、模块 ID、导出/依赖关系、规范化源哈希与稳定公共接口哈希（去除函数体、注释与空白，保留类型/签名/模板/效果）。导入的 `.anh` 原生接口以文件内容哈希作为依赖键。
+- **持久化 manifest**：每个 `(入口规范化路径, 输出规范化路径)` 对应缓存目录下的一个 `graphs/<sha256>.manifest`，格式为 `anlangc-module-graph 1` 头、`entry` 行（模块 ID、路径 hex、源哈希、接口哈希、模块内容键、直接依赖 ID 与依赖键、缓存对象名与对象 SHA-256）以及覆盖整个正文的 `checksum=` 行。缓存目录优先级：`ANLANG_MODULE_GRAPH_DIR` > `$XDG_CACHE_HOME/anlangc/module-graph` > `$HOME/.cache/anlangc/module-graph` > `$TMPDIR/anlangc-module-graph`；不写入源码/输出目录，也不产生软件包依赖缓存。
+- **独立产物**：每个模块的内容键为 `sha256(schema/版本/模块 ID/规范化路径/根标识/源哈希/接口哈希/导入说明与目标依赖键)`，编译产物为 `objects/<key>.anlmo` 缓存对象（`anlangc-module-object 1`，包含模块重写后的声明片段、跨文件行映射来源记录、元数据与 `body_sha256`）。未改动模块直接复用该对象，改写的名称解析/协程降级/声明序列化不会重跑。
+- **失效规则**：模块源规范化哈希、接口哈希、依赖键、编译器版本或路径变化使该模块重建；模块依赖键变化使所有反向依赖方重建；未受影响的同层模块复用产物。注释/空白编辑不改变规范化哈希，不触发重建或 `clang` 调用。整程序 `.anlcache` 与 `.anlinstcache` 格式和语义保持不变，最终代码生成仍由 clang 完成。
+- **可验证决策**：`build --module-graph-json PATH`（`-` 写标准输出）输出固定字段 JSON：`entry_module`、`module_graph`、`manifest`、按模块 ID 排序的 `modules`（含 `status`/`reason`/`source_hash`/`interface_hash`/`key`/`artifact`/`artifact_hash`/`dependencies`）以及 `rebuilt`/`reused` 列表与计数；`build --module-graph-log` 向标准错误输出 `anlangc: module <id>: rebuilt|reused (<reason>)`。默认构建不输出额外日志以保持既有 CLI 契约。
+- **安全与负例**：manifest 校验魔数、版本、入口/输出路径、字段形状、对象名必须等于 `<key>.anlmo`（纯 basename，禁止 `/`、`..` 与路径穿越）、依赖键格式与整文件 SHA-256；缓存对象校验 `body_sha256`、元数据哈希与 manifest `artifact_hash`，拒绝符号链接/非普通文件。损坏或被篡改的 manifest 使本次构建按 `manifest-invalid` 全量重建并原子重写；损坏/篡改/符号链接对象按 `artifact-corrupt` 重建该模块并自愈；路径穿越字段在重算 checksum 后仍判为无效且不会访问缓存目录外文件。
+- **并发与确定性**：同输出构建沿用 `.anlcache` 输出锁序列化；不同输出可并行，对象与 manifest 通过临时文件 + `rename` 原子写入；相同输入、配置和路径产生逐字节一致的模块对象、manifest 与内容键。缓存元数据不改变模块展开文本，因此解释器/原生输出与 DWARF 来源映射保持一致。
+- **测试入口**：`tests/module_graph_smoke.py` + `make module-graph-test`（通过时输出 `module graph smoke ok`），覆盖图发现、叶子/接口/注释编辑决策、产物复用（inode 不变）、确定性、单模块边界、解释器/原生诊断与输出一致性、对象/清单篡改与损坏、符号链接/路径穿越、并发同输出/不同输出构建及 CLI 选项负例；不削弱既有 `incremental-test`/`incremental-hash-test`/`debug-test`/`anh-test`。
+
 ## 5. 可复现性与安全
 
 | 约束 | 设计与验证规则 |
@@ -346,7 +359,9 @@ typedef struct anl_import_context {
 | 缺失依赖路径 | 清单加载阶段即报错，错误包含 `anlang.toml` 行:列，不延迟到首次导入 |
 | 重复与歧义 | 重复键、重复表头、互斥键、重复搜索根与保留名均为硬错误；不同根同名文件按固定顺序取第一个，不做隐式回退猜测 |
 | 解析确定性 | `include` 保序，依赖按名称 ASCII 排序，无文件系统枚举；入口与清单规范化后与工作目录无关；结果写入确定性指纹 |
-| 资源上限 | 清单 1 MiB、`include` 256 项、依赖 256 项；超限报 `FORMAT [MANIFEST]`；现有模块数/导入数/符号数上限不变 |
+| 资源上限 | 清单 1 MiB、`include` 256 项、依赖 256 项；超限报 `FORMAT [MANIFEST]`；模块图 manifest 16 MiB/4096 模块、缓存对象 64 MiB/100 万行映射、路径 32 KiB；超限按无效缓存拒绝；现有展开侧模块数/导入数/符号数上限不变 |
+| 模块缓存篡改/损坏 | manifest 与 `.anlmo` 对象带整文件/正文 SHA-256、路径与对象名校验；损坏或篡改按 `manifest-invalid`/`artifact-corrupt` 拒绝旧对象并重写；不信任缓存内容 |
+| 缓存路径穿越 | manifest 只接受 `<key>.anlmo` 纯文件名且对象固定位于 `objects/`；含 `..`、`/`、绝对路径或符号链接的对象被拒绝，不读取/写入缓存根之外 |
 | 循环 | 导入环沿用模块 ID 检测与 `cyclic module import`；校验递归保留已访问规范化路径与深度 32；依赖无递归展开 |
 
 ## 6. 阶段拆分
@@ -414,7 +429,7 @@ typedef struct anl_import_context {
 - 版本约束、版本求解、锁文件生成或兼容性矩阵；`version` 仅作为元数据字符串。
 - Cargo 风格工作区、成员包、继承字段、传递依赖图或特性开关。
 - 嵌套清单自动发现、依赖自身清单合并或依赖内相对导入的重新基准（依赖根只是搜索根）。
-- 修改 `(import ...)` / 选择性导入语法、模块 ID 命名规则、stdlib 模块清单或 `docs/STDLIB.md` 的 47 个模块计数。
+- 修改 `(import ...)` / 选择性导入语法、模块 ID 命名规则、stdlib 模块清单或 `docs/STDLIB.md` 的 63 个模块计数。
 - 新增诊断枚举值；只复用 `include/anlangc/diag.h` 现有代码名称。
 - 编译器读取或写入 `.anldep`、`.anlbind` 或其它构建描述文件，除非已有流程已这样做。
 

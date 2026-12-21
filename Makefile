@@ -32,7 +32,7 @@ endif
 
 LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
            src/util/buf.c src/util/sha256.c src/diag/diag.c \
-           src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
+           src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/anl_module_graph.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
            src/ffi/ffi.c src/ffi/anldep.c \
            src/abi/dual_abi.c src/abi/anla_archive.c \
@@ -233,6 +233,9 @@ incremental-test: all
 
 incremental-hash-test: all
 	python3 tests/incremental_hash_smoke.py
+
+module-graph-test: all
+	python3 tests/module_graph_smoke.py
 
 generics-syntax-test: all
 	python3 tests/generics_syntax_smoke.py

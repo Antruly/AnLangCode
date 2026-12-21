@@ -14,11 +14,10 @@
 - 结论：选择方案 (b)。`src/text/frontend.c`、`src/text/parser.c`、`src/validate/check.c` 对 `i128`/`u128` 类型位置统一报 `E_UNSUPPORTED [TYPE] 128-bit integer types (i128/u128) are not supported`，覆盖常量（含边界字面量）/算术/比较/cast/`sizeof`/字段/数组/参数/返回/泛型实参/FFI/`export c`；`check`/`parse`/`run`/`emit-llvm`/`build`/`native-run` 在进入解释器或 LLVM 后端前一致失败，不再产生 `printf i64` 类型错误的 IR。
 - 证据：`tests/i128_smoke.py` + `make i128-test`（正反例、边界、FFI 宽度拒绝、全命令一致性、64 位整数边界解释器/原生/clang 对拍），CI 与 `docs/AI_TOOLING.md`、`docs/ANL_FORMAT.md`、`docs/CORE_TEXT.md`、`docs/CORE_IR.md`、`docs/LLVM_BACKEND.md`、`docs/C_FFI.md`、`docs/LANGUAGE_COMPLETION.md` 同步。
 
-### BA-003 模块独立增量编译与依赖图（#2）
-- 现状：`src/text/anl_imports.c` 展开整程序 Core，`src/main.c` 的 `.anlcache`/`.anlinstcache` 缓存入口构建产物；manifest 搜索顺序、`.anh` 校验、内容哈希、并发安全、篡改负例已实现。
-- 缺口：issue #2 的“改一个模块只重建依赖方”的逐模块对象图与稳定增量 ABI 尚未实现；64 模块/32 导入/1024 导出固定上限；原生模块拒绝 import；`.anla` 无 CLI；无独立 `libanlangrt.so`。
-- 建议：设计 `.anlo` 依赖图与发现/失效算法（基于 `tests/incremental_hash_smoke.py` 的哈希输入），拆分 `src/text/anl_imports.c`/`src/main.c` 的解析与编译阶段；增加确定性输出与路径穿越/截断/伪造缓存 fuzz。
-- 验收：修改叶子模块只重编译受影响对象与依赖者；`make incremental-test incremental-hash-test debug-test` 与新增模块图测试通过；`docs/MODULES.md` 同步。
+### BA-003 模块独立增量编译与依赖图（已闭环：垂直切片）
+- 结论：`src/text/anl_imports.c` 在展开时接入 `src/text/anl_module_graph.c` 的模块依赖图缓存：每个 `.anl` 模块计算规范化源哈希与稳定接口哈希，生成内容寻址的独立缓存对象 `objects/<key>.anlmo`（重写后的声明片段 + 来源映射）并持久化 `anlangc-module-graph 1` manifest（含依赖键、对象哈希与整文件校验和）。`anlangc build` 修改叶子模块时只重建该模块与反向依赖方，未受影响模块复用缓存对象；`--module-graph-json PATH`（`-` 为 stdout）/`--module-graph-log` 输出可验证的 rebuilt/reused 决策，默认 stderr 契约不变。
+- 证据：`tests/module_graph_smoke.py` + `make module-graph-test` 覆盖依赖图发现、叶子/接口/注释编辑决策、产物复用与确定性、单模块边界、解释器/原生接口失配与输出对拍、对象/清单篡改与损坏、符号链接/路径穿越、并发同输出/不同输出构建及 CLI 选项负例；既有 `incremental-test`/`incremental-hash-test`/`debug-test`/`anh-test` 保持通过；CI、`docs/AI_TOOLING.md`、`docs/MODULES.md` §4.7、`scripts/check_sync.py` 与 `Makefile` 同步。
+- 剩余缺口（issue #2 后续）：展开侧 64 模块/32 导入/1024 导出固定上限；原生模块 v1 仍拒绝 import 且 `.anlo` 不是模块图消费单位；`.anla` 无打包 CLI；无独立 `libanlangrt.so`。上述不计入 BA-003 的逐模块增量缓存垂直切片。
 
 ### BA-004 双 ABI 完整化（#109）
 - 现状：`src/abi/dual_abi.c` + `src/main.c` 已实现 `.anh --native`、`.anlo`、`.anla` 手工归档消费、`.anl.so` 动态库、伴随 `.anh`、`DT_NEEDED`/`$ORIGIN`、`.anlmeta`、加载时 ABI 守卫符号、跨 `.so` runtime 状态；测试 `tests/dual_abi_smoke.py`、`tests/dual_abi_dynamic_smoke.py`。本轮修复原子输出临时名泄漏进 `.so` SONAME 的非确定性缺陷（最终输出名传给 `anl_library_emit`），`make dual-abi-dynamic-test` 通过。

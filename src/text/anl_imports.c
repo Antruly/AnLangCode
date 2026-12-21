@@ -1,6 +1,8 @@
 #include "anlangc/win_compat.h"
 #include "anlangc/anl_imports.h"
 #include "anlangc/dual_abi.h"
+#include "anlangc/anl_module_graph.h"
+#include "anlangc/sha256.h"
 #include <stdarg.h>
 #include "anlangc/sexpr.h"
 
@@ -29,6 +31,8 @@ typedef struct imp_module {
   size_t type_count;
   char *fns[IMP_MAX_SYMS];
   size_t fn_count;
+  char cache_key[65];
+  bool cache_key_ready;
 } imp_module;
 
 typedef struct imp_import {
@@ -37,6 +41,8 @@ typedef struct imp_import {
   char *orig[IMP_MAX_SYMS];
   char *alias[IMP_MAX_SYMS];
   size_t count;
+  char *spec;
+  size_t spec_len;
 } imp_import;
 
 typedef struct imp_ctx {
@@ -151,6 +157,57 @@ static void finish_origin(imp_ctx *ctx, anl_buf *out, bool recorded) {
   }
   ctx->pending_origin = (size_t)-1;
 }
+static bool push_replayed_origin(imp_ctx *ctx, size_t out_start,
+                                 size_t out_end, size_t line, size_t col,
+                                 const char *file) {
+  if (ctx->origin_count >= IMP_MAX_ORIGINS) return true;
+  if (ctx->origin_count == ctx->origin_cap) {
+    size_t nc = ctx->origin_cap ? ctx->origin_cap * 2u : 256u;
+    if (nc > IMP_MAX_ORIGINS) nc = IMP_MAX_ORIGINS;
+    imp_origin *np = (imp_origin *)realloc(ctx->origins, nc * sizeof(*np));
+    if (np == NULL) {
+      ctx->oom = true;
+      return false;
+    }
+    ctx->origins = np;
+    ctx->origin_cap = nc;
+  }
+  imp_origin *o = &ctx->origins[ctx->origin_count];
+  o->out_start = out_start;
+  o->out_end = out_end;
+  o->line = line;
+  o->col = col;
+  o->which = 1;
+  const char *src = file != NULL ? file : "";
+  o->file = dup_str(ctx, src, strlen(src));
+  if (o->file == NULL) return false;
+  ctx->origin_count += 1u;
+  return true;
+}
+
+static bool replay_cached_origins(imp_ctx *ctx,
+                                  const anl_module_graph_origin *origins,
+                                  size_t count, size_t decl_start) {
+  for (size_t i = 0; i < count; ++i) {
+    const anl_module_graph_origin *o = &origins[i];
+    if (!push_replayed_origin(ctx, decl_start + o->out_start,
+                              decl_start + o->out_end, o->line, o->col,
+                              o->file))
+      return false;
+  }
+  return true;
+}
+
+static bool append_len_field(imp_ctx *ctx, anl_buf *out, const char *data,
+                             size_t len) {
+  char head[64];
+  int n = snprintf(head, sizeof head, "%zu:", len);
+  if (n <= 0 || (size_t)n >= sizeof head) return fail(ctx, "module cache key field too long");
+  if (!append(ctx, out, head, (size_t)n)) return false;
+  if (len > 0u && !append(ctx, out, data != NULL ? data : "", len)) return false;
+  return append(ctx, out, "\n", 1u);
+}
+
 static char *mangle(imp_ctx *ctx, const char *mod, const char *name) {
   size_t ml = strlen(mod), nl = strlen(name);
   anl_buf b; anl_buf_init(&b);
@@ -1221,6 +1278,9 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
     imp_import *im = &rw.imports[rw.import_count++];
     memset(im, 0, sizeof(*im));
     im->target = target;
+    im->spec = dup_str(ctx, str->as.string.data, str->as.string.len);
+    im->spec_len = str->as.string.len;
+    if (im->spec == NULL) return ANL_ERR_OOM;
     if (item->as.list.len == 3) {
       const anl_sexpr *spec = item->as.list.items[2];
       if (!form_is(spec, "only")) {
@@ -1268,13 +1328,160 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       }
     }
   }
+  anl_module_graph_session *mg = anl_module_graph_active();
+  anl_module_graph_query mgq;
+  bool mg_active = false;
+  char *mg_canon = NULL;
+  anl_buf mg_desc;
+  anl_buf_init(&mg_desc);
+  anl_buf mg_cached;
+  anl_buf_init(&mg_cached);
+  anl_module_graph_origin *mg_hit_origins = NULL;
+  size_t mg_hit_origin_count = 0;
+  size_t mg_decl_start = ctx->decls.len;
+  size_t mg_origin_before = ctx->origin_count;
+  if (mg != NULL) {
+    char source_hash[65];
+    char interface_hash[65];
+    memset(source_hash, 0, sizeof source_hash);
+    memset(interface_hash, 0, sizeof interface_hash);
+    memset(&mgq, 0, sizeof mgq);
+    anl_module_graph_compute_hashes(root, m->id, strlen(m->id), source_hash,
+                                    interface_hash);
+    if (source_hash[0] != '\0' && interface_hash[0] != '\0') {
+      mg_canon = realpath(path, NULL);
+      const char *mod_path = mg_canon != NULL ? mg_canon : path;
+      const char *dep_ids[IMP_MAX_IMPORTS];
+      const char *dep_keys[IMP_MAX_IMPORTS];
+      size_t dep_count = 0u;
+      bool desc_ok = true;
+      for (size_t i = 0; i < rw.import_count && desc_ok; ++i) {
+        imp_import *im = &rw.imports[i];
+        if (im->target == NULL) {
+          desc_ok = false;
+          break;
+        }
+        const char *tkey = im->target->cache_key_ready ? im->target->cache_key : "";
+        desc_ok = append_len_field(ctx, &mg_desc,
+                                   im->spec != NULL ? im->spec : "",
+                                   im->spec_len) &&
+                  append_len_field(ctx, &mg_desc, im->target->id,
+                                   strlen(im->target->id)) &&
+                  append_len_field(ctx, &mg_desc, tkey, strlen(tkey)) &&
+                  append_len_field(ctx, &mg_desc,
+                                   im->selective ? "only" : "all", 4u);
+        if (desc_ok && im->selective) {
+          for (size_t j = 0; j < im->count && desc_ok; ++j) {
+            desc_ok = append_len_field(ctx, &mg_desc, im->orig[j],
+                                       strlen(im->orig[j])) &&
+                      append_len_field(ctx, &mg_desc, im->alias[j],
+                                       strlen(im->alias[j]));
+          }
+        }
+        if (dep_count < IMP_MAX_IMPORTS) {
+          dep_ids[dep_count] = im->target->id;
+          dep_keys[dep_count] = tkey;
+          dep_count++;
+        }
+      }
+      if (desc_ok && !ctx->oom) {
+        mgq.module_id = m->id;
+        mgq.module_path = mod_path;
+        mgq.source_hash = source_hash;
+        mgq.interface_hash = interface_hash;
+        mgq.imports_desc = mg_desc.data != NULL ? (const char *)mg_desc.data : "";
+        mgq.imports_desc_len = mg_desc.len;
+        mgq.dep_ids = dep_ids;
+        mgq.dep_keys = dep_keys;
+        mgq.dep_count = dep_count;
+        mgq.is_root = is_root;
+        bool hit = false;
+        if (anl_module_graph_begin_module(mg, &mgq, &mg_cached,
+                                          &mg_hit_origins,
+                                          &mg_hit_origin_count, &hit)) {
+          mg_active = true;
+          if (mgq.key[0] != '\0') {
+            memcpy(m->cache_key, mgq.key, 65u);
+            m->cache_key_ready = true;
+          }
+          if (hit) {
+            bool append_ok = append(ctx, &ctx->decls,
+                                    mg_cached.data != NULL
+                                        ? (const char *)mg_cached.data
+                                        : "",
+                                    mg_cached.len) &&
+                             (!ctx->track_origins ||
+                              replay_cached_origins(ctx, mg_hit_origins,
+                                                    mg_hit_origin_count,
+                                                    mg_decl_start));
+            anl_module_graph_origins_free(mg_hit_origins,
+                                          mg_hit_origin_count);
+            mg_hit_origins = NULL;
+            anl_buf_free(&mg_cached);
+            anl_buf_free(&mg_desc);
+            free(mg_canon);
+            if (!append_ok) return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+            m->in_progress = false;
+            m->done = true;
+            *out_mod = m;
+            return ANL_OK;
+          }
+          mg_decl_start = ctx->decls.len;
+          mg_origin_before = ctx->origin_count;
+        } else {
+          mg_active = false;
+        }
+      }
+    }
+  }
   /* Rewrite own declarations. */
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (form_is(item, "type") || form_is(item, "fn") || form_is(item, "coro")) {
-      if (!write_decl(&rw, item)) return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!write_decl(&rw, item)) {
+        anl_buf_free(&mg_cached);
+        anl_buf_free(&mg_desc);
+        free(mg_canon);
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
     }
   }
+  if (mg != NULL && mg_active && !ctx->oom) {
+    const char *frag = ctx->decls.data != NULL
+                           ? (const char *)ctx->decls.data + mg_decl_start
+                           : "";
+    size_t frag_len = ctx->decls.len - mg_decl_start;
+    size_t rel_count = 0u;
+    for (size_t i = mg_origin_before; i < ctx->origin_count; ++i) {
+      const imp_origin *o = &ctx->origins[i];
+      if (o->which == 1 && o->out_start >= mg_decl_start) rel_count++;
+    }
+    anl_module_graph_origin *rel = NULL;
+    if (rel_count > 0u) {
+      rel = (anl_module_graph_origin *)calloc(rel_count, sizeof *rel);
+    }
+    if (rel != NULL || rel_count == 0u) {
+      size_t k = 0u;
+      for (size_t i = mg_origin_before; i < ctx->origin_count; ++i) {
+        const imp_origin *o = &ctx->origins[i];
+        if (o->which != 1 || o->out_start < mg_decl_start) continue;
+        rel[k].out_start = o->out_start - mg_decl_start;
+        rel[k].out_end = o->out_end >= o->out_start
+                             ? o->out_end - mg_decl_start
+                             : rel[k].out_start;
+        rel[k].line = o->line;
+        rel[k].col = o->col;
+        rel[k].file = (char *)o->file;
+        k++;
+      }
+      anl_module_graph_end_module(mg, &mgq, frag, frag_len, rel, k);
+      free(rel);
+    }
+  }
+  anl_module_graph_origins_free(mg_hit_origins, mg_hit_origin_count);
+  anl_buf_free(&mg_cached);
+  anl_buf_free(&mg_desc);
+  free(mg_canon);
   m->in_progress = false;
   m->done = true;
   *out_mod = m;
@@ -1538,6 +1745,19 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
   }
   m->mangled = true;
   m->in_progress = true;
+  if (!m->cache_key_ready) {
+    anl_sha256_ctx kctx;
+    anl_sha256_init(&kctx);
+    static const char domain[] = "anlang-module-external-v1";
+    anl_sha256_update(&kctx, domain, sizeof domain - 1u);
+    uint8_t zero = 0u;
+    anl_sha256_update(&kctx, &zero, 1u);
+    anl_sha256_update(&kctx, iface.module_id, strlen(iface.module_id));
+    anl_sha256_update(&kctx, &zero, 1u);
+    if (text_len > 0u) anl_sha256_update(&kctx, text, text_len);
+    anl_sha256_final_hex(&kctx, m->cache_key);
+    m->cache_key_ready = true;
+  }
   for (size_t i = 1; i < iface.types->as.list.len; ++i) {
     const anl_sexpr *t = iface.types->as.list.items[i];
     const anl_sexpr *nm = t->as.list.items[2];
@@ -1611,7 +1831,7 @@ anl_status anl_anl_expand_file_mapped_ctx(
       bool has_import = false;
       for (size_t i = 2; i < root->as.list.len; ++i)
         if (form_is(root->as.list.items[i], "import")) has_import = true;
-      if (!has_import) {
+      if (!has_import && anl_module_graph_active() == NULL) {
         if (!anl_buf_append(out, copy, raw.len)) { anl_buf_free(&raw); return ANL_ERR_OOM; }
         anl_buf_free(&raw);
         return ANL_OK;
@@ -1625,7 +1845,9 @@ anl_status anl_anl_expand_file_mapped_ctx(
   ctx.arena = arena;
   ctx.diags = diags;
   ctx.import_ctx = (anl_import_context *)import_ctx;
-  ctx.track_origins = origins != NULL && origin_count != NULL;
+  ctx.track_origins =
+      (origins != NULL && origin_count != NULL) ||
+      anl_module_graph_active() != NULL;
   ctx.pending_origin = (size_t)-1;
   ctx.last_line = 1;
   anl_buf_init(&ctx.decls);
@@ -1647,7 +1869,8 @@ anl_status anl_anl_expand_file_mapped_ctx(
         !append_s(&ctx, out, ")\n"))
       status = ANL_ERR_OOM;
   }
-  if (status == ANL_OK && ctx.track_origins && ctx.origin_count > 0) {
+  if (status == ANL_OK && origins != NULL && origin_count != NULL &&
+      ctx.track_origins && ctx.origin_count > 0) {
     const size_t prefix = strlen("(anl 1\n  ");
     const size_t decl_base = prefix + ctx.root_module_form.len + 1u;
     anl_expand_origin *arr = (anl_expand_origin *)anl_arena_alloc(

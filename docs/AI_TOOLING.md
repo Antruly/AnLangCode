@@ -15,7 +15,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
 | `anlang_run` | 参考解释器运行，可指定 entry 和 args |
 | `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
-| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`） |
+| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`）；CLI 另有 `--module-graph-json PATH` / `--module-graph-log` 输出逐模块 rebuilt/reused 重建决策（MCP 暂不暴露） |
 | `anlang_emit_llvm` | 返回生成的 LLVM IR 文本；支持 `cpu` 与 `target`（Linux/Windows triple 与 datalayout） |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
@@ -195,6 +195,7 @@ make generics-callbacks-backend-test # 泛型回调实例 LLVM 后端、DWARF、
 make generics-interface-test # 泛型公开模板 .anh 持久化、接口校验与跨模块泛型使用测试（阶段 12(e2a)）
 make generics-instcache-test # 泛型实例缓存键、.anlinstcache 条目与失效测试（阶段 12(e2b)）
 make incremental-hash-test   # 依赖内容哈希/接口变更检测、传递依赖失效、.anh 模板与泛型实例缓存、并发构建安全双后端测试
+make module-graph-test       # 逐模块依赖图/接口哈希/缓存对象、改叶子只重建依赖方、确定性、篡改/路径穿越/并发负例双后端测试
 make generics-dwarf-test     # 泛型实例调试 DWARF 可读名与模板行映射测试（阶段 12(e3)）
 make generics-borrow-test    # std.gvec 借用元素访问器、regions/outlives 签名与 bytes.borrow_elem 原语双后端测试（阶段 12(f2b2)-4e-1）
 make generics-borrow-alias-test # 缓冲贷款表与 i64 句柄来源/别名追踪、别名写入/释放拒绝双后端测试（阶段 12(f2b2)-4e-2）

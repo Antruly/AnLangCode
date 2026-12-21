@@ -22,6 +22,7 @@
 #include "anlangc/anl_manifest.h"
 #include "anlangc/dual_abi.h"
 #include "anlangc/anla_archive.h"
+#include "anlangc/anl_module_graph.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +64,9 @@ static void print_usage(FILE *stream) {
         "                 (--target windows: emit x86_64-pc-windows-gnu IR/COFF and\n"
         "                  cross-link with MinGW gcc from ANLANG_MINGW_GCC)\n"
         "                 (--dry-run: print clang/ar/linker arguments without running)\n"
+        "                 (--module-graph-json PATH: write module rebuild decisions JSON;\n"
+        "                  '-' writes JSON to stdout)\n"
+        "                 (--module-graph-log: print rebuilt/reused module decisions to stderr)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
         "  ffi-check <abi> <binding.anlbind> <file> [manifest.anldep]\n"
@@ -169,6 +173,8 @@ static bool g_json_diags = false;
 static const char *g_cpu = "baseline";
 static anl_llvm_target g_target = ANL_LLVM_TARGET_LINUX;
 static bool g_dry_run = false;
+static const char *g_module_graph_json_path = NULL;
+static bool g_module_graph_log = false;
 static const char *g_diag_file = "";
 static const char *g_map_src = NULL;
 static size_t g_map_src_len = 0;
@@ -2298,6 +2304,18 @@ static bool instcache_matches(const char *path,
 
 static int build_verify_interfaces(const char *input);
 
+static int build_module_graph_finish(anl_module_graph_session *mg, int rc) {
+  anl_module_graph_set_active(NULL);
+  int report_rc = 0;
+  if (mg != NULL && rc == 0 &&
+      (g_module_graph_json_path != NULL || g_module_graph_log)) {
+    report_rc = anl_module_graph_write_report(mg, g_module_graph_json_path,
+                                              g_module_graph_log);
+  }
+  anl_module_graph_session_free(mg);
+  return rc == 0 ? report_rc : rc;
+}
+
 static int build_native_file_cached(const char *input, const char *output,
                                     bool debug, bool force, const char *cpu,
                                     build_kind kind, const char *anh_out) {
@@ -2312,10 +2330,16 @@ static int build_native_file_cached(const char *input, const char *output,
   }
   int lock_fd = -1;
   if (!g_dry_run) lock_fd = anl_acquire_output_lock(output);
+  anl_module_graph_session *mg = NULL;
+  if (path_has_suffix(input, ".anl") && !g_dry_run) {
+    mg = anl_module_graph_session_new(input, output);
+    anl_module_graph_set_active(mg);
+  }
   char fingerprint[65];
   build_inst_list insts = {0};
   bool have_fp =
       build_fingerprint(input, debug, cpu, kind, &libs, &insts, fingerprint);
+  if (have_fp && mg != NULL) (void)anl_module_graph_commit(mg);
   const size_t olen = strlen(output);
   const size_t clen = olen + 10u;
   char *cache_path = (char *)malloc(clen);
@@ -2345,7 +2369,7 @@ static int build_native_file_cached(const char *input, const char *output,
     free(manifest_path);
     build_inst_list_free(&insts);
     build_native_lib_list_free(&libs);
-    return 0;
+    return build_module_graph_finish(mg, 0);
   }
   int rc = build_native_file_opt(input, output, debug, cpu, kind, &libs,
                                  anh_out);
@@ -2362,12 +2386,14 @@ static int build_native_file_cached(const char *input, const char *output,
       write_cache_file(cache_path, fingerprint);
     }
   }
+  if (rc == 0 && !g_dry_run && mg != NULL)
+    (void)anl_module_graph_commit(mg);
   if (lock_fd >= 0) close(lock_fd);
   free(cache_path);
   free(manifest_path);
   build_inst_list_free(&insts);
   build_native_lib_list_free(&libs);
-  return rc;
+  return build_module_graph_finish(mg, rc);
 }
 
 static int build_native_file(const char *input, const char *output,
@@ -6336,6 +6362,35 @@ int main(int argc, char **argv) {
       manifest_override = value;
       continue;
     }
+    if (!opts_done && strcmp(argv[i], "--module-graph-json") == 0) {
+      if (g_module_graph_json_path != NULL) {
+        fprintf(stderr, "anlangc: --module-graph-json specified more than once\n");
+        return 2;
+      }
+      if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+        fprintf(stderr, "anlangc: --module-graph-json requires a non-empty path\n");
+        return 2;
+      }
+      g_module_graph_json_path = argv[++i];
+      continue;
+    }
+    if (!opts_done && strncmp(argv[i], "--module-graph-json=", 20) == 0) {
+      if (g_module_graph_json_path != NULL) {
+        fprintf(stderr, "anlangc: --module-graph-json specified more than once\n");
+        return 2;
+      }
+      const char *value = argv[i] + 20;
+      if (value[0] == '\0') {
+        fprintf(stderr, "anlangc: --module-graph-json requires a non-empty path\n");
+        return 2;
+      }
+      g_module_graph_json_path = value;
+      continue;
+    }
+    if (!opts_done && strcmp(argv[i], "--module-graph-log") == 0) {
+      g_module_graph_log = true;
+      continue;
+    }
     if (!opts_done && strcmp(argv[i], "--cpu") == 0) {
       if (i + 1 >= argc) {
         fprintf(stderr, "anlangc: --cpu requires a value\n");
@@ -6402,6 +6457,10 @@ int main(int argc, char **argv) {
       fprintf(stderr, "anlangc: --manifest is not supported with --version\n");
       return 2;
     }
+    if (g_module_graph_json_path != NULL || g_module_graph_log) {
+      fprintf(stderr, "anlangc: module graph options are not supported with --version\n");
+      return 2;
+    }
     printf("anlangc %s\n", ANLANG_VERSION_STRING);
     return 0;
   }
@@ -6411,12 +6470,21 @@ int main(int argc, char **argv) {
       fprintf(stderr, "anlangc: --manifest is not supported with --help\n");
       return 2;
     }
+    if (g_module_graph_json_path != NULL || g_module_graph_log) {
+      fprintf(stderr, "anlangc: module graph options are not supported with --help\n");
+      return 2;
+    }
     print_usage(stdout);
     return 0;
   }
   if (manifest_override != NULL &&
       (argc < 2 || !command_accepts_manifest(argv[1]))) {
     fprintf(stderr, "anlangc: --manifest is not supported with this command\n");
+    return 2;
+  }
+  if ((g_module_graph_json_path != NULL || g_module_graph_log) &&
+      (argc < 2 || strcmp(argv[1], "build") != 0)) {
+    fprintf(stderr, "anlangc: module graph options are only supported with build\n");
     return 2;
   }
   if (ensure_entry_manifest(cli_entry_path(argc, argv), manifest_override) !=
