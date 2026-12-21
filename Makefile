@@ -313,6 +313,9 @@ gres-test: all
 gdeque-test: all
 	python3 tests/gdeque_smoke.py
 
+gstrmap-test: all
+	python3 tests/gstrmap_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

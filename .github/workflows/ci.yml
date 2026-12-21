@@ -132,6 +132,8 @@ jobs:
         run: make gres-test
       - name: Generic deque smoke test
         run: make gdeque-test
+      - name: Generic string map smoke test
+        run: make gstrmap-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

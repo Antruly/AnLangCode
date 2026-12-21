@@ -481,6 +481,20 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `iter_free<T>(it (DequeIter T)) -> bool`：有效迭代器释放 `bytes` 句柄一次并返回 `true`，无效或零句柄返回 `false` 且不释放；
 - 辅助：`max_cap() = 1048576`、`initial_cap() = 8`、`header_len() = 24`、`supported<T>()`、`slot_of(cap, head, index)`、`elem_offset<T>(slot) = 24 + slot * (sizeof T)`、`valid<T>(h)`、`grow_h<T>(h)`（`bytes.reserve`/`set_len` 后按 `head` 情况线性化，失败时 `bytes.truncate` 回滚且不更新头部）、`load_elem<T>`/`store_elem<T>`（按步长 1/4/8 选择既有 `bytes.*` 原语）、`invalid<T>()`（全零哨兵）。
 
+## `std.gstrmap`
+
+纯 AnLang 实现的泛型字符串键开放寻址哈希映射模块（gap plan 12(f2b2) 其余实现 A，模块 `std.gstrmap`，规格见 `docs/GENERIC_STRMAP.md`，零 C 改动、不使用 `unsafe`/`ptr.*`）。键类型固定为内置 `string`，哈希为本地 FNV-1a 64 位加位混合，键比较逐字节进行；值类型为泛型 Copy 标量 `T`，仅支持 `(sizeof T)` 为 1/4/8 的 `u8`/`u32`/`u64`，通过 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写。状态保存在 72 字节 `bytes` 头部：`magic@0`、`cap@8`、`len@16`、`tombs@24`、`stride@32`（0 表示未绑定，首次成功 `put<T>` 绑定为 `sizeof T`）、`seg1@40`（第一槽段 `std.mem` arena 句柄）、`keys@48`（独立键缓冲句柄，键字节经 `append_range` 复制，支持空串、内嵌 NUL 与 UTF-8 字节）、`keylen@56`（等于 `bytes.len(keys)`）、`seg2@64`（仅 `cap == 1048576` 时非 0）。槽段为 1–2 个 `std.mem` arena，每槽固定 32 字节（`tag@0`、`key_off@8`、`key_len@16`、`value@24`），槽偏移为 `32 + local * 32`（`slot < 524288` 用 `seg1`，否则用 `seg2` 且 `local = slot - 524288`）。所有触碰 `bytes` 的函数声明 `(effects alloc)`，纯布局/算术辅助声明 `(effects)`。
+
+- `new(cap u64) -> i64`：容量取不小于 `max(cap, 8)` 的最小 2 的幂，最大 1048576 槽位；`cap > 1048576` 或分配失败返回 0；头部 `stride = 0`、`len = tombs = keylen = 0`；
+- `len(h i64) -> u64`：校验 `valid_header` 后返回存活条目数，无效/损坏头部返回 0；
+- `capacity(h i64) -> u64`：校验后返回槽位容量，无效返回 0；
+- `contains(h i64, key string) -> bool`：校验后本地哈希并探测，无效或不存在返回 false；
+- `get_or<T>(h i64, key string, fallback T) -> T`：校验 `supported<T>`、`valid_header` 与步长；未绑定空映射、步长不匹配、不支持步长、键不存在或无效返回 `fallback`，命中时经 `load_elem<T>` 读取槽偏移 24 处值；
+- `put<T>(h i64, key string, value T) -> bool`：校验 `supported<T>`、`valid_header` 与步长；`stride == 0` 时在空映射上绑定为 `sizeof T`；已存在键只覆盖槽内值字段而不追加键字节；新键先 `append_range` 复制键字节再以 `tag` 最后写入方式写入槽字段并更新 `len`/`tombs`/`keylen`（失败回滚键缓冲）；不支持步长、步长不匹配、无效/损坏头部、表满或失败返回 false，失败路径显式 `drop value`；实现 A 表容量固定，`put` 在表满且无空槽/墓碑时返回 false，删除/清空、增长与重排/墓碑压缩留待实现 B；
+- `free(h i64) -> unit`：校验 `valid_header` 后依次释放 `seg2`（若非 0）、`seg1`、`keys` 与头部一次；无效或零句柄安全无操作；
+- 辅助/内部函数：`max_cap() = 1048576`、`initial_cap() = 8`、`header_len() = 72`、`slot_size() = 32`、`seg_slots() = 524288`、`magic() = 7454429843038498817`、`seg_payload(cap)`、`supported<T>()`、`valid_header(h)`、`valid<T>(h)`、`load_elem<T>(h, off, fallback)`、`store_elem<T>(h, off, value)`、`seg_for(seg1, seg2, slot)`、`slot_off(slot)`、`hash_of(s)`、`tag_of(hv)`、`key_equals(...)` 与探测/槽读写辅助；
+- 无效、伪造或损坏头部（`h <= 0`、长度/魔数/容量/计数/步长/句柄非法、重复句柄、段长度不符、`keylen != bytes.len(keys)`）返回 `0`/`false`/`fallback` 或 `free` 无操作，不读写槽载荷且不修改任何缓冲；`u16` 等非支持步长返回哨兵/`fallback` 且头部不变；调用者传入的键字节被复制，调用后修改或释放源缓冲不影响已存储键；无 `*_h` 辅助（公开 API 直接接收裸 `i64` 句柄）。
+
 ## `std.mem`
 
 纯 AnLang 内存管理模块，提供 arena（bump）分配子面与 generational 句柄表子面；完整设计与后续迁移计划（10(d)）见 `docs/STDLIB_MEM.md`。
@@ -863,7 +877,7 @@ DOM 读 API：
 文档与 effects 与 vendor 模块保持一致。
 
 - 更新流程：`scripts/vendor_anio.sh [--from PATH]`（默认源为 `$ANIO_SRC` 或
-  `/home/zwy/dev/anio`）从源仓库 `git rev-parse --short=7 HEAD` 解析提交（可用
+  `~/dev/anio`）从源仓库 `git rev-parse --short=7 HEAD` 解析提交（可用
   `ANIO_SHA` 覆盖），把 `src/anio.anl` 复制到 `lib/vendor/anio/anio.anl` 并加上
   `; vendored from Antruly/anio @ <sha>` 头部，同时由脚本内 here-doc 重新生成
   `lib/std/anio.anl`；脚本幂等、不访问网络，从仓库根目录或 `anlang/` 目录运行均可。
