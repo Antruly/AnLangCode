@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify std.gmap generic GMap<K, V> module (stage A+B) on interpreter and native."""
+"""Verify std.gmap generic GMap<K, V> module (stage A+B+C) on interpreter and native."""
 import hashlib
 import os
 import random
@@ -3477,8 +3477,14 @@ anh_needles = [
     "(type struct std__gmap__GMapPut (type-params (K V)) "
     "(field map (std__gmap__GMap K V)) (field ok bool) "
     "(field had bool) (field old V))",
+    "(type struct std__gmap__GMapRemove (type-params (K V)) "
+    "(field map (std__gmap__GMap K V)) (field ok bool) "
+    "(field had bool) (field old V))",
     "(fn std__gmap__new (type-params (K V))",
     "(fn std__gmap__put (type-params (K V))",
+    "(fn std__gmap__remove (type-params (K V))",
+    "(fn std__gmap__clear (type-params (K V))",
+    "(fn std__gmap__rehash (type-params (K V))",
     "(fn std__gmap__get_or_h (type-params (K V))",
     "(fn std__gmap__contains (type-params (K V))",
     "(fn hash_any (type-params (T))",
@@ -3491,21 +3497,119 @@ anh_needles = [
 for needle in anh_needles:
     if needle not in anh_text:
         fail(f"cross-module .anh missing {needle!r}", anh_text)
+if re.search(r"^\s*\(fn\s+(?:std__gmap__)?rehash_buf\b", anh_text,
+             re.MULTILINE):
+    fail("cross-module .anh exported private rehash_buf template", anh_text)
 print(f"cross-module .anh sha256={sha256(lib_anh.read_bytes())}")
 for needle in anh_needles:
     print(f"  anh templates contains: {needle}")
+print("cross-module .anh omits private rehash_buf template")
 rchk = run("anh", "--check", lib_anh, lib_src)
 if (rchk.returncode != 0 or rchk.stderr or
         b"anh check ok: gmap_cross_lib" not in rchk.stdout):
     fail("anh --check failed", rchk.stdout, rchk.stderr)
 print("anh --check:", rchk.stdout.decode("utf-8").strip())
 
+# Template body/signature/imported template change detection via anh --check.
+lib_text = lib_src.read_text()
+body_marker = "    (let h (get m1 buf))\n"
+if lib_text.count(body_marker) != 1:
+    fail("failed to locate map_get template body marker",
+         f"count={lib_text.count(body_marker)}")
+body_mut_text = lib_text.replace(
+    body_marker,
+    "    (let fuzz_noop (const u64 0))\n"
+    "    (drop fuzz_noop)\n" + body_marker, 1)
+lib_body = cross / "gmap_lib_body.anl"
+lib_body.write_text(body_mut_text)
+rbody = run("check", lib_body)
+if (rbody.returncode != 0 or rbody.stderr or
+        b"check ok: gmap_cross_lib" not in rbody.stdout):
+    fail("map_get template body edit check failed", rbody.stdout, rbody.stderr)
+rbody_chk = run("anh", "--check", lib_anh, lib_body)
+body_err = rbody_chk.stderr.decode("utf-8", "replace")
+if rbody_chk.returncode != 1:
+    fail("map_get template body edit --check expected rc=1",
+         f"rc={rbody_chk.returncode}", body_err)
+for needle in ("anh check failed:", "template function map_get:",
+               "(fuzz_noop u64)"):
+    if needle not in body_err:
+        fail(f"map_get template body edit --check missing {needle!r}",
+             body_err)
+body_err_lines = body_err.strip().splitlines()
+print("anh template body change:", body_err_lines[0])
+print("anh template body change symbol:", body_err_lines[1][:120])
+
+sig_marker = "    (params (k K) (v V) (fb V)) (ret V) (effects alloc)\n"
+if lib_text.count(sig_marker) != 1:
+    fail("failed to locate map_get template signature marker",
+         f"count={lib_text.count(sig_marker)}")
+sig_mut_text = lib_text.replace(
+    sig_marker,
+    "    (params (k K) (v V) (fb V) (extra u64)) (ret V) "
+    "(effects alloc)\n", 1)
+lib_sig = cross / "gmap_lib_sig.anl"
+lib_sig.write_text(sig_mut_text)
+rsig = run("check", lib_sig)
+if (rsig.returncode != 0 or rsig.stderr or
+        b"check ok: gmap_cross_lib" not in rsig.stdout):
+    fail("map_get template signature edit check failed", rsig.stdout,
+         rsig.stderr)
+rsig_chk = run("anh", "--check", lib_anh, lib_sig)
+sig_err = rsig_chk.stderr.decode("utf-8", "replace")
+if rsig_chk.returncode != 1:
+    fail("map_get template signature edit --check expected rc=1",
+         f"rc={rsig_chk.returncode}", sig_err)
+for needle in ("anh check failed:", "template function map_get:",
+               "(params (k K) (v V) (fb V) (extra u64))"):
+    if needle not in sig_err:
+        fail(f"map_get template signature edit --check missing {needle!r}",
+             sig_err)
+sig_err_lines = sig_err.strip().splitlines()
+print("anh template signature change:", sig_err_lines[0])
+print("anh template signature change symbol:", sig_err_lines[1][:120])
+
+gmap_src_text = (ANLS / "gmap.anl").read_text()
+rehash_marker = "    (let nh (call (inst rehash_buf K V) h new_cap hash eq))\n"
+if gmap_src_text.count(rehash_marker) != 1:
+    fail("gmap rehash template body marker not found",
+         f"count={gmap_src_text.count(rehash_marker)}")
+gmap_mut_text = gmap_src_text.replace(
+    rehash_marker,
+    "    (let fuzz_noop (const u64 0))\n"
+    "    (drop fuzz_noop)\n" + rehash_marker, 1)
+dep_mut = cross / "gmap_dep_mut.anl"
+dep_mut.write_text(gmap_mut_text)
+lib_dep = cross / "gmap_lib_depmut.anl"
+lib_dep_text = lib_text.replace(f"{ANLS}/gmap.anl", str(dep_mut), 1)
+if lib_dep_text == lib_text:
+    fail("failed to point lib copy at mutated gmap.anl")
+lib_dep.write_text(lib_dep_text)
+rdep = run("check", lib_dep)
+if (rdep.returncode != 0 or rdep.stderr or
+        b"check ok: gmap_cross_lib" not in rdep.stdout):
+    fail("std.gmap template mutation check failed", rdep.stdout, rdep.stderr)
+rdep_chk = run("anh", "--check", lib_anh, lib_dep)
+dep_err = rdep_chk.stderr.decode("utf-8", "replace")
+if rdep_chk.returncode != 1:
+    fail("std.gmap template change --check expected rc=1",
+         f"rc={rdep_chk.returncode}", dep_err)
+for needle in ("anh check failed:", "template function std__gmap__rehash:",
+               "(fuzz_noop u64)"):
+    if needle not in dep_err:
+        fail(f"std.gmap template change --check missing {needle!r}",
+             dep_err)
+dep_err_lines = dep_err.strip().splitlines()
+print("anh std.gmap template change:", dep_err_lines[0])
+print("anh std.gmap template change symbol:", dep_err_lines[1][:120])
+
 cross_src = cross / "gmap_cross_main.anl"
-cross_src.write_text(f'''(anl 1
+cross_src_text = f'''(anl 1
   (module gmap_cross_main)
   (import "{lib_src}" (only map_get hash_any eq_any))
   (import "{ANLS}/gmap.anl"
-    (only GMap GMapPut new put contains_h get_or_h len_h capacity_h free))
+    (only GMap GMapPut GMapRemove new put remove clear rehash
+          contains_h get_or_h len_h capacity_h free))
   (import "{ANLS}/io.anl" (only println_u64))
   (fn main
     (params) (ret u32) (effects io alloc)
@@ -3562,10 +3666,76 @@ cross_src.write_text(f'''(anl 1
       (cast wrap u64
         (call (inst get_or_h u64 u32) h2 (const u64 7) (const u32 0)
           (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))))
-    (call (inst free u64 u32) m2)
+    (let r3 (call (inst put u64 u32) m2
+      (const u64 8) (const u32 99)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let ok3 (get r3 ok))
+    (let had3 (get r3 had))
+    (let old3 (get r3 old))
+    (let m3 (get r3 map))
+    (drop r3)
+    (call println_u64 (select ok3 (const u64 1) (const u64 0)))
+    (call println_u64 (select had3 (const u64 1) (const u64 0)))
+    (call println_u64 (cast wrap u64 old3))
+    (let h3 (get m3 buf))
+    (call println_u64 (call (inst len_h u64 u32) h3))
+    (let r4 (call (inst remove u64 u32) m3
+      (const u64 7)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let ok4 (get r4 ok))
+    (let had4 (get r4 had))
+    (let old4 (get r4 old))
+    (let m4 (get r4 map))
+    (drop r4)
+    (call println_u64 (select ok4 (const u64 1) (const u64 0)))
+    (call println_u64 (select had4 (const u64 1) (const u64 0)))
+    (call println_u64 (cast wrap u64 old4))
+    (let h4 (get m4 buf))
+    (call println_u64 (call (inst len_h u64 u32) h4))
+    (call println_u64
+      (select
+        (call (inst contains_h u64 u32) h4 (const u64 7)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h u64 u32) h4 (const u64 8)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) h4 (const u64 8) (const u32 0)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))))
+    (let m5 (call (inst rehash u64 u32) m4 (const u64 16)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let h5 (get m5 buf))
+    (call println_u64 (call (inst len_h u64 u32) h5))
+    (call println_u64 (call (inst capacity_h u64 u32) h5))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) h5 (const u64 8) (const u32 0)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))))
+    (let m6 (call (inst clear u64 u32) m5))
+    (let h6 (get m6 buf))
+    (call println_u64 (call (inst len_h u64 u32) h6))
+    (call println_u64 (call (inst capacity_h u64 u32) h6))
+    (call println_u64
+      (select
+        (call (inst contains_h u64 u32) h6 (const u64 8)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) h6 (const u64 8) (const u32 0)
+          (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))))
+    (call (inst free u64 u32) m6)
     (return (const u32 0))))
-''')
-cross_expected = b"42\n9\n1\n0\n0\n42\n1\n0\n1\n8\n1\n1\n42\n43\n"
+'''
+cross_src.write_text(cross_src_text)
+cross_expected = (
+    b"42\n9\n1\n0\n0\n42\n1\n0\n1\n8\n1\n1\n42\n43\n"
+    b"1\n0\n0\n2\n1\n1\n43\n1\n0\n1\n99\n1\n16\n99\n0\n16\n0\n0\n"
+)
 rc = run("check", cross_src)
 if (rc.returncode != 0 or rc.stderr or
         b"check ok: gmap_cross_main" not in rc.stdout):
@@ -3601,6 +3771,111 @@ if cross_interp_lines != rxn.stdout.splitlines():
 print("cross program stdout:")
 sys.stdout.write(rxn.stdout.decode("utf-8"))
 
+# Deleting std.gmap put template from .anh triggers missing-template
+# E_TYPE_INVALID [INTERFACE] on both anh --check and consumer build.
+anh_lines = lib_anh.read_text().splitlines(keepends=True)
+kept_anh_lines = [ln for ln in anh_lines
+                  if "(fn std__gmap__put (type-params (K V))" not in ln]
+if len(kept_anh_lines) != len(anh_lines) - 1:
+    fail("failed to delete std__gmap__put template entry",
+         f"before={len(anh_lines)} after={len(kept_anh_lines)}")
+missing_anh = cross / "gmap_lib_missing.anh"
+missing_anh.write_text("".join(kept_anh_lines))
+rmiss = run("anh", "--check", missing_anh, lib_src)
+miss_err = rmiss.stderr.decode("utf-8", "replace")
+if rmiss.returncode != 1:
+    fail("missing template --check expected rc=1",
+         f"rc={rmiss.returncode}", miss_err)
+miss_needles = (
+    "anh check failed:",
+    "template function std__gmap__put: missing in interface",
+    "E_TYPE_INVALID [INTERFACE] generic template for "
+    "gmap_cross_lib.std__gmap__put<K,V> is missing from interface",
+)
+for needle in miss_needles:
+    if needle not in miss_err:
+        fail(f"missing template --check missing {needle!r}", miss_err)
+miss_err_lines = miss_err.strip().splitlines()
+print("anh missing std.gmap template:", miss_err_lines[0])
+print("anh missing std.gmap template diagnostic:", miss_err_lines[-1])
+
+missdir = cross / "missing_lib"
+missdir.mkdir()
+miss_lib_src = missdir / "gmap_lib.anl"
+miss_lib_src.write_text(lib_text)
+(missdir / "gmap_lib.anh").write_text("".join(kept_anh_lines))
+miss_src = cross / "gmap_missing_main.anl"
+miss_src.write_text(cross_src_text.replace(str(lib_src),
+                                          str(miss_lib_src), 1))
+missclean = cross / "missing_clean"
+missclean.mkdir()
+miss_exe = missclean / "gmap_missing"
+rmiss_build = run("build", miss_src, "-o", miss_exe, cwd=missclean)
+miss_build_err = rmiss_build.stderr.decode("utf-8", "replace")
+if rmiss_build.returncode != 1:
+    fail("consumer build with missing template expected rc=1",
+         f"rc={rmiss_build.returncode}", miss_build_err)
+for needle in ("interface mismatch:", "gmap_lib.anh",
+               "E_TYPE_INVALID [INTERFACE]", "generic template for",
+               "std__gmap__put", "missing from interface"):
+    if needle not in miss_build_err:
+        fail(f"consumer build with missing template missing {needle!r}",
+             miss_build_err)
+if (miss_exe.exists() or
+        Path(str(miss_exe) + ".anlcache").exists() or
+        Path(str(miss_exe) + ".anlinstcache").exists() or
+        list(missclean.iterdir())):
+    fail("consumer build with missing template left output or cache",
+         miss_build_err)
+miss_build_lines = miss_build_err.strip().splitlines()
+print("consumer build with missing template:", miss_build_lines[0])
+
+# Tampering with a checked .anh signature rejects the consumer build and
+# leaves no output or cache artifacts in the clean build directory.
+orig_anh_text = lib_anh.read_text()
+rehash_sig_needle = (
+    "(fn std__gmap__rehash (type-params (K V)) "
+    "(params (v (std__gmap__GMap K V)) (new_cap u64)"
+)
+if orig_anh_text.count(rehash_sig_needle) != 1:
+    fail("failed to locate std__gmap__rehash signature in .anh",
+         f"count={orig_anh_text.count(rehash_sig_needle)}")
+tampered_text = orig_anh_text.replace(
+    rehash_sig_needle,
+    "(fn std__gmap__rehash (type-params (K V)) "
+    "(params (v (std__gmap__GMap K V)) (new_cap u32)", 1)
+if tampered_text == orig_anh_text:
+    fail("failed to construct tampered .anh copy")
+tamperdir = cross / "tamper_lib"
+tamperdir.mkdir()
+tamp_lib_src = tamperdir / "gmap_lib.anl"
+tamp_lib_src.write_text(lib_text)
+(tamperdir / "gmap_lib.anh").write_text(tampered_text)
+tamp_src = cross / "gmap_tampered_main.anl"
+tamp_src.write_text(cross_src_text.replace(str(lib_src),
+                                          str(tamp_lib_src), 1))
+tampclean = cross / "tamper_clean"
+tampclean.mkdir()
+tamp_exe = tampclean / "gmap_tampered"
+rtamp = run("build", tamp_src, "-o", tamp_exe, cwd=tampclean)
+tamp_err = rtamp.stderr.decode("utf-8", "replace")
+if rtamp.returncode != 1:
+    fail("tampered .anh build expected rc=1",
+         f"rc={rtamp.returncode}", tamp_err)
+for needle in ("interface mismatch:", "gmap_lib.anh",
+               "template function std__gmap__rehash:", "(new_cap u32)"):
+    if needle not in tamp_err:
+        fail(f"tampered .anh build missing {needle!r}", tamp_err)
+if (tamp_exe.exists() or
+        Path(str(tamp_exe) + ".anlcache").exists() or
+        Path(str(tamp_exe) + ".anlinstcache").exists() or
+        list(tampclean.iterdir())):
+    fail("tampered .anh build left output or cache", tamp_err)
+tamp_err_lines = tamp_err.strip().splitlines()
+print("consumer build with tampered .anh:", tamp_err_lines[0])
+print("consumer build with tampered .anh diff:",
+      tamp_err_lines[1][:120] if len(tamp_err_lines) > 1 else "")
+
 cll1 = run("emit-llvm", cross_src)
 cll2 = run("emit-llvm", cross_src)
 if (cll1.returncode != 0 or cll1.stderr or
@@ -3617,8 +3892,10 @@ for forbidden in (b"(type-params", b"(inst "):
         fail(f"cross emit-llvm leaked {forbidden!r}")
 csyms = sorted(set(m.decode() for m in
                    re.findall(rb"anl_mono_[A-Za-z0-9_]+", cll1.stdout)))
-for needle in ("gmap_5F_5Fput__", "map_5Fget__", "hash_5Fany__",
-               "eq_5Fany__"):
+for needle in ("gmap_5F_5Fput__", "gmap_5F_5Fremove__",
+               "gmap_5F_5Fclear__", "gmap_5F_5Frehash__",
+               "gmap_5F_5Fcontains_5Fh__", "gmap_5F_5Fget_5For_5Fh__",
+               "map_5Fget__", "hash_5Fany__", "eq_5Fany__"):
     if not any(needle in sym for sym in csyms):
         fail(f"cross emit-llvm missing symbol {needle}")
 print(f"cross emit-llvm sha256 run1={ch1} run2={ch2} identical=yes")
@@ -4007,6 +4284,118 @@ probes.append((
     (return (const u32 0))))
 ''',
     ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "fn type declares type params",
+    f'''(anl 1 (module gmap_bad_fn_type_params)
+  (import "{ANLS}/gmap.anl" (only GMap new put))
+  (fn take
+    (params (g (fn (type-params (K)) (params K) (ret u64) (effects))))
+    (ret unit) (effects)
+    (drop g) (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+''',
+    ("E_TYPE_INVALID", "function types cannot declare type parameters"),
+))
+probes.append((
+    "unknown type Nope in GMap",
+    f'''(anl 1 (module gmap_bad_unknown_type)
+  (import "{ANLS}/gmap.anl" (only GMap))
+  (fn take (params (m (GMap Nope u64))) (ret unit) (effects)
+    (drop m) (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+''',
+    ("E_UNKNOWN_NAME", "unknown type Nope"),
+))
+probes.append((
+    "loan conflict alias handle contains_h",
+    f'''(anl 1 (module gmap_bad_loan_alias)
+  (import "{ANLS}/gvec.anl" (only Vec (new gvnew) push get_ref))
+  (import "{ANLS}/gmap.anl" (only GMap new contains_h))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc io)
+    (let v (call (inst gvnew u64)))
+    (let v1 (call (inst push u64) v (const u64 11)))
+    (let x (with-vec-ref v1 (const u64 0) (r)
+      (do
+        (let h (get v1 buf))
+        (let c (call (inst contains_h u64 u32) h (const u64 1)
+          (fnref hash_u64) (fnref eq_u64)))
+        (drop c)
+        (deref r))
+      (const u64 0)))
+    (drop x) (drop v1)
+    (return (const u32 0))))
+''',
+    ("E_LOAN_CONFLICT [V5]",
+     "cannot mutate alias handle while a borrowed element reference is live"),
+))
+probes.append((
+    "pure caller remove effect mismatch",
+    f'''(anl 1 (module gmap_bad_effect_remove)
+  (import "{ANLS}/gmap.anl" (only GMap GMapRemove new remove))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn pure_remove
+    (params (v (GMap u64 u32)) (k u64)
+      (h (fn (params u64) (ret u64) (effects)))
+      (e (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GMapRemove u64 u32)) (effects)
+    (return (call (inst remove u64 u32) v k h e)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64 u32)))
+    (let r (call pure_remove m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller clear effect mismatch",
+    f'''(anl 1 (module gmap_bad_effect_clear)
+  (import "{ANLS}/gmap.anl" (only GMap new clear))
+  (fn pure_clear
+    (params (v (GMap u64 u32)))
+    (ret (GMap u64 u32)) (effects)
+    (return (call (inst clear u64 u32) v)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64 u32)))
+    (let m2 (call pure_clear m))
+    (drop m2)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller rehash effect mismatch",
+    f'''(anl 1 (module gmap_bad_effect_rehash)
+  (import "{ANLS}/gmap.anl" (only GMap new rehash))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn pure_rehash
+    (params (v (GMap u64 u32)) (new_cap u64)
+      (h (fn (params u64) (ret u64) (effects)))
+      (e (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GMap u64 u32)) (effects)
+    (return (call (inst rehash u64 u32) v new_cap h e)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64 u32)))
+    (let m2 (call pure_rehash m (const u64 16)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop m2)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
 ))
 for idx, (label, text, needles) in enumerate(probes):
     probe = tmp / f"gmap_probe_{idx}.anl"
