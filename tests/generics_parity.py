@@ -53,6 +53,9 @@ parity_fixtures = [
     ("borrow_region", "generics_interp_borrow_region.anl", True),
     ("layout_folding", "generics_interp_layout.anl", True),
     ("container_copy_move", "generics_parity_container.anl", True),
+    ("callbacks_basic", "generics_callbacks_interp_basic.anl", True),
+    ("callbacks_types", "generics_callbacks_interp_types.anl", True),
+    ("callbacks_import", "generics_callbacks_interp_import_main.anl", True),
     ("plain_control", "generics_interp_plain.anl", False),
 ]
 
@@ -140,7 +143,8 @@ with tempfile.TemporaryDirectory(prefix="anl-generics-parity-") as tmp:
     # Core generic fixtures also compile natively from `.anlir` and emit
     # deterministic concrete IR without template forms.
     for filename in ["generics_interp_core_regions.anlir",
-                     "generics_interp_core_field.anlir"]:
+                     "generics_interp_core_field.anlir",
+                     "generics_callbacks_interp_core.anlir"]:
         path = CASES / filename
         ll1 = run("emit-llvm", path)
         ll2 = run("emit-llvm", path)

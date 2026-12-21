@@ -443,7 +443,7 @@ fnref-expr ::= (fnref NAME)
 - **可能改动文件**：`src/text/parser.c`（`validate_type_flags` 函数类型分支、Core `fnref` 解析 `:1343-1360`）、`src/text/frontend.c`（`validate_type_expr_flags` `:492-541`、`fnref` 降级 `:7353-7375`、函数签名解析需让模板内类型参数类型通过）、`src/validate/check.c`（`check_template_type` 函数类型分支 `:1126-1193`、`check_template_instruction` 的 `fnref` `:1274-1278`、`check_fnref` 允许 `(inst ...)` 仅经结构检查）、新增 `tests/cases/generics_callback_positive.anl`/`generics_callback_core_positive.anlir` 与 `tests/cases/generics_bad_callback_*.anl/.anlir`、新增 `tests/generics_callbacks_syntax.py`、`Makefile` 目标 `generics-callbacks-syntax-test`、CI 步骤；文档后续同步 `docs/ANL_FORMAT.md`/`docs/CORE_TEXT.md`/`docs/GENERICS.md`（本设计文档当前不修改它们正文）。
 - **验收命令**：`make -j4`；`make generics-syntax-test`；`make generics-callbacks-syntax-test`；`make generics-check-test`；`make test`；`make consistency-test`；`make sync-test`（51 模块）；`make sanitize`。**不得改变**：非泛型语法/诊断、既有 `tests/generics_syntax_smoke.py` 与 `tests/cases/generics_bad_*.anl` 断言、无 `(fn ...)` 的模板输出、模块计数。
 
-### 6.2 阶段 12(f2b2)-4b：单态函数值实例化与解释器支持
+### 6.2 阶段 12(f2b2)-4b：单态函数值实例化与解释器支持（已完成）
 
 - **范围**：在 `gen_rewrite_type`/`gen_rewrite_op`/`gen_rewrite_instr`/实例闭包扫描中把 `(fn ... T ...)` 替换为具体函数类型，把 `(fnref (inst NAME ARGS...))` 重写为 `(fnref SYMBOL)` 并调用 `gen_request_function`；覆盖模板内与具体根函数内请求、嵌套类型实参、终止性/预算、跨模块导入重写的解释器路径；解释器 `fnref`/`call.indirect` 直接解析实例符号；新增解释器 parity/执行用例与 `.stdout` 期望；保持 `emit-llvm` 错误路径/具体 Core 不泄漏模板形式（本阶段原生仍消费同一具体 Core，不要求新增后端特性）。
 - **非目标**：不实现 LLVM 专用 DWARF/`.anh`/缓存新字段验证（4c）、不实现 `each`/`fold`（4d）、不实现借用访问器与缓冲原语（4e）、不改效果系统。

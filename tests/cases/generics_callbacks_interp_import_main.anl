@@ -1,0 +1,14 @@
+(anl 1
+  (module example.generics_callbacks_interp_import_main)
+  (import "generics_callbacks_interp_import_lib.anl"
+    (only (id_generic my_id) (call_cb lib_cb)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let g (fnref (inst my_id u64)))
+    (println (call.fn g (const u64 3)))
+    (println (call (inst lib_cb u64) (const u64 44) g))
+    (let h (fnref (inst example.generics_callbacks_interp_import_lib.id_generic u32)))
+    (println (call.fn h (const u32 5000)))
+    (return (const u32 0))))

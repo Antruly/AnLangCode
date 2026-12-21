@@ -1,0 +1,65 @@
+(anl 1
+  (module example.generics_callbacks_interp_types)
+  (type struct Box
+    (type-params (T))
+    (repr c)
+    (field value T)
+    (field tag u64))
+  (type struct Handler
+    (type-params (T))
+    (field cb (fn (params T) (ret T) (effects)))
+    (field seed T))
+  (type enum CbOpt
+    (type-params (T))
+    (variant none)
+    (variant some
+      (field cb (fn (params T) (ret T) (effects)))
+      (field seed T)))
+  (fn id_generic
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return x))
+  (fn box_value
+    (type-params (T))
+    (params (b (Box T)) (fallback T))
+    (ret T)
+    (effects)
+    (let v (get b value))
+    (drop b)
+    (drop fallback)
+    (return v))
+  (fn apply_box
+    (type-params (T))
+    (params
+      (b (Box T))
+      (x T)
+      (f (fn (params (Box T) T) (ret T) (effects))))
+    (ret T)
+    (effects)
+    (return (call.fn f b x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (let gb (fnref (inst box_value u64)))
+    (let b (make (Box u64)
+             (field value (const u64 42))
+             (field tag (const u64 7))))
+    (println (call (inst apply_box u64) b (const u64 9) gb))
+    (let cb (fnref (inst id_generic u32)))
+    (let h (make (Handler u32)
+             (field cb cb)
+             (field seed (const u32 88))))
+    (let h_cb (get h cb))
+    (let h_seed (get h seed))
+    (drop h)
+    (println (call.fn h_cb h_seed))
+    (let opt (make (CbOpt u64) some
+               (field cb (fnref (inst id_generic u64)))
+               (field seed (const u64 31))))
+    (println (match opt
+      (some f2 s2) (call.fn f2 s2)
+      (none) (const u64 0)))
+    (return (const u32 0))))

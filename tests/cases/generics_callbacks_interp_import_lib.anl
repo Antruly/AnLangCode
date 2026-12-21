@@ -1,0 +1,14 @@
+(anl 1
+  (module example.generics_callbacks_interp_import_lib)
+  (fn id_generic
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return x))
+  (fn call_cb
+    (type-params (T))
+    (params (x T) (f (fn (params T) (ret T) (effects))))
+    (ret T)
+    (effects)
+    (return (call.fn f x))))

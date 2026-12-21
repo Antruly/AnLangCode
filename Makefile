@@ -217,6 +217,9 @@ generics-syntax-test: all
 generics-callbacks-syntax-test: all
 	python3 tests/generics_callbacks_syntax.py
 
+generics-callbacks-interp-test: all
+	python3 tests/generics_callbacks_interp.py
+
 generics-check-test: all
 	python3 tests/generics_check.py
 

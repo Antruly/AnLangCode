@@ -3242,7 +3242,7 @@ static bool check_fnref(anl_fn_ctx *fc, const anl_sexpr *form,
     return true;
   }
   if (len != 2 || !is_atom(items[1]) || items[1]->as.atom.len == 0 ||
-      !is_qname_atom(items[1])) {
+      (!is_qname_atom(items[1]) && !is_generated_symbol_atom(items[1]))) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "fnref must be (fnref FUNC)");
   }
@@ -10658,45 +10658,13 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
   }
   if (atom_is(head, "fnref")) {
     if (len == 2u && is_form(items[1], "inst")) {
-      const anl_sexpr *target = items[1];
-      if (target->as.list.len >= 2u &&
-          is_atom(target->as.list.items[1])) {
-        const anl_gen_fn_tpl *tpl =
-            gen_find_fn_tpl(g, target->as.list.items[1]);
-        if (tpl != NULL && tpl->params_inner != NULL &&
-            target->as.list.len - 2u == tpl->params_inner->as.list.len) {
-          const size_t argc = target->as.list.len - 2u;
-          const anl_sexpr **args = (const anl_sexpr **)gen_alloc(
-              g, (argc > 0u ? argc : 1u) * sizeof(anl_sexpr *),
-              _Alignof(anl_sexpr *));
-          if (args == NULL) return false;
-          bool changed = false;
-          for (size_t i = 0; i < argc; ++i) {
-            if (!gen_rewrite_type(g, target->as.list.items[i + 2u], subst,
-                                  true, requester, &args[i])) {
-              return false;
-            }
-            if (args[i] != target->as.list.items[i + 2u]) changed = true;
-          }
-          if (changed) {
-            const anl_sexpr **titems = (const anl_sexpr **)gen_alloc(
-                g, (argc + 2u) * sizeof(anl_sexpr *),
-                _Alignof(anl_sexpr *));
-            if (titems == NULL) return false;
-            titems[0] = target->as.list.items[0];
-            titems[1] = target->as.list.items[1];
-            for (size_t i = 0; i < argc; ++i) titems[i + 2u] = args[i];
-            anl_sexpr *new_target =
-                gen_new_list(g, titems, argc + 2u, target->span);
-            if (new_target == NULL) return false;
-            const anl_sexpr *fparts[2] = {head, new_target};
-            *out = gen_new_list(g, fparts, 2u, form->span);
-            return *out != NULL;
-          }
-        }
+      const anl_sexpr *symbol = NULL;
+      if (!gen_rewrite_call_inst(g, items[1], subst, requester, &symbol)) {
+        return false;
       }
-      *out = form;
-      return true;
+      const anl_sexpr *fparts[2] = {head, symbol};
+      *out = gen_new_list(g, fparts, 2u, form->span);
+      return *out != NULL;
     }
     if (len == 2u && is_atom(items[1]) &&
         gen_find_fn_tpl(g, items[1]) != NULL) {
