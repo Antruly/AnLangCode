@@ -362,9 +362,227 @@ expected_lines.extend(["compact", "8", "5", "0", "10", "false", "56",
 expected_lines.extend(["maxcap", "1048576", "734004", "false", "42", "true",
                        "maxcap ok"])
 expected_lines.extend(fuzz_expected)
+
+# ---------------------------------------------------------------------------
+# Stage C: fixed-seed tombstone/adversarial fuzz.
+# ---------------------------------------------------------------------------
+TOMB_STEPS = 80
+TOMB_SEED = 0x67737472
+tomb_anl_parts = []
+tomb_expected = []
+for label, ty, vmask in (("u8", "u8", 0xff),
+                         ("u32", "u32", 0xffffffff),
+                         ("u64", "u64", MASK64)):
+    tomb_anl_parts.append(f'''  (fn test_tomb_fuzz_{label}
+    (params) (ret unit) (effects io alloc abort)
+    (println "tomb-fuzz-{label}")
+    (let m (call new (const u64 8)))
+    (let x (const u64 {TOMB_SEED}))
+    (let step (const u64 0))
+    (while (lt step (const u64 {TOMB_STEPS})) (do
+      (set x (add (mul x (const u64 {FUZZ_MUL}))
+        (const u64 {FUZZ_INC})))
+      (let op (band (shr x (const u64 59)) (const u64 15)))
+      (let kidx (band (shr x (const u64 7)) (const u64 15)))
+      (let key (call fuzz_key kidx))
+      (if (lt op (const u64 6))
+        (do
+          (let ok_put (call (inst put {ty}) m key (cast wrap {ty} x)))
+          (call println_bool ok_put))
+        (do
+          (if (lt op (const u64 12))
+            (do (call println_bool (call remove m key)))
+            (do
+              (if (lt op (const u64 14))
+                (do
+                  (call println_u64
+                    (cast wrap u64
+                      (call (inst get_or {ty}) m key (const {ty} 0)))))
+                (do
+                  (if (eq op (const u64 14))
+                    (do (call println_bool (call contains m key)))
+                    (do (call println_bool (call clear m))))))))))
+      (call println_u64 (call len m))
+      (set step (add step (const u64 1)))))
+    (println "tomb-fuzz-{label}-keys")
+    (let j (const u64 0))
+    (while (lt j (const u64 16)) (do
+      (let k (call fuzz_key j))
+      (call println_bool (call contains m k))
+      (call println_u64
+        (cast wrap u64
+          (call (inst get_or {ty}) m k (const {ty} 0))))
+      (set j (add j (const u64 1)))))
+    (call println_u64 (call len m))
+    (call free m)
+    (println "tomb-fuzz-{label} ok")
+    (return (const unit)))
+''')
+    tomb_expected.append(f"tomb-fuzz-{label}")
+    ref = {}
+    x = TOMB_SEED
+    for _ in range(TOMB_STEPS):
+        x = (x * FUZZ_MUL + FUZZ_INC) & MASK64
+        op = (x >> 59) & 15
+        key = fuzz_keys[(x >> 7) & 15]
+        value = x & vmask
+        if op < 6:
+            ref[key] = value
+            tomb_expected.append("true")
+        elif op < 12:
+            hit = key in ref
+            if hit:
+                del ref[key]
+            tomb_expected.append("true" if hit else "false")
+        elif op < 14:
+            tomb_expected.append(str(ref.get(key, 0)))
+        elif op == 14:
+            tomb_expected.append("true" if key in ref else "false")
+        else:
+            ref.clear()
+            tomb_expected.append("true")
+        tomb_expected.append(str(len(ref)))
+    tomb_expected.append(f"tomb-fuzz-{label}-keys")
+    for key in fuzz_keys:
+        tomb_expected.append("true" if key in ref else "false")
+        tomb_expected.append(str(ref.get(key, 0)))
+    tomb_expected.append(str(len(ref)))
+    tomb_expected.append(f"tomb-fuzz-{label} ok")
+
+FORGED_SEED = 0x67737471
+FORGED_RANDOM = 6
+FORGED_ITERS = 16
+forged_variants = [
+    (0, "(const u64 0)", "(call magic)"),
+    (0, "(const u64 1)", "(call magic)"),
+    (0, "(const u64 123)", "(call magic)"),
+    (8, "(const u64 7)", "(const u64 8)"),
+    (8, "(const u64 16)", "(const u64 8)"),
+    (8, "(const u64 1048577)", "(const u64 8)"),
+    (16, "(const u64 9)", "(const u64 1)"),
+    (24, "(const u64 8)", "(const u64 0)"),
+    (24, "(const u64 9)", "(const u64 0)"),
+    (32, "(const u64 2)", "(const u64 4)"),
+    (32, "(const u64 0)", "(const u64 4)"),
+    (40, "(const u64 0)", "seg1u"),
+    (40, "hself", "seg1u"),
+    (40, "keysu", "seg1u"),
+    (48, "(const u64 0)", "keysu"),
+    (48, "hself", "keysu"),
+    (48, "seg1u", "keysu"),
+    (56, "(const u64 6)", "klen"),
+    (56, "(const u64 4)", "klen"),
+    (64, "seg1u", "(const u64 0)"),
+]
+forged_calls = []
+x = FORGED_SEED
+for _ in range(FORGED_ITERS):
+    x = (x * FUZZ_MUL + FUZZ_INC) & MASK64
+    off, bad, good = forged_variants[(x >> 32) % len(forged_variants)]
+    forged_calls.append(
+        f'    (call corrupt_full mf segi keyi (const u64 {off}) '
+        f'{bad} {good})')
+forged_fuzz_anl = f'''  (fn corrupt_full
+    (params (m i64) (seg i64) (keys i64) (off u64) (bad u64) (good u64))
+    (ret unit) (effects alloc abort)
+    (call assert_true (bytes.store_u64_le m off bad))
+    (let hs (bytes.to_string m))
+    (let ss (bytes.to_string seg))
+    (let ks (bytes.to_string keys))
+    (call assert_false (call valid_header m))
+    (call assert_eq_u64 (call len m) (const u64 0))
+    (call assert_eq_u64 (call capacity m) (const u64 0))
+    (call assert_false (call contains m "alpha"))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u8) m "alpha" (const u8 61)))
+      (const u64 61))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "alpha" (const u32 77)))
+      (const u64 77))
+    (call assert_eq_u64
+      (call (inst get_or u64) m "alpha" (const u64 88)) (const u64 88))
+    (call assert_false (call (inst put u8) m "alpha" (const u8 8)))
+    (call assert_false (call (inst put u32) m "alpha" (const u32 8)))
+    (call assert_false (call (inst put u64) m "alpha" (const u64 8)))
+    (call assert_false (call remove m "alpha"))
+    (call assert_false (call clear m))
+    (call assert_false (call rehash m (const u64 16)))
+    (call free m)
+    (call assert_true (str.eq (bytes.to_string m) hs))
+    (call assert_true (str.eq (bytes.to_string seg) ss))
+    (call assert_true (str.eq (bytes.to_string keys) ks))
+    (call assert_true (bytes.store_u64_le m off good))
+    (call assert_true (call valid_header m))
+    (call assert_eq_u64 (call len m) (const u64 1))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "alpha" (const u32 0)))
+      (const u64 7))
+    (return (const unit)))
+
+  (fn test_forged_fuzz
+    (params) (ret unit) (effects io alloc abort)
+    (println "forged-fuzz")
+    (let mf (call new (const u64 8)))
+    (call assert_true (call (inst put u32) mf "alpha" (const u32 7)))
+    (let seg1u (bytes.load_u64_le mf (const u64 40) (const u64 0)))
+    (let keysu (bytes.load_u64_le mf (const u64 48) (const u64 0)))
+    (let segi (cast wrap i64 seg1u))
+    (let keyi (cast wrap i64 keysu))
+    (let hself (cast wrap u64 mf))
+    (let klen (bytes.len keyi))
+{chr(10).join(forged_calls)}
+    (call assert_true (call valid_header mf))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) mf "alpha" (const u32 0)))
+      (const u64 7))
+    (let rh (bytes.new (const u64 72)))
+    (call assert_true (bytes.set_len rh (const u64 72)))
+    (let rhx (const u64 {FORGED_SEED}))
+    (let ri (const u64 0))
+    (while (lt ri (const u64 {FORGED_RANDOM})) (do
+      (set rhx (add (mul rhx (const u64 {FUZZ_MUL}))
+        (const u64 {FUZZ_INC})))
+      (let fi (const u64 0))
+      (while (lt fi (const u64 9)) (do
+        (set rhx (add (mul rhx (const u64 {FUZZ_MUL}))
+          (const u64 {FUZZ_INC})))
+        (call assert_true
+          (bytes.store_u64_le rh (mul fi (const u64 8)) rhx))
+        (set fi (add fi (const u64 1)))))
+      (let snap (bytes.to_string rh))
+      (call assert_false (call valid_header rh))
+      (call assert_eq_u64 (call len rh) (const u64 0))
+      (call assert_eq_u64 (call capacity rh) (const u64 0))
+      (call assert_false (call contains rh "alpha"))
+      (call assert_eq_u64
+        (cast wrap u64 (call (inst get_or u8) rh "alpha" (const u8 44)))
+        (const u64 44))
+      (call assert_eq_u64
+        (cast wrap u64 (call (inst get_or u32) rh "alpha" (const u32 55)))
+        (const u64 55))
+      (call assert_eq_u64
+        (call (inst get_or u64) rh "alpha" (const u64 66))
+        (const u64 66))
+      (call assert_false (call (inst put u8) rh "alpha" (const u8 1)))
+      (call assert_false (call (inst put u32) rh "alpha" (const u32 1)))
+      (call assert_false (call (inst put u64) rh "alpha" (const u64 1)))
+      (call assert_false (call remove rh "alpha"))
+      (call assert_false (call clear rh))
+      (call assert_false (call rehash rh (const u64 16)))
+      (call free rh)
+      (call assert_true (str.eq (bytes.to_string rh) snap))
+      (set ri (add ri (const u64 1)))))
+    (bytes.free rh)
+    (call free mf)
+    (println "forged-fuzz ok")
+    (return (const unit)))
+'''
+expected_lines.extend(tomb_expected)
+expected_lines.extend(["forged-fuzz", "forged-fuzz ok"])
 expected_lines.append("gstrmap smoke ok")
 remove_anl = "\n".join(remove_anl_parts)
 fuzz_anl = "\n".join(fuzz_anl_parts)
+tomb_anl = "\n".join(tomb_anl_parts)
 
 # ---------------------------------------------------------------------------
 # AnLang smoke program.
@@ -1140,6 +1358,8 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
 {remove_anl}
 {growth_anl}
 {fuzz_anl}
+{tomb_anl}
+{forged_fuzz_anl}
 
   (fn main
     (params) (ret u32) (effects io alloc abort)
@@ -1164,6 +1384,10 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
     (call test_fuzz_u8)
     (call test_fuzz_u32)
     (call test_fuzz_u64)
+    (call test_tomb_fuzz_u8)
+    (call test_tomb_fuzz_u32)
+    (call test_tomb_fuzz_u64)
+    (call test_forged_fuzz)
     (println "gstrmap smoke ok")
     (return (const u32 0))))
 '''
@@ -1271,7 +1495,20 @@ lib_src.write_text(f'''(anl 1
     (let v (call (inst get_or u32) m "cap" (const u32 0)))
     (call free m)
     (if ok (do (return (add c (cast wrap u64 v)))) (do))
-    (return (const u64 0))))
+    (return (const u64 0)))
+  (fn map_roundtrip
+    (type-params (T))
+    (params (key string) (value T) (fallback T))
+    (ret T)
+    (effects alloc)
+    (let m (call new (const u64 8)))
+    (let ok (call (inst put T) m key value))
+    (let v (call (inst get_or T) m key fallback))
+    (let n (call len m))
+    (call free m)
+    (drop ok)
+    (drop n)
+    (return v)))
 ''')
 lib_anh = cross / "gstrmap_lib.anh"
 lib_anh2 = cross / "gstrmap_lib2.anh"
@@ -1313,6 +1550,9 @@ anh_needles = [
     "(fn std__gstrmap__store_elem (type-params (T))",
     "(fn std__gstrmap__get_or (type-params (T))",
     "(fn std__gstrmap__put (type-params (T))",
+    "(fn map_roundtrip (type-params (T))",
+    "(call (inst std__gstrmap__put T)",
+    "(call (inst std__gstrmap__get_or T)",
 ]
 for needle in anh_needles:
     if needle not in anh_text:
@@ -1386,6 +1626,254 @@ if cross_interp_lines != rxn.stdout.splitlines():
          cross_interp_lines, rxn.stdout.splitlines())
 print("cross program stdout:")
 sys.stdout.write(rxn.stdout.decode("utf-8"))
+
+# Stage C: .anh template round-trip change detection and interface
+# consumption through the checked .anh.
+lib_text = lib_src.read_text()
+body_mut_text = lib_text.replace(
+    "    (let n (call len m))\n    (call free m)\n    (drop ok)\n",
+    "    (let n (call len m))\n"
+    "    (let extra (call capacity m))\n"
+    "    (drop extra)\n"
+    "    (call free m)\n    (drop ok)\n", 1)
+if body_mut_text == lib_text:
+    fail("failed to construct generic template body edit")
+lib_body = cross / "gstrmap_lib_body.anl"
+lib_body.write_text(body_mut_text)
+rbody = run("check", lib_body)
+if (rbody.returncode != 0 or rbody.stderr or
+        b"check ok: gstrmap_cross_lib" not in rbody.stdout):
+    fail("template body edit check failed", rbody.stdout, rbody.stderr)
+rbody_chk = run("anh", "--check", lib_anh, lib_body)
+body_err = rbody_chk.stderr.decode("utf-8", "replace")
+if rbody_chk.returncode != 1:
+    fail("template body edit --check expected rc=1",
+         f"rc={rbody_chk.returncode}", body_err)
+for needle in ("anh check failed:", "template function map_roundtrip:",
+               "(extra u64)"):
+    if needle not in body_err:
+        fail(f"template body edit --check missing {needle!r}", body_err)
+print("anh template body change: detected")
+
+sig_mut_text = lib_text.replace(
+    "    (params (key string) (value T) (fallback T))\n",
+    "    (params (key string) (value T) (fallback T) (extra u64))\n", 1)
+if sig_mut_text == lib_text:
+    fail("failed to construct generic template signature edit")
+lib_sig = cross / "gstrmap_lib_sig.anl"
+lib_sig.write_text(sig_mut_text)
+rsig = run("anh", "--check", lib_anh, lib_sig)
+sig_err = rsig.stderr.decode("utf-8", "replace")
+if rsig.returncode != 1:
+    fail("template signature edit --check expected rc=1",
+         f"rc={rsig.returncode}", sig_err)
+for needle in ("anh check failed:", "template function map_roundtrip:",
+               "(params (key string) (value T) (fallback T) (extra u64))"):
+    if needle not in sig_err:
+        fail(f"template signature edit --check missing {needle!r}", sig_err)
+print("anh template signature change: detected")
+
+# Mutating the imported std.gstrmap template body in a temp copy is also
+# detected through the lib module's .anh.
+gstrmap_src_text = (ANLS / "gstrmap.anl").read_text()
+if '(import "mem.anl"' not in gstrmap_src_text:
+    fail("gstrmap.anl mem import missing")
+dep_mut_text = gstrmap_src_text.replace(
+    '(import "mem.anl"', f'(import "{ANLS}/mem.anl"', 1)
+put_sig_line = ("    (params (h i64) (key string) (value T)) (ret bool) "
+                "(effects alloc)\n")
+if put_sig_line not in dep_mut_text:
+    fail("gstrmap put template signature not found")
+dep_mut_text = dep_mut_text.replace(
+    put_sig_line,
+    put_sig_line +
+    "    (let fuzz_noop (const u64 0))\n"
+    "    (drop fuzz_noop)\n", 1)
+dep_mut = cross / "gstrmap_dep_mut.anl"
+dep_mut.write_text(dep_mut_text)
+lib_dep = cross / "gstrmap_lib_depmut.anl"
+lib_dep.write_text(lib_text.replace(f"{ANLS}/gstrmap.anl",
+                                    str(dep_mut), 1))
+rdep = run("check", lib_dep)
+if (rdep.returncode != 0 or rdep.stderr or
+        b"check ok: gstrmap_cross_lib" not in rdep.stdout):
+    fail("std.gstrmap template mutation check failed",
+         rdep.stdout, rdep.stderr)
+rdep_chk = run("anh", "--check", lib_anh, lib_dep)
+dep_err = rdep_chk.stderr.decode("utf-8", "replace")
+if rdep_chk.returncode != 1:
+    fail("std.gstrmap template change --check expected rc=1",
+         f"rc={rdep_chk.returncode}", dep_err)
+for needle in ("anh check failed:", "template function std__gstrmap__put:",
+               "(fuzz_noop u64)"):
+    if needle not in dep_err:
+        fail(f"std.gstrmap template change --check missing {needle!r}",
+             dep_err)
+print("anh std.gstrmap template change: detected")
+
+# Deleting the std.gstrmap put template entry from .anh is rejected with the
+# documented E_TYPE_INVALID [INTERFACE] missing-template diagnostic.
+anh_lines = lib_anh.read_text().splitlines(keepends=True)
+kept_lines = [ln for ln in anh_lines
+              if "(fn std__gstrmap__put (type-params (T))" not in ln]
+if len(kept_lines) != len(anh_lines) - 1:
+    fail("failed to delete std__gstrmap__put template entry",
+         f"before={len(anh_lines)} after={len(kept_lines)}")
+missing_anh = cross / "gstrmap_lib_missing.anh"
+missing_anh.write_text("".join(kept_lines))
+rmiss = run("anh", "--check", missing_anh, lib_src)
+miss_err = rmiss.stderr.decode("utf-8", "replace")
+if rmiss.returncode != 1:
+    fail("missing template --check expected rc=1",
+         f"rc={rmiss.returncode}", miss_err)
+for needle in ("anh check failed:",
+               "template function std__gstrmap__put: missing in interface",
+               "E_TYPE_INVALID [INTERFACE] generic template for "
+               "gstrmap_cross_lib.std__gstrmap__put<T> is missing "
+               "from interface"):
+    if needle not in miss_err:
+        fail(f"missing template --check missing {needle!r}", miss_err)
+print("anh missing std.gstrmap template: E_TYPE_INVALID detected")
+
+# Cross-module interface consumption example through the checked .anh:
+# generic lib templates instantiate (inst std__gstrmap__put T) /
+# (inst std__gstrmap__get_or T), and the consumer also consumes the
+# qualified mangled template names directly.
+iface_src = cross / "gstrmap_iface_main.anl"
+iface_src.write_text(f'''(anl 1
+  (module gstrmap_iface_main)
+  (import "{lib_src}" (only map_roundtrip))
+  (import "{ANLS}/gstrmap.anl" (only new len get_or free))
+  (import "{ANLS}/io.anl" (only println_u64))
+  (import "{ANLS}/testing.anl" (only assert_true))
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (let a (call (inst map_roundtrip u64) "k" (const u64 55)
+      (const u64 0)))
+    (call println_u64 a)
+    (let b (call (inst map_roundtrip u8) "b" (const u8 9) (const u8 0)))
+    (call println_u64 (cast wrap u64 b))
+    (let c (call (inst map_roundtrip u32) "c" (const u32 12)
+      (const u32 0)))
+    (call println_u64 (cast wrap u64 c))
+    (let m (call new (const u64 8)))
+    (call assert_true
+      (call (inst std__gstrmap__put u32) m "q" (const u32 7)))
+    (let v (call (inst std__gstrmap__get_or u32) m "q" (const u32 0)))
+    (call println_u64 (cast wrap u64 v))
+    (call free m)
+    (let m2 (call new (const u64 8)))
+    (call assert_true
+      (call (inst std__gstrmap__put u8) m2 "z" (const u8 3)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst std__gstrmap__get_or u8) m2 "z" (const u8 0))))
+    (call free m2)
+    (return (const u32 0))))
+''')
+iface_expected = b"55\n9\n12\n7\n3\n"
+ric = run("check", iface_src)
+if (ric.returncode != 0 or ric.stderr or
+        b"check ok: gstrmap_iface_main" not in ric.stdout):
+    fail("interface consumer check failed", ric.stdout, ric.stderr)
+print("interface consumer check:", ric.stdout.decode("utf-8").strip())
+rir = run("run", iface_src)
+if rir.returncode != 0 or rir.stderr:
+    fail("interface consumer interpreter failed",
+         f"rc={rir.returncode}", rir.stderr)
+iface_interp_lines = split_interp(rir.stdout, iface_expected)
+if iface_interp_lines is None:
+    fail("interface consumer interpreter stdout mismatch",
+         f"expected: {iface_expected!r}", f"got: {rir.stdout!r}")
+iface_exe = cross / "gstrmap_iface_main"
+rib = run("build", iface_src, "-o", iface_exe)
+if rib.returncode != 0 or rib.stderr:
+    fail("interface consumer build failed", rib.stderr)
+print("interface consumer build through checked .anh: ok")
+rin = subprocess.run([str(iface_exe)], cwd=str(ROOT),
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                     env=asan_env())
+if rin.returncode != 0:
+    fail("interface consumer native failed", f"rc={rin.returncode}",
+         rin.stderr)
+check_sanitizer("interface consumer native", rin.stderr)
+if rin.stderr:
+    fail("interface consumer native wrote stderr", rin.stderr)
+if rin.stdout != iface_expected:
+    fail("interface consumer native stdout mismatch",
+         f"expected: {iface_expected!r}", f"got: {rin.stdout!r}")
+if iface_interp_lines != rin.stdout.splitlines():
+    fail("interface consumer interpreter/native lines differ",
+         iface_interp_lines, rin.stdout.splitlines())
+print("interface consumer stdout:")
+sys.stdout.write(rin.stdout.decode("utf-8"))
+
+ill1 = run("emit-llvm", iface_src)
+ill2 = run("emit-llvm", iface_src)
+if (ill1.returncode != 0 or ill1.stderr or
+        ill2.returncode != 0 or ill2.stderr):
+    fail("interface consumer emit-llvm failed", ill1.stderr, ill2.stderr)
+if ill1.stdout != ill2.stdout:
+    fail("interface consumer emit-llvm is not deterministic")
+ih1 = sha256(ill1.stdout)
+ih2 = sha256(ill2.stdout)
+if b"anl_mono_" not in ill1.stdout:
+    fail("interface consumer emit-llvm missing monomorphized instances")
+for forbidden in (b"(type-params", b"(inst "):
+    if forbidden in ill1.stdout:
+        fail(f"interface consumer emit-llvm leaked {forbidden!r}")
+isyms = sorted(set(m.decode() for m in
+                   re.findall(rb"anl_mono_[A-Za-z0-9_]+", ill1.stdout)))
+for needle in ("map_5Froundtrip__1_2_u8",
+               "map_5Froundtrip__1_3_u32",
+               "map_5Froundtrip__1_3_u64",
+               "gstrmap_5F_5Fput__1_2_u8",
+               "gstrmap_5F_5Fput__1_3_u32",
+               "gstrmap_5F_5Fput__1_3_u64",
+               "gstrmap_5F_5Fget_5For__1_2_u8",
+               "gstrmap_5F_5Fget_5For__1_3_u32",
+               "gstrmap_5F_5Fget_5For__1_3_u64"):
+    if not any(needle in sym for sym in isyms):
+        fail(f"interface consumer emit-llvm missing symbol {needle}")
+print(f"interface consumer emit-llvm sha256 run1={ih1} run2={ih2} identical=yes")
+
+# Consumer check fails with E_TYPE_INVALID when the dependency generic
+# template signature changes.
+iface_sig_src = cross / "gstrmap_iface_main_sig.anl"
+iface_sig_src.write_text(
+    iface_src.read_text().replace(str(lib_src), str(lib_sig), 1))
+rsig_consumer = run("check", iface_sig_src)
+sig_consumer_err = rsig_consumer.stderr.decode("utf-8", "replace")
+if rsig_consumer.returncode != 1:
+    fail("consumer mutated signature check expected rc=1",
+         f"rc={rsig_consumer.returncode}", sig_consumer_err)
+for needle in ("E_TYPE_INVALID", "call argument count mismatch"):
+    if needle not in sig_consumer_err:
+        fail(f"consumer mutated signature check missing {needle!r}",
+             sig_consumer_err)
+print("consumer template signature change check: E_TYPE_INVALID detected")
+
+# Consumer build fails with interface mismatch when the checked .anh is
+# tampered to drop a std.gstrmap template entry; no output or cache remains.
+orig_anh_bytes = lib_anh.read_bytes()
+lib_anh.write_text("".join(kept_lines))
+tampered_exe = cross / "gstrmap_iface_tampered"
+rtamp = run("build", iface_src, "-o", tampered_exe)
+tamp_err = rtamp.stderr.decode("utf-8", "replace")
+if rtamp.returncode != 1:
+    fail("tampered .anh build expected rc=1",
+         f"rc={rtamp.returncode}", tamp_err)
+for needle in ("interface mismatch:", "gstrmap_lib.anh",
+               "E_TYPE_INVALID [INTERFACE] generic template for "
+               "gstrmap_cross_lib.std__gstrmap__put<T> is missing "
+               "from interface"):
+    if needle not in tamp_err:
+        fail(f"tampered .anh build missing {needle!r}", tamp_err)
+if (tampered_exe.exists() or
+        Path(str(tampered_exe) + ".anlcache").exists()):
+    fail("tampered .anh build left output or cache")
+lib_anh.write_bytes(orig_anh_bytes)
+print("consumer build with tampered .anh: interface mismatch detected")
 
 # Negative probes.
 probes = [
