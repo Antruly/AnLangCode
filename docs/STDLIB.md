@@ -500,6 +500,20 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - 辅助/内部函数：`max_cap() = 1048576`、`initial_cap() = 8`、`header_len() = 72`、`slot_size() = 32`、`seg_slots() = 524288`、`magic() = 7454429843038498817`、`seg_payload(cap)`、`supported<T>()`、`valid_header(h)`、`valid<T>(h)`、`load_elem<T>(h, off, fallback)`、`store_elem<T>(h, off, value)`、`seg_for(seg1, seg2, slot)`、`slot_off(slot)`、`hash_of(s)`、`tag_of(hv)`、`key_equals(...)` 与 `zero_arena`/`zero_segments`/`seg_free`/`find_empty_slot`/`store_entry` 等探测/槽读写辅助；
 - 无效、伪造或损坏头部（`h <= 0`、长度/魔数/容量/计数/步长/句柄非法、重复句柄、段长度不符、`keylen != bytes.len(keys)`）返回 `0`/`false`/`fallback` 或 `free` 无操作，不读写槽载荷且不修改任何缓冲；`u16` 等非支持步长返回哨兵/`fallback` 且头部不变；调用者传入的键字节被复制，调用后修改或释放源缓冲不影响已存储键；无 `*_h` 辅助（公开 API 直接接收裸 `i64` 句柄）。
 
+## `std.gpq`
+
+纯 AnLang 实现的泛型优先队列模块 `GPQ<T>`（gap plan 12(f2b2) 其余部分实现 A，模块 `std.gpq`，规格见 `docs/GENERIC_PQ.md` §3–§6/§9/§10，零 C 改动、不使用 `unsafe`/`ptr.*` 或新原语）。`GPQ<T>` 为线性结构体，字段为 `buf i64`、`len u64`、`cap u64`、`stride u32`、`flags u32`；底层单个 `bytes` 缓冲含 32 字节小端头部：`cap u64@0`、`len u64@8`、`seq u64@16`、`stride u32@24`、`flags u32@28`，随后为 `cap` 个固定 16 字节槽位（槽位 `i` 位于 `32 + i * 16`，槽内偏移 0 的低 `stride` 字节保存元素值、偏移 8 保存插入序号 `seq u64`，高字节由初始零填充保持 0）。支持 `u8`/`u32`/`u64` 步长 1/4/8 的 Copy 标量元素，经单态化 `(sizeof T)` 选择 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写。初始容量 8、最大容量 1048576、容量为 2 的幂，缓冲总长度恰为 `32 + cap * 16`。`valid<T>(h)` 先拒绝不支持步长与 `h <= 0`（不触碰 `bytes.*`），再只读校验头部（总长度、容量范围与 2 的幂、`len <= cap`、`stride == sizeof T`、`flags == 0`），不读写槽位、不修改缓冲。比较器冻结为 `(fn (params T T) (ret bool) (effects))`，`(cmp a b)` 为真表示 `a` 应先于 `b` 弹出；记录比较 `before` 先调用 `cmp(a,b)`，比较器视为相等时按较小插入序号 FIFO 排序，每次最多调用两次纯比较器；`push` 饱和递增头部 `seq`（达到 `u64::MAX` 后不再递增）。所有触碰 `bytes` 的函数声明 `(effects alloc)`（`new`/`len_h`/`capacity_h`/`len`/`capacity`/`push`/`free` 与 `valid`/`load_elem`/`store_elem`/`grow_h`），纯辅助 `max_cap`/`initial_cap`/`header_len`/`slot_size`/`slot_off`/`supported`/`before`/`invalid` 声明 `(effects)`。实现 A 导出：
+
+- `GPQ<T>`：线性结构体，字段 `buf i64`、`len u64`、`cap u64`、`stride u32`、`flags u32`；
+- `new<T>() -> (GPQ T)`：创建初始容量 8、空队列（头部 `cap=8`、`len=0`、`seq=0`、`stride=sizeof T`、`flags=0`）；步长不受支持（如 `u16`）或分配/初始化失败返回全零哨兵并释放已分配缓冲；
+- `len_h<T>(h i64) -> u64` / `capacity_h<T>(h i64) -> u64`：只读校验头部后返回 `len`/`cap`，无效、伪造或损坏头部返回 0；
+- `len<T>(v (GPQ T)) -> u64` / `capacity<T>(v (GPQ T)) -> u64`：取出 `buf`、丢弃 `v` 后委托 `len_h`/`capacity_h`（不要求 `GPQ` 字段与头部一致），无效返回 0；
+- `push<T>(v (GPQ T), x T, cmp (fn (params T T) (ret bool) (effects))) -> (GPQ T)`：校验 `valid<T>(buf)` 且 `GPQ` 的 `len`/`cap`/`stride`/`flags` 与头部一致；满时调用 `grow_h<T>` 倍增容量（夹取到 1048576）；按上滤（父下标 `(i - 1) >> 1`）与 `before` 插入记录并写回头部 `seq = saturating(s + 1)` 与 `len = old_len + 1`；成功返回更新后的 `GPQ<T>`；无效、字段不一致、达到最大容量或扩容/写入失败时丢弃 `x` 一次并原样返回输入 `v`，不修改头部与缓冲（扩容按回滚语义恢复长度）；
+- `free<T>(v (GPQ T)) -> unit`：取出 `buf` 并丢弃 `v`；仅当 `valid<T>(buf)` 为真时释放 `bytes` 句柄恰好一次，无效或零句柄安全无操作；
+- 辅助：`max_cap() = 1048576`、`initial_cap() = 8`、`header_len() = 32`、`slot_size() = 16`、`slot_off(index) = 32 + index * 16`、`supported<T>()`（`sizeof T ∈ {1,4,8}`）、`valid<T>(h)`、`load_elem<T>(h, off)`/`store_elem<T>(h, off, value)`（按步长 1/4/8 选择既有 `bytes.*` 原语，缺省 0/越界返回 false 且不写入）、`before<T>(a, sa, b, sb, cmp)`、`grow_h<T>(h)`（`bytes.reserve`/`set_len` 后写头部 `cap`，失败时 `bytes.truncate` 回滚并返回 false，保留 `len`/`seq`/`stride`/`flags` 与既有槽位，新槽位清零）、`invalid<T>()`（全零哨兵）。
+
+实现 A 不提供 `GPQPop<T>`/`GPQPeek<T>` 与 `pop`/`peek_or`/`clear`（留待实现 B），不提供迭代器、`each`/`fold` 回调、借用/引用访问器或其他容器；无效、伪造或损坏头部（`h <= 0`、截断头部、错误总长度、`cap` 为 0/非 2 的幂/超过 1048576、`len > cap`、`stride` 不匹配或非法、`flags != 0`、不支持步长）返回 `0`/原输入/无操作且头部与缓冲逐字节不变，`free` 不释放无效句柄；最大容量满队列的 `push` 原样返回输入并丢弃 `x`。比较器必须精确匹配纯效果函数类型，带 `io`/`alloc` 等效果、参数/返回类型或元数不符、非函数值实参、缺失 `(inst ...)`、消费后读取与纯调用者调用 `(effects alloc)` 操作按既有诊断拒绝。
+
 ## `std.mem`
 
 纯 AnLang 内存管理模块，提供 arena（bump）分配子面与 generational 句柄表子面；完整设计与后续迁移计划（10(d)）见 `docs/STDLIB_MEM.md`。

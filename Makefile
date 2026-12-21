@@ -319,6 +319,9 @@ gdeque-each-test: all
 gstrmap-test: all
 	python3 tests/gstrmap_smoke.py
 
+gpq-test: all
+	python3 tests/gpq_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

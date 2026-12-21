@@ -69,6 +69,7 @@ make gres-test         # std.gres 泛型 Res<T, E> 双后端测试
 make gdeque-test       # std.gdeque 泛型 Deque<T>（含 pop/set/clear 与只读迭代器）双后端测试
 make gdeque-each-test  # std.gdeque 纯回调 each<T>/fold<T, U> 双后端测试
 make gstrmap-test      # std.gstrmap 泛型字符串键映射（u8/u32/u64 值，实现 A/B/C，含固定种子墓碑/伪造头部 fuzz 与 .anh 变更检测）双后端测试
+make gpq-test          # std.gpq 泛型优先队列 GPQ<T>（u8/u32/u64 元素 + 显式纯比较器函数值，实现 A：new/push/free 与头部/槽位校验）双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
 make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试
