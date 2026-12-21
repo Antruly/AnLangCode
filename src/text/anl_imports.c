@@ -1107,6 +1107,44 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
   return st;
 }
 
+static bool reject_reserved_trait_syntax(imp_ctx *ctx, const anl_sexpr *root) {
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    const char *msg = NULL;
+    if (form_is(item, "trait")) {
+      msg = "trait declarations are not supported in this version";
+    } else if (form_is(item, "impl")) {
+      msg = "impl blocks are not supported in this version";
+    } else if (form_is(item, "where")) {
+      msg = "where clauses are not supported in this version";
+    } else if (form_is(item, "fn")) {
+      for (size_t j = 2; j < item->as.list.len; ++j) {
+        const anl_sexpr *part = item->as.list.items[j];
+        if (form_is(part, "bounds")) {
+          msg = "trait bounds are not supported in this version";
+          break;
+        }
+        if (form_is(part, "where")) {
+          msg = "where clauses are not supported in this version";
+          break;
+        }
+      }
+    }
+    if (msg != NULL) {
+      if (ctx->diags) {
+        anl_diag d = {.code = ANL_DIAG_UNSUPPORTED, .rule = "TYPE",
+                      .node = (size_t)-1, .span = {0, 0}, .message = msg};
+        if (!anl_diag_list_push(ctx->diags, d)) {
+          ctx->oom = true;
+          return false;
+        }
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
 static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
                                     imp_module **out_mod) {
   if (import_path_has_suffix(path, ".anh")) {
@@ -1144,6 +1182,9 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       !is_atom(module_form->as.list.items[1])) {
     fail(ctx, "missing module declaration");
     return ANL_ERR_FORMAT;
+  }
+  if (!reject_reserved_trait_syntax(ctx, root)) {
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   const anl_sexpr *mid = module_form->as.list.items[1];
   char *id = dup_str(ctx, mid->as.atom.data, mid->as.atom.len);

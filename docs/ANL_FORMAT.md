@@ -103,7 +103,7 @@
 - 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数可以出现在函数值类型 `(fn ...)` 的参数/返回位置（引用外层绑定的类型参数），但不得本身再被应用；函数类型自身不得声明 `(type-params ...)`；`(inst ...)` 只能作为 `(call ...)` 目标或 `(fnref ...)` 目标。
 - 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`，取得单态函数值写 `(fnref (inst NAME TYPE...))`；省略 `(inst ...)`（裸调用/裸 `fnref` 泛型函数）、对非泛型函数写 `(inst ...)`、类型实参元数不符、未知模板或在 `let`/参数/返回类型/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 阶段 12(f2b2)-4e-1 起函数签名在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前还允许可选 `(regions r1 r2 ...)` 与可选单个 `(outlives r1 r2)`；区域名为标识符、不得重复或使用 `frame`/`static`，并为该函数签名/函数体类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 绑定区域名。未声明区域在类型检查阶段报 `E_UNKNOWN_NAME` `"unknown region"`；不写这些子句的函数保持原有行为。跨模块调用带 `(regions ...)` 的模板时前端按实参引用映射形式区域并替换返回类型区域；`.anh` 模板、跨模块导入与实例缓存保留区域形状。
-- 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
+- 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`（完整设计、错误码表与迁移路径见 [TRAITS.md](TRAITS.md)，当前诊断契约由 `make traits-spec-test` 固定）；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
 - 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
 
 ## 3. 表达式

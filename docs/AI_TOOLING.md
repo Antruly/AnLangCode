@@ -189,6 +189,7 @@ make unicode-wordbreak-test # Unicode 单词边界（UAX #29）/行边界（UAX 
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
 make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COMPLETION.md 能力矩阵引用、同步契约与关键正反例双后端 smoke（含算术/区域/协程/并发/ABI/Windows 目标与已记录缺口探针）
 make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
+make traits-spec-test  # trait/impl/where/bounds 设计先行契约：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、保留语法在 .anl/.anlir/导入展开统一 E_UNSUPPORTED 稳定诊断（全命令与 --json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
 make docs-drift-test   # 文档漂移门禁：校验关键文档断言与实际 Makefile 目标/测试/实现符号、过时措辞、相对链接、STDLIB 双副本字节一致（含 MCP 模块计数）及文档示例双后端执行（`tests/docs_drift_smoke.py`）
 make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make generics-check-test # 泛型单态化与检查测试：实例命名/诊断/终止性/预算（阶段 12(c)）
