@@ -631,6 +631,10 @@ process-time-test: all
 process-signals-test: all
 	python3 tests/process_signals_smoke.py
 
+process-signal-watch-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/process_signal_watch_smoke.py
+
 fs-result-test: all
 	python3 tests/fs_result_smoke.py
 

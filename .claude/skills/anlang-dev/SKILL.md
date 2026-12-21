@@ -58,6 +58,7 @@ make dual-abi-dynamic-test # native .anl.so dynamic ABI, companion .anh, load-ti
 make native-module-test # standalone libanlangrt.so.1 (SONAME/reproducible/hidden internals) + explicit typed .anl.so loader lifecycle
 make anla-cli-test     # deterministic .anla archive CLI (create/list/extract, fixed order/timestamps/checksums, negative cases, ASan/LSan)
 make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke
+make process-signal-watch-test # std.process signal_watch/signal_unwatch POSIX self-pipe dual-backend + ASan/UBSan/LSan smoke
 make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and stream state-machine validation dual-backend smoke
 ```
 
