@@ -372,6 +372,7 @@ jobs:
           async-anio-test
           os-test
           os-net-test
+          reuseport-test
           os-fd-test
           os-meta-test
           os-zero-copy-test

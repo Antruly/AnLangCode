@@ -1318,7 +1318,7 @@ io alloc）：`socket_v4() -> i64`、`bind_v4(fd i64, ip string, port u32) -> bo
 - `fd_set_nonblock(fd i64) -> bool`：`fcntl` 读取 `F_GETFL` 后设置 `O_NONBLOCK`；失败返回 `false`；
 - `errno() -> i64`：返回当前线程 `errno` 值；
 - `set_errno(value i64) -> i64`：设置当前线程 `errno` 并返回旧值（供 provider 适配层保持与运行时一致的 `EINVAL`/`EBADF` 等错误码语义）；
-- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）。
+- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）、`sol_socket() -> u32`（1）、`so_reuseaddr() -> u32`（2）、`so_reuseport() -> u32`（15）、`so_keepalive() -> u32`（9）。
 
 fd 与管道原语（均需要 `io` 效果；Linux 使用 POSIX fd/pipe2/fcntl，Windows 使用 Win32 句柄表与 `CreatePipe`/`DuplicateHandle` 并模拟 `F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`/`F_DUPFD_CLOEXEC`，其他平台返回 `-1`/`false` 并设置 `ENOSYS`，`pipe_write` 不修改 `errno`）：
 
@@ -1445,6 +1445,7 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `send_from(fd i64, h i64, off u64, len u64) -> i64`：零拷贝套接字写出，校验顺序与规则同 `read_into`，随后使用 `MSG_NOSIGNAL` 对 `h[off .. off+len)` 执行全量 `send(2)` 循环并重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write_from`/`send` 相同，`send` 写出 0 字节且累计为 0 时设 `errno = EIO` 返回 `-1`；
 - `local_port(fd i64) -> i64`：`getsockname` 返回主机字节序 IPv4 端口，失败返回 `-1`；
 - `set_reuseaddr(fd i64) -> bool`：设置 `SO_REUSEADDR=1`；
+- `setsockopt(fd i64, level u32, optname u32, optval u32) -> i64`：调用 `setsockopt(2)` 设置套接字选项（`level=sol_socket()`，`optname` 支持 `so_reuseaddr()`/`so_reuseport()`/`so_keepalive()`，`optval` 仅允许 0/1）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0` 或已关闭返回 `EBADF`，非法 level/optname/optval 返回 `EINVAL`，非 Linux 平台返回 `-1`/`ENOSYS`）；
 - `socket_error(fd i64) -> i64`：`getsockopt(SO_ERROR)`，返回待处理错误号（`0` 表示已连接），`getsockopt` 失败返回 `-1`；
 - `shutdown(fd i64, how u32) -> bool`：`shutdown`（`0`=读、`1`=写、`2`=双向），失败返回 `false`。
 

@@ -2372,6 +2372,7 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_recv", "declare i64 @anl_os_recv(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
          ensure_plain_decl(b, "R:anl_os_set_reuseaddr", "declare i32 @anl_os_set_reuseaddr(i64)") &&
+         ensure_plain_decl(b, "R:anl_os_setsockopt", "declare i64 @anl_os_setsockopt(i64, i32, i32, i32)") &&
          ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
          ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_pipe", "declare i64 @anl_os_pipe()") &&
@@ -7877,6 +7878,30 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                                                       "anl_os_socket_error";
     em(f, "  %s = call i64 @%s(i64 %s)", r, fn, v1);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.setsockopt")) {
+    if (len != 5)
+      return bfail(b, op, "os.setsockopt takes fd, level, optname, optval");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_setsockopt(i64 %s, i32 %s, i32 %s, i32 %s)",
+       r, v1, v2, v3, v4);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.sol_socket") || atom_eq(head, "os.so_reuseaddr") ||
+      atom_eq(head, "os.so_reuseport") || atom_eq(head, "os.so_keepalive")) {
+    if (len != 1) return bfail(b, op, "os socket constant op takes no operands");
+    unsigned value = atom_eq(head, "os.sol_socket") ? 1u :
+                     atom_eq(head, "os.so_reuseaddr") ? 2u :
+                     atom_eq(head, "os.so_reuseport") ? 15u : 9u;
+    char *r = new_val(f);
+    em(f, "  %s = add i32 0, %u", r, value);
+    *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;
   }
   if (atom_eq(head, "os.pipe") || atom_eq(head, "os.pipe_write")) {
     if (len != 1) return bfail(b, op, "os pipe op takes no operands");

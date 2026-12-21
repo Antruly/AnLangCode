@@ -52,6 +52,8 @@ int64_t anl_os_send(int64_t fd, const void *data, int64_t len);
 int64_t anl_os_recv(int64_t fd, void *buf, int64_t max_len);
 int64_t anl_os_local_port(int64_t fd);
 int anl_os_set_reuseaddr(int64_t fd);
+int64_t anl_os_setsockopt(int64_t fd, uint32_t level, uint32_t optname,
+                          uint32_t optval);
 int64_t anl_os_socket_error(int64_t fd);
 int anl_os_shutdown(int64_t fd, uint32_t how);
 int64_t anl_os_pipe(void);

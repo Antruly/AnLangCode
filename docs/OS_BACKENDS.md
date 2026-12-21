@@ -45,13 +45,14 @@
 | 文件与 I/O | `read`/`write`/`file_open_read`/`file_open_write`/`file_open_append`/`seek` | 文件同步路径；异步文件操作由 `io_uring`/IOCP 新原语承载 |
 | 管道/复制/fcntl | `pipe`/`pipe_write`/`dup`/`dup2`/`fcntl` | Linux 专用；Windows 用句柄复制/继承封装等价语义，BSD 走 POSIX 兼容实现 |
 | stat/路径 | `stat_size`/`stat_mode`/`stat_mtime`/`stat_kind`、`fstat_*`、`rename`/`unlink`/`mkdir`/`rmdir`/`symlink` | 复用：Linux/POSIX 走 libc，Windows 走 `GetFileAttributesEx`/`SetFileInformationByHandle` 等封装并保持同签名 |
-| socket | `socket_stream`/`socket_dgram`/`bind_v4`/`listen`/`accept`/`connect_v4`/`send`/`recv`/`local_port`/`set_reuseaddr`/`socket_error`/`shutdown` | Linux/POSIX 保持 POSIX sockets；Windows 后端映射到 Winsock 并保持相同数值错误语义 |
+| socket | `socket_stream`/`socket_dgram`/`bind_v4`/`listen`/`accept`/`connect_v4`/`send`/`recv`/`local_port`/`set_reuseaddr`/`setsockopt`/`socket_error`/`shutdown` | Linux/POSIX 保持 POSIX sockets；Windows 后端映射到 Winsock 并保持相同数值错误语义（`setsockopt` 仅 Linux 真实现，非 Linux 返回 `ENOSYS`） |
 
 关键边界决策：
 
 - `os.epoll_*` 与 `os.eventfd_*` 始终是 Linux epoll/eventfd 原语，**不**随 `async` provider 切换；只有 `std.async` 的高层 loop 按 provider 分派。这样现有直接使用 `std.os` epoll 内建的程序在任何配置下行为不变。
 - 计划新增的 `os.io_uring_*`、`os.kqueue_*`、`os.iocp_*`/winsock 扩展各自有独立命名空间，互不覆盖。
 - `std.async` 对外 API（`new`/`add`/`remove`/`wait`/`ready_handle`/`ready_events`/`timer_*`/`close`）与事件掩码 `1=read`、`2=write`、`4=error` 保持不变；provider 差异被限制在运行时内部。
+- 套接字选项：`std.os.setsockopt(fd i64, level u32, optname u32, optval u32) -> i64` 在 Linux 调用真实 `setsockopt(2)`（`level` 为 `sol_socket()`，`optname` 支持 `so_reuseaddr()`/`so_reuseport()`/`so_keepalive()`，`optval` 仅接受 0/1）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0`/已关闭返回 `EBADF`，非法 level/optname/optval 返回 `EINVAL`）；非 Linux 平台返回 `-1` 并设置 `ENOSYS`。`make reuseport-test` 覆盖真实 loopback TCP 双 `SO_REUSEPORT` 同端口监听并均 accept、`SO_REUSEADDR` 正例与上述边界负例的解释器/原生 ASan 一致行为。
 - 现有 `std.os` 的线程局部就绪缓冲（64 项）、`pipe_write` 线程局部槽位、16 MiB `read` 上限、4096 字节路径检查继续作为安全契约的一部分。
 
 ## 3. 平台后端矩阵

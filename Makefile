@@ -860,6 +860,9 @@ os-test: all
 os-net-test: all
 	python3 tests/os_net_smoke.py
 
+reuseport-test: all
+	python3 tests/os_setsockopt_smoke.py
+
 os-fd-test: all
 	python3 tests/os_fd_smoke.py
 

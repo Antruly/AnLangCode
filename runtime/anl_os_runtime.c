@@ -3290,6 +3290,42 @@ int anl_os_set_reuseaddr(int64_t fd) {
 #endif
 }
 
+int64_t anl_os_setsockopt(int64_t fd, uint32_t level, uint32_t optname,
+                          uint32_t optval) {
+#ifdef __linux__
+  if (fd < 0 || fd > (int64_t)INT_MAX) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (level != (uint32_t)SOL_SOCKET) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (optname != (uint32_t)SO_REUSEADDR &&
+      optname != (uint32_t)SO_REUSEPORT &&
+      optname != (uint32_t)SO_KEEPALIVE) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (optval > 1u) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  int value = (int)optval;
+  return setsockopt((int)fd, (int)level, (int)optname, &value,
+                    (socklen_t)sizeof(value)) == 0
+             ? 0
+             : -1;
+#else
+  (void)fd;
+  (void)level;
+  (void)optname;
+  (void)optval;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
 int64_t anl_os_socket_error(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {

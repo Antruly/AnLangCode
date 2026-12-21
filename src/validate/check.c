@@ -8145,6 +8145,30 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.setsockopt")) {
+    if (len != 5)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.setsockopt takes fd, level, optname, optval");
+    anl_sem_type *f = NULL, *l = NULL, *o = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &l) ||
+        !lookup_temp(fc, items[3], &o) || !lookup_temp(fc, items[4], &v) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        l->kind != ANL_SEM_INT || l->bits != 32 || l->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.setsockopt requires i64 fd, u32 level, u32 optname, u32 optval");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+    if (len != 1)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os socket constant op takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 32, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.kqueue_create")) {
     if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.kqueue_create takes no operands");
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);

@@ -10997,6 +10997,33 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (os.set_reuseaddr %%%zu))", t, fv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.setsockopt")) {
+    if (len != 5) return fail(g->ctx, expr, "os.setsockopt takes fd, level, optname, optval");
+    const anl_sexpr *ft = NULL, *lt = NULL, *ot = NULL, *vt = NULL;
+    size_t fv = 0, lv = 0, ov = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &lt, &lv) ||
+        !lower_expr(g, items[3], &ot, &ov) || !lower_expr(g, items[4], &vt, &vv))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(lt, "u32") ||
+        !atom_is(ot, "u32") || !atom_is(vt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.setsockopt requires i64 fd, u32 level, u32 optname, u32 optval");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.setsockopt %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, lv, ov, vv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+    if (len != 1) return fail(g->ctx, expr, "os socket constant op takes no operands");
+    const char *op = atom_is(head, "os.sol_socket") ? "os.sol_socket" :
+                     atom_is(head, "os.so_reuseaddr") ? "os.so_reuseaddr" :
+                     atom_is(head, "os.so_reuseport") ? "os.so_reuseport" :
+                                                        "os.so_keepalive";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s))", t, op)) return false;
+    *out_type = make_type_atom("u32"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.pipe") || atom_is(head, "os.pipe_write")) {
     if (len != 1) return fail(g->ctx, expr, "os pipe op takes no operands");
     const char *op = atom_is(head, "os.pipe") ? "os.pipe" : "os.pipe_write";

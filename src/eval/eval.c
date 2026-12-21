@@ -10336,6 +10336,36 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (atom_is(head, "os.socket_error")) return val_i64_keep_errno(ev, (int64_t)anl_os_socket_error(fd));
     return val_bool_keep_errno(ev, anl_os_set_reuseaddr(fd) != 0);
   }
+  if (atom_is(head, "os.setsockopt")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.setsockopt"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.setsockopt requires i64 fd, u32 level, u32 optname, u32 optval");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t level = (uint32_t)(b->as.integer & 0xffffffffu);
+    uint32_t optname = (uint32_t)(c->as.integer & 0xffffffffu);
+    uint32_t optval = (uint32_t)(d->as.integer & 0xffffffffu);
+    return val_i64_keep_errno(ev, anl_os_setsockopt(fd, level, optname, optval));
+  }
+  if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+    if (len != 1) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os socket constant op takes no operands");
+      return NULL;
+    }
+    if (atom_is(head, "os.sol_socket")) return val_u32(ev, 1u);
+    if (atom_is(head, "os.so_reuseaddr")) return val_u32(ev, 2u);
+    if (atom_is(head, "os.so_reuseport")) return val_u32(ev, 15u);
+    return val_u32(ev, 9u);
+  }
   if (atom_is(head, "os.pipe") || atom_is(head, "os.pipe_write")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os pipe op"); return NULL; }
     long fd = atom_is(head, "os.pipe") ? anl_os_pipe() : anl_os_pipe_write();
