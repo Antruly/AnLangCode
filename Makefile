@@ -600,6 +600,9 @@ os-fd-test: all
 os-meta-test: all
 	python3 tests/os_meta_smoke.py
 
+os-zero-copy-test: all
+	python3 tests/os_zero_copy_smoke.py
+
 io-uring-test: all
 	python3 tests/io_uring_smoke.py
 

@@ -3381,6 +3381,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "os.socket_error")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
+       atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
   if ((atom_is(head, "os.read") || atom_is(head, "os.write") || atom_is(head, "os.send") ||
        atom_is(head, "os.recv") || atom_is(head, "os.listen") ||
        atom_is(head, "os.shutdown")) && len == 3) {
@@ -4411,7 +4418,9 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "os.eventfd_signal") || atom_is(head, "os.eventfd_drain") ||
                  atom_is(head, "os.fd_close") || atom_is(head, "os.fd_set_nonblock") ||
                  atom_is(head, "os.errno") || atom_is(head, "os.read") ||
-                 atom_is(head, "os.write") || atom_is(head, "os.file_open_read") ||
+                 atom_is(head, "os.write") || atom_is(head, "os.read_into") ||
+                 atom_is(head, "os.write_from") || atom_is(head, "os.recv_into") ||
+                 atom_is(head, "os.send_from") || atom_is(head, "os.file_open_read") ||
                  atom_is(head, "os.file_open_write") || atom_is(head, "os.file_open_append") ||
                  atom_is(head, "os.seek") || atom_is(head, "os.socket_stream") ||
                  atom_is(head, "os.socket_dgram") || atom_is(head, "os.bind_v4") ||

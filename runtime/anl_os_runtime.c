@@ -1521,6 +1521,11 @@ long anl_os_errno(void) {
   return (long)errno;
 }
 
+long anl_os_fail_einval(void) {
+  errno = EINVAL;
+  return -1;
+}
+
 #ifdef __linux__
 static int os_copy_cstr(const char *src, long len, char *dst, size_t cap,
                         int too_long_errno) {
@@ -1588,6 +1593,33 @@ long anl_os_read(long fd, void *buf, long max_len) {
   (void)max_len;
   errno = ENOSYS;
   return 0;
+#endif
+}
+
+long anl_os_read_into(long fd, void *buf, long len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  if (buf == NULL || len < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+  if (len > ANL_OS_MAX_IO) len = ANL_OS_MAX_IO;
+  ssize_t n;
+  do {
+    n = read((int)fd, buf, (size_t)len);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return -1;
+  return (long)n;
+#else
+  (void)fd;
+  (void)buf;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
 #endif
 }
 
@@ -1876,6 +1908,33 @@ long anl_os_recv(long fd, void *buf, long max_len) {
   (void)max_len;
   errno = ENOSYS;
   return 0;
+#endif
+}
+
+long anl_os_recv_into(long fd, void *buf, long len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = EBADF;
+    return -1;
+  }
+  if (buf == NULL || len < 0) {
+    errno = EINVAL;
+    return -1;
+  }
+  if (len == 0) return 0;
+  if (len > ANL_OS_MAX_IO) len = ANL_OS_MAX_IO;
+  ssize_t n;
+  do {
+    n = recv((int)fd, buf, (size_t)len, 0);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return -1;
+  return (long)n;
+#else
+  (void)fd;
+  (void)buf;
+  (void)len;
+  errno = ENOSYS;
+  return -1;
 #endif
 }
 

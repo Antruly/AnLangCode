@@ -161,6 +161,7 @@ typedef struct eval_uring_buf {
 } eval_uring_buf;
 
 typedef struct anl_eval_ctx anl_eval_ctx;
+typedef struct eval_bytes eval_bytes;
 
 typedef struct anl_eval_frame {
   anl_eval_ctx *eval;
@@ -198,6 +199,7 @@ struct anl_eval_ctx {
   uint64_t sync_thread;
   uint64_t sync_next_thread_id;
   eval_uring_buf *uring_bufs;
+  eval_bytes *bytes_live;
 };
 
 static char g_eval_trap_message[256];
@@ -434,11 +436,37 @@ typedef struct eval_vec_u32 {
   size_t len;
   size_t cap;
 } eval_vec_u32;
-typedef struct eval_bytes {
+struct eval_bytes {
   unsigned char *data;
   size_t len;
   size_t cap;
-} eval_bytes;
+  eval_bytes *live_next;
+};
+
+static void eval_bytes_register_live(anl_eval_ctx *ev, eval_bytes *v) {
+  v->live_next = ev->bytes_live;
+  ev->bytes_live = v;
+}
+
+static void eval_bytes_unregister_live(anl_eval_ctx *ev, eval_bytes *v) {
+  eval_bytes **pp = &ev->bytes_live;
+  while (*pp != NULL) {
+    if (*pp == v) {
+      *pp = v->live_next;
+      v->live_next = NULL;
+      return;
+    }
+    pp = &(*pp)->live_next;
+  }
+}
+
+static eval_bytes *eval_bytes_find_live(anl_eval_ctx *ev, intptr_t hraw) {
+  if (hraw <= 0) return NULL;
+  for (eval_bytes *p = ev->bytes_live; p != NULL; p = p->live_next) {
+    if ((intptr_t)p == hraw) return p;
+  }
+  return NULL;
+}
 
 static bool eval_bytes_room(eval_bytes *v, size_t add) {
   if (v == NULL) return false;
@@ -5720,6 +5748,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     v->data = (unsigned char *)malloc(cap);
     if (v->data == NULL) { free(v); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     v->len = 0; v->cap = cap;
+    eval_bytes_register_live(ev, v);
     return val_i64(ev, (intptr_t)v);
   }
   if (atom_is(head, "bytes.new_from_raw")) {
@@ -5748,6 +5777,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (v->data == NULL) { free(v); return val_i64(ev, 0); }
     if (n > 0u) memcpy(v->data, a->bytes + off, (size_t)n);
     v->len = (size_t)n; v->cap = cap;
+    eval_bytes_register_live(ev, v);
     return val_i64(ev, (intptr_t)v);
   }
   if (atom_is(head, "bytes.append_raw")) {
@@ -5960,8 +5990,9 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.free"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.free requires handle"); return NULL; }
-    eval_bytes *v = (eval_bytes *)(intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(hv->as.integer, 64));
     if (v != NULL) {
+      eval_bytes_unregister_live(ev, v);
       eval_backing_detach(ev, v, false);
       free(v->data);
       free(v);
@@ -7898,6 +7929,46 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                                 (long)b->as.string_value.len)
                  : anl_os_send(fd, b->as.string_value.data,
                                (long)b->as.string_value.len);
+    return val_i64_keep_errno(ev, (int64_t)n);
+  }
+  if (atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
+      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os zero-copy I/O"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT || d->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os zero-copy I/O requires i64 fd, i64 handle, u64 off, u64 len");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, (intptr_t)raw_signed(b->as.integer, 64));
+    if (v == NULL) {
+      errno = EINVAL;
+      return val_i64_keep_errno(ev, -1);
+    }
+    const uint64_t off = c->as.integer;
+    const uint64_t nlen = d->as.integer;
+    const uint64_t hlen = (uint64_t)v->len;
+    if (off > hlen || nlen > hlen - off) {
+      errno = EINVAL;
+      return val_i64_keep_errno(ev, -1);
+    }
+    if (nlen == 0) return val_i64_keep_errno(ev, 0);
+    unsigned char *buf = v->data + (size_t)off;
+    long n;
+    if (atom_is(head, "os.read_into"))
+      n = anl_os_read_into(fd, buf, (long)nlen);
+    else if (atom_is(head, "os.recv_into"))
+      n = anl_os_recv_into(fd, buf, (long)nlen);
+    else if (atom_is(head, "os.write_from"))
+      n = anl_os_write(fd, buf, (long)nlen);
+    else
+      n = anl_os_send(fd, buf, (long)nlen);
     return val_i64_keep_errno(ev, (int64_t)n);
   }
   if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||

@@ -1605,6 +1605,9 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_fd_set_nonblock", "declare i32 @anl_os_fd_set_nonblock(i64)") &&
          ensure_plain_decl(b, "R:anl_os_errno", "declare i64 @anl_os_errno()") &&
          ensure_plain_decl(b, "R:anl_os_read", "declare i64 @anl_os_read(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_read_into", "declare i64 @anl_os_read_into(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_recv_into", "declare i64 @anl_os_recv_into(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_fail_einval", "declare i64 @anl_os_fail_einval()") &&
          ensure_plain_decl(b, "R:anl_os_write", "declare i64 @anl_os_write(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_file_open_read", "declare i64 @anl_os_file_open_read(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_file_open_write", "declare i64 @anl_os_file_open_write(ptr, i64)") &&
@@ -5387,6 +5390,24 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
     const char *fn = atom_eq(head, "os.write") ? "anl_os_write" : "anl_os_send";
     em(f, "  %s = call i64 @%s(i64 %s, ptr %s, i64 %s)", r, fn, v1, dp, dl);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.read_into") || atom_eq(head, "os.write_from") ||
+      atom_eq(head, "os.recv_into") || atom_eq(head, "os.send_from")) {
+    if (len != 5) return bfail(b, op, "os zero-copy I/O takes fd, handle, off, len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b) || !ensure_bytes_decls(b)) return false;
+    const int zop = atom_eq(head, "os.read_into") ? 0 :
+                    atom_eq(head, "os.recv_into") ? 1 :
+                    atom_eq(head, "os.write_from") ? 2 : 3;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_zcopy(i64 %d, i64 %s, i64 %s, i64 %s, i64 %s)",
+       r, zop, v1, v2, v3, v4);
+    b->need_os = true; b->need_bytes = true;
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "os.file_open_read") || atom_eq(head, "os.file_open_write") ||
@@ -9239,7 +9260,108 @@ static const char k_anl_file_io5[] =
 "\n"
 ;
 
+static const char k_anl_bytes_live_helpers[] =
+"define internal dso_local i1 @anl_bytes_is_live(i64 %h) nounwind {\n"
+"entry:\n"
+"  %bad = icmp sle i64 %h, 0\n"
+"  br i1 %bad, label %no, label %walk\n"
+"walk:\n"
+"  %head = load ptr, ptr @anl_bytes_live_head\n"
+"  br label %loop\n"
+"loop:\n"
+"  %cur = phi ptr [ %head, %walk ], [ %next, %step ]\n"
+"  %isnull = icmp eq ptr %cur, null\n"
+"  br i1 %isnull, label %no, label %check\n"
+"check:\n"
+"  %curi = ptrtoint ptr %cur to i64\n"
+"  %eq = icmp eq i64 %curi, %h\n"
+"  br i1 %eq, label %yes, label %step\n"
+"step:\n"
+"  %nxtp = getelementptr i8, ptr %cur, i64 24\n"
+"  %next = load ptr, ptr %nxtp\n"
+"  br label %loop\n"
+"yes:\n"
+"  ret i1 true\n"
+"no:\n"
+"  ret i1 false\n"
+"}\n"
+"define internal dso_local i1 @anl_bytes_unlink(ptr %hdr) nounwind {\n"
+"entry:\n"
+"  %pp = alloca ptr\n"
+"  store ptr @anl_bytes_live_head, ptr %pp\n"
+"  br label %loop\n"
+"loop:\n"
+"  %link = load ptr, ptr %pp\n"
+"  %cur = load ptr, ptr %link\n"
+"  %isnull = icmp eq ptr %cur, null\n"
+"  br i1 %isnull, label %notfound, label %check\n"
+"check:\n"
+"  %match = icmp eq ptr %cur, %hdr\n"
+"  br i1 %match, label %found, label %next\n"
+"found:\n"
+"  %nxtp = getelementptr i8, ptr %cur, i64 24\n"
+"  %nxt = load ptr, ptr %nxtp\n"
+"  store ptr %nxt, ptr %link\n"
+"  ret i1 true\n"
+"next:\n"
+"  %curnext = getelementptr i8, ptr %cur, i64 24\n"
+"  store ptr %curnext, ptr %pp\n"
+"  br label %loop\n"
+"notfound:\n"
+"  ret i1 false\n"
+"}\n"
+;
+
+static const char k_anl_os_zcopy_helpers[] =
+"define internal dso_local i64 @anl_os_zcopy(i64 %op, i64 %fd, i64 %h, i64 %off, i64 %len) nounwind {\n"
+"entry:\n"
+"  %live = call i1 @anl_bytes_is_live(i64 %h)\n"
+"  br i1 %live, label %liveok, label %bad\n"
+"bad:\n"
+"  %fail = call i64 @anl_os_fail_einval()\n"
+"  ret i64 %fail\n"
+"liveok:\n"
+"  %hdr = inttoptr i64 %h to ptr\n"
+"  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
+"  %hlen = load i64, ptr %lenp\n"
+"  %offok = icmp ule i64 %off, %hlen\n"
+"  %rem = sub i64 %hlen, %off\n"
+"  %lenok = icmp ule i64 %len, %rem\n"
+"  %ok = and i1 %offok, %lenok\n"
+"  br i1 %ok, label %rangeok, label %bad\n"
+"rangeok:\n"
+"  %zero = icmp eq i64 %len, 0\n"
+"  br i1 %zero, label %retzero, label %doop\n"
+"retzero:\n"
+"  ret i64 0\n"
+"doop:\n"
+"  %data = load ptr, ptr %hdr\n"
+"  %buf = getelementptr i8, ptr %data, i64 %off\n"
+"  %isread = icmp eq i64 %op, 0\n"
+"  br i1 %isread, label %doread, label %chkrecv\n"
+"doread:\n"
+"  %r0 = call i64 @anl_os_read_into(i64 %fd, ptr %buf, i64 %len)\n"
+"  ret i64 %r0\n"
+"chkrecv:\n"
+"  %isrecv = icmp eq i64 %op, 1\n"
+"  br i1 %isrecv, label %dorecv, label %chkwrite\n"
+"dorecv:\n"
+"  %r1 = call i64 @anl_os_recv_into(i64 %fd, ptr %buf, i64 %len)\n"
+"  ret i64 %r1\n"
+"chkwrite:\n"
+"  %iswrite = icmp eq i64 %op, 2\n"
+"  br i1 %iswrite, label %dowrite, label %dosend\n"
+"dowrite:\n"
+"  %r2 = call i64 @anl_os_write(i64 %fd, ptr %buf, i64 %len)\n"
+"  ret i64 %r2\n"
+"dosend:\n"
+"  %r3 = call i64 @anl_os_send(i64 %fd, ptr %buf, i64 %len)\n"
+"  ret i64 %r3\n"
+"}\n"
+;
+
 static const char k_anl_bytes_helpers_a[] =
+"@anl_bytes_live_head = internal global ptr null\n"
 "define internal dso_local void @anl_str_free_tracked(ptr %p) nounwind {\n"
 "entry:\n"
 "  %base = getelementptr i8, ptr %p, i64 -16\n"
@@ -9357,12 +9479,16 @@ static const char k_anl_bytes_helpers_b[] =
 "  unreachable\n"
 "go:\n"
 "  %data = call ptr @anl_alloc_or_abort(i64 %alloc)\n"
-"  %hdr = call ptr @anl_cell_alloc(i64 24)\n"
+"  %hdr = call ptr @anl_cell_alloc(i64 32)\n"
 "  store ptr %data, ptr %hdr\n"
 "  %lenp = getelementptr i8, ptr %hdr, i64 8\n"
 "  store i64 0, ptr %lenp\n"
 "  %capp = getelementptr i8, ptr %hdr, i64 16\n"
 "  store i64 %c0, ptr %capp\n"
+"  %nextp = getelementptr i8, ptr %hdr, i64 24\n"
+"  %oldhead = load ptr, ptr @anl_bytes_live_head\n"
+"  store ptr %oldhead, ptr %nextp\n"
+"  store ptr %hdr, ptr @anl_bytes_live_head\n"
 "  %h = ptrtoint ptr %hdr to i64\n"
 "  ret i64 %h\n"
 "}\n"
@@ -9619,6 +9745,9 @@ static const char k_anl_bytes_helpers4[] =
 "  br i1 %bad, label %done, label %ok\n"
 "ok:\n"
 "  %hdr = inttoptr i64 %h to ptr\n"
+"  %live = call i1 @anl_bytes_unlink(ptr %hdr)\n"
+"  br i1 %live, label %free, label %done\n"
+"free:\n"
 "  %data = load ptr, ptr %hdr\n"
 "  %isnull = icmp eq ptr %data, null\n"
 "  br i1 %isnull, label %skip, label %freedata\n"
@@ -10305,7 +10434,7 @@ static const char k_anl_bytes_raw_helpers[] =
 "  store ptr %old, ptr %raw\n"
 "  store ptr %raw, ptr @anl_str_head\n"
 "  %data = getelementptr i8, ptr %raw, i64 16\n"
-"  %hdr = call ptr @malloc(i64 24)\n"
+"  %hdr = call ptr @malloc(i64 32)\n"
 "  %hdrnull = icmp eq ptr %hdr, null\n"
 "  br i1 %hdrnull, label %fail_hdr, label %init\n"
 "fail_hdr:\n"
@@ -10317,6 +10446,10 @@ static const char k_anl_bytes_raw_helpers[] =
 "  store i64 %len, ptr %lenp\n"
 "  %capp = getelementptr i8, ptr %hdr, i64 16\n"
 "  store i64 %cap, ptr %capp\n"
+"  %nextp = getelementptr i8, ptr %hdr, i64 24\n"
+"  %oldhead = load ptr, ptr @anl_bytes_live_head\n"
+"  store ptr %oldhead, ptr %nextp\n"
+"  store ptr %hdr, ptr @anl_bytes_live_head\n"
 "  br i1 %iszero, label %done, label %copy\n"
 "copy:\n"
 "  call void @anl_bytes_copy(ptr %data, ptr %p, i64 %len)\n"
@@ -12500,6 +12633,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   if (b.need_os) {
     if (!anl_buf_append(out, k_anl_os_helpers, strlen(k_anl_os_helpers))) return ANL_ERR_OOM;
   }
+  if (b.need_os && b.need_bytes) {
+    if (!anl_buf_append(out, k_anl_os_zcopy_helpers, strlen(k_anl_os_zcopy_helpers))) return ANL_ERR_OOM;
+  }
   if (b.need_bit_ops) {
     if (!anl_buf_append(out, k_anl_bit_ops, strlen(k_anl_bit_ops))) return ANL_ERR_OOM;
   }
@@ -12547,7 +12683,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_bytes_ops3b, strlen(k_anl_bytes_ops3b)) ||
         !anl_buf_append(out, k_anl_bytes_ops4, strlen(k_anl_bytes_ops4)) ||
         !anl_buf_append(out, k_anl_bytes_ops5, strlen(k_anl_bytes_ops5)) ||
-        !anl_buf_append(out, k_anl_bytes_raw_helpers, strlen(k_anl_bytes_raw_helpers))) return ANL_ERR_OOM;
+        !anl_buf_append(out, k_anl_bytes_raw_helpers, strlen(k_anl_bytes_raw_helpers)) ||
+        !anl_buf_append(out, k_anl_bytes_live_helpers, strlen(k_anl_bytes_live_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_file_io) {
     if (!anl_buf_append(out, k_anl_file_io1, strlen(k_anl_file_io1)) ||

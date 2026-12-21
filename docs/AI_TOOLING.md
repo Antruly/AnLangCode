@@ -120,6 +120,7 @@ make anio-adapter-test # std.anio 薄适配层事件循环/定时器双后端 sm
 make os-net-test       # std.os 非阻塞套接字/文件原语与 std.errno 双后端测试
 make os-fd-test        # std.os 管道/dup/dup2/fcntl 与 FD_CLOEXEC 包装双后端测试
 make os-meta-test      # std.os stat 元数据与路径操作原语双后端测试
+make os-zero-copy-test # std.os 零拷贝 bytes 句柄读写原语（read_into/write_from/recv_into/send_from）双后端测试
 make io-uring-test     # std.os io_uring 原始系统调用、环映射与 IORING_OP_NOP 双后端测试
 make io-uring-ring-test # std.os io_uring 高层环生命周期（init/prep/submit/peek/destroy）双后端与 fd 泄漏测试
 make io-uring-ops-test # std.os io_uring 读写/轮询/关闭操作（prep_read/prep_write/prep_poll/prep_close）双后端测试

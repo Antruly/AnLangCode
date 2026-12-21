@@ -973,6 +973,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "os.epoll_event_token", "os.epoll_event_events", "os.eventfd_create",
       "os.eventfd_signal", "os.eventfd_drain", "os.fd_close", "os.fd_set_nonblock", "os.errno",
       "os.read", "os.write", "os.file_open_read", "os.file_open_write", "os.file_open_append",
+      "os.read_into", "os.write_from", "os.recv_into", "os.send_from",
       "os.seek", "os.socket_stream", "os.socket_dgram", "os.bind_v4", "os.listen", "os.accept",
       "os.connect_v4", "os.send", "os.recv", "os.local_port", "os.set_reuseaddr",
       "os.socket_error", "os.shutdown",

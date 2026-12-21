@@ -255,6 +255,7 @@ jobs:
           os-net-test
           os-fd-test
           os-meta-test
+          os-zero-copy-test
           io-uring-test
           io-uring-ring-test
           io-uring-ops-test

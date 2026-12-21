@@ -6275,6 +6275,28 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, fv, dv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
+      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) {
+    if (len != 5)
+      return fail(g->ctx, expr, "os zero-copy I/O takes fd, handle, off, len");
+    const anl_sexpr *ft = NULL, *ht = NULL, *ot = NULL, *lt = NULL;
+    size_t fv = 0, hv = 0, ov = 0, lv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) || !lower_expr(g, items[2], &ht, &hv) ||
+        !lower_expr(g, items[3], &ot, &ov) || !lower_expr(g, items[4], &lt, &lv))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(ht, "i64") ||
+        !atom_is(ot, "u64") || !atom_is(lt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os zero-copy I/O requires i64 fd, i64 handle, u64 off, u64 len");
+    const char *op = atom_is(head, "os.read_into") ? "os.read_into" :
+                     atom_is(head, "os.write_from") ? "os.write_from" :
+                     atom_is(head, "os.recv_into") ? "os.recv_into" : "os.send_from";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))",
+                         t, op, fv, hv, ov, lv))
+      return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
       atom_is(head, "os.file_open_append")) {
     if (len != 2) return fail(g->ctx, expr, "os file open takes path");

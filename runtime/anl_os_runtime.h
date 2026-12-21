@@ -17,7 +17,10 @@ int anl_os_fd_set_nonblock(long fd);
 long anl_os_errno(void);
 
 long anl_os_read(long fd, void *buf, long max_len);
+long anl_os_read_into(long fd, void *buf, long len);
 long anl_os_write(long fd, const void *data, long len);
+long anl_os_recv_into(long fd, void *buf, long len);
+long anl_os_fail_einval(void);
 long anl_os_file_open_read(const char *path, long len);
 long anl_os_file_open_write(const char *path, long len);
 long anl_os_file_open_append(const char *path, long len);

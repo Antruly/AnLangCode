@@ -6589,6 +6589,23 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
+      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) {
+    if (len != 5)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os zero-copy I/O takes fd, handle, off, len");
+    anl_sem_type *f = NULL, *h = NULL, *o = NULL, *n = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &h) ||
+        !lookup_temp(fc, items[3], &o) || !lookup_temp(fc, items[4], &n) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 64 || o->is_signed ||
+        n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os zero-copy I/O requires i64 fd, i64 handle, u64 off, u64 len");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.file_open_read") || atom_is(head, "os.file_open_write") ||
       atom_is(head, "os.file_open_append")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os file open takes path");

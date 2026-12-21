@@ -952,6 +952,8 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 
 - `read(fd i64, max_len u64) -> string`：单次 `read(2)`，长度上限 `min(max_len, 16 MiB)`，遇 `EINTR` 重试；EOF/错误返回 `""` 且保留 `errno`（错误后可用 `errno()` 读取）；
 - `write(fd i64, data string) -> i64`：将 `data` 全部字节用 `write(2)` 写出并重试 `EINTR`；非阻塞部分写入/`EAGAIN` 返回已写字节数（可为 0）并保留 `errno`，硬错误在未写出任何字节时返回 `-1`；
+- `read_into(fd i64, h i64, off u64, len u64) -> i64`：零拷贝读入，直接写入调用方 Core `bytes` 句柄的 `h[off .. off+len)`，不分配、不暴露 `unsafe`/原始指针，逻辑长度 `bytes.len(h)` 保持不变（调用方随后用 `bytes.set_len` 管理长度）；系统调用前按固定顺序校验：先检查 `h` 为有效存活 `bytes` 句柄（无效、已释放或伪造句柄返回 `-1` 且设 `errno = EINVAL`，缓冲不变），再检查 `off <= bytes.len(h)` 且 `len <= bytes.len(h) - off`（防溢出，越界同样返回 `-1`/`EINVAL` 且不修改缓冲），合法范围内的 `len == 0` 直接返回 `0` 且不发起系统调用、不改 `errno`，之后 `fd < 0` 返回 `-1` 并设 `errno = EBADF`；随后对 `h` 缓冲执行单次 `read(2)` 并重试 `EINTR`，`len` 超过 16 MiB 时仅使用前 16 MiB 窗口（返回实际读取字节数）；EOF 返回 `0`，系统调用错误返回 `-1` 并保留 `errno`，成功返回读取字节数（`> 0`）；仅成功读取时改写 `h` 的内容字节；
+- `write_from(fd i64, h i64, off u64, len u64) -> i64`：零拷贝写出，校验顺序与规则同 `read_into`（句柄/范围无效返回 `-1`/`EINVAL` 且不发起系统调用，`len == 0` 返回 `0` 且不改 `errno`，`fd < 0` 返回 `-1`/`EBADF`），随后用 `write(2)` 全量写出 `h[off .. off+len)` 并重试 `EINTR`；非阻塞部分写入/`EAGAIN` 返回已写字节数（可为 0）并保留 `errno`，硬错误在未写出任何字节时返回 `-1`（语义与 `write` 一致）；
 - `file_open_read(path string) -> i64`：`open(path, O_RDONLY | O_CLOEXEC)`，失败返回 `-1`；
 - `file_open_write(path string) -> i64`：`open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)`，失败返回 `-1`；
 - `file_open_append(path string) -> i64`：`open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644)`，失败返回 `-1`；
@@ -968,6 +970,8 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `connect_v4(fd i64, ip string, port u32) -> i64`：对 `sockaddr_in` 调用 `connect`；立即成功返回 `0`，否则返回 `-1` 并保留 `errno`（非阻塞连接通常为 `EINPROGRESS`/`EINTR`，不重试 `EINPROGRESS`）；
 - `send(fd i64, data string) -> i64`：使用 `MSG_NOSIGNAL` 的全量发送循环，重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write` 相同；
 - `recv(fd i64, max_len u64) -> string`：单次 `recv(2)`，上限 `min(max_len, 16 MiB)`；EOF/`EAGAIN`/错误返回 `""` 并保留 `errno`；
+- `recv_into(fd i64, h i64, off u64, len u64) -> i64`：零拷贝套接字读入，校验顺序与规则同 `read_into`（有效存活句柄与防溢出范围检查失败返回 `-1`/`EINVAL` 且缓冲不变，`len == 0` 返回 `0` 且不改 `errno`，`fd < 0` 返回 `-1`/`EBADF`），随后对 `h[off .. off+len)` 执行单次 `recv(2)`（flags 0）并重试 `EINTR`，`len` 上限 16 MiB；EOF 返回 `0`，错误（含非阻塞 `EAGAIN`）返回 `-1` 并保留 `errno`（`EAGAIN` 时 `errno = EAGAIN`），成功返回接收字节数；逻辑长度 `bytes.len(h)` 不变；
+- `send_from(fd i64, h i64, off u64, len u64) -> i64`：零拷贝套接字写出，校验顺序与规则同 `read_into`，随后使用 `MSG_NOSIGNAL` 对 `h[off .. off+len)` 执行全量 `send(2)` 循环并重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write_from`/`send` 相同，`send` 写出 0 字节且累计为 0 时设 `errno = EIO` 返回 `-1`；
 - `local_port(fd i64) -> i64`：`getsockname` 返回主机字节序 IPv4 端口，失败返回 `-1`；
 - `set_reuseaddr(fd i64) -> bool`：设置 `SO_REUSEADDR=1`；
 - `socket_error(fd i64) -> i64`：`getsockopt(SO_ERROR)`，返回待处理错误号（`0` 表示已连接），`getsockopt` 失败返回 `-1`；
