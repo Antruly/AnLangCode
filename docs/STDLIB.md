@@ -752,7 +752,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `range_u64(state, bound)`、`range_u32(state, bound)`：确定性范围映射（bound 为 0 返回 0）；
 - `unit_f64(state) -> f64`：确定性 `[0,1)` 浮点值。
 
-## `std.json`（JSON 写入/校验 API + 纯 AnLang SIMD DOM 构建/修改/序列化、RFC 6901 指针读写与流式分词器）
+## `std.json`（JSON 写入/校验 API + 纯 AnLang SIMD DOM 构建/修改/序列化、RFC 6901 指针读写、RFC 6902 JSON Patch、RFC 7396 JSON Merge Patch 与流式分词器）
 
 > 实现 vendored 自 [Antruly/anjson](https://github.com/Antruly/anjson)：完整实现位于
 > `lib/vendor/anjson/anjson.anl`（由 `scripts/vendor_anjson.sh` 从 anjson 仓库
@@ -797,6 +797,13 @@ DOM 读 API：
   - 严格校验与 `validate` 一致（字符串 UTF-8/转义/代理对、数字范围 `1e999` 拒绝、对象冒号/逗号、数组逗号、尾随数据），非法输入返回 `err(offset)`，`offset` 为 1-based 字节偏移并与 `validate(s)` 返回值一致；超深输入在超限容器开括号处返回该字节 1-based 偏移；结束后再次调用返回 `end`，出错后再次调用返回同一错误偏移；无效句柄返回 `err_invalid_handle`；
   - 内存行为与限制：输入字符串经 `str.pin` 零拷贝固定（不复制整串），句柄头 10×u32 + 每层嵌套 1×u32 栈帧（O(depth)，受 `max_depth` 限制），不分配节点/DOM/token 列表，每个 token 仅校验自身字节范围并即时返回；整串 API 不做分块 feed 缓冲；字符串与数字扫描复用 `parse_string`/`parse_number` 的 SIMD/快路径校验器；
 - 指针读写与流式分词器语义（Python `json` 语料对拍：`ptr_get`/`ptr_exists`/`ptr_escape`/`ptr_unescape`、`ptr_set_*`/`ptr_remove` 全类型与 `-` 追加、`~0`/`~1`/空键/Unicode/非法指针、轮转与重解析、流式 token 序列与偏移、非法 JSON 偏移与 `validate` 一致、10k 深度嵌套、约 4.6 MiB 大文档、伪造/无效句柄、ASan/LSAN 泄漏检查）由 `tests/json_stream_smoke.py`（`make json-stream-test`）在解释器与原生后端及 ASan/LSAN 下逐项校验；
+- RFC 6902 JSON Patch 与 RFC 7396 JSON Merge Patch（修改型 DOM 句柄 API，均需 `alloc` 效果，原子提交）：
+  - `patch_status` 枚举：`ok`、`err_invalid_handle`、`err_invalid_pointer`、`err_invalid_patch`、`err_missing`、`err_type_mismatch`、`err_invalid_index`、`err_index_out_of_range`、`err_test_failed`、`err_invalid_value`；
+  - `patch_apply(h, patch) -> patch_status`：对有效 DOM 句柄原子应用 RFC 6902 JSON Patch；`patch` 必须是合法 JSON 字符串且顶层为操作对象数组（操作对象须含字符串 `op`/`path`，`add`/`replace`/`test` 须含 `value`，`move`/`copy` 须含字符串 `from`，未知成员忽略；非法 JSON、非数组、非对象操作、缺字段/类型错误或未知 `op` 返回 `err_invalid_patch`）。支持 `add`/`remove`/`replace`/`move`/`copy`/`test`：`path`/`from` 为 RFC 6901 指针（语法非法或含 NUL 返回 `err_invalid_pointer`；数组下标须为无前导零十进制数，格式非法返回 `err_invalid_index`，越界/溢出返回 `err_index_out_of_range`；`-` 仅作为 `add` 的最终令牌表示数组末尾追加，其余场景不存在返回 `err_missing`；沿标量下钻返回 `err_type_mismatch`；对象成员不存在返回 `err_missing`）；`add` 替换已有对象成员/数组元素、在对象末尾新建成员、数组指定下标插入（`0..len`，`len` 追加）或 `-` 追加，空 `path` 替换根；`remove` 删除对象成员或数组元素（空 `path` 删除根返回 `err_invalid_value`）；`replace` 要求目标存在（空 `path` 替换根）；`move` 先按 RFC 删除源再在目标位置 `add`（数组下标按删除后文档解释），`from` 为目标 `path` 的严格前缀或从根移入子路径返回 `err_invalid_patch`，`from == path` 且源存在时为无操作；`copy` 先深拷贝源值再 `add`（可复制到自身子路径或根）；`test` 按 JSON 值相等比较（数字按数值精确比较，含整数/实数及十进制/指数规范化；对象键顺序无关、数组顺序相关、字符串按解码后 UTF-8 字节比较），不等返回 `err_test_failed`；
+  - `merge_patch_apply(h, patch) -> patch_status`：对有效 DOM 句柄原子应用 RFC 7396 JSON Merge Patch；`patch` 为任意合法 JSON 值（非法 JSON 返回 `err_invalid_patch`）：若 `patch` 为对象则与目标对象递归合并（目标不是对象时视为空对象；成员值为 `null` 时删除该键，对象值递归合并，其他值深拷贝替换/新增），保留目标已有成员顺序并将新成员按 patch 顺序追加；若 `patch` 为非对象（标量、数组、`null`）则整体替换文档；沿用相同错误枚举；
+  - 原子性与句柄生命周期：`patch_apply`/`merge_patch_apply` 在独立工作副本上执行全部操作/序列化合并结果，仅当所有步骤成功时一次提交到目标句柄（保留句柄 id、清理路径/数组缓存并转移 arena/解码串/源串 pin）；任一操作、解析、类型/路径/索引校验或 `test` 失败都会释放全部临时句柄/缓冲并保持目标句柄原内容不变，失败后可继续查询/序列化/重试；无效/伪造（含尺寸过小、未对齐、magic 不匹配）句柄返回 `err_invalid_handle` 且不解引用，已释放句柄不得再次使用；目标句柄仍由调用者在合适时机通过 `free_handle` 释放；patch JSON 临时句柄在函数返回前释放；
+  - 实现/复杂度：补丁与合并补丁均为纯 AnLang，单次操作/合并对工作文档做一次迭代式紧凑序列化与重新解析（时间与临时内存 O(文档字节数 + 节点数)，不递归，支持深层文档）；每次 API 调用分配并释放独立工作句柄、临时文本字符串与 patch 解析句柄，成功后仅保留提交结果；
+  - RFC 6902/7396 语义与边界（RFC 6902 Appendix A 示例、RFC 7396 Appendix A 示例、Python 独立参考对照的随机差分向量、`add`/`remove`/`replace`/`move`/`copy`/`test` 全部合法与非法路径/索引/类型、数字与对象/数组深度相等、嵌套对象/数组/转义键/Unicode、失败回滚（含多操作中后续 `test`/路径失败）、空 patch、忽略未知操作成员、深度 400 嵌套数组与 300 层对象合并、600 元素数组边界、失效/伪造句柄生命周期）由 `tests/json_patch_smoke.py`（`make json-patch-test`）在解释器与原生后端及 ASan/LSAN 下逐项校验；
 - `tests/bench/bench_json.py` 测量 `anlang-native-dom`，`tests/bench/bench_dom_parity.py` 与 `tests/bench/bench_json_dimensions.py` 提供可选的 C 对照（外部 yyjson 源码）。
 
 ## `std.time`

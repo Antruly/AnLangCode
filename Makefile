@@ -456,6 +456,9 @@ json-dom-test: all
 json-stream-test: all
 	python3 tests/json_stream_smoke.py
 
+json-patch-test: all
+	python3 tests/json_patch_smoke.py
+
 json-unescape-test: all
 	python3 tests/json_unescape_smoke.py
 
