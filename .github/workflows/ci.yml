@@ -339,6 +339,7 @@ jobs:
           utf8-truncate-test
           utf8-props-test
           unicode-case-test
+          unicode-grapheme-test
           math-f64-test
           math-int-test
           math-prime-test

@@ -17,6 +17,7 @@ The authoritative licence for any dependency is the one distributed with it.
 | anhttp2 (HTTP/2 frames, HPACK and connection) | `anlang/lib/vendor/anhttp2/` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.http2` implementation; synced with `anlang/scripts/vendor_anhttp2.sh` from [Antruly/anhttp2](https://github.com/Antruly/anhttp2) |
 | anhttp3 (HTTP/3 frames, QPACK, Huffman and connection) | `anlang/lib/vendor/anhttp3/` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.http3` implementation; synced with `anlang/scripts/vendor_anhttp3.sh` from [Antruly/anhttp3](https://github.com/Antruly/anhttp3) |
 | angrpc (gRPC framing and protobuf codec) | `anlang/lib/vendor/angrpc/` (vendored via the `anlang` submodule) | MIT (author: Antruly) | `std.grpc` implementation; synced with `anlang/scripts/vendor_angrpc.sh` from [Antruly/angrpc](https://github.com/Antruly/angrpc) |
+| Unicode Character Database data files (grapheme break properties, emoji data, Indic_Conjunct_Break excerpt, GraphemeBreakTest) | `anlang/scripts/ucd/` (vendored via the `anlang` submodule) | Unicode License v3 (https://www.unicode.org/license.txt) | Unicode 16.0.0 grapheme/normalization table generation and conformance vectors |
 
 Full texts ship next to each component:
 

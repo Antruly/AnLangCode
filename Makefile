@@ -556,6 +556,9 @@ utf8-props-test: all
 unicode-case-test: all
 	python3 tests/unicode_case_smoke.py
 
+unicode-grapheme-test: all
+	python3 tests/unicode_grapheme_smoke.py
+
 bench-json: all
 	python3 tests/bench/bench_json.py
 

@@ -703,17 +703,31 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `to_lower(s string) -> string`：逐码点 Unicode 简单小写映射（1:1；如 `İ` 的多码点完整小写保持原码点不变，`Σ` 恒映射为 `σ`，不实现上下文终结 sigma 规则）；ASCII 快速路径、非法 UTF-8 与多码点规则同上；
 - `fold_case(s string) -> string`：逐码点 Unicode 简单 1:1 case folding（如 `ς -> σ`、`ẞ -> ß`；多码点完整折叠如 `ß -> ss` 保持原码点不变）；ASCII 快速路径与非法 UTF-8 规则同上；
 - `trim_whitespace(s string) -> string`：裁剪首尾 Unicode `White_Space` 码点（`is_whitespace` 口径），内部空白保留；全空白返回空串；非法 UTF-8 字节视为非空白并原样保留；
+- `grapheme_next(s string, start u64) -> u64`：按 Unicode UAX #29 扩展字素簇（Unicode 16.0.0）规则返回从 `start` 起的下一个字素簇边界字节偏移（`start` 视为簇起点；`start >= str.len(s)` 返回 `str.len(s)`）；线性扫描，不回溯重扫；
+- `grapheme_count(s string) -> u64`：统计扩展字素簇数量（线性时间）；空串返回 0；
+- `grapheme_at(s string, index u64) -> string`：返回零基第 `index` 个字素簇的原始字节切片；越界返回空串；
+- `grapheme_slice(s string, start u64, count u64) -> string`：返回从第 `start` 个簇起、最多 `count` 个簇的字节切片（越界夹取；`count == 0` 或 `start` 超出簇数返回空串）；
+- `reverse_graphemes(s string) -> string`：按字素簇倒序重排并保持簇内字节不变；单遍反向写入 `bytes` 缓冲，线性时间；
+- `normalize_nfd(s string) -> string`：Unicode 16.0.0 全量 NFD 规范化（非 Hangul 生成式规范分解表 + 组合类稳定排序 + Hangul 音节算法分解）；非法 UTF-8 字节原样保留并视为单字节 starter（ccc=0，阻断跨字节排序/组合）；
+- `normalize_nfc(s string) -> string`：Unicode 16.0.0 全量 NFC 规范化（NFD 后按组合类与阻断规则做规范组合，含已排除 composition exclusion 的组合表与 Hangul L+V / LV+T 算法组合）；纯 ASCII 走零分配快速路径；非法 UTF-8 字节处理同 `normalize_nfd`；
+- `is_normalized_nfd(s string) -> bool`：判断字符串是否已是 NFD（无规范分解码点/Hangul 音节且每个非零组合类序列不降序；非法 UTF-8 字节视为 starter）；
+- `is_normalized_nfc(s string) -> bool`：判断字符串是否已是 NFC（比较 `normalize_nfc(s)` 与原串；需要 alloc）；
+- 扩展字素簇覆盖 UAX #29 规则 GB1–GB13：CRLF、Control/CR/LF 断点、Hangul `L/V/T/LV/LVT`、Extend/ZWJ、SpacingMark、Prepend、Indic_Conjunct_Break 连字规则 GB9c（Consonant … Linker … Extend × Consonant）、Extended_Pictographic 的 `EP Extend* ZWJ × EP`（GB11，含家庭/职业等 ZWJ 表情序列）、区域指示符配对（GB12/13，国旗奇偶成对），以及肤色修饰符/变体选择符/组合标记；非法/截断 UTF-8 字节按单字节 Control 簇处理（前后均断开，保留原始字节）；官方 `GraphemeBreakTest-16.0.0.txt` 1093 条用例全部通过；规范化覆盖 Unicode 16.0.0 全部 2081 个非 Hangul 规范分解源（含 BMP 与补充平面）以及全部 11172 个 Hangul 音节，与 Python `unicodedata.normalize` 对比验证。
 
-> Unicode 属性与大小写数据由 `scripts/gen_unicode_data.py` 基于 Python `unicodedata`（生成时为 Unicode 16.0.0）离线生成到 `lib/std/unicode_data.anl`，禁止手写或手改范围表；属性表为按起始码点升序的连续区间表，大小写表为按源码点升序的 `(source, target)` 表，所有查询均为 O(log n) 二分查找（无逐字符线性表扫描）。
+> Unicode 属性、大小写、字素簇属性与规范化数据由 `scripts/gen_unicode_data.py` 基于 Python `unicodedata`（Unicode 16.0.0）与 `scripts/ucd/` 下随仓库 vendored 的 Unicode 16.0.0 UCD 文件（GraphemeBreakProperty、emoji-data Extended_Pictographic、DerivedCoreProperties Indic_Conjunct_Break）离线生成到 `lib/std/unicode_data.anl`，禁止手写或手改范围表；属性/字素表为按起始码点升序的连续区间表，大小写表为按源码点升序的 `(source, target)` 表，规范分解/组合表为定长记录的有序表，所有查询均为 O(log n) 二分查找（无逐字符线性表扫描）。
 
 ## `std.unicode_data`
 
-> 生成模块：由 `scripts/gen_unicode_data.py` 从 Python `unicodedata`（Unicode 16.0.0）生成，勿手工编辑。属性表 4282 条连续区间，每条 8 位十六进制字符：`(start << 10) | (category << 5) | flags`，`start` 升序且覆盖 `0..0x10FFFF`；类别码与 `std.utf8.category` 相同，flags 位 1 alphabetic、2 numeric、4 uppercase、8 lowercase、16 White_Space。大小写表按源码点升序，每条 12 位十六进制字符（6 位源码点 + 6 位目标码点），仅记录简单 1:1 映射；Unicode 16.0.0 下 upper/lower/fold 分别为 1450/1459/1453 对。
+> 生成模块：由 `scripts/gen_unicode_data.py` 从 Python `unicodedata`（Unicode 16.0.0）与 `scripts/ucd/` 下的 Unicode 16.0.0 UCD 文件生成，勿手工编辑。属性表 4282 条连续区间，每条 8 位十六进制字符：`(start << 10) | (category << 5) | flags`，`start` 升序且覆盖 `0..0x10FFFF`；类别码与 `std.utf8.category` 相同，flags 位 1 alphabetic、2 numeric、4 uppercase、8 lowercase、16 White_Space。大小写表按源码点升序，每条 12 位十六进制字符（6 位源码点 + 6 位目标码点），仅记录简单 1:1 映射；Unicode 16.0.0 下 upper/lower/fold 分别为 1450/1459/1453 对。字素属性表 1917 条连续区间，每条 8 位十六进制字符：`(start << 10) | (gcb << 6) | (incb << 4) | flags`，`gcb` 为 Grapheme_Cluster_Break 代码（0 Other、1 CR、2 LF、3 Control、4 Extend、5 ZWJ、6 Regional_Indicator、7 Prepend、8 SpacingMark、9 L、10 V、11 T、12 LV、13 LVT），`incb` 为 Indic_Conjunct_Break（0 None、1 Linker、2 Consonant、3 Extend），flags 位 1 为 Extended_Pictographic。规范分解表按源码点升序，每条 18 位十六进制字符 `(source, d1, d2)`（单码点分解时 `d2 == 0`；Hangul 音节算法处理故不列出；Unicode 16.0.0 共 2081 条）；组合类表 590 条连续区间，每条 8 位十六进制字符 `(start << 8) | ccc`；组合表按 `(a, b)` 升序，每条 18 位十六进制字符 `(a, b, composite)`（已排除 composition exclusion，Unicode 16.0.0 共 1360 对）。
 
 - `property_record(cp u32) -> u32`：返回 `(category << 5) | flags`（越界返回 0，即 Cn/无属性）；
 - `category_code(cp u32) -> u32`：返回类别码 0..29；
 - `is_alphabetic(cp u32) -> bool`、`is_numeric(cp u32) -> bool`、`is_upper(cp u32) -> bool`、`is_lower(cp u32) -> bool`、`is_whitespace(cp u32) -> bool`：查询对应属性位（越界返回 false）；
-- `upper_cp(cp u32) -> u32`、`lower_cp(cp u32) -> u32`、`fold_cp(cp u32) -> u32`：返回简单 1:1 大写/小写/折叠映射码点，无映射或越界返回原 `cp`。
+- `upper_cp(cp u32) -> u32`、`lower_cp(cp u32) -> u32`、`fold_cp(cp u32) -> u32`：返回简单 1:1 大写/小写/折叠映射码点，无映射或越界返回原 `cp`；
+- `grapheme_props(cp u32) -> u32`：返回 `(gcb << 6) | (incb << 4) | flags`；越界返回 0；
+- `decomp_packed(cp u32) -> u64`：返回规范分解打包值 `d1 | (d2 << 21)`，无分解/越界返回 0；单码点分解 `d2 == 0`；Hangul 音节不在表中；
+- `combining_class(cp u32) -> u32`：返回规范组合类 0..255（越界返回 0）；
+- `compose_pair(a u32, b u32) -> u32`：返回查表规范组合结果码点，无组合返回 0（Hangul 算法组合由 `std.utf8` 处理）。
 
 ## `std.random`
 
