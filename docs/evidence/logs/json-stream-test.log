@@ -1,0 +1,4 @@
+$ make json-stream-test
+# exit_code=0
+python3 tests/json_stream_smoke.py
+json stream smoke ok

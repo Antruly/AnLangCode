@@ -1,0 +1,14 @@
+$ make async-anio-test
+# exit_code=0
+python3 tests/async_anio_smoke.py
+anio provider selection ok
+async provider operations ok (anio)
+async provider operations ok (epoll)
+core scheduler ok (anio)
+sched io cancellation ok (anio)
+multi tasks ok (anio interp)
+multi tasks ok (anio native)
+echo server ok (anio interp)
+echo server ok (anio native)
+echo server ok (epoll native)
+async anio smoke ok

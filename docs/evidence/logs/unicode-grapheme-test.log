@@ -1,0 +1,5 @@
+$ make unicode-grapheme-test
+# exit_code=0
+python3 tests/unicode_grapheme_smoke.py
+performance sanity ok: count 60000 clusters in 10046914 ns, linearity 972843->3900432 ns, NFD/NFC 515242->1823953/892596->5243715 ns, wall 0.047 s
+unicode grapheme smoke ok

@@ -1,0 +1,4 @@
+$ make io-test
+# exit_code=0
+python3 tests/io_smoke.py
+io smoke ok

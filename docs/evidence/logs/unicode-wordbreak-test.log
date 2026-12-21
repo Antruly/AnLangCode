@@ -1,0 +1,5 @@
+$ make unicode-wordbreak-test
+# exit_code=0
+python3 tests/unicode_wordbreak_smoke.py
+performance sanity ok: word/line/fold 3024682->13236193/3015962->11969665/650056->2646698 ns, wall 0.191 s
+unicode wordbreak smoke ok: 1826 official word vectors, 16672 official line vectors, 1557 full case-fold sources, dual-backend parity

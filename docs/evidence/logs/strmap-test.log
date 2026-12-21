@@ -1,0 +1,4 @@
+$ make strmap-test
+# exit_code=0
+python3 tests/strmap_smoke.py
+strmap smoke ok

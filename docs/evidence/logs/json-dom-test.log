@@ -1,0 +1,4 @@
+$ make json-dom-test
+# exit_code=0
+python3 tests/json_dom_smoke.py
+json dom smoke ok

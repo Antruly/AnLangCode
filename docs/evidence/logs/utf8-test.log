@@ -1,0 +1,4 @@
+$ make utf8-test
+# exit_code=0
+python3 tests/utf8_smoke.py
+utf8 smoke ok

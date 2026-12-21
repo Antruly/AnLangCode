@@ -1,0 +1,27 @@
+$ make test
+# exit_code=0
+test checked_math ... ok
+test arena ... ok
+test buf ... ok
+test diag ... ok
+test sexpr ... ok
+test parse_accepts ... ok
+test parse_rejects ... ok
+test check_accepts ... ok
+test check_rejects ... ok
+test validate_accepts ... ok
+test validate_rejects ... ok
+test validate_loans_regions ... ok
+test validate_places_proofs ... ok
+test region_calls ... ok
+test shared_nested_escape ... ok
+test ffi_call_checks ... ok
+test ffi_layout_validation ... ok
+test anldep_policy ... ok
+test eval ... ok
+test anl_frontend ... ok
+test llvm_backend ... ok
+test stdlib_demo ... ok
+test stdlib_coverage ... ok
+test advanced_demo ... ok
+anlangc tests: 24 run, 0 failed, version 0.1.0

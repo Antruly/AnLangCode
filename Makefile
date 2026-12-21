@@ -290,6 +290,9 @@ sync-test:
 ci-evidence-test:
 	python3 tests/ci-crossplatform-evidence_smoke.py
 
+stdlib-evidence-test: all
+	python3 tests/stdlib_evidence_smoke.py
+
 anhi-test: all
 	python3 tests/anhi_smoke.py
 

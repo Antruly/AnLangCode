@@ -1,0 +1,232 @@
+$ make gres-test
+# exit_code=0
+python3 tests/gres_smoke.py
+gres.anl source check: no unsafe/ptr.* tokens
+interpreter stdout:
+copy
+u8
+true
+false
+17
+201
+false
+true
+200
+23
+true
+false
+17
+200
+true
+false
+23
+201
+u32
+true
+false
+3000000000
+4000000001
+false
+true
+4000000000
+3000000001
+true
+false
+3000000000
+4000000000
+true
+false
+3000000001
+4000000001
+u64
+true
+false
+9000000000000
+123456790
+false
+true
+123456789
+9000000000001
+true
+false
+9000000000000
+123456789
+true
+false
+9000000000001
+123456790
+mixed
+true
+42
+-7
+true
+99
+-3
+true
+9
+77
+true
+6
+1000
+true
+42
+true
+-3
+linear
+linear_t
+true
+11
+12
+21
+22
+linear_e
+true
+31
+32
+41
+42
+linear_swap
+true
+51
+52
+true
+61
+62
+linear_mixed
+71
+72
+75
+76
+81
+82
+gres smoke ok
+0
+native stdout:
+copy
+u8
+true
+false
+17
+201
+false
+true
+200
+23
+true
+false
+17
+200
+true
+false
+23
+201
+u32
+true
+false
+3000000000
+4000000001
+false
+true
+4000000000
+3000000001
+true
+false
+3000000000
+4000000000
+true
+false
+3000000001
+4000000001
+u64
+true
+false
+9000000000000
+123456790
+false
+true
+123456789
+9000000000001
+true
+false
+9000000000000
+123456789
+true
+false
+9000000000001
+123456790
+mixed
+true
+42
+-7
+true
+99
+-3
+true
+9
+77
+true
+6
+1000
+true
+42
+true
+-3
+linear
+linear_t
+true
+11
+12
+21
+22
+linear_e
+true
+31
+32
+41
+42
+linear_swap
+true
+51
+52
+true
+61
+62
+linear_mixed
+71
+72
+75
+76
+81
+82
+gres smoke ok
+native ASan/LSan: clean
+emit-llvm sha256 run1=aa7503931c96fa8cd4106565c405d491c91bc56a4f309c5ae850d4f66bbb9d64 run2=aa7503931c96fa8cd4106565c405d491c91bc56a4f309c5ae850d4f66bbb9d64 identical=yes
+emit-llvm anl_mono symbols (59): anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_2_u8_2_u8, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_2_u8_3_u64, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_3_i32_3_u64, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_3_u32_3_u32, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_3_u64_3_i32, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_3_u64_3_u64, anl_mono_2_gr__16_std_5F_5Fgres_5F_5Fis_5Fok__2_4_Box2_4_Box2, anl_mono_2_gr__17_std_5F_5Fgres_5F_5Fis_5Ferr__2_2_u8_2_u8, anl_mono_2_gr__17_std_5F_5Fgres_5F_5Fis_5Ferr__2_2_u8_3_u64, anl_mono_2_gr__17_std_5F_5Fgres_5F_5Fis_5Ferr__2_3_i32_3_u64
+non-generic hello unchanged: Hello, World!
+cross-module .anh sha256=5027bb6c94851122dcf10cb8c53d834f6d4cb3fe45d8c92e408b1401b4f22fd2
+  anh templates contains: (templates
+  anh templates contains: (type enum std__gres__Res (type-params (T E))
+  anh templates contains: (variant ok (field value T))
+  anh templates contains: (variant err (field error E))
+  anh templates contains: (fn std__gres__res_ok (type-params (T E))
+  anh templates contains: (fn std__gres__res_err (type-params (T E))
+  anh templates contains: (fn std__gres__is_ok (type-params (T E))
+  anh templates contains: (fn std__gres__is_err (type-params (T E))
+  anh templates contains: (fn std__gres__unwrap_or (type-params (T E))
+  anh templates contains: (fn std__gres__unwrap_err_or (type-params (T E))
+  anh templates contains: (fn std__gres__res_swap (type-params (T E))
+anh --check: anh check ok: gres_cross_lib
+cross check: check ok: gres_cross_main
+cross build with matching .anh: ok
+cross program stdout:
+456
+-17
+789
+321
+-5
+true
+false
+unwrap_or wrong fallback: rc=1 E_TYPE_INVALID [ANL] at 6:1: call argument type mismatch
+res_ok wrong payload: rc=1 E_TYPE_INVALID [ANL] at 7:1: call argument type mismatch
+res_ok omitted inst: rc=1 E_TYPE_INVALID [TYPE] at 7:1: function std__gres__res_ok has type parameters; use (call (inst std__gres__res_ok T...) ...)
+gres smoke ok

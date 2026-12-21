@@ -1,0 +1,4 @@
+$ make crypto-safe-test
+# exit_code=0
+python3 tests/crypto_safe_smoke.py
+crypto safe smoke ok

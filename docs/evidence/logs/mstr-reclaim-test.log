@@ -1,0 +1,4 @@
+$ make mstr-reclaim-test
+# exit_code=0
+python3 tests/mstr_reclaim_smoke.py
+mstr reclaim smoke ok

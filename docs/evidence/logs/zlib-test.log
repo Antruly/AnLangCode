@@ -1,0 +1,4 @@
+$ make zlib-test
+# exit_code=0
+python3 tests/zlib_smoke.py
+zlib smoke ok

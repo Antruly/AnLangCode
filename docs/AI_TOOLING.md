@@ -51,6 +51,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 ```sh
 make mcp-test          # 启动 MCP 服务器并验证 initialize/tools/run/stdlib/resources
 make sync-test         # 校验 Skill/MCP/文档/标准库/Makefile 同步
+make stdlib-evidence-test # 运行标准库验收证据仪表盘 gate：模块/文档/测试命令一致、关键 smoke 原始 marker、双后端缺口回归与 audit backlog 校验（证据见 docs/evidence/STDLIB_EVIDENCE.md）
 make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词法/语法、JSON、path、UTF-8 纯函数双后端 + ASan/LSan + 资源有界，see docs/SECURITY_TESTING.md）

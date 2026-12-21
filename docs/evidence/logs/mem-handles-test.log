@@ -1,0 +1,4 @@
+$ make mem-handles-test
+# exit_code=0
+python3 tests/mem_handles_smoke.py
+mem handles smoke ok

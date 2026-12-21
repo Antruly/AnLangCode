@@ -1,0 +1,4 @@
+$ make math-ceil-test
+# exit_code=0
+python3 tests/math_ceil_smoke.py
+math ceil smoke ok

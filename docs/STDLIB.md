@@ -5,9 +5,9 @@
 ## `std.io`
 
 - `newline()`
-- `print_u32(x)` / `println_u32(x)`
-- `print_i32(x)` / `println_i32(x)`
-- `print_bool(x)` / `println_bool(x)`
+- 标量输出（同时提供 `println_*`）：`print_u8` / `println_u8`、`print_u16` / `println_u16`、`print_u32` / `println_u32`、`print_u64` / `println_u64`、`print_i32` / `println_i32`、`print_i64` / `println_i64`、`print_f32` / `println_f32`、`print_f64` / `println_f64`、`print_bool` / `println_bool`
+- 标准错误输出：`eprint_u8`、`eprintln_u8`、`eprint_u16`、`eprintln_u16`、`eprint_u32`、`eprintln_u32`、`eprint_u64`、`eprintln_u64`、`eprint_i32`、`eprintln_i32`、`eprint_i64`、`eprintln_i64`、`eprint_f32`、`eprintln_f32`、`eprint_f64`、`eprintln_f64`、`eprint_bool`、`eprintln_bool`、`eprint_string`、`eprintln_string`，写入 stderr
+- 标准输入：`stdin_read(n)`、`stdin_read_line()`、`stdin_read_all()`（详见「`std.fs` 与 `stdin`」）
 
 批量输出优先直接使用内建 `(print ...)` / `(println ...)`，支持字符串字面量、字符串值以及 bool/int/float 标量；整数标量为 `i8`/`i16`/`i32`/`i64` 与 `u8`/`u16`/`u32`/`u64`，`i128`/`u128` 在解析/检查期以 `E_UNSUPPORTED` 拒绝（见 `docs/ANL_FORMAT.md`）。
 
@@ -38,14 +38,16 @@
 ## `std.bit`
 
 - `mask(idx)`、`test_bit`、`set_bit`、`clear_bit`、`toggle_bit`
-- `is_power_of_two`
+- `is_power_of_two`（u32）、`is_power_of_two_u64`
 - `popcount_u32`
 - `clz_u32`、`ctz_u32`
 - `rotl_u32`、`rotr_u32`、`rotl_u64`、`rotr_u64`
 - `popcount_u64`、`clz_u64`、`ctz_u64`
-- `bswap_u32`、`next_power_of_two_u32`
+- `bswap_u32`、`bswap_u64`
+- `next_power_of_two_u32`、`next_power_of_two_u64(x)`（`x = 0` 返回 `1`；u64 超过 2^63 时返回 `0` 以避免溢出）
 - `bit_length_u32(x)`：无符号位数（`0` 返回 `0`，否则 `floor(log2(x))+1`，等价 Python `int.bit_length()`）
 - `bit_length_u64(x)`：64 位版本，`0` 返回 `0`，否则 `floor(log2(x))+1`
+- `bit_reverse_u32(x)`：按位反转 32 位（位 `i` ↔ 位 `31-i`，两次反转还原）
 - `bit_reverse_u64(x)`：按位反转 64 位（位 `i` ↔ 位 `63-i`，两次反转还原）
 - `gray_encode_u64(x)`：二进制反射 Gray 码编码，`x ^ (x >> 1)`（逻辑右移，64 位无符号）
 - `gray_decode_u64(g)`：Gray 码解码，`gray_encode_u64` 的逆（逐位前缀异或还原，任意 64 位输入含最高位为 1 的值）
@@ -177,13 +179,13 @@
 - `std.array`: `min_u32_or`, `last_u32`, `sort_u32`, `reverse_u32`, `swap_u32`, `index_of_u32`, `last_index_of_u32`, `binary_search_u32`, `rotate_left_u32`, `rotate_right_u32`, `fill_u32`（仅前 n 项）, `set_at_u32`（原生边界检查）
 - `std.string`: `trim_start`, `trim_end`, `to_upper`, `to_lower`, `compare`, `rfind`, `byte_at`, `parse_u64`, `parse_u64_or`, `format_u64`, `format_i64`, `pad_left`, `pad_right`, `count_occurrences`, `find_last`
 - `std.math`: `gcd_u64`, `min_i64`, `max_i64`, `abs_i64`, `clamp_i64`, `clamp_u64`, `pow_u64`, `min_f64`, `max_f64`, `abs_f64`, `clamp_f64`, `sqrt_f64`, `floor_f64`, `ceil_f64`, `trunc_f64`, `is_prime_u32`, `factorial_u64`
-- `std.bit`: `popcount_u64`, `clz_u64`, `ctz_u64`, `rotl_u64`, `rotr_u64`, `bswap_u32`, `next_power_of_two_u32`
+- `std.bit`: `popcount_u64`, `clz_u64`, `ctz_u64`, `rotl_u64`, `rotr_u64`, `bswap_u32`, `bswap_u64`, `next_power_of_two_u32`, `next_power_of_two_u64`, `is_power_of_two_u64`, `bit_reverse_u32`, `bit_reverse_u64`
 - `std.testing`: `assert`, `assert_eq_u32`, `assert_ne_u32`, `assert_eq_u64`, `assert_eq_bool`, `assert_eq_string`
 - 字符串原生 helper 统一检查分配失败；`str.repeat/concat/join/replace` 检查长度溢出。
 
 ## `std.fmt` 与 stderr（v0.1 补充）
 
-- `std.io`: `eprint_*` / `eprintln_*`（`u32/i32/u64/i64/f32/f64/bool/string`），写入 stderr；
+- `std.io`: `eprint_*` / `eprintln_*`（`u8/u16/u32/i32/u64/i64/f32/f64/bool/string`），写入 stderr；
 - `.anl` 内建 `(eprint x)` / `(eprintln x)`；
 - `str.from_u64_hex` 与 `std.string.format_hex_u64(x)`：原生十六进制格式化（小写）；
 - `std.fmt`: `decimal_u64`、`decimal_i64`、`hex_u64`、`boolean`。

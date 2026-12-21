@@ -1,0 +1,11 @@
+$ make std-http1-test
+# exit_code=0
+build/anlangc check tests/std/http1_logic_test.anl
+check ok: anhttp1.logic_test
+build/anlangc run tests/std/http1_logic_test.anl
+logic_test: ok
+0
+build/anlangc build tests/std/http1_logic_test.anl -o build/std_http1_logic_test
+anlangc: up to date (build/std_http1_logic_test)
+./build/std_http1_logic_test
+logic_test: ok

@@ -1,0 +1,127 @@
+$ make gpair-test
+# exit_code=0
+python3 tests/gpair_smoke.py
+gpair.anl source check: no unsafe/ptr.* tokens
+interpreter stdout:
+copy
+u8
+17
+200
+200
+17
+u32
+3000000000
+4000000000
+4000000000
+3000000000
+u64
+9000000000000
+123456789
+123456789
+9000000000000
+bool
+true
+false
+false
+true
+mixed
+42
+-3
+-3
+42
+linear
+first
+11
+12
+second
+41
+42
+swap
+61
+62
+51
+52
+opt_first
+81
+opt_second
+93
+94
+opt_swap
+103
+101
+102
+gpair smoke ok
+0
+native stdout:
+copy
+u8
+17
+200
+200
+17
+u32
+3000000000
+4000000000
+4000000000
+3000000000
+u64
+9000000000000
+123456789
+123456789
+9000000000000
+bool
+true
+false
+false
+true
+mixed
+42
+-3
+-3
+42
+linear
+first
+11
+12
+second
+41
+42
+swap
+61
+62
+51
+52
+opt_first
+81
+opt_second
+93
+94
+opt_swap
+103
+101
+102
+gpair smoke ok
+native ASan/LSan: clean
+emit-llvm sha256 run1=2c58d6cd712c72060a8af91657e3738d4fafa1d5ca84859ee9345efe2bc747db run2=2c58d6cd712c72060a8af91657e3738d4fafa1d5ca84859ee9345efe2bc747db identical=yes
+emit-llvm anl_mono symbols (50): anl_mono_2_gp__19_std_5F_5Fgopt_5F_5Fopt_5Fnone__1_4_Box2, anl_mono_2_gp__19_std_5F_5Fgopt_5F_5Fopt_5Fsome__1_3_u64, anl_mono_2_gp__19_std_5F_5Fgopt_5F_5Fopt_5Fsome__1_4_Box2, anl_mono_2_gp__20_std_5F_5Fgopt_5F_5Funwrap_5For__1_3_u64, anl_mono_2_gp__20_std_5F_5Fgopt_5F_5Funwrap_5For__1_4_Box2, anl_mono_2_gp__21_std_5F_5Fgpair_5F_5Fpair_5Fmake__2_23__28std_5F_5Fgopt_5F_5FOption_20u64_29_24__28std_5F_5Fgopt_5F_5FOption_20Box2_29, anl_mono_2_gp__21_std_5F_5Fgpair_5F_5Fpair_5Fmake__2_24__28std_5F_5Fgopt_5F_5FOption_20Box2_29_3_u64, anl_mono_2_gp__21_std_5F_5Fgpair_5F_5Fpair_5Fmake__2_2_u8_2_u8, anl_mono_2_gp__21_std_5F_5Fgpair_5F_5Fpair_5Fmake__2_3_u32_3_u32, anl_mono_2_gp__21_std_5F_5Fgpair_5F_5Fpair_5Fmake__2_3_u64_3_i32
+non-generic hello unchanged: Hello, World!
+cross-module .anh sha256=54bea82354653e4910601a16b156c079f1d2c05378989ac5c91a1c296a62e53b
+  anh templates contains: (templates
+  anh templates contains: (type struct std__gpair__Pair (type-params (T U))
+  anh templates contains: (field first T) (field second U)
+  anh templates contains: (fn std__gpair__pair_make (type-params (T U))
+  anh templates contains: (fn std__gpair__pair_first (type-params (T U))
+  anh templates contains: (fn std__gpair__pair_second (type-params (T U))
+  anh templates contains: (fn std__gpair__pair_swap (type-params (T U))
+anh --check: anh check ok: gpair_cross_lib
+cross check: check ok: gpair_cross_main
+cross build with matching .anh: ok
+cross program stdout:
+456
+12
+12
+654
+pair_first mismatched pair: rc=1 E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+pair_make wrong inst arity: rc=1 E_TYPE_MISMATCH [TYPE] at 7:1: function std__gpair__pair_make expects 2 type arguments, got 1
+pair_make omitted inst: rc=1 E_TYPE_INVALID [TYPE] at 7:1: function std__gpair__pair_make has type parameters; use (call (inst std__gpair__pair_make T...) ...)
+gpair smoke ok

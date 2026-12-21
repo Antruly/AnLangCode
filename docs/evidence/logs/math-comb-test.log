@@ -1,0 +1,4 @@
+$ make math-comb-test
+# exit_code=0
+python3 tests/math_comb_smoke.py
+math comb smoke ok (390 cases, 1.71s)

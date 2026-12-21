@@ -1,0 +1,4 @@
+$ make dual-abi-dynamic-test
+# exit_code=0
+python3 tests/dual_abi_dynamic_smoke.py
+dual ABI dynamic smoke ok

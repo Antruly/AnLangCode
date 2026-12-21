@@ -1,0 +1,4 @@
+$ make containers-test
+# exit_code=0
+python3 tests/containers_smoke.py
+containers smoke ok

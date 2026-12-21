@@ -1,0 +1,4 @@
+$ make process-time-test
+# exit_code=0
+python3 tests/process_time_smoke.py
+process time smoke ok

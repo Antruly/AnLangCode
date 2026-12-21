@@ -1,0 +1,4 @@
+$ make http-client-test
+# exit_code=0
+python3 tests/http_client_smoke.py
+http client smoke ok

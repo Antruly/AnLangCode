@@ -1,0 +1,9 @@
+$ make gvec-test
+# exit_code=0
+python3 tests/gvec_smoke.py
+type misuse diagnostic: E_TYPE_INVALID [ANL] at 7:1: call argument type mismatch
+fallback misuse diagnostic: E_TYPE_INVALID [ANL] at 6:1: call argument type mismatch
+set misuse diagnostic: E_TYPE_INVALID [ANL] at 7:1: call argument type mismatch
+iter inst misuse diagnostic: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+iter missing inst diagnostic: E_TYPE_INVALID [TYPE] at 9:1: function std__gvec__iter_next has type parameters; use (call (inst std__gvec__iter_next T...) ...)
+gvec smoke ok

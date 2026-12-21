@@ -1,0 +1,4 @@
+$ make regex-test
+# exit_code=0
+python3 tests/regex_smoke.py
+regex smoke ok

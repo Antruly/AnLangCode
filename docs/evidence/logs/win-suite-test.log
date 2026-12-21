@@ -1,0 +1,9 @@
+$ make win-suite-test
+# exit_code=0
+python3 tests/win_suite_smoke.py
+ok: manifest (11 tests, 11 categories)
+ok: script syntax, manifest listing and --only selection
+ok: negative and boundary argument handling
+ok: generated guest batch, custom options and vm-commands
+ok: linux interpreter/native suite execution (all tests + subset)
+win suite smoke ok

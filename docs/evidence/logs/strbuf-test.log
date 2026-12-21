@@ -1,0 +1,4 @@
+$ make strbuf-test
+# exit_code=0
+python3 tests/strbuf_smoke.py
+strbuf smoke ok

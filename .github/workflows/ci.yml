@@ -228,6 +228,9 @@ jobs:
           diag-test
           win-suite-test
           EOF
+      - name: Standard-library evidence dashboard gate (shard 1)
+        if: matrix.shard == 1
+        run: make stdlib-evidence-test
       - name: Stdlib gates shard ${{ matrix.shard }} of 3
         run: |
           awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'

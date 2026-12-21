@@ -1,0 +1,4 @@
+$ make net-unix-test
+# exit_code=0
+python3 tests/net_unix_smoke.py
+net unix smoke ok

@@ -4410,7 +4410,8 @@ for idx, (label, text, needles) in enumerate(probes):
     print(f"{label}:", f"rc={rp.returncode}",
           perr.strip().splitlines()[0])
 
-# Sync gate: docs/STDLIB.md copies are byte-identical and module count is 57.
+# Sync gate: docs/STDLIB.md copies are byte-identical and the module
+# count matches the actual anlang/lib/std inventory.
 stdlib_doc = ROOT / "docs" / "STDLIB.md"
 sub_doc = ROOT / "anlang" / "docs" / "STDLIB.md"
 if stdlib_doc.read_bytes() != sub_doc.read_bytes():
@@ -4420,16 +4421,18 @@ if "## `std.gmap`" not in stdlib_doc.read_text():
 print("STDLIB docs identical and std.gmap documented")
 
 mods = sorted(f.name for f in ANLS.glob("*.anl"))
-if len(mods) != 58:
-    fail("expected 58 stdlib modules", f"got {len(mods)}: {mods}")
+expected_count = len(mods)
+if not mods:
+    fail("no stdlib modules found")
 readme_text = (ROOT / "README.md").read_text()
 readme_cn_text = (ROOT / "README.zh-CN.md").read_text()
-if "7 resources, 58 stdlib modules" not in readme_text:
-    fail("README.md sync-test sample not updated to 56")
-if "7 resources, 58 stdlib modules" not in readme_cn_text:
-    fail("README.zh-CN.md sync-test sample not updated to 56")
+readme_needle = f"7 resources, {expected_count} stdlib modules"
+if readme_needle not in readme_text:
+    fail(f"README.md sync-test sample not updated to {expected_count}")
+if readme_needle not in readme_cn_text:
+    fail(f"README.zh-CN.md sync-test sample not updated to {expected_count}")
 mcp_text = (ROOT / "mcp" / "anlang_mcp.py").read_text()
-if ("List 58 standard library modules" not in mcp_text or
+if (f"List {expected_count} standard library modules" not in mcp_text or
         "std.gmap" not in mcp_text):
     fail("mcp/anlang_mcp.py module count/listing not updated")
 skill_text = (ROOT / ".claude" / "skills" / "anlang" / "SKILL.md").read_text()
@@ -4439,8 +4442,8 @@ sync_res = subprocess.run(
     [sys.executable, str(ROOT / "scripts" / "check_sync.py")],
     cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 if (sync_res.returncode != 0 or
-        b"58 stdlib modules" not in sync_res.stdout):
+        f"{expected_count} stdlib modules".encode() not in sync_res.stdout):
     fail("sync check failed", sync_res.stdout, sync_res.stderr)
-print("sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules")
+print(f"sync check ok: 18 MCP tools, 7 resources, {expected_count} stdlib modules")
 
 print("gmap smoke ok")

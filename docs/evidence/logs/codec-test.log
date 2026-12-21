@@ -1,0 +1,4 @@
+$ make codec-test
+# exit_code=0
+python3 tests/codec_smoke.py
+codec smoke ok: 7 roundtrips

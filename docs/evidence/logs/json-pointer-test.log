@@ -1,0 +1,4 @@
+$ make json-pointer-test
+# exit_code=0
+python3 tests/json_pointer_smoke.py
+json pointer smoke ok

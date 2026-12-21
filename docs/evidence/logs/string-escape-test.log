@@ -1,0 +1,4 @@
+$ make string-escape-test
+# exit_code=0
+python3 tests/string_escape_smoke.py
+string escape smoke ok

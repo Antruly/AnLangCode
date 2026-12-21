@@ -1,0 +1,4 @@
+$ make math-f64-test
+# exit_code=0
+python3 tests/math_f64_smoke.py
+math f64 smoke ok

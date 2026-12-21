@@ -22,6 +22,7 @@ make consistency-test # interpreter/native output consistency + leak checks
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
 make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPPORTED; 64-bit boundary dual-backend + clang IR parity
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
+make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity
 make simd32-test     # u8x32 / simd.shuffle_u8 / vec bulk copy / --cpu parity + objdump evidence
 make simd-prims2-test # unchecked SIMD loads, per-byte shifts, nibble tables, bytes buffer ops

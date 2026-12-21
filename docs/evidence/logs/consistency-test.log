@@ -1,0 +1,10 @@
+$ make consistency-test
+# exit_code=0
+python3 tests/consistency.py
+consistency ok: examples/hello/hello.anl
+consistency ok: examples/stdlib/demo.anl
+consistency ok: examples/stdlib/coverage.anl
+consistency ok: examples/advanced/demo.anl
+consistency ok: tests/cases/fnvalues_apply.anl
+consistency ok: tests/cases/fnvalues_fold.anl
+consistency ok: tests/cases/dual_abi_parity.anl

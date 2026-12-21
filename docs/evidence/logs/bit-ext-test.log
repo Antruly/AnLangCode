@@ -1,0 +1,4 @@
+$ make bit-ext-test
+# exit_code=0
+python3 tests/bit_ext_smoke.py
+bit ext smoke ok

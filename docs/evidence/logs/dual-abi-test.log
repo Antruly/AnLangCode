@@ -1,0 +1,4 @@
+$ make dual-abi-test
+# exit_code=0
+python3 tests/dual_abi_smoke.py
+dual ABI smoke ok

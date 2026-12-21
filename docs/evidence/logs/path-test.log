@@ -1,0 +1,4 @@
+$ make path-test
+# exit_code=0
+python3 tests/path_normalize_smoke.py
+path normalize smoke ok

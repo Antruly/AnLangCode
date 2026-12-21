@@ -1,0 +1,5 @@
+$ make unicode-case-test
+# exit_code=0
+python3 tests/unicode_case_smoke.py
+performance sanity ok: fold 144000 cps in 6687242 ns, linearity 2090405->9001102 ns, props 1237007 ns, wall 0.020 s
+unicode case smoke ok

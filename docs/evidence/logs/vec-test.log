@@ -1,0 +1,4 @@
+$ make vec-test
+# exit_code=0
+python3 tests/vec_smoke.py
+vec smoke ok

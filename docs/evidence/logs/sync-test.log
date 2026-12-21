@@ -1,0 +1,4 @@
+$ make sync-test
+# exit_code=0
+python3 scripts/check_sync.py
+sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules

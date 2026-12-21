@@ -1,0 +1,74 @@
+make: 对“all”无需做任何事。
+python3 tests/stdlib_evidence_smoke.py
+gap tests ok: std.io/std.bit/std.testing positive+negative dual-backend and evidence validator fixtures
+marker io-test: io smoke ok
+marker containers-test: containers smoke ok
+marker bit-ext-test: bit ext smoke ok
+marker codec-test: codec smoke ok: 7 roundtrips
+marker regex-test: regex smoke ok
+marker zlib-test: zlib smoke ok
+marker hash-test: hash collections smoke ok
+marker path-test: path normalize smoke ok
+marker mem-arena-test: mem arena smoke ok
+marker mem-handles-test: mem handles smoke ok
+marker vec-test: vec smoke ok
+marker vec64-test: vec64 smoke ok
+marker strmap-test: strmap smoke ok
+marker strbuf-test: strbuf smoke ok
+marker set-test: set smoke ok
+marker map-test: map smoke ok
+marker random-test: random smoke ok
+marker gopt-test: gopt smoke ok
+marker gpair-test: gpair smoke ok
+marker gres-test: gres smoke ok
+marker gdeque-test: gdeque smoke ok
+marker gvec-test: gvec smoke ok
+marker math-f64-test: math f64 smoke ok
+marker math-ceil-test: math ceil smoke ok
+marker math-comb-test: math comb smoke ok (390 cases, 1.50s)
+marker string-escape-test: string escape smoke ok
+marker utf8-test: utf8 smoke ok
+marker sync-atomic-test: sync atomic smoke ok
+marker sync-prim-test: sync smoke ok
+marker process-time-test: process time smoke ok
+marker dual-abi-test: dual ABI smoke ok
+marker dual-abi-dynamic-test: dual ABI dynamic smoke ok
+marker mstr-reclaim-test: mstr reclaim smoke ok
+marker fs-locking-test: fs locking smoke ok
+marker crypto-safe-test: crypto safe smoke ok
+stdlib evidence smoke ok: 63 modules, 35 fresh markers, 15 logged markers, docs byte-identical
+test checked_math ... ok
+test arena ... ok
+test buf ... ok
+test diag ... ok
+test sexpr ... ok
+test parse_accepts ... ok
+test parse_rejects ... ok
+test check_accepts ... ok
+test check_rejects ... ok
+test validate_accepts ... ok
+test validate_rejects ... ok
+test validate_loans_regions ... ok
+test validate_places_proofs ... ok
+test region_calls ... ok
+test shared_nested_escape ... ok
+test ffi_call_checks ... ok
+test ffi_layout_validation ... ok
+test anldep_policy ... ok
+test eval ... ok
+test anl_frontend ... ok
+test llvm_backend ... ok
+test stdlib_demo ... ok
+test stdlib_coverage ... ok
+test advanced_demo ... ok
+anlangc tests: 24 run, 0 failed, version 0.1.0
+python3 scripts/check_sync.py
+sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
+python3 tests/consistency.py
+consistency ok: examples/hello/hello.anl
+consistency ok: examples/stdlib/demo.anl
+consistency ok: examples/stdlib/coverage.anl
+consistency ok: examples/advanced/demo.anl
+consistency ok: tests/cases/fnvalues_apply.anl
+consistency ok: tests/cases/fnvalues_fold.anl
+consistency ok: tests/cases/dual_abi_parity.anl

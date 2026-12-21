@@ -292,9 +292,10 @@ make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib 
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
+make stdlib-evidence-test -> stdlib evidence smoke ok (63 modules; see docs/evidence/STDLIB_EVIDENCE.md)
 ```
 
-Additional smoke/security/provider targets (all passing): `mem-test`, `io-test`,
+Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,
 `backend-test`, `llvm-own-region-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `set-test`, `map-test`, `hash-test`,

@@ -1,0 +1,4 @@
+$ make map-test
+# exit_code=0
+python3 tests/map_smoke.py
+map smoke ok

@@ -1,0 +1,980 @@
+$ make gdeque-test
+# exit_code=0
+python3 tests/gdeque_smoke.py
+gdeque.anl source check: no unsafe/ptr.* tokens
+interpreter stdout:
+helpers
+1048576
+8
+24
+true
+true
+true
+false
+7
+0
+7
+24
+36
+80
+helpers ok
+u8
+init
+0
+8
+200
+back8
+8
+8
+10
+17
+200
+back9
+9
+16
+18
+14
+wrap
+17
+32
+20
+21
+22
+10
+11
+12
+13
+14
+15
+16
+17
+18
+23
+24
+25
+26
+27
+200
+wrapapi
+17
+32
+12
+27
+frontgrow
+9
+16
+15
+48
+47
+46
+45
+44
+43
+42
+41
+40
+200
+frontapi
+9
+16
+basic ok
+u32
+init
+0
+8
+3000000000
+back8
+8
+8
+1000
+1007
+3000000000
+back9
+9
+16
+1008
+1004
+wrap
+17
+32
+1010
+1011
+1012
+1000
+1001
+1002
+1003
+1004
+1005
+1006
+1007
+1008
+1013
+1014
+1015
+1016
+1017
+3000000000
+wrapapi
+17
+32
+1002
+1017
+frontgrow
+9
+16
+15
+1038
+1037
+1036
+1035
+1034
+1033
+1032
+1031
+1030
+3000000000
+frontapi
+9
+16
+basic ok
+u64
+init
+0
+8
+9000000000000
+back8
+8
+8
+100000
+100007
+9000000000000
+back9
+9
+16
+100008
+100004
+wrap
+17
+32
+100010
+100011
+100012
+100000
+100001
+100002
+100003
+100004
+100005
+100006
+100007
+100008
+100013
+100014
+100015
+100016
+100017
+9000000000000
+wrapapi
+17
+32
+100002
+100017
+frontgrow
+9
+16
+15
+100038
+100037
+100036
+100035
+100034
+100033
+100032
+100031
+100030
+9000000000000
+frontapi
+9
+16
+basic ok
+grow_direct
+true
+16
+2
+10
+20
+99
+grow_direct ok
+u16
+sentinel ok
+invalid
+invalid ok
+forged
+forged ok
+mismatch
+mismatch ok
+bounds
+bounds ok
+invalid_b
+invalid_b ok
+forged_b
+forged_b ok
+u16_b
+u16_b ok
+u8
+pop
+20
+21
+22
+40
+14
+13
+12
+11
+10
+30
+single
+71
+0
+70
+0
+capboundary
+10
+8
+8
+60
+60
+17
+8
+clear
+0
+8
+0
+82
+83
+0
+set
+true
+100
+101
+true
+handles
+90
+91
+92
+200
+200
+true
+false
+94
+u32
+pop
+1010
+1011
+1012
+1030
+1004
+1003
+1002
+1001
+1000
+1020
+single
+1061
+0
+1060
+0
+capboundary
+1000
+8
+8
+1050
+1050
+1007
+8
+clear
+0
+8
+0
+1072
+1073
+0
+set
+true
+1090
+1091
+true
+handles
+1080
+1081
+1082
+3000000000
+3000000000
+true
+false
+1084
+u64
+pop
+100010
+100011
+100012
+100030
+100004
+100003
+100002
+100001
+100000
+100020
+single
+100061
+0
+100060
+0
+capboundary
+100000
+8
+8
+100050
+100050
+100007
+8
+clear
+0
+8
+0
+100072
+100073
+0
+set
+true
+100090
+100091
+true
+handles
+100080
+100081
+100082
+9000000000000
+9000000000000
+true
+false
+100084
+u8
+iter
+20
+7
+21
+6
+22
+5
+10
+4
+11
+3
+12
+2
+13
+1
+14
+0
+true
+head7
+50
+40
+41
+42
+43
+true
+u32
+iter
+1010
+7
+1011
+6
+1012
+5
+1000
+4
+1001
+3
+1002
+2
+1003
+1
+1004
+0
+true
+head7
+1040
+1030
+1031
+1032
+1033
+true
+u64
+iter
+100010
+7
+100011
+6
+100012
+5
+100000
+4
+100001
+3
+100002
+2
+100003
+1
+100004
+0
+true
+head7
+100040
+100030
+100031
+100032
+100033
+true
+iter empty
+0
+9999
+0
+0
+true
+iter empty ok
+iter invalid
+iter invalid ok
+iter ok
+gdeque smoke ok
+0
+native stdout:
+helpers
+1048576
+8
+24
+true
+true
+true
+false
+7
+0
+7
+24
+36
+80
+helpers ok
+u8
+init
+0
+8
+200
+back8
+8
+8
+10
+17
+200
+back9
+9
+16
+18
+14
+wrap
+17
+32
+20
+21
+22
+10
+11
+12
+13
+14
+15
+16
+17
+18
+23
+24
+25
+26
+27
+200
+wrapapi
+17
+32
+12
+27
+frontgrow
+9
+16
+15
+48
+47
+46
+45
+44
+43
+42
+41
+40
+200
+frontapi
+9
+16
+basic ok
+u32
+init
+0
+8
+3000000000
+back8
+8
+8
+1000
+1007
+3000000000
+back9
+9
+16
+1008
+1004
+wrap
+17
+32
+1010
+1011
+1012
+1000
+1001
+1002
+1003
+1004
+1005
+1006
+1007
+1008
+1013
+1014
+1015
+1016
+1017
+3000000000
+wrapapi
+17
+32
+1002
+1017
+frontgrow
+9
+16
+15
+1038
+1037
+1036
+1035
+1034
+1033
+1032
+1031
+1030
+3000000000
+frontapi
+9
+16
+basic ok
+u64
+init
+0
+8
+9000000000000
+back8
+8
+8
+100000
+100007
+9000000000000
+back9
+9
+16
+100008
+100004
+wrap
+17
+32
+100010
+100011
+100012
+100000
+100001
+100002
+100003
+100004
+100005
+100006
+100007
+100008
+100013
+100014
+100015
+100016
+100017
+9000000000000
+wrapapi
+17
+32
+100002
+100017
+frontgrow
+9
+16
+15
+100038
+100037
+100036
+100035
+100034
+100033
+100032
+100031
+100030
+9000000000000
+frontapi
+9
+16
+basic ok
+grow_direct
+true
+16
+2
+10
+20
+99
+grow_direct ok
+u16
+sentinel ok
+invalid
+invalid ok
+forged
+forged ok
+mismatch
+mismatch ok
+bounds
+bounds ok
+invalid_b
+invalid_b ok
+forged_b
+forged_b ok
+u16_b
+u16_b ok
+u8
+pop
+20
+21
+22
+40
+14
+13
+12
+11
+10
+30
+single
+71
+0
+70
+0
+capboundary
+10
+8
+8
+60
+60
+17
+8
+clear
+0
+8
+0
+82
+83
+0
+set
+true
+100
+101
+true
+handles
+90
+91
+92
+200
+200
+true
+false
+94
+u32
+pop
+1010
+1011
+1012
+1030
+1004
+1003
+1002
+1001
+1000
+1020
+single
+1061
+0
+1060
+0
+capboundary
+1000
+8
+8
+1050
+1050
+1007
+8
+clear
+0
+8
+0
+1072
+1073
+0
+set
+true
+1090
+1091
+true
+handles
+1080
+1081
+1082
+3000000000
+3000000000
+true
+false
+1084
+u64
+pop
+100010
+100011
+100012
+100030
+100004
+100003
+100002
+100001
+100000
+100020
+single
+100061
+0
+100060
+0
+capboundary
+100000
+8
+8
+100050
+100050
+100007
+8
+clear
+0
+8
+0
+100072
+100073
+0
+set
+true
+100090
+100091
+true
+handles
+100080
+100081
+100082
+9000000000000
+9000000000000
+true
+false
+100084
+u8
+iter
+20
+7
+21
+6
+22
+5
+10
+4
+11
+3
+12
+2
+13
+1
+14
+0
+true
+head7
+50
+40
+41
+42
+43
+true
+u32
+iter
+1010
+7
+1011
+6
+1012
+5
+1000
+4
+1001
+3
+1002
+2
+1003
+1
+1004
+0
+true
+head7
+1040
+1030
+1031
+1032
+1033
+true
+u64
+iter
+100010
+7
+100011
+6
+100012
+5
+100000
+4
+100001
+3
+100002
+2
+100003
+1
+100004
+0
+true
+head7
+100040
+100030
+100031
+100032
+100033
+true
+iter empty
+0
+9999
+0
+0
+true
+iter empty ok
+iter invalid
+iter invalid ok
+iter ok
+gdeque smoke ok
+native ASan/LSan: clean
+emit-llvm sha256 run1=a2ff2c5d9e4da38e3ed5e139f5c109a718799f0f4ed64b29740d0aeb1a5d56c0 run2=a2ff2c5d9e4da38e3ed5e139f5c109a718799f0f4ed64b29740d0aeb1a5d56c0 identical=yes
+emit-llvm anl_mono symbols (182): anl_mono_17_gdeque_5Fsmoke_5Ftest__10_check_5Ftype__1_2_u8, anl_mono_17_gdeque_5Fsmoke_5Ftest__10_check_5Ftype__1_3_u32, anl_mono_17_gdeque_5Fsmoke_5Ftest__10_check_5Ftype__1_3_u64, anl_mono_17_gdeque_5Fsmoke_5Ftest__10_fill_5Ffront__1_2_u8, anl_mono_17_gdeque_5Fsmoke_5Ftest__10_fill_5Ffront__1_3_u32, anl_mono_17_gdeque_5Fsmoke_5Ftest__10_fill_5Ffront__1_3_u64, anl_mono_17_gdeque_5Fsmoke_5Ftest__11_print_5Findex__1_2_u8, anl_mono_17_gdeque_5Fsmoke_5Ftest__11_print_5Findex__1_3_u32, anl_mono_17_gdeque_5Fsmoke_5Ftest__11_print_5Findex__1_3_u64, anl_mono_17_gdeque_5Fsmoke_5Ftest__12_check_5Ffields__1_2_u8
+non-generic hello unchanged: Hello, World!
+cross-module .anh sha256=457825ba23b1c83d5c712683b7236ebaa89dff451a8433f7b5f636923307a1b0
+  anh templates contains: (templates
+  anh templates contains: (type struct std__gdeque__Deque (type-params (T))
+  anh templates contains: (type struct std__gdeque__DequePop (type-params (T)) (field deque (std__gdeque__Deque T)) (field value T))
+  anh templates contains: (field buf i64)
+  anh templates contains: (field len u64)
+  anh templates contains: (field cap u64)
+  anh templates contains: (field head u64)
+  anh templates contains: (fn std__gdeque__max_cap
+  anh templates contains: (fn std__gdeque__initial_cap
+  anh templates contains: (fn std__gdeque__header_len
+  anh templates contains: (fn std__gdeque__supported (type-params (T))
+  anh templates contains: (fn std__gdeque__slot_of
+  anh templates contains: (fn std__gdeque__elem_offset (type-params (T))
+  anh templates contains: (fn std__gdeque__valid (type-params (T))
+  anh templates contains: (fn std__gdeque__grow_h (type-params (T))
+  anh templates contains: (fn std__gdeque__load_elem (type-params (T))
+  anh templates contains: (fn std__gdeque__store_elem (type-params (T))
+  anh templates contains: (fn std__gdeque__invalid (type-params (T))
+  anh templates contains: (fn std__gdeque__new (type-params (T))
+  anh templates contains: (fn std__gdeque__len_h (type-params (T))
+  anh templates contains: (fn std__gdeque__capacity_h (type-params (T))
+  anh templates contains: (fn std__gdeque__get_or_h (type-params (T))
+  anh templates contains: (fn std__gdeque__len (type-params (T))
+  anh templates contains: (fn std__gdeque__capacity (type-params (T))
+  anh templates contains: (fn std__gdeque__get_or (type-params (T))
+  anh templates contains: (fn std__gdeque__push_back (type-params (T))
+  anh templates contains: (fn std__gdeque__push_front (type-params (T))
+  anh templates contains: (fn std__gdeque__pop_front_h (type-params (T))
+  anh templates contains: (fn std__gdeque__pop_back_h (type-params (T))
+  anh templates contains: (fn std__gdeque__set_h (type-params (T))
+  anh templates contains: (fn std__gdeque__pop_front (type-params (T))
+  anh templates contains: (fn std__gdeque__pop_back (type-params (T))
+  anh templates contains: (fn std__gdeque__set (type-params (T))
+  anh templates contains: (fn std__gdeque__set_h (type-params (T))
+  anh templates contains: (fn std__gdeque__clear (type-params (T))
+  anh templates contains: (fn std__gdeque__free (type-params (T))
+  anh templates contains: (type struct std__gdeque__DequeIter (type-params (T)) (field buf i64) (field len u64) (field cap u64) (field head u64) (field idx u64))
+  anh templates contains: (type struct std__gdeque__DequeStep (type-params (T)) (field done bool) (field value T) (field iter (std__gdeque__DequeIter T)))
+  anh templates contains: (fn std__gdeque__iter (type-params (T))
+  anh templates contains: (fn std__gdeque__iter_next (type-params (T))
+  anh templates contains: (fn std__gdeque__iter_remaining (type-params (T))
+  anh templates contains: (fn std__gdeque__iter_free (type-params (T))
+anh --check: anh check ok: gdeque_cross_lib
+cross check: check ok: gdeque_cross_main
+cross build with matching .anh: ok
+cross program stdout:
+44
+8
+3
+7
+2
+iter cross-module .anh sha256=7e9b8db63a5d4d2ce2701d7d43517c7f893ca4fef9bbc4703d42c10f8cb9462f
+iter anh --check: anh check ok: gdeque_iter_cross_lib
+iter cross check: check ok: gdeque_iter_cross_main
+iter cross program stdout:
+128
+5
+1
+1
+wrong arg type: rc=1 E_TYPE_INVALID [ANL] at 8:1: call argument type mismatch
+wrong value arity: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument count mismatch
+wrong type-arg arity: rc=1 E_TYPE_MISMATCH [TYPE] at 8:1: function std__gdeque__push_back expects 1 type argument, got 2
+effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 245:15: operation effect is not allowed by function declaration
+consumed read: rc=1 E_INIT_READ [V1] at 245:123: use of moved local
+omitted inst: rc=1 E_TYPE_INVALID [TYPE] at 7:1: function std__gdeque__new has type parameters; use (call (inst std__gdeque__new T...) ...)
+set wrong value type: rc=1 E_TYPE_INVALID [ANL] at 8:1: call argument type mismatch
+pop_front wrong fallback type: rc=1 E_TYPE_INVALID [ANL] at 8:1: call argument type mismatch
+set_h wrong value type: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+pop_back_h wrong arity: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument count mismatch
+consumed deque after pop_front: rc=1 E_INIT_READ [V1] at 245:122: use of moved local
+iter wrong arg type: rc=1 E_TYPE_INVALID [ANL] at 8:1: call argument type mismatch
+iter_next wrong fallback type: rc=1 E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+iter_next wrong arity: rc=1 E_TYPE_INVALID [ANL] at 9:1: call argument count mismatch
+consumed iterator: rc=1 E_INIT_READ [V1] at 245:170: use of moved local
+iter missing inst: rc=1 E_TYPE_INVALID [TYPE] at 9:1: function std__gdeque__iter_next has type parameters; use (call (inst std__gdeque__iter_next T...) ...)
+gdeque smoke ok

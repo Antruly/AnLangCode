@@ -1,0 +1,4 @@
+$ make sync-prim-test
+# exit_code=0
+python3 tests/sync_smoke.py
+sync smoke ok

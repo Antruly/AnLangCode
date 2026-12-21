@@ -1,0 +1,21 @@
+$ make coro-sched-test
+# exit_code=0
+python3 tests/coro_sched_smoke.py
+io_uring scheduler provider available
+core scheduler ok (epoll)
+cancel cleanup ok (epoll)
+multi tasks ok (epoll interp)
+multi tasks ok (epoll native)
+echo server ok (epoll interp)
+echo server ok (epoll native)
+core scheduler ok (io_uring)
+cancel cleanup ok (io_uring)
+multi tasks ok (io_uring interp)
+multi tasks ok (io_uring native)
+echo server ok (io_uring interp)
+echo server ok (io_uring native)
+scheduler churn/fuzz ok
+switch bench interpreter N=100 elapsed=442906857ns
+switch bench native N=1000 elapsed=84815ns (84.8ns/switch)
+switch bench native N=10000 elapsed=694204ns (69.4ns/switch)
+coro sched smoke ok

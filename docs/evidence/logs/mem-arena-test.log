@@ -1,0 +1,4 @@
+$ make mem-arena-test
+# exit_code=0
+python3 tests/mem_arena_smoke.py
+mem arena smoke ok

@@ -1,0 +1,4 @@
+$ make fs-locking-test
+# exit_code=0
+python3 tests/fs_locking_smoke.py
+fs locking smoke ok

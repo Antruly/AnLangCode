@@ -1,0 +1,4 @@
+$ make set-test
+# exit_code=0
+python3 tests/set_smoke.py
+set smoke ok

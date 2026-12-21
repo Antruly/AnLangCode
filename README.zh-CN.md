@@ -260,9 +260,10 @@ make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib 
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok（见 docs/CONFORMANCE.md）
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
+make stdlib-evidence-test -> stdlib evidence smoke ok（63 个模块；证据见 docs/evidence/STDLIB_EVIDENCE.md）
 ```
 
-其余 smoke/安全/provider 目标（全部通过）：`mem-test`、`io-test`、`backend-test`、
+其余 smoke/安全/provider 目标（全部通过）：`stdlib-evidence-test`、`mem-test`、`io-test`、`backend-test`、
 `consistency-test`、`llvm-own-region-test`、`anhi-test`、`fuzz-test`、`fuzz-gate-test`、`visibility-test`、`diag-test`、
 `vec-test`、`strbuf-test`、`strbuf-hex-test`、`strbuf-slice-test`、`mstr-test`、
 `mstr-fuzz-test`、`mstr-view-test`、`mstr-reclaim-test`、`set-test`、`map-test`、`hash-test`、`for-test`、

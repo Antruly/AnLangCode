@@ -1,0 +1,4 @@
+$ make sync-atomic-test
+# exit_code=0
+python3 tests/sync_atomic_smoke.py
+sync atomic smoke ok
