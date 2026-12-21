@@ -112,6 +112,8 @@ jobs:
         run: make manifest-cli-test
       - name: Generic option smoke test
         run: make gopt-test
+      - name: Generic pair smoke test
+        run: make gpair-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

@@ -418,7 +418,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gopt`
 
-纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`std.gvec` 的迭代器/`each`/回调、借用/引用（`(ref ...)`）元素访问、`Pair` 与其他通用容器仍留待阶段 12(f2b2)。
+纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`Pair<T, U>` 已由阶段 12(f2b2) 第 1 部分的 `std.gpair` 提供，`std.gvec` 的迭代器/`each`/回调、借用/引用（`(ref ...)`）元素访问与其他通用容器仍留待后续阶段。
 
 - `opt_none<T>() -> (Option T)`：构造 `none`；
 - `opt_some<T>(value T) -> (Option T)`：构造 `some` 并保存 `value`；
@@ -426,6 +426,15 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `is_none<T>(o (Option T)) -> bool`：消费 `o`，`some` 丢弃载荷返回 `false`，`none` 返回 `true`；
 - `unwrap_or<T>(o (Option T), fallback T) -> T`：消费 `o`，`some v` 丢弃 `fallback` 并返回 `v`，`none` 返回 `fallback`；
 - `flatten<T>(o (Option (Option T))) -> (Option T)`：消费 `o`，外层 `none` 返回 `none`，外层 `some inner` 原样返回 `inner`（覆盖嵌套泛型类型实例化）。
+
+## `std.gpair`
+
+纯 AnLang 实现的泛型键值对模块 `Pair<T, U>`（阶段 12(f2b2) 第 1 部分，模块 `std.gpair`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Pair<T, U>` 为泛型结构体，字段为 `first T` 与 `second U`；所有函数声明 `(effects)`，每个字段恰好移动或 `drop` 一次，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`pair_first`/`pair_second` 消费配对值，移出请求的字段并显式 `drop` 被丢弃的字段；`pair_swap` 消费 `Pair<T, U>` 并以交换后的值构造 `Pair<U, T>`。阶段 12(f2b2) 第 1 部分仅新增本模块；`std.gvec` 的迭代器/`each`/回调与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
+
+- `pair_make<T, U>(first T, second U) -> (Pair T U)`：构造 `Pair<T, U>`；
+- `pair_first<T, U>(p (Pair T U)) -> T`：消费 `p`，移出并返回 `first`，显式 `drop` 丢弃的 `second`；
+- `pair_second<T, U>(p (Pair T U)) -> U`：消费 `p`，移出并返回 `second`，显式 `drop` 丢弃的 `first`；
+- `pair_swap<T, U>(p (Pair T U)) -> (Pair U T)`：消费 `p`，返回交换 `first`/`second` 后的 `Pair<U, T>`。
 
 ## `std.mem`
 

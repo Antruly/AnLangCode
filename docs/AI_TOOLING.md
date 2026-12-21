@@ -61,6 +61,7 @@ make strmap-test       # std.strmap 字符串键哈希映射双后端测试
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
 make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）双后端测试
 make gopt-test         # std.gopt 泛型 Option<T> 双后端测试
+make gpair-test        # std.gpair 泛型 Pair<T, U> 双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
 make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试

@@ -286,6 +286,9 @@ manifest-cli-test: all
 gopt-test: all
 	python3 tests/gopt_smoke.py
 
+gpair-test: all
+	python3 tests/gpair_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 
