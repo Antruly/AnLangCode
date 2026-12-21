@@ -277,6 +277,9 @@ gvec-test: all
 manifest-test: all
 	python3 tests/manifest_smoke.py
 
+manifest-resolve-test: all
+	python3 tests/manifest_resolve_smoke.py
+
 gopt-test: all
 	python3 tests/gopt_smoke.py
 

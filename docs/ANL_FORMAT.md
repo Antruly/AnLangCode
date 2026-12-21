@@ -393,6 +393,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
 - 可见性：函数或类型名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；
 - 选择性导入：`(import "a.anl" (only sum pair (point p)))` 把选中的符号引入当前模块的非限定作用域，列表项 `(原名 别名)` 可重命名；别名冲突会被拒绝；
+- 无 `anlang.toml` 时导入路径沿用相对导入文件目录 + `ANLANG_INCLUDE_PATH` 的遗留规则；入口 `.anl` 向上找到 `anlang.toml` 后进入清单模式：按绝对路径（0a）、显式 `./`/`../`（0b）、包根、`include` 数组顺序、依赖名 ASCII 序、导入文件目录（4）解析，忽略 `ANLANG_INCLUDE_PATH`，`std/` 仅允许显式/include/依赖路径，越出声明根或符号链接逃逸报 `E_TYPE_INVALID [MANIFEST]`，全部未命中报 `IO [IMPORT]`；导入目标若声明 `std.*` 模块 ID 则只能经 `std/` 路径导入。详见 [MODULES.md](MODULES.md) 第 3 节。
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
 - `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
 - `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；

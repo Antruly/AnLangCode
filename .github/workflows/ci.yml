@@ -106,6 +106,8 @@ jobs:
         run: make gvec-test
       - name: Manifest parser smoke test
         run: make manifest-test
+      - name: Manifest import resolution smoke test
+        run: make manifest-resolve-test
       - name: Generic option smoke test
         run: make gopt-test
       - name: Sanitizer tests

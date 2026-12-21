@@ -1,9 +1,9 @@
 # 模块清单与模块解析设计 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a) 已实现，13(b)/13(c) 计划）
+- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a)、13(b) 已实现，13(c) 计划）
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[标准库文档](STDLIB.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端设计](LLVM_BACKEND.md)
 - 相关文档：[泛型、模板与单态化设计](GENERICS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[可变 String 与每字符串内存回收设计](MUTABLE_STRING.md)、[标准库设计原则](STDLIB_DESIGN.md)、[调试（Debug 构建与 DWARF 调试信息）](DEBUGGING.md)、[`.anldep` 绑定清单格式](ANLDEP_FORMAT.md)、[AI 工具接口](AI_TOOLING.md)、[C 互操作与动态库](C_FFI.md)、[字符串与运行时内存策略](MEMORY.md)
-- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/main.c`（13(a) 已实现）；`src/text/anl_imports.c` 等为 13(b) 计划
+- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`src/main.c`（13(a)、13(b) 已实现）
 
 本文冻结 AnLang 的模块清单 `anlang.toml` v1 与模块解析规则，使独立仓库（例如 `Antruly/anio`）可以直接被导入，而不需要临时环境变量，也不需要把源码复制进编译器源码树。本文是纯设计文档：不创建或修改编译器 C 代码、测试、Makefile、CI、标准库子模块、MCP 描述或 README 计数；文中新增接口、文件、错误与测试均标注为**计划**或**提案**。所有诊断复用 `include/anlangc/diag.h` 已有枚举，不新增错误码。
 
@@ -382,6 +382,12 @@ typedef struct anl_import_context {
 - 新增 `tests/manifest_resolve_smoke.py` 与 Makefile 目标 `manifest-resolve-test`：覆盖 0–4 搜索顺序、`include` 顺序、依赖名称排序、`std/` 不可遮蔽、`./`/`../` 权威性与缺失失败、越界/符号链接拒绝、模块 ID `std.*` 守卫、导入环、`.anh` 接口校验与解析错误传播、`.anlcache` 因清单内容/解析路径变化失效、无清单 `.anlcache` 指纹不变、`.anlinstcache` 无路径断言、`deps` 字面输出不变、清单下 clang 调用次数缓存命中。
 
 验收命令：`make manifest-resolve-test`（通过时输出 `manifest resolve smoke ok`）。
+
+实现状态：13(b) 已实现。实现中的澄清：
+
+- 共享解析器与解析映射缓存位于 `src/text/anl_manifest.c`（`anl_resolve_import`、`anl_resolve_import_at`、`anl_resolution_map_*`）；展开、`.anh` 校验、私有泛型扫描、指纹与缓存共用 CLI 的单一 `anl_import_context`。
+- `resolved_imports` 指纹行的命中根种类固定为 `absolute`（0a）、`relative`（0b）、`package`（1）、`include`（2）、`dependency`（3）或 `current`（4）；`manifest_roots` 对包根与 `include` 项使用空 name（`include` 在清单结构中只保留规范化路径），依赖使用依赖名。
+- 13(b) 不新增 `--manifest` CLI 选项或 `anlangc manifest` 命令（属于 13(c)）；`docs/MODULES.md` 第 3/4 节的函数签名与缓存字段按上文实现。
 
 ### 6.3 阶段 13(c)：`--manifest` 覆盖、依赖列表与文档
 

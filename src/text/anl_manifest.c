@@ -1,5 +1,6 @@
 #include "anlangc/anl_manifest.h"
 #include "anlangc/buf.h"
+#include "anlangc/checked.h"
 #include "anlangc/sha256.h"
 
 #include <errno.h>
@@ -1975,3 +1976,730 @@ anl_status anl_manifest_find_root(anl_arena *arena, const char *entry_path,
 }
 
 
+
+/* --- shared import resolver (docs/MODULES.md section 3) ----------------- */
+
+struct anl_resolution_map {
+  anl_arena arena;
+  anl_resolved_import *items;
+  size_t len;
+  size_t cap;
+};
+
+static void res_map_init(struct anl_resolution_map *map) {
+  anl_arena_init(&map->arena, 0);
+  map->items = NULL;
+  map->len = 0;
+  map->cap = 0;
+}
+
+static void res_map_destroy_internal(struct anl_resolution_map *map) {
+  anl_arena_destroy(&map->arena);
+  free(map->items);
+  map->items = NULL;
+  map->len = 0;
+  map->cap = 0;
+}
+
+struct anl_resolution_map *anl_resolution_map_new(void) {
+  struct anl_resolution_map *map =
+      (struct anl_resolution_map *)calloc(1u, sizeof(*map));
+  if (map == NULL) {
+    return NULL;
+  }
+  res_map_init(map);
+  return map;
+}
+
+void anl_resolution_map_free(struct anl_resolution_map *map) {
+  if (map == NULL) {
+    return;
+  }
+  res_map_destroy_internal(map);
+  free(map);
+}
+
+size_t anl_resolution_map_count(const struct anl_resolution_map *map) {
+  return map != NULL ? map->len : 0u;
+}
+
+const anl_resolved_import *anl_resolution_map_at(
+    const struct anl_resolution_map *map, size_t index) {
+  if (map == NULL || index >= map->len) {
+    return NULL;
+  }
+  return &map->items[index];
+}
+
+static const char *res_canonical_path(anl_arena *arena, const char *path) {
+  if (path == NULL) {
+    return NULL;
+  }
+  errno = 0;
+  char *real = realpath(path, NULL);
+  if (real != NULL) {
+    const char *copy = anl_arena_strndup(arena, real, strlen(real));
+    free(real);
+    return copy;
+  }
+  char *abs = manifest_abs_path(path);
+  if (abs == NULL) {
+    return NULL;
+  }
+  char *norm = manifest_normalize_abs(abs);
+  free(abs);
+  if (norm == NULL) {
+    return NULL;
+  }
+  const char *copy = anl_arena_strndup(arena, norm, strlen(norm));
+  free(norm);
+  return copy;
+}
+
+static char *res_join_n(const char *base, const char *spec, size_t spec_len) {
+  size_t blen = strlen(base);
+  bool need_slash = blen > 0u && base[blen - 1u] != '/';
+  size_t total = 0;
+  if (!anl_size_add(blen, need_slash ? 1u : 0u, &total) ||
+      !anl_size_add(total, spec_len, &total) ||
+      !anl_size_add(total, 1u, &total)) {
+    return NULL;
+  }
+  char *out = (char *)malloc(total);
+  if (out == NULL) {
+    return NULL;
+  }
+  memcpy(out, base, blen);
+  size_t at = blen;
+  if (need_slash) {
+    out[at++] = '/';
+  }
+  if (spec_len > 0u) {
+    memcpy(out + at, spec, spec_len);
+  }
+  at += spec_len;
+  out[at] = '\0';
+  return out;
+}
+
+static bool res_probe_readable(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (f == NULL) {
+    return false;
+  }
+  fclose(f);
+  return true;
+}
+
+static bool res_spec_is_explicit_relative(const char *spec, size_t len) {
+  if (len >= 2u && spec[0] == '.' && spec[1] == '/') {
+    return true;
+  }
+  if (len >= 3u && spec[0] == '.' && spec[1] == '.' && spec[2] == '/') {
+    return true;
+  }
+  return false;
+}
+
+static bool res_manifest_in_any_root(const anl_manifest *m, const char *path) {
+  if (manifest_path_within(m->root_dir, path)) {
+    return true;
+  }
+  for (size_t i = 0; i < m->include_count; ++i) {
+    if (manifest_path_within(m->includes[i], path)) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < m->dep_count; ++i) {
+    if (manifest_path_within(m->deps[i].canonical_dir, path)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+typedef struct res_result {
+  bool ok;
+  const char *resolved;
+  const char *kind;
+  anl_status status;
+  anl_diag_code code;
+  const char *rule;
+  const char *message;
+} res_result;
+
+typedef struct res_state {
+  struct anl_resolution_map *map;
+  const anl_manifest *manifest;
+  const char *from_path;
+  const char *from_loc;
+  const char *spec;
+  size_t spec_len;
+  res_result result;
+} res_state;
+
+static bool res_fail(res_state *s, anl_status status, anl_diag_code code,
+                     const char *rule, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  const char *msg = manifest_vformat(&s->map->arena, fmt, ap);
+  va_end(ap);
+  s->result.ok = false;
+  s->result.resolved = NULL;
+  s->result.kind = NULL;
+  s->result.status = status;
+  s->result.code = code;
+  s->result.rule = rule;
+  s->result.message = msg != NULL ? msg : "import resolution failed";
+  return false;
+}
+
+static void res_fail_oom(res_state *s) {
+  (void)res_fail(s, ANL_ERR_OOM, ANL_DIAG_OUT_OF_MEMORY, "MANIFEST",
+                 "out of memory while resolving import '%s' from %s",
+                 s->spec, s->from_loc);
+}
+
+static bool res_tried_note(anl_buf *tried, const char *desc,
+                           const char *path) {
+  if (tried->len > 0u) {
+    if (!anl_buf_append(tried, ", ", 2u)) {
+      return false;
+    }
+  }
+  if (desc != NULL && desc[0] != '\0') {
+    if (!anl_buf_append(tried, desc, strlen(desc)) ||
+        !anl_buf_append_byte(tried, (unsigned char)':')) {
+      return false;
+    }
+  }
+  return anl_buf_append(tried, path, strlen(path));
+}
+
+typedef enum res_cand {
+  RES_CAND_MISS = 0,
+  RES_CAND_FOUND,
+  RES_CAND_FAIL
+} res_cand;
+
+static res_cand res_try_candidate(res_state *s, const char *joined,
+                                  const char *single_root, bool union_roots,
+                                  const char *escape_what,
+                                  char **out_canon) {
+  *out_canon = NULL;
+  if (joined == NULL) {
+    res_fail_oom(s);
+    return RES_CAND_FAIL;
+  }
+  char *lex = manifest_normalize_abs(joined);
+  if (lex == NULL) {
+    res_fail_oom(s);
+    return RES_CAND_FAIL;
+  }
+  bool inside;
+  if (single_root != NULL) {
+    inside = manifest_path_within(single_root, lex);
+  } else if (union_roots) {
+    inside = res_manifest_in_any_root(s->manifest, lex);
+  } else {
+    inside = true;
+  }
+  free(lex);
+  if (!inside) {
+    (void)res_fail(s, ANL_ERR_CHECK, ANL_DIAG_TYPE_INVALID, "MANIFEST",
+                   "import '%s' from %s escapes %s", s->spec, s->from_loc,
+                   escape_what);
+    return RES_CAND_FAIL;
+  }
+  struct stat lst;
+  errno = 0;
+  if (lstat(joined, &lst) != 0) {
+    int err = errno;
+    if (err == ENOENT || err == ENOTDIR) {
+      return RES_CAND_MISS;
+    }
+    (void)res_fail(s, ANL_ERR_CHECK, ANL_DIAG_TYPE_INVALID, "MANIFEST",
+                   "cannot inspect import '%s' from %s at candidate '%s': %s",
+                   s->spec, s->from_loc, joined, strerror(err));
+    return RES_CAND_FAIL;
+  }
+  errno = 0;
+  char *real = realpath(joined, NULL);
+  if (real == NULL) {
+    int err = errno;
+    (void)res_fail(s, ANL_ERR_CHECK, ANL_DIAG_TYPE_INVALID, "MANIFEST",
+                   "import '%s' from %s candidate '%s' is not a resolvable "
+                   "regular file: %s",
+                   s->spec, s->from_loc, joined, strerror(err));
+    return RES_CAND_FAIL;
+  }
+  if (single_root != NULL) {
+    inside = manifest_path_within(single_root, real);
+  } else if (union_roots) {
+    inside = res_manifest_in_any_root(s->manifest, real);
+  } else {
+    inside = true;
+  }
+  if (!inside) {
+    (void)res_fail(s, ANL_ERR_CHECK, ANL_DIAG_TYPE_INVALID, "MANIFEST",
+                   "import '%s' from %s resolves to '%s', outside %s", s->spec,
+                   s->from_loc, real, escape_what);
+    free(real);
+    return RES_CAND_FAIL;
+  }
+  struct stat st;
+  if (stat(real, &st) != 0 || !S_ISREG(st.st_mode)) {
+    (void)res_fail(s, ANL_ERR_CHECK, ANL_DIAG_TYPE_INVALID, "MANIFEST",
+                   "import '%s' from %s candidate '%s' is not a regular file",
+                   s->spec, s->from_loc, joined);
+    free(real);
+    return RES_CAND_FAIL;
+  }
+  FILE *probe = fopen(real, "rb");
+  if (probe == NULL) {
+    int err = errno;
+    (void)res_fail(s, ANL_ERR_IO, ANL_DIAG_IO, "IMPORT",
+                   "cannot read import '%s' from %s candidate '%s': %s",
+                   s->spec, s->from_loc, real, strerror(err));
+    free(real);
+    return RES_CAND_FAIL;
+  }
+  fclose(probe);
+  *out_canon = real;
+  return RES_CAND_FOUND;
+}
+
+static void res_set_found(res_state *s, char *canon, const char *kind) {
+  if (canon == NULL) {
+    res_fail_oom(s);
+    return;
+  }
+  const char *copy = anl_arena_strndup(&s->map->arena, canon, strlen(canon));
+  free(canon);
+  if (copy == NULL) {
+    res_fail_oom(s);
+    return;
+  }
+  s->result.ok = true;
+  s->result.resolved = copy;
+  s->result.kind = kind;
+  s->result.status = ANL_OK;
+  s->result.code = ANL_DIAG_NONE;
+  s->result.rule = NULL;
+  s->result.message = NULL;
+}
+
+static void res_resolve_manifest(res_state *s, const char *from_canon) {
+  const anl_manifest *m = s->manifest;
+  const char *spec = s->spec;
+  size_t spec_len = s->spec_len;
+  if (spec_len > 0u && spec[0] == '/') {
+    char *joined = res_join_n("", spec, spec_len);
+    char *canon = NULL;
+    res_cand c =
+        res_try_candidate(s, joined, NULL, false, "the filesystem", &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      res_set_found(s, canon, "absolute");
+    } else if (c == RES_CAND_MISS) {
+      (void)res_fail(s, ANL_ERR_IO, ANL_DIAG_IO, "IMPORT",
+                     "cannot resolve import '%s' from %s: absolute path not "
+                     "found",
+                     spec, s->from_loc);
+    }
+    return;
+  }
+
+  const char *dir = manifest_dirname_arena(&s->map->arena, from_canon);
+  if (dir == NULL) {
+    res_fail_oom(s);
+    return;
+  }
+
+  if (res_spec_is_explicit_relative(spec, spec_len)) {
+    char *joined = res_join_n(dir, spec, spec_len);
+    char *canon = NULL;
+    res_cand c = res_try_candidate(s, joined, NULL, true,
+                                   "the declared import roots", &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      res_set_found(s, canon, "relative");
+    } else if (c == RES_CAND_MISS) {
+      (void)res_fail(s, ANL_ERR_IO, ANL_DIAG_IO, "IMPORT",
+                     "cannot resolve import '%s' from %s (explicit relative "
+                     "path not found; tried root: %s)",
+                     spec, s->from_loc, dir);
+    }
+    return;
+  }
+
+  bool std_spec = spec_len >= 4u && memcmp(spec, "std/", 4u) == 0;
+  anl_buf tried;
+  anl_buf_init(&tried);
+
+  if (!std_spec) {
+    if (!res_tried_note(&tried, "package", m->root_dir)) {
+      anl_buf_free(&tried);
+      res_fail_oom(s);
+      return;
+    }
+    char *joined = res_join_n(m->root_dir, spec, spec_len);
+    char *canon = NULL;
+    res_cand c =
+        res_try_candidate(s, joined, m->root_dir, false, "the package root",
+                          &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      anl_buf_free(&tried);
+      res_set_found(s, canon, "package");
+      return;
+    }
+    if (c == RES_CAND_FAIL) {
+      anl_buf_free(&tried);
+      return;
+    }
+  }
+
+  for (size_t i = 0; i < m->include_count; ++i) {
+    if (!res_tried_note(&tried, "include", m->includes[i])) {
+      anl_buf_free(&tried);
+      res_fail_oom(s);
+      return;
+    }
+    char *joined = res_join_n(m->includes[i], spec, spec_len);
+    char *canon = NULL;
+    res_cand c = res_try_candidate(s, joined, m->includes[i], false,
+                                   "the include root", &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      anl_buf_free(&tried);
+      res_set_found(s, canon, "include");
+      return;
+    }
+    if (c == RES_CAND_FAIL) {
+      anl_buf_free(&tried);
+      return;
+    }
+  }
+
+  for (size_t i = 0; i < m->dep_count; ++i) {
+    if (strcmp(m->deps[i].name, "std") == 0) {
+      continue;
+    }
+    if (!res_tried_note(&tried, m->deps[i].name,
+                        m->deps[i].canonical_dir)) {
+      anl_buf_free(&tried);
+      res_fail_oom(s);
+      return;
+    }
+    char *joined = res_join_n(m->deps[i].canonical_dir, spec, spec_len);
+    char *canon = NULL;
+    res_cand c = res_try_candidate(s, joined, m->deps[i].canonical_dir, false,
+                                   "the dependency root", &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      anl_buf_free(&tried);
+      res_set_found(s, canon, "dependency");
+      return;
+    }
+    if (c == RES_CAND_FAIL) {
+      anl_buf_free(&tried);
+      return;
+    }
+  }
+
+  if (!std_spec) {
+    if (!res_tried_note(&tried, "current", dir)) {
+      anl_buf_free(&tried);
+      res_fail_oom(s);
+      return;
+    }
+    char *joined = res_join_n(dir, spec, spec_len);
+    char *canon = NULL;
+    res_cand c = res_try_candidate(s, joined, NULL, true,
+                                   "the declared import roots", &canon);
+    free(joined);
+    if (c == RES_CAND_FOUND) {
+      anl_buf_free(&tried);
+      res_set_found(s, canon, "current");
+      return;
+    }
+    if (c == RES_CAND_FAIL) {
+      anl_buf_free(&tried);
+      return;
+    }
+  }
+
+  const char *tried_str = tried.len > 0u ? (const char *)tried.data : "(none)";
+  (void)res_fail(s, ANL_ERR_IO, ANL_DIAG_IO, "IMPORT",
+                 "cannot resolve import '%s' from %s (tried roots: %s)", spec,
+                 s->from_loc, tried_str);
+  anl_buf_free(&tried);
+}
+
+static anl_status res_legacy_impl(anl_arena *arena, const char *from_path,
+                                  const char *spec, size_t spec_len,
+                                  char **out_canonical) {
+  if (arena == NULL || from_path == NULL || spec == NULL ||
+      out_canonical == NULL) {
+    return ANL_ERR_INVALID_ARGUMENT;
+  }
+  *out_canonical = NULL;
+  anl_buf b;
+  anl_buf_init(&b);
+  bool ok = true;
+  if (spec_len > 0u && spec[0] == '/') {
+    ok = anl_buf_append(&b, spec, spec_len);
+  } else {
+    size_t from_len = strlen(from_path);
+    size_t cut = 0;
+    for (size_t i = from_len; i > 0; --i) {
+      if (from_path[i - 1u] == '/') {
+        cut = i;
+        break;
+      }
+    }
+    ok = anl_buf_append(&b, from_path, cut) &&
+         anl_buf_append(&b, spec, spec_len) &&
+         anl_buf_append_byte(&b, (unsigned char)'\0');
+    if (!ok) {
+      anl_buf_free(&b);
+      return ANL_ERR_OOM;
+    }
+    const char *candidate = (const char *)b.data;
+    if (!res_probe_readable(candidate)) {
+      const char *inc_env = getenv("ANLANG_INCLUDE_PATH");
+      if (inc_env != NULL && inc_env[0] != '\0') {
+        const char *scan = inc_env;
+        while (*scan != '\0') {
+          const char *sep = strchr(scan, ':');
+          size_t dl = sep != NULL ? (size_t)(sep - scan) : strlen(scan);
+          if (dl > 0u) {
+            anl_buf cand;
+            anl_buf_init(&cand);
+            bool cand_ok =
+                anl_buf_append(&cand, scan, dl) &&
+                anl_buf_append_byte(&cand, (unsigned char)'/') &&
+                anl_buf_append(&cand, spec, spec_len) &&
+                anl_buf_append_byte(&cand, (unsigned char)'\0');
+            if (!cand_ok) {
+              anl_buf_free(&cand);
+              anl_buf_free(&b);
+              return ANL_ERR_OOM;
+            }
+            if (res_probe_readable((const char *)cand.data)) {
+              anl_buf_free(&b);
+              b = cand;
+              ok = true;
+              break;
+            }
+            anl_buf_free(&cand);
+          }
+          if (sep == NULL) {
+            break;
+          }
+          scan = sep + 1;
+        }
+      }
+    }
+  }
+  if (!ok) {
+    anl_buf_free(&b);
+    return ANL_ERR_OOM;
+  }
+  const char *data = b.data != NULL ? (const char *)b.data : "";
+  size_t len = b.len;
+  while (len > 0u && data[len - 1u] == '\0') {
+    len -= 1u;
+  }
+  char *copy = anl_arena_strndup(arena, data, len);
+  anl_buf_free(&b);
+  if (copy == NULL) {
+    return ANL_ERR_OOM;
+  }
+  *out_canonical = copy;
+  return ANL_OK;
+}
+
+static const anl_resolved_import *res_map_find(
+    const struct anl_resolution_map *map, const char *from,
+    const char *spec, size_t spec_len) {
+  for (size_t i = 0; i < map->len; ++i) {
+    const anl_resolved_import *e = &map->items[i];
+    if (e->spec_len == spec_len &&
+        (spec_len == 0u || memcmp(e->spec, spec, spec_len) == 0) &&
+        strcmp(e->from_path, from) == 0) {
+      return e;
+    }
+  }
+  return NULL;
+}
+
+static bool res_map_store(struct anl_resolution_map *map,
+                          const res_state *s, size_t line, size_t column) {
+  if (map->len == map->cap) {
+    size_t ncap = map->cap == 0u ? 8u : map->cap * 2u;
+    anl_resolved_import *grown = (anl_resolved_import *)realloc(
+        map->items, ncap * sizeof(*map->items));
+    if (grown == NULL) {
+      return false;
+    }
+    map->items = grown;
+    map->cap = ncap;
+  }
+  anl_resolved_import *e = &map->items[map->len];
+  memset(e, 0, sizeof(*e));
+  e->from_path = s->from_path;
+  e->spec = s->spec;
+  e->spec_len = s->spec_len;
+  e->resolved_path = s->result.resolved;
+  e->root_kind = s->result.kind;
+  e->status = s->result.ok ? ANL_OK : s->result.status;
+  e->diag_code = s->result.code;
+  e->diag_rule = s->result.rule;
+  e->diag_message = s->result.message;
+  e->line = line;
+  e->column = column;
+  map->len += 1u;
+  return true;
+}
+
+anl_status anl_resolve_import_at(anl_arena *arena, anl_import_context *ctx,
+                                 const char *importing_path, const char *spec,
+                                 size_t spec_len, size_t line, size_t column,
+                                 char **out_canonical, anl_diag_list *diags) {
+  if (out_canonical != NULL) {
+    *out_canonical = NULL;
+  }
+  if (arena == NULL || importing_path == NULL ||
+      (spec == NULL && spec_len > 0u) || out_canonical == NULL) {
+    return ANL_ERR_INVALID_ARGUMENT;
+  }
+  if (spec == NULL) {
+    spec = "";
+  }
+  if (ctx == NULL || ctx->manifest == NULL) {
+    return res_legacy_impl(arena, importing_path, spec, spec_len,
+                           out_canonical);
+  }
+  if (line == 0u) {
+    line = 1u;
+  }
+  if (column == 0u) {
+    column = 1u;
+  }
+
+  struct anl_resolution_map local_map;
+  struct anl_resolution_map *map = ctx->resolutions;
+  bool temporary = false;
+  if (map == NULL) {
+    res_map_init(&local_map);
+    map = &local_map;
+    temporary = true;
+  }
+
+  const char *from_canon = res_canonical_path(&map->arena, importing_path);
+  const char *spec_copy = anl_arena_strndup(&map->arena, spec, spec_len);
+  const char *from_loc = NULL;
+  if (from_canon == NULL || spec_copy == NULL) {
+    if (temporary) {
+      res_map_destroy_internal(&local_map);
+    }
+    return ANL_ERR_OOM;
+  }
+  from_loc = manifest_format(&map->arena, "%s:%zu:%zu", from_canon, line,
+                             column);
+  if (from_loc == NULL) {
+    if (temporary) {
+      res_map_destroy_internal(&local_map);
+    }
+    return ANL_ERR_OOM;
+  }
+
+  const anl_resolved_import *found = res_map_find(map, from_canon, spec, spec_len);
+  res_result result;
+  memset(&result, 0, sizeof(result));
+  if (found != NULL) {
+    result.ok = found->status == ANL_OK;
+    result.resolved = found->resolved_path;
+    result.kind = found->root_kind;
+    result.status = found->status;
+    result.code = found->diag_code;
+    result.rule = found->diag_rule;
+    result.message = found->diag_message;
+  } else {
+    res_state st;
+    memset(&st, 0, sizeof(st));
+    st.map = map;
+    st.manifest = ctx->manifest;
+    st.from_path = from_canon;
+    st.from_loc = from_loc;
+    st.spec = spec_copy;
+    st.spec_len = spec_len;
+    res_resolve_manifest(&st, from_canon);
+    result = st.result;
+    if (result.message == NULL && !result.ok) {
+      result.status = ANL_ERR_OOM;
+      result.code = ANL_DIAG_OUT_OF_MEMORY;
+      result.rule = "MANIFEST";
+      result.message = "out of memory while resolving import";
+    }
+    if (!res_map_store(map, &st, line, column)) {
+      if (temporary) {
+        res_map_destroy_internal(&local_map);
+      }
+      return ANL_ERR_OOM;
+    }
+  }
+
+  anl_status status = result.ok ? ANL_OK : result.status;
+  if (status == ANL_OK) {
+    const char *target = result.resolved != NULL ? result.resolved : "";
+    char *out;
+    if (temporary) {
+      out = anl_arena_strndup(arena, target, strlen(target));
+      if (out == NULL) {
+        status = ANL_ERR_OOM;
+      }
+    } else {
+      out = (char *)target;
+    }
+    if (status == ANL_OK) {
+      *out_canonical = out;
+    }
+  } else {
+    const char *msg = result.message != NULL ? result.message : "import failed";
+    if (diags != NULL) {
+      const char *stored_msg = msg;
+      if (temporary) {
+        stored_msg = anl_arena_strndup(arena, msg, strlen(msg));
+      }
+      if (stored_msg == NULL) {
+        status = ANL_ERR_OOM;
+      } else {
+        anl_diag d;
+        d.code = result.code;
+        d.rule = result.rule != NULL ? result.rule : "IMPORT";
+        d.node = (size_t)-1;
+        d.span.start = 0;
+        d.span.end = 0;
+        d.message = stored_msg;
+        if (!anl_diag_list_push(diags, d)) {
+          status = ANL_ERR_OOM;
+        }
+      }
+    }
+  }
+  if (temporary) {
+    res_map_destroy_internal(&local_map);
+  }
+  return status;
+}
+
+anl_status anl_resolve_import(anl_arena *arena, anl_import_context *ctx,
+                              const char *importing_path, const char *spec,
+                              size_t spec_len, char **out_canonical,
+                              anl_diag_list *diags) {
+  return anl_resolve_import_at(arena, ctx, importing_path, spec, spec_len, 1u,
+                               1u, out_canonical, diags);
+}

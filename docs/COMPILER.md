@@ -338,7 +338,7 @@ LLVM 会利用未定义行为做优化，因此从 Core 到 LLVM IR 的翻译必
 
 泛型模板、单态化与 `.anh` 扩展的设计记录见 [GENERICS.md](GENERICS.md)。
 
-模块清单 `anlang.toml` 与独立仓库导入解析设计见 [MODULES.md](MODULES.md)。
+模块清单 `anlang.toml` 与独立仓库导入解析设计见 [MODULES.md](MODULES.md)。阶段 13(b) 起，展开、`.anh` 接口校验递归、私有泛型扫描、构建指纹与 `.anlcache` 共用同一个 `anl_import_context` 与内存解析映射：命中清单时按 [MODULES.md](MODULES.md) 第 3 节顺序解析并忽略 `ANLANG_INCLUDE_PATH`，校验阶段的解析失败（缺失、越界、符号链接逃逸、非普通文件）不再静默跳过而是输出 `IO [IMPORT]` 或 `E_TYPE_INVALID [MANIFEST]` 并以非零退出，且不写产物、不更新 `.anlcache`。清单模式在 `build_fingerprint` 末尾（`instances` 之后）按固定顺序追加 `manifest_path`、`manifest_sha256`、`manifest_roots`（`kind:name:canonical_dir` 行）与排序去重的 `resolved_imports`（`from\tspec\tresolved\tkind` 行），因此清单字节或解析目标变化都会使 `.anlcache` 失效；无清单模式不追加任何字段，指纹字节与旧行为一致，`.anlinstcache` 格式、实例键与无路径约束不变。`make manifest-resolve-test` 运行清单解析冒烟测试。
 
 `anlangc build` 在成功构建并至少具化一个泛型实例（函数实例 `anl_mono_*` 或类型实例 `anl_mono_t_*`）时，会在输出文件旁写出确定性的 `<output>.anlinstcache` 清单：
 

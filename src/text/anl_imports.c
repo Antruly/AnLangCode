@@ -40,6 +40,7 @@ typedef struct imp_import {
 typedef struct imp_ctx {
   anl_arena *arena;
   anl_diag_list *diags;
+  anl_import_context *import_ctx;
   anl_buf decls;
   imp_module modules[IMP_MAX_MODULES];
   size_t module_count;
@@ -1102,14 +1103,6 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   memset(&rw, 0, sizeof(rw));
   rw.ctx = ctx;
   rw.mod = m;
-  /* Resolve directory relative to the current path. */
-  char dir[1024];
-  size_t pl = strlen(path);
-  size_t cut = pl;
-  for (size_t i = pl; i > 0; --i) if (path[i - 1] == '/') { cut = i; break; }
-  if (cut >= sizeof(dir)) { fail(ctx, "path too long"); return ANL_ERR_IO; }
-  memcpy(dir, path, cut);
-  dir[cut] = '\0';
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (!form_is(item, "import")) continue;
@@ -1117,47 +1110,69 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
         item->as.list.items[1]->kind != ANL_SEXPR_STRING)
       return ANL_ERR_FORMAT;
     const anl_sexpr *str = item->as.list.items[1];
-    char ipath[1024];
-    if (str->as.string.len > 0 && str->as.string.data[0] == '/') {
-      if (str->as.string.len + 1u > sizeof(ipath)) return ANL_ERR_IO;
-      memcpy(ipath, str->as.string.data, str->as.string.len);
-      ipath[str->as.string.len] = '\0';
-    } else {
-      if (cut + str->as.string.len + 1u > sizeof(ipath)) return ANL_ERR_IO;
-      memcpy(ipath, dir, cut);
-      memcpy(ipath + cut, str->as.string.data, str->as.string.len);
-      ipath[cut + str->as.string.len] = '\0';
-      FILE *probe = fopen(ipath, "rb");
-      if (probe) fclose(probe);
-      else {
-        const char *inc_env = getenv("ANLANG_INCLUDE_PATH");
-        if (inc_env && inc_env[0]) {
-          const char *scan = inc_env;
-          while (*scan) {
-            const char *sep = strchr(scan, ':');
-            size_t dl = sep ? (size_t)(sep - scan) : strlen(scan);
-            if (dl > 0u) {
-              char cand[1024];
-              int written = snprintf(cand, sizeof(cand), "%.*s/%.*s", (int)dl, scan,
-                                     (int)str->as.string.len, str->as.string.data);
-              if (written > 0 && (size_t)written < sizeof(cand)) {
-                FILE *tryf = fopen(cand, "rb");
-                if (tryf) {
-                  fclose(tryf);
-                  memcpy(ipath, cand, (size_t)written + 1u);
-                  break;
-                }
-              }
-            }
-            if (!sep) break;
-            scan = sep + 1;
-          }
+    size_t imp_line = 1;
+    size_t imp_col = 1;
+    if (ctx->cur_text != NULL) {
+      size_t stop = str->span.start;
+      if (stop > ctx->cur_len) stop = ctx->cur_len;
+      for (size_t k = 0; k < stop; ++k) {
+        if (ctx->cur_text[k] == '\n') {
+          imp_line += 1;
+          imp_col = 1;
+        } else {
+          imp_col += 1;
         }
       }
     }
+    char *ipath = NULL;
+    size_t diag_before = ctx->diags != NULL ? ctx->diags->len : 0;
+    status = anl_resolve_import_at(ctx->arena, ctx->import_ctx, path,
+                                   str->as.string.data, str->as.string.len,
+                                   imp_line, imp_col, &ipath, ctx->diags);
+    if (status != ANL_OK) {
+      if (ctx->diags != NULL && ctx->diags->len > diag_before) {
+        ctx->diags->items[diag_before].span.start = str->span.start;
+        ctx->diags->items[diag_before].span.end = str->span.end;
+      }
+      return status;
+    }
+    if (ipath == NULL) return ANL_ERR_OOM;
     imp_module *target = NULL;
     status = process_file(ctx, ipath, false, &target);
     if (status != ANL_OK) return status;
+    if (ctx->import_ctx != NULL && ctx->import_ctx->manifest != NULL &&
+        target != NULL && target->id != NULL &&
+        strncmp(target->id, "std.", 4u) == 0 &&
+        !(str->as.string.len >= 4u &&
+          memcmp(str->as.string.data, "std/", 4u) == 0)) {
+      anl_buf msg;
+      anl_buf_init(&msg);
+      bool ok = append_s(ctx, &msg, "renamed import ");
+      if (ok) {
+        for (size_t k = 0; k < str->as.string.len && ok; ++k) {
+          ok = append(ctx, &msg, str->as.string.data + k, 1u);
+        }
+      }
+      char loc[64];
+      snprintf(loc, sizeof loc, "%zu:%zu", imp_line, imp_col);
+      ok = ok && append_s(ctx, &msg, " at ") && append_s(ctx, &msg, path) &&
+           append_s(ctx, &msg, ":") && append_s(ctx, &msg, loc) &&
+           append_s(ctx, &msg, " resolves to module '") &&
+           append_s(ctx, &msg, target->id) &&
+           append_s(ctx, &msg, "' (std.* modules require a 'std/' import path)");
+      char *msg_copy = NULL;
+      if (ok) msg_copy = dup_str(ctx, (const char *)msg.data, msg.len);
+      anl_buf_free(&msg);
+      if (!ok || msg_copy == NULL) return ANL_ERR_OOM;
+      if (ctx->diags != NULL) {
+        anl_diag d = {.code = ANL_DIAG_TYPE_INVALID, .rule = "MANIFEST",
+                      .node = (size_t)-1,
+                      .span = {str->span.start, str->span.end},
+                      .message = msg_copy};
+        if (!anl_diag_list_push(ctx->diags, d)) return ANL_ERR_OOM;
+      }
+      return ANL_ERR_CHECK;
+    }
     if (rw.import_count >= IMP_MAX_IMPORTS) return ANL_ERR_CHECK;
     imp_import *im = &rw.imports[rw.import_count++];
     memset(im, 0, sizeof(*im));
@@ -1230,9 +1245,10 @@ static int origin_cmp(const void *a, const void *b) {
   return 0;
 }
 
-anl_status anl_anl_expand_file_mapped(anl_arena *arena, const char *path, anl_buf *out,
-                                      anl_expand_origin **origins, size_t *origin_count,
-                                      anl_diag_list *diags) {
+anl_status anl_anl_expand_file_mapped_ctx(
+    anl_arena *arena, const anl_import_context *import_ctx, const char *path,
+    anl_buf *out, anl_expand_origin **origins, size_t *origin_count,
+    anl_diag_list *diags) {
   if (origins != NULL) *origins = NULL;
   if (origin_count != NULL) *origin_count = 0;
   /* Preserve the original source bytes (positions, comments) when there are
@@ -1261,13 +1277,21 @@ anl_status anl_anl_expand_file_mapped(anl_arena *arena, const char *path, anl_bu
   memset(&ctx, 0, sizeof(ctx));
   ctx.arena = arena;
   ctx.diags = diags;
+  ctx.import_ctx = (anl_import_context *)import_ctx;
   ctx.track_origins = origins != NULL && origin_count != NULL;
   ctx.pending_origin = (size_t)-1;
   ctx.last_line = 1;
   anl_buf_init(&ctx.decls);
   anl_buf_init(&ctx.root_module_form);
   imp_module *root = NULL;
-  anl_status status = process_file(&ctx, path, true, &root);
+  char *root_canon = NULL;
+  const char *root_path = path;
+  if (import_ctx != NULL && import_ctx->manifest != NULL) {
+    root_canon = realpath(path, NULL);
+    if (root_canon != NULL) root_path = root_canon;
+  }
+  anl_status status = process_file(&ctx, root_path, true, &root);
+  free(root_canon);
   if (status == ANL_OK) {
     if (!append_s(&ctx, out, "(anl 1\n  ") ||
         !anl_buf_append(out, ctx.root_module_form.data, ctx.root_module_form.len) ||
@@ -1308,7 +1332,23 @@ anl_status anl_anl_expand_file_mapped(anl_arena *arena, const char *path, anl_bu
   return status;
 }
 
+anl_status anl_anl_expand_file_mapped(anl_arena *arena, const char *path, anl_buf *out,
+                                      anl_expand_origin **origins, size_t *origin_count,
+                                      anl_diag_list *diags) {
+  return anl_anl_expand_file_mapped_ctx(arena, NULL, path, out, origins,
+                                        origin_count, diags);
+}
+
+anl_status anl_anl_expand_file_ctx(anl_arena *arena,
+                                   const anl_import_context *import_ctx,
+                                   const char *path, anl_buf *out,
+                                   anl_diag_list *diags) {
+  return anl_anl_expand_file_mapped_ctx(arena, import_ctx, path, out, NULL,
+                                        NULL, diags);
+}
+
 anl_status anl_anl_expand_file(anl_arena *arena, const char *path, anl_buf *out,
                              anl_diag_list *diags) {
-  return anl_anl_expand_file_mapped(arena, path, out, NULL, NULL, diags);
+  return anl_anl_expand_file_mapped_ctx(arena, NULL, path, out, NULL, NULL,
+                                        diags);
 }

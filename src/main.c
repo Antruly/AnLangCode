@@ -244,6 +244,13 @@ static anl_arena g_manifest_arena;
 static anl_manifest *g_manifest = NULL;
 static anl_import_context g_cli_import_context;
 
+static void free_cli_import_context(void) {
+  if (g_cli_import_context.resolutions != NULL) {
+    anl_resolution_map_free(g_cli_import_context.resolutions);
+    g_cli_import_context.resolutions = NULL;
+  }
+}
+
 static anl_diag_code manifest_status_code(anl_status status) {
   if (status == ANL_ERR_FORMAT) return ANL_DIAG_FORMAT;
   if (status == ANL_ERR_IO) return ANL_DIAG_IO;
@@ -341,9 +348,21 @@ static int ensure_entry_manifest(const char *entry) {
     report_manifest_diags(manifest_path, src, source.len, &diags, status);
     rc = 1;
   } else {
+    static bool cleanup_registered = false;
     g_manifest = manifest;
     g_cli_import_context.manifest = manifest;
     g_cli_import_context.resolutions = NULL;
+    struct anl_resolution_map *map = anl_resolution_map_new();
+    if (map == NULL) {
+      fprintf(stderr, "anlangc: out of memory\n");
+      rc = 1;
+    } else {
+      g_cli_import_context.resolutions = map;
+      if (!cleanup_registered) {
+        cleanup_registered = true;
+        (void)atexit(free_cli_import_context);
+      }
+    }
   }
   anl_buf_free(&source);
   anl_diag_list_free(&diags);
@@ -422,8 +441,9 @@ static anl_status load_core_source(const char *path, anl_arena *arena,
   if (path_has_suffix(path, ".anl")) {
     anl_buf expanded;
     anl_buf_init(&expanded);
-    status = anl_anl_expand_file_mapped(arena, path, &expanded, &g_exp_origins,
-                                         &g_exp_origin_count, diags);
+    status = anl_anl_expand_file_mapped_ctx(arena, &g_cli_import_context,
+                                             path, &expanded, &g_exp_origins,
+                                             &g_exp_origin_count, diags);
     anl_anl_line_map lmap;
     lmap.entries = NULL;
     lmap.count = 0;
@@ -589,7 +609,8 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK && path_has_suffix(core_path, ".anl")) {
     anl_buf expanded;
     anl_buf_init(&expanded);
-    status = anl_anl_expand_file(&arena, core_path, &expanded, &diagnostics);
+    status = anl_anl_expand_file_ctx(&arena, &g_cli_import_context, core_path,
+                                     &expanded, &diagnostics);
     if (status == ANL_OK)
       status = anl_anl_lower_ffi(&arena, env,
                                 expanded.data != NULL ? (const char *)expanded.data : "",
@@ -1115,6 +1136,119 @@ static bool build_scan_instances(anl_arena *arena, const char *input,
   return ok;
 }
 
+
+static int build_line_cmp(const void *a, const void *b) {
+  const char *const *x = (const char *const *)a;
+  const char *const *y = (const char *const *)b;
+  return strcmp(*x, *y);
+}
+
+static bool build_manifest_fingerprint_fields(anl_sha256_ctx *hf) {
+  const anl_manifest *m = g_cli_import_context.manifest;
+  if (m == NULL) {
+    return true;
+  }
+  hash_field(hf, "manifest_path", m->manifest_path,
+             strlen(m->manifest_path));
+  hash_field(hf, "manifest_sha256", m->manifest_sha256, 64u);
+  anl_buf roots;
+  anl_buf_init(&roots);
+  bool ok = anl_buf_append(&roots, "package::", 9u) &&
+            anl_buf_append(&roots, m->root_dir, strlen(m->root_dir)) &&
+            anl_buf_append_byte(&roots, (unsigned char)'\n');
+  for (size_t i = 0; i < m->include_count && ok; ++i) {
+    ok = anl_buf_append(&roots, "include::", 9u) &&
+         anl_buf_append(&roots, m->includes[i], strlen(m->includes[i])) &&
+         anl_buf_append_byte(&roots, (unsigned char)'\n');
+  }
+  for (size_t i = 0; i < m->dep_count && ok; ++i) {
+    ok = anl_buf_append(&roots, "dependency:", 11u) &&
+         anl_buf_append(&roots, m->deps[i].name, strlen(m->deps[i].name)) &&
+         anl_buf_append_byte(&roots, (unsigned char)':') &&
+         anl_buf_append(&roots, m->deps[i].canonical_dir,
+                        strlen(m->deps[i].canonical_dir)) &&
+         anl_buf_append_byte(&roots, (unsigned char)'\n');
+  }
+  if (!ok) {
+    anl_buf_free(&roots);
+    return false;
+  }
+  hash_field(hf, "manifest_roots",
+             roots.data != NULL ? (const char *)roots.data : "", roots.len);
+  anl_buf_free(&roots);
+
+  const struct anl_resolution_map *map = g_cli_import_context.resolutions;
+  size_t count = anl_resolution_map_count(map);
+  char **lines = NULL;
+  size_t line_count = 0;
+  bool resolved_ok = true;
+  if (count > 0u) {
+    lines = (char **)calloc(count, sizeof(*lines));
+    if (lines == NULL) {
+      return false;
+    }
+  }
+  for (size_t i = 0; i < count && resolved_ok; ++i) {
+    const anl_resolved_import *e = anl_resolution_map_at(map, i);
+    if (e == NULL || e->status != ANL_OK || e->resolved_path == NULL) {
+      continue;
+    }
+    anl_buf line;
+    anl_buf_init(&line);
+    bool line_ok =
+        anl_buf_append(&line, e->from_path, strlen(e->from_path)) &&
+        anl_buf_append_byte(&line, (unsigned char)'\t') &&
+        anl_buf_append(&line, e->spec, e->spec_len) &&
+        anl_buf_append_byte(&line, (unsigned char)'\t') &&
+        anl_buf_append(&line, e->resolved_path, strlen(e->resolved_path)) &&
+        anl_buf_append_byte(&line, (unsigned char)'\t') &&
+        anl_buf_append(&line, e->root_kind != NULL ? e->root_kind : "",
+                       e->root_kind != NULL ? strlen(e->root_kind) : 0u) &&
+        anl_buf_append_byte(&line, (unsigned char)'\n');
+    if (!line_ok) {
+      anl_buf_free(&line);
+      resolved_ok = false;
+      break;
+    }
+    char *copy = (char *)malloc(line.len + 1u);
+    if (copy == NULL) {
+      anl_buf_free(&line);
+      resolved_ok = false;
+      break;
+    }
+    memcpy(copy, line.data, line.len);
+    copy[line.len] = '\0';
+    anl_buf_free(&line);
+    lines[line_count++] = copy;
+  }
+  anl_buf resolved;
+  anl_buf_init(&resolved);
+  if (resolved_ok && line_count > 1u) {
+    qsort(lines, line_count, sizeof(*lines), build_line_cmp);
+  }
+  if (resolved_ok) {
+    for (size_t i = 0; i < line_count && resolved_ok; ++i) {
+      bool dup = i > 0u && strcmp(lines[i], lines[i - 1u]) == 0;
+      if (!dup) {
+        resolved_ok = anl_buf_append(&resolved, lines[i], strlen(lines[i]));
+      }
+    }
+  }
+  for (size_t i = 0; i < line_count; ++i) {
+    free(lines[i]);
+  }
+  free(lines);
+  if (!resolved_ok) {
+    anl_buf_free(&resolved);
+    return false;
+  }
+  hash_field(hf, "resolved_imports",
+             resolved.data != NULL ? (const char *)resolved.data : "",
+             resolved.len);
+  anl_buf_free(&resolved);
+  return true;
+}
+
 static bool build_fingerprint(const char *input, bool debug, const char *cpu,
                               build_kind kind, build_inst_list *insts_out,
                               char out_hex[65]) {
@@ -1130,7 +1264,8 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
   size_t src_len = 0;
   bool ok = true;
   if (path_has_suffix(input, ".anl")) {
-    if (anl_anl_expand_file(&arena, input, &expanded, &diags) != ANL_OK) {
+    if (anl_anl_expand_file_ctx(&arena, &g_cli_import_context, input,
+                                &expanded, &diags) != ANL_OK) {
       ok = false;
     } else {
       src = expanded.data != NULL ? (const char *)expanded.data : "";
@@ -1193,6 +1328,9 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
                    lines.len);
       }
       anl_buf_free(&lines);
+    }
+    if (!build_manifest_fingerprint_fields(&ctx)) {
+      ok = false;
     }
     anl_sha256_final_hex(&ctx, out_hex);
     free(abs);
@@ -1454,7 +1592,8 @@ static int ffi_emit_llvm_files(const char *abi_path, const char *binding_path,
   if (status == ANL_OK)
     status = anl_ffi_binding_parse(&arena, env, bind_text, bind_src.len, &diags);
   if (status == ANL_OK && path_has_suffix(core_path, ".anl")) {
-    status = anl_anl_expand_file(&arena, core_path, &expanded, &diags);
+    status = anl_anl_expand_file_ctx(&arena, &g_cli_import_context, core_path,
+                                     &expanded, &diags);
     if (status == ANL_OK)
       status = anl_anl_lower_ffi(&arena, env,
                                 expanded.data ? (const char *)expanded.data : "",
@@ -1631,8 +1770,24 @@ static bool anh_puts(anl_buf *o, const char *s) {
   return anl_buf_append(o, s, strlen(s));
 }
 
-static bool build_resolve_import(const char *cur_path, const char *imp,
-                                 size_t imp_len, char *out, size_t cap);
+static void diag_line_col(const char *text, size_t len, size_t off,
+                          size_t *line, size_t *column) {
+  size_t ln = 1;
+  size_t col = 1;
+  if (text != NULL) {
+    size_t stop = off < len ? off : len;
+    for (size_t i = 0; i < stop; ++i) {
+      if (text[i] == '\n') {
+        ln += 1;
+        col = 1;
+      } else {
+        col += 1;
+      }
+    }
+  }
+  *line = ln;
+  *column = col;
+}
 
 static bool anh_form(const anl_sexpr *e, const char *h) {
   if (!e || e->kind != ANL_SEXPR_LIST || e->as.list.len == 0 ||
@@ -1701,6 +1856,8 @@ typedef struct anh_private_generics {
   anh_priv_name *fns;
   const char *visited[64];
   size_t visited_count;
+  anl_diag_list *diags;
+  anl_status status;
 } anh_private_generics;
 
 static bool anh_priv_push(anl_arena *arena, anh_priv_name **head,
@@ -1785,12 +1942,29 @@ static bool anh_scan_private_file(anl_arena *arena,
       } else if (anh_form(item, "import") && item->as.list.len >= 2) {
         const anl_sexpr *str = item->as.list.items[1];
         if (str != NULL && str->kind == ANL_SEXPR_STRING) {
-          char resolved[4096];
-          if (build_resolve_import(path, str->as.string.data,
-                                   str->as.string.len, resolved,
-                                   sizeof resolved) &&
-              path_has_suffix(resolved, ".anl"))
+          size_t line = 1;
+          size_t col = 1;
+          diag_line_col(text, src.len, str->span.start, &line, &col);
+          char *resolved = NULL;
+          size_t diag_before =
+              priv->diags != NULL ? priv->diags->len : 0u;
+          anl_status rst = anl_resolve_import_at(
+              arena, &g_cli_import_context, path, str->as.string.data,
+              str->as.string.len, line, col, &resolved, priv->diags);
+          if (rst != ANL_OK) {
+            if (priv->diags != NULL && priv->diags->len > diag_before) {
+              priv->diags->items[diag_before].span.start = str->span.start;
+              priv->diags->items[diag_before].span.end = str->span.end;
+            }
+            if (g_cli_import_context.manifest != NULL) {
+              priv->status = rst;
+              ok = false;
+              break;
+            }
+          } else if (resolved != NULL &&
+                     path_has_suffix(resolved, ".anl")) {
             ok = anh_scan_private_file(arena, priv, resolved, depth + 1);
+          }
         }
       }
     }
@@ -2613,7 +2787,11 @@ static anl_status anh_load_source(const char *path, anl_arena *arena,
     status = anl_core_check_program(arena, module, diags, &program);
   if (status == ANL_OK) status = anl_core_validate(program, diags);
   if (status == ANL_OK && path_has_suffix(path, ".anl") && priv != NULL) {
-    if (!anh_scan_private_file(arena, priv, path, 0)) status = ANL_ERR_OOM;
+    priv->diags = diags;
+    priv->status = ANL_OK;
+    if (!anh_scan_private_file(arena, priv, path, 0)) {
+      status = priv->status != ANL_OK ? priv->status : ANL_ERR_OOM;
+    }
   }
   return status;
 }
@@ -3085,56 +3263,6 @@ static bool build_sexpr_form(const anl_sexpr *e, const char *h) {
          memcmp(e->as.list.items[0]->as.atom.data, h, strlen(h)) == 0;
 }
 
-static bool build_probe_readable(const char *p) {
-  FILE *f = fopen(p, "rb");
-  if (f != NULL) {
-    fclose(f);
-    return true;
-  }
-  return false;
-}
-
-static bool build_resolve_import(const char *cur_path, const char *imp,
-                                 size_t imp_len, char *out, size_t cap) {
-  if (imp_len > 0 && imp[0] == '/') {
-    if (imp_len + 1u > cap) return false;
-    memcpy(out, imp, imp_len);
-    out[imp_len] = '\0';
-    return true;
-  }
-  size_t cut = strlen(cur_path);
-  for (size_t i = cut; i > 0; --i) {
-    if (cur_path[i - 1] == '/') { cut = i; break; }
-  }
-  if (cut > 0 && cur_path[cut - 1] != '/') cut = 0;
-  if (cut + imp_len + 1u <= cap) {
-    memcpy(out, cur_path, cut);
-    memcpy(out + cut, imp, imp_len);
-    out[cut + imp_len] = '\0';
-    if (build_probe_readable(out)) return true;
-  }
-  const char *inc_env = getenv("ANLANG_INCLUDE_PATH");
-  if (inc_env != NULL && inc_env[0] != '\0') {
-    const char *scan = inc_env;
-    while (*scan != '\0') {
-      const char *sep = strchr(scan, ':');
-      size_t dl = sep != NULL ? (size_t)(sep - scan) : strlen(scan);
-      if (dl > 0u) {
-        if (dl + 1u + imp_len + 1u <= cap) {
-          memcpy(out, scan, dl);
-          out[dl] = '/';
-          memcpy(out + dl + 1u, imp, imp_len);
-          out[dl + 1u + imp_len] = '\0';
-          if (build_probe_readable(out)) return true;
-        }
-      }
-      if (sep == NULL) break;
-      scan = sep + 1;
-    }
-  }
-  return false;
-}
-
 static bool build_interface_path(const char *src, char *out, size_t cap) {
   if (!path_has_suffix(src, ".anl")) return false;
   size_t len = strlen(src);
@@ -3170,12 +3298,48 @@ static int build_verify_imports_rec(const char *path, int depth,
       continue;
     const anl_sexpr *str = item->as.list.items[1];
     if (str == NULL || str->kind != ANL_SEXPR_STRING) continue;
-    char resolved[4096];
-    if (!build_resolve_import(path, str->as.string.data, str->as.string.len,
-                              resolved, sizeof resolved))
-      continue;
+    size_t line = 1;
+    size_t col = 1;
+    diag_line_col(text, raw.len, str->span.start, &line, &col);
+    char *resolved = NULL;
+    size_t diag_before = diags.len;
+    anl_status rst = anl_resolve_import_at(
+        &arena, &g_cli_import_context, path, str->as.string.data,
+        str->as.string.len, line, col, &resolved, &diags);
+    if (rst != ANL_OK) {
+      if (diags.len > diag_before) {
+        diags.items[diag_before].span.start = str->span.start;
+        diags.items[diag_before].span.end = str->span.end;
+      }
+      if (g_cli_import_context.manifest != NULL) {
+        g_diag_file = path;
+        report_diags(stderr, text, raw.len, &diags,
+                     "import resolution failed", rst);
+      }
+      rc = 1;
+      break;
+    }
+    if (resolved == NULL) {
+      rc = 1;
+      break;
+    }
     char *canon = realpath(resolved, NULL);
-    if (canon == NULL) continue;
+    if (canon == NULL) {
+      if (g_cli_import_context.manifest != NULL) {
+        anl_diag d = {.code = ANL_DIAG_IO, .rule = "IMPORT",
+                      .node = (size_t)-1,
+                      .span = {str->span.start, str->span.end},
+                      .message = "cannot resolve import target"};
+        if (anl_diag_list_push(&diags, d)) {
+          g_diag_file = path;
+          report_diags(stderr, text, raw.len, &diags,
+                       "import resolution failed", ANL_ERR_IO);
+        }
+        rc = 1;
+        break;
+      }
+      continue;
+    }
     if (build_path_list_has(visited, canon)) {
       free(canon);
       continue;
@@ -3402,7 +3566,8 @@ static int lower_file(const char *path) {
   const char *text = source.data != NULL ? (const char *)source.data : "";
   anl_buf expanded;
   anl_buf_init(&expanded);
-  status = anl_anl_expand_file(&arena, path, &expanded, &diagnostics);
+  status = anl_anl_expand_file_ctx(&arena, &g_cli_import_context, path,
+                                   &expanded, &diagnostics);
   if (status == ANL_OK)
     status = anl_anl_lower(&arena,
                           expanded.data != NULL ? (const char *)expanded.data : "",
