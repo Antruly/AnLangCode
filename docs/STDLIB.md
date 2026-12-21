@@ -423,7 +423,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gopt`
 
-纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`Pair<T, U>` 已由阶段 12(f2b2) 第 1 部分的 `std.gpair` 提供，`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`each`/回调式迭代、借用/引用（`(ref ...)`）元素访问与其他通用容器仍留待后续阶段。
+纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`Pair<T, U>` 已由阶段 12(f2b2) 第 1 部分的 `std.gpair` 提供，`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`Res<T, E>` 已由阶段 12(f2b2) 第 3 部分的 `std.gres` 提供，`each`/回调式迭代、借用/引用（`(ref ...)`）元素访问与其他通用容器仍留待后续阶段。
 
 - `opt_none<T>() -> (Option T)`：构造 `none`；
 - `opt_some<T>(value T) -> (Option T)`：构造 `some` 并保存 `value`；
@@ -434,12 +434,24 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gpair`
 
-纯 AnLang 实现的泛型键值对模块 `Pair<T, U>`（阶段 12(f2b2) 第 1 部分，模块 `std.gpair`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Pair<T, U>` 为泛型结构体，字段为 `first T` 与 `second U`；所有函数声明 `(effects)`，每个字段恰好移动或 `drop` 一次，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`pair_first`/`pair_second` 消费配对值，移出请求的字段并显式 `drop` 被丢弃的字段；`pair_swap` 消费 `Pair<T, U>` 并以交换后的值构造 `Pair<U, T>`。阶段 12(f2b2) 第 1 部分仅新增本模块；`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`each`/回调式迭代与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
+纯 AnLang 实现的泛型键值对模块 `Pair<T, U>`（阶段 12(f2b2) 第 1 部分，模块 `std.gpair`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Pair<T, U>` 为泛型结构体，字段为 `first T` 与 `second U`；所有函数声明 `(effects)`，每个字段恰好移动或 `drop` 一次，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`pair_first`/`pair_second` 消费配对值，移出请求的字段并显式 `drop` 被丢弃的字段；`pair_swap` 消费 `Pair<T, U>` 并以交换后的值构造 `Pair<U, T>`。阶段 12(f2b2) 第 1 部分仅新增本模块；`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`Res<T, E>` 已由阶段 12(f2b2) 第 3 部分的 `std.gres` 提供，`each`/回调式迭代与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
 
 - `pair_make<T, U>(first T, second U) -> (Pair T U)`：构造 `Pair<T, U>`；
 - `pair_first<T, U>(p (Pair T U)) -> T`：消费 `p`，移出并返回 `first`，显式 `drop` 丢弃的 `second`；
 - `pair_second<T, U>(p (Pair T U)) -> U`：消费 `p`，移出并返回 `second`，显式 `drop` 丢弃的 `first`；
 - `pair_swap<T, U>(p (Pair T U)) -> (Pair U T)`：消费 `p`，返回交换 `first`/`second` 后的 `Pair<U, T>`。
+
+## `std.gres`
+
+纯 AnLang 实现的泛型结果模块 `Res<T, E>`（阶段 12(f2b2) 第 3 部分，模块 `std.gres`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Res<T, E>` 为泛型枚举，包含小写变体 `ok`（携带单个载荷字段 `value T`）与 `err`（携带单个载荷字段 `error E`）；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_ok`/`is_err` 消费结果值（线性所有权）并在对应分支丢弃载荷后返回布尔结果；`unwrap_or` 消费结果，`ok` 分支丢弃 fallback 并返回载荷，`err` 分支丢弃 `err` 载荷并返回 fallback；`unwrap_err_or` 消费结果，`err` 分支丢弃 fallback 并返回载荷，`ok` 分支丢弃 `ok` 载荷并返回 fallback；`res_swap` 消费 `Res<T, E>` 并返回交换 `ok`/`err` 后的 `Res<E, T>`。阶段 12(f2b2) 第 3 部分仅新增本模块；`std.gvec` 的 `each`/回调式迭代与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
+
+- `res_ok<T, E>(v T) -> (Res T E)`：构造携带 `v` 的 `ok`；
+- `res_err<T, E>(e E) -> (Res T E)`：构造携带 `e` 的 `err`；
+- `is_ok<T, E>(r (Res T E)) -> bool`：消费 `r`，`ok` 丢弃载荷返回 `true`，`err` 丢弃载荷返回 `false`；
+- `is_err<T, E>(r (Res T E)) -> bool`：消费 `r`，`ok` 丢弃载荷返回 `false`，`err` 丢弃载荷返回 `true`；
+- `unwrap_or<T, E>(r (Res T E), fallback T) -> T`：消费 `r`，`ok v` 丢弃 `fallback` 并返回 `v`，`err e` 丢弃 `err` 载荷并返回 `fallback`；
+- `unwrap_err_or<T, E>(r (Res T E), fallback E) -> E`：消费 `r`，`err e` 丢弃 `fallback` 并返回 `e`，`ok v` 丢弃 `ok` 载荷并返回 `fallback`；
+- `res_swap<T, E>(r (Res T E)) -> (Res E T)`：消费 `r`，`ok v` 返回携带 `error v` 的 `err`，`err e` 返回携带 `value e` 的 `ok`。
 
 ## `std.mem`
 
@@ -492,7 +504,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2）；模块总数保持 50，完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2）；模块总数保持 51，完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
 
 ## `std.hash`
 

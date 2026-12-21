@@ -289,6 +289,9 @@ gopt-test: all
 gpair-test: all
 	python3 tests/gpair_smoke.py
 
+gres-test: all
+	python3 tests/gres_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

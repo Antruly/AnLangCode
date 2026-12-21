@@ -114,6 +114,8 @@ jobs:
         run: make gopt-test
       - name: Generic pair smoke test
         run: make gpair-test
+      - name: Generic result smoke test
+        run: make gres-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility
