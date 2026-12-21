@@ -2278,6 +2278,43 @@ static anl_eval_value *eval_cast(anl_eval_ctx *ev, anl_eval_frame *frame,
     return NULL;
   }
   const bool checked = atom_is(items[1], "checked");
+  if (atom_is(items[1], "bits") && from->bits == to->bits) {
+    if (from->kind == ANL_SEM_FLOAT && to->kind == ANL_SEM_INT) {
+      uint64_t raw = 0;
+      if (from->bits == 32) {
+        float f = (float)va->as.floating;
+        uint32_t u = 0;
+        memcpy(&u, &f, sizeof(u));
+        raw = (uint64_t)u;
+      } else if (from->bits == 64) {
+        double d = va->as.floating;
+        memcpy(&raw, &d, sizeof(raw));
+      } else {
+        ev_fail(ev, op, ANL_DIAG_UNSUPPORTED, "unsupported cast");
+        return NULL;
+      }
+      return val_int(ev, to, raw);
+    }
+    if (from->kind == ANL_SEM_INT && to->kind == ANL_SEM_FLOAT) {
+      const uint64_t raw = eval_u64(va) & int_mask(from->bits);
+      double d = 0.0;
+      if (to->bits == 32) {
+        uint32_t u = (uint32_t)raw;
+        float f = 0.0f;
+        memcpy(&f, &u, sizeof(f));
+        d = (double)f;
+      } else if (to->bits == 64) {
+        memcpy(&d, &raw, sizeof(d));
+      } else {
+        ev_fail(ev, op, ANL_DIAG_UNSUPPORTED, "unsupported cast");
+        return NULL;
+      }
+      return val_float(ev, to, d);
+    }
+    if (from->kind == ANL_SEM_FLOAT && to->kind == ANL_SEM_FLOAT) {
+      return val_float(ev, to, va->as.floating);
+    }
+  }
   if (from->kind == ANL_SEM_INT && to->kind == ANL_SEM_INT &&
       from->bits <= 64 && to->bits <= 64) {
     const anl_i128 numeric = from->is_signed
@@ -2337,11 +2374,6 @@ static anl_eval_value *eval_cast(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return make_result(ev, to, true,
                        val_int(ev, to, (uint64_t)numeric & int_mask(to->bits)));
-  }
-  if (atom_is(items[1], "bits") && from->bits == to->bits) {
-    if (from->kind == ANL_SEM_FLOAT && to->kind == ANL_SEM_FLOAT) {
-      return val_float(ev, to, va->as.floating);
-    }
   }
   ev_fail(ev, op, ANL_DIAG_UNSUPPORTED, "unsupported cast");
   return NULL;

@@ -1152,8 +1152,8 @@ static void build_native_lib_list_free(build_native_lib_list *l);
 static int build_collect_native_libs(const char *input,
                                      build_native_lib_list *out);
 static int anl_library_emit(const char *input, const char *out_path,
-                            const char *anh_path, bool debug, const char *cpu,
-                            bool shared);
+                            const char *final_output, const char *anh_path,
+                            bool debug, const char *cpu, bool shared);
 
 static int emit_llvm_file_ex(const char *path, const char *out_path,
                              bool debug, const char *cpu,
@@ -1516,12 +1516,14 @@ static int build_native_file_direct(const char *input, const char *output,
                                     bool debug, const char *cpu,
                                     build_kind kind,
                                     const build_native_lib_list *libs,
-                                    const char *anh_out) {
+                                    const char *anh_out,
+                                    const char *final_output) {
   if (kind == BUILD_KIND_STATIC) {
     return build_static_archive(input, output, debug, cpu, libs);
   }
   if (kind == BUILD_KIND_ANL_SHARED) {
-    return anl_library_emit(input, output, anh_out, debug, cpu, true);
+    return anl_library_emit(input, output, final_output, anh_out, debug, cpu,
+                            true);
   }
   char tmpl[1024] = "/tmp/anlangc-ir-XXXXXX";
   int fd = mkstemp(tmpl);
@@ -1668,7 +1670,7 @@ static int build_native_file_opt(const char *input, const char *output,
                                  const char *anh_out) {
   if (g_dry_run) {
     return build_native_file_direct(input, output, debug, cpu, kind, libs,
-                                    anh_out);
+                                    anh_out, output);
   }
   int out_fd = -1;
   char *tmp = anl_create_temp_beside(output, &out_fd);
@@ -1679,7 +1681,8 @@ static int build_native_file_opt(const char *input, const char *output,
   }
   if (out_fd >= 0) close(out_fd);
   if (kind == BUILD_KIND_STATIC) unlink(tmp);
-  int rc = build_native_file_direct(input, tmp, debug, cpu, kind, libs, anh_out);
+  int rc = build_native_file_direct(input, tmp, debug, cpu, kind, libs, anh_out,
+                                    output);
   if (rc == 0) {
     if (!anl_replace_path(tmp, output)) {
       fprintf(stderr, "anlangc: cannot replace output '%s': %s\n", output,
@@ -5650,8 +5653,8 @@ static bool append_ir_meta_constant(anl_buf *ll, const anl_buf *meta) {
 }
 
 static int anl_library_emit(const char *input, const char *out_path,
-                            const char *anh_path, bool debug, const char *cpu,
-                            bool shared) {
+                            const char *final_output, const char *anh_path,
+                            bool debug, const char *cpu, bool shared) {
   const char *diag_label = shared ? "anl-shared failed" : "anlo failed";
   if (shared && g_target != ANL_LLVM_TARGET_LINUX) {
     fprintf(stderr,
@@ -5856,8 +5859,9 @@ static int anl_library_emit(const char *input, const char *out_path,
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
     if (shared) {
-      const char *base = strrchr(out_path, '/');
-      base = base != NULL ? base + 1 : out_path;
+      const char *named = final_output != NULL ? final_output : out_path;
+      const char *base = strrchr(named, '/');
+      base = base != NULL ? base + 1 : named;
       int sn = snprintf(soname_arg, sizeof soname_arg, "-Wl,-soname,%s", base);
       if (sn <= 0 || (size_t)sn >= sizeof soname_arg) {
         fprintf(stderr, "anlangc: output file name is too long\n");
@@ -5928,7 +5932,7 @@ static int anl_library_emit(const char *input, const char *out_path,
 
 static int anlo_file(const char *input, const char *out_path,
                      const char *anh_path, bool debug, const char *cpu) {
-  return anl_library_emit(input, out_path, anh_path, debug, cpu, false);
+  return anl_library_emit(input, out_path, NULL, anh_path, debug, cpu, false);
 }
 
 static bool default_anl_shared_anh(const char *out_path, char *buf,

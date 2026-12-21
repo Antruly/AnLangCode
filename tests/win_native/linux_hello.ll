@@ -24,6 +24,7 @@ bb_anl_unreachable:
 @anl_str_lock = internal global i32 0
 @anl_argc = internal global i64 0
 @anl_argv = internal global ptr null
+@anl_region_tokens = internal global ptr null
 define internal void @anl_str_lock_acquire() nounwind {
 entry:
   br label %try
@@ -71,20 +72,68 @@ entry:
   call void @anl_str_lock_acquire()
   %h = load ptr, ptr @anl_str_head
   store ptr null, ptr @anl_str_head
+  %rt = load ptr, ptr @anl_region_tokens
+  store ptr null, ptr @anl_region_tokens
   call void @anl_str_lock_release()
   br label %loop
 loop:
   %p = phi ptr [ %h, %entry ], [ %next, %body ]
   %isnull = icmp eq ptr %p, null
-  br i1 %isnull, label %done, label %body
+  br i1 %isnull, label %rtloop_pre, label %body
 body:
   %next = load ptr, ptr %p
   call void @free(ptr %p)
   br label %loop
+rtloop_pre:
+  br label %rtloop
+rtloop:
+  %tp = phi ptr [ %rt, %rtloop_pre ], [ %tnext, %rtbody ]
+  %tisnull = icmp eq ptr %tp, null
+  br i1 %tisnull, label %done, label %rtbody
+rtbody:
+  %tnext = load ptr, ptr %tp
+  call void @anl_obj_free(ptr %tp)
+  br label %rtloop
 done:
   ret void
 }
-
+define internal dso_local ptr @anl_obj_alloc_align(i64 %size, i64 %align) nounwind {
+entry:
+  %small = icmp ult i64 %align, 8
+  %a0 = select i1 %small, i64 8, i64 %align
+  %z = icmp eq i64 %size, 0
+  %s0 = select i1 %z, i64 1, i64 %size
+  %t1 = add i64 %s0, %a0
+  %ov1 = icmp ult i64 %t1, %s0
+  %rawsz = add i64 %t1, 8
+  %ov2 = icmp ult i64 %rawsz, %t1
+  %am1 = sub i64 %a0, 1
+  %pow = and i64 %a0, %am1
+  %np = icmp ne i64 %pow, 0
+  %b1 = or i1 %ov1, %ov2
+  %bad = or i1 %b1, %np
+  br i1 %bad, label %fail, label %alloc
+alloc:
+  %raw = call ptr @malloc(i64 %rawsz)
+  %null = icmp eq ptr %raw, null
+  br i1 %null, label %fail, label %alignit
+alignit:
+  %rawi = ptrtoint ptr %raw to i64
+  %off = add i64 %rawi, 8
+  %sum = add i64 %off, %am1
+  %ov3 = icmp ult i64 %sum, %off
+  br i1 %ov3, label %fail, label %alignedb
+alignedb:
+  %neg = xor i64 %am1, -1
+  %alignedi = and i64 %sum, %neg
+  %aligned = inttoptr i64 %alignedi to ptr
+  %back = getelementptr i8, ptr %aligned, i64 -8
+  store ptr %raw, ptr %back
+  ret ptr %aligned
+fail:
+  call void @abort()
+  unreachable
+}
 define internal dso_local ptr @anl_cell_alloc(i64 %size) nounwind {
 entry:
   %z = icmp eq i64 %size, 0
@@ -100,66 +149,167 @@ ok:
 }
 define internal dso_local void @anl_cell_free(ptr %p) nounwind {
 entry:
+  %isnull = icmp eq ptr %p, null
+  br i1 %isnull, label %done, label %body
+body:
   call void @free(ptr %p)
-  ret void
-}
-define internal dso_local ptr @anl_shared_alloc(i64 %size) nounwind {
-entry:
-  %tot = add i64 %size, 8
-  %base = call ptr @anl_cell_alloc(i64 %tot)
-  store i64 1, ptr %base
-  %p = getelementptr i8, ptr %base, i64 8
-  ret ptr %p
-}
-define internal dso_local void @anl_shared_retain(ptr %p) nounwind {
-entry:
-  %base = getelementptr i8, ptr %p, i64 -8
-  %c = load i64, ptr %base
-  %c2 = add i64 %c, 1
-  store i64 %c2, ptr %base
-  ret void
-}
-define internal dso_local void @anl_shared_release(ptr %p) nounwind {
-entry:
-  %base = getelementptr i8, ptr %p, i64 -8
-  %c = load i64, ptr %base
-  %c2 = sub i64 %c, 1
-  store i64 %c2, ptr %base
-  %z = icmp sle i64 %c2, 0
-  br i1 %z, label %freeit, label %done
-freeit:
-  call void @anl_cell_free(ptr %base)
   br label %done
 done:
   ret void
 }
-define internal dso_local ptr @anl_region_push(ptr %headp, i64 %size) nounwind {
+define internal dso_local void @anl_obj_free(ptr %p) nounwind {
 entry:
-  %tot = add i64 %size, 16
-  %base = call ptr @anl_cell_alloc(i64 %tot)
-  %old = load ptr, ptr %headp
-  store ptr %old, ptr %base
-  store ptr %base, ptr %headp
-  %p = getelementptr i8, ptr %base, i64 16
-  ret ptr %p
+  %isnull = icmp eq ptr %p, null
+  br i1 %isnull, label %done, label %body
+body:
+  %back = getelementptr i8, ptr %p, i64 -8
+  %raw = load ptr, ptr %back
+  call void @free(ptr %raw)
+  br label %done
+done:
+  ret void
 }
-define internal dso_local void @anl_region_free_slot(ptr %headp) nounwind {
+define internal dso_local ptr @anl_shared_alloc(i64 %size, i64 %align) nounwind {
 entry:
-  %head = load ptr, ptr %headp
+  %toobig = icmp ugt i64 %align, 32
+  br i1 %toobig, label %fail, label %checksize
+checksize:
+  %z = icmp eq i64 %size, 0
+  %s0 = select i1 %z, i64 1, i64 %size
+  %tot = add i64 %s0, 32
+  %ov = icmp ult i64 %tot, %s0
+  br i1 %ov, label %fail, label %ok
+ok:
+  %base = call ptr @anl_obj_alloc_align(i64 %tot, i64 32)
+  store i64 1, ptr %base, align 8
+  %p = getelementptr i8, ptr %base, i64 32
+  ret ptr %p
+fail:
+  call void @abort()
+  unreachable
+}
+define internal dso_local void @anl_shared_retain(ptr %p) nounwind {
+entry:
+  %isnull = icmp eq ptr %p, null
+  br i1 %isnull, label %fail, label %ok
+ok:
+  %base = getelementptr i8, ptr %p, i64 -32
+  %old = atomicrmw add ptr %base, i64 1 acq_rel
+  %low = icmp slt i64 %old, 1
+  %max = icmp eq i64 %old, 9223372036854775807
+  %bad = or i1 %low, %max
+  br i1 %bad, label %fail, label %done
+done:
+  ret void
+fail:
+  call void @anl_str_cleanup()
+  call void @abort()
+  unreachable
+}
+define internal dso_local ptr @anl_shared_payload(ptr %p) nounwind {
+entry:
+  %isnull = icmp eq ptr %p, null
+  br i1 %isnull, label %fail, label %ok
+ok:
+  ret ptr %p
+fail:
+  call void @anl_str_cleanup()
+  call void @abort()
+  unreachable
+}
+define internal dso_local ptr @anl_region_open() nounwind {
+entry:
+  %tok = call ptr @anl_obj_alloc_align(i64 24, i64 8)
+  store ptr null, ptr %tok
+  %sp = getelementptr i8, ptr %tok, i64 8
+  store i64 1, ptr %sp
+  %hp = getelementptr i8, ptr %tok, i64 16
+  store ptr null, ptr %hp
+  call void @anl_str_lock_acquire()
+  %old = load ptr, ptr @anl_region_tokens
+  store ptr %old, ptr %tok
+  store ptr %tok, ptr @anl_region_tokens
+  call void @anl_str_lock_release()
+  ret ptr %tok
+}
+define internal dso_local ptr @anl_region_push(ptr %tok, i64 %size, i64 %align, ptr %dropfn) nounwind {
+entry:
+  %isnull = icmp eq ptr %tok, null
+  br i1 %isnull, label %fail, label %chkstate
+chkstate:
+  %sp = getelementptr i8, ptr %tok, i64 8
+  %st = load i64, ptr %sp
+  %isopen = icmp eq i64 %st, 1
+  br i1 %isopen, label %chkargs, label %fail
+chkargs:
+  %alow = icmp ult i64 %align, 8
+  %ahigh = icmp ugt i64 %align, 32
+  %am1 = sub i64 %align, 1
+  %pow = and i64 %align, %am1
+  %np = icmp ne i64 %pow, 0
+  %b1 = or i1 %alow, %ahigh
+  %bad = or i1 %b1, %np
+  br i1 %bad, label %fail, label %calc
+calc:
+  %z = icmp eq i64 %size, 0
+  %s0 = select i1 %z, i64 1, i64 %size
+  %tot = add i64 %s0, 32
+  %ov = icmp ult i64 %tot, %s0
+  br i1 %ov, label %fail, label %alloc
+alloc:
+  %base = call ptr @anl_obj_alloc_align(i64 %tot, i64 32)
+  %hp = getelementptr i8, ptr %tok, i64 16
+  %old = load ptr, ptr %hp
+  store ptr %old, ptr %base
+  %dp = getelementptr i8, ptr %base, i64 8
+  store ptr %dropfn, ptr %dp
+  store ptr %base, ptr %hp
+  %payload = getelementptr i8, ptr %base, i64 32
+  ret ptr %payload
+fail:
+  call void @anl_str_cleanup()
+  call void @abort()
+  unreachable
+}
+define internal dso_local void @anl_region_close(ptr %tok) nounwind {
+entry:
+  %isnull = icmp eq ptr %tok, null
+  br i1 %isnull, label %fail, label %chk
+chk:
+  %sp = getelementptr i8, ptr %tok, i64 8
+  %st = load i64, ptr %sp
+  %isopen = icmp eq i64 %st, 1
+  br i1 %isopen, label %ok, label %fail
+ok:
+  store i64 2, ptr %sp
+  %hp = getelementptr i8, ptr %tok, i64 16
+  %head = load ptr, ptr %hp
+  store ptr null, ptr %hp
   br label %loop
 loop:
-  %p = phi ptr [ %head, %entry ], [ %next, %body ]
+  %p = phi ptr [ %head, %ok ], [ %next, %freeit ]
   %isn = icmp eq ptr %p, null
   br i1 %isn, label %done, label %body
 body:
   %next = load ptr, ptr %p
-  call void @anl_cell_free(ptr %p)
+  %dp = getelementptr i8, ptr %p, i64 8
+  %fn = load ptr, ptr %dp
+  %hasfn = icmp ne ptr %fn, null
+  br i1 %hasfn, label %dropit, label %freeit
+dropit:
+  %payload = getelementptr i8, ptr %p, i64 32
+  call void %fn(ptr %payload)
+  br label %freeit
+freeit:
+  call void @anl_obj_free(ptr %p)
   br label %loop
 done:
-  store ptr null, ptr %headp
   ret void
+fail:
+  call void @anl_str_cleanup()
+  call void @abort()
+  unreachable
 }
-
 declare void @abort()
 @.anlstr0 = private unnamed_addr constant [14 x i8] c"Hello, World!\00"
 @.anlstr1 = private unnamed_addr constant [2 x i8] c"\0A\00"

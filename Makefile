@@ -270,6 +270,9 @@ generics-dwarf-test: all
 consistency-test: all
 	python3 tests/consistency.py
 
+language-completion-test: all
+	python3 tests/language_completion_smoke.py
+
 win-native-test: all
 	python3 tests/win_native_smoke.py
 

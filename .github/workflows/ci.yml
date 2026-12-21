@@ -160,6 +160,8 @@ jobs:
         run: make llvm-own-region-test
       - name: Interpreter/native consistency test
         run: make consistency-test
+      - name: Language completion matrix and dual-backend smoke
+        run: make language-completion-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

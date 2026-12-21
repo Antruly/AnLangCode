@@ -4,6 +4,8 @@
 #include "anlangc/sexpr.h"
 #include "anlangc/ffi.h"
 
+#include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -812,6 +814,39 @@ static bool int_bits(const anl_sexpr *t, unsigned *bits, bool *signed_) {
   *signed_ = (c == 'i');
   return true;
 }
+static char *fmt_signed_limit(bctx *b, unsigned bits, bool max) {
+  if (bits == 0 || bits > 64) return NULL;
+  long long v;
+  if (bits == 64) {
+    v = max ? LLONG_MAX : LLONG_MIN;
+  } else if (max) {
+    v = (long long)((1ULL << (bits - 1u)) - 1u);
+  } else {
+    v = -(long long)(1ULL << (bits - 1u));
+  }
+  return afmt(b, "%lld", v);
+}
+
+static char *fmt_unsigned_max(bctx *b, unsigned bits) {
+  if (bits == 0 || bits > 64) return NULL;
+  unsigned long long v = bits == 64 ? ULLONG_MAX : ((1ULL << bits) - 1u);
+  return afmt(b, "%llu", v);
+}
+
+static char *fmt_f64_bound(bctx *b, unsigned bits, bool upper, bool sgn) {
+  if (bits == 0 || bits > 64) return NULL;
+  double p = ldexp(1.0, (int)(sgn ? bits - 1u : bits));
+  double v = upper ? p : (sgn ? -p : 0.0);
+  char buf[64];
+  int n = snprintf(buf, sizeof(buf), "%.17g", v);
+  if (n <= 0 || (size_t)n >= sizeof(buf)) return NULL;
+  bool has_dot = false;
+  for (int i = 0; i < n; ++i) {
+    if (buf[i] == '.' || buf[i] == 'e' || buf[i] == 'E') has_dot = true;
+  }
+  return has_dot ? afmt(b, "%s", buf) : afmt(b, "%s.0", buf);
+}
+
 static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o);
 
 static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
@@ -2827,7 +2862,28 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       if (!res_ty) return false;
       char *ok = afmt(b, "true");
       char *val = NULL;
-      if (!is_float && bits > 0 && (atom_eq(aop, "add") || atom_eq(aop, "sub") || atom_eq(aop, "mul"))) {
+      if (!is_float && bits > 0 && (atom_eq(aop, "div") || atom_eq(aop, "rem"))) {
+        char *bad = new_val(f);
+        em(f, "  %s = icmp eq %s %s, 0", bad, ty, bv);
+        if (sgn && bits <= 64) {
+          char *minc = fmt_signed_limit(b, bits, false);
+          if (minc == NULL) return false;
+          char *is_min = new_val(f), *is_neg1 = new_val(f);
+          char *ovf = new_val(f), *merged = new_val(f);
+          em(f, "  %s = icmp eq %s %s, %s", is_min, ty, av, minc);
+          em(f, "  %s = icmp eq %s %s, -1", is_neg1, ty, bv);
+          em(f, "  %s = and i1 %s, %s", ovf, is_min, is_neg1);
+          em(f, "  %s = or i1 %s, %s", merged, bad, ovf);
+          bad = merged;
+        }
+        char *safe_b = new_val(f);
+        em(f, "  %s = select i1 %s, %s 1, %s %s", safe_b, bad, ty, ty, bv);
+        char *v = new_val(f);
+        em(f, "  %s = %s %s %s, %s", v, iop, ty, av, safe_b);
+        char *okv = new_val(f);
+        em(f, "  %s = xor i1 %s, true", okv, bad);
+        ok = okv; val = v;
+      } else if (!is_float && bits > 0 && (atom_eq(aop, "add") || atom_eq(aop, "sub") || atom_eq(aop, "mul"))) {
         const char *pre = sgn ? "s" : "u";
         const char *opn = atom_eq(aop, "add") ? "add" : atom_eq(aop, "sub") ? "sub" : "mul";
         char *pair = new_val(f);
@@ -2849,10 +2905,38 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       *ot = res_ty; *ov = r2; *opay = t;
       return true;
     }
-    if (atom_eq(mode, "sat") && !is_float && bits > 0 && (atom_eq(aop, "add") || atom_eq(aop, "sub"))) {
+    if (atom_eq(mode, "sat") && !is_float && bits > 0 &&
+        (atom_eq(aop, "add") || atom_eq(aop, "sub") || atom_eq(aop, "mul"))) {
+      if (atom_eq(aop, "mul") && bits <= 64) {
+        const char *pre = sgn ? "s" : "u";
+        char *pair = new_val(f);
+        char *ovf = new_val(f), *vv = new_val(f);
+        em(f, "  %s = call { %s, i1 } @llvm.%smul.with.overflow.%s(%s %s, %s %s)",
+           pair, ty, pre, ty, ty, av, ty, bv);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 1", ovf, ty, pair);
+        em(f, "  %s = extractvalue { %s, i1 } %s, 0", vv, ty, pair);
+        char *sat_operand = NULL;
+        if (sgn) {
+          char *maxc = fmt_signed_limit(b, bits, true);
+          char *minc = fmt_signed_limit(b, bits, false);
+          if (maxc == NULL || minc == NULL) return false;
+          char *aneg = new_val(f), *bneg = new_val(f), *same = new_val(f);
+          em(f, "  %s = icmp slt %s %s, 0", aneg, ty, av);
+          em(f, "  %s = icmp slt %s %s, 0", bneg, ty, bv);
+          em(f, "  %s = icmp eq i1 %s, %s", same, aneg, bneg);
+          sat_operand = new_val(f);
+          em(f, "  %s = select i1 %s, %s %s, %s %s", sat_operand, same, ty, maxc, ty, minc);
+        } else {
+          sat_operand = fmt_unsigned_max(b, bits);
+          if (sat_operand == NULL) return false;
+        }
+        char *res = new_val(f);
+        em(f, "  %s = select i1 %s, %s %s, %s %s", res, ovf, ty, sat_operand, ty, vv);
+        *ot = ty; *ov = res; *oct = t; return true;
+      }
       char *v = new_val(f);
       const char *pre = sgn ? "s" : "u";
-      const char *opn = atom_eq(aop, "add") ? "add" : "sub";
+      const char *opn = atom_eq(aop, "add") ? "add" : atom_eq(aop, "sub") ? "sub" : "mul";
       em(f, "  %s = call %s @llvm.%s%s.sat.%s(%s %s, %s %s)", v, ty, pre, opn,
          ty, ty, av, ty, bv);
       *ot = ty; *ov = v; *oct = t; return true;
@@ -2871,6 +2955,24 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
     const char *llop = atom_eq(sop, "shl") ? "shl" : (sgn ? "ashr" : "lshr");
     char *v = new_val(f);
+    if (bits > 0 && bits <= 64) {
+      if (atom_eq(mode, "checked")) {
+        char *okv = new_val(f);
+        em(f, "  %s = icmp ult %s %s, %u", okv, ty, bv, bits);
+        char *safe = new_val(f);
+        em(f, "  %s = select i1 %s, %s %s, %s 0", safe, okv, ty, bv, ty);
+        em(f, "  %s = %s %s %s, %s", v, llop, ty, av, safe);
+        char *res_ty = afmt(b, "{ i1, %s }", ty);
+        char *r1 = new_val(f), *r2 = new_val(f);
+        em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, okv);
+        em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, v);
+        *ot = res_ty; *ov = r2; *opay = t; return true;
+      }
+      char *cnt = new_val(f);
+      em(f, "  %s = and %s %s, %u", cnt, ty, bv, bits - 1u);
+      em(f, "  %s = %s %s %s, %s", v, llop, ty, av, cnt);
+      *ot = ty; *ov = v; *oct = t; return true;
+    }
     em(f, "  %s = %s %s %s, %s", v, llop, ty, av, bv);
     if (atom_eq(mode, "checked")) {
       char *res_ty = afmt(b, "{ i1, %s }", ty);
@@ -2998,25 +3100,69 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!fty || !tty) return false;
     char *aty = NULL, *av = NULL;
     if (!resolve_operand(f, it[4], &aty, &av, NULL)) return false;
-    char *val = av;
+    char *val = NULL;
     unsigned fb = 0, tb = 0; bool fs = false, ts = false;
     bool f_int = int_bits(from, &fb, &fs), t_int = int_bits(to, &tb, &ts);
     bool f_flt = atom_eq(from, "f32") || atom_eq(from, "f64");
     bool t_flt = atom_eq(to, "f32") || atom_eq(to, "f64");
-    if (f_int && t_int) {
-      if (tb < fb) { char *v = new_val(f); em(f, "  %s = trunc %s %s to %s", v, fty, av, tty); val = v; }
-      else if (tb > fb) { char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sext" : "zext", fty, av, tty); val = v; }
-    } else if (f_int && t_flt) {
-      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sitofp" : "uitofp", fty, av, tty); val = v;
-    } else if (f_flt && t_int) {
-      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, ts ? "fptosi" : "fptoui", fty, av, tty); val = v;
-    } else if (f_flt && t_flt) {
-      char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, tb > fb ? "fpext" : "fptrunc", fty, av, tty); val = v;
-    } else return bfail(b, op, "unsupported cast types");
-    if (atom_eq(mode, "checked")) {
+    const bool checked = atom_eq(mode, "checked");
+    char *ok = afmt(b, "true");
+    if (!ok) return false;
+    if (checked && f_int && t_int && fb > 0 && fb <= 64 && tb > 0 && tb <= 64) {
+      char *wide = new_val(f);
+      em(f, "  %s = %s %s %s to i128", wide, fs ? "sext" : "zext", fty, av);
+      char *lo = ts ? fmt_signed_limit(b, tb, false) : afmt(b, "0");
+      char *hi = ts ? fmt_signed_limit(b, tb, true) : fmt_unsigned_max(b, tb);
+      if (lo == NULL || hi == NULL) return false;
+      char *ge = new_val(f), *le = new_val(f), *okv = new_val(f);
+      em(f, "  %s = icmp sge i128 %s, %s", ge, wide, lo);
+      em(f, "  %s = icmp sle i128 %s, %s", le, wide, hi);
+      em(f, "  %s = and i1 %s, %s", okv, ge, le);
+      ok = okv;
+    }
+    if (checked && f_flt && t_int && tb > 0 && tb <= 64) {
+      char *d = av;
+      if (atom_eq(from, "f32")) {
+        d = new_val(f);
+        em(f, "  %s = fpext float %s to double", d, av);
+      }
+      char *lo = fmt_f64_bound(b, tb, false, ts);
+      char *hi = fmt_f64_bound(b, tb, true, ts);
+      if (lo == NULL || hi == NULL) return false;
+      char *ge = new_val(f), *lt = new_val(f), *okv = new_val(f);
+      em(f, "  %s = fcmp oge double %s, %s", ge, d, lo);
+      em(f, "  %s = fcmp olt double %s, %s", lt, d, hi);
+      em(f, "  %s = and i1 %s, %s", okv, ge, lt);
+      char *safe = new_val(f);
+      em(f, "  %s = select i1 %s, double %s, double 0.0", safe, okv, d);
+      val = new_val(f);
+      em(f, "  %s = %s double %s to %s", val, ts ? "fptosi" : "fptoui", safe, tty);
+      ok = okv;
+    }
+    if (val == NULL && atom_eq(mode, "bits") &&
+        ((f_flt && t_int) || (f_int && t_flt))) {
+      val = new_val(f);
+      em(f, "  %s = bitcast %s %s to %s", val, fty, av, tty);
+    }
+    if (val == NULL) {
+      val = av;
+      if (f_int && t_int) {
+        if (tb < fb) { char *v = new_val(f); em(f, "  %s = trunc %s %s to %s", v, fty, av, tty); val = v; }
+        else if (tb > fb) { char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sext" : "zext", fty, av, tty); val = v; }
+      } else if (f_int && t_flt) {
+        char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, fs ? "sitofp" : "uitofp", fty, av, tty); val = v;
+      } else if (f_flt && t_int) {
+        char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, ts ? "fptosi" : "fptoui", fty, av, tty); val = v;
+      } else if (f_flt && t_flt) {
+        if (tb != fb) {
+          char *v = new_val(f); em(f, "  %s = %s %s %s to %s", v, tb > fb ? "fpext" : "fptrunc", fty, av, tty); val = v;
+        }
+      } else return bfail(b, op, "unsupported cast types");
+    }
+    if (checked) {
       char *res_ty = afmt(b, "{ i1, %s }", tty);
       char *r1 = new_val(f), *r2 = new_val(f);
-      em(f, "  %s = insertvalue %s undef, i1 true, 0", r1, res_ty);
+      em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
       em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, tty, val);
       *ot = res_ty; *ov = r2; *opay = to; return true;
     }

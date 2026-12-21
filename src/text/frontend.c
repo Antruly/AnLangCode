@@ -3574,11 +3574,13 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(loan.end !l%zu)", loan_id)) {
       return false;
     }
-    if (is_mut && !slice_var->consumed &&
-        !emit_block_line(g, "(drop $%.*s)",
-                         (int)items[4]->as.atom.len,
-                         items[4]->as.atom.data)) {
-      return false;
+    if (is_mut && !slice_var->consumed) {
+      if (!emit_block_line(g, "(drop $%.*s)",
+                           (int)items[4]->as.atom.len,
+                           items[4]->as.atom.data)) {
+        return false;
+      }
+      slice_var->consumed = true;
     }
     *out_type = body_type;
     *out_temp = body_temp;
@@ -4052,9 +4054,19 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "with-index") || atom_is(head, "with-index-mut")) {
-    if (len != 6 || !is_atom(items[3]))
+    if (len != 6)
       return fail(g->ctx, expr,
                   "with-index takes SLICE IDX (R) BODY FALLBACK");
+    const anl_sexpr *binding_atom = NULL;
+    if (is_atom(items[3])) {
+      binding_atom = items[3];
+    } else if (is_list(items[3]) && items[3]->as.list.len == 1 &&
+               is_atom(items[3]->as.list.items[0])) {
+      binding_atom = items[3]->as.list.items[0];
+    } else {
+      return fail(g->ctx, expr,
+                  "with-index takes SLICE IDX (R) BODY FALLBACK");
+    }
     const bool is_mut = atom_is(head, "with-index-mut");
     if (!is_atom(items[1]))
       return fail(g->ctx, items[1], "with-index requires a slice variable");
@@ -4090,7 +4102,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const anl_sexpr *ref_type = make_type_list(
         g, is_mut ? "ref-mut" : "ref", make_type_atom("frame"), elem, 3);
     const size_t saved_vars = g->var_count;
-    if (ref_type == NULL || !add_temp_var(g, items[3], ref_type, ref_temp))
+    if (ref_type == NULL || !add_temp_var(g, binding_atom, ref_type, ref_temp))
       return false;
     const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;

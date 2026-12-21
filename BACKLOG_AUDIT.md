@@ -1,0 +1,88 @@
+# AnLang Backlog Audit
+
+本文件记录语言完成度审计（`docs/LANGUAGE_COMPLETION.md`，2026-12-22）发现并整理的具体 backlog 任务建议；未在本轮修复或未验证的项目不得在能力矩阵中标记为完成。相关 open issues：#1、#2、#3、#4、#109。
+
+## P0 / P1（正式完成前必须闭环）
+
+### BA-001 LLVM 后端补齐完整语义与门禁（#1）
+- 现状：`src/backend/llvm.c` 已支持文本 IR、own/shared/region/reborrow/check.cond、rawptr/repr(C)、泛型实例、C ABI、--cpu/--target、DWARF；本轮修复 `mul.sat`、`div.checked`/`rem.checked`、checked cast、`cast bits`、移位计数 poisons（回归见 `tests/language_completion_smoke.py`）。
+- 缺口：issue #1 要求的完整 region/own/shared 边界与 alias 假设审查、Core IR 形式 fuzz、`proven` 模式运行时证明失败行为统一、编译时间与二进制大小基准门禁尚未闭环；`i128/u128` print/代码生成未实现（见 BA-002）。
+- 建议：在 `src/backend/llvm.c` 增加 IR 级 fuzz 入口（解析→check→validate→emit-llvm→clang），为 `proven` 除零/溢出/移位加入运行时 trap 或明确检查期拒绝；建立 compile-time/binary-size 基准（`tests/bench`）。
+- 验收：`make fuzz-test` 覆盖随机 IR 形状；`make llvm-own-region-test`、`make consistency-test`、新基准门禁通过；负例证明不会产生 UB/poison；文档 `docs/LLVM_BACKEND.md` 同步。
+
+### BA-002 128 位整数语义或检查期拒绝
+- 现状：`src/validate/check.c` 接受 `i128`/`u128`；`src/eval/eval.c` 算术报 `E_UNSUPPORTED [EVAL] unsupported arithmetic type`；LLVM `println` 将 i128 传给 `printf i64` 导致 clang 错误 `defined with type 'i128' but expected 'i64'`（`emit-llvm` 输出无法编译）。
+- 建议：二选一并尽快闭环：(a) 完整实现 i128/u128 的取得值/算术/比较/cast/打印/FFI/布局；或 (b) 在 parser/check 阶段明确拒绝 128 位类型，更新 `docs/ANL_FORMAT.md` 与诊断测试。涉及 `src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
+- 验收：`anlangc check/run/build/native-run` 对 128 位程序行为一致（或统一 `E_UNSUPPORTED`/`E_TYPE_INVALID`），双后端测试 + 负例。
+
+### BA-003 模块独立增量编译与依赖图（#2）
+- 现状：`src/text/anl_imports.c` 展开整程序 Core，`src/main.c` 的 `.anlcache`/`.anlinstcache` 缓存入口构建产物；manifest 搜索顺序、`.anh` 校验、内容哈希、并发安全、篡改负例已实现。
+- 缺口：issue #2 的“改一个模块只重建依赖方”的逐模块对象图与稳定增量 ABI 尚未实现；64 模块/32 导入/1024 导出固定上限；原生模块拒绝 import；`.anla` 无 CLI；无独立 `libanlangrt.so`。
+- 建议：设计 `.anlo` 依赖图与发现/失效算法（基于 `tests/incremental_hash_smoke.py` 的哈希输入），拆分 `src/text/anl_imports.c`/`src/main.c` 的解析与编译阶段；增加确定性输出与路径穿越/截断/伪造缓存 fuzz。
+- 验收：修改叶子模块只重编译受影响对象与依赖者；`make incremental-test incremental-hash-test debug-test` 与新增模块图测试通过；`docs/MODULES.md` 同步。
+
+### BA-004 双 ABI 完整化（#109）
+- 现状：`src/abi/dual_abi.c` + `src/main.c` 已实现 `.anh --native`、`.anlo`、`.anla` 手工归档消费、`.anl.so` 动态库、伴随 `.anh`、`DT_NEEDED`/`$ORIGIN`、`.anlmeta`、加载时 ABI 守卫符号、跨 `.so` runtime 状态；测试 `tests/dual_abi_smoke.py`、`tests/dual_abi_dynamic_smoke.py`。本轮修复原子输出临时名泄漏进 `.so` SONAME 的非确定性缺陷（最终输出名传给 `anl_library_emit`），`make dual-abi-dynamic-test` 通过。
+- 缺口：`.anla` 打包 CLI（`anlangc anla`/`anlo --archive`）；原生模块自身 import；跨模块公开泛型/模板导出；独立 `libanlangrt.so`（soname/隐藏符号/共享 runtime）；`dlopen` 类型化加载/卸载生命周期；Windows `dllexport`/`.dll` 与 macOS Mach-O；签名/可复现构建清单；解释器执行原生导入明确不支持。
+- 建议：按 `docs/DUAL_ABI.md` §5 顺序拆分任务；先做 `anla` CLI 与原生模块 import，再处理泛型导出与 runtime 共享库；负例覆盖篡改/版本不匹配/卸载后句柄使用。
+- 验收：上述每项有正反例、ASan/LSan 与确定性哈希测试；`docs/DUAL_ABI.md` 状态矩阵更新；`make dual-abi-test dual-abi-dynamic-test` 通过。
+
+### BA-005 trait / impl / 约束系统（阶段 2）
+- 现状：`trait`/`impl`/`where`/`(bounds ...)` 仅保留语法，统一报 `E_UNSUPPORTED [TYPE]`（由 `tests/generics_syntax_smoke.py` 与 `tests/cases/generics_bad_trait.anl` 等固定）。v1 泛型仅做单态化后具体检查。
+- 建议：先定义 coherence/orphan、`.anh` 契约哈希表示、静态单态化展开与诊断；实现 `trait`/`impl`/`bounds`/`where` 的解析、检查、单态化与 `.anh` 持久化；保持 `(type-params ...)`/`(inst ...)` 语法兼容。
+- 验收：trait 约束正例/不满足约束负例（模板位置+实例链）双后端；无动态分派/vtable 依赖；`docs/GENERICS.md` 阶段状态与 `docs/ANL_FORMAT.md` 同步；`make generics-*` 扩展通过。
+
+### BA-006 并发补齐：跨线程唤醒、超时取消、raw atomics、平台 provider
+- 现状：sync/thread/async 已有双后端与 provider conformance；`thread.spawn` 固定 `u64 -> u64` 工作函数；`std.async` 句柄线程局部；Linux 上 kqueue/IOCP 为 ENOSYS 桩。
+- 缺口：`std.async` 跨线程 wakeup/stop API；取消/join 超时、condvar 限时等待；`sync.raw_*` 原子内存操作；kqueue/macOS 与 IOCP/Windows 真实 provider 接入与 runner；回调重入/有状态 provider 并发契约。
+- 建议：扩展 `docs/CONCURRENCY.md` 设计，先在 `runtime/anl_async_runtime.c` 增加跨线程唤醒原语与 epoch/handle 校验，再补 `std.sync`/`std.thread` 超时 API；为 Windows/macOS 增加 CI runner 或显式标记未验证。
+- 验收：跨线程唤醒/取消/超时正反例、ASan/LSan、provider conformance/security/perf 门禁；`make provider-conformance-test` 扩展；文档同步。
+
+### BA-007 Windows 完整支持与 CI 证据
+- 现状：`--target windows emit-llvm`/COFF、dry-run、Wine pre-check、`win_suite` 11 程序宿主双后端通过；`docs/WINDOWS.md` 记录先前 Windows 10 VM 22/22 证据；本机缺 MinGW gcc/`build-win/libanlangrt.a`，`make win-native-test` 输出 `skip: real Windows cross build not run`。
+- 缺口/ backlog（对应 `docs/WINDOWS.md` Remaining tasks）：清理 `anl_imports.c` 的 16 MiB 栈配置（堆化 `imp_ctx`/`imp_rew`）；Windows 宿主原生构建与 MSVC 明确支持/拒绝；`std.async` IOCP provider、overlapped accept/recv/send/connect 真实路径；Windows TLS 与 regex 实现或明确永久不支持；`read_into`/`write_from`/`recv_into`/`send_from`、IPv6/Unix 域、chmod、symlink 权限等未验证路径；errno 统一与长/Unicode 路径；CI 增加 Linux MinGW 交叉构建 job 与 Windows/VM 运行证据；在当前基线复跑 Windows 10 VM。
+- 验收：每项有 Windows VM 原始输出或明确 `unverified`；`make win-native-test win-suite-test win-iocp-test` 在 CI 与本地具备工具链时不再 skip；`docs/WINDOWS.md`/`WINDOWS_TEST_LOG.md` 更新。
+
+## P2（重要，可 v1 后补齐）
+
+### BA-008 协程语言面扩展
+- 现状：`(coro ...)` 只在导入模块重写器中展开（入口文件报 unknown top-level），仅 i64 参数/返回/yield，语句集仅 `let`/`set`/`if`/`while`/`yield`/`return`/`break`/`continue`；上限 512 状态/64 局部/32 参数。
+- 建议：允许入口模块 `(coro ...)`；将 coro 类型/参数/返回值推广到可 Copy 标量与 `unit`；支持独立调用/`for`/`loop`/`match`/`unsafe` 语句或有明确诊断；评估限制是否动态化；文档补充 `docs/ANL_FORMAT.md`/`docs/CORE_IR.md` 缺失的 coro 章节。
+- 验收：正反例双后端，错误诊断行号指向源文件，`tests/coro_*` 扩展。
+
+### BA-009 切片/引用语言面缺口
+- 现状：`with-slice`/`with-slice-mut` 起止/长度必须是整数字面量（`parse_slice_index_atom`，运行时变量报 `slice bounds are out of range`）；`deref` 仅 Copy 值，非 Copy 聚合报 `E_TYPE_INVALID`；本轮修复了 `with-index` 的 `(R)` 语法与 `with-slice-mut` 重复 drop，并新增 `with-index-mut` 测试。
+- 建议：支持动态表达式 slice 边界（若语义允许，需检查 Core `slice.from`、eval、LLVM bounds 检查与验证器静态证明），或给出清晰诊断并在 `docs/ANL_FORMAT.md` 明确限制；设计非 Copy 聚合的引用读取（借用/移动语义）或文档化禁令。
+- 验收：双后端正例/越界负例/区域逃逸负例；文档同步。
+
+### BA-010 语言 ergonomics 与模式匹配
+- 现状：不支持顶层 `const`/全局变量（unknown top-level）；模式匹配仅 `result`/`enum` 且 enum 必须完整覆盖；无 `defer`/错误传播糖；`fnref` 只支持静态无捕获函数。
+- 建议：分项评估并实现或明确拒绝文档：(a) 顶层常量/只读全局（跨模块可见性、`.anh` 格式、区分布局）；(b) 模式匹配扩展（整数字面量/布尔/通配/guard）；(c) `defer` 或错误处理糖；(d) 闭包/捕获（若 v1 目标包含，则需捕获环境、区域、C ABI 边界、泛型函数值设计）。
+- 验收：每项语法/检查/验证/双后端/负例/文档完整垂直切片；不破坏现有 E_UNSUPPORTED 诊断约定。
+
+### BA-011 一等函数值扩展
+- 现状：`fnref`/`call.fn` 支持静态函数、结构体/枚举/数组字段、返回和泛型实例函数值；`fnref (inst ...)` 对带 regions 或 `(safety unsafe)` 目标报 `E_UNSUPPORTED`；无闭包/方法值/部分应用/与 C fnptr 互转（v1 设计明确不支持）。
+- 建议：文档更新 `docs/FUNCTION_VALUES.md` 状态（已实现）并把「尚未实现」改为阶段状态；决定是否实现 regions/unsafe 目标 `fnref` 与跨 C ABI 回调桥接（需保持 `fnptr` 严格分离）。
+- 验收：相关诊断/正例双后端；`make fnvalue-test` 扩展；`docs/ANL_FORMAT.md` §2.1/§7 与文档同步。
+
+### BA-012 FFI 参考解释器与复杂 ABI
+- 现状：`src/eval/eval.c` 对 >6 参数、float/aggregate 返回、部分全局类型报 `E_UNSUPPORTED`；`docs/C_FFI.md` §9 仍列复杂聚合按值/变参/回调线程模型/动态库搜索/多线程回调重入等待决定事项；本轮 smoke 新增 `ffi-check`/`ffi-run`/`ffi-emit-llvm` libc abs 端到端双后端小切片，但仓库缺独立 `make ffi-test` 全量门禁。
+- 建议：新增 `tests/ffi_smoke.py` 与 `make ffi-test` 覆盖绑定解析/布局/effects/unsafe/回调/全局/`.anldep`/`ffi-emit-llvm` 原生编译运行；补齐解释器 float/aggregate 返回与回调参数；确定并实现 `docs/C_FFI.md` §9 决策。
+- 验收：`make ffi-test` 正反例 + ASan/LSan；`docs/C_FFI.md` 更新；与 `tests/runner.c` FFI 单元测试互补。
+
+### BA-013 文档同步与过时说明清理
+- 已确认漂移：`docs/FUNCTION_VALUES.md` 第 3/8 行写「设计冻结，尚未实现」但 `make fnvalue-test` 已通过；`docs/CONCURRENCY.md` 第 3/10 行写「尚未实现」但 `std.sync`/`std.thread` 已落地并通过 `make sync-*-test thread-*-test`；`docs/ANL_FORMAT.md` §7 写「只支持整数和布尔表达式，浮点运算、位运算仍待补充」但 f32/f64、位运算均已实现并测试；`docs/DEBUGGING.md` 限制节写「DAP/VS Code 调试器适配不在当前范围」但后文与 `editors/vscode/dap_smoke.js` 已接入；`docs/LLVM_BACKEND.md` §4 与实现对 128 位/新修复需补充；`docs/DUAL_ABI.md`/`docs/WINDOWS.md` 限制需随推进更新。
+- 建议：逐文档修正状态行、限制清单与测试入口；保持 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 字节一致；在 `scripts/check_sync.py` 增加 `language-completion-test` 与关键文档引用检查。
+- 验收：`make sync-test`、`make mcp-test`、`make language-completion-test` 通过；无过时「尚未实现」描述与实现矛盾。
+
+### BA-014 测试门禁与持续审计
+- 现状：本轮新增 `tests/language_completion_smoke.py` + `make language-completion-test` + CI 步骤 + `docs/AI_TOOLING.md` 条目；矩阵引用路径/Make target 与关键正反例由 smoke 校验。
+- 建议：把 `make language-completion-test` 加入 CI 的 gates shard 并在每次语言特性/诊断/ABI/Windows 变更时更新矩阵与 backlog；为 `tests/cases/` 负例增加自动发现清单（类似 `rawptr_smoke.py` 的 discovery，防止新增 `*_bad_*`/`*_trap_*` 未登记）；将 `make win-native-test` 等平台跳过项在 CI 输出显式环境原因。
+- 验收：CI 运行新门禁并输出成功标记；新负例 fixture 不会沉默；矩阵状态与实际测试同步。
+
+### BA-015 打开 issue 的持续关闭条件（#1/#2/#3/#4/#109）
+- #1：完成 BA-001 后按 issue 验收标准（完整 region/own/shared、bounds/effects lowering、IR 拒绝、fuzz、compile-time/binary-size benchmark）关闭。
+- #2：完成 BA-003 后以“改一个模块只重建依赖方/接口不匹配诊断/确定性输出/篡改缓存拒绝”验收关闭。
+- #3：完成本文件/`docs/AI_TOOLING.md`/`scripts/check_sync.py` 同步门禁持续绿灯并覆盖新工具后关闭。
+- #4：在 CI 持续运行 sanitize/C17/fuzz/property/provider conformance/benchmark 门禁并把本轮新增算术/边界回归纳入安全测试清单后关闭。
+- #109：按 BA-004 完成双 ABI 剩余项与平台/签名边界后关闭；当前 #20（`for` 循环）已 CLOSED，由 `tests/for_smoke.py` 覆盖。
