@@ -588,6 +588,9 @@ utf8-truncate-test: all
 utf8-props-test: all
 	python3 tests/utf8_props_smoke.py
 
+utf8-stream-test: all
+	python3 tests/utf8_stream_smoke.py
+
 unicode-case-test: all
 	python3 tests/unicode_case_smoke.py
 

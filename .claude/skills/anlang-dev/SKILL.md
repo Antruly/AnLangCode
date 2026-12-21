@@ -32,6 +32,7 @@ make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend +
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
 make unicode-grapheme-test # Unicode UAX #29 grapheme clusters + NFC/NFD normalization dual-backend vectors + linear performance sanity
 make unicode-wordbreak-test # Unicode UAX #29 word boundaries + UAX #14 line breaking + full case folding dual-backend vectors + linear performance sanity
+make utf8-stream-test  # streaming UTF-8 decoder/encoder (chunk boundaries, replacement strategies, strict errors/stats) + fullwidth/halfwidth ASCII mapping dual-backend smoke + linear performance sanity
 make crypto-safe-test  # SHA-1 legacy/HMAC, AES-128/192/256-GCM, ChaCha20-Poly1305, HKDF, ct_equal, zeroize_bytes, SPKI pinning dual-backend vectors/negative tests
 make mstr-reclaim-test # std.mstr detach/clear_and_release/free reclaim lifecycle, large strings/aliasing/small bench and std.fs result error paths dual-backend ASan/UBSan test
 make fs-result-test    # std.fs result-style error API dual-backend smoke

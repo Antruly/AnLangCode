@@ -358,6 +358,7 @@ jobs:
           utf32be-test
           utf8-truncate-test
           utf8-props-test
+          utf8-stream-test
           unicode-case-test
           unicode-grapheme-test
           unicode-wordbreak-test

@@ -172,6 +172,7 @@ make fs-adv-test         # std.fs 条目类型/遍历策略/glob/元数据/临�
 make fs-async-test       # std.fs 异步文件 worker 池/有界队列/取消/错误码/大文件校验和双后端测试
 make fs-locking-test     # std.os/std.fs 随机访问/截断/fsync/权限/文件锁/原子替换双后端测试（含并发与跨进程锁冲突）
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
+make utf8-stream-test  # 流式 UTF-8 编解码器（分块边界/替代策略/strict/增量统计）与全角半角 ASCII 映射双后端及性能测试
 make unicode-case-test # Unicode 大小写/属性/空白裁剪双后端与查找性能测试
 make unicode-grapheme-test # Unicode 扩展字素簇（UAX #29）与 NFC/NFD 规范化双后端及线性性能测试
 make unicode-wordbreak-test # Unicode 单词边界（UAX #29）/行边界（UAX #14）/完整大小写折叠双后端与线性性能测试
