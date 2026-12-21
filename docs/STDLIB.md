@@ -4,6 +4,8 @@
 
 通用容器模块以显式泛型与单态化实现，当前不使用 `trait`/`impl`/`where`/`bounds` 约束；这些保留语法仍以 `E_UNSUPPORTED` 拒绝，阶段 2 设计、coherence/孤儿规则与迁移路径见 `docs/TRAITS.md`。
 
+编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
+
 ## `std.io`
 
 - `newline()`

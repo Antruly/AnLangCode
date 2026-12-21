@@ -44,13 +44,14 @@ if f"List {len(mods)} standard library modules" not in mcp_text:
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
-               "test", "sanitize", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "i128-test", "traits-spec-test", "docs-drift-test", "fixture-discovery-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
+               "test", "sanitize", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "i128-test", "traits-spec-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
     if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
         errors.append(f"Makefile target missing: {target}")
 # key docs must exist and reference the drift gate
 for rel in ["docs/ANL_FORMAT.md", "docs/FUNCTION_VALUES.md", "docs/CONCURRENCY.md",
             "docs/DEBUGGING.md", "docs/LLVM_BACKEND.md", "docs/DUAL_ABI.md",
-            "docs/WINDOWS.md", "docs/RAW_MEMORY.md", "docs/TRAITS.md"]:
+            "docs/WINDOWS.md", "docs/RAW_MEMORY.md", "docs/TRAITS.md",
+            "docs/DIAGNOSTICS.md"]:
     if not (ROOT / rel).is_file() or (ROOT / rel).stat().st_size == 0:
         errors.append(f"key doc missing: {rel}")
 traits_doc = (ROOT / "docs" / "TRAITS.md").read_text()
@@ -73,6 +74,12 @@ if "fixture-discovery-test" not in ai_doc or "tests/fixture_discovery_smoke.py" 
     errors.append("docs/AI_TOOLING.md missing fixture-discovery-test reference")
 if not (ROOT / "tests" / "fixture_discovery_smoke.py").is_file():
     errors.append("tests/fixture_discovery_smoke.py missing")
+if ("diagnostics-catalog-test" not in ai_doc or
+        "tests/diagnostics_catalog_smoke.py" not in ai_doc or
+        "docs/DIAGNOSTICS.md" not in ai_doc):
+    errors.append("docs/AI_TOOLING.md missing diagnostics-catalog-test/docs/DIAGNOSTICS.md reference")
+if not (ROOT / "tests" / "diagnostics_catalog_smoke.py").is_file():
+    errors.append("tests/diagnostics_catalog_smoke.py missing")
 if not (ROOT / "tests" / "cases" / "EXPECTED.json").is_file():
     errors.append("tests/cases/EXPECTED.json missing")
 if "make ffi-test" not in ai_doc:
@@ -104,6 +111,8 @@ if "make fixture-discovery-test" not in ci_text:
     errors.append("CI workflow missing make fixture-discovery-test step")
 if "make proven-trap-test" not in ci_text:
     errors.append("CI workflow missing make proven-trap-test step")
+if "make diagnostics-catalog-test" not in ci_text:
+    errors.append("CI workflow missing make diagnostics-catalog-test step")
 cffi_doc = (ROOT / "docs" / "C_FFI.md").read_text()
 for needle in ("make ffi-test", "tests/ffi_smoke.py"):
     if needle not in cffi_doc:

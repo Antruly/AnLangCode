@@ -295,6 +295,9 @@ docs-drift-test: all
 fixture-discovery-test: all
 	python3 tests/fixture_discovery_smoke.py
 
+diagnostics-catalog-test: all
+	python3 tests/diagnostics_catalog_smoke.py
+
 win-native-test: all
 	python3 tests/win_native_smoke.py
 

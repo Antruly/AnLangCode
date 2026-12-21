@@ -193,6 +193,7 @@ make traits-spec-test  # trait/impl/where/bounds 设计先行契约：docs/TRAIT
 make proven-trap-test  # proven 证明失败确定性 trap 门禁：解释器与 clang 原生对拍规范 stderr `anl trap: E_*: ...`、退出码 70、ASan/UBSan；覆盖越界/算术/除零/移位/取负运行时 trap 与 verifier 静态拒绝（越界/loan/未初始化/region 逃逸）+ wrap/checked 不变性
 make docs-drift-test   # 文档漂移门禁：校验关键文档断言与实际 Makefile 目标/测试/实现符号、过时措辞、相对链接、STDLIB 双副本字节一致（含 MCP 模块计数）及文档示例双后端执行（`tests/docs_drift_smoke.py`）
 make fixture-discovery-test # 负例夹具发现门禁：扫描 tests/cases 全部 .anl/.anlir，校验每个夹具被测试/清单/传递导入引用、负例被 check 拒绝且错误码前缀匹配 tests/cases/EXPECTED.json、运行时 trap 输出匹配，并自测孤立夹具与错误期望会失败（`tests/fixture_discovery_smoke.py`）
+make diagnostics-catalog-test # 编译诊断错误码目录门禁：扫描 src/ 全部 E_ 错误码与 docs/DIAGNOSTICS.md 双向一致，每个最小负例在 check/run/emit-llvm/native-run 或 FFI 命令上触发对应错误码前缀，运行时/保留码与工具平台跳过显式标注，并自测漏登记/错前缀/多余引用会失败（`tests/diagnostics_catalog_smoke.py`）
 make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make generics-check-test # 泛型单态化与检查测试：实例命名/诊断/终止性/预算（阶段 12(c)）
 make generics-run-test   # 泛型实例解释器执行与实例错误测试（阶段 12(c)）

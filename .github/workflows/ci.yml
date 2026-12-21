@@ -184,6 +184,8 @@ jobs:
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
         run: make fixture-discovery-test
+      - name: Compiler diagnostic catalog and example gate
+        run: make diagnostics-catalog-test
       - name: C FFI binding, interpreter and native smoke test
         run: make ffi-test
       - name: Memory leak smoke test
