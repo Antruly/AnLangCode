@@ -803,6 +803,9 @@ net-test: all
 http-client-test: all
 	python3 tests/http_client_smoke.py
 
+http1-server-test: all
+	python3 tests/http1_server_smoke.py
+
 async-test: all
 	python3 tests/async_smoke.py
 
