@@ -3,6 +3,7 @@
 #include <stdint.h>
 void *anl_net_tcp_connect(const char *host, int64_t hlen, int64_t port, int64_t timeout_ms);
 void *anl_net_tcp_listen(const char *host, int64_t hlen, int64_t port, int64_t backlog);
+void *anl_net_wrap_fd(int64_t fd);
 void *anl_net_udp_connect(const char *host, int64_t hlen, int64_t port);
 void *anl_net_udp_bind(const char *host, int64_t hlen, int64_t port);
 int64_t anl_net_udp_recvfrom(void *handle, unsigned char *buf, int64_t maxlen, int64_t timeout_ms);

@@ -17,7 +17,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | map | `ANLANG_MAP_BACKEND` | `native` | `native` (`std.map`, open-addressing hash table) | third-party |
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
 | vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
-| net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll) | future async/community |
+| net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll fallback), `anio` (`std.net` TCP delegated to `std.anio_tcp`/`std.anio_op_tcp` when `net=anio` or `async=anio`; `make net-anio-test`); unknown providers fail explicitly with `EINVAL` | future async/community |
 | async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux; optional `anio` provider backed by the vendored pure-AnLang `std.anio` epoll loop/op model (loop/ready/timer registration via `std.net.fd` and `std.async.timer_fd`, `std.sched` op tokens/deadlines; `make async-anio-test`); `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives behind compile guards, Linux stub-verified with real-platform paths unverified ([design](OS_BACKENDS.md)) | `kqueue` / IOCP `std.async` providers (still return `ENOSYS` when unavailable) |
 | coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
 
@@ -54,7 +54,7 @@ Concrete engines sit below that abstraction as replaceable provider adapters:
 - crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset (TLS/X.509 remains OpenSSL-only)
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`
-- network: POSIX sockets (`posix`)
+- network: POSIX sockets (`posix` default blocking/poll fallback; `anio` delegates `std.net` TCP to the vendored `std.anio_tcp`/`std.anio_op_tcp` op model with stable op tokens/deadlines, keeping UDP/Unix on the runtime path)
 - async readiness: platform-native loop (`epoll` default on Linux; optional `io_uring` provider on Linux; optional `anio` provider implemented in AnLang over the vendored `std.anio` loop with stable handle tokens and `std.sched` op deadlines; `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives implemented behind compile guards, Linux stub-verified, real-platform paths not verified; `std.async` providers `kqueue`/`iocp` still return `ENOSYS` when unavailable; see [platform backend design](OS_BACKENDS.md) and [anio migration](ASYNC_ANIO_MIGRATION.md))
 - containers: `map`/`set`/`vec` native AnLang implementations, replaceable later
 

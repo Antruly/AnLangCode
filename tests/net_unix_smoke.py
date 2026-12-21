@@ -200,9 +200,6 @@ def run_backend(use_native: bool) -> None:
     os.chmod(perm_sock_path, 0)
     sockets.append(perm_srv)
 
-    for th in threads:
-        th.start()
-
     stmts = []
     expected = []
     temp_id = [0]
@@ -541,6 +538,11 @@ def run_backend(use_native: bool) -> None:
                     + rb.stdout.decode(errors="replace")
                     + rb.stderr.decode(errors="replace")
                 )
+            # Start peer threads after the check/build so slower native
+            # builds (larger stdlib import graphs) do not consume the
+            # 5-second socket accept window before the program runs.
+            for th in threads:
+                th.start()
             run = subprocess.run(
                 [str(exe)],
                 cwd=str(ROOT),
@@ -549,6 +551,8 @@ def run_backend(use_native: bool) -> None:
                 timeout=60,
             )
         else:
+            for th in threads:
+                th.start()
             run = subprocess.run(
                 [str(ANLANG), "run", str(src_path)],
                 cwd=str(ROOT),

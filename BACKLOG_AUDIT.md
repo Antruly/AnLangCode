@@ -21,7 +21,7 @@
 
 ### BA-004 双 ABI 完整化（#109）
 - 现状：`src/abi/dual_abi.c` + `src/main.c` 已实现 `.anh --native`、`.anlo`、`.anla` 手工归档消费、`.anl.so` 动态库、伴随 `.anh`、`DT_NEEDED`/`$ORIGIN`、`.anlmeta`、加载时 ABI 守卫符号、跨 `.so` runtime 状态；测试 `tests/dual_abi_smoke.py`、`tests/dual_abi_dynamic_smoke.py`。本轮修复原子输出临时名泄漏进 `.so` SONAME 的非确定性缺陷（最终输出名传给 `anl_library_emit`），`make dual-abi-dynamic-test` 通过。
-- 缺口：`.anla` 打包 CLI（`anlangc anla`/`anlo --archive`）；原生模块自身 import；跨模块公开泛型/模板导出；独立 `libanlangrt.so`（soname/隐藏符号/共享 runtime）；`dlopen` 类型化加载/卸载生命周期；Windows `dllexport`/`.dll` 与 macOS Mach-O；签名/可复现构建清单；解释器执行原生导入明确不支持。
+- 缺口：`.anla` 打包 CLI（`anlangc anla`/`anlo --archive`）；原生模块自身 import；跨模块公开泛型/模板导出；独立 `libanlangrt.so`（soname/隐藏符号/共享 runtime）；`dlopen` 类型化加载/卸载生命周期；Windows `dllexport`/`.dll` 与 macOS Mach-O；签名（可复现构建清单已由 `build --repro-manifest`/`verify-repro-manifest`、`docs/REPRODUCIBLE_BUILDS.md`、`make repro-manifest-test` 落地）；解释器执行原生导入明确不支持。
 - 建议：按 `docs/DUAL_ABI.md` §5 顺序拆分任务；先做 `anla` CLI 与原生模块 import，再处理泛型导出与 runtime 共享库；负例覆盖篡改/版本不匹配/卸载后句柄使用。
 - 验收：上述每项有正反例、ASan/LSan 与确定性哈希测试；`docs/DUAL_ABI.md` 状态矩阵更新；`make dual-abi-test dual-abi-dynamic-test` 通过。
 

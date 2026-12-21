@@ -35,6 +35,8 @@ anlangc build file.anl -o app --cpu native  # AVX2/ymm target profile (baseline|
 anlangc --target windows build file.anl -o app.exe  # x86_64-pc-windows-gnu cross build (ANLANG_MINGW_GCC / x86_64-w64-mingw32-gcc)
 anlangc --target windows emit-llvm file.anl  # Windows COFF datalayout + x86_64-pc-windows-gnu triple
 anlangc build file.anl -o app --dry-run  # print clang/ar/linker argv without spawning tools (ANLANG_TARGET selects target too)
+anlangc build file.anl -o app --repro-manifest app.manifest.json  # deterministic build manifest JSON (compiler/clang/source/target/artifact hashes)
+anlangc verify-repro-manifest app.manifest.json  # verify manifest vs compiler, source expansion and artifact bytes (see docs/REPRODUCIBLE_BUILDS.md)
 anlangc fmt -w file.anl            # canonical format
 anlangc summary file.anl [symbol]  # JSON module summary
 anlangc anhi file.anl [out.anhi]     # machine-readable interface JSON

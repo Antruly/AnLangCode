@@ -23,9 +23,11 @@
 #include "anlangc/dual_abi.h"
 #include "anlangc/anla_archive.h"
 #include "anlangc/anl_module_graph.h"
+#include "anlangc/repro_manifest.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -52,6 +54,7 @@ static void print_usage(FILE *stream) {
         "                 emit textual LLVM IR\n"
         "  build <file> [-o output] [--shared|--static|--anl-shared] [--anh out.anh]\n"
         "               [--debug|-O0|-O2] [--cpu PROFILE] [--force] [--dry-run]\n"
+        "               [--repro-manifest <file>]\n"
         "                 compile a native executable with clang\n"
         "                 (--shared: build a C ABI shared library; default output\n"
         "                  lib<stem>.so, or .dll for --target windows)\n"
@@ -67,7 +70,14 @@ static void print_usage(FILE *stream) {
         "                 (--module-graph-json PATH: write module rebuild decisions JSON;\n"
         "                  '-' writes JSON to stdout)\n"
         "                 (--module-graph-log: print rebuilt/reused module decisions to stderr)\n"
-        "  native-run <file> [program-args...]\n"
+        "                 (--repro-manifest FILE: write a deterministic build manifest JSON\n"
+        "                  with source/toolchain/artifact hashes; see\n"
+        "                  docs/REPRODUCIBLE_BUILDS.md)\n"
+        "  verify-repro-manifest <manifest.json> [--artifact <path>] [--source <path>]\n"
+        "                 verify a deterministic build manifest against the compiler,\n"
+        "                 source expansion and artifact bytes\n",
+        stream);
+  fputs("  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
         "  ffi-check <abi> <binding.anlbind> <file> [manifest.anldep]\n"
         "                 validate a Core/.anl file against ABI and binding\n"
@@ -621,7 +631,8 @@ static const char *cli_entry_path(int argc, char **argv) {
   }
   if (strcmp(cmd, "build") == 0) {
     for (int i = 2; i < argc; ++i) {
-      if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--anh") == 0) {
+      if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--anh") == 0 ||
+          strcmp(argv[i], "--repro-manifest") == 0) {
         i += 1;
         continue;
       }
@@ -1322,6 +1333,15 @@ static int run_process_stdin(char *const argv[], const char *stdin_path) {
 
 /* --- atomic artifacts and concurrent build safety ---------------------- */
 
+static bool anl_temp_dir_create(char *buf, size_t cap, const char *tag) {
+  const char *tmp = getenv("TMPDIR");
+  if (tmp == NULL || tmp[0] == '\0') tmp = "/tmp";
+  int n = snprintf(buf, cap, "%s/anlangc-%s-XXXXXX", tmp,
+                   tag != NULL ? tag : "tmp");
+  if (n <= 0 || (size_t)n >= cap) return false;
+  return mkdtemp(buf) != NULL;
+}
+
 static char *anl_create_temp_beside(const char *path, int *out_fd) {
   const char *slash = strrchr(path, '/');
 #ifdef _WIN32
@@ -1473,16 +1493,16 @@ static int anl_acquire_output_lock(const char *output) {
 static int build_static_archive(const char *input, const char *output,
                                 bool debug, const char *cpu,
                                 const build_native_lib_list *libs) {
-  char dir_tmpl[1024] = "/tmp/anlangc-static-XXXXXX";
-  char *dir = mkdtemp(dir_tmpl);
-  if (dir == NULL) {
+  char dir_tmpl[1024];
+  if (!anl_temp_dir_create(dir_tmpl, sizeof dir_tmpl, "static")) {
     fprintf(stderr, "anlangc: cannot create temporary directory: %s\n",
             strerror(errno));
     return 1;
   }
-  char ir_path[1024];
-  char obj_path[1024];
-  char mri_path[1024];
+  char *dir = dir_tmpl;
+  char ir_path[1200];
+  char obj_path[1200];
+  char mri_path[1200];
   snprintf(ir_path, sizeof ir_path, "%s/module.ll", dir);
   snprintf(obj_path, sizeof obj_path, "%s/module.o", dir);
   snprintf(mri_path, sizeof mri_path, "%s/link.mri", dir);
@@ -1588,13 +1608,16 @@ static int build_native_file_direct(const char *input, const char *output,
     return anl_library_emit(input, output, final_output, anh_out, debug, cpu,
                             true);
   }
-  char tmpl[1024] = "/tmp/anlangc-ir-XXXXXX";
-  int fd = mkstemp(tmpl);
-  if (fd < 0) {
-    fprintf(stderr, "anlangc: cannot create temporary IR file: %s\n", strerror(errno));
+  char ir_dir[1024];
+  char tmpl[1200];
+  char obj_path[1200];
+  obj_path[0] = '\0';
+  if (!anl_temp_dir_create(ir_dir, sizeof ir_dir, "ir")) {
+    fprintf(stderr, "anlangc: cannot create temporary IR directory: %s\n",
+            strerror(errno));
     return 1;
   }
-  close(fd);
+  snprintf(tmpl, sizeof tmpl, "%s/module.ll", ir_dir);
   anl_llvm_native_config ncfg;
   memset(&ncfg, 0, sizeof ncfg);
   ncfg.shared_runtime = libs != NULL && libs->len > 0u;
@@ -1604,6 +1627,7 @@ static int build_native_file_direct(const char *input, const char *output,
   if (libs != NULL && libs->len > 0u && abi_symbols == NULL) {
     fprintf(stderr, "anlangc: out of memory\n");
     unlink(tmpl);
+    rmdir(ir_dir);
     return 1;
   }
   ncfg.abi_symbols = abi_symbols;
@@ -1612,8 +1636,7 @@ static int build_native_file_direct(const char *input, const char *output,
   const anl_llvm_native_config *nptr = ncfg.shared_runtime ? &ncfg : NULL;
   int rc = emit_llvm_file_ex(input, tmpl, debug, cpu, nptr);
   if (rc == 0 && g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
-    char obj_path[1100];
-    snprintf(obj_path, sizeof obj_path, "%s.o", tmpl);
+    snprintf(obj_path, sizeof obj_path, "%s/module.o", ir_dir);
     char *argv[64];
     int ai = 0;
     char march[64];
@@ -1735,6 +1758,8 @@ static int build_native_file_direct(const char *input, const char *output,
     rc = run_process(argv);
   }
   unlink(tmpl);
+  if (obj_path[0] != '\0') unlink(obj_path);
+  rmdir(ir_dir);
   free((void *)abi_symbols);
   return rc;
 }
@@ -1822,6 +1847,495 @@ static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
     }
   }
   snprintf(out, cap, "%s", cmd);
+}
+
+/* --- deterministic build manifests (docs/REPRODUCIBLE_BUILDS.md) ------- */
+
+static void repro_abs_path(const char *path, char *out, size_t cap) {
+  if (path == NULL) path = "";
+  char *rp = realpath(path, NULL);
+  if (rp != NULL) {
+    anl_copy_cstr(out, cap, rp);
+    free(rp);
+    return;
+  }
+  anl_copy_cstr(out, cap, path);
+}
+
+static bool repro_hex_equal(const char *a, const char *b) {
+  return a != NULL && b != NULL && strlen(a) == 64u && strlen(b) == 64u &&
+         memcmp(a, b, 64u) == 0;
+}
+
+typedef struct repro_path_list {
+  char **items;
+  size_t len;
+  size_t cap;
+} repro_path_list;
+
+static void repro_path_list_free(repro_path_list *l) {
+  for (size_t i = 0; i < l->len; ++i) free(l->items[i]);
+  free(l->items);
+  l->items = NULL;
+  l->len = 0;
+  l->cap = 0;
+}
+
+static bool repro_path_list_add(repro_path_list *l, const char *path) {
+  if (path == NULL || path[0] == '\0') return false;
+  for (size_t i = 0; i < l->len; ++i) {
+    if (strcmp(l->items[i], path) == 0) return true;
+  }
+  if (l->len == l->cap) {
+    size_t next = l->cap == 0u ? 8u : l->cap * 2u;
+    if (next > 4096u) return false;
+    char **grown = (char **)realloc(l->items, next * sizeof(char *));
+    if (grown == NULL) return false;
+    l->items = grown;
+    l->cap = next;
+  }
+  size_t n = strlen(path);
+  char *copy = (char *)malloc(n + 1u);
+  if (copy == NULL) return false;
+  memcpy(copy, path, n + 1u);
+  l->items[l->len++] = copy;
+  return true;
+}
+
+static int repro_path_cmp(const void *a, const void *b) {
+  const char *const *pa = (const char *const *)a;
+  const char *const *pb = (const char *const *)b;
+  return strcmp(*pa, *pb);
+}
+
+static void repro_source_files_free(anl_repro_source_file *files,
+                                    size_t count) {
+  if (files == NULL) return;
+  for (size_t i = 0; i < count; ++i) free((void *)files[i].path);
+  free(files);
+}
+
+static bool repro_source_hashes(const char *path, char entry_hex[65],
+                                char expanded_hex[65],
+                                anl_repro_source_file **out_files,
+                                size_t *out_count, char *err,
+                                size_t errcap) {
+  if (out_files != NULL) *out_files = NULL;
+  if (out_count != NULL) *out_count = 0u;
+  uint64_t size = 0u;
+  if (!anl_repro_sha256_file(path, entry_hex, &size)) {
+    snprintf(err, errcap, "cannot read source '%s'", path);
+    return false;
+  }
+  repro_path_list paths = {0};
+  char canonical[4096];
+  repro_abs_path(path, canonical, sizeof canonical);
+  if (!repro_path_list_add(&paths, canonical)) {
+    snprintf(err, errcap, "out of memory collecting source files");
+    repro_path_list_free(&paths);
+    return false;
+  }
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf expanded;
+  anl_buf_init(&expanded);
+  bool ok = true;
+  if (path_has_suffix(path, ".anl")) {
+    anl_expand_origin *origins = NULL;
+    size_t origin_count = 0u;
+    g_diag_file = path;
+    anl_status status = anl_anl_expand_file_mapped_ctx(
+        &arena, &g_cli_import_context, path, &expanded, &origins,
+        &origin_count, &diags);
+    if (status != ANL_OK) {
+      const char *msg =
+          (diags.len > 0u && diags.items[0].message != NULL)
+              ? diags.items[0].message
+              : anl_status_name(status);
+      snprintf(err, errcap, "cannot expand source '%s': %s", path, msg);
+      ok = false;
+    } else {
+      anl_sha256_ctx ctx;
+      anl_sha256_init(&ctx);
+      if (expanded.len > 0u) {
+        anl_sha256_update(&ctx, expanded.data, expanded.len);
+      }
+      anl_sha256_final_hex(&ctx, expanded_hex);
+      for (size_t i = 0; i < origin_count; ++i) {
+        char obuf[4096];
+        repro_abs_path(origins[i].file, obuf, sizeof obuf);
+        if (!repro_path_list_add(&paths, obuf)) {
+          snprintf(err, errcap, "out of memory collecting source files");
+          ok = false;
+          break;
+        }
+      }
+    }
+  } else {
+    memcpy(expanded_hex, entry_hex, 65u);
+  }
+  anl_repro_source_file *files = NULL;
+  size_t file_count = 0u;
+  if (ok) {
+    qsort(paths.items, paths.len, sizeof(char *), repro_path_cmp);
+    files = (anl_repro_source_file *)calloc(
+        paths.len, sizeof(anl_repro_source_file));
+    if (files == NULL) {
+      snprintf(err, errcap, "out of memory collecting source files");
+      ok = false;
+    } else {
+      for (size_t i = 0; i < paths.len; ++i) {
+        files[i].path = paths.items[i];
+        paths.items[i] = NULL;
+        uint64_t fsize = 0u;
+        if (!anl_repro_sha256_file(files[i].path, files[i].sha256, &fsize)) {
+          snprintf(err, errcap, "cannot read source file '%s'",
+                   files[i].path);
+          ok = false;
+          break;
+        }
+        file_count++;
+      }
+    }
+  }
+  size_t path_total = paths.len;
+  repro_path_list_free(&paths);
+  anl_buf_free(&expanded);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  if (!ok) {
+    repro_source_files_free(files, path_total);
+    return false;
+  }
+  if (out_files != NULL) *out_files = files;
+  else repro_source_files_free(files, file_count);
+  if (out_count != NULL) *out_count = file_count;
+  return true;
+}
+
+static int write_repro_manifest(const char *input, const char *output,
+                                bool debug, const char *cpu, build_kind kind,
+                                const char *manifest_path) {
+  anl_repro_manifest m;
+  memset(&m, 0, sizeof m);
+  m.schema_version = ANL_REPRO_MANIFEST_SCHEMA_VERSION;
+  m.schema = ANL_REPRO_MANIFEST_SCHEMA;
+  m.compiler_name = "anlangc";
+  m.compiler_version = ANLANG_VERSION_STRING;
+  if (!anl_repro_self_sha256(m.compiler_sha256)) {
+    fprintf(stderr,
+            "anlangc: repro manifest failed: cannot hash compiler executable\n");
+    return 1;
+  }
+  char src_abs[4096];
+  char art_abs[4096];
+  repro_abs_path(input, src_abs, sizeof src_abs);
+  repro_abs_path(output, art_abs, sizeof art_abs);
+  m.source_path = src_abs;
+  char err[512];
+  m.target_triple = anl_llvm_target_triple(g_target);
+  m.target_datalayout = anl_llvm_target_effective_datalayout(g_target);
+  m.optimization = debug ? "O0" : "O2";
+  m.debug = debug;
+  m.debug_info = debug;
+  m.cpu = cpu != NULL ? cpu : "baseline";
+  m.kind = build_kind_name(kind);
+
+  char clang_buf[4096];
+  char clang_abs[4096];
+  resolve_executable_path(clang_command(), clang_buf, sizeof clang_buf);
+  repro_abs_path(clang_buf, clang_abs, sizeof clang_abs);
+  m.clang_path = clang_abs;
+  if (!anl_repro_sha256_file(clang_abs, m.clang_sha256, NULL)) {
+    fprintf(stderr,
+            "anlangc: repro manifest failed: cannot hash clang '%s'\n",
+            clang_abs);
+    return 1;
+  }
+  char clang_ver[512];
+  if (!anl_repro_clang_version(clang_abs, clang_ver, sizeof clang_ver)) {
+    fprintf(stderr,
+            "anlangc: repro manifest failed: cannot determine clang version "
+            "for '%s'\n",
+            clang_abs);
+    return 1;
+  }
+  m.clang_version = clang_ver;
+  m.artifact_path = art_abs;
+  if (!anl_repro_sha256_file(output, m.artifact_sha256, &m.artifact_size)) {
+    fprintf(stderr,
+            "anlangc: repro manifest failed: cannot hash artifact '%s'\n",
+            output);
+    return 1;
+  }
+  anl_repro_source_file *source_files = NULL;
+  size_t source_file_count = 0u;
+  if (!repro_source_hashes(input, m.source_entry_sha256,
+                           m.source_expanded_sha256, &source_files,
+                           &source_file_count, err, sizeof err)) {
+    fprintf(stderr, "anlangc: repro manifest failed: %s\n", err);
+    return 1;
+  }
+  m.source_files = source_files;
+  m.source_file_count = source_file_count;
+  anl_buf out;
+  anl_buf_init(&out);
+  if (!anl_repro_manifest_render(&m, &out)) {
+    fprintf(stderr, "anlangc: repro manifest failed: out of memory\n");
+    anl_buf_free(&out);
+    repro_source_files_free(source_files, source_file_count);
+    return 1;
+  }
+  bool ok = anl_write_file_atomic(
+      manifest_path, out.data != NULL ? (const void *)out.data : (const void *)"",
+      out.len);
+  anl_buf_free(&out);
+  repro_source_files_free(source_files, source_file_count);
+  if (!ok) {
+    fprintf(stderr, "anlangc: cannot write repro manifest '%s'\n",
+            manifest_path);
+    return 1;
+  }
+  return 0;
+}
+
+static int repro_verify_error(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  fputs("anlangc: repro manifest verification failed: ", stderr);
+  vfprintf(stderr, fmt, ap);
+  fputc('\n', stderr);
+  va_end(ap);
+  return 1;
+}
+
+static bool repro_target_known(const char *triple, const char *datalayout) {
+  const anl_llvm_target targets[2] = {ANL_LLVM_TARGET_LINUX,
+                                      ANL_LLVM_TARGET_WINDOWS_GNU};
+  for (size_t i = 0; i < 2u; ++i) {
+    if (strcmp(triple, anl_llvm_target_triple(targets[i])) == 0 &&
+        strcmp(datalayout,
+               anl_llvm_target_effective_datalayout(targets[i])) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static int repro_hash_cmp(const void *a, const void *b) {
+  return memcmp(a, b, 64u);
+}
+
+static bool repro_hash_multiset_equal(const anl_repro_source_file *a,
+                                      size_t ac,
+                                      const anl_repro_source_file *b,
+                                      size_t bc) {
+  if (ac != bc) return false;
+  if (ac == 0u) return true;
+  char *ha = (char *)malloc(ac * 65u);
+  char *hb = (char *)malloc(bc * 65u);
+  if (ha == NULL || hb == NULL) {
+    free(ha);
+    free(hb);
+    return false;
+  }
+  for (size_t i = 0; i < ac; ++i) memcpy(ha + i * 65u, a[i].sha256, 65u);
+  for (size_t i = 0; i < bc; ++i) memcpy(hb + i * 65u, b[i].sha256, 65u);
+  qsort(ha, ac, 65u, repro_hash_cmp);
+  qsort(hb, bc, 65u, repro_hash_cmp);
+  bool equal = memcmp(ha, hb, ac * 65u) == 0;
+  free(ha);
+  free(hb);
+  return equal;
+}
+
+static int verify_repro_manifest_file(const char *manifest_path,
+                                      const char *artifact_override,
+                                      const char *source_override) {
+  anl_buf raw;
+  anl_buf_init(&raw);
+  anl_status read_status = read_file(manifest_path, &raw);
+  if (read_status != ANL_OK) {
+    anl_buf_free(&raw);
+    return repro_verify_error("cannot read manifest '%s': %s", manifest_path,
+                              anl_status_name(read_status));
+  }
+  if (raw.len == 0u || raw.len > (1024u * 1024u)) {
+    anl_buf_free(&raw);
+    return repro_verify_error("manifest '%s' is empty or too large",
+                              manifest_path);
+  }
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_repro_manifest m;
+  char err[512];
+  anl_status status = anl_repro_manifest_parse(
+      &arena, raw.data != NULL ? (const char *)raw.data : "", raw.len, &m,
+      err, sizeof err);
+  anl_buf_free(&raw);
+  if (status != ANL_OK) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("%s", err);
+  }
+
+  char self_sha[65];
+  if (!anl_repro_self_sha256(self_sha)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("cannot hash compiler executable");
+  }
+  if (strcmp(m.compiler_version, ANLANG_VERSION_STRING) != 0) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("compiler version mismatch: manifest=%s current=%s",
+                              m.compiler_version, ANLANG_VERSION_STRING);
+  }
+  if (!repro_hex_equal(m.compiler_sha256, self_sha)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("compiler sha256 mismatch: manifest=%s current=%s",
+                              m.compiler_sha256, self_sha);
+  }
+  if (!repro_target_known(m.target_triple, m.target_datalayout)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("unsupported target triple/datalayout: %s %s",
+                              m.target_triple, m.target_datalayout);
+  }
+
+  char clang_buf[4096];
+  char clang_abs[4096];
+  resolve_executable_path(clang_command(), clang_buf, sizeof clang_buf);
+  repro_abs_path(clang_buf, clang_abs, sizeof clang_abs);
+  if (strcmp(clang_abs, m.clang_path) != 0) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("clang path mismatch: manifest=%s current=%s",
+                              m.clang_path, clang_abs);
+  }
+  char clang_sha[65];
+  if (!anl_repro_sha256_file(clang_abs, clang_sha, NULL)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("cannot hash clang '%s'", clang_abs);
+  }
+  if (!repro_hex_equal(clang_sha, m.clang_sha256)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("clang sha256 mismatch: manifest=%s current=%s",
+                              m.clang_sha256, clang_sha);
+  }
+  char clang_ver[512];
+  if (!anl_repro_clang_version(clang_abs, clang_ver, sizeof clang_ver)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("cannot determine clang version for '%s'",
+                              clang_abs);
+  }
+  if (strcmp(clang_ver, m.clang_version) != 0) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("clang version mismatch: manifest=%s current=%s",
+                              m.clang_version, clang_ver);
+  }
+
+  const char *source_path =
+      source_override != NULL ? source_override : m.source_path;
+  if (g_cli_import_context.manifest == NULL &&
+      g_cli_import_context.resolutions == NULL) {
+    if (ensure_entry_manifest(source_path, NULL) != 0) {
+      anl_arena_destroy(&arena);
+      return 1;
+    }
+  }
+  char entry_sha[65];
+  char expanded_sha[65];
+  anl_repro_source_file *source_files = NULL;
+  size_t source_file_count = 0u;
+  if (!repro_source_hashes(source_path, entry_sha, expanded_sha,
+                           &source_files, &source_file_count, err,
+                           sizeof err)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("%s", err);
+  }
+  char source_err[512];
+  source_err[0] = '\0';
+  if (source_file_count != m.source_file_count) {
+    snprintf(source_err, sizeof source_err,
+             "source file count mismatch: manifest=%zu current=%zu",
+             m.source_file_count, source_file_count);
+  } else if (source_override == NULL) {
+    for (size_t i = 0; i < source_file_count; ++i) {
+      if (strcmp(source_files[i].path, m.source_files[i].path) != 0) {
+        snprintf(source_err, sizeof source_err,
+                 "source file path mismatch: manifest=%s current=%s",
+                 m.source_files[i].path, source_files[i].path);
+        break;
+      }
+      if (!repro_hex_equal(source_files[i].sha256,
+                           m.source_files[i].sha256)) {
+        snprintf(source_err, sizeof source_err,
+                 "source file sha256 mismatch for '%s': manifest=%s current=%s",
+                 m.source_files[i].path, m.source_files[i].sha256,
+                 source_files[i].sha256);
+        break;
+      }
+    }
+  } else if (!repro_hash_multiset_equal(m.source_files, m.source_file_count,
+                                        source_files, source_file_count)) {
+    snprintf(source_err, sizeof source_err,
+             "source file hash set mismatch with --source override");
+  }
+  if (source_err[0] == '\0' &&
+      !repro_hex_equal(entry_sha, m.source_entry_sha256)) {
+    snprintf(source_err, sizeof source_err,
+             "source entry sha256 mismatch: manifest=%s current=%s",
+             m.source_entry_sha256, entry_sha);
+  }
+  if (source_err[0] == '\0' &&
+      !repro_hex_equal(expanded_sha, m.source_expanded_sha256)) {
+    snprintf(source_err, sizeof source_err,
+             "source expanded sha256 mismatch: manifest=%s current=%s",
+             m.source_expanded_sha256, expanded_sha);
+  }
+  repro_source_files_free(source_files, source_file_count);
+  if (source_err[0] != '\0') {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("%s", source_err);
+  }
+
+  const char *artifact_path =
+      artifact_override != NULL ? artifact_override : m.artifact_path;
+  char artifact_sha[65];
+  uint64_t artifact_size = 0u;
+  if (!anl_repro_sha256_file(artifact_path, artifact_sha, &artifact_size)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error("cannot read artifact '%s'", artifact_path);
+  }
+  if (artifact_size != m.artifact_size) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error(
+        "artifact size mismatch: manifest=%llu current=%llu",
+        (unsigned long long)m.artifact_size,
+        (unsigned long long)artifact_size);
+  }
+  if (!repro_hex_equal(artifact_sha, m.artifact_sha256)) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error(
+        "artifact sha256 mismatch: manifest=%s current=%s",
+        m.artifact_sha256, artifact_sha);
+  }
+  anl_repro_debug_scan scan = anl_repro_file_debug_scan(artifact_path);
+  if (!m.debug_info && scan == ANL_REPRO_DEBUG_SCAN_PRESENT) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error(
+        "release manifest declares debug_info=false but artifact contains "
+        "debug sections");
+  }
+  if (m.debug_info && scan == ANL_REPRO_DEBUG_SCAN_NONE) {
+    anl_arena_destroy(&arena);
+    return repro_verify_error(
+        "debug manifest declares debug_info=true but artifact has no debug "
+        "sections");
+  }
+  printf("repro manifest ok: sha256=%s size=%llu debug=%s kind=%s\n",
+         artifact_sha, (unsigned long long)artifact_size,
+         m.debug ? "true" : "false", m.kind);
+  anl_arena_destroy(&arena);
+  return 0;
 }
 
 #define ANLINSTCACHE_FORMAT "anlangc-instance-cache 1"
@@ -6306,10 +6820,10 @@ static int anl_library_emit(const char *input, const char *out_path,
     return 1;
   }
   anl_buf_free(&meta_text);
-  char tmpl[] = "/tmp/anlangc-anlo-XXXXXX";
-  int fd = mkstemp(tmpl);
-  if (fd < 0) {
-    fprintf(stderr, "anlangc: cannot create temporary IR file: %s\n",
+  char ir_dir[1024];
+  char tmpl[1200];
+  if (!anl_temp_dir_create(ir_dir, sizeof ir_dir, "anlo")) {
+    fprintf(stderr, "anlangc: cannot create temporary IR directory: %s\n",
             strerror(errno));
     anl_buf_free(&ll);
     anl_buf_free(&anh_out);
@@ -6319,13 +6833,12 @@ static int anl_library_emit(const char *input, const char *out_path,
     anl_arena_destroy(&arena);
     return 1;
   }
-  FILE *irf = fdopen(fd, "wb");
+  snprintf(tmpl, sizeof tmpl, "%s/module.ll", ir_dir);
+  FILE *irf = fopen(tmpl, "wb");
   bool ir_ok = irf != NULL;
   if (irf != NULL) {
     if (ll.len > 0u && fwrite(ll.data, 1, ll.len, irf) != ll.len) ir_ok = false;
     if (fclose(irf) != 0) ir_ok = false;
-  } else {
-    close(fd);
   }
   int rc = 1;
   if (!ir_ok) {
@@ -6346,6 +6859,7 @@ static int anl_library_emit(const char *input, const char *out_path,
       if (sn <= 0 || (size_t)sn >= sizeof soname_arg) {
         fprintf(stderr, "anlangc: output file name is too long\n");
         unlink(tmpl);
+        rmdir(ir_dir);
         anl_buf_free(&ll);
         anl_buf_free(&anh_out);
         anl_buf_free(&raw);
@@ -6373,6 +6887,7 @@ static int anl_library_emit(const char *input, const char *out_path,
                 "anlangc: libanlangrt.so.1 not found (build it with make "
                 "runtime-shared or set ANLANG_RUNTIME_SHARED)\n");
         unlink(tmpl);
+        rmdir(ir_dir);
         anl_buf_free(&ll);
         anl_buf_free(&anh_out);
         anl_buf_free(&raw);
@@ -6410,6 +6925,7 @@ static int anl_library_emit(const char *input, const char *out_path,
     rc = run_process(argv);
   }
   unlink(tmpl);
+  rmdir(ir_dir);
   if (rc == 0 && !g_dry_run && anh_path != NULL &&
       strcmp(anh_path, "-") != 0) {
     FILE *f = fopen(anh_path, "wb");
@@ -6770,7 +7286,7 @@ static bool command_accepts_manifest(const char *cmd) {
       "parse",   "check",      "run",       "lower",      "summary",
       "anhi",    "anh",        "anlo",      "build",      "native-run",
       "run-native", "emit-llvm", "ffi-check", "ffi-run", "ffi-emit-llvm",
-      "deps",    "manifest",
+      "deps",    "manifest",   "verify-repro-manifest",
   };
   if (cmd == NULL) {
     return false;
@@ -6972,12 +7488,38 @@ int main(int argc, char **argv) {
   }
   if (argc >= 3 && strcmp(argv[1], "build") == 0) {
     const char *in = NULL, *out = NULL, *anh_out = NULL;
+    const char *repro_manifest = NULL;
     bool debug = false, force = false, shared = false, static_lib = false;
     bool anl_shared = false;
     for (int i = 2; i < argc; ++i) {
       if (strcmp(argv[i], "-o") == 0) {
         if (i + 1 >= argc) { fprintf(stderr, "anlangc: -o requires output path\n"); return 2; }
         out = argv[++i];
+      } else if (strcmp(argv[i], "--repro-manifest") == 0) {
+        if (repro_manifest != NULL) {
+          fprintf(stderr,
+                  "anlangc: --repro-manifest specified more than once\n");
+          return 2;
+        }
+        if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+          fprintf(stderr,
+                  "anlangc: --repro-manifest requires a non-empty path\n");
+          return 2;
+        }
+        repro_manifest = argv[++i];
+      } else if (strncmp(argv[i], "--repro-manifest=", 17) == 0) {
+        if (repro_manifest != NULL) {
+          fprintf(stderr,
+                  "anlangc: --repro-manifest specified more than once\n");
+          return 2;
+        }
+        const char *value = argv[i] + 17;
+        if (value[0] == '\0') {
+          fprintf(stderr,
+                  "anlangc: --repro-manifest requires a non-empty path\n");
+          return 2;
+        }
+        repro_manifest = value;
       } else if (strcmp(argv[i], "--anh") == 0) {
         if (i + 1 >= argc) {
           fprintf(stderr, "anlangc: --anh requires output path\n");
@@ -7017,6 +7559,11 @@ int main(int argc, char **argv) {
       return 2;
     }
     if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
+    if (repro_manifest != NULL && g_dry_run) {
+      fprintf(stderr,
+              "anlangc: --repro-manifest is not supported with --dry-run\n");
+      return 2;
+    }
 #ifdef _WIN32
     if (g_target == ANL_LLVM_TARGET_LINUX) {
       fprintf(stderr,
@@ -7070,8 +7617,69 @@ int main(int argc, char **argv) {
       }
       anh_out = def_anh;
     }
-    return build_native_file_cached(in, out, debug, force, g_cpu, kind,
-                                    anh_out);
+    int build_rc = build_native_file_cached(in, out, debug, force, g_cpu, kind,
+                                            anh_out);
+    if (build_rc != 0) return build_rc;
+    if (repro_manifest != NULL) {
+      return write_repro_manifest(in, out, debug, g_cpu, kind,
+                                  repro_manifest);
+    }
+    return 0;
+  }
+  if (argc >= 2 && strcmp(argv[1], "verify-repro-manifest") == 0) {
+    const char *manifest_path = NULL, *artifact = NULL, *source = NULL;
+    for (int i = 2; i < argc; ++i) {
+      const char *value = NULL;
+      const char *opt = NULL;
+      if (strcmp(argv[i], "--artifact") == 0 ||
+          strcmp(argv[i], "--source") == 0) {
+        if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+          fprintf(stderr, "anlangc: %s requires a non-empty path\n", argv[i]);
+          return 2;
+        }
+        opt = argv[i];
+        value = argv[++i];
+      } else if (strncmp(argv[i], "--artifact=", 11) == 0 ||
+                 strncmp(argv[i], "--source=", 9) == 0) {
+        opt = strncmp(argv[i], "--artifact=", 11) == 0 ? "--artifact"
+                                                       : "--source";
+        value = argv[i] + strlen(opt) + 1u;
+        if (value[0] == '\0') {
+          fprintf(stderr, "anlangc: %s requires a non-empty path\n", opt);
+          return 2;
+        }
+      } else if (argv[i][0] == '-') {
+        fprintf(stderr, "anlangc: unknown verify-repro-manifest option: %s\n",
+                argv[i]);
+        return 2;
+      } else if (manifest_path == NULL) {
+        manifest_path = argv[i];
+        continue;
+      } else {
+        fprintf(stderr, "anlangc: unexpected verify-repro-manifest argument: "
+                        "%s\n", argv[i]);
+        return 2;
+      }
+      if (strcmp(opt, "--artifact") == 0) {
+        if (artifact != NULL) {
+          fprintf(stderr, "anlangc: --artifact specified more than once\n");
+          return 2;
+        }
+        artifact = value;
+      } else {
+        if (source != NULL) {
+          fprintf(stderr, "anlangc: --source specified more than once\n");
+          return 2;
+        }
+        source = value;
+      }
+    }
+    if (manifest_path == NULL) {
+      fprintf(stderr,
+              "anlangc: verify-repro-manifest requires a manifest file\n");
+      return 2;
+    }
+    return verify_repro_manifest_file(manifest_path, artifact, source);
   }
   if (argc >= 3 && (strcmp(argv[1], "native-run") == 0 ||
                     strcmp(argv[1], "run-native") == 0)) {
