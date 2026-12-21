@@ -111,6 +111,10 @@ def os_security_source(include_uring_positive, include_stubs):
     (call assert_eq_i64 (call errno) (call enosys))
     (call assert_false (call iocp_associate (const i64 1) (const i64 2) (const u64 0)))
     (call assert_eq_i64 (call errno) (call enosys))
+    (call assert_false (call iocp_post (const i64 1) (const u64 2) (const u64 3)))
+    (call assert_eq_i64 (call errno) (call enosys))
+    (call assert_false (call iocp_cancel (const i64 1)))
+    (call assert_eq_i64 (call errno) (call enosys))
     (call assert_eq_i64 (call iocp_wait (const i64 1) (const i64 0)) (const i64 -1))
     (call assert_eq_i64 (call errno) (call enosys))
     (call assert_false (call iocp_close (const i64 1)))
@@ -151,7 +155,8 @@ def os_security_source(include_uring_positive, include_stubs):
           kqueue_create kqueue_close kqueue_add kqueue_remove kqueue_wait
           kqueue_event_token kqueue_event_filter kqueue_event_flags
           kqueue_event_data kqueue_timer_set kqueue_user_trigger
-          iocp_create iocp_associate iocp_wait iocp_event_key iocp_event_bytes
+          iocp_create iocp_associate iocp_post iocp_cancel iocp_wait
+          iocp_event_key iocp_event_bytes
           iocp_event_status iocp_event_token iocp_close
           iocp_overlapped_recv iocp_overlapped_send iocp_overlapped_accept
           iocp_overlapped_connect iocp_event_fd iocp_recv_data))

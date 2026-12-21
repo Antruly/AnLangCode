@@ -7630,6 +7630,31 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, iv, hv, kv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.iocp_post")) {
+    if (len != 4) return fail(g->ctx, expr, "os.iocp_post takes iocp, key and bytes");
+    const anl_sexpr *it = NULL, *kt = NULL, *bt = NULL;
+    size_t iv = 0, kv = 0, bv = 0;
+    if (!lower_expr(g, items[1], &it, &iv) ||
+        !lower_expr(g, items[2], &kt, &kv) ||
+        !lower_expr(g, items[3], &bt, &bv) ||
+        !atom_is(it, "i64") || !atom_is(kt, "u64") || !atom_is(bt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_post requires i64 iocp, u64 key, u64 bytes");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_post %%%zu %%%zu %%%zu))",
+                         t, iv, kv, bv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.iocp_cancel")) {
+    if (len != 2) return fail(g->ctx, expr, "os.iocp_cancel takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.iocp_cancel requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.iocp_cancel %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.iocp_wait")) {
     if (len != 3) return fail(g->ctx, expr, "os.iocp_wait takes iocp and timeout_ms");
     const anl_sexpr *it = NULL, *tt = NULL; size_t iv = 0, tv = 0;

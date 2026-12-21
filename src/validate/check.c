@@ -7720,6 +7720,29 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.iocp_post")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_post takes iocp, key and bytes");
+    anl_sem_type *iocp = NULL, *key = NULL, *bytes = NULL;
+    if (!lookup_temp(fc, items[1], &iocp) || !lookup_temp(fc, items[2], &key) ||
+        !lookup_temp(fc, items[3], &bytes) ||
+        iocp->kind != ANL_SEM_INT || iocp->bits != 64 || !iocp->is_signed ||
+        key->kind != ANL_SEM_INT || key->bits != 64 || key->is_signed ||
+        bytes->kind != ANL_SEM_INT || bytes->bits != 64 || bytes->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_post requires i64 iocp, u64 key, u64 bytes");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.iocp_cancel")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_cancel takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.iocp_cancel requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.iocp_wait")) {
     if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "os.iocp_wait takes iocp and timeout_ms");
     anl_sem_type *iocp = NULL, *t = NULL;

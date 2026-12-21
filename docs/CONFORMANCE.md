@@ -226,7 +226,7 @@ make os-test && make os-net-test && make os-fd-test && make os-meta-test
 make os-zero-copy-test
 make io-uring-test && make io-uring-ring-test && make io-uring-ops-test
 make io-uring-sock-test
-make kqueue-stub-test && make iocp-stub-test && make iocp-overlapped-stub-test
+make kqueue-stub-test && make iocp-stub-test && make iocp-overlapped-stub-test && make win-iocp-test
 make kqueue-compile-guard
 make sanitize
 ```

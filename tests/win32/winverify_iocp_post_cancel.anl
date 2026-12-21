@@ -1,0 +1,95 @@
+(anl 1
+  (module winverify.iocp_post_cancel)
+  (import "../../lib/std/os.anl"
+    (only iocp_create iocp_associate iocp_post iocp_cancel iocp_wait
+          iocp_event_key iocp_event_bytes iocp_event_status iocp_event_token
+          iocp_event_fd iocp_overlapped_recv iocp_close
+          socket_stream af_inet bind_v4 listen accept connect_v4 local_port
+          set_reuseaddr fd_close errno))
+  (import "../../lib/std/errno.anl" (only ebadf einval enoent))
+  (import "../../lib/std/io.anl" (only println_bool))
+  (import "../../lib/std/string.anl" (only println_string))
+  (import "../../lib/std/time.anl" (only sleep_ms))
+  (import "../../lib/std/testing.anl"
+    (only assert_true assert_false assert_eq_i64 assert_eq_u64))
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (call println_string "winverify-iocp-post-cancel-start")
+
+    (let port (call iocp_create (const u32 0)))
+    (call println_string "post-create")
+    (call println_bool (gt port (const i64 0)))
+    (call assert_true (gt port (const i64 0)))
+
+    (call println_string "post-roundtrip")
+    (call assert_true (call iocp_post port (const u64 4660) (const u64 9)))
+    (call assert_eq_i64 (call iocp_wait port (const i64 0)) (const i64 1))
+    (call assert_eq_u64 (call iocp_event_key (const u64 0)) (const u64 4660))
+    (call assert_eq_u64 (call iocp_event_bytes (const u64 0)) (const u64 9))
+    (call assert_eq_u64 (call iocp_event_status (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (call iocp_event_token (const u64 0)) (const u64 0))
+    (call assert_eq_i64 (call iocp_event_fd (const u64 0)) (const i64 0))
+    (call println_string "post-roundtrip-ok")
+
+    (call println_string "post-bytes-overflow")
+    (call assert_false (call iocp_post port (const u64 1) (const u64 4294967296)))
+    (call assert_eq_i64 (call errno) (call einval))
+    (call println_string "post-bytes-overflow-ok")
+
+    (call println_string "post-invalid-port")
+    (call assert_false (call iocp_post (const i64 -1) (const u64 1) (const u64 1)))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (call println_string "post-invalid-port-ok")
+
+    (call println_string "cancel-invalid-handle")
+    (call assert_false (call iocp_cancel (const i64 -1)))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (call println_string "cancel-invalid-handle-ok")
+
+    (let s1 (call socket_stream (call af_inet)))
+    (call assert_true (gt s1 (const i64 0)))
+    (call println_string "cancel-no-pending")
+    (call assert_false (call iocp_cancel s1))
+    (call assert_eq_i64 (call errno) (call enoent))
+    (call assert_true (call fd_close s1))
+    (call println_string "cancel-no-pending-ok")
+
+    (call println_string "cancel-pending-overlapped")
+    (let srv (call socket_stream (call af_inet)))
+    (call assert_true (gt srv (const i64 0)))
+    (call assert_true (call set_reuseaddr srv))
+    (call assert_true (call bind_v4 srv "127.0.0.1" (const u32 0)))
+    (let lport (call local_port srv))
+    (call assert_true (gt lport (const i64 0)))
+    (call assert_true (call listen srv (const u32 8)))
+    (let cli (call socket_stream (call af_inet)))
+    (call assert_true (gt cli (const i64 0)))
+    (let crc (call connect_v4 cli "127.0.0.1" (cast wrap u32 lport)))
+    (call sleep_ms (const u64 100))
+    (let conn (call accept srv))
+    (call assert_true (gt conn (const i64 0)))
+    (call assert_true (call iocp_associate port conn (const u64 4661)))
+    (call assert_true (call iocp_overlapped_recv port conn (const u64 16)))
+    (call assert_true (call iocp_cancel conn))
+    (call assert_eq_i64 (call iocp_wait port (const i64 1000)) (const i64 1))
+    (call assert_eq_u64 (call iocp_event_key (const u64 0)) (const u64 4661))
+    ;; CancelIoEx completion status maps to ECANCELED (125).
+    (call assert_eq_u64 (call iocp_event_status (const u64 0)) (const u64 125))
+    (call assert_true (ne (call iocp_event_token (const u64 0)) (const u64 0)))
+    (call println_string "cancel-pending-overlapped-ok")
+
+    (call assert_true (call fd_close cli))
+    (call assert_true (call fd_close conn))
+    (call assert_true (call fd_close srv))
+
+    (call println_string "close-port")
+    (call assert_true (call iocp_close port))
+    (call println_string "close-port-ok")
+
+    (call println_string "post-closed-port")
+    (call assert_false (call iocp_post port (const u64 1) (const u64 1)))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (call println_string "post-closed-port-ok")
+
+    (call println_string "winverify-iocp-post-cancel-done")
+    (return (const u32 0))))

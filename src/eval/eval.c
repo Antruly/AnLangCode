@@ -9490,6 +9490,33 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     int ok = anl_os_iocp_associate((long)iocp, (long)handle, key);
     return val_bool_keep_errno(ev, ok != 0);
   }
+  if (atom_is(head, "os.iocp_post")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_post"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    if (iv == NULL || kv == NULL || bv == NULL ||
+        iv->type->kind != ANL_SEM_INT || kv->type->kind != ANL_SEM_INT ||
+        bv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.iocp_post requires i64, u64, u64");
+      return NULL;
+    }
+    int64_t iocp = raw_signed(iv->as.integer, 64);
+    int ok = anl_os_iocp_post((long)iocp, kv->as.integer, bv->as.integer);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
+  if (atom_is(head, "os.iocp_cancel")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_cancel"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os.iocp_cancel requires i64 handle");
+      return NULL;
+    }
+    int64_t handle = raw_signed(hv->as.integer, 64);
+    int ok = anl_os_iocp_cancel((long)handle);
+    return val_bool_keep_errno(ev, ok != 0);
+  }
   if (atom_is(head, "os.iocp_wait")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.iocp_wait"); return NULL; }
     anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);

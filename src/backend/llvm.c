@@ -1760,6 +1760,8 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_kqueue_user_trigger", "declare i32 @anl_os_kqueue_user_trigger(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_create", "declare i64 @anl_os_iocp_create(i32)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_associate", "declare i32 @anl_os_iocp_associate(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_post", "declare i32 @anl_os_iocp_post(i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_iocp_cancel", "declare i32 @anl_os_iocp_cancel(i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_wait", "declare i64 @anl_os_iocp_wait(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_event_key", "declare i64 @anl_os_iocp_event_key(i64)") &&
          ensure_plain_decl(b, "R:anl_os_iocp_event_bytes", "declare i64 @anl_os_iocp_event_bytes(i64)") &&
@@ -6639,6 +6641,29 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *r = new_val(f), *c = new_val(f);
     em(f, "  %s = call i32 @anl_os_iocp_associate(i64 %s, i64 %s, i64 %s)",
        r, v1, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_post")) {
+    if (len != 4) return bfail(b, op, "os.iocp_post takes iocp, key and bytes");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_post(i64 %s, i64 %s, i64 %s)",
+       r, v1, v2, v3);
+    em(f, "  %s = icmp ne i32 %s, 0", c, r);
+    *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "os.iocp_cancel")) {
+    if (len != 2) return bfail(b, op, "os.iocp_cancel takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f), *c = new_val(f);
+    em(f, "  %s = call i32 @anl_os_iocp_cancel(i64 %s)", r, v1);
     em(f, "  %s = icmp ne i32 %s, 0", c, r);
     *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }

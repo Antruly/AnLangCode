@@ -305,6 +305,7 @@ jobs:
           kqueue-stub-test
           iocp-stub-test
           iocp-overlapped-stub-test
+          win-iocp-test
           coro-test
           coro-yield-test
           coro-sched-test

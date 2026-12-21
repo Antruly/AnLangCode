@@ -31,7 +31,12 @@ explicitly marked **unverified**. Raw guest output and the exact commands are in
   `std.async` `new`/`timer_new`, `std.tls` `connect`/`send`, and `std.regex`
   `compile`/`match`.
 - IOCP basic lifecycle is verified on Windows 10 (`iocp_create`,
-  `iocp_wait` timeout, socket `iocp_associate`, `iocp_close`); overlapped
+  `iocp_wait` timeout, socket `iocp_associate`, `iocp_close`). `os.iocp_post`
+  and `os.iocp_cancel` are implemented behind `_WIN32` and verified on Linux by
+  `make win-iocp-test` (imports/check/LLVM lowering, ENOSYS stubs and negative
+  type/effect/arity cases); `tests/win32/winverify_iocp_post_cancel.anl` passes
+  under Wine 10.0 as a host pre-check, but the Windows 10 VM path for
+  post/cancel was not run in this slice and is **unverified**. Overlapped
   recv/send/accept/connect and the `std.async` IOCP provider remain unverified.
 
 ## Build
@@ -142,6 +147,10 @@ counted as Windows validation. For `winverify_os`, `winverify_os_socket`,
 `winverify_iocp`, the Wine output matched the Windows 10 VM output line for
 line. (`winverify_misc` differs only in the host path shown by `process.cwd`
 and the Wine symlink probe, which is not representative of Windows.)
+`tests/win32/winverify_iocp_post_cancel.anl` (new in this slice) passed its
+self-asserting post/cancel checks under Wine 10.0 (exit `0`, raw output in
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md)), but was not run in the Windows 10
+VM; its VM path remains unverified.
 
 ### Linux regression checks (2026-12-21)
 
@@ -173,7 +182,7 @@ make consistency-test       -> consistency ok: 7 programs
 | `epoll_*`, `eventfd_*` | Unsupported (verified) | Return `-1`/`false`/`0` with `errno=ENOSYS` (38) on VM |
 | `io_uring_*`, `mmap_shared`, `munmap` | Unsupported (verified) | `io_uring_setup`/`io_uring_init` return `-1`, `mmap_shared` `0`, `munmap` false, all with `errno=ENOSYS` (38) on VM; remaining `io_uring_prep_*`/submit/peek share the same non-Linux stub branch |
 | `kqueue_*` | Unsupported (verified) | `kqueue_create` `-1`, `kqueue_close` `false`, `kqueue_wait` `-1`, all with `errno=ENOSYS` (38) on VM; remaining kqueue event accessors/timer/user stubs not individually called |
-| `iocp_*` / overlapped primitives | Partial (basic verified) | `iocp_create`, `iocp_wait` timeout, socket `iocp_associate`, `iocp_close` and stale-handle rejection verified on VM. `std.os` regular file handles are opened without `FILE_FLAG_OVERLAPPED`, so associating one with an IOCP fails with `EINVAL` (verified). Overlapped recv/send/accept/connect and `std.async` IOCP provider remain unverified |
+| `iocp_*` / overlapped primitives | Partial (basic verified; post/cancel VM unverified) | `iocp_create`, `iocp_wait` timeout, socket `iocp_associate`, `iocp_close` and stale-handle rejection verified on VM. `os.iocp_post`/`os.iocp_cancel` implement `PostQueuedCompletionStatus(port, bytes, key, NULL)` and `CancelIoEx(handle, NULL)` (`ERROR_NOT_FOUND` -> `ENOENT`) behind `_WIN32` with `ENOSYS` stubs elsewhere; Linux stub/negative/LLVM tests pass via `make win-iocp-test` and the Windows-only `winverify_iocp_post_cancel.anl` passes on Wine (host pre-check), but its Windows 10 VM run is unverified in this slice. `std.os` regular file handles are opened without `FILE_FLAG_OVERLAPPED`, so associating one with an IOCP fails with `EINVAL` (verified). Overlapped recv/send/accept/connect and `std.async` IOCP provider remain unverified |
 | `std.async` | Unsupported (verified) | Default provider `epoll`: `async.new` returns `0` with `errno=ENOSYS` (38) on VM; non-Linux `timer_new` returns `NULL`/`0` and `timer_read` `-1` with `errno=ENOSYS`; no silent fallback |
 | `std.tls` | Unsupported (verified) | `tls.connect` returns `0`/`NULL`, `tls.send` returns `-1` with `errno=ENOSYS` on VM |
 | `std.regex` | Unsupported (verified) | `regex.compile` returns `0`/`NULL`, `regex.match` returns `false` with `errno=ENOSYS` on VM |
@@ -236,7 +245,8 @@ make consistency-test       -> consistency ok: 7 programs
   (generation in bits 16+, slot index in low bits) so they fit Windows `long`
   (LLP64); raw small fd aliases are accepted for `dup2(old, N)` targets.
   Existing IOCP code is kept inside `#ifdef _WIN32` and shares the table; the
-  IOCP error mapper now covers common Win32 errors.
+  IOCP error mapper now covers common Win32 errors, including `ERROR_NOT_FOUND`
+  -> `ENOENT` for `CancelIoEx` and canceled/overlapped completion states.
 - `runtime/anl_fs_runtime.c`: Windows `FindFirstFileA`/`GetFileAttributesExA`
   implementations for list_dir/walk/kind/mtime/mode/chmod/symlink.
 - `runtime/anl_net_runtime.c`: Winsock backend for `std.net` (`connect`,
@@ -266,6 +276,9 @@ Windows-specific failures):
 - `winverify_crypto.anl`: SHA-256/SHA-512/HMAC/PBKDF2/random and zlib round-trip.
 - `winverify_unsupported.anl`: ENOSYS probes for unsupported primitives.
 - `winverify_iocp.anl`: IOCP create/wait/associate/close probes.
+- `winverify_iocp_post_cancel.anl`: `iocp_post` round-trip/overflow/errors and
+  `iocp_cancel` invalid/no-pending/pending-overlapped (`ECANCELED`) probes
+  (passes under Wine pre-check; Windows 10 VM run unverified).
 - `winverify_misc.anl`: std.time/std.process/std.env/std.fs probes.
 
 ## Remaining tasks
@@ -308,8 +321,10 @@ cp tests/cases/fnvalues_apply.anl tests/cases/fnvalues_fold.anl \
 cp -r tests/win32 /home/zwy/vms/share/winverify/tests/
 # write a CRLF run.cmd that copies \\host.lan\Data\winverify to C:\winverify
 # and runs anlangc.exe --version, check/run examples/hello/hello.anl, the
-# tests/win32 programs, the existing examples/cases, emit-llvm, and build,
-# appending output to \\host.lan\Data\winverify_out.txt.
+# tests/win32 programs (including
+# `anlangc.exe run tests/win32/winverify_iocp_post_cancel.anl`), the existing
+# examples/cases, emit-llvm, and build, appending output to
+# \\host.lan\Data\winverify_out.txt.
 ```
 
 In the Windows 10 guest Administrator console (or the guest agent loop with

@@ -662,6 +662,8 @@ static int os_iocp_map_error(unsigned long code) {
     case (unsigned long)ERROR_NOT_ENOUGH_MEMORY:
     case (unsigned long)ERROR_OUTOFMEMORY:
       return ANL_ENOMEM;
+    case (unsigned long)ERROR_NOT_FOUND:
+      return ANL_ENOENT;
     case (unsigned long)ERROR_NOT_SUPPORTED:
       return ANL_EOPNOTSUPP;
     case (unsigned long)ERROR_BROKEN_PIPE:
@@ -1398,6 +1400,31 @@ uint64_t anl_os_iocp_event_token(uint64_t index) {
   return anl_iocp_ready[(size_t)index].token;
 }
 
+int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
+  anl_iocp_slot *slot = os_iocp_get(iocp);
+  if (slot == NULL) return 0;
+  if (bytes > (uint64_t)0xFFFFFFFFu) {
+    errno = ANL_EINVAL;
+    return 0;
+  }
+  if (!PostQueuedCompletionStatus(slot->port, (DWORD)bytes, (ULONG_PTR)key,
+                                  NULL)) {
+    errno = os_iocp_map_error((unsigned long)GetLastError());
+    return 0;
+  }
+  return 1;
+}
+
+int anl_os_iocp_cancel(long handle) {
+  HANDLE sys = os_iocp_resolve_handle(handle);
+  if (sys == NULL) return 0;
+  if (!CancelIoEx(sys, NULL)) {
+    errno = os_iocp_map_error((unsigned long)GetLastError());
+    return 0;
+  }
+  return 1;
+}
+
 int anl_os_iocp_close(long iocp) {
   anl_iocp_slot *slot = os_iocp_get(iocp);
   if (slot == NULL) return 0;
@@ -1613,6 +1640,20 @@ uint64_t anl_os_iocp_event_token(uint64_t index) {
   (void)index;
   errno = OS_ENOSYS;
   return 0u;
+}
+
+int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
+  (void)iocp;
+  (void)key;
+  (void)bytes;
+  errno = OS_ENOSYS;
+  return 0;
+}
+
+int anl_os_iocp_cancel(long handle) {
+  (void)handle;
+  errno = OS_ENOSYS;
+  return 0;
 }
 
 int anl_os_iocp_close(long iocp) {

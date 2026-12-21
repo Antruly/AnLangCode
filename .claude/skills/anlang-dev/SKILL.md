@@ -35,6 +35,7 @@ make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-ba
 make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
 make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull streaming tokenizer dual-backend/ASan/large/deep smoke
 make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)
+make win-iocp-test     # std.os IOCP post/cancel builtins: Linux ENOSYS stubs, diagnostics and LLVM lowering
 ```
 
 ## Language/compiler workflow

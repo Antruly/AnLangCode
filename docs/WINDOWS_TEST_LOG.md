@@ -743,3 +743,47 @@ anlangc: spawn 'clang' failed: No such file or directory
 BUILD_NATIVE_RC=127 
 == END WINVERIFY == 
 ```
+
+## IOCP post/cancel slice (host-side Wine pre-check; Windows 10 VM unverified)
+
+The `os.iocp_post`/`os.iocp_cancel` Windows implementation was cross-compiled
+with the same MinGW-w64 GCC 16 toolchain (`make -f Makefile.win -j4 ...`,
+producing `build-win/anlangc.exe` and `libanlangrt.a` with `anl_os_iocp_post`/
+`anl_os_iocp_cancel` symbols present). The guest agent loop was not running and
+the QEMU monitor socket was not reachable from this worktree's shell, so the
+new Windows test was **not** run in the Windows 10 VM in this slice and its VM
+result is **unverified**.
+
+Instead it was exercised as a host pre-check under Wine 10.0 on Linux (not
+counted as Windows validation). Raw output:
+
+```sh
+WINEDEBUG=-all wine build-win/anlangc.exe run tests/win32/winverify_iocp_post_cancel.anl
+```
+
+```text
+winverify-iocp-post-cancel-start
+post-create
+true
+post-roundtrip
+post-roundtrip-ok
+post-bytes-overflow
+post-bytes-overflow-ok
+post-invalid-port
+post-invalid-port-ok
+cancel-invalid-handle
+cancel-invalid-handle-ok
+cancel-no-pending
+cancel-no-pending-ok
+cancel-pending-overlapped
+cancel-pending-overlapped-ok
+close-port
+close-port-ok
+post-closed-port
+post-closed-port-ok
+winverify-iocp-post-cancel-done
+0
+```
+
+Exit status `0`. Existing `tests/win32/winverify_iocp.anl` also still exits
+`0` under Wine.

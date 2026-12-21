@@ -149,6 +149,7 @@ make io-uring-sock-test # std.os io_uring accept/connect 操作（prep_accept/pr
 make kqueue-stub-test  # std.os kqueue 原语桩契约双后端测试（Linux 断言 ENOSYS；macOS/BSD 真实路径目标平台未验证）
 make iocp-stub-test    # std.os IOCP 完成端口原语桩契约双后端测试（Linux 断言 ENOSYS；Windows 真实路径目标平台未验证）
 make iocp-overlapped-stub-test # std.os IOCP overlapped I/O 原语桩契约双后端测试（Linux 断言 ENOSYS；Windows 真实路径目标平台未验证）
+make win-iocp-test    # std.os IOCP post/cancel 原语（导入/检查/ENOSYS 桩/负例/LLVM lowering）双后端测试；Windows 真实路径在 win10 VM 验证或标记未验证
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试

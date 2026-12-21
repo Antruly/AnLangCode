@@ -104,6 +104,8 @@ int anl_os_kqueue_user_trigger(long handle, uint64_t token);
 
 long anl_os_iocp_create(uint32_t concurrency);
 int anl_os_iocp_associate(long iocp, long handle, uint64_t key);
+int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes);
+int anl_os_iocp_cancel(long handle);
 long anl_os_iocp_wait(long iocp, long timeout_ms);
 uint64_t anl_os_iocp_event_key(uint64_t index);
 uint64_t anl_os_iocp_event_bytes(uint64_t index);
