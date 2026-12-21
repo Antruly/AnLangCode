@@ -7660,16 +7660,18 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.send"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     anl_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
-    if (hv == NULL || dv == NULL || hv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.send requires handle and string"); return NULL; }
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || dv == NULL || tv == NULL || hv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_STRING || tv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.send requires handle and string"); return NULL; }
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-    return val_i64(ev, (int64_t)anl_tls_send(h, (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len));
+    return val_i64(ev, (int64_t)anl_tls_send(h, (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, (long)raw_signed(tv->as.integer, 64)));
   }
   if (atom_is(head, "tls.recv_or")) {
     if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.recv_or"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     anl_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
     anl_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
-    if (hv == NULL || mv == NULL || fv == NULL || hv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.recv_or requires handle, max_len, timeout, fallback"); return NULL; }
+    if (hv == NULL || mv == NULL || tv == NULL || fv == NULL || hv->type->kind != ANL_SEM_INT || fv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.recv_or requires handle, max_len, timeout, fallback"); return NULL; }
     uint64_t maxlen = mv->as.integer;
     char *out = NULL; size_t outlen = 0; int ok = 0;
     if (maxlen <= 1048576u) {
@@ -7677,7 +7679,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       char *buf = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
       if (buf != NULL) {
         void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
-        long n = anl_tls_recv(h, (unsigned char *)buf, (long)l);
+        long n = anl_tls_recv(h, (unsigned char *)buf, (long)l, (long)raw_signed(tv->as.integer, 64));
         if (n >= 0) { out = buf; outlen = (size_t)n; ok = 1; }
       }
     }
@@ -7696,6 +7698,127 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.close requires handle"); return NULL; }
     anl_tls_close((void *)(intptr_t)raw_signed(hv->as.integer, 64));
     return val_unit(ev);
+  }
+  if (atom_is(head, "tls.connect_ex")) {
+    if (len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.connect_ex"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *vv = frame_temp(ev, frame, items[5], items[5]);
+    anl_eval_value *av = frame_temp(ev, frame, items[6], items[6]);
+    if (hv == NULL || pv == NULL || tv == NULL || cv == NULL || vv == NULL || av == NULL ||
+        hv->type->kind != ANL_SEM_STRING || cv->type->kind != ANL_SEM_STRING || av->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.connect_ex requires string, u32, i64, string, bool, string"); return NULL;
+    }
+    void *h = anl_tls_connect_alpn(hv->as.string_value.data, (long)hv->as.string_value.len,
+                                  (long)(pv->as.integer & 0xffffffffu), (long)raw_signed(tv->as.integer, 64),
+                                  cv->as.string_value.data, (long)cv->as.string_value.len,
+                                  vv->as.boolean ? 1 : 0,
+                                  av->as.string_value.data, (long)av->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "tls.listen_alpn")) {
+    if (len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.listen_alpn"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[5], items[5]);
+    anl_eval_value *av = frame_temp(ev, frame, items[6], items[6]);
+    if (hv == NULL || pv == NULL || bv == NULL || cv == NULL || kv == NULL || av == NULL ||
+        hv->type->kind != ANL_SEM_STRING || cv->type->kind != ANL_SEM_STRING ||
+        kv->type->kind != ANL_SEM_STRING || av->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.listen_alpn requires string, u32, u32, string, string, string"); return NULL;
+    }
+    void *h = anl_tls_listen_alpn(hv->as.string_value.data, (long)hv->as.string_value.len,
+                                 (long)(pv->as.integer & 0xffffffffu), (long)(bv->as.integer & 0xffffffffu),
+                                 cv->as.string_value.data, (long)cv->as.string_value.len,
+                                 kv->as.string_value.data, (long)kv->as.string_value.len,
+                                 av->as.string_value.data, (long)av->as.string_value.len);
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "tls.query_string")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.query_string"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *fb = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || kv == NULL || fv == NULL || fb == NULL ||
+        hv->type->kind != ANL_SEM_INT || fb->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.query_string requires handle, kind, field, fallback"); return NULL;
+    }
+    char buf[16384];
+    long n = anl_tls_query_string((void *)(intptr_t)raw_signed(hv->as.integer, 64),
+                                  (long)(kv->as.integer & 0xffffffffu),
+                                  (long)(fv->as.integer & 0xffffffffu),
+                                  buf, (long)sizeof(buf));
+    const char *src = fb->as.string_value.data;
+    size_t slen = fb->as.string_value.len;
+    if (n >= 0) { src = buf; slen = (size_t)n; }
+    char *copy = (char *)ev_alloc(ev, slen > 0u ? slen : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (slen > 0u) memcpy(copy, src, slen);
+    return val_string(ev, copy, slen);
+  }
+  if (atom_is(head, "tls.query_int")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.query_int"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *fb = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || kv == NULL || fv == NULL || fb == NULL ||
+        hv->type->kind != ANL_SEM_INT || fb->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.query_int requires handle, kind, field, fallback"); return NULL;
+    }
+    long long out = 0;
+    long ok = anl_tls_query_int((void *)(intptr_t)raw_signed(hv->as.integer, 64),
+                                (long)(kv->as.integer & 0xffffffffu),
+                                (long)(fv->as.integer & 0xffffffffu), &out);
+    return val_i64(ev, ok ? (int64_t)out : (int64_t)raw_signed(fb->as.integer, 64));
+  }
+  if (atom_is(head, "tls.x509_parse")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.x509_parse"); return NULL; }
+    anl_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
+    if (dv == NULL || fv == NULL || dv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.x509_parse requires string and u32"); return NULL;
+    }
+    void *h = anl_tls_x509_parse((const unsigned char *)dv->as.string_value.data,
+                                 (long)dv->as.string_value.len,
+                                 (long)(fv->as.integer & 0xffffffffu));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
+  if (atom_is(head, "tls.x509_free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.x509_free"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.x509_free requires handle"); return NULL; }
+    anl_tls_x509_free((void *)(intptr_t)raw_signed(hv->as.integer, 64));
+    return val_unit(ev);
+  }
+  if (atom_is(head, "tls.x509_verify")) {
+    if (len != 7) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.x509_verify"); return NULL; }
+    anl_eval_value *lv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *lf = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *cf = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *hv = frame_temp(ev, frame, items[5], items[5]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[6], items[6]);
+    if (lv == NULL || lf == NULL || cv == NULL || cf == NULL || hv == NULL || tv == NULL ||
+        lv->type->kind != ANL_SEM_STRING || cv->type->kind != ANL_SEM_STRING || hv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.x509_verify requires string, u32, string, u32, string, i64"); return NULL;
+    }
+    long rc = anl_tls_x509_verify((const unsigned char *)lv->as.string_value.data, (long)lv->as.string_value.len,
+                                  (long)(lf->as.integer & 0xffffffffu),
+                                  (const unsigned char *)cv->as.string_value.data, (long)cv->as.string_value.len,
+                                  (long)(cf->as.integer & 0xffffffffu),
+                                  hv->as.string_value.data, (long)hv->as.string_value.len,
+                                  (long)raw_signed(tv->as.integer, 64));
+    return val_i64(ev, (int64_t)rc);
+  }
+  if (atom_is(head, "tls.last_error")) {
+    if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.last_error"); return NULL; }
+    return val_i64(ev, (int64_t)anl_tls_last_error());
   }
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {

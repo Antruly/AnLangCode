@@ -4248,6 +4248,43 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[3], report) &&
            consume_temp_operand(fnv, state, items[4], report);
   }
+  if (atom_is(head, "tls.connect_ex") && len == 7) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report) &&
+           consume_temp_operand(fnv, state, items[6], report);
+  }
+  if (atom_is(head, "tls.listen_alpn") && len == 7) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report) &&
+           consume_temp_operand(fnv, state, items[6], report);
+  }
+  if ((atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int")) && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
+  if (atom_is(head, "tls.x509_parse") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "tls.x509_free") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "tls.x509_verify") && len == 7) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report) &&
+           consume_temp_operand(fnv, state, items[6], report);
+  }
   if (atom_is(head, "tls.close") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
@@ -5281,6 +5318,10 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "process.pid") || atom_is(head, "process.cwd") ||
                  atom_is(head, "tls.connect") || atom_is(head, "tls.listen") || atom_is(head, "tls.accept") || atom_is(head, "tls.send") ||
                  atom_is(head, "tls.recv_or") || atom_is(head, "tls.close") ||
+                 atom_is(head, "tls.connect_ex") || atom_is(head, "tls.listen_alpn") ||
+                 atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int") ||
+                 atom_is(head, "tls.x509_parse") || atom_is(head, "tls.x509_free") ||
+                 atom_is(head, "tls.x509_verify") || atom_is(head, "tls.last_error") ||
                  atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen") || atom_is(head, "net.udp_connect") ||
                  atom_is(head, "net.udp_bind") || atom_is(head, "net.udp_recvfrom_or") || atom_is(head, "net.udp_send_last") ||
                  atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||

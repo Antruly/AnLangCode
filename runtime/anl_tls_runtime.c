@@ -2,23 +2,34 @@
 #include "anl_win32.h"
 #include "anl_tls_runtime.h"
 
-/* TLS code dynamically loads OpenSSL and passes its int fd handle to
-   SSL_set_fd; the Windows socket handle type and OpenSSL DLL layout are not
-   adapted in this slice, so report unsupported explicitly. */
+/* TLS and X.509 code dynamically loads OpenSSL and passes its int fd handle
+   to SSL_set_fd; the Windows socket handle type and OpenSSL DLL layout are
+   not adapted in this slice, so report unsupported explicitly. */
+static _Thread_local long g_win_last_error = 2;
+
 void *anl_tls_connect(const char *host, long hlen, long port, long timeout_ms,
                      const char *ca_file, long calen, long verify) {
   (void)host; (void)hlen; (void)port; (void)timeout_ms;
   (void)ca_file; (void)calen; (void)verify;
+  g_win_last_error = 2;
   errno = ANL_ENOSYS;
   return NULL;
 }
-long anl_tls_send(void *handle, const unsigned char *data, long len) {
-  (void)handle; (void)data; (void)len;
+void *anl_tls_connect_alpn(const char *host, long hlen, long port, long timeout_ms,
+                          const char *ca_file, long calen, long verify,
+                          const char *alpn, long alen) {
+  (void)alpn; (void)alen;
+  return anl_tls_connect(host, hlen, port, timeout_ms, ca_file, calen, verify);
+}
+long anl_tls_send(void *handle, const unsigned char *data, long len, long timeout_ms) {
+  (void)handle; (void)data; (void)len; (void)timeout_ms;
+  g_win_last_error = 2;
   errno = ANL_ENOSYS;
   return -1;
 }
-long anl_tls_recv(void *handle, unsigned char *buf, long maxlen) {
-  (void)handle; (void)buf; (void)maxlen;
+long anl_tls_recv(void *handle, unsigned char *buf, long maxlen, long timeout_ms) {
+  (void)handle; (void)buf; (void)maxlen; (void)timeout_ms;
+  g_win_last_error = 2;
   errno = ANL_ENOSYS;
   return -1;
 }
@@ -26,32 +37,110 @@ void *anl_tls_listen(const char *host, long hlen, long port, long backlog,
                     const char *cert, long certlen, const char *key, long keylen) {
   (void)host; (void)hlen; (void)port; (void)backlog;
   (void)cert; (void)certlen; (void)key; (void)keylen;
+  g_win_last_error = 2;
   errno = ANL_ENOSYS;
   return NULL;
 }
+void *anl_tls_listen_alpn(const char *host, long hlen, long port, long backlog,
+                         const char *cert, long certlen, const char *key, long keylen,
+                         const char *alpn, long alen) {
+  (void)alpn; (void)alen;
+  return anl_tls_listen(host, hlen, port, backlog, cert, certlen, key, keylen);
+}
 void *anl_tls_accept(void *listener, long timeout_ms) {
   (void)listener; (void)timeout_ms;
+  g_win_last_error = 2;
   errno = ANL_ENOSYS;
   return NULL;
 }
 void anl_tls_close(void *handle) { (void)handle; }
+long anl_tls_query_string(void *handle, long kind, long field, char *out, long cap) {
+  (void)handle; (void)kind; (void)field; (void)out; (void)cap;
+  g_win_last_error = 2;
+  return -1;
+}
+long anl_tls_query_int(void *handle, long kind, long field, long long *out) {
+  (void)handle; (void)kind; (void)field; (void)out;
+  g_win_last_error = 2;
+  return 0;
+}
+long anl_tls_last_error(void) { return g_win_last_error; }
+void *anl_tls_x509_parse(const unsigned char *data, long len, long format) {
+  (void)data; (void)len; (void)format;
+  g_win_last_error = 2;
+  errno = ANL_ENOSYS;
+  return NULL;
+}
+void anl_tls_x509_free(void *handle) { (void)handle; }
+long anl_tls_x509_verify(const unsigned char *leaf, long leaflen, long leaffmt,
+                        const unsigned char *ca, long calen, long cafmt,
+                        const char *host, long hostlen, long unix_time) {
+  (void)leaf; (void)leaflen; (void)leaffmt; (void)ca; (void)calen; (void)cafmt;
+  (void)host; (void)hostlen; (void)unix_time;
+  g_win_last_error = 2;
+  errno = ANL_ENOSYS;
+  return 8;
+}
 #else
+#include <arpa/inet.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
+#include "anl_tls_runtime.h"
 #include "anl_net_runtime.h"
 
 #define ANL_TLS_MAGIC 0x55544c53u
+#define ANL_TLS_LISTEN_MAGIC 0x55544c52u
+#define ANL_X509_MAGIC 0x58353039u
+#define ANL_TLS_MAX_FIELD 16384L
+
+typedef struct anl_tls_ctx {
+  void *ctx;
+  unsigned char *alpn;
+  unsigned int alpn_len;
+  int refs;
+} anl_tls_ctx;
+
+typedef struct anl_tls_handle anl_tls_handle;
+typedef struct anl_tls_listener anl_tls_listener;
+typedef struct anl_x509_handle anl_x509_handle;
+
+struct anl_tls_handle {
+  void *ssl;
+  anl_tls_ctx *ctxw;
+  void *net;
+  int magic;
+  anl_tls_handle *next_live;
+};
+
+struct anl_tls_listener {
+  anl_tls_ctx *ctxw;
+  void *net;
+  int magic;
+  anl_tls_listener *next_live;
+};
+
+struct anl_x509_handle {
+  void *cert;
+  int magic;
+  anl_x509_handle *next_live;
+};
+
+static _Thread_local long g_last_error = 0;
+static _Thread_local anl_tls_handle *g_tls_live = NULL;
+static _Thread_local anl_tls_listener *g_tls_listeners = NULL;
+static _Thread_local anl_x509_handle *g_x509_live = NULL;
 
 typedef struct anl_tls_api {
   void *lib;
   void *(*client_method)(void);
   void *(*server_method)(void);
-  int (*ctx_up_ref)(void *);
   int (*use_cert_file)(void *, const char *, int);
   int (*use_key_file)(void *, const char *, int);
   int (*check_key)(const void *);
@@ -69,8 +158,18 @@ typedef struct anl_tls_api {
   int (*read_fn)(void *, void *, int);
   int (*write_fn)(void *, const void *, int);
   int (*get_error)(void *, int);
+  long (*get_verify_result)(const void *);
   int (*shutdown_fn)(void *);
   void (*ssl_free)(void *);
+  int (*set_alpn_protos)(void *, const unsigned char *, unsigned int);
+  void (*set_alpn_select_cb)(void *, int (*)(void *, const unsigned char **,
+                                             unsigned char *, const unsigned char *,
+                                             unsigned int, void *), void *);
+  void (*get0_alpn_selected)(const void *, const unsigned char **, unsigned int *);
+  const char *(*get_version)(const void *);
+  const void *(*get_current_cipher)(const void *);
+  const char *(*cipher_get_name)(const void *);
+  int (*session_reused)(const void *);
   int loaded;
   int available;
 } anl_tls_api;
@@ -80,14 +179,13 @@ static anl_tls_api g_tls;
 static int tls_load(void) {
   if (g_tls.loaded) return g_tls.available;
   g_tls.loaded = 1;
-  const char *names[] = {"libssl.so.3", "libssl.so"};
+  const char *names[] = {"libssl.so.3", "libssl.so.4", "libssl.so"};
   for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
     void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
     if (!lib) continue;
     g_tls.lib = lib;
     g_tls.client_method = (void *(*)(void))dlsym(lib, "TLS_client_method");
     g_tls.server_method = (void *(*)(void))dlsym(lib, "TLS_server_method");
-    g_tls.ctx_up_ref = (int (*)(void *))dlsym(lib, "SSL_CTX_up_ref");
     g_tls.use_cert_file = (int (*)(void *, const char *, int))dlsym(lib, "SSL_CTX_use_certificate_file");
     g_tls.use_key_file = (int (*)(void *, const char *, int))dlsym(lib, "SSL_CTX_use_PrivateKey_file");
     g_tls.check_key = (int (*)(const void *))dlsym(lib, "SSL_CTX_check_private_key");
@@ -105,14 +203,28 @@ static int tls_load(void) {
     g_tls.read_fn = (int (*)(void *, void *, int))dlsym(lib, "SSL_read");
     g_tls.write_fn = (int (*)(void *, const void *, int))dlsym(lib, "SSL_write");
     g_tls.get_error = (int (*)(void *, int))dlsym(lib, "SSL_get_error");
+    g_tls.get_verify_result = (long (*)(const void *))dlsym(lib, "SSL_get_verify_result");
     g_tls.shutdown_fn = (int (*)(void *))dlsym(lib, "SSL_shutdown");
     g_tls.ssl_free = (void (*)(void *))dlsym(lib, "SSL_free");
-    if (g_tls.client_method && g_tls.server_method && g_tls.ctx_up_ref &&
+    g_tls.set_alpn_protos = (int (*)(void *, const unsigned char *, unsigned int))dlsym(lib, "SSL_CTX_set_alpn_protos");
+    g_tls.set_alpn_select_cb = (void (*)(void *, int (*)(void *, const unsigned char **,
+                                                         unsigned char *, const unsigned char *,
+                                                         unsigned int, void *), void *))dlsym(lib, "SSL_CTX_set_alpn_select_cb");
+    g_tls.get0_alpn_selected = (void (*)(const void *, const unsigned char **, unsigned int *))dlsym(lib, "SSL_get0_alpn_selected");
+    g_tls.get_version = (const char *(*)(const void *))dlsym(lib, "SSL_get_version");
+    g_tls.get_current_cipher = (const void *(*)(const void *))dlsym(lib, "SSL_get_current_cipher");
+    g_tls.cipher_get_name = (const char *(*)(const void *))dlsym(lib, "SSL_CIPHER_get_name");
+    g_tls.session_reused = (int (*)(const void *))dlsym(lib, "SSL_session_reused");
+    if (g_tls.client_method && g_tls.server_method &&
         g_tls.use_cert_file && g_tls.use_key_file && g_tls.check_key && g_tls.do_accept &&
         g_tls.ctx_new && g_tls.ctx_free && g_tls.set_verify &&
         g_tls.default_paths && g_tls.load_ca && g_tls.ssl_new && g_tls.set_fd &&
         g_tls.ctrl && g_tls.set1_host && g_tls.do_connect && g_tls.read_fn &&
-        g_tls.write_fn && g_tls.get_error && g_tls.shutdown_fn && g_tls.ssl_free) {
+        g_tls.write_fn && g_tls.get_error && g_tls.get_verify_result &&
+        g_tls.shutdown_fn && g_tls.ssl_free &&
+        g_tls.set_alpn_protos && g_tls.set_alpn_select_cb && g_tls.get0_alpn_selected &&
+        g_tls.get_version && g_tls.get_current_cipher && g_tls.cipher_get_name &&
+        g_tls.session_reused) {
       g_tls.available = 1;
       return 1;
     }
@@ -120,6 +232,148 @@ static int tls_load(void) {
     g_tls.lib = NULL;
   }
   g_tls.available = 0;
+  return 0;
+}
+
+typedef struct anl_x509_api {
+  void *lib;
+  void *(*bio_new_mem_buf)(const void *, int);
+  int (*bio_free)(void *);
+  void *(*pem_read_bio_x509)(void *, void *, void *, void *);
+  void *(*d2i_x509)(void *, const unsigned char **, long);
+  void (*x509_free)(void *);
+  const void *(*x509_get_subject_name)(const void *);
+  const void *(*x509_get_issuer_name)(const void *);
+  char *(*name_oneline)(const void *, char *, int);
+  int (*name_get_text_by_nid)(const void *, int, char *, int);
+  const void *(*x509_get0_serial)(const void *);
+  const unsigned char *(*asn1_string_get0_data)(const void *);
+  int (*asn1_string_length)(const void *);
+  void *(*x509_get_ext_d2i)(const void *, int, int *, int *);
+  int (*sk_num)(const void *);
+  void *(*sk_value)(const void *, int);
+  void (*general_names_free)(void *);
+  void *(*general_name_get0_value)(void *, int *);
+  const void *(*x509_get0_notbefore)(const void *);
+  const void *(*x509_get0_notafter)(const void *);
+  int (*asn1_time_to_tm)(const void *, struct tm *);
+  unsigned long (*x509_get_extension_flags)(const void *);
+  long (*x509_get_pathlen)(const void *);
+  void *(*x509_get0_pubkey)(const void *);
+  int (*evp_pkey_get_base_id)(const void *);
+  int (*evp_pkey_get_bits)(const void *);
+  const char *(*obj_nid2sn)(int);
+  int (*x509_get_signature_nid)(const void *);
+  int (*x509_digest)(const void *, const void *, unsigned char *, unsigned int *);
+  const void *(*evp_sha256)(void);
+  int (*x509_check_host)(const void *, const char *, size_t, unsigned int, char **);
+  int (*x509_check_ip_asc)(const void *, const char *, unsigned int);
+  long (*x509_get_version)(const void *);
+  void *(*store_new)(void);
+  void (*store_free)(void *);
+  int (*store_add_cert)(void *, const void *);
+  void *(*store_ctx_new)(void);
+  void (*store_ctx_free)(void *);
+  int (*store_ctx_init)(void *, void *, void *, void *);
+  int (*verify_cert)(void *);
+  int (*store_ctx_get_error)(const void *);
+  const char *(*verify_cert_error_string)(long);
+  void *(*store_ctx_get0_param)(void *);
+  void (*verify_param_set_time)(void *, long);
+  void *(*sk_new_null)(void);
+  int (*sk_push)(void *, const void *);
+  void (*sk_free)(void *);
+  void (*err_clear_error)(void);
+  int loaded;
+  int available;
+} anl_x509_api;
+
+static anl_x509_api g_x509;
+
+static int x509_load(void) {
+  if (g_x509.loaded) return g_x509.available;
+  g_x509.loaded = 1;
+  const char *names[] = {"libcrypto.so.3", "libcrypto.so.4", "libcrypto.so"};
+  for (size_t i = 0; i < sizeof(names)/sizeof(names[0]); ++i) {
+    void *lib = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+    if (!lib) continue;
+    g_x509.lib = lib;
+    g_x509.bio_new_mem_buf = (void *(*)(const void *, int))dlsym(lib, "BIO_new_mem_buf");
+    g_x509.bio_free = (int (*)(void *))dlsym(lib, "BIO_free");
+    g_x509.pem_read_bio_x509 = (void *(*)(void *, void *, void *, void *))dlsym(lib, "PEM_read_bio_X509");
+    g_x509.d2i_x509 = (void *(*)(void *, const unsigned char **, long))dlsym(lib, "d2i_X509");
+    g_x509.x509_free = (void (*)(void *))dlsym(lib, "X509_free");
+    g_x509.x509_get_subject_name = (const void *(*)(const void *))dlsym(lib, "X509_get_subject_name");
+    g_x509.x509_get_issuer_name = (const void *(*)(const void *))dlsym(lib, "X509_get_issuer_name");
+    g_x509.name_oneline = (char *(*)(const void *, char *, int))dlsym(lib, "X509_NAME_oneline");
+    g_x509.name_get_text_by_nid = (int (*)(const void *, int, char *, int))dlsym(lib, "X509_NAME_get_text_by_NID");
+    g_x509.x509_get0_serial = (const void *(*)(const void *))dlsym(lib, "X509_get0_serialNumber");
+    g_x509.asn1_string_get0_data = (const unsigned char *(*)(const void *))dlsym(lib, "ASN1_STRING_get0_data");
+    g_x509.asn1_string_length = (int (*)(const void *))dlsym(lib, "ASN1_STRING_length");
+    g_x509.x509_get_ext_d2i = (void *(*)(const void *, int, int *, int *))dlsym(lib, "X509_get_ext_d2i");
+    g_x509.sk_num = (int (*)(const void *))dlsym(lib, "OPENSSL_sk_num");
+    g_x509.sk_value = (void *(*)(const void *, int))dlsym(lib, "OPENSSL_sk_value");
+    g_x509.general_names_free = (void (*)(void *))dlsym(lib, "GENERAL_NAMES_free");
+    g_x509.general_name_get0_value = (void *(*)(void *, int *))dlsym(lib, "GENERAL_NAME_get0_value");
+    g_x509.x509_get0_notbefore = (const void *(*)(const void *))dlsym(lib, "X509_get0_notBefore");
+    g_x509.x509_get0_notafter = (const void *(*)(const void *))dlsym(lib, "X509_get0_notAfter");
+    g_x509.asn1_time_to_tm = (int (*)(const void *, struct tm *))dlsym(lib, "ASN1_TIME_to_tm");
+    g_x509.x509_get_extension_flags = (unsigned long (*)(const void *))dlsym(lib, "X509_get_extension_flags");
+    g_x509.x509_get_pathlen = (long (*)(const void *))dlsym(lib, "X509_get_pathlen");
+    g_x509.x509_get0_pubkey = (void *(*)(const void *))dlsym(lib, "X509_get0_pubkey");
+    g_x509.evp_pkey_get_base_id = (int (*)(const void *))dlsym(lib, "EVP_PKEY_get_base_id");
+    g_x509.evp_pkey_get_bits = (int (*)(const void *))dlsym(lib, "EVP_PKEY_get_bits");
+    g_x509.obj_nid2sn = (const char *(*)(int))dlsym(lib, "OBJ_nid2sn");
+    g_x509.x509_get_signature_nid = (int (*)(const void *))dlsym(lib, "X509_get_signature_nid");
+    g_x509.x509_digest = (int (*)(const void *, const void *, unsigned char *, unsigned int *))dlsym(lib, "X509_digest");
+    g_x509.evp_sha256 = (const void *(*)(void))dlsym(lib, "EVP_sha256");
+    g_x509.x509_check_host = (int (*)(const void *, const char *, size_t, unsigned int, char **))dlsym(lib, "X509_check_host");
+    g_x509.x509_check_ip_asc = (int (*)(const void *, const char *, unsigned int))dlsym(lib, "X509_check_ip_asc");
+    g_x509.x509_get_version = (long (*)(const void *))dlsym(lib, "X509_get_version");
+    g_x509.store_new = (void *(*)(void))dlsym(lib, "X509_STORE_new");
+    g_x509.store_free = (void (*)(void *))dlsym(lib, "X509_STORE_free");
+    g_x509.store_add_cert = (int (*)(void *, const void *))dlsym(lib, "X509_STORE_add_cert");
+    g_x509.store_ctx_new = (void *(*)(void))dlsym(lib, "X509_STORE_CTX_new");
+    g_x509.store_ctx_free = (void (*)(void *))dlsym(lib, "X509_STORE_CTX_free");
+    g_x509.store_ctx_init = (int (*)(void *, void *, void *, void *))dlsym(lib, "X509_STORE_CTX_init");
+    g_x509.verify_cert = (int (*)(void *))dlsym(lib, "X509_verify_cert");
+    g_x509.store_ctx_get_error = (int (*)(const void *))dlsym(lib, "X509_STORE_CTX_get_error");
+    g_x509.verify_cert_error_string = (const char *(*)(long))dlsym(lib, "X509_verify_cert_error_string");
+    g_x509.store_ctx_get0_param = (void *(*)(void *))dlsym(lib, "X509_STORE_CTX_get0_param");
+    g_x509.verify_param_set_time = (void (*)(void *, long))dlsym(lib, "X509_VERIFY_PARAM_set_time");
+    g_x509.sk_new_null = (void *(*)(void))dlsym(lib, "OPENSSL_sk_new_null");
+    g_x509.sk_push = (int (*)(void *, const void *))dlsym(lib, "OPENSSL_sk_push");
+    g_x509.sk_free = (void (*)(void *))dlsym(lib, "OPENSSL_sk_free");
+    g_x509.err_clear_error = (void (*)(void))dlsym(lib, "ERR_clear_error");
+    if (g_x509.bio_new_mem_buf && g_x509.bio_free && g_x509.pem_read_bio_x509 &&
+        g_x509.d2i_x509 && g_x509.x509_free &&
+        g_x509.x509_get_subject_name && g_x509.x509_get_issuer_name &&
+        g_x509.name_oneline &&
+        g_x509.name_get_text_by_nid && g_x509.x509_get0_serial &&
+        g_x509.asn1_string_get0_data && g_x509.asn1_string_length &&
+        g_x509.x509_get_ext_d2i && g_x509.sk_num && g_x509.sk_value &&
+        g_x509.general_names_free && g_x509.general_name_get0_value &&
+        g_x509.x509_get0_notbefore && g_x509.x509_get0_notafter &&
+        g_x509.asn1_time_to_tm && g_x509.x509_get_extension_flags &&
+        g_x509.x509_get_pathlen && g_x509.x509_get0_pubkey &&
+        g_x509.evp_pkey_get_base_id && g_x509.evp_pkey_get_bits &&
+        g_x509.obj_nid2sn && g_x509.x509_get_signature_nid &&
+        g_x509.x509_digest && g_x509.evp_sha256 && g_x509.x509_check_host &&
+        g_x509.x509_check_ip_asc && g_x509.x509_get_version &&
+        g_x509.store_new && g_x509.store_free && g_x509.store_add_cert &&
+        g_x509.store_ctx_new && g_x509.store_ctx_free && g_x509.store_ctx_init &&
+        g_x509.verify_cert && g_x509.store_ctx_get_error &&
+        g_x509.verify_cert_error_string &&
+        g_x509.store_ctx_get0_param && g_x509.verify_param_set_time &&
+        g_x509.sk_new_null && g_x509.sk_push && g_x509.sk_free &&
+        g_x509.err_clear_error) {
+      g_x509.available = 1;
+      return 1;
+    }
+    dlclose(lib);
+    g_x509.lib = NULL;
+  }
+  g_x509.available = 0;
   return 0;
 }
 
@@ -132,156 +386,919 @@ static char *tls_dup(const char *s, long len, long max) {
   return p;
 }
 
-typedef struct anl_tls_handle {
-  void *ctx;
-  void *ssl;
-  void *net;
-  int magic;
-} anl_tls_handle;
-
-static anl_tls_handle *tls_check(void *h) {
-  anl_tls_handle *t = (anl_tls_handle *)h;
-  if (!t || t->magic != (int)ANL_TLS_MAGIC) return NULL;
-  return t;
+static int tls_errno_is_timeout(int e) {
+  return e == EAGAIN || e == EWOULDBLOCK || e == ETIMEDOUT;
 }
+
+static void tls_set_socket_timeout(int fd, long timeout_ms) {
+  if (fd < 0 || timeout_ms <= 0) return;
+  struct timeval tv;
+  tv.tv_sec = timeout_ms / 1000;
+  tv.tv_usec = (timeout_ms % 1000) * 1000;
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
+
+static int tls_build_alpn_wire(const char *s, long len, unsigned char **out,
+                               unsigned int *outlen) {
+  *out = NULL;
+  *outlen = 0;
+  if (len < 0 || len > 4096) return 0;
+  if (len == 0) return 1;
+  if (!s) return 0;
+  unsigned char *wire = (unsigned char *)malloc((size_t)len + 2u);
+  if (!wire) return 0;
+  unsigned int total = 0;
+  long i = 0;
+  for (;;) {
+    long start = i;
+    while (i < len && s[i] != ',') i++;
+    long plen = i - start;
+    if (plen <= 0 || plen > 255) { free(wire); return 0; }
+    for (long k = 0; k < plen; ++k) {
+      unsigned char ch = (unsigned char)s[start + k];
+      if (ch < 0x21u || ch > 0x7eu || ch == ',') { free(wire); return 0; }
+    }
+    wire[total++] = (unsigned char)plen;
+    memcpy(wire + total, s + start, (size_t)plen);
+    total += (unsigned int)plen;
+    if (i >= len) break;
+    i++;
+    if (i >= len) { free(wire); return 0; }
+  }
+  *out = wire;
+  *outlen = total;
+  return 1;
+}
+
+/* Server ALPN callback: choose the first server-preferred protocol also
+   offered by the client; fail the handshake when there is no overlap. */
+static int tls_alpn_select_cb(void *ssl, const unsigned char **out,
+                              unsigned char *outlen, const unsigned char *in,
+                              unsigned int inlen, void *arg) {
+  (void)ssl;
+  anl_tls_ctx *c = (anl_tls_ctx *)arg;
+  if (!c || !c->alpn || c->alpn_len == 0) return 3;
+  unsigned int si = 0;
+  while (si < c->alpn_len) {
+    unsigned int slen = c->alpn[si++];
+    if (si + slen > c->alpn_len) return 2;
+    const unsigned char *sp = c->alpn + si;
+    si += slen;
+    unsigned int ci = 0;
+    while (ci < inlen) {
+      unsigned int clen = in[ci++];
+      if (ci + clen > inlen) return 2;
+      if (clen == slen && memcmp(in + ci, sp, slen) == 0) {
+        *out = in + ci;
+        *outlen = (unsigned char)clen;
+        return 0;
+      }
+      ci += clen;
+    }
+  }
+  return 2;
+}
+
+static void tls_ctx_destroy(anl_tls_ctx *cw) {
+  if (!cw) return;
+  if (cw->ctx && g_tls.available) g_tls.ctx_free(cw->ctx);
+  if (cw->alpn) {
+    memset(cw->alpn, 0, cw->alpn_len);
+    free(cw->alpn);
+  }
+  free(cw);
+}
+
+static void tls_ctx_release(anl_tls_ctx *cw) {
+  if (!cw) return;
+  if (cw->refs > 1) {
+    cw->refs--;
+    return;
+  }
+  tls_ctx_destroy(cw);
+}
+
+static anl_tls_handle *tls_handle_check(void *h) {
+  if (!h) return NULL;
+  for (anl_tls_handle *p = g_tls_live; p != NULL; p = p->next_live) {
+    if ((void *)p == h && p->magic == (int)ANL_TLS_MAGIC) return p;
+  }
+  return NULL;
+}
+
+static anl_tls_listener *tls_listener_check(void *h) {
+  if (!h) return NULL;
+  for (anl_tls_listener *p = g_tls_listeners; p != NULL; p = p->next_live) {
+    if ((void *)p == h && p->magic == (int)ANL_TLS_LISTEN_MAGIC) return p;
+  }
+  return NULL;
+}
+
+static anl_x509_handle *x509_handle_check(void *h) {
+  if (!h) return NULL;
+  for (anl_x509_handle *p = g_x509_live; p != NULL; p = p->next_live) {
+    if ((void *)p == h && p->magic == (int)ANL_X509_MAGIC) return p;
+  }
+  return NULL;
+}
+
+static long copy_cstr_bounded(char *out, long cap, const char *s) {
+  if (!out || cap <= 0 || !s) return -1;
+  size_t n = strlen(s);
+  if (n > (size_t)cap) return -1;
+  if (n > 0) memcpy(out, s, n);
+  return (long)n;
+}
+
+static long x509_build_sans(void *cert, int only_dns, char *out, long cap) {
+  void *names = g_x509.x509_get_ext_d2i(cert, 85 /* NID_subject_alt_name */, NULL, NULL);
+  if (!names) return 0;
+  char *tmp = (char *)malloc((size_t)ANL_TLS_MAX_FIELD);
+  if (!tmp) { g_x509.general_names_free(names); return -1; }
+  long pos = 0;
+  int n = g_x509.sk_num(names);
+  for (int i = 0; i < n; ++i) {
+    void *gn = g_x509.sk_value(names, i);
+    if (!gn) continue;
+    int type = 0;
+    void *val = g_x509.general_name_get0_value(gn, &type);
+    if (!val) continue;
+    if (only_dns && type != 2) continue;
+    const char *prefix = NULL;
+    const char *bytes = NULL;
+    long blen = 0;
+    char ipbuf[64];
+    if (type == 1) prefix = "EMAIL:";
+    else if (type == 2) prefix = only_dns ? "" : "DNS:";
+    else if (type == 6) prefix = only_dns ? NULL : "URI:";
+    else if (type == 7) {
+      if (only_dns) continue;
+      const unsigned char *d = g_x509.asn1_string_get0_data(val);
+      int dl = g_x509.asn1_string_length(val);
+      if (!d || (dl != 4 && dl != 16)) continue;
+      if (!inet_ntop(dl == 4 ? AF_INET : AF_INET6, d, ipbuf, sizeof(ipbuf))) continue;
+      prefix = "IP:";
+      bytes = ipbuf;
+      blen = (long)strlen(ipbuf);
+    } else continue;
+    if (!bytes) {
+      bytes = (const char *)g_x509.asn1_string_get0_data(val);
+      blen = (long)g_x509.asn1_string_length(val);
+      if (!bytes || blen < 0) continue;
+    }
+    long plen = prefix ? (long)strlen(prefix) : 0;
+    char sep = only_dns ? ',' : ';';
+    long need = (pos > 0 ? 1 : 0) + plen + blen;
+    if (pos + need >= ANL_TLS_MAX_FIELD) {
+      free(tmp);
+      g_x509.general_names_free(names);
+      return -1;
+    }
+    if (pos > 0) tmp[pos++] = sep;
+    if (plen > 0) {
+      memcpy(tmp + pos, prefix, (size_t)plen);
+      pos += plen;
+    }
+    if (blen > 0) {
+      memcpy(tmp + pos, bytes, (size_t)blen);
+      pos += blen;
+    }
+  }
+  g_x509.general_names_free(names);
+  if (pos > cap) { free(tmp); return -1; }
+  if (pos > 0) memcpy(out, tmp, (size_t)pos);
+  free(tmp);
+  return pos;
+}
+
+static long x509_query_string(void *cert, long field, char *out, long cap) {
+  if (!cert || !out || cap <= 0) return -1;
+  switch (field) {
+    case 0:
+    case 1: {
+      const void *name = field == 0 ? g_x509.x509_get_subject_name(cert)
+                                    : g_x509.x509_get_issuer_name(cert);
+      if (!name) return -1;
+      char tmp[2048];
+      tmp[0] = '\0';
+      if (!g_x509.name_oneline(name, tmp, (int)sizeof(tmp))) return -1;
+      return copy_cstr_bounded(out, cap, tmp);
+    }
+    case 2:
+    case 3: {
+      const void *name = field == 2 ? g_x509.x509_get_subject_name(cert)
+                                    : g_x509.x509_get_issuer_name(cert);
+      if (!name) return -1;
+      char tmp[1024];
+      tmp[0] = '\0';
+      int n = g_x509.name_get_text_by_nid(name, 13 /* NID_commonName */, tmp,
+                                          (int)sizeof(tmp));
+      if (n < 0) return -1;
+      if ((long)n > cap) return -1;
+      if (n > 0) memcpy(out, tmp, (size_t)n);
+      return (long)n;
+    }
+    case 4: {
+      const void *sn = g_x509.x509_get0_serial(cert);
+      if (!sn) return -1;
+      const unsigned char *d = g_x509.asn1_string_get0_data(sn);
+      int dl = g_x509.asn1_string_length(sn);
+      if (!d || dl <= 0) return -1;
+      if ((long)dl * 2 > cap) return -1;
+      static const char hex[] = "0123456789abcdef";
+      for (int i = 0; i < dl; ++i) {
+        out[i * 2] = hex[(d[i] >> 4) & 15u];
+        out[i * 2 + 1] = hex[d[i] & 15u];
+      }
+      return (long)dl * 2;
+    }
+    case 5: return x509_build_sans(cert, 0, out, cap);
+    case 6: return x509_build_sans(cert, 1, out, cap);
+    case 7: {
+      unsigned char md[32];
+      unsigned int mdlen = 0;
+      const void *sha = g_x509.evp_sha256();
+      if (!sha || g_x509.x509_digest(cert, sha, md, &mdlen) != 1 || mdlen != 32) return -1;
+      if (cap < 64) return -1;
+      static const char hex[] = "0123456789abcdef";
+      for (unsigned int i = 0; i < 32; ++i) {
+        out[i * 2] = hex[(md[i] >> 4) & 15u];
+        out[i * 2 + 1] = hex[md[i] & 15u];
+      }
+      return 64;
+    }
+    case 8: {
+      void *pub = g_x509.x509_get0_pubkey(cert);
+      if (!pub) return -1;
+      int nid = g_x509.evp_pkey_get_base_id(pub);
+      const char *sn = g_x509.obj_nid2sn(nid);
+      return copy_cstr_bounded(out, cap, sn ? sn : "unknown");
+    }
+    case 9: {
+      int nid = g_x509.x509_get_signature_nid(cert);
+      const char *sn = g_x509.obj_nid2sn(nid);
+      return copy_cstr_bounded(out, cap, sn ? sn : "unknown");
+    }
+    default:
+      return -1;
+  }
+}
+
+static long x509_time_to_seconds(const void *t) {
+  if (!t) return -1;
+  struct tm tm;
+  memset(&tm, 0, sizeof(tm));
+  if (g_x509.asn1_time_to_tm(t, &tm) != 1) return -1;
+  long long y = (long long)tm.tm_year + 1900LL;
+  long long m = (long long)tm.tm_mon + 1LL;
+  long long d = (long long)tm.tm_mday;
+  y -= (m <= 2) ? 1 : 0;
+  long long era = (y >= 0 ? y : y - 399LL) / 400LL;
+  unsigned yoe = (unsigned)(y - era * 400LL);
+  unsigned doy = (unsigned)((153LL * (m + (m > 2 ? -3LL : 9LL)) + 2LL) / 5LL + d - 1LL);
+  unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+  long long days = era * 146097LL + (long long)doe - 719468LL;
+  long long secs = days * 86400LL + (long long)tm.tm_hour * 3600LL +
+                   (long long)tm.tm_min * 60LL + (long long)tm.tm_sec;
+  return (long)secs;
+}
+
+static long x509_query_int(void *cert, long field, long long *out) {
+  if (!cert || !out) return 0;
+  switch (field) {
+    case 0: {
+      long secs = x509_time_to_seconds(g_x509.x509_get0_notbefore(cert));
+      if (secs < 0) return 0;
+      *out = (long long)secs;
+      return 1;
+    }
+    case 1: {
+      long secs = x509_time_to_seconds(g_x509.x509_get0_notafter(cert));
+      if (secs < 0) return 0;
+      *out = (long long)secs;
+      return 1;
+    }
+    case 2:
+      *out = (g_x509.x509_get_extension_flags(cert) & 0x10u /* EXFLAG_CA */) ? 1 : 0;
+      return 1;
+    case 3:
+      *out = (long long)g_x509.x509_get_pathlen(cert);
+      return 1;
+    case 4: {
+      void *pub = g_x509.x509_get0_pubkey(cert);
+      if (!pub) return 0;
+      int bits = g_x509.evp_pkey_get_bits(pub);
+      if (bits <= 0) return 0;
+      *out = (long long)bits;
+      return 1;
+    }
+    case 5:
+      *out = (long long)(g_x509.x509_get_version(cert) + 1);
+      return 1;
+    case 6: {
+      void *names = g_x509.x509_get_ext_d2i(cert, 85, NULL, NULL);
+      long count = 0;
+      if (names) {
+        int n = g_x509.sk_num(names);
+        if (n > 0) count = (long)n;
+        g_x509.general_names_free(names);
+      }
+      *out = (long long)count;
+      return 1;
+    }
+    default:
+      return 0;
+  }
+}
+
+long anl_tls_last_error(void) { return g_last_error; }
 
 void *anl_tls_connect(const char *host, long hlen, long port, long timeout_ms,
                      const char *ca_file, long calen, long verify) {
-  if (!host || hlen <= 0 || hlen > 1024 || port < 0 || port > 65535 || calen < 0 || calen > 4096) return NULL;
-  if (!tls_load()) return NULL;
+  return anl_tls_connect_alpn(host, hlen, port, timeout_ms, ca_file, calen,
+                              verify, NULL, 0);
+}
+
+void *anl_tls_connect_alpn(const char *host, long hlen, long port, long timeout_ms,
+                          const char *ca_file, long calen, long verify,
+                          const char *alpn, long alen) {
+  g_last_error = 0;
+  if (!host || hlen <= 0 || hlen > 1024 || port < 0 || port > 65535 ||
+      calen < 0 || calen > 4096 || (!alpn && alen != 0) || alen < 0 || alen > 4096) {
+    g_last_error = 1;
+    return NULL;
+  }
+  if (!tls_load()) { g_last_error = 2; return NULL; }
+  unsigned char *alpn_wire = NULL;
+  unsigned int alpn_wire_len = 0;
+  if (!tls_build_alpn_wire(alpn, alen, &alpn_wire, &alpn_wire_len)) {
+    g_last_error = 1;
+    return NULL;
+  }
   char *hc = tls_dup(host, hlen, 1024);
   char *cc = calen > 0 ? tls_dup(ca_file, calen, 4096) : NULL;
-  if (!hc) { free(cc); return NULL; }
-  void *net = anl_net_tcp_connect(host, hlen, port, timeout_ms);
-  if (!net) { free(hc); free(cc); return NULL; }
-  int fd = anl_net_fd(net);
-  if (fd < 0) { anl_net_close(net); free(hc); free(cc); return NULL; }
-  if (timeout_ms > 0) {
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  if (!hc || (calen > 0 && !cc)) {
+    free(hc); free(cc); free(alpn_wire);
+    g_last_error = 1;
+    return NULL;
   }
-  void *ctx = g_tls.ctx_new(g_tls.client_method());
-  if (!ctx) { anl_net_close(net); free(hc); free(cc); return NULL; }
-  g_tls.set_verify(ctx, verify ? 1 : 0, NULL);
+  void *net = anl_net_tcp_connect(host, hlen, port, timeout_ms);
+  if (!net) {
+    long err = tls_errno_is_timeout(errno) ? 6 : 3;
+    free(hc); free(cc); free(alpn_wire);
+    g_last_error = err;
+    return NULL;
+  }
+  int fd = anl_net_fd(net);
+  if (fd < 0) {
+    anl_net_close(net);
+    free(hc); free(cc); free(alpn_wire);
+    g_last_error = 3;
+    return NULL;
+  }
+  tls_set_socket_timeout(fd, timeout_ms);
+  anl_tls_ctx *cw = (anl_tls_ctx *)calloc(1, sizeof(*cw));
+  if (!cw) {
+    anl_net_close(net);
+    free(hc); free(cc); free(alpn_wire);
+    g_last_error = 1;
+    return NULL;
+  }
+  cw->ctx = g_tls.ctx_new(g_tls.client_method());
+  if (!cw->ctx) {
+    free(cw);
+    anl_net_close(net);
+    free(hc); free(cc); free(alpn_wire);
+    g_last_error = 2;
+    return NULL;
+  }
+  cw->alpn = alpn_wire;
+  cw->alpn_len = alpn_wire_len;
+  cw->refs = 1;
+  alpn_wire = NULL;
+  void *ssl = NULL;
+  long err = 4;
+  g_tls.set_verify(cw->ctx, verify ? 1 : 0, NULL);
   if (verify) {
     int ca_ok;
-    if (calen > 0) ca_ok = cc ? (g_tls.load_ca(ctx, cc, NULL) == 1) : 0;
-    else ca_ok = g_tls.default_paths(ctx) == 1;
-    if (!ca_ok) { g_tls.ctx_free(ctx); anl_net_close(net); free(hc); free(cc); return NULL; }
+    if (calen > 0) ca_ok = cc ? (g_tls.load_ca(cw->ctx, cc, NULL) == 1) : 0;
+    else ca_ok = g_tls.default_paths(cw->ctx) == 1;
+    if (!ca_ok) { err = 5; goto fail; }
   }
-  void *ssl = g_tls.ssl_new(ctx);
-  if (!ssl) { g_tls.ctx_free(ctx); anl_net_close(net); free(hc); free(cc); return NULL; }
-  if (g_tls.set_fd(ssl, fd) != 1) { g_tls.ssl_free(ssl); g_tls.ctx_free(ctx); anl_net_close(net); free(hc); free(cc); return NULL; }
+  if (cw->alpn_len > 0) {
+    if (g_tls.set_alpn_protos(cw->ctx, cw->alpn, cw->alpn_len) != 0) {
+      err = 4;
+      goto fail;
+    }
+  }
+  ssl = g_tls.ssl_new(cw->ctx);
+  if (!ssl) { err = 4; goto fail; }
+  if (g_tls.set_fd(ssl, fd) != 1) { err = 4; goto fail; }
   (void)g_tls.ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, hc);
   if (verify) {
-    if (g_tls.set1_host(ssl, hc) != 1) { g_tls.ssl_free(ssl); g_tls.ctx_free(ctx); anl_net_close(net); free(hc); free(cc); return NULL; }
+    if (g_tls.set1_host(ssl, hc) != 1) { err = 5; goto fail; }
   }
   if (g_tls.do_connect(ssl) != 1) {
-    g_tls.ssl_free(ssl); g_tls.ctx_free(ctx); anl_net_close(net); free(hc); free(cc); return NULL;
+    int saved_errno = errno;
+    if (verify && g_tls.get_verify_result(ssl) != 0) err = 5;
+    else if (tls_errno_is_timeout(saved_errno)) err = 6;
+    else err = 4;
+    goto fail;
   }
-  free(hc); free(cc);
+  if (cw->alpn_len > 0) {
+    const unsigned char *sel = NULL;
+    unsigned int sellen = 0;
+    g_tls.get0_alpn_selected(ssl, &sel, &sellen);
+    if (!sel || sellen == 0) { err = 4; goto fail; }
+  }
   anl_tls_handle *h = (anl_tls_handle *)malloc(sizeof(*h));
-  if (!h) { g_tls.ssl_free(ssl); g_tls.ctx_free(ctx); anl_net_close(net); return NULL; }
-  h->ctx = ctx; h->ssl = ssl; h->net = net; h->magic = (int)ANL_TLS_MAGIC;
+  if (!h) { err = 1; goto fail; }
+  h->ctxw = cw;
+  h->ssl = ssl;
+  h->net = net;
+  h->magic = (int)ANL_TLS_MAGIC;
+  h->next_live = g_tls_live;
+  g_tls_live = h;
+  free(hc);
+  free(cc);
+  g_last_error = 0;
   return h;
+fail:
+  free(alpn_wire);
+  if (ssl) g_tls.ssl_free(ssl);
+  tls_ctx_destroy(cw);
+  anl_net_close(net);
+  free(hc);
+  free(cc);
+  g_last_error = err;
+  return NULL;
 }
-
-long anl_tls_send(void *handle, const unsigned char *data, long len) {
-  anl_tls_handle *h = tls_check(handle);
-  if (!h || !data || len < 0 || len > 1048576L || !g_tls.available) return -1;
-  if (len == 0) return 0;
-  int n = g_tls.write_fn(h->ssl, data, (int)len);
-  return n > 0 ? (long)n : -1;
-}
-
-long anl_tls_recv(void *handle, unsigned char *buf, long maxlen) {
-  anl_tls_handle *h = tls_check(handle);
-  if (!h || !buf || maxlen <= 0 || maxlen > 1048576L || !g_tls.available) return -1;
-  int n = g_tls.read_fn(h->ssl, buf, (int)maxlen);
-  if (n > 0) return (long)n;
-  if (n == 0) return 0;
-  int err = g_tls.get_error(h->ssl, n);
-  return err == 6 /* SSL_ERROR_ZERO_RETURN */ ? 0 : -1;
-}
-
-#define ANL_TLS_LISTEN_MAGIC 0x55544c52
-typedef struct anl_tls_listener {
-  void *ctx;
-  void *net;
-  int magic;
-} anl_tls_listener;
 
 void *anl_tls_listen(const char *host, long hlen, long port, long backlog,
                     const char *cert, long certlen, const char *key, long keylen) {
+  return anl_tls_listen_alpn(host, hlen, port, backlog, cert, certlen, key,
+                             keylen, NULL, 0);
+}
+
+void *anl_tls_listen_alpn(const char *host, long hlen, long port, long backlog,
+                         const char *cert, long certlen, const char *key, long keylen,
+                         const char *alpn, long alen) {
+  g_last_error = 0;
   if (!host || hlen < 0 || hlen > 1024 || port < 0 || port > 65535 || port == 0 ||
-      certlen <= 0 || certlen > 4096 || keylen <= 0 || keylen > 4096 || !tls_load()) return NULL;
+      certlen <= 0 || certlen > 4096 || keylen <= 0 || keylen > 4096 ||
+      (!alpn && alen != 0) || alen < 0 || alen > 4096) {
+    g_last_error = 1;
+    return NULL;
+  }
+  if (!tls_load()) { g_last_error = 2; return NULL; }
+  unsigned char *alpn_wire = NULL;
+  unsigned int alpn_wire_len = 0;
+  if (!tls_build_alpn_wire(alpn, alen, &alpn_wire, &alpn_wire_len)) {
+    g_last_error = 1;
+    return NULL;
+  }
   char *cc = tls_dup(cert, certlen, 4096);
   char *kc = tls_dup(key, keylen, 4096);
-  if (!cc || !kc) { free(cc); free(kc); return NULL; }
-  void *net = anl_net_tcp_listen(host, hlen, port, backlog);
-  if (!net) { free(cc); free(kc); return NULL; }
-  void *ctx = g_tls.ctx_new(g_tls.server_method());
-  if (!ctx) { anl_net_close(net); free(cc); free(kc); return NULL; }
-  if (g_tls.use_cert_file(ctx, cc, 1) != 1 || g_tls.use_key_file(ctx, kc, 1) != 1 ||
-      g_tls.check_key(ctx) != 1) {
-    g_tls.ctx_free(ctx); anl_net_close(net); free(cc); free(kc); return NULL;
+  if (!cc || !kc) {
+    free(cc); free(kc); free(alpn_wire);
+    g_last_error = 1;
+    return NULL;
   }
-  free(cc); free(kc);
+  void *net = anl_net_tcp_listen(host, hlen, port, backlog);
+  if (!net) {
+    free(cc); free(kc); free(alpn_wire);
+    g_last_error = 3;
+    return NULL;
+  }
+  anl_tls_ctx *cw = (anl_tls_ctx *)calloc(1, sizeof(*cw));
+  if (!cw) {
+    anl_net_close(net);
+    free(cc); free(kc); free(alpn_wire);
+    g_last_error = 1;
+    return NULL;
+  }
+  cw->ctx = g_tls.ctx_new(g_tls.server_method());
+  if (!cw->ctx) {
+    free(cw);
+    anl_net_close(net);
+    free(cc); free(kc); free(alpn_wire);
+    g_last_error = 2;
+    return NULL;
+  }
+  cw->alpn = alpn_wire;
+  cw->alpn_len = alpn_wire_len;
+  cw->refs = 1;
+  alpn_wire = NULL;
+  if (cw->alpn_len > 0) {
+    g_tls.set_alpn_select_cb(cw->ctx, tls_alpn_select_cb, cw);
+  }
+  if (g_tls.use_cert_file(cw->ctx, cc, 1) != 1 ||
+      g_tls.use_key_file(cw->ctx, kc, 1) != 1 ||
+      g_tls.check_key(cw->ctx) != 1) {
+    tls_ctx_destroy(cw);
+    anl_net_close(net);
+    free(cc); free(kc);
+    g_last_error = 1;
+    return NULL;
+  }
+  free(cc);
+  free(kc);
   anl_tls_listener *l = (anl_tls_listener *)malloc(sizeof(*l));
-  if (!l) { g_tls.ctx_free(ctx); anl_net_close(net); return NULL; }
-  l->ctx = ctx; l->net = net; l->magic = (int)ANL_TLS_LISTEN_MAGIC;
+  if (!l) {
+    tls_ctx_destroy(cw);
+    anl_net_close(net);
+    g_last_error = 1;
+    return NULL;
+  }
+  l->ctxw = cw;
+  l->net = net;
+  l->magic = (int)ANL_TLS_LISTEN_MAGIC;
+  l->next_live = g_tls_listeners;
+  g_tls_listeners = l;
+  g_last_error = 0;
   return l;
 }
 
 void *anl_tls_accept(void *listener, long timeout_ms) {
-  anl_tls_listener *l = (anl_tls_listener *)listener;
-  if (!l || l->magic != (int)ANL_TLS_LISTEN_MAGIC || !g_tls.available) return NULL;
+  g_last_error = 0;
+  anl_tls_listener *l = tls_listener_check(listener);
+  if (!l) { g_last_error = 1; return NULL; }
+  if (!g_tls.available) { g_last_error = 2; return NULL; }
   void *net = anl_net_tcp_accept(l->net, timeout_ms);
-  if (!net) return NULL;
-  int fd = anl_net_fd(net);
-  if (fd < 0) { anl_net_close(net); return NULL; }
-  if (timeout_ms > 0) {
-    struct timeval tv;
-    tv.tv_sec = timeout_ms / 1000;
-    tv.tv_usec = (timeout_ms % 1000) * 1000;
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  if (!net) {
+    int e = errno;
+    g_last_error = (timeout_ms >= 0 || tls_errno_is_timeout(e)) ? 6 : 3;
+    return NULL;
   }
-  void *ssl = g_tls.ssl_new(l->ctx);
-  if (!ssl) { anl_net_close(net); return NULL; }
-  if (g_tls.set_fd(ssl, fd) != 1) { g_tls.ssl_free(ssl); anl_net_close(net); return NULL; }
-  if (g_tls.do_accept(ssl) != 1) { g_tls.ssl_free(ssl); anl_net_close(net); return NULL; }
-  (void)g_tls.ctx_up_ref(l->ctx);
+  int fd = anl_net_fd(net);
+  if (fd < 0) {
+    anl_net_close(net);
+    g_last_error = 3;
+    return NULL;
+  }
+  tls_set_socket_timeout(fd, timeout_ms);
+  void *ssl = g_tls.ssl_new(l->ctxw->ctx);
+  if (!ssl) {
+    anl_net_close(net);
+    g_last_error = 4;
+    return NULL;
+  }
+  if (g_tls.set_fd(ssl, fd) != 1) {
+    g_tls.ssl_free(ssl);
+    anl_net_close(net);
+    g_last_error = 4;
+    return NULL;
+  }
+  if (g_tls.do_accept(ssl) != 1) {
+    int saved_errno = errno;
+    g_tls.ssl_free(ssl);
+    anl_net_close(net);
+    g_last_error = tls_errno_is_timeout(saved_errno) ? 6 : 4;
+    return NULL;
+  }
   anl_tls_handle *h = (anl_tls_handle *)malloc(sizeof(*h));
-  if (!h) { g_tls.ssl_free(ssl); g_tls.ctx_free(l->ctx); anl_net_close(net); return NULL; }
-  h->ctx = l->ctx; h->ssl = ssl; h->net = net; h->magic = (int)ANL_TLS_MAGIC;
+  if (!h) {
+    g_tls.ssl_free(ssl);
+    anl_net_close(net);
+    g_last_error = 1;
+    return NULL;
+  }
+  l->ctxw->refs++;
+  h->ctxw = l->ctxw;
+  h->ssl = ssl;
+  h->net = net;
+  h->magic = (int)ANL_TLS_MAGIC;
+  h->next_live = g_tls_live;
+  g_tls_live = h;
+  g_last_error = 0;
   return h;
+}
+
+long anl_tls_send(void *handle, const unsigned char *data, long len, long timeout_ms) {
+  g_last_error = 0;
+  anl_tls_handle *h = tls_handle_check(handle);
+  if (!h || !data || len < 0 || len > 1048576L || !g_tls.available) {
+    g_last_error = 1;
+    return -1;
+  }
+  if (len == 0) return 0;
+  int fd = anl_net_fd(h->net);
+  tls_set_socket_timeout(fd, timeout_ms);
+  int n = g_tls.write_fn(h->ssl, data, (int)len);
+  if (n > 0) return (long)n;
+  int verr = g_tls.get_error(h->ssl, n);
+  int saved_errno = errno;
+  if (verr == 6 /* SSL_ERROR_ZERO_RETURN */) g_last_error = 7;
+  else if (tls_errno_is_timeout(saved_errno)) g_last_error = 6;
+  else g_last_error = 8;
+  return -1;
+}
+
+long anl_tls_recv(void *handle, unsigned char *buf, long maxlen, long timeout_ms) {
+  g_last_error = 0;
+  anl_tls_handle *h = tls_handle_check(handle);
+  if (!h || !buf || maxlen <= 0 || maxlen > 1048576L || !g_tls.available) {
+    g_last_error = 1;
+    return -1;
+  }
+  int fd = anl_net_fd(h->net);
+  tls_set_socket_timeout(fd, timeout_ms);
+  int n = g_tls.read_fn(h->ssl, buf, (int)maxlen);
+  if (n > 0) return (long)n;
+  if (n == 0) return 0;
+  int verr = g_tls.get_error(h->ssl, n);
+  int saved_errno = errno;
+  if (verr == 6 /* SSL_ERROR_ZERO_RETURN */) return 0;
+  if (tls_errno_is_timeout(saved_errno)) { g_last_error = 6; return -1; }
+  g_last_error = 7;
+  return -1;
 }
 
 void anl_tls_close(void *handle) {
   if (!handle) return;
-  anl_tls_handle *h = tls_check(handle);
+  anl_tls_handle *h = tls_handle_check(handle);
   if (h) {
+    anl_tls_handle **pp = &g_tls_live;
+    while (*pp != NULL && *pp != h) pp = &(*pp)->next_live;
+    if (*pp == h) *pp = h->next_live;
+    h->next_live = NULL;
     h->magic = 0;
     if (h->ssl && g_tls.available) {
       (void)g_tls.shutdown_fn(h->ssl);
       g_tls.ssl_free(h->ssl);
     }
-    if (h->ctx && g_tls.available) g_tls.ctx_free(h->ctx);
+    tls_ctx_release(h->ctxw);
     if (h->net) anl_net_close(h->net);
     free(h);
     return;
   }
-  anl_tls_listener *l = (anl_tls_listener *)handle;
-  if (l->magic == (int)ANL_TLS_LISTEN_MAGIC) {
+  anl_tls_listener *l = tls_listener_check(handle);
+  if (l) {
+    anl_tls_listener **pp = &g_tls_listeners;
+    while (*pp != NULL && *pp != l) pp = &(*pp)->next_live;
+    if (*pp == l) *pp = l->next_live;
+    l->next_live = NULL;
     l->magic = 0;
-    if (l->ctx && g_tls.available) g_tls.ctx_free(l->ctx);
+    tls_ctx_release(l->ctxw);
     if (l->net) anl_net_close(l->net);
     free(l);
   }
+}
+
+long anl_tls_query_string(void *handle, long kind, long field, char *out, long cap) {
+  g_last_error = 0;
+  if (!out || cap <= 0) { g_last_error = 1; return -1; }
+  if (kind == 0) {
+    anl_x509_handle *x = x509_handle_check(handle);
+    if (!x || !x->cert || !g_x509.available) { g_last_error = 1; return -1; }
+    return x509_query_string(x->cert, field, out, cap);
+  }
+  if (kind == 1) {
+    anl_tls_handle *h = tls_handle_check(handle);
+    if (!h || !g_tls.available) { g_last_error = 1; return -1; }
+    if (field == 0) {
+      return copy_cstr_bounded(out, cap, g_tls.get_version(h->ssl));
+    }
+    if (field == 1) {
+      const void *cipher = g_tls.get_current_cipher(h->ssl);
+      return copy_cstr_bounded(out, cap, cipher ? g_tls.cipher_get_name(cipher) : NULL);
+    }
+    if (field == 2) {
+      const unsigned char *sel = NULL;
+      unsigned int sellen = 0;
+      g_tls.get0_alpn_selected(h->ssl, &sel, &sellen);
+      if (!sel || sellen == 0) return 0;
+      if ((long)sellen > cap) return -1;
+      memcpy(out, sel, (size_t)sellen);
+      return (long)sellen;
+    }
+    g_last_error = 1;
+    return -1;
+  }
+  g_last_error = 1;
+  return -1;
+}
+
+long anl_tls_query_int(void *handle, long kind, long field, long long *out) {
+  g_last_error = 0;
+  if (!out) { g_last_error = 1; return 0; }
+  if (kind == 0) {
+    anl_x509_handle *x = x509_handle_check(handle);
+    if (!x || !x->cert || !g_x509.available) { g_last_error = 1; return 0; }
+    if (!x509_query_int(x->cert, field, out)) { g_last_error = 1; return 0; }
+    return 1;
+  }
+  if (kind == 1) {
+    anl_tls_handle *h = tls_handle_check(handle);
+    if (!h || !g_tls.available) { g_last_error = 1; return 0; }
+    if (field == 0) {
+      *out = g_tls.session_reused(h->ssl) ? 1LL : 0LL;
+      return 1;
+    }
+    g_last_error = 1;
+    return 0;
+  }
+  g_last_error = 1;
+  return 0;
+}
+
+void *anl_tls_x509_parse(const unsigned char *data, long len, long format) {
+  g_last_error = 0;
+  if (!data || len <= 0 || len > 2097152L || (format != 0 && format != 1)) {
+    g_last_error = 1;
+    return NULL;
+  }
+  if (!x509_load()) { g_last_error = 2; return NULL; }
+  void *cert = NULL;
+  if (format == 1) {
+    const unsigned char *p = data;
+    const unsigned char *end = data + len;
+    cert = g_x509.d2i_x509(NULL, &p, len);
+    if (!cert || p != end) {
+      if (cert) g_x509.x509_free(cert);
+      g_x509.err_clear_error();
+      g_last_error = 1;
+      return NULL;
+    }
+  } else {
+    void *bio = g_x509.bio_new_mem_buf(data, (int)len);
+    if (!bio) { g_last_error = 1; return NULL; }
+    cert = g_x509.pem_read_bio_x509(bio, NULL, NULL, NULL);
+    g_x509.bio_free(bio);
+    if (!cert) {
+      g_x509.err_clear_error();
+      g_last_error = 1;
+      return NULL;
+    }
+  }
+  anl_x509_handle *h = (anl_x509_handle *)malloc(sizeof(*h));
+  if (!h) {
+    g_x509.x509_free(cert);
+    g_last_error = 1;
+    return NULL;
+  }
+  h->cert = cert;
+  h->magic = (int)ANL_X509_MAGIC;
+  h->next_live = g_x509_live;
+  g_x509_live = h;
+  g_last_error = 0;
+  return h;
+}
+
+void anl_tls_x509_free(void *handle) {
+  anl_x509_handle *h = x509_handle_check(handle);
+  if (!h) return;
+  anl_x509_handle **pp = &g_x509_live;
+  while (*pp != NULL && *pp != h) pp = &(*pp)->next_live;
+  if (*pp == h) *pp = h->next_live;
+  h->next_live = NULL;
+  h->magic = 0;
+  if (h->cert && g_x509.available) g_x509.x509_free(h->cert);
+  free(h);
+}
+
+long anl_tls_x509_verify(const unsigned char *leaf, long leaflen, long leaffmt,
+                        const unsigned char *ca, long calen, long cafmt,
+                        const char *host, long hostlen, long unix_time) {
+  g_last_error = 0;
+  if (!leaf || leaflen <= 0 || leaflen > 2097152L || (leaffmt != 0 && leaffmt != 1) ||
+      !ca || calen <= 0 || calen > 4194304L || (cafmt != 0 && cafmt != 1) ||
+      hostlen < 0 || hostlen > 1024 || (hostlen > 0 && !host)) {
+    return 1;
+  }
+  if (!x509_load()) return 8;
+  char *hostz = NULL;
+  if (hostlen > 0) {
+    if (memchr(host, '\0', (size_t)hostlen) != NULL) return 1;
+    hostz = tls_dup(host, hostlen, 1024);
+    if (!hostz) return 1;
+  }
+  void *leaf_cert = NULL;
+  void *untrusted = NULL;
+  void *store = NULL;
+  void *ctx = NULL;
+  long result = 1;
+  if (leaffmt == 1) {
+    const unsigned char *p = leaf;
+    const unsigned char *end = leaf + leaflen;
+    leaf_cert = g_x509.d2i_x509(NULL, &p, leaflen);
+    if (!leaf_cert || p != end) {
+      g_x509.err_clear_error();
+      if (leaf_cert) { g_x509.x509_free(leaf_cert); leaf_cert = NULL; }
+      goto done;
+    }
+  } else {
+    void *bio = g_x509.bio_new_mem_buf(leaf, (int)leaflen);
+    if (!bio) goto done;
+    leaf_cert = g_x509.pem_read_bio_x509(bio, NULL, NULL, NULL);
+    if (!leaf_cert) {
+      g_x509.err_clear_error();
+      g_x509.bio_free(bio);
+      goto done;
+    }
+    for (;;) {
+      void *extra = g_x509.pem_read_bio_x509(bio, NULL, NULL, NULL);
+      if (!extra) break;
+      if (!untrusted) untrusted = g_x509.sk_new_null();
+      if (!untrusted || g_x509.sk_push(untrusted, extra) < 1) {
+        g_x509.x509_free(extra);
+        g_x509.err_clear_error();
+        g_x509.bio_free(bio);
+        goto done;
+      }
+    }
+    g_x509.err_clear_error();
+    g_x509.bio_free(bio);
+  }
+  store = g_x509.store_new();
+  if (!store) { result = 8; goto done; }
+  if (cafmt == 1) {
+    const unsigned char *p = ca;
+    const unsigned char *end = ca + calen;
+    void *c = g_x509.d2i_x509(NULL, &p, calen);
+    if (!c || p != end) {
+      g_x509.err_clear_error();
+      if (c) g_x509.x509_free(c);
+      goto done;
+    }
+    if (g_x509.store_add_cert(store, c) != 1) {
+      g_x509.err_clear_error();
+      g_x509.x509_free(c);
+      goto done;
+    }
+    g_x509.x509_free(c);
+  } else {
+    void *bio = g_x509.bio_new_mem_buf(ca, (int)calen);
+    if (!bio) goto done;
+    int added = 0;
+    for (;;) {
+      void *c = g_x509.pem_read_bio_x509(bio, NULL, NULL, NULL);
+      if (!c) break;
+      if (g_x509.store_add_cert(store, c) != 1) {
+        g_x509.x509_free(c);
+        g_x509.err_clear_error();
+        g_x509.bio_free(bio);
+        goto done;
+      }
+      g_x509.x509_free(c);
+      added++;
+    }
+    g_x509.err_clear_error();
+    g_x509.bio_free(bio);
+    if (added == 0) goto done;
+  }
+  ctx = g_x509.store_ctx_new();
+  if (!ctx) { result = 8; goto done; }
+  if (g_x509.store_ctx_init(ctx, store, leaf_cert, untrusted) != 1) {
+    g_x509.err_clear_error();
+    goto done;
+  }
+  if (unix_time >= 0) {
+    void *param = g_x509.store_ctx_get0_param(ctx);
+    if (param) g_x509.verify_param_set_time(param, (long)unix_time);
+  }
+  int vok = g_x509.verify_cert(ctx);
+  if (vok != 1) {
+    if (vok < 0) {
+      result = 1;
+    } else {
+      int verr = g_x509.store_ctx_get_error(ctx);
+      const char *msg = g_x509.verify_cert_error_string
+                            ? g_x509.verify_cert_error_string((long)verr)
+                            : NULL;
+      if (verr == 9 || (msg && strstr(msg, "not yet valid"))) result = 3;
+      else if (verr == 10 || (msg && strstr(msg, "expired"))) result = 2;
+      else if (verr == 7 || (msg && (strstr(msg, "signature failure") ||
+                                     strstr(msg, "bad signature")))) result = 7;
+      else if (verr == 24 || verr == 25 || verr == 55 || verr == 79 ||
+               (msg && (strstr(msg, "invalid CA") || strstr(msg, "path length")))) result = 6;
+      else if (verr == 15 || verr == 16) result = 1;
+      else result = 5;
+    }
+  } else {
+    result = 0;
+    if (hostlen > 0) {
+      if (g_x509.x509_check_host(leaf_cert, hostz, (size_t)hostlen, 0, NULL) != 1 &&
+          g_x509.x509_check_ip_asc(leaf_cert, hostz, 0) != 1) {
+        result = 4;
+      }
+    }
+  }
+done:
+  if (ctx) g_x509.store_ctx_free(ctx);
+  if (untrusted) {
+    int n = g_x509.sk_num(untrusted);
+    for (int i = 0; i < n; ++i) {
+      void *c = g_x509.sk_value(untrusted, i);
+      if (c) g_x509.x509_free(c);
+    }
+    g_x509.sk_free(untrusted);
+  }
+  if (store) g_x509.store_free(store);
+  if (leaf_cert) g_x509.x509_free(leaf_cert);
+  free(hostz);
+  return result;
 }
 
 #endif /* _WIN32 */

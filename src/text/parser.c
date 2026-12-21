@@ -1041,6 +1041,8 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "net.tcp_connect", "net.tcp_listen", "net.tcp_accept", "net.udp_connect", "net.udp_bind",
       "net.udp_recvfrom_or", "net.udp_send_last", "net.local_port",
       "time.iso8601_utc_or", "time.utc_part", "str.parse_f64_or", "tls.connect", "tls.listen", "tls.accept", "tls.send", "tls.recv_or", "tls.close",
+      "tls.connect_ex", "tls.listen_alpn", "tls.query_string", "tls.query_int",
+      "tls.x509_parse", "tls.x509_free", "tls.x509_verify", "tls.last_error",
       "math.sin", "math.cos", "math.tan", "math.exp", "math.log", "math.log10", "math.atan2", "math.pow",
       "net.send", "net.recv_or", "net.wait_read", "net.wait_write", "net.close", "net.resolve_or",
       "async.new", "async.add", "async.remove", "async.wait",

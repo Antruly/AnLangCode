@@ -876,10 +876,13 @@ DOM 读 API：
 - `pbkdf2_sha256_hex(password, salt, iterations, out_len)` / `_or`：PBKDF2-HMAC-SHA256（iterations 1..10,000,000，out_len 1..64 字节，hex 输出）；
 - `random_bytes(len) -> string`：CSPRNG 随机字节，单次请求上限 16 MiB；超限/失败返回空串；
 - `random_bytes_or(len, fallback) -> string`；
+- `pem_encode(data, label) -> string`：纯 AnLang 生成 PEM 块（64 列 base64、LF 换行与结尾换行）；空数据或非法标签（空、含 CR/LF/非可见 ASCII/连字符）返回空串；
+- `pem_decode_or(pem, label, fallback) -> string`：按标签查找 `-----BEGIN/END <label>-----` 块，解码时忽略 CR/LF；标签不匹配、缺少起止标记、非法 base64 或结果为空时返回 fallback；
 - 后端可通过 `ANLANG_CRYPTO_BACKEND=openssl|mbedtls` 或 `.anlode/backends.conf` 切换：
   `openssl` 通过 dlopen 调用系统 `libcrypto`，`mbedtls` 使用 vendored mbedTLS 子集。
+  当前 vendored mbedTLS 子集只包含消息摘要/HMAC/random/PBKDF2；AES-256-GCM 仅在 OpenSSL provider 实现，选择 `mbedtls` 时走显式 fallback，不会伪装成功。
 
-不暴露任何 C 指针；所有失败走显式 fallback，便于上层保持 AnLang 安全语义。
+不暴露任何 C 指针；所有失败走显式 fallback，便于上层保持 AnLang 安全语义。清零策略：AnLang 字符串不可变且没有安全擦除 API，调用方不应把长期密钥保存在可观测字符串中；C 运行时不会把私钥/对称密钥复制到 AnLang 字符串，临时缓冲（如 ALPN 协议表）释放前清零，TLS 私钥文件由 OpenSSL 直接读取并由 OpenSSL 管理其生命周期与内部清理。
 
 ## `std.backend`
 
@@ -1212,14 +1215,25 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 
 ## `std.tls`
 
-基于 OpenSSL libssl（dlopen）的安全 TLS 客户端封装：
+基于 OpenSSL libssl/libcrypto（运行时 dlopen 动态加载 `libssl.so.3/.4/.so` 与 `libcrypto.so.3/.4/.so`，无编译期头文件依赖）的安全 TLS 客户端/服务端与 X.509 封装。句柄均为不透明 `i64`，运行时不向 AnLang 暴露任何 SSL/X509/EVP 原始指针：
 
-- `connect(host, port, timeout_ms) -> i64`：默认系统 CA + hostname 校验；
-- `connect_with_ca(host, port, timeout_ms, ca_file) -> i64`：显式 CA 文件 + hostname 校验；
-- `connect_insecure(host, port, timeout_ms) -> i64`：显式关闭校验（仅测试/受控环境）；
-- `listen(host, port, backlog, cert_file, key_file) -> i64`、`accept(listener, timeout_ms) -> i64`：TLS 服务端；
-- `send(h, data, timeout_ms) -> i64`、`recv_or(h, max_len, timeout_ms, fallback)`、`recv`、`close(h)`；
-- 句柄不透明，内部持有 SSL_CTX/SSL/TCP 句柄，关闭时统一释放；支持 SNI 与 SSL_set1_host。
+- 传输 API：
+  - `connect(host, port, timeout_ms) -> i64`：默认系统 CA + hostname 校验，设置 SNI；
+  - `connect_with_ca(host, port, timeout_ms, ca_file) -> i64`：显式 CA 文件 + hostname 校验；
+  - `connect_insecure(host, port, timeout_ms) -> i64`：显式关闭证书/hostname 校验（仅测试/受控环境）；
+  - `connect_ex(host, port, timeout_ms, ca_file, verify, alpn) -> i64`：额外支持逗号分隔 ALPN 列表（如 `h2,http/1.1`）；非空 ALPN 为严格模式，服务端未协商出协议时握手失败；
+  - `listen(host, port, backlog, cert_file, key_file) -> i64`、`listen_alpn(..., alpn) -> i64`、`accept(listener, timeout_ms) -> i64`：TLS 服务端；ALPN 按服务端偏好列表选择，无交集时发送 fatal `no_application_protocol` 告警使握手失败；`accept` 的 `timeout_ms < 0` 阻塞，`>= 0` 为 poll 超时；
+  - `send(h, data, timeout_ms) -> i64`、`recv_or(h, max_len, timeout_ms, fallback)`、`recv`、`close(h)`：`send`/`recv` 单次上限 1 MiB，`timeout_ms > 0` 时对底层 socket 应用 SO_SNDTIMEO/SO_RCVTIMEO；`close` 对已关闭/伪造句柄安全无操作；
+  - 连接信息：`version(h) -> string`（如 `TLSv1.3`）、`cipher(h) -> string`、`alpn_selected(h) -> string`、`session_reused(h) -> bool`；无效/已关闭句柄返回空串/`false`；
+  - 显式错误：`last_error() -> i64` 与 `error_name(code) -> string`，错误码：0 `ok`、1 `invalid_argument`、2 `runtime_unavailable`、3 `tcp_failed`、4 `handshake_failed`、5 `verify_failed`、6 `timeout`、7 `peer_closed`、8 `io_failed`；
+  - 句柄存活表按线程局部 magic + 指针登记校验，关闭后/伪造句柄在解引用前安全返回失败；`SSL_CTX` 以引用计数包装，监听器关闭后已接受连接仍可安全使用。
+- X.509 与 PEM/DER：
+  - `cert_pem_to_der(pem)` / `cert_pem_to_der_or(pem, fallback)`、`cert_der_to_pem(der)`：CERTIFICATE PEM↔DER 转换（底层复用 `std.crypto.pem_*`）；
+  - `cert_parse_pem(pem) -> i64`、`cert_parse_der(der) -> i64`、`cert_free(h)`：解析首张证书为不透明句柄，非法/DER 有多余尾随字节/运行时不可用返回 `0`；`cert_free` 可重复调用；
+  - 字段访问：`cert_subject(h)`、`cert_issuer(h)`（OpenSSL oneline DN）、`cert_subject_cn(h)`、`cert_issuer_cn(h)`、`cert_serial_hex(h)`、`cert_sans(h)`（`DNS:x;IP:127.0.0.1;EMAIL:...;URI:...`）、`cert_dns_sans(h)`、`cert_sha256_fingerprint(h)`、`cert_key_algorithm(h)`、`cert_signature_algorithm(h)`；整数/布尔字段：`cert_not_before(h)`、`cert_not_after(h)`（Unix 秒）、`cert_is_ca(h)`、`cert_path_len(h)`、`cert_key_bits(h)`、`cert_version(h)`、`cert_san_count(h)`；无效/已释放句柄返回空串、`false` 或 `-1`（计数为 `0`）；
+  - 校验：`cert_verify_pem(leaf_pem, ca_pem, hostname, unix_time)`、`cert_verify_der(leaf_der, ca_der, hostname, unix_time)`、`cert_verify_chain_pem(leaf_pem, ca_pem, unix_time)`（不检查 hostname）；`unix_time < 0` 使用当前时间，否则用 `X509_VERIFY_PARAM_set_time` 在指定时间验证；leaf PEM 可包含后续中间证书，CA PEM 可包含多张信任锚；检查签名链、有效期、CA basicConstraints/pathLenConstraint，再通过 `X509_check_host`（OpenSSL SAN/CN 规则）与 `X509_check_ip_asc`（IP SAN）校验主机名；
+  - 校验返回码：0 `ok`、1 `malformed`、2 `expired`、3 `not_yet_valid`、4 `hostname_mismatch`、5 `untrusted_chain`、6 `invalid_ca`、7 `bad_signature`、8 `runtime_unavailable`；`cert_error_name(code) -> string` 给出对应名称；
+- 安全限制（明确声明，不构成生产 TLS 认证）：本切片 TLS/X.509 仅实现 OpenSSL provider（`ANLANG_TLS_BACKEND=mbedtls` 的 TLS/X.509 未实现，选择该名称仍走系统 OpenSSL 加载，但请勿依赖该配置做隔离）；仅支持阻塞 socket 传输，尚未提供 memory BIO/`std.anio` 异步传输钩子；不提供客户端证书认证、会话缓存/主动会话复用（仅 `session_reused` 报告 OpenSSL 结果）、OCSP/CRL 吊销检查、Certificate Transparency、应用层 EKU/purpose 强制（除链、basicConstraints/pathLen、有效期、hostname 外）；密码学强度与协议版本策略依赖系统 OpenSSL 安全级别默认值；Windows 上 TLS/X.509 仍为 `ENOSYS` 桩；AnLang 字符串不可变且没有安全擦除，密钥/口令字符串的清零由调用方和 OpenSSL 内部策略负责，不要将长期密钥放入可观测字符串；测试覆盖（`make tls-next-test`）使用本地临时自签测试证书验证正向与负向路径，不等同于生产安全审计。
 
 ## `std.sync`
 

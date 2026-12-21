@@ -263,6 +263,7 @@ jobs:
           aead-test
           tls-test
           tls-server-test
+          tls-next-test
           backends-test
           net-test
           net-resolve-test

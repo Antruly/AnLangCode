@@ -263,7 +263,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、`unicode-case-test`、
 `regex-test`、`zlib-test`、`crypto-test`、`aead-test`、`tls-test`、
-`tls-server-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
+`tls-server-test`、`tls-next-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`async-test`、`async-timer-test`、`coro-test`、
 `coro-yield-test`、`coro-sched-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
 `backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`、`c-abi-test`、`thread-arena-test`、`bytes-raw-test`。

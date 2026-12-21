@@ -6363,6 +6363,89 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "tls.connect_ex")) {
+    if (len != 7) return fail(g->ctx, expr, "tls.connect_ex takes host, port, timeout, ca_file, verify, alpn");
+    const anl_sexpr *ts[6]; size_t vs[6];
+    for (size_t i = 0; i < 6; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"u32") || !atom_is(ts[2],"i64") ||
+        !atom_is(ts[3],"string") || !atom_is(ts[4],"bool") || !atom_is(ts[5],"string"))
+      return fail(g->ctx, expr, "tls.connect_ex requires string, u32, i64, string, bool, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.connect_ex %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.listen_alpn")) {
+    if (len != 7) return fail(g->ctx, expr, "tls.listen_alpn takes host, port, backlog, cert, key, alpn");
+    const anl_sexpr *ts[6]; size_t vs[6];
+    for (size_t i = 0; i < 6; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"u32") || !atom_is(ts[2],"u32") ||
+        !atom_is(ts[3],"string") || !atom_is(ts[4],"string") || !atom_is(ts[5],"string"))
+      return fail(g->ctx, expr, "tls.listen_alpn requires string, u32, u32, string, string, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.listen_alpn %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int")) {
+    const bool is_str = atom_is(head, "tls.query_string");
+    if (len != 5) return fail(g->ctx, expr, "tls.query_* takes handle, kind, field, fallback");
+    const anl_sexpr *ts[4]; size_t vs[4];
+    for (size_t i = 0; i < 4; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"i64") || !atom_is(ts[1],"u32") || !atom_is(ts[2],"u32") ||
+        !atom_is(ts[3], is_str ? "string" : "i64"))
+      return fail(g->ctx, expr, "tls.query_* requires i64, u32, u32, fallback");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))", t,
+                         is_str ? "tls.query_string" : "tls.query_int",
+                         vs[0], vs[1], vs[2], vs[3])) return false;
+    *out_type = make_type_atom(is_str ? "string" : "i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.x509_parse")) {
+    if (len != 3) return fail(g->ctx, expr, "tls.x509_parse takes data and format");
+    const anl_sexpr *dt=NULL,*ft=NULL; size_t dv=0,fv=0;
+    if (!lower_expr(g,items[1],&dt,&dv) || !lower_expr(g,items[2],&ft,&fv) ||
+        !atom_is(dt,"string") || !atom_is(ft,"u32"))
+      return fail(g->ctx, expr, "tls.x509_parse requires string and u32");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.x509_parse %%%zu %%%zu))", t, dv, fv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.x509_free")) {
+    if (len != 2) return fail(g->ctx, expr, "tls.x509_free takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64")) return fail(g->ctx, expr, "tls.x509_free requires i64");
+    if (!emit_block_line(g, "(tls.x509_free %%%zu)", hv)) return false;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
+    *out_type = make_type_atom("unit"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.x509_verify")) {
+    if (len != 7) return fail(g->ctx, expr, "tls.x509_verify takes leaf, leaf_fmt, ca, ca_fmt, hostname, unix_time");
+    const anl_sexpr *ts[6]; size_t vs[6];
+    for (size_t i = 0; i < 6; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"u32") || !atom_is(ts[2],"string") ||
+        !atom_is(ts[3],"u32") || !atom_is(ts[4],"string") || !atom_is(ts[5],"i64"))
+      return fail(g->ctx, expr, "tls.x509_verify requires string, u32, string, u32, string, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.x509_verify %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.last_error")) {
+    if (len != 1) return fail(g->ctx, expr, "tls.last_error takes no arguments");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.last_error))", t)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
     if (len != 2) return fail(g->ctx, expr, "math op takes f64");

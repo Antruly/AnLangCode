@@ -6540,6 +6540,83 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.close requires i64");
     *produces = false; return true;
   }
+  if (atom_is(head, "tls.connect_ex")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.connect_ex takes host, port, timeout, ca_file, verify, alpn");
+    anl_sem_type *h = NULL, *p = NULL, *to = NULL, *ca = NULL, *vf = NULL, *alpn = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &to) ||
+        !lookup_temp(fc, items[4], &ca) || !lookup_temp(fc, items[5], &vf) || !lookup_temp(fc, items[6], &alpn) ||
+        h->kind != ANL_SEM_STRING || p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed ||
+        to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed ||
+        ca->kind != ANL_SEM_STRING || vf->kind != ANL_SEM_BOOL || alpn->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.connect_ex requires string, u32, i64, string, bool, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.listen_alpn")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.listen_alpn takes host, port, backlog, cert, key, alpn");
+    anl_sem_type *h = NULL, *p = NULL, *b = NULL, *c = NULL, *k = NULL, *alpn = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &b) ||
+        !lookup_temp(fc, items[4], &c) || !lookup_temp(fc, items[5], &k) || !lookup_temp(fc, items[6], &alpn) ||
+        h->kind != ANL_SEM_STRING || p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 32 || b->is_signed ||
+        c->kind != ANL_SEM_STRING || k->kind != ANL_SEM_STRING || alpn->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.listen_alpn requires string, u32, u32, string, string, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int")) {
+    const bool is_str = atom_is(head, "tls.query_string");
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.query_* takes handle, kind, field, fallback");
+    anl_sem_type *h = NULL, *k = NULL, *f = NULL, *fb = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &k) || !lookup_temp(fc, items[3], &f) ||
+        !lookup_temp(fc, items[4], &fb) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        k->kind != ANL_SEM_INT || k->bits != 32 || k->is_signed ||
+        f->kind != ANL_SEM_INT || f->bits != 32 || f->is_signed ||
+        (is_str ? fb->kind != ANL_SEM_STRING
+                : (fb->kind != ANL_SEM_INT || fb->bits != 64 || !fb->is_signed)))
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.query_* requires i64, u32, u32, fallback");
+    *result_type = is_str ? type_basic(fc->checker, ANL_SEM_STRING, 0, false)
+                          : type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.x509_parse")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.x509_parse takes data and format");
+    anl_sem_type *d = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &f) ||
+        d->kind != ANL_SEM_STRING || f->kind != ANL_SEM_INT || f->bits != 32 || f->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.x509_parse requires string and u32");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.x509_free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.x509_free takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.x509_free requires i64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "tls.x509_verify")) {
+    if (len != 7) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.x509_verify takes leaf, leaf_fmt, ca, ca_fmt, hostname, unix_time");
+    anl_sem_type *lf = NULL, *lfmt = NULL, *ca = NULL, *cfmt = NULL, *host = NULL, *tm = NULL;
+    if (!lookup_temp(fc, items[1], &lf) || !lookup_temp(fc, items[2], &lfmt) ||
+        !lookup_temp(fc, items[3], &ca) || !lookup_temp(fc, items[4], &cfmt) ||
+        !lookup_temp(fc, items[5], &host) || !lookup_temp(fc, items[6], &tm) ||
+        lf->kind != ANL_SEM_STRING ||
+        lfmt->kind != ANL_SEM_INT || lfmt->bits != 32 || lfmt->is_signed ||
+        ca->kind != ANL_SEM_STRING ||
+        cfmt->kind != ANL_SEM_INT || cfmt->bits != 32 || cfmt->is_signed ||
+        host->kind != ANL_SEM_STRING ||
+        tm->kind != ANL_SEM_INT || tm->bits != 64 || !tm->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.x509_verify requires string, u32, string, u32, string, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.last_error")) {
+    if (len != 1) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.last_error takes no arguments");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "math op takes f64");

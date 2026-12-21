@@ -1583,11 +1583,19 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_net_wait", "declare i64 @anl_net_wait(ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_net_close", "declare void @anl_net_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_tls_connect", "declare ptr @anl_tls_connect(ptr, i64, i64, i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_connect_alpn", "declare ptr @anl_tls_connect_alpn(ptr, i64, i64, i64, ptr, i64, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_listen", "declare ptr @anl_tls_listen(ptr, i64, i64, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_listen_alpn", "declare ptr @anl_tls_listen_alpn(ptr, i64, i64, i64, ptr, i64, ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_accept", "declare ptr @anl_tls_accept(ptr, i64)") &&
-         ensure_plain_decl(b, "R:anl_tls_send", "declare i64 @anl_tls_send(ptr, ptr, i64)") &&
-         ensure_plain_decl(b, "R:anl_tls_recv", "declare i64 @anl_tls_recv(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_send", "declare i64 @anl_tls_send(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_recv", "declare i64 @anl_tls_recv(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_close", "declare void @anl_tls_close(ptr)") &&
+         ensure_plain_decl(b, "R:anl_tls_query_string", "declare i64 @anl_tls_query_string(ptr, i64, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_query_int", "declare i64 @anl_tls_query_int(ptr, i64, i64, ptr)") &&
+         ensure_plain_decl(b, "R:anl_tls_last_error", "declare i64 @anl_tls_last_error()") &&
+         ensure_plain_decl(b, "R:anl_tls_x509_parse", "declare ptr @anl_tls_x509_parse(ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_x509_free", "declare void @anl_tls_x509_free(ptr)") &&
+         ensure_plain_decl(b, "R:anl_tls_x509_verify", "declare i64 @anl_tls_x509_verify(ptr, i64, i64, ptr, i64, i64, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_time_format_utc", "declare i64 @anl_time_format_utc(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_time_utc_part", "declare i64 @anl_time_utc_part(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_parse_f64", "declare i64 @anl_parse_f64(ptr, i64, ptr)") &&
@@ -5044,26 +5052,27 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "tls.send")) {
     if (len != 4) return bfail(b, op, "tls.send takes handle, data, timeout");
     if (!ensure_json_decls(b)) return false;
-    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
-    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
     char *hp=new_val(f),*dp=new_val(f),*dl=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
-    em(f, "  %s = call i64 @anl_tls_send(ptr %s, ptr %s, i64 %s)", r, hp, dp, dl);
+    em(f, "  %s = call i64 @anl_tls_send(ptr %s, ptr %s, i64 %s, i64 %s)", r, hp, dp, dl, v3);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "tls.recv_or")) {
     if (len != 5) return bfail(b, op, "tls.recv_or takes handle, max_len, timeout, fallback");
     if (!ensure_json_decls(b)) return false;
-    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t4=NULL,*v4=NULL;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
-        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
     char *hp=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
     em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
-    em(f, "  %s = call { ptr, i64 } @anl_tls_recv_string(ptr %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, fp, fl);
+    em(f, "  %s = call { ptr, i64 } @anl_tls_recv_string(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)", r, hp, v2, v3, fp, fl);
     b->need_json = true; b->need_net = true;
     *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
   }
@@ -5076,6 +5085,136 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  call void @anl_tls_close(ptr %s)", hp);
     b->need_json = true; return true;
+  }
+  if (atom_eq(head, "tls.connect_ex")) {
+    if (len != 7) return bfail(b, op, "tls.connect_ex takes host, port, timeout, ca_file, verify, alpn");
+    if (!ensure_json_decls(b)) return false;
+    char *t[6]={0},*v[6]={0};
+    for (size_t i = 0; i < 6; ++i)
+      if (!resolve_operand(f,it[i+1],&t[i],&v[i],NULL)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*cp=new_val(f),*cl=new_val(f),
+         *v64=new_val(f),*ap=new_val(f),*al=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v[0]);
+    em(f, "  %s = zext i32 %s to i64", p64, v[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v[3]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v[3]);
+    em(f, "  %s = zext i1 %s to i64", v64, v[4]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ap, v[5]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", al, v[5]);
+    em(f, "  %s = call ptr @anl_tls_connect_alpn(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+       rh, hp, hl, p64, v[2], cp, cl, v64, ap, al);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.listen_alpn")) {
+    if (len != 7) return bfail(b, op, "tls.listen_alpn takes host, port, backlog, cert, key, alpn");
+    if (!ensure_json_decls(b)) return false;
+    char *t[6]={0},*v[6]={0};
+    for (size_t i = 0; i < 6; ++i)
+      if (!resolve_operand(f,it[i+1],&t[i],&v[i],NULL)) return false;
+    char *hp=new_val(f),*hl=new_val(f),*p64=new_val(f),*b64=new_val(f),
+         *cp=new_val(f),*cl=new_val(f),*kp=new_val(f),*kl=new_val(f),
+         *ap=new_val(f),*al=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v[0]);
+    em(f, "  %s = zext i32 %s to i64", p64, v[1]);
+    em(f, "  %s = zext i32 %s to i64", b64, v[2]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v[3]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v[3]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v[4]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v[4]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ap, v[5]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", al, v[5]);
+    em(f, "  %s = call ptr @anl_tls_listen_alpn(ptr %s, i64 %s, i64 %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       rh, hp, hl, p64, b64, cp, cl, kp, kl, ap, al);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.query_string")) {
+    if (len != 5) return bfail(b, op, "tls.query_string takes handle, kind, field, fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    char *hp=new_val(f),*k64=new_val(f),*f64=new_val(f),*fp=new_val(f),*fl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = zext i32 %s to i64", k64, v2);
+    em(f, "  %s = zext i32 %s to i64", f64, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", fp, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", fl, v4);
+    em(f, "  %s = call { ptr, i64 } @anl_tls_query_string_helper(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)",
+       r, hp, k64, f64, fp, fl);
+    b->need_json = true; b->need_net = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "tls.query_int")) {
+    if (len != 5) return bfail(b, op, "tls.query_int takes handle, kind, field, fallback");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    char *hp=new_val(f),*k64=new_val(f),*f64=new_val(f),*outp=new_val(f),*rc=new_val(f),
+         *ok=new_val(f),*got=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = zext i32 %s to i64", k64, v2);
+    em(f, "  %s = zext i32 %s to i64", f64, v3);
+    em(f, "  %s = alloca i64", outp);
+    em(f, "  %s = call i64 @anl_tls_query_int(ptr %s, i64 %s, i64 %s, ptr %s)", rc, hp, k64, f64, outp);
+    em(f, "  %s = icmp ne i64 %s, 0", ok, rc);
+    em(f, "  %s = load i64, ptr %s", got, outp);
+    em(f, "  %s = select i1 %s, i64 %s, i64 %s", r, ok, got, v4);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.x509_parse")) {
+    if (len != 3) return bfail(b, op, "tls.x509_parse takes data and format");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*f64=new_val(f),*rh=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v1);
+    em(f, "  %s = zext i32 %s to i64", f64, v2);
+    em(f, "  %s = call ptr @anl_tls_x509_parse(ptr %s, i64 %s, i64 %s)", rh, dp, dl, f64);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.x509_free")) {
+    if (len != 2) return bfail(b, op, "tls.x509_free takes handle");
+    if (!ensure_json_decls(b)) return false;
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    char *hp=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  call void @anl_tls_x509_free(ptr %s)", hp);
+    b->need_json = true; return true;
+  }
+  if (atom_eq(head, "tls.x509_verify")) {
+    if (len != 7) return bfail(b, op, "tls.x509_verify takes leaf, leaf_fmt, ca, ca_fmt, hostname, unix_time");
+    if (!ensure_json_decls(b)) return false;
+    char *t[6]={0},*v[6]={0};
+    for (size_t i = 0; i < 6; ++i)
+      if (!resolve_operand(f,it[i+1],&t[i],&v[i],NULL)) return false;
+    char *lp=new_val(f),*ll=new_val(f),*lfmt=new_val(f),*cp=new_val(f),*cl=new_val(f),
+         *cfmt=new_val(f),*hp=new_val(f),*hl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", lp, v[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ll, v[0]);
+    em(f, "  %s = zext i32 %s to i64", lfmt, v[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v[2]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v[2]);
+    em(f, "  %s = zext i32 %s to i64", cfmt, v[3]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hp, v[4]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hl, v[4]);
+    em(f, "  %s = call i64 @anl_tls_x509_verify(ptr %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+       r, lp, ll, lfmt, cp, cl, cfmt, hp, hl, v[5]);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.last_error")) {
+    if (len != 1) return bfail(b, op, "tls.last_error takes no arguments");
+    if (!ensure_json_decls(b)) return false;
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @anl_tls_last_error()", r);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "math.sin") || atom_eq(head, "math.cos") || atom_eq(head, "math.tan") ||
       atom_eq(head, "math.exp") || atom_eq(head, "math.log") || atom_eq(head, "math.log10")) {
@@ -12659,7 +12798,7 @@ static const char k_anl_crypto_pbkdf2[] =
 ;
 
 static const char k_anl_tls_helper[] =
-"define internal dso_local { ptr, i64 } @anl_tls_recv_string(ptr %h, i64 %maxlen, ptr %fb, i64 %fblen) nounwind {\n"
+"define internal dso_local { ptr, i64 } @anl_tls_recv_string(ptr %h, i64 %maxlen, i64 %timeout, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
 "  %toolarge = icmp ugt i64 %maxlen, 1048576\n"
 "  br i1 %toolarge, label %fallback, label %checkzero\n"
@@ -12673,13 +12812,35 @@ static const char k_anl_tls_helper[] =
 "  ret { ptr, i64 } %z2\n"
 "alloc:\n"
 "  %buf = call ptr @anl_alloc_or_abort(i64 %maxlen)\n"
-"  %n = call i64 @anl_tls_recv(ptr %h, ptr %buf, i64 %maxlen)\n"
+"  %n = call i64 @anl_tls_recv(ptr %h, ptr %buf, i64 %maxlen, i64 %timeout)\n"
 "  %bad = icmp slt i64 %n, 0\n"
 "  br i1 %bad, label %fallback, label %done\n"
 "done:\n"
 "  %d1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
 "  %d2 = insertvalue { ptr, i64 } %d1, i64 %n, 1\n"
 "  ret { ptr, i64 } %d2\n"
+"fallback:\n"
+"  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
+"  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
+"  %f1 = insertvalue { ptr, i64 } undef, ptr %fbuf, 0\n"
+"  %f2 = insertvalue { ptr, i64 } %f1, i64 %fblen, 1\n"
+"  ret { ptr, i64 } %f2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_tls_query_string_helper(ptr %h, i64 %kind, i64 %field, ptr %fb, i64 %fblen) nounwind {\n"
+"entry:\n"
+"  %buf = alloca i8, i64 16384\n"
+"  %rc = call i64 @anl_tls_query_string(ptr %h, i64 %kind, i64 %field, ptr %buf, i64 16384)\n"
+"  %ok = icmp sge i64 %rc, 0\n"
+"  br i1 %ok, label %good, label %fallback\n"
+"good:\n"
+"  %zero = icmp eq i64 %rc, 0\n"
+"  %alloclen = select i1 %zero, i64 1, i64 %rc\n"
+"  %dst = call ptr @anl_alloc_or_abort(i64 %alloclen)\n"
+"  %cp = call ptr @memcpy(ptr %dst, ptr %buf, i64 %rc)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %dst, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %rc, 1\n"
+"  ret { ptr, i64 } %r2\n"
 "fallback:\n"
 "  %fbuf = call ptr @anl_alloc_or_abort(i64 %fblen)\n"
 "  %fcp = call ptr @memcpy(ptr %fbuf, ptr %fb, i64 %fblen)\n"
