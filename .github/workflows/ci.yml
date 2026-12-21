@@ -451,6 +451,8 @@ jobs:
             | xargs -P 4 -n 1 make
       - name: HTTP/1.1 client smoke test
         run: make http-client-test
+      - name: HTTP/2 HPACK, frame and stream validation smoke test
+        run: make http2-hpack-test
       - name: CRC-16/64 interpreter sweeps (serial, wall-clock sensitive)
         run: >-
           make hash-crc16-test hash-crc16-arc-test hash-crc16-modbus-test

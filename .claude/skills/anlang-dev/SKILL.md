@@ -50,6 +50,7 @@ make win-suite-test    # Windows stdlib suite manifest/script gate + host interp
 make dual-abi-test     # native .anh/.anlo static ABI, metadata validation, link/reject tests
 make dual-abi-dynamic-test # native .anl.so dynamic ABI, companion .anh, load-time guard, static/dynamic interop
 make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke
+make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and stream state-machine validation dual-backend smoke
 ```
 
 ## Language/compiler workflow

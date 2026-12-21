@@ -623,6 +623,9 @@ std-http2-test: all
 	$(TARGET) build tests/std/http2_logic_test.anl -o $(BUILD_DIR)/std_http2_logic_test
 	./$(BUILD_DIR)/std_http2_logic_test
 
+http2-hpack-test: all
+	python3 tests/http2_hpack_smoke.py
+
 std-http3-test: all
 	$(TARGET) check tests/std/http3_qpack_test.anl
 	$(TARGET) run tests/std/http3_qpack_test.anl

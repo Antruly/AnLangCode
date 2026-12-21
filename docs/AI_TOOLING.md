@@ -115,6 +115,7 @@ make json-stream-test  # std.json RFC 6901 类型化指针读写（get/set/remov
 make json-patch-test   # std.json RFC 6902 JSON Patch（add/remove/replace/move/copy/test）与 RFC 7396 JSON Merge Patch 双后端测试（Python 独立参考向量、原子失败回滚、错误路径/索引/类型、DOM 句柄生命周期、深度/大数组边界与 ASan/LSAN）
 make std-http1-test    # std.http1 适配层逻辑测试双后端
 make std-http2-test    # std.http2 适配层逻辑测试双后端
+make http2-hpack-test  # std.http2 HPACK（静态/动态表、Huffman、大小更新、往返、错误）与帧/流状态机校验双后端 smoke 测试
 make std-http3-test    # std.http3 适配层逻辑测试双后端（qpack/frame/conn）
 make std-grpc-test     # std.grpc 适配层逻辑测试双后端
 make std-protocols-test # std.http1/std.http2 smoke 与 include path 检查
