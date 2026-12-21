@@ -15,7 +15,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
 | `anlang_run` | 参考解释器运行，可指定 entry 和 args |
 | `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
-| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成依赖 `libanlangrt.so.1` 的 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`）；CLI 另有 `--module-graph-json PATH` / `--module-graph-log` 输出逐模块 rebuilt/reused 重建决策（MCP 暂不暴露） |
+| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成依赖 `libanlangrt.so.1` 的 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`）；CLI 另有 `--module-graph-json PATH` / `--module-graph-log` 输出逐模块 rebuilt/reused 重建决策、`--repro-manifest FILE` 生成确定性构建清单与 `verify-repro-manifest <manifest.json>` 校验（MCP 暂不暴露） |
 | `anlang_emit_llvm` | 返回生成的 LLVM IR 文本；支持 `cpu` 与 `target`（Linux/Windows triple 与 datalayout） |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
@@ -106,6 +106,7 @@ make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态
 make dual-abi-dynamic-test # 原生 AnLang ABI 动态库：.anl.so 生成/伴随 .anh、DT_NEEDED 消费、加载时 ABI 守卫符号、元数据/契约校验、跨 .so runtime 状态与静态-动态互操作测试
 make native-module-test # 独立共享运行时 libanlangrt.so.1（SONAME/可复现/隐藏内部符号）与显式 .anl.so 类型化加载/卸载（lib.open/lib.symbol/lib.close、.anlmeta/守卫校验、stale/伪造句柄拒绝、解释器/原生一致、ASan/LSan；`tests/native_module_runtime_smoke.py`）
 make anla-cli-test     # 确定性 .anla 归档 CLI：固定成员顺序/时间戳与 SHA-256 清单、create/list/extract JSON 与稳定退出码、归档消费、篡改/截断/版本/路径穿越/缺清单负例、两次打包 sha256 一致、ASan/LSan
+make repro-manifest-test # 确定性构建清单：`build --repro-manifest FILE` 与 `verify-repro-manifest` 校验 schema/编译器与 clang 身份/源文件展开哈希/目标 triple+datalayout/release 无调试信息声明/产物 sha256+字节数，跨输出目录与 TMPDIR 非路径字段一致，篡改产物/清单/源文件与边界负例（`tests/repro_manifest_smoke.py`，见 `docs/REPRODUCIBLE_BUILDS.md`）
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test
@@ -153,6 +154,7 @@ make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
 make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试
 make async-anio-test   # std.async anio provider（std.anio loop/ready/timer）与 std.sched op token/deadline/取消/echo 双后端 smoke 测试
+make net-anio-test     # std.net TCP 在 anio provider 下的 std.anio_tcp/std.anio_op_tcp connect/accept/读写/超时取消/错误映射/provider 选择与 epoll/io_uring 回退双后端 smoke 测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make anio-adapter-test # std.anio 薄适配层事件循环/定时器双后端 smoke 测试
 make anio-revendor-test # std.anio* 全部 5 个适配层（loop/op/TCP/UDP/pipe/op_tcp）双后端 smoke 测试
@@ -173,6 +175,7 @@ make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试
 make coro-entry-test   # 入口文件 coro 展开、for/match/独立调用语句、分支局部作用域与 yield 跨状态保持、诊断负例与解释器/原生/ASan 测试（tests/coro_entry_smoke.py）
 make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队列截止时间 110、IO 取消与 echo（解释器/原生 + anio/epoll 回退）双后端测试
+make net-anio-test     # std.net TCP 传输在 anio provider 下的 connect/accept/send/recv/deadline 110/取消/负例与 provider 选择/回退双后端测试（`tests/net_anio_smoke.py`，含大负载部分写 echo）
 make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试
 make process-time-test # std.time/std.env/std.process 日历/时长/时区/环境迭代/argv 捕获双后端测试
@@ -196,6 +199,7 @@ make pattern-match-test # 模式匹配垂直切片门禁：enum 载荷/bool/整�
 make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
 make traits-spec-test  # trait/impl/where/bounds 契约门禁：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、升级后的语义负例（22 项，.anl/.anlir/导入展开/全命令/--json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
 make traits-test       # trait/impl/bounds/where 静态单态化垂直切片：解析/结构检查、coherence/孤儿/方法签名诊断、call.trait 改写为 anl_impl_ 具体调用、同 trait 多 impl 选择、解释器/LLVM 双后端对拍与 ASan/LSan（`tests/traits_smoke.py`）
+make traits-default-test # trait 默认方法体切片：默认体解析/纯函数限制、impl 省略或覆盖默认体、缺失必需方法与签名不匹配稳定诊断、跨模块 import 展开与 .anh 可选 traits/impls 契约保留、解释器/LLVM 双后端逐行对拍与 ASan/LSan（`tests/traits_default_smoke.py`）
 make proven-trap-test  # proven 证明失败确定性 trap 门禁：解释器与 clang 原生对拍规范 stderr `anl trap: E_*: ...`、退出码 70、ASan/UBSan；覆盖越界/算术/除零/移位/取负运行时 trap 与 verifier 静态拒绝（越界/loan/未初始化/region 逃逸）+ wrap/checked 不变性
 make top-level-const-test # 顶层常量门禁：`(const NAME TYPE EXPR)` 纯效果标量/字符串/bool 编译期求值与类型/效果检查、跨模块导入可见性、重名/类型不匹配/循环引用/前向引用/非纯调用/unsupported 类型稳定诊断、解释器与 LLVM 原生对拍及 ASan/LSan（`tests/top_level_const_smoke.py`）
 make slice-bounds-test  # 切片运行期边界门禁：`with-slice`/`with-slice-mut` 运行期整数 START/LEN 表达式、零长度/边界值正例、越界/负值/溢出规范 trap（`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70）、`with-index`/`with-index-mut` 运行期越界 fallback、非 Copy deref 稳定 `E_UNSUPPORTED`、Core `.anlir` 临时边界、双后端对拍及 ASan/UBSan/LSan（`tests/slice_bounds_smoke.py`）

@@ -1074,6 +1074,8 @@ static const anl_sexpr *trait_find_method_core(const anl_sexpr *trait,
   return NULL;
 }
 
+static bool validate_blocks_field(anl_core_parser *p, const anl_sexpr *form);
+
 static bool validate_trait_method_core(anl_core_parser *p,
                                        const anl_sexpr *fn) {
   if (!is_form(fn, "fn") || fn->as.list.len < 5u ||
@@ -1083,11 +1085,6 @@ static bool validate_trait_method_core(anl_core_parser *p,
   }
   const anl_sexpr *name = fn->as.list.items[1];
   size_t pos = 2;
-  while (pos < fn->as.list.len && is_form(fn->as.list.items[pos], "doc")) {
-    return core_fail_at_code(p, fn->as.list.items[pos], ANL_DIAG_UNSUPPORTED,
-                             "TYPE",
-                             "trait method bodies are not supported in this version");
-  }
   for (size_t i = 2; i < fn->as.list.len; ++i) {
     const anl_sexpr *part = fn->as.list.items[i];
     if (is_form(part, "type-params")) {
@@ -1161,9 +1158,30 @@ static bool validate_trait_method_core(anl_core_parser *p,
     is_unsafe = atom_is(fn->as.list.items[pos]->as.list.items[1], "unsafe");
     pos += 1u;
   }
+  /* Optional default method body: (locals ...) (blocks ...). */
+  if (pos < fn->as.list.len &&
+      is_form(fn->as.list.items[pos], "locals")) {
+    if (!validate_binding_items(p, fn->as.list.items[pos], regions_form,
+                                params_form, true)) {
+      goto done;
+    }
+    pos += 1u;
+  }
+  if (pos < fn->as.list.len) {
+    if (!is_form(fn->as.list.items[pos], "blocks")) {
+      core_fail_at_code(
+          p, fn->as.list.items[pos], ANL_DIAG_TYPE_INVALID, "TYPE",
+          "trait method body must be (locals ...) (blocks ...)");
+      goto done;
+    }
+    if (!validate_blocks_field(p, fn->as.list.items[pos])) {
+      goto done;
+    }
+    pos += 1u;
+  }
   if (pos != fn->as.list.len) {
-    core_fail_at_code(p, fn->as.list.items[pos], ANL_DIAG_UNSUPPORTED, "TYPE",
-                      "trait method bodies are not supported in this version");
+    core_fail_at_code(p, fn->as.list.items[pos], ANL_DIAG_TYPE_INVALID,
+                      "TYPE", "unexpected field after trait method blocks");
     goto done;
   }
   if (!is_unsafe) {
@@ -1211,6 +1229,10 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
                            (int)name->as.atom.len, name->as.atom.data);
     }
   }
+  if (p->trait_decl_count >= 1024u) {
+    return core_fail(p, decl, "too many trait declarations");
+  }
+  p->trait_decls[p->trait_decl_count++] = decl;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *method = decl->as.list.items[i];
     if (is_form(method, "type-params")) {
@@ -1237,10 +1259,6 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
       return false;
     }
   }
-  if (p->trait_decl_count >= 1024u) {
-    return core_fail(p, decl, "too many trait declarations");
-  }
-  p->trait_decls[p->trait_decl_count++] = decl;
   return true;
 }
 
@@ -1316,6 +1334,14 @@ static bool core_impl_target_allowed(anl_core_parser *p,
 
 static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
                               bool is_import);
+
+static bool trait_method_has_body_core(const anl_sexpr *method) {
+  if (!is_form(method, "fn")) return false;
+  for (size_t i = 2; i < method->as.list.len; ++i) {
+    if (is_form(method->as.list.items[i], "blocks")) return true;
+  }
+  return false;
+}
 
 static bool validate_impl_block(anl_core_parser *p, const anl_sexpr *decl) {
   if (!is_form(decl, "impl") || decl->as.list.len < 3u ||
@@ -1408,6 +1434,9 @@ static bool validate_impl_block(anl_core_parser *p, const anl_sexpr *decl) {
         found = true;
         break;
       }
+    }
+    if (!found && trait_method_has_body_core(trait_method)) {
+      continue;
     }
     if (!found) {
       char msg[512];
@@ -1566,6 +1595,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "tls.server_ctx_add_sni", "tls.server_ctx_set_client_ca",
       "math.sin", "math.cos", "math.tan", "math.exp", "math.log", "math.log10", "math.atan2", "math.pow",
       "net.send", "net.recv_or", "net.wait_read", "net.wait_write", "net.close", "net.resolve_or", "net.fd",
+      "net.wrap_fd",
       "async.new", "async.add", "async.remove", "async.wait",
       "async.ready_handle", "async.ready_events", "async.close",
       "async.timer_new", "async.timer_read", "async.timer_close", "async.timer_fd",
@@ -2522,6 +2552,14 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
     }
   }
   p->types_section = raw_types;
+  for (size_t i = 2; i < len; ++i) {
+    if (is_form(items[i], "functions") && p->functions_section == NULL) {
+      p->functions_section = items[i];
+    }
+    if (is_form(items[i], "imports") && p->imports_section == NULL) {
+      p->imports_section = items[i];
+    }
+  }
   for (size_t i = 2; i < len; ++i) {
     if (is_form(items[i], "where")) {
       return core_fail_at_code(p, items[i], ANL_DIAG_UNSUPPORTED, "TYPE",

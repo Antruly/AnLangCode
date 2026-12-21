@@ -2351,7 +2351,7 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
   rw->tparams = NULL;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     if (!append_s(ctx, out, "\n") ||
-        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], false)) {
+        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], true)) {
       rw->tparams = saved_tp;
       return false;
     }

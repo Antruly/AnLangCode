@@ -737,12 +737,12 @@ def main():
                    b"partial write ok\npartial write_from ok\neagain io ok\n",
                    tmp=tmp)
 
-        # 6. Blocking synchronous net fallback (works even when async provider
-        #    is invalid; async itself never silently falls back).
+        # 6. Blocking synchronous net fallback under epoll/posix providers
+        #    (invalid net/async providers now fail TCP explicitly).
         blocking_src = T.write_source(tmp, "blocking.anl", BLOCKING_NET_SOURCE)
         T.run_pair("blocking net fallback", blocking_src, b"blocking net ok\n",
-                   env_extra={"ANLANG_ASYNC_BACKEND": "foo",
-                              "ANLANG_NET_BACKEND": "custom"}, tmp=tmp)
+                   env_extra={"ANLANG_ASYNC_BACKEND": "epoll",
+                              "ANLANG_NET_BACKEND": "posix"}, tmp=tmp)
 
         # 7. Cross-thread wakeup through std.anio loop_stop/eventfd.
         thread_src = T.write_source(tmp, "cross_thread.anl", CROSS_THREAD_SOURCE)

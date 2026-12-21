@@ -49,6 +49,7 @@ KEY_DOCS = [
     "docs/GENERIC_CONTAINERS.md",
     "docs/STDLIB_MEM.md",
     "docs/OS_BACKENDS.md",
+    "docs/REPRODUCIBLE_BUILDS.md",
 ]
 
 STALE_PHRASES = {

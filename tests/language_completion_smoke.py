@@ -254,6 +254,13 @@ def verify_matrix():
     if extra:
         fail("unexpected matrix IDs: " + ", ".join(sorted(extra)))
 
+    gen_row = rows["generics"]
+    if "traits-default-test" not in gen_row["解释器测试"]:
+        fail("generics matrix row missing make traits-default-test reference")
+    if ("tests/traits_default_smoke.py" not in gen_row["LLVM 测试"] and
+            "tests/traits_default_smoke.py" not in gen_row["负例/安全测试"]):
+        fail("generics matrix row missing tests/traits_default_smoke.py reference")
+
     # Synced contracts that the matrix promises.
     if STDLIB_DOC.read_bytes() != SUBMODULE_STDLIB_DOC.read_bytes():
         fail("docs/STDLIB.md and anlang/docs/STDLIB.md differ")
@@ -791,13 +798,36 @@ def test_windows_target():
     PAIR_COUNT += 1
 
 
+def test_trait_default_method():
+    src = """(anl 1
+  (module smoke.g2)
+  (trait Eq
+    (fn eq (params (a Self) (b Self)) (ret bool) (effects)
+      (return (eq a b))))
+  (impl Eq u64)
+  (fn main (params) (ret u32) (effects io)
+    (if (call.trait Eq eq (const u64 5) (const u64 5))
+      (println "default-eq") (println "bad"))
+    (return (const u32 0))))
+"""
+    _, path = write_project("trait_default_method", src)
+    run_pair("trait_default_method", path, b"default-eq\n", 0)
+    bad = """(anl 1
+  (module smoke.g2b)
+  (trait Eq
+    (fn eq (params (a Self) (b Self)) (ret bool) (effects)
+      (return (const bool true))))
+  (impl Eq u64)
+  (fn main (params) (ret u32) (effects)
+    (let x (call.trait Eq eq (const u64 1) (const bool true)))
+    (return (const u32 0))))
+"""
+    _, bad_path = write_project("trait_default_method_bad", bad)
+    expect_check_reject("trait_default_method_bad_args", [bad_path],
+                        "E_TYPE_INVALID", "conflicting Self types")
+
+
 def test_gap_probes():
-    expect_gap("trait_default_method",
-               "(anl 1 (module smoke.g2) "
-               "(trait Eq (fn eq (params (a Self) (b Self)) (ret bool) "
-               "(effects) (return (const bool true)))) "
-               "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_UNSUPPORTED", "trait method bodies are not supported")
     expect_gap("trait_generic_method",
                "(anl 1 (module smoke.g3) "
                "(trait Eq (fn eq (type-params (T)) (params (a T)) (ret bool) "
@@ -864,6 +894,7 @@ def main():
     test_concurrency()
     test_abi_ffi()
     test_windows_target()
+    test_trait_default_method()
     test_gap_probes()
     # Ensure no stray temp binaries are needed after success.
     shutil.rmtree(CASES_DIR, ignore_errors=True)

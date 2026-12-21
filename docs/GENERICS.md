@@ -312,7 +312,7 @@ TYPE ::= ATOM                          ; 原始类型、无参数命名类型或
 
 ### 3.4 trait / impl：v1 延后到阶段 2，保留语法
 
-**决策：v1 核心泛型阶段不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。阶段 2 静态单态化垂直切片现已实现非泛型 trait + 具体 impl + 显式 `(inst ...)` 上的 bounds 求解与 `(call.trait ...)` 改写（动态分派/trait 对象/泛型 impl/默认方法/关联项仍为非目标）。** 完整设计、错误码表、实现状态与迁移路径见 [TRAITS.md](TRAITS.md)，契约测试入口为 `make traits-test`（`tests/traits_smoke.py`）与 `make traits-spec-test`（`tests/traits_spec_smoke.py`）。理由：
+**决策：v1 核心泛型阶段不实现 trait 约束、trait 求解、`impl` 块或任何动态分派；相关关键字与形式保留给阶段 2。阶段 2 静态单态化垂直切片现已实现非泛型 trait + 具体 impl + 显式 `(inst ...)` 上的 bounds 求解与 `(call.trait ...)` 改写；阶段 3 默认方法切片进一步允许 trait 方法带默认体并在单态化时按接收者类型替换 `Self` 生成具体 `anl_impl_` 调用（动态分派/trait 对象/泛型 impl/关联项/方法值仍为非目标）。** 完整设计、错误码表、实现状态与迁移路径见 [TRAITS.md](TRAITS.md)，契约测试入口为 `make traits-test`（`tests/traits_smoke.py`）、`make traits-spec-test`（`tests/traits_spec_smoke.py`）与 `make traits-default-test`（`tests/traits_default_smoke.py`）。理由：
 
 - 当前所有类型检查、效果检查、所有权与区域验证都在单态化后的具体实例上执行（[VALIDATOR.md](VALIDATOR.md) 第 2 节）。v1 的泛型模板只做结构检查，模板体内使用的具体操作在实例化后按实参类型检查；这足以实现只需移动/布局/内存读写的容器（`Pair`、`Option`、`Vec<T>`），而不需要约束系统。
 - 引入 trait 需要额外定义一致性（coherence/orphan）规则、`impl` 与 `.anh` 契约哈希的表示、静态分派降级（字典传递或按实例展开）、约束对错误信息和缓存键的影响，以及 trait 与 `own`/`shared`/区域规则的交互；这些应作为独立设计评审，不阻塞 v1 容器。

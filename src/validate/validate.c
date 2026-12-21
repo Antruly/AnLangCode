@@ -4487,7 +4487,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[3], report);
   }
   if ((atom_is(head, "net.local_port") || atom_is(head, "net.close") ||
-       atom_is(head, "net.fd")) && len == 2) {
+       atom_is(head, "net.fd") || atom_is(head, "net.wrap_fd")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
   if (atom_is(head, "net.recv_or") && len == 5) {
@@ -5659,7 +5659,7 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "net.send") || atom_is(head, "net.recv_or") ||
                  atom_is(head, "net.wait_read") || atom_is(head, "net.wait_write") ||
                  atom_is(head, "net.close") || atom_is(head, "net.resolve_or") ||
-                 atom_is(head, "net.fd") || atom_is(head, "async.new") ||
+                 atom_is(head, "net.fd") || atom_is(head, "net.wrap_fd") || atom_is(head, "async.new") ||
                  atom_is(head, "async.add") || atom_is(head, "async.remove") ||
                  atom_is(head, "async.wait") || atom_is(head, "async.ready_handle") ||
                  atom_is(head, "async.ready_events") || atom_is(head, "async.close") ||

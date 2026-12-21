@@ -26,7 +26,7 @@
 | 原生模块自身 import 其他模块 | 未实现（明确拒绝） | v1 原生模块必须自包含；消费方 `.anl` 可以同时导入 `.anl`、`.anh` 静态/动态库与 `.anl` 源码 |
 | 解释器直接执行 `.anh` + `.anlo`/`.anl.so` | 不支持（明确诊断） | `run` 对原生导入给出明确错误；`build`/`native-run` 走 LLVM 后端 |
 | Windows / macOS 目标 | 未实现（原生 ABI 基线仅 Linux） | 原生 `.anh`/`.anlo`/`.anl.so` 元数据与布局校验仅接受 `x86_64-pc-linux-gnu` ELF64，`--anl-shared` 拒绝非 Linux 目标；`--target windows` 的 `emit-llvm`/可执行文件/C ABI `--shared` 属于 Windows 目标切片（见 [WINDOWS.md](WINDOWS.md)），不改变原生 ABI 基线；`--target windows anlo` 虽可产出 COFF 对象，但其 `.anh`/`.anlmeta` 目标元数据仍固定为 Linux，因此不作为受支持的原生 ABI 目标；macOS Mach-O 未实现 |
-| 字节码/签名/供应链校验 | 未实现 | 仅同工具链哈希绑定与 ABI 守卫符号；尚未提供签名或可复现构建清单 |
+| 可复现构建清单 / 签名 / 供应链校验 | 部分完成（清单已落地） | 仅同工具链哈希绑定与 ABI 守卫符号；确定性构建清单已由 `build --repro-manifest FILE` / `verify-repro-manifest` 与 `make repro-manifest-test`（`docs/REPRODUCIBLE_BUILDS.md`）提供（编译器/clang 身份、源文件展开哈希与文件列表、目标 triple/datalayout、debug/release 模式声明、产物 SHA-256/字节数，跨输出目录/TMPDIR 一致，篡改产物/清单/源文件拒绝）；尚未提供签名或密钥信任链 |
 
 ## 2. 命令与产物
 

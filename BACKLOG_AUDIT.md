@@ -21,13 +21,14 @@
 
 ### BA-004 双 ABI 完整化（#109）
 - 现状：`src/abi/dual_abi.c` + `src/main.c` 已实现 `.anh --native`、`.anlo`、`.anla` 手工归档消费、`.anl.so` 动态库、伴随 `.anh`、`DT_NEEDED`/`$ORIGIN`、`.anlmeta`、加载时 ABI 守卫符号、跨 `.so` runtime 状态；测试 `tests/dual_abi_smoke.py`、`tests/dual_abi_dynamic_smoke.py`。本轮修复原子输出临时名泄漏进 `.so` SONAME 的非确定性缺陷（最终输出名传给 `anl_library_emit`），`make dual-abi-dynamic-test` 通过。
-- 缺口：`.anla` 打包 CLI（`anlangc anla`/`anlo --archive`）；原生模块自身 import；跨模块公开泛型/模板导出；独立 `libanlangrt.so`（soname/隐藏符号/共享 runtime）；`dlopen` 类型化加载/卸载生命周期；Windows `dllexport`/`.dll` 与 macOS Mach-O；签名/可复现构建清单；解释器执行原生导入明确不支持。
+- 缺口：`.anla` 打包 CLI（`anlangc anla`/`anlo --archive`）；原生模块自身 import；跨模块公开泛型/模板导出；独立 `libanlangrt.so`（soname/隐藏符号/共享 runtime）；`dlopen` 类型化加载/卸载生命周期；Windows `dllexport`/`.dll` 与 macOS Mach-O；签名（可复现构建清单已由 `build --repro-manifest`/`verify-repro-manifest`、`docs/REPRODUCIBLE_BUILDS.md`、`make repro-manifest-test` 落地）；解释器执行原生导入明确不支持。
 - 建议：按 `docs/DUAL_ABI.md` §5 顺序拆分任务；先做 `anla` CLI 与原生模块 import，再处理泛型导出与 runtime 共享库；负例覆盖篡改/版本不匹配/卸载后句柄使用。
 - 验收：上述每项有正反例、ASan/LSan 与确定性哈希测试；`docs/DUAL_ABI.md` 状态矩阵更新；`make dual-abi-test dual-abi-dynamic-test` 通过。
 
 ### BA-005 trait / impl / 约束系统（阶段 2）
 - 现状（已实现垂直切片）：`trait`/`impl`/`bounds`/`where`/`call.trait` 在 `.anl` 前端、Core parser 与导入展开中接受并结构化表示；单态化阶段执行 coherence/孤儿规则、方法集合/签名/效果检查、explicit `(inst ...)` 上的 bounds 求解、`call.trait` 静态改写为 `anl_impl_` 具体 Core 调用、同 trait 多 impl 按具体类型选择；解释器与 LLVM 原生双后端逐行一致，IR 不含 `call.trait`/vtable；新增 `tests/traits_smoke.py` + `make traits-test`（正反例/双后端/ASan）。既有 `tests/traits_spec_smoke.py` 22 项负例从 `E_UNSUPPORTED` 升级为明确语义断言（`E_UNKNOWN_NAME`/`E_DUPLICATE_NAME`/`E_TYPE_INVALID`/`E_TRAIT_BOUND`/`E_ORPHAN_IMPL`/`E_IMPL_CONFLICT`/`E_TRAIT_METHOD`/`E_EFFECT_MISMATCH`），未削弱断言；`docs/TRAITS.md`、`docs/ANL_FORMAT.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`scripts/check_sync.py`、Makefile、CI、CHANGELOG、技能文档与夹具清单已同步。
-- 剩余缺口（后续阶段）：`trait` 可选 `.anh` 段/契约哈希与实例缓存失效（2C）；动态分派/trait 对象/对象安全、泛型/blanket impl、关联类型/常量、默认方法、方法值、跨原生 ABI trait/泛型导出继续明确拒绝；标准库容器继续显式单态化，不要求新增模块。
+- 已完成阶段 3 默认方法切片（`make traits-default-test`/`tests/traits_default_smoke.py`）：trait 方法默认体（仅 `Self`/参数/既有纯函数）、impl 省略/覆盖、单态化按接收者类型替换 `Self` 生成 `anl_impl_` 调用、跨模块 import 展开与 `.anh` 可选 `(traits ...)`/`(impls ...)` 契约保留（无 trait 模块输出不变）。
+- 剩余缺口（后续阶段）：`trait` 实例缓存契约哈希/失效（2C）；动态分派/trait 对象/对象安全、泛型/blanket impl、关联类型/常量、方法值、跨原生 ABI trait/泛型导出继续明确拒绝；标准库容器继续显式单态化，不要求新增模块。
 - 验收：`make traits-test`、`make traits-spec-test`、`make test`、`make sync-test`、`make consistency-test`、`make language-completion-test`、`make fixture-discovery-test`、`make docs-drift-test` 全绿；`docs/GENERICS.md`、`docs/ANL_FORMAT.md`、`docs/TRAITS.md` 与矩阵/backlog 状态同步。
 
 ### BA-006 并发补齐：跨线程唤醒、超时取消、raw atomics、平台 provider

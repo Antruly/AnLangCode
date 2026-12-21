@@ -168,6 +168,8 @@ jobs:
         run: make native-module-test
       - name: Deterministic .anla archive packaging CLI tests
         run: make anla-cli-test
+      - name: Reproducible build manifest and verification tests
+        run: make repro-manifest-test
       - name: Backend regression and leak test
         run: make backend-test
       - name: LLVM own/region lifecycle smoke test
@@ -194,6 +196,8 @@ jobs:
         run: make top-level-const-test
       - name: Trait/impl static dispatch vertical slice smoke test
         run: make traits-test
+      - name: Trait default method bodies dual-backend and ASan smoke test
+        run: make traits-default-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
@@ -247,6 +251,9 @@ jobs:
       - name: Provider conformance, security and performance gate (shard 1)
         if: matrix.shard == 1
         run: make provider-conformance-test
+      - name: std.net anio TCP transport smoke test (shard 1)
+        if: matrix.shard == 1
+        run: make net-anio-test
       - name: MCP, sync, .anhi and fuzz checks (shard 1)
         if: matrix.shard == 1
         run: |

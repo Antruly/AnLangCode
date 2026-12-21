@@ -35,7 +35,7 @@ LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
            src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/anl_module_graph.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
            src/ffi/ffi.c src/ffi/anldep.c \
-           src/abi/dual_abi.c src/abi/anla_archive.c \
+           src/abi/dual_abi.c src/abi/anla_archive.c src/repro_manifest.c \
            src/eval/eval.c src/backend/llvm.c
 APP_SRC := src/main.c
 TEST_SRC := tests/runner.c
@@ -327,6 +327,9 @@ top-level-const-test: all
 
 traits-test: all
 	python3 tests/traits_smoke.py
+traits-default-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_default_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 
@@ -370,6 +373,9 @@ native-module-test: all
 anla-cli-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/anla_cli_smoke.py
+
+repro-manifest-test: all
+	python3 tests/repro_manifest_smoke.py
 
 fuzz-test: all
 	python3 tests/fuzz_smoke.py
@@ -823,6 +829,9 @@ async-provider-test: all
 
 async-anio-test: all
 	python3 tests/async_anio_smoke.py
+
+net-anio-test: all
+	python3 tests/net_anio_smoke.py
 
 os-test: all
 	python3 tests/os_smoke.py

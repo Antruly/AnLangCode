@@ -1,5 +1,6 @@
 # Changelog
 
+
 All notable changes to AnLangCode are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project follows
 semantic versioning; while pre-1.0, releases increment the minor version and
@@ -10,6 +11,14 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 3 trait default methods: trait methods may carry default bodies
+  (only `Self`, parameters, and existing pure functions), impls may omit
+  defaulted methods (missing required methods keep `E_TRAIT_METHOD`) or
+  override them with item-by-item signature matching, defaults are
+  monomorphized per receiver type into concrete `anl_impl_` calls, cross-module
+  import expansion and optional `.anh` `(traits ...)`/`(impls ...)` sections
+  preserve default bodies while trait-free `.anh` output stays byte-identical,
+  and `make traits-default-test` covers dual-backend parity and ASan/LSan.
 - BA-005 stage 2 static trait/impl vertical slice: `(trait NAME ...)`,
   `(impl TRAIT TYPE ...)`, template `(bounds (Trait T)...)`/`(where ...)`
   clauses and `(call.trait ...)` dispatch are parsed in `.anl`/Core/import
