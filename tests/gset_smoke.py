@@ -2,6 +2,7 @@
 """Verify std.gset generic GSet<K> module (stage A) on interpreter and native."""
 import hashlib
 import os
+import random
 import re
 import subprocess
 import sys
@@ -570,38 +571,67 @@ STATIC_BASIC = r'''  (fn check_basic
     (call assert_eq_u64 fc5 (const u64 3))
     (call assert_eq_u64 fc6 (const u64 3))
     (call assert_eq_u64 (call (inst len_h K) fh) (const u64 6))
-    (let beforef (call snapshot_bytes fh (const u64 176)))
-    (let k7 (cast wrap K (add base (const u64 7))))
-    (let c7
-      (call (inst ins_code K) fh (const u64 6) (const u64 8) k7
-        (fnref (inst hash_any K)) (fnref (inst eq_any K))))
-    (call assert_eq_u64 c7 (const u64 0))
-    (call assert_eq_u64 (call (inst len_h K) fh) (const u64 6))
     (call assert_eq_u64 (call (inst capacity_h K) fh) (const u64 8))
-    (call assert_false
-      (call (inst contains_h K) fh k7
+    (let k7 (cast wrap K (add base (const u64 7))))
+    (let g7
+      (call (inst insert K)
+        (call (inst snap K) fh (const u64 6) (const u64 8) stk (const u32 0))
+        k7 (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let g7ok (get g7 ok))
+    (let g7ins (get g7 inserted))
+    (let g7s (get g7 set))
+    (drop g7)
+    (let fh7 (get g7s buf))
+    (let g7len (get g7s len))
+    (let g7cap (get g7s cap))
+    (let g7stride (get g7s stride))
+    (let g7flags (get g7s flags))
+    (drop g7s)
+    (let grew7 (ne fh7 fh))
+    (call assert_true g7ok)
+    (call assert_true g7ins)
+    (call assert_true grew7)
+    (call assert_eq_u64 g7len (const u64 7))
+    (call assert_eq_u64 g7cap (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 g7stride) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 g7flags) (const u64 0))
+    (call assert_eq_u64 (call (inst len_h K) fh7) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h K) fh7) (const u64 16))
+    (call assert_eq_u64 (bytes.len fh7) (const u64 304))
+    (call assert_eq_u64
+      (bytes.load_u64_le fh7 (const u64 16) (const u64 0)) (const u64 7))
+    (call assert_eq_u64
+      (bytes.load_u64_le fh7 (const u64 24) (const u64 0)) (const u64 0))
+    (call (inst check_slot_tail K) fh7 (const u64 16))
+    (call assert_true
+      (call (inst contains_h K) fh7 k7
         (fnref (inst hash_any K)) (fnref (inst eq_any K))))
-    (let unchf (call same_bytes fh beforef (const u64 0) (const u64 176)))
-    (call assert_true unchf)
-    (call println_u64 (band c7 (const u64 1)))
-    (call println_u64 (shr c7 (const u64 1)))
-    (call println_u64 (call (inst len_h K) fh))
-    (call println_u64 (call (inst capacity_h K) fh))
-    (call println_u64 (select unchf (const u64 1) (const u64 0)))
+    (call assert_true
+      (call (inst contains_h K) fh7 k1
+        (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (call assert_true
+      (call (inst contains_h K) fh7 k6
+        (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (call println_u64 (select g7ok (const u64 1) (const u64 0)))
+    (call println_u64 (select g7ins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h K) fh7))
+    (call println_u64 (call (inst capacity_h K) fh7))
+    (call println_u64 (select grew7 (const u64 1) (const u64 0)))
     (println "full_dup")
+    (let beforef (call snapshot_bytes fh7 (const u64 304)))
     (let cd
-      (call (inst ins_code K) fh (const u64 6) (const u64 8) k1
+      (call (inst ins_code K) fh7 (const u64 7) (const u64 16) k1
         (fnref (inst hash_any K)) (fnref (inst eq_any K))))
     (call assert_eq_u64 cd (const u64 1))
-    (call assert_eq_u64 (call (inst len_h K) fh) (const u64 6))
-    (let unchd (call same_bytes fh beforef (const u64 0) (const u64 176)))
+    (call assert_eq_u64 (call (inst len_h K) fh7) (const u64 7))
+    (let unchd (call same_bytes fh7 beforef (const u64 0) (const u64 304)))
     (call assert_true unchd)
     (call println_u64 cd)
-    (call println_u64 (call (inst len_h K) fh))
+    (call println_u64 (call (inst len_h K) fh7))
     (call println_u64 (select unchd (const u64 1) (const u64 0)))
     (bytes.free beforef)
     (call (inst free K)
-      (call (inst snap K) fh (const u64 6) (const u64 8) stk (const u32 0)))
+      (call (inst snap K) fh7 (const u64 7) (const u64 16) stk (const u32 0)))
     (call (inst free K)
       (call (inst snap K) h (const u64 1) (const u64 8) stk (const u32 0)))
     (println "ok")
@@ -1014,6 +1044,1588 @@ STATIC_INVALID = r'''  (fn wu64
     (return (const unit)))
 '''
 
+STATIC_B_HELPERS = r'''  (fn eq_false_u64
+    (params (a u64) (b u64)) (ret bool) (effects)
+    (drop a)
+    (drop b)
+    (return (const bool false)))
+
+  (fn eq_true_u64
+    (params (a u64) (b u64)) (ret bool) (effects)
+    (drop a)
+    (drop b)
+    (return (const bool true)))
+
+  (fn eq_false_any
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (drop a)
+    (drop b)
+    (return (const bool false)))
+
+  (fn eq_true_any
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (drop a)
+    (drop b)
+    (return (const bool true)))
+
+  (fn count_state
+    (params (h i64) (cap u64) (want u64)) (ret u64) (effects alloc)
+    (let c (const u64 0))
+    (let i (const u64 0))
+    (while (lt i cap) (do
+      (let off (call slot_off i))
+      (if (eq (bytes.load_u32_le h off (const u64 0)) want)
+        (do (set c (add c (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return c))
+
+  (fn snapshot_range
+    (params (h i64) (off u64) (n u64)) (ret i64) (effects alloc)
+    (let dst (bytes.new n))
+    (if (le dst (const i64 0)) (do (return dst)) (do))
+    (let src (bytes.as_string h off n))
+    (let ok (bytes.append_range dst src (const u64 0) n))
+    (if (not ok) (do (bytes.free dst) (return (const i64 0))) (do))
+    (return dst))
+
+  (fn same_range
+    (params (h i64) (off u64) (snap i64) (n u64)) (ret bool) (effects alloc)
+    (let a (bytes.as_string h off n))
+    (let b (bytes.as_string snap (const u64 0) n))
+    (return (str.eq a b)))
+
+  (fn forge
+    (params (blen u64) (mg u64) (cap u64) (cnt u64) (tombs u64)
+      (stride u64) (flags u64) (reserved u64))
+    (ret i64) (effects alloc)
+    (let h (bytes.new blen))
+    (if (le h (const i64 0)) (do (return h)) (do))
+    (if (not (bytes.set_len h blen))
+      (do (bytes.free h) (return (const i64 0)))
+      (do))
+    (let s1 (bytes.store_u64_le h (const u64 0) mg))
+    (let s2 (bytes.store_u64_le h (const u64 8) cap))
+    (let s3 (bytes.store_u64_le h (const u64 16) cnt))
+    (let s4 (bytes.store_u64_le h (const u64 24) tombs))
+    (let s5 (bytes.store_u32_le h (const u64 32) (cast wrap u32 stride)))
+    (let s6 (bytes.store_u32_le h (const u64 36) (cast wrap u32 flags)))
+    (let s7 (bytes.store_u64_le h (const u64 40) reserved))
+    (if (not (and (and (and s1 s2) (and s3 s4))
+                  (and s5 (and s6 s7))))
+      (do (bytes.free h) (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn rm_code
+    (type-params (K))
+    (params
+      (h i64)
+      (cnt u64)
+      (cap u64)
+      (key K)
+      (hsh (fn (params K) (ret u64) (effects)))
+      (eql (fn (params K K) (ret bool) (effects))))
+    (ret u64) (effects alloc abort)
+    (let r
+      (call (inst remove K)
+        (call (inst snap K) h cnt cap
+          (cast wrap u32 (sizeof K)) (const u32 0))
+        key hsh eql))
+    (let ok (get r ok))
+    (let rem (get r removed))
+    (let s (get r set))
+    (drop r)
+    (let b (get s buf))
+    (let l (get s len))
+    (let c (get s cap))
+    (let st (get s stride))
+    (let fl (get s flags))
+    (drop s)
+    (call assert_eq_i64 b h)
+    (call assert_eq_u64 c cap)
+    (call assert_eq_u64 (cast wrap u64 st) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 fl) (const u64 0))
+    (if ok
+      (do
+        (if rem
+          (do (call assert_eq_u64 l (sub cnt (const u64 1))))
+          (do (call assert_eq_u64 l cnt))))
+      (do
+        (call assert_false rem)
+        (call assert_eq_u64 l cnt)))
+    (return
+      (add (select ok (const u64 1) (const u64 0))
+           (select rem (const u64 2) (const u64 0)))))
+'''
+
+STATIC_REMOVE_CLEAR = r'''  (fn check_b_remove_clear
+    (type-params (K))
+    (params (label string)) (ret unit) (effects io alloc abort)
+    (println label)
+    (let stk (cast wrap u32 (sizeof K)))
+    (let s0 (call (inst new K)))
+    (let h (get s0 buf))
+    (drop s0)
+    (let k10 (cast wrap K (const u64 10)))
+    (let k20 (cast wrap K (const u64 20)))
+    (let k30 (cast wrap K (const u64 30)))
+    (let k40 (cast wrap K (const u64 40)))
+    (let k50 (cast wrap K (const u64 50)))
+    (let k60 (cast wrap K (const u64 60)))
+    (let k70 (cast wrap K (const u64 70)))
+    (let k80 (cast wrap K (const u64 80)))
+    (let k99 (cast wrap K (const u64 99)))
+    (let c1
+      (call (inst ins_code K) h (const u64 0) (const u64 8) k10
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let c2
+      (call (inst ins_code K) h (const u64 1) (const u64 8) k20
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let c3
+      (call (inst ins_code K) h (const u64 2) (const u64 8) k30
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let c4
+      (call (inst ins_code K) h (const u64 3) (const u64 8) k40
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let c5
+      (call (inst ins_code K) h (const u64 4) (const u64 8) k50
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 c1 (const u64 3))
+    (call assert_eq_u64 c2 (const u64 3))
+    (call assert_eq_u64 c3 (const u64 3))
+    (call assert_eq_u64 c4 (const u64 3))
+    (call assert_eq_u64 c5 (const u64 3))
+    (call assert_eq_u64 (call (inst len_h K) h) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h K) h) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 1)) (const u64 5))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 2)) (const u64 0))
+    (let r1
+      (call (inst rm_code K) h (const u64 5) (const u64 8) k30
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 r1 (const u64 3))
+    (call assert_eq_u64 (call (inst len_h K) h) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h K) h) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 16) (const u64 0)) (const u64 4))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 2)) (const u64 1))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 1)) (const u64 4))
+    (call assert_false
+      (call (inst contains_h K) h k30
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_true
+      (call (inst contains_h K) h k20
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_true
+      (call (inst contains_h K) h k40
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (println "b_removed")
+    (call println_u64 (band r1 (const u64 1)))
+    (call println_u64 (shr r1 (const u64 1)))
+    (call println_u64 (call (inst len_h K) h))
+    (call println_u64 (call (inst capacity_h K) h))
+    (call println_u64 (bytes.load_u64_le h (const u64 24) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h K) h k30
+          (fnref (inst hash_zero K)) (fnref (inst eq_any K)))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h K) h k20
+          (fnref (inst hash_zero K)) (fnref (inst eq_any K)))
+        (const u64 1) (const u64 0)))
+    (let r2
+      (call (inst rm_code K) h (const u64 4) (const u64 8) k99
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 r2 (const u64 1))
+    (call assert_eq_u64 (call (inst len_h K) h) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h K) h) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 2)) (const u64 1))
+    (call assert_false
+      (call (inst contains_h K) h k99
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (println "b_remiss")
+    (call println_u64 (band r2 (const u64 1)))
+    (call println_u64 (shr r2 (const u64 1)))
+    (call println_u64 (call (inst len_h K) h))
+    (call println_u64 (call (inst capacity_h K) h))
+    (call println_u64 (bytes.load_u64_le h (const u64 24) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h K) h k99
+          (fnref (inst hash_zero K)) (fnref (inst eq_any K)))
+        (const u64 1) (const u64 0)))
+    (let ir
+      (call (inst insert K)
+        (call (inst snap K) h (const u64 4) (const u64 8)
+          stk (const u32 0))
+        k30 (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let irok (get ir ok))
+    (let irins (get ir inserted))
+    (let irs (get ir set))
+    (drop ir)
+    (let irh (get irs buf))
+    (let irl (get irs len))
+    (let irc (get irs cap))
+    (let irst (get irs stride))
+    (let irfl (get irs flags))
+    (drop irs)
+    (call assert_true irok)
+    (call assert_true irins)
+    (call assert_eq_i64 irh h)
+    (call assert_eq_u64 irl (const u64 5))
+    (call assert_eq_u64 irc (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 irst) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 irfl) (const u64 0))
+    (call assert_eq_u64 (call (inst len_h K) h) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h K) h) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 16) (const u64 0)) (const u64 5))
+    (call assert_eq_u64
+      (bytes.load_u64_le h (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 2)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state h (const u64 8) (const u64 1)) (const u64 5))
+    (call assert_true
+      (call (inst contains_h K) h k30
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (println "b_reuse")
+    (call println_u64 (select irok (const u64 1) (const u64 0)))
+    (call println_u64 (select irins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h K) h))
+    (call println_u64 (call (inst capacity_h K) h))
+    (call println_u64 (bytes.load_u64_le h (const u64 24) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h K) h k30
+          (fnref (inst hash_zero K)) (fnref (inst eq_any K)))
+        (const u64 1) (const u64 0)))
+    (let c6
+      (call (inst ins_code K) h (const u64 5) (const u64 8) k60
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 c6 (const u64 3))
+    (call assert_eq_u64 (call (inst len_h K) h) (const u64 6))
+    (call assert_eq_u64 (call (inst capacity_h K) h) (const u64 8))
+    (let gr
+      (call (inst insert K)
+        (call (inst snap K) h (const u64 6) (const u64 8)
+          stk (const u32 0))
+        k70 (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let grok (get gr ok))
+    (let grins (get gr inserted))
+    (let grs (get gr set))
+    (drop gr)
+    (let grh (get grs buf))
+    (let grl (get grs len))
+    (let grc (get grs cap))
+    (let grst (get grs stride))
+    (let grfl (get grs flags))
+    (drop grs)
+    (let grew (ne grh h))
+    (call assert_true grok)
+    (call assert_true grins)
+    (call assert_true grew)
+    (call assert_eq_u64 grl (const u64 7))
+    (call assert_eq_u64 grc (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 grst) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 grfl) (const u64 0))
+    (call assert_eq_u64 (call (inst len_h K) grh) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h K) grh) (const u64 16))
+    (call assert_eq_u64 (bytes.len grh) (const u64 304))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 16) (const u64 0)) (const u64 7))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_true
+      (call (inst contains_h K) grh k70
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_true
+      (call (inst contains_h K) grh k10
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (println "b_grow")
+    (call println_u64 (select grok (const u64 1) (const u64 0)))
+    (call println_u64 (select grins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h K) grh))
+    (call println_u64 (call (inst capacity_h K) grh))
+    (call println_u64 (select grew (const u64 1) (const u64 0)))
+    (let rp
+      (call (inst rm_code K) grh (const u64 7) (const u64 16) k20
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 rp (const u64 3))
+    (call assert_eq_u64 (call (inst len_h K) grh) (const u64 6))
+    (call assert_eq_u64 (call (inst capacity_h K) grh) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_false
+      (call (inst contains_h K) grh k20
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let sc
+      (call (inst clear K)
+        (call (inst snap K) grh (const u64 6) (const u64 16)
+          stk (const u32 0))))
+    (let scbuf (get sc buf))
+    (let sclen (get sc len))
+    (let sccap (get sc cap))
+    (let scst (get sc stride))
+    (let scfl (get sc flags))
+    (drop sc)
+    (call assert_eq_i64 scbuf grh)
+    (call assert_eq_u64 sclen (const u64 0))
+    (call assert_eq_u64 sccap (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 scst) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 scfl) (const u64 0))
+    (call assert_eq_u64 (bytes.len grh) (const u64 304))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 0) (const u64 0)) (call magic))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 8) (const u64 0)) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 16) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u32_le grh (const u64 32) (const u64 0)) (sizeof K))
+    (call assert_eq_u64
+      (bytes.load_u32_le grh (const u64 36) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 40) (const u64 0)) (const u64 0))
+    (call check_zero_range grh (const u64 48) (const u64 304))
+    (call assert_eq_u64
+      (call count_state grh (const u64 16) (const u64 0)) (const u64 16))
+    (call assert_eq_u64
+      (call count_state grh (const u64 16) (const u64 1)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state grh (const u64 16) (const u64 2)) (const u64 0))
+    (println "b_clear")
+    (call println_u64 (call (inst len_h K) grh))
+    (call println_u64 (call (inst capacity_h K) grh))
+    (call println_u64 (bytes.load_u64_le grh (const u64 24) (const u64 0)))
+    (call println_u64 (bytes.len grh))
+    (call println_u64
+      (select
+        (eq (bytes.load_u64_le grh (const u64 0) (const u64 0))
+            (call magic))
+        (const u64 1) (const u64 0)))
+    (let uir
+      (call (inst insert K)
+        (call (inst snap K) grh (const u64 0) (const u64 16)
+          stk (const u32 0))
+        k80 (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let uirok (get uir ok))
+    (let uirins (get uir inserted))
+    (let uirs (get uir set))
+    (drop uir)
+    (let uirh (get uirs buf))
+    (let uirl (get uirs len))
+    (let uirc (get uirs cap))
+    (let uirst (get uirs stride))
+    (let uirfl (get uirs flags))
+    (drop uirs)
+    (call assert_true uirok)
+    (call assert_true uirins)
+    (call assert_eq_i64 uirh grh)
+    (call assert_eq_u64 uirl (const u64 1))
+    (call assert_eq_u64 uirc (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 uirst) (sizeof K))
+    (call assert_eq_u64 (cast wrap u64 uirfl) (const u64 0))
+    (call assert_eq_u64 (call (inst len_h K) grh) (const u64 1))
+    (call assert_eq_u64 (call (inst capacity_h K) grh) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_true
+      (call (inst contains_h K) grh k80
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (let ur
+      (call (inst rm_code K) grh (const u64 1) (const u64 16) k80
+        (fnref (inst hash_zero K)) (fnref (inst eq_any K))))
+    (call assert_eq_u64 ur (const u64 3))
+    (call assert_eq_u64 (call (inst len_h K) grh) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h K) grh) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le grh (const u64 24) (const u64 0)) (const u64 1))
+    (println "b_reuse_clear")
+    (call println_u64 (select uirok (const u64 1) (const u64 0)))
+    (call println_u64 (select uirins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h K) grh))
+    (call println_u64 (call (inst capacity_h K) grh))
+    (call println_u64 (bytes.load_u64_le grh (const u64 24) (const u64 0)))
+    (call println_u64 (band ur (const u64 1)))
+    (call println_u64 (shr ur (const u64 1)))
+    (call println_u64 (call (inst len_h K) grh))
+    (call println_u64 (bytes.load_u64_le grh (const u64 24) (const u64 0)))
+    (call (inst free K)
+      (call (inst snap K) grh (const u64 0) (const u64 16)
+        stk (const u32 0)))
+    (return (const unit)))
+'''
+
+
+
+def _ins_u64_src(tag, prev, nxt, key, cap, ln, grew, present=()):
+    lines = [
+        f'    (let {tag}hp (get {prev} buf))',
+        f'    (let {tag}r (call (inst insert u64) {prev} '
+        f'(const u64 {key}) (fnref hash_u64) (fnref eq_u64)))',
+        f'    (let {tag}ok (get {tag}r ok))',
+        f'    (let {tag}ins (get {tag}r inserted))',
+        f'    (let {nxt} (get {tag}r set))',
+        f'    (drop {tag}r)',
+        f'    (let {tag}h (get {nxt} buf))',
+        f'    (call assert_true {tag}ok)',
+        f'    (call assert_true {tag}ins)',
+        f'    (call assert_eq_u64 (get {nxt} len) (const u64 {ln}))',
+        f'    (call assert_eq_u64 (get {nxt} cap) (const u64 {cap}))',
+        f'    (call assert_eq_u64 (band (get {nxt} cap) '
+        f'(sub (get {nxt} cap) (const u64 1))) (const u64 0))',
+        f'    (call assert_{"true" if grew else "false"} '
+        f'(ne {tag}h {tag}hp))',
+        f'    (call assert_true (call (inst valid u64) {tag}h))',
+        f'    (call assert_eq_u64 (call (inst len_h u64) {tag}h) '
+        f'(const u64 {ln}))',
+        f'    (call assert_eq_u64 (call (inst capacity_h u64) {tag}h) '
+        f'(const u64 {cap}))',
+        f'    (call assert_eq_u64 (bytes.len {tag}h) '
+        f'(add (call header_len) (mul (const u64 {cap}) (call slot_size))))',
+        f'    (call assert_true (call (inst contains_h u64) {tag}h '
+        f'(const u64 {key}) (fnref hash_u64) (fnref eq_u64)))',
+    ]
+    for pk in present:
+        lines.append(
+            f'    (call assert_true (call (inst contains_h u64) {tag}h '
+            f'(const u64 {pk}) (fnref hash_u64) (fnref eq_u64)))')
+    return '\n'.join(lines)
+
+
+def _rm_u64_src(tag, prev, nxt, key, ln, tombs, nrem, cap=16):
+    return '\n'.join([
+        f'    (let {tag}hp (get {prev} buf))',
+        f'    (let {tag}r (call (inst remove u64) {prev} '
+        f'(const u64 {key}) (fnref hash_u64) (fnref eq_u64)))',
+        f'    (let {tag}ok (get {tag}r ok))',
+        f'    (let {tag}rem (get {tag}r removed))',
+        f'    (let {nxt} (get {tag}r set))',
+        f'    (drop {tag}r)',
+        f'    (let {tag}h (get {nxt} buf))',
+        f'    (call assert_true {tag}ok)',
+        f'    (call assert_true {tag}rem)',
+        f'    (call assert_eq_i64 {tag}h {tag}hp)',
+        f'    (call assert_eq_u64 (get {nxt} len) (const u64 {ln}))',
+        f'    (call assert_eq_u64 (get {nxt} cap) (const u64 {cap}))',
+        f'    (call assert_eq_u64 (bytes.load_u64_le {tag}h '
+        f'(const u64 16) (const u64 0)) (const u64 {ln}))',
+        f'    (call assert_eq_u64 (bytes.load_u64_le {tag}h '
+        f'(const u64 24) (const u64 0)) (const u64 {tombs}))',
+        f'    (call assert_eq_u64 (call count_state {tag}h '
+        f'(const u64 {cap}) (const u64 2)) (const u64 {nrem}))',
+        f'    (call assert_false (call (inst contains_h u64) {tag}h '
+        f'(const u64 {key}) (fnref hash_u64) (fnref eq_u64)))',
+    ])
+
+
+def build_growth_tomb_src():
+    lines = [
+        '  (fn check_b_growth',
+        '    (params) (ret unit) (effects io alloc abort)',
+        '    (let gg0 (call (inst new u64)))',
+    ]
+    prev = 'gg0'
+    caps = {1: 8, 2: 8, 3: 8, 4: 8, 5: 8, 6: 8, 7: 16, 8: 16, 9: 16,
+            10: 16, 11: 16, 12: 16, 13: 32}
+    for i in range(1, 14):
+        nxt = f'gg{i}'
+        grew = i in (7, 13)
+        present = tuple(range(1, i + 1)) if grew else ()
+        lines.append(_ins_u64_src(f'gg{i}', prev, nxt, i, caps[i], i,
+                                  grew, present))
+        if i == 7:
+            lines.append('    (let g_cap7 (get gg7 cap))')
+        if i == 12:
+            lines.append('    (let g_cap12 (get gg12 cap))')
+        if i == 13:
+            lines.append('    (let g_cap13 (get gg13 cap))')
+            lines.append('    (let g_len13 (get gg13 len))')
+        prev = nxt
+    lines.extend([
+        '    (call (inst free u64) gg13)',
+        '    (println "b_growth")',
+        '    (call println_u64 g_cap7)',
+        '    (call println_u64 g_cap12)',
+        '    (call println_u64 g_cap13)',
+        '    (call println_u64 g_len13)',
+        '    (return (const unit)))',
+    ])
+
+    lines.extend([
+        '',
+        '  (fn check_b_tomb_build',
+        '    (params) (ret (GSet u64)) (effects io alloc abort)',
+        '    (let tt0 (call (inst new u64)))',
+    ])
+    prev = 'tt0'
+    for i in range(1, 13):
+        nxt = f'tt{i}'
+        cap = 16 if i >= 7 else 8
+        lines.append(_ins_u64_src(f'tt{i}', prev, nxt, i, cap, i,
+                                  i == 7,
+                                  tuple(range(1, i + 1)) if i == 7 else ()))
+        prev = nxt
+    lines.extend([
+        '    (return tt12))',
+        '',
+        '  (fn check_b_tomb_remove',
+        '    (params (m (GSet u64))) (ret (GSet u64))',
+        '    (effects io alloc abort)',
+    ])
+    prev = 'm'
+    for j, key in enumerate(range(1, 7), 1):
+        nxt = f'tr{j}'
+        lines.append(_rm_u64_src(f'tr{j}', prev, nxt, key,
+                                 12 - j, j, j))
+        prev = nxt
+    lines.extend([
+        '    (return tr6))',
+        '',
+        '  (fn check_b_tomb_final',
+        '    (params (m (GSet u64))) (ret unit)',
+        '    (effects io alloc abort)',
+    ])
+    lines.append(_ins_u64_src('tf', 'm', 'tfn', 13, 16, 7, True,
+                              tuple(range(7, 14))))
+    for pk in range(1, 7):
+        lines.append(
+            f'    (call assert_false (call (inst contains_h u64) tfh '
+            f'(const u64 {pk}) (fnref hash_u64) (fnref eq_u64)))')
+    lines.extend([
+        '    (call assert_eq_u64 (call count_state tfh (const u64 16) '
+        '(const u64 1)) (const u64 7))',
+        '    (println "b_tomb")',
+        '    (call println_u64 (call (inst capacity_h u64) tfh))',
+        '    (call println_u64 (call (inst len_h u64) tfh))',
+        '    (call println_u64 (bytes.load_u64_le tfh (const u64 24) '
+        '(const u64 0)))',
+        '    (call println_u64 (select (ne tfh tfhp) (const u64 1) '
+        '(const u64 0)))',
+        '    (call println_u64 (call count_state tfh (const u64 16) '
+        '(const u64 2)))',
+        '    (call println_u64 (select (call (inst contains_h u64) tfh '
+        '(const u64 7) (fnref hash_u64) (fnref eq_u64)) (const u64 1) '
+        '(const u64 0)))',
+        '    (call println_u64 (select (call (inst contains_h u64) tfh '
+        '(const u64 1) (fnref hash_u64) (fnref eq_u64)) (const u64 1) '
+        '(const u64 0)))',
+        '    (call println_u64 (select (call (inst contains_h u64) tfh '
+        '(const u64 13) (fnref hash_u64) (fnref eq_u64)) (const u64 1) '
+        '(const u64 0)))',
+        '    (call (inst free u64) tfn)',
+        '    (return (const unit)))',
+    ])
+    return '\n'.join(lines)
+
+
+STATIC_GROWTH_TOMB = build_growth_tomb_src()
+
+
+
+def _ins_k_src(tag, prev, nxt, key, cap, ln, grew, dtype='K',
+               htext='hash_zero', etext='eq_any'):
+    return '\n'.join([
+        f'    (let {tag}hp (get {prev} buf))',
+        f'    (let {tag}r (call (inst insert {dtype}) {prev} '
+        f'(cast wrap {dtype} (const u64 {key})) '
+        f'(fnref (inst {htext} {dtype})) (fnref (inst {etext} {dtype}))))',
+        f'    (let {tag}ok (get {tag}r ok))',
+        f'    (let {tag}ins (get {tag}r inserted))',
+        f'    (let {nxt} (get {tag}r set))',
+        f'    (drop {tag}r)',
+        f'    (let {tag}h (get {nxt} buf))',
+        f'    (call assert_true {tag}ok)',
+        f'    (call assert_true {tag}ins)',
+        f'    (call assert_eq_u64 (get {nxt} len) (const u64 {ln}))',
+        f'    (call assert_eq_u64 (get {nxt} cap) (const u64 {cap}))',
+        f'    (call assert_eq_u64 (band (get {nxt} cap) '
+        f'(sub (get {nxt} cap) (const u64 1))) (const u64 0))',
+        f'    (call assert_{"true" if grew else "false"} '
+        f'(ne {tag}h {tag}hp))',
+        f'    (call assert_true (call (inst valid {dtype}) {tag}h))',
+        f'    (call assert_eq_u64 (call (inst len_h {dtype}) {tag}h) '
+        f'(const u64 {ln}))',
+        f'    (call assert_eq_u64 (call (inst capacity_h {dtype}) {tag}h) '
+        f'(const u64 {cap}))',
+    ])
+
+
+def build_rehash_src():
+    lines = [
+        '  (fn rehash_bad_arg',
+        '    (type-params (K))',
+        '    (params (h i64) (cnt u64) (cap u64) (nc u64)',
+        '      (hsh (fn (params K) (ret u64) (effects)))',
+        '      (eql (fn (params K K) (ret bool) (effects))))',
+        '    (ret unit) (effects alloc abort)',
+        '    (let r (call (inst rehash K)',
+        '      (call (inst snap K) h cnt cap',
+        '        (cast wrap u32 (sizeof K)) (const u32 0))',
+        '      nc hsh eql))',
+        '    (call assert_eq_i64 (get r buf) h)',
+        '    (call assert_eq_u64 (get r len) cnt)',
+        '    (call assert_eq_u64 (get r cap) cap)',
+        '    (call assert_eq_u64 (cast wrap u64 (get r stride)) (sizeof K))',
+        '    (call assert_eq_u64 (cast wrap u64 (get r flags)) (const u64 0))',
+        '    (drop r)',
+        '    (return (const unit)))',
+        '',
+        '  (fn check_b_rehash_basic',
+        '    (type-params (K))',
+        '    (params (label string)) (ret unit) (effects io alloc abort)',
+        '    (println label)',
+        '    (let stk (cast wrap u32 (sizeof K)))',
+        '    (let ra0 (call (inst new K)))',
+    ]
+    prev = 'ra0'
+    for i in range(1, 6):
+        nxt = f'ra{i}'
+        lines.append(_ins_k_src(f'rai{i}', prev, nxt, i * 10, 8, i, False))
+        prev = nxt
+    lines.extend([
+        '    (let rh_old (get ra5 buf))',
+        '    (let ra5h (get ra5 buf))',
+        '    (let rh16',
+        '      (call (inst rehash K)',
+        '        (call (inst snap K) ra5h (const u64 5) (const u64 8)',
+        '          stk (const u32 0))',
+        '        (const u64 16) (fnref (inst hash_zero K))',
+        '        (fnref (inst eq_true_any K))))',
+        '    (let rh16h (get rh16 buf))',
+        '    (call assert_eq_u64 (get rh16 len) (const u64 5))',
+        '    (call assert_eq_u64 (get rh16 cap) (const u64 16))',
+        '    (call assert_eq_u64 (cast wrap u64 (get rh16 stride)) '
+        '(sizeof K))',
+        '    (call assert_eq_u64 (cast wrap u64 (get rh16 flags)) '
+        '(const u64 0))',
+        '    (drop rh16)',
+        '    (let rh16grew (ne rh16h rh_old))',
+        '    (call assert_true rh16grew)',
+        '    (call assert_true (call (inst valid K) rh16h))',
+        '    (call assert_eq_u64 (call (inst len_h K) rh16h) '
+        '(const u64 5))',
+        '    (call assert_eq_u64 (call (inst capacity_h K) rh16h) '
+        '(const u64 16))',
+        '    (call assert_eq_u64 (bytes.len rh16h) (const u64 304))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh16h (const u64 0) '
+        '(const u64 0)) (call magic))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh16h (const u64 8) '
+        '(const u64 0)) (const u64 16))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh16h (const u64 16) '
+        '(const u64 0)) (const u64 5))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh16h (const u64 24) '
+        '(const u64 0)) (const u64 0))',
+        '    (call assert_eq_u64 (bytes.load_u32_le rh16h (const u64 32) '
+        '(const u64 0)) (sizeof K))',
+        '    (call assert_eq_u64 (bytes.load_u32_le rh16h (const u64 36) '
+        '(const u64 0)) (const u64 0))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh16h (const u64 40) '
+        '(const u64 0)) (const u64 0))',
+    ])
+    for k in (10, 20, 30, 40, 50):
+        lines.append(
+            f'    (call assert_true (call (inst contains_h K) rh16h '
+            f'(cast wrap K (const u64 {k})) '
+            f'(fnref (inst hash_zero K)) (fnref (inst eq_any K))))')
+    lines.append(
+        '    (call assert_false (call (inst contains_h K) rh16h '
+        '(cast wrap K (const u64 99)) '
+        '(fnref (inst hash_zero K)) (fnref (inst eq_any K))))')
+    lines.extend([
+        '    (call assert_eq_u64 (call count_state rh16h (const u64 16) '
+        '(const u64 1)) (const u64 5))',
+        '    (println "rh1")',
+        '    (call println_u64 (call (inst len_h K) rh16h))',
+        '    (call println_u64 (call (inst capacity_h K) rh16h))',
+        '    (call println_u64 (bytes.load_u64_le rh16h (const u64 24) '
+        '(const u64 0)))',
+        '    (call println_u64 (select rh16grew (const u64 1) '
+        '(const u64 0)))',
+        '    (let rh8',
+        '      (call (inst rehash K)',
+        '        (call (inst snap K) rh16h (const u64 5) (const u64 16)',
+        '          stk (const u32 0))',
+        '        (const u64 8) (fnref (inst hash_zero K))',
+        '        (fnref (inst eq_true_any K))))',
+        '    (let rh8h (get rh8 buf))',
+        '    (call assert_eq_u64 (get rh8 len) (const u64 5))',
+        '    (call assert_eq_u64 (get rh8 cap) (const u64 8))',
+        '    (drop rh8)',
+        '    (let rh8grew (ne rh8h rh16h))',
+        '    (call assert_true rh8grew)',
+        '    (call assert_eq_u64 (call (inst len_h K) rh8h) '
+        '(const u64 5))',
+        '    (call assert_eq_u64 (call (inst capacity_h K) rh8h) '
+        '(const u64 8))',
+        '    (call assert_eq_u64 (bytes.len rh8h) (const u64 176))',
+        '    (call assert_eq_u64 (bytes.load_u64_le rh8h (const u64 24) '
+        '(const u64 0)) (const u64 0))',
+    ])
+    for k in (10, 20, 30, 40, 50):
+        lines.append(
+            f'    (call assert_true (call (inst contains_h K) rh8h '
+            f'(cast wrap K (const u64 {k})) '
+            f'(fnref (inst hash_zero K)) (fnref (inst eq_any K))))')
+    lines.extend([
+        '    (println "rh2")',
+        '    (call println_u64 (call (inst len_h K) rh8h))',
+        '    (call println_u64 (call (inst capacity_h K) rh8h))',
+        '    (call println_u64 (bytes.load_u64_le rh8h (const u64 24) '
+        '(const u64 0)))',
+        '    (call (inst free K)',
+        '      (call (inst snap K) rh8h (const u64 5) (const u64 8)',
+        '        stk (const u32 0)))',
+        '    (return (const unit)))',
+        '',
+        '  (fn check_b_rehash_invalid',
+        '    (type-params (K))',
+        '    (params) (ret unit) (effects io alloc abort)',
+        '    (let ri0 (call (inst new K)))',
+    ])
+    prev = 'ri0'
+    for i in range(1, 11):
+        nxt = f'ri{i}'
+        cap = 16 if i >= 7 else 8
+        lines.append(_ins_k_src(f'rii{i}', prev, nxt, i, cap, i, i == 7,
+                                dtype='K', htext='hash_any', etext='eq_any'))
+        prev = nxt
+    lines.extend([
+        '    (let rih (get ri10 buf))',
+        '    (call assert_eq_u64 (call (inst len_h K) rih) '
+        '(const u64 10))',
+        '    (call assert_eq_u64 (call (inst capacity_h K) rih) '
+        '(const u64 16))',
+        '    (let risnap (call snapshot_bytes rih (const u64 304)))',
+    ])
+    for nc in [0, 1, 4, 3, 12, 1048577, 2097152, 8]:
+        lines.extend([
+            f'    (call (inst rehash_bad_arg K) rih (const u64 10) '
+            f'(const u64 16) (const u64 {nc})',
+            f'      (fnref (inst hash_any K)) '
+            f'(fnref (inst eq_true_any K)))',
+        ])
+    lines.extend([
+        '    (let risnap2 (call snapshot_bytes rih (const u64 304)))',
+        '    (call assert_true',
+        '      (call same_bytes risnap risnap2 (const u64 0) (const u64 304)))',
+        '    (bytes.free risnap)',
+        '    (bytes.free risnap2)',
+        '    (println "rinv")',
+        '    (call println_u64 (call (inst len_h K) rih))',
+        '    (call println_u64 (call (inst capacity_h K) rih))',
+        '    (call println_u64 (bytes.load_u64_le rih (const u64 24) '
+        '(const u64 0)))',
+        '    (call println_u64 (const u64 1))',
+        '    (call (inst free K) ri10)',
+        '    (return (const unit)))',
+        '',
+        '  (fn check_b_rehash_rollback',
+        '    (type-params (K))',
+        '    (params) (ret unit) (effects io alloc abort)',
+        '    (let stk (cast wrap u32 (sizeof K)))',
+        '    (let rfb (call forge (const u64 304) (call magic) '
+        '(const u64 16) (const u64 0) (const u64 0) '
+        '(cast wrap u64 (sizeof K)) (const u64 0) (const u64 0)))',
+        '    (let rfi (const u64 0))',
+        '    (while (lt rfi (const u64 10)) (do',
+        '      (let rfo (call slot_off rfi))',
+        '      (let rfs1 (bytes.store_u64_le rfb (add rfo (const u64 8)) '
+        '(add rfi (const u64 1))))',
+        '      (let rfs2 (bytes.store_u32_le rfb rfo (const u32 1)))',
+        '      (if (not (and rfs1 rfs2)) (do (abort)) (do))',
+        '      (set rfi (add rfi (const u64 1)))))',
+        '    (call assert_true (call valid_header rfb))',
+        '    (call assert_true (call (inst valid K) rfb))',
+        '    (let rfsnap (call snapshot_bytes rfb (const u64 304)))',
+        '    (let rfr (call (inst rehash K)',
+        '      (call (inst snap K) rfb (const u64 0) (const u64 16)',
+        '        stk (const u32 0))',
+        '      (const u64 8) (fnref (inst hash_zero K))',
+        '      (fnref (inst eq_true_any K))))',
+        '    (call assert_eq_i64 (get rfr buf) rfb)',
+        '    (call assert_eq_u64 (get rfr len) (const u64 0))',
+        '    (call assert_eq_u64 (get rfr cap) (const u64 16))',
+        '    (call assert_eq_u64 (cast wrap u64 (get rfr stride)) '
+        '(sizeof K))',
+        '    (call assert_eq_u64 (cast wrap u64 (get rfr flags)) '
+        '(const u64 0))',
+        '    (let rfsnap2 (call snapshot_bytes rfb (const u64 304)))',
+        '    (let rfsame',
+        '      (call same_bytes rfsnap rfsnap2 (const u64 0) (const u64 304)))',
+        '    (call assert_true rfsame)',
+        '    (call assert_eq_u64',
+        '      (bytes.load_u64_le rfb (const u64 16) (const u64 0)) '
+        '(const u64 0))',
+        '    (call assert_eq_u64',
+        '      (bytes.load_u64_le rfb (const u64 24) (const u64 0)) '
+        '(const u64 0))',
+        '    (println "rrollback")',
+        '    (call println_u64 (call (inst len_h K) rfb))',
+        '    (call println_u64 (call (inst capacity_h K) rfb))',
+        '    (call println_u64 (bytes.load_u64_le rfb (const u64 24) '
+        '(const u64 0)))',
+        '    (call println_u64 (select rfsame (const u64 1) '
+        '(const u64 0)))',
+        '    (bytes.free rfsnap)',
+        '    (bytes.free rfsnap2)',
+        '    (call (inst free K) rfr)',
+        '    (return (const unit)))',
+    ])
+    return '\n'.join(lines)
+
+
+STATIC_REHASH = build_rehash_src()
+
+
+
+MASK64 = (1 << 64) - 1
+MAX_CAP = 1048576
+
+
+def _set_mix64(x):
+    x &= MASK64
+    x ^= x >> 33
+    x = (x * 0xff51afd7ed558ccd) & MASK64
+    x ^= x >> 33
+    x = (x * 0xc4ceb9fe1a85ec53) & MASK64
+    x ^= x >> 33
+    return x
+
+
+def _set_probe_start(hv, cap):
+    return _set_mix64(hv) & (cap - 1)
+
+
+class GSetModel:
+    def __init__(self, hmode):
+        self.hmode = hmode
+        self.cap = 8
+        self.states = [0] * self.cap
+        self.keys = [0] * self.cap
+        self.tombs = 0
+        self.data = set()
+        self.events = {'grow': 0, 'compact': 0, 'reuse': 0,
+                       'clear': 0, 'rehash': 0, 'remove': 0}
+
+    def hash(self, key):
+        if self.hmode == 'zero':
+            return 0
+        if self.hmode == 'lowbit':
+            return key & 1
+        return key & MASK64
+
+    def _check(self):
+        live = {self.keys[i] for i in range(self.cap)
+                if self.states[i] == 1}
+        if live != self.data:
+            raise AssertionError(f'model mismatch {live} != {self.data}')
+
+    def _find_slot(self, key):
+        hv = self.hash(key)
+        slot = _set_probe_start(hv, self.cap)
+        mask = self.cap - 1
+        for _ in range(self.cap):
+            st = self.states[slot]
+            if st == 0:
+                return self.cap
+            if st == 1 and self.keys[slot] == key:
+                return slot
+            slot = (slot + 1) & mask
+        return self.cap
+
+    def _find_insert_slot(self, key):
+        hv = self.hash(key)
+        slot = _set_probe_start(hv, self.cap)
+        mask = self.cap - 1
+        first_tomb = self.cap
+        for _ in range(self.cap):
+            st = self.states[slot]
+            if st == 0:
+                return first_tomb if first_tomb != self.cap else slot
+            if st == 1 and self.keys[slot] == key:
+                return slot
+            if st == 2 and first_tomb == self.cap:
+                first_tomb = slot
+            slot = (slot + 1) & mask
+        return first_tomb if first_tomb != self.cap else self.cap
+
+    def _rehash(self, new_cap):
+        old_cap = self.cap
+        old_states = self.states
+        old_keys = self.keys
+        ns = [0] * new_cap
+        nk = [0] * new_cap
+        mask = new_cap - 1
+        for i in range(old_cap):
+            if old_states[i] == 1:
+                k = old_keys[i]
+                slot = _set_probe_start(self.hash(k), new_cap)
+                placed = False
+                for _ in range(new_cap):
+                    if ns[slot] == 0:
+                        ns[slot] = 1
+                        nk[slot] = k
+                        placed = True
+                        break
+                    slot = (slot + 1) & mask
+                if not placed:
+                    raise AssertionError('model rehash overflow')
+        self.cap = new_cap
+        self.states = ns
+        self.keys = nk
+        self.tombs = 0
+        self._check()
+
+    def insert(self, key):
+        cnt = len(self.data)
+        if (cnt + self.tombs) * 10 >= self.cap * 7:
+            if cnt * 10 >= self.cap * 7:
+                if self.cap >= MAX_CAP:
+                    return False, False
+                self._rehash(self.cap * 2)
+                self.events['grow'] += 1
+            else:
+                self._rehash(self.cap)
+                self.events['compact'] += 1
+        slot = self._find_insert_slot(key)
+        if slot == self.cap:
+            return False, False
+        st = self.states[slot]
+        if st == 1:
+            if self.keys[slot] != key:
+                raise AssertionError('model eq mismatch')
+            return True, False
+        if st == 2 and self.tombs > 0:
+            self.tombs -= 1
+            self.events['reuse'] += 1
+        self.keys[slot] = key
+        self.states[slot] = 1
+        self.data.add(key)
+        self._check()
+        return True, True
+
+    def remove(self, key):
+        slot = self._find_slot(key)
+        if slot == self.cap:
+            return True, False
+        self.states[slot] = 2
+        self.tombs = self.tombs + 1 if self.tombs < self.cap else self.cap
+        self.data.remove(key)
+        self.events['remove'] += 1
+        self._check()
+        return True, True
+
+    def contains(self, key):
+        return self._find_slot(key) != self.cap
+
+    def clear(self):
+        self.states = [0] * self.cap
+        self.keys = [0] * self.cap
+        self.tombs = 0
+        self.data = set()
+        self.events['clear'] += 1
+        self._check()
+
+    def rehash(self, new_cap):
+        if new_cap < 8 or new_cap > MAX_CAP:
+            return
+        if (new_cap & (new_cap - 1)) != 0:
+            return
+        if new_cap < len(self.data):
+            return
+        self._rehash(new_cap)
+        self.events['rehash'] += 1
+
+
+def build_fuzz_src():
+    rng = random.Random(0x67736574)
+    configs = [
+        dict(name='fza', K='u8', ks=1, hmode='zero',
+             href='(fnref (inst hash_zero u8))',
+             eref='(fnref (inst eq_any u8))',
+             keys=list(range(1, 9))),
+        dict(name='fzb', K='u32', ks=4, hmode='lowbit',
+             href='(fnref (inst hash_lowbit u32))',
+             eref='(fnref (inst eq_any u32))',
+             keys=list(range(1, 11))),
+        dict(name='fzc', K='u64', ks=8, hmode='identity',
+             href='(fnref hash_u64)', eref='(fnref eq_u64)',
+             keys=list(range(1, 15))),
+    ]
+    chunk_defs = []
+    runner_defs = []
+    expected = ['fuzz']
+    events_total = {}
+    for cfg in configs:
+        sim = GSetModel(cfg['hmode'])
+        K = cfg['K']
+        ks = cfg['ks']
+        href = cfg['href']
+        eref = cfg['eref']
+        pool = cfg['keys']
+        name = cfg['name']
+        cfg_lines = [
+            f'  (fn fuzz_run_{name}',
+            '    (params) (ret unit) (effects io alloc abort)',
+            f'    (let {name}q0 (call (inst new {K})))',
+        ]
+        orch_prev = f'{name}q0'
+        chunk_lines = []
+        chunk_ops = 0
+        chunk_last = 'm'
+        chunk_count = 0
+        for idx in range(60):
+            r = rng.randrange(100)
+            base = f'{name}v{idx}'
+            nm = f'{name}m{idx + 1}'
+            label = f'{name}op{idx}'
+            prev_m = 'm' if chunk_ops == 0 else chunk_last
+            if r < 48:
+                key = rng.choice(pool)
+                ok, ins = sim.insert(key)
+                chunk_lines.append(f'''    (let {base}r (call (inst insert {K}) {prev_m}
+      (const {K} {key}) {href} {eref}))
+    (let {base}ok (get {base}r ok))
+    (let {base}ins (get {base}r inserted))
+    (let {nm} (get {base}r set))
+    (drop {base}r)
+    (let {base}h (get {nm} buf))
+    (println "{label}p")
+    (call println_u64 (select {base}ok (const u64 1) (const u64 0)))
+    (call println_u64 (select {base}ins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h {K}) {base}h))
+    (call println_u64 (call (inst capacity_h {K}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}p', 1 if ok else 0,
+                                 1 if ins else 0,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 78:
+                key = rng.choice(pool)
+                ok, rem = sim.remove(key)
+                chunk_lines.append(f'''    (let {base}r (call (inst remove {K}) {prev_m}
+      (const {K} {key}) {href} {eref}))
+    (let {base}ok (get {base}r ok))
+    (let {base}rem (get {base}r removed))
+    (let {nm} (get {base}r set))
+    (drop {base}r)
+    (let {base}h (get {nm} buf))
+    (println "{label}r")
+    (call println_u64 (select {base}ok (const u64 1) (const u64 0)))
+    (call println_u64 (select {base}rem (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h {K}) {base}h))
+    (call println_u64 (call (inst capacity_h {K}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}r', 1 if ok else 0,
+                                 1 if rem else 0,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 90:
+                key = rng.choice(pool)
+                found = sim.contains(key)
+                chunk_lines.append(f'''    (let {base}h (get {prev_m} buf))
+    (let {base}c (call (inst contains {K}) {prev_m}
+      (const {K} {key}) {href} {eref}))
+    (let {nm} (call (inst snap {K}) {base}h
+      (const u64 {len(sim.data)}) (const u64 {sim.cap})
+      (const u32 {ks}) (const u32 0)))
+    (println "{label}c")
+    (call println_u64 (select {base}c (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h {K}) {base}h))
+    (call println_u64 (call (inst capacity_h {K}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}c', 1 if found else 0,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 95:
+                sim.clear()
+                chunk_lines.append(f'''    (let {nm} (call (inst clear {K}) {prev_m}))
+    (let {base}h (get {nm} buf))
+    (println "{label}x")
+    (call println_u64 (call (inst len_h {K}) {base}h))
+    (call println_u64 (call (inst capacity_h {K}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}x', 0, sim.cap, 0])
+            else:
+                nc = rng.choice([sim.cap, 3, 12, 4, 1048577, sim.cap])
+                sim.rehash(nc)
+                chunk_lines.append(f'''    (let {nm} (call (inst rehash {K}) {prev_m}
+      (const u64 {nc}) {href} {eref}))
+    (let {base}h (get {nm} buf))
+    (println "{label}h")
+    (call println_u64 (call (inst len_h {K}) {base}h))
+    (call println_u64 (call (inst capacity_h {K}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}h', len(sim.data),
+                                 sim.cap, sim.tombs])
+            chunk_last = nm
+            chunk_ops += 1
+            if chunk_ops == 8 or idx == 59:
+                fname = f'fuzz_{name}_{chunk_count}'
+                chunk_defs.append(
+                    f'  (fn {fname}\n'
+                    f'    (params (m (GSet {K})))\n'
+                    f'    (ret (GSet {K})) (effects io alloc abort)\n'
+                    + "\n".join(chunk_lines) + "\n"
+                    + f'    (return {chunk_last}))')
+                resvar = f'{name}q{chunk_count + 1}'
+                cfg_lines.append(
+                    f'    (let {resvar} (call {fname} {orch_prev}))')
+                orch_prev = resvar
+                chunk_count += 1
+                chunk_lines = []
+                chunk_ops = 0
+                chunk_last = 'm'
+        for ev, cnt in sim.events.items():
+            events_total[ev] = events_total.get(ev, 0) + cnt
+        cfg_lines.append(f'    (call (inst free {K}) {orch_prev})')
+        cfg_lines.append('    (return (const unit)))')
+        runner_defs.append("\n".join(cfg_lines))
+    check_lines = ['''  (fn check_fuzz
+    (params) (ret unit) (effects io alloc abort)
+    (println "fuzz")
+    (call fuzz_run_fza)
+    (call fuzz_run_fzb)
+    (call fuzz_run_fzc)
+    (println "fuzz ok")
+    (return (const unit)))''']
+    expected.append('fuzz ok')
+    for need in ('grow', 'compact', 'reuse', 'clear', 'rehash', 'remove'):
+        if events_total.get(need, 0) == 0:
+            raise AssertionError(f'fuzz seed missing event {need}: '
+                                 f'{events_total}')
+    return "\n".join(chunk_defs + runner_defs + check_lines), [str(x) for x in expected]
+
+
+STATIC_FUZZ, FUZZ_EXPECTED = build_fuzz_src()
+
+
+STATIC_MAX_CAP = r'''  (fn check_max_cap
+    (params) (ret unit) (effects io alloc abort)
+    (let mxcap (call max_cap))
+    (let mxtotal (add (call header_len) (mul mxcap (call slot_size))))
+    (let mxh (bytes.new mxtotal))
+    (call assert_true (gt mxh (const i64 0)))
+    (call assert_true (bytes.set_len mxh mxtotal))
+    (call assert_true (bytes.store_u64_le mxh (const u64 0) (call magic)))
+    (call assert_true (bytes.store_u64_le mxh (const u64 8) mxcap))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 16) (const u64 734004)))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 24) (const u64 0)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 32) (const u32 8)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 36) (const u32 0)))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 40) (const u64 0)))
+    (let mxoff0 (call slot_off (const u64 0)))
+    (let mxoff1 (call slot_off (const u64 1)))
+    (call assert_true
+      (bytes.store_u64_le mxh (add mxoff0 (const u64 8))
+        (const u64 7)))
+    (call assert_true
+      (bytes.store_u32_le mxh mxoff0 (const u32 1)))
+    (call assert_true
+      (bytes.store_u64_le mxh (add mxoff1 (const u64 8))
+        (const u64 8)))
+    (call assert_true
+      (bytes.store_u32_le mxh mxoff1 (const u32 1)))
+    (call assert_true (call valid_header mxh))
+    (call assert_true (call (inst valid u64) mxh))
+    (let mxm (call (inst snap u64) mxh
+      (const u64 734004) mxcap (const u32 8) (const u32 0)))
+    (let mxhdr (call snapshot_range mxh (const u64 0) (const u64 48)))
+    (let mxsl0 (call snapshot_range mxh mxoff0 (const u64 16)))
+    (let mxsl1 (call snapshot_range mxh mxoff1 (const u64 16)))
+    (let mxput (call (inst insert u64) mxm
+      (const u64 9) (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (let mxpok (get mxput ok))
+    (let mxpins (get mxput inserted))
+    (let mxpm (get mxput set))
+    (drop mxput)
+    (call assert_false mxpok)
+    (call assert_false mxpins)
+    (call assert_eq_i64 (get mxpm buf) mxh)
+    (call assert_eq_u64 (get mxpm len) (const u64 734004))
+    (call assert_eq_u64 (get mxpm cap) mxcap)
+    (call assert_eq_u64 (cast wrap u64 (get mxpm stride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get mxpm flags)) (const u64 0))
+    (let mxhsame
+      (call same_range mxh (const u64 0) mxhdr (const u64 48)))
+    (let mxs0same
+      (call same_range mxh mxoff0 mxsl0 (const u64 16)))
+    (let mxs1same
+      (call same_range mxh mxoff1 mxsl1 (const u64 16)))
+    (let mxslsame (and mxs0same mxs1same))
+    (call assert_true mxhsame)
+    (call assert_true mxs0same)
+    (call assert_true mxs1same)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxh (const u64 8) (const u64 0)) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxh (const u64 16) (const u64 0))
+      (const u64 734004))
+    (println "b_max")
+    (println "maxfull")
+    (call println_u64 (select mxpok (const u64 1) (const u64 0)))
+    (call println_u64 (select mxpins (const u64 1) (const u64 0)))
+    (call println_u64 (get mxpm len))
+    (call println_u64 (get mxpm cap))
+    (call println_u64 (select mxhsame (const u64 1) (const u64 0)))
+    (call println_u64 (select mxslsame (const u64 1) (const u64 0)))
+    (let mxrm (call (inst remove u64) mxpm
+      (const u64 7) (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (let mxrok (get mxrm ok))
+    (let mxrrem (get mxrm removed))
+    (let mxr_m (get mxrm set))
+    (drop mxrm)
+    (call assert_true mxrok)
+    (call assert_true mxrrem)
+    (let mxrh (get mxr_m buf))
+    (call assert_eq_u64 (call (inst len_h u64) mxrh)
+      (const u64 734003))
+    (call assert_eq_u64 (call (inst capacity_h u64) mxrh) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxrh (const u64 24) (const u64 0))
+      (const u64 1))
+    (call assert_eq_u64
+      (bytes.load_u32_le mxrh mxoff0 (const u64 0)) (const u64 2))
+    (println "maxremove")
+    (call println_u64 (select mxrok (const u64 1) (const u64 0)))
+    (call println_u64 (select mxrrem (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h u64) mxrh))
+    (call println_u64 (call (inst capacity_h u64) mxrh))
+    (call println_u64
+      (bytes.load_u64_le mxrh (const u64 24) (const u64 0)))
+    (let mxput2 (call (inst insert u64) mxr_m
+      (const u64 9) (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (let mx2ok (get mxput2 ok))
+    (let mx2ins (get mxput2 inserted))
+    (let mx2m (get mxput2 set))
+    (drop mxput2)
+    (call assert_true mx2ok)
+    (call assert_true mx2ins)
+    (let mx2h (get mx2m buf))
+    (let mx2grew (ne mx2h mxrh))
+    (call assert_true mx2grew)
+    (call assert_eq_u64 (call (inst len_h u64) mx2h) (const u64 2))
+    (call assert_eq_u64 (call (inst capacity_h u64) mx2h) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 16) (const u64 0))
+      (const u64 2))
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 24) (const u64 0))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.len mx2h) mxtotal)
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 8) (const u64 0)) mxcap)
+    (call assert_true
+      (call (inst contains_h u64) mx2h (const u64 8)
+        (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (call assert_true
+      (call (inst contains_h u64) mx2h (const u64 9)
+        (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (call assert_false
+      (call (inst contains_h u64) mx2h (const u64 7)
+        (fnref (inst hash_zero u64)) (fnref eq_u64)))
+    (println "maxcompact")
+    (call println_u64 (select mx2ok (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64) mx2h))
+    (call println_u64 (call (inst len_h u64) mx2h))
+    (call println_u64
+      (bytes.load_u64_le mx2h (const u64 24) (const u64 0)))
+    (call println_u64 (select mx2grew (const u64 1) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h u64) mx2h (const u64 8)
+          (fnref (inst hash_zero u64)) (fnref eq_u64))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (select
+        (call (inst contains_h u64) mx2h (const u64 9)
+          (fnref (inst hash_zero u64)) (fnref eq_u64))
+        (const u64 1) (const u64 0)))
+    (bytes.free mxhdr)
+    (bytes.free mxsl0)
+    (bytes.free mxsl1)
+    (call (inst free u64) mx2m)
+    (return (const unit)))
+'''
+
+
+def build_bad_b_src():
+    labels = []
+    lines = [r'''  (fn check_bad_b_one
+    (params (label string) (h i64) (blen u64)
+      (cnt u64) (cap u64) (st u32) (fl u32))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let before (call snapshot_bytes h blen))
+    (call assert_eq_u64 (call (inst len_h u64) h) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h u64) h) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64) h (const u64 7)
+        (fnref hash_u64) (fnref eq_u64)))
+    (let brr (call (inst remove u64)
+      (call (inst snap u64) h cnt cap st fl)
+      (const u64 7) (fnref hash_u64) (fnref eq_u64)))
+    (let brr_ok (get brr ok))
+    (let brr_rem (get brr removed))
+    (let brr_s (get brr set))
+    (drop brr)
+    (call assert_false brr_ok)
+    (call assert_false brr_rem)
+    (call assert_eq_i64 (get brr_s buf) h)
+    (call assert_eq_u64 (get brr_s len) cnt)
+    (call assert_eq_u64 (get brr_s cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get brr_s stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get brr_s flags))
+      (cast wrap u64 fl))
+    (drop brr_s)
+    (let bcl (call (inst clear u64)
+      (call (inst snap u64) h cnt cap st fl)))
+    (call assert_eq_i64 (get bcl buf) h)
+    (call assert_eq_u64 (get bcl len) cnt)
+    (call assert_eq_u64 (get bcl cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get bcl stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get bcl flags))
+      (cast wrap u64 fl))
+    (drop bcl)
+    (let brh (call (inst rehash u64)
+      (call (inst snap u64) h cnt cap st fl)
+      (const u64 16) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_i64 (get brh buf) h)
+    (call assert_eq_u64 (get brh len) cnt)
+    (call assert_eq_u64 (get brh cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get brh stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get brh flags))
+      (cast wrap u64 fl))
+    (drop brh)
+    (call (inst free u64)
+      (call (inst snap u64) h cnt cap st fl))
+    (let after (call snapshot_bytes h blen))
+    (call assert_true
+      (call same_bytes before after (const u64 0) blen))
+    (bytes.free before)
+    (bytes.free after)
+    (bytes.free h)
+    (println "ok")
+    (return (const unit)))
+
+  (fn small_buf
+    (params (n u64)) (ret i64) (effects alloc)
+    (let h (bytes.new n))
+    (if (le h (const i64 0)) (do (return h)) (do))
+    (if (not (bytes.set_len h n))
+      (do (bytes.free h) (return (const i64 0)))
+      (do))
+    (return h))
+
+  (fn check_bad_b_invalid
+    (params) (ret unit) (effects io alloc abort)
+    (println "invalid_b")''']
+    cases = [
+        ('b_magic0', 176, 0, 8, 0, 0, 8, 0, 0),
+        ('b_magic1', 176, 'magic_plus1', 8, 0, 0, 8, 0, 0),
+        ('b_cap0', 176, 'magic', 0, 0, 0, 8, 0, 0),
+        ('b_cap4', 176, 'magic', 4, 0, 0, 8, 0, 0),
+        ('b_cap3', 176, 'magic', 3, 0, 0, 8, 0, 0),
+        ('b_cap12', 176, 'magic', 12, 0, 0, 8, 0, 0),
+        ('b_capmax1', 176, 'magic', 1048577, 0, 0, 8, 0, 0),
+        ('b_len9', 176, 'magic', 8, 9, 0, 8, 0, 0),
+        ('b_tombs9', 176, 'magic', 8, 0, 9, 8, 0, 0),
+        ('b_sum9', 176, 'magic', 8, 5, 4, 8, 0, 0),
+        ('b_stride0', 176, 'magic', 8, 0, 0, 0, 0, 0),
+        ('b_stride2', 176, 'magic', 8, 0, 0, 2, 0, 0),
+        ('b_stride16', 176, 'magic', 8, 0, 0, 16, 0, 0),
+        ('b_flags1', 176, 'magic', 8, 0, 0, 8, 1, 0),
+        ('b_res1', 176, 'magic', 8, 0, 0, 8, 0, 1),
+        ('b_len175', 175, 'magic', 8, 0, 0, 8, 0, 0),
+        ('b_len177', 177, 'magic', 8, 0, 0, 8, 0, 0),
+    ]
+
+    def magic_expr(kind):
+        if kind == 'magic':
+            return '(call magic)'
+        if kind == 'magic_plus1':
+            return '(add (call magic) (const u64 1))'
+        return f'(const u64 {kind})'
+
+    for (label, blen, mg, cap, cnt, tombs, st, fl, rs) in cases:
+        labels.append(label)
+        lines.append(
+            f'    (let bh_{label} (call forge (const u64 {blen})'
+            f' {magic_expr(mg)} (const u64 {cap})'
+            f' (const u64 {cnt}) (const u64 {tombs})'
+            f' (const u64 {st}) (const u64 {fl})'
+            f' (const u64 {rs})))')
+        lines.append(
+            f'    (call check_bad_b_one "{label}" bh_{label}'
+            f' (const u64 {blen}) (const u64 {cnt})'
+            f' (const u64 {cap}) (const u32 {st}) (const u32 {fl}))')
+    for label, blen in [('b_trunc10', 10), ('b_trunc47', 47)]:
+        labels.append(label)
+        lines.append(f'    (let bh_{label} (call small_buf (const u64 {blen})))')
+        lines.append(
+            f'    (call check_bad_b_one "{label}" bh_{label}'
+            f' (const u64 {blen}) (const u64 0) (const u64 8)'
+            f' (const u32 8) (const u32 0))')
+    lines.append('''    (println "invalid_b ok")
+    (return (const unit)))
+
+  (fn check_mismatch_u16_b
+    (params) (ret unit) (effects io alloc abort)
+    (let ms (call (inst new u64)))
+    (let mh (get ms buf))
+    (drop ms)
+    (let mc1 (call (inst ins_code u64) mh (const u64 0) (const u64 8)
+      (const u64 7) (fnref hash_u64) (fnref eq_u64)))
+    (let mc2 (call (inst ins_code u64) mh (const u64 1) (const u64 8)
+      (const u64 9) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_u64 mc1 (const u64 3))
+    (call assert_eq_u64 mc2 (const u64 3))
+    (let msnap (call snapshot_bytes mh (const u64 176)))
+    (println "mismatch_b")''')
+    mismatches = [
+        ('m_len', 3, 8, 8, 0),
+        ('m_cap', 2, 16, 8, 0),
+        ('m_stride', 2, 8, 4, 0),
+        ('m_flags', 2, 8, 8, 1),
+    ]
+    for label, n, c, st, fl in mismatches:
+        labels.append(label)
+        lines.append(f'''    (println "{label}")
+    (let {label}_rr (call (inst remove u64)
+      (call (inst snap u64) mh (const u64 {n}) (const u64 {c})
+        (const u32 {st}) (const u32 {fl}))
+      (const u64 7) (fnref hash_u64) (fnref eq_u64)))
+    (let {label}_ok (get {label}_rr ok))
+    (let {label}_rem (get {label}_rr removed))
+    (let {label}_s (get {label}_rr set))
+    (drop {label}_rr)
+    (call assert_false {label}_ok)
+    (call assert_false {label}_rem)
+    (call assert_eq_i64 (get {label}_s buf) mh)
+    (call assert_eq_u64 (get {label}_s len) (const u64 {n}))
+    (call assert_eq_u64 (get {label}_s cap) (const u64 {c}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_s stride))
+      (const u64 {st}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_s flags))
+      (const u64 {fl}))
+    (drop {label}_s)
+    (let {label}_cl (call (inst clear u64)
+      (call (inst snap u64) mh (const u64 {n}) (const u64 {c})
+        (const u32 {st}) (const u32 {fl}))))
+    (call assert_eq_i64 (get {label}_cl buf) mh)
+    (call assert_eq_u64 (get {label}_cl len) (const u64 {n}))
+    (call assert_eq_u64 (get {label}_cl cap) (const u64 {c}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_cl stride))
+      (const u64 {st}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_cl flags))
+      (const u64 {fl}))
+    (drop {label}_cl)
+    (let {label}_rh (call (inst rehash u64)
+      (call (inst snap u64) mh (const u64 {n}) (const u64 {c})
+        (const u32 {st}) (const u32 {fl}))
+      (const u64 16) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_i64 (get {label}_rh buf) mh)
+    (call assert_eq_u64 (get {label}_rh len) (const u64 {n}))
+    (call assert_eq_u64 (get {label}_rh cap) (const u64 {c}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_rh stride))
+      (const u64 {st}))
+    (call assert_eq_u64 (cast wrap u64 (get {label}_rh flags))
+      (const u64 {fl}))
+    (drop {label}_rh)
+    (println "ok")''')
+    lines.append('''    (let msnap2 (call snapshot_bytes mh (const u64 176)))
+    (call assert_true
+      (call same_bytes msnap msnap2 (const u64 0) (const u64 176)))
+    (bytes.free msnap)
+    (bytes.free msnap2)
+    (println "mismatch_b ok")
+    (println "u16_b")''')
+    lines.append('''    (let u16before (call snapshot_bytes mh (const u64 176)))
+    (let u16rr (call (inst remove u16)
+      (call (inst snap u16) mh (const u64 2) (const u64 8)
+        (const u32 2) (const u32 0))
+      (const u16 7) (fnref (inst hash_any u16))
+      (fnref (inst eq_any u16))))
+    (let u16rok (get u16rr ok))
+    (let u16rrem (get u16rr removed))
+    (let u16rs (get u16rr set))
+    (drop u16rr)
+    (call assert_false u16rok)
+    (call assert_false u16rrem)
+    (call assert_eq_i64 (get u16rs buf) mh)
+    (call assert_eq_u64 (get u16rs len) (const u64 2))
+    (call assert_eq_u64 (get u16rs cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get u16rs stride)) (const u64 2))
+    (call assert_eq_u64 (cast wrap u64 (get u16rs flags)) (const u64 0))
+    (drop u16rs)
+    (let u16cl (call (inst clear u16)
+      (call (inst snap u16) mh (const u64 2) (const u64 8)
+        (const u32 2) (const u32 0))))
+    (call assert_eq_i64 (get u16cl buf) mh)
+    (call assert_eq_u64 (get u16cl len) (const u64 2))
+    (call assert_eq_u64 (get u16cl cap) (const u64 8))
+    (drop u16cl)
+    (let u16rh (call (inst rehash u16)
+      (call (inst snap u16) mh (const u64 2) (const u64 8)
+        (const u32 2) (const u32 0))
+      (const u64 16) (fnref (inst hash_any u16))
+      (fnref (inst eq_any u16))))
+    (call assert_eq_i64 (get u16rh buf) mh)
+    (call assert_eq_u64 (get u16rh len) (const u64 2))
+    (call assert_eq_u64 (get u16rh cap) (const u64 8))
+    (drop u16rh)
+    (call (inst free u16)
+      (call (inst snap u16) mh (const u64 2) (const u64 8)
+        (const u32 2) (const u32 0)))
+    (let u16after (call snapshot_bytes mh (const u64 176)))
+    (call assert_true
+      (call same_bytes u16before u16after (const u64 0) (const u64 176)))
+    (bytes.free u16before)
+    (bytes.free u16after)
+    (call assert_eq_u64 (call (inst len_h u64) mh) (const u64 2))
+    (call assert_true
+      (call (inst contains_h u64) mh (const u64 7)
+        (fnref hash_u64) (fnref eq_u64)))
+    (call (inst free u64)
+      (call (inst snap u64) mh (const u64 2) (const u64 8)
+        (const u32 8) (const u32 0)))
+    (println "u16_b ok")
+    (return (const unit)))''')
+    return '\n'.join(lines), labels
+
+
+STATIC_BAD_B, BAD_B_LABELS = build_bad_b_src()
+
+
 INVALID_LABELS = [
     "magic0", "magic_plus1", "cap0", "cap4", "cap3", "cap12",
     "cap1048577", "cap16_short", "len9", "tombs9", "sum9",
@@ -1039,8 +2651,8 @@ for label in ("u8", "u32", "u64"):
         "contains", "1", "0", "1", "0",
         "dup", "1", "0", "1", "1",
         "collide", "1", "0", "1", "0", "0",
-        "full", "0", "0", "6", "8", "1",
-        "full_dup", "1", "6", "1",
+        "full", "1", "1", "7", "16", "1",
+        "full_dup", "1", "7", "1",
         "ok",
     ])
 expected_lines.append("invalid")
@@ -1053,16 +2665,49 @@ expected_lines.extend([
     "mismatch ok",
     "stride_mismatch", "ok",
     "u16", "u16 ok",
-    "gset smoke ok",
 ])
+for label in ("rb-u8", "rb-u32", "rb-u64"):
+    expected_lines.extend([
+        label,
+        "b_removed", "1", "1", "4", "8", "1", "0", "1",
+        "b_remiss", "1", "0", "4", "8", "1", "0",
+        "b_reuse", "1", "1", "5", "8", "0", "1",
+        "b_grow", "1", "1", "7", "16", "1",
+        "b_clear", "0", "16", "0", "304", "1",
+        "b_reuse_clear", "1", "1", "0", "16", "1", "1", "1", "0", "1",
+    ])
+expected_lines.extend([
+    "b_growth", "16", "16", "32", "13",
+    "b_tomb", "16", "7", "0", "1", "0", "1", "0", "1",
+])
+for label in ("rh-u8", "rh-u32", "rh-u64"):
+    expected_lines.extend([
+        label,
+        "rh1", "5", "16", "0", "1",
+        "rh2", "5", "8", "0",
+        "rinv", "10", "16", "0", "1",
+        "rrollback", "0", "16", "0", "1",
+    ])
+expected_lines.append("invalid_b")
+for label in BAD_B_LABELS[:-4]:
+    expected_lines.extend([label, "ok"])
+expected_lines.extend(["invalid_b ok", "mismatch_b"])
+for label in BAD_B_LABELS[-4:]:
+    expected_lines.extend([label, "ok"])
+expected_lines.extend([
+    "mismatch_b ok",
+    "u16_b", "u16_b ok",
+])
+expected_lines.extend(FUZZ_EXPECTED)
+expected_lines.append("gset smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
 tmp = Path(tempfile.mkdtemp(prefix="anlgset-"))
 src = tmp / "gset_smoke.anl"
 src.write_text(f'''(anl 1 (module gset_smoke_test)
   (import "{ANLS}/gset.anl"
-    (only GSet GSetInsert new len_h capacity_h len capacity
-          contains contains_h insert free
+    (only GSet GSetInsert GSetRemove new len_h capacity_h len capacity
+          contains contains_h insert remove clear rehash free
           max_cap initial_cap header_len slot_size magic slot_off
           supported mix64 probe_start valid_header valid load_key store_key
           invalid))
@@ -1073,6 +2718,12 @@ src.write_text(f'''(anl 1 (module gset_smoke_test)
 {STATIC_HELPERS}
 {STATIC_BASIC}
 {STATIC_INVALID}
+{STATIC_B_HELPERS}
+{STATIC_REMOVE_CLEAR}
+{STATIC_GROWTH_TOMB}
+{STATIC_REHASH}
+{STATIC_BAD_B}
+{STATIC_FUZZ}
   (fn main
     (params) (ret u32) (effects io alloc abort)
     (call check_helpers)
@@ -1085,6 +2736,24 @@ src.write_text(f'''(anl 1 (module gset_smoke_test)
     (call check_mismatch)
     (call check_stride_mismatch)
     (call check_u16)
+    (call (inst check_b_remove_clear u8) "rb-u8")
+    (call (inst check_b_remove_clear u32) "rb-u32")
+    (call (inst check_b_remove_clear u64) "rb-u64")
+    (call check_b_growth)
+    (call check_b_tomb_final
+      (call check_b_tomb_remove (call check_b_tomb_build)))
+    (call (inst check_b_rehash_basic u8) "rh-u8")
+    (call (inst check_b_rehash_invalid u8))
+    (call (inst check_b_rehash_rollback u8))
+    (call (inst check_b_rehash_basic u32) "rh-u32")
+    (call (inst check_b_rehash_invalid u32))
+    (call (inst check_b_rehash_rollback u32))
+    (call (inst check_b_rehash_basic u64) "rh-u64")
+    (call (inst check_b_rehash_invalid u64))
+    (call (inst check_b_rehash_rollback u64))
+    (call check_bad_b_invalid)
+    (call check_mismatch_u16_b)
+    (call check_fuzz)
     (println "gset smoke ok")
     (return (const u32 0))))
 ''')
@@ -1123,6 +2792,55 @@ if interp_lines != rn.stdout.splitlines():
 print("native stdout:")
 sys.stdout.write(rn.stdout.decode("utf-8"))
 print("native ASan/LSan: clean")
+
+# Max-capacity boundary test, native-only: the 1M-slot compression scan
+# exceeds the interpreter's fixed instruction budget.
+maxcap_lines = [
+    "b_max",
+    "maxfull", "0", "0", "734004", "1048576", "1", "1",
+    "maxremove", "1", "1", "734003", "1048576", "1",
+    "maxcompact", "1", "1048576", "2", "0", "1", "1", "1",
+]
+maxcap_expected = ("\n".join(maxcap_lines) + "\n").encode()
+max_src = tmp / "gset_max_cap.anl"
+max_src.write_text(f'''(anl 1 (module gset_max_cap_test)
+  (import "{ANLS}/gset.anl"
+    (only GSet GSetInsert GSetRemove new len_h capacity_h len capacity
+          contains contains_h insert remove clear rehash free
+          max_cap initial_cap header_len slot_size magic slot_off
+          supported mix64 probe_start valid_header valid load_key store_key
+          invalid))
+  (import "{ANLS}/testing.anl"
+    (only assert_true assert_false assert_eq_bool assert_eq_u64 assert_eq_i64))
+  (import "{ANLS}/io.anl" (only println_u64))
+
+{STATIC_HELPERS}
+{STATIC_B_HELPERS}
+{STATIC_MAX_CAP}
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (call check_max_cap)
+    (return (const u32 0))))
+''')
+max_exe = tmp / "gset_max_cap"
+rb_max = run("build", max_src, "-o", max_exe)
+if rb_max.returncode != 0 or rb_max.stderr:
+    fail("max-cap native build failed", rb_max.stderr)
+rn_max = subprocess.run([str(max_exe)], cwd=str(ROOT),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=asan_env(), timeout=180)
+if rn_max.returncode != 0:
+    fail("max-cap native executable failed", f"rc={rn_max.returncode}",
+         rn_max.stderr)
+check_sanitizer("max-cap native", rn_max.stderr)
+if rn_max.stderr:
+    fail("max-cap native executable wrote stderr", rn_max.stderr)
+if rn_max.stdout != maxcap_expected:
+    fail("max-cap native stdout mismatch",
+         f"expected: {maxcap_expected!r}", f"got: {rn_max.stdout!r}")
+print("max-cap native stdout:")
+sys.stdout.write(rn_max.stdout.decode("utf-8"))
+print("max-cap native ASan/LSan: clean")
 
 # emit-llvm determinism and monomorphized symbols.
 ll1 = run("emit-llvm", src)
@@ -1232,7 +2950,7 @@ anh_needles = [
 for needle in anh_needles:
     if needle not in anh_text:
         fail(f"cross-module .anh missing {needle!r}", anh_text)
-if re.search(r"^\s*\(fn\s+(?:std__gset__)?(?:find_slot|find_insert_slot|store_slot)\b",
+if re.search(r"^\s*\(fn\s+(?:std__gset__)?(?:find_slot|find_insert_slot|store_slot|rehash_buf)\b",
              anh_text, re.MULTILINE):
     fail("cross-module .anh exported private helper template", anh_text)
 print(f"cross-module .anh sha256={sha256(lib_anh.read_bytes())}")
@@ -1748,6 +3466,93 @@ probes.append((
     (return (const u32 0))))
 ''',
     ("E_UNKNOWN_NAME", "unknown type Nope"),
+))
+probes.append((
+    "moved GSetRemove",
+    f'''(anl 1 (module gset_bad_moved_remove_res)
+  (import "{ANLS}/gset.anl" (only GSet GSetRemove new remove))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn take_rm
+    (params (r (GSetRemove u64))) (ret u64) (effects)
+    (let s (get r set))
+    (let ok (get r ok))
+    (drop r)
+    (drop s)
+    (return (select ok (const u64 1) (const u64 0))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst remove u64) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let v (call take_rm r))
+    (drop v)
+    (let ok (get r ok))
+    (drop ok)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "pure caller remove effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_remove)
+  (import "{ANLS}/gset.anl" (only GSet GSetRemove new remove))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn pure_remove
+    (params (v (GSet u64)) (k u64)
+      (h (fn (params u64) (ret u64) (effects)))
+      (e (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GSetRemove u64)) (effects)
+    (return (call (inst remove u64) v k h e)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call pure_remove m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller clear effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_clear)
+  (import "{ANLS}/gset.anl" (only GSet new clear))
+  (fn pure_clear (params (v (GSet u64))) (ret (GSet u64)) (effects)
+    (return (call (inst clear u64) v)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call pure_clear m))
+    (drop r)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller rehash effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_rehash)
+  (import "{ANLS}/gset.anl" (only GSet new rehash))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn pure_rehash
+    (params (v (GSet u64)) (new_cap u64)
+      (h (fn (params u64) (ret u64) (effects)))
+      (e (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GSet u64)) (effects)
+    (return (call (inst rehash u64) v new_cap h e)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call pure_rehash m (const u64 16)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
 ))
 for idx, (label, text, needles) in enumerate(probes):
     probe = tmp / f"gset_probe_{idx}.anl"
