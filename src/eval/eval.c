@@ -6725,6 +6725,20 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (a == NULL) return NULL;
     return val_u64(ev, a->base);
   }
+  if (atom_is(head, "bytes.zeroize")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bytes.zeroize"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "bytes.zeroize requires handle");
+      return NULL;
+    }
+    const intptr_t hraw = (intptr_t)raw_signed(hv->as.integer, 64);
+    eval_bytes *v = eval_bytes_find_live(ev, hraw);
+    if (v == NULL) return val_bool(ev, false);
+    if (v->data != NULL && v->cap > 0u)
+      anl_crypto_zeroize(v->data, (long)v->cap);
+    return val_bool(ev, true);
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid vec.new_u32"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);
@@ -8196,7 +8210,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (l > 0u) memcpy(copy, fv->as.string_value.data, l);
     return val_string(ev, copy, l);
   }
-  if (atom_is(head, "crypto.aes_gcm_encrypt_or") || atom_is(head, "crypto.aes_gcm_decrypt_or")) {
+  if (atom_is(head, "crypto.aes_gcm_encrypt_or") || atom_is(head, "crypto.aes_gcm_decrypt_or") ||
+      atom_is(head, "crypto.chacha20_poly1305_encrypt_or") || atom_is(head, "crypto.chacha20_poly1305_decrypt_or")) {
     if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto aead op"); return NULL; }
     anl_eval_value *kv = frame_temp(ev, frame, items[1], items[1]);
     anl_eval_value *nv = frame_temp(ev, frame, items[2], items[2]);
@@ -8207,16 +8222,24 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         kv->type->kind != ANL_SEM_STRING || nv->type->kind != ANL_SEM_STRING || dv->type->kind != ANL_SEM_STRING || av->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_STRING) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto aead requires strings"); return NULL;
     }
+    const unsigned char *kp = (const unsigned char *)kv->as.string_value.data;
+    long kl = (long)kv->as.string_value.len;
+    const unsigned char *np = (const unsigned char *)nv->as.string_value.data;
+    long nl = (long)nv->as.string_value.len;
+    const unsigned char *dp = (const unsigned char *)dv->as.string_value.data;
+    long dl = (long)dv->as.string_value.len;
+    const unsigned char *ap = (const unsigned char *)av->as.string_value.data;
+    long al = (long)av->as.string_value.len;
     long outlen = -1;
-    unsigned char *res = atom_is(head, "crypto.aes_gcm_encrypt_or")
-      ? anl_crypto_aes256_gcm_encrypt((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
-                                     (const unsigned char *)nv->as.string_value.data, (long)nv->as.string_value.len,
-                                     (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len,
-                                     (const unsigned char *)av->as.string_value.data, (long)av->as.string_value.len, &outlen)
-      : anl_crypto_aes256_gcm_decrypt((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
-                                     (const unsigned char *)nv->as.string_value.data, (long)nv->as.string_value.len,
-                                     (const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len,
-                                     (const unsigned char *)av->as.string_value.data, (long)av->as.string_value.len, &outlen);
+    unsigned char *res;
+    if (atom_is(head, "crypto.aes_gcm_encrypt_or"))
+      res = anl_crypto_aes_gcm_encrypt(kp, kl, np, nl, dp, dl, ap, al, &outlen);
+    else if (atom_is(head, "crypto.aes_gcm_decrypt_or"))
+      res = anl_crypto_aes_gcm_decrypt(kp, kl, np, nl, dp, dl, ap, al, &outlen);
+    else if (atom_is(head, "crypto.chacha20_poly1305_encrypt_or"))
+      res = anl_crypto_chacha20_poly1305_encrypt(kp, kl, np, nl, dp, dl, ap, al, &outlen);
+    else
+      res = anl_crypto_chacha20_poly1305_decrypt(kp, kl, np, nl, dp, dl, ap, al, &outlen);
     const char *src = (const char *)res;
     size_t olen = res && outlen >= 0 ? (size_t)outlen : fv->as.string_value.len;
     if (!res || outlen < 0) src = fv->as.string_value.data;
@@ -8303,6 +8326,88 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
     if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
     return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.sha1_hex_or") || atom_is(head, "crypto.hmac_sha1_hex_or")) {
+    const bool is_hmac = atom_is(head, "crypto.hmac_sha1_hex_or");
+    const size_t flen = is_hmac ? 4u : 3u;
+    if (len != flen) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto sha1 op"); return NULL; }
+    anl_eval_value *fb = frame_temp(ev, frame, items[len - 1u], items[len - 1u]);
+    if (fb == NULL || fb->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto sha1 op requires string fallback"); return NULL; }
+    char hex[41];
+    int ok = 0;
+    if (is_hmac) {
+      anl_eval_value *kv = frame_temp(ev, frame, items[1], items[1]);
+      anl_eval_value *mv = frame_temp(ev, frame, items[2], items[2]);
+      if (kv == NULL || mv == NULL || kv->type->kind != ANL_SEM_STRING || mv->type->kind != ANL_SEM_STRING) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto hmac sha1 requires strings"); return NULL;
+      }
+      ok = anl_crypto_hmac_sha1_hex((const unsigned char *)kv->as.string_value.data, (long)kv->as.string_value.len,
+                                    (const unsigned char *)mv->as.string_value.data, (long)mv->as.string_value.len, hex) != 0;
+    } else {
+      anl_eval_value *dv = frame_temp(ev, frame, items[1], items[1]);
+      if (dv == NULL || dv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto sha1 requires string"); return NULL; }
+      ok = anl_crypto_sha1_hex((const unsigned char *)dv->as.string_value.data, (long)dv->as.string_value.len, hex) != 0;
+    }
+    if (ok) {
+      char *copy = (char *)ev_alloc(ev, 40u, 1);
+      if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      memcpy(copy, hex, 40u);
+      return val_string(ev, copy, 40u);
+    }
+    size_t l = fb->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.hkdf_sha256_or") || atom_is(head, "crypto.hkdf_sha512_or")) {
+    if (len != 6) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto hkdf op"); return NULL; }
+    anl_eval_value *iv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *fv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *ov = frame_temp(ev, frame, items[4], items[4]);
+    anl_eval_value *fb = frame_temp(ev, frame, items[5], items[5]);
+    if (iv == NULL || sv == NULL || fv == NULL || ov == NULL || fb == NULL ||
+        iv->type->kind != ANL_SEM_STRING || sv->type->kind != ANL_SEM_STRING ||
+        fv->type->kind != ANL_SEM_STRING || ov->type->kind != ANL_SEM_INT ||
+        fb->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto hkdf op requires strings and u32 out_len"); return NULL;
+    }
+    long outlen = (long)(ov->as.integer & 0xffffffffu);
+    unsigned char *res = atom_is(head, "crypto.hkdf_sha256_or")
+      ? anl_crypto_hkdf_sha256((const unsigned char *)iv->as.string_value.data, (long)iv->as.string_value.len,
+                               (const unsigned char *)sv->as.string_value.data, (long)sv->as.string_value.len,
+                               (const unsigned char *)fv->as.string_value.data, (long)fv->as.string_value.len,
+                               outlen)
+      : anl_crypto_hkdf_sha512((const unsigned char *)iv->as.string_value.data, (long)iv->as.string_value.len,
+                               (const unsigned char *)sv->as.string_value.data, (long)sv->as.string_value.len,
+                               (const unsigned char *)fv->as.string_value.data, (long)fv->as.string_value.len,
+                               outlen);
+    if (res != NULL) {
+      size_t n = (size_t)outlen;
+      char *copy = (char *)ev_alloc(ev, n > 0u ? n : 1u, 1);
+      if (copy == NULL) { anl_crypto_free(res); ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+      if (n > 0u) memcpy(copy, res, n);
+      anl_crypto_zeroize(res, outlen);
+      anl_crypto_free(res);
+      return val_string(ev, copy, n);
+    }
+    size_t l = fb->as.string_value.len;
+    char *copy = (char *)ev_alloc(ev, l > 0u ? l : 1u, 1);
+    if (copy == NULL) { ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory"); return NULL; }
+    if (l > 0u) memcpy(copy, fb->as.string_value.data, l);
+    return val_string(ev, copy, l);
+  }
+  if (atom_is(head, "crypto.ct_equal")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid crypto.ct_equal"); return NULL; }
+    anl_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *bv = frame_temp(ev, frame, items[2], items[2]);
+    if (av == NULL || bv == NULL || av->type->kind != ANL_SEM_STRING || bv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "crypto.ct_equal requires strings"); return NULL;
+    }
+    long eq = anl_crypto_ct_equal((const unsigned char *)av->as.string_value.data, (long)av->as.string_value.len,
+                                  (const unsigned char *)bv->as.string_value.data, (long)bv->as.string_value.len);
+    return val_bool(ev, eq != 0);
   }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid regex.compile"); return NULL; }

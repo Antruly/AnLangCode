@@ -30,6 +30,7 @@ make c-abi-test       # anlangc build --shared/--static C ABI libraries + bytes 
 make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
 make unicode-grapheme-test # Unicode UAX #29 grapheme clusters + NFC/NFD normalization dual-backend vectors + linear performance sanity
+make crypto-safe-test  # SHA-1 legacy/HMAC, AES-128/192/256-GCM, ChaCha20-Poly1305, HKDF, ct_equal, zeroize_bytes, SPKI pinning dual-backend vectors/negative tests
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
 make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
 ```

@@ -117,6 +117,7 @@ make std-protocols2-test # std.http3/std.grpc smoke 与 include path 检查
 make regex-test        # POSIX 正则安全封装测试
 make zlib-test         # zlib 压缩/解压安全封装测试
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
+make crypto-safe-test  # std.crypto/std.tls 新安全切片：SHA-1 遗留/HMAC、AES-128/192/256-GCM、ChaCha20-Poly1305、HKDF、ct_equal、zeroize_bytes、SPKI pin 向量/负例双后端双执行测试
 make tls-test          # TLS 客户端 insecure/CA 校验/echo 测试
 make tls-server-test   # TLS 服务端 listen/accept/echo 测试
 make tls-next-test     # X.509 解析/校验、PEM/DER、TLS 1.3 ALPN/SNI 与负例双后端测试

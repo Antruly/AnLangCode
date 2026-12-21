@@ -10,7 +10,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | Provider | Env var | Default | Available now | Future/replacement |
 |---|---|---|---|---|
 | json | `ANLANG_JSON_BACKEND` | `native` | `native` (pure AnLang SIMD DOM + validate) | community providers |
-| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset) | community providers |
+| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305) | community providers |
 | regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
 | zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
 | tls | `ANLANG_TLS_BACKEND` | `openssl` | reserved | `openssl` / `mbedtls` (next) |
@@ -51,7 +51,7 @@ single implementation.
 Concrete engines sit below that abstraction as replaceable provider adapters:
 
 - JSON: pure AnLang SIMD DOM/iterate validator (`native`)
-- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset
+- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset (TLS/X.509 remains OpenSSL-only)
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`
 - network: POSIX sockets (`posix`)

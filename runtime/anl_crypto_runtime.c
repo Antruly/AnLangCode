@@ -9,10 +9,13 @@
 #include <string.h>
 #include <limits.h>
 #include "anl_backends.h"
+#include "mbedtls/sha1.h"
 #include "mbedtls/sha256.h"
 #include "mbedtls/md.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/pkcs5.h"
+#include "mbedtls/gcm.h"
+#include "mbedtls/chachapoly.h"
 
 typedef struct anl_crypto_api {
   void *lib;
@@ -21,6 +24,7 @@ typedef struct anl_crypto_api {
   void *(*evp_sha256)(void);
   void *(*evp_sha512)(void);
   void *(*evp_sha384)(void);
+  void *(*evp_sha1)(void);
   int (*digest_init_ex)(void *, void *, void *);
   int (*digest_update)(void *, const void *, size_t);
   int (*digest_final_ex)(void *, unsigned char *, unsigned int *);
@@ -28,6 +32,9 @@ typedef struct anl_crypto_api {
   void *(*cipher_ctx_new)(void);
   void (*cipher_ctx_free)(void *);
   void *(*evp_aes_256_gcm)(void);
+  void *(*evp_aes_128_gcm)(void);
+  void *(*evp_aes_192_gcm)(void);
+  void *(*evp_chacha20_poly1305)(void);
   int (*enc_init_ex)(void *, void *, void *, const void *, const void *);
   int (*enc_update)(void *, unsigned char *, int *, const unsigned char *, int);
   int (*enc_final_ex)(void *, unsigned char *, int *);
@@ -65,6 +72,7 @@ static int crypto_load(void) {
     g_api.evp_sha256 = (void *(*)(void))dlsym(lib, "EVP_sha256");
     g_api.evp_sha512 = (void *(*)(void))dlsym(lib, "EVP_sha512");
     g_api.evp_sha384 = (void *(*)(void))dlsym(lib, "EVP_sha384");
+    g_api.evp_sha1 = (void *(*)(void))dlsym(lib, "EVP_sha1");
     g_api.digest_init_ex = (int (*)(void *, void *, void *))dlsym(lib, "EVP_DigestInit_ex");
     g_api.digest_update = (int (*)(void *, const void *, size_t))dlsym(lib, "EVP_DigestUpdate");
     g_api.digest_final_ex = (int (*)(void *, unsigned char *, unsigned int *))dlsym(lib, "EVP_DigestFinal_ex");
@@ -74,6 +82,9 @@ static int crypto_load(void) {
     g_api.cipher_ctx_new = (void *(*)(void))dlsym(lib, "EVP_CIPHER_CTX_new");
     g_api.cipher_ctx_free = (void (*)(void *))dlsym(lib, "EVP_CIPHER_CTX_free");
     g_api.evp_aes_256_gcm = (void *(*)(void))dlsym(lib, "EVP_aes_256_gcm");
+    g_api.evp_aes_128_gcm = (void *(*)(void))dlsym(lib, "EVP_aes_128_gcm");
+    g_api.evp_aes_192_gcm = (void *(*)(void))dlsym(lib, "EVP_aes_192_gcm");
+    g_api.evp_chacha20_poly1305 = (void *(*)(void))dlsym(lib, "EVP_chacha20_poly1305");
     g_api.enc_init_ex = (int (*)(void *, void *, void *, const void *, const void *))dlsym(lib, "EVP_EncryptInit_ex");
     g_api.enc_update = (int (*)(void *, unsigned char *, int *, const unsigned char *, int))dlsym(lib, "EVP_EncryptUpdate");
     g_api.enc_final_ex = (int (*)(void *, unsigned char *, int *))dlsym(lib, "EVP_EncryptFinal_ex");
@@ -104,6 +115,54 @@ static void to_hex(const unsigned char *in, size_t n, char *out) {
     out[i * 2 + 1] = hex[in[i] & 15u];
   }
   out[n * 2] = '\0';
+}
+
+long anl_crypto_sha1_hex(const unsigned char *in, long len, char *out41) {
+  if (!in || len < 0 || !out41) return 0;
+  if (use_mbedtls()) {
+    unsigned char digest[20];
+    if (mbedtls_sha1_ret(in, (size_t)len, digest) != 0) return 0;
+    to_hex(digest, 20, out41);
+    return 1;
+  }
+  if (!crypto_load()) return 0;
+  void *md = g_api.evp_sha1 ? g_api.evp_sha1() : NULL;
+  if (!md) return 0;
+  void *ctx = g_api.md_ctx_new();
+  if (!ctx) return 0;
+  unsigned char digest[20];
+  unsigned int dlen = 0;
+  int ok = 0;
+  if (g_api.digest_init_ex(ctx, md, NULL) == 1 &&
+      g_api.digest_update(ctx, in, (size_t)len) == 1 &&
+      g_api.digest_final_ex(ctx, digest, &dlen) == 1 && dlen == 20) {
+    to_hex(digest, 20, out41);
+    ok = 1;
+  }
+  g_api.md_ctx_free(ctx);
+  return ok;
+}
+
+long anl_crypto_hmac_sha1_hex(const unsigned char *key, long keylen,
+                              const unsigned char *msg, long msglen, char *out41) {
+  if (!key || !msg || keylen < 0 || msglen < 0 || !out41) return 0;
+  if (use_mbedtls()) {
+    const mbedtls_md_info_t *info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
+    if (!info) return 0;
+    unsigned char digest[20];
+    if (mbedtls_md_hmac(info, key, (size_t)keylen, msg, (size_t)msglen, digest) != 0) return 0;
+    to_hex(digest, 20, out41);
+    return 1;
+  }
+  if (keylen > INT_MAX || !crypto_load()) return 0;
+  void *md = g_api.evp_sha1 ? g_api.evp_sha1() : NULL;
+  if (!md) return 0;
+  unsigned char digest[20];
+  unsigned int dlen = 0;
+  unsigned char *hm = g_api.hmac(md, key, (int)keylen, msg, (size_t)msglen, digest, &dlen);
+  if (!hm || dlen != 20) return 0;
+  to_hex(digest, 20, out41);
+  return 1;
 }
 
 long anl_crypto_sha256_hex(const unsigned char *in, long len, char *out65) {
@@ -255,26 +314,57 @@ long anl_crypto_hmac_sha512_hex(const unsigned char *key, long keylen,
 }
 
 #define ANL_CRYPTO_MAX_DATA (16L * 1024L * 1024L)
+#define ANL_CRYPTO_MAX_KDF_IN (1024L * 1024L)
 #define ANL_EVP_CTRL_GCM_SET_IVLEN 0x9
 #define ANL_EVP_CTRL_GCM_GET_TAG 0x10
 #define ANL_EVP_CTRL_GCM_SET_TAG 0x11
 
-unsigned char *anl_crypto_aes256_gcm_encrypt(const unsigned char *key, long keylen,
-                                            const unsigned char *nonce, long noncelen,
-                                            const unsigned char *pt, long ptlen,
-                                            const unsigned char *aad, long aadlen,
-                                            long *outlen) {
+static void *aes_gcm_evp_for_keylen(long keylen) {
+  if (keylen == 16) return g_api.evp_aes_128_gcm ? g_api.evp_aes_128_gcm() : NULL;
+  if (keylen == 24) return g_api.evp_aes_192_gcm ? g_api.evp_aes_192_gcm() : NULL;
+  if (keylen == 32) return g_api.evp_aes_256_gcm ? g_api.evp_aes_256_gcm() : NULL;
+  return NULL;
+}
+
+unsigned char *anl_crypto_aes_gcm_encrypt(const unsigned char *key, long keylen,
+                                          const unsigned char *nonce, long noncelen,
+                                          const unsigned char *pt, long ptlen,
+                                          const unsigned char *aad, long aadlen,
+                                          long *outlen) {
   if (outlen) *outlen = -1;
-  if (!key || !nonce || keylen != 32 || noncelen != 12 || !outlen ||
-      ptlen < 0 || ptlen > ANL_CRYPTO_MAX_DATA || aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA) return NULL;
+  if (!key || !nonce || (keylen != 16 && keylen != 24 && keylen != 32) ||
+      noncelen != 12 || !outlen || (ptlen > 0 && !pt) ||
+      ptlen < 0 || ptlen > ANL_CRYPTO_MAX_DATA ||
+      aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA ||
+      (aadlen > 0 && !aad)) return NULL;
   unsigned char *out = (unsigned char *)malloc((size_t)ptlen + 16u);
   if (!out) return NULL;
-  if (use_mbedtls()) return NULL;
+  if (use_mbedtls()) {
+    mbedtls_gcm_context ctx;
+    mbedtls_gcm_init(&ctx);
+    int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key,
+                                (unsigned int)(keylen * 8));
+    if (rc == 0) {
+      const unsigned char *in = ptlen > 0 ? pt : (const unsigned char *)"";
+      const unsigned char *ad = aadlen > 0 ? aad : (const unsigned char *)"";
+      rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, (size_t)ptlen,
+                                     nonce, 12, ad, (size_t)aadlen, in, out,
+                                     16, out + ptlen);
+    }
+    mbedtls_gcm_free(&ctx);
+    if (rc != 0) {
+      memset(out, 0, (size_t)ptlen + 16u);
+      free(out);
+      return NULL;
+    }
+    *outlen = ptlen + 16;
+    return out;
+  }
   if (!crypto_load()) { free(out); return NULL; }
   void *ctx = g_api.cipher_ctx_new();
   if (!ctx) { free(out); return NULL; }
   int ok = 0, l = 0, total = 0;
-  void *cipher = g_api.evp_aes_256_gcm();
+  void *cipher = aes_gcm_evp_for_keylen(keylen);
   if (cipher &&
       g_api.enc_init_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
       g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1 &&
@@ -284,15 +374,84 @@ unsigned char *anl_crypto_aes256_gcm_encrypt(const unsigned char *key, long keyl
     if (ptlen > 0) total = l;
     if (g_api.enc_final_ex(ctx, out + total, &l) == 1) {
       total += l;
-      if (g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_GET_TAG, 16, out + ptlen) == 1 && total == (int)ptlen) {
+      if (g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_GET_TAG, 16, out + ptlen) == 1 &&
+          total == (int)ptlen) {
         *outlen = ptlen + 16;
         ok = 1;
       }
     }
   }
   g_api.cipher_ctx_free(ctx);
-  if (!ok) { free(out); return NULL; }
+  if (!ok) { memset(out, 0, (size_t)ptlen + 16u); free(out); return NULL; }
   return out;
+}
+
+unsigned char *anl_crypto_aes_gcm_decrypt(const unsigned char *key, long keylen,
+                                          const unsigned char *nonce, long noncelen,
+                                          const unsigned char *ct, long ctlen,
+                                          const unsigned char *aad, long aadlen,
+                                          long *outlen) {
+  if (outlen) *outlen = -1;
+  if (!key || !nonce || (keylen != 16 && keylen != 24 && keylen != 32) ||
+      noncelen != 12 || !ct || !outlen ||
+      ctlen < 16 || ctlen - 16 > ANL_CRYPTO_MAX_DATA ||
+      aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA ||
+      (aadlen > 0 && !aad)) return NULL;
+  long plen = ctlen - 16;
+  unsigned char *out = (unsigned char *)malloc(plen > 0 ? (size_t)plen : 1u);
+  if (!out) return NULL;
+  unsigned char tag[16];
+  memcpy(tag, ct + plen, 16);
+  if (use_mbedtls()) {
+    mbedtls_gcm_context ctx;
+    mbedtls_gcm_init(&ctx);
+    int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key,
+                                (unsigned int)(keylen * 8));
+    if (rc == 0) {
+      const unsigned char *ad = aadlen > 0 ? aad : (const unsigned char *)"";
+      rc = mbedtls_gcm_auth_decrypt(&ctx, (size_t)plen, nonce, 12,
+                                    ad, (size_t)aadlen, tag, 16, ct, out);
+    }
+    mbedtls_gcm_free(&ctx);
+    if (rc != 0) {
+      memset(out, 0, plen > 0 ? (size_t)plen : 1u);
+      free(out);
+      return NULL;
+    }
+    *outlen = plen;
+    return out;
+  }
+  if (!crypto_load()) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  void *ctx = g_api.cipher_ctx_new();
+  if (!ctx) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  int ok = 0, l = 0, total = 0;
+  void *cipher = aes_gcm_evp_for_keylen(keylen);
+  if (cipher &&
+      g_api.dec_init_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
+      g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1 &&
+      g_api.dec_init_ex(ctx, NULL, NULL, key, nonce) == 1 &&
+      (aadlen == 0 || g_api.dec_update(ctx, NULL, &l, aad, (int)aadlen) == 1) &&
+      (plen == 0 || g_api.dec_update(ctx, out, &l, ct, (int)plen) == 1)) {
+    if (plen > 0) total = l;
+    if (g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_SET_TAG, 16, tag) == 1 &&
+        g_api.dec_final_ex(ctx, out + total, &l) == 1 && total == (int)plen) {
+      *outlen = plen;
+      ok = 1;
+    }
+  }
+  g_api.cipher_ctx_free(ctx);
+  if (!ok) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  return out;
+}
+
+unsigned char *anl_crypto_aes256_gcm_encrypt(const unsigned char *key, long keylen,
+                                            const unsigned char *nonce, long noncelen,
+                                            const unsigned char *pt, long ptlen,
+                                            const unsigned char *aad, long aadlen,
+                                            long *outlen) {
+  if (keylen != 32) { if (outlen) *outlen = -1; return NULL; }
+  return anl_crypto_aes_gcm_encrypt(key, keylen, nonce, noncelen, pt, ptlen,
+                                    aad, aadlen, outlen);
 }
 
 unsigned char *anl_crypto_aes256_gcm_decrypt(const unsigned char *key, long keylen,
@@ -300,23 +459,109 @@ unsigned char *anl_crypto_aes256_gcm_decrypt(const unsigned char *key, long keyl
                                             const unsigned char *ct, long ctlen,
                                             const unsigned char *aad, long aadlen,
                                             long *outlen) {
+  if (keylen != 32) { if (outlen) *outlen = -1; return NULL; }
+  return anl_crypto_aes_gcm_decrypt(key, keylen, nonce, noncelen, ct, ctlen,
+                                    aad, aadlen, outlen);
+}
+
+unsigned char *anl_crypto_chacha20_poly1305_encrypt(const unsigned char *key, long keylen,
+                                                   const unsigned char *nonce, long noncelen,
+                                                   const unsigned char *pt, long ptlen,
+                                                   const unsigned char *aad, long aadlen,
+                                                   long *outlen) {
   if (outlen) *outlen = -1;
-  if (!key || !nonce || keylen != 32 || noncelen != 12 || !ct || !outlen ||
-      ctlen < 16 || ctlen - 16 > ANL_CRYPTO_MAX_DATA || aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA) return NULL;
-  long plen = ctlen - 16;
-  unsigned char *out = (unsigned char *)malloc(plen > 0 ? (size_t)plen : 1u);
+  if (!key || !nonce || keylen != 32 || noncelen != 12 || !outlen ||
+      (ptlen > 0 && !pt) || ptlen < 0 || ptlen > ANL_CRYPTO_MAX_DATA ||
+      aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA ||
+      (aadlen > 0 && !aad)) return NULL;
+  unsigned char *out = (unsigned char *)malloc((size_t)ptlen + 16u);
   if (!out) return NULL;
-  if (use_mbedtls()) return NULL;
+  if (use_mbedtls()) {
+    mbedtls_chachapoly_context ctx;
+    mbedtls_chachapoly_init(&ctx);
+    int rc = mbedtls_chachapoly_setkey(&ctx, key);
+    if (rc == 0) {
+      const unsigned char *in = ptlen > 0 ? pt : (const unsigned char *)"";
+      const unsigned char *ad = aadlen > 0 ? aad : (const unsigned char *)"";
+      rc = mbedtls_chachapoly_encrypt_and_tag(&ctx, (size_t)ptlen, nonce,
+                                              ad, (size_t)aadlen, in, out,
+                                              out + ptlen);
+    }
+    mbedtls_chachapoly_free(&ctx);
+    if (rc != 0) {
+      memset(out, 0, (size_t)ptlen + 16u);
+      free(out);
+      return NULL;
+    }
+    *outlen = ptlen + 16;
+    return out;
+  }
   if (!crypto_load()) { free(out); return NULL; }
+  void *cipher = g_api.evp_chacha20_poly1305 ? g_api.evp_chacha20_poly1305() : NULL;
+  if (!cipher) { free(out); return NULL; }
   void *ctx = g_api.cipher_ctx_new();
   if (!ctx) { free(out); return NULL; }
   int ok = 0, l = 0, total = 0;
+  if (g_api.enc_init_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
+      g_api.enc_init_ex(ctx, NULL, NULL, key, nonce) == 1 &&
+      (aadlen == 0 || g_api.enc_update(ctx, NULL, &l, aad, (int)aadlen) == 1) &&
+      (ptlen == 0 || g_api.enc_update(ctx, out, &l, pt, (int)ptlen) == 1)) {
+    if (ptlen > 0) total = l;
+    if (g_api.enc_final_ex(ctx, out + total, &l) == 1) {
+      total += l;
+      if (g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_GET_TAG, 16, out + ptlen) == 1 &&
+          total == (int)ptlen) {
+        *outlen = ptlen + 16;
+        ok = 1;
+      }
+    }
+  }
+  g_api.cipher_ctx_free(ctx);
+  if (!ok) { memset(out, 0, (size_t)ptlen + 16u); free(out); return NULL; }
+  return out;
+}
+
+unsigned char *anl_crypto_chacha20_poly1305_decrypt(const unsigned char *key, long keylen,
+                                                   const unsigned char *nonce, long noncelen,
+                                                   const unsigned char *ct, long ctlen,
+                                                   const unsigned char *aad, long aadlen,
+                                                   long *outlen) {
+  if (outlen) *outlen = -1;
+  if (!key || !nonce || keylen != 32 || noncelen != 12 || !ct || !outlen ||
+      ctlen < 16 || ctlen - 16 > ANL_CRYPTO_MAX_DATA ||
+      aadlen < 0 || aadlen > ANL_CRYPTO_MAX_DATA ||
+      (aadlen > 0 && !aad)) return NULL;
+  long plen = ctlen - 16;
+  unsigned char *out = (unsigned char *)malloc(plen > 0 ? (size_t)plen : 1u);
+  if (!out) return NULL;
   unsigned char tag[16];
   memcpy(tag, ct + plen, 16);
-  void *cipher = g_api.evp_aes_256_gcm();
-  if (cipher &&
-      g_api.dec_init_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
-      g_api.cipher_ctx_ctrl(ctx, ANL_EVP_CTRL_GCM_SET_IVLEN, 12, NULL) == 1 &&
+  if (use_mbedtls()) {
+    mbedtls_chachapoly_context ctx;
+    mbedtls_chachapoly_init(&ctx);
+    int rc = mbedtls_chachapoly_setkey(&ctx, key);
+    if (rc == 0) {
+      const unsigned char *ad = aadlen > 0 ? aad : (const unsigned char *)"";
+      const unsigned char *in = plen > 0 ? ct : (const unsigned char *)"";
+      rc = mbedtls_chachapoly_auth_decrypt(&ctx, (size_t)plen, nonce,
+                                           ad, (size_t)aadlen, tag, in, out);
+    }
+    mbedtls_chachapoly_free(&ctx);
+    if (rc != 0) {
+      memset(out, 0, plen > 0 ? (size_t)plen : 1u);
+      free(out);
+      return NULL;
+    }
+    *outlen = plen;
+    return out;
+  }
+  if (!crypto_load()) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  void *cipher = g_api.evp_chacha20_poly1305 ? g_api.evp_chacha20_poly1305() : NULL;
+  if (!cipher) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  void *ctx = g_api.cipher_ctx_new();
+  if (!ctx) { memset(out, 0, plen > 0 ? (size_t)plen : 1u); free(out); return NULL; }
+  int ok = 0, l = 0, total = 0;
+  if (g_api.dec_init_ex(ctx, cipher, NULL, NULL, NULL) == 1 &&
       g_api.dec_init_ex(ctx, NULL, NULL, key, nonce) == 1 &&
       (aadlen == 0 || g_api.dec_update(ctx, NULL, &l, aad, (int)aadlen) == 1) &&
       (plen == 0 || g_api.dec_update(ctx, out, &l, ct, (int)plen) == 1)) {
@@ -361,4 +606,132 @@ long anl_crypto_pbkdf2_sha256_hex(const unsigned char *password, long plen,
                    md, (int)out_len, raw) != 1) return 0;
   to_hex(raw, (size_t)out_len, out129);
   return 1;
+}
+
+static int hmac_raw_digest(int is_sha512, const unsigned char *key, size_t keylen,
+                           const unsigned char *msg, size_t msglen,
+                           unsigned char *out, size_t outlen) {
+  if (use_mbedtls()) {
+    const mbedtls_md_info_t *info = mbedtls_md_info_from_type(
+        is_sha512 ? MBEDTLS_MD_SHA512 : MBEDTLS_MD_SHA256);
+    if (!info || !out || outlen != (size_t)mbedtls_md_get_size(info)) return 0;
+    return mbedtls_md_hmac(info, key, keylen, msg, msglen, out) == 0;
+  }
+  if (keylen > (size_t)INT_MAX || !crypto_load()) return 0;
+  void *md = is_sha512
+      ? (g_api.evp_sha512 ? g_api.evp_sha512() : NULL)
+      : (g_api.evp_sha256 ? g_api.evp_sha256() : NULL);
+  if (!md) return 0;
+  unsigned int dlen = 0;
+  unsigned char *hm = g_api.hmac(md, key, (int)keylen, msg, msglen, out, &dlen);
+  return hm != NULL && (size_t)dlen == outlen;
+}
+
+static unsigned char *hkdf_impl(int is_sha512,
+                                const unsigned char *ikm, long ikmlen,
+                                const unsigned char *salt, long saltlen,
+                                const unsigned char *info, long infolen,
+                                long outlen) {
+  size_t hlen = is_sha512 ? 64u : 32u;
+  long maxout = 255L * (long)hlen;
+  if (ikmlen < 0 || ikmlen > ANL_CRYPTO_MAX_KDF_IN ||
+      saltlen < 0 || saltlen > ANL_CRYPTO_MAX_KDF_IN ||
+      infolen < 0 || infolen > ANL_CRYPTO_MAX_KDF_IN ||
+      outlen < 1 || outlen > maxout ||
+      (ikmlen > 0 && !ikm) || (saltlen > 0 && !salt) || (infolen > 0 && !info))
+    return NULL;
+  if (!use_mbedtls() && !crypto_load()) return NULL;
+  unsigned char zeros[64];
+  memset(zeros, 0, sizeof(zeros));
+  const unsigned char *ikmp = ikmlen > 0 ? ikm : (const unsigned char *)"";
+  const unsigned char *saltp = saltlen > 0 ? salt : zeros;
+  size_t salt_len = saltlen > 0 ? (size_t)saltlen : hlen;
+  const unsigned char *infop = infolen > 0 ? info : (const unsigned char *)"";
+  unsigned char prk[64];
+  if (!hmac_raw_digest(is_sha512, saltp, salt_len, ikmp, (size_t)ikmlen, prk, hlen))
+    return NULL;
+  unsigned char *out = (unsigned char *)malloc((size_t)outlen);
+  size_t msgcap = hlen + (size_t)infolen + 1u;
+  unsigned char *msg = (unsigned char *)malloc(msgcap);
+  if (!out || !msg) {
+    memset(prk, 0, sizeof(prk));
+    free(out);
+    free(msg);
+    return NULL;
+  }
+  unsigned char t[64];
+  size_t tlen = 0;
+  size_t done = 0;
+  unsigned int ctr = 1;
+  int ok = 1;
+  memset(t, 0, sizeof(t));
+  while (done < (size_t)outlen) {
+    size_t mlen = 0;
+    if (tlen > 0) {
+      memcpy(msg, t, tlen);
+      mlen += tlen;
+    }
+    if (infolen > 0) {
+      memcpy(msg + mlen, infop, (size_t)infolen);
+      mlen += (size_t)infolen;
+    }
+    msg[mlen++] = (unsigned char)ctr;
+    if (!hmac_raw_digest(is_sha512, prk, hlen, msg, mlen, t, hlen)) {
+      ok = 0;
+      break;
+    }
+    tlen = hlen;
+    size_t take = (size_t)outlen - done;
+    if (take > hlen) take = hlen;
+    memcpy(out + done, t, take);
+    done += take;
+    ctr++;
+  }
+  memset(prk, 0, sizeof(prk));
+  memset(t, 0, sizeof(t));
+  memset(msg, 0, msgcap);
+  free(msg);
+  if (!ok) {
+    memset(out, 0, (size_t)outlen);
+    free(out);
+    return NULL;
+  }
+  return out;
+}
+
+unsigned char *anl_crypto_hkdf_sha256(const unsigned char *ikm, long ikmlen,
+                                      const unsigned char *salt, long saltlen,
+                                      const unsigned char *info, long infolen,
+                                      long outlen) {
+  return hkdf_impl(0, ikm, ikmlen, salt, saltlen, info, infolen, outlen);
+}
+
+unsigned char *anl_crypto_hkdf_sha512(const unsigned char *ikm, long ikmlen,
+                                      const unsigned char *salt, long saltlen,
+                                      const unsigned char *info, long infolen,
+                                      long outlen) {
+  return hkdf_impl(1, ikm, ikmlen, salt, saltlen, info, infolen, outlen);
+}
+
+long anl_crypto_ct_equal(const unsigned char *a, long alen,
+                         const unsigned char *b, long blen) {
+  if (alen < 0 || blen < 0 || alen != blen) return 0;
+  if (alen == 0) return 1;
+  if (!a || !b) return 0;
+  const volatile unsigned char *va = a;
+  const volatile unsigned char *vb = b;
+  volatile unsigned char diff = 0;
+  for (long i = 0; i < alen; ++i) {
+    diff = (unsigned char)(diff | (va[i] ^ vb[i]));
+  }
+  return diff == 0;
+}
+
+void anl_crypto_zeroize(void *p, long len) {
+  if (!p || len <= 0) return;
+  volatile unsigned char *v = (volatile unsigned char *)p;
+  while (len > 0) {
+    *v++ = 0;
+    --len;
+  }
 }

@@ -4402,6 +4402,37 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "crypto.sha1_hex_or") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "crypto.hmac_sha1_hex_or") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
+  if ((atom_is(head, "crypto.chacha20_poly1305_encrypt_or") ||
+       atom_is(head, "crypto.chacha20_poly1305_decrypt_or")) && len == 6) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report);
+  }
+  if ((atom_is(head, "crypto.hkdf_sha256_or") || atom_is(head, "crypto.hkdf_sha512_or")) && len == 6) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report);
+  }
+  if (atom_is(head, "crypto.ct_equal") && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "bytes.zeroize") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if (atom_is(head, "regex.compile") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
@@ -5502,6 +5533,7 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "bytes.new") || atom_is(head, "bytes.append_u8") ||
                  atom_is(head, "bytes.append2_u8") || atom_is(head, "bytes.append_str") || atom_is(head, "bytes.append_range") || atom_is(head, "bytes.append_range_u8") || atom_is(head, "bytes.append_range2_u8") ||
                  atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.set_u8") || atom_is(head, "bytes.copy_within") ||
+                 atom_is(head, "bytes.zeroize") ||
                  atom_is(head, "bytes.slice_to_string") || atom_is(head, "bytes.as_string") ||
                  atom_is(head, "bytes.truncate") || atom_is(head, "bytes.reserve") ||
                  atom_is(head, "bytes.set_len") || atom_is(head, "bytes.capacity") ||

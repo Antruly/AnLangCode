@@ -189,6 +189,7 @@ void anl_tls_free_buf(void *p, long len) {
 #include <unistd.h>
 #include "anl_tls_runtime.h"
 #include "anl_net_runtime.h"
+#include "anl_crypto_runtime.h"
 
 #define ANL_TLS_MAGIC 0x55544c53u
 #define ANL_TLS_LISTEN_MAGIC 0x55544c52u
@@ -451,6 +452,8 @@ typedef struct anl_x509_api {
   const char *(*obj_nid2sn)(int);
   int (*x509_get_signature_nid)(const void *);
   int (*x509_digest)(const void *, const void *, unsigned char *, unsigned int *);
+  void *(*x509_get_x509_pubkey)(const void *);
+  int (*i2d_x509_pubkey)(const void *, unsigned char **);
   const void *(*evp_sha256)(void);
   int (*x509_check_host)(const void *, const char *, size_t, unsigned int, char **);
   int (*x509_check_ip_asc)(const void *, const char *, unsigned int);
@@ -512,6 +515,8 @@ static int x509_load(void) {
     g_x509.obj_nid2sn = (const char *(*)(int))dlsym(lib, "OBJ_nid2sn");
     g_x509.x509_get_signature_nid = (int (*)(const void *))dlsym(lib, "X509_get_signature_nid");
     g_x509.x509_digest = (int (*)(const void *, const void *, unsigned char *, unsigned int *))dlsym(lib, "X509_digest");
+    g_x509.x509_get_x509_pubkey = (void *(*)(const void *))dlsym(lib, "X509_get_X509_PUBKEY");
+    g_x509.i2d_x509_pubkey = (int (*)(const void *, unsigned char **))dlsym(lib, "i2d_X509_PUBKEY");
     g_x509.evp_sha256 = (const void *(*)(void))dlsym(lib, "EVP_sha256");
     g_x509.x509_check_host = (int (*)(const void *, const char *, size_t, unsigned int, char **))dlsym(lib, "X509_check_host");
     g_x509.x509_check_ip_asc = (int (*)(const void *, const char *, unsigned int))dlsym(lib, "X509_check_ip_asc");
@@ -1055,6 +1060,32 @@ static long x509_query_string(void *cert, long field, char *out, long cap) {
       int nid = g_x509.x509_get_signature_nid(cert);
       const char *sn = g_x509.obj_nid2sn(nid);
       return copy_cstr_bounded(out, cap, sn ? sn : "unknown");
+    }
+    case 10:
+    case 11: {
+      void *pubkey = g_x509.x509_get_x509_pubkey
+          ? g_x509.x509_get_x509_pubkey(cert) : NULL;
+      if (!pubkey || !g_x509.i2d_x509_pubkey) return -1;
+      int derlen = g_x509.i2d_x509_pubkey(pubkey, NULL);
+      if (derlen <= 0 || derlen > 65536) return -1;
+      unsigned char *der = (unsigned char *)malloc((size_t)derlen);
+      if (!der) return -1;
+      unsigned char *p = der;
+      if (g_x509.i2d_x509_pubkey(pubkey, &p) != derlen) {
+        free(der);
+        return -1;
+      }
+      char hex[129];
+      long want = field == 10 ? 64 : 128;
+      int ok;
+      if (field == 10)
+        ok = anl_crypto_sha256_hex(der, (long)derlen, hex) != 0;
+      else
+        ok = anl_crypto_sha512_hex(der, (long)derlen, hex) != 0;
+      free(der);
+      if (!ok || cap < want) return -1;
+      memcpy(out, hex, (size_t)want);
+      return want;
     }
     default:
       return -1;

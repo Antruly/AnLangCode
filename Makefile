@@ -54,6 +54,10 @@ JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/js
             $(BUILD_DIR)/jsonobj/mt_md4.o $(BUILD_DIR)/jsonobj/mt_ripemd160.o \
             $(BUILD_DIR)/jsonobj/mt_platform_util.o $(BUILD_DIR)/jsonobj/mt_entropy.o \
             $(BUILD_DIR)/jsonobj/mt_entropy_poll.o $(BUILD_DIR)/jsonobj/mt_timing.o $(BUILD_DIR)/jsonobj/mt_pkcs5.o \
+            $(BUILD_DIR)/jsonobj/mt_aes.o $(BUILD_DIR)/jsonobj/mt_cipher.o \
+            $(BUILD_DIR)/jsonobj/mt_cipher_wrap.o $(BUILD_DIR)/jsonobj/mt_gcm.o \
+            $(BUILD_DIR)/jsonobj/mt_constant_time.o $(BUILD_DIR)/jsonobj/mt_chacha20.o \
+            $(BUILD_DIR)/jsonobj/mt_poly1305.o $(BUILD_DIR)/jsonobj/mt_chachapoly.o \
             $(BUILD_DIR)/jsonobj/anl_net_runtime.o $(BUILD_DIR)/jsonobj/anl_async_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_coro_runtime.o $(BUILD_DIR)/jsonobj/anl_fs_runtime.o $(BUILD_DIR)/jsonobj/anl_tls_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_time_runtime.o $(BUILD_DIR)/jsonobj/anl_parse_runtime.o \
@@ -620,6 +624,9 @@ zlib-test: all
 
 crypto-test: all
 	python3 tests/crypto_smoke.py
+
+crypto-safe-test: all
+	python3 tests/crypto_safe_smoke.py
 
 backends-test: all
 	python3 tests/backends_smoke.py

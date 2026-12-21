@@ -16,7 +16,8 @@ explicitly marked **unverified**. Raw guest output and the exact commands are in
   `anlangc.exe check/run`, imports, `std.os` file/stat/pipe/dup/dup2/fcntl and
   socket primitives (including `std.os` loopback TCP and `std.net` loopback
   TCP), `std.crypto` (bundled mbedTLS SHA-256 vector, HMAC, SHA-512, PBKDF2,
-  random bytes), `std.zlib` compress/decompress, `std.process`/`std.env`/`std.time`,
+  random bytes; new AES-GCM/ChaCha20-Poly1305/HKDF builtins compile against the
+  same vendored mbedTLS subset, not re-verified in the Windows VM in this slice), `std.zlib` compress/decompress, `std.process`/`std.env`/`std.time`,
   `std.fs` file/dir/walk/realpath/symlink operations, and existing interpreter
   examples and test cases.
 - Native code generation (`anlangc build` / `native-run`) is **not** ported yet:

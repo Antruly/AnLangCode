@@ -5332,6 +5332,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (bytes.data_addr %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("u64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "bytes.zeroize")) {
+    if (len != 2) return fail(g->ctx, expr, "bytes.zeroize takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "bytes.zeroize requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (bytes.zeroize %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return fail(g->ctx, expr, "vec.new_u32 takes u64 capacity");
     const anl_sexpr *nt = NULL; size_t nv = 0;
@@ -6783,6 +6792,69 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (crypto.random_bytes_or %%%zu %%%zu))", t, nv, fv)) return false;
     *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.sha1_hex_or")) {
+    if (len != 3) return fail(g->ctx, expr, "crypto.sha1_hex_or takes data and fallback");
+    const anl_sexpr *dt = NULL, *ft = NULL; size_t dv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &dt, &dv) || !lower_expr(g, items[2], &ft, &fv) ||
+        !atom_is(dt, "string") || !atom_is(ft, "string"))
+      return fail(g->ctx, expr, "crypto.sha1_hex_or requires strings");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (crypto.sha1_hex_or %%%zu %%%zu))", t, dv, fv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.hmac_sha1_hex_or")) {
+    if (len != 4) return fail(g->ctx, expr, "crypto.hmac_sha1_hex_or takes key, message, fallback");
+    const anl_sexpr *kt = NULL, *mt = NULL, *ft = NULL; size_t kv = 0, mv = 0, fv = 0;
+    if (!lower_expr(g, items[1], &kt, &kv) || !lower_expr(g, items[2], &mt, &mv) ||
+        !lower_expr(g, items[3], &ft, &fv) ||
+        !atom_is(kt, "string") || !atom_is(mt, "string") || !atom_is(ft, "string"))
+      return fail(g->ctx, expr, "crypto.hmac_sha1_hex_or requires strings");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (crypto.hmac_sha1_hex_or %%%zu %%%zu %%%zu))", t, kv, mv, fv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.chacha20_poly1305_encrypt_or") ||
+      atom_is(head, "crypto.chacha20_poly1305_decrypt_or")) {
+    if (len != 6) return fail(g->ctx, expr, "crypto chacha op takes key, nonce, data, aad, fallback");
+    const anl_sexpr *ts[5]; size_t vs[5];
+    for (size_t i = 0; i < 5; ++i) {
+      if (!lower_expr(g, items[i + 1], &ts[i], &vs[i]) || !atom_is(ts[i], "string"))
+        return fail(g->ctx, expr, "crypto chacha op requires strings");
+    }
+    const size_t t = g->temp_counter++;
+    const char *op = atom_is(head, "crypto.chacha20_poly1305_encrypt_or")
+        ? "crypto.chacha20_poly1305_encrypt_or" : "crypto.chacha20_poly1305_decrypt_or";
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, op, vs[0], vs[1], vs[2], vs[3], vs[4])) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.hkdf_sha256_or") || atom_is(head, "crypto.hkdf_sha512_or")) {
+    if (len != 6) return fail(g->ctx, expr, "crypto hkdf op takes ikm, salt, info, out_len, fallback");
+    const anl_sexpr *ts[5]; size_t vs[5];
+    for (size_t i = 0; i < 5; ++i) {
+      if (!lower_expr(g, items[i + 1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0], "string") || !atom_is(ts[1], "string") ||
+        !atom_is(ts[2], "string") || !atom_is(ts[3], "u32") ||
+        !atom_is(ts[4], "string"))
+      return fail(g->ctx, expr, "crypto hkdf op requires string, string, string, u32, string");
+    const size_t t = g->temp_counter++;
+    const char *op = atom_is(head, "crypto.hkdf_sha256_or")
+        ? "crypto.hkdf_sha256_or" : "crypto.hkdf_sha512_or";
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, op, vs[0], vs[1], vs[2], vs[3], vs[4])) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "crypto.ct_equal")) {
+    if (len != 3) return fail(g->ctx, expr, "crypto.ct_equal takes two strings");
+    const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &bt, &bv) ||
+        !atom_is(at, "string") || !atom_is(bt, "string"))
+      return fail(g->ctx, expr, "crypto.ct_equal requires strings");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (crypto.ct_equal %%%zu %%%zu))", t, av, bv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
   if (atom_is(head, "regex.compile")) {
     if (len != 2) return fail(g->ctx, expr, "regex.compile takes string");

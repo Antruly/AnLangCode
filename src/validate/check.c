@@ -5850,6 +5850,17 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "bytes.zeroize")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                  "bytes.zeroize takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT ||
+        h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "bytes.zeroize requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "vec.new_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "vec.new_u32 takes capacity");
     anl_sem_type *n = NULL;
@@ -6959,6 +6970,59 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
         n->kind != ANL_SEM_INT || n->bits != 64 || n->is_signed || f->kind != ANL_SEM_STRING)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto.random_bytes_or requires u64 and string");
     *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.sha1_hex_or")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto.sha1_hex_or takes data and fallback");
+    anl_sem_type *d = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &d) || !lookup_temp(fc, items[2], &f) ||
+        d->kind != ANL_SEM_STRING || f->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto.sha1_hex_or requires strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.hmac_sha1_hex_or")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto.hmac_sha1_hex_or takes key, message, fallback");
+    anl_sem_type *k = NULL, *m = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &k) || !lookup_temp(fc, items[2], &m) ||
+        !lookup_temp(fc, items[3], &f) ||
+        k->kind != ANL_SEM_STRING || m->kind != ANL_SEM_STRING || f->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto.hmac_sha1_hex_or requires strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.chacha20_poly1305_encrypt_or") ||
+      atom_is(head, "crypto.chacha20_poly1305_decrypt_or")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto chacha op takes key, nonce, data, aad, fallback");
+    bool all_str = true;
+    for (size_t i = 1; i < 6; ++i) {
+      anl_sem_type *t = NULL;
+      if (!lookup_temp(fc, items[i], &t) || t->kind != ANL_SEM_STRING) all_str = false;
+    }
+    if (!all_str) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto chacha op requires strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.hkdf_sha256_or") || atom_is(head, "crypto.hkdf_sha512_or")) {
+    if (len != 6) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto hkdf op takes ikm, salt, info, out_len, fallback");
+    anl_sem_type *ikm = NULL, *salt = NULL, *info = NULL, *olen = NULL, *f = NULL;
+    if (!lookup_temp(fc, items[1], &ikm) || !lookup_temp(fc, items[2], &salt) ||
+        !lookup_temp(fc, items[3], &info) || !lookup_temp(fc, items[4], &olen) ||
+        !lookup_temp(fc, items[5], &f) ||
+        ikm->kind != ANL_SEM_STRING || salt->kind != ANL_SEM_STRING ||
+        info->kind != ANL_SEM_STRING || f->kind != ANL_SEM_STRING ||
+        olen->kind != ANL_SEM_INT || olen->bits != 32 || olen->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto hkdf op requires strings and u32 out_len");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "crypto.ct_equal")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "crypto.ct_equal takes two strings");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_STRING || b->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "crypto.ct_equal requires strings");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
   if (atom_is(head, "regex.compile")) {

@@ -4,6 +4,9 @@ Source: https://github.com/Mbed-TLS/mbedtls (v2.28.8)
 License: Apache-2.0 (see LICENSE in this directory).
 
 Only the crypto primitives needed by AnLang's safe crypto provider are vendored:
-SHA-256/SHA-512/SHA-1/MD5/MD2/MD4/RIPEMD-160 (MD dispatch), platform_util,
-entropy and entropy_poll. This supports `std.crypto` with
+SHA-256/SHA-512/SHA-1/MD5/MD2/MD4/RIPEMD-160 (MD dispatch), AES (pure C),
+GCM/cipher wrapper, ChaCha20/Poly1305/ChaCha20-Poly1305, constant-time helpers,
+PBKDF2, platform_util, entropy/entropy_poll and timing. The vendored
+`include/mbedtls/config.h` enables only these modules (plus the platform/FS
+support they need). This supports `std.crypto` with
 `ANLANG_CRYPTO_BACKEND=mbedtls` without external build dependencies.
