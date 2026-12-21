@@ -119,7 +119,7 @@ TOOLS = [
     },
     {
         "name": "anlang_stdlib",
-        "description": "List 50 standard library modules and exported functions as JSON summaries (including vendored std.http1/std.http2/std.http3/std.grpc protocol libraries and std.anio async loop adapter, std.simd SIMD helpers, simd byte add/sub and unchecked digit parsers, unchecked str/vec/bytes hot-path primitives, buffer data addresses with raw pointer access, std.mem arena module, std.mstr pool module, std.gvec generic Vec<T> container for u8/u32/u64 elements, std.gopt generic Option<T> module, std.gpair generic Pair<T, U> module, std.os syscall primitives, and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
+        "description": "List 50 standard library modules and exported functions as JSON summaries (including vendored std.http1/std.http2/std.http3/std.grpc protocol libraries and std.anio async loop adapter, std.simd SIMD helpers, simd byte add/sub and unchecked digit parsers, unchecked str/vec/bytes hot-path primitives, buffer data addresses with raw pointer access, std.mem arena module, std.mstr mutable-string pool module with generation-checked handles, std.strbuf compatibility string builder on the shared bytes engine, std.gvec generic Vec<T> container for u8/u32/u64 elements, std.gopt generic Option<T> module, std.gpair generic Pair<T, U> module, std.os syscall primitives, and provider-backed json/crypto/tls/net/async/coro/zlib/gzip/regex/fs/time/codec/utf8).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -171,7 +171,7 @@ TOOLS = [
 
 RESOURCES = [
     {"uri": "anlang://docs/anl", "name": "ANL syntax", "mimeType": "text/markdown", "description": "High-level .anl language syntax", "path": "docs/ANL_FORMAT.md"},
-    {"uri": "anlang://docs/stdlib", "name": "Standard library", "mimeType": "text/markdown", "description": "anlang standard library API", "path": "docs/STDLIB.md"},
+    {"uri": "anlang://docs/stdlib", "name": "Standard library", "mimeType": "text/markdown", "description": "anlang standard library API (including std.mstr mutable strings and std.strbuf compatibility layer)", "path": "docs/STDLIB.md"},
     {"uri": "anlang://docs/llvm", "name": "LLVM backend", "mimeType": "text/markdown", "description": "LLVM backend design and limits", "path": "docs/LLVM_BACKEND.md"},
     {"uri": "anlang://docs/benchmarks", "name": "Benchmarks", "mimeType": "text/markdown", "description": "Benchmark methodology and comparisons", "path": "docs/BENCHMARKS.md"},
     {"uri": "anlang://docs/ffi", "name": "FFI", "mimeType": "text/markdown", "description": "C FFI and dynamic library support", "path": "docs/C_FFI.md"},

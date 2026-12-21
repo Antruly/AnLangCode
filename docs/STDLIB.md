@@ -292,7 +292,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `finish(h) -> string`（经共享 `bytes` 引擎 `bytes.to_string`，独立字符串副本）；
 - `clear(h)`、`free(h)`；
 - 需要 `alloc` 效果；解释器与原生后端行为一致。
-- 实现与兼容说明：内部存储已由 `vec<u32>` 切换为与 `std.mstr` 共享的 `bytes` 字节缓冲引擎（单缓冲 `bytes` 句柄 + 字节存储，见 `docs/MUTABLE_STRING.md` §4.3）；以上函数名、参数与返回类型、`i64` 句柄、失败哨兵与输出语义均保持不变。`std.strbuf` 现为既有调用方的**兼容层**：旧句柄不带世代校验，调用方不得在 `free` 后继续使用句柄；新代码应使用 `std.mstr`（池 + 世代校验句柄，可确定性拒绝陈旧句柄）。`std.strbuf` 至少保留一个次版本，本设计周期内无弃用移除计划。
+- 实现与兼容说明：内部存储已由 `vec<u32>` 切换为与 `std.mstr` 共享的 `bytes` 字节缓冲引擎（单缓冲 `bytes` 句柄 + 字节存储，见 `docs/MUTABLE_STRING.md` §4.3）；以上函数名、参数与返回类型、`i64` 句柄、失败哨兵与输出语义均保持不变。`std.strbuf` 现为既有调用方的**兼容层**：旧句柄不带世代校验，调用方不得在 `free` 后继续使用句柄；新代码应使用 `std.mstr`（池 + 世代校验句柄，可确定性拒绝陈旧句柄）。`std.strbuf` 自 v0.1 起标记为兼容层/弃用，至少保留到下一个次版本（v0.2），移除需单独立项并经维护者确认，本设计周期内不删除；完整弃用与兼容时间表见 `docs/MUTABLE_STRING.md` §7.3。
 
 ## `std.set`（动态 `u32` 集合，Issue #2）
 
@@ -463,7 +463,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 
 ## `std.mstr`
 
-纯 AnLang 可变字符串模块（池 + 世代槽表，阶段 11(b) 骨架、11(c) 的 `replace`/`trim`/`trim_end`/`append_range` 与 11(d1) 的 `slice`/`view`/`finish`/`dup`；完整设计见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
+纯 AnLang 可变字符串模块（池 + 世代槽表；阶段 11(b)–11(d2) 已实现，11(e) 条件阶段以无代码改动 + 基准实测证据关闭、11(f) 文档与同步收尾完成；完整设计、决策记录与弃用时间表见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
 
 - `pool_new(max_live u64) -> i64`：创建池；`max_live == 0` 取默认 8，否则向上取 2 的幂并夹取到 `[8, 1048576]`；`max_live > 1048576` 或分配失败返回 0；
 - `pool_destroy(pool i64) -> bool`：校验池头后释放所有 live 数据缓冲及池缓冲；无效或伪造池返回 false 且不调用 `bytes.free`；销毁后的池句柄按约定不得再使用；
@@ -487,7 +487,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；仍为计划的剩余项为条件阶段 11(e)/11(f)。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2）；模块总数保持 50，完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
 
 ## `std.hash`
 

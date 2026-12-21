@@ -256,7 +256,8 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 
 其余 smoke/安全/provider 目标（全部通过）：`mem-test`、`io-test`、`backend-test`、
 `consistency-test`、`anhi-test`、`fuzz-test`、`visibility-test`、`diag-test`、
-`vec-test`、`strbuf-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
+`vec-test`、`strbuf-test`、`strbuf-hex-test`、`strbuf-slice-test`、`mstr-test`、
+`mstr-fuzz-test`、`mstr-view-test`、`set-test`、`map-test`、`hash-test`、`for-test`、
 `safety-test`、`deps-test`、`property-test`、`random-test`、`json-test`、
 `json-query-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`time-test`、`codec-test`、`process-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`utf8-test`、
