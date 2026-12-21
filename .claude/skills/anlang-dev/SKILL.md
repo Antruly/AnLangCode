@@ -23,6 +23,7 @@ make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, d
 make pattern-match-test # match expression vertical slice: enum payload/bool/int/string/wildcard/struct/result patterns, exhaustiveness/duplicate/unreachable diagnostics, binding types, dual-backend parity + ASan (`tests/pattern_match_smoke.py`)
 make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPPORTED; 64-bit boundary dual-backend + clang IR parity
 make traits-test     # trait/impl/bounds/where 静态单态化垂直切片正反例与双后端对拍
+make traits-default-test # trait 默认方法体正反例/impl 省略与覆盖/跨模块 .anh 契约/双后端与 ASan/LSan 对拍
 make traits-spec-test # trait/impl 诊断契约与设计文档门禁
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests

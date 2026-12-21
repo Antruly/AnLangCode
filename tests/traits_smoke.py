@@ -541,10 +541,12 @@ def test_negative():
     (fn eq (params (a u64) (b u64)) (ret bool) (effects)
       (return (const bool true))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
-        ("default_method_unsupported", "E_UNSUPPORTED",
-         "trait method bodies are not supported", "TYPE", '''(anl 1
+        ("default_method_impure", "E_EFFECT_MISMATCH",
+         "trait default method body must only use Self, parameters, and pure functions",
+         "EFFECT", '''(anl 1
   (module smoke.tr_default)
   (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)
+    (println a)
     (return (const bool true))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
         ("associated_item_unsupported", "E_UNSUPPORTED",

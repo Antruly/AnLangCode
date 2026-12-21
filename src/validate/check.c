@@ -10007,6 +10007,7 @@ typedef struct anl_gen_impl_method {
   const anl_sexpr *decl;
   const anl_sexpr *symbol_atom;
   char *symbol;
+  bool is_default;
 } anl_gen_impl_method;
 
 typedef struct anl_gen_impl {
@@ -11223,6 +11224,151 @@ static bool gen_module_has_trait_features(anl_gen_ctx *g) {
   return false;
 }
 
+static bool gen_trait_method_has_body(const anl_sexpr *method) {
+  return find_fn_field(method, "blocks") != NULL;
+}
+
+static const anl_sexpr *gen_find_fn_decl_by_name(anl_gen_ctx *g,
+                                                 const anl_sexpr *name) {
+  if (!is_atom(name)) return NULL;
+  const anl_sexpr *sections[2] = {g->module->imports, g->module->functions};
+  for (size_t s = 0; s < 2u; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (!is_form(fn, "fn") || fn->as.list.len < 2u) continue;
+      if (atoms_equal(fn->as.list.items[1], name)) return fn;
+    }
+  }
+  return NULL;
+}
+
+static bool gen_default_body_effectful_builtin(const anl_sexpr *head) {
+  if (!is_atom(head)) return false;
+  static const char *const exact[] = {
+      "print", "println", "eprint", "eprintln", "call.fn", "call.fnptr",
+      "call.extern", "unsafe", "export.fnptr", "extern.global.get",
+      "extern.global.set", "ffi.make", "ffi.get", "lib.open", "lib.symbol",
+      "lib.close", "time.sleep_ms", "stdin.read", "stdin.read_line",
+      "stdin.read_all", "alloc", "own.new", "own.take", "own.drop",
+      "shared.new", "shared.clone", "shared.drop", "shared.borrow"};
+  for (size_t i = 0; i < sizeof(exact) / sizeof(exact[0]); ++i) {
+    if (atom_is(head, exact[i])) return true;
+  }
+  static const char *const prefixes[] = {
+      "file.", "stdin.", "env.", "net.", "tls.", "process.", "os.",
+      "sync.", "thread.", "lib.", "ffi.", "extern.global.", "coro."};
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+    size_t n = strlen(prefixes[i]);
+    if (head->as.atom.len >= n &&
+        memcmp(head->as.atom.data, prefixes[i], n) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool gen_check_trait_default_pure_expr(anl_gen_ctx *g,
+                                              const anl_sexpr *e) {
+  if (!is_list(e) || e->as.list.len == 0) return true;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (atom_is(head, "call")) {
+    const anl_sexpr *fname = e->as.list.len >= 2 ? e->as.list.items[1] : NULL;
+    if (is_list(fname) && is_form(fname, "inst") &&
+        fname->as.list.len >= 2 && is_atom(fname->as.list.items[1])) {
+      fname = fname->as.list.items[1];
+    }
+    if (is_atom(fname)) {
+      const anl_sexpr *decl = gen_find_fn_decl_by_name(g, fname);
+      const anl_sexpr *eff = decl != NULL
+          ? find_fn_field(decl, "effects") : NULL;
+      unsigned mask = 0u;
+      if (eff != NULL && gen_effect_mask_of(eff, &mask) && mask != 0u) {
+        return gen_fail_fmt(g, e, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                            "trait default method body must only call pure "
+                            "functions: %.*s declares effects",
+                            (int)fname->as.atom.len, fname->as.atom.data);
+      }
+    }
+  } else if (atom_is(head, "call.trait")) {
+    const anl_sexpr *trait_name = NULL;
+    const anl_sexpr *method_name = e->as.list.len >= 3
+        ? e->as.list.items[2] : NULL;
+    if (e->as.list.len >= 2 && is_atom(e->as.list.items[1])) {
+      trait_name = e->as.list.items[1];
+    } else if (e->as.list.len >= 2 && is_list(e->as.list.items[1]) &&
+               e->as.list.items[1]->as.list.len == 2u &&
+               is_atom(e->as.list.items[1]->as.list.items[0])) {
+      trait_name = e->as.list.items[1]->as.list.items[0];
+    }
+    if (trait_name != NULL && is_atom(method_name)) {
+      const anl_sexpr *trait = gen_find_trait_decl(g, trait_name);
+      const anl_sexpr *method = trait != NULL
+          ? gen_trait_find_method(trait, method_name) : NULL;
+      const anl_sexpr *eff = method != NULL
+          ? find_fn_field(method, "effects") : NULL;
+      unsigned mask = 0u;
+      if (eff != NULL && gen_effect_mask_of(eff, &mask) && mask != 0u) {
+        return gen_fail_fmt(g, e, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                            "trait default method body must only call pure "
+                            "functions: %.*s.%.*s declares effects",
+                            (int)trait_name->as.atom.len,
+                            trait_name->as.atom.data,
+                            (int)method_name->as.atom.len,
+                            method_name->as.atom.data);
+      }
+    }
+  } else if (gen_default_body_effectful_builtin(head)) {
+    return gen_fail(g, e, ANL_DIAG_E_EFFECT_MISMATCH, "EFFECT",
+                    "trait default method body must only use Self, "
+                    "parameters, and pure functions");
+  }
+  for (size_t i = 1; i < e->as.list.len; ++i) {
+    if (!gen_check_trait_default_pure_expr(g, e->as.list.items[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool gen_check_trait_default_pure(anl_gen_ctx *g,
+                                         const anl_sexpr *method) {
+  if (!gen_trait_method_has_body(method)) return true;
+  const anl_sexpr *blocks = find_fn_field(method, "blocks");
+  if (blocks == NULL) return true;
+  return gen_check_trait_default_pure_expr(g, blocks);
+}
+
+static const anl_sexpr *gen_subst_self_expr(anl_gen_ctx *g,
+                                            const anl_sexpr *e,
+                                            const anl_sexpr *target) {
+  if (e == NULL) return NULL;
+  if (is_atom(e)) return atom_is(e, "Self") ? target : e;
+  if (!is_list(e)) return e;
+  const anl_sexpr **items = (const anl_sexpr **)gen_alloc(
+      g, e->as.list.len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (items == NULL) return NULL;
+  bool changed = false;
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    items[i] = gen_subst_self_expr(g, e->as.list.items[i], target);
+    if (items[i] == NULL) return NULL;
+    if (items[i] != e->as.list.items[i]) changed = true;
+  }
+  if (!changed) return e;
+  return gen_new_list(g, items, e->as.list.len, e->span);
+}
+
+static bool gen_make_default_method_decl(anl_gen_ctx *g,
+                                         const anl_sexpr *trait_method,
+                                         const anl_sexpr *target,
+                                         const anl_sexpr **out) {
+  const anl_sexpr *decl = gen_subst_self_expr(g, trait_method, target);
+  if (decl == NULL) return false;
+  *out = decl;
+  return true;
+}
+
 static bool gen_collect_traits_impls(anl_gen_ctx *g) {
   g->has_traits = false;
   if (g->module->traits != NULL) {
@@ -11247,6 +11393,11 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
         return false;
       }
       g->trait_decls[g->trait_decl_count++] = decl;
+      for (size_t j = 2; j < decl->as.list.len; ++j) {
+        const anl_sexpr *m = decl->as.list.items[j];
+        if (!is_form(m, "fn") || m->as.list.len < 2u) continue;
+        if (!gen_check_trait_default_pure(g, m)) return false;
+      }
       g->has_traits = true;
     }
   }
@@ -11395,11 +11546,35 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
           }
         }
         if (!found) {
-          return gen_fail_fmt(g, decl, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
-                              "impl %.*s %s is missing method %.*s",
-                              (int)trait_name->as.atom.len,
-                              trait_name->as.atom.data, type_key,
-                              (int)mname->as.atom.len, mname->as.atom.data);
+          if (!gen_trait_method_has_body(trait_method)) {
+            return gen_fail_fmt(g, decl, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+                                "impl %.*s %s is missing method %.*s",
+                                (int)trait_name->as.atom.len,
+                                trait_name->as.atom.data, type_key,
+                                (int)mname->as.atom.len, mname->as.atom.data);
+          }
+          char *symbol = NULL;
+          size_t symbol_len = 0;
+          if (!gen_make_impl_symbol(g, trait_name, type_key, type_key_len,
+                                    mname, &symbol, &symbol_len)) {
+            return false;
+          }
+          anl_sexpr *symbol_atom = gen_new_atom(g, symbol, symbol_len,
+                                                trait_method->span);
+          if (symbol_atom == NULL) return false;
+          if (!gen_reserve(g, (void **)&impl->methods, &impl->method_cap,
+                           impl->method_count + 1u,
+                           sizeof(anl_gen_impl_method),
+                           _Alignof(anl_gen_impl_method))) {
+            return false;
+          }
+          anl_gen_impl_method *slot = &impl->methods[impl->method_count++];
+          memset(slot, 0, sizeof(*slot));
+          slot->name = mname;
+          slot->decl = trait_method;
+          slot->symbol = symbol;
+          slot->symbol_atom = symbol_atom;
+          slot->is_default = true;
         }
       }
       g->impl_count += 1u;
@@ -11481,8 +11656,15 @@ static bool gen_generate_impl_fns(anl_gen_ctx *g) {
     anl_gen_impl *impl = &g->impls[i];
     for (size_t j = 0; j < impl->method_count; ++j) {
       anl_gen_impl_method *m = &impl->methods[j];
+      const anl_sexpr *source = m->decl;
+      if (m->is_default) {
+        if (!gen_make_default_method_decl(g, m->decl, impl->target,
+                                          &source)) {
+          return false;
+        }
+      }
       const anl_sexpr *concrete = NULL;
-      if (!gen_rewrite_fn(g, m->decl, NULL, NULL, m->symbol_atom,
+      if (!gen_rewrite_fn(g, source, NULL, NULL, m->symbol_atom,
                           &concrete)) {
         return false;
       }
