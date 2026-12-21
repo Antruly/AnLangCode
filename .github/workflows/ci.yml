@@ -168,6 +168,8 @@ jobs:
         run: make language-completion-test
       - name: 128-bit integer rejection and dual-backend smoke
         run: make i128-test
+      - name: Documentation drift, links and docs contract test
+        run: make docs-drift-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

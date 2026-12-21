@@ -1,12 +1,12 @@
 # 泛型哈希集合 `std.gset<K>` 设计 v0.1
 
-- 状态：设计草案 v0.1 冻结（gap plan 第 12 项 12(f2b2) 其余通用容器；**仅设计文档，实现 A/B/C 尚未开始**）
+- 状态：v1 已实现（gap plan 第 12 项 12(f2b2) 其余通用容器；实现 A/B/C 与 `tests/gset_smoke.py` 已落地）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型哈希映射 `std.gmap<K, V>` 设计](GENERIC_MAP.md)、[泛型优先队列 `std.gpq<T>` 设计](GENERIC_PQ.md)、[泛型字符串键映射 `std.gstrmap<V>` 设计](GENERIC_STRMAP.md)、[后续泛型容器设计与 `std.gdeque` 冻结规格](GENERIC_CONTAINERS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)
-- 实现入口（计划）：`anlang/lib/std/gset.anl`、`tests/gset_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
+- 实现入口（已落地）：`anlang/lib/std/gset.anl`、`tests/gset_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
 
-本文是纯设计文档：不新增或修改任何 `.c`/`.h`、标准库 `.anl`、测试、`Makefile`、CI、MCP、技能、README、同步脚本或 `docs/STDLIB.md`/`anlang/docs/STDLIB.md`；标准库模块计数保持 55，`anlang` 子模块保持干净。本文提案 `std.gset` 作为实现阶段 A 的第 56 个标准库模块（模块计数 55→56 只在实现 A 的单一完整变更中发生）。文中所有新模块、API、测试、阶段与同步变更均为**提案**或**计划**，现状以当前工作树为准。
+本文原为纯设计规格，实现 A/B/C 已落地：`std.gset` 作为标准库模块由 `make gset-test`（`tests/gset_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步且模块计数随当前标准库更新（当前为 63 个模块）。文中下列接口、布局与测试要求保留为冻结规格。
 
 ## 1. 状态、范围与术语
 
@@ -14,7 +14,7 @@
 
 明确约束：
 - 不依赖 trait/bounds、类型推断、闭包、动态分派或函数类型区域参数；不使用 `unsafe`/`ptr.*`，不新增 C 原语，不修改编译器/运行时/LLVM 后端；不新增诊断枚举。
-- 设计阶段不新增模块，标准库模块计数保持 55；实现阶段 A 引入 `std.gset` 时作为单一显式步骤从 55 变为 56（见 §9、§10）。本文不宣称 `std.gset` 已存在，`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 均未修改。
+- 实现 A 引入 `std.gset` 时模块计数 55→56；当前标准库模块计数为 63（`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 已同步）。
 - 不改动 `std.gmap`、`std.strmap`、`std.gstrmap`、`std.gpq`、`std.gvec`、`std.gdeque`、`std.mem` 等既有模块及其测试；不修改 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（两者当前逐字节一致，设计阶段保持未触碰）。
 - 已落地依赖（均已存在于当前工作树）：`std.gmap<K, V>` 在 `anlang/lib/std/gmap.anl` 中已实现并验证显式纯函数值 `hash (fn (params K) (ret u64) (effects))` 与 `eq (fn (params K K) (ret bool) (effects))`（`:20-26`、`:580-638`、`:714-984`）、`mix64`/`probe_start`（`:122-135`）、64 字节头部/32 字节槽位与 `valid_header`/`valid`（`:137-204`）、步长 1/4/8 键值读写（`:206-280`）、70% 负载增长与同容量墓碑压缩（`:394-499`、`:801-855`）、线性结构体值 API 与 `*_h` 非消费辅助；`std.gpq<T>` 已验证纯比较器函数值跨模块 `(fnref (inst ...))` 传递与效果检查。`std.gset<K>` 复用同一纯 AnLang 模板路径，零 C 改动。
 
@@ -376,4 +376,4 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 - [ANL_FORMAT.md](ANL_FORMAT.md)：`.anl` 语法/所有权/效果约束与函数值写法；[CORE_TEXT.md](CORE_TEXT.md)：`bytes.*` 缓冲原语（`new`/`len`/`free`/`get_u8`/`set_u8`/`load_*_le`/`store_*_le`/`reserve`/`set_len`/`truncate`）语义与 `align 1` 小端读写说明。
 - [VALIDATOR.md](VALIDATOR.md)：线性/Copy 所有权、效果检查、`sizeof`/`alignof` 与 4e-2 缓冲贷款/句柄来源规则；[FUNCTION_VALUES.md](FUNCTION_VALUES.md)：一等函数值 `(fnref ...)`/`(call.fn ...)`、纯效果集合与非目标边界。
 - [COMPILER.md](COMPILER.md)：流水线、`.anh` 模板与增量缓存；[AI_TOOLING.md](AI_TOOLING.md)：测试目标与同步说明位置。
-- `anlang/lib/std/gmap.anl`、`anlang/lib/std/gpq.anl`、`anlang/lib/std/gstrmap.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`：现状与实现参照；计划新增路径 `anlang/lib/std/gset.anl` 与 `tests/gset_smoke.py`（尚未存在）。
+- `anlang/lib/std/gmap.anl`、`anlang/lib/std/gpq.anl`、`anlang/lib/std/gstrmap.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`：现状与实现参照；已实现路径 `anlang/lib/std/gset.anl` 与 `tests/gset_smoke.py`。

@@ -87,14 +87,14 @@
 - 函数值是 Copy 值，没有所有权、区域或释放义务；不能 `const`、`cast`、`cmp` 或打印。
 - 函数类型不得出现在 `(export c)` 签名、extern/C 绑定或任何 C ABI 类型位置中（检查期报 `E_TYPE_INVALID`）。
 - 泛型声明（函数或泛型类型字段/载荷）中的函数类型可以引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`），原始指针类型仍不得出现在函数类型参数/返回中；非泛型上下文中的未绑定类型原子仍按既有规则报错。
-- `(fnref (inst NAME TYPE...))` 可取得泛型函数模板 `NAME` 的显式实例函数值；`NAME` 必须是非私有泛型函数模板，类型实参元数必须与 `(type-params ...)` 匹配，结果类型为代入类型实参后的函数类型。阶段 12(f2b2)-4a 仅完成语法/结构检查，不生成实例符号或执行单态化函数值。
+- `(fnref (inst NAME TYPE...))` 可取得泛型函数模板 `NAME` 的显式实例函数值；`NAME` 必须是非私有泛型函数模板，类型实参元数必须与 `(type-params ...)` 匹配，结果类型为代入类型实参后的函数类型。该函数值会单态化并重写为具体实例符号，在解释器与 LLVM 后端执行；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED`。
 - v1 没有闭包：函数值只是静态函数引用，不捕获环境或局部变量，与 C 函数指针（`(fnptr ...)` / `(extern_fn ...)`）严格分离、不能互转。
 
 详见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)。
 
 ### 2.2 泛型声明与显式实例化（阶段 12(b)/12(c)）
 
-阶段 12(b) 实现泛型声明语法与结构检查；阶段 12(c) 在检查前按需单态化并检查/解释执行具体实例；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 也消费同一具体 Core 并执行泛型实例；阶段 12(e2a) 起 `.anh` 接口持久化公开泛型模板并支持跨模块泛型导入（调试实例行映射留待 12(e3)）。
+阶段 12(b) 实现泛型声明语法与结构检查；阶段 12(c) 在检查前按需单态化并检查/解释执行具体实例；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 也消费同一具体 Core 并执行泛型实例；阶段 12(e2a) 起 `.anh` 接口持久化公开泛型模板并支持跨模块泛型导入；阶段 12(e3) 起调试实例 DWARF 行映射已落地（见 [DEBUGGING.md](DEBUGGING.md) 与 `make generics-dwarf-test`）。
 
 - 函数签名可在可选属性（`private`/`pub`、`inline`、`doc`）之后、`(params ...)` 之前写一个 `(type-params (T ...))`，例如：
   `(fn box_get (type-params (T)) (params (b (Box T))) (ret T) (effects) (return (get b value)))`。
@@ -104,7 +104,7 @@
 - 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`，取得单态函数值写 `(fnref (inst NAME TYPE...))`；省略 `(inst ...)`（裸调用/裸 `fnref` 泛型函数）、对非泛型函数写 `(inst ...)`、类型实参元数不符、未知模板或在 `let`/参数/返回类型/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 阶段 12(f2b2)-4e-1 起函数签名在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前还允许可选 `(regions r1 r2 ...)` 与可选单个 `(outlives r1 r2)`；区域名为标识符、不得重复或使用 `frame`/`static`，并为该函数签名/函数体类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 绑定区域名。未声明区域在类型检查阶段报 `E_UNKNOWN_NAME` `"unknown region"`；不写这些子句的函数保持原有行为。跨模块调用带 `(regions ...)` 的模板时前端按实参引用映射形式区域并替换返回类型区域；`.anh` 模板、跨模块导入与实例缓存保留区域形状。
 - 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
-- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段（调试实例 DWARF 行映射留待 12(e3)）。完整语义见 [GENERICS.md](GENERICS.md)。
+- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
 
 ## 3. 表达式
 
@@ -155,7 +155,7 @@
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
 | `(fnref NAME)` | 引用模块内或导入可见的非泛型函数，产生对应函数类型的函数值；本身无效果，不需要 `unsafe` |
-| `(fnref (inst NAME TYPE...))` | 引用泛型函数模板 `NAME` 的显式实例，产生代入 `TYPE...` 后的函数类型；阶段 12(f2b2)-4a 仅做语法/结构检查（模板体可引用外层绑定的类型参数）；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED` |
+| `(fnref (inst NAME TYPE...))` | 引用泛型函数模板 `NAME` 的显式实例，产生代入 `TYPE...` 后的函数类型；解析/单态化后重写为具体实例符号并在解释器与 LLVM 后端执行（模板体可引用外层绑定的类型参数）；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED` |
 | `(call.fn FVAL args...)` | 通过函数值间接调用；参数数量、类型和被调签名静态检查，效果并入调用者，不需要 `unsafe`；返回非 `unit` 时作为表达式使用 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
 | `(match r (ok v) then-expr (err) else-expr)` | 分支消费 `result`；成功分支把载荷绑定为变量 `v` |
@@ -205,7 +205,7 @@
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
-- `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，`(fnref (inst NAME TYPE...))` 降级为 `(let %t (fnref (inst RESOLVED_NAME TYPE...)))`（类型实参按当前模板参数解析），名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）；阶段 12(f2b2)-4a 不把该指令重写为单态实例符号。
+- `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，`(fnref (inst NAME TYPE...))` 降级为 `(let %t (fnref (inst RESOLVED_NAME TYPE...)))`（类型实参按当前模板参数解析），名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）；前端/单态化阶段会将其重写为具体实例符号（`anl_mono_...`），目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED`。
 - `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr`、`bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 降级为同名 Core 指令；安全函数中的 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 仅在 `(unsafe ...)` 包装内降级，否则验证器报 `E_UNSAFE_CONTEXT`。
 - `(call.fn FVAL a...)` 降级为 `(let %t (call.indirect %f a...))`（非 `unit` 返回），返回 `unit` 时降级为 `(call.indirect %f a...)`。
 - 函数类型在 Core 文本中保持 `(fn (params ...) (ret ...) (effects ...))` 形态，LLVM 后端映射为 `ptr`。
@@ -398,7 +398,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 ## 7. 当前限制
 
 - FFI 聚合按值函数参数/返回和嵌套聚合字段的 `.anl` 类型映射仍有限；FFI 函数参数类型由生成的 Core 检查；
-- 只支持整数和布尔表达式，浮点运算、位运算仍待补充；
+- 浮点（`f32`/`f64` 的 `fadd`/`fsub`/`fmul`/`fdiv`、比较与 `cast`）与位运算（`band`/`bor`/`bxor`/`bitnot`、`shl`/`shr`）已支持并由解释器与原生双后端测试覆盖；`i128`/`u128` 128 位整数目前仅能被解析/检查接受，解释器算术报 `E_UNSUPPORTED`、LLVM 后端不具备完整 128 位代码生成/打印支持（见 [LLVM_BACKEND.md](LLVM_BACKEND.md) §4）；
 - 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
 - 可见性：函数或类型名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；
 - 选择性导入：`(import "a.anl" (only sum pair (point p)))` 把选中的符号引入当前模块的非限定作用域，列表项 `(原名 别名)` 可重命名；别名冲突会被拒绝；

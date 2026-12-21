@@ -70,9 +70,9 @@
 - 验收：`make ffi-test` 正反例 + ASan/LSan；`docs/C_FFI.md` 更新；与 `tests/runner.c` FFI 单元测试互补。
 
 ### BA-013 文档同步与过时说明清理
-- 已确认漂移：`docs/FUNCTION_VALUES.md` 第 3/8 行写「设计冻结，尚未实现」但 `make fnvalue-test` 已通过；`docs/CONCURRENCY.md` 第 3/10 行写「尚未实现」但 `std.sync`/`std.thread` 已落地并通过 `make sync-*-test thread-*-test`；`docs/ANL_FORMAT.md` §7 写「只支持整数和布尔表达式，浮点运算、位运算仍待补充」但 f32/f64、位运算均已实现并测试；`docs/DEBUGGING.md` 限制节写「DAP/VS Code 调试器适配不在当前范围」但后文与 `editors/vscode/dap_smoke.js` 已接入；`docs/LLVM_BACKEND.md` §4 与实现对 128 位/新修复需补充；`docs/DUAL_ABI.md`/`docs/WINDOWS.md` 限制需随推进更新。
-- 建议：逐文档修正状态行、限制清单与测试入口；保持 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 字节一致；在 `scripts/check_sync.py` 增加 `language-completion-test` 与关键文档引用检查。
-- 验收：`make sync-test`、`make mcp-test`、`make language-completion-test` 通过；无过时「尚未实现」描述与实现矛盾。
+- 已确认漂移（已修复）：`docs/FUNCTION_VALUES.md` 与 `docs/CONCURRENCY.md` 的状态行/章节已更新为 v1 已实现并补齐测试入口；`docs/ANL_FORMAT.md` §7 已改为浮点/位运算已支持并标注 128 位限制；`docs/DEBUGGING.md` 限制节已说明 DAP/VS Code 适配已接入及剩余限制；`docs/LLVM_BACKEND.md` §4 已补 128 位/新修复/函数值与并发降级；`docs/DUAL_ABI.md`/`docs/WINDOWS.md` 已同步原生 ABI 的 Linux 基线、`--target windows anlo` 元数据限制与 C ABI PE32+ DLL 状态；同时清理 `RAW_MEMORY.md`、`C_FFI.md`、`GENERIC_*`、`STDLIB_MEM.md`、`OS_BACKENDS.md` 与 `docs/STDLIB.md` 中同类过时状态。
+- 建议（已落地）：新增 `tests/docs_drift_smoke.py` + `make docs-drift-test` + CI 步骤；在 `docs/AI_TOOLING.md` 与 `scripts/check_sync.py` 登记新门禁与关键文档引用；保持 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 字节一致（MCP 模块计数 63 校验）。
+- 验收：`make sync-test`、`make mcp-test`、`make language-completion-test`、`make docs-drift-test` 通过；关键文档无过时状态描述与实现矛盾。
 
 ### BA-014 测试门禁与持续审计
 - 现状：本轮新增 `tests/language_completion_smoke.py` + `make language-completion-test` + CI 步骤 + `docs/AI_TOOLING.md` 条目；矩阵引用路径/Make target 与关键正反例由 smoke 校验。

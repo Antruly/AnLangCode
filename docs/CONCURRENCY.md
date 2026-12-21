@@ -1,13 +1,13 @@
 # 线程与同步原语设计 v0.1
 
-- 状态：工作草案 0.1（设计冻结，尚未实现）
+- 状态：v1 已实现（`std.sync` / `std.thread` 与 `sync.*`/`thread.*` 内建；解释器与原生后端双后端覆盖）
 - 日期：2026-12-21
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)
 - 实现入口：`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`runtime/anl_sync_runtime.c`、`runtime/anl_thread_runtime.c`、`anlang/lib/std/sync.anl`、`anlang/lib/std/thread.anl`
 
 相关文档：[String 与运行时内存策略](MEMORY.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[C 互操作与动态库](C_FFI.md)
 
-当前代码库没有线程或原子操作支持：效果集合只有 `io`、`alloc`、`abort`、`task`，标准库只有单线程的 `std.async`（epoll 事件循环）和栈式 `std.coro`（协程状态句柄），没有抢占式多线程，也没有 `std.sync`/`std.thread`。本文冻结 v1 的 `std.sync`（原子操作、互斥锁、条件变量、线程标识与线程局部存储钩子）和 `std.thread`（基于静态函数值的 `spawn`/`join`）设计；文中标记为**本设计新增**的语法、内建原语、Core 指令和运行时辅助均尚未实现。所有错误码复用 `include/anlangc/diag.h` 现有枚举，本设计不新增错误码。
+当前代码库已经实现 `std.sync`（原子操作、互斥锁、条件变量、线程标识与线程局部存储钩子）和 `std.thread`（基于静态函数值的 `spawn`/`join`）：效果集合在 `io`、`alloc`、`abort`、`task` 中包含 `task`，Core IR 提供 `sync.*`/`thread.*` 内建，参考解释器采用同步确定性模型，原生后端调用 `runtime/anl_sync_runtime.c`、`runtime/anl_thread_runtime.c`（pthread / MinGW winpthreads）。本文保留 v1 冻结语义与安全边界作为规范，标记为**本设计新增**的语法、内建原语、Core 指令和运行时辅助现为现行实现范围；不在 v1 范围的扩展见第 12 节。所有错误码复用 `include/anlangc/diag.h` 现有枚举，本设计不新增错误码。
 
 本文使用以下术语：
 
@@ -34,7 +34,7 @@ v1 **不支持**以下内容：
 - 超越本文内存模型的“数据竞争自由”静态证明；语言不自动把普通变量变成原子变量，也不检测所有数据竞争。
 - 在安全代码中提供隐藏 `unsafe` 语义的同步原语：安全句柄 API 不要求 `unsafe`，但其正确性契约（例如锁配对、条件变量属性）由运行时和文档明确，原始内存原子操作必须显式 `unsafe`。
 - 动态线程创建中的闭包捕获：工作函数只能通过唯一 `u64` 实参接收数据（函数值无捕获，见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)）。
-- 跨平台线程实现：v1 原生后端只支持 pthread/POSIX 平台（Linux）；其他目标在检查期报 `E_UNSUPPORTED`。
+- 跨平台线程实现：原生后端使用 pthread API（Linux glibc 与 Windows MinGW winpthreads 均可用；Windows 平台无关套件 `win_suite` 的 `threads` 程序已在 Windows 10 VM 验证，见 [WINDOWS.md](WINDOWS.md)），参考解释器保持确定性同步执行模型；macOS 等其它平台尚未在本仓库 CI 验证。
 
 ## 2. 内存模型与共享规则
 
@@ -403,28 +403,28 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 
 真实生产者/消费者线程应始终遵循“wait 必须持锁、wait 返回后重新持锁、signal/broadcast 后 unlock”的协议；`put` 在 `mutex_lock` 失败时返回 `false`，`get` 在解释器下进入 `condvar_wait` 会得到 `sync error: would block on condvar wait` 以便确定性失败而非挂起。
 
-## 10. 测试计划
+## 10. 测试入口与覆盖
 
-- 新增夹具命名：`tests/cases/sync_*.anl`（原子、互斥锁、条件变量、线程 id/TLS、原始原子）与 `tests/cases/thread_*.anl`（spawn/join、句柄表耗尽、重复 join、效果/函数值负例）。
+- 当前夹具与测试入口：`tests/cases/sync_*.anl`（原子、互斥锁、条件变量、线程 id/TLS、原始原子）与 `tests/cases/thread_*.anl`（spawn/join、句柄表耗尽、重复 join、效果/函数值负例）；生效的 Makefile 目标包括 `sync-atomic-test`（`tests/sync_atomic_smoke.py`）、`sync-mutex-test`（`tests/sync_mutex_smoke.py`）、`sync-eval-test`（`tests/sync_eval_smoke.py`）、`sync-runtime-test`（`tests/sync_runtime_smoke.py`）、`sync-prim-test`（`tests/sync_smoke.py`）、`thread-eval-test`（`tests/thread_eval_smoke.py`）、`thread-test`（`tests/thread_smoke.py`）与 `thread-arena-test`（`tests/thread_string_arena_smoke.py`）。
 - 双后端断言：正例要求 `anlangc run`（解释器）与 `anlangc native-run`/`anlangc build` 产物 stdout、返回码一致；原生并发的无竞争用例在解释器同步模型下结果必须相同（例如计数 `2N`、sum 结果与线程执行顺序无关）。依赖真实等待/唤醒或线程交错顺序的用例（条件变量 wait、并发打印顺序、线程 id 交错输出）标记为 native-only，不进入双后端等价断言；native-only 夹具用注释 `; native-only` 及独立预期说明。
 - 负例：检查阶段用 `anlangc check --json` 断言错误码——缺少 `task` 效果调用原子/锁/spawn（`E_EFFECT_MISMATCH`）；向 spawn 传非函数值、参数非 `u64`、返回非 `u64`、缺少 `task` 效果的工作函数（`E_TYPE_MISMATCH`）；Ordering 常量越界、非法内建形状（`E_TYPE_INVALID`）；原始原子操作未包 `unsafe`（`E_UNSAFE_CONTEXT`）；显式 `drop` 句柄（`E_LINEAR_DROP`）；未知 `sync.*` 名称（`E_UNKNOWN_NAME`）。
 - 运行时负例（解释器确定性）：无效/已释放句柄返回 0/false；加锁中 `mutex_free` 返回 `false`；重复 `join` 返回 0；TLS 越界；Ordering 非常量越界不执行操作；原始原子空指针对齐陷阱按 RAW_MEMORY 分类；would_block 诊断（互斥锁重入不同线程、condvar_wait）断言退出码非零且消息含 `sync error: would block`。
-- Makefile 目标：现有 `make sync-test` 已是文档同步检查（`sync check ok: ...`）的基线门禁，不能复用该名字；并发测试目标命名为 `sync-prim-test`（运行 `tests/sync_smoke.py`）与 `thread-test`（运行 `tests/thread_smoke.py`），二者可再汇入一个 `concurrency-test`；字符串 arena / C ABI 并发压测目标为 `thread-arena-test`（运行 `tests/thread_string_arena_smoke.py`）；测试脚本沿用现有 smoke 模式（`anlangc run` + `anlangc build` + 运行二进制对比），负例走 `check --json`。
+- Makefile 目标：文档同步检查为 `make sync-test`（`sync check ok: ...`），不能复用该名字；并发测试目标为 `sync-atomic-test`、`sync-mutex-test`、`sync-eval-test`、`sync-runtime-test`、`sync-prim-test`、`thread-eval-test`、`thread-test` 与 `thread-arena-test`，均由 `all` 构建依赖并按 `anlangc run` + `anlangc build` + 运行二进制对比的 smoke 模式执行，负例走 `check`；字符串 arena / C ABI 并发压测目标为 `thread-arena-test`（运行 `tests/thread_string_arena_smoke.py`）。
 - ASan/泄漏守卫：`make sanitize` 下并发生命周期正例（创建/释放原子、锁、条件变量、join 线程）必须通过 ASan+LSan，无泄漏与越界报告；若增加 TSan 目标，仅对原生构建运行，解释器测试不依赖 TSan。
 
-## 11. 实现清单与拆分
+## 11. 实现位置与阶段
 
-前置条件：一等函数值（[FUNCTION_VALUES.md](FUNCTION_VALUES.md)，已完成并落地）提供 `(fnref ...)`/`(call.fn ...)` 与 `(fn ...)` 类型。原始内存原子操作还依赖 [RAW_MEMORY.md](RAW_MEMORY.md)（GAP_PLAN 第 5 项：`(rawptr T)`、unsafe 上下文与解释器模拟地址空间）；在 RAW_MEMORY 实现之前，`sync.raw_*` 与对应包装函数可以暂不开放，安全句柄路径不受阻塞。
+前置条件：一等函数值（[FUNCTION_VALUES.md](FUNCTION_VALUES.md)，已完成并落地）提供 `(fnref ...)`/`(call.fn ...)` 与 `(fn ...)` 类型；[RAW_MEMORY.md](RAW_MEMORY.md) 的 `(rawptr T)`、unsafe 上下文与解释器模拟地址空间也已落地，但 `sync.raw_*` 原始内存原子在 v1 中仍未开放（见 [STDLIB.md](STDLIB.md) 与第 12 节），安全句柄路径不受阻塞。
 
-按顺序的小任务，每项都有可验证交付物：
+以下阶段均已完成并落地，每项都有可验证交付物：
 
-1. **(a) 原子内建前端/检查/Core 降级**：在 `src/text/parser.c` 注册 `sync.atomic_*` 内建名与 Core 指令形状；`src/text/frontend.c` 解析并降级；`src/validate/check.c`/`src/validate/validate.c` 检查句柄/宽度/Ordering/效果。验收：`build/anlangc lower tests/cases/sync_atomic_u64.anl` 输出 `sync.atomic_new_u64`/`sync.atomic_load_u64` 等 Core 指令；`sync_bad_order.anl` 报 `E_TYPE_INVALID`；`sync_bad_effect.anl` 报 `E_EFFECT_MISMATCH`。
-2. **(b) 互斥锁/条件变量内建与解释器模型**：实现 `sync.mutex_*`/`sync.condvar_*` 检查、Core 指令与 `src/eval/eval.c` 句柄表/拥有者/would_block 诊断；同时实现 `sync.thread_id`/`tls_get`/`tls_set` 解释器上下文。验收：`anlangc run tests/cases/sync_mutex.anl` 通过；`sync_mutex_deadlock.anl` 输出 `sync error: would block on mutex lock` 且进程干净失败。
-3. **(c) 原子/锁/条件变量 LLVM 运行时与降级**：新增 `runtime/anl_sync_runtime.c/.h`，在 `src/backend/llvm.c` 发射 helper 声明与调用，`Makefile` 加入对象与 `-lpthread`。验收：`anlangc emit-llvm tests/cases/sync_atomic_u64.anl` 含 `anl_sync_atomic_*` 调用；`anlangc build` 后原生运行与解释器输出一致；`make sanitize` 无泄漏。
-4. **(d) `std.sync` 包装与测试**：新增 `anlang/lib/std/sync.anl`，纯 AnLang 实现第 3.2 节接口；新增 `tests/cases/sync_*.anl`、`tests/sync_smoke.py` 与 Makefile `sync-prim-test`。验收：`make sync-prim-test` 通过且 `make test` 保持 `anlangc tests: 24 run, 0 failed`。
-5. **(e) `thread.spawn`/`join` 内建与解释器确定性执行**：实现 `thread.spawn`/`thread.join` 的解析、检查（函数值签名、效果并集）、Core 指令，以及解释器同步执行、线程 id 分配和结果表。验收：`anlangc run tests/cases/thread_spawn_sync.anl` 输出 `2000`（第 9.1 节程序），`thread_bad_worker.anl` 报 `E_TYPE_MISMATCH`，`thread_bad_effect.anl` 报 `E_EFFECT_MISMATCH`。
-6. **(f) pthread 原生实现与 `std.thread` 包装**：新增 `runtime/anl_thread_runtime.c/.h`，`src/backend/llvm.c` 发射 trampoline 与 helper 调用；在 `src/main.c` 原生构建命令与 `Makefile` 辅助构建行加 `-lpthread`；新增 `anlang/lib/std/thread.anl`（`spawn`/`spawn_alloc`/`spawn_io`/`spawn_io_alloc`/`join`）、`tests/cases/thread_*.anl`、`tests/thread_smoke.py` 与 Makefile `thread-test`。验收：原生运行第 9.1 节输出 `2000`；重复 join/表满/无效句柄用例返回确定值；`make sanitize` 无泄漏与数据竞争导致的崩溃。
-7. **(g) 文档与同步更新**：更新 [ANL_FORMAT.md](ANL_FORMAT.md)（新增内建调用与效果说明）、[CORE_TEXT.md](CORE_TEXT.md)（`sync.*`/`thread.*` 指令与验证规则）、[STDLIB.md](STDLIB.md)（两份副本：仓库与 `anlang/` 子模块，记录 `std.sync`/`std.thread` 模块与函数）、[VALIDATOR.md](VALIDATOR.md)（内建效果/unsafe 规则）以及 `.claude/skills/`/`mcp/anlang_mcp.py`/`scripts/check_sync.py` 中同步的标准库列表（按仓库同步门禁要求），并保持 `make sync-test` 输出 `sync check ok: 18 MCP tools, 7 resources, 38 stdlib modules`（新增两个模块后按实际数量更新预期）。
+1. **(a) 原子内建前端/检查/Core 降级（已完成）**：在 `src/text/parser.c` 注册 `sync.atomic_*` 内建名与 Core 指令形状；`src/text/frontend.c` 解析并降级；`src/validate/check.c`/`src/validate/validate.c` 检查句柄/宽度/Ordering/效果。验收：`build/anlangc lower tests/cases/sync_atomic_u64.anl` 输出 `sync.atomic_new_u64`/`sync.atomic_load_u64` 等 Core 指令；`sync_bad_order.anl` 报 `E_TYPE_INVALID`；`sync_bad_effect.anl` 报 `E_EFFECT_MISMATCH`。
+2. **(b) 互斥锁/条件变量内建与解释器模型（已完成）**：实现 `sync.mutex_*`/`sync.condvar_*` 检查、Core 指令与 `src/eval/eval.c` 句柄表/拥有者/would_block 诊断；同时实现 `sync.thread_id`/`tls_get`/`tls_set` 解释器上下文。验收：`anlangc run tests/cases/sync_mutex.anl` 通过；`sync_mutex_deadlock.anl` 输出 `sync error: would block on mutex lock` 且进程干净失败。
+3. **(c) 原子/锁/条件变量 LLVM 运行时与降级（已完成）**：新增 `runtime/anl_sync_runtime.c/.h`，在 `src/backend/llvm.c` 发射 helper 声明与调用，`Makefile` 加入对象与 `-lpthread`。验收：`anlangc emit-llvm tests/cases/sync_atomic_u64.anl` 含 `anl_sync_atomic_*` 调用；`anlangc build` 后原生运行与解释器输出一致；`make sanitize` 无泄漏。
+4. **(d) `std.sync` 包装与测试（已完成）**：新增 `anlang/lib/std/sync.anl`，纯 AnLang 实现第 3.2 节接口；新增 `tests/cases/sync_*.anl`、`tests/sync_smoke.py` 与 Makefile `sync-prim-test`。验收：`make sync-prim-test` 通过且 `make test` 保持 `anlangc tests: 24 run, 0 failed`。
+5. **(e) `thread.spawn`/`join` 内建与解释器确定性执行（已完成）**：实现 `thread.spawn`/`thread.join` 的解析、检查（函数值签名、效果并集）、Core 指令，以及解释器同步执行、线程 id 分配和结果表。验收：`anlangc run tests/cases/thread_spawn_sync.anl` 输出 `2000`（第 9.1 节程序），`thread_bad_worker.anl` 报 `E_TYPE_MISMATCH`，`thread_bad_effect.anl` 报 `E_EFFECT_MISMATCH`。
+6. **(f) pthread 原生实现与 `std.thread` 包装（已完成）**：新增 `runtime/anl_thread_runtime.c/.h`，`src/backend/llvm.c` 发射 trampoline 与 helper 调用；在 `src/main.c` 原生构建命令与 `Makefile` 辅助构建行加 `-lpthread`；新增 `anlang/lib/std/thread.anl`（`spawn`/`spawn_alloc`/`spawn_io`/`spawn_io_alloc`/`join`）、`tests/cases/thread_*.anl`、`tests/thread_smoke.py` 与 Makefile `thread-test`。验收：原生运行第 9.1 节输出 `2000`；重复 join/表满/无效句柄用例返回确定值；`make sanitize` 无泄漏与数据竞争导致的崩溃。
+7. **(g) 文档与同步更新（已完成）**：更新 [ANL_FORMAT.md](ANL_FORMAT.md)（新增内建调用与效果说明）、[CORE_TEXT.md](CORE_TEXT.md)（`sync.*`/`thread.*` 指令与验证规则）、[STDLIB.md](STDLIB.md)（两份副本：仓库与 `anlang/` 子模块，记录 `std.sync`/`std.thread` 模块与函数）、[VALIDATOR.md](VALIDATOR.md)（内建效果/unsafe 规则）以及 `.claude/skills/`/`mcp/anlang_mcp.py`/`scripts/check_sync.py` 中同步的标准库列表（按仓库同步门禁要求），并保持 `make sync-test` 输出 `sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules`（新增两个模块后按实际数量更新预期）。
 
 每个阶段完成后运行 `make test`、`make consistency-test`、`make sync-test`；任何阶段不得削弱所有权、效果或验证器检查来让测试通过。
 

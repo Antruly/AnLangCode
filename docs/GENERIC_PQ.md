@@ -1,12 +1,12 @@
 # 泛型优先队列 `std.gpq<T>` 设计 v0.1
 
-- 状态：设计草案 v0.1（gap plan 第 12 项 12(f2b2) 其余通用容器；**仅设计文档，尚未实现**）
+- 状态：v1 已实现（gap plan 第 12 项 12(f2b2) 其余通用容器；`std.gpq` 与 `tests/gpq_smoke.py` 已落地）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[后续泛型容器设计与 `std.gdeque` 冻结规格](GENERIC_CONTAINERS.md)、[泛型字符串键映射 `std.gstrmap<V>` 设计](GENERIC_STRMAP.md)、[标准库文档](STDLIB.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值设计](FUNCTION_VALUES.md)
-- 实现入口（计划）：`anlang/lib/std/gpq.anl`、`tests/gpq_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
+- 实现入口（已落地）：`anlang/lib/std/gpq.anl`、`tests/gpq_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
 
-本文是纯设计文档：不新增或修改任何 `.c`/`.h`、标准库 `.anl`、测试、`Makefile`、CI、MCP、技能、README、同步脚本或 `docs/STDLIB.md`/`anlang/docs/STDLIB.md`；标准库模块计数保持 53，`anlang` 子模块保持干净。文中所有新模块、API、测试、阶段与同步变更均为**提案**或**计划**，现状以当前工作树为准。
+本文原为纯设计规格，实现已落地：`std.gpq` 作为标准库模块由 `make gpq-test`（`tests/gpq_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步且模块计数随当前标准库更新（当前为 63 个模块）。文中下列接口、布局与测试要求保留为冻结规格。
 
 本文使用以下术语：
 
@@ -291,4 +291,4 @@ before(x, y) = cmp(vx, vy)
 - [VALIDATOR.md](VALIDATOR.md)：线性/Copy 所有权、效果检查、`sizeof`/`alignof` 与 4e-2 缓冲贷款/句柄来源规则。
 - [ANL_FORMAT.md](ANL_FORMAT.md)、[FUNCTION_VALUES.md](FUNCTION_VALUES.md)：`.anl` 语法/所有权/效果约束与一等函数值 `(fnref ...)`/`(call.fn ...)` 契约。
 - [AI_TOOLING.md](AI_TOOLING.md)、[STDLIB_MEM.md](STDLIB_MEM.md)：测试目标与同步说明位置；`std.mem` 纯 AnLang 内存模块风格参照。
-- `anlang/lib/std/pq.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`、`anlang/lib/std/gstrmap.anl`：现状与实现参照；计划新增路径 `anlang/lib/std/gpq.anl` 与 `tests/gpq_smoke.py`（尚未存在）。
+- `anlang/lib/std/pq.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`、`anlang/lib/std/gstrmap.anl`：现状与实现参照；已实现路径 `anlang/lib/std/gpq.anl` 与 `tests/gpq_smoke.py`。

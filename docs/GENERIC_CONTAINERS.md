@@ -4,9 +4,9 @@
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值设计](FUNCTION_VALUES.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[LLVM 后端设计](LLVM_BACKEND.md)
-- 实现入口（计划）：`anlang/lib/std/gdeque.anl`、`tests/gdeque_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、仓库技能文档（`skills/anlang/SKILL.md`）、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`
+- 实现入口（已落地）：`anlang/lib/std/gdeque.anl`、`tests/gdeque_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、仓库技能文档（`skills/anlang/SKILL.md`）、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`
 
-本文是纯设计文档：不修改任何 `.c`/`.h`、标准库 `.anl`、测试、`docs/STDLIB.md` 模块列表、`Makefile`、CI、MCP 或同步脚本；模块计数保持 51。文中所有新模块 API、测试与同步变更均为**提案**或**计划**；现有实现与文档状态以当前工作树为准。
+本文原为设计规格，`std.gdeque<T>` 实现 A/B/C 与回调实现 D 已落地（见 §5 注记）；`std.gpq`、`std.gmap`、`std.gset` 等后续容器也已落地并由各自 smoke 测试覆盖。文中冻结 API 与测试要求保留，模块计数以当前 `docs/STDLIB.md` 为准（当前 63 个模块）。
 
 本文使用以下术语：
 
@@ -236,4 +236,4 @@
 - [AI_TOOLING.md](AI_TOOLING.md)：测试目标与 `make gdeque-test` 的文档同步位置。
 - [VALIDATOR.md](VALIDATOR.md)：线性/Copy 所有权、效果检查、`sizeof`/`alignof` 与 4e-2 缓冲贷款/句柄来源规则。
 - [COMPILER.md](COMPILER.md)：流水线、泛型模板 `.anh` 与增量缓存。
-- `anlang/lib/std/gvec.anl`、`anlang/lib/std/deque.anl`、`anlang/lib/std/gopt.anl`、`anlang/lib/std/gpair.anl`、`anlang/lib/std/gres.anl`：现有实现参照；计划新增路径 `anlang/lib/std/gdeque.anl` 与 `tests/gdeque_smoke.py`、同步目标 `anlang/docs/STDLIB.md`（当前仅作路径文字记录，尚未存在）。
+- `anlang/lib/std/gvec.anl`、`anlang/lib/std/deque.anl`、`anlang/lib/std/gopt.anl`、`anlang/lib/std/gpair.anl`、`anlang/lib/std/gres.anl`：现有实现参照；已实现路径 `anlang/lib/std/gdeque.anl`、`tests/gdeque_smoke.py` 与同步目标 `anlang/docs/STDLIB.md`。

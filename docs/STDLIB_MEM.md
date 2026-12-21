@@ -3,11 +3,11 @@
 - 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；10(d1) 迁移评估已完成，见 §13；迁移实施 10(d2..) 仍为计划）
 - 日期：2026-12-21
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
-- 实现入口（计划）：`anlang/lib/std/mem.anl`、`tests/mem_arena_smoke.py`、`tests/mem_handles_smoke.py`
+- 实现入口（已落地）：`anlang/lib/std/mem.anl`、`tests/mem_arena_smoke.py`、`tests/mem_handles_smoke.py`
 
 相关文档：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
 
-本文规划一个纯 AnLang 的 `std.mem` 模块（计划，尚未实现），提供两类可复用内存设施：建立在 `bytes` 句柄之上的 **bump/arena 分配器**（子面 A）与 **generational 句柄表**（子面 B）。`std.mem` 只使用现有 `bytes.*` 安全原语和纯 AnLang 函数，不新增任何 Core 内建、编译器降低、运行时 C 代码、诊断码或裸指针边界；文中所有接口、常量、布局和测试均标注为**计划**。
+本文记录一个纯 AnLang 的 `std.mem` 模块设计，提供两类可复用内存设施：建立在 `bytes` 句柄之上的 **bump/arena 分配器**（子面 A）与 **generational 句柄表**（子面 B）。两者均已实现并由 `make mem-arena-test`、`make mem-handles-test` 与 `make mem-test` 覆盖；后续迁移阶段（10(d2..)）仍按 §9/§13 的计划推进。`std.mem` 只使用现有 `bytes.*` 安全原语和纯 AnLang 函数，不新增任何 Core 内建、编译器降低、运行时 C 代码、诊断码或裸指针边界。
 
 本文使用以下术语：
 
@@ -244,7 +244,7 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 
 ## 8. 使用示例
 
-以下均为计划 API 的伪代码示意（模块尚未实现），导入路径按仓库内 `anlang/lib/std/mem.anl` 书写，测试中按现有 smoke 测试做法使用运行时绝对路径。
+以下示例示意已实现的 `std.mem` 公开 API（模块位于 `anlang/lib/std/mem.anl`，完整签名与语义见 [STDLIB.md](STDLIB.md) `std.mem` 小节），测试按现有 smoke 测试做法使用运行时绝对路径。
 
 ### 8.1 arena 批量分配与 checkpoint/restore
 

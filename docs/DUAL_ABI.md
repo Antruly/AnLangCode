@@ -1,6 +1,6 @@
 # 双 ABI：C ABI 与 AnLang 原生二进制接口
 
-- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库垂直切片（native ABI v1）
+- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库垂直切片（native ABI v1；Linux ELF64 基线）
 - 日期：2026-12-22
 - 关联：[issue #109](https://github.com/Antruly/AnLangCode/issues/109)、[编译器设计](COMPILER.md)、[C 互操作与动态库](C_FFI.md)、[命名规范](../anlang/docs/NAMING.md)
 - 测试：`make dual-abi-test`（`tests/dual_abi_smoke.py`）、`make dual-abi-dynamic-test`（`tests/dual_abi_dynamic_smoke.py`）、`make consistency-test`
@@ -25,7 +25,7 @@
 | 跨模块泛型/模板原生导出 | 未实现（明确拒绝） | v1 拒绝公开泛型类型/函数；私有泛型也不进入接口 |
 | 原生模块自身 import 其他模块 | 未实现（明确拒绝） | v1 原生模块必须自包含；消费方 `.anl` 可以同时导入 `.anl`、`.anh` 静态/动态库与 `.anl` 源码 |
 | 解释器直接执行 `.anh` + `.anlo`/`.anl.so` | 不支持（明确诊断） | `run` 对原生导入给出明确错误；`build`/`native-run` 走 LLVM 后端 |
-| Windows / macOS 目标 | 未实现 | 当前仅 `x86_64-pc-linux-gnu` ELF64；`--anl-shared` 拒绝非 Linux 目标 |
+| Windows / macOS 目标 | 未实现（原生 ABI 基线仅 Linux） | 原生 `.anh`/`.anlo`/`.anl.so` 元数据与布局校验仅接受 `x86_64-pc-linux-gnu` ELF64，`--anl-shared` 拒绝非 Linux 目标；`--target windows` 的 `emit-llvm`/可执行文件/C ABI `--shared` 属于 Windows 目标切片（见 [WINDOWS.md](WINDOWS.md)），不改变原生 ABI 基线；`--target windows anlo` 虽可产出 COFF 对象，但其 `.anh`/`.anlmeta` 目标元数据仍固定为 Linux，因此不作为受支持的原生 ABI 目标；macOS Mach-O 未实现 |
 | 字节码/签名/供应链校验 | 未实现 | 仅同工具链哈希绑定与 ABI 守卫符号；尚未提供签名或可复现构建清单 |
 
 ## 2. 命令与产物
@@ -132,11 +132,11 @@ export=point_sum
 - 共享 runtime 状态：`.anl.so`、静态 `.anlo` 与最终可执行文件都在 native 模式把后端 helper 与全局状态（`anl_str_head`、`anl_bytes_live_head`、锁等）发射为默认可见的 `linkonce_odr` 符号，ELF 动态链接的符号解析使可执行文件或首个依赖库的定义抢占其余副本，从而同进程只有一个字符串 arena / bytes 活链表；跨 `.so` 传递 `string`/`bytes` 句柄并跨库释放有效。宿主可执行文件在有动态原生导入时以 `--whole-archive libanlangrt.a --no-whole-archive` 与 `--export-dynamic` 链接，使 `.anl.so` 内部未解析的 `anl_*` C runtime/provider 符号由进程内唯一副本提供。ASan/LSAN（`LD_PRELOAD`）覆盖动态库调用与跨库释放。
 - 缓存：`--anl-shared` 与其他 build kind 分开进入 `.anlcache` 指纹（`kind=anl-shared`），并校验伴随 `.anh` 存在；`--force` 强制重建。
 - 与 C ABI 共存：同一源码可同时产出 C ABI `.so`/`.anla` 与原生 `.anl.so`；`.anl.so` 中的 `(export c)` 别名可被 C/`dlopen`/`ctypes` 直接调用。
-- 当前限制：仅支持 `x86_64-pc-linux-gnu`（`--anl-shared` 拒绝 Windows 目标）；v1 原生模块仍拒绝 import、协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，也不提供独立 `libanlangrt.so`，依赖除 libc/libm/libpthread/libz 之外的 runtime provider 符号时需由宿主可执行文件或宿主进程提供；未提供显式 `dlopen` 类型化加载/卸载生命周期与签名验证。
+- 当前限制：原生 ABI 仅支持 `x86_64-pc-linux-gnu` ELF64（`--anl-shared` 拒绝 Windows 目标；`--target windows` 仅覆盖编译器/可执行文件/C ABI `--shared` 的 COFF 路径，`anh --native`/`anlo` 的目标元数据仍固定为 Linux，macOS 未实现）；v1 原生模块仍拒绝 import、协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，也不提供独立 `libanlangrt.so`，依赖除 libc/libm/libpthread/libz 之外的 runtime provider 符号时需由宿主可执行文件或宿主进程提供；未提供显式 `dlopen` 类型化加载/卸载生命周期与签名验证。
 
 ## 3. 限制与安全边界
 
-- **v1 原生模块限制**：源模块必须自包含（拒绝 `(import ...)`）、无协程、无公开泛型；`main` 不导出；仅支持 `x86_64-pc-linux-gnu`；`--anl-shared` 仅支持 Linux ELF 目标。
+- **v1 原生模块限制**：源模块必须自包含（拒绝 `(import ...)`）、无协程、无公开泛型；`main` 不导出；原生 ABI 元数据/链接仅支持 `x86_64-pc-linux-gnu` ELF64；`--anl-shared` 仅支持 Linux ELF 目标（C ABI `--target windows --shared` 的 PE32+ DLL 路径独立，不属于本原生 ABI）。
 - 消费方 `.anl` 仍可使用普通 `.anl` 源码导入（与 `.anh` 静态/动态导入混用）；`.anh` 导入的类型需在 `(only ...)` 中显式列出（与非公开类型导入规则一致）。
 - **预编译二进制是信任边界**：接口/元数据校验只证明 `.anh` 与 `.anlo`/`.anla`/`.anl.so` 声明的 ABI、布局、版本、契约哈希与导出集合一致，不重新证明机器码的内存安全或安全性（与 Rust rlib / 已编译依赖含 `unsafe` 的 crate 相同）。恶意或被篡改的 `.anl.so` 仍可执行任意机器码；哈希绑定与加载时 ABI 守卫符号只防误配与版本替换，不是签名或沙箱。
 - **ABI 守卫符号**：`anl_abi_v1_l1_<contract>_<codegen>` 在编译链接期与动态加载期阻止接口/契约不同的 `.so` 混入；同一契约下替换实现属于预期热更新，宿主必须像信任任何共享库更新一样信任该文件。查询/装载共享库路径（同目录 `$ORIGIN`、`LD_LIBRARY_PATH`、系统目录）与 C 动态库同样重要，不要从未受信任目录加载。
@@ -170,5 +170,5 @@ export=point_sum
 2. **原生模块导入**：库模块可导入其他 `.anh` 模块，接口中保留外部依赖与链接清单；拒绝环与缺失特征。
 3. **泛型策略**：库内预实例化导出或类型化模板跨模块单态化，补代码生成哈希语义与负例。
 4. **`.anl.so` 阶段 3 剩余项**：拆分 `libanlangrt.so`（隐藏内部符号、版本 soname、禁止库内静态嵌入 runtime）、显式 `dlopen` 类型化加载器与卸载生命周期（`lib.open`/`lib.symbol` 校验 `.anlmeta`）、插件热替换与并发/性能对比；本切片已完成 `.anl.so` 构建、伴随 `.anh`、`DT_NEEDED` 消费、编译期元数据校验与加载时 ABI 守卫符号。
-5. **平台**：Windows `dllexport`/导入库/元数据段、macOS Mach-O 符号与段名。
+5. **平台**：原生 AnLang ABI 的 Windows `dllexport`/导入库/元数据段与 macOS Mach-O（当前仅 `x86_64-pc-linux-gnu` ELF64 为受支持基线）；C ABI `--target windows --shared` 的 PE32+ `.dll` 产物名与 dry-run 已在 `make win-native-test` 覆盖，但 Windows 宿主真实链接/DLL 消费仍标记 unverified，Windows 原生 ABI 与 macOS 尚未实现。
 6. **供应链**：可复现构建清单、签名/哈希审计、TCB 文档强化。

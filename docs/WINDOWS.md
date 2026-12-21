@@ -62,6 +62,14 @@ live in `tests/win_suite/` with the host/guest driver
   under Wine 10.0 as a host pre-check, but the Windows 10 VM path for
   post/cancel was not run in this slice and is **unverified**. Overlapped
   recv/send/accept/connect and the `std.async` IOCP provider remain unverified.
+- Native AnLang ABI (`.anh --native` / `.anlo` / `.anl.so`) targets Linux ELF64
+  only: `--anl-shared` rejects Windows, and `--target windows anlo` emits a COFF
+  object whose `.anh`/`.anlmeta` target metadata remains the Linux baseline
+  (see [DUAL_ABI.md](DUAL_ABI.md)). The verified Windows slice covers
+  `anlangc.exe`, interpreter/native executables and the C ABI `--target windows
+  build --shared` PE32+ DLL path (dry-run/driver argv covered by
+  `make win-native-test`); real Windows-host linking and DLL consumption remain
+  unverified.
 
 ## Build
 
@@ -308,7 +316,7 @@ make win-native-test        -> win native smoke ok (Linux IR fixture, Windows IR
 make win-suite-test         -> win suite smoke ok
 scripts/win_test_suite.sh linux -> win suite linux ok: 11 tests
 make test                   -> anlangc tests: 24 run, 0 failed, version 0.1.0
-make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 62 stdlib modules
+make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
 make consistency-test       -> consistency ok: 7 programs
 ```
 

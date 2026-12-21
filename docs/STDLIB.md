@@ -1388,7 +1388,7 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `kqueue_user_trigger(h i64, token u64) -> bool`：构造 `EVFILT_USER` 单元素 `kevent`（`ident = token`、`fflags = NOTE_TRIGGER`、`udata = token`）触发用户事件；成功返回 `true`，否则返回 `false` 并保留 `errno`；
 - 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 BSD 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。
 
-`IOCP` 完成端口原语（本阶段包含端口/关联/等待/事件读取/关闭子集与 `os.iocp_overlapped_recv`/`send`/`accept`/`connect` overlapped I/O 原语及完成访问器 `os.iocp_event_fd`/`os.iocp_recv_data`；`std.async` 的 `iocp` provider 仍尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 上可编译并与首阶段 Windows 句柄表对接；`std.os` 文件/套接字句柄已在该表注册（见 [WINDOWS.md](WINDOWS.md)），但 IOCP/overlapped 真实路径尚未在本阶段运行验证（标记为“Windows IOCP 真实路径未验证”），Linux 上 `make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证桩契约、`make kqueue-compile-guard` 验证守卫关闭时的无警告编译）：
+`IOCP` 完成端口原语（本阶段包含端口/关联/等待/事件读取/关闭子集与 `os.iocp_overlapped_recv`/`send`/`accept`/`connect` overlapped I/O 原语及完成访问器 `os.iocp_event_fd`/`os.iocp_recv_data`；`std.async` 的 `iocp` provider 仍尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 上可编译并与首阶段 Windows 句柄表对接；`std.os` 文件/套接字句柄已在该表注册（见 [WINDOWS.md](WINDOWS.md)）；Windows 10 VM 已验证 `iocp_create`/`iocp_wait` 超时/`iocp_associate`/`iocp_close` 基础生命周期，`iocp_post`/`iocp_cancel` 的真实 VM 路径与 overlapped I/O 仍未验证（标记为“Windows IOCP 真实路径未验证”），Linux 上 `make iocp-stub-test`/`make iocp-overlapped-stub-test`/`make win-iocp-test` 验证桩契约/负例/LLVM lowering、`make kqueue-compile-guard` 验证守卫关闭时的无警告编译）：
 
 - 句柄语义：运行时维护全局 64 项有界 IOCP 端口句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
 - `iocp_create(concurrency u32) -> i64`：调用 `CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, concurrency)`（`concurrency == 0` 使用默认并发度）；成功返回不透明非零句柄，失败返回 `-1` 并设置映射后的 `GetLastError()`（未知错误映射为 `EIO`）；
@@ -1558,7 +1558,7 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - 条件变量：`condvar_new() -> i64`（`alloc task`）；`condvar_wait(cv i64, m i64) -> bool`（`task`，调用者须持有 `m`，`cv` 在前）；`condvar_signal(cv) -> bool`、`condvar_broadcast(cv) -> bool`（`task`）；`condvar_free(cv) -> bool`（`alloc task`，有等待者时拒绝释放）；
 - 线程上下文：`thread_id() -> u64`（无效果，主线程为 1）；`tls_get(slot u32) -> u64`（`task`，越界返回 0）；`tls_set(slot u32, value u64) -> bool`（`task`，越界返回 `false`）；
 - 效果：调用者须在函数签名中声明覆盖的 `alloc`/`task` 效果，否则触发 V11 `E_EFFECT_MISMATCH`；
-- `sync.raw_*` 原始内存原子操作（`raw_load_*`、`raw_store_*`、`raw_add_*`、`raw_sub_*`、`raw_cas_*`）需要 `unsafe` 与 RAW_MEMORY 原始指针，推迟到 RAW_MEMORY FFI 工作落地后再加入 `std.sync`。
+- `sync.raw_*` 原始内存原子操作（`raw_load_*`、`raw_store_*`、`raw_add_*`、`raw_sub_*`、`raw_cas_*`）需要 `unsafe` 与 RAW_MEMORY 原始指针；该子集在 v1 中未开放（原始指针表面已落地，见 [RAW_MEMORY.md](RAW_MEMORY.md)），留待后续启用。
 
 ## `std.http1`（HTTP/1.1）
 

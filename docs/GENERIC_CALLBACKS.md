@@ -1,12 +1,12 @@
 # 泛型回调迭代与借用元素访问设计 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 12 项 12(f2b2) 第 4 部分设计文档；设计冻结，尚未实现）
+- 状态：v1 已实现（gap plan 第 12 项 12(f2b2) 第 4 部分；函数类型外层参数、`(fnref (inst ...))`、`each`/`fold` 与借用元素访问均已落地）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 第 4 部分
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 与验证规则](CORE_IR.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[一等函数值设计](FUNCTION_VALUES.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[标准库文档](STDLIB.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[LLVM 后端设计](LLVM_BACKEND.md)、[线程与同步原语设计](CONCURRENCY.md)
-- 实现入口（计划）：`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`anlang/lib/std/gvec.anl`
+- 实现入口（已落地）：`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`anlang/lib/std/gvec.anl`
 
-本文是纯设计文档，不修改任何 `.c`/`.h`、运行时、标准库 `.anl`、测试、`Makefile`、CI、模块描述或现有设计文档正文；文中新增语法、语义、Core 原语、标准库 API 与测试均为**提案**或**计划**。现状描述以当前工作树源码与文档为准。
+本文原为设计文档，所列 12(f2b2) 第 4 部分能力已在工作树落地：函数类型外层类型参数、`(fnref (inst ...))` 单态函数值、`std.gvec` `each`/`fold`、`with-vec-ref`/`with-vec-ref-mut` 与缓冲贷款别名检查由 `tests/generics_callbacks_*.py`、`tests/gvec_each_smoke.py`、`tests/generics_borrow_smoke.py`、`tests/generics_borrow_alias_smoke.py` 覆盖。以下规格保留为冻结语义，现状描述以当前工作树源码与文档为准。
 
 本文使用以下术语：
 
@@ -83,7 +83,7 @@
 - `(fnref NAME)` 目标须是本模块或导入可见的非 `(private)` 函数（`:228`）；对带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数取引用报 `E_UNSUPPORTED`（`:230`）；函数值是 Copy、无所有权/释放/区域约束（`:31`、`:227`）；`(call.fn FVAL ARG...)` 静态检查参数数量、类型与效果并集（`:240-257`）。
 - 非目标：闭包与捕获环境（`:608`）、函数值存入动态容器（`:610`）、trait 与泛型函数值（`:611`）、与 C 函数指针互通（`:612`）；因为无闭包，C 回调包装层不能携带捕获环境（`:462`）。
 
-需要说明的是：`docs/FUNCTION_VALUES.md:3` 仍标注“设计冻结，尚未实现”，但当前工作树已经有 `fnref`/`call.fn` 的源码入口与测试（例如 `src/text/parser.c:1343`、`src/text/frontend.c:7353`、`src/validate/check.c:2938`、`src/eval/eval.c:4253-4291`、`src/backend/llvm.c:1776-1794` 与 `tests/fnvalue_smoke.py`）。本设计继续遵循该文档冻结的类型、效果与安全边界，不回退或放宽任何函数值规则。
+现状说明：`docs/FUNCTION_VALUES.md` 已同步标注 v1 已实现；`fnref`/`call.fn` 的源码入口与测试（`tests/fnvalue_smoke.py`）以及本设计的回调/借用测试均已落地。本设计继续遵循该文档冻结的类型、效果与安全边界，不回退或放宽任何函数值规则。
 
 ### 2.3 `std.gvec` 当前 API、布局与所有权
 
@@ -178,7 +178,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 - 仍然禁止原始指针类型出现在函数类型参数/返回中（既有诊断保留：`raw pointer types are not allowed in function types`，`src/text/parser.c`、`src/text/frontend.c:510/523`），也继续禁止 C ABI/`export c`/extern 签名中的函数类型与泛型 `(export c)`。
 - 具名具体函数类型保持精确匹配规则：参数个数、顺序、类型与效果集合必须相同（`docs/FUNCTION_VALUES.md:48`、`:252-257`）。单态化后函数类型不再含任何类型参数；具体 Core 检查器/验证器/后端不得见到残余类型参数（若出现报 `E_TYPE_INVALID`）。
 
-示例模板（提案语法，尚未实现）：
+示例模板（已实现语法）：
 
 ```text
 (fn each
@@ -210,7 +210,7 @@ fnref-expr ::= (fnref NAME)
 - 函数值仍只能通过 `(fnref ...)` 构造、是 Copy、无释放义务、不能 `const`/`cast`/`cmp`/`print`/`drop`、不能存入 `vec`/`bytes` 等动态容器（`docs/FUNCTION_VALUES.md:227-234`、`:610`）。
 - 跨模块使用：`(fnref (inst M.F T...))` 与模块限定/选择性导入别名按与 `(call (inst M.F T...))` 相同规则重写（`src/text/anl_imports.c`）；被导入模板缺失仍报既有 `E_TYPE_INVALID [INTERFACE]` 诊断。
 
-示例（提案，尚未实现）：
+示例（已实现语法）：
 
 ```text
 (fn apply_cb
@@ -271,7 +271,7 @@ fnref-expr ::= (fnref NAME)
   (effects alloc))
 ```
 
-语义与所有权（提案，尚未实现）：
+语义与所有权：
 
 - 消费 `v`（其为线性 `Vec<T>`）、`fallback`（按 T 的所有权规则）与函数值 `f`；函数值 `f` 是 Copy，无释放义务，调用多次不产生 drop。callback 签名必须精确等于 `(fn (params T) (ret unit) (effects))`；传入带 `io`/`alloc`/`abort`/`task` 效果的函数值报 `E_TYPE_MISMATCH`，因为效果集合精确比较。
 - 先按现有 `valid<T>` 规则校验向量（`buf` 有效、`bytes.len(h) == 16 + cap*sizeof T`、`1 <= cap <= 1048576`、`len <= cap`，且 `supported<T>` 为真，即 `sizeof T ∈ {1,4,8}`）。
@@ -301,7 +301,7 @@ fnref-expr ::= (fnref NAME)
 - 无效向量返回 `init` 原值（与 `get_or`/`pop` 的 fallback 哨兵风格一致；`fallback T` 不被用于构造返回值，仅按 T 规则消费/丢弃一次）。有效空向量返回 `init` 并释放有效缓冲一次。
 - 回调权限：`f` 为纯函数，不能执行 `io`/`alloc`/`abort`/`task` 操作；`fold` 本身声明 `(effects alloc)`。若未来引入效果多态或 trait 约束，可增加带效果回调的变体而不破坏本 API。
 
-示例（提案语法，尚未实现；`fold` 用法）：
+示例（`fold` 用法）：
 
 ```text
 (fn add_step

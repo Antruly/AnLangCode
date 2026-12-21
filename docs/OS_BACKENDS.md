@@ -3,7 +3,7 @@
 - 状态：阶段 0–5 已按第 11 节实施完成；Linux `io_uring`（原始系统调用、环生命周期、操作子集、`std.async` provider）已验证；`kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）运行时原语已实现，但仅在 Linux 上通过 `ENOSYS` 桩与 `make kqueue-compile-guard` 验证；macOS/BSD/Windows 真实路径尚未验证（未接入对应 runner），其中 Windows 首阶段已额外交叉构建 `anlangc.exe` 并在 win10 VM 运行 `std.os` 文件/套接字基础路径（详见 [WINDOWS.md](WINDOWS.md)），IOCP/overlapped 与 `std.async` 真实路径仍未验证；Linux 上 `std.async` 的 `kqueue`/`iocp` provider 仍返回 `ENOSYS`
 - 日期：2026-12-21
 - 依赖：[后端 provider 选择](BACKENDS.md)、[标准库文档](STDLIB.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[线程与同步原语设计](CONCURRENCY.md)
-- 实现入口（计划）：`runtime/anl_os_runtime.c`、`runtime/anl_async_runtime.c`、`runtime/anl_backends.c`、`include/anlangc/diag.h`、`anlang/lib/std/os.anl`、`anlang/lib/std/async.anl`、`anlang/lib/std/backend.anl`
+- 实现入口（已落地）：`runtime/anl_os_runtime.c`、`runtime/anl_async_runtime.c`、`runtime/anl_backends.c`、`include/anlangc/diag.h`、`anlang/lib/std/os.anl`、`anlang/lib/std/async.anl`、`anlang/lib/std/backend.anl`
 
 相关文档：[后端 provider 选择](BACKENDS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[线程与同步原语设计](CONCURRENCY.md)、[标准库文档](STDLIB.md)、[验证器设计](VALIDATOR.md)
 
@@ -278,7 +278,7 @@ async = epoll
 
 ## 10. 计划中的 `.anl` 使用示例（伪 API）
 
-以下示例仅说明预期 API 形态，均为**计划接口、尚未实现**，语法以现有 `.anl` 风格为准，细节可能在实现阶段调整：
+以下示例说明已实现原语的 API 形态（伪代码；实际签名以 [STDLIB.md](STDLIB.md) `std.os`/`std.async` 小节为准），语法保持现有 `.anl` 风格：
 
 ```anl
 (anl 1 (module io_uring_example)
@@ -343,8 +343,8 @@ async = epoll
 | 0 | 本文档与 [BACKENDS.md](BACKENDS.md) 的 `async` 行/架构条目链接 | `python3` 链接检查脚本对 `docs/OS_BACKENDS.md` 全部相对链接通过；`wc -l docs/OS_BACKENDS.md`；`grep -c '^## ' docs/OS_BACKENDS.md`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make consistency-test`；`make sync-test` | DONE：文档链接检查通过，`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` 为 0，`make test`/`make consistency-test`/`make sync-test` 通过 |
 | 1 | Linux `io_uring` 原始 ring 封装（`io_uring_init`/`prep_nop`/`prep_timeout`/`submit`/`peek`/`result`/`destroy`）与 `tests/io_uring_smoke.py`（含支持探测、显式 skip、失败路径与 fd 泄漏检查） | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`make sync-test` | DONE：`make io-uring-test`、`make io-uring-ring-test` 验证（Linux 主机已运行，宿主内核不支持时按测试输出显式 skip）；`make sanitize` 覆盖 |
 | 2 | 补齐 `io_uring` 操作子集（read/write/accept/connect/poll/close）与 `std.async` `io_uring` provider 集成；provider 选择/未知/不可用失败用例加入 `tests/provider_conformance.py`；双后端一致性 smoke | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`python3 tests/async_smoke.py`；`python3 tests/async_timer_smoke.py`；`make provider-test`；`make consistency-test`；`make sync-test` | DONE：`make io-uring-ops-test`、`make io-uring-sock-test`、`make async-provider-test`、`make provider-test`、`make consistency-test` 通过 |
-| 3 | `kqueue` 运行时实现（非 BSD 为 `ENOSYS` 桩）与编译守卫检查；Windows 头文件隔离不变；Linux 上跑桩测试，macOS/BSD runner 上跑真实 kqueue loop/timer/readiness smoke | `make -j4`；`make test`；`make sanitize`；`make compile-guard`（计划新增目标，Linux 守卫桩编译）；`python3 tests/kqueue_stub_smoke.py`（计划）；macOS/BSD runner：`python3 tests/kqueue_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make kqueue-stub-test`、`make kqueue-compile-guard` 通过；macOS/BSD 真实 loop/timer/readiness smoke 未验证（目标平台 runner 未接入） |
-| 4 | IOCP + Winsock 运行时实现与非 Windows 编译桩；Windows 错误映射表测试；Windows runner 上执行 loop/socket smoke | `make -j4`（Linux 桩编译）；`make test`；`make sanitize`；`make compile-guard`；`python3 tests/iocp_stub_smoke.py`（计划，Linux）；`make win-iocp-test`；Windows runner：`python3 tests/iocp_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make iocp-stub-test`、`make iocp-overlapped-stub-test`、`make win-iocp-test`、`make kqueue-compile-guard` 通过；Windows 真实 loop/socket smoke 未验证（目标平台 runner 未接入） |
+| 3 | `kqueue` 运行时实现（非 BSD 为 `ENOSYS` 桩）与编译守卫检查；Windows 头文件隔离不变；Linux 上跑桩测试，macOS/BSD runner 上跑真实 kqueue loop/timer/readiness smoke | `make -j4`；`make test`；`make sanitize`；`make kqueue-compile-guard`（计划新增目标，Linux 守卫桩编译）；`python3 tests/kqueue_stub_smoke.py`（计划）；macOS/BSD runner：`python3 tests/kqueue_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make kqueue-stub-test`、`make kqueue-compile-guard` 通过；macOS/BSD 真实 loop/timer/readiness smoke 未验证（目标平台 runner 未接入） |
+| 4 | IOCP + Winsock 运行时实现与非 Windows 编译桩；Windows 错误映射表测试；Windows runner 上执行 loop/socket smoke | `make -j4`（Linux 桩编译）；`make test`；`make sanitize`；`make kqueue-compile-guard`；`python3 tests/iocp_stub_smoke.py`（计划，Linux）；`make win-iocp-test`；Windows runner：`python3 tests/iocp_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make iocp-stub-test`、`make iocp-overlapped-stub-test`、`make win-iocp-test`、`make kqueue-compile-guard` 通过；Windows 真实 loop/socket smoke 未验证（目标平台 runner 未接入） |
 | 5 | 文档与 CI 集成：更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（保持字节一致）的 `std.os`/`std.async` 章节、[BACKENDS.md](BACKENDS.md) 的 provider 表状态列、`scripts/check_sync.py` 期望、MCP 资源/技能描述与 CI 平台矩阵 | `diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench` | DONE（本次变更）：`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` 为 0，`make test`/`make sanitize`/`make debug-test`/`make mcp-test`/`make sync-test`/`make provider-test`/`make consistency-test`/`make async-provider-test`/`make os-zero-copy-test`/`make kqueue-compile-guard` 与扩展/DAP smoke 通过；CI 仅新增 Linux `make kqueue-compile-guard` 步骤，macOS/Windows 真实路径 runner 仍待办/未验证 |
 
 状态说明：阶段 0–5 均已交付；macOS/BSD/Windows 真实路径 CI runner（`runs-on: macos-*`/`runs-on: windows-*`）仍未接入，相关真实 smoke 标记为“未验证”（见第 8 节与第 11 节）。当前 CI 只在 Linux 上运行桩测试与 `make kqueue-compile-guard`，不声称 macOS/BSD/Windows 真实路径已验证。

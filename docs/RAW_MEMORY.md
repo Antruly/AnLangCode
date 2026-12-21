@@ -1,14 +1,12 @@
 # 原始指针与原始内存设计 v0.1
-- 状态：工作草案 0.1（设计冻结，尚未实现）
+- 状态：v1 已实现（`rawptr`/unsafe/`repr(C)`/`sizeof` 与解释器模拟地址空间；解释器与 LLVM 双后端覆盖）
 - 日期：2026-12-21
 - 依赖：[编译器设计](COMPILER.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[目标 ABI 描述格式](TARGET_ABI.md)
 - 实现入口：`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/ffi/ffi.c`
 
 相关文档：[String 与运行时内存策略](MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[一等函数值设计](FUNCTION_VALUES.md)
 
-当前 `.anl` 只能借用区域内的局部、切片和固定数组，不能取任意地址，也没有原始指针的读写、偏移、整数互转和空指针表示。系统调用封装（`mmap`、`io_uring`、`stat` 缓冲区、`fcntl`/`ioctl` 结构体）目前只能写成编译器内建原语，例如 `anlang/lib/std/os.anl` 依赖 `(os.epoll_* ...)`、`(os.eventfd_* ...)`、`(os.fd_* ...)` 等内建指令，而不是普通 `.anl` 代码加 FFI。与此同时，`.anlbind` 已经能描述 `T *`、`const T *` 和 `repr(C)` 布局，但语言侧没有任何方式接收、保存、传递或解引用这些 C 指针。
-
-本文冻结 v1 的原始指针与原始内存表面，使系统调用封装和安全包装函数可以用普通 AnLang 源语言配合 `.anlbind` 绑定写成。文中标记为**本设计新增**的语法、类型位置、Core 指令和检查规则均尚未实现；所有错误码复用 `include/anlangc/diag.h` 中已有的枚举，本设计不新增错误码。
+v1 的原始指针与原始内存表面现已落地：`.anl` 支持 `(rawptr T)`/`(rawptr-mut T)`、`addr`、`ptr.*` 指令、`(repr c)`/`(repr c packed)` 布局、`sizeof`/`alignof`/`offsetof`、`(safety unsafe)` 与 unsafe 上下文规则；解释器提供模拟平坦地址空间与运行时陷阱，LLVM 后端发射带显式对齐的指针操作。本文保留冻结规范；文中标记为**本设计新增**的语法、类型位置、Core 指令和检查规则现为现行实现范围，v1 之外的能力见第 12 节。所有错误码复用 `include/anlangc/diag.h` 中已有的枚举，本设计不新增错误码。
 
 本文使用以下术语：
 
@@ -490,8 +488,8 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 - 包装型 C 入口在函数体内先验证指针、长度、对齐和范围，再转换为安全值或安全句柄；验证失败返回错误码/状态码，不向 C 调用者展开语言错误或异常。
 - 导出回调不得保存未经生命周期约定的裸指针；回调上下文、注销和并发规则由包装层和绑定契约负责（见 [C 互操作与动态库](C_FFI.md) 第 5、6 节）。
 
-## 10. 测试计划
-测试文件按 `tests/cases/rawptr_*.anl` 命名；实现阶段新增 `tests/rawptr_smoke.py`，对正例运行 `anlangc run` 与 `anlangc native-run` 比较 stdout/返回码，对静态负例运行 `anlangc check --json` 断言错误码，对运行时负例只运行 `anlangc run` 断言分类陷阱。解释器/原生后端均使用第 7 节的相同语义；正例不得依赖未初始化/填充字节。
+## 10. 测试入口与覆盖
+当前测试入口为 `tests/cases/rawptr_*.anl`、`tests/rawptr_smoke.py`（`make rawptr-smoke-test`）以及 `make rawptr-layout-test`、`make rawptr-ops-test`、`make rawptr-eval-test`、`make rawptr-llvm-test` 与 `make bytes-raw-test`（对应 `tests/rawptr_layout_smoke.py`、`tests/rawptr_ops_smoke.py`、`tests/rawptr_eval_smoke.py`、`tests/rawptr_llvm_smoke.py`、`tests/bytes_raw_smoke.py`）。正例同时运行 `anlangc run` 与 `anlangc build` 产物比较 stdout/返回码，静态负例断言错误码，运行时负例运行 `anlangc run` 断言分类陷阱。解释器/原生后端均使用第 7 节的相同语义；正例不得依赖未初始化/填充字节。
 
 ### 10.1 正例（双后端输出一致）
 | ID | 场景 | 断言 |
@@ -577,7 +575,7 @@ allocation := { id, base, size, align, generation, state(alive|freed|closed),
 - **安全指针算术与检查指针**：v1 不提供安全代码的指针算术、非空指针类型、边界携带指针或 `ptr.load.checked`；这些能力依赖后续的 provenance/能力指针设计。后续可增加带长度和对齐前言的切片式原始视图或检查原语，但不改变本设计“原始指针只能在不安全上下文操作”的边界。
 - **所有权与区域替代**：原始指针不替代 `own`/`shared`/区域/引用/切片，也不提供自动内存管理或 GC。安全代码仍通过所有权和区域规则管理内存；原始指针只是 FFI 边界的不安全工具。
 - **分配器 API**：v1 没有语言级 `alloc`/`free` 原始分配原语；C 分配通过 FFI 与包装句柄；后续可设计显式 allocator 接口（与 `alloc` 效果和拥有句柄结合），并考虑未对齐读写原语、联合体、位域和显式对齐属性。
-- **多线程与同步**：`std.thread`/`std.sync` 尚未实现前，本设计按单线程模型规定别名与可见性。引入线程后需要补充：原始指针能否跨任务传递、共享原始内存的 `Send`/`Sync` 分类、原子操作/内存序、数据竞争 UB 和锁边界；在那之前，通过 FFI 在后台线程访问原始内存仍由包装层的线程约定负责。
+- **多线程与同步**：`std.thread`/`std.sync` 已提供线程与原子/锁原语（见 [CONCURRENCY.md](CONCURRENCY.md)）：原始指针可跨线程传递但仅表示地址，指向内存的存活与并发访问正确性由包装层和调用者负责（需使用原子操作或互斥锁，否则构成数据竞争 UB）；`sync.raw_*` 原始内存原子操作在 v1 中仍未开放。
 - **函数值边界**：函数值设计（[FUNCTION_VALUES.md](FUNCTION_VALUES.md)）与原始指针严格分离：函数值不能转成原始指针或 C `fnptr`，原始指针/整数也不能转成函数值；调用 C 函数指针继续使用 `call.fnptr`。后续若需要函数指针表或回调注册，应在函数值/FFI 边界上层包装，而不是通过原始内存伪造函数值。
 - **安全沙箱与 provenance**：后续沙箱、指针来源追踪和硬件能力标签（如未来目标支持）会细化 `ptr.to_u64`/`ptr.from_u64` 的来源语义，可能限制整数往返或要求能力令牌；v1 先冻结平坦地址模型和逃逸检查，保留分配表中的 `origin`/`generation` 字段作为演进基础。
 - **C ABI 扩展**：复杂嵌套聚合按值传递、联合体、变参、C 侧 packed 结构体导入、回调线程模型等，仍按 [C 互操作与动态库](C_FFI.md) 的 C-2/C-3 顺序推进；本设计只提供其所需的最小原始指针和 `repr(C)` 表面。

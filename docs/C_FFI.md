@@ -162,7 +162,7 @@ C 调用 AnLang 需要显示导出的 C ABI 入口：
 
 ### 从 AnLang 导出 C ABI 动态库
 
-当前范围是 Linux ELF（x86-64）；Windows `dllexport`/`.dll` 导出仍属于 C-2 阶段，尚未实现。
+C ABI 导出的默认基线是 Linux ELF（x86-64）；`--target windows build --shared` 复用同一驱动路径生成 PE32+ `.dll`（`make win-native-test` 验证产物命名与 dry-run argv），但 Windows 宿主真实链接/导入库消费及 macOS/Mach-O 导出尚未验证/实现。
 
 **导出限制。** 只有带 `(export c)` 的本地函数才会出现在动态符号表中。导出函数的参数和返回类型只能是 ABI 兼容类型：`unit`、`bool`、8/16/32/64 位整数、`f32`/`f64`、原始指针、`(ffi BINDING TYPE)` 聚合以及回调函数指针；`string`、固定数组、结构体引用/切片和其他非标量类型会被拒绝（`E_TYPE_INVALID`，`V16`，例如 `exported C function has an ABI-incompatible parameter type`）。含原始指针的导出签名必须声明 `(safety unsafe)`；安全导出函数不得暴露原始指针。导出函数不能向 C 调用者展开语言级错误，调用方无法观察区域/借用/移动规则，边界校验由导出函数自己完成。
 

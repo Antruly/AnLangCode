@@ -1,11 +1,11 @@
 # 一等函数值设计 v0.1
 
-- 状态：工作草案 0.1（设计冻结，尚未实现）
+- 状态：v1 已实现（静态无捕获 `fnref`/`call.fn`/函数类型；解释器与 LLVM 原生后端双后端覆盖）
 - 日期：2026-12-20
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 与验证规则](CORE_IR.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[C 互操作与动态库](C_FFI.md)
 - 实现入口：`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`
 
-当前代码库的 `.anl` 只有直接函数调用 `(call F args...)` 与用于 C 互操作的 `(call.fnptr ...)`、`(export.fnptr ...)`，没有语言级函数值，也没有 `(call.fn ...)`。Core 文本中的函数值类型目前只作概念性说明，不能写进局部声明。本文冻结 v1 的一等函数值设计；文中标记为**本设计新增**的语法、Core 指令和验证规则均尚未实现。
+函数类型、`(fnref NAME)` / `(fnref (inst NAME TYPE...))` 与 `(call.fn ...)` 已在 `.anl` 前端、Core parser、检查器、验证器、参考解释器和 LLVM 后端实现；正负例由 `tests/fnvalue_smoke.py`（`make fnvalue-test`）、`tests/generics_callbacks_*.py` 与 `tests/consistency.py` 覆盖。本文保留 v1 冻结的类型、效果与安全边界作为规范，标记为**本设计新增**的条目现为现行实现范围；仍不在 v1 范围内的能力见第 12 节。
 
 本文使用以下术语：
 
@@ -103,7 +103,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 ```text
 (let f (fnref add1))
 (return (call.fn f x))
-(return (apply (fnref inc) x))
+(return (call apply (fnref inc) x))
 ```
 
 非法形式：
@@ -200,7 +200,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
     (if (eq n (const u32 0))
         (do (return acc))
         (do (let next (call.fn f acc n))
-            (return (fold_n f next (sub n (const u32 1)))))))
+            (return (call fold_n f next (sub n (const u32 1)))))))
 
   (fn sum_step
     (params (acc u32) (x u32))
@@ -215,8 +215,8 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
     (let inc (fnref add1))
     (let twice (fnref double))
     (let a (call.fn inc (const u32 4)))
-    (let b (apply twice a))
-    (let total (fold_n (fnref sum_step) (const u32 0) (const u32 4)))
+    (let b (call apply twice a))
+    (let total (call fold_n (fnref sum_step) (const u32 0) (const u32 4)))
     (return (add b total))))
 ```
 
@@ -227,7 +227,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 1. **Copy 传播**：函数值可自由复制；复制不产生新资源，不增加释放义务。函数值可存入变量、结构体、枚举载荷和固定数组，并可多次调用或重新取出。
 2. **引用目标可见性**：`(fnref NAME)` 的目标必须是本模块函数或通过 `(import ...)` 可见的非 `(private)` 函数。跨模块引用 `(private)` 函数与引用不存在函数一样不可解析，报 `E_UNKNOWN_NAME`。
 3. **自引用与互递归**：函数引用自身或同模块其他函数合法；只要签名已登记，声明顺序不影响结果。对导入函数的引用仅依赖可见导出符号。
-4. **禁止来源**：不能对 `lib.symbol` 的结果、extern 绑定、C 回调指针或局部变量使用 `fnref`；`(fnref NAME)` 的语法只接受函数名，且该函数必须是 AnLang `fn`。对带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数取引用属于 v1 未实现路径，报 `E_UNSUPPORTED`。
+4. **禁止来源**：不能对 `lib.symbol` 的结果、extern 绑定、C 回调指针或局部变量使用 `fnref`；`(fnref NAME)` 的语法只接受函数名，且该函数必须是 AnLang `fn`。对带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数取引用属于 v1 不支持路径，报 `E_UNSUPPORTED`。
 5. **禁止互转**：函数值不能 `cast` 为整数、指针或任何其他类型，整数/指针/C 函数指针也不能转为函数值。`(fn ...)` 与 `(fnptr ...)`、`(extern_fn ...)` 是不同类型，不能互相赋值、传参、返回或比较。
 6. **禁止比较/打印/常量**：不能对函数值使用 `eq`/`ne`/`lt`/`le`/`gt`/`ge`、`cmp`、`print`/`eprint`、`const`，也不能用作需要数值/字符串/聚合的指令输入。
 7. **效果透明**：函数值本身不携带运行时效果；效果只作为静态签名的一部分参与类型匹配和间接调用检查。创建函数值没有效果，调用函数值产生被调签名的效果。
@@ -265,7 +265,7 @@ fn-type := (fn (params TYPE...) (ret TYPE) (effects EFFECT...))
 | `fnref` 目标不是函数符号；函数类型出现在 export/extern 签名；函数值 `const`/`cast`/`cmp`/`print`；函数类型语法错误 | `E_TYPE_INVALID` | 类型/语法检查 |
 | 函数值签名不匹配（含参数个数、参数类型、返回类型、效果集合差异）；`call.fn` 实参数量或类型不匹配；非函数值用于 `call.fn`；与 `fnptr`/`extern_fn` 混用 | `E_TYPE_MISMATCH` | 类型检查 |
 | 间接调用的被调效果超出调用者声明效果 | `E_EFFECT_MISMATCH` | 效果检查（V11） |
-| 对带区域参数或 `(safety unsafe)` 的函数取引用；v1 未实现的函数值扩展路径 | `E_UNSUPPORTED` | 检查/验证 |
+| 对带区域参数或 `(safety unsafe)` 的函数取引用；v1 不支持的函数值扩展路径 | `E_UNSUPPORTED` | 检查/验证 |
 | 显式 `drop` 函数值（不是可释放值） | `E_LINEAR_DROP`（沿用现有不可释放值诊断） | 所有权验证 |
 
 ### 5.3 错误消息要求
@@ -477,7 +477,7 @@ C 回调仍完全走现有 FFI 路径：
 
 函数值不引入新的所有权、区域或借用不变量；验证器应把 `fnref`/`call.indirect` 纳入已有的类型、效果、控制流检查。构建审计输出无需把 `fnref` 列为不安全边界（它不是不安全操作）；但 `export.fnptr`/`call.fnptr` 仍按现有规则列入不安全调用/回调清单。
 
-## 10. 测试计划
+## 10. 测试入口与覆盖
 
 测试分为解释器与 LLVM 原生后端两组，所有正例都要求两边输出（stdout 与返回值）一致；负例要求两个入口在检查/验证阶段以相同错误码失败。
 
@@ -510,13 +510,13 @@ C 回调仍完全走现有 FFI 路径：
 | F18 | 对带区域参数或 `unsafe` 的 Core 函数 `fnref` | `E_UNSUPPORTED` |
 | F19 | 间接调用返回 `unit` 的结果被当作表达式，或非 `unit` 结果被丢弃 | `E_TYPE_INVALID` |
 
-新增测试入口（实现阶段添加）：`tests/cases/fnvalues_*.anl`、`tests/fnvalue_smoke.py`，脚本对每个正例运行 `anlangc run` 与 `anlangc native-run` 比较输出，对每个负例运行 `anlangc check --json` 断言错误码。实现完成后可把代表用例加入 `tests/consistency.py` 的固定程序列表，但不修改现有基线。
+测试入口：`tests/cases/fnvalues_*.anl`、`tests/fnvalue_smoke.py`（`make fnvalue-test`）与 `tests/generics_callbacks_*.py`。脚本对正例运行 `anlangc run` 与 `anlangc build` 产物比较输出（ASan/LSan 预加载），对负例运行 `anlangc check` 断言错误码；`tests/consistency.py` 已固定包含 `tests/cases/fnvalues_apply.anl` 与 `tests/cases/fnvalues_fold.anl`。
 
 ## 11. 实现清单与拆分
 
-### 11.1 文件入口
+### 11.1 文件入口（已落地）
 
-| 文件 | 需要改动 |
+| 文件 | 实现状态与职责 |
 |---|---|
 | `src/text/parser.c` | Core 文本类型校验新增 `(fn ...)` 形态与效果字段检查；`is_known_opcode` 增加 `fnref`、`call.indirect`；指令形状与结果规则（`fnref` 必须有结果，`call.indirect` 可为无结果）校验。 |
 | `src/text/frontend.c` | 解析函数类型表达式；支持 `(fnref NAME)` 与 `(call.fn FVAL args...)`；类型相等按规范化效果比较；`type_is_copy_expr` 把函数类型归为 Copy、`type_is_droppable_expr` 不自动 `drop`；实现/检查位置限制、函数名解析、错误码映射；更新 `lower_call` 类似路径与 `(export c)` 签名拒绝。 |
@@ -532,9 +532,9 @@ C 回调仍完全走现有 FFI 路径：
 
 ### 11.2 实施阶段与验收命令
 
-以下测试文件路径为计划新增；现有阶段命令必须可直接运行。
+以下阶段均已完成并落地；验收命令可直接运行（测试入口见第 10 节）。
 
-**阶段 1：解析与类型检查**
+**阶段 1：解析与类型检查（已完成）**
 
 修改 `src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c` 及相关头文件，完成函数类型语法、`fnref`、`call.fn` 的解析/检查与错误码。验收：
 
@@ -545,7 +545,7 @@ build/anlangc check tests/cases/fnvalues_bad_effect.anl   # 期望非 0 且含 E
 make test
 ```
 
-**阶段 2：Core 降级与文本格式**
+**阶段 2：Core 降级与文本格式（已完成）**
 
 修改 `src/text/parser.c`（Core 文本）和前端降级，支持 `(fn ...)` Core 类型、`(fnref FUNC)`、`(call.indirect %f ...)`。验收：
 
@@ -556,7 +556,7 @@ build/anlangc check tests/cases/fnvalues_fold.anl
 make consistency-test
 ```
 
-**阶段 3：解释器**
+**阶段 3：解释器（已完成）**
 
 修改 `src/eval/eval.c`，实现函数表索引与间接调用。验收：
 
@@ -566,7 +566,7 @@ build/anlangc run tests/cases/fnvalues_fold.anl        # 期望输出包含 20
 make test
 ```
 
-**阶段 4：LLVM 后端**
+**阶段 4：LLVM 后端（已完成）**
 
 修改 `src/backend/llvm.c`，实现 `(fnref)`、`(call.indirect)`、类型映射与 `alwaysinline` 取地址处理。验收：
 
@@ -579,7 +579,7 @@ build/anlangc build tests/cases/fnvalues_fold.anl -o /tmp/fnvalues_fold
 make backend-test
 ```
 
-**阶段 5：双后端测试**
+**阶段 5：双后端测试（已完成）**
 
 新增 `tests/cases/fnvalues_*.anl` 与 `tests/fnvalue_smoke.py`，覆盖第 10 节正/负例，并在需要时把代表正例接入 `tests/consistency.py`。验收：
 
@@ -591,7 +591,7 @@ make consistency-test
 make sanitize
 ```
 
-**阶段 6：文档与同步**
+**阶段 6：文档与同步（已完成）**
 
 同步更新 [ANL_FORMAT.md](ANL_FORMAT.md)、[CORE_TEXT.md](CORE_TEXT.md)、[VALIDATOR.md](VALIDATOR.md)、[LLVM_BACKEND.md](LLVM_BACKEND.md) 以及必要的测试说明。验收：
 

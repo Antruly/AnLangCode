@@ -275,6 +275,8 @@ language-completion-test: all
 
 i128-test: all
 	python3 tests/i128_smoke.py
+docs-drift-test: all
+	python3 tests/docs_drift_smoke.py
 
 win-native-test: all
 	python3 tests/win_native_smoke.py

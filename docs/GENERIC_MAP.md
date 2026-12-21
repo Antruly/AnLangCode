@@ -4,9 +4,9 @@
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型字符串键映射 `std.gstrmap<V>` 设计](GENERIC_STRMAP.md)、[泛型优先队列 `std.gpq<T>` 设计](GENERIC_PQ.md)、[后续泛型容器设计与 `std.gdeque` 冻结规格](GENERIC_CONTAINERS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)
-- 实现入口（计划）：`anlang/lib/std/gmap.anl`、`tests/gmap_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
+- 实现入口（已落地）：`anlang/lib/std/gmap.anl`、`tests/gmap_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
 
-本文是纯设计文档：不新增或修改任何 `.c`/`.h`、标准库 `.anl`、测试、`Makefile`、CI、MCP、技能、README、同步脚本或 `docs/STDLIB.md`/`anlang/docs/STDLIB.md`；标准库模块计数保持 54，`anlang` 子模块保持干净。本文提案 `std.gmap` 作为实现阶段 A 的第 55 个标准库模块（模块计数 54→55 只在实现 A 的单一完整变更中发生）。文中所有新模块、API、测试、阶段与同步变更均为**提案**或**计划**，现状以当前工作树为准。
+本文原为纯设计规格，实现 A/B/C 已落地：`std.gmap` 作为标准库模块由 `make gmap-test`（`tests/gmap_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步；实现 D（可选回调/迭代器）保持未获批准。文中下列接口、布局与测试要求保留为冻结规格，现状以当前工作树为准。
 
 ## 1. 状态、范围与术语
 
@@ -377,4 +377,4 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 - [ANL_FORMAT.md](ANL_FORMAT.md)：`.anl` 语法/所有权/效果约束与函数值写法；[CORE_TEXT.md](CORE_TEXT.md)：`bytes.*` 缓冲原语（`new`/`len`/`free`/`get_u8`/`set_u8`/`load_*_le`/`store_*_le`/`reserve`/`set_len`/`truncate`）语义与 `align 1` 小端读写说明。
 - [VALIDATOR.md](VALIDATOR.md)：线性/Copy 所有权、效果检查、`sizeof`/`alignof` 与 4e-2 缓冲贷款/句柄来源规则；[FUNCTION_VALUES.md](FUNCTION_VALUES.md)：一等函数值 `(fnref ...)`/`(call.fn ...)`、纯效果集合与非目标边界。
 - [COMPILER.md](COMPILER.md)：流水线、`.anh` 模板与增量缓存；[AI_TOOLING.md](AI_TOOLING.md)：测试目标与同步说明位置。
-- `anlang/lib/std/strmap.anl`、`anlang/lib/std/gstrmap.anl`、`anlang/lib/std/gpq.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`：现状与实现参照；计划新增路径 `anlang/lib/std/gmap.anl` 与 `tests/gmap_smoke.py`（尚未存在）。
+- `anlang/lib/std/strmap.anl`、`anlang/lib/std/gstrmap.anl`、`anlang/lib/std/gpq.anl`、`anlang/lib/std/gvec.anl`、`anlang/lib/std/gdeque.anl`：现状与实现参照；已实现路径 `anlang/lib/std/gmap.anl` 与 `tests/gmap_smoke.py`。
