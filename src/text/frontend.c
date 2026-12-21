@@ -384,16 +384,10 @@ static bool type_expr_app_info(const anl_sexpr *t, anl_type_app *out) {
 
 static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                      const anl_sexpr *type_params,
-                                     bool forbid_type_params,
                                      bool inst_arg, bool in_type_app) {
   if (is_atom(t)) {
     if (is_primitive_type_atom_anl(t)) return true;
     if (type_params_contains(type_params, t)) {
-      if (forbid_type_params) {
-        return fail_fmt(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                        "type parameter %.*s is not allowed in function types",
-                        (int)t->as.atom.len, t->as.atom.data);
-      }
       return true;
     }
     const anl_sexpr *decl = find_any_type_decl(ctx, t);
@@ -431,12 +425,17 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
   if (atom_is(head, "ptr-const")) {
     return fail(ctx, t, "ptr-const is only allowed in .anlbind bindings");
   }
+  if (atom_is(head, "inst")) {
+    return fail_fmt(
+        ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "(inst ...) is only allowed as a call target or fnref target");
+  }
   if (atom_is(head, "rawptr") || atom_is(head, "rawptr-mut")) {
     if (len != 2) {
       return fail(ctx, t, "raw pointer type takes one argument");
     }
-    if (!validate_type_expr_flags(ctx, items[1], type_params,
-                                  forbid_type_params, inst_arg, in_type_app)) {
+    if (!validate_type_expr_flags(ctx, items[1], type_params, inst_arg,
+                                  in_type_app)) {
       return false;
     }
     if (!anl_layout_ptr_target_valid(ctx->module, items[1])) {
@@ -450,8 +449,8 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
     if (len != 2) {
       return fail(ctx, t, "type form takes one argument");
     }
-    if (!validate_type_expr_flags(ctx, items[1], type_params,
-                                  forbid_type_params, inst_arg, in_type_app)) {
+    if (!validate_type_expr_flags(ctx, items[1], type_params, inst_arg,
+                                  in_type_app)) {
       return false;
     }
     if (!atom_is(head, "own") &&
@@ -465,16 +464,16 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
     if (len != 3) {
       return fail(ctx, t, "array type takes an element type and length");
     }
-    return validate_type_expr_flags(ctx, items[1], type_params,
-                                    forbid_type_params, inst_arg, in_type_app);
+    return validate_type_expr_flags(ctx, items[1], type_params, inst_arg,
+                                    in_type_app);
   }
   if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
       atom_is(head, "slice") || atom_is(head, "slice-mut")) {
     if (len != 3 || !is_ident_atom(items[1])) {
       return fail(ctx, t, "reference type takes a region and a type");
     }
-    if (!validate_type_expr_flags(ctx, items[2], type_params,
-                                  forbid_type_params, inst_arg, in_type_app)) {
+    if (!validate_type_expr_flags(ctx, items[2], type_params, inst_arg,
+                                  in_type_app)) {
       return false;
     }
     if (anl_layout_contains_rawptr(ctx->module, items[2])) {
@@ -490,6 +489,10 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
     return true;
   }
   if (atom_is(head, "fn")) {
+    if (len >= 2 && is_form(items[1], "type-params")) {
+      return fail_fmt(ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function types cannot declare type parameters");
+    }
     if (len != 4) {
       return fail(ctx, t,
                   "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
@@ -501,7 +504,7 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
     }
     for (size_t i = 1; i < params->as.list.len; ++i) {
       if (!validate_type_expr_flags(ctx, params->as.list.items[i],
-                                    type_params, true, inst_arg, in_type_app)) {
+                                    type_params, inst_arg, in_type_app)) {
         return false;
       }
       if (anl_layout_contains_rawptr(ctx->module,
@@ -515,7 +518,7 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
       return fail(ctx, ret, "function type ret must be (ret TYPE)");
     }
     if (!validate_type_expr_flags(ctx, ret->as.list.items[1], type_params,
-                                  true, inst_arg, in_type_app)) {
+                                  inst_arg, in_type_app)) {
       return false;
     }
     if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
@@ -570,8 +573,8 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                     arity == 1 ? "" : "s", len - 1u);
   }
   for (size_t i = 1; i < len; ++i) {
-    if (!validate_type_expr_flags(ctx, items[i], type_params,
-                                  forbid_type_params, inst_arg, true)) {
+    if (!validate_type_expr_flags(ctx, items[i], type_params, inst_arg,
+                                  true)) {
       return false;
     }
   }
@@ -580,7 +583,7 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
 
 static bool validate_type_expr(anl_ctx *ctx, const anl_sexpr *t) {
   return validate_type_expr_flags(ctx, t, ctx->cur_type_params, false,
-                                  false, false);
+                                  false);
 }
 
 static const anl_sexpr *new_type_list(anl_ctx *ctx, const anl_sexpr *like,
@@ -1751,8 +1754,7 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
     }
     for (size_t i = 2; i < target->as.list.len; ++i) {
       if (!validate_type_expr_flags(g->ctx, target->as.list.items[i],
-                                    g->ctx->cur_type_params, false, true,
-                                    false)) {
+                                    g->ctx->cur_type_params, true, false)) {
         return false;
       }
     }
@@ -2222,8 +2224,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   const size_t len = expr->as.list.len;
   const anl_sexpr *head = items[0];
   if (atom_is(head, "inst")) {
-    return fail(g->ctx, expr,
-                "(inst ...) is only allowed as a call target");
+    return fail_fmt(
+        g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "(inst ...) is only allowed as a call target or fnref target");
   }
 
   if (atom_is(head, "const")) {
@@ -7351,9 +7354,69 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "fnref")) {
-    if (len == 2 && is_form(items[1], "inst")) {
-      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
-                       "generic function cannot be used as a function value");
+    if (len == 2 && is_list(items[1])) {
+      const anl_sexpr *target = items[1];
+      if (!is_form(target, "inst") || target->as.list.len < 2 ||
+          !is_atom(target->as.list.items[1])) {
+        return fail_fmt(g->ctx, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "inst must be (inst NAME TYPE...)");
+      }
+      const anl_sexpr *name = target->as.list.items[1];
+      anl_fn_info *info = find_fn_info(g->ctx, name);
+      if (info == NULL) {
+        return fail_fmt(g->ctx, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown function %.*s", (int)name->as.atom.len,
+                        name->as.atom.data);
+      }
+      if (info->type_params == NULL) {
+        return fail_fmt(g->ctx, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "function %.*s is not generic",
+                        (int)name->as.atom.len, name->as.atom.data);
+      }
+      const anl_sexpr *params_inner = type_params_inner(info->type_params);
+      const size_t arity = is_list(params_inner)
+          ? params_inner->as.list.len : 0u;
+      const size_t actual = target->as.list.len - 2u;
+      if (actual != arity) {
+        return fail_fmt(
+            g->ctx, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+            "function %.*s expects %zu type argument%s, got %zu",
+            (int)name->as.atom.len, name->as.atom.data, arity,
+            arity == 1 ? "" : "s", actual);
+      }
+      for (size_t i = 2; i < target->as.list.len; ++i) {
+        if (!validate_type_expr_flags(g->ctx, target->as.list.items[i],
+                                      g->ctx->cur_type_params, true,
+                                      false)) {
+          return false;
+        }
+      }
+      const anl_sexpr *fn_type = make_fn_type_from_info(g, info);
+      if (fn_type == NULL) {
+        return false;
+      }
+      fn_type = subst_type_for_fn(g->ctx, info->type_params, target, fn_type);
+      if (fn_type == NULL) {
+        return false;
+      }
+      const size_t t = g->temp_counter++;
+      anl_buf line;
+      anl_buf_init(&line);
+      bool ok = emitf(g->ctx, &line, "(let %%%zu (fnref ", t) &&
+                 write_core_type(g->ctx, &line, target) &&
+                 emit_str(g->ctx, &line, "))");
+      if (!ok) {
+        anl_buf_free(&line);
+        g->ctx->oom = true;
+        g->ctx->failed = true;
+        return false;
+      }
+      if (!emit_line_buf(g, &line)) {
+        return false;
+      }
+      *out_type = fn_type;
+      *out_temp = t;
+      return true;
     }
     if (len != 2 || !is_atom(items[1])) {
       return fail(g->ctx, expr, "fnref takes a function name");

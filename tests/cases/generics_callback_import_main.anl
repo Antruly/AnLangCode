@@ -1,0 +1,17 @@
+(anl 1
+  (module example.generics_callback_import_main)
+  (import "generics_callback_import_lib.anl" (only (id my_id)))
+  (fn apply
+    (type-params (T))
+    (params (x T) (f (fn (params T) (ret T) (effects))))
+    (ret T)
+    (effects)
+    (return (call.fn f x)))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (let g (fnref (inst my_id u64)))
+    (let r (call (inst apply u64) (const u64 3) g))
+    (let h (fnref (inst example.generics_callback_import_lib.id u64)))
+    (return (call.fn h r))))

@@ -1,0 +1,8 @@
+(anl 1
+  (module example.generics_callback_bad_inst_callfn)
+  (fn id_generic (type-params (T)) (params (x T)) (ret T) (effects) (return x))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (return (call.fn (inst id_generic u64) (const u64 1)))))

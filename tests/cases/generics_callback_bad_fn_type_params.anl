@@ -1,0 +1,8 @@
+(anl 1
+  (module example.generics_callback_bad_fn_type_params)
+  (fn f
+    (params (g (fn (type-params (T)) (params T) (ret T) (effects))))
+    (ret unit)
+    (effects)
+    (return))
+  (fn main (params) (ret unit) (effects) (return)))

@@ -214,6 +214,9 @@ incremental-test: all
 generics-syntax-test: all
 	python3 tests/generics_syntax_smoke.py
 
+generics-callbacks-syntax-test: all
+	python3 tests/generics_callbacks_syntax.py
+
 generics-check-test: all
 	python3 tests/generics_check.py
 

@@ -1,0 +1,10 @@
+(anlir 1
+  (module example.generics_callback_bad_core_fn_type_params)
+  (functions
+    (fn f
+      (params (g (fn (type-params (T)) (params T) (ret T) (effects))))
+      (ret unit)
+      (effects)
+      (blocks (block @entry (return))))
+    (fn main (params) (ret unit) (effects)
+      (blocks (block @entry (return))))))

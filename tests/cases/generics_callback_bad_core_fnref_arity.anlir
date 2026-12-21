@@ -1,0 +1,23 @@
+(anlir 1
+  (module example.generics_callback_bad_core_fnref_arity)
+  (functions
+    (fn id_t
+      (type-params (T))
+      (params (x T))
+      (ret T)
+      (effects)
+      (blocks (block @entry (let %0 (move $x)) (return %0))))
+    (fn use_t
+      (type-params (T))
+      (params (x T))
+      (ret (fn (params T) (ret T) (effects)))
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (fnref (inst id_t)))
+          (return %0))))
+    (fn main
+      (params)
+      (ret unit)
+      (effects)
+      (blocks (block @entry (return))))))

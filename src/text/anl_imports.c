@@ -437,9 +437,14 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
            append_s(ctx, out, ")");
   }
   if (atom_is(head, "fnref") && e->as.list.len == 2) {
-    return append_s(ctx, out, "(fnref ") &&
-           write_sym(rw, out, e->as.list.items[1], false) &&
-           append_s(ctx, out, ")");
+    if (!append_s(ctx, out, "(fnref ")) return false;
+    const anl_sexpr *target = e->as.list.items[1];
+    if (is_list(target)) {
+      if (!write_call_target(rw, out, target)) return false;
+    } else if (!write_sym(rw, out, target, false)) {
+      return false;
+    }
+    return append_s(ctx, out, ")");
   }
   if (atom_is(head, "const") && e->as.list.len >= 2) {
     if (!append_s(ctx, out, "(const ") || !write_type(rw, out, e->as.list.items[1]))

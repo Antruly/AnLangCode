@@ -33,6 +33,10 @@ typedef struct anl_gen_instance {
   struct anl_gen_instance *parent;
 } anl_gen_instance;
 
+/* Original parsed module retained for structural lookup of generic templates
+ * during concrete checking (monomorphization elides template declarations). */
+static _Thread_local const anl_core_module *check_original_module = NULL;
+
 static bool is_list(const anl_sexpr *expr) {
   return expr != NULL && expr->kind == ANL_SEXPR_LIST;
 }
@@ -997,6 +1001,26 @@ static const anl_sexpr *find_fn_decl_chk(anl_type_checker *chk,
   return NULL;
 }
 
+static const anl_sexpr *find_source_fn_decl(anl_type_checker *chk,
+                                            const anl_sexpr *name) {
+  const anl_core_module *module =
+      check_original_module != NULL ? check_original_module : chk->module;
+  if (module == NULL || !is_atom(name)) return NULL;
+  const anl_sexpr *sections[2] = {module->imports, module->functions};
+  for (size_t s = 0; s < 2u; ++s) {
+    const anl_sexpr *section = sections[s];
+    if (section == NULL) continue;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *fn = section->as.list.items[i];
+      if (is_list(fn) && fn->as.list.len >= 2u &&
+          atoms_equal(fn->as.list.items[1], name)) {
+        return fn;
+      }
+    }
+  }
+  return NULL;
+}
+
 static const anl_sexpr *check_template_params_form(anl_type_checker *chk,
                                                    const anl_sexpr *form) {
   if (!is_form(form, "type-params") || form->as.list.len != 2u ||
@@ -1036,18 +1060,30 @@ static const anl_sexpr *check_template_params_form(anl_type_checker *chk,
   return inner;
 }
 
+static bool check_type_form_contains_rawptr(const anl_sexpr *expr) {
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr *head = expr->as.list.items[0];
+  if (atom_is(head, "ptr") || atom_is(head, "ptr-mut") ||
+      atom_is(head, "rawptr") || atom_is(head, "rawptr-mut")) {
+    return true;
+  }
+  for (size_t i = 1; i < expr->as.list.len; ++i) {
+    if (check_type_form_contains_rawptr(expr->as.list.items[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
                                 const anl_sexpr *params_inner,
-                                bool forbid_params, bool inst_arg,
-                                bool in_type_app) {
+                                bool inst_arg, bool in_type_app) {
   if (is_atom(t)) {
     if (is_primitive_type_name_chk(t)) return true;
     if (type_params_contains_chk(params_inner, t)) {
-      if (forbid_params) {
-        return chk_fail_fmt(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
-                            "type parameter %.*s is not allowed in function types",
-                            (int)t->as.atom.len, t->as.atom.data);
-      }
       return true;
     }
     const anl_sexpr *decl = module_type_decl_chk(chk, t);
@@ -1088,6 +1124,10 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
     return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "ptr-const is only allowed in .anlbind bindings");
   }
+  if (atom_is(head, "inst")) {
+    return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "(inst ...) is only allowed as a call target or fnref target");
+  }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||
       atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
@@ -1096,16 +1136,16 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
       return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "type form takes one argument");
     }
-    return check_template_type(chk, items[1], params_inner, forbid_params,
-                               inst_arg, in_type_app);
+    return check_template_type(chk, items[1], params_inner, inst_arg,
+                               in_type_app);
   }
   if (atom_is(head, "array")) {
     if (len != 3) {
       return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "array type takes an element type and length");
     }
-    return check_template_type(chk, items[1], params_inner, forbid_params,
-                               inst_arg, in_type_app);
+    return check_template_type(chk, items[1], params_inner, inst_arg,
+                               in_type_app);
   }
   if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
       atom_is(head, "slice") || atom_is(head, "slice-mut")) {
@@ -1113,8 +1153,8 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
       return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "reference type takes a region and a type");
     }
-    return check_template_type(chk, items[2], params_inner, forbid_params,
-                               inst_arg, in_type_app);
+    return check_template_type(chk, items[2], params_inner, inst_arg,
+                               in_type_app);
   }
   if (atom_is(head, "ffi")) {
     if (len != 3 || !is_qname_atom(items[1]) || !is_ident_atom(items[2])) {
@@ -1124,6 +1164,10 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
     return true;
   }
   if (atom_is(head, "fn")) {
+    if (len >= 2 && is_form(items[1], "type-params")) {
+      return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function types cannot declare type parameters");
+    }
     if (len != 4) {
       return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
@@ -1135,8 +1179,13 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
     }
     for (size_t i = 1; i < params->as.list.len; ++i) {
       if (!check_template_type(chk, params->as.list.items[i], params_inner,
-                               true, inst_arg, in_type_app)) {
+                               inst_arg, in_type_app)) {
         return false;
+      }
+      if (check_type_form_contains_rawptr(params->as.list.items[i])) {
+        return chk_fail(chk, params->as.list.items[i], ANL_DIAG_TYPE_INVALID,
+                        "TYPE",
+                        "raw pointer types are not allowed in function types");
       }
     }
     const anl_sexpr *ret = items[2];
@@ -1145,8 +1194,13 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
                       "function type ret must be (ret TYPE)");
     }
     if (!check_template_type(chk, ret->as.list.items[1], params_inner,
-                             true, inst_arg, in_type_app)) {
+                             inst_arg, in_type_app)) {
       return false;
+    }
+    if (check_type_form_contains_rawptr(ret->as.list.items[1])) {
+      return chk_fail(chk, ret->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                      "TYPE",
+                      "raw pointer types are not allowed in function types");
     }
     unsigned mask = 0;
     return parse_effects_mask(chk, items[3], &mask);
@@ -1184,11 +1238,52 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
                         arity == 1 ? "" : "s", len - 1u);
   }
   for (size_t i = 1; i < len; ++i) {
-    if (!check_template_type(chk, items[i], params_inner, forbid_params,
-                             inst_arg, true)) {
+    if (!check_template_type(chk, items[i], params_inner, inst_arg, true)) {
       return false;
     }
   }
+  return true;
+}
+
+static bool check_template_inst_target(anl_type_checker *chk,
+                                       const anl_sexpr *target,
+                                       const anl_sexpr *params_inner,
+                                       const anl_sexpr **out_decl) {
+  if (out_decl != NULL) *out_decl = NULL;
+  if (!is_form(target, "inst") || target->as.list.len < 2 ||
+      !is_ident_atom(target->as.list.items[1])) {
+    return chk_fail(chk, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "inst must be (inst NAME TYPE...)");
+  }
+  const anl_sexpr *name = target->as.list.items[1];
+  const anl_sexpr *decl = find_fn_decl_chk(chk, name);
+  if (decl == NULL) {
+    return chk_fail_fmt(chk, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown function %.*s",
+                        (int)name->as.atom.len, name->as.atom.data);
+  }
+  const anl_sexpr *tparams_form = fn_type_params_form_chk(decl);
+  if (tparams_form == NULL) {
+    return chk_fail_fmt(chk, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "function %.*s is not generic",
+                        (int)name->as.atom.len, name->as.atom.data);
+  }
+  const anl_sexpr *inner = type_params_inner_chk(tparams_form);
+  const size_t arity = is_list(inner) ? inner->as.list.len : 0u;
+  const size_t actual = target->as.list.len - 2u;
+  if (actual != arity) {
+    return chk_fail_fmt(chk, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "function %.*s expects %zu type argument%s, got %zu",
+                        (int)name->as.atom.len, name->as.atom.data, arity,
+                        arity == 1 ? "" : "s", actual);
+  }
+  for (size_t i = 2; i < target->as.list.len; ++i) {
+    if (!check_template_type(chk, target->as.list.items[i], params_inner,
+                             true, false)) {
+      return false;
+    }
+  }
+  if (out_decl != NULL) *out_decl = decl;
   return true;
 }
 
@@ -1197,40 +1292,7 @@ static bool check_template_call(anl_type_checker *chk, const anl_sexpr *form,
   if (!is_list(form) || form->as.list.len < 2) return true;
   const anl_sexpr *target = form->as.list.items[1];
   if (is_list(target)) {
-    if (!is_form(target, "inst") || target->as.list.len < 2 ||
-        !is_ident_atom(target->as.list.items[1])) {
-      return chk_fail(chk, target, ANL_DIAG_TYPE_INVALID, "TYPE",
-                      "inst must be (inst NAME TYPE...)");
-    }
-    const anl_sexpr *name = target->as.list.items[1];
-    const anl_sexpr *decl = find_fn_decl_chk(chk, name);
-    if (decl == NULL) {
-      return chk_fail_fmt(chk, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
-                          "unknown function %.*s",
-                          (int)name->as.atom.len, name->as.atom.data);
-    }
-    const anl_sexpr *tparams_form = fn_type_params_form_chk(decl);
-    if (tparams_form == NULL) {
-      return chk_fail_fmt(chk, target, ANL_DIAG_TYPE_INVALID, "TYPE",
-                          "function %.*s is not generic",
-                          (int)name->as.atom.len, name->as.atom.data);
-    }
-    const anl_sexpr *inner = type_params_inner_chk(tparams_form);
-    const size_t arity = is_list(inner) ? inner->as.list.len : 0u;
-    const size_t actual = target->as.list.len - 2u;
-    if (actual != arity) {
-      return chk_fail_fmt(chk, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
-                          "function %.*s expects %zu type argument%s, got %zu",
-                          (int)name->as.atom.len, name->as.atom.data, arity,
-                          arity == 1 ? "" : "s", actual);
-    }
-    for (size_t i = 2; i < target->as.list.len; ++i) {
-      if (!check_template_type(chk, target->as.list.items[i], params_inner,
-                               false, true, false)) {
-        return false;
-      }
-    }
-    return true;
+    return check_template_inst_target(chk, target, params_inner, NULL);
   }
   if (is_atom(target) && is_ident_atom(target)) {
     const anl_sexpr *decl = find_fn_decl_chk(chk, target);
@@ -1271,9 +1333,25 @@ static bool check_template_instruction(anl_type_checker *chk,
     return check_template_call(chk, form, params_inner);
   }
   if (atom_is(head, "fnref")) {
-    if (len == 2 && is_form(items[1], "inst")) {
-      return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
-                      "generic function cannot be used as a function value");
+    if (len == 2 && is_list(items[1])) {
+      const anl_sexpr *target = items[1];
+      const anl_sexpr *decl = NULL;
+      if (!check_template_inst_target(chk, target, params_inner, &decl)) {
+        return false;
+      }
+      const anl_sexpr *name = target->as.list.items[1];
+      if (decl != NULL && function_is_unsafe(decl)) {
+        return chk_fail(chk, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "fnref of an unsafe function is not supported");
+      }
+      const anl_sexpr *regions =
+          decl != NULL ? find_fn_field(decl, "regions") : NULL;
+      if (regions != NULL && regions->as.list.len > 1) {
+        return chk_fail(
+            chk, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+            "fnref of a function with region parameters is not supported");
+      }
+      return true;
     }
     if (len == 2 && is_atom(items[1])) {
       const anl_sexpr *decl = find_fn_decl_chk(chk, items[1]);
@@ -1312,11 +1390,11 @@ static bool check_template_instruction(anl_type_checker *chk,
     has_type = true;
   } else if (atom_is(head, "cast")) {
     if (len > 2 && !check_template_type(chk, items[2], params_inner, false,
-                                        false, false)) {
+                                        false)) {
       return false;
     }
     if (len > 3) {
-      return check_template_type(chk, items[3], params_inner, false, false,
+      return check_template_type(chk, items[3], params_inner, false,
                                  false);
     }
     return true;
@@ -1327,7 +1405,7 @@ static bool check_template_instruction(anl_type_checker *chk,
                       "missing type operand in template instruction");
     }
     if (!check_template_type(chk, items[type_idx], params_inner, false,
-                             false, false)) {
+                             false)) {
       return false;
     }
   }
@@ -1354,7 +1432,7 @@ static bool check_template_type_decl(anl_type_checker *chk,
       const anl_sexpr *field = decl->as.list.items[i];
       if (!is_form(field, "field") || field->as.list.len != 3) continue;
       if (!check_template_type(chk, field->as.list.items[2], params_inner,
-                               false, false, false)) {
+                               false, false)) {
         return false;
       }
     }
@@ -1366,7 +1444,7 @@ static bool check_template_type_decl(anl_type_checker *chk,
         const anl_sexpr *field = variant->as.list.items[j];
         if (!is_form(field, "field") || field->as.list.len != 3) continue;
         if (!check_template_type(chk, field->as.list.items[2], params_inner,
-                                 false, false, false)) {
+                                 false, false)) {
           return false;
         }
       }
@@ -1393,7 +1471,7 @@ static bool check_template_fn(anl_type_checker *chk, const anl_sexpr *fn) {
       const anl_sexpr *param = params_form->as.list.items[i];
       if (!is_list(param) || param->as.list.len != 2) continue;
       if (!check_template_type(chk, param->as.list.items[1], params_inner,
-                               false, false, false)) {
+                               false, false)) {
         return false;
       }
     }
@@ -1401,7 +1479,7 @@ static bool check_template_fn(anl_type_checker *chk, const anl_sexpr *fn) {
   const anl_sexpr *ret_form = find_fn_field(fn, "ret");
   if (ret_form != NULL && ret_form->as.list.len == 2) {
     if (!check_template_type(chk, ret_form->as.list.items[1], params_inner,
-                             false, false, false)) {
+                             false, false)) {
       return false;
     }
   }
@@ -1411,7 +1489,7 @@ static bool check_template_fn(anl_type_checker *chk, const anl_sexpr *fn) {
       const anl_sexpr *local = locals_form->as.list.items[i];
       if (!is_list(local) || local->as.list.len != 2) continue;
       if (!check_template_type(chk, local->as.list.items[1], params_inner,
-                               false, false, false)) {
+                               false, false)) {
         return false;
       }
     }
@@ -1510,6 +1588,10 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
   if (!is_atom(head)) {
     return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "type form must start with an atom");
+  }
+  if (atom_is(head, "inst")) {
+    return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "(inst ...) is only allowed as a call target or fnref target");
   }
 
   if (atom_is(head, "own") || atom_is(head, "shared") ||
@@ -1658,6 +1740,10 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "fn")) {
+    if (len >= 2 && is_form(items[1], "type-params")) {
+      return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "function types cannot declare type parameters");
+    }
     if (len != 4) {
       return chk_fail(
           chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -1738,7 +1824,7 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
                           arity == 1 ? "" : "s", len - 1u);
     }
     for (size_t i = 1; i < len; ++i) {
-      if (!check_template_type(chk, items[i], NULL, false, false, true)) {
+      if (!check_template_type(chk, items[i], NULL, false, true)) {
         return false;
       }
     }
@@ -1799,6 +1885,168 @@ static bool function_signature_type(anl_type_checker *chk,
   }
   anl_sem_type *type =
       type_fn(chk, fn_params, param_count, ret_type, effects);
+  if (type == NULL) {
+    return false;
+  }
+  *out = type;
+  return true;
+}
+
+static const anl_sexpr *check_new_list(anl_type_checker *chk,
+                                       const anl_sexpr *like,
+                                       const anl_sexpr *const *items,
+                                       size_t len) {
+  anl_sexpr *node = (anl_sexpr *)chk_alloc(chk, 1u, sizeof(anl_sexpr),
+                                           _Alignof(anl_sexpr));
+  anl_sexpr **copy = (anl_sexpr **)chk_alloc(
+      chk, len > 0u ? len : 1u, sizeof(anl_sexpr *),
+      _Alignof(anl_sexpr *));
+  if (node == NULL || copy == NULL) {
+    return NULL;
+  }
+  memset(node, 0, sizeof(*node));
+  node->kind = ANL_SEXPR_LIST;
+  node->span = like != NULL ? like->span : (anl_span){0, 0};
+  node->as.list.items = copy;
+  node->as.list.len = len;
+  for (size_t i = 0; i < len; ++i) {
+    copy[i] = (anl_sexpr *)items[i];
+  }
+  return node;
+}
+
+static const anl_sexpr *check_subst_type(anl_type_checker *chk,
+                                         const anl_sexpr *t,
+                                         const anl_sexpr *params_inner,
+                                         const anl_sexpr *const *args,
+                                         size_t arg_count) {
+  if (params_inner == NULL || t == NULL) return t;
+  if (is_atom(t)) {
+    for (size_t i = 0; i < params_inner->as.list.len; ++i) {
+      if (atoms_equal(params_inner->as.list.items[i], t)) {
+        return i < arg_count ? args[i] : t;
+      }
+    }
+    return t;
+  }
+  if (!is_list(t) || t->as.list.len == 0u ||
+      !is_atom(t->as.list.items[0])) {
+    return t;
+  }
+  const anl_sexpr *const *items = (const anl_sexpr *const *)t->as.list.items;
+  const size_t len = t->as.list.len;
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "effects") || atom_is(head, "ffi")) return t;
+  if (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+      atom_is(head, "slice") || atom_is(head, "slice-mut")) {
+    if (len != 3u) return t;
+    const anl_sexpr *inner =
+        check_subst_type(chk, items[2], params_inner, args, arg_count);
+    if (inner == NULL || inner == items[2]) return t;
+    const anl_sexpr *parts[3] = {head, items[1], inner};
+    return check_new_list(chk, t, parts, 3u);
+  }
+  if (atom_is(head, "array")) {
+    if (len != 3u) return t;
+    const anl_sexpr *elem =
+        check_subst_type(chk, items[1], params_inner, args, arg_count);
+    if (elem == NULL || elem == items[1]) return t;
+    const anl_sexpr *parts[3] = {head, elem, items[2]};
+    return check_new_list(chk, t, parts, 3u);
+  }
+  if (atom_is(head, "params")) {
+    const anl_sexpr **out = (const anl_sexpr **)chk_alloc(
+        chk, len > 0u ? len : 1u, sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (out == NULL) return NULL;
+    out[0] = head;
+    for (size_t i = 1; i < len; ++i) {
+      out[i] = check_subst_type(chk, items[i], params_inner, args, arg_count);
+      if (out[i] == NULL) return NULL;
+    }
+    return check_new_list(chk, t, out, len);
+  }
+  if (atom_is(head, "ret") && len == 2u) {
+    const anl_sexpr *inner =
+        check_subst_type(chk, items[1], params_inner, args, arg_count);
+    if (inner == NULL || inner == items[1]) return t;
+    const anl_sexpr *parts[2] = {head, inner};
+    return check_new_list(chk, t, parts, 2u);
+  }
+  if (atom_is(head, "fn") && len == 4u) {
+    const anl_sexpr *new_params =
+        check_subst_type(chk, items[1], params_inner, args, arg_count);
+    const anl_sexpr *new_ret =
+        check_subst_type(chk, items[2], params_inner, args, arg_count);
+    if (new_params == NULL || new_ret == NULL) return NULL;
+    if (new_params == items[1] && new_ret == items[2]) return t;
+    const anl_sexpr *parts[4] = {head, new_params, new_ret, items[3]};
+    return check_new_list(chk, t, parts, 4u);
+  }
+  const anl_sexpr **out = (const anl_sexpr **)chk_alloc(
+      chk, len, sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (out == NULL) return NULL;
+  out[0] = head;
+  bool changed = false;
+  for (size_t i = 1; i < len; ++i) {
+    out[i] = check_subst_type(chk, items[i], params_inner, args, arg_count);
+    if (out[i] == NULL) return NULL;
+    if (out[i] != items[i]) changed = true;
+  }
+  if (!changed) return t;
+  return check_new_list(chk, t, out, len);
+}
+
+static bool function_signature_type_subst(anl_type_checker *chk,
+                                          const anl_sexpr *decl,
+                                          const anl_sexpr *params_inner,
+                                          const anl_sexpr *const *args,
+                                          size_t arg_count,
+                                          anl_sem_type **out) {
+  *out = NULL;
+  const anl_sexpr *regions = find_fn_field(decl, "regions");
+  const anl_sexpr *params = find_fn_field(decl, "params");
+  const anl_sexpr *ret_form = find_fn_field(decl, "ret");
+  const anl_sexpr *effects_form = find_fn_field(decl, "effects");
+  if (params == NULL || ret_form == NULL || ret_form->as.list.len != 2 ||
+      effects_form == NULL) {
+    return chk_fail(chk, decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed function signature");
+  }
+  anl_region_scope scope = {.regions_form = regions, .extra = NULL};
+  unsigned effects = 0;
+  if (!parse_effects_mask(chk, effects_form, &effects)) {
+    return false;
+  }
+  const size_t param_count = params->as.list.len - 1u;
+  anl_sem_type **fn_params = NULL;
+  if (param_count > 0) {
+    fn_params = (anl_sem_type **)chk_alloc(
+        chk, param_count, sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
+    if (fn_params == NULL) {
+      return false;
+    }
+  }
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *param = params->as.list.items[i + 1u];
+    if (!is_list(param) || param->as.list.len != 2) {
+      return chk_fail(chk, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed function parameter");
+    }
+    const anl_sexpr *ptype = check_subst_type(
+        chk, param->as.list.items[1], params_inner, args, arg_count);
+    if (ptype == NULL ||
+        !resolve_type(chk, ptype, &scope, &fn_params[i])) {
+      return false;
+    }
+  }
+  const anl_sexpr *rtype = check_subst_type(
+      chk, ret_form->as.list.items[1], params_inner, args, arg_count);
+  anl_sem_type *ret_type = NULL;
+  if (rtype == NULL || !resolve_type(chk, rtype, &scope, &ret_type)) {
+    return false;
+  }
+  anl_sem_type *type = type_fn(chk, fn_params, param_count, ret_type, effects);
   if (type == NULL) {
     return false;
   }
@@ -2834,7 +3082,7 @@ static bool check_call(anl_fn_ctx *fc, const anl_sexpr *form,
     }
     for (size_t i = 2; i < target->as.list.len; ++i) {
       if (!check_template_type(fc->checker, target->as.list.items[i], NULL,
-                               false, true, false)) {
+                               true, false)) {
         return false;
       }
     }
@@ -2939,9 +3187,59 @@ static bool check_fnref(anl_fn_ctx *fc, const anl_sexpr *form,
                         anl_sem_type **result_type, bool *produces) {
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
-  if (len == 2 && is_form(items[1], "inst")) {
-    return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
-                    "generic function cannot be used as a function value");
+  if (len == 2 && is_list(items[1])) {
+    const anl_sexpr *target = items[1];
+    if (!is_form(target, "inst") || target->as.list.len < 2 ||
+        !is_atom(target->as.list.items[1]) ||
+        !is_qname_atom(target->as.list.items[1])) {
+      return chk_fail(fc->checker, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "inst must be (inst NAME TYPE...)");
+    }
+    const anl_sexpr *name = target->as.list.items[1];
+    const anl_sexpr *decl = find_source_fn_decl(fc->checker, name);
+    if (decl == NULL) {
+      return chk_fail_fmt(fc->checker, name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                          "unknown function %.*s",
+                          (int)name->as.atom.len, name->as.atom.data);
+    }
+    const anl_sexpr *tparams_form = fn_type_params_form_chk(decl);
+    if (tparams_form == NULL) {
+      return chk_fail_fmt(fc->checker, target, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "function %.*s is not generic",
+                          (int)name->as.atom.len, name->as.atom.data);
+    }
+    const anl_sexpr *inner = type_params_inner_chk(tparams_form);
+    const size_t arity = is_list(inner) ? inner->as.list.len : 0u;
+    const size_t actual = target->as.list.len - 2u;
+    if (actual != arity) {
+      return chk_fail_fmt(
+          fc->checker, target, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+          "function %.*s expects %zu type argument%s, got %zu",
+          (int)name->as.atom.len, name->as.atom.data, arity,
+          arity == 1 ? "" : "s", actual);
+    }
+    if (function_is_unsafe(decl)) {
+      return chk_fail(fc->checker, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+                      "fnref of an unsafe function is not supported");
+    }
+    const anl_sexpr *regions = find_fn_field(decl, "regions");
+    if (regions != NULL && regions->as.list.len > 1) {
+      return chk_fail(
+          fc->checker, name, ANL_DIAG_UNSUPPORTED, "TYPE",
+          "fnref of a function with region parameters is not supported");
+    }
+    const anl_sexpr *const *args =
+        (const anl_sexpr *const *)(target->as.list.items + 2);
+    anl_sem_type *sig = NULL;
+    if (!function_signature_type_subst(fc->checker, decl, inner, args, actual,
+                                       &sig)) {
+      return false;
+    }
+    sig->fn_name = name;
+    sig->fn_target = NULL;
+    *result_type = sig;
+    *produces = true;
+    return true;
   }
   if (len != 2 || !is_atom(items[1]) || items[1]->as.atom.len == 0 ||
       !is_qname_atom(items[1])) {
@@ -10360,8 +10658,45 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
   }
   if (atom_is(head, "fnref")) {
     if (len == 2u && is_form(items[1], "inst")) {
-      return gen_fail(g, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
-                      "generic function cannot be used as a function value");
+      const anl_sexpr *target = items[1];
+      if (target->as.list.len >= 2u &&
+          is_atom(target->as.list.items[1])) {
+        const anl_gen_fn_tpl *tpl =
+            gen_find_fn_tpl(g, target->as.list.items[1]);
+        if (tpl != NULL && tpl->params_inner != NULL &&
+            target->as.list.len - 2u == tpl->params_inner->as.list.len) {
+          const size_t argc = target->as.list.len - 2u;
+          const anl_sexpr **args = (const anl_sexpr **)gen_alloc(
+              g, (argc > 0u ? argc : 1u) * sizeof(anl_sexpr *),
+              _Alignof(anl_sexpr *));
+          if (args == NULL) return false;
+          bool changed = false;
+          for (size_t i = 0; i < argc; ++i) {
+            if (!gen_rewrite_type(g, target->as.list.items[i + 2u], subst,
+                                  true, requester, &args[i])) {
+              return false;
+            }
+            if (args[i] != target->as.list.items[i + 2u]) changed = true;
+          }
+          if (changed) {
+            const anl_sexpr **titems = (const anl_sexpr **)gen_alloc(
+                g, (argc + 2u) * sizeof(anl_sexpr *),
+                _Alignof(anl_sexpr *));
+            if (titems == NULL) return false;
+            titems[0] = target->as.list.items[0];
+            titems[1] = target->as.list.items[1];
+            for (size_t i = 0; i < argc; ++i) titems[i + 2u] = args[i];
+            anl_sexpr *new_target =
+                gen_new_list(g, titems, argc + 2u, target->span);
+            if (new_target == NULL) return false;
+            const anl_sexpr *fparts[2] = {head, new_target};
+            *out = gen_new_list(g, fparts, 2u, form->span);
+            return *out != NULL;
+          }
+        }
+      }
+      *out = form;
+      return true;
     }
     if (len == 2u && is_atom(items[1]) &&
         gen_find_fn_tpl(g, items[1]) != NULL) {
@@ -11163,10 +11498,14 @@ static anl_status check_program_impl(anl_arena *arena,
       !build_functions(&chk)) {
     return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
-  if (!check_section_functions(&chk, effective->imports, true, gen_insts,
-                               gen_inst_count) ||
-      !check_section_functions(&chk, effective->functions, false, gen_insts,
-                               gen_inst_count)) {
+  check_original_module = module;
+  const bool sections_ok =
+      check_section_functions(&chk, effective->imports, true, gen_insts,
+                              gen_inst_count) &&
+      check_section_functions(&chk, effective->functions, false, gen_insts,
+                              gen_inst_count);
+  check_original_module = NULL;
+  if (!sections_ok) {
     return chk.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
 

@@ -88,6 +88,8 @@ jobs:
         run: make test
       - name: Generics syntax smoke test
         run: make generics-syntax-test
+      - name: Generics callback syntax test
+        run: make generics-callbacks-syntax-test
       - name: Generics check test
         run: make generics-check-test
       - name: Generics run test

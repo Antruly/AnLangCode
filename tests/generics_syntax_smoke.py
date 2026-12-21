@@ -87,6 +87,12 @@ expect_ok("positive inst use parse", "parse", positive_inst_use,
           stdout_contains=b"parse ok: example.generics_positive_inst_use")
 expect_ok("inst use check", "check", positive_inst_use,
           stdout_contains=b"check ok: example.generics_positive_inst_use")
+expect_ok("scoped type param in function type", "check",
+          ROOT / "tests/cases/generics_bad_fn_type_param.anl",
+          stdout_contains=b"check ok: example.generics_bad_fn_type_param")
+expect_ok("fnref inst structural check", "check",
+          ROOT / "tests/cases/generics_bad_inst_fnref.anl",
+          stdout_contains=b"check ok: example.generics_bad_inst_fnref")
 
 negative_anl = [
     ("bad arity", "generics_bad_arity.anl", "E_TYPE_MISMATCH",
@@ -109,8 +115,6 @@ negative_anl = [
      "E_TYPE_INVALID", "type Point is not generic"),
     ("apply type param", "generics_bad_apply_param.anl", "E_TYPE_INVALID",
      "type parameter T cannot be applied"),
-    ("type param in function type", "generics_bad_fn_type_param.anl",
-     "E_TYPE_INVALID", "not allowed in function types"),
     ("opaque type params", "generics_bad_opaque_param.anl", "E_TYPE_INVALID",
      "opaque type O cannot have type parameters"),
     ("primitive type param name", "generics_bad_primary_param.anl",
@@ -127,8 +131,6 @@ negative_anl = [
      "unknown function nope"),
     ("inst forbidden position", "generics_bad_inst_position.anl",
      "E_TYPE_INVALID", "(inst ...) is only allowed as a call target"),
-    ("inst in fnref", "generics_bad_inst_fnref.anl", "E_TYPE_INVALID",
-     "generic function cannot be used as a function value"),
     ("generic fnref", "generics_bad_generic_fnref.anl", "E_TYPE_INVALID",
      "generic function f cannot be used as a function value"),
     ("inst unbound type arg", "generics_bad_inst_unbound.anl",

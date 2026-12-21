@@ -85,6 +85,8 @@
 - 函数类型可以出现在参数、返回类型、结构体字段、枚举载荷、固定数组元素和局部变量推断结果中；可以嵌套。
 - 函数值是 Copy 值，没有所有权、区域或释放义务；不能 `const`、`cast`、`cmp` 或打印。
 - 函数类型不得出现在 `(export c)` 签名、extern/C 绑定或任何 C ABI 类型位置中（检查期报 `E_TYPE_INVALID`）。
+- 泛型声明（函数或泛型类型字段/载荷）中的函数类型可以引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`），原始指针类型仍不得出现在函数类型参数/返回中；非泛型上下文中的未绑定类型原子仍按既有规则报错。
+- `(fnref (inst NAME TYPE...))` 可取得泛型函数模板 `NAME` 的显式实例函数值；`NAME` 必须是非私有泛型函数模板，类型实参元数必须与 `(type-params ...)` 匹配，结果类型为代入类型实参后的函数类型。阶段 12(f2b2)-4a 仅完成语法/结构检查，不生成实例符号或执行单态化函数值。
 - v1 没有闭包：函数值只是静态函数引用，不捕获环境或局部变量，与 C 函数指针（`(fnptr ...)` / `(extern_fn ...)`）严格分离、不能互转。
 
 详见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)。
@@ -97,8 +99,8 @@
   `(fn box_get (type-params (T)) (params (b (Box T))) (ret T) (effects) (return (get b value)))`。
   类型参数列表必须非空、名字为 `[A-Za-z][A-Za-z0-9_]*` 且不得重复、不得与原始类型原子同名；泛型函数不得带 `(export c)`。
 - 结构体和枚举在类型名之后、可选 `(repr ...)` 之前允许 `(type-params (T ...))`；`(type opaque ...)` 不支持类型参数。类型名允许首字母大写（如 `Pair`、`Option`、`Box`），既有小写命名保持不变。
-- 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数不得出现在函数值类型 `(fn ...)` 中，也不得本身再被应用；`(inst ...)` 只能作为 `(call ...)` 目标。
-- 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`；省略 `(inst ...)`、对非泛型函数写 `(inst ...)`、类型实参元数不符或在 `let`/`fnref` 等非调用位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
+- 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数可以出现在函数值类型 `(fn ...)` 的参数/返回位置（引用外层绑定的类型参数），但不得本身再被应用；函数类型自身不得声明 `(type-params ...)`；`(inst ...)` 只能作为 `(call ...)` 目标或 `(fnref ...)` 目标。
+- 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`，取得单态函数值写 `(fnref (inst NAME TYPE...))`；省略 `(inst ...)`（裸调用/裸 `fnref` 泛型函数）、对非泛型函数写 `(inst ...)`、类型实参元数不符、未知模板或在 `let`/参数/返回类型/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
 - 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段（调试实例 DWARF 行映射留待 12(e3)）。完整语义见 [GENERICS.md](GENERICS.md)。
 
@@ -150,7 +152,8 @@
 | `(bytes.slice_to_string_unchecked h off len)` | 返回缓冲内 `[off, off+len)` 的零拷贝视图，结果 `string`；前提 `off + len <= bytes.len(h)`，生命周期约束同 `bytes.as_string` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
-| `(fnref NAME)` | 引用模块内或导入可见的函数，产生对应函数类型的函数值；本身无效果，不需要 `unsafe` |
+| `(fnref NAME)` | 引用模块内或导入可见的非泛型函数，产生对应函数类型的函数值；本身无效果，不需要 `unsafe` |
+| `(fnref (inst NAME TYPE...))` | 引用泛型函数模板 `NAME` 的显式实例，产生代入 `TYPE...` 后的函数类型；阶段 12(f2b2)-4a 仅做语法/结构检查（模板体可引用外层绑定的类型参数）；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED` |
 | `(call.fn FVAL args...)` | 通过函数值间接调用；参数数量、类型和被调签名静态检查，效果并入调用者，不需要 `unsafe`；返回非 `unit` 时作为表达式使用 |
 | `(if cond then-expr else-expr)` | 条件表达式；两分支类型必须相同，通过隐藏局部槽合并结果 |
 | `(match r (ok v) then-expr (err) else-expr)` | 分支消费 `result`；成功分支把载荷绑定为变量 `v` |
@@ -198,7 +201,7 @@
 - 算术生成 `arith wrap`；比较生成 `cmp`。
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
-- `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）。
+- `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，`(fnref (inst NAME TYPE...))` 降级为 `(let %t (fnref (inst RESOLVED_NAME TYPE...)))`（类型实参按当前模板参数解析），名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）；阶段 12(f2b2)-4a 不把该指令重写为单态实例符号。
 - `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr`、`bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 降级为同名 Core 指令；安全函数中的 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 仅在 `(unsafe ...)` 包装内降级，否则验证器报 `E_UNSAFE_CONTEXT`。
 - `(call.fn FVAL a...)` 降级为 `(let %t (call.indirect %f a...))`（非 `unit` 返回），返回 `unit` 时降级为 `(call.indirect %f a...)`。
 - 函数类型在 Core 文本中保持 `(fn (params ...) (ret ...) (effects ...))` 形态，LLVM 后端映射为 `ptr`。

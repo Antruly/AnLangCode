@@ -58,7 +58,7 @@ named-type
 - `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
-- 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。
+- 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。泛型模板中的 `(fn ...)` 可引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`）；原始指针类型仍不得出现在函数类型参数/返回中。
 - 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.anlbind` 绑定使用）；目标 `T` 限于标量（不含 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
 - 外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
@@ -111,7 +111,7 @@ named-type
 
 规则：
 
-- 泛型函数可带 `(type-params (T...))`（非空、无重复、不得与原始类型同名）；泛型函数模板不得带 `(export c)`，其类型参数不得出现在 `(fn ...)` 函数类型中。阶段 12(b) 做模板结构检查；阶段 12(c) 在解析后的 Core 上提取模板与显式实例化请求，按需生成具体类型/函数实例（符号以 `anl_mono_`/`anl_mono_t_` 开头，按 `(type-params ...)`、类型应用与 `(inst ...)` 替换）后再交给现有检查器、验证器与解释器；非泛型模块不进入单态化分支。模板内可保留 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令，在具体实例中折叠为 `(const u64 N)`。阶段 12(e1) 起 `check_program_impl` 保存单态化后的具体模块供 LLVM 后端使用，原生 `build`/`emit-llvm`/`native-run` 不再拒绝泛型输入；`parse`/`lower` 的中间 Core 形态不变。
+- 泛型函数可带 `(type-params (T...))`（非空、无重复、不得与原始类型同名）；泛型函数模板不得带 `(export c)`；其类型参数可出现在模板签名的 `(fn ...)` 函数类型中（函数类型自身不得声明 `(type-params ...)`，阶段 12(f2b2)-4a 起接受）。阶段 12(b) 做模板结构检查；阶段 12(c) 在解析后的 Core 上提取模板与显式实例化请求，按需生成具体类型/函数实例（符号以 `anl_mono_`/`anl_mono_t_` 开头，按 `(type-params ...)`、类型应用与 `(inst ...)` 替换）后再交给现有检查器、验证器与解释器；非泛型模块不进入单态化分支。模板内可保留 `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` 绑定指令，在具体实例中折叠为 `(const u64 N)`。阶段 12(e1) 起 `check_program_impl` 保存单态化后的具体模块供 LLVM 后端使用，原生 `build`/`emit-llvm`/`native-run` 不再拒绝泛型输入；`parse`/`lower` 的中间 Core 形态不变。
 - 签名字段按上面列出的顺序出现；`regions` 可以省略或为空；`outlives` 可以出现零次或多次，每次写一条约束 `(outlives r0 r1)`，表示 `r0` 至少和 `r1` 一样长。
 - 参数名和局部名共用命名空间，不得重名，也不能与区域参数重名。参数和局部槽在 Core 层都是局部位置，通过 `$name` 访问。参数初始已初始化，局部初始未初始化。
 - 效果按固定顺序写出，取自 `io`、`alloc`、`abort`、`task`；`(effects)` 表示空集合。省略 `safety` 等价于 `safe`；不安全函数写 `(safety unsafe)`。
@@ -238,8 +238,9 @@ place := $NAME
 | 形式 | 结果 | 说明 |
 |---|---|---|
 | `(call F %arg...)` | `F` 的返回类型，`unit` 时无结果 | 调用本地函数或导入函数；泛型函数必须显式写 `(call (inst F T...) %arg...)`，省略 `(inst ...)` 报 `E_TYPE_INVALID` |
-| `(call (inst F T...) %arg...)` | 实例化后的返回类型 | 显式实例化泛型函数；`T...` 为闭合或模板内可见的类型参数，个数必须等于 `F` 的 `type-params` 元数；`(inst ...)` 只能出现在 `call` 目标位置 |
-| `(fnref FUNC)` | `FUNC` 签名对应的 `(fn (params ...) (ret ...) (effects ...))` | 取得函数值，必须写成 `(let %N (fnref FUNC))`；无效果，不需要不安全上下文；函数值为 Copy，可任意复制，`FUNC` 必须是已声明的非泛型函数，泛型函数或 `(fnref (inst ...))` 报 `E_TYPE_INVALID` |
+| `(call (inst F T...) %arg...)` | 实例化后的返回类型 | 显式实例化泛型函数；`T...` 为闭合或模板内可见的类型参数，个数必须等于 `F` 的 `type-params` 元数；`(inst ...)` 只能出现在 `call` 或 `fnref` 目标位置 |
+| `(fnref FUNC)` | `FUNC` 签名对应的 `(fn (params ...) (ret ...) (effects ...))` | 取得函数值，必须写成 `(let %N (fnref FUNC))`；无效果，不需要不安全上下文；函数值为 Copy，可任意复制，裸 `FUNC` 必须是已声明的非泛型函数，泛型函数名写 `(fnref F)` 报 `E_TYPE_INVALID`（`generic function F cannot be used as a function value`） |
+| `(fnref (inst F T...))` | 目标模板签名代入 `T...` 后的 `(fn (params ...) (ret ...) (effects ...))` | 取得泛型函数模板 `F` 的显式实例函数值；`T...` 为闭合具体类型或模板体内可见的外层类型参数，个数必须等于 `F` 的 `type-params` 元数；`F` 必须为泛型函数模板（非泛型报 `function F is not generic`）且不得带 `(regions ...)` 或 `(safety unsafe)`（报 `E_UNSUPPORTED`）；阶段 12(f2b2)-4a 仅做解析/结构检查，不生成单态实例符号（`fnref` 重写留待 4b） |
 | `(call.indirect %f %arg...)` | 被调函数签名的返回类型，`unit` 时无结果 | 通过函数值临时值 `%f` 间接调用；实参数量与类型必须与被调签名匹配，效果取被调签名并受当前函数声明约束；`%f` 不被消费；返回 `unit` 时直接作为语句，不写 `let` |
 | `(call.extern BINDING F %arg...)` | 绑定返回类型，`unit` 时无结果 | 调用链接时绑定的 C 函数；只能在不安全上下文 |
 | `(call.fnptr %fn %arg...)` | 函数指针签名的返回类型 | 通过 `lib.symbol` 得到的函数指针调用；只能在不安全上下文 |

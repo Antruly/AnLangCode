@@ -1,0 +1,41 @@
+(anl 1
+  (module example.generics_callback_positive)
+  (type struct Handler
+    (type-params (T))
+    (field cb (fn (params T) (ret T) (effects))))
+  (type enum CbOpt
+    (type-params (T))
+    (variant none)
+    (variant some (field cb (fn (params T) (ret unit) (effects)))))
+  (fn id_generic
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return x))
+  (fn apply_cb
+    (type-params (T))
+    (params (x T) (f (fn (params T) (ret T) (effects))))
+    (ret T)
+    (effects)
+    (return (call.fn f x)))
+  (fn use_cb
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return (call (inst apply_cb T) x (fnref (inst id_generic T)))))
+  (fn nested_cb
+    (type-params (T))
+    (params
+      (x T)
+      (g (fn (params (fn (params T) (ret unit) (effects))) (ret T) (effects))))
+    (ret T)
+    (effects)
+    (return x))
+  (fn main
+    (params)
+    (ret u64)
+    (effects)
+    (return (call (inst apply_cb u64) (const u64 5)
+              (fnref (inst id_generic u64))))))

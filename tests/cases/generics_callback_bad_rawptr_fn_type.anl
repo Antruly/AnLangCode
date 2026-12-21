@@ -1,0 +1,9 @@
+(anl 1
+  (module example.generics_callback_bad_rawptr_fn_type)
+  (fn f
+    (type-params (T))
+    (params (g (fn (params (rawptr u8)) (ret T) (effects))))
+    (ret unit)
+    (effects)
+    (return))
+  (fn main (params) (ret unit) (effects) (return)))

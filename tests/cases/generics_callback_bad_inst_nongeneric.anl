@@ -1,0 +1,9 @@
+(anl 1
+  (module example.generics_callback_bad_inst_nongeneric)
+  (fn nongeneric (params (x u64)) (ret u64) (effects) (return x))
+  (fn main
+    (params)
+    (ret unit)
+    (effects)
+    (let g (fnref (inst nongeneric u64)))
+    (return)))
