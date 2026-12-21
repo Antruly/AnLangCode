@@ -59,7 +59,7 @@ make vec-test          # std.vec 动态向量双后端测试
 make containers-test   # std.deque / std.bitset / std.pq 双后端测试
 make strmap-test       # std.strmap 字符串键哈希映射双后端测试
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
-make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）双后端测试
+make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）与只读迭代器双后端测试
 make gopt-test         # std.gopt 泛型 Option<T> 双后端测试
 make gpair-test        # std.gpair 泛型 Pair<T, U> 双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试

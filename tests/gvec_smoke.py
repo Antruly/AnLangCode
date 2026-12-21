@@ -85,16 +85,27 @@ for label, base, last, fallback, ops_base, setval, ops_fallback in [
         str(ops_fallback),
         "ops ok",
     ])
-expected_lines.extend(["sentinel ok", "bounds ok", "gvec smoke ok"])
+expected_lines.extend(["sentinel ok", "bounds ok"])
+for label, base, count in [("u8", 10, 20), ("u32", 1000, 20),
+                           ("u64", 100000, 20)]:
+    expected_lines.append(f"iter {label}")
+    expected_lines.extend(str(base + i) for i in range(count))
+    expected_lines.extend(["20", "0", "1"])
+expected_lines.extend([
+    "iter empty", "9999", "iter empty ok",
+    "iter invalid", "iter invalid ok",
+    "iter free", "11", "iter free ok",
+    "iter ok", "gvec smoke ok",
+])
 expected = ("\n".join(expected_lines) + "\n").encode()
 
 tmp = Path(tempfile.mkdtemp(prefix="anlgvec-"))
 src = tmp / "gvec_smoke.anl"
 src.write_text(f'''(anl 1 (module gvec_smoke_test)
   (import "{ROOT}/lib/std/gvec.anl"
-    (only Vec Pop new push pop set len capacity get_or clear free
-          len_h capacity_h get_or_h pop_h set_h header_len max_cap
-          initial_cap))
+    (only Vec Pop Iter IterStep new push pop set len capacity get_or
+          clear free len_h capacity_h get_or_h pop_h set_h header_len
+          max_cap initial_cap iter iter_next iter_remaining iter_free))
   (import "{ROOT}/lib/std/testing.anl"
     (only assert_true assert_false assert_eq_u64 assert_eq_i64))
   (import "{ROOT}/lib/std/io.anl" (only println_u64))
@@ -447,6 +458,193 @@ src.write_text(f'''(anl 1 (module gvec_smoke_test)
     (call (inst check_ops_popall T) v2 base setval fallback)
     (call (inst check_ops_mismatch T) base setval fallback)
     (println "ops ok")
+    (return (const unit)))
+
+  (fn snap_iter
+    (type-params (T))
+    (params (h i64) (n u64) (c u64) (i u64)) (ret (Iter T)) (effects)
+    (return
+      (make (Iter T)
+        (field buf h)
+        (field len n)
+        (field cap c)
+        (field idx i))))
+
+  (fn zero_iter
+    (type-params (T))
+    (params) (ret (Iter T)) (effects)
+    (return
+      (make (Iter T)
+        (field buf (const i64 0))
+        (field len (const u64 0))
+        (field cap (const u64 0))
+        (field idx (const u64 0)))))
+
+  (fn iter_drain
+    (type-params (T))
+    (params (it (Iter T)) (base u64) (count u64) (step u64)
+      (fallback T))
+    (ret (Iter T)) (effects io alloc abort)
+    (let h (get it buf))
+    (let n (get it len))
+    (let c (get it cap))
+    (let i (get it idx))
+    (call assert_eq_u64
+      (call (inst iter_remaining T)
+        (call (inst snap_iter T) h n c i))
+      (sub count step))
+    (let st (call (inst iter_next T) it fallback))
+    (let done (get st done))
+    (let val (get st value))
+    (let nit (get st iter))
+    (drop st)
+    (if done
+      (do
+        (call assert_eq_u64 step count)
+        (call assert_eq_u64 (get nit idx) count)
+        (call assert_eq_u64 (get nit len) count)
+        (let h2 (get nit buf))
+        (let n2 (get nit len))
+        (let c2 (get nit cap))
+        (let i2 (get nit idx))
+        (call assert_eq_u64
+          (call (inst iter_remaining T)
+            (call (inst snap_iter T) h2 n2 c2 i2))
+          (const u64 0))
+        (call assert_eq_u64 (cast wrap u64 val)
+          (cast wrap u64 fallback))
+        (return nit))
+      (do
+        (call assert_eq_u64 (cast wrap u64 val) (add base step))
+        (call println_u64 (cast wrap u64 val))
+        (return
+          (call (inst iter_drain T) nit base count
+            (add step (const u64 1)) fallback)))))
+
+  (fn check_iter
+    (type-params (T))
+    (params (base u64) (count u64) (fallback T))
+    (ret unit) (effects io alloc abort)
+    (let v0 (call (inst new T)))
+    (let v1 (call (inst fill T) v0 count base))
+    (let it (call (inst iter T) v1))
+    (let fin
+      (call (inst iter_drain T) it base count (const u64 0) fallback))
+    (call assert_eq_u64 (get fin idx) count)
+    (call assert_eq_u64 (get fin len) count)
+    (let fh (get fin buf))
+    (let fn (get fin len))
+    (let fc (get fin cap))
+    (let fi (get fin idx))
+    (let frem
+      (call (inst iter_remaining T)
+        (call (inst snap_iter T) fh fn fc fi)))
+    (call assert_eq_u64 frem (const u64 0))
+    (call println_u64 (get fin idx))
+    (call println_u64 frem)
+    (call assert_true (call (inst iter_free T) fin))
+    (call println_u64 (const u64 1))
+    (return (const unit)))
+
+  (fn check_iter_empty
+    (params) (ret unit) (effects io alloc abort)
+    (let v (call (inst new u64)))
+    (let it (call (inst iter u64) v))
+    (let h (get it buf))
+    (let n (get it len))
+    (let c (get it cap))
+    (let i (get it idx))
+    (call assert_eq_u64
+      (call (inst iter_remaining u64)
+        (call (inst snap_iter u64) h n c i))
+      (const u64 0))
+    (let st (call (inst iter_next u64) it (const u64 9999)))
+    (let done (get st done))
+    (let val (get st value))
+    (let nit (get st iter))
+    (drop st)
+    (call assert_true done)
+    (call assert_eq_u64 val (const u64 9999))
+    (call assert_eq_u64 (get nit len) (const u64 0))
+    (call assert_eq_u64 (get nit idx) (const u64 0))
+    (let nh (get nit buf))
+    (let nn (get nit len))
+    (let nc (get nit cap))
+    (let ni (get nit idx))
+    (call assert_eq_u64
+      (call (inst iter_remaining u64)
+        (call (inst snap_iter u64) nh nn nc ni))
+      (const u64 0))
+    (call println_u64 val)
+    (call assert_true (call (inst iter_free u64) nit))
+    (println "iter empty ok")
+    (return (const unit)))
+
+  (fn check_iter_invalid
+    (params) (ret unit) (effects io alloc abort)
+    (let z1 (call (inst zero_iter u64)))
+    (call assert_eq_u64 (call (inst iter_remaining u64) z1)
+      (const u64 0))
+    (let z2 (call (inst zero_iter u64)))
+    (let st (call (inst iter_next u64) z2 (const u64 4242)))
+    (let done (get st done))
+    (let val (get st value))
+    (let nit (get st iter))
+    (drop st)
+    (call assert_true done)
+    (call assert_eq_u64 val (const u64 4242))
+    (call assert_eq_i64 (get nit buf) (const i64 0))
+    (call assert_eq_u64 (get nit len) (const u64 0))
+    (call assert_eq_u64 (get nit cap) (const u64 0))
+    (call assert_eq_u64 (get nit idx) (const u64 0))
+    (call assert_false (call (inst iter_free u64) nit))
+    (let z3 (call (inst zero_iter u64)))
+    (call assert_false (call (inst iter_free u64) z3))
+    (let bad1 (call (inst new u16)))
+    (let itb1 (call (inst iter u16) bad1))
+    (call assert_eq_u64 (call (inst iter_remaining u16) itb1)
+      (const u64 0))
+    (let bad2 (call (inst new u16)))
+    (let itb2 (call (inst iter u16) bad2))
+    (let st2 (call (inst iter_next u16) itb2 (const u16 77)))
+    (let done2 (get st2 done))
+    (let val2 (get st2 value))
+    (let nit2 (get st2 iter))
+    (drop st2)
+    (call assert_true done2)
+    (call assert_eq_u64 (cast wrap u64 val2) (const u64 77))
+    (call assert_eq_i64 (get nit2 buf) (const i64 0))
+    (call assert_eq_u64 (get nit2 len) (const u64 0))
+    (call assert_eq_u64 (get nit2 cap) (const u64 0))
+    (call assert_eq_u64 (get nit2 idx) (const u64 0))
+    (call assert_false (call (inst iter_free u16) nit2))
+    (let bad3 (call (inst new u16)))
+    (let itb3 (call (inst iter u16) bad3))
+    (call assert_eq_i64 (get itb3 buf) (const i64 0))
+    (call assert_eq_u64 (get itb3 len) (const u64 0))
+    (call assert_eq_u64 (get itb3 cap) (const u64 0))
+    (call assert_eq_u64 (get itb3 idx) (const u64 0))
+    (call assert_false (call (inst iter_free u16) itb3))
+    (println "iter invalid ok")
+    (return (const unit)))
+
+  (fn check_iter_free_once
+    (params) (ret unit) (effects io alloc abort)
+    (let v0 (call (inst new u64)))
+    (let v1 (call (inst push u64) v0 (const u64 11)))
+    (let v2 (call (inst push u64) v1 (const u64 22)))
+    (let it (call (inst iter u64) v2))
+    (let st (call (inst iter_next u64) it (const u64 0)))
+    (let done (get st done))
+    (let val (get st value))
+    (let nit (get st iter))
+    (drop st)
+    (call assert_false done)
+    (call assert_eq_u64 val (const u64 11))
+    (call assert_eq_u64 (get nit idx) (const u64 1))
+    (call assert_true (call (inst iter_free u64) nit))
+    (call println_u64 val)
+    (println "iter free ok")
     (return (const unit)))
 
   (fn check_vec
@@ -837,6 +1035,23 @@ src.write_text(f'''(anl 1 (module gvec_smoke_test)
     (call (inst free u8) vmax2)
     (println "bounds ok")
 
+    (println "iter u8")
+    (call (inst check_iter u8) (const u64 10) (const u64 20)
+      (const u8 200))
+    (println "iter u32")
+    (call (inst check_iter u32) (const u64 1000) (const u64 20)
+      (const u32 3000000000))
+    (println "iter u64")
+    (call (inst check_iter u64) (const u64 100000) (const u64 20)
+      (const u64 9000000000000))
+    (println "iter empty")
+    (call check_iter_empty)
+    (println "iter invalid")
+    (call check_iter_invalid)
+    (println "iter free")
+    (call check_iter_free_once)
+    (println "iter ok")
+
     (println "gvec smoke ok")
     (return (const u32 0))))
 ''')
@@ -938,6 +1153,47 @@ for needle in ("E_TYPE_INVALID", "call argument type mismatch"):
     if needle not in bad3_err:
         fail(f"wrong set element type: missing {needle!r}", bad3_err)
 print("set misuse diagnostic:", bad3_err.strip().splitlines()[0])
+
+bad4 = tmp / "gvec_bad_iter_inst.anl"
+bad4.write_text(f'''(anl 1 (module gvec_bad_iter_inst)
+  (import "{ROOT}/lib/std/gvec.anl" (only Vec new iter iter_next))
+  (fn main (params) (ret u64) (effects alloc)
+    (let v (call (inst new u64)))
+    (let it (call (inst iter u64) v))
+    (let s (call (inst iter_next u32) it (const u64 7)))
+    (drop s)
+    (return (const u64 0))))
+''')
+rbad4 = run("check", bad4)
+bad4_err = rbad4.stderr.decode("utf-8", "replace")
+if rbad4.returncode != 1:
+    fail("iter mismatched instantiation: expected rc=1",
+         f"rc={rbad4.returncode}", bad4_err)
+for needle in ("E_TYPE_INVALID", "call argument type mismatch"):
+    if needle not in bad4_err:
+        fail(f"iter mismatched instantiation: missing {needle!r}", bad4_err)
+print("iter inst misuse diagnostic:", bad4_err.strip().splitlines()[0])
+
+bad5 = tmp / "gvec_bad_iter_missing_inst.anl"
+bad5.write_text(f'''(anl 1 (module gvec_bad_iter_missing_inst)
+  (import "{ROOT}/lib/std/gvec.anl" (only Vec new iter iter_next))
+  (fn main (params) (ret u64) (effects alloc)
+    (let v (call (inst new u64)))
+    (let it (call (inst iter u64) v))
+    (let s (call iter_next it (const u64 7)))
+    (drop s)
+    (return (const u64 0))))
+''')
+rbad5 = run("check", bad5)
+bad5_err = rbad5.stderr.decode("utf-8", "replace")
+if rbad5.returncode != 1:
+    fail("iter missing inst: expected rc=1",
+         f"rc={rbad5.returncode}", bad5_err)
+for needle in ("E_TYPE_INVALID", "has type parameters; use (call (inst",
+               "iter_next"):
+    if needle not in bad5_err:
+        fail(f"iter missing inst: missing {needle!r}", bad5_err)
+print("iter missing inst diagnostic:", bad5_err.strip().splitlines()[0])
 
 # Tiny program importing std.gvec directly from lib/std.
 tiny = tmp / "gvec_tiny.anl"

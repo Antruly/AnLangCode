@@ -400,7 +400,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gvec`
 
-纯 AnLang 实现的第一个泛型容器模块（阶段 12(f1)，值 API `pop`/`set` 在阶段 12(f2a) 补全），提供泛型动态向量 `Vec<T>` 与弹出结果结构 `Pop<T>`（模块 `std.gvec`）。`Vec<T>` 结构体字段为 `buf i64`（`bytes` 缓冲句柄）、`len u64` 与 `cap u64`；`Pop<T>` 结构体字段为 `vec (Vec<T>)` 与 `value T`。底层缓冲沿用 `std.vec64` 的 16 字节小端头部：容量 `cap`（偏移 0）与长度 `len`（偏移 8），元素区从偏移 16 开始，步长为 `sizeof T`（元素 `idx` 位于 `16 + idx*sizeof T`，头部保持 8 字节对齐）。本阶段支持 `u8`、`u32`、`u64` 元素，按单态化折叠后的 `sizeof T` 选择现有 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写；不新增 C 原语，不使用 `unsafe`/`ptr.*`。有效向量的 `bytes` 长度必须保证恰为 `16 + cap*sizeof T`，`1 <= cap <= 1048576` 且 `len <= cap`；初始容量为 4，满时容量翻倍并夹取到 1048576。因为 `Vec<T>` 是非 Copy 的线性结构体，接收 `(Vec T)` 的函数会消费该值；需要反复读取同一缓冲时可使用基于 Copy 句柄字段 `(get v buf)` 的 `len_h`/`capacity_h`/`get_or_h`/`pop_h`/`set_h`，或直接读取 `(get v len)`/`(get v cap)`。所有访问缓冲的函数声明 `(effects alloc)`，解释器与原生后端行为一致；迭代器/`each`/回调、借用/引用元素访问与其他通用容器留待阶段 12(f2b)，本阶段不提供。
+纯 AnLang 实现的第一个泛型容器模块（阶段 12(f1)，值 API `pop`/`set` 在阶段 12(f2a) 补全，只读迭代器 API 在阶段 12(f2b2) 第 2a 部分补全），提供泛型动态向量 `Vec<T>`、弹出结果结构 `Pop<T>` 与只读迭代器结构 `Iter<T>`/`IterStep<T>`（模块 `std.gvec`）。`Vec<T>` 结构体字段为 `buf i64`（`bytes` 缓冲句柄）、`len u64` 与 `cap u64`；`Pop<T>` 结构体字段为 `vec (Vec<T>)` 与 `value T`；`Iter<T>` 字段为 `buf i64`、`len u64`、`cap u64` 与 `idx u64`；`IterStep<T>` 字段为 `done bool`、`value T` 与 `iter (Iter<T>)`。底层缓冲沿用 `std.vec64` 的 16 字节小端头部：容量 `cap`（偏移 0）与长度 `len`（偏移 8），元素区从偏移 16 开始，步长为 `sizeof T`（元素 `idx` 位于 `16 + idx*sizeof T`，头部保持 8 字节对齐）。本阶段支持 `u8`、`u32`、`u64` 元素，按单态化折叠后的 `sizeof T` 选择现有 `bytes.get_u8`/`set_u8`、`load_u32_le`/`store_u32_le`、`load_u64_le`/`store_u64_le` 读写；不新增 C 原语，不使用 `unsafe`/`ptr.*`。有效向量的 `bytes` 长度必须保证恰为 `16 + cap*sizeof T`，`1 <= cap <= 1048576` 且 `len <= cap`；初始容量为 4，满时容量翻倍并夹取到 1048576。因为 `Vec<T>` 是非 Copy 的线性结构体，接收 `(Vec T)` 的函数会消费该值；需要反复读取同一缓冲时可使用基于 Copy 句柄字段 `(get v buf)` 的 `len_h`/`capacity_h`/`get_or_h`/`pop_h`/`set_h`，或直接读取 `(get v len)`/`(get v cap)`。所有访问缓冲的函数声明 `(effects alloc)`（只读迭代器查询 `iter_remaining` 通过 `valid<T>` 校验句柄，同样声明 `(effects alloc)`），解释器与原生后端行为一致；只读迭代器 API 已提供 `Iter<T>`/`IterStep<T>` 与 `iter`/`iter_next`/`iter_remaining`/`iter_free`；`each`/回调式迭代、借用/引用元素访问与其他通用容器留待后续阶段，本阶段不提供。
 
 - `new() -> (Vec T)`：创建初始容量为 4 的向量；元素步长不受支持（`sizeof T ∉ {1,4,8}`）或分配失败返回 `buf=0, len=0, cap=0` 的无效哨兵；
 - `push(v (Vec T), x T) -> (Vec T)`：尾部追加元素，满时容量翻倍（上限 1048576）；无效句柄、头部与字段不一致、元素写入失败或已达最大容量时原样返回输入向量；
@@ -413,12 +413,17 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `len_h(h i64) -> u64`、`capacity_h(h i64) -> u64`、`get_or_h(h i64, idx u64, fallback T) -> T`：基于 `bytes` 句柄的非消费读取辅助（无效句柄分别返回 0 / `fallback`）；
 - `pop_h(h i64, fallback T) -> T`：基于 `bytes` 句柄的非消费弹出，仅校验头部（不依赖过期的 `Vec` 字段），递减头部 `len` 并返回弹出元素；无效句柄或空向量返回 `fallback`；
 - `set_h(h i64, idx u64, x T) -> bool`：基于 `bytes` 句柄的非消费写入，`idx < len` 时写入并返回 `true`，越界或无效句柄返回 `false` 且不写入；
+- `iter<T>(v (Vec T)) -> (Iter T)`：消费 `v`，通过 `valid<T>` 校验 `buf`；有效时返回同一 `buf`/`len`/`cap` 且 `idx = 0` 的迭代器（不释放句柄），无效时返回全零 `Iter`；
+- `iter_next<T>(it (Iter T), fallback T) -> (IterStep T)`：校验 `it.buf` 并检查 `it.idx < it.len`；有剩余元素时经 `load_elem<T>` 读取 `16 + idx*sizeof T` 处元素，返回 `done = false`、`value = 元素` 与 `idx + 1` 的新 `Iter`；无效或耗尽时返回 `done = true`、`value = fallback` 且输入迭代器不变；
+- `iter_remaining<T>(it (Iter T)) -> u64`：有效迭代器且 `idx <= len` 时返回 `len - idx`，否则返回 `0`；不越界读取、不修改缓冲或迭代器字段；
+- `iter_free<T>(it (Iter T)) -> bool`：有效迭代器释放 `bytes` 句柄一次并返回 `true`，无效或零句柄返回 `false` 且不释放；
+- 迭代器值与其他泛型结构体一样按所有权规则消费：`Iter<T>` 与 `IterStep<T>` 线性，字段通过 `get` 读取，每个值与 fallback 恰好移动或丢弃一次；
 - `max_cap() -> u64`（1048576）、`initial_cap() -> u64`（4）与辅助函数 `header_len`、`supported`、`valid`、`grow`、`load_elem`、`store_elem`、`invalid`。
 - 头部校验拒绝错误长度、`cap` 越界（`< 1` 或 `> 1048576`）、`len > cap` 以及伪造 `bytes` 句柄；`u16` 等非支持步长类型在 `new` 返回无效哨兵且所有操作保持哨兵/`fallback` 语义；空向量 `pop`、越界 `set` 与失败写入保持缓冲逐字节不变，`pop` 从不缩小容量且后续 `push` 复用既有容量。
 
 ## `std.gopt`
 
-纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`Pair<T, U>` 已由阶段 12(f2b2) 第 1 部分的 `std.gpair` 提供，`std.gvec` 的迭代器/`each`/回调、借用/引用（`(ref ...)`）元素访问与其他通用容器仍留待后续阶段。
+纯 AnLang 实现的泛型可选值模块 `Option<T>`（阶段 12(f2b1)，模块 `std.gopt`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Option<T>` 为泛型枚举，包含小写变体 `none` 与携带单个载荷字段 `value T` 的 `some`；所有函数声明 `(effects)`，丢弃值处显式 `drop`，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`is_some` 与 `is_none` 消费选项值（线性所有权）并在 `some` 分支丢弃载荷后返回布尔结果；`unwrap_or` 消费选项，`some` 分支丢弃 fallback 并返回载荷，`none` 分支返回 fallback；`flatten` 消费 `Option<Option<T>>`，外层 `none` 返回 `(Option T)` 的 `none`，外层 `some inner` 原样返回内层选项。阶段 12(f2b1) 仅新增本模块；`Pair<T, U>` 已由阶段 12(f2b2) 第 1 部分的 `std.gpair` 提供，`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`each`/回调式迭代、借用/引用（`(ref ...)`）元素访问与其他通用容器仍留待后续阶段。
 
 - `opt_none<T>() -> (Option T)`：构造 `none`；
 - `opt_some<T>(value T) -> (Option T)`：构造 `some` 并保存 `value`；
@@ -429,7 +434,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.gpair`
 
-纯 AnLang 实现的泛型键值对模块 `Pair<T, U>`（阶段 12(f2b2) 第 1 部分，模块 `std.gpair`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Pair<T, U>` 为泛型结构体，字段为 `first T` 与 `second U`；所有函数声明 `(effects)`，每个字段恰好移动或 `drop` 一次，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`pair_first`/`pair_second` 消费配对值，移出请求的字段并显式 `drop` 被丢弃的字段；`pair_swap` 消费 `Pair<T, U>` 并以交换后的值构造 `Pair<U, T>`。阶段 12(f2b2) 第 1 部分仅新增本模块；`std.gvec` 的迭代器/`each`/回调与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
+纯 AnLang 实现的泛型键值对模块 `Pair<T, U>`（阶段 12(f2b2) 第 1 部分，模块 `std.gpair`，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Pair<T, U>` 为泛型结构体，字段为 `first T` 与 `second U`；所有函数声明 `(effects)`，每个字段恰好移动或 `drop` 一次，因此 Copy 与线性载荷都按所有权规则正确处理、无泄漏。`pair_first`/`pair_second` 消费配对值，移出请求的字段并显式 `drop` 被丢弃的字段；`pair_swap` 消费 `Pair<T, U>` 并以交换后的值构造 `Pair<U, T>`。阶段 12(f2b2) 第 1 部分仅新增本模块；`std.gvec` 的只读迭代器 API 已由阶段 12(f2b2) 第 2a 部分提供，`each`/回调式迭代与借用/引用（`(ref ...)`）元素访问仍留待后续阶段。
 
 - `pair_make<T, U>(first T, second U) -> (Pair T U)`：构造 `Pair<T, U>`；
 - `pair_first<T, U>(p (Pair T U)) -> T`：消费 `p`，移出并返回 `first`，显式 `drop` 丢弃的 `second`；
