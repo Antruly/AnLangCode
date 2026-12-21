@@ -29,6 +29,7 @@ make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes d
 make c-abi-test       # anlangc build --shared/--static C ABI libraries + bytes <-> C bridge
 make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
+make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
 ```
 
 ## Language/compiler workflow

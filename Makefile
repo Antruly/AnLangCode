@@ -820,6 +820,9 @@ hash-xxhash64-test: all
 fs-link-test: all
 	python3 tests/fs_link_smoke.py
 
+fs-adv-test: all
+	python3 tests/fs_adv_smoke.py
+
 string-escape-test: all
 	python3 tests/string_escape_smoke.py
 

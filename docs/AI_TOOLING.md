@@ -152,6 +152,7 @@ make fs-result-test
 make fs-list-test        # 目录遍历与 realpath 安全封装测试
 make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试
+make fs-adv-test         # std.fs 条目类型/遍历策略/glob/元数据/临时文件/递归删除双后端测试
 make utf8-test         # UTF-8 校验/解码/编码双后端测试
 make unicode-case-test # Unicode 大小写/属性/空白裁剪双后端与查找性能测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
@@ -193,3 +194,5 @@ make parse-f64-test    # f64 字符串解析双后端测试
 make hash-crc-test     # CRC-32 向量双后端测试
 
 make fs-link-test      # chmod/symlink 双后端测试
+
+make fs-adv-test       # 目录条目/有界遍历/glob/元数据/临时文件/递归删除双后端测试

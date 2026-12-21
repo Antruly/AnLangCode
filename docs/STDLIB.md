@@ -668,6 +668,10 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `component_part(path, index) -> string`：返回规范化后从 0 开始的第 index 个分量；越界、空输入、含 NUL、`/`、`.` 返回空串；
 - `common_prefix_or(a, b, fallback) -> string`：词法返回两个路径按分量比较的最长公共前缀（先 `normalize_or`；绝对路径无公共分量为 `/`，相对路径无公共分量为 `.`；空输入、含 NUL、一绝对一相对返回 `fallback`）；
 - `common_prefix_components(a, b) -> u64`：返回上述最长公共前缀的分量个数（`/`、`.` 与无效输入或绝对/相对混用返回 0）；
+- `join_normalized_or(a, b, fallback) -> string`：纯词法连接 `a`/`b` 后经 `normalize_or` 规范化；任一为空、含 NUL 或 `b` 为绝对路径时返回 `fallback`，防止后段绝对路径覆盖基路径；
+- `is_confined_relative(path) -> bool`：路径非空、无 NUL、相对且词法规范化后不逃逸到基目录之上（规范化结果不得为 `..` 或以 `../` 开头；`.` 视为安全）；空路径、绝对路径、含 NUL 或 `..` 逃逸返回 `false`；
+- `join_confined_or(base, rel, fallback) -> string`：先校验 `base` 非空且无 NUL、`rel` 满足 `is_confined_relative`，词法连接并规范化后要求结果仍位于规范化 `base` 内（`is_subpath`）；`..` 逃逸、绝对 `rel`、含 NUL 或非法输入返回 `fallback`；
+- `glob_match_path(pattern, path) -> bool`：按 `/` 分段匹配字节路径的 glob；单段内 `*` 匹配任意非分隔字节序列、`?` 匹配单个字节、`[...]` 支持范围 `a-z` 与 `!`/`^` 取反、`\\` 转义下一字节，未闭合 `[` 按字面量处理；整段 `**` 匹配零个或多个路径段（跨 `/`，`a/**/b` 可匹配 `a/b`，`sub/**` 可匹配 `sub` 及其后代）；任何 NUL 字节均不匹配；
 
 ## `std.utf8`
 
@@ -842,7 +846,43 @@ DOM 读 API：
 - `write_file_result(path, content) -> bool_result`；
 - `append_file_result(path, content) -> bool_result`；
 - `remove_result(path) -> bool_result`；
-- `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EACCES/EEXIST/EINVAL/ENOSPC`。
+- `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EACCES/EEXIST/ENOTDIR/EISDIR/EINVAL/ENOSPC/ENAMETOOLONG/ENOSYS/ENOTEMPTY/ELOOP/EOVERFLOW`（未知值返回 `EUNKNOWN`，`0` 返回 `ok`）。
+
+### `std.fs` 元数据、遍历、glob 与临时文件 API（Issue #13）
+
+所有新增路径参数先做纯 AnLang 校验：空串或内嵌 NUL 返回 `EINVAL`，字节长度超过 4096 返回 `ENAMETOOLONG`；结果型 API 沿用 `i64_result`/`string_result`/`bool_result`（`ok(value)` / `err(errno)`）。目录列表/遍历的行格式为 `kind<TAB>name` 或 `kind<TAB>relative/path`，`kind` 与 `kind()` 同口径（`1` 文件、`2` 目录、`3` 符号链接、`4` 其他，均由 `lstat` 判定）；目录内条目按字节序排序。与既有 `list_dir` 一致，列表行使用换行分隔，因此含换行/制表符的文件名无法在行格式中无歧义表示（文件名中的非 UTF-8 字节按原字节保留）。
+
+- `list_dir_result(path) -> string_result` / `readdir_result(path) -> string_result`：按字节排序的目录条目名（换行分隔），失败返回 errno；
+- `readdir_or(path, fallback) -> string` / `readdir(path) -> string`：结果型 API 的 fallback/空串封装；
+- `readdir_entries_result(path) -> string_result`：逐条目 `lstat` 合并类型，输出 `kind<TAB>name` 行；读取目录失败或条目竞态消失时显式返回 errno；
+- `readdir_entries_or(path, fallback) -> string` / `readdir_entries(path) -> string`：同上 fallback/空串封装；
+- `kind_result(path) -> i64_result`：`lstat` 类型结果（缺失/错误返回 errno，悬空符号链接返回 `ok(3)`）；
+- `kind_name(k) -> string`：`missing`/`file`/`dir`/`symlink`/`other`/`unknown`；
+- `lexists(path) -> bool`：任意目录项存在性（包含目录、悬空符号链接与特殊文件）；
+- `target_kind(path) -> i64`：跟随符号链接后的类型；悬空链接或符号链接循环返回 `0`；
+- `size_result(path) -> i64_result` / `size_or(path, fallback) -> i64`：经 `stat`（跟随符号链接）返回字节大小或 errno/fallback；
+- `mtime_result(path) -> i64_result` / `mtime_or(path, fallback) -> i64`、`mode_result(path) -> i64_result` / `mode_or(path, fallback) -> i64`：修改时间秒数与权限位结果式/fallback 封装；
+- `chmod_result(path, mode) -> bool_result`、`mkdir_mode_result(path, mode) -> bool_result`（显式创建模式，受 umask 约束）、`rmdir_result(path) -> bool_result`、`rename_result(old, new) -> bool_result`、`symlink_result(target, link_path) -> bool_result`：失败返回 errno；
+- `realpath_result(path) -> string_result` / `canonical_result(path) -> string_result`：规范绝对路径；非法路径、缺失、悬空符号链接与循环分别返回 errno（如 `ENOENT`/`ELOOP`）；
+- `walk_error_abort() -> u32`（0：遇子条目错误即中止）、`walk_error_skip() -> u32`（1：跳过不可读子条目/子树并继续）；
+- `walk_entries_policy_result(root, max_depth, max_entries, on_error) -> string_result`：有界确定性递归遍历，输出 `kind<TAB>relative-path` 行；每目录条目按字节排序并采用 DFS 前序；`max_depth` 0 仅列根目录直接条目，目录条目深度小于 `max_depth` 时继续递归；`max_depth` 上限 64、`max_entries` 范围 1..100000，越界返回 `EINVAL`，超过条目上限返回 `EOVERFLOW`；符号链接永不跟随（循环安全，悬空链接保留为 kind 3）；根目录错误总是返回 errno；`on_error=1` 仅跳过子条目的 `lstat`/目录读取错误；保存输出缓冲与计数器分配失败返回 `ENOMEM`；
+- `walk_entries_result(root, max_depth, max_entries) -> string_result`（中止策略）、`walk_entries_skip_result(root, max_depth, max_entries) -> string_result`（跳过策略）、`walk_entries_policy_or(root, max_depth, max_entries, on_error, fallback) -> string`、`walk_entries_or(root, max_depth, max_entries, fallback) -> string`、`walk_entries(root, max_depth, max_entries) -> string`、`walk_entries_skip_or(root, max_depth, max_entries, fallback) -> string`：上述遍历的结果/fallback/空串封装；
+- `glob_result(root, pattern, max_depth, max_entries) -> string_result`：对上述有界遍历结果按相对路径应用 `path.glob_match_path(pattern, rel)` 过滤，返回匹配相对路径（换行分隔，DFS 前序）；pattern 需非空、无 NUL 且不超过 4096 字节，否则返回 `EINVAL`/`ENAMETOOLONG`；
+- `glob_or(root, pattern, max_depth, max_entries, fallback) -> string`、`glob(root, pattern, max_depth, max_entries) -> string`：结果型 glob 的 fallback/空串封装；
+- `temp_dir_result(base_dir, prefix) -> string_result` / `temp_dir_or(base_dir, prefix, fallback) -> string`：在 `base_dir` 下创建唯一临时目录（`prefix` 长度 ≤64 且不含 `/`/NUL）；最多 128 次尝试，名称后缀为 16 位十六进制随机 token（优先 CSPRNG `crypto.random_bytes_or`，不可用时以单调时钟、pid 与尝试序号混合）；`mkdir(0700)` 后 `chmod(0700)` 保证权限，冲突重试，其他错误返回 errno；
+- `temp_file_result(dir, prefix) -> string_result` / `temp_file_or(dir, prefix, fallback) -> string`：在 `dir` 下以 `fopen(..., "wx")` 独占创建唯一空文件并在返回前 `chmod(0600)`；冲突重试，其他错误返回 errno；
+- `temp_file_write_result(dir, prefix, content) -> string_result` / `temp_file_write_or(dir, prefix, content, fallback) -> string`：独占创建并 `chmod(0600)` 后写入全部 `content` 并 flush/close；任一步失败时删除该文件并返回 errno（失败路径不留下半写文件）；
+- `remove_tree_result(path) -> bool_result` / `remove_tree(path) -> bool`：后序递归删除文件、符号链接或目录树；符号链接一律 unlink 而不跟随（不会删除链接目标或进入循环）；拒绝空/NUL/超长路径以及规范化后为 `/`、`.`、`..` 或以 `../` 开头的逃逸目标（`EINVAL`）；缺失返回 `ENOENT`，读取/删除失败返回 errno。
+
+### 异步文件 IO 计划（线程池 / io_uring 边界，不在事件循环内阻塞）
+
+当前 `std.fs` 的文件、目录与遍历 API 都是同步阻塞调用（`effects io`），适合普通程序与工作线程；`std.async`/`std.sched`/`std.anio`/`std.coro` 事件循环回调中不得直接调用，以免阻塞整个循环。后续异步文件 IO 采用显式完成队列边界，计划如下：
+
+- 事件循环只做非阻塞就绪/完成派发，不执行 `open`/`read`/`write`/`close`/`stat`/`readdir` 等可能阻塞的 syscall；`std.async`/`std.anio` 继续拥有 loop、定时器、op-id/token、完成队列与取消/超时（RFC Antruly/anio#6，边界契约见 anio `docs/STDLIB_CONTRACT.md`）。
+- 传输层二选一：Linux `io_uring` provider 复用 `std.os` 的 `io_uring_init`/`io_uring_prep_read`/`io_uring_prep_write`/`io_uring_prep_close`/`io_uring_submit`/`io_uring_peek`/`io_uring_result` 原语直接提交文件操作；通用 POSIX/Windows provider 由有界 `std.thread` 工作线程池执行阻塞 syscall，经 wakeup eventfd/管道通知 loop，完成项回到 loop 的完成队列。provider 通过 `ANLANG_FS_ASYNC_BACKEND=io_uring|threadpool`（或配置文件）选择，未知 provider 显式失败，不静默回退。
+- 计划 API（本切片仅固化契约，尚未实现）：`open_async`/`read_async`/`write_async`/`close_async`/`stat_async`/`readdir_async` 接收 loop/句柄与参数，返回 op-id 句柄；提交后立即返回 op 句柄或队列满 `EAGAIN`；完成通过 loop `poll`/完成队列以 `(op, result/errno, bytes)` 收取；支持截止时间取消与背压；不向事件循环回调暴露裸 fd。
+- 缓冲与所有权：提交的路径与缓冲区在完成收取前必须保持有效并由调用方 pin 住（或由运行时间接拥有副本）；取消只在操作确定完成/回收后释放缓冲区与 fd，避免 use-after-free；大缓冲区采用有界分块与单次 16 MiB 上限，结果复制为 owned `string`。同步 API 不进入 loop，异步 API 不改变现有同步函数语义。
+- 安全与验收：提交前复用 `std.fs` 的纯 AnLang 路径校验（空/NUL 返回 `EINVAL`，>4096 返回 `ENAMETOOLONG`）；目录遍历保持不跟随符号链接与 `..` 逃逸防护；落地测试须覆盖线程池与 `io_uring` 双 provider、取消/超时/关闭竞争、ASan/UBSan/LSAN，以及 10k 条目 stat/walk 基准和异步 vs 阻塞吞吐/延迟的 25% 回归门禁。
 
 ## `std.regex`
 

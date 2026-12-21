@@ -325,6 +325,7 @@ jobs:
           fs-stat-test
           fs-walk-test
           fs-link-test
+          fs-adv-test
           utf8-test
           utf8-sanitize-test
           utf16-test
