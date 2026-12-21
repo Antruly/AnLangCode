@@ -2221,6 +2221,409 @@ def build_fuzz_src():
 STATIC_FUZZ, FUZZ_EXPECTED = build_fuzz_src()
 
 
+def build_bad_fuzz_src():
+    rng = random.Random(0x67736575)
+    magic_val = 7454413357118914561
+
+    def header_ok(blen, mg, cap, cnt, tombs, st, fl, rs):
+        if blen < 48 or mg != magic_val:
+            return False
+        if cap < 8 or cap > MAX_CAP:
+            return False
+        if (cap & (cap - 1)) != 0:
+            return False
+        if blen != 48 + cap * 16:
+            return False
+        if cnt > cap or tombs > cap or cnt + tombs > cap:
+            return False
+        if st not in (1, 4, 8):
+            return False
+        if fl != 0 or rs != 0:
+            return False
+        return True
+
+    helpers = r'''  (fn trap_hash_u64
+    (params (k u64)) (ret u64) (effects)
+    (let trap_r (call trap_hash_u64 k))
+    (return trap_r))
+
+  (fn trap_eq_u64
+    (params (a u64) (b u64)) (ret bool) (effects)
+    (let trap_r (call trap_eq_u64 a b))
+    (return trap_r))
+
+  (fn trap_hash_u16
+    (params (k u16)) (ret u64) (effects)
+    (let trap_r (call trap_hash_u16 k))
+    (return trap_r))
+
+  (fn trap_eq_u16
+    (params (a u16) (b u16)) (ret bool) (effects)
+    (let trap_r (call trap_eq_u16 a b))
+    (return trap_r))
+
+  (fn verify_bad_fuzz_u64
+    (params (label string) (h i64) (blen u64)
+      (cnt u64) (cap u64) (st u32) (fl u32))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let before (call snapshot_bytes h blen))
+    (call assert_false (call valid_header h))
+    (call assert_false (call (inst valid u64) h))
+    (call assert_eq_u64 (call (inst len_h u64) h) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h u64) h) (const u64 0))
+    (call assert_eq_u64
+      (call (inst len u64) (call (inst snap u64) h cnt cap st fl))
+      (const u64 0))
+    (call assert_eq_u64
+      (call (inst capacity u64) (call (inst snap u64) h cnt cap st fl))
+      (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64) h (const u64 7)
+        (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (call assert_false
+      (call (inst contains u64) (call (inst snap u64) h cnt cap st fl)
+        (const u64 7) (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (let ir (call (inst insert u64)
+      (call (inst snap u64) h cnt cap st fl)
+      (const u64 7) (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (call assert_false (get ir ok))
+    (call assert_false (get ir inserted))
+    (let irs (get ir set))
+    (drop ir)
+    (call assert_eq_i64 (get irs buf) h)
+    (call assert_eq_u64 (get irs len) cnt)
+    (call assert_eq_u64 (get irs cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get irs stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get irs flags))
+      (cast wrap u64 fl))
+    (drop irs)
+    (let rr (call (inst remove u64)
+      (call (inst snap u64) h cnt cap st fl)
+      (const u64 7) (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (call assert_false (get rr ok))
+    (call assert_false (get rr removed))
+    (let rrs (get rr set))
+    (drop rr)
+    (call assert_eq_i64 (get rrs buf) h)
+    (call assert_eq_u64 (get rrs len) cnt)
+    (call assert_eq_u64 (get rrs cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get rrs stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get rrs flags))
+      (cast wrap u64 fl))
+    (drop rrs)
+    (let cl (call (inst clear u64)
+      (call (inst snap u64) h cnt cap st fl)))
+    (call assert_eq_i64 (get cl buf) h)
+    (call assert_eq_u64 (get cl len) cnt)
+    (call assert_eq_u64 (get cl cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get cl stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get cl flags))
+      (cast wrap u64 fl))
+    (drop cl)
+    (let rh (call (inst rehash u64)
+      (call (inst snap u64) h cnt cap st fl)
+      (const u64 16) (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (call assert_eq_i64 (get rh buf) h)
+    (call assert_eq_u64 (get rh len) cnt)
+    (call assert_eq_u64 (get rh cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get rh stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get rh flags))
+      (cast wrap u64 fl))
+    (drop rh)
+    (call (inst free u64)
+      (call (inst snap u64) h cnt cap st fl))
+    (let after (call snapshot_bytes h blen))
+    (call assert_true
+      (call same_bytes before after (const u64 0) blen))
+    (bytes.free before)
+    (bytes.free after)
+    (bytes.free h)
+    (println "ok")
+    (return (const unit)))
+
+  (fn verify_bad_fuzz_u16
+    (params (label string) (h i64) (blen u64)
+      (cnt u64) (cap u64) (st u32) (fl u32))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let before (call snapshot_bytes h blen))
+    (call assert_false (call (inst valid u16) h))
+    (call assert_eq_u64 (call (inst len_h u16) h) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h u16) h) (const u64 0))
+    (call assert_eq_u64
+      (call (inst len u16) (call (inst snap u16) h cnt cap st fl))
+      (const u64 0))
+    (call assert_eq_u64
+      (call (inst capacity u16) (call (inst snap u16) h cnt cap st fl))
+      (const u64 0))
+    (call assert_false
+      (call (inst contains_h u16) h (const u16 7)
+        (fnref trap_hash_u16) (fnref trap_eq_u16)))
+    (call assert_false
+      (call (inst contains u16) (call (inst snap u16) h cnt cap st fl)
+        (const u16 7) (fnref trap_hash_u16) (fnref trap_eq_u16)))
+    (let ir (call (inst insert u16)
+      (call (inst snap u16) h cnt cap st fl)
+      (const u16 7) (fnref trap_hash_u16) (fnref trap_eq_u16)))
+    (call assert_false (get ir ok))
+    (call assert_false (get ir inserted))
+    (let irs (get ir set))
+    (drop ir)
+    (call assert_eq_i64 (get irs buf) h)
+    (call assert_eq_u64 (get irs len) cnt)
+    (call assert_eq_u64 (get irs cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get irs stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get irs flags))
+      (cast wrap u64 fl))
+    (drop irs)
+    (let rr (call (inst remove u16)
+      (call (inst snap u16) h cnt cap st fl)
+      (const u16 7) (fnref trap_hash_u16) (fnref trap_eq_u16)))
+    (call assert_false (get rr ok))
+    (call assert_false (get rr removed))
+    (let rrs (get rr set))
+    (drop rr)
+    (call assert_eq_i64 (get rrs buf) h)
+    (call assert_eq_u64 (get rrs len) cnt)
+    (call assert_eq_u64 (get rrs cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get rrs stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get rrs flags))
+      (cast wrap u64 fl))
+    (drop rrs)
+    (let cl (call (inst clear u16)
+      (call (inst snap u16) h cnt cap st fl)))
+    (call assert_eq_i64 (get cl buf) h)
+    (call assert_eq_u64 (get cl len) cnt)
+    (call assert_eq_u64 (get cl cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get cl stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get cl flags))
+      (cast wrap u64 fl))
+    (drop cl)
+    (let rh (call (inst rehash u16)
+      (call (inst snap u16) h cnt cap st fl)
+      (const u64 16) (fnref trap_hash_u16) (fnref trap_eq_u16)))
+    (call assert_eq_i64 (get rh buf) h)
+    (call assert_eq_u64 (get rh len) cnt)
+    (call assert_eq_u64 (get rh cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get rh stride))
+      (cast wrap u64 st))
+    (call assert_eq_u64 (cast wrap u64 (get rh flags))
+      (cast wrap u64 fl))
+    (drop rh)
+    (call (inst free u16)
+      (call (inst snap u16) h cnt cap st fl))
+    (let after (call snapshot_bytes h blen))
+    (call assert_true
+      (call same_bytes before after (const u64 0) blen))
+    (bytes.free before)
+    (bytes.free after)
+    (bytes.free h)
+    (println "ok")
+    (return (const unit)))
+
+  (fn fuzz_rollback_one
+    (params (label string) (h i64) (cnt u64) (cap u64) (nc u64))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let r (call (inst rehash u64)
+      (call (inst snap u64) h cnt cap (const u32 8) (const u32 0))
+      nc (fnref trap_hash_u64) (fnref trap_eq_u64)))
+    (call assert_eq_i64 (get r buf) h)
+    (call assert_eq_u64 (get r len) cnt)
+    (call assert_eq_u64 (get r cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get r stride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get r flags)) (const u64 0))
+    (drop r)
+    (println "ok")
+    (return (const unit)))
+'''
+    lines = [helpers]
+    lines.append('  (fn check_bad_fuzz\n'
+                 '    (params) (ret unit) (effects io alloc abort)\n'
+                 '    (println "bad_fuzz")')
+    expected = ['bad_fuzz']
+
+    def emit_forge(label, blen, mg_expr, cap, cnt, tombs, st, fl, rs,
+                   scribbles, helper='verify_bad_fuzz_u64'):
+        lines.append(
+            f'    (let fz_{label} (call forge (const u64 {blen}) '
+            f'{mg_expr} (const u64 {cap}) (const u64 {cnt}) '
+            f'(const u64 {tombs}) (const u64 {st}) '
+            f'(const u64 {fl}) (const u64 {rs})))')
+        for off, val in scribbles:
+            lines.append(
+                f'    (call assert_true\n'
+                f'      (bytes.set_u8 fz_{label} (const u64 {off}) '
+                f'(const u32 {val})))')
+        lines.append(
+            f'    (call {helper} "{label}" fz_{label} '
+            f'(const u64 {blen}) (const u64 {cnt}) '
+            f'(const u64 {cap}) (const u32 {st}) (const u32 {fl}))')
+        expected.extend([label, 'ok'])
+
+    def emit_small(label, blen, cnt, cap, st, fl,
+                   helper='verify_bad_fuzz_u64'):
+        lines.append(
+            f'    (let fz_{label} (call small_buf (const u64 {blen})))')
+        lines.append(
+            f'    (call {helper} "{label}" fz_{label} '
+            f'(const u64 {blen}) (const u64 {cnt}) '
+            f'(const u64 {cap}) (const u32 {st}) (const u32 {fl}))')
+        expected.extend([label, 'ok'])
+
+    def scribbles_for(blen):
+        if blen <= 48:
+            return []
+        return [(rng.randrange(48, blen), rng.randrange(256))
+                for _ in range(3)]
+
+    m_expr = '(call magic)'
+    edge = [
+        ('magic0', 176, '(const u64 0)', 8, 0, 0, 8, 0, 0),
+        ('magic1', 176, f'(const u64 {magic_val + 1})', 8, 0, 0, 8, 0, 0),
+        ('cap0', 176, m_expr, 0, 0, 0, 8, 0, 0),
+        ('cap1', 176, m_expr, 1, 0, 0, 8, 0, 0),
+        ('cap4', 176, m_expr, 4, 0, 0, 8, 0, 0),
+        ('cap3', 176, m_expr, 3, 0, 0, 8, 0, 0),
+        ('cap7', 176, m_expr, 7, 0, 0, 8, 0, 0),
+        ('cap12', 176, m_expr, 12, 0, 0, 8, 0, 0),
+        ('capmax1', 176, m_expr, 1048577, 0, 0, 8, 0, 0),
+        ('len9', 176, m_expr, 8, 9, 0, 8, 0, 0),
+        ('tombs9', 176, m_expr, 8, 0, 9, 8, 0, 0),
+        ('sum9', 176, m_expr, 8, 5, 4, 8, 0, 0),
+        ('stride0', 176, m_expr, 8, 0, 0, 0, 0, 0),
+        ('stride2', 176, m_expr, 8, 0, 0, 2, 0, 0),
+        ('stride3', 176, m_expr, 8, 0, 0, 3, 0, 0),
+        ('stride5', 176, m_expr, 8, 0, 0, 5, 0, 0),
+        ('stride16', 176, m_expr, 8, 0, 0, 16, 0, 0),
+        ('flags1', 176, m_expr, 8, 0, 0, 8, 1, 0),
+        ('flags7', 176, m_expr, 8, 0, 0, 8, 7, 0),
+        ('res1', 176, m_expr, 8, 0, 0, 8, 0, 1),
+        ('resbig', 176, m_expr, 8, 0, 0, 8, 0, 123456789012345),
+    ]
+    for (label, blen, mg, cap, cnt, tombs, st, fl, rs) in edge:
+        emit_forge(label, blen, mg, cap, cnt, tombs, st, fl, rs,
+                   scribbles_for(blen))
+    for (label, blen) in [('len48', 48), ('len64', 64),
+                          ('len175', 175), ('len177', 177),
+                          ('len304c8', 304)]:
+        emit_forge(label, blen, m_expr, 8, 0, 0, 8, 0, 0,
+                   scribbles_for(blen))
+    for (label, blen) in [('trunc1', 1), ('trunc8', 8),
+                          ('trunc10', 10), ('trunc47', 47)]:
+        emit_small(label, blen, 0, 8, 8, 0)
+    # Deterministic pseudo-random forged/corrupted headers.
+    rand_label = 0
+    while rand_label < 8:
+        blen = rng.choice([48, 64, 175, 176, 176, 177, 200, 304])
+        mg = rng.choice([magic_val, 0, magic_val + 1,
+                         rng.randrange(1 << 64)])
+        cap = rng.choice([0, 4, 8, 8, 12, 16, 32, 1048577])
+        cnt = rng.randrange(0, 20)
+        tombs = rng.randrange(0, 20)
+        st = rng.choice([0, 1, 2, 3, 4, 5, 8, 16])
+        fl = rng.choice([0, 1, 12345])
+        rs = rng.choice([0, 1, 987654321])
+        if header_ok(blen, mg, cap, cnt, tombs, st, fl, rs):
+            continue
+        label = f'rand{rand_label:02d}'
+        rand_label += 1
+        emit_forge(label, blen, f'(const u64 {mg})', cap, cnt, tombs,
+                   st, fl, rs, scribbles_for(blen))
+    # Unsupported u16 stride sentinel plus forged header cases.
+    emit_forge('u16magic', 176, '(const u64 0)', 8, 2, 0, 8, 0, 0,
+               scribbles_for(176), helper='verify_bad_fuzz_u16')
+    emit_forge('u16valid', 176, m_expr, 8, 0, 0, 8, 0, 0,
+               scribbles_for(176), helper='verify_bad_fuzz_u16')
+    lines.append('    (let u16s (call (inst new u16)))')
+    lines.append('    (call assert_eq_i64 (get u16s buf) (const i64 0))')
+    lines.append('    (call assert_eq_u64 (get u16s len) (const u64 0))')
+    lines.append('    (call assert_eq_u64 (get u16s cap) (const u64 0))')
+    lines.append(
+        '    (call assert_eq_u64 (cast wrap u64 (get u16s stride)) '
+        '(const u64 0))')
+    lines.append(
+        '    (call assert_eq_u64 (cast wrap u64 (get u16s flags)) '
+        '(const u64 0))')
+    lines.append('    (call (inst free u16) u16s)')
+    # Invalid rehash new_cap rollback with trap hash/eq.
+    lines.append('    (let rb0 (call (inst new u64)))')
+    prev = 'rb0'
+    for i in range(1, 11):
+        nxt = f'rb{i}'
+        lines.append(
+            f'    (let rri{i} (call (inst insert u64) {prev} '
+            f'(const u64 {i}) (fnref hash_u64) (fnref eq_u64)))')
+        lines.append(f'    (let {nxt} (get rri{i} set))')
+        lines.append(f'    (drop rri{i})')
+        prev = nxt
+    lines.append('    (let rbh (get rb10 buf))')
+    lines.append('    (drop rb10)')
+    lines.append('    (call assert_eq_u64 (call (inst len_h u64) rbh) '
+                 '(const u64 10))')
+    lines.append('    (call assert_eq_u64 (call (inst capacity_h u64) rbh) '
+                 '(const u64 16))')
+    lines.append('    (let rbsnap (call snapshot_bytes rbh (const u64 304)))')
+    lines.append('    (println "fuzz_rehash")')
+    expected.append('fuzz_rehash')
+    rollback_cases = [('rh_np2', 12), ('rh_small', 4), ('rh_ltlen', 8),
+                      ('rh_zero', 0), ('rh_high', 1048577),
+                      ('rh_high2', 2097152)]
+    for label, nc in rollback_cases:
+        lines.append(
+            f'    (call fuzz_rollback_one "{label}" rbh '
+            f'(const u64 10) (const u64 16) (const u64 {nc}))')
+        expected.extend([label, 'ok'])
+    lines.append('    (let rbsnap2 (call snapshot_bytes rbh (const u64 304)))')
+    lines.append('    (let rbstable\n'
+                 '      (call same_bytes rbsnap rbsnap2 '
+                 '(const u64 0) (const u64 304)))')
+    lines.append('    (call assert_true rbstable)')
+    lines.append('    (bytes.free rbsnap)')
+    lines.append('    (bytes.free rbsnap2)')
+    lines.append('    (println "rh_stable")')
+    lines.append('    (call println_u64 (select rbstable '
+                 '(const u64 1) (const u64 0)))')
+    expected.extend(['rh_stable', '1'])
+    lines.append('    (let rv (call (inst rehash u64)\n'
+                 '      (call (inst snap u64) rbh (const u64 10) '
+                 '(const u64 16) (const u32 8) (const u32 0))\n'
+                 '      (const u64 16) (fnref hash_u64) '
+                 '(fnref trap_eq_u64)))')
+    lines.append('    (let rvh (get rv buf))')
+    lines.append('    (call assert_eq_u64 (call (inst len_h u64) rvh) '
+                 '(const u64 10))')
+    lines.append('    (call assert_eq_u64 (call (inst capacity_h u64) rvh) '
+                 '(const u64 16))')
+    for k in range(1, 11):
+        lines.append(
+            f'    (call assert_true (call (inst contains_h u64) rvh '
+            f'(const u64 {k}) (fnref hash_u64) (fnref eq_u64)))')
+    lines.append('    (call assert_false (call (inst contains_h u64) rvh '
+                 '(const u64 11) (fnref hash_u64) (fnref eq_u64)))')
+    lines.append('    (println "rh_valid")')
+    lines.append('    (call println_u64 (call (inst len_h u64) rvh))')
+    lines.append('    (call println_u64 (call (inst capacity_h u64) rvh))')
+    lines.append('    (call println_u64 (const u64 1))')
+    expected.extend(['rh_valid', '10', '16', '1'])
+    lines.append('    (call (inst free u64) rv)')
+    lines.append('    (println "fuzz_rehash ok")')
+    expected.append('fuzz_rehash ok')
+    lines.append('    (return (const unit)))')
+    return "\n".join(lines), expected
+
+
+STATIC_BAD_FUZZ, BAD_FUZZ_EXPECTED = build_bad_fuzz_src()
+
+
 STATIC_MAX_CAP = r'''  (fn check_max_cap
     (params) (ret unit) (effects io alloc abort)
     (let mxcap (call max_cap))
@@ -2699,6 +3102,7 @@ expected_lines.extend([
     "u16_b", "u16_b ok",
 ])
 expected_lines.extend(FUZZ_EXPECTED)
+expected_lines.extend(BAD_FUZZ_EXPECTED)
 expected_lines.append("gset smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
@@ -2724,6 +3128,7 @@ src.write_text(f'''(anl 1 (module gset_smoke_test)
 {STATIC_REHASH}
 {STATIC_BAD_B}
 {STATIC_FUZZ}
+{STATIC_BAD_FUZZ}
   (fn main
     (params) (ret u32) (effects io alloc abort)
     (call check_helpers)
@@ -2754,6 +3159,7 @@ src.write_text(f'''(anl 1 (module gset_smoke_test)
     (call check_bad_b_invalid)
     (call check_mismatch_u16_b)
     (call check_fuzz)
+    (call check_bad_fuzz)
     (println "gset smoke ok")
     (return (const u32 0))))
 ''')
@@ -2860,6 +3266,8 @@ syms = sorted(set(m.decode() for m in
                   re.findall(rb"anl_mono_[A-Za-z0-9_]+", ll1.stdout)))
 for needle in ("gset_5F_5Fnew__", "gset_5F_5Finsert__",
                "gset_5F_5Fcontains__", "gset_5F_5Fcontains_5Fh__",
+               "gset_5F_5Fremove__", "gset_5F_5Fclear__",
+               "gset_5F_5Frehash__",
                "gset_5F_5Ffree__", "gset_5F_5Fvalid__",
                "gset_5F_5Fload_5Fkey__", "gset_5F_5Fstore_5Fkey__",
                "hash_5Fany__", "eq_5Fany__"):
@@ -2876,7 +3284,8 @@ lib_src = cross / "gset_lib.anl"
 lib_src.write_text(f'''(anl 1
   (module gset_cross_lib)
   (import "{ANLS}/gset.anl"
-    (only GSet GSetInsert new insert contains_h len_h capacity_h free))
+    (only GSet GSetInsert GSetRemove new insert remove clear rehash
+          contains_h len_h capacity_h free))
   (fn hash_any
     (type-params (T))
     (params (k T)) (ret u64) (effects)
@@ -2916,7 +3325,37 @@ lib_src.write_text(f'''(anl 1
     (let g3 (and g2 (and c1 c2)))
     (let g4 (and g3 c3))
     (let g5 (and g4 (and (eq n (const u64 2)) (eq cap (const u64 8)))))
-    (return g5)))
+    (return g5))
+  (fn set_full
+    (type-params (K))
+    (params (a K) (b K)) (ret bool) (effects alloc)
+    (let sf0 (call (inst new K)))
+    (let sfr1 (call (inst insert K) sf0 a
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let sfok1 (get sfr1 ok))
+    (let sfs1 (get sfr1 set))
+    (drop sfr1)
+    (let sfr2 (call (inst remove K) sfs1 a
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let sfok2 (get sfr2 ok))
+    (let sfrem2 (get sfr2 removed))
+    (let sfs2 (get sfr2 set))
+    (drop sfr2)
+    (let sfs3 (call (inst clear K) sfs2))
+    (let sfs4 (call (inst rehash K) sfs3 (const u64 16)
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let sfr5 (call (inst insert K) sfs4 b
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let sfs5 (get sfr5 set))
+    (drop sfr5)
+    (let sfh (get sfs5 buf))
+    (let sfc (call (inst capacity_h K) sfh))
+    (let sfct (call (inst contains_h K) sfh b
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (call (inst free K) sfs5)
+    (return
+      (and sfok1 (and sfok2 (and sfrem2 (and sfct
+        (eq sfc (const u64 16)))))))))
 ''')
 lib_anh = cross / "gset_lib.anh"
 lib_anh2 = cross / "gset_lib2.anh"
@@ -2937,12 +3376,19 @@ anh_needles = [
     "(type struct std__gset__GSetInsert (type-params (K)) "
     "(field set (std__gset__GSet K)) (field ok bool) "
     "(field inserted bool))",
+    "(type struct std__gset__GSetRemove (type-params (K)) "
+    "(field set (std__gset__GSet K)) (field ok bool) "
+    "(field removed bool))",
     "(fn std__gset__new (type-params (K))",
     "(fn std__gset__insert (type-params (K))",
+    "(fn std__gset__remove (type-params (K))",
+    "(fn std__gset__clear (type-params (K))",
+    "(fn std__gset__rehash (type-params (K))",
     "(fn std__gset__contains_h (type-params (K))",
     "(fn hash_any (type-params (T))",
     "(fn eq_any (type-params (T))",
     "(fn set_roundtrip (type-params (K))",
+    "(fn set_full (type-params (K))",
     "(call (inst std__gset__insert K)",
     "(fnref (inst hash_any K))",
     "(fnref (inst eq_any K))",
@@ -2963,12 +3409,107 @@ if (rchk.returncode != 0 or rchk.stderr or
     fail("anh --check failed", rchk.stdout, rchk.stderr)
 print("anh --check:", rchk.stdout.decode("utf-8").strip())
 
+# Template body/signature/imported template change detection via anh --check.
+lib_text = lib_src.read_text()
+body_marker = "    (let h (get s2 buf))\n"
+if lib_text.count(body_marker) != 1:
+    fail("failed to locate set_roundtrip template body marker",
+         f"count={lib_text.count(body_marker)}")
+body_mut_text = lib_text.replace(
+    body_marker,
+    "    (let fuzz_noop (const u64 0))\n"
+    "    (drop fuzz_noop)\n" + body_marker, 1)
+lib_body = cross / "gset_lib_body.anl"
+lib_body.write_text(body_mut_text)
+rbody = run("check", lib_body)
+if (rbody.returncode != 0 or rbody.stderr or
+        b"check ok: gset_cross_lib" not in rbody.stdout):
+    fail("set_roundtrip template body edit check failed",
+         rbody.stdout, rbody.stderr)
+rbody_chk = run("anh", "--check", lib_anh, lib_body)
+body_err = rbody_chk.stderr.decode("utf-8", "replace")
+if rbody_chk.returncode != 1:
+    fail("set_roundtrip template body edit --check expected rc=1",
+         f"rc={rbody_chk.returncode}", body_err)
+for needle in ("anh check failed:", "template function set_roundtrip:",
+               "(fuzz_noop u64)"):
+    if needle not in body_err:
+        fail(f"set_roundtrip template body edit --check missing {needle!r}",
+             body_err)
+body_err_lines = body_err.strip().splitlines()
+print("anh template body change:", body_err_lines[0])
+print("anh template body change symbol:", body_err_lines[1][:120])
+
+sig_marker = "    (params (k1 K) (k2 K)) (ret bool) (effects alloc)\n"
+if lib_text.count(sig_marker) != 1:
+    fail("failed to locate set_roundtrip template signature marker",
+         f"count={lib_text.count(sig_marker)}")
+sig_mut_text = lib_text.replace(
+    sig_marker,
+    "    (params (k1 K) (k2 K) (extra u64)) (ret bool) "
+    "(effects alloc)\n", 1)
+lib_sig = cross / "gset_lib_sig.anl"
+lib_sig.write_text(sig_mut_text)
+rsig = run("check", lib_sig)
+if (rsig.returncode != 0 or rsig.stderr or
+        b"check ok: gset_cross_lib" not in rsig.stdout):
+    fail("set_roundtrip template signature edit check failed",
+         rsig.stdout, rsig.stderr)
+rsig_chk = run("anh", "--check", lib_anh, lib_sig)
+sig_err = rsig_chk.stderr.decode("utf-8", "replace")
+if rsig_chk.returncode != 1:
+    fail("set_roundtrip template signature edit --check expected rc=1",
+         f"rc={rsig_chk.returncode}", sig_err)
+for needle in ("anh check failed:", "template function set_roundtrip:",
+               "(params (k1 K) (k2 K) (extra u64))"):
+    if needle not in sig_err:
+        fail(f"set_roundtrip template signature edit --check missing "
+             f"{needle!r}", sig_err)
+sig_err_lines = sig_err.strip().splitlines()
+print("anh template signature change:", sig_err_lines[0])
+print("anh template signature change symbol:", sig_err_lines[1][:120])
+
+gset_src_text = (ANLS / "gset.anl").read_text()
+rehash_marker = "    (let nh (call (inst rehash_buf K) h new_cap hash eq))\n"
+if gset_src_text.count(rehash_marker) != 1:
+    fail("gset rehash template body marker not found",
+         f"count={gset_src_text.count(rehash_marker)}")
+gset_mut_text = gset_src_text.replace(
+    rehash_marker,
+    "    (let fuzz_noop (const u64 0))\n"
+    "    (drop fuzz_noop)\n" + rehash_marker, 1)
+dep_mut = cross / "gset_dep_mut.anl"
+dep_mut.write_text(gset_mut_text)
+lib_dep = cross / "gset_lib_depmut.anl"
+lib_dep_text = lib_text.replace(f"{ANLS}/gset.anl", str(dep_mut), 1)
+if lib_dep_text == lib_text:
+    fail("failed to point lib copy at mutated gset.anl")
+lib_dep.write_text(lib_dep_text)
+rdep = run("check", lib_dep)
+if (rdep.returncode != 0 or rdep.stderr or
+        b"check ok: gset_cross_lib" not in rdep.stdout):
+    fail("std.gset template mutation check failed", rdep.stdout, rdep.stderr)
+rdep_chk = run("anh", "--check", lib_anh, lib_dep)
+dep_err = rdep_chk.stderr.decode("utf-8", "replace")
+if rdep_chk.returncode != 1:
+    fail("std.gset template change --check expected rc=1",
+         f"rc={rdep_chk.returncode}", dep_err)
+for needle in ("anh check failed:", "template function std__gset__rehash:",
+               "(fuzz_noop u64)"):
+    if needle not in dep_err:
+        fail(f"std.gset template change --check missing {needle!r}",
+             dep_err)
+dep_err_lines = dep_err.strip().splitlines()
+print("anh std.gset template change:", dep_err_lines[0])
+print("anh std.gset template change symbol:", dep_err_lines[1][:120])
+
 cross_src = cross / "gset_cross_main.anl"
 cross_src_text = f'''(anl 1
   (module gset_cross_main)
-  (import "{lib_src}" (only set_roundtrip hash_any eq_any))
+  (import "{lib_src}" (only set_roundtrip set_full hash_any eq_any))
   (import "{ANLS}/gset.anl"
-    (only GSet GSetInsert new insert contains_h len_h capacity_h free))
+    (only GSet GSetInsert GSetRemove new insert remove clear rehash
+          contains_h len_h capacity_h free))
   (import "{ANLS}/io.anl" (only println_u64))
   (fn main
     (params) (ret u32) (effects io alloc)
@@ -3008,10 +3549,73 @@ cross_src_text = f'''(anl 1
     (call println_u64 (select ins2 (const u64 1) (const u64 0)))
     (call println_u64 (call (inst len_h u64) (get m2 buf)))
     (call (inst free u64) m2)
+    (call println_u64
+      (select (call (inst set_full u64) (const u64 11) (const u64 12))
+        (const u64 1) (const u64 0)))
+    (call println_u64
+      (select (call (inst set_full u8) (const u8 5) (const u8 6))
+        (const u64 1) (const u64 0)))
+    (let t0 (call (inst new u64)))
+    (let ti1 (call (inst insert u64) t0 (const u64 11)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let ti1ok (get ti1 ok))
+    (let ti1ins (get ti1 inserted))
+    (let t1 (get ti1 set))
+    (drop ti1)
+    (let ti1h (get t1 buf))
+    (call println_u64 (select ti1ok (const u64 1) (const u64 0)))
+    (call println_u64 (select ti1ins (const u64 1) (const u64 0)))
+    (call println_u64
+      (select (call (inst contains_h u64) ti1h (const u64 11)
+        (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h u64) ti1h))
+    (call println_u64 (call (inst capacity_h u64) ti1h))
+    (let trm (call (inst remove u64) t1 (const u64 11)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let trmok (get trm ok))
+    (let trmrem (get trm removed))
+    (let t2 (get trm set))
+    (drop trm)
+    (let t2h (get t2 buf))
+    (call println_u64 (select trmok (const u64 1) (const u64 0)))
+    (call println_u64 (select trmrem (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h u64) t2h))
+    (call println_u64
+      (select (call (inst contains_h u64) t2h (const u64 11)
+        (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (let ti2 (call (inst insert u64) t2 (const u64 22)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let ti2ok (get ti2 ok))
+    (let ti2ins (get ti2 inserted))
+    (let t3 (get ti2 set))
+    (drop ti2)
+    (let t3h (get t3 buf))
+    (call println_u64 (select ti2ok (const u64 1) (const u64 0)))
+    (call println_u64 (select ti2ins (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst len_h u64) t3h))
+    (let t4 (call (inst clear u64) t3))
+    (let t4h (get t4 buf))
+    (call println_u64 (call (inst len_h u64) t4h))
+    (call println_u64 (call (inst capacity_h u64) t4h))
+    (call println_u64
+      (select (call (inst contains_h u64) t4h (const u64 22)
+        (fnref (inst hash_any u64)) (fnref (inst eq_any u64)))
+        (const u64 1) (const u64 0)))
+    (let t5 (call (inst rehash u64) t4 (const u64 16)
+      (fnref (inst hash_any u64)) (fnref (inst eq_any u64))))
+    (let t5h (get t5 buf))
+    (call println_u64 (call (inst len_h u64) t5h))
+    (call println_u64 (call (inst capacity_h u64) t5h))
+    (call (inst free u64) t5)
     (return (const u32 0))))
 '''
 cross_src.write_text(cross_src_text)
-cross_expected = b"1\n1\n1\n1\n1\n0\n1\n8\n1\n0\n1\n"
+cross_expected = (
+    b"1\n1\n1\n1\n1\n0\n1\n8\n1\n0\n1\n"
+    b"1\n1\n1\n1\n1\n1\n8\n1\n1\n0\n0\n1\n1\n1\n0\n8\n0\n0\n16\n"
+)
 rc = run("check", cross_src)
 if (rc.returncode != 0 or rc.stderr or
         b"check ok: gset_cross_main" not in rc.stdout):
@@ -3047,6 +3651,111 @@ if cross_interp_lines != rxn.stdout.splitlines():
 print("cross program stdout:")
 sys.stdout.write(rxn.stdout.decode("utf-8"))
 
+# Deleting std.gset remove template from .anh triggers missing-template
+# E_TYPE_INVALID [INTERFACE] on both anh --check and consumer build.
+anh_lines = lib_anh.read_text().splitlines(keepends=True)
+kept_anh_lines = [ln for ln in anh_lines
+                  if "(fn std__gset__remove (type-params (K))" not in ln]
+if len(kept_anh_lines) != len(anh_lines) - 1:
+    fail("failed to delete std__gset__remove template entry",
+         f"before={len(anh_lines)} after={len(kept_anh_lines)}")
+missing_anh = cross / "gset_lib_missing.anh"
+missing_anh.write_text("".join(kept_anh_lines))
+rmiss = run("anh", "--check", missing_anh, lib_src)
+miss_err = rmiss.stderr.decode("utf-8", "replace")
+if rmiss.returncode != 1:
+    fail("missing template --check expected rc=1",
+         f"rc={rmiss.returncode}", miss_err)
+miss_needles = (
+    "anh check failed:",
+    "template function std__gset__remove: missing in interface",
+    "E_TYPE_INVALID [INTERFACE] generic template for "
+    "gset_cross_lib.std__gset__remove<K> is missing from interface",
+)
+for needle in miss_needles:
+    if needle not in miss_err:
+        fail(f"missing template --check missing {needle!r}", miss_err)
+miss_err_lines = miss_err.strip().splitlines()
+print("anh missing std.gset template:", miss_err_lines[0])
+print("anh missing std.gset template diagnostic:", miss_err_lines[-1])
+
+missdir = cross / "missing_lib"
+missdir.mkdir()
+miss_lib_src = missdir / "gset_lib.anl"
+miss_lib_src.write_text(lib_text)
+(missdir / "gset_lib.anh").write_text("".join(kept_anh_lines))
+miss_src = cross / "gset_missing_main.anl"
+miss_src.write_text(cross_src_text.replace(str(lib_src),
+                                          str(miss_lib_src), 1))
+missclean = cross / "missing_clean"
+missclean.mkdir()
+miss_exe = missclean / "gset_missing"
+rmiss_build = run("build", miss_src, "-o", miss_exe, cwd=missclean)
+miss_build_err = rmiss_build.stderr.decode("utf-8", "replace")
+if rmiss_build.returncode != 1:
+    fail("consumer build with missing template expected rc=1",
+         f"rc={rmiss_build.returncode}", miss_build_err)
+for needle in ("interface mismatch:", "gset_lib.anh",
+               "E_TYPE_INVALID [INTERFACE]", "generic template for",
+               "std__gset__remove", "missing from interface"):
+    if needle not in miss_build_err:
+        fail(f"consumer build with missing template missing {needle!r}",
+             miss_build_err)
+if (miss_exe.exists() or
+        Path(str(miss_exe) + ".anlcache").exists() or
+        Path(str(miss_exe) + ".anlinstcache").exists() or
+        list(missclean.iterdir())):
+    fail("consumer build with missing template left output or cache",
+         miss_build_err)
+miss_build_lines = miss_build_err.strip().splitlines()
+print("consumer build with missing template:", miss_build_lines[0])
+
+# Tampering with a checked .anh signature rejects the consumer build and
+# leaves no output or cache artifacts in the clean build directory.
+orig_anh_text = lib_anh.read_text()
+rehash_sig_needle = (
+    "(fn std__gset__rehash (type-params (K)) "
+    "(params (v (std__gset__GSet K)) (new_cap u64)"
+)
+if orig_anh_text.count(rehash_sig_needle) != 1:
+    fail("failed to locate std__gset__rehash signature in .anh",
+         f"count={orig_anh_text.count(rehash_sig_needle)}")
+tampered_text = orig_anh_text.replace(
+    rehash_sig_needle,
+    "(fn std__gset__rehash (type-params (K)) "
+    "(params (v (std__gset__GSet K)) (new_cap u32)", 1)
+if tampered_text == orig_anh_text:
+    fail("failed to construct tampered .anh copy")
+tamperdir = cross / "tamper_lib"
+tamperdir.mkdir()
+tamp_lib_src = tamperdir / "gset_lib.anl"
+tamp_lib_src.write_text(lib_text)
+(tamperdir / "gset_lib.anh").write_text(tampered_text)
+tamp_src = cross / "gset_tampered_main.anl"
+tamp_src.write_text(cross_src_text.replace(str(lib_src),
+                                          str(tamp_lib_src), 1))
+tampclean = cross / "tamper_clean"
+tampclean.mkdir()
+tamp_exe = tampclean / "gset_tampered"
+rtamp = run("build", tamp_src, "-o", tamp_exe, cwd=tampclean)
+tamp_err = rtamp.stderr.decode("utf-8", "replace")
+if rtamp.returncode != 1:
+    fail("tampered .anh build expected rc=1",
+         f"rc={rtamp.returncode}", tamp_err)
+for needle in ("interface mismatch:", "gset_lib.anh",
+               "template function std__gset__rehash:", "(new_cap u32)"):
+    if needle not in tamp_err:
+        fail(f"tampered .anh build missing {needle!r}", tamp_err)
+if (tamp_exe.exists() or
+        Path(str(tamp_exe) + ".anlcache").exists() or
+        Path(str(tamp_exe) + ".anlinstcache").exists() or
+        list(tampclean.iterdir())):
+    fail("tampered .anh build left output or cache", tamp_err)
+tamp_err_lines = tamp_err.strip().splitlines()
+print("consumer build with tampered .anh:", tamp_err_lines[0])
+print("consumer build with tampered .anh diff:",
+      tamp_err_lines[1][:120] if len(tamp_err_lines) > 1 else "")
+
 cll1 = run("emit-llvm", cross_src)
 cll2 = run("emit-llvm", cross_src)
 if (cll1.returncode != 0 or cll1.stderr or
@@ -3064,7 +3773,9 @@ for forbidden in (b"(type-params", b"(inst "):
 csyms = sorted(set(m.decode() for m in
                    re.findall(rb"anl_mono_[A-Za-z0-9_]+", cll1.stdout)))
 for needle in ("gset_5F_5Finsert__", "gset_5F_5Fcontains_5Fh__",
-               "set_5Froundtrip__", "hash_5Fany__", "eq_5Fany__"):
+               "gset_5F_5Fremove__", "gset_5F_5Fclear__",
+               "gset_5F_5Frehash__", "set_5Froundtrip__",
+               "set_5Ffull__", "hash_5Fany__", "eq_5Fany__"):
     if not any(needle in sym for sym in csyms):
         fail(f"cross emit-llvm missing symbol {needle}")
 print(f"cross emit-llvm sha256 run1={ch1} run2={ch2} identical=yes")
@@ -3553,6 +4264,246 @@ probes.append((
 ''',
     ("E_EFFECT_MISMATCH",
      "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "type GSetRemove zero args",
+    f'''(anl 1 (module gset_bad_tyrm0)
+  (import "{ANLS}/gset.anl" (only GSetRemove))
+  (fn take (params (r (GSetRemove))) (ret unit) (effects)
+    (drop r) (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+''',
+    ("E_TYPE_MISMATCH",
+     "type std__gset__GSetRemove expects 1 type argument, got 0"),
+))
+probes.append((
+    "type GSetRemove two args",
+    f'''(anl 1 (module gset_bad_tyrm2)
+  (import "{ANLS}/gset.anl" (only GSetRemove))
+  (fn take (params (r (GSetRemove u64 u32))) (ret unit) (effects)
+    (drop r) (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+''',
+    ("E_TYPE_MISMATCH",
+     "type std__gset__GSetRemove expects 1 type argument, got 2"),
+))
+probes.append((
+    "unknown type Nope in GSetRemove",
+    f'''(anl 1 (module gset_bad_unknown_rm)
+  (import "{ANLS}/gset.anl" (only GSetRemove))
+  (fn take (params (r (GSetRemove Nope))) (ret unit) (effects)
+    (drop r) (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (const u32 0))))
+''',
+    ("E_UNKNOWN_NAME", "unknown type Nope"),
+))
+probes.append((
+    "type-arg arity remove",
+    f'''(anl 1 (module gset_bad_targs_remove)
+  (import "{ANLS}/gset.anl" (only GSet GSetRemove new remove))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst remove u64 u32) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+    ("E_TYPE_MISMATCH",
+     "function std__gset__remove expects 1 type argument, got 2"),
+))
+probes.append((
+    "pure caller contains_h effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_ch)
+  (import "{ANLS}/gset.anl" (only GSet new contains_h free))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn pure_ch
+    (params (h i64) (k u64)
+      (hv (fn (params u64) (ret u64) (effects)))
+      (e (fn (params u64 u64) (ret bool) (effects))))
+    (ret bool) (effects)
+    (return (call (inst contains_h u64) h k hv e)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let h (get m buf))
+    (let c (call pure_ch h (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop c)
+    (call (inst free u64) m)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller len_h effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_lenh)
+  (import "{ANLS}/gset.anl" (only GSet new len_h))
+  (fn pure_len_h (params (h i64)) (ret u64) (effects)
+    (return (call (inst len_h u64) h)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let h (get m buf))
+    (let n (call pure_len_h h))
+    (drop n)
+    (drop m)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "pure caller free effect mismatch",
+    f'''(anl 1 (module gset_bad_effect_free)
+  (import "{ANLS}/gset.anl" (only GSet new free))
+  (fn pure_free (params (v (GSet u64))) (ret unit) (effects)
+    (call (inst free u64) v)
+    (return (const unit)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (call pure_free m)
+    (return (const u32 0))))
+''',
+    ("E_EFFECT_MISMATCH",
+     "operation effect is not allowed by function declaration"),
+))
+probes.append((
+    "moved GSet after remove",
+    f'''(anl 1 (module gset_bad_moved_remove)
+  (import "{ANLS}/gset.anl" (only GSet GSetRemove new remove len))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst remove u64) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (let n (call (inst len u64) m))
+    (drop n)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSet after clear",
+    f'''(anl 1 (module gset_bad_moved_clear)
+  (import "{ANLS}/gset.anl" (only GSet new clear len))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let m2 (call (inst clear u64) m))
+    (let n (call (inst len u64) m))
+    (drop n)
+    (drop m2)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSet after rehash",
+    f'''(anl 1 (module gset_bad_moved_rehash)
+  (import "{ANLS}/gset.anl" (only GSet new rehash len))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let m2 (call (inst rehash u64) m (const u64 16)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let n (call (inst len u64) m))
+    (drop n)
+    (drop m2)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSet after free",
+    f'''(anl 1 (module gset_bad_moved_free)
+  (import "{ANLS}/gset.anl" (only GSet new free len))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (call (inst free u64) m)
+    (let n (call (inst len u64) m))
+    (drop n)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSet field extraction",
+    f'''(anl 1 (module gset_bad_moved_field)
+  (import "{ANLS}/gset.anl" (only GSet new len))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let n (call (inst len u64) m))
+    (drop n)
+    (let b (get m buf))
+    (drop b)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSetInsert field extraction after drop",
+    f'''(anl 1 (module gset_bad_drop_insert_res)
+  (import "{ANLS}/gset.anl" (only GSet GSetInsert new insert))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst insert u64) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (let s (get r set))
+    (drop s)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "moved GSetRemove field extraction after drop",
+    f'''(anl 1 (module gset_bad_drop_remove_res)
+  (import "{ANLS}/gset.anl" (only GSet GSetRemove new remove))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst remove u64) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (let s (get r set))
+    (drop s)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
+))
+probes.append((
+    "unconsumed extracted GSetInsert field",
+    f'''(anl 1 (module gset_bad_unconsumed_field)
+  (import "{ANLS}/gset.anl" (only GSet GSetInsert new insert))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64)))
+    (let r (call (inst insert u64) m (const u64 1)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let s (get r set))
+    (drop s)
+    (return (const u32 0))))
+''',
+    ("E_UNCONSUMED_VALUE",
+     "owned local is not consumed before return"),
 ))
 for idx, (label, text, needles) in enumerate(probes):
     probe = tmp / f"gset_probe_{idx}.anl"
