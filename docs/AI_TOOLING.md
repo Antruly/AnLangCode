@@ -181,6 +181,7 @@ make unicode-grapheme-test # Unicode 扩展字素簇（UAX #29）与 NFC/NFD 规
 make unicode-wordbreak-test # Unicode 单词边界（UAX #29）/行边界（UAX #14）/完整大小写折叠双后端与线性性能测试
 make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
 make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COMPLETION.md 能力矩阵引用、同步契约与关键正反例双后端 smoke（含算术/区域/协程/并发/ABI/Windows 目标与已记录缺口探针）
+make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
 make generics-syntax-test # 泛型声明语法与结构检查 smoke 测试（阶段 12(b)）
 make generics-check-test # 泛型单态化与检查测试：实例命名/诊断/终止性/预算（阶段 12(c)）
 make generics-run-test   # 泛型实例解释器执行与实例错误测试（阶段 12(c)）

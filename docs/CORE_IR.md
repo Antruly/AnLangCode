@@ -84,7 +84,7 @@ Core 的类型是名义类型，没有隐式转换。类型的布局可以依赖
 | 形式 | 含义 | 备注 |
 |---|---|---|
 | `unit`、`bool` | 单元和布尔 | Copy |
-| `iN`、`uN` | 8、16、32、64、128 位有符号和无符号整数 | Copy，位宽固定 |
+| `iN`、`uN` | 8、16、32、64 位有符号和无符号整数 | Copy，位宽固定；保留名 `i128`/`u128` 当前在 parser/checker 报 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`） |
 | `f32`、`f64` | IEEE 754 浮点数 | Copy，不因 NaN 或溢出中止 |
 | `(struct S (field T ...))` | 结构体 | 名义类型，字段有名字 |
 | `(enum E (variant (field T ...) ...))` | 枚举和载荷 | 带判别标签，只能访问当前分支载荷 |

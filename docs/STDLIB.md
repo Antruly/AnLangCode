@@ -9,7 +9,7 @@
 - `print_i32(x)` / `println_i32(x)`
 - `print_bool(x)` / `println_bool(x)`
 
-批量输出优先直接使用内建 `(print ...)` / `(println ...)`，支持字符串字面量、字符串值以及 bool/int/float 标量。
+批量输出优先直接使用内建 `(print ...)` / `(println ...)`，支持字符串字面量、字符串值以及 bool/int/float 标量；整数标量为 `i8`/`i16`/`i32`/`i64` 与 `u8`/`u16`/`u32`/`u64`，`i128`/`u128` 在解析/检查期以 `E_UNSUPPORTED` 拒绝（见 `docs/ANL_FORMAT.md`）。
 
 ## `std.math`
 

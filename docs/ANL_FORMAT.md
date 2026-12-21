@@ -51,6 +51,7 @@
 - `(module NAME)` 必需且唯一。
 - `(type ...)` 直接使用 Core 类型声明语法，例如
   `(type struct pair (field left u32) (field right u32))`。
+- 整数标量类型为 `i8`/`i16`/`i32`/`i64`（有符号）与 `u8`/`u16`/`u32`/`u64`（无符号）；`i128`/`u128` 是保留但未实现的 128 位整数类型名，在 `.anl` 前端、Core parser 与 checker 的类型位置统一以 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`）拒绝，不进入解释器或 LLVM 后端（包括常量、算术、比较、`cast`、布局 `sizeof`/`alignof`/`offsetof`、打印与 FFI/`export c` 签名）。
 - 结构体在名字后可带 `(repr c)` 或 `(repr c packed)` 布局标注，字段列出方式不变；带标注的结构体是布局已知类型，可按目标 ABI 计算 `sizeof`/`alignof`/`offsetof` 并与 FFI 布局对应（见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节）。未标注结构体保持现有 AnLang 布局。
 - 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
 
@@ -170,6 +171,8 @@
 | `(ptr.null T)`、`(ptr.is_null P)` | 构造指向 `T` 的 null 指针；判断指针地址是否为 0 |
 | `(eq A B)`、`(ne A B)` | 比较扩展：同目标类型的原始指针比较地址位，不比较指向内容；不支持大小顺序比较 |
 | `(sizeof TYPE)`、`(alignof TYPE)`、`(offsetof TYPE FIELD)` | 安全、无效果的编译期 `u64` 常量：类型字节大小、对齐和 `repr(C)` 结构体字段偏移 |
+
+`i128`/`u128` 不是可用标量：其名字保留为 128 位整数类型，但任何类型位置（`const`/算术/比较/`cast`/`sizeof`/字段/参数/返回/泛型实参/FFI 或 `export c` 签名）在 `.anl` 前端与 Core parser/checker 统一报 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`），解释器与 LLVM 后端不会收到这些类型。
 
 `u8x16` 是 16 字节向量、`u8x32` 是 32 字节向量的内建 Copy 类型，只能由 `simd.*` 表达式产出和消费；普通算术、比较、`const`、`cast`、打印、结构体/枚举字段和 C 导出接口都拒绝它们（检查期报 `E_TYPE_INVALID` 或 `E_TYPE_MISMATCH`）。没有 `(const u8x16 ...)` / `(const u8x32 ...)` 字面量。`simd.shuffle_u8` 在 `--cpu baseline` 下降级为等价标量 IR helper，在 `x86-64-v2` 上 16 字节用 `pshufb`，在 `x86-64-v3`/`native` 上 16/32 字节用 `pshufb`/`vpshufb`；具体见 `docs/LLVM_BACKEND.md`。
 
@@ -339,7 +342,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
         (return y))))
 ```
 
-- 原始指针目标 `T` 限制为标量（不含 `i128`/`u128`）、另一个原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体或命名不透明类型；`unit`、`string`、函数值、所有权/引用/切片/`result`、向量和未标注布局结构体被拒绝（`E_TYPE_INVALID`）。
+- 原始指针目标 `T` 限制为标量（`i8`/`i16`/`i32`/`i64`、`u8`/`u16`/`u32`/`u64`、`bool`、`f32`/`f64`；`i128`/`u128` 已在解析/检查期以 `E_UNSUPPORTED` 拒绝）、另一个原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体或命名不透明类型；`unit`、`string`、函数值、所有权/引用/切片/`result`、向量和未标注布局结构体被拒绝（`E_TYPE_INVALID`）。
 - 原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)`、引用/切片元素中；`(repr c)` 字段允许。`own` 可包裹含指针聚合作为私有句柄。
 - 安全函数内所有原始操作与含指针聚合操作必须包在 `(unsafe ...)` 中；`(safety unsafe)` 函数或 FFI 边界内可省略。完整规则、错误码、布局算法与测试矩阵以 [RAW_MEMORY.md](RAW_MEMORY.md) 为准。
 

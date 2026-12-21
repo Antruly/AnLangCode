@@ -273,6 +273,9 @@ consistency-test: all
 language-completion-test: all
 	python3 tests/language_completion_smoke.py
 
+i128-test: all
+	python3 tests/i128_smoke.py
+
 win-native-test: all
 	python3 tests/win_native_smoke.py
 

@@ -229,6 +229,28 @@ static bool parse_positive_size_atom(const anl_sexpr *expr, size_t *out) {
   return true;
 }
 
+static bool is_128bit_int_type_atom(const anl_sexpr *expr) {
+  return atom_is(expr, "i128") || atom_is(expr, "u128");
+}
+
+static const anl_sexpr *find_128bit_type_atom(const anl_sexpr *expr) {
+  if (expr == NULL) {
+    return NULL;
+  }
+  if (is_atom(expr)) {
+    return is_128bit_int_type_atom(expr) ? expr : NULL;
+  }
+  if (is_list(expr)) {
+    for (size_t i = 1; i < expr->as.list.len; ++i) {
+      const anl_sexpr *found = find_128bit_type_atom(expr->as.list.items[i]);
+      if (found != NULL) {
+        return found;
+      }
+    }
+  }
+  return NULL;
+}
+
 static bool is_primitive_type_atom(const anl_sexpr *expr) {
   static const char *const names[] = {
       "unit", "bool",     "i8",   "i16", "i32", "i64", "i128",
@@ -415,6 +437,11 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                 const anl_sexpr *type_params,
                                 bool inst_arg, bool in_type_app) {
   if (is_atom(expr)) {
+    if (is_128bit_int_type_atom(expr)) {
+      return core_fail_at_code(
+          p, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+          "128-bit integer types (i128/u128) are not supported");
+    }
     if (is_primitive_type_atom(expr)) {
       return true;
     }
@@ -1467,6 +1494,54 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
       if (!is_temp_atom(form->as.list.items[i])) {
         return core_fail(p, form->as.list.items[i],
                          "call.indirect operands must be %TEMP atoms");
+      }
+    }
+  }
+  {
+    const anl_sexpr *type_slots[2] = {NULL, NULL};
+    size_t slot_count = 0;
+    if (atom_is(head, "const") || atom_is(head, "select") ||
+        atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
+        atom_is(head, "make.array") || atom_is(head, "tag") ||
+        atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null") ||
+        atom_is(head, "bytes.borrow_elem.shared") ||
+        atom_is(head, "bytes.borrow_elem.mut")) {
+      if (form->as.list.len > 1) {
+        type_slots[slot_count++] = form->as.list.items[1];
+      }
+    } else if (atom_is(head, "bit") || atom_is(head, "float") ||
+               atom_is(head, "cmp")) {
+      if (form->as.list.len > 2) {
+        type_slots[slot_count++] = form->as.list.items[2];
+      }
+    } else if (atom_is(head, "arith") || atom_is(head, "shift")) {
+      if (form->as.list.len > 3) {
+        type_slots[slot_count++] = form->as.list.items[3];
+      }
+    } else if (atom_is(head, "unary")) {
+      size_t idx = 3;
+      if (form->as.list.len > 1 && is_atom(form->as.list.items[1]) &&
+          (atom_is(form->as.list.items[1], "bitnot") ||
+           atom_is(form->as.list.items[1], "fneg"))) {
+        idx = 2;
+      }
+      if (form->as.list.len > idx) {
+        type_slots[slot_count++] = form->as.list.items[idx];
+      }
+    } else if (atom_is(head, "cast")) {
+      if (form->as.list.len > 2) {
+        type_slots[slot_count++] = form->as.list.items[2];
+      }
+      if (form->as.list.len > 3) {
+        type_slots[slot_count++] = form->as.list.items[3];
+      }
+    }
+    for (size_t i = 0; i < slot_count; ++i) {
+      const anl_sexpr *bad = find_128bit_type_atom(type_slots[i]);
+      if (bad != NULL) {
+        return core_fail_at_code(
+            p, bad, ANL_DIAG_UNSUPPORTED, "TYPE",
+            "128-bit integer types (i128/u128) are not supported");
       }
     }
   }

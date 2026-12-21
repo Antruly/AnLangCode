@@ -166,6 +166,8 @@ jobs:
         run: make consistency-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
+      - name: 128-bit integer rejection and dual-backend smoke
+        run: make i128-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

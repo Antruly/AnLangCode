@@ -6,14 +6,13 @@
 
 ### BA-001 LLVM 后端补齐完整语义与门禁（#1）
 - 现状：`src/backend/llvm.c` 已支持文本 IR、own/shared/region/reborrow/check.cond、rawptr/repr(C)、泛型实例、C ABI、--cpu/--target、DWARF；本轮修复 `mul.sat`、`div.checked`/`rem.checked`、checked cast、`cast bits`、移位计数 poisons（回归见 `tests/language_completion_smoke.py`）。
-- 缺口：issue #1 要求的完整 region/own/shared 边界与 alias 假设审查、Core IR 形式 fuzz、`proven` 模式运行时证明失败行为统一、编译时间与二进制大小基准门禁尚未闭环；`i128/u128` print/代码生成未实现（见 BA-002）。
+- 缺口：issue #1 要求的完整 region/own/shared 边界与 alias 假设审查、Core IR 形式 fuzz、`proven` 模式运行时证明失败行为统一、编译时间与二进制大小基准门禁尚未闭环；`i128/u128` 已在解析/检查期明确拒绝（见 BA-002）。
 - 建议：在 `src/backend/llvm.c` 增加 IR 级 fuzz 入口（解析→check→validate→emit-llvm→clang），为 `proven` 除零/溢出/移位加入运行时 trap 或明确检查期拒绝；建立 compile-time/binary-size 基准（`tests/bench`）。
 - 验收：`make fuzz-test` 覆盖随机 IR 形状；`make llvm-own-region-test`、`make consistency-test`、新基准门禁通过；负例证明不会产生 UB/poison；文档 `docs/LLVM_BACKEND.md` 同步。
 
-### BA-002 128 位整数语义或检查期拒绝
-- 现状：`src/validate/check.c` 接受 `i128`/`u128`；`src/eval/eval.c` 算术报 `E_UNSUPPORTED [EVAL] unsupported arithmetic type`；LLVM `println` 将 i128 传给 `printf i64` 导致 clang 错误 `defined with type 'i128' but expected 'i64'`（`emit-llvm` 输出无法编译）。
-- 建议：二选一并尽快闭环：(a) 完整实现 i128/u128 的取得值/算术/比较/cast/打印/FFI/布局；或 (b) 在 parser/check 阶段明确拒绝 128 位类型，更新 `docs/ANL_FORMAT.md` 与诊断测试。涉及 `src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
-- 验收：`anlangc check/run/build/native-run` 对 128 位程序行为一致（或统一 `E_UNSUPPORTED`/`E_TYPE_INVALID`），双后端测试 + 负例。
+### BA-002 128 位整数语义或检查期拒绝（已闭环：选择 b）
+- 结论：选择方案 (b)。`src/text/frontend.c`、`src/text/parser.c`、`src/validate/check.c` 对 `i128`/`u128` 类型位置统一报 `E_UNSUPPORTED [TYPE] 128-bit integer types (i128/u128) are not supported`，覆盖常量（含边界字面量）/算术/比较/cast/`sizeof`/字段/数组/参数/返回/泛型实参/FFI/`export c`；`check`/`parse`/`run`/`emit-llvm`/`build`/`native-run` 在进入解释器或 LLVM 后端前一致失败，不再产生 `printf i64` 类型错误的 IR。
+- 证据：`tests/i128_smoke.py` + `make i128-test`（正反例、边界、FFI 宽度拒绝、全命令一致性、64 位整数边界解释器/原生/clang 对拍），CI 与 `docs/AI_TOOLING.md`、`docs/ANL_FORMAT.md`、`docs/CORE_TEXT.md`、`docs/CORE_IR.md`、`docs/LLVM_BACKEND.md`、`docs/C_FFI.md`、`docs/LANGUAGE_COMPLETION.md` 同步。
 
 ### BA-003 模块独立增量编译与依赖图（#2）
 - 现状：`src/text/anl_imports.c` 展开整程序 Core，`src/main.c` 的 `.anlcache`/`.anlinstcache` 缓存入口构建产物；manifest 搜索顺序、`.anh` 校验、内容哈希、并发安全、篡改负例已实现。

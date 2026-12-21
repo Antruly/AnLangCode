@@ -228,6 +228,10 @@ static unsigned effects_mask_expr(const anl_sexpr *form) {
   return mask;
 }
 
+static bool is_128bit_int_type_atom_anl(const anl_sexpr *atom) {
+  return atom_is(atom, "i128") || atom_is(atom, "u128");
+}
+
 static bool is_primitive_type_atom_anl(const anl_sexpr *atom) {
   static const char *const names[] = {
       "unit", "bool", "i8", "i16", "i32", "i64", "i128",
@@ -425,6 +429,10 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                      const anl_sexpr *type_params,
                                      bool inst_arg, bool in_type_app) {
   if (is_atom(t)) {
+    if (is_128bit_int_type_atom_anl(t)) {
+      return fail_code(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "128-bit integer types (i128/u128) are not supported");
+    }
     if (is_primitive_type_atom_anl(t)) return true;
     if (type_params_contains(type_params, t)) {
       return true;

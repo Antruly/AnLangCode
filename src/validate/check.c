@@ -568,9 +568,17 @@ static bool region_name_known(const anl_region_scope *scope,
   return false;
 }
 
+static bool is_128bit_int_type_atom_chk(const anl_sexpr *atom) {
+  return atom_is(atom, "i128") || atom_is(atom, "u128");
+}
+
 static bool primitive_type_for_atom(anl_type_checker *chk,
                                     const anl_sexpr *atom,
                                     anl_sem_type **out) {
+  if (is_128bit_int_type_atom_chk(atom)) {
+    return chk_fail(chk, atom, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "128-bit integer types (i128/u128) are not supported");
+  }
   static const struct {
     const char *name;
     anl_sem_kind kind;
@@ -583,12 +591,10 @@ static bool primitive_type_for_atom(anl_type_checker *chk,
       {"i16", ANL_SEM_INT, 16, true},
       {"i32", ANL_SEM_INT, 32, true},
       {"i64", ANL_SEM_INT, 64, true},
-      {"i128", ANL_SEM_INT, 128, true},
       {"u8", ANL_SEM_INT, 8, false},
       {"u16", ANL_SEM_INT, 16, false},
       {"u32", ANL_SEM_INT, 32, false},
       {"u64", ANL_SEM_INT, 64, false},
-      {"u128", ANL_SEM_INT, 128, false},
       {"f32", ANL_SEM_FLOAT, 32, false},
       {"f64", ANL_SEM_FLOAT, 64, false},
       {"string", ANL_SEM_STRING, 0, false},
@@ -1082,6 +1088,10 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
                                 const anl_sexpr *params_inner,
                                 bool inst_arg, bool in_type_app) {
   if (is_atom(t)) {
+    if (is_128bit_int_type_atom_chk(t)) {
+      return chk_fail(chk, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                      "128-bit integer types (i128/u128) are not supported");
+    }
     if (is_primitive_type_name_chk(t)) return true;
     if (type_params_contains_chk(params_inner, t)) {
       return true;
@@ -11212,6 +11222,10 @@ static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
     return true;
   }
   if (is_atom(t)) {
+    if (is_128bit_int_type_atom_chk(t)) {
+      return gen_fail(g, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                      "128-bit integer types (i128/u128) are not supported");
+    }
     size_t idx = 0;
     if (gen_lookup_param(subst, t, &idx)) {
       if (idx >= subst->arg_count) {

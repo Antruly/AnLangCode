@@ -37,7 +37,7 @@ v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值�
 ### 2.1 类型表达式
 
 ```text
-unit bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 u8x16 u8x32
+unit bool i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 u8x16 u8x32
 region-token
 named-type
 (Ctor TYPE...)                 ; 泛型类型应用，Ctor 为已声明泛型类型；类型名可首字母大写
@@ -56,10 +56,11 @@ named-type
 ```
 
 - `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
+- `i128`/`u128` 是保留的 128 位整数类型名，当前未实现：Core parser 与 checker 在任意类型位置（包括 `(own T)`、数组、字段、参数/返回、`cast`、`arith`、`sizeof` 等）统一报 `E_UNSUPPORTED [TYPE]`（消息 `128-bit integer types (i128/u128) are not supported`）；`.anl` 前端同样在类型位置拒绝，解释器与 LLVM 后端不会接收这些类型。
 - `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
 - 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。泛型模板中的 `(fn ...)` 可引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`）；原始指针类型仍不得出现在函数类型参数/返回中。
-- 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.anlbind` 绑定使用）；目标 `T` 限于标量（不含 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
+- 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.anlbind` 绑定使用）；目标 `T` 限于标量（`i8`/`i16`/`i32`/`i64`、`u8`/`u16`/`u32`/`u64`、`bool`、`f32`/`f64`；不含已拒绝的 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
 - 外部函数类型由 `lib.symbol` 等指令推断，不写在局部声明中；`(extern_fn ...)` 与 `(fn ...)` 严格分离。
 - `(shared T)` 和 `(own T)` 的约束与 [Core IR](CORE_IR.md) 相同。`frame` 只表示当前函数帧区域，不能出现在返回类型的区域中。
 

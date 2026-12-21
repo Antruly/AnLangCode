@@ -766,11 +766,13 @@ def test_gap_probes():
                "(let x (const u32 1)) (let f (fnref x)) "
                "(return (const u32 0))))",
                "E_TYPE_INVALID", "fnref target is not a function")
-    expect_gap("u128_eval_unsupported",
+    expect_gap("u128_rejected_at_parse_check",
                "(anl 1 (module smoke.g10) (fn main (params) (ret u32) (effects) "
                "(let a (add (const u128 1) (const u128 2))) "
                "(return (cast wrap u32 a))))",
-               "E_UNSUPPORTED", "unsupported arithmetic type", run_cmd="run")
+               "E_UNSUPPORTED",
+               "128-bit integer types (i128/u128) are not supported",
+               run_cmd="run")
     print(f"gap probes ok: {GAP_COUNT} documented limitations confirmed")
 
 
