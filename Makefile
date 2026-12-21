@@ -35,7 +35,7 @@ LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
            src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
            src/ffi/ffi.c src/ffi/anldep.c \
-           src/abi/dual_abi.c \
+           src/abi/dual_abi.c src/abi/anla_archive.c \
            src/eval/eval.c src/backend/llvm.c
 APP_SRC := src/main.c
 TEST_SRC := tests/runner.c
@@ -304,6 +304,10 @@ dual-abi-test: all
 
 dual-abi-dynamic-test: all
 	python3 tests/dual_abi_dynamic_smoke.py
+
+anla-cli-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/anla_cli_smoke.py
 
 fuzz-test: all
 	python3 tests/fuzz_smoke.py

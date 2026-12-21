@@ -1,4 +1,5 @@
 #include "anlangc/dual_abi.h"
+#include "anlangc/anla_archive.h"
 #include "anlangc/sha256.h"
 #include "anlangc/version.h"
 
@@ -1056,6 +1057,34 @@ static anl_status read_file_bounded(const char *path, anl_buf *out, char *err,
   return st;
 }
 
+anl_status anl_dual_parse_object_meta(anl_arena *arena,
+                                      const unsigned char *data, size_t len,
+                                      anl_dual_meta *out, char *err,
+                                      size_t errcap) {
+  if (arena == NULL || data == NULL || out == NULL) {
+    return ANL_ERR_INVALID_ARGUMENT;
+  }
+  memset(out, 0, sizeof *out);
+  if (len < 4u || memcmp(data, "\177ELF", 4u) != 0) {
+    dual_err(err, errcap, "object is not an ELF object");
+    return ANL_ERR_FORMAT;
+  }
+  bool found = false;
+  char sub_err[256];
+  sub_err[0] = '\0';
+  anl_status st =
+      parse_elf_meta(arena, data, len, out, &found, sub_err, sizeof sub_err);
+  if (st != ANL_OK) {
+    dual_err(err, errcap, "%s", sub_err[0] != '\0' ? sub_err : "invalid ELF object");
+    return st;
+  }
+  if (!found) {
+    dual_err(err, errcap, "object has no .anlmeta section");
+    return ANL_ERR_FORMAT;
+  }
+  return ANL_OK;
+}
+
 anl_status anl_dual_read_object_meta(anl_arena *arena, const char *path,
                                      anl_dual_meta *out, char *err,
                                      size_t errcap) {
@@ -1074,6 +1103,19 @@ anl_status anl_dual_read_object_meta(anl_arena *arena, const char *path,
       file.data != NULL ? (const unsigned char *)file.data : NULL;
   size_t len = file.len;
   if (data != NULL && len >= 8u && memcmp(data, "!<arch>\n", 8u) == 0) {
+    if (anl_anla_has_manifest(data, len)) {
+      anl_anla_info arch_info;
+      char arch_err[512];
+      arch_err[0] = '\0';
+      anl_status ast = anl_anla_verify_bytes(arena, data, len, &arch_info,
+                                             arch_err, sizeof arch_err);
+      if (ast != ANL_OK) {
+        dual_err(err, errcap, "invalid .anla archive: %s",
+                 arch_err[0] != '\0' ? arch_err : anl_status_name(ast));
+        st = ast;
+        goto done;
+      }
+    }
     st = parse_ar_meta(arena, data, len, out, err, errcap);
   } else if (data != NULL && len >= 4u &&
              memcmp(data, "\177ELF", 4u) == 0) {
@@ -1092,6 +1134,7 @@ anl_status anl_dual_read_object_meta(anl_arena *arena, const char *path,
     dual_err(err, errcap, "unsupported binary module format for '%s'", path);
     st = ANL_ERR_FORMAT;
   }
+done:
   anl_buf_free(&file);
   return st;
 }

@@ -99,6 +99,7 @@ make c-abi-test        # anlangc build --shared/--static C ABI 库与 bytes ↔ 
 make ffi-test          # C FFI 全量门禁：.anlbind 解析/布局/effects/unsafe、ffi-check/ffi-run/ffi-emit-llvm 解释器与 clang 原生对拍、libc/libm、浮点/小型聚合返回、回调、全局、.anldep 策略、显式边界拒绝与 ASan/LSan
 make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态链接消费、契约/ABI 校验与双后端/负例测试
 make dual-abi-dynamic-test # 原生 AnLang ABI 动态库：.anl.so 生成/伴随 .anh、DT_NEEDED 消费、加载时 ABI 守卫符号、元数据/契约校验、跨 .so runtime 状态与静态-动态互操作测试
+make anla-cli-test     # 确定性 .anla 归档 CLI：固定成员顺序/时间戳与 SHA-256 清单、create/list/extract JSON 与稳定退出码、归档消费、篡改/截断/版本/路径穿越/缺清单负例、两次打包 sha256 一致、ASan/LSan
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test

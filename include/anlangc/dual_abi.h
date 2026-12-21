@@ -98,4 +98,13 @@ anl_status anl_dual_read_object_meta(anl_arena *arena, const char *path,
                                      anl_dual_meta *out, char *err,
                                      size_t errcap);
 
+/*
+ * Parse embedded .anlmeta metadata from an in-memory ELF64 .anlo object.
+ * Strictly bounded; rejects non-ELF/truncated/malformed inputs.
+ */
+anl_status anl_dual_parse_object_meta(anl_arena *arena,
+                                      const unsigned char *data, size_t len,
+                                      anl_dual_meta *out, char *err,
+                                      size_t errcap);
+
 #endif

@@ -36,6 +36,9 @@ anlangc build file.anl -o app --dry-run  # print clang/ar/linker argv without sp
 anlangc fmt -w file.anl            # canonical format
 anlangc summary file.anl [symbol]  # JSON module summary
 anlangc anhi file.anl [out.anhi]     # machine-readable interface JSON
+anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic native .anla archive
+anlangc anla list libfoo.anla [--json]      # verify metadata/checksums and list members
+anlangc anla extract libfoo.anla -o dir [--json]
 anlangc --json check file.anl      # JSON diagnostics
 make test && make consistency-test && make llvm-own-region-test && make generics-syntax-test && make mcp-test   # repo verification
 make stdlib-evidence-test   # stdlib acceptance evidence dashboard + key smoke markers

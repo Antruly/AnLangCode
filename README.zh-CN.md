@@ -102,6 +102,8 @@ anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
 anlangc anh --check file.anh                # 校验接口文件
 anlangc anlo lib.anl -o libfoo.anlo         # 生成原生 ABI 对象与 libfoo.anh 伴随头
+anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # 确定性原生 .anla 归档（含校验和）
+anlangc anla list libfoo.anla --json        # 校验并列出归档成员
 ```
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的

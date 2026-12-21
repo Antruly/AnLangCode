@@ -110,6 +110,8 @@ anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # emit a module interface
 anlangc anh --check file.anh                # validate an interface file
 anlangc anlo lib.anl -o libfoo.anlo         # native ABI object + libfoo.anh companion
+anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic native .anla archive with checksums
+anlangc anla list libfoo.anla --json        # verify and list archive members
 ```
 
 `anlangc build` records an expanded-source fingerprint next to the output in

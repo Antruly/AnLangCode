@@ -21,6 +21,7 @@
 #include "anlangc/sha256.h"
 #include "anlangc/anl_manifest.h"
 #include "anlangc/dual_abi.h"
+#include "anlangc/anla_archive.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -87,6 +88,12 @@ static void print_usage(FILE *stream) {
         "                 regenerate interface and compare with .anh file\n"
         "  anlo <file.anl> [-o out.anlo] [--anh out.anh] [--debug|-O0|-O2]\n"
         "                 emit a native ABI object (.anlo) with .anlmeta\n"
+        "  anla create <in.anlo> --anh <in.anh> [-o out.anla] [--json]\n"
+        "                 package a deterministic .anla archive with checksums\n"
+        "  anla list <archive.anla> [--json]\n"
+        "                 verify and list .anla archive members/metadata\n"
+        "  anla extract <archive.anla> [-o dir] [--json]\n"
+        "                 verify and extract .anla archive members\n"
         "                 metadata and a companion .anh interface\n"
         "  --cpu PROFILE  target CPU profile (baseline|x86-64-v2|x86-64-v3|native)\n"
         "  --target TARGET  LLVM target platform: host|linux|windows|\n"
@@ -5936,6 +5943,299 @@ static int anl_library_emit(const char *input, const char *out_path,
   return rc;
 }
 
+static int anla_exit_code(anl_status st) {
+  switch (st) {
+    case ANL_OK:
+      return 0;
+    case ANL_ERR_INVALID_ARGUMENT:
+      return 2;
+    case ANL_ERR_IO:
+      return 4;
+    case ANL_ERR_OOM:
+    case ANL_ERR_INTERNAL:
+      return 1;
+    default:
+      return 3;
+  }
+}
+
+static void anla_report_error(const char *what, anl_status st, const char *err) {
+  const char *msg = err != NULL && err[0] != '\0' ? err : anl_status_name(st);
+  fprintf(stderr, "anlangc: anla %s failed: %s\n", what, msg);
+}
+
+static bool anla_emit_json(const char *command, const char *archive_path,
+                           const char *output_dir, const anl_anla_info *info,
+                           anl_buf *out) {
+  char num[64];
+  bool ok = json_buf_append_cstr(out, "{\"command\":") &&
+            json_buf_append_string(out, command, strlen(command)) &&
+            json_buf_append_cstr(out, ",\"archive\":") &&
+            json_buf_append_string(out, archive_path, strlen(archive_path));
+  if (ok && output_dir != NULL) {
+    ok = json_buf_append_cstr(out, ",\"output\":") &&
+         json_buf_append_string(out, output_dir, strlen(output_dir));
+  }
+  if (ok) {
+    int n = snprintf(num, sizeof num, "%d", info->format_version);
+    ok = n > 0 && json_buf_append_cstr(out, ",\"format\":") &&
+         json_buf_append(out, num, (size_t)n);
+  }
+  if (ok) {
+    ok = json_buf_append_cstr(out, ",\"module\":") &&
+         json_buf_append_string(out, info->module_id,
+                                strlen(info->module_id));
+  }
+  if (ok) {
+    int n = snprintf(num, sizeof num, "%d", info->abi_version);
+    ok = n > 0 && json_buf_append_cstr(out, ",\"abi\":") &&
+         json_buf_append(out, num, (size_t)n);
+  }
+  if (ok) {
+    int n = snprintf(num, sizeof num, "%d", info->layout_version);
+    ok = n > 0 && json_buf_append_cstr(out, ",\"layout\":") &&
+         json_buf_append(out, num, (size_t)n);
+  }
+  if (ok) {
+    ok = json_buf_append_cstr(out, ",\"target\":") &&
+         json_buf_append_string(out, info->target, strlen(info->target)) &&
+         json_buf_append_cstr(out, ",\"compiler\":") &&
+         json_buf_append_string(out, info->compiler,
+                                strlen(info->compiler)) &&
+         json_buf_append_cstr(out, ",\"contract\":") &&
+         json_buf_append_string(out, info->contract_hash,
+                                strlen(info->contract_hash)) &&
+         json_buf_append_cstr(out, ",\"codegen\":") &&
+         json_buf_append_string(out, info->codegen_hash,
+                                strlen(info->codegen_hash)) &&
+         json_buf_append_cstr(out, ",\"archive_sha256\":") &&
+         json_buf_append_string(out, info->archive_sha256,
+                                strlen(info->archive_sha256)) &&
+         json_buf_append_cstr(out, ",\"entries\":[");
+  }
+  for (size_t i = 0; ok && i < info->member_count; ++i) {
+    const anl_anla_member *m = &info->members[i];
+    if (i > 0u) ok = anl_buf_append_byte(out, (unsigned char)',');
+    if (!ok) break;
+    ok = json_buf_append_cstr(out, "{\"name\":") &&
+         json_buf_append_string(out, m->name, strlen(m->name));
+    if (ok) {
+      int n = snprintf(num, sizeof num, "%zu", m->size);
+      ok = n > 0 && json_buf_append_cstr(out, ",\"size\":") &&
+           anl_buf_append(out, num, (size_t)n);
+    }
+    if (ok) {
+      ok = json_buf_append_cstr(out, ",\"sha256\":") &&
+           json_buf_append_string(out, m->sha256, strlen(m->sha256));
+    }
+    if (ok) ok = anl_buf_append_byte(out, (unsigned char)'}');
+  }
+  if (ok) ok = json_buf_append_cstr(out, "]}\n");
+  return ok;
+}
+
+static void anla_print_text(const anl_anla_info *info, const char *archive_path) {
+  printf("archive=%s\n", archive_path);
+  printf("format=%d\n", info->format_version);
+  printf("module=%s\n", info->module_id);
+  printf("abi=%d\n", info->abi_version);
+  printf("layout=%d\n", info->layout_version);
+  printf("target=%s\n", info->target);
+  printf("compiler=%s\n", info->compiler);
+  printf("contract=%s\n", info->contract_hash);
+  printf("codegen=%s\n", info->codegen_hash);
+  printf("archive-sha256=%s\n", info->archive_sha256);
+  for (size_t i = 0; i < info->member_count; ++i) {
+    const anl_anla_member *m = &info->members[i];
+    printf("entry %s size=%zu sha256=%s\n", m->name, m->size, m->sha256);
+  }
+}
+
+static int anla_emit_result(const char *command, const char *archive_path,
+                            const char *output_dir, const anl_anla_info *info,
+                            bool json, bool print_info) {
+  if (json) {
+    anl_buf out;
+    anl_buf_init(&out);
+    bool ok = anla_emit_json(command, archive_path, output_dir, info, &out);
+    if (ok && out.len > 0u &&
+        fwrite(out.data, 1u, out.len, stdout) != out.len) {
+      ok = false;
+    }
+    anl_buf_free(&out);
+    if (!ok) {
+      fprintf(stderr, "anlangc: failed to write JSON output\n");
+      return 1;
+    }
+    return 0;
+  }
+  if (strcmp(command, "create") == 0) {
+    printf("anla create ok: %s\n", archive_path);
+  } else if (strcmp(command, "extract") == 0) {
+    printf("anla extract ok: %s\n", output_dir != NULL ? output_dir : ".");
+  }
+  if (print_info) anla_print_text(info, archive_path);
+  return 0;
+}
+
+static int anla_command(int argc, char **argv) {
+  if (argc < 3) {
+    fprintf(stderr,
+            "anlangc: usage: anla create <in.anlo> --anh <in.anh> [-o out.anla] "
+            "[--json] | anla list <archive.anla> [--json] | anla extract "
+            "<archive.anla> [-o dir] [--json]\n");
+    return 2;
+  }
+  const char *sub = argv[2];
+  bool json = g_json_diags;
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  char err[1024];
+  err[0] = '\0';
+  int rc = 2;
+  if (strcmp(sub, "create") == 0) {
+    const char *in = NULL;
+    const char *anh = NULL;
+    const char *out = NULL;
+    for (int i = 3; i < argc; ++i) {
+      if (strcmp(argv[i], "-o") == 0) {
+        if (i + 1 >= argc) {
+          fprintf(stderr, "anlangc: anla create -o requires a path\n");
+          goto done;
+        }
+        out = argv[++i];
+      } else if (strcmp(argv[i], "--anh") == 0) {
+        if (i + 1 >= argc) {
+          fprintf(stderr, "anlangc: anla create --anh requires a path\n");
+          goto done;
+        }
+        anh = argv[++i];
+      } else if (strcmp(argv[i], "--json") == 0) {
+        json = true;
+      } else if (argv[i][0] == '-') {
+        fprintf(stderr, "anlangc: unknown anla create option: %s\n", argv[i]);
+        goto done;
+      } else if (in == NULL) {
+        in = argv[i];
+      } else {
+        fprintf(stderr, "anlangc: unexpected anla create argument: %s\n",
+                argv[i]);
+        goto done;
+      }
+    }
+    if (in == NULL) {
+      fprintf(stderr, "anlangc: anla create requires input .anlo file\n");
+      goto done;
+    }
+    if (anh == NULL) {
+      fprintf(stderr, "anlangc: anla create requires --anh <in.anh>\n");
+      goto done;
+    }
+    char def_out[4096];
+    if (out == NULL) {
+      const char *base = strrchr(in, '/');
+      base = base != NULL ? base + 1 : in;
+      size_t stem_len = strlen(base);
+      if (stem_len > 5u && strcmp(base + stem_len - 5u, ".anlo") == 0)
+        stem_len -= 5u;
+      if (3u + stem_len + 5u >= sizeof def_out) {
+        fprintf(stderr, "anlangc: input file name too long\n");
+        goto done;
+      }
+      memcpy(def_out, "lib", 3u);
+      memcpy(def_out + 3u, base, stem_len);
+      memcpy(def_out + 3u + stem_len, ".anla", 6u);
+      out = def_out;
+    }
+    anl_anla_info info;
+    anl_status st = anl_anla_create_file(&arena, in, anh, out, &info, err,
+                                         sizeof err);
+    if (st != ANL_OK) {
+      anla_report_error("create", st, err);
+      rc = anla_exit_code(st);
+      goto done;
+    }
+    rc = anla_emit_result("create", out, NULL, &info, json, true);
+    goto done;
+  }
+  if (strcmp(sub, "list") == 0) {
+    const char *archive = NULL;
+    for (int i = 3; i < argc; ++i) {
+      if (strcmp(argv[i], "--json") == 0) {
+        json = true;
+      } else if (argv[i][0] == '-') {
+        fprintf(stderr, "anlangc: unknown anla list option: %s\n", argv[i]);
+        goto done;
+      } else if (archive == NULL) {
+        archive = argv[i];
+      } else {
+        fprintf(stderr, "anlangc: unexpected anla list argument: %s\n",
+                argv[i]);
+        goto done;
+      }
+    }
+    if (archive == NULL) {
+      fprintf(stderr, "anlangc: anla list requires an archive path\n");
+      goto done;
+    }
+    anl_buf raw;
+    anl_anla_info info;
+    anl_status st = anl_anla_read_file(&arena, archive, &raw, &info, err,
+                                       sizeof err);
+    if (st != ANL_OK) {
+      anla_report_error("list", st, err);
+      rc = anla_exit_code(st);
+      goto done;
+    }
+    rc = anla_emit_result("list", archive, NULL, &info, json, true);
+    anl_buf_free(&raw);
+    goto done;
+  }
+  if (strcmp(sub, "extract") == 0) {
+    const char *archive = NULL;
+    const char *out_dir = ".";
+    for (int i = 3; i < argc; ++i) {
+      if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) {
+        if (i + 1 >= argc) {
+          fprintf(stderr, "anlangc: anla extract -o requires a directory\n");
+          goto done;
+        }
+        out_dir = argv[++i];
+      } else if (strcmp(argv[i], "--json") == 0) {
+        json = true;
+      } else if (argv[i][0] == '-') {
+        fprintf(stderr, "anlangc: unknown anla extract option: %s\n",
+                argv[i]);
+        goto done;
+      } else if (archive == NULL) {
+        archive = argv[i];
+      } else {
+        fprintf(stderr, "anlangc: unexpected anla extract argument: %s\n",
+                argv[i]);
+        goto done;
+      }
+    }
+    if (archive == NULL) {
+      fprintf(stderr, "anlangc: anla extract requires an archive path\n");
+      goto done;
+    }
+    anl_anla_info info;
+    anl_status st = anl_anla_extract_file(&arena, archive, out_dir, &info, err,
+                                          sizeof err);
+    if (st != ANL_OK) {
+      anla_report_error("extract", st, err);
+      rc = anla_exit_code(st);
+      goto done;
+    }
+    rc = anla_emit_result("extract", archive, out_dir, &info, json, true);
+    goto done;
+  }
+  fprintf(stderr, "anlangc: unknown anla subcommand: %s\n", sub);
+done:
+  anl_arena_destroy(&arena);
+  return rc;
+}
+
 static int anlo_file(const char *input, const char *out_path,
                      const char *anh_path, bool debug, const char *cpu) {
   return anl_library_emit(input, out_path, NULL, anh_path, debug, cpu, false);
@@ -6266,6 +6566,9 @@ int main(int argc, char **argv) {
   }
   if (argc == 5 && strcmp(argv[1], "anhi") == 0 && strcmp(argv[3], "-o") == 0) {
     return anhi_file(argv[2], argv[4]);
+  }
+  if (argc >= 2 && strcmp(argv[1], "anla") == 0) {
+    return anla_command(argc, argv);
   }
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[2], "--check") == 0) {
     return anh_check_file(argv[3], argv[4]);

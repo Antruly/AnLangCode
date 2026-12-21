@@ -10,6 +10,18 @@ conventional commit subjects.
 
 ### Added
 
+- Deterministic `.anla` archive CLI: `anlangc anla create <in.anlo> --anh
+  <in.anh> [-o out.anla] [--json]`, `anla list <archive.anla> [--json]` and
+  `anla extract <archive.anla> [-o dir] [--json]` package `module.anlo`,
+  `module.anh` and `anla.manifest` as a standard ar archive with fixed member
+  order, fixed mtime/uid/gid/mode headers and SHA-256/size manifest checksums.
+  List/extract verify the archive format/manifest version, metadata
+  compatibility, checksums and member paths (rejecting tampering, truncation,
+  version/ABI mismatch, path traversal and missing manifests with stable exit
+  codes), and `build` validates the manifest when present while retaining
+  legacy manifest-less ar compatibility. Tests: `make anla-cli-test`
+  (deterministic repeat packaging, archive consumption, negative cases and
+  ASan/LSan); documented in `docs/DUAL_ABI.md`.
 - Native AnLang ABI dynamic library vertical slice: `anlangc build
   --anl-shared lib.anl -o libfoo.anl.so [--anh foo.anh]` emits a Linux ELF
   `.anl.so` with exported module-namespaced symbols, `(export c)` aliases,
