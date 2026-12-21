@@ -28,7 +28,7 @@
     },
     "tests/cases/generics_bad_bounds.anl": {
       "kind": "diagnostic",
-      "code": "E_UNSUPPORTED"
+      "code": "E_UNKNOWN_NAME"
     },
     "tests/cases/generics_bad_core_arity.anlir": {
       "kind": "diagnostic",
@@ -44,7 +44,7 @@
     },
     "tests/cases/generics_bad_core_trait.anlir": {
       "kind": "diagnostic",
-      "code": "E_UNSUPPORTED"
+      "code": "E_DUPLICATE_NAME"
     },
     "tests/cases/generics_bad_core_unbound_body.anlir": {
       "kind": "diagnostic",
@@ -68,7 +68,7 @@
     },
     "tests/cases/generics_bad_impl.anl": {
       "kind": "diagnostic",
-      "code": "E_UNSUPPORTED"
+      "code": "E_UNKNOWN_NAME"
     },
     "tests/cases/generics_bad_inst_arity.anl": {
       "kind": "diagnostic",
@@ -124,7 +124,7 @@
     },
     "tests/cases/generics_bad_trait.anl": {
       "kind": "diagnostic",
-      "code": "E_UNSUPPORTED"
+      "code": "E_DUPLICATE_NAME"
     },
     "tests/cases/generics_bad_unbound_body.anl": {
       "kind": "diagnostic",

@@ -324,6 +324,9 @@ traits-spec-test: all
 top-level-const-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/top_level_const_smoke.py
+
+traits-test: all
+	python3 tests/traits_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

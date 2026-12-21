@@ -1,6 +1,6 @@
 # 编译器诊断错误码目录
 
-本目录扫描 `src/` 中的全部 `E_` 错误码（当前 28 个，权威映射位于
+本目录扫描 `src/` 中的全部 `E_` 错误码（当前 32 个，权威映射位于
 `include/anlangc/diag.h` 与 `src/diag/diag.c`），为每个错误码记录名称、触发条件、
 最小可复现负例，以及解释器/原生后端/前端检查阶段的一致行为。
 
@@ -106,7 +106,7 @@
 
 - **名称**: 不支持的语言特性 / unsupported
 - **阶段**: 前端、Core parser 与检查/验证（`TYPE` / `V3` / `FFI`）
-- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait/impl/where/bounds、不支持的 FFI 形式、非 Copy 元素的 `deref`）。
+- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式、非 Copy 元素的 `deref`）。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在进入解释器或后端前以 `E_UNSUPPORTED` 拒绝，不产生输出文件。
 - **示例模式**: check
 
@@ -518,4 +518,81 @@
     (fn add_i (symbol "add_i")
       (params (a c-int) (b c-int)) (ret c-int)
       (effects pure) (unwind none))))
+```
+
+## `E_TRAIT_BOUND`
+
+- **名称**: trait 约束未满足 / trait bound unmet
+- **阶段**: 单态化与 trait 求解（`TYPE`）
+- **触发条件**: 模板实例化后的闭合约束找不到唯一 `impl`，或带 `bounds` 的模板体在未声明对应 bound 时调用 `call.trait`。
+- **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在单态化阶段以 `E_TRAIT_BOUND` 拒绝，不进入解释器或 LLVM 后端，诊断包含模板位置、替换后的义务与实例链。
+- **示例模式**: check
+
+```anl
+(anl 1
+  (module example.diag_trait_bound)
+  (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+  (fn same (type-params (T)) (bounds (Eq T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (return (call.trait Eq eq a b)))
+  (fn main (params) (ret u32) (effects)
+    (let r (call (inst same u64) (const u64 1) (const u64 1)))
+    (return (const u32 0))))
+```
+
+## `E_IMPL_CONFLICT`
+
+- **名称**: 重复或重叠 impl / impl conflict
+- **阶段**: 单态化与 coherence 检查（`TYPE`）
+- **触发条件**: 同一 `(trait, type)` 对存在多个匹配的 `impl`（同一模块或合并后的跨模块程序）。
+- **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在 coherence 检查阶段以 `E_IMPL_CONFLICT` 拒绝，不进入解释器或 LLVM 后端，诊断指向冲突声明位置。
+- **示例模式**: check
+
+```anl
+(anl 1
+  (module example.diag_impl_conflict)
+  (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+  (impl Eq u64 (fn eq (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b))))
+  (impl Eq u64 (fn eq (params (a u64) (b u64)) (ret bool) (effects)
+    (return (ne a b))))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+```
+
+## `E_ORPHAN_IMPL`
+
+- **名称**: 孤儿 impl / orphan impl
+- **阶段**: 单态化与 coherence 检查（`TYPE`）
+- **触发条件**: `impl` 的 trait 与目标头部类型都来自其他模块（跨模块合并后的归属检查）。
+- **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在 coherence 检查阶段以 `E_ORPHAN_IMPL` 拒绝，不进入解释器或 LLVM 后端。
+- **示例模式**: check
+
+```anlir
+(anlir 1
+  (module example.diag_orphan_impl)
+  (types
+    (type struct libb__S (field x u32))
+    (trait liba__Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+    (impl liba__Eq libb__S
+      (fn eq (params (a libb__S) (b libb__S)) (ret bool) (effects)
+        (blocks (block @entry (let %0 (const bool true)) (return %0))))))
+  (functions
+    (fn main (params) (ret unit) (effects)
+      (blocks (block @entry (return))))))
+```
+
+## `E_TRAIT_METHOD`
+
+- **名称**: trait/impl 方法集合或签名不匹配 / trait method
+- **阶段**: 单态化与结构检查（`TYPE`）
+- **触发条件**: `impl` 缺少 trait 必需方法、包含多余方法，或方法参数/返回/区域形状/安全属性与 trait 声明不匹配。
+- **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在 trait 方法校验阶段以 `E_TRAIT_METHOD` 拒绝，不进入解释器或 LLVM 后端。
+- **示例模式**: check
+
+```anl
+(anl 1
+  (module example.diag_trait_method)
+  (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+  (impl Eq u64)
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ```

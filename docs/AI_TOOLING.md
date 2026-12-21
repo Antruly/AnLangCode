@@ -191,7 +191,8 @@ make consistency-test  # 解释器/原生输出一致性 + ASan/LSAN
 make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COMPLETION.md 能力矩阵引用、同步契约与关键正反例双后端 smoke（含算术/区域/协程/并发/ABI/Windows 目标与已记录缺口探针）
 make pattern-match-test # 模式匹配垂直切片门禁：enum 载荷/bool/整数/字符串字面量/通配 `_`/struct 字段绑定/result ok-err 解构、穷尽性与重复/不可达分支诊断、绑定变量类型校验、解释器/原生逐行对拍与 ASan（`tests/pattern_match_smoke.py`）
 make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
-make traits-spec-test  # trait/impl/where/bounds 设计先行契约：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、保留语法在 .anl/.anlir/导入展开统一 E_UNSUPPORTED 稳定诊断（全命令与 --json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
+make traits-spec-test  # trait/impl/where/bounds 契约门禁：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、升级后的语义负例（22 项，.anl/.anlir/导入展开/全命令/--json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
+make traits-test       # trait/impl/bounds/where 静态单态化垂直切片：解析/结构检查、coherence/孤儿/方法签名诊断、call.trait 改写为 anl_impl_ 具体调用、同 trait 多 impl 选择、解释器/LLVM 双后端对拍与 ASan/LSan（`tests/traits_smoke.py`）
 make proven-trap-test  # proven 证明失败确定性 trap 门禁：解释器与 clang 原生对拍规范 stderr `anl trap: E_*: ...`、退出码 70、ASan/UBSan；覆盖越界/算术/除零/移位/取负运行时 trap 与 verifier 静态拒绝（越界/loan/未初始化/region 逃逸）+ wrap/checked 不变性
 make top-level-const-test # 顶层常量门禁：`(const NAME TYPE EXPR)` 纯效果标量/字符串/bool 编译期求值与类型/效果检查、跨模块导入可见性、重名/类型不匹配/循环引用/前向引用/非纯调用/unsupported 类型稳定诊断、解释器与 LLVM 原生对拍及 ASan/LSan（`tests/top_level_const_smoke.py`）
 make slice-bounds-test  # 切片运行期边界门禁：`with-slice`/`with-slice-mut` 运行期整数 START/LEN 表达式、零长度/边界值正例、越界/负值/溢出规范 trap（`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70）、`with-index`/`with-index-mut` 运行期越界 fallback、非 Copy deref 稳定 `E_UNSUPPORTED`、Core `.anlir` 临时边界、双后端对拍及 ASan/UBSan/LSan（`tests/slice_bounds_smoke.py`）

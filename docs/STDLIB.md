@@ -2,7 +2,7 @@
 
 所有标准库模块都用 `.anl` 编写，通过模块导入使用。
 
-通用容器模块以显式泛型与单态化实现，当前不使用 `trait`/`impl`/`where`/`bounds` 约束；这些保留语法仍以 `E_UNSUPPORTED` 拒绝，阶段 2 设计、coherence/孤儿规则与迁移路径见 `docs/TRAITS.md`。
+通用容器模块以显式泛型与单态化实现，当前标准库模块不使用 `trait`/`impl`/`where`/`bounds` 约束；语言层阶段 2 静态 trait/impl 垂直切片已实现（`make traits-test`，设计/错误码/迁移路径见 `docs/TRAITS.md`），动态分派/trait 对象/泛型 impl 等仍为非目标。
 
 编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
 

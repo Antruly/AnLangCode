@@ -29,6 +29,8 @@ typedef struct imp_module {
   bool done;
   char *types[IMP_MAX_SYMS];
   size_t type_count;
+  char *traits[IMP_MAX_SYMS];
+  size_t trait_count;
   char *fns[IMP_MAX_SYMS];
   size_t fn_count;
   char *decl_consts[IMP_MAX_SYMS];
@@ -239,6 +241,56 @@ static bool export_has(imp_module *m, const char *s, size_t sl, bool is_type) {
 }
 static bool const_export_has(imp_module *m, const char *s, size_t sl) {
   return list_has(m->consts, m->const_count, s, sl);
+}
+static bool export_has_trait(imp_module *m, const char *s, size_t sl) {
+  return list_has(m->traits, m->trait_count, s, sl);
+}
+static const char *resolve_trait_name(imp_rew *rw, const char *s, size_t sl,
+                                      size_t *out_len) {
+  imp_ctx *ctx = rw->ctx;
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_module *t = rw->imports[i].target;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      size_t rl = sl - idl - 1u;
+      if (export_has_trait(t, rest, rl) || export_has(t, rest, rl, true)) {
+        char *restz = dup_str(ctx, rest, rl);
+        if (!restz) return NULL;
+        char *m = t->mangled ? mangle(ctx, t->id, restz)
+                             : dup_str(ctx, rest, rl);
+        if (!m) return NULL;
+        *out_len = strlen(m);
+        return m;
+      }
+    }
+  }
+  if (list_has(rw->mod->traits, rw->mod->trait_count, s, sl)) {
+    if (!rw->mod->mangled) { *out_len = sl; return s; }
+    char *nm = dup_str(ctx, s, sl);
+    if (!nm) return NULL;
+    char *m = mangle(ctx, rw->mod->id, nm);
+    if (!m) return NULL;
+    *out_len = strlen(m);
+    return m;
+  }
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al != sl || memcmp(im->alias[j], s, sl) != 0) continue;
+      const char *orig = im->orig[j];
+      if (!export_has_trait(im->target, orig, strlen(orig)) &&
+          !export_has(im->target, orig, strlen(orig), true)) continue;
+      char *m = mangle(ctx, im->target->id, orig);
+      if (!m) return NULL;
+      *out_len = strlen(m);
+      return m;
+    }
+  }
+  *out_len = sl;
+  return s;
 }
 static imp_module *find_module(imp_ctx *ctx, const char *id) {
   for (size_t i = 0; i < ctx->module_count; ++i)
@@ -726,6 +778,37 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
         !write_type(rw, out, e->as.list.items[1])) return false;
     return append_s(ctx, out, ")");
   }
+  if (atom_is(head, "call.trait") && e->as.list.len >= 3u) {
+    if (!append_s(ctx, out, "(call.trait ")) return false;
+    const anl_sexpr *target = e->as.list.items[1];
+    if (is_list(target) && target->as.list.len == 2u &&
+        is_atom(target->as.list.items[0])) {
+      size_t tl = 0;
+      const char *tn = resolve_trait_name(rw, target->as.list.items[0]->as.atom.data,
+                                          target->as.list.items[0]->as.atom.len, &tl);
+      if (!tn) return false;
+      if (!append_s(ctx, out, "(") || !append(ctx, out, tn, tl) ||
+          !append_s(ctx, out, " ") ||
+          !write_type(rw, out, target->as.list.items[1]) ||
+          !append_s(ctx, out, ") ")) return false;
+    } else if (is_atom(target)) {
+      size_t tl = 0;
+      const char *tn = resolve_trait_name(rw, target->as.atom.data,
+                                          target->as.atom.len, &tl);
+      if (!tn) return false;
+      if (!append(ctx, out, tn, tl) || !append_s(ctx, out, " ")) return false;
+    } else {
+      return fail(ctx, "invalid call.trait target");
+    }
+    const anl_sexpr *mname = e->as.list.items[2];
+    if (!is_atom(mname)) return fail(ctx, "invalid call.trait method");
+    if (!write_atom_raw(ctx, out, mname)) return false;
+    for (size_t i = 3; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
   if (!append_s(ctx, out, "(")) return false;
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (i > 0 && !append_s(ctx, out, " ")) return false;
@@ -1083,6 +1166,183 @@ static bool write_field_part(imp_rew *rw, anl_buf *out, const anl_sexpr *f) {
   return true;
 }
 
+static bool write_trait_or_impl_method(imp_rew *rw, anl_buf *out,
+                                       const anl_sexpr *method,
+                                       bool with_body) {
+  imp_ctx *ctx = rw->ctx;
+  if (!form_is(method, "fn") || method->as.list.len < 5u ||
+      !is_atom(method->as.list.items[1])) {
+    return fail(ctx, "malformed trait/impl method");
+  }
+  if (!append_s(ctx, out, "      (fn ") ||
+      !write_atom_raw(ctx, out, method->as.list.items[1])) return false;
+  const anl_sexpr *regions = NULL;
+  const anl_sexpr *outlives = NULL;
+  const anl_sexpr *params = NULL;
+  const anl_sexpr *ret = NULL;
+  const anl_sexpr *effects = NULL;
+  const anl_sexpr *safety = NULL;
+  size_t body_start = method->as.list.len;
+  for (size_t i = 2; i < method->as.list.len; ++i) {
+    const anl_sexpr *part = method->as.list.items[i];
+    if (form_is(part, "regions")) { regions = part; continue; }
+    if (form_is(part, "outlives")) { outlives = part; continue; }
+    if (form_is(part, "params")) { params = part; continue; }
+    if (form_is(part, "ret")) { ret = part; continue; }
+    if (form_is(part, "effects")) { effects = part; continue; }
+    if (form_is(part, "safety")) { safety = part; continue; }
+    if (form_is(part, "inline") || form_is(part, "doc")) {
+      if (!append_s(ctx, out, "\n        ") ||
+          !write_expr(rw, out, part)) return false;
+      continue;
+    }
+    if (with_body) {
+      body_start = i;
+      break;
+    }
+    return fail(ctx, "unsupported field in trait method");
+  }
+  if (params == NULL || ret == NULL || ret->as.list.len != 2u ||
+      effects == NULL) {
+    return fail(ctx, "incomplete trait/impl method signature");
+  }
+  if (regions != NULL) {
+    if (!append_s(ctx, out, "\n        (regions")) return false;
+    for (size_t i = 1; i < regions->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") ||
+          !write_atom_raw(ctx, out, regions->as.list.items[i])) return false;
+    }
+    if (!append_s(ctx, out, ")")) return false;
+  }
+  if (outlives != NULL) {
+    if (!append_s(ctx, out, "\n        (outlives")) return false;
+    for (size_t i = 1; i < outlives->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") ||
+          !write_atom_raw(ctx, out, outlives->as.list.items[i])) return false;
+    }
+    if (!append_s(ctx, out, ")")) return false;
+  }
+  if (!append_s(ctx, out, "\n        (params")) return false;
+  for (size_t i = 1; i < params->as.list.len; ++i) {
+    const anl_sexpr *param = params->as.list.items[i];
+    if (!is_list(param) || param->as.list.len != 2u ||
+        !is_atom(param->as.list.items[0])) {
+      return fail(ctx, "invalid trait/impl method parameter");
+    }
+    if (!append_s(ctx, out, " (") ||
+        !write_atom_raw(ctx, out, param->as.list.items[0]) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, param->as.list.items[1]) ||
+        !append_s(ctx, out, ")")) return false;
+  }
+  if (!append_s(ctx, out, ")\n        (ret ") ||
+      !write_type(rw, out, ret->as.list.items[1]) ||
+      !append_s(ctx, out, ")\n        ") ||
+      !write_expr(rw, out, effects)) return false;
+  if (safety != NULL) {
+    if (!append_s(ctx, out, "\n        ") ||
+        !write_expr(rw, out, safety)) return false;
+  }
+  if (with_body) {
+    bool saved_consts = rw->consts_enabled;
+    rw->consts_enabled = true;
+    bool body_ok = true;
+    for (size_t i = body_start; i < method->as.list.len; ++i) {
+      if (!append_s(ctx, out, "\n        ") ||
+          !write_expr(rw, out, method->as.list.items[i])) {
+        body_ok = false;
+        break;
+      }
+    }
+    rw->consts_enabled = saved_consts;
+    if (!body_ok) return false;
+  }
+  return append_s(ctx, out, ")\n");
+}
+
+static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
+  imp_ctx *ctx = rw->ctx;
+  anl_buf *out = &ctx->decls;
+  if (!form_is(decl, "trait") || decl->as.list.len < 3u ||
+      !is_atom(decl->as.list.items[1])) {
+    return fail(ctx, "malformed trait declaration");
+  }
+  const anl_sexpr *name = decl->as.list.items[1];
+  size_t nl = 0;
+  const char *nm = resolve_trait_name(rw, name->as.atom.data,
+                                      name->as.atom.len, &nl);
+  if (nm == NULL) return false;
+  if (!append_s(ctx, out, "    (trait ") || !append(ctx, out, nm, nl)) {
+    return false;
+  }
+  const anl_sexpr *saved_tp = rw->tparams;
+  rw->tparams = NULL;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    if (!append_s(ctx, out, "\n") ||
+        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], false)) {
+      rw->tparams = saved_tp;
+      return false;
+    }
+  }
+  rw->tparams = saved_tp;
+  return append_s(ctx, out, ")\n");
+}
+
+static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
+  imp_ctx *ctx = rw->ctx;
+  anl_buf *out = &ctx->decls;
+  if (!form_is(decl, "impl") || decl->as.list.len < 3u ||
+      !is_atom(decl->as.list.items[1])) {
+    return fail(ctx, "malformed impl declaration");
+  }
+  const anl_sexpr *tname = decl->as.list.items[1];
+  size_t tl = 0;
+  const char *tn = resolve_trait_name(rw, tname->as.atom.data,
+                                      tname->as.atom.len, &tl);
+  if (tn == NULL) return false;
+  if (!append_s(ctx, out, "    (impl ") || !append(ctx, out, tn, tl) ||
+      !append_s(ctx, out, " ") ||
+      !write_type(rw, out, decl->as.list.items[2])) return false;
+  const anl_sexpr *saved_tp = rw->tparams;
+  rw->tparams = NULL;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    if (!append_s(ctx, out, "\n") ||
+        !write_trait_or_impl_method(rw, out, decl->as.list.items[i], true)) {
+      rw->tparams = saved_tp;
+      return false;
+    }
+  }
+  rw->tparams = saved_tp;
+  return append_s(ctx, out, ")\n");
+}
+
+static bool write_bounds_form(imp_rew *rw, anl_buf *out,
+                              const anl_sexpr *form) {
+  imp_ctx *ctx = rw->ctx;
+  if (!form_is(form, "bounds") && !form_is(form, "where")) {
+    return fail(ctx, "invalid bounds clause");
+  }
+  if (!append_s(ctx, out, "(") ||
+      !write_atom_raw(ctx, out, form->as.list.items[0])) return false;
+  for (size_t i = 1; i < form->as.list.len; ++i) {
+    const anl_sexpr *ob = form->as.list.items[i];
+    if (!is_list(ob) || ob->as.list.len != 2u ||
+        !is_atom(ob->as.list.items[0])) {
+      return fail(ctx, "invalid bounds obligation");
+    }
+    size_t tl = 0;
+    const anl_sexpr *tr = ob->as.list.items[0];
+    const char *tn = resolve_trait_name(rw, tr->as.atom.data,
+                                        tr->as.atom.len, &tl);
+    if (tn == NULL) return false;
+    if (!append_s(ctx, out, " (") || !append(ctx, out, tn, tl) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, ob->as.list.items[1]) ||
+        !append_s(ctx, out, ")")) return false;
+  }
+  return append_s(ctx, out, ")");
+}
+
 static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
   imp_ctx *ctx = rw->ctx;
   anl_buf *out = &ctx->decls;
@@ -1120,6 +1380,8 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     if (!ok) return false;
     return append_s(ctx, out, ")\n");
   }
+  if (form_is(decl, "trait")) return write_trait_decl(rw, decl);
+  if (form_is(decl, "impl")) return write_impl_decl(rw, decl);
   if (form_is(decl, "type") && decl->as.list.len >= 3) {
     if (!append_s(ctx, out, "    (type ") ||
         !write_atom_raw(ctx, out, decl->as.list.items[1]) ||
@@ -1186,6 +1448,13 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       tparams_attr = decl->as.list.items[base];
       base += 1;
     }
+    const anl_sexpr *bounds_attr = NULL;
+    if (base < decl->as.list.len &&
+        (form_is(decl->as.list.items[base], "bounds") ||
+         form_is(decl->as.list.items[base], "where"))) {
+      bounds_attr = decl->as.list.items[base];
+      base += 1;
+    }
     const anl_sexpr *regions_attr = NULL;
     if (base < decl->as.list.len && form_is(decl->as.list.items[base], "regions")) {
       regions_attr = decl->as.list.items[base];
@@ -1207,6 +1476,10 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
     }
     if (tparams_attr != NULL) {
       if (!write_expr(rw, out, tparams_attr) || !append_s(ctx, out, "\n      ")) return false;
+    }
+    if (bounds_attr != NULL) {
+      if (!write_bounds_form(rw, out, bounds_attr) ||
+          !append_s(ctx, out, "\n      ")) return false;
     }
     if (regions_attr != NULL) {
       if (!append_s(ctx, out, "(regions")) return false;
@@ -1302,32 +1575,198 @@ static anl_status process_file(imp_ctx *ctx, const char *path, bool is_root,
 }
 
 static bool reject_reserved_trait_syntax(imp_ctx *ctx, const anl_sexpr *root) {
+  /* Top-level where clauses remain outside the supported surface syntax. */
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
-    const char *msg = NULL;
-    if (form_is(item, "trait")) {
-      msg = "trait declarations are not supported in this version";
-    } else if (form_is(item, "impl")) {
-      msg = "impl blocks are not supported in this version";
-    } else if (form_is(item, "where")) {
-      msg = "where clauses are not supported in this version";
-    } else if (form_is(item, "fn")) {
-      for (size_t j = 2; j < item->as.list.len; ++j) {
-        const anl_sexpr *part = item->as.list.items[j];
-        if (form_is(part, "bounds")) {
-          msg = "trait bounds are not supported in this version";
-          break;
+    if (form_is(item, "where")) {
+      if (ctx->diags) {
+        anl_diag d = {.code = ANL_DIAG_UNSUPPORTED, .rule = "TYPE",
+                      .node = (size_t)-1, .span = {0, 0},
+                      .message = "where clauses are not supported in this version"};
+        if (!anl_diag_list_push(ctx->diags, d)) {
+          ctx->oom = true;
+          return false;
         }
-        if (form_is(part, "where")) {
-          msg = "where clauses are not supported in this version";
-          break;
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool own_decl_has_name(const anl_sexpr *root, const char *kind,
+                              const anl_sexpr *name) {
+  if (!is_list(root) || !is_atom(name)) return false;
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (form_is(item, kind) && item->as.list.len >= 3u &&
+        is_atom(item->as.list.items[2]) &&
+        item->as.list.items[2]->as.atom.len == name->as.atom.len &&
+        memcmp(item->as.list.items[2]->as.atom.data, name->as.atom.data,
+               name->as.atom.len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool own_trait_has_name(const anl_sexpr *root, const anl_sexpr *name) {
+  if (!is_list(root) || !is_atom(name)) return false;
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (form_is(item, "trait") && item->as.list.len >= 2u &&
+        is_atom(item->as.list.items[1]) &&
+        item->as.list.items[1]->as.atom.len == name->as.atom.len &&
+        memcmp(item->as.list.items[1]->as.atom.data, name->as.atom.data,
+               name->as.atom.len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool imported_trait_visible(imp_rew *rw, const char *s, size_t sl) {
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    imp_module *t = im->target;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      if (export_has_trait(t, rest, sl - idl - 1u)) return true;
+    }
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al == sl && memcmp(im->alias[j], s, sl) == 0 &&
+          export_has_trait(t, im->orig[j], strlen(im->orig[j]))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool imported_type_visible(imp_rew *rw, const char *s, size_t sl) {
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    imp_module *t = im->target;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      if (export_has(t, rest, sl - idl - 1u, true)) return true;
+    }
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al == sl && memcmp(im->alias[j], s, sl) == 0 &&
+          export_has(t, im->orig[j], strlen(im->orig[j]), true)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool is_builtin_scalar_atom_name(const char *s, size_t sl) {
+  static const char *const names[] = {
+      "unit", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
+      "u64", "f32", "f64", "string"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+    if (strlen(names[i]) == sl && memcmp(names[i], s, sl) == 0) return true;
+  }
+  return false;
+}
+
+static bool check_duplicate_traits(imp_ctx *ctx, const anl_sexpr *root) {
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (!form_is(item, "trait") || item->as.list.len < 2u ||
+        !is_atom(item->as.list.items[1])) {
+      continue;
+    }
+    const anl_sexpr *name = item->as.list.items[1];
+    for (size_t j = 2; j < i; ++j) {
+      const anl_sexpr *prev = root->as.list.items[j];
+      if (!form_is(prev, "trait") || prev->as.list.len < 2u ||
+          !is_atom(prev->as.list.items[1])) {
+        continue;
+      }
+      const anl_sexpr *pname = prev->as.list.items[1];
+      if (pname->as.atom.len != name->as.atom.len ||
+          memcmp(pname->as.atom.data, name->as.atom.data,
+                 name->as.atom.len) != 0) {
+        continue;
+      }
+      anl_buf msg;
+      anl_buf_init(&msg);
+      bool ok = append_s(ctx, &msg, "duplicate trait ") &&
+                append(ctx, &msg, name->as.atom.data, name->as.atom.len);
+      char *copy = NULL;
+      if (ok) copy = dup_str(ctx, (const char *)msg.data, msg.len);
+      anl_buf_free(&msg);
+      if (!ok || copy == NULL) { ctx->oom = true; return false; }
+      if (ctx->diags != NULL) {
+        anl_diag d = {.code = ANL_DIAG_DUPLICATE_NAME, .rule = "NAME",
+                      .node = (size_t)-1, .span = item->span,
+                      .message = copy};
+        if (!anl_diag_list_push(ctx->diags, d)) {
+          ctx->oom = true;
+          return false;
+        }
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool check_orphan_impls(imp_ctx *ctx, imp_rew *rw,
+                               const anl_sexpr *root) {
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (!form_is(item, "impl") || item->as.list.len < 3u) continue;
+    const anl_sexpr *tname = item->as.list.items[1];
+    const anl_sexpr *target = item->as.list.items[2];
+    if (!is_atom(tname)) continue;
+    bool trait_own = own_trait_has_name(root, tname) ||
+                     own_decl_has_name(root, "type", tname);
+    bool trait_foreign = !trait_own &&
+        imported_trait_visible(rw, tname->as.atom.data, tname->as.atom.len);
+    const anl_sexpr *head = target;
+    if (is_list(target) && target->as.list.len >= 1u &&
+        is_atom(target->as.list.items[0])) {
+      head = target->as.list.items[0];
+    }
+    bool type_own = false;
+    bool type_foreign = false;
+    if (is_atom(head)) {
+      if (is_builtin_scalar_atom_name(head->as.atom.data, head->as.atom.len)) {
+        type_foreign = true;
+      } else {
+        type_own = own_decl_has_name(root, "type", head);
+        if (!type_own) {
+          type_foreign = imported_type_visible(rw, head->as.atom.data,
+                                               head->as.atom.len);
         }
       }
     }
-    if (msg != NULL) {
-      if (ctx->diags) {
-        anl_diag d = {.code = ANL_DIAG_UNSUPPORTED, .rule = "TYPE",
-                      .node = (size_t)-1, .span = {0, 0}, .message = msg};
+    if (trait_foreign && type_foreign) {
+      anl_buf msg;
+      anl_buf_init(&msg);
+      bool ok = append_s(ctx, &msg, "orphan impl of trait ") &&
+                append(ctx, &msg, tname->as.atom.data, tname->as.atom.len) &&
+                append_s(ctx, &msg, " for foreign type ") &&
+                (is_atom(head)
+                     ? append(ctx, &msg, head->as.atom.data, head->as.atom.len)
+                     : append_s(ctx, &msg, "type"));
+      char *copy = NULL;
+      if (ok) copy = dup_str(ctx, (const char *)msg.data, msg.len);
+      anl_buf_free(&msg);
+      if (!ok || copy == NULL) { ctx->oom = true; return false; }
+      if (ctx->diags != NULL) {
+        anl_diag d = {.code = ANL_DIAG_E_ORPHAN_IMPL, .rule = "TYPE",
+                      .node = (size_t)-1, .span = item->span,
+                      .message = copy};
         if (!anl_diag_list_push(ctx->diags, d)) {
           ctx->oom = true;
           return false;
@@ -1407,6 +1846,11 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       if (m->type_count >= IMP_MAX_SYMS) { fail(ctx, "too many type exports"); return ANL_ERR_CHECK; }
       const anl_sexpr *nm = item->as.list.items[2];
       m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+    } else if (form_is(item, "trait") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
+      if (item_is_private(item)) continue;
+      if (m->trait_count >= IMP_MAX_SYMS) { fail(ctx, "too many trait exports"); return ANL_ERR_CHECK; }
+      const anl_sexpr *nm = item->as.list.items[1];
+      m->traits[m->trait_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
     } else if (form_is(item, "fn") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       if (item_is_private(item)) continue;
       if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
@@ -1554,7 +1998,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
         bool is_type = export_has(target, orig->as.atom.data, orig->as.atom.len, true);
         bool is_fn = export_has(target, orig->as.atom.data, orig->as.atom.len, false);
         bool is_const = const_export_has(target, orig->as.atom.data, orig->as.atom.len);
-        if (!is_type && !is_fn && !is_const) {
+        bool is_trait = export_has_trait(target, orig->as.atom.data, orig->as.atom.len);
+        if (!is_type && !is_fn && !is_const && !is_trait) {
           fail(ctx, "imported name is not exported by target module");
           return ANL_ERR_CHECK;
         }
@@ -1573,6 +2018,7 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
         }
         if (list_has(m->types, m->type_count, im->alias[im->count], strlen(im->alias[im->count])) ||
             list_has(m->fns, m->fn_count, im->alias[im->count], strlen(im->alias[im->count])) ||
+            list_has(m->traits, m->trait_count, im->alias[im->count], strlen(im->alias[im->count])) ||
             list_has(m->decl_consts, m->decl_const_count, im->alias[im->count], strlen(im->alias[im->count]))) {
           fail(ctx, "selective import alias collides with module declaration");
           return ANL_ERR_CHECK;
@@ -1580,6 +2026,12 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
         im->count += 1;
       }
     }
+  }
+  if (!check_duplicate_traits(ctx, root)) {
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  }
+  if (!check_orphan_impls(ctx, &rw, root)) {
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   anl_module_graph_session *mg = anl_module_graph_active();
   anl_module_graph_query mgq;
@@ -1691,7 +2143,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (form_is(item, "type") || form_is(item, "fn") ||
-        form_is(item, "const") || form_is(item, "coro")) {
+        form_is(item, "const") || form_is(item, "coro") ||
+        form_is(item, "trait") || form_is(item, "impl")) {
       if (!write_decl(&rw, item)) {
         anl_buf_free(&mg_cached);
         anl_buf_free(&mg_desc);

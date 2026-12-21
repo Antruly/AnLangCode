@@ -188,6 +188,8 @@ jobs:
         run: make traits-spec-test
       - name: Top-level const declarations and dual-backend smoke
         run: make top-level-const-test
+      - name: Trait/impl static dispatch vertical slice smoke test
+        run: make traits-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
