@@ -9569,6 +9569,13 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_i64(ev, (int64_t)anl_net_handle_fd(h));
   }
+  if (atom_is(head, "net.wrap_fd")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.wrap_fd"); return NULL; }
+    anl_eval_value *fv = frame_temp(ev, frame, items[1], items[1]);
+    if (fv == NULL || fv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "net.wrap_fd requires fd"); return NULL; }
+    void *h = anl_net_wrap_fd(raw_signed(fv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)h);
+  }
   if (atom_is(head, "net.send")) {
     if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid net.send"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

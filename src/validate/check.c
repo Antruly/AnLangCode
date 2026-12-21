@@ -7184,7 +7184,7 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = true; return true;
   }
   if (atom_is(head, "net.local_port") || atom_is(head, "net.close") ||
-      atom_is(head, "net.fd")) {
+      atom_is(head, "net.fd") || atom_is(head, "net.wrap_fd")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "net handle op takes handle");
     anl_sem_type *h = NULL;
     if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)

@@ -9489,6 +9489,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (net.fd %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "net.wrap_fd")) {
+    if (len != 2) return fail(g->ctx, expr, "net.wrap_fd takes fd");
+    const anl_sexpr *ft=NULL; size_t fv=0;
+    if (!lower_expr(g,items[1],&ft,&fv) || !atom_is(ft,"i64")) return fail(g->ctx, expr, "net.wrap_fd requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (net.wrap_fd %%%zu))", t, fv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "backend.name")) {
     if (len != 2) return fail(g->ctx, expr, "backend.name takes provider");
     const anl_sexpr *pt = NULL; size_t pv = 0;

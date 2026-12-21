@@ -1094,6 +1094,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "tls.server_ctx_add_sni", "tls.server_ctx_set_client_ca",
       "math.sin", "math.cos", "math.tan", "math.exp", "math.log", "math.log10", "math.atan2", "math.pow",
       "net.send", "net.recv_or", "net.wait_read", "net.wait_write", "net.close", "net.resolve_or", "net.fd",
+      "net.wrap_fd",
       "async.new", "async.add", "async.remove", "async.wait",
       "async.ready_handle", "async.ready_events", "async.close",
       "async.timer_new", "async.timer_read", "async.timer_close", "async.timer_fd",
