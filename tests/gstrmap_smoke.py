@@ -114,12 +114,11 @@ for label, base, fb, fba, fbb, fbu16 in [
     ])
 expected_lines.extend([
     "full",
+    "16",
     "8",
     "false",
-    "8",
-    "false",
-    "true",
     "33",
+    "7",
     "full ok",
     "keycopy",
     "true", "false", "901",
@@ -135,8 +134,237 @@ expected_lines.extend([
     "corrupt ok",
     "free", "1", "8",
     "free ok",
-    "gstrmap smoke ok",
 ])
+
+# ---------------------------------------------------------------------------
+# Stage B generated source and expected output.
+# ---------------------------------------------------------------------------
+remove_anl_parts = []
+for label in ("u8", "u32", "u64"):
+    remove_anl_parts.append(f'''  (fn test_remove_{label}
+    (params) (ret unit) (effects io alloc abort)
+    (println "remove-{label}")
+    (let m (call new (const u64 8)))
+    (call assert_true (call (inst put {label}) m "r0" (const {label} 10)))
+    (call assert_true (call (inst put {label}) m "r1" (const {label} 11)))
+    (call assert_true (call (inst put {label}) m "r2" (const {label} 12)))
+    (call assert_true (call (inst put {label}) m "r3" (const {label} 13)))
+    (call assert_eq_u64 (call len m) (const u64 4))
+    (let snap (bytes.to_string m))
+    (call assert_false (call remove m "missing"))
+    (call assert_true (str.eq (bytes.to_string m) snap))
+    (call assert_false (call remove (const i64 0) "r0"))
+    (call assert_true (call remove m "r1"))
+    (call assert_false (call contains m "r1"))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r1" (const {label} 99)))
+      (const u64 99))
+    (call assert_eq_u64 (call len m) (const u64 3))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 1))
+    (let snap2 (bytes.to_string m))
+    (call assert_false (call remove m "r1"))
+    (call assert_true (str.eq (bytes.to_string m) snap2))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r0" (const {label} 0)))
+      (const u64 10))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r2" (const {label} 0)))
+      (const u64 12))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r3" (const {label} 0)))
+      (const u64 13))
+    (let kl_before (bytes.load_u64_le m (const u64 56) (const u64 0)))
+    (call assert_true (call (inst put {label}) m "r1" (const {label} 21)))
+    (call assert_eq_u64 (call len m) (const u64 4))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 56) (const u64 0))
+      (add kl_before (const u64 2)))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r1" (const {label} 0)))
+      (const u64 21))
+    (call assert_true (call remove m "r0"))
+    (call assert_true (call remove m "r1"))
+    (call assert_true (call remove m "r2"))
+    (call assert_true (call remove m "r3"))
+    (call assert_eq_u64 (call len m) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 4))
+    (call assert_false (call contains m "r0"))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r2" (const {label} 77)))
+      (const u64 77))
+    (call println_u64 (call len m))
+    (call println_u64 (bytes.load_u64_le m (const u64 24) (const u64 999)))
+    (call println_bool (call contains m "r1"))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or {label}) m "r2" (const {label} 77))))
+    (call free m)
+    (println "remove ok")
+    (return (const unit)))
+''')
+    expected_lines.extend([
+        f"remove-{label}",
+        "0", "4", "false", "77",
+        "remove ok",
+    ])
+
+growth_puts_0_5 = "\n".join(
+    f'    (call assert_true (call (inst put u32) m "g{i}" (const u32 {100 + i})))'
+    for i in range(6))
+growth_puts_7_11 = "\n".join(
+    f'    (call assert_true (call (inst put u32) m "g{i}" (const u32 {100 + i})))'
+    for i in range(7, 12))
+growth_checks = "\n".join(
+    f'''    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "g{i}" (const u32 0)))
+      (const u64 {100 + i}))'''
+    for i in range(13))
+growth_anl = f'''  (fn test_growth
+    (params) (ret unit) (effects io alloc abort)
+    (let m (call new (const u64 8)))
+{growth_puts_0_5}
+    (call assert_eq_u64 (call capacity m) (const u64 8))
+    (call assert_eq_u64 (call len m) (const u64 6))
+    (call assert_true (call (inst put u32) m "g6" (const u32 106)))
+    (call assert_eq_u64 (call capacity m) (const u64 16))
+    (call assert_eq_u64 (call len m) (const u64 7))
+{growth_puts_7_11}
+    (call assert_eq_u64 (call capacity m) (const u64 16))
+    (call assert_eq_u64 (call len m) (const u64 12))
+    (call assert_true (call (inst put u32) m "g12" (const u32 112)))
+    (call assert_eq_u64 (call capacity m) (const u64 32))
+    (call assert_eq_u64 (call len m) (const u64 13))
+{growth_checks}
+    (println "growth")
+    (call println_u64 (call capacity m))
+    (call println_u64 (call len m))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) m "g0" (const u32 0))))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) m "g6" (const u32 0))))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) m "g12" (const u32 0))))
+    (call free m)
+    (println "growth ok")
+    (return (const unit)))
+'''
+expected_lines.extend([
+    "growth",
+    "32", "13", "100", "106", "112",
+    "growth ok",
+])
+
+fuzz_keys = [""] + [chr(ord("a") + i) for i in range(15)]
+assert len(fuzz_keys) == 16
+fuzz_key_zero = '    (if (eq i (const u64 0)) (do (return "")) (do))'
+fuzz_key_rest = "\n".join(
+    f'    (if (eq i (const u64 {idx})) (do (return "{key}")) (do))'
+    for idx, key in enumerate(fuzz_keys[1:], start=1))
+fuzz_key_anl = f'''  (fn fuzz_key
+    (params (i u64)) (ret string) (effects alloc)
+{fuzz_key_zero}
+{fuzz_key_rest}
+    (return "{fuzz_keys[-1]}"))
+'''
+FUZZ_STEPS = 40
+FUZZ_SEED = 0x67737472
+FUZZ_MUL = 6364136223846793005
+FUZZ_INC = 1442695040888963407
+MASK64 = (1 << 64) - 1
+fuzz_anl_parts = [fuzz_key_anl]
+fuzz_expected = []
+for label, ty, vmask in (("u8", "u8", 0xff),
+                         ("u32", "u32", 0xffffffff),
+                         ("u64", "u64", MASK64)):
+    fuzz_anl_parts.append(f'''  (fn test_fuzz_{label}
+    (params) (ret unit) (effects io alloc abort)
+    (println "fuzz-{label}")
+    (let m (call new (const u64 8)))
+    (let x (const u64 {FUZZ_SEED}))
+    (let step (const u64 0))
+    (while (lt step (const u64 {FUZZ_STEPS})) (do
+      (set x (add (mul x (const u64 {FUZZ_MUL}))
+        (const u64 {FUZZ_INC})))
+      (let op (band (shr x (const u64 60)) (const u64 7)))
+      (let kidx (band (shr x (const u64 3)) (const u64 15)))
+      (let key (call fuzz_key kidx))
+      (if (lt op (const u64 4))
+        (do
+          (let ok_put (call (inst put {ty}) m key (cast wrap {ty} x)))
+          (call println_bool ok_put))
+        (do
+          (if (eq op (const u64 4))
+            (do
+              (let ok_rm (call remove m key))
+              (call println_bool ok_rm))
+            (do
+              (if (eq op (const u64 5))
+                (do
+                  (call println_u64
+                    (cast wrap u64
+                      (call (inst get_or {ty}) m key (const {ty} 0)))))
+                (do
+                  (if (eq op (const u64 6))
+                    (do (call println_bool (call contains m key)))
+                    (do (call println_bool (call clear m))))))))))
+      (call println_u64 (call len m))
+      (set step (add step (const u64 1)))))
+    (println "fuzz-{label}-keys")
+    (let j (const u64 0))
+    (while (lt j (const u64 16)) (do
+      (let k (call fuzz_key j))
+      (call println_bool (call contains m k))
+      (call println_u64
+        (cast wrap u64
+          (call (inst get_or {ty}) m k (const {ty} 0))))
+      (set j (add j (const u64 1)))))
+    (call println_u64 (call len m))
+    (call free m)
+    (println "fuzz-{label} ok")
+    (return (const unit)))
+''')
+    fuzz_expected.append(f"fuzz-{label}")
+    ref = {}
+    x = FUZZ_SEED
+    for _ in range(FUZZ_STEPS):
+        x = (x * FUZZ_MUL + FUZZ_INC) & MASK64
+        op = (x >> 60) & 7
+        key = fuzz_keys[(x >> 3) & 15]
+        value = x & vmask
+        if op < 4:
+            ref[key] = value
+            fuzz_expected.append("true")
+        elif op == 4:
+            hit = key in ref
+            if hit:
+                del ref[key]
+            fuzz_expected.append("true" if hit else "false")
+        elif op == 5:
+            fuzz_expected.append(str(ref.get(key, 0)))
+        elif op == 6:
+            fuzz_expected.append("true" if key in ref else "false")
+        else:
+            ref.clear()
+            fuzz_expected.append("true")
+        fuzz_expected.append(str(len(ref)))
+    fuzz_expected.append(f"fuzz-{label}-keys")
+    for key in fuzz_keys:
+        fuzz_expected.append("true" if key in ref else "false")
+        fuzz_expected.append(str(ref.get(key, 0)))
+    fuzz_expected.append(str(len(ref)))
+    fuzz_expected.append(f"fuzz-{label} ok")
+expected_lines.extend(["clear", "16", "0", "0", "4", "0",
+                       "false", "88", "clear ok"])
+expected_lines.extend(["compact", "8", "5", "0", "10", "false", "56",
+                       "compact ok"])
+expected_lines.extend(["maxcap", "1048576", "734004", "false", "42", "true",
+                       "maxcap ok"])
+expected_lines.extend(fuzz_expected)
+expected_lines.append("gstrmap smoke ok")
+remove_anl = "\n".join(remove_anl_parts)
+fuzz_anl = "\n".join(fuzz_anl_parts)
 
 # ---------------------------------------------------------------------------
 # AnLang smoke program.
@@ -145,7 +373,7 @@ tmp = Path(tempfile.mkdtemp(prefix="anlgstrmap-"))
 src = tmp / "gstrmap_smoke.anl"
 body = f'''(anl 1 (module gstrmap_smoke_test)
   (import "{ANLS}/gstrmap.anl"
-    (only new len capacity contains get_or put free
+    (only new len capacity contains get_or put remove clear rehash free
           max_cap initial_cap header_len slot_size seg_slots magic
           seg_payload supported valid_header valid load_elem store_elem
           seg_for slot_off hash_of tag_of key_equals))
@@ -512,26 +740,30 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
     (call assert_true (call (inst put u32) mf "k3" (const u32 3)))
     (call assert_true (call (inst put u32) mf "k4" (const u32 4)))
     (call assert_true (call (inst put u32) mf "k5" (const u32 5)))
+    (call assert_eq_u64 (call capacity mf) (const u64 8))
+    (call assert_eq_u64 (call len mf) (const u64 6))
     (call assert_true (call (inst put u32) mf "k6" (const u32 6)))
+    (call assert_eq_u64 (call capacity mf) (const u64 16))
+    (call assert_eq_u64 (call len mf) (const u64 7))
     (call assert_true (call (inst put u32) mf "k7" (const u32 7)))
     (call assert_eq_u64 (call len mf) (const u64 8))
     (let snap (bytes.to_string mf))
-    (call assert_false (call (inst put u32) mf "k8" (const u32 8)))
-    (call assert_eq_u64 (call len mf) (const u64 8))
-    (call assert_false (call contains mf "k8"))
+    (call assert_false (call (inst put u16) mf "k8" (const u16 8)))
     (call assert_true (str.eq (bytes.to_string mf) snap))
-    (call assert_true (call (inst put u32) mf "k3" (const u32 33)))
-    (println "full")
-    (call println_u64 (call len mf))
-    (call println_bool (call contains mf "k8"))
     (call assert_false (call contains mf "k8"))
+    (call assert_true (call (inst put u32) mf "k3" (const u32 33)))
     (call assert_eq_u64 (call len mf) (const u64 8))
+    (println "full")
+    (call println_u64 (call capacity mf))
     (call println_u64 (call len mf))
     (call println_bool (call contains mf "k8"))
-    (call println_bool
-      (eq (call (inst get_or u32) mf "k3" (const u32 0)) (const u32 33)))
     (call println_u64
       (cast wrap u64 (call (inst get_or u32) mf "k3" (const u32 0))))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) mf "k7" (const u32 0))))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) mf "k3" (const u32 0)))
+      (const u64 33))
     (call assert_eq_u64
       (cast wrap u64 (call (inst get_or u32) mf "k7" (const u32 0)))
       (const u64 7))
@@ -588,6 +820,9 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
       (cast wrap u64 (call (inst get_or u32) (const i64 0) "a" (const u32 77)))
       (const u64 77))
     (call assert_false (call (inst put u32) (const i64 0) "a" (const u32 1)))
+    (call assert_false (call remove (const i64 0) "a"))
+    (call assert_false (call clear (const i64 0)))
+    (call assert_false (call rehash (const i64 0) (const u64 16)))
     (call free (const i64 0))
     (call assert_eq_u64 (call len (const i64 -1)) (const u64 0))
     (call assert_eq_u64 (call capacity (const i64 -1)) (const u64 0))
@@ -597,6 +832,9 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
       (const u64 88))
     (call assert_false (call (inst put u32) (const i64 -1) "a" (const u32 1)))
     (call assert_false (call (inst put u16) (const i64 -1) "a" (const u16 1)))
+    (call assert_false (call remove (const i64 -1) "a"))
+    (call assert_false (call clear (const i64 -1)))
+    (call assert_false (call rehash (const i64 -1) (const u64 16)))
     (call free (const i64 -1))
     (println "invalid")
     (call println_u64 (call len (const i64 0)))
@@ -630,6 +868,9 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
       (cast wrap u64 (call (inst get_or u32) fh "a" (const u32 55)))
       (const u64 55))
     (call assert_false (call (inst put u32) fh "a" (const u32 1)))
+    (call assert_false (call remove fh "a"))
+    (call assert_false (call clear fh))
+    (call assert_false (call rehash fh (const u64 16)))
     (call free fh)
     (call assert_true (str.eq (bytes.to_string fh) fsnap))
     (let f64 (bytes.new (const u64 64)))
@@ -637,6 +878,9 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
     (call assert_true (bytes.store_u64_le f64 (const u64 0) (call magic)))
     (let f64snap (bytes.to_string f64))
     (call assert_false (call valid_header f64))
+    (call assert_false (call remove f64 "a"))
+    (call assert_false (call clear f64))
+    (call assert_false (call rehash f64 (const u64 16)))
     (call free f64)
     (call assert_true (str.eq (bytes.to_string f64) f64snap))
     (println "forged")
@@ -669,6 +913,9 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
       (const u64 77))
     (call assert_false (call (inst put u32) m "alpha" (const u32 8)))
     (call assert_false (call (inst put u32) m "beta" (const u32 9)))
+    (call assert_false (call remove m "alpha"))
+    (call assert_false (call clear m))
+    (call assert_false (call rehash m (const u64 16)))
     (call free m)
     (call assert_true (str.eq (bytes.to_string m) hs))
     (call assert_true (str.eq (bytes.to_string seg) ss))
@@ -739,6 +986,161 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
     (println "free ok")
     (return (const unit)))
 
+  (fn test_clear
+    (params) (ret unit) (effects io alloc abort)
+    (let m (call new (const u64 8)))
+    (call assert_true (call (inst put u32) m "cl0" (const u32 1)))
+    (call assert_true (call (inst put u32) m "cl1" (const u32 2)))
+    (call assert_true (call (inst put u32) m "cl2" (const u32 3)))
+    (call assert_true (call (inst put u32) m "cl3" (const u32 4)))
+    (call assert_true (call (inst put u32) m "cl4" (const u32 5)))
+    (call assert_true (call (inst put u32) m "cl5" (const u32 6)))
+    (call assert_true (call (inst put u32) m "cl6" (const u32 7)))
+    (call assert_eq_u64 (call capacity m) (const u64 16))
+    (call assert_eq_u64 (call len m) (const u64 7))
+    (call assert_true (call remove m "cl0"))
+    (call assert_eq_u64 (call len m) (const u64 6))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 1))
+    (call assert_true (call clear m))
+    (call assert_eq_u64 (call capacity m) (const u64 16))
+    (call assert_eq_u64 (call len m) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 32) (const u64 999))
+      (const u64 4))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 56) (const u64 999))
+      (const u64 0))
+    (let kh (cast wrap i64 (bytes.load_u64_le m (const u64 48) (const u64 0))))
+    (call assert_eq_u64 (bytes.len kh) (const u64 0))
+    (call assert_false (call contains m "cl0"))
+    (call assert_false (call contains m "cl1"))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "cl1" (const u32 88)))
+      (const u64 88))
+    (println "clear")
+    (call println_u64 (call capacity m))
+    (call println_u64 (call len m))
+    (call println_u64 (bytes.load_u64_le m (const u64 24) (const u64 999)))
+    (call println_u64 (bytes.load_u64_le m (const u64 32) (const u64 999)))
+    (call println_u64 (bytes.load_u64_le m (const u64 56) (const u64 999)))
+    (call println_bool (call contains m "cl0"))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) m "cl1" (const u32 88))))
+    (call assert_false (call (inst put u8) m "bad" (const u8 1)))
+    (call assert_true (call (inst put u32) m "after" (const u32 55)))
+    (call assert_eq_u64 (call len m) (const u64 1))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "after" (const u32 0)))
+      (const u64 55))
+    (call assert_true (call clear m))
+    (call assert_eq_u64 (call len m) (const u64 0))
+    (call assert_eq_u64 (call capacity m) (const u64 16))
+    (let e (call new (const u64 0)))
+    (call assert_true (call clear e))
+    (call assert_eq_u64 (call capacity e) (const u64 8))
+    (call assert_eq_u64 (bytes.load_u64_le e (const u64 32) (const u64 999))
+      (const u64 0))
+    (call assert_eq_u64 (call len e) (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le e (const u64 56) (const u64 999))
+      (const u64 0))
+    (call free e)
+    (call free m)
+    (println "clear ok")
+    (return (const unit)))
+
+  (fn test_compact
+    (params) (ret unit) (effects io alloc abort)
+    (let m (call new (const u64 8)))
+    (call assert_true (call (inst put u64) m "c0" (const u64 50)))
+    (call assert_true (call (inst put u64) m "c1" (const u64 51)))
+    (call assert_true (call (inst put u64) m "c2" (const u64 52)))
+    (call assert_true (call (inst put u64) m "c3" (const u64 53)))
+    (call assert_true (call (inst put u64) m "c4" (const u64 54)))
+    (call assert_true (call (inst put u64) m "c5" (const u64 55)))
+    (call assert_eq_u64 (call capacity m) (const u64 8))
+    (call assert_eq_u64 (call len m) (const u64 6))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 56) (const u64 999))
+      (const u64 12))
+    (call assert_true (call remove m "c0"))
+    (call assert_true (call remove m "c1"))
+    (call assert_eq_u64 (call len m) (const u64 4))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 2))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 56) (const u64 999))
+      (const u64 12))
+    (call assert_true (call (inst put u64) m "c6" (const u64 56)))
+    (call assert_eq_u64 (call capacity m) (const u64 8))
+    (call assert_eq_u64 (call len m) (const u64 5))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 24) (const u64 999))
+      (const u64 0))
+    (call assert_eq_u64 (bytes.load_u64_le m (const u64 56) (const u64 999))
+      (const u64 10))
+    (call assert_false (call contains m "c0"))
+    (call assert_false (call contains m "c1"))
+    (call assert_eq_u64
+      (call (inst get_or u64) m "c2" (const u64 0)) (const u64 52))
+    (call assert_eq_u64
+      (call (inst get_or u64) m "c5" (const u64 0)) (const u64 55))
+    (call assert_eq_u64
+      (call (inst get_or u64) m "c6" (const u64 0)) (const u64 56))
+    (println "compact")
+    (call println_u64 (call capacity m))
+    (call println_u64 (call len m))
+    (call println_u64 (bytes.load_u64_le m (const u64 24) (const u64 999)))
+    (call println_u64 (bytes.load_u64_le m (const u64 56) (const u64 999)))
+    (call println_bool (call contains m "c0"))
+    (call println_u64
+      (call (inst get_or u64) m "c6" (const u64 0)))
+    (call free m)
+    (println "compact ok")
+    (return (const unit)))
+
+  (fn test_maxcap
+    (params) (ret unit) (effects io alloc abort)
+    (let m (call new (const u64 1048576)))
+    (call assert_true (call valid_header m))
+    (call assert_eq_u64 (call capacity m) (const u64 1048576))
+    (call assert_true (bytes.store_u64_le m (const u64 16) (const u64 734004)))
+    (call assert_true (bytes.store_u64_le m (const u64 32) (const u64 4)))
+    (call assert_true (call valid_header m))
+    (let snap (bytes.to_string m))
+    (call assert_false (call (inst put u32) m "overflow" (const u32 1)))
+    (call assert_true (str.eq (bytes.to_string m) snap))
+    (call assert_eq_u64 (call len m) (const u64 734004))
+    (call assert_false (call contains m "overflow"))
+    (call assert_eq_u64
+      (cast wrap u64 (call (inst get_or u32) m "overflow" (const u32 42)))
+      (const u64 42))
+    (call assert_false (call remove m "overflow"))
+    (call assert_true (str.eq (bytes.to_string m) snap))
+    (let seg2 (bytes.load_u64_le m (const u64 64) (const u64 0)))
+    (call assert_true (gt seg2 (const u64 0)))
+    (call assert_true (bytes.store_u64_le m (const u64 64) (const u64 0)))
+    (let badsnap (bytes.to_string m))
+    (call assert_false (call valid_header m))
+    (call assert_false (call (inst put u32) m "x" (const u32 1)))
+    (call assert_false (call remove m "x"))
+    (call assert_false (call clear m))
+    (call assert_false (call rehash m (const u64 524288)))
+    (call assert_true (str.eq (bytes.to_string m) badsnap))
+    (call assert_true (bytes.store_u64_le m (const u64 64) seg2))
+    (call assert_true (call valid_header m))
+    (println "maxcap")
+    (call println_u64 (call capacity m))
+    (call println_u64 (call len m))
+    (call println_bool (call contains m "overflow"))
+    (call println_u64
+      (cast wrap u64 (call (inst get_or u32) m "overflow" (const u32 42))))
+    (call println_bool (call valid_header m))
+    (call free m)
+    (println "maxcap ok")
+    (return (const unit)))
+
+{remove_anl}
+{growth_anl}
+{fuzz_anl}
+
   (fn main
     (params) (ret u32) (effects io alloc abort)
     (call test_helpers)
@@ -752,6 +1154,16 @@ body = f'''(anl 1 (module gstrmap_smoke_test)
     (call test_forged)
     (call test_corrupt)
     (call test_free)
+    (call test_remove_u8)
+    (call test_remove_u32)
+    (call test_remove_u64)
+    (call test_growth)
+    (call test_clear)
+    (call test_compact)
+    (call test_maxcap)
+    (call test_fuzz_u8)
+    (call test_fuzz_u32)
+    (call test_fuzz_u64)
     (println "gstrmap smoke ok")
     (return (const u32 0))))
 '''
@@ -832,7 +1244,7 @@ lib_src = cross / "gstrmap_lib.anl"
 lib_src.write_text(f'''(anl 1
   (module gstrmap_cross_lib)
   (import "{ANLS}/gstrmap.anl"
-    (only new len capacity contains get_or put free))
+    (only new len capacity contains get_or put remove clear rehash free))
   (fn roundtrip_u64
     (params (x u64)) (ret u64) (effects alloc)
     (let m (call new (const u64 8)))
@@ -891,6 +1303,9 @@ anh_needles = [
     "(fn std__gstrmap__len",
     "(fn std__gstrmap__capacity",
     "(fn std__gstrmap__contains",
+    "(fn std__gstrmap__remove",
+    "(fn std__gstrmap__clear",
+    "(fn std__gstrmap__rehash",
     "(fn std__gstrmap__free",
     "(fn std__gstrmap__supported (type-params (T))",
     "(fn std__gstrmap__valid (type-params (T))",
