@@ -1,9 +1,9 @@
 # 模块清单与模块解析设计 v0.1
 
-- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结，尚未实现）
+- 状态：工作草案 0.1（gap plan 第 13 项，设计冻结；13(a) 已实现，13(b)/13(c) 计划）
 - 依赖：[编译器设计](COMPILER.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[标准库文档](STDLIB.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端设计](LLVM_BACKEND.md)
 - 相关文档：[泛型、模板与单态化设计](GENERICS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[可变 String 与每字符串内存回收设计](MUTABLE_STRING.md)、[标准库设计原则](STDLIB_DESIGN.md)、[调试（Debug 构建与 DWARF 调试信息）](DEBUGGING.md)、[`.anldep` 绑定清单格式](ANLDEP_FORMAT.md)、[AI 工具接口](AI_TOOLING.md)、[C 互操作与动态库](C_FFI.md)、[字符串与运行时内存策略](MEMORY.md)
-- 实现入口（计划）：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/text/anl_imports.c`、`src/main.c`
+- 实现入口：`include/anlangc/anl_manifest.h`、`src/text/anl_manifest.c`、`src/main.c`（13(a) 已实现）；`src/text/anl_imports.c` 等为 13(b) 计划
 
 本文冻结 AnLang 的模块清单 `anlang.toml` v1 与模块解析规则，使独立仓库（例如 `Antruly/anio`）可以直接被导入，而不需要临时环境变量，也不需要把源码复制进编译器源码树。本文是纯设计文档：不创建或修改编译器 C 代码、测试、Makefile、CI、标准库子模块、MCP 描述或 README 计数；文中新增接口、文件、错误与测试均标注为**计划**或**提案**。所有诊断复用 `include/anlangc/diag.h` 已有枚举，不新增错误码。
 
@@ -321,7 +321,7 @@ typedef struct anl_import_context {
 | `check`、`run`、`lower`、`summary`、`parse`（`.anl` 输入）、`anhi`、`anh`、`anh --check` | 是（经 `load_core_source` / 共享上下文） | 清单错误或解析错误同样失败并输出诊断 |
 | `emit-llvm`、`build`（含 `--shared`/`--static`）、`native-run` | 是（展开、校验、指纹共用上下文） | `.anh` 校验、缓存、产物生成使用同一解析映射 |
 | `ffi-check`、`ffi-run`、`ffi-emit-llvm`（`.anl` 输入） | 是（其内部展开点 `src/main.c:428`、`src/main.c:1400` 接入上下文） | 与主流程一致 |
-| `deps` | 否（只读源文本字面导入） | 输出形状不变；不因清单解析错误失败 |
+| `deps` | 13(a) 仅做入口清单加载校验；不用于导入解析 | 输出形状与字面导入语义不变；13(a) 视为读取 `.anl` 的命令入口（见 6.1 澄清） |
 | `fmt` | 否（纯语法格式化） | 不读取清单，不改变现有行为 |
 | `manifest`（13(c) 计划新增） | 是 | 输出清单与解析映射 JSON |
 | `--version`、`--help` | 否 | 不受影响 |
@@ -360,6 +360,15 @@ typedef struct anl_import_context {
 - 新增 `tests/manifest_smoke.py` 与 Makefile 目标 `manifest-test`，覆盖：规范清单接受、编辑器旧脚手架接受、所有 `FORMAT`/`E_DUPLICATE_NAME`/`E_TYPE_INVALID` 负例的文件:行诊断、缺失依赖目录、绝对路径、保留名 `std`、`include`/符号链接逃逸、`..` 在依赖路径中的合法用法、无清单遗留路径不变；`scripts/check_sync.py` 若维护 Makefile 目标列表则同步加入 `manifest-test`。
 
 验收命令：`make manifest-test`（通过时输出 `manifest smoke ok`）。
+
+实现状态：13(a) 已实现。实现中对设计细节的澄清与收紧：
+
+- 2.2 规范示例把 `include` 写在 `[package]` 表内，而 2.4 表把 `include` 列为顶层键；实现同时接受顶层 `include` 与 `[package].include`（两者语义相同，同时出现按重复键报 `E_DUPLICATE_NAME [MANIFEST]`，位置为后出现者）。
+- `entry`/`out`/`output`/`[build].out` 不要求目标已存在：词法规范化后必须留在包根内；若路径存在（含符号链接或悬空符号链接），用 `realpath` 检查并拒绝逃出包根，若路径尚不存在则对最长的已存在前缀调用 `realpath` 并检查包根包含关系（编辑器脚手架尚不存在的输出目录因此可被接受）。`include` 与依赖路径仍要求存在且为目录。
+- 根发现遇到名为 `anlang.toml` 但 `stat` 后不是普通文件（含悬空符号链接）或无法检查的路径时立即报诊断，不继续向父目录查找。
+- 文本模式清单诊断沿用现有 `CODE [RULE]` 格式并显式带清单路径：`CODE [MANIFEST] at <manifest>:<line>:<column>: <message>`；`--json` 复用现有 JSON 诊断输出并包含 `code`/`rule`/`file`/`line`/`column`/`message`。
+- 13(a) 的 CLI 入口接线覆盖所有读取 `.anl` 入口的命令（`parse`/`check`/`run`/`lower`/`summary`/`anhi`/`anh`/`build`/`native-run`/`emit-llvm`/`ffi-*`/`deps`）；`deps` 仅在加载阶段校验清单，输出与导入解析仍保持遗留字面语义。
+- 依赖名在语法上仍受 2.3 裸键正则限制（不含 `.`），因此保留名检查对依赖键实际覆盖 `std`；`std.*` 形式的保留名由 `[package].name` 与顶层 `name` 覆盖。
 
 ### 6.2 阶段 13(b)：解析搜索顺序、导入改写、接口与缓存集成、文档同步
 

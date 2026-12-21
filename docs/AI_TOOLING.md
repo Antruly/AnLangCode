@@ -61,6 +61,7 @@ make strmap-test       # std.strmap 字符串键哈希映射双后端测试
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
 make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）双后端测试
 make gopt-test         # std.gopt 泛型 Option<T> 双后端测试
+make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make mem-test          # 内存泄漏 smoke 与 std.mem arena 双后端测试（含负例与精确输出断言）
 make mem-handles-test  # std.mem generational 句柄表双后端测试（含负例与精确输出断言）
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）

@@ -104,6 +104,8 @@ jobs:
         run: make generics-dwarf-test
       - name: Generic vector smoke test
         run: make gvec-test
+      - name: Manifest parser smoke test
+        run: make manifest-test
       - name: Generic option smoke test
         run: make gopt-test
       - name: Sanitizer tests

@@ -31,8 +31,8 @@ LDLIBS += -ldl -lz -lm -lpthread
 endif
 
 LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
-           src/util/buf.c src/diag/diag.c \
-           src/text/sexpr.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
+           src/util/buf.c src/util/sha256.c src/diag/diag.c \
+           src/text/sexpr.c src/text/anl_manifest.c src/text/parser.c src/text/frontend.c src/text/anl_imports.c src/text/format.c src/text/summary.c \
            src/layout.c src/validate/check.c src/validate/validate.c \
            src/ffi/ffi.c src/ffi/anldep.c \
            src/eval/eval.c src/backend/llvm.c
@@ -273,6 +273,9 @@ vec64-test: all
 
 gvec-test: all
 	python3 tests/gvec_smoke.py
+
+manifest-test: all
+	python3 tests/manifest_smoke.py
 
 gopt-test: all
 	python3 tests/gopt_smoke.py
