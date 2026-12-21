@@ -310,6 +310,9 @@ gpair-test: all
 gres-test: all
 	python3 tests/gres_smoke.py
 
+gdeque-test: all
+	python3 tests/gdeque_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

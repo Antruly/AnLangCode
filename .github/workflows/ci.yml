@@ -128,6 +128,8 @@ jobs:
         run: make gpair-test
       - name: Generic result smoke test
         run: make gres-test
+      - name: Generic deque smoke test
+        run: make gdeque-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

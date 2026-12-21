@@ -457,6 +457,19 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `unwrap_err_or<T, E>(r (Res T E), fallback E) -> E`：消费 `r`，`err e` 丢弃 `fallback` 并返回 `e`，`ok v` 丢弃 `ok` 载荷并返回 `fallback`；
 - `res_swap<T, E>(r (Res T E)) -> (Res E T)`：消费 `r`，`ok v` 返回携带 `error v` 的 `err`，`err e` 返回携带 `value e` 的 `ok`。
 
+## `std.gdeque`
+
+纯 AnLang 实现的泛型环形双端队列模块 `Deque<T>`（gap plan 12(f2b2) 其余部分实现 A，模块 `std.gdeque`，规格见 `docs/GENERIC_CONTAINERS.md` §3/§5，零 C 改动、不使用 `unsafe`/`ptr.*`）。`Deque<T>` 为线性结构体，字段为 `buf i64`、`len u64`、`cap u64`、`head u64`；底层单个 `bytes` 缓冲头部为 24 字节：`cap`（偏移 0）、`len`（偏移 8）、`head`（偏移 16）均为小端 `u64`，元素槽位从偏移 24 开始，槽位 `s` 位于 `24 + s * (sizeof T)`；逻辑下标 `i` 对应物理槽位 `(head + i) mod cap`（`head + i >= cap` 时减一次 `cap`）。初始容量 8、最大容量 1048576、容量为 2 的幂；支持 `u8`/`u32`/`u64` 步长 1/4/8 的 Copy 标量元素。`valid<T>(h)` 先拒绝非支持步长与 `h <= 0`（不触碰 `bytes.*`），再只读校验 `bytes.len(h) == 24 + cap * (sizeof T)`、`1 <= cap <= 1048576`、`cap` 为 2 的幂、`len <= cap`、`head < cap`；无效/伪造/损坏头部不读写元素区、不修改缓冲。所有触碰 `bytes` 的函数声明 `(effects alloc)`，纯布局/算术辅助（`max_cap`/`initial_cap`/`header_len`/`supported`/`slot_of`/`elem_offset`/`invalid`）声明 `(effects)`。`*_h` 非消费辅助只依赖字节头部；值 API 消费 `Deque<T>`，成功返回重构后的队列，无效/头部字段不一致/失败时原样返回输入并消费 `x`/`fallback`。实现 A 提供 `new`/`len_h`/`capacity_h`/`get_or_h`/`len`/`capacity`/`get_or`/`push_back`/`push_front`/`free` 及辅助函数 `max_cap`/`initial_cap`/`header_len`/`supported`/`slot_of`/`elem_offset`/`valid`/`grow_h`/`load_elem`/`store_elem`/`invalid`；`DequePop<T>`、`pop_front`/`pop_back`/`pop_front_h`/`pop_back_h`/`set`/`set_h`/`clear`、迭代器、回调与借用/引用访问器留待后续阶段。
+
+- `new<T>() -> (Deque T)`：创建初始容量 8、空队列；步长不受支持（如 `u16`）或分配/初始化失败返回全零哨兵；
+- `len_h<T>(h i64) -> u64` / `capacity_h<T>(h i64) -> u64`：校验头部后返回 `len`/`cap`，无效返回 0；
+- `get_or_h<T>(h i64, index u64, fallback T) -> T`：按逻辑下标读取元素，无效或越界返回 `fallback`；
+- `len<T>(v (Deque T)) -> u64` / `capacity<T>(v (Deque T)) -> u64` / `get_or<T>(v (Deque T), index u64, fallback T) -> T`：取 `buf`、丢弃 `v` 后委托对应 `*_h`；
+- `push_back<T>(v (Deque T), x T) -> (Deque T)`：校验 `valid<T>` 与 `cap`/`len`/`head` 字段一致；满时调用 `grow_h<T>` 倍增并线性化（`head = 0`），在尾部写入 `x` 并递增 `len`；失败时丢弃 `x` 并原样返回 `v`、不修改头部与缓冲；
+- `push_front<T>(v (Deque T), x T) -> (Deque T)`：校验与扩容同上；`new_head = (head == 0) ? cap - 1 : head - 1`，在 `new_head` 写入 `x` 并更新 `head`/`len`；失败语义同 `push_back`；
+- `free<T>(v (Deque T)) -> unit`：仅当 `valid<T>(buf)` 为真时释放一次缓冲，无效句柄安全无操作，丢弃 `v`；
+- 辅助：`max_cap() = 1048576`、`initial_cap() = 8`、`header_len() = 24`、`supported<T>()`、`slot_of(cap, head, index)`、`elem_offset<T>(slot) = 24 + slot * (sizeof T)`、`valid<T>(h)`、`grow_h<T>(h)`（`bytes.reserve`/`set_len` 后按 `head` 情况线性化，失败时 `bytes.truncate` 回滚且不更新头部）、`load_elem<T>`/`store_elem<T>`（按步长 1/4/8 选择既有 `bytes.*` 原语）、`invalid<T>()`（全零哨兵）。
+
 ## `std.mem`
 
 纯 AnLang 内存管理模块，提供 arena（bump）分配子面与 generational 句柄表子面；完整设计与后续迁移计划（10(d)）见 `docs/STDLIB_MEM.md`。
