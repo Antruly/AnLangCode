@@ -838,6 +838,9 @@ tls-next-test: all
 tls-handshake-test: all
 	python3 tests/tls_handshake_smoke.py
 
+tls-server-suite-test: all
+	python3 tests/tls_server_suite_smoke.py
+
 parse-f64-test: all
 	python3 tests/parse_f64_smoke.py
 

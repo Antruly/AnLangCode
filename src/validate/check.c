@@ -6866,6 +6866,28 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "tls.listen_add_sni") || atom_is(head, "tls.server_ctx_add_sni")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls server add_sni takes handle, hostname, cert, key");
+    anl_sem_type *h = NULL, *hn = NULL, *c = NULL, *k = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &hn) ||
+        !lookup_temp(fc, items[3], &c) || !lookup_temp(fc, items[4], &k) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        hn->kind != ANL_SEM_STRING || c->kind != ANL_SEM_STRING || k->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls server add_sni requires i64, string, string, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.listen_set_client_ca") || atom_is(head, "tls.server_ctx_set_client_ca")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls server set_client_ca takes handle, ca_file, require");
+    anl_sem_type *h = NULL, *ca = NULL, *rq = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &ca) ||
+        !lookup_temp(fc, items[3], &rq) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        ca->kind != ANL_SEM_STRING || rq->kind != ANL_SEM_BOOL)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls server set_client_ca requires i64, string, bool");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int")) {
     const bool is_str = atom_is(head, "tls.query_string");
     if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.query_* takes handle, kind, field, fallback");

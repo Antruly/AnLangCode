@@ -270,7 +270,7 @@ make debug-test          -> DWARF line/import/local, incremental cache and .anh 
 `json-query-test`、`json-stream-test`、`json-patch-test`、`std-http1-test`、`std-http2-test`、`std-http3-test`、`std-grpc-test`、`std-protocols-test`、`std-protocols2-test`、`anio-adapter-test`、`anio-revendor-test`、`time-test`、`codec-test`、`process-test`、`process-time-test`、`process-signals-test`、`fs-result-test`、
 `fs-list-test`、`fs-stat-test`、`fs-walk-test`、`fs-link-test`、`fs-adv-test`、`fs-async-test`、`fs-locking-test`、`utf8-test`、`utf8-stream-test`、`unicode-case-test`、`unicode-grapheme-test`、`unicode-wordbreak-test`、
 `regex-test`、`zlib-test`、`crypto-test`、`crypto-safe-test`、`crypto-sign-test`、`aead-test`、`tls-test`、`provider-conformance-test`、
-`tls-server-test`、`tls-next-test`、`tls-handshake-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
+`tls-server-test`、`tls-next-test`、`tls-handshake-test`、`tls-server-suite-test`、`net-test`、`net-resolve-test`、`net-udp-test`、
 `net-udp-server-test`、`net-unix-test`、`async-test`、`async-timer-test`、`async-provider-test`、`async-anio-test`、`coro-test`、
 `coro-yield-test`、`coro-sched-test`、`math-f64-test`、`parse-f64-test`、`hash-crc-test`、
 `backends-test`、`simd-test`、`simd32-test`、`simd-prims2-test`、`bytes-prims3-test`、`bytes-prims4-test`、`unchecked-prims5-test`、`prims6-test`、`c-abi-test`、`thread-arena-test`、`bytes-raw-test`、`incremental-hash-test`。

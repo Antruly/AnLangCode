@@ -8129,6 +8129,44 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                                  av->as.string_value.data, (long)av->as.string_value.len);
     return val_i64(ev, (int64_t)(intptr_t)h);
   }
+  if (atom_is(head, "tls.listen_add_sni") || atom_is(head, "tls.server_ctx_add_sni")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls server add_sni"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *hn = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *kv = frame_temp(ev, frame, items[4], items[4]);
+    if (hv == NULL || hn == NULL || cv == NULL || kv == NULL ||
+        hv->type->kind != ANL_SEM_INT || hn->type->kind != ANL_SEM_STRING ||
+        cv->type->kind != ANL_SEM_STRING || kv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls server add_sni requires handle, hostname, cert, key"); return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long rc = atom_is(head, "tls.listen_add_sni")
+      ? anl_tls_listen_add_sni(h, hn->as.string_value.data, (long)hn->as.string_value.len,
+                               cv->as.string_value.data, (long)cv->as.string_value.len,
+                               kv->as.string_value.data, (long)kv->as.string_value.len)
+      : anl_tls_mem_server_ctx_add_sni(h, hn->as.string_value.data, (long)hn->as.string_value.len,
+                                       cv->as.string_value.data, (long)cv->as.string_value.len,
+                                       kv->as.string_value.data, (long)kv->as.string_value.len);
+    return val_i64(ev, (int64_t)rc);
+  }
+  if (atom_is(head, "tls.listen_set_client_ca") || atom_is(head, "tls.server_ctx_set_client_ca")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls server set_client_ca"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *cv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *rv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || cv == NULL || rv == NULL ||
+        hv->type->kind != ANL_SEM_INT || cv->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls server set_client_ca requires handle, ca_file, require"); return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    long rc = atom_is(head, "tls.listen_set_client_ca")
+      ? anl_tls_listen_set_client_ca(h, cv->as.string_value.data, (long)cv->as.string_value.len,
+                                     rv->as.boolean ? 1 : 0)
+      : anl_tls_mem_server_ctx_set_client_ca(h, cv->as.string_value.data, (long)cv->as.string_value.len,
+                                             rv->as.boolean ? 1 : 0);
+    return val_i64(ev, (int64_t)rc);
+  }
   if (atom_is(head, "tls.query_string")) {
     if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.query_string"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

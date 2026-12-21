@@ -18,6 +18,11 @@ void *anl_tls_listen_alpn(const char *host, int64_t hlen, int64_t port, int64_t 
                          const char *cert, int64_t certlen, const char *key, int64_t keylen,
                          const char *alpn, int64_t alen);
 void *anl_tls_accept(void *listener, int64_t timeout_ms);
+int64_t anl_tls_listen_add_sni(void *listener, const char *host, int64_t hlen,
+                               const char *cert, int64_t certlen,
+                               const char *key, int64_t keylen);
+int64_t anl_tls_listen_set_client_ca(void *listener, const char *ca, int64_t calen,
+                                     int64_t require);
 void anl_tls_close(void *handle);
 int64_t anl_tls_query_string(void *handle, int64_t kind, int64_t field, char *out, int64_t cap);
 int64_t anl_tls_query_int(void *handle, int64_t kind, int64_t field, long long *out);
@@ -38,6 +43,11 @@ void *anl_tls_mem_server_ctx_new(const char *cert, int64_t certlen,
                                  const char *key, int64_t keylen,
                                  const char *alpn, int64_t alen);
 void anl_tls_mem_server_ctx_free(void *ctx_handle);
+int64_t anl_tls_mem_server_ctx_add_sni(void *ctx_handle, const char *host, int64_t hlen,
+                                       const char *cert, int64_t certlen,
+                                       const char *key, int64_t keylen);
+int64_t anl_tls_mem_server_ctx_set_client_ca(void *ctx_handle, const char *ca,
+                                             int64_t calen, int64_t require);
 void *anl_tls_mem_server_new(void *ctx_handle);
 unsigned char *anl_tls_mem_step(void *handle, const unsigned char *in, int64_t inlen,
                                 int64_t *outlen);

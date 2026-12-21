@@ -128,6 +128,7 @@ make tls-test          # TLS 客户端 insecure/CA 校验/echo 测试
 make tls-server-test   # TLS 服务端 listen/accept/echo 测试
 make tls-next-test     # X.509 解析/校验、PEM/DER、TLS 1.3 ALPN/SNI 与负例双后端测试
 make tls-handshake-test # memory BIO 逐步握手、会话票据复用、SNI/ALPN/校验负例与 deadline 双后端测试
+make tls-server-suite-test # TLS 服务端套件：SNI 多证书选择、mTLS 客户端校验、ALPN 协商、会话复用、握手/accept 超时、并发客户端与错误清理双后端测试
 make aead-test         # AES-256-GCM 向量/篡改/fallback 测试
 make provider-test     # 全 provider 一致性/畸形配置/fallback 门禁
 make provider-conformance-test # async/net/OS provider 一致性/安全负例/固定种子差分/性能 sanity 门禁（docs/CONFORMANCE.md）

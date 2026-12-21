@@ -6574,6 +6574,37 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5])) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "tls.listen_add_sni") || atom_is(head, "tls.server_ctx_add_sni")) {
+    const char *op = atom_is(head, "tls.listen_add_sni") ? "tls.listen_add_sni"
+                                                         : "tls.server_ctx_add_sni";
+    if (len != 5) return fail(g->ctx, expr, "tls server add_sni takes handle, hostname, cert, key");
+    const anl_sexpr *ts[4]; size_t vs[4];
+    for (size_t i = 0; i < 4; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"i64") || !atom_is(ts[1],"string") ||
+        !atom_is(ts[2],"string") || !atom_is(ts[3],"string"))
+      return fail(g->ctx, expr, "tls server add_sni requires i64, string, string, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))",
+                         t, op, vs[0], vs[1], vs[2], vs[3])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.listen_set_client_ca") || atom_is(head, "tls.server_ctx_set_client_ca")) {
+    const char *op = atom_is(head, "tls.listen_set_client_ca") ? "tls.listen_set_client_ca"
+                                                               : "tls.server_ctx_set_client_ca";
+    if (len != 4) return fail(g->ctx, expr, "tls server set_client_ca takes handle, ca_file, require");
+    const anl_sexpr *ts[3]; size_t vs[3];
+    for (size_t i = 0; i < 3; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"i64") || !atom_is(ts[1],"string") || !atom_is(ts[2],"bool"))
+      return fail(g->ctx, expr, "tls server set_client_ca requires i64, string, bool");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))",
+                         t, op, vs[0], vs[1], vs[2])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int")) {
     const bool is_str = atom_is(head, "tls.query_string");
     if (len != 5) return fail(g->ctx, expr, "tls.query_* takes handle, kind, field, fallback");

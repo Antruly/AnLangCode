@@ -2057,6 +2057,10 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_tls_connect_alpn", "declare ptr @anl_tls_connect_alpn(ptr, i64, i64, i64, ptr, i64, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_listen", "declare ptr @anl_tls_listen(ptr, i64, i64, i64, ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_listen_alpn", "declare ptr @anl_tls_listen_alpn(ptr, i64, i64, i64, ptr, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_listen_add_sni", "declare i64 @anl_tls_listen_add_sni(ptr, ptr, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_listen_set_client_ca", "declare i64 @anl_tls_listen_set_client_ca(ptr, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_mem_server_ctx_add_sni", "declare i64 @anl_tls_mem_server_ctx_add_sni(ptr, ptr, i64, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_tls_mem_server_ctx_set_client_ca", "declare i64 @anl_tls_mem_server_ctx_set_client_ca(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_accept", "declare ptr @anl_tls_accept(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_send", "declare i64 @anl_tls_send(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_tls_recv", "declare i64 @anl_tls_recv(ptr, ptr, i64, i64)") &&
@@ -6110,6 +6114,43 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call ptr @anl_tls_mem_client_new(ptr %s, i64 %s, ptr %s, i64 %s, i64 %s, ptr %s, i64 %s)",
        rh, hp, hl, cp, cl, vf, ap, al);
     em(f, "  %s = ptrtoint ptr %s to i64", r, rh);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.listen_add_sni") || atom_eq(head, "tls.server_ctx_add_sni")) {
+    const char *fn = atom_eq(head, "tls.listen_add_sni") ? "@anl_tls_listen_add_sni"
+                                                         : "@anl_tls_mem_server_ctx_add_sni";
+    if (len != 5) return bfail(b, op, "tls server add_sni takes handle, hostname, cert, key");
+    if (!ensure_json_decls(b)) return false;
+    char *t[4]={0},*v[4]={0};
+    for (size_t i = 0; i < 4; ++i)
+      if (!resolve_operand(f,it[i+1],&t[i],&v[i],NULL)) return false;
+    char *hp=new_val(f),*hnp=new_val(f),*hnl=new_val(f),
+         *cp=new_val(f),*cl=new_val(f),*kp=new_val(f),*kl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", hnp, v[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", hnl, v[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v[2]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v[2]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", kp, v[3]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", kl, v[3]);
+    em(f, "  %s = call i64 %s(ptr %s, ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, fn, hp, hnp, hnl, cp, cl, kp, kl);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "tls.listen_set_client_ca") || atom_eq(head, "tls.server_ctx_set_client_ca")) {
+    const char *fn = atom_eq(head, "tls.listen_set_client_ca") ? "@anl_tls_listen_set_client_ca"
+                                                                : "@anl_tls_mem_server_ctx_set_client_ca";
+    if (len != 4) return bfail(b, op, "tls server set_client_ca takes handle, ca_file, require");
+    if (!ensure_json_decls(b)) return false;
+    char *t[3]={0},*v[3]={0};
+    for (size_t i = 0; i < 3; ++i)
+      if (!resolve_operand(f,it[i+1],&t[i],&v[i],NULL)) return false;
+    char *hp=new_val(f),*cp=new_val(f),*cl=new_val(f),*rf=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v[0]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", cp, v[1]);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", cl, v[1]);
+    em(f, "  %s = zext i1 %s to i64", rf, v[2]);
+    em(f, "  %s = call i64 %s(ptr %s, ptr %s, i64 %s, i64 %s)", r, fn, hp, cp, cl, rf);
     b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "tls.server_ctx_new")) {
