@@ -6312,6 +6312,63 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "process.spawn_child")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.spawn_child takes argv, workdir, env, env_mode");
+    anl_sem_type *a = NULL, *w = NULL, *e = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &w) ||
+        !lookup_temp(fc, items[3], &e) || !lookup_temp(fc, items[4], &m) ||
+        a->kind != ANL_SEM_STRING || w->kind != ANL_SEM_STRING ||
+        e->kind != ANL_SEM_STRING ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || !m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "process.spawn_child requires string, string, string, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.child_info") || atom_is(head, "process.child_wait") ||
+      atom_is(head, "process.kill_pid") || atom_is(head, "process.signal_set")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process child/signal op takes two i64");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "process child/signal op requires i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.child_close_io")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.child_close_io takes handle and stream");
+    anl_sem_type *a = NULL, *b = NULL;
+    if (!lookup_temp(fc, items[1], &a) || !lookup_temp(fc, items[2], &b) ||
+        a->kind != ANL_SEM_INT || a->bits != 64 || !a->is_signed ||
+        b->kind != ANL_SEM_INT || b->bits != 64 || !b->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "process.child_close_io requires i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.child_free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.child_free takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "process.child_free requires i64 handle");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "process.child_write")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "process.child_write takes handle, data, timeout_ms");
+    anl_sem_type *h = NULL, *d = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) ||
+        !lookup_temp(fc, items[3], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        d->kind != ANL_SEM_STRING ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "process.child_write requires i64 handle, string data, i64 timeout_ms");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "bit intrinsic takes u32");
     anl_sem_type *n = NULL;

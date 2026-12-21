@@ -47,6 +47,7 @@ make net-unix-test     # std.net Unix domain stream/dgram socket 双后端 smoke
 make win-suite-test    # Windows stdlib suite manifest/script gate + host interpreter/native golden runs
 make dual-abi-test     # native .anh/.anlo static ABI, metadata validation, link/reject tests
 make dual-abi-dynamic-test # native .anl.so dynamic ABI, companion .anh, load-time guard, static/dynamic interop
+make process-signals-test # std.process spawn/wait/signal/stream/timeout/env/workdir dual-backend smoke
 ```
 
 ## Language/compiler workflow

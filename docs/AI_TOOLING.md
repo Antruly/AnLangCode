@@ -164,6 +164,7 @@ make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试
 make process-time-test # std.time/std.env/std.process 日历/时长/时区/环境迭代/argv 捕获双后端测试
 make fs-result-test      # std.fs result 风格错误 API 双后端测试
+make process-signals-test # std.process spawn/wait/信号/流式管道/超时/workdir/env 双后端与泄漏检查
 make fs-list-test        # 目录遍历与 realpath 安全封装测试
 make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试

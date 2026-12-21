@@ -4547,6 +4547,28 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "process.result_free")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if (atom_is(head, "process.spawn_child") && len == 5) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report);
+  }
+  if ((atom_is(head, "process.child_info") ||
+       atom_is(head, "process.child_wait") ||
+       atom_is(head, "process.kill_pid") ||
+       atom_is(head, "process.signal_set") ||
+       atom_is(head, "process.child_close_io")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
+  if (atom_is(head, "process.child_free") && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "process.child_write") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
   if (atom_is(head, "time.sleep_ms") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
@@ -5476,6 +5498,10 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "process.result_error") || atom_is(head, "process.result_exit_code") ||
                  atom_is(head, "process.result_signal") || atom_is(head, "process.result_stdout") ||
                  atom_is(head, "process.result_stderr") || atom_is(head, "process.result_free") ||
+                 atom_is(head, "process.spawn_child") || atom_is(head, "process.child_info") ||
+                 atom_is(head, "process.child_close_io") || atom_is(head, "process.child_wait") ||
+                 atom_is(head, "process.child_free") || atom_is(head, "process.kill_pid") ||
+                 atom_is(head, "process.signal_set") || atom_is(head, "process.child_write") ||
                  atom_is(head, "tls.connect") || atom_is(head, "tls.listen") || atom_is(head, "tls.accept") || atom_is(head, "tls.send") ||
                  atom_is(head, "tls.recv_or") || atom_is(head, "tls.close") ||
                  atom_is(head, "tls.connect_ex") || atom_is(head, "tls.listen_alpn") ||

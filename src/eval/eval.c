@@ -7433,6 +7433,82 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_process_free_buf(buf);
     return val_string(ev, copy, (size_t)n);
   }
+  if (atom_is(head, "process.spawn_child")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.spawn_child"); return NULL; }
+    anl_eval_value *av = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *wv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *evv = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *mv = frame_temp(ev, frame, items[4], items[4]);
+    if (av == NULL || wv == NULL || evv == NULL || mv == NULL ||
+        av->type->kind != ANL_SEM_STRING || wv->type->kind != ANL_SEM_STRING ||
+        evv->type->kind != ANL_SEM_STRING || mv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "process.spawn_child requires string, string, string, i64");
+      return NULL;
+    }
+    int64_t mode = raw_signed(mv->as.integer, 64);
+    int64_t h = anl_process_spawn_child(av->as.string_value.data, (int64_t)av->as.string_value.len,
+                                        wv->as.string_value.data, (int64_t)wv->as.string_value.len,
+                                        evv->as.string_value.data, (int64_t)evv->as.string_value.len,
+                                        mode);
+    return val_i64(ev, h);
+  }
+  if (atom_is(head, "process.child_info") || atom_is(head, "process.child_wait") ||
+      atom_is(head, "process.kill_pid") || atom_is(head, "process.signal_set")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process child/signal op"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process child/signal op requires i64, i64");
+      return NULL;
+    }
+    int64_t x = raw_signed(a->as.integer, 64);
+    int64_t y = raw_signed(b->as.integer, 64);
+    if (atom_is(head, "process.child_info")) return val_i64(ev, anl_process_child_info(x, y));
+    if (atom_is(head, "process.child_wait")) return val_i64(ev, anl_process_child_wait(x, y));
+    if (atom_is(head, "process.kill_pid")) return val_i64(ev, anl_process_kill_pid(x, y));
+    return val_i64(ev, anl_process_signal_set(x, y));
+  }
+  if (atom_is(head, "process.child_close_io")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.child_close_io"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL || a->type->kind != ANL_SEM_INT ||
+        b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process.child_close_io requires i64, i64");
+      return NULL;
+    }
+    long h = (long)raw_signed(a->as.integer, 64);
+    long which = (long)raw_signed(b->as.integer, 64);
+    return val_bool(ev, anl_process_child_close_io(h, which) != 0);
+  }
+  if (atom_is(head, "process.child_free")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.child_free"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    if (a == NULL || a->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process.child_free requires i64");
+      return NULL;
+    }
+    long h = (long)raw_signed(a->as.integer, 64);
+    return val_bool(ev, anl_process_child_free(h) != 0);
+  }
+  if (atom_is(head, "process.child_write")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid process.child_write"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *dv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *tv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || dv == NULL || tv == NULL ||
+        hv->type->kind != ANL_SEM_INT || dv->type->kind != ANL_SEM_STRING ||
+        tv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process.child_write requires i64, string, i64");
+      return NULL;
+    }
+    int64_t h = raw_signed(hv->as.integer, 64);
+    int64_t tout = raw_signed(tv->as.integer, 64);
+    return val_i64(ev, anl_process_child_write(h, dv->as.string_value.data,
+                                               (int64_t)dv->as.string_value.len, tout));
+  }
   if (atom_is(head, "bit.popcount_u32") || atom_is(head, "bit.clz_u32") || atom_is(head, "bit.ctz_u32")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid bit intrinsic"); return NULL; }
     anl_eval_value *nv = frame_temp(ev, frame, items[1], items[1]);

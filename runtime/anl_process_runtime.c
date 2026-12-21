@@ -86,6 +86,53 @@ static int64_t anl_proc_alloc_slot(void) {
   return 0;
 }
 
+typedef struct anl_proc_child_slot {
+  int alive;
+  uint32_t gen;
+  int64_t pid;
+  int64_t fd_in;
+  int64_t fd_out;
+  int64_t fd_err;
+  int reaped;
+  int64_t wait_code;
+  int64_t exit_code;
+  int64_t signal;
+} anl_proc_child_slot;
+
+static anl_proc_child_slot anl_proc_child_slots[ANL_PROC_MAX_SLOTS];
+
+static int64_t anl_proc_child_alloc(void) {
+  for (size_t i = 0; i < ANL_PROC_MAX_SLOTS; ++i) {
+    anl_proc_child_slot *slot = &anl_proc_child_slots[i];
+    if (slot->alive) continue;
+    uint32_t gen = slot->gen + 1u;
+    if (gen == 0u) gen = 1u;
+    memset(slot, 0, sizeof(*slot));
+    slot->gen = gen;
+    slot->alive = 1;
+    slot->pid = -1;
+    slot->fd_in = -1;
+    slot->fd_out = -1;
+    slot->fd_err = -1;
+    slot->exit_code = -1;
+    slot->signal = 0;
+    return anl_proc_encode(i, gen);
+  }
+  return 0;
+}
+
+static anl_proc_child_slot *anl_proc_child_lookup(int64_t handle) {
+  if (handle <= 0) return NULL;
+  uint64_t raw = (uint64_t)handle;
+  uint64_t low = raw & ((1u << ANL_PROC_SLOT_BITS) - 1u);
+  if (low == 0u || low > ANL_PROC_MAX_SLOTS) return NULL;
+  size_t idx = (size_t)(low - 1u);
+  uint64_t gen = raw >> ANL_PROC_SLOT_BITS;
+  anl_proc_child_slot *slot = &anl_proc_child_slots[idx];
+  if (!slot->alive || (uint64_t)slot->gen != gen) return NULL;
+  return slot;
+}
+
 static char *anl_proc_copy_bytes(const char *data, size_t len) {
   char *out = (char *)malloc(len > 0u ? len : 1u);
   if (out == NULL) return NULL;
@@ -395,6 +442,380 @@ static int anl_proc_parse_argv(const char *blob, int64_t blob_len,
   out->storage = storage;
   return 0;
 }
+
+
+struct anl_proc_env {
+  char **items;
+  char *storage;
+};
+
+static void anl_proc_env_free(struct anl_proc_env *env) {
+  free(env->items);
+  free(env->storage);
+  env->items = NULL;
+  env->storage = NULL;
+}
+
+static int anl_proc_parse_env(const char *blob, int64_t blob_len,
+                              struct anl_proc_env *out) {
+  out->items = NULL;
+  out->storage = NULL;
+  if (blob_len < 0 || (blob == NULL && blob_len > 0)) return EINVAL;
+  if (blob_len == 0 || blob == NULL) {
+    char **items = (char **)calloc(1u, sizeof(char *));
+    if (items == NULL) return ENOMEM;
+    out->items = items;
+    out->storage = NULL;
+    return 0;
+  }
+  size_t len = (size_t)blob_len;
+  size_t count = 0;
+  size_t total = 0;
+  size_t pos = 0;
+  while (pos < len) {
+    if (count >= ANL_PROC_MAX_ARGS) return E2BIG;
+    size_t end = pos;
+    while (end < len && blob[end] != '\0') end += 1u;
+    size_t elen = end - pos;
+    if (elen == 0u) return EINVAL;
+    size_t eq = 0;
+    while (eq < elen && blob[pos + eq] != '=') eq += 1u;
+    if (eq == 0u || eq >= elen) return EINVAL;
+    if (elen > (size_t)LONG_MAX - 1u || total > SIZE_MAX - elen - 1u)
+      return ENOMEM;
+    total += elen + 1u;
+    count += 1u;
+    pos = (end < len) ? end + 1u : end;
+  }
+  if (count == 0u) return EINVAL;
+  char **items = (char **)calloc(count + 1u, sizeof(char *));
+  char *storage = (char *)malloc(total > 0u ? total : 1u);
+  if (items == NULL || storage == NULL) {
+    free(items);
+    free(storage);
+    return ENOMEM;
+  }
+  size_t out_pos = 0;
+  size_t index = 0;
+  pos = 0;
+  while (pos < len) {
+    size_t end = pos;
+    while (end < len && blob[end] != '\0') end += 1u;
+    size_t elen = end - pos;
+    memcpy(storage + out_pos, blob + pos, elen);
+    storage[out_pos + elen] = '\0';
+    items[index] = storage + out_pos;
+    out_pos += elen + 1u;
+    index += 1u;
+    pos = (end < len) ? end + 1u : end;
+  }
+  items[index] = NULL;
+  out->items = items;
+  out->storage = storage;
+  return 0;
+}
+
+static int anl_proc_pipe_cloexec(int fds[2]) {
+  if (pipe(fds) != 0) return -1;
+  if (fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 ||
+      fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0) {
+    int e = errno;
+    close(fds[0]);
+    close(fds[1]);
+    fds[0] = -1;
+    fds[1] = -1;
+    errno = e;
+    return -1;
+  }
+  return 0;
+}
+
+static int anl_proc_exec_in_env(char *file, char **argv, char **envp) {
+  if (file == NULL || file[0] == '\0') {
+    errno = ENOENT;
+    return ENOENT;
+  }
+  if (strchr(file, '/') != NULL) {
+    execve(file, argv, envp);
+    return errno;
+  }
+  const char *path = NULL;
+  for (char **e = envp; e != NULL && *e != NULL; ++e) {
+    if (strncmp(*e, "PATH=", 5u) == 0) {
+      path = *e + 5;
+      break;
+    }
+  }
+  if (path == NULL) path = "/usr/local/bin:/usr/bin:/bin";
+  size_t flen = strlen(file);
+  int had_eacces = 0;
+  const char *p = path;
+  for (;;) {
+    const char *colon = strchr(p, ':');
+    size_t dlen = colon != NULL ? (size_t)(colon - p) : strlen(p);
+    char buf[PATH_MAX];
+    size_t need;
+    if (dlen == 0u) {
+      need = flen + 2u;
+      if (need >= sizeof buf) return ENAMETOOLONG;
+      buf[0] = '.';
+      buf[1] = '/';
+      memcpy(buf + 2u, file, flen + 1u);
+    } else {
+      need = dlen + 1u + flen + 1u;
+      if (need > sizeof buf) {
+        if (colon == NULL) break;
+        p = colon + 1;
+        continue;
+      }
+      memcpy(buf, p, dlen);
+      buf[dlen] = '/';
+      memcpy(buf + dlen + 1u, file, flen + 1u);
+    }
+    execve(buf, argv, envp);
+    int e = errno;
+    if (e == ENOENT || e == ENOTDIR) {
+      /* search next component */
+    } else if (e == EACCES) {
+      had_eacces = 1;
+    } else {
+      return e;
+    }
+    if (colon == NULL) break;
+    p = colon + 1;
+  }
+  if (had_eacces) {
+    errno = EACCES;
+    return EACCES;
+  }
+  errno = ENOENT;
+  return ENOENT;
+}
+
+static void anl_proc_child_write_errno(int fd, int err) {
+  if (fd < 0) return;
+  ssize_t wr = write(fd, &err, sizeof err);
+  (void)wr;
+}
+
+static int64_t anl_proc_now_ms(void) {
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (int64_t)ts.tv_sec * 1000ll + (int64_t)(ts.tv_nsec / 1000000l);
+}
+
+static void anl_proc_child_record_status(anl_proc_child_slot *slot, int st) {
+  slot->reaped = 1;
+  if (WIFEXITED(st)) {
+    slot->exit_code = (int64_t)WEXITSTATUS(st);
+    slot->signal = 0;
+    slot->wait_code = 0;
+  } else if (WIFSIGNALED(st)) {
+    slot->exit_code = -1;
+    slot->signal = (int64_t)WTERMSIG(st);
+    slot->wait_code = (int64_t)WTERMSIG(st);
+  } else {
+    slot->exit_code = -1;
+    slot->signal = 0;
+    slot->wait_code = 0;
+  }
+}
+
+int64_t anl_process_spawn_child(const char *argv_blob, int64_t argv_len,
+                                const char *workdir, int64_t workdir_len,
+                                const char *env_blob, int64_t env_len,
+                                int64_t env_mode) {
+  if (env_mode != 0 && env_mode != 1) return -EINVAL;
+  if (workdir_len < 0 || (workdir == NULL && workdir_len > 0)) return -EINVAL;
+  if (workdir_len > 0 && memchr(workdir, '\0', (size_t)workdir_len) != NULL)
+    return -EINVAL;
+  if (env_len < 0 || (env_blob == NULL && env_len > 0)) return -EINVAL;
+  if (env_mode == 0 && env_len != 0) return -EINVAL;
+  struct anl_proc_argv argv;
+  int perr = anl_proc_parse_argv(argv_blob, argv_len, &argv);
+  if (perr != 0) return -(int64_t)perr;
+  char *workdir_copy = NULL;
+  if (workdir_len > 0) {
+    workdir_copy = (char *)malloc((size_t)workdir_len + 1u);
+    if (workdir_copy == NULL) {
+      anl_proc_argv_free(&argv);
+      return -ENOMEM;
+    }
+    memcpy(workdir_copy, workdir, (size_t)workdir_len);
+    workdir_copy[workdir_len] = '\0';
+  }
+  struct anl_proc_env env;
+  env.items = NULL;
+  env.storage = NULL;
+  if (env_mode == 1) {
+    int eerr = anl_proc_parse_env(env_blob, env_len, &env);
+    if (eerr != 0) {
+      free(workdir_copy);
+      anl_proc_argv_free(&argv);
+      return -(int64_t)eerr;
+    }
+  }
+  int64_t handle = anl_proc_child_alloc();
+  if (handle == 0) {
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    return -EMFILE;
+  }
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) {
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    return -EMFILE;
+  }
+  int inpipe[2] = {-1, -1};
+  int outpipe[2] = {-1, -1};
+  int errpipe[2] = {-1, -1};
+  int epipe[2] = {-1, -1};
+  int setup_err = 0;
+  if (anl_proc_pipe_cloexec(inpipe) != 0 ||
+      anl_proc_pipe_cloexec(outpipe) != 0 ||
+      anl_proc_pipe_cloexec(errpipe) != 0 ||
+      anl_proc_pipe_cloexec(epipe) != 0) {
+    setup_err = errno;
+  }
+  if (setup_err != 0) {
+    anl_proc_close_all(&inpipe[0], &inpipe[1], &outpipe[0], &outpipe[1]);
+    anl_proc_close_all(&errpipe[0], &errpipe[1], &epipe[0], &epipe[1]);
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    slot->alive = 0;
+    return -(int64_t)setup_err;
+  }
+  pid_t pid = fork();
+  if (pid < 0) {
+    setup_err = errno;
+    anl_proc_close_all(&inpipe[0], &inpipe[1], &outpipe[0], &outpipe[1]);
+    anl_proc_close_all(&errpipe[0], &errpipe[1], &epipe[0], &epipe[1]);
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    slot->alive = 0;
+    return -(int64_t)setup_err;
+  }
+  if (pid == 0) {
+    struct sigaction dfl;
+    memset(&dfl, 0, sizeof dfl);
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(SIGPIPE, &dfl, NULL);
+    close(epipe[0]);
+    int si = fcntl(inpipe[0], F_DUPFD, 10);
+    int so = fcntl(outpipe[1], F_DUPFD, 10);
+    int se = fcntl(errpipe[1], F_DUPFD, 10);
+    if (si < 0 || so < 0 || se < 0) {
+      anl_proc_child_write_errno(epipe[1], errno);
+      _exit(127);
+    }
+    int allfds[8] = {inpipe[0], inpipe[1], outpipe[0], outpipe[1],
+                     errpipe[0], errpipe[1], epipe[1], -1};
+    for (size_t i = 0; i < 8; ++i) {
+      int fd = allfds[i];
+      if (fd >= 0 && fd != epipe[1]) close(fd);
+    }
+    if (dup2(si, STDIN_FILENO) < 0 || dup2(so, STDOUT_FILENO) < 0 ||
+        dup2(se, STDERR_FILENO) < 0) {
+      anl_proc_child_write_errno(epipe[1], errno);
+      _exit(127);
+    }
+    close(si);
+    close(so);
+    close(se);
+    if (workdir_copy != NULL && chdir(workdir_copy) != 0) {
+      anl_proc_child_write_errno(epipe[1], errno);
+      _exit(127);
+    }
+    if (env_mode == 0) {
+      execvp(argv.items[0], argv.items);
+      anl_proc_child_write_errno(epipe[1], errno);
+      _exit(127);
+    }
+    int ex_err = anl_proc_exec_in_env(argv.items[0], argv.items, env.items);
+    anl_proc_child_write_errno(epipe[1], ex_err);
+    _exit(127);
+  }
+  close(inpipe[0]);
+  close(outpipe[1]);
+  close(errpipe[1]);
+  close(epipe[1]);
+  inpipe[0] = -1;
+  outpipe[1] = -1;
+  errpipe[1] = -1;
+  epipe[1] = -1;
+  int child_errno = 0;
+  unsigned char eb[sizeof(int)];
+  size_t got = 0;
+  for (;;) {
+    ssize_t rd = read(epipe[0], eb + got, sizeof eb - got);
+    if (rd > 0) {
+      got += (size_t)rd;
+      if (got >= sizeof eb) break;
+      continue;
+    }
+    if (rd < 0) {
+      if (errno == EINTR) continue;
+      child_errno = errno;
+      break;
+    }
+    break;
+  }
+  if (got == sizeof eb) {
+    int code = 0;
+    memcpy(&code, eb, sizeof code);
+    if (code > 0) child_errno = code;
+  } else if (got > 0 && child_errno == 0) {
+    child_errno = EIO;
+  }
+  close(epipe[0]);
+  epipe[0] = -1;
+  if (child_errno != 0) {
+    int st = 0;
+    for (;;) {
+      pid_t r = waitpid(pid, &st, 0);
+      if (r == pid) break;
+      if (r < 0 && errno == EINTR) continue;
+      break;
+    }
+    anl_proc_close_all(&inpipe[1], &outpipe[0], &errpipe[0], &epipe[0]);
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    slot->alive = 0;
+    return -(int64_t)child_errno;
+  }
+  if (anl_proc_set_nonblock(inpipe[1]) != 0 ||
+      anl_proc_set_nonblock(outpipe[0]) != 0 ||
+      anl_proc_set_nonblock(errpipe[0]) != 0) {
+    setup_err = errno;
+    anl_proc_kill_and_reap(pid);
+    anl_proc_close_all(&inpipe[1], &outpipe[0], &errpipe[0], &epipe[0]);
+    anl_proc_env_free(&env);
+    free(workdir_copy);
+    anl_proc_argv_free(&argv);
+    slot->alive = 0;
+    return -(int64_t)setup_err;
+  }
+  slot->pid = (int64_t)pid;
+  slot->fd_in = (int64_t)inpipe[1];
+  slot->fd_out = (int64_t)outpipe[0];
+  slot->fd_err = (int64_t)errpipe[0];
+  slot->reaped = 0;
+  slot->wait_code = 0;
+  slot->exit_code = -1;
+  slot->signal = 0;
+  anl_proc_env_free(&env);
+  free(workdir_copy);
+  anl_proc_argv_free(&argv);
+  return handle;
+}
+
 
 #endif /* !_WIN32 */
 
@@ -750,3 +1171,269 @@ int64_t anl_process_capture(const char *argv_blob, int64_t argv_len,
   return handle;
 #endif
 }
+
+int64_t anl_process_child_info(int64_t handle, int64_t which) {
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) return -1;
+  switch (which) {
+    case 0: return slot->pid;
+    case 1: return slot->fd_in;
+    case 2: return slot->fd_out;
+    case 3: return slot->fd_err;
+    case 4: return slot->exit_code;
+    case 5: return slot->signal;
+    default: return -1;
+  }
+}
+
+int64_t anl_process_child_wait(int64_t handle, int64_t timeout_ms) {
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) return -EINVAL;
+  if (slot->reaped) return slot->wait_code;
+  if (slot->pid <= 0) return -EINVAL;
+#ifndef _WIN32
+  pid_t pid = (pid_t)slot->pid;
+  if (timeout_ms < 0) {
+    int st = 0;
+    pid_t r;
+    do {
+      r = waitpid(pid, &st, 0);
+    } while (r < 0 && errno == EINTR);
+    if (r == pid) {
+      anl_proc_child_record_status(slot, st);
+      return slot->wait_code;
+    }
+    int e = r < 0 ? errno : ECHILD;
+    slot->reaped = 1;
+    slot->wait_code = -(int64_t)e;
+    return slot->wait_code;
+  }
+  int64_t deadline = 0;
+  if (timeout_ms > 0) {
+    int64_t now = anl_proc_now_ms();
+    deadline = now > INT64_MAX - timeout_ms ? INT64_MAX : now + timeout_ms;
+  }
+  for (;;) {
+    int st = 0;
+    pid_t r = waitpid(pid, &st, WNOHANG);
+    if (r == pid) {
+      anl_proc_child_record_status(slot, st);
+      return slot->wait_code;
+    }
+    if (r < 0) {
+      if (errno == EINTR) continue;
+      int e = errno;
+      slot->reaped = 1;
+      slot->wait_code = -(int64_t)e;
+      return slot->wait_code;
+    }
+    if (timeout_ms == 0) return -EAGAIN;
+    int64_t now = anl_proc_now_ms();
+    if (now >= deadline) break;
+    int64_t rem = deadline - now;
+    int ms = rem > 5 ? 5 : (int)rem;
+    if (ms < 1) ms = 1;
+    struct pollfd pfd;
+    pfd.fd = -1;
+    pfd.events = 0;
+    pfd.revents = 0;
+    (void)poll(&pfd, 0, ms);
+  }
+  kill(pid, SIGKILL);
+  int st = 0;
+  pid_t r;
+  do {
+    r = waitpid(pid, &st, 0);
+  } while (r < 0 && errno == EINTR);
+  if (r == pid) {
+    anl_proc_child_record_status(slot, st);
+  } else {
+    slot->reaped = 1;
+    slot->exit_code = -1;
+    slot->signal = SIGKILL;
+  }
+  slot->wait_code = -ETIMEDOUT;
+  return slot->wait_code;
+#else
+  (void)timeout_ms;
+  return -ENOSYS;
+#endif
+}
+
+int anl_process_child_close_io(int64_t handle, int64_t which) {
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) return 0;
+  int64_t *fdp = NULL;
+  if (which == 0) fdp = &slot->fd_in;
+  else if (which == 1) fdp = &slot->fd_out;
+  else if (which == 2) fdp = &slot->fd_err;
+  else return 0;
+  if (*fdp < 0) return 0;
+  int fd = (int)*fdp;
+  *fdp = -1;
+#ifndef _WIN32
+  if (close(fd) != 0 && errno != EINTR) return 0;
+  return 1;
+#else
+  (void)fd;
+  return 1;
+#endif
+}
+
+int anl_process_child_free(int64_t handle) {
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) return 0;
+  int fds[3] = {(int)slot->fd_in, (int)slot->fd_out, (int)slot->fd_err};
+  slot->fd_in = -1;
+  slot->fd_out = -1;
+  slot->fd_err = -1;
+  for (size_t i = 0; i < 3; ++i) {
+#ifndef _WIN32
+    if (fds[i] >= 0) close(fds[i]);
+#endif
+  }
+#ifndef _WIN32
+  if (!slot->reaped && slot->pid > 0) {
+    kill((pid_t)slot->pid, SIGKILL);
+    int st = 0;
+    for (;;) {
+      pid_t r = waitpid((pid_t)slot->pid, &st, 0);
+      if (r == (pid_t)slot->pid) break;
+      if (r < 0 && errno == EINTR) continue;
+      break;
+    }
+    slot->reaped = 1;
+  }
+#endif
+  slot->alive = 0;
+  return 1;
+}
+
+int64_t anl_process_kill_pid(int64_t pid, int64_t sig) {
+#ifndef _WIN32
+  if (pid <= 0 || sig < 0 || sig > 128) return -EINVAL;
+  if (kill((pid_t)pid, (int)sig) != 0) return -(int64_t)errno;
+  return 0;
+#else
+  (void)pid;
+  (void)sig;
+  return -ENOSYS;
+#endif
+}
+
+int64_t anl_process_signal_set(int64_t sig, int64_t action) {
+#ifndef _WIN32
+  if (sig <= 0 || sig > 64 || (action != 0 && action != 1)) return -EINVAL;
+  struct sigaction sa;
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = action == 0 ? SIG_DFL : SIG_IGN;
+  sigemptyset(&sa.sa_mask);
+  sa.sa_flags = 0;
+  if (sigaction((int)sig, &sa, NULL) != 0) return -(int64_t)errno;
+  return 0;
+#else
+  (void)sig;
+  (void)action;
+  return -ENOSYS;
+#endif
+}
+
+int64_t anl_process_child_write(int64_t handle, const char *data, int64_t len,
+                                int64_t timeout_ms) {
+  anl_proc_child_slot *slot = anl_proc_child_lookup(handle);
+  if (slot == NULL) return -EINVAL;
+  int fd = (int)slot->fd_in;
+  if (fd < 0) return -EBADF;
+  if (len < 0 || (data == NULL && len > 0)) return -EINVAL;
+  if (len == 0) return 0;
+#ifndef _WIN32
+  struct sigaction ignore;
+  struct sigaction old_pipe;
+  int have_old_pipe = 0;
+  memset(&ignore, 0, sizeof ignore);
+  ignore.sa_handler = SIG_IGN;
+  sigemptyset(&ignore.sa_mask);
+  if (sigaction(SIGPIPE, &ignore, &old_pipe) == 0) have_old_pipe = 1;
+  int64_t deadline = 0;
+  if (timeout_ms > 0) {
+    int64_t now = anl_proc_now_ms();
+    deadline = now > INT64_MAX - timeout_ms ? INT64_MAX : now + timeout_ms;
+  }
+  int64_t off = 0;
+  int64_t ret = 0;
+  for (;;) {
+    if (off >= len) {
+      ret = off;
+      break;
+    }
+    ssize_t n;
+    do {
+      n = write(fd, data + off, (size_t)(len - off));
+    } while (n < 0 && errno == EINTR);
+    if (n > 0) {
+      off += (int64_t)n;
+      continue;
+    }
+    if (n == 0) {
+      ret = -EIO;
+      break;
+    }
+    int e = errno;
+    if (e == EAGAIN || e == EWOULDBLOCK) {
+      if (timeout_ms == 0) {
+        ret = off;
+        break;
+      }
+      int poll_ms = -1;
+      if (timeout_ms > 0) {
+        int64_t now = anl_proc_now_ms();
+        if (now >= deadline) {
+          ret = off;
+          break;
+        }
+        int64_t rem = deadline - now;
+        poll_ms = rem > 5 ? 5 : (int)rem;
+        if (poll_ms < 1) poll_ms = 1;
+      }
+      struct pollfd pfd;
+      pfd.fd = fd;
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+      int pr;
+      do {
+        pr = poll(&pfd, 1, poll_ms);
+      } while (pr < 0 && errno == EINTR);
+      if (pr < 0) {
+        ret = -(int64_t)errno;
+        break;
+      }
+      continue;
+    }
+    ret = -(int64_t)e;
+    break;
+  }
+  if (have_old_pipe) sigaction(SIGPIPE, &old_pipe, NULL);
+  return ret;
+#else
+  (void)fd;
+  (void)data;
+  (void)timeout_ms;
+  return -ENOSYS;
+#endif
+}
+
+#ifdef _WIN32
+int64_t anl_process_spawn_child(const char *argv_blob, int64_t argv_len,
+                                const char *workdir, int64_t workdir_len,
+                                const char *env_blob, int64_t env_len,
+                                int64_t env_mode) {
+  (void)argv_blob;
+  (void)argv_len;
+  (void)workdir;
+  (void)workdir_len;
+  (void)env_blob;
+  (void)env_len;
+  (void)env_mode;
+  return -ENOSYS;
+}
+#endif

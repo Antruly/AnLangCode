@@ -5792,6 +5792,66 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (process.result_free %%%zu))", t, hv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "process.spawn_child")) {
+    if (len != 5) return fail(g->ctx, expr, "process.spawn_child takes argv blob, workdir, env blob, env_mode");
+    const anl_sexpr *at = NULL, *wt = NULL, *et = NULL, *mt = NULL;
+    size_t av = 0, wv = 0, ev = 0, mv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &wt, &wv) ||
+        !lower_expr(g, items[3], &et, &ev) || !lower_expr(g, items[4], &mt, &mv)) return false;
+    if (!atom_is(at, "string") || !atom_is(wt, "string") || !atom_is(et, "string"))
+      return fail(g->ctx, expr, "process.spawn_child requires argv blob, workdir and env strings");
+    if (!atom_is(mt, "i64")) return fail(g->ctx, expr, "process.spawn_child requires i64 env_mode");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.spawn_child %%%zu %%%zu %%%zu %%%zu))",
+                         t, av, wv, ev, mv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.child_info") || atom_is(head, "process.child_wait") ||
+      atom_is(head, "process.kill_pid") || atom_is(head, "process.signal_set")) {
+    const char *op = atom_is(head, "process.child_info") ? "process.child_info" :
+                     atom_is(head, "process.child_wait") ? "process.child_wait" :
+                     atom_is(head, "process.kill_pid") ? "process.kill_pid" :
+                                                         "process.signal_set";
+    if (len != 3) return fail(g->ctx, expr, "process child/signal op takes two i64 operands");
+    const anl_sexpr *at = NULL, *bt = NULL; size_t av = 0, bv = 0;
+    if (!lower_expr(g, items[1], &at, &av) || !lower_expr(g, items[2], &bt, &bv) ||
+        !atom_is(at, "i64") || !atom_is(bt, "i64"))
+      return fail(g->ctx, expr, "process child/signal op requires i64 operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, av, bv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.child_close_io")) {
+    if (len != 3) return fail(g->ctx, expr, "process.child_close_io takes handle and stream index");
+    const anl_sexpr *ht = NULL, *wt = NULL; size_t hv = 0, wv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &wt, &wv) ||
+        !atom_is(ht, "i64") || !atom_is(wt, "i64"))
+      return fail(g->ctx, expr, "process.child_close_io requires i64 handle and i64 index");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.child_close_io %%%zu %%%zu))", t, hv, wv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.child_free")) {
+    if (len != 2) return fail(g->ctx, expr, "process.child_free takes handle");
+    const anl_sexpr *ht = NULL; size_t hv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !atom_is(ht, "i64"))
+      return fail(g->ctx, expr, "process.child_free requires i64 handle");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.child_free %%%zu))", t, hv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "process.child_write")) {
+    if (len != 4) return fail(g->ctx, expr, "process.child_write takes handle, data, timeout_ms");
+    const anl_sexpr *ht = NULL, *dt = NULL, *tt = NULL; size_t hv = 0, dv = 0, tv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &tt, &tv))
+      return false;
+    if (!atom_is(ht, "i64") || !atom_is(dt, "string") || !atom_is(tt, "i64"))
+      return fail(g->ctx, expr, "process.child_write requires i64 handle, string data, i64 timeout_ms");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (process.child_write %%%zu %%%zu %%%zu))", t, hv, dv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "simd.splat_u8") || atom_is(head, "simd.splat_u8_32")) {
     const bool wide = atom_is(head, "simd.splat_u8_32");
     const char *op = wide ? "simd.splat_u8_32" : "simd.splat_u8";

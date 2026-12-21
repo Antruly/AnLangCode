@@ -534,6 +534,9 @@ process-test: all
 process-time-test: all
 	python3 tests/process_time_smoke.py
 
+process-signals-test: all
+	python3 tests/process_signals_smoke.py
+
 fs-result-test: all
 	python3 tests/fs_result_smoke.py
 

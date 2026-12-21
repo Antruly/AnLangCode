@@ -1560,6 +1560,14 @@ static bool ensure_process_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_process_result_signal", "declare i64 @anl_process_result_signal(i64)") &&
          ensure_plain_decl(b, "R:anl_process_result_string", "declare ptr @anl_process_result_string(i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_process_result_free", "declare i32 @anl_process_result_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_spawn_child", "declare i64 @anl_process_spawn_child(ptr, i64, ptr, i64, ptr, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_child_info", "declare i64 @anl_process_child_info(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_child_wait", "declare i64 @anl_process_child_wait(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_child_close_io", "declare i32 @anl_process_child_close_io(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_child_free", "declare i32 @anl_process_child_free(i64)") &&
+         ensure_plain_decl(b, "R:anl_process_kill_pid", "declare i64 @anl_process_kill_pid(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_signal_set", "declare i64 @anl_process_signal_set(i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_process_child_write", "declare i64 @anl_process_child_write(i64, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_process_free_buf", "declare void @anl_process_free_buf(ptr)");
 }
 static bool ensure_json_decls(bctx *b) {
@@ -4668,6 +4676,73 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i32 @anl_process_result_free(i64 %s)", r, v);
     em(f, "  %s = icmp ne i32 %s, 0", ok, r);
     b->need_process = true; *ot="i1"; *ov=ok; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "process.spawn_child")) {
+    if (len != 5) return bfail(b, op, "process.spawn_child takes argv, workdir, env, env_mode");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) || !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *ap=new_val(f),*al=new_val(f),*wp=new_val(f),*wl=new_val(f);
+    char *ep=new_val(f),*el=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ap, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", al, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", wp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", wl, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ep, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", el, v3);
+    em(f, "  %s = call i64 @anl_process_spawn_child(ptr %s, i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, i64 %s)",
+       r, ap, al, wp, wl, ep, el, v4);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "process.child_info") || atom_eq(head, "process.child_wait") ||
+      atom_eq(head, "process.kill_pid") || atom_eq(head, "process.signal_set")) {
+    if (len != 3) return bfail(b, op, "process child/signal op takes two i64");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL))
+      return false;
+    if (!ensure_process_decls(b)) return false;
+    const char *fn = atom_eq(head, "process.child_info") ? "anl_process_child_info" :
+                     atom_eq(head, "process.child_wait") ? "anl_process_child_wait" :
+                     atom_eq(head, "process.kill_pid") ? "anl_process_kill_pid" :
+                                                         "anl_process_signal_set";
+    char *r=new_val(f);
+    em(f, "  %s = call i64 @%s(i64 %s, i64 %s)", r, fn, v1, v2);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "process.child_close_io")) {
+    if (len != 3) return bfail(b, op, "process.child_close_io takes handle and stream");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL))
+      return false;
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f),*ok=new_val(f);
+    em(f, "  %s = call i32 @anl_process_child_close_io(i64 %s, i64 %s)", r, v1, v2);
+    em(f, "  %s = icmp ne i32 %s, 0", ok, r);
+    b->need_process = true; *ot="i1"; *ov=ok; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "process.child_free")) {
+    if (len != 2) return bfail(b, op, "process.child_free takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *r=new_val(f),*ok=new_val(f);
+    em(f, "  %s = call i32 @anl_process_child_free(i64 %s)", r, v1);
+    em(f, "  %s = icmp ne i32 %s, 0", ok, r);
+    b->need_process = true; *ot="i1"; *ov=ok; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "process.child_write")) {
+    if (len != 4) return bfail(b, op, "process.child_write takes handle, data, timeout_ms");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) || !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_process_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    em(f, "  %s = call i64 @anl_process_child_write(i64 %s, ptr %s, i64 %s, i64 %s)",
+       r, v1, dp, dl, v3);
+    b->need_process = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "bit.popcount_u32") || atom_eq(head, "bit.clz_u32") || atom_eq(head, "bit.ctz_u32") ||
       atom_eq(head, "bit.popcount_u64") || atom_eq(head, "bit.clz_u64") || atom_eq(head, "bit.ctz_u64")) {

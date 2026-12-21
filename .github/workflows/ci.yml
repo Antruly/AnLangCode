@@ -331,6 +331,7 @@ jobs:
           time-of-day-test
           process-test
           process-time-test
+          process-signals-test
           fs-result-test
           path-test
           glob-test
