@@ -64,6 +64,11 @@ typedef struct anl_llvm_native_config {
   const char *const *exports;  /* public unqualified function names */
   size_t export_count;
   bool shared_runtime;         /* emit helpers as merged linkonce_odr */
+  /* Native ABI guard symbols: library modules define them, consumers
+   * reference them so a mismatched .anl.so fails in the dynamic loader. */
+  const char *const *abi_symbols;
+  size_t abi_symbol_count;
+  bool abi_define;
 } anl_llvm_native_config;
 
 anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,

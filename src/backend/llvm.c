@@ -14644,6 +14644,49 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
       b.oom = true;
     }
   }
+  if (b.native != NULL && b.native->abi_symbol_count > 0u &&
+      b.native->abi_symbols != NULL) {
+    if (b.native->abi_define) {
+      for (size_t i = 0; i < b.native->abi_symbol_count; ++i) {
+        const char *sym = b.native->abi_symbols[i];
+        if (sym == NULL || !b_append(&b, out, "@%s = global i8 0\n",
+                                     sym)) {
+          b.oom = true;
+          break;
+        }
+      }
+    } else {
+      for (size_t i = 0; i < b.native->abi_symbol_count; ++i) {
+        const char *sym = b.native->abi_symbols[i];
+        if (sym == NULL ||
+            !b_append(&b, out, "@%s = external global i8\n", sym) ||
+            !b_append(&b, out, "@__anl_abi_ref_%zu = private global ptr @%s\n",
+                      i, sym)) {
+          b.oom = true;
+          break;
+        }
+      }
+      if (!b.oom) {
+        if (!b_append(&b, out, "@llvm.compiler.used = appending global [%zu x ptr]"
+                           " [", b.native->abi_symbol_count)) {
+          b.oom = true;
+        }
+        for (size_t i = 0; i < b.native->abi_symbol_count && !b.oom; ++i) {
+          if (!b_append(&b, out, "%sptr @__anl_abi_ref_%zu",
+                        i == 0u ? "" : ", ", i)) {
+            b.oom = true;
+          }
+        }
+        if (!b.oom &&
+            !b_append(&b, out, "], section \"llvm.metadata\"\n")) {
+          b.oom = true;
+        }
+      }
+    }
+    if (!b.oom) {
+      if (!anl_buf_append_byte(out, (unsigned char)'\n')) b.oom = true;
+    }
+  }
   anl_buf_free(&b.globals);
   anl_buf_free(&b.declares);
   anl_buf_free(&b.dbg_md);

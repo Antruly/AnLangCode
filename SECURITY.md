@@ -65,6 +65,20 @@ your libc and whatever provider libraries it uses. Treat it like any other
 compiled program: review the code it came from, and do not run binaries from
 untrusted sources.
 
+### Prebuilt native modules and `.anl.so` libraries
+
+Native AnLang interfaces (`.anh`) bind to prebuilt `.anlo` objects, `.anla`
+archives and `.anl.so` shared libraries through ABI/layout/target/compiler
+versions, contract and codegen hashes, and the export set. `anlangc` validates
+these before linking and emits a load-time ABI guard symbol so swapping in an
+incompatible `.anl.so` fails in the dynamic loader. Those checks detect
+mismatches and accidental replacement; they are not signatures and do not
+re-prove the memory safety or intent of the binary. A prebuilt module is trusted
+code (the same trust boundary as a Rust rlib or a dependency crate containing
+`unsafe`), so only consume `.anh`/`.anlo`/`.anla`/`.anl.so` artifacts from
+toolchains and directories you trust, and keep `$ORIGIN`, `LD_LIBRARY_PATH` and
+`ANLANG_LIB_PATH` pointed at trusted locations.
+
 ### Cryptography notice
 
 The `crypto` and `tls` standard-library modules provide safe wrappers over

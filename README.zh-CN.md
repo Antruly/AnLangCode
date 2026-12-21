@@ -97,6 +97,7 @@ anlangc build --shared lib.anl -o libfoo.so # 生成 C ABI 动态库（无需 ma
 anlangc build --shared lib.anl              # 默认输出当前目录的 lib<stem>.so
 anlangc build --static lib.anl -o libfoo.anla # 生成 C ABI 静态库（打包 runtime，无需 main）
 anlangc build --static lib.anl              # 默认输出当前目录的 lib<stem>.anla
+anlangc build --anl-shared lib.anl -o libfoo.anl.so # 原生 ABI 动态库 + foo.anh 伴随头
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # 生成模块接口
 anlangc anh --check file.anh                # 校验接口文件
@@ -111,7 +112,10 @@ Linux ELF C ABI 动态库并链入 runtime 静态库，未给 `-o` 时在当前�
 `lib<stem>.so`；`--static` 生成打包了 `libanlangrt.a` 的
 `lib<stem>.anla` 静态归档，C 程序可直接用
 `cc app.c libfoo.anla -lz -ldl -lm -lpthread` 链接。导出限制与缓冲区所有权规则见
-[docs/C_FFI.md](docs/C_FFI.md) 第 7 节。
+[docs/C_FFI.md](docs/C_FFI.md) 第 7 节；`--anl-shared` 生成携带 `.anlmeta`
+与伴随 `.anh` 的 Linux ELF 原生 AnLang ABI 动态库 `.anl.so`，消费方导入
+`.anh` 后经 `DT_NEEDED` 直接链接，并在编译期校验元数据、运行时由加载器校验
+ABI 守卫符号，详见 [docs/DUAL_ABI.md](docs/DUAL_ABI.md)。
 
 ## AnLangCode 如何工作
 

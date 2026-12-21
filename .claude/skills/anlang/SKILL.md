@@ -28,6 +28,7 @@ anlangc native-run file.anl arg1   # native build + execute with args
 anlangc build file.anl -o app      # native executable
 anlangc build --shared lib.anl -o libfoo.so  # C ABI shared library from (export c), no main needed
 anlangc build --static lib.anl -o libfoo.anla  # C ABI static library archive (bundles runtime), no main needed
+anlangc build --anl-shared lib.anl -o libfoo.anl.so  # native AnLang ABI shared library + foo.anh header
 anlangc build file.anl -o app --cpu native  # AVX2/ymm target profile (baseline|x86-64-v2|x86-64-v3|native)
 anlangc --target windows build file.anl -o app.exe  # x86_64-pc-windows-gnu cross build (ANLANG_MINGW_GCC / x86_64-w64-mingw32-gcc)
 anlangc --target windows emit-llvm file.anl  # Windows COFF datalayout + x86_64-pc-windows-gnu triple

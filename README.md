@@ -105,6 +105,7 @@ anlangc build --shared lib.anl -o libfoo.so # C ABI shared library (no main need
 anlangc build --shared lib.anl              # default output: ./lib<stem>.so
 anlangc build --static lib.anl -o libfoo.anla # C ABI static library (bundles runtime, no main)
 anlangc build --static lib.anl              # default output: ./lib<stem>.anla
+anlangc build --anl-shared lib.anl -o libfoo.anl.so # native ABI shared library + foo.anh
 anlangc emit-llvm file.anl out.ll
 anlangc anh file.anl -o file.anh            # emit a module interface
 anlangc anh --check file.anh                # validate an interface file
@@ -120,8 +121,12 @@ has its own cache file. `--shared` builds a Linux ELF C ABI shared library from
 `(export c)` functions, links the runtime archive, and writes `lib<stem>.so` in
 the current directory when `-o` is omitted; `--static` builds a
 `lib<stem>.anla` static archive that bundles `libanlangrt.a` so C programs can
-link with `cc app.c libfoo.anla -lz -ldl -lm -lpthread`. See
-[docs/C_FFI.md](docs/C_FFI.md) for the export and buffer-ownership rules.
+link with `cc app.c libfoo.anla -lz -ldl -lm -lpthread`. `--anl-shared`
+builds a Linux ELF native AnLang ABI shared library (`.anl.so`) with an
+embedded `.anlmeta` section and companion `.anh` interface; consumers import the
+`.anh` and link directly through `DT_NEEDED` with compile-time metadata and
+load-time ABI guard validation. See [docs/C_FFI.md](docs/C_FFI.md) for the C ABI
+export rules and [docs/DUAL_ABI.md](docs/DUAL_ABI.md) for the native ABI.
 
 ## How AnLangCode works
 

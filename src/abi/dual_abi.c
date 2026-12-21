@@ -77,6 +77,33 @@ static bool hex_equal(const char *a, const char *b) {
   return a[64] == '\0' && b[64] == '\0';
 }
 
+char *anl_dual_abi_symbol(anl_arena *arena, const anl_dual_meta *meta) {
+  if (arena == NULL || meta == NULL || meta->abi_version <= 0 ||
+      meta->layout_version <= 0) {
+    return NULL;
+  }
+  if (meta->contract_hash == NULL ||
+      !anl_dual_hex64(meta->contract_hash, strlen(meta->contract_hash)) ||
+      meta->codegen_hash == NULL ||
+      !anl_dual_hex64(meta->codegen_hash, strlen(meta->codegen_hash))) {
+    return NULL;
+  }
+  char contract[65];
+  char codegen[65];
+  for (size_t i = 0; i < 64u; ++i) {
+    contract[i] = hex_lower(meta->contract_hash[i]);
+    codegen[i] = hex_lower(meta->codegen_hash[i]);
+  }
+  contract[64] = '\0';
+  codegen[64] = '\0';
+  char buf[256];
+  int n = snprintf(buf, sizeof buf, "anl_abi_v%d_l%d_%s_%s",
+                   meta->abi_version, meta->layout_version, contract, codegen);
+  if (n <= 0 || (size_t)n >= sizeof buf) return NULL;
+  return anl_arena_strndup(arena, buf, (size_t)n);
+}
+
+
 char *anl_dual_symbol_name(anl_arena *arena, const char *module_id,
                            size_t module_id_len, const char *name,
                            size_t name_len, size_t *out_len) {
@@ -823,6 +850,13 @@ static anl_status parse_elf_meta(anl_arena *arena, const unsigned char *data,
   }
   if (data[4] != 2u || data[5] != 1u || data[6] != 1u) {
     dual_err(err, errcap, "only little-endian ELF64 objects are supported");
+    return ANL_ERR_FORMAT;
+  }
+  uint16_t e_type = 0;
+  read_le16(data + 16, &e_type);
+  if (e_type != 1u && e_type != 3u) {
+    dual_err(err, errcap,
+             "only ELF relocatable objects and shared libraries are supported");
     return ANL_ERR_FORMAT;
   }
   uint64_t shoff = 0;

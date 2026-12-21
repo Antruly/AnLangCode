@@ -45,6 +45,15 @@ char *anl_dual_symbol_name(anl_arena *arena, const char *module_id,
                            size_t module_id_len, const char *name,
                            size_t name_len, size_t *out_len);
 
+/*
+ * Load-time ABI guard symbol name derived from the metadata:
+ * anl_abi_v<abi>_l<layout>_<contract>_<codegen> with lowercase hashes.
+ * Native library binaries define it (as a weak data symbol) and consumers
+ * reference it, so swapping a .anl.so for one with a different interface fails
+ * in the dynamic loader before main runs.
+ */
+char *anl_dual_abi_symbol(anl_arena *arena, const anl_dual_meta *meta);
+
 bool anl_dual_hex64(const char *s, size_t len);
 
 /* Validate version/layout/target/compiler against the running toolchain. */

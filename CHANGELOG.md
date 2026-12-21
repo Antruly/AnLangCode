@@ -10,6 +10,17 @@ conventional commit subjects.
 
 ### Added
 
+- Native AnLang ABI dynamic library vertical slice: `anlangc build
+  --anl-shared lib.anl -o libfoo.anl.so [--anh foo.anh]` emits a Linux ELF
+  `.anl.so` with exported module-namespaced symbols, `(export c)` aliases,
+  embedded `.anlmeta`, deterministic companion `.anh`, SONAME and PIC code.
+  Consumers import the `.anh`, resolve `libfoo.anl.so` (or `<stem>.anl.so`),
+  validate ABI/layout/target/compiler/contract/codegen/export metadata at
+  build time, link through `DT_NEEDED` with `$ORIGIN` runpath, and reference a
+  load-time ABI guard symbol so swapping in an incompatible `.so` fails in the
+  dynamic loader. Native helper/runtime state merges across `.so` boundaries
+  through ELF symbol preemption, while the final executable exports the
+  `libanlangrt.a` C runtime symbols. Tests: `make dual-abi-dynamic-test`.
 - `std.anio`, `std.anio_tcp`, `std.anio_udp`, `std.anio_pipe` and
   `std.anio_op_tcp` standard-library modules as thin adapters over the
   vendored Antruly/anio snapshot (`anlang/lib/vendor/anio/`, all five source

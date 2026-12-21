@@ -47,7 +47,7 @@ TOOLS = [
     },
     {
         "name": "anlang_build",
-        "description": "Compile a .anl/.anlir program to a native executable, C ABI shared library, or C ABI static library archive (clang/ar via anlangc build; --shared adds -shared -fPIC and does not require main; --static builds a .anla archive bundling libanlangrt.a and does not require main; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native; optional --target host|linux|windows).",
+        "description": "Compile a .anl/.anlir program to a native executable, C ABI shared library, C ABI static library archive, or native AnLang ABI shared library (clang/ar via anlangc build; --shared adds -shared -fPIC and does not require main; --static builds a .anla archive bundling libanlangrt.a and does not require main; --anl-shared builds a native ABI .anl.so with embedded .anlmeta and companion .anh header; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native; optional --target host|linux|windows).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -56,6 +56,8 @@ TOOLS = [
                 "output": {"type": "string", "description": "Output executable, shared library, or static archive path"},
                 "shared": {"type": "boolean", "description": "Build a C ABI shared library (-shared -fPIC)"},
                 "static": {"type": "boolean", "description": "Build a C ABI static library archive (.anla bundling runtime)"},
+                "anl_shared": {"type": "boolean", "description": "Build a native AnLang ABI shared library (.anl.so with .anlmeta and companion .anh)"},
+                "anh": {"type": "string", "description": "Companion .anh interface path for --anl-shared"},
                 "cpu": {"type": "string", "description": "Target CPU profile: baseline, x86-64-v2, x86-64-v3, or native"},
                 "target": {"type": "string", "description": "Target platform: host, linux, or windows (x86_64-pc-windows-gnu cross build)"}
             }
@@ -266,6 +268,11 @@ def tool_call(name, args):
                 cmd.append("--shared")
             if args.get("static") is True:
                 cmd.append("--static")
+            if args.get("anl_shared") is True:
+                cmd.append("--anl-shared")
+            anh = args.get("anh")
+            if isinstance(anh, str) and anh:
+                cmd.extend(["--anh", anh])
             cpu = args.get("cpu")
             if isinstance(cpu, str) and cpu:
                 cmd.extend(["--cpu", cpu])

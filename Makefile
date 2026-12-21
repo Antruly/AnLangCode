@@ -282,6 +282,9 @@ anh-test: all
 dual-abi-test: all
 	python3 tests/dual_abi_smoke.py
 
+dual-abi-dynamic-test: all
+	python3 tests/dual_abi_dynamic_smoke.py
+
 fuzz-test: all
 	python3 tests/fuzz_smoke.py
 
