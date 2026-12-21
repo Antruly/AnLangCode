@@ -116,6 +116,7 @@ make std-http3-test    # std.http3 适配层逻辑测试双后端（qpack/frame/
 make std-grpc-test     # std.grpc 适配层逻辑测试双后端
 make std-protocols-test # std.http1/std.http2 smoke 与 include path 检查
 make std-protocols2-test # std.http3/std.grpc smoke 与 include path 检查
+make http-client-test  # std.http1_client 纯 AnLang HTTP/1.1 客户端（请求构建/头解析/chunked/keep-alive/重定向/cookie/超时）双后端 loopback smoke 测试
 make regex-test        # POSIX 正则安全封装测试
 make zlib-test         # zlib 压缩/解压安全封装测试
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试

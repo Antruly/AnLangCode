@@ -653,6 +653,9 @@ backends-test: all
 net-test: all
 	python3 tests/net_smoke.py
 
+http-client-test: all
+	python3 tests/http_client_smoke.py
+
 async-test: all
 	python3 tests/async_smoke.py
 

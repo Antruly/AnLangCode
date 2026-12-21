@@ -3039,3 +3039,16 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `w_field_is_map_entry(flags: u32) -> bool`（effects: 无）
 - `w_len_delim_size(payload_len: u64) -> u64`（effects: 无）
 - `w_tag_size(field_no: u64, wire: u32) -> u64`（effects: 无）
+
+## `std.http1_client`（纯 AnLang HTTP/1.1 客户端）
+
+基于 `std.net` 同步套接字的纯 AnLang HTTP/1.1 客户端，仅支持明文 HTTP（HTTPS 返回 `err_unsupported_scheme`，不静默降级）。所有阻塞操作受单调时钟 deadline 约束，头部/正文/cookie 均有大小上限，错误统一以负值错误码显式返回。
+
+- 错误码：`err_ok`、`err_invalid_arg`、`err_bad_url`、`err_unsupported_scheme`、`err_connect`、`err_timeout`、`err_io`、`err_protocol`、`err_too_large`、`err_too_many_headers`、`err_bad_chunk`、`err_redirect_limit`、`err_invalid_handle`、`error_message(code)`、`error_message` 文本查询
+- 默认/上限常量：`default_timeout_ms`、`default_max_body`、`default_max_headers`、`default_max_redirects`、`max_header_bytes`、`max_cookie_count`、`max_cookie_header_bytes`、`max_config_timeout_ms`、`max_config_body`、`max_config_headers`、`max_config_redirects`
+- URL：`parse_url`、`parse_url_normalized`、`resolve_location`、`format_url_parts`、`format_origin`
+- 请求构建：`request_new`、`request_get`、`request_post`、`build_request`、`build_request_parts`、`method_valid`、`headers_validate_blob`
+- 响应头解析：`parse_status_line`、`parse_header_block`、`parse_response_head`、`parse_header_line`；头部查找大小写不敏感（`header_get`、`header_get_all`、`header_has`、`header_count_named`、`header_has_token`），重复头按顺序保留
+- 正文解码：`decode_chunked`、`decode_one_chunk`、`parse_chunk_size_line`、`parse_chunk_trailers`、`body_none`、`body_length`、`body_chunked`、`body_close`
+- Cookie：`cookie_jar_new`、`cookie_jar_add`、`cookie_jar_get`、`cookie_jar_remove`、`cookie_jar_clear`、`cookie_jar_header`、`cookie_jar_count`（域/路径匹配与大小上限）
+- 客户端连接与请求：`client_new`、`client_new_with`、`client_close`、`client_free`、`client_disconnect`、`client_get`、`client_post`、`client_request`、`client_send`、`client_timeout_ms`、`client_max_body`、`client_max_headers`、`client_max_redirects`、`client_cookies`、`client_cookie_get`、`client_clear_cookies`、`client_set_cookie_jar`、`client_add_cookie`；支持 keep-alive 连接复用、重定向上限与基础 cookie 存储
