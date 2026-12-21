@@ -18,7 +18,21 @@
 #include <unistd.h>
 
 extern char **environ;
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
+#include <windows.h>
+#endif
+
+static char **anl_env_list(void) {
+#ifdef _WIN32
+  return _environ;
+#else
+  if (environ == NULL) return NULL;
+  return environ;
+#endif
+}
 
 #define ANL_PROC_MAX_SLOTS 128
 #define ANL_PROC_SLOT_BITS 8
@@ -80,24 +94,21 @@ static char *anl_proc_copy_bytes(const char *data, size_t len) {
 }
 
 int64_t anl_env_count(void) {
-#ifndef _WIN32
-  if (environ == NULL) return 0;
+  char **env = anl_env_list();
+  if (env == NULL) return 0;
   int64_t count = 0;
-  for (char **p = environ; *p != NULL; ++p) {
+  for (char **p = env; *p != NULL; ++p) {
     if (**p != '\0') count += 1;
   }
   return count;
-#else
-  return 0;
-#endif
 }
 
 char *anl_env_entry_at(int64_t index, int64_t *out_len) {
   if (out_len != NULL) *out_len = 0;
-#ifndef _WIN32
-  if (index < 0 || environ == NULL) return NULL;
+  char **env = anl_env_list();
+  if (index < 0 || env == NULL) return NULL;
   int64_t i = 0;
-  for (char **p = environ; *p != NULL; ++p) {
+  for (char **p = env; *p != NULL; ++p) {
     if (**p == '\0') continue;
     if (i == index) {
       size_t len = strlen(*p);
@@ -108,10 +119,6 @@ char *anl_env_entry_at(int64_t index, int64_t *out_len) {
     i += 1;
   }
   return NULL;
-#else
-  (void)index;
-  return NULL;
-#endif
 }
 
 void anl_process_free_buf(void *p) {
@@ -145,9 +152,46 @@ int64_t anl_process_chdir(const char *path, int64_t len) {
   if (rc != 0) return 0;
   return 1;
 #else
-  (void)path;
-  (void)len;
-  return 0;
+  if (path == NULL || len < 0) {
+    errno = EINVAL;
+    return 0;
+  }
+  if (len > 0 && memchr(path, '\0', (size_t)len) != NULL) {
+    errno = EINVAL;
+    return 0;
+  }
+  char *copy = anl_proc_copy_bytes(path, (size_t)len);
+  if (copy == NULL) {
+    errno = ENOMEM;
+    return 0;
+  }
+  char *terminated = (char *)realloc(copy, (size_t)len + 1u);
+  if (terminated == NULL) {
+    free(copy);
+    errno = ENOMEM;
+    return 0;
+  }
+  terminated[len] = '\0';
+  for (int64_t i = 0; i < len; ++i) {
+    if (terminated[i] == '/') terminated[i] = '\\';
+  }
+  BOOL ok = SetCurrentDirectoryA(terminated);
+  DWORD err = ok ? 0u : GetLastError();
+  free(terminated);
+  if (!ok) {
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND ||
+        err == ERROR_INVALID_DRIVE) {
+      errno = ENOENT;
+    } else if (err == ERROR_ACCESS_DENIED) {
+      errno = EACCES;
+    } else if (err == ERROR_INVALID_NAME) {
+      errno = EINVAL;
+    } else {
+      errno = EIO;
+    }
+    return 0;
+  }
+  return 1;
 #endif
 }
 

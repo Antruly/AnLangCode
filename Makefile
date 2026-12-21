@@ -267,6 +267,9 @@ consistency-test: all
 win-native-test: all
 	python3 tests/win_native_smoke.py
 
+win-suite-test: all
+	python3 tests/win_suite_smoke.py
+
 sync-test:
 	python3 scripts/check_sync.py
 

@@ -1,0 +1,17 @@
+# Windows platform-independent stdlib suite manifest.
+# Format: <test-name> <category> <modes>
+#   test-name -> tests/win_suite/<test-name>.anl
+#   expected  -> tests/win_suite/<test-name>.expected (host/Linux default)
+#                tests/win_suite/<test-name>.expected.windows (optional Windows target)
+#   modes     -> comma-separated: interpreter,native
+containers containers interpreter,native
+strings strings interpreter,native
+json json interpreter,native
+utf8 utf-8 interpreter,native
+math math interpreter,native
+regex_contract regex interpreter,native
+fs fs interpreter,native
+process process interpreter,native
+time time interpreter,native
+os os interpreter,native
+threads threads interpreter,native

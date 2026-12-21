@@ -209,6 +209,7 @@ jobs:
           fuzz-test
           visibility-test
           diag-test
+          win-suite-test
           EOF
       - name: Stdlib gates shard ${{ matrix.shard }} of 3
         run: |

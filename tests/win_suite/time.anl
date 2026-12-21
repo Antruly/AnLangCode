@@ -1,0 +1,76 @@
+(anl 1
+  (module winsuite.time)
+  (import "../../lib/std/time.anl"
+    (only unix_seconds monotonic_ns monotonic_ms sleep_ms iso8601_utc
+          iso8601_utc_or format_iso8601_utc_or utc_year utc_month utc_day utc_hour utc_minute
+          utc_second utc_weekday utc_day_of_year parse_iso8601_utc_or
+          parse_iso8601_utc utc_from_parts_or utc_from_parts
+          format_iso8601_offset_or format_iso8601_offset format_http_date
+          parse_http_date_or parse_http_date iso_weekday iso_week_year
+          iso_week_number format_iso8601_date parse_iso8601_date_or
+          duration_ns_from_parts ns_to_us ns_to_ms ns_to_s ms_to_ns s_to_ns
+          duration_add_ns duration_sub_ns))
+  (import "../../lib/std/io.anl"
+    (only println_bool println_i64 println_u64))
+  (import "../../lib/std/string.anl" (only println_string))
+
+  (fn main (params) (ret u32) (effects io alloc)
+    (call println_string "time-live")
+    (call println_bool (gt (call unix_seconds) (const i64 1000000000)))
+    (let a (call monotonic_ns))
+    (call sleep_ms (const u64 5))
+    (let b (call monotonic_ns))
+    (call println_bool (gt b a))
+    (call println_bool (ge (call monotonic_ms) (const u64 0)))
+
+    (call println_string "time-format")
+    (call println_string (call iso8601_utc (const i64 0)))
+    (call println_string (call iso8601_utc (const i64 1700000000)))
+    (call println_string (call iso8601_utc_or (const i64 -1) "fb"))
+    (call println_string (call format_iso8601_utc_or (const i64 253402300799) "FB"))
+    (call println_string (call format_iso8601_utc_or (const i64 253402300800) "FB"))
+    (call println_i64 (call utc_year (const i64 1700000000)))
+    (call println_i64 (call utc_month (const i64 1700000000)))
+    (call println_i64 (call utc_day (const i64 1700000000)))
+    (call println_i64 (call utc_hour (const i64 1700000000)))
+    (call println_i64 (call utc_minute (const i64 1700000000)))
+    (call println_i64 (call utc_second (const i64 1700000000)))
+    (call println_i64 (call utc_weekday (const i64 1700000000)))
+    (call println_i64 (call utc_day_of_year (const i64 1700000000)))
+    (call println_string (call format_iso8601_offset (const i64 0) (const i64 90)))
+    (call println_string (call format_iso8601_offset (const i64 10000) (const i64 -90)))
+    (call println_string (call format_iso8601_offset (const i64 86400) (const i64 -330)))
+    (call println_string (call format_iso8601_offset_or (const i64 0) (const i64 2000) "FB"))
+    (call println_i64 (call parse_iso8601_utc_or "2023-11-14T22:13:20Z" (const i64 7)))
+    (call println_i64 (call parse_iso8601_utc_or "2023-02-29T00:00:00Z" (const i64 7)))
+    (call println_i64 (call parse_iso8601_utc_or "2024-02-29T00:00:00Z" (const i64 7)))
+    (call println_i64 (call parse_iso8601_utc "1970-01-01T00:00:01Z"))
+    (call println_i64 (call utc_from_parts_or (const i64 2024) (const i64 2) (const i64 29)
+                       (const i64 0) (const i64 0) (const i64 0) (const i64 -1)))
+    (call println_i64 (call utc_from_parts_or (const i64 2023) (const i64 2) (const i64 29)
+                       (const i64 0) (const i64 0) (const i64 0) (const i64 -1)))
+    (call println_i64 (call utc_from_parts (const i64 1970) (const i64 1) (const i64 1)
+                       (const i64 0) (const i64 0) (const i64 1)))
+    (call println_string (call format_http_date (const i64 0)))
+    (call println_i64 (call parse_http_date_or "Thu, 01 Jan 1970 00:00:00 GMT" (const i64 9)))
+    (call println_i64 (call parse_http_date_or "Fri, 01 Jan 1970 00:00:00 GMT" (const i64 9)))
+    (call println_i64 (call parse_http_date "Thu, 01 Jan 1970 00:00:00 GMT"))
+    (call println_i64 (call iso_weekday (const i64 1700000000)))
+    (call println_i64 (call iso_week_year (const i64 1700000000)))
+    (call println_i64 (call iso_week_number (const i64 1700000000)))
+    (call println_string (call format_iso8601_date (const i64 1700000000)))
+    (call println_i64 (call parse_iso8601_date_or "2023-11-14" (const i64 1)))
+    (call println_i64 (call parse_iso8601_date_or "2023-13-01" (const i64 1)))
+
+    (call println_string "time-duration")
+    (let ns (call duration_ns_from_parts (const u64 1) (const u64 2) (const u64 3)))
+    (call println_u64 ns)
+    (call println_u64 (call ns_to_us ns))
+    (call println_u64 (call ns_to_ms ns))
+    (call println_u64 (call ns_to_s (call s_to_ns (const u64 3))))
+    (call println_u64 (call ms_to_ns (const u64 5)))
+    (call println_u64 (call duration_add_ns (const u64 1000) (const u64 2000)))
+    (call println_u64 (call duration_sub_ns (const u64 3000) (const u64 1000)))
+
+    (call println_string "time-ok")
+    (return (const u32 0))))

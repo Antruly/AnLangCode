@@ -2492,7 +2492,7 @@ static anl_status res_legacy_impl(anl_arena *arena, const char *from_path,
     size_t from_len = strlen(from_path);
     size_t cut = 0;
     for (size_t i = from_len; i > 0; --i) {
-      if (from_path[i - 1u] == '/') {
+      if (from_path[i - 1u] == '/' || from_path[i - 1u] == '\\') {
         cut = i;
         break;
       }

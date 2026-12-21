@@ -1,11 +1,13 @@
 # Windows build and runtime status
 
-Status date: 2026-12-21. This document tracks the Windows adaptation slice:
+Status date: 2026-12-22. This document tracks the Windows adaptation slice:
 building `anlangc.exe` with MinGW-w64, running it on Windows 10, and the current
 `std.os` / runtime platform matrix. Anything not listed as verified below is
 explicitly marked **unverified**. Raw guest output and the exact commands are in
-[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md); the verification programs live in
-`tests/win32/`.
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md); the Windows-specific probe programs
+live in `tests/win32/`, and the platform-independent standard-library suite
+live in `tests/win_suite/` with the host/guest driver
+`scripts/win_test_suite.sh`.
 
 ## Summary
 
@@ -20,6 +22,16 @@ explicitly marked **unverified**. Raw guest output and the exact commands are in
   same vendored mbedTLS subset, not re-verified in the Windows VM in this slice), `std.zlib` compress/decompress, `std.process`/`std.env`/`std.time`,
   `std.fs` file/dir/walk/realpath/symlink operations, and existing interpreter
   examples and test cases.
+- Platform-independent standard-library suite added on 2026-12-22
+  (`tests/win_suite/`, 11 programs covering containers, strings, JSON, UTF-8,
+  math, regex contract, fs, process/env, time, os and threads/sync). On the
+  Windows 10 VM every program passed on both `anlangc.exe run` (interpreter)
+  and the cross-built native `.exe` against golden output (22/22 sections,
+  all exit `0`), including the Windows `std.regex` and `epoll` ENOSYS
+  contracts. The Linux gate `make win-suite-test` checks the manifest, driver
+  script syntax/negative cases and all 11 programs on the host interpreter and
+  native backend. Raw guest output:
+  [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
 - Native code generation is ported for the Windows GNU target:
   `emit-llvm` emits `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`
   and `target triple = "x86_64-pc-windows-gnu"` when targeting Windows (the
@@ -227,6 +239,50 @@ Raw guest transcript, commands and test-program inventory:
     (ignoring `anlangc run`'s trailing printed return value and the differing
     working-directory path).
 
+### Platform-independent stdlib suite (2026-12-22)
+
+`tests/win_suite/manifest.txt` lists 11 self-contained programs; each has a
+golden `.expected` (plus `.expected.windows` for the platform contracts
+`regex_contract` and `os`). The suite runs the same programs through the
+interpreter and as cross-built PE32+ executables:
+
+| Test | Category | Coverage highlights |
+|---|---|---|
+| `containers` | containers | `std.vec`, `std.deque`, `std.bitset`, `std.pq`, `std.map`, `std.set` positive/negative/boundary cases |
+| `strings` | strings | length/slice/find/replace/split/case/parse/format/uuid/edit distance and `std.strbuf`; overflow/empty/invalid inputs |
+| `json` | json | escape/quote/unescape, validation offsets, minify/pretty fallbacks, DOM parse/path queries, RFC 6901 pointer escape/lookup |
+| `utf8` | utf-8 | validation/count/decode/encode, UTF-16/32 transcode and invalid-input fallbacks, properties/case, graphemes and NFC/NFD |
+| `math` | math | gcd/lcm/pow/mod_pow, primes (32/64-bit), signed division helpers, roots/binomial/factorial and `f64` math vectors |
+| `regex_contract` | regex | Linux supported path; Windows `compile`/`match`/`matches` return `0`/`false` with `errno=ENOSYS` |
+| `fs` | fs | file write/append/read/open/seek/close/rename/remove/copy/mkdir/rmdir/list/walk/realpath plus `std.path` helpers |
+| `process` | process | pid/cwd/`chdir`/`run_command` exit codes/`run_ok`/`error_name` and `std.env` get/set/unset/has/count/entry/name/value |
+| `time` | time | live clock/sleep, UTC formatting (including pre-1970 and range boundaries), parsing, offsets, HTTP dates, ISO week and durations |
+| `os` | os | file/fstat/seek/pipe/dup/dup2/fcntl/cloexec/nonblock; Linux epoll supported path; Windows `epoll` ENOSYS contract |
+| `threads` | threads | atomics (load/store/add/cas/free), `spawn`/`spawn_alloc`/`join`, mutex/condvar lifecycle, `thread_id` |
+
+Commands on the Linux host:
+
+```sh
+export ANLANG_CLANG=/home/zwy/.local/bin/clang
+export ANLANG_MINGW_GCC=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-gcc-16-posix
+scripts/win_test_suite.sh list
+scripts/win_test_suite.sh linux
+scripts/win_test_suite.sh build-windows
+scripts/win_test_suite.sh stage /home/zwy/vms/share/win_suite
+scripts/win_test_suite.sh emit-cmd /home/zwy/vms/share/run.cmd
+```
+
+`build-windows` rebuilds the 11 PE32+ executables under `build-win/win_suite/`
+(clearing stale `.anlcache` files first); `stage` also copies `lib/vendor`
+because `lib/std/json.anl` imports the vendored `anjson` module; `emit-cmd`
+writes a CRLF batch that mirrors the share with `robocopy /MIR`, runs
+`anlangc.exe run tests\win_suite\<name>.anl` and `exe\<name>.exe`, and
+writes `\\host.lan\Data\win_suite_out.txt`. The suite also demonstrated and
+fixed four Windows compatibility issues: `process.chdir` and environment
+iteration (`env.count`/`env.entry_at`) were stubs, UTC formatting rejected
+pre-1970 timestamps on MinGW `gmtime_s`, and relative imports failed when the
+source path used backslash separators.
+
 ### Host-side pre-checks (Wine 10.0 on Linux)
 
 `wine build-win/anlangc.exe ...` was used as a fast pre-check; Wine is not
@@ -240,7 +296,7 @@ self-asserting post/cancel checks under Wine 10.0 (exit `0`, raw output in
 [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md)), but was not run in the Windows 10
 VM; its VM path remains unverified.
 
-### Linux regression checks (2026-12-21)
+### Linux regression checks (updated 2026-12-22)
 
 The Linux build and suites still pass after the portability and runtime fixes:
 
@@ -249,8 +305,10 @@ make -j4                    -> ok
 make win-native-test        -> win native smoke ok (Linux IR fixture, Windows IR,
                                dry-run argv, clang COFF compile; real PE + Wine
                                when MinGW + build-win/libanlangrt.a are available)
+make win-suite-test         -> win suite smoke ok
+scripts/win_test_suite.sh linux -> win suite linux ok: 11 tests
 make test                   -> anlangc tests: 24 run, 0 failed, version 0.1.0
-make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules
+make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 62 stdlib modules
 make consistency-test       -> consistency ok: 7 programs
 ```
 
@@ -264,10 +322,10 @@ make consistency-test       -> consistency ok: 7 programs
 | `stat_size/mode/mtime/kind`, `fstat_size/mode/mtime/kind` | Verified | Mode synthesized: files `0644`/`0444`, dirs `0755`/`0555` from read-only attribute; reparse point kind 3 |
 | `rename`/`unlink`/`mkdir`/`rmdir`/`symlink` | Verified | `MoveFileExA`/`DeleteFileA`/`CreateDirectoryA`/`RemoveDirectoryA`/`CreateSymbolicLinkA`; symlink creation verified from an elevated Administrator console (`std.fs.symlink`, kind 3); non-elevated privilege rules not tested |
 | `pipe`/`pipe_write`/`dup`/`dup2`/`fd_close` | Verified | `CreatePipe`, `DuplicateHandle`/`WSADuplicateSocketA`; 64-slot handle table; `dup2(old, 60)` raw-fd alias and cloexec bit verified; `fd_close(-1)` false |
-| `fd_set_nonblock`, `fd_set_cloexec`, `fd_get_cloexec`, `fcntl` | Partial (verified subset) | `F_GETFD`/`F_SETFD` (`fd_get_cloexec` = 1 after `fd_set_cloexec`/`dup2`), `fd_set_nonblock` true, unknown command `999` returns `-1`/`ENOSYS`; `F_GETFL`/`F_SETFL` flag round-trip not asserted on Windows |
+| `fd_set_nonblock`, `fd_set_cloexec`, `fd_get_cloexec`, `fcntl` | Verified subset | `F_GETFD`/`F_SETFD` (`fd_get_cloexec` = 1 after `fd_set_cloexec`/`dup2`), `fd_set_nonblock` true, `F_GETFL` non-negative and repeatable, `O_NONBLOCK` (`2048`) observed after `fd_set_nonblock`, unknown command `999` returns `-1`/`ENOSYS`; Windows `F_GETFL` reports `0`/`2048` rather than Linux's access-mode bits, and the suite asserts the portable round-trip contract instead |
 | `socket_stream`/`socket_dgram`/`bind_v4`/`listen`/`accept`/`connect_v4`/`send`/`recv`/`local_port`/`set_reuseaddr`/`socket_error`/`shutdown` | Verified | Winsock 2.2; `std.os` loopback TCP (`connect_v4` returns `-1`/`EINPROGRESS`, then `accept`/`send`/`recv`/`shutdown`) verified on VM; `af_inet6`/`af_unix` domain mapping not exercised; `recv_into`/`send_from` unverified |
-| `process.run/pid/cwd`, `time.*`, `env.*` | Verified | `process.run` returns the command exit code (`0`, `7` verified); `process.cwd` returns forward-slash path; `time.monotonic_ns`/`sleep_ms`/`iso8601_utc` verified; `env.set/get/has/unset/get_or` verified; `file.last_error` still uses MSVCRT errno values and can be stale after success |
-| `std.fs` (`file.*` builtins) | Verified subset | write_file/append_file/read_file/exists/size/kind/mtime/mode/rename/remove/mkdir/rmdir/list_dir/walk/realpath/symlink verified on VM; `file.chmod` and `file.copy_file` not exercised |
+| `process.run/pid/cwd/chdir`, `time.*`, `env.*` | Verified | `process.run` returns the command exit code (`0`, `7` verified); `process.cwd` returns a forward-slash path; `process.chdir` accepts forward-slash paths (verified by suite, implemented with `SetCurrentDirectoryA`); `time.monotonic_ns`/`sleep_ms`/`iso8601_utc` verified including pre-1970 timestamps and expanded years; `env.set/get/has/unset/get_or/count/entry_at/name/value` verified (CRT `_environ` backed); `file.last_error` still uses MSVCRT errno values and can be stale after success |
+| `std.fs` (`file.*` builtins) | Verified subset | write_file/append_file/read_file/exists/size/kind/mtime/mode/rename/remove/mkdir/rmdir/list_dir/walk/realpath/symlink verified on VM; `file.copy_file` and `std.path` helpers also verified by the 2026-12-22 suite; `file.chmod` not exercised |
 | `std.net` | Verified | Verified loopback TCP on VM and Wine |
 | `zlib`, `crypto` (default mbedTLS) | Verified | SHA-256 known vectors, HMAC-SHA-256, SHA-512, PBKDF2-SHA-256, random bytes and zlib compress/decompress round-trip verified on Windows 10 VM |
 | `epoll_*`, `eventfd_*` | Unsupported (verified) | Return `-1`/`false`/`0` with `errno=ENOSYS` (38) on VM |
@@ -276,7 +334,8 @@ make consistency-test       -> consistency ok: 7 programs
 | `iocp_*` / overlapped primitives | Partial (basic verified; post/cancel VM unverified) | `iocp_create`, `iocp_wait` timeout, socket `iocp_associate`, `iocp_close` and stale-handle rejection verified on VM. `os.iocp_post`/`os.iocp_cancel` implement `PostQueuedCompletionStatus(port, bytes, key, NULL)` and `CancelIoEx(handle, NULL)` (`ERROR_NOT_FOUND` -> `ENOENT`) behind `_WIN32` with `ENOSYS` stubs elsewhere; Linux stub/negative/LLVM tests pass via `make win-iocp-test` and the Windows-only `winverify_iocp_post_cancel.anl` passes on Wine (host pre-check), but its Windows 10 VM run is unverified in this slice. `std.os` regular file handles are opened without `FILE_FLAG_OVERLAPPED`, so associating one with an IOCP fails with `EINVAL` (verified). Overlapped recv/send/accept/connect and `std.async` IOCP provider remain unverified |
 | `std.async` | Unsupported (verified) | Default provider `epoll`: `async.new` returns `0` with `errno=ENOSYS` (38) on VM; non-Linux `timer_new` returns `NULL`/`0` and `timer_read` `-1` with `errno=ENOSYS`; no silent fallback |
 | `std.tls` | Unsupported (verified) | `tls.connect` returns `0`/`NULL`, `tls.send` returns `-1` with `errno=ENOSYS` on VM |
-| `std.regex` | Unsupported (verified) | `regex.compile` returns `0`/`NULL`, `regex.match` returns `false` with `errno=ENOSYS` on VM |
+| `std.regex` | Unsupported (verified) | `regex.compile` returns `0`/`NULL`, `regex.match`/`matches` return `false` with `errno=ENOSYS` on VM (re-verified on interpreter and native by the 2026-12-22 `regex_contract` suite program) |
+| platform-independent stdlib suite (`tests/win_suite/`, `scripts/win_test_suite.sh`) | Verified (2026-12-22) | 11 programs x {interpreter, native} matched golden output on the Windows 10 VM (22/22 exit `0`); `make win-suite-test` gates manifest/script syntax/negative cases and host interpreter+native runs |
 | native code generation (`emit-llvm`/`build`/`native-run`) | Partial (verified cross-build + VM execution) | Target triple/datalayout platform-aware (`--target`/`ANLANG_TARGET`/`_WIN32`); Linux IR unchanged byte-for-byte; Linux cross-build (`clang --target=x86_64-pc-windows-gnu` + MinGW gcc `-lws2_32 -ladvapi32 -lz -lm -lpthread`) produced PE32+ `.exe` for hello, runtime smoke and `winverify_net/crypto/os/misc`, executed on Windows 10 VM matching interpreter output; `--dry-run` argv verified on Linux and Windows. Unverified: `anlangc.exe build` on a Windows host with MinGW/LLVM installed (VM lacks `clang`/`gcc`; on-VM `build` fails exit `127`), `--static` Windows archive, debugging Windows native `.exe` DWARF in VS Code, and debug runtime behavior beyond building/running a `--debug` PE under Wine |
 
 ### Error values and paths
@@ -317,7 +376,9 @@ make consistency-test       -> consistency ok: 7 programs
   compat layer; file builtins use the Windows-aware `anl_fs_*` runtime.
 - `src/text/anl_manifest.c` / `src/text/anl_imports.c`: absolute-path detection
   accepts Windows drive-letter paths (`C:/...`), manifest root walking stops at
-  drive roots, and directory splitting supports `C:/`.
+  drive roots, directory splitting supports `C:/`, and relative import
+  resolution treats backslash as a path separator when the importing file was
+  invoked with a Windows path (e.g. `anlangc.exe run tests\win_suite\x.anl`).
 - `dlopen` is also used by `runtime/anl_crypto_runtime.c` (Windows DLL names
   added) with a bundled-mbedTLS default on Windows.
 - `Makefile.win`: compiler library list includes `src/abi/dual_abi.c` so the
@@ -364,7 +425,14 @@ make consistency-test       -> consistency ok: 7 programs
 - `runtime/anl_net_runtime.c`: Winsock backend for `std.net` (`connect`,
   `listen`, `accept`, UDP, TCP send/recv, resolve via `getnameinfo`,
   `WSAPoll` for waits, `SO_RCVTIMEO/SO_SNDTIMEO` as DWORD milliseconds).
-- `runtime/anl_time_runtime.c`: `gmtime_r` replaced by `gmtime_s` on Windows.
+- `runtime/anl_time_runtime.c`: UTC calendar conversion is now a portable
+  civil-from-days implementation instead of `gmtime_r`/`gmtime_s`, so Windows
+  and Linux agree on pre-1970 timestamps (e.g. `-1`) and expanded years while
+  keeping `tm_wday`/`tm_yday` conventions.
+- `runtime/anl_process_runtime.c`: Windows `anl_env_count`/`anl_env_entry_at`
+  enumerate the CRT `_environ` list, and `anl_process_chdir` implements
+  `SetCurrentDirectoryA` with forward-slash normalization instead of returning
+  a failure stub.
 - `runtime/anl_async_runtime.c`: non-Linux paths return `ENOSYS` (38),
   including `timer_new`/`timer_read`.
 - `runtime/anl_tls_runtime.c`: Windows stubs return `ENOSYS` (OpenSSL
@@ -393,6 +461,21 @@ Windows-specific failures):
   (passes under Wine pre-check; Windows 10 VM run unverified).
 - `winverify_misc.anl`: std.time/std.process/std.env/std.fs probes.
 
+`tests/win_suite/` contains the platform-independent stdlib suite used by
+`make win-suite-test` and the Windows VM run:
+
+- `manifest.txt`: `<name> <category> <modes>` list for 11 tests.
+- `containers`, `strings`, `json`, `utf8`, `math`, `regex_contract`, `fs`,
+  `process`, `time`, `os`, `threads` (`.anl` sources with `.expected` golden
+  output, plus `.expected.windows` for `regex_contract` and `os`).
+- `scripts/win_test_suite.sh`: `list`, `linux`, `build-windows`, `stage`,
+  `emit-cmd` and `vm-commands` commands; the Windows batch generator uses CRLF
+  and `robocopy /MIR` and writes raw sections to
+  `\\host.lan\Data\win_suite_out.txt`.
+- `tests/win_suite_smoke.py`: Linux gate (`make win-suite-test`) covering
+  manifest integrity, `bash -n`, positive/negative CLI cases, generated batch
+  structure, `--only` selection and host interpreter+native runs.
+
 ## Remaining tasks
 
 1. Heap-allocate `imp_ctx` and `imp_rew` in `src/text/anl_imports.c` (or shrink
@@ -404,8 +487,9 @@ Windows-specific failures):
    the VS Code extension (release builds must still refuse debug).
 3. Add a native/cross Windows CI job (Linux MinGW-w64 cross-build and/or
    MSYS2 native) and run the test suites there, including `make
-   win-native-test`; currently only cross-compiled binaries are executed in
-   the local win10 VM.
+   win-native-test` and `make win-suite-test`; currently only cross-compiled
+   binaries (`build-win/win_suite/`, `winverify`) are executed in the local
+   win10 VM, while CI runs the Linux gate.
 4. Wire `std.async` to IOCP and verify `os.iocp_*` overlapped accept/recv/send/
    connect paths on Windows. Decide whether `std.os.file_open_*` needs an
    overlapped variant (regular file handles currently cannot associate with an
@@ -415,9 +499,9 @@ Windows-specific failures):
 6. Unify `file.last_error`/Winsock error reporting with AnLang errno values,
    widen handle table if needed, and support long/Unicode paths via wide APIs.
 7. Verify the remaining untested Windows paths: `read_into`/`write_from`/
-   `recv_into`/`send_from`, `fd_set_nonblock` flag round-trip, `af_inet6`/
-   `af_unix` domains, `file.chmod`/`file.copy_file`, directory symlink flag
-   detection for relative targets, and non-elevated symlink privilege behavior.
+   `recv_into`/`send_from`, `af_inet6`/`af_unix` domains, `file.chmod`,
+   directory symlink flag detection for relative targets, and non-elevated
+   symlink privilege behavior.
 
 ## Reproduce the VM check
 
@@ -457,4 +541,29 @@ under the share, then run a guest script that exercises `emit-llvm` (default /
 `--target linux` / `--target windows`), `build --dry-run`, `build` (expected
 toolchain-missing exit `127`), and the cross-built `.exe` programs. The exact
 staging, script and raw guest output from 2026-12-21 are in
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
+
+### Platform-independent stdlib suite VM check
+
+```sh
+make -f Makefile.win -j4 \
+  CC=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-gcc-16-posix \
+  AR=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-ar
+export ANLANG_CLANG=/home/zwy/.local/bin/clang
+export ANLANG_MINGW_GCC=/tmp/mingw64-root/usr/bin/x86_64-w64-mingw32-gcc-16-posix
+scripts/win_test_suite.sh build-windows
+scripts/win_test_suite.sh stage /home/zwy/vms/share/win_suite
+scripts/win_test_suite.sh emit-cmd /home/zwy/vms/share/run.cmd
+```
+
+In the Windows 10 guest Administrator console (or through the guest agent loop
+with `run.now`; use only one driver), run:
+
+```bat
+copy /Y \\host.lan\Data\run.cmd
+run.cmd
+```
+
+The guest writes raw output to `\\host.lan\Data\win_suite_out.txt`; the
+2026-12-22 transcript (22 interpreter/native sections, all exit `0`) is in
 [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
