@@ -18,7 +18,7 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
 | vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
 | net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll) | future async/community |
-| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux ([design](OS_BACKENDS.md)) | kqueue / IOCP providers |
+| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux; `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives behind compile guards, Linux stub-verified with real-platform paths unverified ([design](OS_BACKENDS.md)) | `kqueue` / IOCP `std.async` providers (still return `ENOSYS` when unavailable) |
 | coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
 
 The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application
@@ -55,7 +55,7 @@ Concrete engines sit below that abstraction as replaceable provider adapters:
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`
 - network: POSIX sockets (`posix`)
-- async readiness: platform-native loop (`epoll` on Linux; future `kqueue`, IOCP, `io_uring`; see [platform backend design](OS_BACKENDS.md))
+- async readiness: platform-native loop (`epoll` default on Linux; optional `io_uring` provider on Linux; `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives implemented behind compile guards, Linux stub-verified, real-platform paths not verified; `std.async` providers `kqueue`/`iocp` still return `ENOSYS` when unavailable; see [platform backend design](OS_BACKENDS.md))
 - containers: `map`/`set`/`vec` native AnLang implementations, replaceable later
 
 Upper AnLang code only sees the abstraction layer; providers can be swapped via

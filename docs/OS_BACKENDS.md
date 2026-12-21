@@ -1,13 +1,13 @@
 # `std.os` 平台后端设计 v0.1
 
-- 状态：设计草案 0.1（设计冻结，尚未实现）
+- 状态：阶段 0–5 已按第 11 节实施完成；Linux `io_uring`（原始系统调用、环生命周期、操作子集、`std.async` provider）已验证；`kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）运行时原语已实现，但仅在 Linux 上通过 `ENOSYS` 桩与 `make kqueue-compile-guard` 验证；macOS/BSD/Windows 真实路径尚未验证（未接入对应 runner）；Linux 上 `std.async` 的 `kqueue`/`iocp` provider 仍返回 `ENOSYS`
 - 日期：2026-12-21
 - 依赖：[后端 provider 选择](BACKENDS.md)、[标准库文档](STDLIB.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[线程与同步原语设计](CONCURRENCY.md)
 - 实现入口（计划）：`runtime/anl_os_runtime.c`、`runtime/anl_async_runtime.c`、`runtime/anl_backends.c`、`include/anlangc/diag.h`、`anlang/lib/std/os.anl`、`anlang/lib/std/async.anl`、`anlang/lib/std/backend.anl`
 
 相关文档：[后端 provider 选择](BACKENDS.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[C 互操作与动态库](C_FFI.md)、[线程与同步原语设计](CONCURRENCY.md)、[标准库文档](STDLIB.md)、[验证器设计](VALIDATOR.md)
 
-当前 `std.os` 是编译期降低到运行时的内建原语集合：Linux 上由 `runtime/anl_os_runtime.c` 实现 epoll/eventfd/fd/socket/pipe/dup/fcntl/stat 等封装，其他平台统一返回 `-1`/`false`/`0`/空串并把 `errno` 设为 `ENOSYS`；`std.async` 是建立在 epoll 之上的平台事件循环，句柄带 magic 校验、不暴露 fd，provider 键为 `async`（默认 `epoll`）。本文冻结 `std.os` 系统调用封装与异步就绪 provider 的平台原生后端设计：Linux 上保留 `epoll` 默认并新增可选的 `io_uring` provider，macOS/BSD 采用 `kqueue`，Windows 采用 IOCP + Winsock。文中标记为**计划**的接口、结构体映射、内建原语与运行时文件均尚未实现；设计不新增错误码枚举，所有失败沿用 [`std.os`](STDLIB.md) 现有的 `-1`/`false`/`0`/`errno` 约定与 `include/anlangc/diag.h` 现有诊断码。
+当前 `std.os` 是编译期降低到运行时的内建原语集合：Linux 上由 `runtime/anl_os_runtime.c` 实现 epoll/eventfd/fd/socket/pipe/dup/fcntl/stat 等封装，其他平台统一返回 `-1`/`false`/`0`/空串并把 `errno` 设为 `ENOSYS`；`std.async` 是建立在 epoll 之上的平台事件循环，句柄带 magic 校验、不暴露 fd，provider 键为 `async`（默认 `epoll`）。本文冻结 `std.os` 系统调用封装与异步就绪 provider 的平台原生后端设计：Linux 上保留 `epoll` 默认并新增可选的 `io_uring` provider，macOS/BSD 采用 `kqueue`，Windows 采用 IOCP + Winsock。阶段 0–5 已完成（状态见第 11 节）：Linux `io_uring` 已实现并验证；`kqueue`/IOCP 运行时原语已实现但仅在 Linux 上经 `ENOSYS` 桩与 `make kqueue-compile-guard` 验证，目标平台真实路径未验证；`std.async` 的 `kqueue`/`iocp` provider 仍未接入。设计不新增错误码枚举，所有失败沿用 [`std.os`](STDLIB.md) 现有的 `-1`/`false`/`0`/`errno` 约定与 `include/anlangc/diag.h` 现有诊断码。
 
 本文使用以下术语：
 
@@ -59,8 +59,8 @@
 | 平台 | `async` 默认 provider | 可选 provider | 就绪/事件循环原语 | socket/文件异步操作 | 编译期守卫 | 不支持时行为 |
 |---|---|---|---|---|---|---|
 | Linux | `epoll` | `io_uring`（显式选择） | `epoll_create1`/`epoll_ctl`/`epoll_wait`、`eventfd`、`timerfd`；`io_uring_setup`/`io_uring_enter`/`io_uring_register` 共享环 | epoll 为就绪通知（非异步文件）；`io_uring` 直接提交 read/write/accept/connect/timeout/poll/close | `#ifdef __linux__`；`io_uring` 内建另加 `ANLANG_HAS_IO_URING` 或运行时能力探测 | 内核不支持 `io_uring` 时 `io_uring` 创建返回 `-1`/句柄 `0` 并设 `errno = ENOSYS`，不静默回退 |
-| macOS / BSD | 计划 `kqueue`（当前代码默认字符串仍为 `epoll`，见第 7 节） | —（无 epoll/io_uring） | `kqueue`/`kevent`，`EVFILT_READ`/`EVFILT_WRITE`/`EVFILT_TIMER`/`EVFILT_USER` | sockets 与普通 fd 经 `kevent` 就绪驱动；文件读写仍为同步 libc 调用 | `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)` | 在非 BSD 编译时 `os.kqueue_*` 为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`；`os.epoll_*` 在 BSD 上同样返回 `ENOSYS` |
-| Windows | 计划 `iocp`（当前代码默认字符串仍为 `epoll`） | 无 Winsock 就绪选择（IOCP 内建于 Winsock overlapped I/O） | `CreateIoCompletionPort`/`GetQueuedCompletionStatus(Ex)` | `WSARecv`/`WSASend`/`AcceptEx`/`ConnectEx` + `OVERLAPPED`；文件可用 `ReadFile`/`WriteFile` overlapped 扩展 | `#ifdef _WIN32`（`WIN32_LEAN_AND_MEAN`，避免宏污染）；其他平台进入桩分支 | 非 Windows 构建中 IOCP/Winsock 入口为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`；Linux 上 `ANLANG_ASYNC_BACKEND=iocp` 创建 loop 失败（返回 `0`，`errno = ENOSYS`） |
+| macOS / BSD | `kqueue` 运行时原语已实现；`std.async` provider 尚未接入（当前代码默认字符串仍为 `epoll`，见第 7 节） | —（无 epoll/io_uring） | `kqueue`/`kevent`，`EVFILT_READ`/`EVFILT_WRITE`/`EVFILT_TIMER`/`EVFILT_USER` | sockets 与普通 fd 经 `kevent` 就绪驱动；文件读写仍为同步 libc 调用 | `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)` | 在非 BSD 编译时 `os.kqueue_*` 为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`；`os.epoll_*` 在 BSD 上同样返回 `ENOSYS`；macOS/BSD 真实路径目标平台未验证 |
+| Windows | `iocp` 运行时原语已实现；`std.async` provider 尚未接入（当前代码默认字符串仍为 `epoll`） | 无 Winsock 就绪选择（IOCP 内建于 Winsock overlapped I/O） | `CreateIoCompletionPort`/`GetQueuedCompletionStatus(Ex)` | `WSARecv`/`WSASend`/`AcceptEx`/`ConnectEx` + `OVERLAPPED`；文件可用 `ReadFile`/`WriteFile` overlapped 扩展 | `#ifdef _WIN32`（`WIN32_LEAN_AND_MEAN`，避免宏污染）；其他平台进入桩分支 | 非 Windows 构建中 IOCP/Winsock 入口为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`；Linux 上 `ANLANG_ASYNC_BACKEND=iocp` 创建 loop 失败（返回 `0`，`errno = ENOSYS`）；Windows 真实路径目标平台未验证 |
 
 统一约定：
 
@@ -131,7 +131,7 @@ SQE 字段布局按 [RAW_MEMORY.md](RAW_MEMORY.md) 8.2 节的 `repr(C)` 布局�
 | `os.io_uring_prep_poll` | `IORING_OP_POLL_ADD` | 就绪轮询，映射到统一事件掩码 `1`/`2`/`4` |
 | `os.io_uring_prep_close` | `IORING_OP_CLOSE` | 异步关闭 fd，完成值 `0` 或负 errno |
 
-提交/完成流程（计划原语）：
+提交/完成流程（已实现原语）：
 
 - `io_uring_init(entries u32) -> i64`：校验 `entries` 在 `1..4096` 且规范化到 2 的幂，调用 `io_uring_setup(entries, &params)`，完成校验与映射后返回句柄；任何步骤失败回滚已分配资源，返回 `-1` 并设 `errno`（`ENOSYS`、`EINVAL`、`ENOMEM`、`EPERM` 等原值）。
 - `io_uring_prep_*` 向 SQ 写一条 SQE，分配并记录唯一 `user_data` 请求标识，返回该 `user_data` 或 `0`（失败）。若 SQ 已满则先触发一次内部提交；提交后仍满返回 `0` 并设 `errno = EAGAIN`（背压显式暴露，不无限阻塞）。
@@ -170,7 +170,7 @@ SQE 字段布局按 [RAW_MEMORY.md](RAW_MEMORY.md) 8.2 节的 `repr(C)` 布局�
 - **结构布局**：`struct kevent` 在 64 位 BSD/macOS 上为 32 字节：`ident uintptr_t`(8)、`filter int16`(2)、`flags uint16`(2)、`fflags uint32`(4)、`data int64`(8)、`udata void *`(8)，自然对齐 8；`timespec` 为 16 字节（两个 64 位字段，macOS 上 `time_t`/`long` 宽度按目标 ABI 用 `TARGET_ABI` 约定靠 `.anlbind`/条件定义处理）。布局通过 `.anlbind`/`repr(C)` 安全包装定义，不在 AnLang 安全层暴露裸指针或可变数组。
 - **struct kevent 与 C 绑定**：首批实现放在运行时 C 包装中；后续按 [RAW_MEMORY.md](RAW_MEMORY.md) 第 572 行迁移候选，可用 `.anlbind` + `.anl` 安全包装替换，行为与句柄语义不变。
 
-计划接口一览（尚未实现）：
+接口一览（已实现；macOS/BSD 真实路径目标平台未验证，其他平台为返回 `ENOSYS` 的桩）：
 
 | 计划接口 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -182,7 +182,7 @@ SQE 字段布局按 [RAW_MEMORY.md](RAW_MEMORY.md) 8.2 节的 `repr(C)` 布局�
 | `os.kqueue_event_token` / `_filter` / `_flags` / `_data` | `i u64` | `u64`/`i32`/`u32`/`i64` | 读取最近一次 `kqueue_wait` 第 `i` 项，越界返回 `0` |
 | `os.kqueue_timer_set` | `h i64, token u64, timeout_ms i64, interval_ms i64` | `bool` | 封装 `EVFILT_TIMER`，`interval_ms == 0` 用 `NOTE_ONESHOT` |
 | `os.kqueue_user_trigger` | `h i64, token u64` | `bool` | 封装 `EVFILT_USER` 的 `NOTE_TRIGGER` 自唤醒 |
-- **不支持与回退**：编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；在其他平台（含 Linux、Windows）整组入口编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。在 BSD/macOS 上 `os.epoll_*` 保持现有 `ENOSYS` 桩行为；将 `async` provider 设为 `kqueue` 时 `std.async` 使用 kqueue loop，`eventfd` 语义由 `EVFILT_USER` 等价实现，`timerfd` 语义由 `EVFILT_TIMER` 等价实现。CI 在 Linux 上只运行 kqueue 桩测试（断言 `ENOSYS`）并验证守卫代码在目标平台编译（由对应平台 runner 执行真实 smoke）。`std.os` 的 socket/stat/pipe/dup/fcntl 等 POSIX 原语在 BSD/macOS 走相同的 POSIX 实现，需要把 Linux 专用 `O_CLOEXEC` 差异点（如缺少 `pipe2`/`dup3` 时用 `pipe`+`fcntl`、`dup`+`fcntl` 回退）纳入实现阶段的编译守卫，但保持相同返回语义。
+- **不支持与回退**：编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；在其他平台（含 Linux、Windows）整组入口编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。在 BSD/macOS 上 `os.epoll_*` 保持现有 `ENOSYS` 桩行为；原语虽已实现，但 `std.async` 的 `kqueue` provider 尚未接入（设计目标是由 `EVFILT_USER`/`EVFILT_TIMER` 等价实现 `eventfd`/`timerfd` 语义）。Linux 上 `make kqueue-stub-test` 验证桩契约（断言 `ENOSYS`），`make kqueue-compile-guard` 验证守卫关闭时的桩分支编译；macOS/BSD 真实 smoke 需要对应平台 runner，目前尚未接入，标记为“目标平台未验证”。`std.os` 的 socket/stat/pipe/dup/fcntl 等 POSIX 原语在 BSD/macOS 走相同的 POSIX 实现，需要把 Linux 专用 `O_CLOEXEC` 差异点（如缺少 `pipe2`/`dup3` 时用 `pipe`+`fcntl`、`dup`+`fcntl` 回退）纳入编译守卫，但保持相同返回语义。
 
 ## 6. IOCP 与 Winsock 设计（Windows）
 
@@ -193,7 +193,7 @@ SQE 字段布局按 [RAW_MEMORY.md](RAW_MEMORY.md) 8.2 节的 `repr(C)` 布局�
 - **句柄所有权/关闭规则**：AnLang 句柄表项记录底层 `SOCKET`/`HANDLE` 类型（socket、文件、端口）、关联端口、在途请求计数与 generation。`os.fd_close`/socket 关闭接口只对表项中的底层句柄调用一次 `closesocket`/`CloseHandle`；存在在途 overlapped 操作时先 `CancelIoEx(h, NULL)` 并等待该请求的完成事件被收取或明确标记放弃后再关闭，避免内核访问已释放缓冲；关闭后句柄表项失效，generation 递增，任何陈旧句柄返回失败而不是关闭复用值。内核完成事件可能带 `ERROR_OPERATION_ABORTED`，完成导出时正常交付给已取消请求再释放其缓冲。
 - **非 Windows 编译桩**：所有 IOCP/Winsock 实现与头文件包含都放在 `#ifdef _WIN32` 内；`runtime/anl_os_runtime.c`（或计划的独立 `runtime/anl_os_win_runtime.c` 仅在 `_WIN32` 参与编译）与非 Windows 桩共享头文件声明同一组 C 函数原型。非 Windows 分支直接设置 `errno = ENOSYS` 并返回 `-1`/`false`/`0`，与现有非 Linux 桩风格一致；由此 Linux 构建可完整编译并测试桩，不会引用 `windows.h`/`winsock2.h` 符号。UNIX 下的 `errno` 在 Windows 侧不依赖真实 `errno.h` 变量，映射值以运行时统一错误码表返回并通过 `os.errno()` 读取（`errno()` 在 Windows 实现为运行时线程局部错误值）。
 
-计划接口一览（尚未实现，原型与非 Windows 桩一致）：
+接口一览（已实现；Windows 真实路径目标平台未验证，非 Windows 平台为返回 `ENOSYS` 的桩）：
 
 | 计划接口 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -222,11 +222,11 @@ async = epoll
 ```
 
 - **配置优先级**：保持 [BACKENDS.md](BACKENDS.md) 与 `runtime/anl_backends.c` 现有规则：环境变量（`ANLANG_ASYNC_BACKEND`）> 配置文件 > 内置默认；配置文件查找顺序为 `ANLANG_BACKENDS_FILE`、`.anlode/backends.conf`、`anlang.backends.conf`，按行解析 `key = value`，`#` 起注释，未知键忽略，重复键后值覆盖前值，超长行截断不崩溃。配置在首次查询时惰性加载一次。
-- **`async` 合法取值**：`epoll`、`io_uring`、`kqueue`、`iocp`。内置默认在 Linux 上为 `epoll`（与当前代码一致）；实现阶段后默认值按目标平台解析：Linux→`epoll`，macOS/BSD→`kqueue`，Windows→`iocp`。在 kqueue/IOCP 尚未实现之前，非 Linux 平台上的默认解析仍不得让 `std.async.new` 静默成功——它返回 `0` 并设 `errno = ENOSYS`，直到对应阶段完成。
+- **`async` 合法取值**：`epoll`、`io_uring`、`kqueue`、`iocp`。内置默认在 Linux 上为 `epoll`（与当前代码一致）；Linux 上可选 `io_uring` provider。`kqueue`（BSD/macOS）与 `iocp`（Windows）运行时原语已实现并有编译守卫，但 `std.async` 的 `kqueue`/`iocp` provider 尚未接入：在 Linux 或不支持平台上选择 `kqueue`/`iocp` 时 `std.async.new` 返回 `0` 并设 `errno = ENOSYS`，不得静默成功，也不自动回退到 `epoll`。非 Linux 平台的默认解析在对应 provider 接入前同样不得让 `std.async.new` 静默成功——它返回 `0` 并设 `errno = ENOSYS`。
 - **强制约束：Linux 现有 epoll 用户零变化**：未设置 `ANLANG_ASYNC_BACKEND` 且配置文件未指定 `async` 时，Linux 上选中 `epoll`，走与当前完全相同的 `epoll_create1`/`epoll_ctl`/`epoll_wait` 与 timerfd 代码路径；`os.epoll_*` 内建永远不受 `async` 配置影响。
 - **未知/不可用 provider 显式失败，不静默回退**：
   - 配置值不在合法集合（例如 `async = foo`）时，`std.async.new()` 返回 `0` 且 `errno = EINVAL`；底层如 `os.async_loop_create` 返回 `-1` 并设 `errno = EINVAL`。
-  - 配置合法但当前平台/内核不可用（Linux 选 `io_uring` 但内核返回 `ENOSYS`/`EPERM`；Linux 选 `kqueue`/`iocp`；BSD 选 `epoll`；macOS 选 `iocp` 等）时，`std.async.new()` 返回 `0` 且 `errno` 为对应底层错误（非平台实现为 `ENOSYS`）。
+  - 配置合法但当前平台/内核不可用（Linux 选 `io_uring` 但内核返回 `ENOSYS`/`EPERM`；Linux 或任何未接入平台选 `kqueue`/`iocp`，目前 `std.async` 仅接入了 `epoll` 与 Linux `io_uring` provider；BSD 选 `epoll` 等）时，`std.async.new()` 返回 `0` 且 `errno` 为对应底层错误（非平台实现或尚未接入的 provider 为 `ENOSYS`）。
   - 设计上不自动回退到 `epoll`，因为静默回退会掩盖配置错误并改变性能/语义预期；如未来需要 fallback，必须作为显式可选配置或独立 API 引入并单独立项、同步文档与测试。
   - 配置加载本身遵循现有 fail-safe：格式错误行忽略，未知 provider 键在 `std.backend.selected` 返回空串（由 `tests/provider_conformance.py` 约束）。
 - **可观测性**：`std.backend.selected("async")` 原样返回配置解析后的字符串（即使是不支持的名字），`std.backend.is("async", name)` 对四个合法名做精确字符串比较；因此用户可区分“配置为 io_uring 但当前平台不支持”与“未配置”。现有 `std.backend` 文档注释中列出 provider 名称的列表在实现阶段同步补充 `async`（注意与 `anlang/docs/STDLIB.md` 的同步门禁）。
@@ -241,7 +241,7 @@ async = epoll
 - **原生后端测试**：
   - Linux 上 `epoll` 路径做完整运行测试（解释器与原生双后端比对）。
   - `io_uring` 测试（计划 `tests/io_uring_smoke.py`）先探测运行时支持（尝试 `io_uring_setup` 后立即关闭），探测成功则执行 ring 创建、nop、timeout、read/write、poll 等真实操作并断言；返回 `ENOSYS`/`EPERM` 时打印明确的跳过原因并返回成功但记录 skip（CI 日志可见），不得静默通过。原生与解释器在 `std.async` 层做双后端一致性比对；原始 ring 内建只做原生测试。
-  - `kqueue`/`iocp` 在 Linux CI 上验证：非目标分支桩返回 `ENOSYS`、代码在守卫关闭时编译无警告错误；计划增加 `make compile-guard` 脚本用 `clang -fsyntax-only` 针对目标平台头文件不可用时的桩分支做检查（纯本地宏定义组合，不交叉编译完整二进制）。真实运行测试留给 macOS/BSD/Windows CI runner（后续阶段加入）。
+  - `kqueue`/`iocp` 在 Linux CI 上验证：非目标分支桩返回 `ENOSYS`（`make kqueue-stub-test`、`make iocp-stub-test`、`make iocp-overlapped-stub-test`），`make kqueue-compile-guard` 用 `clang -fsyntax-only` 对守卫关闭时的桩分支做编译检查（纯本地宏定义组合，不交叉编译完整二进制）。macOS/BSD/Windows 真实运行测试与真实路径 CI runner 仍为待办/未验证：当前 CI 未接入 `runs-on: macos-*`/`windows-*` job，不声称目标平台真实路径已验证。
 - **Sanitizer / ASan / UBSan 期望**：
   - `make sanitize`（ASan + UBSan）必须覆盖 Linux 上新增的 `io_uring` 运行时 C 代码与桩路径；测试必须零泄漏、零越界、零未定义行为。
   - 内核 `mmap` 的环内存不受 ASan 插桩保护，因此边界安全完全依赖包装层显式校验（4.2/4.5），不能把 ASan 当作环访问的防线。
@@ -336,14 +336,16 @@ async = epoll
 
 每个阶段产出可独立验收的交付物，不删除或替换现有内建，不弱化测试。
 
-| 阶段 | 交付物 | 验收命令（在仓库根目录运行） |
-|---|---|---|
-| 0 | 本文档与 [BACKENDS.md](BACKENDS.md) 的 `async` 行/架构条目链接 | `python3` 链接检查脚本对 `docs/OS_BACKENDS.md` 全部相对链接通过；`wc -l docs/OS_BACKENDS.md`；`grep -c '^## ' docs/OS_BACKENDS.md`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make consistency-test`；`make sync-test` |
-| 1 | Linux `io_uring` 原始 ring 封装（`io_uring_init`/`prep_nop`/`prep_timeout`/`submit`/`peek`/`result`/`destroy`）与 `tests/io_uring_smoke.py`（含支持探测、显式 skip、失败路径与 fd 泄漏检查） | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`make sync-test` |
-| 2 | 补齐 `io_uring` 操作子集（read/write/accept/connect/poll/close）与 `std.async` `io_uring` provider 集成；provider 选择/未知/不可用失败用例加入 `tests/provider_conformance.py`；双后端一致性 smoke | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`python3 tests/async_smoke.py`；`python3 tests/async_timer_smoke.py`；`make provider-test`；`make consistency-test`；`make sync-test` |
-| 3 | `kqueue` 运行时实现（非 BSD 为 `ENOSYS` 桩）与编译守卫检查；Windows 头文件隔离不变；Linux 上跑桩测试，macOS/BSD runner 上跑真实 kqueue loop/timer/readiness smoke | `make -j4`；`make test`；`make sanitize`；`make compile-guard`（计划新增目标，Linux 守卫桩编译）；`python3 tests/kqueue_stub_smoke.py`（计划）；macOS/BSD runner：`python3 tests/kqueue_smoke.py`（计划）；`make sync-test` |
-| 4 | IOCP + Winsock 运行时实现与非 Windows 编译桩；Windows 错误映射表测试；Windows runner 上执行 loop/socket smoke | `make -j4`（Linux 桩编译）；`make test`；`make sanitize`；`make compile-guard`；`python3 tests/iocp_stub_smoke.py`（计划，Linux）；Windows runner：`python3 tests/iocp_smoke.py`（计划）；`make sync-test` |
-| 5 | 文档与 CI 集成：更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（保持字节一致）的 `std.os`/`std.async` 章节、[BACKENDS.md](BACKENDS.md) 的 provider 表状态列、`scripts/check_sync.py` 期望、MCP 资源/技能描述与 CI 平台矩阵 | `diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench` |
+| 阶段 | 交付物 | 验收命令（在仓库根目录运行） | 状态 |
+|---|---|---|---|
+| 0 | 本文档与 [BACKENDS.md](BACKENDS.md) 的 `async` 行/架构条目链接 | `python3` 链接检查脚本对 `docs/OS_BACKENDS.md` 全部相对链接通过；`wc -l docs/OS_BACKENDS.md`；`grep -c '^## ' docs/OS_BACKENDS.md`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make consistency-test`；`make sync-test` | DONE：文档链接检查通过，`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` 为 0，`make test`/`make consistency-test`/`make sync-test` 通过 |
+| 1 | Linux `io_uring` 原始 ring 封装（`io_uring_init`/`prep_nop`/`prep_timeout`/`submit`/`peek`/`result`/`destroy`）与 `tests/io_uring_smoke.py`（含支持探测、显式 skip、失败路径与 fd 泄漏检查） | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`make sync-test` | DONE：`make io-uring-test`、`make io-uring-ring-test` 验证（Linux 主机已运行，宿主内核不支持时按测试输出显式 skip）；`make sanitize` 覆盖 |
+| 2 | 补齐 `io_uring` 操作子集（read/write/accept/connect/poll/close）与 `std.async` `io_uring` provider 集成；provider 选择/未知/不可用失败用例加入 `tests/provider_conformance.py`；双后端一致性 smoke | `make -j4`；`make test`；`make sanitize`；`python3 tests/io_uring_smoke.py`；`python3 tests/async_smoke.py`；`python3 tests/async_timer_smoke.py`；`make provider-test`；`make consistency-test`；`make sync-test` | DONE：`make io-uring-ops-test`、`make io-uring-sock-test`、`make async-provider-test`、`make provider-test`、`make consistency-test` 通过 |
+| 3 | `kqueue` 运行时实现（非 BSD 为 `ENOSYS` 桩）与编译守卫检查；Windows 头文件隔离不变；Linux 上跑桩测试，macOS/BSD runner 上跑真实 kqueue loop/timer/readiness smoke | `make -j4`；`make test`；`make sanitize`；`make compile-guard`（计划新增目标，Linux 守卫桩编译）；`python3 tests/kqueue_stub_smoke.py`（计划）；macOS/BSD runner：`python3 tests/kqueue_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make kqueue-stub-test`、`make kqueue-compile-guard` 通过；macOS/BSD 真实 loop/timer/readiness smoke 未验证（目标平台 runner 未接入） |
+| 4 | IOCP + Winsock 运行时实现与非 Windows 编译桩；Windows 错误映射表测试；Windows runner 上执行 loop/socket smoke | `make -j4`（Linux 桩编译）；`make test`；`make sanitize`；`make compile-guard`；`python3 tests/iocp_stub_smoke.py`（计划，Linux）；Windows runner：`python3 tests/iocp_smoke.py`（计划）；`make sync-test` | DONE（Linux 桩/编译守卫）：`make iocp-stub-test`、`make iocp-overlapped-stub-test`、`make kqueue-compile-guard` 通过；Windows 真实 loop/socket smoke 未验证（目标平台 runner 未接入） |
+| 5 | 文档与 CI 集成：更新 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（保持字节一致）的 `std.os`/`std.async` 章节、[BACKENDS.md](BACKENDS.md) 的 provider 表状态列、`scripts/check_sync.py` 期望、MCP 资源/技能描述与 CI 平台矩阵 | `diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench` | DONE（本次变更）：`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` 为 0，`make test`/`make sanitize`/`make debug-test`/`make mcp-test`/`make sync-test`/`make provider-test`/`make consistency-test`/`make async-provider-test`/`make os-zero-copy-test`/`make kqueue-compile-guard` 与扩展/DAP smoke 通过；CI 仅新增 Linux `make kqueue-compile-guard` 步骤，macOS/Windows 真实路径 runner 仍待办/未验证 |
+
+状态说明：阶段 0–5 均已交付；macOS/BSD/Windows 真实路径 CI runner（`runs-on: macos-*`/`runs-on: windows-*`）仍未接入，相关真实 smoke 标记为“未验证”（见第 8 节与第 11 节）。当前 CI 只在 Linux 上运行桩测试与 `make kqueue-compile-guard`，不声称 macOS/BSD/Windows 真实路径已验证。
 
 每阶段遵守仓库规则：新增测试不得放宽既有断言；同步门禁在每个触及文档/契约的阶段保持绿色；平台无法执行的检查在报告中标记 `not verified` 并给出原因。
 

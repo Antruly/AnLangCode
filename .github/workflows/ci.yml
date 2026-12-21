@@ -84,6 +84,8 @@ jobs:
             clang build-essential gdb binutils python3 zlib1g-dev libssl-dev zip unzip
       - name: Build
         run: make
+      - name: Platform guard compile check
+        run: make kqueue-compile-guard
       - name: Functional tests
         run: make test
       - name: Generics syntax smoke test

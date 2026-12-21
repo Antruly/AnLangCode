@@ -840,7 +840,7 @@ DOM 读 API：
 
 平台异步 IO 事件循环安全封装：
 
-- Linux 默认使用原生 **epoll**（`epoll_create1`/`epoll_ctl`/`epoll_wait`），句柄带 magic 校验，不暴露 fd；
+- Linux 默认使用原生 **epoll**（`epoll_create1`/`epoll_ctl`/`epoll_wait`），可选 Linux `io_uring` provider；句柄带 magic 校验，不暴露 fd；
 - 事件掩码：`1=read`（可读/关闭/错误）、`2=write`（可写）；
 - API：
   - `new() -> i64`：创建 loop 句柄，失败返回 0；
@@ -851,7 +851,7 @@ DOM 读 API：
   - `read_event() -> u32`、`write_event() -> u32`；
   - `close(loop)`；
   - `timer_new(delay_ms, interval_ms)`、`timer_read(h)`、`timer_close(h)`：Linux timerfd 定时器，可注册到同一 loop（epoll 或 `io_uring`）；
-- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器）；`kqueue`/`iocp` 为保留名字，实现前返回失败（`errno=ENOSYS`）；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
+- provider 键为 `async`：Linux 默认 `epoll`；可选 `ANLANG_ASYNC_BACKEND=io_uring` 使用 Linux io_uring poll/timeout 驱动的事件循环（支持相同 API 与定时器，已在 Linux 验证）；`std.os` 的 `kqueue`（BSD/macOS 编译守卫）与 IOCP（Windows 编译守卫）原语已实现，Linux 等其他平台编译为返回 `ENOSYS` 的桩（Linux 上由 `make kqueue-stub-test`/`make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证，`make kqueue-compile-guard` 验证守卫关闭时的编译），但 `std.async` 对 `kqueue`/`iocp` 的 provider 集成尚未接入，在 Linux 上选择 `kqueue`/`iocp` 仍返回失败（`errno=ENOSYS`）；macOS/BSD/Windows 真实路径标记为“目标平台未验证”；未知 provider 返回失败（`errno=EINVAL`），任何失败都不静默回退到 `epoll`；环境变量优先于配置文件（`.anlode/backends.conf` / `ANLANG_BACKENDS_FILE`）；
 - 协程方向采用 AnLang 自研无栈协程，本模块提供其调度所需的平台就绪事件原语。
 
 ## `std.anio`
@@ -943,7 +943,7 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `rmdir(path string) -> bool`：`rmdir(path)` 删除空目录，成功返回 `true`，失败返回 `false` 并保留 `errno`；
 - `symlink(target string, path string) -> bool`：`symlink(target, path)` 创建符号链接，成功返回 `true`，失败返回 `false` 并保留 `errno`。
 
-`io_uring` 与共享内存映射原语（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`。这些是原始系统调用封装：地址参数为 `u64` 原始地址，属不安全表面，调用者必须在 `unsafe` 边界内构造地址并保证参数缓冲/目标内存在调用及映射存续期间有效、对齐且不被提前释放；本轮只提供原始系统调用与环映射原语，不包含事件循环或环句柄管理）：
+`io_uring` 与共享内存映射原语（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`。这些是原始系统调用封装：地址参数为 `u64` 原始地址，属不安全表面，调用者必须在 `unsafe` 边界内构造地址并保证参数缓冲/目标内存在调用及映射存续期间有效、对齐且不被提前释放；本组只提供原始系统调用与共享内存映射原语，高阶环生命周期 API 见下文，`std.async` 的 `io_uring` provider 已在 Linux 实现并验证）：
 
 - `io_uring_setup(entries u32, params_addr u64) -> i64`：调用 `io_uring_setup(2)`（`<sys/syscall.h>` 的 `SYS_io_uring_setup`），`params_addr` 指向清零的 120 字节 `io_uring_params` 缓冲；`params_addr == 0` 时设置 `EINVAL` 返回 `-1`；返回 ring fd 或 `-1` 并保留 `errno`（内核未启用/不支持时如实传播 `ENOSYS`/`EPERM`，不回退）；
 - `io_uring_enter(fd i64, to_submit u32, min_complete u32, flags u32) -> i64`：调用 `io_uring_enter(2)`（`SYS_io_uring_enter`，`sig = NULL`、`sigsz = 0`），`fd < 0` 时设置 `EBADF` 返回 `-1`；返回原始结果或 `-1` 并保留 `errno`，不自动重试 `EINTR`（由调用者处理）；
@@ -951,7 +951,7 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `mmap_shared(fd i64, offset u64, len u64) -> u64`：`mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, offset)`，用于映射 `io_uring` 环；`len == 0` 时设置 `EINVAL` 返回 `0`；失败返回 `0` 并保留 `errno`，成功返回非零映射地址；
 - `munmap(addr u64, len u64) -> bool`：`munmap(addr, len)`；`addr == 0` 时设置 `EINVAL` 返回 `false`；成功返回 `true`，失败（含重复解除）返回 `false` 并保留 `errno`。
 
-高阶 `io_uring` 环生命周期 API（仅 Linux 调用真实系统调用；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；运行时拥有环映射、ring fd 与请求表，不向安全 API 暴露 fd/指针；错误时保留 `errno`）：
+高阶 `io_uring` 环生命周期 API（仅 Linux 调用真实系统调用，已在 Linux 验证；非 Linux 平台返回 `-1`/`0`/`false` 并设置 `ENOSYS`；均需要 `io` 效果；运行时拥有环映射、ring fd 与请求表，不向安全 API 暴露 fd/指针；错误时保留 `errno`）：
 
 - 句柄语义：运行时维护全局 64 项有界 ring 句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 表示失败；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复销毁句柄返回 `-1`/`0`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
 - `io_uring_init(entries u32) -> i64`：校验 `entries` 在 `1..4096` 内并向上规范化为 2 的幂，清零 256 字节 `io_uring_params` 后调用 `io_uring_setup(2)`；校验内核返回的 `sq_entries` 与请求深度一致且为 2 的幂、`cq_entries >= sq_entries` 且为 2 的幂、映射环内 `ring_mask + 1 == ring_entries` 以及所有偏移/宽度不越过映射长度，按 `IORING_FEAT_SINGLE_MMAP` 共享或分别映射 SQ/CQ 环（`IORING_OFF_SQ_RING=0`、`IORING_OFF_CQ_RING=0x8000000`）与 SQE 数组（`IORING_OFF_SQES=0x10000000`）；任何失败回滚已映射区域与 fd，成功返回正句柄（非法 `entries` 设 `EINVAL`，映射失败保留系统 `errno` 或设 `ENOMEM`）；
@@ -970,7 +970,7 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `io_uring_prep_connect(handle i64, fd i64, ip string, port u32) -> u64`：向 SQ 写入 64 字节 `IORING_OP_CONNECT`（opcode 16）SQE，`ip` 必须为点分十进制 IPv4 地址（含内嵌 NUL 或非法地址设 `EINVAL`）、`port <= 65535`（超界设 `EINVAL`），运行时用 `inet_pton` 解析并构造 `struct sockaddr_in` 存放在该环请求表对应槽位中，SQE `addr` 指向该槽位、`off = sizeof(struct sockaddr_in)`（16）、`len = 0`；`fd < 0` 或句柄无效/陈旧设 `EBADF`；返回非零 `user_data` 或 `0`（`EAGAIN` 背压与请求表满）；完成 `res` 为 `0`（成功）或负 Linux errno（如 `-ECONNREFUSED`）；
 - 上述六个操作均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），错误时保留 `errno`；非 Linux 平台返回 `0` 并设 `errno = ENOSYS`。
 
-`kqueue` 原语（编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；macOS/BSD 上使用 `<sys/event.h>` 与 `kevent(2)` 实现，Linux/Windows 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 kqueue fd；Linux CI 仅验证桩契约，macOS/BSD 真实实现路径标记为“目标平台未验证”）：
+`kqueue` 原语（编译守卫为 `#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)`；macOS/BSD 上使用 `<sys/event.h>` 与 `kevent(2)` 实现，Linux/Windows 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 kqueue fd；Linux 上 `make kqueue-stub-test` 验证桩契约、`make kqueue-compile-guard` 验证守卫关闭时的编译，macOS/BSD 真实实现路径标记为“目标平台未验证（无 macOS/BSD runner）”）：
 
 - 句柄语义：运行时维护全局 64 项有界 kqueue 句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
 - `kqueue_create() -> i64`：调用 `kqueue()` 并用 `fcntl(F_SETFD, FD_CLOEXEC)` 设置 close-on-exec；成功返回不透明非零句柄，失败返回 `-1` 并保留 `errno`；
@@ -983,7 +983,7 @@ stat 元数据与路径原语（均需要 `io` 效果；非 Linux 平台返回 `
 - `kqueue_user_trigger(h i64, token u64) -> bool`：构造 `EVFILT_USER` 单元素 `kevent`（`ident = token`、`fflags = NOTE_TRIGGER`、`udata = token`）触发用户事件；成功返回 `true`，否则返回 `false` 并保留 `errno`；
 - 上述全部入口均需要 `io` 效果（缺失报 `E_EFFECT_MISMATCH`），失败时保留 `errno`；非 BSD 平台编译为桩，返回 `-1`/`false`/`0` 并设 `errno = ENOSYS`。
 
-`IOCP` 完成端口原语（本阶段包含端口/关联/等待/事件读取/关闭子集与 `os.iocp_overlapped_recv`/`send`/`accept`/`connect` overlapped I/O 原语及完成访问器 `os.iocp_event_fd`/`os.iocp_recv_data`；`std.async` 的 `iocp` provider 仍尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 真实实现路径标记为“目标平台未验证（无 Windows 宿主）”，Linux CI 仅验证桩契约与守卫关闭时的无警告编译）：
+`IOCP` 完成端口原语（本阶段包含端口/关联/等待/事件读取/关闭子集与 `os.iocp_overlapped_recv`/`send`/`accept`/`connect` overlapped I/O 原语及完成访问器 `os.iocp_event_fd`/`os.iocp_recv_data`；`std.async` 的 `iocp` provider 仍尚未接入；编译守卫为 `#ifdef _WIN32`，Windows 上使用 `<winsock2.h>` 与 `<windows.h>` 的 `CreateIoCompletionPort`/`GetQueuedCompletionStatusEx`/`CloseHandle` 实现，Linux/BSD/macOS 等其他平台整组入口编译为桩，返回 `-1`/`false`/`0` 并设置 `ENOSYS`；均需要 `io` 效果；错误时保留 `errno`；不向安全层暴露 `HANDLE`/`SOCKET`/`OVERLAPPED*`；Windows 真实实现路径标记为“目标平台未验证（无 Windows 宿主/runner）”，Linux 上 `make iocp-stub-test`/`make iocp-overlapped-stub-test` 验证桩契约、`make kqueue-compile-guard` 验证守卫关闭时的无警告编译）：
 
 - 句柄语义：运行时维护全局 64 项有界 IOCP 端口句柄表，句柄为正 `i64`，编码为 `(generation << 32) | (slot + 1)`，`0` 无效；每次操作校验下标范围、占用状态与世代号，无效、陈旧或重复关闭句柄返回 `-1`/`false` 并设 `errno = EBADF`；表满时创建返回 `-1` 并设 `errno = EMFILE`；
 - `iocp_create(concurrency u32) -> i64`：调用 `CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, concurrency)`（`concurrency == 0` 使用默认并发度）；成功返回不透明非零句柄，失败返回 `-1` 并设置映射后的 `GetLastError()`（未知错误映射为 `EIO`）；
