@@ -184,6 +184,7 @@ make generics-parity-test # 泛型实例 LLVM 原生代码生成 + 解释器/原
 make generics-callbacks-backend-test # 泛型回调实例 LLVM 后端、DWARF、.anh 接口与实例缓存集成测试（阶段 12(f2b2)-4c）
 make generics-interface-test # 泛型公开模板 .anh 持久化、接口校验与跨模块泛型使用测试（阶段 12(e2a)）
 make generics-instcache-test # 泛型实例缓存键、.anlinstcache 条目与失效测试（阶段 12(e2b)）
+make incremental-hash-test   # 依赖内容哈希/接口变更检测、传递依赖失效、.anh 模板与泛型实例缓存、并发构建安全双后端测试
 make generics-dwarf-test     # 泛型实例调试 DWARF 可读名与模板行映射测试（阶段 12(e3)）
 make generics-borrow-test    # std.gvec 借用元素访问器、regions/outlives 签名与 bytes.borrow_elem 原语双后端测试（阶段 12(f2b2)-4e-1）
 make generics-borrow-alias-test # 缓冲贷款表与 i64 句柄来源/别名追踪、别名写入/释放拒绝双后端测试（阶段 12(f2b2)-4e-2）

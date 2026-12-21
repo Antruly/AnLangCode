@@ -309,7 +309,7 @@ typedef struct anl_import_context {
    - `manifest_sha256`：清单原始字节的 64 位十六进制 SHA-256（任何字节变化，包括空白与注释变化，都会使指纹变化）；
    - `manifest_roots`：按解析顺序编码的搜索根列表，每行 `kind:name:canonical_dir\n`，`kind` 为 `package`、`include` 或 `dependency`，包根 name 为空，依赖按名称升序；
    - `resolved_imports`：单次解析映射中去重并按字典序排序的行，每行 `<规范化导入文件>\t<原始导入说明>\t<规范化目标文件>\t<命中根种类>\n`。它覆盖所有层级导入，包括依赖文件内部的导入。
-3. **无清单时指纹逐字节不变**：遗留模式下不追加任何新字段，`build_fingerprint` 的输入字节序列与当前实现完全相同，因此已有 `.anlcache` 仍命中和/或按原有规则失效，现有 `tests/incremental_smoke.py` 的 clang 调用次数期望不变。
+3. **无清单时指纹不追加清单字段**：遗留模式下不追加任何清单相关字段；`build_fingerprint` 对展开后的 `.anl` 源码做规范化 S 表达式摘要（注释与空白不敏感，依赖及传递依赖内容变化仍会改变指纹），因此现有 `tests/incremental_smoke.py` 的 clang 调用次数期望不变。
 4. **缓存文件格式不变**：`.anlcache` 仍由 `write_cache_file` 写入 `anlangc-build-cache 1`、`version=`、`fingerprint=` 三行（`src/main.c:1209-1217`），只更新指纹值；不新增缓存文件、不改变 `.anlcache` 路径规则。旧编译器产生的缓存因指纹不含新字段（或字段不同）首次重建一次。
 5. **`.anlinstcache` 不变**：`anlangc-instance-cache 1` 格式、排序、符号与 64 位实例键规则保持不变，仍然不含任何路径或清单信息；`tests/generics_instcache.py` 的“不含 `/`、`\`”断言继续成立。解析变化通过 `.anlcache` 指纹与重新构建触发实例重算。
 6. **保证缓存与检查一致**：因为 `.anh` 校验、指纹计算、展开（包括 `load_core_source` 与 `build_fingerprint` 各自的展开调用）都读取同一个 `anl_import_context` 与同一份已完成的解析映射，缓存命中或失效时都不存在“检查用一份解析、编译用另一份解析”的窗口。缓存只保存摘要，不保存解析映射；每次命令重新解析清单与文件系统，但结果确定且带哈希校验。

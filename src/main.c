@@ -31,6 +31,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #ifndef _WIN32
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -166,6 +167,10 @@ static const char *g_map_src = NULL;
 static size_t g_map_src_len = 0;
 static const char *g_map_core = NULL;
 static size_t g_map_core_len = 0;
+static char g_verified_interface_key[4096];
+
+static int build_verify_interfaces(const char *input);
+static int verify_interfaces_once(const char *input);
 
 static size_t line_of_offset(const char *text, size_t len, size_t off) {
   size_t line = 1;
@@ -677,6 +682,7 @@ static anl_status load_core_source(const char *path, anl_arena *arena,
 }
 
 static int parse_file(const char *path, bool check_semantics) {
+  if (check_semantics && verify_interfaces_once(path) != 0) return 1;
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diagnostics;
@@ -1251,6 +1257,156 @@ static int run_process_stdin(char *const argv[], const char *stdin_path) {
 #endif
 }
 
+/* --- atomic artifacts and concurrent build safety ---------------------- */
+
+static char *anl_create_temp_beside(const char *path, int *out_fd) {
+  const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+  const char *bslash = strrchr(path, '\\');
+  if (bslash != NULL && (slash == NULL || bslash > slash)) slash = bslash;
+#endif
+  const size_t dir_len =
+      slash != NULL ? (size_t)(slash - path) + 1u : 0u;
+  static const char suffix[] = ".anlangc-tmp-XXXXXX";
+  const size_t total = dir_len + sizeof suffix;
+  char *tmpl = (char *)malloc(total);
+  if (tmpl == NULL) return NULL;
+  if (dir_len > 0u) memcpy(tmpl, path, dir_len);
+  memcpy(tmpl + dir_len, suffix, sizeof suffix);
+  int fd = mkstemp(tmpl);
+  if (fd < 0) {
+    free(tmpl);
+    return NULL;
+  }
+  if (out_fd != NULL) {
+    *out_fd = fd;
+  } else {
+    close(fd);
+  }
+  return tmpl;
+}
+
+static bool anl_replace_path(const char *tmp, const char *dst) {
+#ifdef _WIN32
+  (void)remove(dst);
+#endif
+  return rename(tmp, dst) == 0;
+}
+
+static bool anl_write_file_atomic(const char *path, const void *data,
+                                  size_t len) {
+  int fd = -1;
+  char *tmpl = anl_create_temp_beside(path, &fd);
+  if (tmpl == NULL) return false;
+  FILE *f = fdopen(fd, "wb");
+  bool ok = f != NULL;
+  if (f != NULL) {
+    if (len > 0u && fwrite(data, 1, len, f) != len) ok = false;
+    if (fclose(f) != 0) ok = false;
+  } else {
+    close(fd);
+  }
+  if (!ok || !anl_replace_path(tmpl, path)) {
+    unlink(tmpl);
+    free(tmpl);
+    return false;
+  }
+  free(tmpl);
+  return true;
+}
+
+static void anl_copy_cstr(char *out, size_t cap, const char *src) {
+  if (cap == 0u) return;
+  size_t n = strlen(src);
+  if (n >= cap) n = cap - 1u;
+  memcpy(out, src, n);
+  out[n] = '\0';
+}
+
+static void anl_canonical_output_key(const char *output, char *out,
+                                     size_t cap) {
+  char *rp = realpath(output, NULL);
+  if (rp != NULL) {
+    anl_copy_cstr(out, cap, rp);
+    free(rp);
+    return;
+  }
+  const char *slash = strrchr(output, '/');
+  char dirbuf[4096];
+  const char *dir = NULL;
+  const char *base = output;
+  if (slash != NULL) {
+    size_t dl = (size_t)(slash - output);
+    if (dl == 0u) {
+      snprintf(dirbuf, sizeof dirbuf, "/");
+    } else {
+      if (dl >= sizeof dirbuf) dl = sizeof dirbuf - 1u;
+      memcpy(dirbuf, output, dl);
+      dirbuf[dl] = '\0';
+    }
+    char *dr = realpath(dirbuf, NULL);
+    if (dr != NULL) {
+      size_t rl = strlen(dr);
+      if (rl < sizeof dirbuf) {
+        memcpy(dirbuf, dr, rl + 1u);
+        dir = dirbuf;
+      }
+      free(dr);
+    }
+    base = slash + 1;
+  } else if (getcwd(dirbuf, sizeof dirbuf) != NULL) {
+    dir = dirbuf;
+  }
+  if (dir != NULL) {
+    size_t dl = strlen(dir), bl = strlen(base);
+    if (dl + 1u + bl < cap) {
+      memcpy(out, dir, dl);
+      out[dl] = '/';
+      memcpy(out + dl + 1u, base, bl + 1u);
+      return;
+    }
+  }
+  anl_copy_cstr(out, cap, output);
+}
+
+#ifndef _WIN32
+static int anl_acquire_output_lock(const char *output) {
+  char key[4096];
+  anl_canonical_output_key(output, key, sizeof key);
+  anl_sha256_ctx ctx;
+  anl_sha256_init(&ctx);
+  anl_sha256_update(&ctx, (const uint8_t *)key, strlen(key));
+  char hex[65];
+  anl_sha256_final_hex(&ctx, hex);
+  const char *tmpdir = getenv("TMPDIR");
+  if (tmpdir == NULL || tmpdir[0] == '\0') tmpdir = "/tmp";
+  char lock_path[512];
+  int n = snprintf(lock_path, sizeof lock_path, "%s/anlangc-build-%s.lock",
+                   tmpdir, hex);
+  if (n <= 0 || (size_t)n >= sizeof lock_path) return -1;
+  int fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+  if (fd < 0 && strcmp(tmpdir, "/tmp") != 0) {
+    n = snprintf(lock_path, sizeof lock_path, "/tmp/anlangc-build-%s.lock",
+                 hex);
+    if (n > 0 && (size_t)n < sizeof lock_path) {
+      fd = open(lock_path, O_CREAT | O_RDWR, 0600);
+    }
+  }
+  if (fd < 0) return -1;
+  while (flock(fd, LOCK_EX) != 0) {
+    if (errno == EINTR) continue;
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+#else
+static int anl_acquire_output_lock(const char *output) {
+  (void)output;
+  return -1;
+}
+#endif
+
 static int build_static_archive(const char *input, const char *output,
                                 bool debug, const char *cpu,
                                 const build_native_lib_list *libs) {
@@ -1356,10 +1512,11 @@ static int build_static_archive(const char *input, const char *output,
   return rc;
 }
 
-static int build_native_file_opt(const char *input, const char *output, bool debug,
-                                 const char *cpu, build_kind kind,
-                                 const build_native_lib_list *libs,
-                                 const char *anh_out) {
+static int build_native_file_direct(const char *input, const char *output,
+                                    bool debug, const char *cpu,
+                                    build_kind kind,
+                                    const build_native_lib_list *libs,
+                                    const char *anh_out) {
   if (kind == BUILD_KIND_STATIC) {
     return build_static_archive(input, output, debug, cpu, libs);
   }
@@ -1502,6 +1659,38 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
   }
   unlink(tmpl);
   free((void *)abi_symbols);
+  return rc;
+}
+
+static int build_native_file_opt(const char *input, const char *output,
+                                 bool debug, const char *cpu, build_kind kind,
+                                 const build_native_lib_list *libs,
+                                 const char *anh_out) {
+  if (g_dry_run) {
+    return build_native_file_direct(input, output, debug, cpu, kind, libs,
+                                    anh_out);
+  }
+  int out_fd = -1;
+  char *tmp = anl_create_temp_beside(output, &out_fd);
+  if (tmp == NULL) {
+    fprintf(stderr, "anlangc: cannot create temporary output for '%s': %s\n",
+            output, strerror(errno));
+    return 1;
+  }
+  if (out_fd >= 0) close(out_fd);
+  if (kind == BUILD_KIND_STATIC) unlink(tmp);
+  int rc = build_native_file_direct(input, tmp, debug, cpu, kind, libs, anh_out);
+  if (rc == 0) {
+    if (!anl_replace_path(tmp, output)) {
+      fprintf(stderr, "anlangc: cannot replace output '%s': %s\n", output,
+              strerror(errno));
+      unlink(tmp);
+      rc = 1;
+    }
+  } else {
+    unlink(tmp);
+  }
+  free(tmp);
   return rc;
 }
 
@@ -1852,6 +2041,8 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
   anl_buf_init(&expanded);
   anl_buf raw;
   anl_buf_init(&raw);
+  anl_buf canonical;
+  anl_buf_init(&canonical);
   const char *src = "";
   size_t src_len = 0;
   bool ok = true;
@@ -1898,6 +2089,14 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     }
     anl_sha256_ctx ctx;
     anl_sha256_init(&ctx);
+    const char *hash_src = src;
+    size_t hash_len = src_len;
+    if (path_has_suffix(input, ".anl") &&
+        anl_sexpr_format(&arena, src, src_len, true, &canonical, &diags) ==
+            ANL_OK) {
+      hash_src = canonical.data != NULL ? (const char *)canonical.data : "";
+      hash_len = canonical.len;
+    }
     hash_field(&ctx, "version", ANLANG_VERSION_STRING,
                strlen(ANLANG_VERSION_STRING));
     hash_field(&ctx, "mode", debug ? "debug" : "release",
@@ -1911,7 +2110,7 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
     hash_field(&ctx, "cpu", cpu != NULL ? cpu : "baseline",
                strlen(cpu != NULL ? cpu : "baseline"));
-    hash_field(&ctx, "source", src, src_len);
+    hash_field(&ctx, "source", hash_src, hash_len);
     if (libs != NULL) {
       for (size_t i = 0; i < libs->len; ++i) {
         const build_native_lib *nl = &libs->items[i];
@@ -1947,6 +2146,7 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
   }
   anl_buf_free(&expanded);
   anl_buf_free(&raw);
+  anl_buf_free(&canonical);
   anl_diag_list_free(&diags);
   anl_arena_destroy(&arena);
   return ok;
@@ -2011,13 +2211,13 @@ static bool cache_is_fresh(const char *cache_path, const char *output,
   return true;
 }
 
-static void write_cache_file(const char *cache_path, const char *fingerprint) {
-  FILE *f = fopen(cache_path, "wb");
-  if (f == NULL) return;
-  fputs("anlangc-build-cache 1\n", f);
-  fprintf(f, "version=%s\n", ANLANG_VERSION_STRING);
-  fprintf(f, "fingerprint=%s\n", fingerprint);
-  if (fclose(f) != 0) return;
+static bool write_cache_file(const char *cache_path, const char *fingerprint) {
+  char buf[512];
+  int n = snprintf(buf, sizeof buf,
+                   "anlangc-build-cache 1\nversion=%s\nfingerprint=%s\n",
+                   ANLANG_VERSION_STRING, fingerprint);
+  if (n <= 0 || (size_t)n >= sizeof buf) return false;
+  return anl_write_file_atomic(cache_path, buf, (size_t)n);
 }
 
 static bool build_manifest_buf(anl_buf *out, const build_inst_list *insts) {
@@ -2043,22 +2243,19 @@ static bool build_manifest_buf(anl_buf *out, const build_inst_list *insts) {
   return true;
 }
 
-static void write_instcache_file(const char *path,
+static bool write_instcache_file(const char *path,
                                  const build_inst_list *insts) {
   anl_buf out;
   anl_buf_init(&out);
   if (!build_manifest_buf(&out, insts)) {
     anl_buf_free(&out);
-    return;
+    return false;
   }
-  FILE *f = fopen(path, "wb");
-  if (f == NULL) {
-    anl_buf_free(&out);
-    return;
-  }
-  if (out.len > 0u) fwrite(out.data, 1, out.len, f);
-  fclose(f);
+  bool ok = anl_write_file_atomic(
+      path, out.data != NULL ? (const void *)out.data : (const void *)"",
+      out.len);
   anl_buf_free(&out);
+  return ok;
 }
 
 static bool instcache_matches(const char *path,
@@ -2092,7 +2289,7 @@ static int build_native_file_cached(const char *input, const char *output,
                                     bool debug, bool force, const char *cpu,
                                     build_kind kind, const char *anh_out) {
   if (path_has_suffix(input, ".anl")) {
-    int vrc = build_verify_interfaces(input);
+    int vrc = verify_interfaces_once(input);
     if (vrc != 0) return vrc;
   }
   build_native_lib_list libs = {0};
@@ -2100,6 +2297,8 @@ static int build_native_file_cached(const char *input, const char *output,
     build_native_lib_list_free(&libs);
     return 1;
   }
+  int lock_fd = -1;
+  if (!g_dry_run) lock_fd = anl_acquire_output_lock(output);
   char fingerprint[65];
   build_inst_list insts = {0};
   bool have_fp =
@@ -2128,6 +2327,7 @@ static int build_native_file_cached(const char *input, const char *output,
        (manifest_path != NULL &&
         instcache_matches(manifest_path, &insts)))) {
     fprintf(stderr, "anlangc: up to date (%s)\n", output);
+    if (lock_fd >= 0) close(lock_fd);
     free(cache_path);
     free(manifest_path);
     build_inst_list_free(&insts);
@@ -2137,17 +2337,19 @@ static int build_native_file_cached(const char *input, const char *output,
   int rc = build_native_file_opt(input, output, debug, cpu, kind, &libs,
                                  anh_out);
   if (rc == 0 && !g_dry_run) {
-    if (cache_path != NULL && have_fp) {
-      write_cache_file(cache_path, fingerprint);
-    }
+    bool manifest_ok = true;
     if (manifest_path != NULL) {
       if (insts.len > 0u) {
-        write_instcache_file(manifest_path, &insts);
+        manifest_ok = write_instcache_file(manifest_path, &insts);
       } else {
         unlink(manifest_path);
       }
     }
+    if (manifest_ok && cache_path != NULL && have_fp) {
+      write_cache_file(cache_path, fingerprint);
+    }
   }
+  if (lock_fd >= 0) close(lock_fd);
   free(cache_path);
   free(manifest_path);
   build_inst_list_free(&insts);
@@ -2386,6 +2588,7 @@ static int fmt_file(const char *path, const char *out_path) {
 }
 
 static int summary_file(const char *path, const char *filter) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_arena arena; anl_arena_init(&arena, 0);
   anl_diag_list diags; anl_diag_list_init(&diags);
   anl_buf raw, lowered;
@@ -2417,6 +2620,7 @@ static int summary_file(const char *path, const char *filter) {
 }
 
 static int anhi_file(const char *path, const char *out_path) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_arena arena; anl_arena_init(&arena, 0);
   anl_diag_list diags; anl_diag_list_init(&diags);
   anl_buf raw, lowered;
@@ -2447,9 +2651,13 @@ static int anhi_file(const char *path, const char *out_path) {
     if (end > start) anl_buf_append(&out, (const char *)summary.data + start, end - start);
     anl_buf_append_byte(&out, '}');
     if (out_path) {
-      FILE *f = fopen(out_path, "wb");
-      if (!f) { fprintf(stderr, "anlangc: cannot write '%s'\n", out_path); rc = 1; }
-      else { fwrite(out.data, 1, out.len, f); fclose(f); }
+      if (!anl_write_file_atomic(
+              out_path,
+              out.data != NULL ? (const void *)out.data : (const void *)"",
+              out.len)) {
+        fprintf(stderr, "anlangc: cannot write '%s'\n", out_path);
+        rc = 1;
+      }
     } else if (out.len > 0) {
       fwrite(out.data, 1, out.len, stdout);
     }
@@ -3911,6 +4119,7 @@ static bool anh_collect_actual(const anl_sexpr *types, const anl_sexpr *fns,
 }
 
 static int anh_file(const char *path, const char *out_path, bool native) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diags;
@@ -3960,14 +4169,12 @@ static int anh_file(const char *path, const char *out_path, bool native) {
     report_diags(stderr, diag_text, diag_len, &diags, "anh failed", status);
     rc = 1;
   } else if (out_path != NULL && strcmp(out_path, "-") != 0) {
-    FILE *f = fopen(out_path, "wb");
-    if (!f) {
+    if (!anl_write_file_atomic(out_path,
+                               out.data != NULL ? (const void *)out.data
+                                                : (const void *)"",
+                               out.len)) {
       fprintf(stderr, "anlangc: cannot write '%s'\n", out_path);
       rc = 1;
-    } else {
-      if (out.len > 0 && fwrite(out.data, 1, out.len, f) != out.len) rc = 1;
-      if (fclose(f) != 0) rc = 1;
-      if (rc != 0) fprintf(stderr, "anlangc: cannot write '%s'\n", out_path);
     }
   } else if (out.len > 0) {
     fwrite(out.data, 1, out.len, stdout);
@@ -4524,6 +4731,23 @@ static int build_verify_interfaces(const char *input) {
   build_path_list_free(&visited);
   build_path_list_free(&checked);
   free(root_canon);
+  return rc;
+}
+
+static int verify_interfaces_once(const char *input) {
+  if (!path_has_suffix(input, ".anl")) return 0;
+  char *canon = realpath(input, NULL);
+  const char *key = canon != NULL ? canon : input;
+  if (g_verified_interface_key[0] != '\0' &&
+      strcmp(g_verified_interface_key, key) == 0) {
+    free(canon);
+    return 0;
+  }
+  int rc = build_verify_interfaces(input);
+  if (rc == 0 && strlen(key) < sizeof g_verified_interface_key) {
+    memcpy(g_verified_interface_key, key, strlen(key) + 1u);
+  }
+  free(canon);
   return rc;
 }
 
@@ -5186,6 +5410,7 @@ static void split_debug_path(const char *path, char *dir, size_t dir_size,
 static int emit_llvm_file_ex(const char *path, const char *out_path,
                              bool debug, const char *cpu,
                              const anl_llvm_native_config *native) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_arena arena;
   anl_arena_init(&arena, 0);
   anl_diag_list diagnostics;
@@ -5269,6 +5494,7 @@ static int emit_llvm_file(const char *path, const char *out_path, bool debug,
 }
 
 static int lower_file(const char *path) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_buf source;
   anl_buf_init(&source);
   anl_status status = read_file(path, &source);
@@ -5312,6 +5538,7 @@ static int lower_file(const char *path) {
 static int run_file(const char *path, const char *entry,
                     const anl_eval_arg *args, size_t arg_count,
                     int prog_argc, const char *const *prog_argv) {
+  if (verify_interfaces_once(path) != 0) return 1;
   anl_arena compile_arena;
   anl_arena_init(&compile_arena, 0);
   anl_diag_list diagnostics;

@@ -231,6 +231,9 @@ debug-test: all
 incremental-test: all
 	python3 tests/incremental_smoke.py
 
+incremental-hash-test: all
+	python3 tests/incremental_hash_smoke.py
+
 generics-syntax-test: all
 	python3 tests/generics_syntax_smoke.py
 
