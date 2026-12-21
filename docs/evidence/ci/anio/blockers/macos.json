@@ -1,0 +1,16 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/anio",
+  "platform": "macos",
+  "status": "blocked",
+  "blocker": "missing_macos_job_on_main",
+  "reason": "Current main workflow .github/workflows/ci.yml (2e98884) sets matrix.os to [ubuntu-latest] only; the macOS matrix job from 0feea74 was removed in commit 434e062 and no macOS runner exists on main.",
+  "checked_ref": "2e98884193e95f8ba042f306d13c0082280e7d1f",
+  "checked_at": "2026-12-21T19:14:09Z",
+  "checked_run_id": 50875751852,
+  "checked_run_url": "https://github.com/Antruly/anio/actions/runs/50875751852",
+  "workflow_path": ".github/workflows/ci.yml",
+  "workflow_snapshot": "docs/evidence/ci/anio/workflow-ci-2e98884.yml",
+  "workflow_bytes": 883,
+  "workflow_sha256": "05c03d168a382c0a2e18f1817734f469184bf66d3c3fdcb162cc99e9efa8f42c"
+}

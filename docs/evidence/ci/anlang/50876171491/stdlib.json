@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLang",
+  "platform": "ubuntu",
+  "job": "Standard library against the compiler",
+  "run_id": 50876171491,
+  "job_id": 157035527532,
+  "head_sha": "83172af4e9edfd87cb37822c81e254ce73a72253",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "success",
+  "runner_labels": [
+    "ubuntu-24.04"
+  ],
+  "runner_name": "GitHub Actions 1000076436",
+  "run_url": "https://github.com/Antruly/AnLang/actions/runs/50876171491",
+  "job_url": "https://github.com/Antruly/AnLang/actions/runs/50876171491/job/157035527532",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50876171491 --repo Antruly/AnLang --job 157035527532 --log",
+  "collected_at": "2026-12-21T19:13:57Z",
+  "evidence_file": "docs/evidence/ci/anlang/50876171491/stdlib.log",
+  "evidence_bytes": 118754,
+  "evidence_sha256": "629ab419250732500aa676343ae3ad3faaa1cd371c2895091c8f076c71ceabe8",
+  "full_log_bytes": 118754,
+  "full_log_sha256": "629ab419250732500aa676343ae3ad3faaa1cd371c2895091c8f076c71ceabe8",
+  "excerpt": false,
+  "note": "latest main run: standard library job succeeded against compiler"
+}

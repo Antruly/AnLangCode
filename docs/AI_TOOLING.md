@@ -197,6 +197,7 @@ make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
 make llvm-own-region-test # LLVM 后端 region/own/shared/reborrow 生命周期与不可变性双后端、负例、运行时 check.cond 与 ASan/UBSan 测试
 make io-test           # 文件/stdin/args/env 双后端测试
 make win-suite-test    # Windows 平台无关标准库测试清单/驱动脚本门禁 + 宿主解释器/原生黄金输出校验
+make ci-evidence-test  # 跨平台 CI 权威证据门禁：证据矩阵/真实 run 日志/链接与阻塞项校验
 ```
 
 ## 风格约束

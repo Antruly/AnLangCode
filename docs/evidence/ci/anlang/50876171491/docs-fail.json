@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLang",
+  "platform": "ubuntu",
+  "job": "Documentation and layout checks",
+  "run_id": 50876171491,
+  "job_id": 157035527984,
+  "head_sha": "83172af4e9edfd87cb37822c81e254ce73a72253",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "failure",
+  "runner_labels": [
+    "ubuntu-24.04"
+  ],
+  "runner_name": "GitHub Actions 1000076437",
+  "run_url": "https://github.com/Antruly/AnLang/actions/runs/50876171491",
+  "job_url": "https://github.com/Antruly/AnLang/actions/runs/50876171491/job/157035527984",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50876171491 --repo Antruly/AnLang --job 157035527984 --log",
+  "collected_at": "2026-12-21T19:14:02Z",
+  "evidence_file": "docs/evidence/ci/anlang/50876171491/docs-fail.log",
+  "evidence_bytes": 25628,
+  "evidence_sha256": "2358f353bb147387f03916c910ea84e03fe698b3b3be09b93c472d50554d324d",
+  "full_log_bytes": 25628,
+  "full_log_sha256": "2358f353bb147387f03916c910ea84e03fe698b3b3be09b93c472d50554d324d",
+  "excerpt": false,
+  "note": "latest main run: docs job failed on broken links in anlang/docs/STDLIB.md unresolved in the AnLang repo tree"
+}

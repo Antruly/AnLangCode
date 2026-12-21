@@ -1,0 +1,213 @@
+... [bounded excerpt selected from 15156 GitHub Actions log lines] ...
+Build, functional tests and sanitizers	UNKNOWN STEP	﻿2026-12-21T09:12:56.2743829Z Current runner version: '2.338.2'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2761227Z ##[group]Runner Image Provisioner
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2761852Z Hosted Compute Agent
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2762330Z Version: 20261111.635
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2762975Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2763518Z Build Date: 2026-11-11T01:49:01Z
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2764056Z Worker ID: {3b63e8cc-2024-4d56-b478-d5bec42e9cec}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2764551Z Region: us-west-2
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2765245Z Cloud: AWS
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2765688Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2766716Z ##[group]Operating System
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2767235Z Ubuntu
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2767606Z 24.04.5
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2767988Z LTS
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2768354Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2768731Z ##[group]Runner Image
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2769221Z Image: ubuntu-24.04
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2769626Z Version: 20261129.29.1
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2770545Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2771606Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2772362Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2773119Z ##[group]GITHUB_TOKEN Permissions
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2774656Z Contents: read
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2775311Z Metadata: read
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2775760Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2777222Z Secret source: Actions
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2777937Z Cache mode: write
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.2778417Z Prepare workflow directory
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.3041168Z Prepare all required actions
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.3092172Z Getting action download info
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:56.6423365Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.0048872Z Complete job name: Build, functional tests and sanitizers
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1109117Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1110525Z with:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1111266Z   submodules: recursive
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1112064Z   repository: Antruly/AnLangCode
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1118228Z   token: ***
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1118995Z   ssh-strict: true
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1119723Z   ssh-user: git
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1120515Z   persist-credentials: true
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1121306Z   clean: true
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1122030Z   sparse-checkout-cone-mode: true
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1123068Z   fetch-depth: 1
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1123809Z   fetch-tags: false
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:12:58.1124560Z   show-progress: true
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3875454Z sync check ok: 18 MCP tools, 7 resources, 56 stdlib modules
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3875751Z gset smoke ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3960909Z ##[group]Run make sanitize
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3961112Z ^[[36;1mmake sanitize^[[0m
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3989248Z shell: /usr/bin/bash -e {0}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3989456Z env:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3989617Z   CC: clang
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.3989769Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.4254363Z make[1]: Entering directory '/home/runner/work/AnLangCode/AnLangCode'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.4461167Z clang -Iinclude -D_GNU_SOURCE -DANL_TEST_FFI_LIB='"build-san/libanltest.so"' -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c tests/runner.c -o build-san/testobj/runner.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.9264243Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/util/status.c -o build-san/obj/util/status.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.9494824Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/util/checked.c -o build-san/obj/util/checked.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:20.9780188Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/util/arena.c -o build-san/obj/util/arena.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:21.0307111Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/util/buf.c -o build-san/obj/util/buf.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:21.0759088Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/util/sha256.c -o build-san/obj/util/sha256.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:21.1764628Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/diag/diag.c -o build-san/obj/diag/diag.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:21.2202697Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/sexpr.c -o build-san/obj/text/sexpr.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:21.5069644Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/anl_manifest.c -o build-san/obj/text/anl_manifest.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:23.0176013Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/parser.c -o build-san/obj/text/parser.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:24.3823669Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/frontend.c -o build-san/obj/text/frontend.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:34.7834564Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/anl_imports.c -o build-san/obj/text/anl_imports.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:36.1890170Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/format.c -o build-san/obj/text/format.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:36.2751076Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/text/summary.c -o build-san/obj/text/summary.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:36.5219256Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/layout.c -o build-san/obj/layout.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:36.8484344Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/validate/check.c -o build-san/obj/validate/check.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:52.5167837Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/validate/validate.c -o build-san/obj/validate/validate.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:57.4116469Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/ffi/ffi.c -o build-san/obj/ffi/ffi.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:58.5001958Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/ffi/anldep.c -o build-san/obj/ffi/anldep.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:17:58.6160582Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/eval/eval.c -o build-san/obj/eval/eval.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:09.7137721Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/backend/llvm.c -o build-san/obj/backend/llvm.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.3552413Z ar rcs build-san/libanlangc.a build-san/obj/util/status.o build-san/obj/util/checked.o build-san/obj/util/arena.o build-san/obj/util/buf.o build-san/obj/util/sha256.o build-san/obj/diag/diag.o build-san/obj/text/sexpr.o build-san/obj/text/anl_manifest.o build-san/obj/text/parser.o build-san/obj/text/frontend.o build-san/obj/text/anl_imports.o build-san/obj/text/format.o build-san/obj/text/summary.o build-san/obj/layout.o build-san/obj/validate/check.o build-san/obj/validate/validate.o build-san/obj/ffi/ffi.o build-san/obj/ffi/anldep.o build-san/obj/eval/eval.o build-san/obj/backend/llvm.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.4277368Z clang -O2 -D_GNU_SOURCE -c runtime/anl_regex_runtime.c -o build-san/jsonobj/anl_regex_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.4586558Z clang -O2 -D_GNU_SOURCE -c runtime/anl_zlib_runtime.c -o build-san/jsonobj/anl_zlib_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.5020998Z clang -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c runtime/anl_crypto_runtime.c -o build-san/jsonobj/anl_crypto_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.5939188Z clang -O2 -D_GNU_SOURCE -c runtime/anl_backends.c -o build-san/jsonobj/anl_backends.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.6437644Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md.c -o build-san/jsonobj/mt_md.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.7097505Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha256.c -o build-san/jsonobj/mt_sha256.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.8303552Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha1.c -o build-san/jsonobj/mt_sha1.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:18.9735881Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha512.c -o build-san/jsonobj/mt_sha512.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.0740663Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md5.c -o build-san/jsonobj/mt_md5.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.1598903Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md2.c -o build-san/jsonobj/mt_md2.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.1778584Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md4.c -o build-san/jsonobj/mt_md4.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.1944198Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/ripemd160.c -o build-san/jsonobj/mt_ripemd160.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.3403374Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/platform_util.c -o build-san/jsonobj/mt_platform_util.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.3646914Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy.c -o build-san/jsonobj/mt_entropy.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.4226942Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy_poll.c -o build-san/jsonobj/mt_entropy_poll.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.4509388Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/timing.c -o build-san/jsonobj/mt_timing.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.5048910Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/pkcs5.c -o build-san/jsonobj/mt_pkcs5.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.5427867Z clang -O2 -D_GNU_SOURCE -c runtime/anl_net_runtime.c -o build-san/jsonobj/anl_net_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.6221505Z clang -O2 -D_GNU_SOURCE -c runtime/anl_async_runtime.c -o build-san/jsonobj/anl_async_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.7096537Z clang -O2 -D_GNU_SOURCE -c runtime/anl_coro_runtime.c -o build-san/jsonobj/anl_coro_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.7380664Z clang -O2 -D_GNU_SOURCE -c runtime/anl_fs_runtime.c -o build-san/jsonobj/anl_fs_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.8055908Z clang -O2 -D_GNU_SOURCE -c runtime/anl_tls_runtime.c -o build-san/jsonobj/anl_tls_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.8602945Z clang -O2 -D_GNU_SOURCE -c runtime/anl_time_runtime.c -o build-san/jsonobj/anl_time_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.8815191Z clang -O2 -D_GNU_SOURCE -c runtime/anl_parse_runtime.c -o build-san/jsonobj/anl_parse_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:19.9186956Z clang -O2 -D_GNU_SOURCE -c runtime/anl_os_runtime.c -o build-san/jsonobj/anl_os_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.1582504Z clang -O2 -D_GNU_SOURCE -pthread -c runtime/anl_sync_runtime.c -o build-san/jsonobj/anl_sync_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.2652772Z clang -O2 -D_GNU_SOURCE -pthread -c runtime/anl_thread_runtime.c -o build-san/jsonobj/anl_thread_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.3000184Z ar rcs build-san/libanlangrt.a build-san/jsonobj/anl_regex_runtime.o build-san/jsonobj/anl_zlib_runtime.o build-san/jsonobj/anl_crypto_runtime.o build-san/jsonobj/anl_backends.o build-san/jsonobj/mt_md.o build-san/jsonobj/mt_sha256.o build-san/jsonobj/mt_sha1.o build-san/jsonobj/mt_sha512.o build-san/jsonobj/mt_md5.o build-san/jsonobj/mt_md2.o build-san/jsonobj/mt_md4.o build-san/jsonobj/mt_ripemd160.o build-san/jsonobj/mt_platform_util.o build-san/jsonobj/mt_entropy.o build-san/jsonobj/mt_entropy_poll.o build-san/jsonobj/mt_timing.o build-san/jsonobj/mt_pkcs5.o build-san/jsonobj/anl_net_runtime.o build-san/jsonobj/anl_async_runtime.o build-san/jsonobj/anl_coro_runtime.o build-san/jsonobj/anl_fs_runtime.o build-san/jsonobj/anl_tls_runtime.o build-san/jsonobj/anl_time_runtime.o build-san/jsonobj/anl_parse_runtime.o build-san/jsonobj/anl_os_runtime.o build-san/jsonobj/anl_sync_runtime.o build-san/jsonobj/anl_thread_runtime.o
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.3319168Z clang -fsanitize=address,undefined -fno-omit-frame-pointer -o build-san/anlangc-tests build-san/testobj/runner.o build-san/libanlangc.a build-san/libanlangrt.a -ldl -lz -lm -lpthread
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.8561160Z clang -std=c23 -shared -fPIC -o build-san/libanltest.so tests/ffi/testlib.c
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9007695Z test checked_math ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9008230Z test arena ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9011668Z test buf ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9013086Z test diag ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9013401Z test sexpr ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9015716Z test parse_accepts ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9020187Z test parse_rejects ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9025264Z test check_accepts ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9038512Z test check_rejects ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9047712Z test validate_accepts ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9054661Z test validate_rejects ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9068408Z test validate_loans_regions ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9083716Z test validate_places_proofs ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9086337Z test region_calls ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9087389Z test shared_nested_escape ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9113556Z test ffi_call_checks ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9115590Z test ffi_layout_validation ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9119268Z test anldep_policy ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9140786Z test eval ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9218169Z test anl_frontend ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:20.9223797Z test llvm_backend ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:21.2268539Z test stdlib_demo ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:24.1020390Z test stdlib_coverage ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:24.4013350Z test advanced_demo ... ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:24.4013689Z anlangc tests: 24 run, 0 failed, version 0.1.0
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:24.4097827Z make[1]: Leaving directory '/home/runner/work/AnLangCode/AnLangCode'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:50.0301884Z ^[[36;1mnode editors/vscode/test/extension_smoke.js^[[0m
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:50.0330407Z shell: /usr/bin/bash -e {0}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:50.0330616Z env:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:50.0330774Z   CC: clang
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:50.0330923Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.3388636Z resolved program: /home/runner/work/AnLangCode/AnLangCode/build/debug/debug_demo
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.3886072Z release rejected: Release build is not debuggable: /tmp/anlang_release_fixture_5568 has no DWARF .debug_line section. Rebuild with --debug (anlangc build <file> -o <out> --debug).
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.6628934Z extension smoke ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7107585Z ##[group]Run node editors/vscode/test/dap_smoke.js
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7107847Z ^[[36;1mnode editors/vscode/test/dap_smoke.js^[[0m
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7136285Z shell: /usr/bin/bash -e {0}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7136489Z env:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7136643Z   CC: clang
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7136788Z ##[endgroup]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7936732Z launch: {}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.7945244Z setBreakpoints: {"breakpoints":[{"id":1,"verified":true,"line":18,"source":{"name":"debug_demo.anl","path":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl"}}]}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8023834Z stopped#1: {"reason":"breakpoint","threadId":1,"allThreadsStopped":true,"description":"breakpoint-hit","hitBreakpointIds":[1],"frame":{"addr":"0x00005555555551ea","func":"main","args":[],"file":"debug_demo.anl","fullname":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl","line":"18","arch":"i386:x86-64"}}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8030522Z threads: {"threads":[{"id":1,"name":"debug_demo"}]}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8034425Z stackTrace: [{"id":0,"name":"main","line":18,"column":0,"source":{"name":"debug_demo.anl","path":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl"}}]
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8035144Z scopes: {"scopes":[{"name":"Locals","variablesReference":1000,"expensive":false}]}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8038824Z variables: {"variables":[{"name":"i","value":"0","variablesReference":0},{"name":"acc","value":"0","variablesReference":0}]}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8041589Z evaluate i: {"result":"0","variablesReference":0}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8044024Z evaluate &acc: {"result":"0x7fffffffd578","variablesReference":0}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8049429Z readMemory: {"address":"0x00007fffffffd578","unreadableBytes":0,"data":"AAAAAA=="} decodedBytes= 4
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8051809Z anlang/readMemory: {"address":"0x00007fffffffd578","hex":"00 00 00 00","ascii":"....","bytes":4}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8059562Z stopped#2 (next): {"reason":"step","threadId":1,"allThreadsStopped":true,"description":"end-stepping-range","frame":{"addr":"0x00005555555551fd","func":"main","args":[],"file":"debug_demo.anl","fullname":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl","line":"19","arch":"i386:x86-64"}}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8061789Z stackTrace after next top: {"id":0,"name":"main","line":19,"column":0,"source":{"name":"debug_demo.anl","path":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl"}}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8067211Z stopped#3 (continue): {"reason":"breakpoint","threadId":1,"allThreadsStopped":true,"description":"breakpoint-hit","hitBreakpointIds":[1],"frame":{"addr":"0x00005555555551ea","func":"main","args":[],"file":"debug_demo.anl","fullname":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl","line":"18","arch":"i386:x86-64"}}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8068778Z stackTrace after continue top: {"id":0,"name":"main","line":18,"column":0,"source":{"name":"debug_demo.anl","path":"/home/runner/work/AnLangCode/AnLangCode/tests/cases/debug_demo.anl"}}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8081510Z exited: {"exitCode":0} terminated: {}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8164893Z disconnect: {}
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.8165360Z responses=21 all success
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.9250039Z scenario A ok: events=output,output,initialized,output,output,output,exited,terminated responses=4 disconnectMs=6
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.9250535Z dap smoke ok
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.9362339Z Post job cleanup.
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:52.9996754Z [command]/usr/bin/git version
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0036280Z git version 2.56.1
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0060711Z Temporarily overriding HOME='/home/runner/work/_temp/c03b2f2a-5636-44fa-b29c-38c901e3710c' before making global git config changes
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0061542Z Adding repository directory to the temporary git global config as a safe directory
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0064423Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLangCode/AnLangCode
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0091135Z Removing SSH command configuration
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0096453Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0128166Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0281562Z Entering 'anlang'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0365687Z Removing HTTP extra header
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0366100Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0400701Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0560302Z Entering 'anlang'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0593693Z Removing includeIf entries pointing to credentials config files
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0608640Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0630156Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0630906Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0631472Z includeif.gitdir:/github/workspace/.git.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0631964Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0636172Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0653860Z /home/runner/work/_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0662753Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0685895Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0702555Z /home/runner/work/_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0708471Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0738609Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0754596Z /github/runner_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0760463Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0785537Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0802751Z /github/runner_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0809152Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0833074Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0979182Z Entering 'anlang'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.0992915Z file:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config	remote.origin.url
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1014717Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --name-only --get-regexp ^includeIf\.gitdir:
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1035477Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1035986Z includeif.gitdir:/github/workspace/.git/modules/anlang.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1040230Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1058985Z /home/runner/work/_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1064143Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path \/home\/runner\/work\/_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1089530Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --get-all includeif.gitdir:/github/workspace/.git/modules/anlang.path
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1107397Z /github/runner_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1112154Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --unset includeif.gitdir:/github/workspace/.git/modules/anlang.path \/github\/runner_temp\/git\-credentials\-b172d064\-6084\-4eab\-8e58\-b527e23124e4\.config
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1136637Z Removing credentials config '/home/runner/work/_temp/git-credentials-b172d064-6084-4eab-8e58-b527e23124e4.config'
+Build, functional tests and sanitizers	UNKNOWN STEP	2026-12-21T09:18:53.1258376Z Cleaning up orphan processes

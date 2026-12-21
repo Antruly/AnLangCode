@@ -1,0 +1,126 @@
+... [bounded excerpt selected from 8048 GitHub Actions log lines] ...
+Build, functional tests and sanitizers	Set up job	﻿2026-12-21T18:37:14.4997805Z Current runner version: '2.338.2'
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5015165Z ##[group]Runner Image Provisioner
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5015860Z Hosted Compute Agent
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5016366Z Version: 20261111.635
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5016838Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5017379Z Build Date: 2026-11-11T01:49:01Z
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5017942Z Worker ID: {4269d387-a7f2-49fc-a2d1-2b674a7bff80}
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5018478Z Region: us-west-2
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5018886Z Cloud: AWS
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5019283Z ##[endgroup]
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5020607Z ##[group]Operating System
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5021154Z Ubuntu
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5021531Z 24.04.5
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5021910Z LTS
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5022302Z ##[endgroup]
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5022913Z ##[group]Runner Image
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5023384Z Image: ubuntu-24.04
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5023792Z Version: 20261129.29.1
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5024602Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5026016Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5026772Z ##[endgroup]
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5027599Z ##[group]GITHUB_TOKEN Permissions
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5029155Z Contents: read
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5029570Z Metadata: read
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5030024Z ##[endgroup]
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5031713Z Secret source: Actions
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5032358Z Cache mode: write
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5032882Z Prepare workflow directory
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5304104Z Prepare all required actions
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.5354452Z Getting action download info
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:14.9692007Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Build, functional tests and sanitizers	Set up job	2026-12-21T18:37:16.5082270Z Complete job name: Build, functional tests and sanitizers
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	﻿2026-12-21T18:37:16.6088911Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6090647Z with:
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6091378Z   submodules: recursive
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6092172Z   repository: Antruly/AnLangCode
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6098184Z   token: ***
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6098939Z   ssh-strict: true
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6099815Z   ssh-user: git
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6100789Z   persist-credentials: true
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6101603Z   clean: true
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6102423Z   sparse-checkout-cone-mode: true
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6103306Z   fetch-depth: 1
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6104048Z   fetch-tags: false
+Build, functional tests and sanitizers	Check out the repository with the standard-library submodule	2026-12-21T18:37:16.6104783Z   show-progress: true
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1476261Z stage C consumer build with tampered .anh: interface mismatch detected
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1476955Z omitted inst push: rc=1 E_TYPE_INVALID [TYPE] at 10:1: function std__gpq__push has type parameters; use (call (inst std__gpq__push T...) ...)
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1477649Z io comparator: rc=1 E_TYPE_INVALID [ANL] at 11:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1478335Z alloc comparator: rc=1 E_TYPE_INVALID [ANL] at 13:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1478873Z one-param comparator: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1479447Z three-param comparator: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1480026Z wrong comparator param type: rc=1 E_TYPE_INVALID [ANL] at 12:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1480859Z wrong comparator return u64: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1481460Z wrong comparator return unit: rc=1 E_TYPE_INVALID [ANL] at 12:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1482111Z non-function comparator argument: rc=1 E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1482903Z bare generic function comparator: rc=1 E_TYPE_INVALID [TYPE] at 13:1: generic function cmp_generic cannot be used as a function value
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1483660Z wrong x type: rc=1 E_TYPE_INVALID [ANL] at 11:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1484184Z consumed queue after push: rc=1 E_INIT_READ [V1] at 164:128: use of moved local
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1484755Z consumed queue after free: rc=1 E_INIT_READ [V1] at 164:195: use of moved local
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1485536Z wrong type-arg arity push: rc=1 E_TYPE_MISMATCH [TYPE] at 11:1: function std__gpq__push expects 1 type argument, got 2
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1486324Z missing type-arg new: rc=1 E_TYPE_MISMATCH [TYPE] at 7:1: function std__gpq__new expects 1 type argument, got 0
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1487122Z pure caller new effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 159:15: operation effect is not allowed by function declaration
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1488069Z pure caller push effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 164:15: operation effect is not allowed by function declaration
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1488945Z wrong fallback type pop: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1489575Z wrong fallback type peek_or: rc=1 E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1490379Z consumed queue after pop: rc=1 E_INIT_READ [V1] at 164:241: use of moved local
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1491119Z consumed queue after peek_or: rc=1 E_INIT_READ [V1] at 164:245: use of moved local
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1491737Z consumed queue after clear: rc=1 E_INIT_READ [V1] at 164:215: use of moved local
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1492478Z omitted inst pop: rc=1 E_TYPE_INVALID [TYPE] at 10:1: function std__gpq__pop has type parameters; use (call (inst std__gpq__pop T...) ...)
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1493588Z omitted inst peek_or: rc=1 E_TYPE_INVALID [TYPE] at 10:1: function std__gpq__peek_or has type parameters; use (call (inst std__gpq__peek_or T...) ...)
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1494553Z omitted inst clear: rc=1 E_TYPE_INVALID [TYPE] at 8:1: function std__gpq__clear has type parameters; use (call (inst std__gpq__clear T...) ...)
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1495415Z pure caller pop effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 164:15: operation effect is not allowed by function declaration
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1496277Z pure caller peek_or effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 164:15: operation effect is not allowed by function declaration
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1497153Z pure caller clear effect mismatch: rc=1 E_EFFECT_MISMATCH [V11] at 159:15: operation effect is not allowed by function declaration
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1497759Z STDLIB docs identical and std.gpq documented
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1498076Z expected 58 stdlib modules
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1500699Z got 63: ['anio.anl', 'anio_op_tcp.anl', 'anio_pipe.anl', 'anio_tcp.anl', 'anio_udp.anl', 'args.anl', 'array.anl', 'async.anl', 'backend.anl', 'bit.anl', 'bitset.anl', 'codec.anl', 'coro.anl', 'crypto.anl', 'deque.anl', 'env.anl', 'errno.anl', 'fmt.anl', 'fs.anl', 'gdeque.anl', 'gmap.anl', 'gopt.anl', 'gpair.anl', 'gpq.anl', 'gres.anl', 'grpc.anl', 'gset.anl', 'gstrmap.anl', 'gvec.anl', 'hash.anl', 'http1.anl', 'http1_client.anl', 'http2.anl', 'http3.anl', 'io.anl', 'json.anl', 'map.anl', 'math.anl', 'mem.anl', 'mstr.anl', 'net.anl', 'os.anl', 'path.anl', 'pq.anl', 'process.anl', 'random.anl', 'regex.anl', 'sched.anl', 'set.anl', 'simd.anl', 'strbuf.anl', 'string.anl', 'strmap.anl', 'sync.anl', 'testing.anl', 'thread.anl', 'time.anl', 'tls.anl', 'unicode_data.anl', 'utf8.anl', 'vec.anl', 'vec64.anl', 'zlib.anl']
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1512115Z make: *** [Makefile:352: gpq-test] Error 1
+Build, functional tests and sanitizers	Generic priority queue smoke test	2026-12-21T18:40:15.1525506Z ##[error]Process completed with exit code 2.
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	﻿2026-12-21T18:40:15.1648078Z Post job cleanup.
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2292255Z [command]/usr/bin/git version
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2325370Z git version 2.56.1
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2350662Z Temporarily overriding HOME='/home/runner/work/_temp/46db6fe0-f27f-4b29-926e-bae86a37b0ca' before making global git config changes
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2351676Z Adding repository directory to the temporary git global config as a safe directory
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2352388Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLangCode/AnLangCode
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2374670Z Removing SSH command configuration
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2379055Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2402702Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2550983Z Entering 'anlang'
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2586476Z Removing HTTP extra header
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2590700Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2612877Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2775705Z Entering 'anlang'
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2815975Z Removing includeIf entries pointing to credentials config files
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2816545Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2839143Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2839839Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2840755Z includeif.gitdir:/github/workspace/.git.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2841479Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2844970Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2869244Z /home/runner/work/_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2871305Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2899383Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2922213Z /home/runner/work/_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2932522Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2956746Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2976997Z /github/runner_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.2997322Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3021651Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3050864Z /github/runner_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3064792Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3088754Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3233680Z Entering 'anlang'
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3250547Z file:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config	remote.origin.url
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3271578Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --name-only --get-regexp ^includeIf\.gitdir:
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3291742Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3292194Z includeif.gitdir:/github/workspace/.git/modules/anlang.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3293131Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3312186Z /home/runner/work/_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3316996Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang.path \/home\/runner\/work\/_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3341642Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --get-all includeif.gitdir:/github/workspace/.git/modules/anlang.path
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3361198Z /github/runner_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3363482Z [command]/usr/bin/git config --file /home/runner/work/AnLangCode/AnLangCode/.git/modules/anlang/config --unset includeif.gitdir:/github/workspace/.git/modules/anlang.path \/github\/runner_temp\/git\-credentials\-b25bce41\-5c01\-430f\-b7af\-63a7b5b7d87b\.config
+Build, functional tests and sanitizers	Post Check out the repository with the standard-library submodule	2026-12-21T18:40:15.3382591Z Removing credentials config '/home/runner/work/_temp/git-credentials-b25bce41-5c01-430f-b7af-63a7b5b7d87b.config'
+Build, functional tests and sanitizers	Complete job	﻿2026-12-21T18:40:15.3513350Z Cleaning up orphan processes

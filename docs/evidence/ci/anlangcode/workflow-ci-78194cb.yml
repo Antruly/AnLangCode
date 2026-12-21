@@ -1,0 +1,500 @@
+name: CI
+
+# Lanes are split by what a change can break:
+#
+#   - build-test builds the compiler with the real clang toolchain, runs the
+#     functional suite, ASan/UBSan, C17 fallback, DWARF/debugger, incremental
+#     cache and .anh interface gates, and the VS Code extension smoke tests.
+#   - gates runs the standard-library, provider, MCP, sync, fuzz, property and
+#     safety suites that do not need sanitizers.
+#   - bench compares this revision against the checked-in performance baseline
+#     with a 3x tolerance.
+#   - extension packages the VS Code extension to prove the manifest and file
+#     set are complete.
+#
+# The checkout step initialises submodules: the standard library lives in
+# Antruly/AnLang and the stdlib tests fail without it.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, "release/*"]
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'schedule' && 'nightly' || 'feedback' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs:
+    name: Documentation and repository files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Verify required repository files and links
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          root = Path(".")
+          for name in ["LICENSE", "README.md", "README.zh-CN.md", "CONTRIBUTING.md",
+                       "SECURITY.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md",
+                       "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"]:
+              assert (root / name).is_file() and (root / name).stat().st_size > 0, f"missing {name}"
+          for md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")) + list((root / "editors/vscode").glob("*.md")):
+              text = md.read_text()
+              for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  if target.startswith("../../") and md.parent.name == "vscode":
+                      base = md.parent
+                  else:
+                      base = md.parent
+                  path = (base / target).resolve()
+                  if not path.exists():
+                      print(f"broken link in {md}: {target}")
+                      sys.exit(1)
+          print("docs and repository files ok")
+          PY
+
+  build-test:
+
+    name: Build, functional tests and sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev zip unzip
+      - name: Build
+        run: make
+      - name: Platform guard compile check
+        run: make kqueue-compile-guard
+      - name: Functional tests
+        run: make test
+      - name: Generics syntax smoke test
+        run: make generics-syntax-test
+      - name: Generics callback syntax test
+        run: make generics-callbacks-syntax-test
+      - name: Generics callback interpreter test
+        run: make generics-callbacks-interp-test
+      - name: Generics callback backend test
+        run: make generics-callbacks-backend-test
+      - name: Generics check test
+        run: make generics-check-test
+      - name: Generics run test
+        run: make generics-run-test
+      - name: Generics interpreter semantics test
+        run: make generics-interp-test
+      - name: Generics interpreter/native parity test
+        run: make generics-parity-test
+      - name: Generics interface persistence test
+        run: make generics-interface-test
+      - name: Generics instance cache test
+        run: make generics-instcache-test
+      - name: Generics DWARF debug mapping test
+        run: make generics-dwarf-test
+      - name: Generic vector smoke test
+        run: make gvec-test
+      - name: Generic vector callback smoke test
+        run: make gvec-each-test
+      - name: Generic vector borrowed element access test
+        run: make generics-borrow-test
+      - name: Generic vector borrowed element alias loan test
+        run: make generics-borrow-alias-test
+      - name: Manifest parser smoke test
+        run: make manifest-test
+      - name: Manifest import resolution smoke test
+        run: make manifest-resolve-test
+      - name: Manifest CLI smoke test
+        run: make manifest-cli-test
+      - name: Generic option smoke test
+        run: make gopt-test
+      - name: Generic pair smoke test
+        run: make gpair-test
+      - name: Generic result smoke test
+        run: make gres-test
+      - name: Generic deque smoke test
+        run: make gdeque-test
+      - name: Generic deque callback smoke test
+        run: make gdeque-each-test
+      - name: Generic string map smoke test
+        run: make gstrmap-test
+      - name: Generic priority queue smoke test
+        run: make gpq-test
+      - name: Generic hash map smoke test
+        run: make gmap-test
+      - name: Generic hash set smoke test
+        run: make gset-test
+      - name: Sanitizer tests
+        run: make sanitize
+      - name: C17 compatibility
+        run: make CSTD=c17 test
+      - name: Debug line, import, incremental and .anh gates
+        run: make debug-test
+      - name: Incremental content hash, interface and concurrent build test
+        run: make incremental-hash-test
+      - name: Dual ABI native interface and .anlo tests
+        run: make dual-abi-test
+      - name: Dual ABI native .anl.so dynamic library tests
+        run: make dual-abi-dynamic-test
+      - name: Backend regression and leak test
+        run: make backend-test
+      - name: LLVM own/region lifecycle smoke test
+        run: make llvm-own-region-test
+      - name: Interpreter/native consistency test
+        run: make consistency-test
+      - name: Memory leak smoke test
+        run: make mem-test
+      - name: Mutable string smoke test
+        run: make mstr-test
+      - name: Mutable string fuzz test
+        run: make mstr-fuzz-test
+      - name: Mutable string view smoke test
+        run: make mstr-view-test
+      - name: Mutable string reclaim and fs result smoke test
+        run: make mstr-reclaim-test
+      - name: Mutable string benchmark
+        run: make bench-mstr
+      - name: VS Code extension smoke test
+        run: node editors/vscode/test/extension_smoke.js
+      - name: VS Code debug adapter smoke test
+        run: node editors/vscode/test/dap_smoke.js
+
+  gates:
+    name: Stdlib, provider, MCP and sync gates (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+      - name: Build
+        run: make
+      - name: Provider conformance (shard 1)
+        if: matrix.shard == 1
+        run: make provider-test
+      - name: Provider conformance, security and performance gate (shard 1)
+        if: matrix.shard == 1
+        run: make provider-conformance-test
+      - name: MCP, sync, .anhi and fuzz checks (shard 1)
+        if: matrix.shard == 1
+        run: |
+          xargs -P 4 -n 1 make <<'EOF'
+          mcp-test
+          sync-test
+          anhi-test
+          fuzz-test
+          visibility-test
+          diag-test
+          win-suite-test
+          EOF
+      - name: Stdlib gates shard ${{ matrix.shard }} of 3
+        run: |
+          awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'
+          vec-test
+          containers-test
+          strmap-test
+          vec64-test
+          mem-arena-test
+          mem-handles-test
+          rawptr-layout-test
+          rawptr-ops-test
+          sync-atomic-test
+          sync-mutex-test
+          sync-eval-test
+          thread-eval-test
+          thread-test
+          thread-arena-test
+          sync-runtime-test
+          sync-prim-test
+          rawptr-eval-test
+          rawptr-llvm-test
+          rawptr-smoke-test
+          vec-bound-test
+          strbuf-test
+          strbuf-hex-test
+          set-test
+          set-ops-test
+          set-helpers-test
+          hash-test
+          map-test
+          map-helpers-test
+          for-test
+          safety-test
+          deps-test
+          property-test
+          codec-test
+          base32-test
+          base64-mime-test
+          base32hex-test
+          base45-test
+          ascii85-test
+          quoted-printable-test
+          punycode-test
+          base58-test
+          b85-test
+          random-test
+          json-test
+          json-writer-test
+          json-unescape-test
+          json-query-test
+          json-pointer-test
+          json-dom-test
+          json-stream-test
+          json-patch-test
+          regex-test
+          zlib-test
+          crypto-test
+          crypto-safe-test
+          crypto-sign-test
+          aead-test
+          tls-test
+          tls-server-test
+          tls-next-test
+          tls-handshake-test
+          backends-test
+          net-test
+          net-resolve-test
+          net-udp-test
+          net-udp-server-test
+          net-unix-test
+          ipv4-test
+          ipv6-test
+          cidr-v4-range-test
+          cidr-v6-range-test
+          net-mac-test
+          net-mac-u64-test
+          net-ptr-test
+          net-hostname-test
+          z85-test
+          base36-test
+          crockford32-test
+          zbase32-test
+          base62-test
+          cidr-overlap-test
+          async-test
+          async-timer-test
+          async-provider-test
+          async-anio-test
+          os-test
+          os-net-test
+          os-fd-test
+          os-meta-test
+          os-zero-copy-test
+          io-uring-test
+          io-uring-ring-test
+          io-uring-ops-test
+          io-uring-sock-test
+          kqueue-stub-test
+          iocp-stub-test
+          iocp-overlapped-stub-test
+          win-iocp-test
+          coro-test
+          coro-yield-test
+          coro-sched-test
+          time-test
+          time-parse-test
+          time-from-parts-test
+          time-offset-test
+          time-format-test
+          time-http-test
+          time-iso-week-test
+          time-offset-format-test
+          time-rfc2822-test
+          time-date-test
+          time-week-date-test
+          time-of-day-test
+          process-test
+          process-time-test
+          process-signals-test
+          fs-result-test
+          path-test
+          glob-test
+          path-relative-test
+          path-extension-test
+          path-subpath-test
+          path-components-test
+          fs-list-test
+          fs-stat-test
+          fs-walk-test
+          fs-link-test
+          fs-adv-test
+          fs-async-test
+          fs-locking-test
+          utf8-test
+          utf8-sanitize-test
+          utf16-test
+          utf16be-test
+          utf32le-test
+          utf32be-test
+          utf8-truncate-test
+          utf8-props-test
+          utf8-stream-test
+          unicode-case-test
+          unicode-grapheme-test
+          unicode-wordbreak-test
+          math-f64-test
+          math-int-test
+          math-prime-test
+          math-next-prime-test
+          math-prev-prime-test
+          math-ceil-test
+          math-nth-root-test
+          parse-f64-test
+          hash-crc-test
+          adler-test
+          string-escape-test
+          string-case-test
+          string-ci-test
+          string-uuid-test
+          string-strip-test
+          fmt-radix-test
+          loop-let-test
+          simd-test
+          simd32-test
+          simd-prims2-test
+          bytes-prims3-test
+          bytes-prims4-test
+          unchecked-prims5-test
+          prims6-test
+          c-abi-test
+          bytes-raw-test
+          bit-ext-test
+          bit-gray-test
+          hash-crc32c-test
+          hash-crc32-bzip2-test
+          hash-crc8-test
+          hash-crc8-dvb-sae-test
+          hash-crc32-variants-test
+          hash-murmur3-test
+          hash-xxhash32-test
+          hash-siphash-test
+          hash-xxhash64-test
+          strbuf-slice-test
+          vec-helpers-test
+          fmt-grouped-test
+          fmt-base-test
+          fmt-radix-i64-test
+          string-parse-radix-test
+          string-parse-i64-radix-test
+          vec-ops-test
+          vec-rotate-test
+          string-distance-test
+          path-common-prefix-test
+          path-with-stem-test
+          hash-combine-test
+          math-comb-test
+          vec-dedup-test
+          vec-sorted-test
+          math-div-test
+          EOF
+          wc -l /tmp/gates.txt
+          xargs -P 4 -n 1 make < /tmp/gates.txt
+      - name: File/stdin/args/env smoke test (shard 1)
+        if: matrix.shard == 1
+        run: make io-test
+
+  protocols:
+    name: Protocol adapter, CRC and I/O gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+      - name: Build
+        run: make
+      - name: Vendored protocol adapter tests (parallel)
+        run: |
+          printf '%s\n' std-http1-test std-http2-test std-http3-test \
+            std-grpc-test std-protocols-test std-protocols2-test \
+            anio-adapter-test anio-revendor-test \
+            | xargs -P 4 -n 1 make
+      - name: HTTP/1.1 client smoke test
+        run: make http-client-test
+      - name: CRC-16/64 interpreter sweeps (serial, wall-clock sensitive)
+        run: >-
+          make hash-crc16-test hash-crc16-arc-test hash-crc16-modbus-test
+          hash-crc16-x25-kermit-test hash-crc16-dnp-usb-test hash-crc16-t10-dect-test
+          hash-crc16-cdma-gsm-test hash-crc64-test
+
+  bench:
+    name: Benchmark baseline gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential python3
+      - name: Benchmark baseline gate
+        run: make bench
+
+  extension:
+    name: VS Code extension package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Package the extension
+        run: python3 scripts/package_vsix.py
+      - name: Verify the package manifest and entry points
+        run: |
+          python3 - <<'PY'
+          import json, zipfile
+          from pathlib import Path
+          ext = Path("editors/vscode")
+          pkg = json.loads((ext / "package.json").read_text())
+          vsix = ext / f"anlang-{pkg['version']}.vsix"
+          assert vsix.exists(), f"missing {vsix}"
+          with zipfile.ZipFile(vsix) as z:
+              names = set(z.namelist())
+              for required in ["extension/package.json", "extension/extension.js", "extension/dap.js"]:
+                  assert required in names, f"{required} missing from {vsix.name}"
+          print(f"vsix ok: {vsix.name} ({len(names)} files)")
+          PY

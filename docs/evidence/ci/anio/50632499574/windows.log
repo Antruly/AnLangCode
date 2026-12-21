@@ -1,0 +1,165 @@
+Build and test (windows-latest)	UNKNOWN STEP	﻿2026-12-20T13:40:17.0257808Z Current runner version: '2.338.2'
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0282422Z ##[group]Runner Image Provisioner
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0283430Z Hosted Compute Agent
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0284073Z Version: 20261207.648
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0284787Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0285611Z Build Date: 2026-12-07T12:11:09Z
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0286358Z Worker ID: {56538d81-eef2-48c1-a1ed-19316062ecf8}
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0287173Z Region: centralus
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0287781Z Cloud: Azure
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0288668Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0290272Z ##[group]Operating System
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0291071Z Microsoft Windows Server 2025
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0291869Z 10.0.26100
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0292500Z Datacenter
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0293050Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0293714Z ##[group]Runner Image
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0294387Z Image: windows-2025-vs2026
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0295119Z Version: 20261213.340.1
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0296865Z Included Software: https://github.com/actions/runner-images/blob/win25-vs2026/20261213.340/images/windows/Windows2025-VS2026-Readme.md
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0299005Z Image Release: https://github.com/actions/runner-images/releases/tag/win25-vs2026%2F20261213.340
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0300142Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0301524Z ##[group]GITHUB_TOKEN Permissions
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0303460Z Contents: read
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0304155Z Metadata: read
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0304801Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0307153Z Secret source: Actions
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0308177Z Cache mode: write
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0309345Z Prepare workflow directory
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0594666Z Prepare all required actions
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.0635102Z Getting action download info
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.3446989Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.7487664Z Complete job name: Build and test (windows-latest)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8718155Z ##[group]Run actions/checkout@v4
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8719026Z with:
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8719349Z   repository: Antruly/anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8722490Z   token: ***
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8722802Z   ssh-strict: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8723111Z   ssh-user: git
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8723424Z   persist-credentials: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8723768Z   clean: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8724077Z   sparse-checkout-cone-mode: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8724451Z   fetch-depth: 1
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8724756Z   fetch-tags: false
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8725082Z   show-progress: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8725398Z   lfs: false
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8725681Z   submodules: false
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8725996Z   set-safe-directory: true
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8726352Z   allow-unsafe-pr-checkout: false
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8726864Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9964121Z Syncing repository: Antruly/anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9965390Z ##[group]Getting Git version info
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9965862Z Working directory is 'D:\a\anio\anio'
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.0712517Z [command]"C:\Program Files\Git\bin\git.exe" version
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.9721446Z git version 2.56.1.windows.2
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.9766809Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.9784452Z Temporarily overriding HOME='D:\a\_temp\556c0c4b-7a5c-41d8-a10a-367a3c2b799f' before making global git config changes
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.9786339Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:18.9793021Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\anio\anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2439559Z Deleting the contents of 'D:\a\anio\anio'
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2445931Z ##[group]Initializing the repository
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2455307Z [command]"C:\Program Files\Git\bin\git.exe" init D:\a\anio\anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3245704Z Initialized empty Git repository in D:/a/anio/anio/.git/
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3291649Z [command]"C:\Program Files\Git\bin\git.exe" remote add origin https://github.com/Antruly/anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3923116Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3926621Z ##[group]Disabling automatic garbage collection
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3932608Z [command]"C:\Program Files\Git\bin\git.exe" config --local gc.auto 0
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.4396681Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.4398150Z ##[group]Setting up auth
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.4407984Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:19.4941788Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:20.8597043Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:20.8916758Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.3641710Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.3958953Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.8601974Z [command]"C:\Program Files\Git\bin\git.exe" config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ***"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.8928618Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.8929050Z ##[group]Fetching the repository
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:21.8943781Z [command]"C:\Program Files\Git\bin\git.exe" -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0feea74529fa1bfd010355df4824c8d49f64d373:refs/remotes/origin/main
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8388831Z From https://github.com/Antruly/anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8391936Z  * [new ref]         0feea74529fa1bfd010355df4824c8d49f64d373 -> origin/main
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8422908Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8423363Z ##[group]Determining the checkout info
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8425895Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8437243Z [command]"C:\Program Files\Git\bin\git.exe" sparse-checkout disable
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8869100Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all extensions.worktreeConfig
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9187534Z ##[group]Checking out the ref
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9197535Z [command]"C:\Program Files\Git\bin\git.exe" checkout --progress --force -B main refs/remotes/origin/main
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9813348Z Switched to a new branch 'main'
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9864390Z branch 'main' set up to track 'origin/main'.
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9901403Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0282932Z [command]"C:\Program Files\Git\bin\git.exe" log -1 --format=%H
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0558292Z 0feea74529fa1bfd010355df4824c8d49f64d373
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0905249Z ##[group]Run cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0905742Z ^[[36;1mcmake -S . -B build -DCMAKE_BUILD_TYPE=Release^[[0m
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1387711Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1388046Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4369729Z -- Building for: Visual Studio 18 2026
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4370214Z -- The CXX compiler identification is MSVC 19.52.37032.0
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:35.5859244Z -- Detecting CXX compiler ABI info
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.5866309Z -- Detecting CXX compiler ABI info - done
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.7860897Z -- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Enterprise/VC/Tools/MSVC/14.52.37025/bin/Hostx64/x64/cl.exe - skipped
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.7907468Z -- Detecting CXX compile features
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.7955756Z -- Detecting CXX compile features - done
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8384503Z -- Configuring done (12.8s)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8664406Z -- Generating done (0.0s)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8671098Z -- Build files have been written to: D:/a/anio/anio/build
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.9791867Z ##[group]Run cmake --build build --config Release --parallel
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.9792279Z ^[[36;1mcmake --build build --config Release --parallel^[[0m
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.9850586Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:36.9850861Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:37.3456886Z MSBuild version 18.13.1-1.26561.2+ed0dd0e9b for .NET Framework
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:37.3782794Z 
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:37.5469035Z   Checking File Globs
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:37.6581921Z   1>Checking Build System
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:37.9115600Z   Building Custom Rule D:/a/anio/anio/CMakeLists.txt
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:38.1073422Z   anio.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:38.1743026Z   Building Custom Rule D:/a/anio/anio/CMakeLists.txt
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:38.3146341Z   anio.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:39.7894580Z   backend_epoll.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:39.7898196Z   backend_epoll.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.1007563Z   backend_io_uring.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.1027571Z   backend_io_uring.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.4091107Z   backend_iocp.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.4097836Z   backend_iocp.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.7370209Z   backend_kqueue.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:40.7371267Z   backend_kqueue.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.0535913Z   Generating Code...
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.0583853Z   Generating Code...
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.3394469Z   anio.vcxproj -> D:\a\anio\anio\build\Release\anio.lib
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.4283819Z   Building Custom Rule D:/a/anio/anio/CMakeLists.txt
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.5032880Z      Creating library D:/a/anio/anio/build/Release/anio.lib and object D:/a/anio/anio/build/Release/anio.exp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.5751064Z   smoke.cpp
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.5841845Z   anio_shared.vcxproj -> D:\a\anio\anio\build\Release\anio.dll
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.7776161Z   anio_smoke.vcxproj -> D:\a\anio\anio\build\Release\anio_smoke.exe
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:41.8379286Z   Building Custom Rule D:/a/anio/anio/CMakeLists.txt
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.0512269Z ##[group]Run ctest --test-dir build -C Release --output-on-failure
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.0512727Z ^[[36;1mctest --test-dir build -C Release --output-on-failure^[[0m
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.0619053Z shell: C:\Program Files\PowerShell\7\pwsh.EXE -command ". '{0}'"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.0619316Z ##[endgroup]
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.8532106Z Test project D:/a/anio/anio/build
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.8899263Z     Start 1: smoke
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.9037318Z 1/1 Test #1: smoke ............................   Passed    0.01 sec
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.9125415Z 
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.9125598Z 100% tests passed out of 1
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.9125796Z 
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:42.9125896Z Total Test time (real) =   0.05 sec
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.0307450Z Post job cleanup.
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.1594141Z [command]"C:\Program Files\Git\bin\git.exe" version
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.1865123Z git version 2.56.1.windows.2
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.1930608Z Temporarily overriding HOME='D:\a\_temp\114dd1c2-058f-48c4-8d5f-4b9c4aad357d' before making global git config changes
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.1931484Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.1941318Z [command]"C:\Program Files\Git\bin\git.exe" config --global --add safe.directory D:\a\anio\anio
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.2297868Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp core\.sshCommand
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.2681406Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :\""
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.7196180Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.7450993Z http.https://github.com/.extraheader
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.7489392Z [command]"C:\Program Files\Git\bin\git.exe" config --local --unset-all http.https://github.com/.extraheader
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:43.7834824Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "sh -c \"git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :\""
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.2437835Z [command]"C:\Program Files\Git\bin\git.exe" config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.2743610Z [command]"C:\Program Files\Git\bin\git.exe" submodule foreach --recursive "git config --local --show-origin --name-only --get-regexp remote.origin.url"
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.7193643Z Cleaning up orphan processes
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.7398016Z Terminate orphan process: pid (8640) (vctip)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.7479078Z Terminate orphan process: pid (2144) (MSBuild)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.7534366Z Terminate orphan process: pid (8316) (MSBuild)
+Build and test (windows-latest)	UNKNOWN STEP	2026-12-20T13:40:44.7684614Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

@@ -1,0 +1,349 @@
+Build and test (ubuntu-latest)	Set up job	﻿2026-12-21T19:02:03.3685216Z Current runner version: '2.338.2'
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3723303Z ##[group]Runner Image Provisioner
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3725091Z Hosted Compute Agent
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3726298Z Version: 20261207.648
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3727527Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3728897Z Build Date: 2026-12-07T12:11:09Z
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3730715Z Worker ID: {068a0841-b616-4e1e-9deb-e404e7bc7e35}
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3732259Z Region: eastus
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3733328Z Cloud: Azure
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3734890Z ##[endgroup]
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3737884Z ##[group]Operating System
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3739165Z Ubuntu
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3740078Z 26.04.1
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3741118Z LTS
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3742072Z ##[endgroup]
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3743025Z ##[group]Runner Image
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3744542Z Image: ubuntu-26.04
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3745589Z Version: 20261214.36.1
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3747659Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3750708Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3752722Z ##[endgroup]
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3754873Z ##[group]GITHUB_TOKEN Permissions
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3758101Z Contents: read
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3759099Z Metadata: read
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3760223Z ##[endgroup]
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3764190Z Secret source: Actions
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3765887Z Cache mode: write
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.3767328Z Prepare workflow directory
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.4127725Z Prepare all required actions
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.4174590Z Getting action download info
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.6861415Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Build and test (ubuntu-latest)	Set up job	2026-12-21T19:02:03.9223226Z Complete job name: Build and test (ubuntu-latest)
+Build and test (ubuntu-latest)	Check out anio	﻿2026-12-21T19:02:04.0147572Z ##[group]Run actions/checkout@v4
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0148479Z with:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0148932Z   repository: Antruly/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0152914Z   token: ***
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0153352Z   ssh-strict: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0153970Z   ssh-user: git
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0154431Z   persist-credentials: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0154922Z   clean: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0155366Z   sparse-checkout-cone-mode: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0155889Z   fetch-depth: 1
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0156325Z   fetch-tags: false
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0156781Z   show-progress: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0157234Z   lfs: false
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0157644Z   submodules: false
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0158090Z   set-safe-directory: true
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0158598Z   allow-unsafe-pr-checkout: false
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.0159510Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1270412Z Syncing repository: Antruly/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1273396Z ##[group]Getting Git version info
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1274878Z Working directory is '/home/runner/work/anio/anio'
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1276880Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1295047Z git version 2.56.1
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1307009Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1318724Z Temporarily overriding HOME='/home/runner/work/_temp/b91c8e89-2a48-41a6-9d57-7e6bb35abcd5' before making global git config changes
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1321159Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1323479Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1399663Z Deleting the contents of '/home/runner/work/anio/anio'
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1403818Z ##[group]Initializing the repository
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1408995Z [command]/usr/bin/git init /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1586463Z hint: Using 'master' as the name for the initial branch. This default branch name
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1588886Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1590109Z hint: to use in all of your new repositories, which will suppress this warning,
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1591052Z hint: call:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1591917Z hint:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1592562Z hint: 	git config --global init.defaultBranch <name>
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1593317Z hint:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1594733Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1596094Z hint: 'development'. The just-created branch can be renamed via this command:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1597498Z hint:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1598095Z hint: 	git branch -m <name>
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1598678Z hint:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1599841Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1601651Z Initialized empty Git repository in /home/runner/work/anio/anio/.git/
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1613848Z [command]/usr/bin/git remote add origin https://github.com/Antruly/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1683806Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1685119Z ##[group]Disabling automatic garbage collection
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1686296Z [command]/usr/bin/git config --local gc.auto 0
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1745107Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1745896Z ##[group]Setting up auth
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1746651Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.1787817Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2283150Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2318540Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2590423Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2625132Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2900427Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2941978Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2943397Z ##[group]Fetching the repository
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.2953819Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +2e98884193e95f8ba042f306d13c0082280e7d1f:refs/remotes/origin/main
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5924830Z From https://github.com/Antruly/anio
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5926044Z  * [new ref]         2e98884193e95f8ba042f306d13c0082280e7d1f -> origin/main
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5931548Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5932636Z ##[group]Determining the checkout info
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5934545Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.5940316Z [command]/usr/bin/git sparse-checkout disable
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6002962Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6037009Z ##[group]Checking out the ref
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6042486Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6223489Z Switched to a new branch 'main'
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6229440Z branch 'main' set up to track 'origin/main'.
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6236115Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6287166Z [command]/usr/bin/git log -1 --format=%H
+Build and test (ubuntu-latest)	Check out anio	2026-12-21T19:02:04.6312991Z 2e98884193e95f8ba042f306d13c0082280e7d1f
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	﻿2026-12-21T19:02:04.6605072Z ##[group]Run actions/checkout@v4
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6605669Z with:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6606096Z   repository: Antruly/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6606607Z   path: AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6607039Z   submodules: recursive
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6610976Z   token: ***
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6611399Z   ssh-strict: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6611823Z   ssh-user: git
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6612253Z   persist-credentials: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6612731Z   clean: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6613172Z   sparse-checkout-cone-mode: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6613825Z   fetch-depth: 1
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6614479Z   fetch-tags: false
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6614918Z   show-progress: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6615348Z   lfs: false
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6615757Z   set-safe-directory: true
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6616248Z   allow-unsafe-pr-checkout: false
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.6616756Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7505905Z Syncing repository: Antruly/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7513569Z ##[group]Getting Git version info
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7539323Z Working directory is '/home/runner/work/anio/anio/AnLangCode'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7541557Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7585505Z git version 2.56.1
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7616322Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7623015Z Temporarily overriding HOME='/home/runner/work/_temp/2b488a64-d2d8-416e-bc86-c8cdea928248' before making global git config changes
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7624962Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7627739Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7667351Z ##[group]Initializing the repository
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7673100Z [command]/usr/bin/git init /home/runner/work/anio/anio/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7746472Z hint: Using 'master' as the name for the initial branch. This default branch name
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7748292Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7751486Z hint: to use in all of your new repositories, which will suppress this warning,
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7774594Z hint: call:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7775479Z hint:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7776409Z hint: 	git config --global init.defaultBranch <name>
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7777590Z hint:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7778684Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7780383Z hint: 'development'. The just-created branch can be renamed via this command:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7781780Z hint:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7782702Z hint: 	git branch -m <name>
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7783784Z hint:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7785012Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7786871Z Initialized empty Git repository in /home/runner/work/anio/anio/AnLangCode/.git/
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7790033Z [command]/usr/bin/git remote add origin https://github.com/Antruly/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7810037Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7811245Z ##[group]Disabling automatic garbage collection
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7815147Z [command]/usr/bin/git config --local gc.auto 0
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7864240Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7865026Z ##[group]Setting up auth
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7872289Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.7911784Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8271582Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8316179Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8634376Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8674411Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8948936Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8991138Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.8992126Z ##[group]Determining the default branch
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:04.9069228Z Retrieving the default branch name
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:05.4431585Z Default branch 'main'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:05.4434255Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:05.4436410Z ##[group]Fetching the repository
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:05.4451145Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0940282Z From https://github.com/Antruly/AnLangCode
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0941048Z  * [new branch]      main       -> origin/main
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0945810Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0946649Z ##[group]Determining the checkout info
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0948645Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.0953856Z [command]/usr/bin/git sparse-checkout disable
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1041139Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1075428Z ##[group]Checking out the ref
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1079062Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1965100Z Switched to a new branch 'main'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1966265Z branch 'main' set up to track 'origin/main'.
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1976191Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1977132Z ##[group]Setting up auth for fetching submodules
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.1981920Z [command]/usr/bin/git config --global http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2029030Z [command]/usr/bin/git config --global --unset-all url.https://github.com/.insteadOf
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2062800Z [command]/usr/bin/git config --global --add url.https://github.com/.insteadOf git@github.com:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2110858Z [command]/usr/bin/git config --global --add url.https://github.com/.insteadOf org-61441059@github.com:
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2144715Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2145242Z ##[group]Fetching submodules
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2148065Z [command]/usr/bin/git submodule sync --recursive
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2434495Z [command]/usr/bin/git -c protocol.version=2 submodule update --init --force --depth=1 --recursive
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2723573Z Submodule 'anlang' (https://github.com/Antruly/AnLang.git) registered for path 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.2755458Z Cloning into '/home/runner/work/anio/anio/AnLangCode/anlang'...
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.7792857Z Submodule path 'anlang': checked out '40456876db1b23abd136e3d2f811fffe97ec970c'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.7829696Z [command]/usr/bin/git submodule foreach --recursive git config --local gc.auto 0
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8133248Z Entering 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8184915Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8185833Z ##[group]Persisting credentials for submodules
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8197190Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'url\.https\:\/\/github\.com\/\.insteadOf' && git config --local --unset-all 'url.https://github.com/.insteadOf' || :"
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8465316Z Entering 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8529019Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local 'http.https://github.com/.extraheader' 'AUTHORIZATION: basic ***' && git config --local --show-origin --name-only --get-regexp remote.origin.url"
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8806215Z Entering 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8849050Z file:/home/runner/work/anio/anio/AnLangCode/.git/modules/anlang/config	remote.origin.url
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.8899788Z [command]/usr/bin/git submodule foreach --recursive git config --local --add 'url.https://github.com/.insteadOf' 'git@github.com:'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9171816Z Entering 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9228051Z [command]/usr/bin/git submodule foreach --recursive git config --local --add 'url.https://github.com/.insteadOf' 'org-61441059@github.com:'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9497390Z Entering 'anlang'
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9547539Z ##[endgroup]
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9591239Z [command]/usr/bin/git log -1 --format=%H
+Build and test (ubuntu-latest)	Check out AnLang toolchain and standard library	2026-12-21T19:02:06.9620680Z 266012ed8ccc276687dbe74f54b4f370dcd4ffe1
+Build and test (ubuntu-latest)	Build anlangc	﻿2026-12-21T19:02:06.9780323Z ##[group]Run sudo apt-get update
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:06.9780749Z ^[[36;1msudo apt-get update^[[0m
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:06.9781051Z ^[[36;1msudo apt-get install -y zlib1g-dev^[[0m
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:06.9781372Z ^[[36;1mmake -C AnLangCode -j4^[[0m
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:06.9822970Z shell: /usr/bin/bash -e {0}
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:06.9823273Z ##[endgroup]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.0832044Z Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1198967Z Hit:2 http://azure.archive.ubuntu.com/ubuntu resolute InRelease
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1231667Z Get:6 https://packages.microsoft.com/ubuntu/26.04/prod resolute InRelease [3964 B]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1260493Z Get:3 http://azure.archive.ubuntu.com/ubuntu resolute-updates InRelease [137 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1301980Z Get:4 http://azure.archive.ubuntu.com/ubuntu resolute-backports InRelease [137 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1336817Z Get:5 http://azure.archive.ubuntu.com/ubuntu resolute-security InRelease [137 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.1795470Z Get:7 https://packages.microsoft.com/ubuntu/26.04/prod resolute/main arm64 Packages [221 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2047247Z Get:8 http://azure.archive.ubuntu.com/ubuntu resolute-updates/main amd64v3 Packages [1024 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2091220Z Get:15 https://packages.microsoft.com/ubuntu/26.04/prod resolute/main amd64 Packages [235 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2105350Z Get:9 http://azure.archive.ubuntu.com/ubuntu resolute-updates/main Translation-en [228 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2251159Z Get:10 http://azure.archive.ubuntu.com/ubuntu resolute-updates/universe amd64v3 Packages [818 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2291398Z Get:11 http://azure.archive.ubuntu.com/ubuntu resolute-updates/universe Translation-en [186 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2307201Z Get:12 http://azure.archive.ubuntu.com/ubuntu resolute-updates/restricted Translation-en [147 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2325274Z Get:13 http://azure.archive.ubuntu.com/ubuntu resolute-updates/multiverse amd64v3 Packages [34.5 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2342055Z Get:14 http://azure.archive.ubuntu.com/ubuntu resolute-updates/multiverse Translation-en [6780 B]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.2462930Z Get:16 http://azure.archive.ubuntu.com/ubuntu resolute-security/main amd64v3 Packages [864 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.3814924Z Get:17 http://azure.archive.ubuntu.com/ubuntu resolute-security/main Translation-en [189 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.3820145Z Get:18 http://azure.archive.ubuntu.com/ubuntu resolute-security/universe amd64v3 Packages [628 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.4325041Z Get:19 http://azure.archive.ubuntu.com/ubuntu resolute-security/universe Translation-en [127 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.4354166Z Get:20 http://azure.archive.ubuntu.com/ubuntu resolute-security/restricted Translation-en [144 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.4355487Z Get:21 http://azure.archive.ubuntu.com/ubuntu resolute-security/multiverse amd64v3 Packages [44.6 kB]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:07.4391976Z Get:22 http://azure.archive.ubuntu.com/ubuntu resolute-security/multiverse Translation-en [8320 B]
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:10.4394419Z Fetched 5320 kB in 1s (9690 kB/s)
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.1793470Z Reading package lists...
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.2133124Z Reading package lists...
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.3701214Z Building dependency tree...
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.3709117Z Reading state information...
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.4039483Z zlib1g-dev is already the newest version (1:1.3.dfsg+really1.3.1-1ubuntu3.2).
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.4621893Z Solving dependencies...
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.5675487Z 0 upgraded, 0 newly installed, 0 to remove and 86 not upgraded.
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.5940077Z make: Entering directory '/home/runner/work/anio/anio/AnLangCode'
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.6564373Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/main.c -o build/obj/main.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.6576472Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/status.c -o build/obj/util/status.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.6579884Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/checked.c -o build/obj/util/checked.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.6625586Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/arena.c -o build/obj/util/arena.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.7350716Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/buf.c -o build/obj/util/buf.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.7385445Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/sha256.c -o build/obj/util/sha256.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.7631587Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/diag/diag.c -o build/obj/diag/diag.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.8018699Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/sexpr.c -o build/obj/text/sexpr.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.8265867Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/anl_manifest.c -o build/obj/text/anl_manifest.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:11.8665777Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/parser.c -o build/obj/text/parser.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:12.0305794Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/frontend.c -o build/obj/text/frontend.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:13.2990378Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/anl_imports.c -o build/obj/text/anl_imports.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:13.3455655Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/format.c -o build/obj/text/format.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:13.4465796Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/summary.c -o build/obj/text/summary.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:13.6236199Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/layout.c -o build/obj/layout.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:14.0255713Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/validate/check.c -o build/obj/validate/check.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:14.9445747Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/validate/validate.c -o build/obj/validate/validate.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:15.4285705Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/ffi/ffi.c -o build/obj/ffi/ffi.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:16.2966353Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/ffi/anldep.c -o build/obj/ffi/anldep.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:16.4051926Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/abi/dual_abi.c -o build/obj/abi/dual_abi.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:17.1855662Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/eval/eval.c -o build/obj/eval/eval.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:20.4705630Z cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/backend/llvm.c -o build/obj/backend/llvm.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:26.2612373Z cc -O2 -D_GNU_SOURCE -c runtime/anl_regex_runtime.c -o build/jsonobj/anl_regex_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:26.3177256Z cc -O2 -D_GNU_SOURCE -c runtime/anl_zlib_runtime.c -o build/jsonobj/anl_zlib_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:26.4419949Z cc -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c runtime/anl_crypto_runtime.c -o build/jsonobj/anl_crypto_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:27.0104990Z cc -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c runtime/anl_curve25519.c -o build/jsonobj/anl_curve25519.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:27.4103353Z cc -O2 -D_GNU_SOURCE -c runtime/anl_backends.c -o build/jsonobj/anl_backends.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:27.5164070Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md.c -o build/jsonobj/mt_md.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:27.6865239Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha256.c -o build/jsonobj/mt_sha256.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:27.9780293Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha1.c -o build/jsonobj/mt_sha1.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.2805127Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha512.c -o build/jsonobj/mt_sha512.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.5475592Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md5.c -o build/jsonobj/mt_md5.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.7615082Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md2.c -o build/jsonobj/mt_md2.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.7850145Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md4.c -o build/jsonobj/mt_md4.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.8085014Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/ripemd160.c -o build/jsonobj/mt_ripemd160.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.8783227Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/platform_util.c -o build/jsonobj/mt_platform_util.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:28.9263404Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy.c -o build/jsonobj/mt_entropy.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.0885104Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy_poll.c -o build/jsonobj/mt_entropy_poll.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.1748272Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/timing.c -o build/jsonobj/mt_timing.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.1935022Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/pkcs5.c -o build/jsonobj/mt_pkcs5.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.2954761Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/aes.c -o build/jsonobj/mt_aes.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.3174855Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/cipher.c -o build/jsonobj/mt_cipher.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.5984935Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/cipher_wrap.c -o build/jsonobj/mt_cipher_wrap.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.6924825Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/gcm.c -o build/jsonobj/mt_gcm.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.7815231Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/constant_time.c -o build/jsonobj/mt_constant_time.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.8283518Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/chacha20.c -o build/jsonobj/mt_chacha20.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.8742340Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/poly1305.c -o build/jsonobj/mt_poly1305.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.9455141Z cc -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/chachapoly.c -o build/jsonobj/mt_chachapoly.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:29.9950273Z cc -O2 -D_GNU_SOURCE -c runtime/anl_net_runtime.c -o build/jsonobj/anl_net_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.0214111Z cc -O2 -D_GNU_SOURCE -c runtime/anl_async_runtime.c -o build/jsonobj/anl_async_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.0671708Z cc -O2 -D_GNU_SOURCE -c runtime/anl_coro_runtime.c -o build/jsonobj/anl_coro_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.1519146Z cc -O2 -D_GNU_SOURCE -c runtime/anl_fs_runtime.c -o build/jsonobj/anl_fs_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.3162328Z cc -O2 -D_GNU_SOURCE -c runtime/anl_tls_runtime.c -o build/jsonobj/anl_tls_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.3494842Z cc -O2 -D_GNU_SOURCE -c runtime/anl_time_runtime.c -o build/jsonobj/anl_time_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.3554614Z cc -O2 -D_GNU_SOURCE -c runtime/anl_parse_runtime.c -o build/jsonobj/anl_parse_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.4384859Z cc -O2 -D_GNU_SOURCE -c runtime/anl_process_runtime.c -o build/jsonobj/anl_process_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:30.4534233Z cc -O2 -D_GNU_SOURCE -c runtime/anl_os_runtime.c -o build/jsonobj/anl_os_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:31.1523017Z cc -O2 -D_GNU_SOURCE -pthread -c runtime/anl_sync_runtime.c -o build/jsonobj/anl_sync_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:31.1904495Z cc -O2 -D_GNU_SOURCE -pthread -c runtime/anl_thread_runtime.c -o build/jsonobj/anl_thread_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:31.3503519Z ar rcs build/libanlangrt.a build/jsonobj/anl_regex_runtime.o build/jsonobj/anl_zlib_runtime.o build/jsonobj/anl_crypto_runtime.o build/jsonobj/anl_curve25519.o build/jsonobj/anl_backends.o build/jsonobj/mt_md.o build/jsonobj/mt_sha256.o build/jsonobj/mt_sha1.o build/jsonobj/mt_sha512.o build/jsonobj/mt_md5.o build/jsonobj/mt_md2.o build/jsonobj/mt_md4.o build/jsonobj/mt_ripemd160.o build/jsonobj/mt_platform_util.o build/jsonobj/mt_entropy.o build/jsonobj/mt_entropy_poll.o build/jsonobj/mt_timing.o build/jsonobj/mt_pkcs5.o build/jsonobj/mt_aes.o build/jsonobj/mt_cipher.o build/jsonobj/mt_cipher_wrap.o build/jsonobj/mt_gcm.o build/jsonobj/mt_constant_time.o build/jsonobj/mt_chacha20.o build/jsonobj/mt_poly1305.o build/jsonobj/mt_chachapoly.o build/jsonobj/anl_net_runtime.o build/jsonobj/anl_async_runtime.o build/jsonobj/anl_coro_runtime.o build/jsonobj/anl_fs_runtime.o build/jsonobj/anl_tls_runtime.o build/jsonobj/anl_time_runtime.o build/jsonobj/anl_parse_runtime.o build/jsonobj/anl_process_runtime.o build/jsonobj/anl_os_runtime.o build/jsonobj/anl_sync_runtime.o build/jsonobj/anl_thread_runtime.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:33.9374581Z ar rcs build/libanlangc.a build/obj/util/status.o build/obj/util/checked.o build/obj/util/arena.o build/obj/util/buf.o build/obj/util/sha256.o build/obj/diag/diag.o build/obj/text/sexpr.o build/obj/text/anl_manifest.o build/obj/text/parser.o build/obj/text/frontend.o build/obj/text/anl_imports.o build/obj/text/format.o build/obj/text/summary.o build/obj/layout.o build/obj/validate/check.o build/obj/validate/validate.o build/obj/ffi/ffi.o build/obj/ffi/anldep.o build/obj/abi/dual_abi.o build/obj/eval/eval.o build/obj/backend/llvm.o
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:34.0011251Z cc  -o build/anlangc build/obj/main.o build/libanlangc.a build/libanlangrt.a -ldl -lz -lm -lpthread
+Build and test (ubuntu-latest)	Build anlangc	2026-12-21T19:02:34.0804572Z make: Leaving directory '/home/runner/work/anio/anio/AnLangCode'
+Build and test (ubuntu-latest)	Run AnLang anio tests	﻿2026-12-21T19:02:34.0851966Z ##[group]Run ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_timer_smoke.py
+Build and test (ubuntu-latest)	Run AnLang anio tests	2026-12-21T19:02:34.0852647Z ^[[36;1mANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_timer_smoke.py^[[0m
+Build and test (ubuntu-latest)	Run AnLang anio tests	2026-12-21T19:02:34.0890850Z shell: /usr/bin/bash -e {0}
+Build and test (ubuntu-latest)	Run AnLang anio tests	2026-12-21T19:02:34.0891157Z ##[endgroup]
+Build and test (ubuntu-latest)	Run AnLang anio tests	2026-12-21T19:02:39.5384159Z anio timer smoke ok (interpreter + native)
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	﻿2026-12-21T19:02:39.5558496Z Post job cleanup.
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6403353Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6448517Z git version 2.56.1
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6491465Z Temporarily overriding HOME='/home/runner/work/_temp/c39ee35a-d12d-4d7c-9c9f-882ebbf6c7ac' before making global git config changes
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6492900Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6497182Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio/AnLangCode
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6538818Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6595189Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6911443Z Entering 'anlang'
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.6969253Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7006019Z http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7021005Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7059135Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7381965Z Entering 'anlang'
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7408467Z http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7475477Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7517776Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7804882Z Entering 'anlang'
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7824511Z file:/home/runner/work/anio/anio/AnLangCode/.git/modules/anlang/config	remote.origin.url
+Build and test (ubuntu-latest)	Post Check out AnLang toolchain and standard library	2026-12-21T19:02:39.7865254Z [command]/usr/bin/git config --file /home/runner/work/anio/anio/AnLangCode/.git/modules/anlang/config --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	Post Check out anio	﻿2026-12-21T19:02:39.8120204Z Post job cleanup.
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9006034Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9064687Z git version 2.56.1
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9095880Z Temporarily overriding HOME='/home/runner/work/_temp/7102244b-51fa-4fce-ad77-ce3b585216a1' before making global git config changes
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9097684Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9101807Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9154610Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9186572Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9526223Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9559727Z http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9572559Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9620603Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9935569Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	Post Check out anio	2026-12-21T19:02:39.9971018Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	Complete job	﻿2026-12-21T19:02:40.0385022Z Cleaning up orphan processes
+Build and test (ubuntu-latest)	Complete job	2026-12-21T19:02:40.0805373Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

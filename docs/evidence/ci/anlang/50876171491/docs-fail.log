@@ -1,0 +1,176 @@
+Documentation and layout checks	Set up job	﻿2026-12-21T19:04:14.4821090Z Current runner version: '2.338.2'
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4845921Z ##[group]Runner Image Provisioner
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4846780Z Hosted Compute Agent
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4847447Z Version: 20261111.635
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4848075Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4848724Z Build Date: 2026-11-11T01:49:01Z
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4849373Z Worker ID: {583df53f-f119-4859-a7c9-3d43d7cdc407}
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4850243Z Region: westus
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4850763Z Cloud: Azure
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4851271Z ##[endgroup]
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4852682Z ##[group]Operating System
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4853317Z Ubuntu
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4853819Z 24.04.5
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4854290Z LTS
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4854775Z ##[endgroup]
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4855283Z ##[group]Runner Image
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4855863Z Image: ubuntu-24.04
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4856397Z Version: 20261129.29.1
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4857343Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4858969Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4859858Z ##[endgroup]
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4861040Z ##[group]GITHUB_TOKEN Permissions
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4862919Z Contents: read
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4863531Z Metadata: read
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4864100Z ##[endgroup]
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4866334Z Secret source: Actions
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4867645Z Cache mode: write
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.4868292Z Prepare workflow directory
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.5181729Z Prepare all required actions
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.5250534Z Getting action download info
+Documentation and layout checks	Set up job	2026-12-21T19:04:14.9857348Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Documentation and layout checks	Set up job	2026-12-21T19:04:15.1687294Z Complete job name: Documentation and layout checks
+Documentation and layout checks	Check out the repository	﻿2026-12-21T19:04:15.2495597Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2496859Z with:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2497365Z   repository: Antruly/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2501399Z   token: ***
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2501901Z   ssh-strict: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2502418Z   ssh-user: git
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2502966Z   persist-credentials: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2503487Z   clean: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2504025Z   sparse-checkout-cone-mode: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2504611Z   fetch-depth: 1
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2505093Z   fetch-tags: false
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2505599Z   show-progress: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2506094Z   lfs: false
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2506547Z   submodules: false
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2507071Z   set-safe-directory: true
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2507639Z   allow-unsafe-pr-checkout: false
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.2508564Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5575537Z Syncing repository: Antruly/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5578567Z ##[group]Getting Git version info
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5580111Z Working directory is '/home/runner/work/AnLang/AnLang'
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5582085Z [command]/usr/bin/git version
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5670800Z git version 2.56.1
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5696003Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5705152Z Temporarily overriding HOME='/home/runner/work/_temp/16ab7106-2e67-4b77-b323-c10f0ce9cc05' before making global git config changes
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5707951Z Adding repository directory to the temporary git global config as a safe directory
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5713738Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5768343Z Deleting the contents of '/home/runner/work/AnLang/AnLang'
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5771500Z ##[group]Determining repository object format
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5773504Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5775306Z ##[group]Initializing the repository
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5780251Z [command]/usr/bin/git init /home/runner/work/AnLang/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5898194Z hint: Using 'master' as the name for the initial branch. This default branch name
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5900444Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5902294Z hint: to use in all of your new repositories, which will suppress this warning,
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5903157Z hint: call:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5903638Z hint:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5904224Z hint: 	git config --global init.defaultBranch <name>
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5904907Z hint:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5905691Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5906870Z hint: 'development'. The just-created branch can be renamed via this command:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5907835Z hint:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5908528Z hint: 	git branch -m <name>
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5909232Z hint:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5910246Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5917137Z Initialized empty Git repository in /home/runner/work/AnLang/AnLang/.git/
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5931328Z [command]/usr/bin/git remote add origin https://github.com/Antruly/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5992589Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5994416Z ##[group]Disabling automatic garbage collection
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.5999756Z [command]/usr/bin/git config --local gc.auto 0
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6057409Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6059487Z ##[group]Setting up auth
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6061307Z Removing SSH command configuration
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6063215Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6288171Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6608678Z Removing HTTP extra header
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6617108Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6656521Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6879777Z Removing includeIf entries pointing to credentials config files
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6884679Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.6924553Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7112750Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7152992Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/.git.path /home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7184604Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7215053Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7244415Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7276246Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7277527Z ##[group]Fetching the repository
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:15.7285128Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +83172af4e9edfd87cb37822c81e254ce73a72253:refs/remotes/origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3183162Z From https://github.com/Antruly/AnLang
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3184164Z  * [new ref]         83172af4e9edfd87cb37822c81e254ce73a72253 -> origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3193091Z [command]/usr/bin/git branch --list --remote origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3231810Z   origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3241730Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3271417Z 83172af4e9edfd87cb37822c81e254ce73a72253
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3275754Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3276989Z ##[group]Determining the checkout info
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3283281Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3297274Z [command]/usr/bin/git sparse-checkout disable
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3348874Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3385755Z ##[group]Checking out the ref
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3391353Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3730557Z Switched to a new branch 'main'
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3733717Z branch 'main' set up to track 'origin/main'.
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3741569Z ##[endgroup]
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3783656Z [command]/usr/bin/git log -1 --format=%H
+Documentation and layout checks	Check out the repository	2026-12-21T19:04:16.3810536Z 83172af4e9edfd87cb37822c81e254ce73a72253
+Documentation and layout checks	Verify standard-library layout and doc links	﻿2026-12-21T19:04:16.4061615Z ##[group]Run python3 - <<'PY'
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4062981Z ^[[36;1mpython3 - <<'PY'^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4064090Z ^[[36;1mimport re, sys^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4065171Z ^[[36;1mfrom pathlib import Path^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4066340Z ^[[36;1mroot = Path(".")^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4067755Z ^[[36;1mmods = sorted(p.stem for p in (root / "lib/std").glob("*.anl"))^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4070176Z ^[[36;1massert len(mods) >= 30, f"expected at least 30 stdlib modules, found {len(mods)}"^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4072162Z ^[[36;1mstdlib = (root / "docs/STDLIB.md").read_text()^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4073682Z ^[[36;1mmissing = [m for m in mods if m not in stdlib]^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4075452Z ^[[36;1massert not missing, f"docs/STDLIB.md missing modules: {missing}"^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4077480Z ^[[36;1mfor md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")):^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4079124Z ^[[36;1m    text = md.read_text()^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4080688Z ^[[36;1m    for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4082677Z ^[[36;1m        if target.startswith(("http://", "https://", "mailto:")):^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4084204Z ^[[36;1m            continue^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4085353Z ^[[36;1m        path = (md.parent / target).resolve()^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4086660Z ^[[36;1m        if not path.exists():^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4087962Z ^[[36;1m            print(f"broken link in {md}: {target}")^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4089264Z ^[[36;1m            sys.exit(1)^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4090756Z ^[[36;1mprint(f"docs ok: {len(mods)} stdlib modules, links resolved")^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4092236Z ^[[36;1mPY^[[0m
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4122596Z shell: /usr/bin/bash -e {0}
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4123696Z ##[endgroup]
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4497796Z broken link in docs/STDLIB.md: RAW_MEMORY.md
+Documentation and layout checks	Verify standard-library layout and doc links	2026-12-21T19:04:16.4556132Z ##[error]Process completed with exit code 1.
+Documentation and layout checks	Post Check out the repository	﻿2026-12-21T19:04:16.4831270Z Post job cleanup.
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5713675Z [command]/usr/bin/git version
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5760558Z git version 2.56.1
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5806252Z Temporarily overriding HOME='/home/runner/work/_temp/10adfef2-8b57-4629-b918-cd462612c2f2' before making global git config changes
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5809125Z Adding repository directory to the temporary git global config as a safe directory
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5812480Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5848744Z Removing SSH command configuration
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5856892Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.5907331Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6124409Z Removing HTTP extra header
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6132819Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6191639Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6412379Z Removing includeIf entries pointing to credentials config files
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6416869Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6450544Z includeif.gitdir:/home/runner/work/AnLang/AnLang/.git.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6454052Z includeif.gitdir:/home/runner/work/AnLang/AnLang/.git/worktrees/*.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6457174Z includeif.gitdir:/github/workspace/.git.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6460028Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6467058Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/.git.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6493073Z /home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6504788Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-a2c60a48\-18d3\-43e3\-b5f8\-6e3ccbb71de4\.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6552674Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/.git/worktrees/*.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6569142Z /home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6579791Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-a2c60a48\-18d3\-43e3\-b5f8\-6e3ccbb71de4\.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6614649Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6636679Z /github/runner_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6647008Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-a2c60a48\-18d3\-43e3\-b5f8\-6e3ccbb71de4\.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6684662Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6712909Z /github/runner_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6721754Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-a2c60a48\-18d3\-43e3\-b5f8\-6e3ccbb71de4\.config
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6768750Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Documentation and layout checks	Post Check out the repository	2026-12-21T19:04:16.6956784Z Removing credentials config '/home/runner/work/_temp/git-credentials-a2c60a48-18d3-43e3-b5f8-6e3ccbb71de4.config'
+Documentation and layout checks	Complete job	﻿2026-12-21T19:04:16.7107903Z Cleaning up orphan processes

@@ -282,6 +282,9 @@ win-suite-test: all
 sync-test:
 	python3 scripts/check_sync.py
 
+ci-evidence-test:
+	python3 tests/ci-crossplatform-evidence_smoke.py
+
 anhi-test: all
 	python3 tests/anhi_smoke.py
 

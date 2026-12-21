@@ -1,0 +1,683 @@
+Standard library against the compiler	Set up job	﻿2026-12-21T19:04:13.3889381Z Current runner version: '2.338.2'
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3913098Z ##[group]Runner Image Provisioner
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3914495Z Hosted Compute Agent
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3915339Z Version: 20261111.635
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3916288Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3917232Z Build Date: 2026-11-11T01:49:01Z
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3918068Z Worker ID: {039fdf13-bb2e-4cc0-bc9d-240cb86490e8}
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3919380Z Region: eastus2
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3920097Z Cloud: Azure
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3920795Z ##[endgroup]
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3922276Z ##[group]Operating System
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3922929Z Ubuntu
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3923459Z 24.04.5
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3923979Z LTS
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3924446Z ##[endgroup]
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3924945Z ##[group]Runner Image
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3925463Z Image: ubuntu-24.04
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3926011Z Version: 20261129.29.1
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3926940Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3928978Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3929797Z ##[endgroup]
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3930827Z ##[group]GITHUB_TOKEN Permissions
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3932616Z Contents: read
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3933224Z Metadata: read
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3933715Z ##[endgroup]
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3935429Z Secret source: Actions
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3936260Z Cache mode: write
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.3937100Z Prepare workflow directory
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.4441358Z Prepare all required actions
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.4520773Z Getting action download info
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.7176790Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Standard library against the compiler	Set up job	2026-12-21T19:04:13.9625519Z Complete job name: Standard library against the compiler
+Standard library against the compiler	Check out this repository	﻿2026-12-21T19:04:14.0332443Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0333366Z with:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0333745Z   path: anlang-src
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0334151Z   repository: Antruly/AnLang
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0337341Z   token: ***
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0337732Z   ssh-strict: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0338120Z   ssh-user: git
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0338514Z   persist-credentials: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0339087Z   clean: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0339480Z   sparse-checkout-cone-mode: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0339934Z   fetch-depth: 1
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0340317Z   fetch-tags: false
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0340705Z   show-progress: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0341110Z   lfs: false
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0341478Z   submodules: false
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0341880Z   set-safe-directory: true
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0342330Z   allow-unsafe-pr-checkout: false
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0342943Z env:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0343291Z   CC: clang
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.0343656Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3101587Z Syncing repository: Antruly/AnLang
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3103803Z ##[group]Getting Git version info
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3105259Z Working directory is '/home/runner/work/AnLang/AnLang/anlang-src'
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3107094Z [command]/usr/bin/git version
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3200704Z git version 2.56.1
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3248021Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3257153Z Temporarily overriding HOME='/home/runner/work/_temp/6855cd6b-1e8d-455c-9be7-603d65eae107' before making global git config changes
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3260585Z Adding repository directory to the temporary git global config as a safe directory
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3263455Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang/anlang-src
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3303306Z ##[group]Determining repository object format
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3305771Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3307818Z ##[group]Initializing the repository
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3309649Z [command]/usr/bin/git init /home/runner/work/AnLang/AnLang/anlang-src
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3400271Z hint: Using 'master' as the name for the initial branch. This default branch name
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3403095Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3405329Z hint: to use in all of your new repositories, which will suppress this warning,
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3407295Z hint: call:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3408356Z hint:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3409899Z hint: 	git config --global init.defaultBranch <name>
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3411506Z hint:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3413025Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3415609Z hint: 'development'. The just-created branch can be renamed via this command:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3417794Z hint:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3419120Z hint: 	git branch -m <name>
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3420469Z hint:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3422238Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3425231Z Initialized empty Git repository in /home/runner/work/AnLang/AnLang/anlang-src/.git/
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3437013Z [command]/usr/bin/git remote add origin https://github.com/Antruly/AnLang
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3495010Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3496701Z ##[group]Disabling automatic garbage collection
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3499807Z [command]/usr/bin/git config --local gc.auto 0
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3536573Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3538428Z ##[group]Setting up auth
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3540234Z Removing SSH command configuration
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3542085Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.3584598Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4195797Z Removing HTTP extra header
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4203104Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4250158Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4473636Z Removing includeIf entries pointing to credentials config files
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4478686Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4526115Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4746731Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4788881Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git.path /home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4825799Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4863673Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/anlang-src/.git.path /github/runner_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4903068Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/anlang-src/.git/worktrees/*.path /github/runner_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4943051Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4944460Z ##[group]Fetching the repository
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.4948918Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +83172af4e9edfd87cb37822c81e254ce73a72253:refs/remotes/origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.8937959Z From https://github.com/Antruly/AnLang
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.8940342Z  * [new ref]         83172af4e9edfd87cb37822c81e254ce73a72253 -> origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.8947572Z [command]/usr/bin/git branch --list --remote origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.8985510Z   origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.8992380Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9022139Z 83172af4e9edfd87cb37822c81e254ce73a72253
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9026054Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9027352Z ##[group]Determining the checkout info
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9028975Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9030832Z [command]/usr/bin/git sparse-checkout disable
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9086768Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9124378Z ##[group]Checking out the ref
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9128395Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9440697Z Switched to a new branch 'main'
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9444782Z branch 'main' set up to track 'origin/main'.
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9494425Z ##[endgroup]
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9497063Z [command]/usr/bin/git log -1 --format=%H
+Standard library against the compiler	Check out this repository	2026-12-21T19:04:14.9529740Z 83172af4e9edfd87cb37822c81e254ce73a72253
+Standard library against the compiler	Check out the compiler with its pinned standard library	﻿2026-12-21T19:04:14.9862631Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9863856Z with:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9864557Z   repository: Antruly/AnLangCode
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9865404Z   path: compiler
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9866127Z   submodules: recursive
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9872936Z   token: ***
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9873647Z   ssh-strict: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9874374Z   ssh-user: git
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9875101Z   persist-credentials: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9875899Z   clean: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9876643Z   sparse-checkout-cone-mode: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9877512Z   fetch-depth: 1
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9878230Z   fetch-tags: false
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9879274Z   show-progress: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9880033Z   lfs: false
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9880740Z   set-safe-directory: true
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9881582Z   allow-unsafe-pr-checkout: false
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9882455Z env:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9883090Z   CC: clang
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:14.9883754Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0656799Z Syncing repository: Antruly/AnLangCode
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0658488Z ##[group]Getting Git version info
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0659945Z Working directory is '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0689485Z [command]/usr/bin/git version
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0727292Z git version 2.56.1
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0743499Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0751392Z Temporarily overriding HOME='/home/runner/work/_temp/03870c0e-5db4-4b40-a346-2bec3aa4515e' before making global git config changes
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0754902Z Adding repository directory to the temporary git global config as a safe directory
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0759243Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang/compiler
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.0789648Z ##[group]Determining repository object format
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3431726Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3434658Z ##[group]Initializing the repository
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3437652Z [command]/usr/bin/git init /home/runner/work/AnLang/AnLang/compiler
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3508391Z hint: Using 'master' as the name for the initial branch. This default branch name
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3526349Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3528205Z hint: to use in all of your new repositories, which will suppress this warning,
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3529811Z hint: call:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3530502Z hint:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3531321Z hint: 	git config --global init.defaultBranch <name>
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3532323Z hint:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3533280Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3535564Z hint: 'development'. The just-created branch can be renamed via this command:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3537291Z hint:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3538234Z hint: 	git branch -m <name>
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3539453Z hint:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3541051Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3543897Z Initialized empty Git repository in /home/runner/work/AnLang/AnLang/compiler/.git/
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3547826Z [command]/usr/bin/git remote add origin https://github.com/Antruly/AnLangCode
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3571375Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3572957Z ##[group]Disabling automatic garbage collection
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3574698Z [command]/usr/bin/git config --local gc.auto 0
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3619479Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3620945Z ##[group]Setting up auth
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3621807Z Removing SSH command configuration
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3623902Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3665856Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3883949Z Removing HTTP extra header
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3888496Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.3936707Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4151385Z Removing includeIf entries pointing to credentials config files
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4154924Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4194674Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4402750Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4447195Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git.path /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4487075Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4527732Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/compiler/.git.path /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4570507Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/compiler/.git/worktrees/*.path /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4608220Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4609707Z ##[group]Determining the default branch
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.4610712Z Retrieving the default branch name
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.7231897Z Default branch 'main'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.7234108Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.7235886Z ##[group]Fetching the repository
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:15.7240469Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3577911Z From https://github.com/Antruly/AnLangCode
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3578520Z  * [new branch]      main       -> origin/main
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3583761Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3584260Z ##[group]Determining the checkout info
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3584930Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3590203Z [command]/usr/bin/git sparse-checkout disable
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3642275Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3683171Z ##[group]Checking out the ref
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.3686623Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4407615Z Switched to a new branch 'main'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4408134Z branch 'main' set up to track 'origin/main'.
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4415637Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4416137Z ##[group]Setting up auth for fetching submodules
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4421584Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4470787Z [command]/usr/bin/git config --global include.path /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4511871Z [command]/usr/bin/git config --global --unset-all url.https://github.com/.insteadOf
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4552543Z [command]/usr/bin/git config --global --add url.https://github.com/.insteadOf git@github.com:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4594352Z [command]/usr/bin/git config --global --add url.https://github.com/.insteadOf org-61441059@github.com:
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4633116Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4633460Z ##[group]Fetching submodules
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4636211Z [command]/usr/bin/git submodule sync --recursive
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.4850623Z [command]/usr/bin/git -c protocol.version=2 submodule update --init --force --depth=1 --recursive
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.5070896Z Submodule 'anlang' (https://github.com/Antruly/AnLang.git) registered for path 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.5094603Z Cloning into '/home/runner/work/AnLang/AnLang/compiler/anlang'...
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.9784997Z Submodule path 'anlang': checked out '83172af4e9edfd87cb37822c81e254ce73a72253'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:16.9815050Z [command]/usr/bin/git submodule foreach --recursive git config --local gc.auto 0
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0038902Z Entering 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0085698Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0086144Z ##[group]Persisting credentials for submodules
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0092149Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'url\.https\:\/\/github\.com\/\.insteadOf' && git config --local --unset-all 'url.https://github.com/.insteadOf' || :"
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0296672Z Entering 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0345619Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0545649Z Entering 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0563905Z file:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config	remote.origin.url
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0591555Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config includeIf.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang.path /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0635633Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config includeIf.gitdir:/github/workspace/compiler/.git/modules/anlang.path /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0684191Z [command]/usr/bin/git submodule foreach --recursive git config --local --add 'url.https://github.com/.insteadOf' 'git@github.com:'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0886772Z Entering 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.0932283Z [command]/usr/bin/git submodule foreach --recursive git config --local --add 'url.https://github.com/.insteadOf' 'org-61441059@github.com:'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.1129458Z Entering 'anlang'
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.1182238Z ##[endgroup]
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.1226395Z [command]/usr/bin/git log -1 --format=%H
+Standard library against the compiler	Check out the compiler with its pinned standard library	2026-12-21T19:04:17.1289359Z 78194cba0024ea594ffd88fdb5b0002aaba594c4
+Standard library against the compiler	Install build and test dependencies	﻿2026-12-21T19:04:17.1443810Z ##[group]Run sudo apt-get update
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1444114Z ^[[36;1msudo apt-get update^[[0m
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1444414Z ^[[36;1msudo apt-get install --no-install-recommends -y \^[[0m
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1444819Z ^[[36;1m  clang build-essential gdb binutils python3 zlib1g-dev libssl-dev rsync^[[0m
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1486909Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1487140Z env:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1487304Z   CC: clang
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.1487676Z ##[endgroup]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2104152Z Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2343613Z Hit:2 http://azure.archive.ubuntu.com/ubuntu noble InRelease
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2348131Z Get:3 http://azure.archive.ubuntu.com/ubuntu noble-updates InRelease [126 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2409921Z Get:4 http://azure.archive.ubuntu.com/ubuntu noble-backports InRelease [126 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2419315Z Get:5 http://azure.archive.ubuntu.com/ubuntu noble-security InRelease [126 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.2559461Z Get:6 https://packages.microsoft.com/ubuntu/24.04/prod noble InRelease [3600 B]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3450486Z Get:7 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 Packages [1556 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3585944Z Get:8 http://azure.archive.ubuntu.com/ubuntu noble-updates/main Translation-en [331 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3611196Z Get:9 http://azure.archive.ubuntu.com/ubuntu noble-updates/universe amd64 Packages [1758 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3693910Z Get:10 http://azure.archive.ubuntu.com/ubuntu noble-updates/universe Translation-en [364 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3719674Z Get:11 http://azure.archive.ubuntu.com/ubuntu noble-updates/restricted amd64 Packages [2082 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3807398Z Get:12 http://azure.archive.ubuntu.com/ubuntu noble-updates/restricted Translation-en [471 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3831464Z Get:13 http://azure.archive.ubuntu.com/ubuntu noble-updates/multiverse amd64 Packages [50.7 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3842047Z Get:14 http://azure.archive.ubuntu.com/ubuntu noble-updates/multiverse Translation-en [14.9 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3985050Z Get:15 http://azure.archive.ubuntu.com/ubuntu noble-backports/main amd64 Packages [64.9 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.3994176Z Get:16 http://azure.archive.ubuntu.com/ubuntu noble-backports/universe amd64 Packages [34.8 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4833185Z Get:25 https://packages.microsoft.com/ubuntu/24.04/prod noble/main amd64 Packages [997 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4845815Z Get:17 http://azure.archive.ubuntu.com/ubuntu noble-security/main amd64 Packages [1316 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4904948Z Get:18 http://azure.archive.ubuntu.com/ubuntu noble-security/main Translation-en [261 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4920503Z Get:19 http://azure.archive.ubuntu.com/ubuntu noble-security/universe amd64 Packages [1292 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4927519Z Get:26 https://packages.microsoft.com/ubuntu/24.04/prod noble/main armhf Packages [12.7 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4952833Z Get:27 https://packages.microsoft.com/ubuntu/24.04/prod noble/main arm64 Packages [919 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4979509Z Get:20 http://azure.archive.ubuntu.com/ubuntu noble-security/universe Translation-en [275 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.4995145Z Get:21 http://azure.archive.ubuntu.com/ubuntu noble-security/restricted amd64 Packages [1979 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.5066707Z Get:22 http://azure.archive.ubuntu.com/ubuntu noble-security/restricted Translation-en [451 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.5087167Z Get:23 http://azure.archive.ubuntu.com/ubuntu noble-security/multiverse amd64 Packages [54.3 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:17.5094000Z Get:24 http://azure.archive.ubuntu.com/ubuntu noble-security/multiverse Translation-en [13.5 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:21.6096037Z Fetched 14.7 MB in 1s (12.4 MB/s)
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:22.8454144Z Reading package lists...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:22.8793951Z Reading package lists...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.1671787Z Building dependency tree...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.1678185Z Reading state information...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3034350Z python3 is already the newest version (3.12.3-0ubuntu2.1).
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3034980Z zlib1g-dev is already the newest version (1:1.3.dfsg-3.1ubuntu2.3).
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3036182Z The following additional packages will be installed:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3036725Z   binutils-common binutils-x86-64-linux-gnu libbabeltrace1 libbinutils
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3037742Z   libctf-nobfd0 libctf0 libgprofng0 libipt2 libsframe1
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3041090Z   libsource-highlight-common libsource-highlight4t64 libssl3t64 openssl
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3045179Z Suggested packages:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3045825Z   binutils-doc gprofng-gui gdb-doc gdbserver libssl-doc python3-braceexpand
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3046287Z Recommended packages:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3046516Z   libc-dbg
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3293144Z The following NEW packages will be installed:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3296505Z   build-essential clang gdb libbabeltrace1 libipt2 libsource-highlight-common
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3299235Z   libsource-highlight4t64
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3301748Z The following packages will be upgraded:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3303055Z   binutils binutils-common binutils-x86-64-linux-gnu libbinutils libctf-nobfd0
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3307019Z   libctf0 libgprofng0 libsframe1 libssl-dev libssl3t64 openssl rsync
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3472801Z 12 upgraded, 7 newly installed, 0 to remove and 235 not upgraded.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3473156Z Need to get 14.8 MB of archives.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3473455Z After this operation, 12.4 MB of additional disk space will be used.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3473789Z Get:1 file:/etc/apt/apt-mirrors.txt Mirrorlist [144 B]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.3664333Z Get:2 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libssl-dev amd64 3.0.13-0ubuntu3.18 [2410 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.4438176Z Get:3 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libssl3t64 amd64 3.0.13-0ubuntu3.18 [1945 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5051792Z Get:4 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 rsync amd64 3.2.8-0ubuntu0.24.04.2 [482 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5198276Z Get:5 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 openssl amd64 3.0.13-0ubuntu3.18 [1002 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5494627Z Get:6 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libgprofng0 amd64 2.42-4ubuntu2.12 [849 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5711068Z Get:7 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf0 amd64 2.42-4ubuntu2.12 [94.5 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5742021Z Get:8 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libctf-nobfd0 amd64 2.42-4ubuntu2.12 [98.9 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.5776350Z Get:9 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-x86-64-linux-gnu amd64 2.42-4ubuntu2.12 [2463 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.6967078Z Get:10 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libbinutils amd64 2.42-4ubuntu2.12 [578 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7147360Z Get:11 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils amd64 2.42-4ubuntu2.12 [18.1 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7160383Z Get:12 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 binutils-common amd64 2.42-4ubuntu2.12 [241 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7241750Z Get:13 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 libsframe1 amd64 2.42-4ubuntu2.12 [16.6 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7254393Z Get:14 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 build-essential amd64 12.10ubuntu1 [4928 B]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7265944Z Get:15 http://azure.archive.ubuntu.com/ubuntu noble/universe amd64 clang amd64 1:18.0-59~exp2 [5846 B]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7276105Z Get:16 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libbabeltrace1 amd64 1.5.11-3build3 [164 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7324721Z Get:17 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libipt2 amd64 2.0.6-1build1 [45.7 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7346320Z Get:18 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libsource-highlight-common all 3.1.9-4.3build1 [64.2 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7385313Z Get:19 http://azure.archive.ubuntu.com/ubuntu noble/main amd64 libsource-highlight4t64 amd64 3.1.9-4.3build1 [258 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:23.7971751Z Get:20 http://azure.archive.ubuntu.com/ubuntu noble-updates/main amd64 gdb amd64 15.1-1ubuntu1~24.04.1 [4083 kB]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2149762Z Fetched 14.8 MB in 1s (22.9 MB/s)
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2681176Z (Reading database ... 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2681583Z (Reading database ... 5%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2682532Z (Reading database ... 10%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2682752Z (Reading database ... 15%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2682949Z (Reading database ... 20%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2683367Z (Reading database ... 25%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2683548Z (Reading database ... 30%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2683727Z (Reading database ... 35%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2683918Z (Reading database ... 40%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2684198Z (Reading database ... 45%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2684395Z (Reading database ... 50%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.2726191Z (Reading database ... 55%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.4288040Z (Reading database ... 60%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.5280130Z (Reading database ... 65%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.6884540Z (Reading database ... 70%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:24.8744340Z (Reading database ... 75%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.0319019Z (Reading database ... 80%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.1267822Z (Reading database ... 85%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.2225679Z (Reading database ... 90%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.3202692Z (Reading database ... 95%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.3203107Z (Reading database ... 100%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.3203528Z (Reading database ... 217194 files and directories currently installed.)
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.3242124Z Preparing to unpack .../libssl-dev_3.0.13-0ubuntu3.18_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.3337058Z Unpacking libssl-dev:amd64 (3.0.13-0ubuntu3.18) over (3.0.13-0ubuntu3.16) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.5122348Z Preparing to unpack .../libssl3t64_3.0.13-0ubuntu3.18_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.5147940Z Unpacking libssl3t64:amd64 (3.0.13-0ubuntu3.18) over (3.0.13-0ubuntu3.16) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6155936Z Setting up libssl3t64:amd64 (3.0.13-0ubuntu3.18) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6500552Z (Reading database ... 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6501027Z (Reading database ... 5%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6501380Z (Reading database ... 10%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6501701Z (Reading database ... 15%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6502163Z (Reading database ... 20%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6502537Z (Reading database ... 25%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6502800Z (Reading database ... 30%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6503069Z (Reading database ... 35%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6503325Z (Reading database ... 40%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6503569Z (Reading database ... 45%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6503808Z (Reading database ... 50%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6517606Z (Reading database ... 55%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6546480Z (Reading database ... 60%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6570831Z (Reading database ... 65%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6595776Z (Reading database ... 70%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6612197Z (Reading database ... 75%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6744832Z (Reading database ... 80%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6871544Z (Reading database ... 85%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.6947417Z (Reading database ... 90%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7173433Z (Reading database ... 95%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7173702Z (Reading database ... 100%
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7174048Z (Reading database ... 217194 files and directories currently installed.)
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7211919Z Preparing to unpack .../00-rsync_3.2.8-0ubuntu0.24.04.2_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7305226Z Unpacking rsync (3.2.8-0ubuntu0.24.04.2) over (3.2.7-1ubuntu1.5) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7899177Z Preparing to unpack .../01-openssl_3.0.13-0ubuntu3.18_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.7915736Z Unpacking openssl (3.0.13-0ubuntu3.18) over (3.0.13-0ubuntu3.16) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.9203909Z Preparing to unpack .../02-libgprofng0_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.9223996Z Unpacking libgprofng0:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.9779760Z Preparing to unpack .../03-libctf0_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:25.9806312Z Unpacking libctf0:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.0147468Z Preparing to unpack .../04-libctf-nobfd0_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.0166888Z Unpacking libctf-nobfd0:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.0606731Z Preparing to unpack .../05-binutils-x86-64-linux-gnu_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.0746439Z Unpacking binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.1961853Z Preparing to unpack .../06-libbinutils_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.1981144Z Unpacking libbinutils:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.2443541Z Preparing to unpack .../07-binutils_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.2460127Z Unpacking binutils (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3025770Z Preparing to unpack .../08-binutils-common_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3042736Z Unpacking binutils-common:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3466017Z Preparing to unpack .../09-libsframe1_2.42-4ubuntu2.12_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3487745Z Unpacking libsframe1:amd64 (2.42-4ubuntu2.12) over (2.42-4ubuntu2.11) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3687867Z Selecting previously unselected package build-essential.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3804212Z Preparing to unpack .../10-build-essential_12.10ubuntu1_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.3809932Z Unpacking build-essential (12.10ubuntu1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4007180Z Selecting previously unselected package clang.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4124675Z Preparing to unpack .../11-clang_1%3a18.0-59~exp2_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4131320Z Unpacking clang (1:18.0-59~exp2) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4323115Z Selecting previously unselected package libbabeltrace1:amd64.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4438492Z Preparing to unpack .../12-libbabeltrace1_1.5.11-3build3_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4445833Z Unpacking libbabeltrace1:amd64 (1.5.11-3build3) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4694986Z Selecting previously unselected package libipt2.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4811252Z Preparing to unpack .../13-libipt2_2.0.6-1build1_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.4959870Z Unpacking libipt2 (2.0.6-1build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5153722Z Selecting previously unselected package libsource-highlight-common.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5269273Z Preparing to unpack .../14-libsource-highlight-common_3.1.9-4.3build1_all.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5276133Z Unpacking libsource-highlight-common (3.1.9-4.3build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5732433Z Selecting previously unselected package libsource-highlight4t64:amd64.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5850486Z Preparing to unpack .../15-libsource-highlight4t64_3.1.9-4.3build1_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.5857715Z Unpacking libsource-highlight4t64:amd64 (3.1.9-4.3build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.6102517Z Selecting previously unselected package gdb.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.6220259Z Preparing to unpack .../16-gdb_15.1-1ubuntu1~24.04.1_amd64.deb ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.6226173Z Unpacking gdb (15.1-1ubuntu1~24.04.1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.7953125Z Setting up binutils-common:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.7979452Z Setting up libctf-nobfd0:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.7998197Z Setting up libsource-highlight-common (3.1.9-4.3build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8013637Z Setting up libsframe1:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8029128Z Setting up clang (1:18.0-59~exp2) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8207734Z Setting up libssl-dev:amd64 (3.0.13-0ubuntu3.18) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8224063Z Setting up libipt2 (2.0.6-1build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8240613Z Setting up libbabeltrace1:amd64 (1.5.11-3build3) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8256605Z Setting up build-essential (12.10ubuntu1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8273222Z Setting up libbinutils:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8288992Z Setting up openssl (3.0.13-0ubuntu3.18) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:26.8332416Z Setting up rsync (3.2.8-0ubuntu0.24.04.2) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4028212Z rsync.service is a disabled or a static unit not running, not starting it.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4043626Z Setting up libctf0:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4061179Z Setting up libsource-highlight4t64:amd64 (3.1.9-4.3build1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4077854Z Setting up libgprofng0:amd64 (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4094204Z Setting up gdb (15.1-1ubuntu1~24.04.1) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4115822Z Setting up binutils-x86-64-linux-gnu (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4184192Z Setting up binutils (2.42-4ubuntu2.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.4214290Z Processing triggers for libc-bin (2.39-0ubuntu8.12) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.5804890Z Processing triggers for man-db (2.12.0-4build2) ...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:27.5824831Z Not building database; man-db/auto-update is not 'true'.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.0765788Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.0766376Z Running kernel seems to be up-to-date.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.0766694Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.0766801Z Restarting services...
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.1211173Z  /etc/needrestart/restart.d/systemd-manager
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.3803997Z  systemctl restart packagekit.service php8.3-fpm.service systemd-fsckd.service systemd-journald.service systemd-networkd.service systemd-resolved.service systemd-timedated.service systemd-udevd.service udisks2.service
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6087233Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6088083Z Service restarts being deferred:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6089005Z  systemctl restart hosted-compute-agent.service
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6089639Z  systemctl restart systemd-logind.service
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6090147Z  systemctl restart walinuxagent.service
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6090571Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6090897Z No containers need to be restarted.
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6091301Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6091589Z User sessions running outdated binaries:
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6092140Z  runner @ user manager service: systemd[1061]
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6201499Z 
+Standard library against the compiler	Install build and test dependencies	2026-12-21T19:04:28.6202035Z No VM guests are running outdated hypervisor (qemu) binaries on this host.
+Standard library against the compiler	Replace the compiler's standard library with this revision	﻿2026-12-21T19:04:29.6620686Z ##[group]Run rsync -a --delete --exclude .git anlang-src/ compiler/anlang/
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6621151Z ^[[36;1mrsync -a --delete --exclude .git anlang-src/ compiler/anlang/^[[0m
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6621474Z ^[[36;1mls compiler/anlang/lib/std/*.anl | wc -l^[[0m
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6659929Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6660157Z env:
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6660325Z   CC: clang
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.6660493Z ##[endgroup]
+Standard library against the compiler	Replace the compiler's standard library with this revision	2026-12-21T19:04:29.7692141Z 63
+Standard library against the compiler	Build the compiler	﻿2026-12-21T19:04:29.7721634Z ##[group]Run make -C compiler
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7721899Z ^[[36;1mmake -C compiler^[[0m
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7758942Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7759169Z env:
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7759336Z   CC: clang
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7759505Z ##[endgroup]
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:29.7826341Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:30.1090127Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/main.c -o build/obj/main.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:31.9655114Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/status.c -o build/obj/util/status.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:31.9928574Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/checked.c -o build/obj/util/checked.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.0320263Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/arena.c -o build/obj/util/arena.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.0769967Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/buf.c -o build/obj/util/buf.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.1193870Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/util/sha256.c -o build/obj/util/sha256.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.1713739Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/diag/diag.c -o build/obj/diag/diag.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.2101444Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/sexpr.c -o build/obj/text/sexpr.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.3408306Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/anl_manifest.c -o build/obj/text/anl_manifest.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:32.7743091Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/parser.c -o build/obj/text/parser.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:33.3856622Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/frontend.c -o build/obj/text/frontend.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:37.6245688Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/anl_imports.c -o build/obj/text/anl_imports.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:38.2026273Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/format.c -o build/obj/text/format.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:38.2576206Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/text/summary.c -o build/obj/text/summary.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:38.3407300Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/layout.c -o build/obj/layout.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:38.4957021Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/validate/check.c -o build/obj/validate/check.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:44.9509024Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/validate/validate.c -o build/obj/validate/validate.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:46.6899696Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/ffi/ffi.c -o build/obj/ffi/ffi.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:47.0411072Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/ffi/anldep.c -o build/obj/ffi/anldep.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:47.0976055Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/abi/dual_abi.c -o build/obj/abi/dual_abi.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:47.4179560Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/eval/eval.c -o build/obj/eval/eval.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:04:51.0878581Z clang -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/backend/llvm.c -o build/obj/backend/llvm.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:01.3669411Z ar rcs build/libanlangc.a build/obj/util/status.o build/obj/util/checked.o build/obj/util/arena.o build/obj/util/buf.o build/obj/util/sha256.o build/obj/diag/diag.o build/obj/text/sexpr.o build/obj/text/anl_manifest.o build/obj/text/parser.o build/obj/text/frontend.o build/obj/text/anl_imports.o build/obj/text/format.o build/obj/text/summary.o build/obj/layout.o build/obj/validate/check.o build/obj/validate/validate.o build/obj/ffi/ffi.o build/obj/ffi/anldep.o build/obj/abi/dual_abi.o build/obj/eval/eval.o build/obj/backend/llvm.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:01.7674559Z clang -O2 -D_GNU_SOURCE -c runtime/anl_regex_runtime.c -o build/jsonobj/anl_regex_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:01.8125425Z clang -O2 -D_GNU_SOURCE -c runtime/anl_zlib_runtime.c -o build/jsonobj/anl_zlib_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:01.8863149Z clang -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c runtime/anl_crypto_runtime.c -o build/jsonobj/anl_crypto_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.1007085Z clang -O2 -D_GNU_SOURCE -Ithird_party/mbedtls/include -c runtime/anl_curve25519.c -o build/jsonobj/anl_curve25519.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.3598191Z clang -O2 -D_GNU_SOURCE -c runtime/anl_backends.c -o build/jsonobj/anl_backends.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.4274564Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md.c -o build/jsonobj/mt_md.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.5057970Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha256.c -o build/jsonobj/mt_sha256.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.6449626Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha1.c -o build/jsonobj/mt_sha1.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.8031937Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/sha512.c -o build/jsonobj/mt_sha512.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:02.9156310Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md5.c -o build/jsonobj/mt_md5.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.0161339Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md2.c -o build/jsonobj/mt_md2.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.0411152Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/md4.c -o build/jsonobj/mt_md4.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.0655890Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/ripemd160.c -o build/jsonobj/mt_ripemd160.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.2354846Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/platform_util.c -o build/jsonobj/mt_platform_util.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.2692229Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy.c -o build/jsonobj/mt_entropy.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.3421362Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/entropy_poll.c -o build/jsonobj/mt_entropy_poll.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.3835976Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/timing.c -o build/jsonobj/mt_timing.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.4731766Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/pkcs5.c -o build/jsonobj/mt_pkcs5.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.5250605Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/aes.c -o build/jsonobj/mt_aes.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.7566004Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/cipher.c -o build/jsonobj/mt_cipher.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.8715396Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/cipher_wrap.c -o build/jsonobj/mt_cipher_wrap.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:03.9206710Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/gcm.c -o build/jsonobj/mt_gcm.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.0327479Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/constant_time.c -o build/jsonobj/mt_constant_time.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.0685612Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/chacha20.c -o build/jsonobj/mt_chacha20.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.1466457Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/poly1305.c -o build/jsonobj/mt_poly1305.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.2206889Z clang -O2 -Ithird_party/mbedtls/include -w -c third_party/mbedtls/library/chachapoly.c -o build/jsonobj/mt_chachapoly.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.2787149Z clang -O2 -D_GNU_SOURCE -c runtime/anl_net_runtime.c -o build/jsonobj/anl_net_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.4521173Z clang -O2 -D_GNU_SOURCE -c runtime/anl_async_runtime.c -o build/jsonobj/anl_async_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.5893779Z clang -O2 -D_GNU_SOURCE -c runtime/anl_coro_runtime.c -o build/jsonobj/anl_coro_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.6377919Z clang -O2 -D_GNU_SOURCE -c runtime/anl_fs_runtime.c -o build/jsonobj/anl_fs_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:04.7277031Z clang -O2 -D_GNU_SOURCE -c runtime/anl_tls_runtime.c -o build/jsonobj/anl_tls_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.0885178Z clang -O2 -D_GNU_SOURCE -c runtime/anl_time_runtime.c -o build/jsonobj/anl_time_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.1356216Z clang -O2 -D_GNU_SOURCE -c runtime/anl_parse_runtime.c -o build/jsonobj/anl_parse_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.1867919Z clang -O2 -D_GNU_SOURCE -c runtime/anl_process_runtime.c -o build/jsonobj/anl_process_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.3879783Z clang -O2 -D_GNU_SOURCE -c runtime/anl_os_runtime.c -o build/jsonobj/anl_os_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.6993277Z clang -O2 -D_GNU_SOURCE -pthread -c runtime/anl_sync_runtime.c -o build/jsonobj/anl_sync_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.8284667Z clang -O2 -D_GNU_SOURCE -pthread -c runtime/anl_thread_runtime.c -o build/jsonobj/anl_thread_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.8735433Z ar rcs build/libanlangrt.a build/jsonobj/anl_regex_runtime.o build/jsonobj/anl_zlib_runtime.o build/jsonobj/anl_crypto_runtime.o build/jsonobj/anl_curve25519.o build/jsonobj/anl_backends.o build/jsonobj/mt_md.o build/jsonobj/mt_sha256.o build/jsonobj/mt_sha1.o build/jsonobj/mt_sha512.o build/jsonobj/mt_md5.o build/jsonobj/mt_md2.o build/jsonobj/mt_md4.o build/jsonobj/mt_ripemd160.o build/jsonobj/mt_platform_util.o build/jsonobj/mt_entropy.o build/jsonobj/mt_entropy_poll.o build/jsonobj/mt_timing.o build/jsonobj/mt_pkcs5.o build/jsonobj/mt_aes.o build/jsonobj/mt_cipher.o build/jsonobj/mt_cipher_wrap.o build/jsonobj/mt_gcm.o build/jsonobj/mt_constant_time.o build/jsonobj/mt_chacha20.o build/jsonobj/mt_poly1305.o build/jsonobj/mt_chachapoly.o build/jsonobj/anl_net_runtime.o build/jsonobj/anl_async_runtime.o build/jsonobj/anl_coro_runtime.o build/jsonobj/anl_fs_runtime.o build/jsonobj/anl_tls_runtime.o build/jsonobj/anl_time_runtime.o build/jsonobj/anl_parse_runtime.o build/jsonobj/anl_process_runtime.o build/jsonobj/anl_os_runtime.o build/jsonobj/anl_sync_runtime.o build/jsonobj/anl_thread_runtime.o
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.9221870Z clang  -o build/anlangc build/obj/main.o build/libanlangc.a build/libanlangrt.a -ldl -lz -lm -lpthread
+Standard library against the compiler	Build the compiler	2026-12-21T19:05:05.9938991Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Functional and stdlib tests	﻿2026-12-21T19:05:05.9971771Z ##[group]Run make -C compiler test
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:05.9972046Z ^[[36;1mmake -C compiler test^[[0m
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0009204Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0009432Z env:
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0009599Z   CC: clang
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0009769Z ##[endgroup]
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0070650Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.0346005Z clang -Iinclude -D_GNU_SOURCE -DANL_TEST_FFI_LIB='"build/libanltest.so"' -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c tests/runner.c -o build/testobj/runner.o
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.2758402Z clang  -o build/anlangc-tests build/testobj/runner.o build/libanlangc.a build/libanlangrt.a -ldl -lz -lm -lpthread
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3393458Z clang -std=c23 -shared -fPIC -o build/libanltest.so tests/ffi/testlib.c
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3897831Z test checked_math ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3898209Z test arena ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3898534Z test buf ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3898890Z test diag ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3899145Z test sexpr ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3899425Z test parse_accepts ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3899733Z test parse_rejects ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3900032Z test check_accepts ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3900531Z test check_rejects ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3902724Z test validate_accepts ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3903739Z test validate_rejects ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3906077Z test validate_loans_regions ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3910381Z test validate_places_proofs ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3910926Z test region_calls ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3911429Z test shared_nested_escape ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3917001Z test ffi_call_checks ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3917302Z test ffi_layout_validation ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3918442Z test anldep_policy ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3924819Z test eval ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3950917Z test anl_frontend ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.3952776Z test llvm_backend ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:06.4874770Z test stdlib_demo ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:12.3269282Z test stdlib_coverage ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:12.4113045Z test advanced_demo ... ok
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:12.4113497Z anlangc tests: 24 run, 0 failed, version 0.1.0
+Standard library against the compiler	Functional and stdlib tests	2026-12-21T19:05:12.4128539Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	﻿2026-12-21T19:05:12.4162563Z ##[group]Run make -C compiler provider-test
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4162885Z ^[[36;1mmake -C compiler provider-test^[[0m
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4163145Z ^[[36;1mmake -C compiler sync-test^[[0m
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4163386Z ^[[36;1mmake -C compiler mcp-test^[[0m
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4163639Z ^[[36;1mmake -C compiler backend-test^[[0m
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4163893Z ^[[36;1mmake -C compiler consistency-test^[[0m
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4202018Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4202237Z env:
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4202420Z   CC: clang
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4202586Z ##[endgroup]
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4264334Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:05:12.4554984Z python3 tests/provider_conformance.py
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.1917870Z provider conformance ok
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.1968198Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.1982987Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.2258667Z python3 scripts/check_sync.py
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.2701094Z sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.2747570Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.2760937Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:06:38.3049401Z python3 tests/mcp_smoke.py
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.6619137Z mcp smoke ok
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.6665501Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.6680064Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.6972704Z python3 tests/backend_smoke.py
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9307690Z backend smoke ok: own_shared_region
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9308047Z backend smoke ok: reborrow
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9308272Z backend smoke ok: cross_function
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9380886Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9396123Z make: Entering directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:02.9702516Z python3 tests/consistency.py
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2795543Z consistency ok: examples/hello/hello.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2796123Z consistency ok: examples/stdlib/demo.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2796767Z consistency ok: examples/stdlib/coverage.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2797170Z consistency ok: examples/advanced/demo.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2797536Z consistency ok: tests/cases/fnvalues_apply.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2797925Z consistency ok: tests/cases/fnvalues_fold.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2798293Z consistency ok: tests/cases/dual_abi_parity.anl
+Standard library against the compiler	Provider conformance, sync and MCP gates	2026-12-21T19:07:16.2850791Z make: Leaving directory '/home/runner/work/AnLang/AnLang/compiler'
+Standard library against the compiler	Confirm no generated files were left in the source tree	﻿2026-12-21T19:07:16.2891485Z ##[group]Run git -C anlang-src status --porcelain
+Standard library against the compiler	Confirm no generated files were left in the source tree	2026-12-21T19:07:16.2891996Z ^[[36;1mgit -C anlang-src status --porcelain^[[0m
+Standard library against the compiler	Confirm no generated files were left in the source tree	2026-12-21T19:07:16.2941861Z shell: /usr/bin/bash -e {0}
+Standard library against the compiler	Confirm no generated files were left in the source tree	2026-12-21T19:07:16.2942271Z env:
+Standard library against the compiler	Confirm no generated files were left in the source tree	2026-12-21T19:07:16.2942565Z   CC: clang
+Standard library against the compiler	Confirm no generated files were left in the source tree	2026-12-21T19:07:16.2942859Z ##[endgroup]
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	﻿2026-12-21T19:07:16.3356108Z Post job cleanup.
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4053607Z [command]/usr/bin/git version
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4122019Z git version 2.56.1
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4153402Z Temporarily overriding HOME='/home/runner/work/_temp/f12db737-a05d-4a63-9c53-7140d3505baa' before making global git config changes
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4154369Z Adding repository directory to the temporary git global config as a safe directory
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4157759Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang/compiler
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4187396Z Removing SSH command configuration
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4192730Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4226516Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4451660Z Entering 'anlang'
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4517634Z Removing HTTP extra header
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4524329Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4560420Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4773883Z Entering 'anlang'
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4825795Z Removing includeIf entries pointing to credentials config files
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4834850Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4872194Z includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4879455Z includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/worktrees/*.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4880233Z includeif.gitdir:/github/workspace/compiler/.git.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4881120Z includeif.gitdir:/github/workspace/compiler/.git/worktrees/*.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4882640Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4913660Z /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4922773Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4964845Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/worktrees/*.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.4996478Z /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5003160Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5041108Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/compiler/.git.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5070362Z /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5076167Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/compiler/.git.path \/github\/runner_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5114137Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/compiler/.git/worktrees/*.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5142857Z /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5148433Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/compiler/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5187039Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5389956Z Entering 'anlang'
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5409504Z file:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config	remote.origin.url
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5436318Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config --name-only --get-regexp ^includeIf\.gitdir:
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5471993Z includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5477500Z includeif.gitdir:/github/workspace/compiler/.git/modules/anlang.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5491921Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5514328Z /home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5522028Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang.path \/home\/runner\/work\/_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5562019Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config --get-all includeif.gitdir:/github/workspace/compiler/.git/modules/anlang.path
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5591906Z /github/runner_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5598405Z [command]/usr/bin/git config --file /home/runner/work/AnLang/AnLang/compiler/.git/modules/anlang/config --unset includeif.gitdir:/github/workspace/compiler/.git/modules/anlang.path \/github\/runner_temp\/git\-credentials\-b3798c40\-7482\-4a42\-86a7\-0ec88dadc285\.config
+Standard library against the compiler	Post Check out the compiler with its pinned standard library	2026-12-21T19:07:16.5639613Z Removing credentials config '/home/runner/work/_temp/git-credentials-b3798c40-7482-4a42-86a7-0ec88dadc285.config'
+Standard library against the compiler	Post Check out this repository	﻿2026-12-21T19:07:16.5798135Z Post job cleanup.
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6533743Z [command]/usr/bin/git version
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6603520Z git version 2.56.1
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6632271Z Temporarily overriding HOME='/home/runner/work/_temp/145f06ae-da9c-4f28-b7a8-c1d42432ba88' before making global git config changes
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6633305Z Adding repository directory to the temporary git global config as a safe directory
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6636233Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLang/AnLang/anlang-src
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6668530Z Removing SSH command configuration
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6674318Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6708290Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6956473Z Removing HTTP extra header
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.6961450Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7000775Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7235552Z Removing includeIf entries pointing to credentials config files
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7245591Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7277344Z includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7278166Z includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git/worktrees/*.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7279290Z includeif.gitdir:/github/workspace/anlang-src/.git.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7279914Z includeif.gitdir:/github/workspace/anlang-src/.git/worktrees/*.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7289677Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7324661Z /home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7334229Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-4258c434\-fe7a\-457c\-a9bc\-412c3936784d\.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7381887Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git/worktrees/*.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7416737Z /home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7423530Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLang/AnLang/anlang-src/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-4258c434\-fe7a\-457c\-a9bc\-412c3936784d\.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7466582Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/anlang-src/.git.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7495985Z /github/runner_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7503173Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/anlang-src/.git.path \/github\/runner_temp\/git\-credentials\-4258c434\-fe7a\-457c\-a9bc\-412c3936784d\.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7542130Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/anlang-src/.git/worktrees/*.path
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7571847Z /github/runner_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7578420Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/anlang-src/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-4258c434\-fe7a\-457c\-a9bc\-412c3936784d\.config
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7617841Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Standard library against the compiler	Post Check out this repository	2026-12-21T19:07:16.7820466Z Removing credentials config '/home/runner/work/_temp/git-credentials-4258c434-fe7a-457c-a9bc-412c3936784d.config'
+Standard library against the compiler	Complete job	﻿2026-12-21T19:07:16.7958126Z Cleaning up orphan processes

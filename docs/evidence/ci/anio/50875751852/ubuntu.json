@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/anio",
+  "platform": "ubuntu",
+  "job": "Build and test (ubuntu-latest)",
+  "run_id": 50875751852,
+  "job_id": 157034062902,
+  "head_sha": "2e98884193e95f8ba042f306d13c0082280e7d1f",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "success",
+  "runner_labels": [
+    "ubuntu-latest"
+  ],
+  "runner_name": "GitHub Actions 1000076435",
+  "run_url": "https://github.com/Antruly/anio/actions/runs/50875751852",
+  "job_url": "https://github.com/Antruly/anio/actions/runs/50875751852/job/157034062902",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50875751852 --repo Antruly/anio --job 157034062902 --log",
+  "collected_at": "2026-12-21T19:13:20Z",
+  "evidence_file": "docs/evidence/ci/anio/50875751852/ubuntu.log",
+  "evidence_bytes": 56794,
+  "evidence_sha256": "11b184d43769349d492812563497e9cc3920246a8a7efc0304e0ef9505ae3f1a",
+  "full_log_bytes": 56794,
+  "full_log_sha256": "11b184d43769349d492812563497e9cc3920246a8a7efc0304e0ef9505ae3f1a",
+  "excerpt": false,
+  "note": "current main ubuntu job"
+}

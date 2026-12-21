@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLangCode",
+  "platform": "sanitizers",
+  "job": "Build, functional tests and sanitizers",
+  "run_id": 50767429057,
+  "job_id": 156661514232,
+  "head_sha": "45be40cd8abd0ac6ac1a43cf36bebe1ad3875186",
+  "head_branch": "main",
+  "event": "schedule",
+  "workflow": "CI",
+  "conclusion": "success",
+  "runner_labels": [
+    "ubuntu-24.04"
+  ],
+  "runner_name": "GitHub Actions 1000075503",
+  "run_url": "https://github.com/Antruly/AnLangCode/actions/runs/50767429057",
+  "job_url": "https://github.com/Antruly/AnLangCode/actions/runs/50767429057/job/156661514232",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50767429057 --repo Antruly/AnLangCode --job 156661514232 --log",
+  "collected_at": "2026-12-21T19:13:53Z",
+  "evidence_file": "docs/evidence/ci/anlangcode/50767429057/sanitizers-green.log",
+  "evidence_bytes": 37945,
+  "evidence_sha256": "d838dc65d7052b9017bf852c372c166c4a0b9248b280b5856bcfcbd25caa6d12",
+  "full_log_bytes": 1412275,
+  "full_log_sha256": "3c2ccecabc325c37f9f7df040de35bb5c8a9e03df38dc25bde46721f4da12ae7",
+  "excerpt": true,
+  "note": "green schedule baseline on main: Build, functional tests and sanitizers job includes make sanitize (ASan+UBSan)"
+}

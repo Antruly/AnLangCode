@@ -1,0 +1,16 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLang",
+  "platform": "sanitizers",
+  "status": "blocked",
+  "blocker": "missing_sanitizers_job_on_main",
+  "reason": "CI workflow on main (.github/workflows/ci.yml at 83172af) runs make -C compiler test/provider/sync/mcp/backend/consistency in the stdlib job but does not invoke make sanitize and defines no sanitizers job.",
+  "checked_ref": "83172af4e9edfd87cb37822c81e254ce73a72253",
+  "checked_at": "2026-12-21T19:14:17Z",
+  "checked_run_id": 50876171491,
+  "checked_run_url": "https://github.com/Antruly/AnLang/actions/runs/50876171491",
+  "workflow_path": ".github/workflows/ci.yml",
+  "workflow_snapshot": "docs/evidence/ci/anlang/workflow-ci-83172af.yml",
+  "workflow_bytes": 3988,
+  "workflow_sha256": "97cb05e6413fcece615cac6bc56cd58e0c9251e6c9c9d8a07d2d71305043a222"
+}

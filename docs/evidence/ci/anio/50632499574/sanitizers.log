@@ -1,0 +1,164 @@
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	﻿2026-12-20T13:40:21.4473792Z Current runner version: '2.338.2'
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4498602Z ##[group]Runner Image Provisioner
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4499374Z Hosted Compute Agent
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4499873Z Version: 20261207.648
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4500334Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4500933Z Build Date: 2026-12-07T12:11:09Z
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4501444Z Worker ID: {0ab0c69c-1a41-40bb-b768-229635110dbb}
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4502001Z Region: southcentralus
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4502527Z Cloud: Azure
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4502929Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4503981Z ##[group]Operating System
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4504603Z Ubuntu
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4505049Z 26.04.1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4505498Z LTS
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4505893Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4506352Z ##[group]Runner Image
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4506812Z Image: ubuntu-26.04
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4507305Z Version: 20261214.36.1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4508297Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4509389Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4510103Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4511040Z ##[group]GITHUB_TOKEN Permissions
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4512804Z Contents: read
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4513294Z Metadata: read
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4513737Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4515788Z Secret source: Actions
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4516940Z Cache mode: write
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4517500Z Prepare workflow directory
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4836080Z Prepare all required actions
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.4876523Z Getting action download info
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.7955532Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:21.9549429Z Complete job name: Linux sanitizers (ASan + UBSan)
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0312669Z ##[group]Run actions/checkout@v4
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0313225Z with:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0313545Z   repository: Antruly/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0316764Z   token: ***
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0317086Z   ssh-strict: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0317406Z   ssh-user: git
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0317735Z   persist-credentials: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0318081Z   clean: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0318406Z   sparse-checkout-cone-mode: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0318781Z   fetch-depth: 1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0319092Z   fetch-tags: false
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0319420Z   show-progress: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0319750Z   lfs: false
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0320048Z   submodules: false
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0320372Z   set-safe-directory: true
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0320745Z   allow-unsafe-pr-checkout: false
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.0321280Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1221139Z Syncing repository: Antruly/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1223015Z ##[group]Getting Git version info
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1223830Z Working directory is '/home/runner/work/anio/anio'
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1225137Z [command]/usr/bin/git version
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1225704Z git version 2.56.1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1227437Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1239693Z Temporarily overriding HOME='/home/runner/work/_temp/0065f40f-a25e-4fd1-b193-778636abc9d7' before making global git config changes
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1241198Z Adding repository directory to the temporary git global config as a safe directory
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1243907Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1306023Z Deleting the contents of '/home/runner/work/anio/anio'
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1308833Z ##[group]Initializing the repository
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1312583Z [command]/usr/bin/git init /home/runner/work/anio/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1403778Z hint: Using 'master' as the name for the initial branch. This default branch name
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1404784Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1405512Z hint: to use in all of your new repositories, which will suppress this warning,
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1406394Z hint: call:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1406984Z hint:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1407371Z hint: 	git config --global init.defaultBranch <name>
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1407815Z hint:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1408237Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1408877Z hint: 'development'. The just-created branch can be renamed via this command:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1409384Z hint:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1409685Z hint: 	git branch -m <name>
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1410025Z hint:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1410465Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1419045Z Initialized empty Git repository in /home/runner/work/anio/anio/.git/
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1430768Z [command]/usr/bin/git remote add origin https://github.com/Antruly/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1499229Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1500304Z ##[group]Disabling automatic garbage collection
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1537674Z [command]/usr/bin/git config --local gc.auto 0
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1540203Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1541069Z ##[group]Setting up auth
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1551329Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.1593761Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2026798Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2062647Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2338381Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2373747Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2642518Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2684014Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2685126Z ##[group]Fetching the repository
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.2692962Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0feea74529fa1bfd010355df4824c8d49f64d373:refs/remotes/origin/main
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5808826Z From https://github.com/Antruly/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5809797Z  * [new ref]         0feea74529fa1bfd010355df4824c8d49f64d373 -> origin/main
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5815195Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5816133Z ##[group]Determining the checkout info
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5818194Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5824975Z [command]/usr/bin/git sparse-checkout disable
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5875831Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5906434Z ##[group]Checking out the ref
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.5909791Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6050285Z Switched to a new branch 'main'
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6054570Z branch 'main' set up to track 'origin/main'.
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6060976Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6105744Z [command]/usr/bin/git log -1 --format=%H
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6132027Z 0feea74529fa1bfd010355df4824c8d49f64d373
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6349791Z ##[group]Run cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6350523Z ^[[36;1mcmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \^[[0m
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6351230Z ^[[36;1m  -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"^[[0m
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6393740Z shell: /usr/bin/bash -e {0}
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.6394136Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.8893399Z -- The CXX compiler identification is GNU 15.2.0
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:22.9017572Z -- Detecting CXX compiler ABI info
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0047088Z -- Detecting CXX compiler ABI info - done
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0197876Z -- Check for working CXX compiler: /usr/bin/c++ - skipped
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0203409Z -- Detecting CXX compile features
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0210296Z -- Detecting CXX compile features - done
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0338628Z -- Configuring done (0.4s)
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0403012Z -- Generating done (0.0s)
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0406550Z -- Build files have been written to: /home/runner/work/anio/anio/build-asan
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0519772Z ##[group]Run cmake --build build-asan --parallel
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0521307Z ^[[36;1mcmake --build build-asan --parallel^[[0m
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0522796Z ^[[36;1mctest --test-dir build-asan --output-on-failure^[[0m
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0563619Z shell: /usr/bin/bash -e {0}
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0564762Z ##[endgroup]
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0852430Z [ 14%] Building CXX object CMakeFiles/anio_shared.dir/src/anio.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0857591Z [ 14%] Building CXX object CMakeFiles/anio.dir/src/anio.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0861785Z [ 21%] Building CXX object CMakeFiles/anio.dir/src/backend_iocp.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0865767Z [ 28%] Building CXX object CMakeFiles/anio.dir/src/backend_io_uring.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0868735Z [ 35%] Building CXX object CMakeFiles/anio.dir/src/backend_epoll.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0886288Z [ 50%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_epoll.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0916708Z [ 50%] Building CXX object CMakeFiles/anio.dir/src/backend_kqueue.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.0946424Z [ 57%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_io_uring.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.1025494Z [ 64%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_iocp.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:23.1068719Z [ 71%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_kqueue.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:24.3506765Z [ 78%] Linking CXX static library libanio.a
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:24.4681292Z [ 85%] Linking CXX shared library libanio.so
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:24.5254840Z [ 85%] Built target anio_shared
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.0003612Z [ 85%] Built target anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.0081021Z [ 92%] Building CXX object CMakeFiles/anio_smoke.dir/tests/smoke.cpp.o
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.0376122Z [100%] Linking CXX executable anio_smoke
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.0919405Z [100%] Built target anio_smoke
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1292733Z Test project /home/runner/work/anio/anio/build-asan
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1329329Z     Start 1: smoke
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1491537Z 1/1 Test #1: smoke ............................   Passed    0.02 sec
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1509061Z 
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1509832Z 100% tests passed out of 1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1510111Z 
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1510261Z Total Test time (real) =   0.02 sec
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.1731818Z Post job cleanup.
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2413097Z [command]/usr/bin/git version
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2453936Z git version 2.56.1
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2485181Z Temporarily overriding HOME='/home/runner/work/_temp/d46b92de-a197-4fc0-8150-d184c85d0ec7' before making global git config changes
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2486044Z Adding repository directory to the temporary git global config as a safe directory
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2489423Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2533389Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2570654Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2904291Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2936414Z http.https://github.com/.extraheader
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2946699Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.2986608Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.3283823Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.3319729Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.3739612Z Cleaning up orphan processes
+Linux sanitizers (ASan + UBSan)	UNKNOWN STEP	2026-12-20T13:40:25.4072266Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

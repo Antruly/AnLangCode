@@ -1,0 +1,16 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLangCode",
+  "platform": "windows",
+  "status": "blocked",
+  "blocker": "missing_windows_job_on_main",
+  "reason": "CI workflow on main (.github/workflows/ci.yml at 78194cb) defines only ubuntu-24.04 jobs (docs, build-test, gates, protocols, bench, extension); no Windows runner or job exists.",
+  "checked_ref": "78194cba0024ea594ffd88fdb5b0002aaba594c4",
+  "checked_at": "2026-12-21T19:14:14Z",
+  "checked_run_id": 50870413331,
+  "checked_run_url": "https://github.com/Antruly/AnLangCode/actions/runs/50870413331",
+  "workflow_path": ".github/workflows/ci.yml",
+  "workflow_snapshot": "docs/evidence/ci/anlangcode/workflow-ci-78194cb.yml",
+  "workflow_bytes": 16631,
+  "workflow_sha256": "b1876f6bdb701c74df74f90459b8b49a2de6cf751c61e096a8cdbf7dcb7738fd"
+}

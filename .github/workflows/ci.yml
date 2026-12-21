@@ -37,8 +37,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Check out the repository
+      - name: Check out the repository with the standard-library submodule
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
       - name: Verify required repository files and links
         run: |
           python3 - <<'PY'
@@ -49,7 +51,7 @@ jobs:
                        "SECURITY.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md",
                        "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"]:
               assert (root / name).is_file() and (root / name).stat().st_size > 0, f"missing {name}"
-          for md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")) + list((root / "editors/vscode").glob("*.md")):
+          for md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")) + list((root / "docs" / "evidence").glob("*.md")) + list((root / "editors/vscode").glob("*.md")):
               text = md.read_text()
               for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):
                   if target.startswith(("http://", "https://", "mailto:")):
@@ -64,6 +66,8 @@ jobs:
                       sys.exit(1)
           print("docs and repository files ok")
           PY
+      - name: Cross-platform CI evidence gate
+        run: make ci-evidence-test
 
   build-test:
 

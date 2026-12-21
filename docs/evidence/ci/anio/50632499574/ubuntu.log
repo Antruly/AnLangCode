@@ -1,0 +1,166 @@
+Build and test (ubuntu-latest)	UNKNOWN STEP	﻿2026-12-20T13:40:22.2777380Z Current runner version: '2.338.2'
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2800232Z ##[group]Runner Image Provisioner
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2801545Z Hosted Compute Agent
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2802120Z Version: 20261207.648
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2802743Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2803434Z Build Date: 2026-12-07T12:11:09Z
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2804087Z Worker ID: {a923e4c2-11f8-4cd4-a41c-015db1650701}
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2804796Z Region: westus2
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2805324Z Cloud: Azure
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2805839Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2807400Z ##[group]Operating System
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2808052Z Ubuntu
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2808598Z 26.04.1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2809085Z LTS
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2809579Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2810214Z ##[group]Runner Image
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2810955Z Image: ubuntu-26.04
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2811531Z Version: 20261214.36.1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2812714Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261214.36/images/ubuntu/Ubuntu2604-Readme.md
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2814234Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261214.36
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2815151Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2816202Z ##[group]GITHUB_TOKEN Permissions
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2818433Z Contents: read
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2819031Z Metadata: read
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2819580Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2822216Z Secret source: Actions
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2823089Z Cache mode: write
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.2823715Z Prepare workflow directory
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3126236Z Prepare all required actions
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3174689Z Getting action download info
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6969401Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.8791332Z Complete job name: Build and test (ubuntu-latest)
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9540187Z ##[group]Run actions/checkout@v4
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9541495Z with:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9542007Z   repository: Antruly/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9545690Z   token: ***
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9546171Z   ssh-strict: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9546647Z   ssh-user: git
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9547180Z   persist-credentials: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9547713Z   clean: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9548258Z   sparse-checkout-cone-mode: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9548838Z   fetch-depth: 1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9549324Z   fetch-tags: false
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9549871Z   show-progress: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9550365Z   lfs: false
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9551239Z   submodules: false
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9551768Z   set-safe-directory: true
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9552335Z   allow-unsafe-pr-checkout: false
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:22.9553130Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0545946Z Syncing repository: Antruly/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0548115Z ##[group]Getting Git version info
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0548948Z Working directory is '/home/runner/work/anio/anio'
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0549987Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0550770Z git version 2.56.1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0568719Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0586102Z Temporarily overriding HOME='/home/runner/work/_temp/4f3ed22c-66c0-40ce-b203-160423d53b4e' before making global git config changes
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0587935Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0590917Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0653488Z Deleting the contents of '/home/runner/work/anio/anio'
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0657146Z ##[group]Initializing the repository
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0661283Z [command]/usr/bin/git init /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0922138Z hint: Using 'master' as the name for the initial branch. This default branch name
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0941437Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0952170Z hint: to use in all of your new repositories, which will suppress this warning,
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0953651Z hint: call:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0954609Z hint:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0955401Z hint: 	git config --global init.defaultBranch <name>
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0956414Z hint:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0957289Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0958649Z hint: 'development'. The just-created branch can be renamed via this command:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0959734Z hint:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0960404Z hint: 	git branch -m <name>
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0961412Z hint:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0962317Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0963780Z Initialized empty Git repository in /home/runner/work/anio/anio/.git/
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0966133Z [command]/usr/bin/git remote add origin https://github.com/Antruly/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0994673Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0996323Z ##[group]Disabling automatic garbage collection
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.0997578Z [command]/usr/bin/git config --local gc.auto 0
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1063789Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1065010Z ##[group]Setting up auth
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1070165Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1128326Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1559779Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1581372Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1798289Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.1828156Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.2040635Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.2171710Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.2173048Z ##[group]Fetching the repository
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.2180962Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0feea74529fa1bfd010355df4824c8d49f64d373:refs/remotes/origin/main
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4781072Z From https://github.com/Antruly/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4782394Z  * [new ref]         0feea74529fa1bfd010355df4824c8d49f64d373 -> origin/main
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4785743Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4786657Z ##[group]Determining the checkout info
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4788366Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4793958Z [command]/usr/bin/git sparse-checkout disable
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4848198Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4877015Z ##[group]Checking out the ref
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4880225Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4957406Z Switched to a new branch 'main'
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4962440Z branch 'main' set up to track 'origin/main'.
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.4966844Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5003768Z [command]/usr/bin/git log -1 --format=%H
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5024718Z 0feea74529fa1bfd010355df4824c8d49f64d373
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5234795Z ##[group]Run cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5235660Z ^[[36;1mcmake -S . -B build -DCMAKE_BUILD_TYPE=Release^[[0m
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5263815Z shell: /usr/bin/bash -e {0}
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:23.5264706Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:25.8382476Z -- The CXX compiler identification is GNU 15.2.0
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:25.9121317Z -- Detecting CXX compiler ABI info
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2767090Z -- Detecting CXX compiler ABI info - done
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.3048332Z -- Check for working CXX compiler: /usr/bin/c++ - skipped
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.3055115Z -- Detecting CXX compile features
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.3108878Z -- Detecting CXX compile features - done
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.3681065Z -- Configuring done (2.0s)
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4040142Z -- Generating done (0.0s)
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4061192Z -- Build files have been written to: /home/runner/work/anio/anio/build
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4568818Z ##[group]Run cmake --build build --config Release --parallel
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4569445Z ^[[36;1mcmake --build build --config Release --parallel^[[0m
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4594265Z shell: /usr/bin/bash -e {0}
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4594719Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4887319Z [  7%] Building CXX object CMakeFiles/anio.dir/src/anio.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4921443Z [ 14%] Building CXX object CMakeFiles/anio_shared.dir/src/anio.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4925043Z [ 21%] Building CXX object CMakeFiles/anio.dir/src/backend_epoll.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4926356Z [ 28%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_epoll.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4927379Z [ 35%] Building CXX object CMakeFiles/anio.dir/src/backend_io_uring.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4928571Z [ 42%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_io_uring.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4929779Z [ 50%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_iocp.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4931207Z [ 57%] Building CXX object CMakeFiles/anio.dir/src/backend_iocp.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4932274Z [ 64%] Building CXX object CMakeFiles/anio.dir/src/backend_kqueue.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4934848Z [ 71%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_kqueue.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:29.6156010Z [ 78%] Linking CXX static library libanio.a
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:29.6242614Z [ 85%] Linking CXX shared library libanio.so
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:29.6733354Z [ 85%] Built target anio_shared
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.3765676Z [ 85%] Built target anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.3831608Z [ 92%] Building CXX object CMakeFiles/anio_smoke.dir/tests/smoke.cpp.o
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4178904Z [100%] Linking CXX executable anio_smoke
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4681274Z [100%] Built target anio_smoke
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4778869Z ##[group]Run ctest --test-dir build -C Release --output-on-failure
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4779518Z ^[[36;1mctest --test-dir build -C Release --output-on-failure^[[0m
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4807468Z shell: /usr/bin/bash -e {0}
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:35.4807893Z ##[endgroup]
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.6795307Z Test project /home/runner/work/anio/anio/build
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8545018Z     Start 1: smoke
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8560833Z 1/1 Test #1: smoke ............................   Passed    0.00 sec
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8747223Z 
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8747938Z 100% tests passed out of 1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8748215Z 
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.8748416Z Total Test time (real) =   0.19 sec
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:36.9283048Z Post job cleanup.
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0093420Z [command]/usr/bin/git version
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0130639Z git version 2.56.1
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0166511Z Temporarily overriding HOME='/home/runner/work/_temp/d6e60b0c-6355-4e70-9af5-bf6e48402fed' before making global git config changes
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0168217Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0171505Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/anio/anio
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0208405Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0239336Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0486912Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0516129Z http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0538144Z [command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0559404Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0824175Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.0856404Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.1242248Z Cleaning up orphan processes
+Build and test (ubuntu-latest)	UNKNOWN STEP	2026-12-20T13:40:37.1583680Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

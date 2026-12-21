@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Check out anio
+        uses: actions/checkout@v4
+      - name: Check out AnLang toolchain and standard library
+        uses: actions/checkout@v4
+        with:
+          repository: Antruly/AnLangCode
+          path: AnLangCode
+          submodules: recursive
+          token: ${{ github.token }}
+      - name: Build anlangc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zlib1g-dev
+          make -C AnLangCode -j4
+      - name: Run AnLang anio tests
+        run: ANLANG_ROOT="$GITHUB_WORKSPACE/AnLangCode" python3 tests/anio_timer_smoke.py

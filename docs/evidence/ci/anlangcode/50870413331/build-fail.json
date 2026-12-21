@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/AnLangCode",
+  "platform": "ubuntu",
+  "job": "Build, functional tests and sanitizers",
+  "run_id": 50870413331,
+  "job_id": 157018069687,
+  "head_sha": "8391924445d8a42b1a79198dde767a6a93352111",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "failure",
+  "runner_labels": [
+    "ubuntu-24.04"
+  ],
+  "runner_name": "GitHub Actions 1000076408",
+  "run_url": "https://github.com/Antruly/AnLangCode/actions/runs/50870413331",
+  "job_url": "https://github.com/Antruly/AnLangCode/actions/runs/50870413331/job/157018069687",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50870413331 --repo Antruly/AnLangCode --job 157018069687 --log",
+  "collected_at": "2026-12-21T19:13:48Z",
+  "evidence_file": "docs/evidence/ci/anlangcode/50870413331/build-fail.log",
+  "evidence_bytes": 24003,
+  "evidence_sha256": "1b4bf12af8c28fda0d1a5a21ad876d4e2dedd859991097c76070cf25ec0f9443",
+  "full_log_bytes": 929600,
+  "full_log_sha256": "a8c2b45471d4691d1c3323230355b27ddbca80607a9749de90fabe7f0470ed92",
+  "excerpt": true,
+  "note": "latest completed main run: build job failed at gpq-test stale expected module count 58 vs actual 63"
+}

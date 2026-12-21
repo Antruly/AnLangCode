@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/anio",
+  "platform": "windows",
+  "job": "Build and test (windows-latest)",
+  "run_id": 50632499574,
+  "job_id": 156234285750,
+  "head_sha": "0feea74529fa1bfd010355df4824c8d49f64d373",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "success",
+  "runner_labels": [
+    "windows-latest"
+  ],
+  "runner_name": "GitHub Actions 1000072777",
+  "run_url": "https://github.com/Antruly/anio/actions/runs/50632499574",
+  "job_url": "https://github.com/Antruly/anio/actions/runs/50632499574/job/156234285750",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50632499574 --repo Antruly/anio --job 156234285750 --log",
+  "collected_at": "2026-12-21T19:13:35Z",
+  "evidence_file": "docs/evidence/ci/anio/50632499574/windows.log",
+  "evidence_bytes": 20638,
+  "evidence_sha256": "5f5400fb2c87200eb99d0dd01a70fd48a4ea85ccb7b4451844b817c8f5133f8d",
+  "full_log_bytes": 20638,
+  "full_log_sha256": "5f5400fb2c87200eb99d0dd01a70fd48a4ea85ccb7b4451844b817c8f5133f8d",
+  "excerpt": false,
+  "note": "historical C++ bootstrap Windows job; current main workflow dropped Windows (see blocker)"
+}

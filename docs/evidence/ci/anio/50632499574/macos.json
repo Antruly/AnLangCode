@@ -1,0 +1,29 @@
+{
+  "schema": "ci-evidence/v1",
+  "repo": "Antruly/anio",
+  "platform": "macos",
+  "job": "Build and test (macos-latest)",
+  "run_id": 50632499574,
+  "job_id": 156234285480,
+  "head_sha": "0feea74529fa1bfd010355df4824c8d49f64d373",
+  "head_branch": "main",
+  "event": "push",
+  "workflow": "CI",
+  "conclusion": "success",
+  "runner_labels": [
+    "macos-latest"
+  ],
+  "runner_name": "GitHub Actions 1000072774",
+  "run_url": "https://github.com/Antruly/anio/actions/runs/50632499574",
+  "job_url": "https://github.com/Antruly/anio/actions/runs/50632499574/job/156234285480",
+  "source": "github-actions-run-log",
+  "source_command": "gh run view 50632499574 --repo Antruly/anio --job 156234285480 --log",
+  "collected_at": "2026-12-21T19:13:29Z",
+  "evidence_file": "docs/evidence/ci/anio/50632499574/macos.log",
+  "evidence_bytes": 20836,
+  "evidence_sha256": "688cff33fd67a38badaf037e285083c7f04cce01d7bcd055309eb29f0abfc9bf",
+  "full_log_bytes": 20836,
+  "full_log_sha256": "688cff33fd67a38badaf037e285083c7f04cce01d7bcd055309eb29f0abfc9bf",
+  "excerpt": false,
+  "note": "historical C++ bootstrap macOS job; current main workflow dropped macOS (see blocker)"
+}

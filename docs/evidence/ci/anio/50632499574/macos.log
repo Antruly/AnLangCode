@@ -1,0 +1,168 @@
+Build and test (macos-latest)	UNKNOWN STEP	﻿2026-12-20T13:40:17.1672830Z Current runner version: '2.338.2'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1687720Z ##[group]Runner Image Provisioner
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1688210Z Hosted Compute Agent
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1688580Z Version: 20261207.648
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1688970Z Commit: 28fb6ac5947595b6550f32bd231881ac121b6eb5
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1689430Z Build Date: 2026-12-07T12:11:09Z
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1689850Z Worker ID: {1b7423a4-657d-4f74-bdbe-1473540f51bd}
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1690290Z Region: westus
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1690640Z Cloud: MacCloud
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1690970Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1691850Z ##[group]Operating System
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1692220Z macOS
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1692550Z 26.7.3
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1692860Z 25G342
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1693190Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1693520Z ##[group]Runner Image
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1693900Z Image: macos-26-arm64
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1694260Z Version: 20261215.0569.1
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1695040Z Included Software: https://github.com/actions/runner-images/blob/macos-26-arm64/20261215.0569/images/macos/macos-26-arm64-Readme.md
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1696030Z Image Release: https://github.com/actions/runner-images/releases/tag/macos-26-arm64%2F20261215.0569
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1696670Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1697350Z ##[group]GITHUB_TOKEN Permissions
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1698290Z Contents: read
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1698640Z Metadata: read
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1698980Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1700270Z Secret source: Actions
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1700810Z Cache mode: write
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1701220Z Prepare workflow directory
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1919650Z Prepare all required actions
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.1951320Z Getting action download info
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.5165160Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.8900000Z Complete job name: Build and test (macos-latest)
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9544530Z ##[group]Run actions/checkout@v4
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9545170Z with:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9545560Z   repository: Antruly/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9548390Z   token: ***
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9548730Z   ssh-strict: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9549060Z   ssh-user: git
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9549400Z   persist-credentials: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9549770Z   clean: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9550120Z   sparse-checkout-cone-mode: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9550520Z   fetch-depth: 1
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9550850Z   fetch-tags: false
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9551190Z   show-progress: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9551530Z   lfs: false
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9551850Z   submodules: false
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9552190Z   set-safe-directory: true
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9552570Z   allow-unsafe-pr-checkout: false
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:17.9553120Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4196310Z Syncing repository: Antruly/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4201140Z ##[group]Getting Git version info
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4202080Z Working directory is '/Users/runner/work/anio/anio'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4203340Z [command]/opt/homebrew/bin/git version
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4565000Z git version 2.56.1
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4580510Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4588590Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/8ffa9c6f-e744-40ec-a51d-ce1ed8811e60/.gitconfig'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4602950Z Temporarily overriding HOME='/Users/runner/work/_temp/8ffa9c6f-e744-40ec-a51d-ce1ed8811e60' before making global git config changes
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4604400Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4607290Z [command]/opt/homebrew/bin/git config --global --add safe.directory /Users/runner/work/anio/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4749060Z Deleting the contents of '/Users/runner/work/anio/anio'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4758830Z ##[group]Initializing the repository
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.4759800Z [command]/opt/homebrew/bin/git init /Users/runner/work/anio/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5002550Z hint: Using 'master' as the name for the initial branch. This default branch name
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5003480Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5004980Z hint: to use in all of your new repositories, which will suppress this warning,
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5005670Z hint: call:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5005990Z hint:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5006440Z hint: 	git config --global init.defaultBranch <name>
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5007090Z hint:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5007610Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5008370Z hint: 'development'. The just-created branch can be renamed via this command:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5008920Z hint:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5009350Z hint: 	git branch -m <name>
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5009950Z hint:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5010500Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5017070Z Initialized empty Git repository in /Users/runner/work/anio/anio/.git/
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5025460Z [command]/opt/homebrew/bin/git remote add origin https://github.com/Antruly/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5104620Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5105340Z ##[group]Disabling automatic garbage collection
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5107320Z [command]/opt/homebrew/bin/git config --local gc.auto 0
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5179920Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5180720Z ##[group]Setting up auth
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5184150Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.5257270Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.6378990Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.6436310Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.7217580Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.7297720Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.8104560Z [command]/opt/homebrew/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.8173150Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.8173880Z ##[group]Fetching the repository
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:18.8178560Z [command]/opt/homebrew/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +0feea74529fa1bfd010355df4824c8d49f64d373:refs/remotes/origin/main
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2668470Z From https://github.com/Antruly/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2669530Z  * [new ref]         0feea74529fa1bfd010355df4824c8d49f64d373 -> origin/main
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2672060Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2673140Z ##[group]Determining the checkout info
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2674190Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2674800Z [command]/opt/homebrew/bin/git sparse-checkout disable
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2750400Z [command]/opt/homebrew/bin/git config --local --unset-all extensions.worktreeConfig
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2814650Z ##[group]Checking out the ref
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2821340Z [command]/opt/homebrew/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2982270Z Switched to a new branch 'main'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2984950Z branch 'main' set up to track 'origin/main'.
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.2989640Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3066420Z [command]/opt/homebrew/bin/git log -1 --format=%H
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3139970Z 0feea74529fa1bfd010355df4824c8d49f64d373
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3291550Z ##[group]Run cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3292750Z ^[[36;1mcmake -S . -B build -DCMAKE_BUILD_TYPE=Release^[[0m
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3329670Z shell: /bin/bash -e {0}
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:19.3330420Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:20.6259070Z -- The CXX compiler identification is AppleClang 21.0.0.21000101
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:21.4518270Z -- Detecting CXX compiler ABI info
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3521970Z -- Detecting CXX compiler ABI info - done
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3731950Z -- Check for working CXX compiler: /usr/bin/c++ - skipped
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3743050Z -- Detecting CXX compile features
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3750670Z -- Detecting CXX compile features - done
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3837650Z -- Configuring done (3.0s)
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3955070Z -- Generating done (0.0s)
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.3964900Z -- Build files have been written to: /Users/runner/work/anio/anio/build
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.4041210Z ##[group]Run cmake --build build --config Release --parallel
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.4041630Z ^[[36;1mcmake --build build --config Release --parallel^[[0m
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.4078840Z shell: /bin/bash -e {0}
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.4079080Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.5415880Z [  7%] Building CXX object CMakeFiles/anio_shared.dir/src/anio.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.5555420Z [ 21%] Building CXX object CMakeFiles/anio.dir/src/anio.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.5671490Z [ 21%] Building CXX object CMakeFiles/anio.dir/src/backend_epoll.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.5784860Z [ 28%] Building CXX object CMakeFiles/anio.dir/src/backend_io_uring.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.5907710Z [ 35%] Building CXX object CMakeFiles/anio.dir/src/backend_iocp.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6088800Z [ 42%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_io_uring.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6274670Z [ 50%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_epoll.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6409140Z [ 57%] Building CXX object CMakeFiles/anio.dir/src/backend_kqueue.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6516750Z [ 64%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_iocp.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:22.6612240Z [ 71%] Building CXX object CMakeFiles/anio_shared.dir/src/backend_kqueue.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:24.6000090Z [ 85%] Linking CXX static library libanio.a
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:24.6000960Z [ 85%] Linking CXX shared library libanio.dylib
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:24.6691970Z [ 85%] Built target anio_shared
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.0326710Z [ 85%] Built target anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.0621380Z [ 92%] Building CXX object CMakeFiles/anio_smoke.dir/tests/smoke.cpp.o
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1175960Z [100%] Linking CXX executable anio_smoke
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1809760Z [100%] Built target anio_smoke
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1946530Z ##[group]Run ctest --test-dir build -C Release --output-on-failure
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1947580Z ^[[36;1mctest --test-dir build -C Release --output-on-failure^[[0m
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1983490Z shell: /bin/bash -e {0}
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.1983740Z ##[endgroup]
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2782750Z Test project /Users/runner/work/anio/anio/build
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2822480Z     Start 1: smoke
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2852880Z 1/1 Test #1: smoke ............................   Passed    0.00 sec
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2864080Z 
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2864950Z 100% tests passed out of 1
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2865350Z 
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.2866870Z Total Test time (real) =   0.01 sec
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.3005540Z Post job cleanup.
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4010170Z [command]/opt/homebrew/bin/git version
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4096360Z git version 2.56.1
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4119890Z Copying '/Users/runner/.gitconfig' to '/Users/runner/work/_temp/dbb5a127-b6fa-49ec-8ac0-a3030ca2df25/.gitconfig'
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4127590Z Temporarily overriding HOME='/Users/runner/work/_temp/dbb5a127-b6fa-49ec-8ac0-a3030ca2df25' before making global git config changes
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4129120Z Adding repository directory to the temporary git global config as a safe directory
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4134630Z [command]/opt/homebrew/bin/git config --global --add safe.directory /Users/runner/work/anio/anio
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4221810Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp core\.sshCommand
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.4303590Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.5816760Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.5897690Z http.https://github.com/.extraheader
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.5909440Z [command]/opt/homebrew/bin/git config --local --unset-all http.https://github.com/.extraheader
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.5990370Z [command]/opt/homebrew/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.7015020Z [command]/opt/homebrew/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.7091980Z [command]/opt/homebrew/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:26.8187550Z Cleaning up orphan processes
+Build and test (macos-latest)	UNKNOWN STEP	2026-12-20T13:40:27.0202850Z ##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/

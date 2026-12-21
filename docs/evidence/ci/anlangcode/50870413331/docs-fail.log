@@ -1,0 +1,179 @@
+Documentation and repository files	Set up job	﻿2026-12-21T18:37:13.3559313Z Current runner version: '2.338.2'
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3581768Z ##[group]Runner Image Provisioner
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3582582Z Hosted Compute Agent
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3583140Z Version: 20261111.635
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3583760Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3584389Z Build Date: 2026-11-11T01:49:01Z
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3584953Z Worker ID: {b760e026-32e2-47d6-b397-f4af3d19ba51}
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3585583Z Region: centralus
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3586088Z Cloud: Azure
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3586536Z ##[endgroup]
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3587703Z ##[group]Operating System
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3588230Z Ubuntu
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3588861Z 24.04.5
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3589359Z LTS
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3589800Z ##[endgroup]
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3590348Z ##[group]Runner Image
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3590861Z Image: ubuntu-24.04
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3592254Z Version: 20261129.29.1
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3593677Z Included Software: https://github.com/actions/runner-images/blob/ubuntu24/20261129.29/images/ubuntu/Ubuntu2404-Readme.md
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3596162Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu24%2F20261129.29
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3597420Z ##[endgroup]
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3599164Z ##[group]GITHUB_TOKEN Permissions
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3601613Z Contents: read
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3602359Z Metadata: read
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3603030Z ##[endgroup]
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3604803Z Secret source: Actions
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3606327Z Cache mode: write
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3607119Z Prepare workflow directory
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3892049Z Prepare all required actions
+Documentation and repository files	Set up job	2026-12-21T18:37:13.3955254Z Getting action download info
+Documentation and repository files	Set up job	2026-12-21T18:37:13.7174683Z Download action repository 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' (SHA:3d3c42e5aac5ba805825da76410c181273ba90b1)
+Documentation and repository files	Set up job	2026-12-21T18:37:13.9778863Z Complete job name: Documentation and repository files
+Documentation and repository files	Check out the repository	﻿2026-12-21T18:37:14.0573250Z ##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0574117Z with:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0574487Z   repository: Antruly/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0577654Z   token: ***
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0578004Z   ssh-strict: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0578367Z   ssh-user: git
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0578876Z   persist-credentials: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0579280Z   clean: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0579652Z   sparse-checkout-cone-mode: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0580072Z   fetch-depth: 1
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0580422Z   fetch-tags: false
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0580780Z   show-progress: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0581141Z   lfs: false
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0581480Z   submodules: false
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0581847Z   set-safe-directory: true
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0582253Z   allow-unsafe-pr-checkout: false
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.0582929Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2663186Z Syncing repository: Antruly/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2664793Z ##[group]Getting Git version info
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2665374Z Working directory is '/home/runner/work/AnLangCode/AnLangCode'
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2666353Z [command]/usr/bin/git version
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2737497Z git version 2.56.1
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2756789Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2766442Z Temporarily overriding HOME='/home/runner/work/_temp/3b7dad92-019a-4f50-8789-aeac5b48ef51' before making global git config changes
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2767690Z Adding repository directory to the temporary git global config as a safe directory
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2772273Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLangCode/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2889048Z Deleting the contents of '/home/runner/work/AnLangCode/AnLangCode'
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2891838Z ##[group]Determining repository object format
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2893100Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2893955Z ##[group]Initializing the repository
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2896753Z [command]/usr/bin/git init /home/runner/work/AnLangCode/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2984625Z hint: Using 'master' as the name for the initial branch. This default branch name
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2986899Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2988378Z hint: to use in all of your new repositories, which will suppress this warning,
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2989627Z hint: call:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2991798Z hint:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2992671Z hint: 	git config --global init.defaultBranch <name>
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2993625Z hint:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2994468Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2995803Z hint: 'development'. The just-created branch can be renamed via this command:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2996897Z hint:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2997556Z hint: 	git branch -m <name>
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2998290Z hint:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.2999348Z hint: Disable this message with "git config set advice.defaultBranchName false"
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3000991Z Initialized empty Git repository in /home/runner/work/AnLangCode/AnLangCode/.git/
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3003613Z [command]/usr/bin/git remote add origin https://github.com/Antruly/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3056558Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3057580Z ##[group]Disabling automatic garbage collection
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3059349Z [command]/usr/bin/git config --local gc.auto 0
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3103476Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3104754Z ##[group]Setting up auth
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3105393Z Removing SSH command configuration
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3115659Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3143575Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3484743Z Removing HTTP extra header
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3486410Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3531560Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3741913Z Removing includeIf entries pointing to credentials config files
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3747218Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.3794504Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4020227Z [command]/usr/bin/git config --file /home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config http.https://github.com/.extraheader AUTHORIZATION: basic ***
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4068013Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path /home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4109797Z [command]/usr/bin/git config --local includeIf.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path /home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4157514Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git.path /github/runner_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4202685Z [command]/usr/bin/git config --local includeIf.gitdir:/github/workspace/.git/worktrees/*.path /github/runner_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4246602Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4247276Z ##[group]Fetching the repository
+Documentation and repository files	Check out the repository	2026-12-21T18:37:14.4255419Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +8391924445d8a42b1a79198dde767a6a93352111:refs/remotes/origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0596346Z From https://github.com/Antruly/AnLangCode
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0597815Z  * [new ref]         8391924445d8a42b1a79198dde767a6a93352111 -> origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0604574Z [command]/usr/bin/git branch --list --remote origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0648553Z   origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0658023Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0693850Z 8391924445d8a42b1a79198dde767a6a93352111
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0701231Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0702175Z ##[group]Determining the checkout info
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0703244Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0705609Z [command]/usr/bin/git sparse-checkout disable
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0890547Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0933983Z ##[group]Checking out the ref
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.0937352Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.1670042Z Switched to a new branch 'main'
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.1673777Z branch 'main' set up to track 'origin/main'.
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.1682346Z ##[endgroup]
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.1731179Z [command]/usr/bin/git log -1 --format=%H
+Documentation and repository files	Check out the repository	2026-12-21T18:37:15.1762874Z 8391924445d8a42b1a79198dde767a6a93352111
+Documentation and repository files	Verify required repository files and links	﻿2026-12-21T18:37:15.1995363Z ##[group]Run python3 - <<'PY'
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.1996389Z ^[[36;1mpython3 - <<'PY'^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.1997219Z ^[[36;1mimport re, sys^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.1998021Z ^[[36;1mfrom pathlib import Path^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.1999060Z ^[[36;1mroot = Path(".")^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2000277Z ^[[36;1mfor name in ["LICENSE", "README.md", "README.zh-CN.md", "CONTRIBUTING.md",^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2001899Z ^[[36;1m             "SECURITY.md", "CODE_OF_CONDUCT.md", "GOVERNANCE.md",^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2003403Z ^[[36;1m             "DISCLAIMER.md", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md"]:^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2005152Z ^[[36;1m    assert (root / name).is_file() and (root / name).stat().st_size > 0, f"missing {name}"^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2007277Z ^[[36;1mfor md in list(root.glob("*.md")) + list((root / "docs").glob("*.md")) + list((root / "editors/vscode").glob("*.md")):^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2009044Z ^[[36;1m    text = md.read_text()^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2010235Z ^[[36;1m    for target in re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text):^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2011785Z ^[[36;1m        if target.startswith(("http://", "https://", "mailto:")):^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2013013Z ^[[36;1m            continue^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2014152Z ^[[36;1m        if target.startswith("../../") and md.parent.name == "vscode":^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2015417Z ^[[36;1m            base = md.parent^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2016304Z ^[[36;1m        else:^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2017078Z ^[[36;1m            base = md.parent^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2018043Z ^[[36;1m        path = (base / target).resolve()^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2019408Z ^[[36;1m        if not path.exists():^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2020460Z ^[[36;1m            print(f"broken link in {md}: {target}")^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2021521Z ^[[36;1m            sys.exit(1)^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2022468Z ^[[36;1mprint("docs and repository files ok")^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2023443Z ^[[36;1mPY^[[0m
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2067751Z shell: /usr/bin/bash -e {0}
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2068866Z ##[endgroup]
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2553026Z broken link in docs/DUAL_ABI.md: ../anlang/docs/NAMING.md
+Documentation and repository files	Verify required repository files and links	2026-12-21T18:37:15.2608354Z ##[error]Process completed with exit code 1.
+Documentation and repository files	Post Check out the repository	﻿2026-12-21T18:37:15.2822966Z Post job cleanup.
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3563514Z [command]/usr/bin/git version
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3652899Z git version 2.56.1
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3689437Z Temporarily overriding HOME='/home/runner/work/_temp/44fa8c3a-bb41-470f-9ade-0465267de96d' before making global git config changes
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3691875Z Adding repository directory to the temporary git global config as a safe directory
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3695464Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/AnLangCode/AnLangCode
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3732482Z Removing SSH command configuration
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3739501Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.3778148Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4026723Z Removing HTTP extra header
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4033891Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4082312Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4335763Z Removing includeIf entries pointing to credentials config files
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4340221Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4395225Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4397392Z includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4399276Z includeif.gitdir:/github/workspace/.git.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4401098Z includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4411479Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4444055Z /home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4455051Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git.path \/home\/runner\/work\/_temp\/git\-credentials\-b2d6fe19\-1918\-409b\-97d9\-b1b398360740\.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4497478Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4528218Z /home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4538328Z [command]/usr/bin/git config --local --unset includeif.gitdir:/home/runner/work/AnLangCode/AnLangCode/.git/worktrees/*.path \/home\/runner\/work\/_temp\/git\-credentials\-b2d6fe19\-1918\-409b\-97d9\-b1b398360740\.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4652520Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4670566Z /github/runner_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4674978Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git.path \/github\/runner_temp\/git\-credentials\-b2d6fe19\-1918\-409b\-97d9\-b1b398360740\.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4678953Z [command]/usr/bin/git config --local --get-all includeif.gitdir:/github/workspace/.git/worktrees/*.path
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4690189Z /github/runner_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4699410Z [command]/usr/bin/git config --local --unset includeif.gitdir:/github/workspace/.git/worktrees/*.path \/github\/runner_temp\/git\-credentials\-b2d6fe19\-1918\-409b\-97d9\-b1b398360740\.config
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4742037Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Documentation and repository files	Post Check out the repository	2026-12-21T18:37:15.4953120Z Removing credentials config '/home/runner/work/_temp/git-credentials-b2d6fe19-1918-409b-97d9-b1b398360740.config'
+Documentation and repository files	Complete job	﻿2026-12-21T18:37:15.5105751Z Cleaning up orphan processes
