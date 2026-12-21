@@ -5709,6 +5709,38 @@ static anl_eval_value *eval_thread_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   return NULL;
 }
 
+static bool eval_slice_bound_value(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                   const anl_sexpr *operand, uint64_t *out) {
+  if (is_atom(operand) && is_temp_atom(operand)) {
+    anl_eval_value *v = frame_temp(ev, frame, operand, operand);
+    if (v == NULL) {
+      return false;
+    }
+    if (v->type == NULL || v->type->kind != ANL_SEM_INT ||
+        v->type->bits > 64u) {
+      ev_fail(ev, operand, ANL_DIAG_TYPE_MISMATCH,
+              "slice bounds must be integers");
+      return false;
+    }
+    if (v->type->is_signed) {
+      const int64_t signed_value = raw_signed(v->as.integer, v->type->bits);
+      *out = signed_value < 0 ? UINT64_MAX : (uint64_t)signed_value;
+    } else {
+      *out = v->as.integer & int_mask(v->type->bits);
+    }
+    return true;
+  }
+  bool ok = false;
+  const int64_t literal = parse_int_atom(operand, false, &ok);
+  if (!ok || literal < 0) {
+    ev_fail(ev, operand, ANL_DIAG_TYPE_INVALID,
+            "slice bounds are out of range");
+    return false;
+  }
+  *out = (uint64_t)literal;
+  return true;
+}
+
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                               const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -6132,23 +6164,29 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
               "slice.from requires a fixed array");
       return NULL;
     }
-    bool ok_start = false;
-    bool ok_len = false;
-    const int64_t start_s = parse_int_atom(items[4], false, &ok_start);
-    const int64_t len_s = parse_int_atom(items[5], false, &ok_len);
-    if (!ok_start || !ok_len || start_s < 0 || len_s < 0 ||
-        (uint64_t)start_s > array->as.aggregate.count ||
-        (uint64_t)len_s > array->as.aggregate.count - (uint64_t)start_s) {
-      ev_fail(ev, form, ANL_DIAG_E_CONTROL_FLOW, "slice bounds out of range");
+    uint64_t start = 0;
+    uint64_t count = 0;
+    if (!eval_slice_bound_value(ev, frame, items[4], &start) ||
+        !eval_slice_bound_value(ev, frame, items[5], &count)) {
       return NULL;
+    }
+    const uint64_t capacity = (uint64_t)array->as.aggregate.count;
+    if (start > capacity || count > capacity - start) {
+      return eval_proven_trap(ev, ANL_TRAP_SLICE_BOUNDS_MESSAGE);
     }
     anl_sem_type *type = rt_type_region_ref(
         ev, atom_is(head, "slice.from.mut") ? ANL_SEM_SLICE_MUT : ANL_SEM_SLICE,
         items[1], array->type->element);
     anl_eval_value *slice = val_new(ev, type);
     if (slice != NULL) {
-      slice->as.slice.place = &array->as.aggregate.items[(size_t)start_s];
-      slice->as.slice.length = (size_t)len_s;
+      /* A zero-length slice at start == capacity must never form an
+       * out-of-range element pointer; keep the base pointer so later checked
+       * indexing sees length 0 and falls back deterministically. */
+      slice->as.slice.place =
+          count == 0u || array->as.aggregate.items == NULL
+              ? array->as.aggregate.items
+              : &array->as.aggregate.items[(size_t)start];
+      slice->as.slice.length = (size_t)count;
     }
     return slice;
   }

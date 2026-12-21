@@ -38,7 +38,7 @@
 - `cmp`、`select`、`cast`（整数/浮点宽度和符号转换，`checked` 返回结果结构）；
 - `make.struct`、字段位置 `(field ...)`、`make.array`、位置 `(index ...)`、`(deref ...)`；
 - `call` 本地函数与单态实例、`(fnref F)`/`(fnref (inst ...))` 取函数地址与 `call.indirect` 间接调用（被取地址函数抑制 `alwaysinline`，`(fn ...)` 映射为 `ptr`）；`result.is-ok`/`take-ok`/`take-err`；
-- `borrow.shared`/`borrow.mut`、`reborrow.shared`/`mut`、`loan.end`、`slice.from.shared`/`mut`、`slice.len`、`index.checked`/`proven`；
+- `borrow.shared`/`borrow.mut`、`reborrow.shared`/`mut`、`loan.end`、`slice.from.shared`/`mut`、`slice.len`、`index.checked`/`proven`；`slice.from.*` 的 `START`/`LEN` 可为十进制字面量或整数临时值：动态/临时边界在发射 `getelementptr inbounds` 前先按无符号 `u64` 检查 `START <= N` 与 `LEN <= N - START`（减法避免 `START + LEN` 溢出），有符号值额外发射 `>= 0` 检查；失败进入确定性 trap，向 stderr 输出规范行 `anl trap: E_CONTROL_FLOW: slice bounds out of range`（`exit(70)` 并清理跟踪分配），通过检查后才形成切片指针，`LEN == 0` 且 `START == N` 合法；`index.checked.*` 的结果指针在越界分支不会被解引用，因此发射非 `inbounds` GEP 以避免 poison/UB（`index.proven.*` 的 `inbounds` GEP 在守卫通过之后发射）；
 - `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（对齐对象分配、原子引用计数与递归载荷释放，见第 3.3 节）；
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径清理并 abort；区域令牌生命周期检查与关闭时递归释放载荷见第 3.3 节）；
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；

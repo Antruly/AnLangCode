@@ -308,9 +308,9 @@
 ```
 
 - `(with-borrow X R BODY)` / `(with-borrow-mut X R BODY)` 把引用绑定为 `R`，在 `BODY` 结束后自动生成 `loan.end`；
-- `(deref R)` 读取 Copy 类型引用内容；`(write R VALUE)` 写入可变引用并返回 `unit`；
-- `(with-slice ARR START LEN S BODY)` / `(with-slice-mut ...)` 创建切片并自动结束贷款，`(len S)` 读取长度；
-- `(with-index SLICE IDX (R) BODY FALLBACK)` / `(with-index-mut ...)` 进行带边界检查的索引：成功时把引用绑定为 `R` 并计算 `BODY`，越界时计算 `FALLBACK`，两个分支类型必须相同；
+- `(deref R)` 读取 Copy 类型引用内容；非 Copy 元素（含泛型实例化后的非 Copy 类型）保留稳定 `E_UNSUPPORTED`（消息 `deref of non-Copy values is not supported`），需要字段访问时使用位置投影 `(field (deref R) F)`；`(write R VALUE)` 写入可变引用并返回 `unit`；
+- `(with-slice ARR START LEN S BODY)` / `(with-slice-mut ...)` 创建切片并自动结束贷款，`(len S)` 读取长度；`START`/`LEN` 可为十进制非负整数字面量，也可为运行期求值的 8–64 位整数表达式（按声明顺序先于切片创建求值，按语义解释为非负 `u64` 偏移与长度）。两者均为字面量时在检查期校验 `START <= N` 且 `LEN <= N - START`，越界或负字面量报 `E_TYPE_INVALID`（消息 `slice bounds are out of range`）；含运行期表达式时在解释器与 LLVM 原生后端运行期检查同一条件（用减法判断避免 `START + LEN` 溢出），越界、负的有符号值或溢出触发确定性 trap：向 stderr 输出 `anl trap: E_CONTROL_FLOW: slice bounds out of range` 并以退出码 `70` 终止，双后端行为一致且不形成越界指针或 UB；`LEN == 0`（含 `START == N` 的尾部空切片）与 `START == N - 1, LEN == 1` 等边界值合法；非整数边界报 `E_TYPE_MISMATCH`（消息 `slice bounds must be integers`）。例如 `(with-slice arr st len s ...)` 中 `st`/`len` 可以是局部 `u64`/`i64`/`u32`/`i32` 或算术表达式。
+- `(with-index SLICE IDX (R) BODY FALLBACK)` / `(with-index-mut ...)` 进行带边界检查的索引：`IDX` 为运行期整数表达式（不要求字面量），成功时把引用绑定为 `R` 并计算 `BODY`，越界、负的有符号值（按位型视为大无符号数）或 `u64` 最大值等任意 `>= len(SLICE)` 的值计算 `FALLBACK`，两个分支类型必须相同；检查形式在原生后端使用非 `inbounds` GEP，失败分支不形成 UB；`proven` 形式仍由验证器要求边界证明；
 - 阶段 12(f2b2)-4e-1 起提供向量借用作用域 `(with-vec-ref V IDX (R) BODY FALLBACK)` / `(with-vec-ref-mut V IDX (R) BODY FALLBACK)`：`V` 为类型 `(Vec T)` 的局部变量/参数，`IDX` 为 `u64`，`(R)` 是单个绑定原子（也接受裸原子 `R`）；共享/独占形式分别经 `std.gvec` 的 `get_ref<T>`/`get_mut<T>` 取得元素引用并在成功分支把 `(ref frame T)`/`(ref-mut frame T)` 绑定为 `R` 计算 `BODY`，无效向量、非支持步长或越界（不中止）时计算 `FALLBACK`（`R` 不在作用域内），两个分支类型必须相同，汇合后结束贷款；`BODY`/`FALLBACK` 中移动或修改被借用的 `Vec` 受既有 `E_LOAN_CONFLICT` 检查，返回帧元素引用报 `E_REGION_ESCAPE`，在贷款结束后使用元素引用报 `E_LOAN_AFTER_END`/`E_LOAN_END_LIVE_REF`；
 - 底层最小原语在 `.anl` 中写作 `(bytes.borrow_elem.shared SRC IDX)` / `(bytes.borrow_elem.mut SRC IDX)`（`SRC` 为 `(ref r (Vec T))`/`(ref-mut r (Vec T))` 引用，`IDX` 为 `u64`），返回 `(result (ref r T))`/`(result (ref-mut r T))`，声明 `(effects alloc)`、不需要 `unsafe`、不分配不修改缓冲；`std.gvec` 的 `get_ref`/`get_mut` 在其上实现；
 - `(array T e1 e2 ...)` 构造定长数组。

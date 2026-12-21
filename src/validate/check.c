@@ -4073,9 +4073,40 @@ static bool check_slice_op(anl_fn_ctx *fc, const anl_sexpr *form,
   }
   size_t start = 0;
   size_t count = 0;
-  if (!parse_slice_index_atom(items[4], &start) ||
-      !parse_slice_index_atom(items[5], &count) ||
-      start > array->length || count > array->length - start) {
+  bool start_dynamic = false;
+  bool count_dynamic = false;
+  if (is_temp_atom(items[4])) {
+    anl_sem_type *bound_type = NULL;
+    if (!lookup_temp(fc, items[4], &bound_type)) {
+      return false;
+    }
+    if (!type_is_integer(bound_type)) {
+      return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "slice bounds must be integers");
+    }
+    start_dynamic = true;
+  } else if (!parse_slice_index_atom(items[4], &start)) {
+    return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "slice bounds are out of range");
+  }
+  if (is_temp_atom(items[5])) {
+    anl_sem_type *bound_type = NULL;
+    if (!lookup_temp(fc, items[5], &bound_type)) {
+      return false;
+    }
+    if (!type_is_integer(bound_type)) {
+      return chk_fail(fc->checker, items[5], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "slice bounds must be integers");
+    }
+    count_dynamic = true;
+  } else if (!parse_slice_index_atom(items[5], &count)) {
+    return chk_fail(fc->checker, items[5], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "slice bounds are out of range");
+  }
+  if ((!start_dynamic && start > array->length) ||
+      (!count_dynamic && count > array->length) ||
+      (!start_dynamic && !count_dynamic &&
+       count > array->length - start)) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "slice bounds are out of range");
   }
@@ -4855,6 +4886,11 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return false;
     }
     if (atom_is(head, "copy") && !type_is_copy(type)) {
+      if (is_list(items[1]) && items[1]->as.list.len == 2 &&
+          atom_is(items[1]->as.list.items[0], "deref")) {
+        return chk_fail(fc->checker, items[1], ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "deref of non-Copy values is not supported");
+      }
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "copy requires a Copy type");
     }

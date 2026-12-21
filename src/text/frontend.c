@@ -2390,6 +2390,61 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
   return true;
 }
 
+static bool slice_bound_is_literal(const anl_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) {
+    return false;
+  }
+  for (size_t i = 0; i < expr->as.atom.len; ++i) {
+    if (expr->as.atom.data[i] < '0' || expr->as.atom.data[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool slice_bound_is_negative_literal(const anl_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len < 2 ||
+      expr->as.atom.data[0] != '-') {
+    return false;
+  }
+  for (size_t i = 1; i < expr->as.atom.len; ++i) {
+    if (expr->as.atom.data[i] < '0' || expr->as.atom.data[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/* Lower a slice START/LEN bound to either a preserved decimal literal atom or
+ * a `%temp` of integer type. Literals keep the classic Core shape; runtime
+ * expressions are evaluated before the slice.from instruction. */
+static bool lower_slice_bound(anl_fn_gen *g, const anl_sexpr *expr,
+                              const anl_sexpr **out_type, size_t *out_temp,
+                              bool *out_is_literal) {
+  *out_type = NULL;
+  *out_temp = 0;
+  *out_is_literal = false;
+  if (slice_bound_is_literal(expr)) {
+    *out_is_literal = true;
+    return true;
+  }
+  if (slice_bound_is_negative_literal(expr)) {
+    return fail(g->ctx, expr, "slice bounds are out of range");
+  }
+  const anl_sexpr *type = NULL;
+  size_t temp = 0;
+  if (!lower_expr(g, expr, &type, &temp)) {
+    return false;
+  }
+  if (!type_is_int_or_param(g, type)) {
+    return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                     "slice bounds must be integers");
+  }
+  *out_type = type;
+  *out_temp = temp;
+  return true;
+}
+
 static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                              const anl_sexpr **out_type, size_t *out_temp);
 
@@ -5999,8 +6054,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "with-slice") || atom_is(head, "with-slice-mut")) {
-    if (len != 6 || !is_atom(items[1]) || !is_atom(items[2]) ||
-        !is_atom(items[3]) || !is_atom(items[4])) {
+    if (len != 6 || !is_atom(items[1]) || !is_atom(items[4])) {
       return fail(g->ctx, expr,
                   "with-slice takes array, start, len, binding, and body");
     }
@@ -6012,6 +6066,48 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     const anl_sexpr *elem = var->type->as.list.items[1];
     const bool is_mut = atom_is(head, "with-slice-mut");
+    const anl_sexpr *start_type = NULL;
+    const anl_sexpr *len_type = NULL;
+    size_t start_temp = 0;
+    size_t len_temp = 0;
+    bool start_literal = false;
+    bool len_literal = false;
+    if (!lower_slice_bound(g, items[2], &start_type, &start_temp,
+                           &start_literal) ||
+        !lower_slice_bound(g, items[3], &len_type, &len_temp,
+                           &len_literal)) {
+      return false;
+    }
+    (void)start_type;
+    (void)len_type;
+    char start_buf[32];
+    char len_buf[32];
+    const char *start_text = NULL;
+    const char *len_text = NULL;
+    size_t start_text_len = 0;
+    size_t len_text_len = 0;
+    if (start_literal) {
+      start_text = items[2]->as.atom.data;
+      start_text_len = items[2]->as.atom.len;
+    } else {
+      int written = snprintf(start_buf, sizeof(start_buf), "%%%zu", start_temp);
+      if (written <= 0 || (size_t)written >= sizeof(start_buf)) {
+        return fail(g->ctx, expr, "slice start temporary is too large");
+      }
+      start_text = start_buf;
+      start_text_len = (size_t)written;
+    }
+    if (len_literal) {
+      len_text = items[3]->as.atom.data;
+      len_text_len = items[3]->as.atom.len;
+    } else {
+      int written = snprintf(len_buf, sizeof(len_buf), "%%%zu", len_temp);
+      if (written <= 0 || (size_t)written >= sizeof(len_buf)) {
+        return fail(g->ctx, expr, "slice len temporary is too large");
+      }
+      len_text = len_buf;
+      len_text_len = (size_t)written;
+    }
     const size_t loan_id = g->loan_counter++;
     const size_t slice_temp = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (slice.from.%s frame !l%zu $%.*s "
@@ -6019,9 +6115,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          slice_temp, is_mut ? "mut" : "shared", loan_id,
                          (int)var->core_name->as.atom.len,
                          var->core_name->as.atom.data,
-                         (int)items[2]->as.atom.len, items[2]->as.atom.data,
-                         (int)items[3]->as.atom.len,
-                         items[3]->as.atom.data)) {
+                         (int)start_text_len, start_text,
+                         (int)len_text_len, len_text)) {
       return false;
     }
     const anl_sexpr *frame = make_type_atom("frame");
@@ -6099,7 +6194,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
      * Emit the copy and let the concrete instance check it. */
     if (!type_is_copy_expr(inner) &&
         !type_expr_mentions_params(inner, g->ctx->cur_type_params)) {
-      return fail(g->ctx, expr, "deref of non-Copy values is not supported");
+      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                       "deref of non-Copy values is not supported");
     }
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (copy (deref %%%zu)))", t, rtemp)) {

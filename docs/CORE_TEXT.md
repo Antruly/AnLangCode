@@ -253,8 +253,8 @@ place := $NAME
 | `(lib.close %lib)` | 无 | 消费库句柄；要求没有存活函数指针和调用 |
 | `(ffi.make BINDING TYPE (field FIELD %v)...)` | `(ffi BINDING TYPE)` | 构造绑定中的 C 结构体按值 |
 | `(ffi.get %agg FIELD)` | 字段对应的 Core 类型 | 从 C 结构体按值临时值中读取字段 |
-| `(slice.from.shared REGION !LOAN PLACE START LEN)` | `(slice REGION T)` | 从固定数组创建共享切片视图；START/LEN 为十进制常量 |
-| `(slice.from.mut REGION !LOAN PLACE START LEN)` | `(slice-mut REGION T)` | 从固定数组创建独占切片视图 |
+| `(slice.from.shared REGION !LOAN PLACE START LEN)` | `(slice REGION T)` | 从固定数组创建共享切片视图；START/LEN 为十进制常量或整数临时值 `%t`（运行期越界/负值/溢出确定性 trap：`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70） |
+| `(slice.from.mut REGION !LOAN PLACE START LEN)` | `(slice-mut REGION T)` | 从固定数组创建独占切片视图；START/LEN 规则同上 |
 | `(slice.len %slice)` | `u64` | 读取切片长度 |
 | `(export.fnptr FUNC)` | 回调函数指针 | 获取 `(export c)` 函数的 C ABI 回调指针；只能在不安全上下文 |
 | `(unsafe (指令 ...))` | 同内部指令 | 标记内部指令处于不安全上下文；写法和 `let` 的组合见规则 |

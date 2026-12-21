@@ -106,7 +106,7 @@
 
 - **名称**: 不支持的语言特性 / unsupported
 - **阶段**: 前端、Core parser 与检查/验证（`TYPE` / `V3` / `FFI`）
-- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait/impl/where/bounds、不支持的 FFI 形式）。
+- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait/impl/where/bounds、不支持的 FFI 形式、非 Copy 元素的 `deref`）。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在进入解释器或后端前以 `E_UNSUPPORTED` 拒绝，不产生输出文件。
 - **示例模式**: check
 
@@ -401,8 +401,8 @@
 
 - **名称**: 控制流/运行时终止错误 / control flow
 - **阶段**: 解释器求值（`EVAL`）与运行时中止
-- **触发条件**: 执行 `abort`、失败契约检查、非法分支目标、结果错误取值或求值资源上限等运行时控制流终止（检查期合法）。
-- **双后端一致行为**: `check` 通过；解释器 `run` 输出 `E_CONTROL_FLOW [EVAL] ...` 并以退出码 1 终止；原生 `native-run` 在运行时 abort（信号/非零退出），不输出语言诊断码；两者都不会静默继续执行。
+- **触发条件**: 执行 `abort`、失败契约检查、非法分支目标、结果错误取值、求值资源上限，或 `with-slice`/`with-slice-mut` 运行期边界的越界/负值/溢出等运行时控制流终止（检查期合法）。
+- **双后端一致行为**: `check` 通过；解释器 `run` 对 `abort` 等输出 `E_CONTROL_FLOW [EVAL] ...` 并以退出码 1 终止，原生 `native-run` 在运行时 abort（信号/非零退出）；运行期切片边界失败在解释器与原生后端均输出规范 trap 行 `anl trap: E_CONTROL_FLOW: slice bounds out of range` 并以退出码 70 终止（见 `docs/ANL_FORMAT.md` §6.1）；两者都不会静默继续执行。
 - **示例模式**: runtime
 
 ```anl

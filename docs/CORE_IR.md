@@ -190,6 +190,7 @@ x.*                  堆句柄、共享句柄或引用的解引用位置
 - `anl trap: E_ARITH_PROOF_MISSING: signed division overflow was not proven away`
 - `anl trap: E_ARITH_PROOF_MISSING: shift proof failed at runtime`
 - `anl trap: E_ARITH_PROOF_MISSING: negation proof failed at runtime`
+- `anl trap: E_CONTROL_FLOW: slice bounds out of range`（`slice.from.*` 运行期边界越界、负值或 `START + LEN` 溢出；`START`/`LEN` 亦可为整数临时值）
 
 `wrap`、`sat` 和 `checked` 模式不触发这些 trap，保持原有回绕、饱和和错误结果语义。已证明形式的后端降级保留运行时守卫（有符号 `add`/`sub`/`mul` 的溢出检查、`div`/`rem` 的零与 `MIN / -1` 检查、移位量范围检查、取负的 `MIN` 检查、索引的 `i < len` 检查），守卫失败即进入上述 trap；解释器与原生对拍由 `make proven-trap-test`（`tests/proven_trap_smoke.py`）覆盖。
 

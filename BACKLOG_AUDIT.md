@@ -50,9 +50,9 @@
 - 验收：正反例双后端，错误诊断行号指向源文件，`tests/coro_*` 扩展。
 
 ### BA-009 切片/引用语言面缺口
-- 现状：`with-slice`/`with-slice-mut` 起止/长度必须是整数字面量（`parse_slice_index_atom`，运行时变量报 `slice bounds are out of range`）；`deref` 仅 Copy 值，非 Copy 聚合报 `E_TYPE_INVALID`；本轮修复了 `with-index` 的 `(R)` 语法与 `with-slice-mut` 重复 drop，并新增 `with-index-mut` 测试。
-- 建议：支持动态表达式 slice 边界（若语义允许，需检查 Core `slice.from`、eval、LLVM bounds 检查与验证器静态证明），或给出清晰诊断并在 `docs/ANL_FORMAT.md` 明确限制；设计非 Copy 聚合的引用读取（借用/移动语义）或文档化禁令。
-- 验收：双后端正例/越界负例/区域逃逸负例；文档同步。
+- 现状（已落地，2026-12-22）：`with-slice`/`with-slice-mut` 支持运行期求值的整数 `START`/`LEN` 表达式（Core `slice.from.*` 临时值），字面量保留检查期校验；运行期越界/负值/溢出在解释器与 LLVM 后端统一确定性 trap（`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70），零长度与 `START == N` 边界合法且双后端逐行一致；`with-index`/`with-index-mut` 运行期索引越界（含负值与 `u64` 最大值）走 fallback 且 checked GEP 非 `inbounds` 无 UB；非 Copy 元素 `deref` 保留稳定 `E_UNSUPPORTED`（`deref of non-Copy values is not supported`）。此前修复的 `with-index` `(R)` 语法与 `with-slice-mut` 重复 drop 保持回归覆盖。
+- 建议：非 Copy 聚合的引用读取/移动语义若后续需要再单独设计；当前按 `docs/ANL_FORMAT.md` §6.1 明确为不支持诊断。
+- 验收（已落地）：`tests/slice_bounds_smoke.py` / `make slice-bounds-test` 覆盖双后端正例、零长度/边界值、越界/负值/溢出 trap 负例、Core `.anlir` 临时边界、ASan/UBSan/LSan 与文档同步。
 
 ### BA-010 语言 ergonomics 与模式匹配
 - 现状：不支持顶层 `const`/全局变量（unknown top-level）；模式匹配仅 `result`/`enum` 且 enum 必须完整覆盖；无 `defer`/错误传播糖；`fnref` 只支持静态无捕获函数。

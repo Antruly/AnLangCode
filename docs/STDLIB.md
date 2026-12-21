@@ -153,6 +153,7 @@
 
 共享切片参数类型为 `(slice frame T)`，可变切片为 `(slice-mut frame T)`。
 
+- `(with-slice ARR START LEN S BODY)` / `(with-slice-mut ...)` 支持运行期求值的整数 `START`/`LEN` 边界（也接受非负十进制字面量）；运行期越界、负值或溢出统一触发确定性 trap `anl trap: E_CONTROL_FLOW: slice bounds out of range`（退出码 70，解释器与 LLVM 原生后端一致），`LEN == 0` 与 `START == len(ARR)` 的零长度切片合法；详见 `docs/ANL_FORMAT.md` §6.1。
 - `sum_u32(s (slice frame u32)) -> u64`
 - `count_u32(s, value) -> u64`
 - `contains_u32(s, value) -> bool`

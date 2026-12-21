@@ -2,11 +2,12 @@
 #define ANLANGC_TRAP_H
 
 /*
- * Deterministic runtime traps for violated `proven` proof obligations.
+ * Deterministic runtime traps for violated `proven` proof obligations and
+ * checked slice bounds.
  *
  * The reference interpreter and LLVM native code print the same canonical
- * message line to stderr and exit with ANL_TRAP_EXIT_CODE. Non-proven modes
- * (`wrap`, `checked`, `sat`) never use these traps.
+ * message line to stderr and exit with ANL_TRAP_EXIT_CODE. Non-proven
+ * arithmetic modes (`wrap`, `checked`, `sat`) never use these traps.
  */
 #define ANL_TRAP_EXIT_CODE 70
 #define ANL_TRAP_PREFIX "anl trap: "
@@ -23,5 +24,7 @@
   ANL_TRAP_PREFIX "E_ARITH_PROOF_MISSING: shift proof failed at runtime"
 #define ANL_TRAP_NEG_MESSAGE \
   ANL_TRAP_PREFIX "E_ARITH_PROOF_MISSING: negation proof failed at runtime"
+#define ANL_TRAP_SLICE_BOUNDS_MESSAGE \
+  ANL_TRAP_PREFIX "E_CONTROL_FLOW: slice bounds out of range"
 
 #endif

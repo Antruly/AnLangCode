@@ -313,6 +313,10 @@ pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py
 
+slice-bounds-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/slice_bounds_smoke.py
+
 i128-test: all
 	python3 tests/i128_smoke.py
 traits-spec-test: all

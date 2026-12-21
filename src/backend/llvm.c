@@ -2680,6 +2680,59 @@ fail:
   return false;
 }
 
+static bool slice_bound_operand(bfn *f, const anl_sexpr *operand,
+                                char **out_val, char **out_nonneg) {
+  *out_val = NULL;
+  *out_nonneg = NULL;
+  size_t ti = 0;
+  if (temp_index(operand, &ti)) {
+    char *ty = NULL;
+    char *val = NULL;
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, operand, &ty, &val, &cty)) {
+      return false;
+    }
+    unsigned bits = 0;
+    bool sgn = false;
+    if (cty == NULL || !int_bits(cty, &bits, &sgn) || bits == 0 || bits > 64) {
+      return bfail(f->b, operand, "slice bounds must be integers");
+    }
+    char *ext = val;
+    if (sgn) {
+      if (bits < 64) {
+        ext = new_val(f);
+        if (!ext) return false;
+        em(f, "  %s = sext %s %s to i64", ext, ty, val);
+      }
+      char *nonneg = new_val(f);
+      if (!nonneg) return false;
+      em(f, "  %s = icmp sge i64 %s, 0", nonneg, ext);
+      *out_nonneg = nonneg;
+    } else if (bits < 64) {
+      ext = new_val(f);
+      if (!ext) return false;
+      em(f, "  %s = zext %s %s to i64", ext, ty, val);
+    }
+    *out_val = ext;
+    return true;
+  }
+  if (!is_atom(operand) || operand->as.atom.len == 0) {
+    return bfail(f->b, operand,
+                 "slice bounds must be integer temporaries or literals");
+  }
+  for (size_t i = 0; i < operand->as.atom.len; ++i) {
+    char c = operand->as.atom.data[i];
+    if (c < '0' || c > '9') {
+      return bfail(f->b, operand, "invalid slice bound literal");
+    }
+  }
+  char *lit = afmt(f->b, "%.*s", (int)operand->as.atom.len,
+                   operand->as.atom.data);
+  if (!lit) return false;
+  *out_val = lit;
+  return true;
+}
+
 static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **oct, const anl_sexpr **oderef,
                      const anl_sexpr **opay, const anl_sexpr **opayd,
@@ -3720,13 +3773,52 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!is_list(cty) || cty->as.list.len != 3 || !atom_eq(cty->as.list.items[0], "array"))
       return bfail(b, op, "slice.from requires an array place");
     char *aty = lltype(b, cty); if (!aty) return false;
+    const anl_sexpr *array_len_atom = cty->as.list.items[2];
+    char *array_len = afmt(b, "%.*s", (int)array_len_atom->as.atom.len,
+                           array_len_atom->as.atom.data);
+    if (!array_len) return false;
+    char *start_val = NULL, *len_val = NULL;
+    char *start_nonneg = NULL, *len_nonneg = NULL;
+    if (!slice_bound_operand(f, it[4], &start_val, &start_nonneg) ||
+        !slice_bound_operand(f, it[5], &len_val, &len_nonneg)) {
+      return false;
+    }
+    /* Bounds are checked before the inbounds GEP so an out-of-range or
+     * negative runtime bound traps deterministically instead of forming a
+     * poison pointer. Compare with subtraction to avoid start + len overflow. */
+    char *ok_start = new_val(f), *remain = new_val(f), *ok_len = new_val(f);
+    char *ok = new_val(f);
+    if (!ok_start || !remain || !ok_len || !ok) return false;
+    em(f, "  %s = icmp ule i64 %s, %s", ok_start, start_val, array_len);
+    em(f, "  %s = sub i64 %s, %s", remain, array_len, start_val);
+    em(f, "  %s = icmp ule i64 %s, %s", ok_len, len_val, remain);
+    em(f, "  %s = and i1 %s, %s", ok, ok_start, ok_len);
+    if (start_nonneg != NULL) {
+      char *next = new_val(f);
+      if (!next) return false;
+      em(f, "  %s = and i1 %s, %s", next, ok, start_nonneg);
+      ok = next;
+    }
+    if (len_nonneg != NULL) {
+      char *next = new_val(f);
+      if (!next) return false;
+      em(f, "  %s = and i1 %s, %s", next, ok, len_nonneg);
+      ok = next;
+    }
+    size_t id = f->cc_label++;
+    em(f, "  br i1 %s, label %%bb_slice_ok_%zu, label %%bb_slice_trap_%zu",
+       ok, id, id);
+    em(f, "bb_slice_trap_%zu:", id);
+    if (!emit_proven_trap(f, ANL_TRAP_SLICE_BOUNDS_MESSAGE)) return false;
+    em(f, "bb_slice_ok_%zu:", id);
     char *ep = new_val(f);
-    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 0, i64 %.*s", ep,
-       aty, base, (int)it[4]->as.atom.len, it[4]->as.atom.data);
+    if (!ep) return false;
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 0, i64 %s", ep,
+       aty, base, start_val);
     char *s1 = new_val(f), *s2 = new_val(f);
+    if (!s1 || !s2) return false;
     em(f, "  %s = insertvalue { ptr, i64 } undef, ptr %s, 0", s1, ep);
-    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %.*s, 1", s2, s1,
-       (int)it[5]->as.atom.len, it[5]->as.atom.data);
+    em(f, "  %s = insertvalue { ptr, i64 } %s, i64 %s, 1", s2, s1, len_val);
     *ot = "{ ptr, i64 }"; *ov = s2; return true;
   }
   if (atom_eq(head, "index.proven.shared") || atom_eq(head, "index.proven.mut") ||
@@ -3784,7 +3876,14 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       em(f, "bb_prov_index_ok_%zu:", id);
     }
     char *ep = new_val(f);
-    em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 %s", ep, elty, data, idx64);
+    if (checked) {
+      /* The result carries the pointer even on out-of-range indices; do not
+       * mark this GEP inbounds so forming it stays defined (the pointer is
+       * never dereferenced on the err branch). */
+      em(f, "  %s = getelementptr %s, ptr %s, i64 %s", ep, elty, data, idx64);
+    } else {
+      em(f, "  %s = getelementptr inbounds %s, ptr %s, i64 %s", ep, elty, data, idx64);
+    }
     if (!checked) {
       *ot = "ptr"; *ov = ep; *oderef = elem; return true;
     }
