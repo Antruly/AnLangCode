@@ -440,3 +440,12 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 - **异步/等待语法与 actor**：不引入 `async`/`await`、生成器线程、actor 邮箱或结构化并发语法；v1 的同步原语仅作为普通库函数存在。
 - **更丰富的原子宽度与操作**：`u8`/`i64`/`i32` 原子、exchange、fetch-and、浮点原子和自定义内存序组合留待后续；v1 固定 `u32`/`u64` 的 load/store/add/sub/cas，以及可选的原始内存 `u64`/`u32` 原子。
 - **语言级 Send/Sync 与线性句柄类型**：v1 保持现有类型系统和 `i64` 句柄风格，不引入新的所有权分类或线程安全 trait；非 Copy 句柄约束依靠运行时表与文档契约。后续若引入 `own`/`shared` 的线程安全分类和线性句柄包装，可在此 API 上叠加，而不改变底层内建。
+
+## 13. 协程语言面（`coro` / `yield`）
+
+语言级无栈协程语法 `(coro NAME (params ...) (ret i64) (yield i64) (effects ...) BODY...)` 已作为 `std.coro` 状态机 ABI 之上的展开语法糖落地，位于 `src/text/anl_imports.c` 的展开阶段，入口文件与导入模块均可声明；生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 均为普通函数，解释器与 LLVM 后端逐行一致。
+
+- 语法范围：`i64` 参数/返回/`yield`；语句支持 `let`、`set`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、独立 `call`/`call.trait`/`call.fn`/`print`/`println`、`match` 语句（bool/整数/通配/绑定/const 字面量模式）、`yield`/`return`/`break`/`continue`；支持 `if`/`for`/`match` 分支内独立作用域与局部变量/循环变量/模式绑定跨 `yield` 槽位保持（槽位仍为运行时 `i64`，Copy 整数/bool 局部变量经 `cast wrap`/布尔转换存取）。
+- 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/`loop`/嵌套 `coro` 语句、非支持模式报稳定 `E_UNSUPPORTED`；非 `i64` 签名或 `yield`/`return` 值、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表）。
+- 限制：固定 512 状态/256 槽位/32 参数；无 `loop`/`unsafe` 协程语句、字符串/结构体槽位、result/enum/struct 的协程 `match` 语句模式、async/await 或原生栈协程。
+- 测试：`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。

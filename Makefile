@@ -791,6 +791,10 @@ coro-yield-test: all
 coro-sched-test: all
 	python3 tests/coro_sched_smoke.py
 
+coro-entry-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/coro_entry_smoke.py
+
 fs-list-test: all
 	python3 tests/fs_list_smoke.py
 

@@ -171,6 +171,7 @@ make win-iocp-test    # std.os IOCP post/cancel 原语（导入/检查/ENOSYS �
 make coro-test         # 无栈协程状态机/槽位/双后端测试
 make coro-yield-test   # coro/yield 语法糖生成器与 import 测试
 make coro-sched-test   # std.sched 协作式协程调度器/定时器/取消/公平队列/echo server 与 1k/10k 切换微基准（解释器/原生 + epoll/io_uring）双后端测试
+make coro-entry-test   # 入口文件 coro 展开、for/match/独立调用语句、分支局部作用域与 yield 跨状态保持、诊断负例与解释器/原生/ASan 测试（tests/coro_entry_smoke.py）
 make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队列截止时间 110、IO 取消与 echo（解释器/原生 + anio/epoll 回退）双后端测试
 make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试

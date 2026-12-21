@@ -557,12 +557,25 @@ def test_coroutines():
     proj, path = write_project("coro_gen", main, {"corolib.anl": lib})
     run_pair("coro_gen", path, b"21\n22\n25\ntrue\n", 0)
 
-    expect_gap("coro_in_entry_missing",
-               '''(anl 1 (module smoke.coroentry)
-  (coro gen (params (n i64)) (ret i64) (yield i64) (effects alloc)
-    (yield n) (return n))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "unknown top-level anl item")
+    entry = '''(anl 1 (module smoke.coroentry)
+  (coro gen (params (n i64)) (ret i64) (yield i64) (effects io alloc)
+    (for i (const u32 0) (const u32 3) (do
+      (let v (cast wrap i64 i))
+      (if (eq i (const u32 1)) (do (continue)) (do))
+      (yield (add n v))))
+    (match n
+      (const i64 2) (do (yield (const i64 100)))
+      _ (do (let t (const i64 200)) (yield t)))
+    (return (const i64 7)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (let h (call gen_new (const i64 2)))
+    (while (not (call gen_done h)) (do
+      (println (call gen_next h))))
+    (call gen_free h)
+    (return (const u32 0))))
+'''
+    _, path = write_project("coro_entry", entry)
+    run_pair("coro_entry", path, b"2\n4\n100\n7\n", 0)
     badlib = '''(anl 1 (module smoke.corobad)
   (coro gen (params (n u32)) (ret u32) (yield u32) (effects alloc)
     (yield n) (return n)))

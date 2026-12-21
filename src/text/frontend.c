@@ -13,7 +13,7 @@
 #define ANL_MAX_CONSTS 1024u
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u
-#define ANL_MAX_BLOCKS 128u
+#define ANL_MAX_BLOCKS 256u
 #define ANL_MAX_SCOPES 128u
 
 typedef struct anl_fn_info {
@@ -6108,6 +6108,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
   const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
   const size_t len = expr->as.list.len;
   const anl_sexpr *head = items[0];
+  if (atom_is(head, "yield")) {
+    return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "yield is only supported as a statement inside a (coro ...) body");
+  }
   if (atom_is(head, "inst")) {
     return fail_fmt(
         g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -12527,6 +12531,10 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!emit_block_line(g, "(abort)")) return false;
     *terminated = true;
     return true;
+  }
+  if (atom_is(head, "yield")) {
+    return fail_code(g->ctx, stmt, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "yield is only allowed inside a (coro ...) body");
   }
   if (atom_is(head, "break") || atom_is(head, "continue")) {
     if (len != 1) return fail(g->ctx, stmt, "break/continue takes no arguments");

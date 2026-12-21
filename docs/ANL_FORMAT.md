@@ -45,6 +45,7 @@
   (module <qname>)
   (type ...)*
   (const ...)*
+  (coro ...)*
   (fn ...)*)
 ```
 
@@ -55,7 +56,7 @@
 - 整数标量类型为 `i8`/`i16`/`i32`/`i64`（有符号）与 `u8`/`u16`/`u32`/`u64`（无符号）；`i128`/`u128` 是保留但未实现的 128 位整数类型名，在 `.anl` 前端、Core parser 与 checker 的类型位置统一以 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`）拒绝，不进入解释器或 LLVM 后端（包括常量、算术、比较、`cast`、布局 `sizeof`/`alignof`/`offsetof`、打印与 FFI/`export c` 签名）。
 - 结构体在名字后可带 `(repr c)` 或 `(repr c packed)` 布局标注，字段列出方式不变；带标注的结构体是布局已知类型，可按目标 ABI 计算 `sizeof`/`alignof`/`offsetof` 并与 FFI 布局对应（见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节）。未标注结构体保持现有 AnLang 布局。
 - 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
-- 顶层只允许类型、函数和只读常量声明；不支持可变全局变量。
+- 顶层允许类型、函数、只读常量和 `(coro ...)` 协程声明；`(coro ...)` 可在入口文件与导入模块声明（入口文件无需 import 也会展开，见 §3.2）；不支持可变全局变量。
 
 ### 1.1 顶层常量
 
@@ -241,6 +242,27 @@
 - **重复与不可达分支诊断**：重复枚举变体报 `duplicate enum branch`；重复的 bool/整数值/字符串/`result` `ok`/`err` 分支报 `duplicate match branch`（整数字面量按数值判重，例如 `1` 与 `01` 视为重复）；通配/绑定分支之后的所有分支、已覆盖全部取值之后的分支以及不可反驳 struct 模式之后的分支报 `unreachable match branch`；struct 模式下重复字段名报 `duplicate struct field in pattern`；未知枚举变体/struct 字段报 `E_TYPE_INVALID [ANL]`。
 - **降级与双后端一致性**：enum 匹配降级为 `tag` + `switch` + `variant` 投影；`result` 降级为 `result.is-ok` + `switch` + `result.take-ok`/`result.take-err`；bool/整数使用 `switch` 或 `cmp eq`；字符串使用 `str.eq`；struct 字段字面量比较组合为布尔条件后再分支；分支结果经隐藏局部槽在 join 块合并。所有生成指令经同一 Core 检查/验证器后由解释器与 LLVM 后端执行，输出逐行一致。
 - **当前限制**：enum 载荷与 `result` ok 载荷中的模式必须是不可反驳的（绑定、`_` 或不可反驳 struct），可反驳的嵌套 enum/result 模式请改写为嵌套 `match`；单次 `match` 最多 64 个分支、枚举最多 64 个变体；分支绑定变量名在函数内保持唯一（沿用现有不做同名遮蔽的规则）。
+
+### 3.2 协程声明（`coro` / `yield`）
+
+顶层协程声明语法：
+
+```text
+(coro NAME
+  (params (P i64)...)
+  (ret i64)
+  (yield i64)
+  (effects EFFECT...)
+  BODY...)
+```
+
+- 展开器把 `(coro ...)` 降级为四个普通函数 `NAME_new(params...) -> i64`、`NAME_next(h i64) -> i64`、`NAME_done(h i64) -> bool`、`NAME_free(h i64)`，复用 `coro.*` 状态机运行时（无栈、不切换 C 栈）。声明可出现在入口文件或导入模块顶层；入口文件的 `(coro ...)` 与导入模块使用同一展开器（无 import 的入口文件同样展开，不再报 `unknown top-level anl item`）。导入模块按模块名前缀导出生成函数。
+- 保留既有语义：参数、返回值与 `yield` 值均为 `i64`；`NAME_next` 恢复执行到下一个 `yield`（返回值并保存续体）或 `return`（置完成标记并返回）；`NAME_done` 查询完成状态；`NAME_free` 释放句柄。运行时对伪造/已释放句柄安全返回哨兵值（`state` `-1`、`done` `true`、`slot_get` `0`）。
+- 协程体支持的语句：`let`、`set`、`yield`、`return`、`break`/`continue`、`if`/`while`、`for`（`VAR` 必须为 `u32`/`u64`，起止类型一致，支持 `continue`/`break`）、独立调用语句 `(call ...)`/`(call.trait ...)`/`(call.fn ...)` 与 `print`/`println`/`eprint`/`eprintln`，以及 `match` 语句 `(match SCRUT PATTERN BODY...)`（模式支持 `_`、绑定、`true`/`false`、整数/字符串字面量与 `(const TYPE LIT)` 中的 bool/整数形式；分支 `BODY` 可为 `(do stmt...)` 或单条语句；要求整数匹配有通配/绑定分支、bool 匹配覆盖 true/false 或有通配/绑定分支，并检查重复/不可达分支）。`match` 作为纯表达式用于 `let`/`set`/`return` 等位置时继续由普通前端降级。
+- 作用域与跨 `yield` 状态：`if`/`while`/`for`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域；分支内可重复声明同名局部变量（展开为唯一槽位），`yield` 后所有局部变量通过 `coro.slot_set`/`coro.slot_get` 跨状态保持；`for` 循环变量、结束值与 `match` 绑定同样跨 `yield` 保持；`match` 的 scrutinee 只求值一次。支持 Copy 整数与 `bool` 局部变量（槽位仍为运行时 `i64`）。
+- 稳定诊断：`yield` 位于 `coro` 之外报 `E_UNSUPPORTED`（消息 `yield is only allowed inside a (coro ...) body`）；`unsafe`、`loop`、嵌套 `coro` 等不支持的语句报 `E_UNSUPPORTED`（消息含 `unsupported ... inside coro`）；非 `i64` 的 `params`/`ret`/`yield` 签名与 `yield`/`return` 值报类型诊断（`E_TYPE_INVALID`/`E_TYPE_MISMATCH`，消息含 `i64`）；`for` 非 `u32`/`u64` 循环变量、non-exhaustive `match` 等给对应类型诊断；不支持的模式/槽位类型（result/enum/struct 模式、字符串/结构体槽位）报 `E_UNSUPPORTED`。
+- 当前限制：仅 `i64` 参数/返回/yield 与 Copy 整数/bool 局部变量；语句集不包含 `loop`/`unsafe`；`match` 语句不包含 result/enum/struct 模式；固定上限 512 状态/256 槽位/32 参数；无 async/await 或原生栈协程。
+- 测试：`make coro-entry-test`（`tests/coro_entry_smoke.py`）覆盖入口文件、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例、解释器/原生逐行一致与 ASan/LSan；`make coro-yield-test`、`make coro-test`、`make coro-sched-test` 覆盖导入模块、手工状态机与调度器。
 
 ## 4. 语句
 
