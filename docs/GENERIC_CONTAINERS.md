@@ -63,6 +63,7 @@
 | `std.gbitset` | 无类型参数的位集；语义等同现有 `std.bitset` 的 `new(bits)`/`len`/`set`/`clear`/`toggle`/`test`/`count`/`first_set`/`last_set`/`clear_all`/`free` | 没有元素类型参数；“generic” 此时只是重命名；现有 `std.bitset` 已覆盖 `u64` 位下标与字节存储 | **范围外** | 不新增泛型抽象；若未来需要更大索引宽度或 SIMD 扫描，应直接演进 `std.bitset` 并保持兼容，而不是新增别名模块 |
 | `std.gstrmap` 风格（如 `std.gstrmap<V>`） | 字符串键 + 泛型值 `V`；`new`/`len`/`put`/`get_or`/`contains`/`remove`/`clear`/`free` | 键哈希/相等可固定为本地 FNV-1a + 字节比较（无需 trait），但值仍仅支持 Copy 步长 1/4/8，无线性值析构；槽位/墓碑/键缓冲布局需与 `std.strmap` 的独立契约协调；无闭包不影响但需要单独同步设计 | **设计后置** | 在 `std.gdeque` 之后若有明确需求，可作为“固定 `string` 键 + Copy 标量值”的独立设计；不能直接并入 `Vec<T>` 或 `std.strmap` 现有 API（`docs/GENERICS.md:605`） |
 | `std.gstack<T>` / `std.gqueue<T>` | 仅把 `std.gvec<T>` 的 `push`/`pop` 或 `std.gdeque<T>` 的 `push_back`/`pop_front` 包装成新名字 | 无独立数据结构；会产生重复模块与模块计数膨胀 | **范围外** | 明确视为 `std.gvec`/`std.gdeque` 的薄别名：栈直接使用 `std.gvec`（尾部 O(1) 压入/弹出），队列直接使用 `std.gdeque`（`push_back`/`pop_front`）；不新增模块 |
+| 12(f2b2) 其余设计状态：`std.gstrmap<V>` | 固定 `string` 键 + 泛型 Copy 标量值 `V`（步长 1/4/8）映射；`new`/`len`/`capacity`/`contains`/`get_or`/`put`/`remove`/`clear`/`free` | 仅设计文档，尚未实现；无 trait/bounds/闭包依赖；不新增/修改 `.anl`、C、测试、`Makefile`、CI、MCP、技能、README 或 STDLIB 模块清单 | **设计草案 v0.1** | 冻结规格见 [GENERIC_STRMAP.md](GENERIC_STRMAP.md)；模块计数保持 52 |
 
 ## 3. `std.gdeque<T>` 设计（冻结）
 
