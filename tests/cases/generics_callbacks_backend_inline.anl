@@ -1,0 +1,37 @@
+(anl 1
+  (module example.generics_callbacks_backend_inline)
+  (fn plain_inline
+    (inline)
+    (params (x u64))
+    (ret u64)
+    (effects)
+    (return x))
+  (fn id_inline
+    (inline)
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return x))
+  (fn use_direct
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (return (call (inst id_inline T) x)))
+  (fn use_fnref
+    (type-params (T))
+    (params (x T))
+    (ret T)
+    (effects)
+    (let f (fnref (inst id_inline T)))
+    (return (call.fn f x)))
+  (fn main
+    (params)
+    (ret u32)
+    (effects io)
+    (println (call plain_inline (const u64 10)))
+    (println (call (inst use_direct u32) (const u32 70000)))
+    (println (call (inst use_direct u64) (const u64 11)))
+    (println (call (inst use_fnref u64) (const u64 5000000000)))
+    (return (const u32 0))))

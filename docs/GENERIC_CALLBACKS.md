@@ -450,7 +450,7 @@ fnref-expr ::= (fnref NAME)
 - **可能改动文件**：`src/validate/check.c`（`gen_rewrite_type` `:9966`、`gen_rewrite_op` `:10293`、`gen_rewrite_instr` `:10444`、`gen_rewrite_fn` `:10543`、`gen_request_function` `:10662`、`gen_monomorphize_module` `:11008`、`check_fnref` `:2938`、`check_template_type`/`check_template_instruction`）、`src/text/anl_imports.c`（导入重写 `fnref (inst ...)`）、`src/eval/eval.c`（必要时让函数值解析实例符号/函数表项，现有 `:4253-4291` 基础上验证）、新增 `tests/cases/generics_callbacks_interp_*.anl` 与 `.stdout`、新增 `tests/generics_callbacks_interp.py`（目标 `generics-callbacks-interp-test`）并扩展 `tests/generics_parity.py` 的 fixture 列表（保留全部既有断言）、`Makefile`/CI、提交说明中记录双后端一致性。
 - **验收命令**：`make -j4`；`make generics-callbacks-interp-test`；`make generics-run-test`；`make generics-parity-test`；`make generics-check-test`；`make generics-interface-test`；`make test`；`make consistency-test`；`make sync-test`（51 模块）；`make sanitize`。**不得改变**：已有函数值测试 `tests/fnvalue_smoke.py`、既有 `tests/generics_interp_*.stdout`、非泛型 Core/解释器行为、实例符号命名规则、错误码/排序。
 
-### 6.3 阶段 12(f2b2)-4c：LLVM 后端、DWARF、接口与实例缓存集成
+### 6.3 阶段 12(f2b2)-4c：LLVM 后端、DWARF、接口与实例缓存集成（已完成）
 
 - **范围**：验证 LLVM 后端对单态函数值实例（`@anl_mono_...` 地址、精确签名间接调用、取地址时抑制 `alwaysinline`）与解释器逐行输出一致；确保 `.anh` 模板写出/校验接受函数类型内的类型参数与 `(fnref (inst ...))`，`.anh` 模板代码生成哈希变化仅影响使用回调的模板；实例缓存键/`.anlinstcache` 清单包含 `fnref` 触发的实例且排序确定；调试构建 DWARF `DISubprogram` 使用可读名 `std.gvec.each<u64>` 并保留 `linkageName`，行表回溯模板源；发布构建不含调试信息。
 - **非目标**：不实现 `std.gvec` 的 `each`/`fold`（4d，仍仅用测试模板/手写泛型函数验证）；不实现借用原语（4e）；不改缓存格式版本或键字段；不改变现有模板的 `.anh` 字节。

@@ -92,6 +92,8 @@ jobs:
         run: make generics-callbacks-syntax-test
       - name: Generics callback interpreter test
         run: make generics-callbacks-interp-test
+      - name: Generics callback backend test
+        run: make generics-callbacks-backend-test
       - name: Generics check test
         run: make generics-check-test
       - name: Generics run test
