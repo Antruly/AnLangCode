@@ -32,14 +32,14 @@
 
 ## 3. 已支持指令
 
-- 常量、`copy`/`move`、`store`、`drop`；
+- 常量、`copy`/`move`、`store`、`drop`（对 `own`/`shared`/结构体/固定数组/枚举/`result` 递归释放，`move` 后清零被移出的可释放位置，见第 3.3 节）；
 - `arith`（`wrap`、`checked`、`sat` 的常见整数运算）、`shift`、`bit`、`unary neg/bitnot/fneg`、`float`；
 - `cmp`、`select`、`cast`（整数/浮点宽度和符号转换，`checked` 返回结果结构）；
 - `make.struct`、字段位置 `(field ...)`、`make.array`、位置 `(index ...)`、`(deref ...)`；
 - `call` 本地函数、`result.is-ok`/`take-ok`/`take-err`；
 - `borrow.shared`/`borrow.mut`、`reborrow.shared`/`mut`、`loan.end`、`slice.from.shared`/`mut`、`slice.len`、`index.checked`/`proven`；
-- `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（共享引用计数，payload 前 8 字节为计数）；
-- `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径 abort）；
+- `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（对齐对象分配、原子引用计数与递归载荷释放，见第 3.3 节）；
+- `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径清理并 abort；区域令牌生命周期检查与关闭时递归释放载荷见第 3.3 节）；
 - `call.extern`、`call.fnptr`、`lib.open`、`lib.symbol`、`lib.close`、`extern.global.get/set`、`ffi.make`、`ffi.get`、`export.fnptr`；
 - 终结指令 `br`、`switch`、`return`、`abort`；
 - `simd.*`（`u8x16`/`u8x32`：`splat_u8(_32)`、`load_str16/32`、`load_str16/32_unchecked`、`eq/lt/gt/and/or/xor/not/movemask/extract`、`shr_u8/shl_u8`、`sub_u8/add_u8`）与 `simd.shuffle_u8`；`vec.copy_within_u32`/`vec.fill_u32`/`vec.get_u32_unchecked`/`vec.set_u32_unchecked`/`vec.append_u32_unchecked`/`vec.append_u32_4_unchecked`/`vec.append_u32_5_unchecked`/`vec.data_addr_u32`；`str.load_u32_le_unchecked`/`str.load_u64_le_unchecked`/`str.load_u16_le_unchecked`/`str.byte_at_unchecked`/`str.slice_unchecked`/`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`；`bytes.get_u8/set_u8/copy_within/copy_within_unchecked/slice_to_string/slice_to_string_unchecked/as_string/truncate/reserve/set_len/capacity/data_addr/xor_pattern/xor_pattern_unchecked/copy_from_str/copy_from_str_unchecked/load_u64_le/store_u64_le/load_u64_le_unchecked/store_u64_le_unchecked/load_u32_le/store_u32_le/new_from_raw/append_raw/copy_to_raw`；
@@ -68,9 +68,22 @@
 - `extern.global.get/set` 生成外部全局变量声明并读写；
 - 链接原生程序时需要提供 `dlopen`/`dlsym`/`dlclose` 所在库（glibc 通常已包含，旧系统加 `-ldl`）。
 
+## 3.3 所有权与生命周期降级
+
+`region`/`own`/`shared`/`reborrow`/`drop` 的降级与运行时检查如下（回归见 `make llvm-own-region-test`）：
+
+- **对齐对象分配**：`own.new`/`shared.new`/`region.alloc` 使用 `@anl_obj_alloc_align(size, align)` 分配带隐藏原始指针头的对齐块（支持至 32 字节对齐，超限或尺寸溢出/非法对齐直接 `abort`），由 `@anl_obj_free` 释放；内部 `bytes`/`vec` 仍使用无头的 `@anl_cell_alloc`/`@anl_cell_free`，不会与对齐对象头混用。
+- **`own`/`shared` 布局与引用计数**：`(own T)` 句柄直接指向对齐的 `T` 载荷；`(shared T)` 使用 32 字节对齐前缀（前 8 字节为 `i64` 引用计数，其余为对齐保留），载荷位于前缀之后并保持至少 `alignof(T)` 对齐。`shared.clone` 通过 `@anl_shared_retain` 执行 `atomicrmw add ... acq_rel` 并检查空句柄/计数下溢/溢出；`shared.drop`（以及通用 `drop`）通过生成的具体类型 drop helper 执行 `atomicrmw sub ... acq_rel`，旧计数 `<= 0` 触发内部错误 abort，旧计数 `== 1` 时递归释放载荷再释放前缀；`shared.borrow` 调用 `@anl_shared_payload` 检查空句柄。
+- **递归 drop helper**：后端按类型生成 `@anl_drop_N(ptr)`（`own`、`shared`、结构体字段、数组循环、枚举按 tag 分支的载荷字段、`result` 的 ok 载荷；递归类型通过 helper 缓存安全复用）。`own`/`shared` 空句柄跳过释放，`own.take` 在加载/释放外层存储前显式判空并 abort；`own.drop`、`shared.drop`、通用 `drop`（临时值或位置）与 `region.close` 都复用同一套 drop helper，避免嵌套句柄泄漏或重复释放。
+- **部分移动**：从可寻址的可释放位置 `move` 时，后端在读出值后用 `zeroinitializer` 清零源位置（对指针/句柄字段即为 null），因此移动字段后对剩余结构体执行 `drop` 只释放未移动字段，不会二次释放。
+- **动态区域**：`region.open` 通过 `@anl_region_open` 分配 `{next, state, alloc_head}` 令牌并登记到进程级令牌链表（`@anl_str_cleanup` 统一回收）；`region.alloc` 从区域槽读取令牌，`@anl_region_push` 校验令牌非空且 `state == 1`、检查尺寸/对齐，分配固定 32 字节头（`next` + drop 回调）的对齐行并记录载荷 drop 回调（无 droppable 字段时为 `null`）；`region.close` 调用 `@anl_region_close` 校验令牌打开状态，遍历区域行先回调 drop helper 释放嵌套 `own`/`shared` 再释放行存储，标记 `state = 2`。重复关闭、关闭后分配或非法令牌在运行时 abort；静态验证器仍先行拒绝这些程序。
+- **借用/重借用与别名策略**：`borrow.shared`/`borrow.mut`/`reborrow.*` 降级为无额外属性的 `ptr` 指针，不发射 `noalias`、`nonnull`、`dereferenceable`、`freeze` 或 TBAA 元数据；`move`/`store`/`borrow.mut`/`ptr.addr`/独占索引与切片对共享载荷和不可变引用在检查阶段直接拒绝。
+- **静态前置检查**：`shared T` 载荷只读（禁止 `store`、`move`、`borrow.mut`、`ptr.addr`、`ptr.store` 及独占索引/切片），不可变引用/切片/原始指针同样禁止写入；`shared.borrow`/`shared.clone`/`borrow.*` 要求句柄临时值未消费，消费句柄（`own.take`/`own.drop`/`shared.drop`/`drop`）在其载荷存在活动贷款时报 `E_LOAN_CONFLICT`；`reborrow` 要求源区域长于目标区域，`borrow.*` 要求被借位置的生命周期覆盖目标区域（拒绝把帧局部借用进形式区域或更短区域之外的逃逸）。
+- **IR 约束回归**：`tests/llvm_own_region_smoke.py` 对正例校验解释器/原生逐行输出、ASan/LSAN 与 `clang -fsanitize=address,undefined` 编译运行、IR 禁止属性（`noalias`/`nonnull`/`dereferenceable`/`!tbaa`/`!noalias`/`freeze`/`llvm.assume`）以及 `atomicrmw`/drop/region helper 的存在；负例覆盖共享不可变性、消费冲突、区域关系/生命周期、未消费与效果错误，并在 `check` 与 `emit-llvm` 两条路径都锚定拒绝；另有 `check.cond` 失败在双后端均失败的运行时负例。
+
 ## 4. 当前限制
 
-- 动态区域、`own.*`/`shared.*`、`reborrow.*`、`check.cond` 已支持降级；`region.close` 释放区域中所有分配，`own.drop`/`own.take` 释放对象，`shared` 使用引用计数；复杂的别名跟踪仍由验证器静态保证；
+- 动态区域、`own.*`/`shared.*`、`reborrow.*`、`check.cond` 已支持降级；`region.close` 递归释放区域中所有 Droppable 分配，`own.drop`/`own.take` 释放对象，`shared` 使用原子引用计数并在最后一个句柄释放时递归释放载荷；动态区域令牌在进程清理时统一回收（类似字符串 arena），复杂的别名跟踪与所有权流由验证器静态保证（见 [VALIDATOR.md](VALIDATOR.md)）；
 - 后端以文本 IR 为目标，不直接链接 LLVM 库；通过 `clang -O2` 编译原生程序；
 - `simd.shuffle_u8` 的 intrinsic 需要目标特性：`--cpu x86-64-v2` 在 16 字节上使用 `@llvm.x86.ssse3.pshuf.b.128`，`--cpu x86-64-v3|native` 在 16/32 字节上使用 `pshuf.b.128`/`@llvm.x86.avx2.pshuf.b`（native 假设宿主支持 AVX2）；`--cpu baseline`（默认）以及 `x86-64-v2` 的 32 字节路径改发等价标量/双 128 位 IR helper，保证无需 SSSE3/AVX2 也能正确编译运行；
 - `simd.load_str16/32` 在偏移完整落在串内时使用 `load <N x i8>, align 1`，否则逐字节标量拼装并补 0；`simd.load_str16/32_unchecked` 直接发射一条 `getelementptr` + `load <N x i8>, align 1`，不做范围检查或补零（调用者负责保证偏移合法，x86 上为 `movdqu`/`vmovdqu`）；`simd.shr_u8`/`simd.shl_u8` 把 `u32` 移位量广播为 `<N x i8>`，在 `n >= 8` 时选择零向量，否则生成 `lshr`/`shl <N x i8>`（x86 字节移位由 clang 降为 16 位移位加掩码）；`simd.sub_u8`/`simd.add_u8` 把 `u32` 截断为 `i8` 后 splat 为 `<N x i8>` 并生成 `sub/add <N x i8>`（`--cpu native`/AVX2 为单条 `vpsubb`/`vpaddb`；baseline 由 clang 合法化为 SSE2/标量），与 `simd.gt` 组合可两指令完成 `(v-0x20)>0x5E` 掩码；`str.count_digits8_unchecked` 内联发射单条 64 位 `align 1` load + SWAR 字节范围掩码 + `llvm.cttz.i64`/`lshr 3`，`str.parse_digits8_unchecked` 在 `len-off>=8` 时内联发射单条 64 位 load + 按 `count` 左移对齐 + 三段甜点乘数打包（无除法和 helper 调用），否则在同一函数内走无调用的标量循环；`vec.data_addr_u32`/`bytes.data_addr` 对无效句柄（`<=0`）分支返回 0，否则 `inttoptr` 后仅发射一次句柄头数据指针 `load ptr, ptr` 再 `ptrtoint`；`vec.copy_within_u32` 与 `bytes.copy_within` 降级为对 `@llvm.memmove.p0.p0.i64` 的调用；`bytes.xor_pattern`/`bytes.xor_pattern_unchecked` 的 helper 为 `alwaysinline`，在图案长度为 1/4/16 时通过 splat/`shufflevector` 预展开一次 32 字节重复图案，并以 128 字节 4 路独立 `<32 x i8>` load/xor/store 热循环加 32 字节循环与标量尾部处理（`--cpu native` 为 4 个独立 `ymm` 的 `vpxor`/`vxorps` 与 `vmovups` 128 字节展开，`--cpu baseline` 拆成 SSE2 16 字节操作），其余长度退化为标量循环；unchecked 版本仅做无效句柄检查、跳过范围检查；`bytes.set_len` 在容量内设置长度并对增长部分用 `@llvm.memset` 填 0；`bytes.copy_from_str` 调用 `@llvm.memmove.p0.p0.i64`；`bytes.load_u64_le`/`store_u64_le` 与 `load_u32_le`/`store_u32_le` 使用 `align 1` 小端 load/store；`bytes.*` 其余原语由内部 LLVM IR helper 实现并与解释器保持相同的越界/无效句柄语义；`bytes.new_from_raw` 在检查长度上界与 null 后直接用 `malloc` 创建句柄并拷贝数据（分配失败返回 0），`bytes.append_raw` 校验句柄/指针后复用 `anl_bytes_append_str` 的扩容路径，`bytes.copy_to_raw` 校验范围后调用 `@llvm.memmove.p0.p0.i64` 写回 C 缓冲区；无检查热路径原语直接内联发射 IR（不调用带检查 helper）：`str.load_u64_le_unchecked`/`load_u32_le_unchecked`/`load_u16_le_unchecked`/`byte_at_unchecked` 生成 `getelementptr` + 单条 `align 1` load（无 `icmp`/分支/helper），`str.slice_unchecked` 生成指针偏移与长度减法；`bytes.load_u64_le_unchecked`/`store_u64_le_unchecked` 生成 `inttoptr` + 数据指针 load + `align 1` load/store，无任何检查分支；`bytes.copy_within_unchecked`/`copy_from_str_unchecked` 在无效句柄检查后直接调用 `@llvm.memmove.p0.p0.i64`；`vec.get/set/append_u32_*_unchecked` 跳过下标/容量检查直接指针运算与 load/store，`append_u32_4_unchecked`/`append_u32_5_unchecked` 用两条小端 i64 store 打包前 4 个 u32（5 元素版再加一条 i32 store）并更新 len；`bytes.slice_to_string_unchecked` 直接构造缓冲内部视图；

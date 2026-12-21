@@ -618,15 +618,89 @@ static size_t eval_align_up(size_t value, size_t align) {
 }
 
 static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
+                                 size_t *size, size_t *align);
+static bool eval_enum_layout(anl_eval_ctx *ev, const anl_named_type *named,
+                             size_t *size, size_t *align) {
+  if (named == NULL || named->kind != ANL_NAMED_ENUM ||
+      named->decl == NULL) {
+    return false;
+  }
+  const anl_sexpr *decl = named->decl;
+  size_t max_payload = 0;
+  size_t max_align = 4;
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *v = decl->as.list.items[i];
+    if (!is_form(v, "variant")) continue;
+    size_t off = 0;
+    for (size_t j = 2; j < v->as.list.len; ++j) {
+      const anl_sexpr *f = v->as.list.items[j];
+      if (!is_form(f, "field") || f->as.list.len != 3) continue;
+      anl_sem_type *ft = NULL;
+      if (!eval_resolve_type(ev, f->as.list.items[2], &ft) || ft == NULL) {
+        return false;
+      }
+      size_t fs = 0, fa = 1;
+      if (!eval_type_size_align(ev, ft, &fs, &fa)) return false;
+      off = eval_align_up(off, fa);
+      if (off > (size_t)-1 - fs) return false;
+      off += fs;
+      if (fa > max_align) max_align = fa;
+    }
+    if (off > max_payload) max_payload = off;
+  }
+  size_t po = eval_align_up(4, max_align);
+  if (po > (size_t)-1 - max_payload) return false;
+  *align = max_align;
+  *size = eval_align_up(po + max_payload, max_align);
+  return true;
+}
+
+static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
                                  size_t *size, size_t *align) {
   if (type == NULL) {
     return false;
   }
   switch (type->kind) {
+    case ANL_SEM_UNIT:
     case ANL_SEM_BOOL:
       *size = 1;
       *align = 1;
       return true;
+    case ANL_SEM_STRING:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+      *size = 16;
+      *align = 8;
+      return true;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_LIBRARY:
+    case ANL_SEM_EXTERN_FN:
+    case ANL_SEM_FN:
+    case ANL_SEM_CALLBACK_FN:
+    case ANL_SEM_REGION_TOKEN:
+      *size = 8;
+      *align = 8;
+      return true;
+    case ANL_SEM_VECTOR:
+      if (type->bits == 128u || type->bits == 256u) {
+        *size = type->bits / 8u;
+        *align = *size;
+        return true;
+      }
+      return false;
+    case ANL_SEM_RESULT: {
+      size_t es = 0, ea = 1;
+      if (!eval_type_size_align(ev, type->inner, &es, &ea)) return false;
+      if (ea < 1) ea = 1;
+      size_t off = eval_align_up(1, ea);
+      if (off > (size_t)-1 - es) return false;
+      *align = ea;
+      *size = eval_align_up(off + es, ea);
+      return true;
+    }
     case ANL_SEM_INT:
       if (type->bits == 8u || type->bits == 16u || type->bits == 32u ||
           type->bits == 64u) {
@@ -665,12 +739,44 @@ static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
       return true;
     }
     case ANL_SEM_NAMED: {
-      if (type->named == NULL || type->named->kind != ANL_NAMED_STRUCT ||
-          !is_atom(type->named->name)) {
+      if (type->named == NULL) {
         return false;
       }
-      return anl_layout_storage_size_align(ev->chk->module->types,
-                                           type->named->name, size, align);
+      if (type->named->kind == ANL_NAMED_ENUM) {
+        return eval_enum_layout(ev, type->named, size, align);
+      }
+      if (type->named->kind != ANL_NAMED_STRUCT || !is_atom(type->named->name)) {
+        return false;
+      }
+      if (anl_layout_storage_size_align(ev->chk->module->types,
+                                        type->named->name, size, align)) {
+        return true;
+      }
+      size_t off = 0;
+      size_t max_align = 1;
+      bool any = false;
+      const anl_sexpr *decl = type->named->decl;
+      if (decl == NULL) return false;
+      for (size_t i = 3; i < decl->as.list.len; ++i) {
+        const anl_sexpr *field = decl->as.list.items[i];
+        if (!is_form(field, "field") || field->as.list.len != 3) continue;
+        anl_sem_type *ftype = NULL;
+        if (!eval_resolve_type(ev, field->as.list.items[2], &ftype) ||
+            ftype == NULL) {
+          return false;
+        }
+        size_t fs = 0, fa = 1;
+        if (!eval_type_size_align(ev, ftype, &fs, &fa)) return false;
+        off = eval_align_up(off, fa);
+        if (off > (size_t)-1 - fs) return false;
+        off += fs;
+        if (fa > max_align) max_align = fa;
+        any = true;
+      }
+      if (!any) return false;
+      *align = max_align;
+      *size = eval_align_up(off, max_align);
+      return true;
     }
     default:
       return false;
@@ -1255,6 +1361,32 @@ static bool eval_serialize_value(anl_eval_ctx *ev, eval_alloc *a, size_t off,
     }
     return true;
   }
+  if (type->kind == ANL_SEM_OWN || type->kind == ANL_SEM_SHARED) {
+    if (off > a->size || a->size - off < 8u) return false;
+    uint64_t addr = 0;
+    if (value->owner_alloc != NULL) addr = value->owner_alloc->base;
+    eval_write_le(a->bytes + off, addr, 8u);
+    eval_alloc_init_mark(a, off, 8u);
+    return true;
+  }
+  if (type->kind == ANL_SEM_VECTOR) {
+    size_t width = type->bits == 256u ? 32u : (type->bits == 128u ? 16u : 0u);
+    if (width == 0u || value->type == NULL ||
+        value->type->kind != ANL_SEM_VECTOR) {
+      return false;
+    }
+    if (off > a->size || a->size - off < width) return false;
+    memcpy(a->bytes + off, value->as.vector_value, width);
+    eval_alloc_init_mark(a, off, width);
+    return true;
+  }
+  if (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT ||
+      type->kind == ANL_SEM_SLICE || type->kind == ANL_SEM_SLICE_MUT ||
+      type->kind == ANL_SEM_FN || type->kind == ANL_SEM_CALLBACK_FN ||
+      type->kind == ANL_SEM_LIBRARY || type->kind == ANL_SEM_EXTERN_FN ||
+      type->kind == ANL_SEM_STRING) {
+    return true;
+  }
   return eval_serialize_scalar(ev, a, off, type, value);
 }
 
@@ -1336,6 +1468,27 @@ static bool eval_deserialize_value(anl_eval_ctx *ev, const eval_alloc *a,
         return false;
       }
     }
+    return true;
+  }
+  if (type->kind == ANL_SEM_OWN || type->kind == ANL_SEM_SHARED) {
+    if (off > a->size || a->size - off < 8u) return false;
+    return true;
+  }
+  if (type->kind == ANL_SEM_VECTOR) {
+    size_t width = type->bits == 256u ? 32u : (type->bits == 128u ? 16u : 0u);
+    if (width == 0u || value->type == NULL ||
+        value->type->kind != ANL_SEM_VECTOR) {
+      return false;
+    }
+    if (off > a->size || a->size - off < width) return false;
+    memcpy(value->as.vector_value, a->bytes + off, width);
+    return true;
+  }
+  if (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT ||
+      type->kind == ANL_SEM_SLICE || type->kind == ANL_SEM_SLICE_MUT ||
+      type->kind == ANL_SEM_FN || type->kind == ANL_SEM_CALLBACK_FN ||
+      type->kind == ANL_SEM_LIBRARY || type->kind == ANL_SEM_EXTERN_FN ||
+      type->kind == ANL_SEM_STRING) {
     return true;
   }
   return eval_deserialize_scalar(ev, a, off, type, value);

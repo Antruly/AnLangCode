@@ -188,6 +188,7 @@ make generics-dwarf-test     # 泛型实例调试 DWARF 可读名与模板行映
 make generics-borrow-test    # std.gvec 借用元素访问器、regions/outlives 签名与 bytes.borrow_elem 原语双后端测试（阶段 12(f2b2)-4e-1）
 make generics-borrow-alias-test # 缓冲贷款表与 i64 句柄来源/别名追踪、别名写入/释放拒绝双后端测试（阶段 12(f2b2)-4e-2）
 make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
+make llvm-own-region-test # LLVM 后端 region/own/shared/reborrow 生命周期与不可变性双后端、负例、运行时 check.cond 与 ASan/UBSan 测试
 make io-test           # 文件/stdin/args/env 双后端测试
 make win-suite-test    # Windows 平台无关标准库测试清单/驱动脚本门禁 + 宿主解释器/原生黄金输出校验
 ```

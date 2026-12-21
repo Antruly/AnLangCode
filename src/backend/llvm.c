@@ -17,6 +17,13 @@ typedef struct bfnref_name {
   struct bfnref_name *next;
 } bfnref_name;
 
+#define ANL_DROP_MAX 256u
+typedef struct bdrop_entry {
+  char *key;
+  char *name;
+  int state; /* 0 = free, 1 = generating, 2 = done */
+} bdrop_entry;
+
 typedef struct bctx {
   anl_arena *arena;
   anl_diag_list *diags;
@@ -25,6 +32,9 @@ typedef struct bctx {
   bfnref_name *fnref_names;
   anl_buf globals;
   anl_buf declares;
+  anl_buf drop_defs;
+  bdrop_entry drops[ANL_DROP_MAX];
+  size_t drop_count;
   char *decl_names[ANL_LLVM_MAX_DECLS];
   size_t decl_count;
   size_t str_counter;
@@ -85,6 +95,7 @@ typedef struct bfn {
   const anl_sexpr *decl;
   const anl_sexpr *ret_type;
   anl_buf body;
+  anl_buf scratch;
   size_t vcounter;
   blocal locals[256];
   size_t local_count;
@@ -1168,6 +1179,16 @@ static bool resolve_operand(bfn *f, const anl_sexpr *e, char **out_ty,
                             char **out_val, const anl_sexpr **out_cty);
 static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
                          char **out_ptr, size_t *out_align);
+static bool type_needs_drop(bctx *b, const anl_sexpr *t);
+static const char *drop_helper(bctx *b, const anl_sexpr *t);
+static bool emit_drop_mem(bfn *f, const anl_sexpr *t, char *ptr);
+static bool emit_drop_value(bfn *f, const anl_sexpr *t, const char *llty,
+                            const char *val);
+static const anl_sexpr *b_wrap_type(bctx *b, const char *ctor,
+                                    const anl_sexpr *inner);
+static const anl_sexpr *b_region_ref_type(bctx *b, const char *ctor,
+                                          const anl_sexpr *region,
+                                          const anl_sexpr *inner);
 static bool place_ptr(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
                       char **out_ptr) {
   return place_ptr_ex(f, e, out_cty, out_ptr, NULL);
@@ -1408,6 +1429,412 @@ static bool b_append(bctx *b, anl_buf *o, const char *fmt, ...) {
   va_end(ap);
   if (n < 0 || (size_t)n >= sizeof(tmp)) { b->oom = true; return false; }
   return anl_buf_append(o, tmp, (size_t)n);
+}
+static char *b_dup_text(bctx *b, const char *data, size_t len) {
+  char *s = (char *)anl_arena_alloc(b->arena, len + 1u, 1);
+  if (s == NULL) { b->oom = true; return NULL; }
+  if (len > 0 && data != NULL) memcpy(s, data, len);
+  s[len] = '\0';
+  return s;
+}
+static const anl_sexpr *b_wrap_type(bctx *b, const char *ctor,
+                                    const anl_sexpr *inner) {
+  if (inner == NULL) return NULL;
+  anl_sexpr *l = b_sexpr_list(b, 2);
+  if (l == NULL) return NULL;
+  l->as.list.items[0] = b_sexpr_atom(b, ctor, strlen(ctor));
+  l->as.list.items[1] = (anl_sexpr *)inner;
+  if (l->as.list.items[0] == NULL) return NULL;
+  return l;
+}
+static const anl_sexpr *b_region_ref_type(bctx *b, const char *ctor,
+                                          const anl_sexpr *region,
+                                          const anl_sexpr *inner) {
+  if (region == NULL || inner == NULL) return NULL;
+  anl_sexpr *l = b_sexpr_list(b, 3);
+  if (l == NULL) return NULL;
+  l->as.list.items[0] = b_sexpr_atom(b, ctor, strlen(ctor));
+  l->as.list.items[1] = (anl_sexpr *)region;
+  l->as.list.items[2] = (anl_sexpr *)inner;
+  if (l->as.list.items[0] == NULL) return NULL;
+  return l;
+}
+static bool drop_named_visited(const anl_sexpr **visited, size_t depth,
+                               const anl_sexpr *decl) {
+  for (size_t i = 0; i < depth; ++i)
+    if (visited[i] == decl) return true;
+  return false;
+}
+static bool type_needs_drop_rec(bctx *b, const anl_sexpr *t,
+                                const anl_sexpr **visited, size_t depth) {
+  if (t == NULL || depth > 24) return false;
+  if (is_atom(t)) {
+    if (atom_eq(t, "unit") || atom_eq(t, "bool") || atom_eq(t, "f32") ||
+        atom_eq(t, "f64") || atom_eq(t, "string") || atom_eq(t, "u8x16") ||
+        atom_eq(t, "u8x32") || atom_eq(t, "region-token"))
+      return false;
+    unsigned bits = 0; bool sg = false;
+    if (int_bits(t, &bits, &sg)) return false;
+    const anl_sexpr *sd = find_struct_decl(b, t);
+    if (sd != NULL) {
+      if (drop_named_visited(visited, depth, sd)) return false;
+      visited[depth] = sd;
+      for (size_t i = 3; i < sd->as.list.len; ++i) {
+        const anl_sexpr *f = sd->as.list.items[i];
+        if (!form_is(f, "field") || f->as.list.len != 3) continue;
+        if (type_needs_drop_rec(b, f->as.list.items[2], visited, depth + 1u))
+          return true;
+      }
+      return false;
+    }
+    const anl_sexpr *ed = find_enum_decl_ll(b, t);
+    if (ed != NULL) {
+      if (drop_named_visited(visited, depth, ed)) return false;
+      visited[depth] = ed;
+      for (size_t i = 3; i < ed->as.list.len; ++i) {
+        const anl_sexpr *v = ed->as.list.items[i];
+        if (!form_is(v, "variant")) continue;
+        for (size_t j = 2; j < v->as.list.len; ++j) {
+          const anl_sexpr *f = v->as.list.items[j];
+          if (!form_is(f, "field") || f->as.list.len != 3) continue;
+          if (type_needs_drop_rec(b, f->as.list.items[2], visited, depth + 1u))
+            return true;
+        }
+      }
+      return false;
+    }
+    return false;
+  }
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0]))
+    return false;
+  const anl_sexpr *h = t->as.list.items[0];
+  if (atom_eq(h, "own") || atom_eq(h, "shared")) return true;
+  if (atom_eq(h, "result") && t->as.list.len == 2)
+    return type_needs_drop_rec(b, t->as.list.items[1], visited, depth);
+  if (atom_eq(h, "array") && t->as.list.len == 3)
+    return type_needs_drop_rec(b, t->as.list.items[1], visited, depth);
+  return false;
+}
+static bool type_needs_drop(bctx *b, const anl_sexpr *t) {
+  const anl_sexpr *visited[25];
+  memset(visited, 0, sizeof(visited));
+  return type_needs_drop_rec(b, t, visited, 0);
+}
+static bool b_type_key_put(const anl_sexpr *t, anl_buf *o) {
+  if (is_atom(t))
+    return anl_buf_append(o, t->as.atom.data, t->as.atom.len);
+  if (!is_list(t) || !anl_buf_append_byte(o, '(')) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (i > 0 && !anl_buf_append_byte(o, ' ')) return false;
+    if (!b_type_key_put(t->as.list.items[i], o)) return false;
+  }
+  return anl_buf_append_byte(o, ')');
+}
+static char *b_type_key(bctx *b, const anl_sexpr *t) {
+  anl_buf o;
+  anl_buf_init(&o);
+  if (!b_type_key_put(t, &o)) {
+    anl_buf_free(&o);
+    b->oom = true;
+    return NULL;
+  }
+  char *key = b_dup_text(b, o.data ? (const char *)o.data : "", o.len);
+  anl_buf_free(&o);
+  return key;
+}
+static bool drop_emit_inner_call(bctx *b, anl_buf *def,
+                                 const anl_sexpr *inner, const char *ptrval) {
+  if (!type_needs_drop(b, inner)) return true;
+  const char *inner_fn = drop_helper(b, inner);
+  if (inner_fn == NULL) return false;
+  return b_append(b, def, "  call void @%s(ptr %s)\n", inner_fn, ptrval);
+}
+static const char *drop_helper(bctx *b, const anl_sexpr *t) {
+  if (b == NULL || t == NULL || !type_needs_drop(b, t)) return NULL;
+  char *key = b_type_key(b, t);
+  if (key == NULL) return NULL;
+  for (size_t i = 0; i < b->drop_count; ++i) {
+    if (strcmp(b->drops[i].key, key) == 0) return b->drops[i].name;
+  }
+  if (b->drop_count >= ANL_DROP_MAX) {
+    bfail(b, t, "too many owned types for drop helpers");
+    return NULL;
+  }
+  bdrop_entry *entry = &b->drops[b->drop_count];
+  char *name = afmt(b, "anl_drop_%zu", b->drop_count);
+  if (name == NULL) return NULL;
+  entry->key = key;
+  entry->name = name;
+  entry->state = 1;
+  b->drop_count += 1u;
+  anl_buf def;
+  anl_buf_init(&def);
+  bool ok = true;
+  if (is_list(t) && t->as.list.len >= 2 && is_atom(t->as.list.items[0])) {
+    const anl_sexpr *h = t->as.list.items[0];
+    if (atom_eq(h, "own")) {
+      const anl_sexpr *inner = t->as.list.items[1];
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n"
+          "  %%h = load ptr, ptr %%p, align 8\n"
+          "  %%isnull = icmp eq ptr %%h, null\n"
+          "  br i1 %%isnull, label %%done, label %%body\n"
+          "body:\n", name);
+      if (ok) ok = drop_emit_inner_call(b, &def, inner, "%h");
+      if (ok) ok = b_append(b, &def,
+          "  call void @anl_obj_free(ptr %%h)\n"
+          "  br label %%done\n"
+          "done:\n"
+          "  ret void\n"
+          "}\n\n");
+    } else if (atom_eq(h, "shared")) {
+      const anl_sexpr *inner = t->as.list.items[1];
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n"
+          "  %%h = load ptr, ptr %%p, align 8\n"
+          "  %%isnull = icmp eq ptr %%h, null\n"
+          "  br i1 %%isnull, label %%done, label %%body\n"
+          "body:\n"
+          "  %%base = getelementptr i8, ptr %%h, i64 -32\n"
+          "  %%old = atomicrmw sub ptr %%base, i64 1 acq_rel\n"
+          "  %%bad = icmp sle i64 %%old, 0\n"
+          "  br i1 %%bad, label %%fail, label %%after\n"
+          "after:\n"
+          "  %%last = icmp eq i64 %%old, 1\n"
+          "  br i1 %%last, label %%freeit, label %%done\n"
+          "freeit:\n", name);
+      if (ok) ok = drop_emit_inner_call(b, &def, inner, "%h");
+      if (ok) ok = b_append(b, &def,
+          "  call void @anl_obj_free(ptr %%base)\n"
+          "  br label %%done\n"
+          "fail:\n"
+          "  call void @anl_str_cleanup()\n"
+          "  call void @abort()\n"
+          "  unreachable\n"
+          "done:\n"
+          "  ret void\n"
+          "}\n\n");
+    } else if (atom_eq(h, "array") && t->as.list.len == 3) {
+      const anl_sexpr *elem = t->as.list.items[1];
+      const anl_sexpr *len_atom = t->as.list.items[2];
+      unsigned long long count = 0;
+      if (is_atom(len_atom)) {
+        char *endp = NULL;
+        count = strtoull(len_atom->as.atom.data, &endp, 10);
+      }
+      if (count == 0) {
+        ok = b_append(b, &def,
+            "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+            "entry:\n"
+            "  ret void\n"
+            "}\n\n", name);
+      } else if (type_needs_drop(b, elem)) {
+        const char *elem_fn = drop_helper(b, elem);
+        char *elty = lltype(b, elem);
+        if (elem_fn == NULL || elty == NULL) {
+          ok = false;
+        } else {
+          ok = b_append(b, &def,
+              "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+              "entry:\n"
+              "  br label %%loop\n"
+              "loop:\n"
+              "  %%i = phi i64 [ 0, %%entry ], [ %%next, %%body ]\n"
+              "  %%cmp = icmp ult i64 %%i, %llu\n"
+              "  br i1 %%cmp, label %%body, label %%done\n"
+              "body:\n"
+              "  %%ep = getelementptr inbounds %s, ptr %%p, i64 %%i\n"
+              "  call void @%s(ptr %%ep)\n"
+              "  %%next = add i64 %%i, 1\n"
+              "  br label %%loop\n"
+              "done:\n"
+              "  ret void\n"
+              "}\n\n", name, count, elty, elem_fn);
+        }
+      } else {
+        ok = b_append(b, &def,
+            "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+            "entry:\n"
+            "  ret void\n"
+            "}\n\n", name);
+      }
+    } else if (atom_eq(h, "result") && t->as.list.len == 2) {
+      const anl_sexpr *inner = t->as.list.items[1];
+      if (!type_needs_drop(b, inner)) {
+        ok = b_append(b, &def,
+            "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+            "entry:\n"
+            "  ret void\n"
+            "}\n\n", name);
+      } else {
+        const char *inner_fn = drop_helper(b, inner);
+        char *llty = lltype(b, t);
+        if (inner_fn == NULL || llty == NULL) {
+          ok = false;
+        } else {
+          ok = b_append(b, &def,
+              "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+              "entry:\n"
+              "  %%okp = getelementptr inbounds %s, ptr %%p, i32 0, i32 0\n"
+              "  %%okv = load i1, ptr %%okp, align 1\n"
+              "  br i1 %%okv, label %%dropok, label %%done\n"
+              "dropok:\n"
+              "  %%vp = getelementptr inbounds %s, ptr %%p, i32 0, i32 1\n"
+              "  call void @%s(ptr %%vp)\n"
+              "  br label %%done\n"
+              "done:\n"
+              "  ret void\n"
+              "}\n\n", name, llty, llty, inner_fn);
+        }
+      }
+    } else {
+      ok = false;
+    }
+  } else if (is_atom(t)) {
+    const anl_sexpr *sd = find_struct_decl(b, t);
+    if (sd != NULL) {
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n", name);
+      size_t idx = 0;
+      for (size_t i = 3; ok && i < sd->as.list.len; ++i) {
+        const anl_sexpr *f = sd->as.list.items[i];
+        if (!form_is(f, "field") || f->as.list.len != 3) continue;
+        const anl_sexpr *fty = f->as.list.items[2];
+        if (type_needs_drop(b, fty)) {
+          const char *fh = drop_helper(b, fty);
+          if (fh == NULL) {
+            ok = false;
+            break;
+          }
+          ok = b_append(b, &def,
+              "  %%f%zu = getelementptr inbounds %%struct.%.*s, ptr %%p, i32 0, i32 %zu\n"
+              "  call void @%s(ptr %%f%zu)\n",
+              idx, (int)t->as.atom.len, t->as.atom.data, idx, fh, idx);
+        }
+        idx += 1u;
+      }
+      if (ok)
+        ok = b_append(b, &def, "  ret void\n}\n\n");
+    } else {
+      const anl_sexpr *ed = find_enum_decl_ll(b, t);
+      if (ed == NULL) {
+        ok = false;
+      } else {
+        size_t po = 0, pb = 0, ea = 0, tot = 0;
+        if (!enum_layout(b, ed, &po, &pb, &ea, &tot)) ok = false;
+        anl_buf cases;
+        anl_buf_init(&cases);
+        size_t vidx = 0;
+        for (size_t i = 3; ok && i < ed->as.list.len; ++i) {
+          const anl_sexpr *v = ed->as.list.items[i];
+          if (!form_is(v, "variant") || v->as.list.len < 2) continue;
+          bool vdrop = false;
+          for (size_t j = 2; j < v->as.list.len; ++j) {
+            const anl_sexpr *f = v->as.list.items[j];
+            if (!form_is(f, "field") || f->as.list.len != 3) continue;
+            if (type_needs_drop(b, f->as.list.items[2])) vdrop = true;
+          }
+          if (vdrop) {
+            if (!b_append(b, &cases, "    i32 %zu, label %%v%zu\n",
+                          vidx, vidx)) ok = false;
+          }
+          vidx += 1u;
+        }
+        if (ok) {
+          ok = b_append(b, &def,
+              "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+              "entry:\n"
+              "  %%tag = load i32, ptr %%p, align 4\n"
+              "  switch i32 %%tag, label %%done [\n%.*s  ]\n",
+              name, (int)cases.len,
+              cases.data ? (const char *)cases.data : "");
+        }
+        anl_buf_free(&cases);
+        size_t fcount = 0;
+        vidx = 0;
+        for (size_t i = 3; ok && i < ed->as.list.len; ++i) {
+          const anl_sexpr *v = ed->as.list.items[i];
+          if (!form_is(v, "variant") || v->as.list.len < 2) continue;
+          bool vdrop = false;
+          for (size_t j = 2; j < v->as.list.len; ++j) {
+            const anl_sexpr *f = v->as.list.items[j];
+            if (!form_is(f, "field") || f->as.list.len != 3) continue;
+            if (type_needs_drop(b, f->as.list.items[2])) vdrop = true;
+          }
+          if (vdrop) {
+            ok = b_append(b, &def, "v%zu:\n", vidx);
+            for (size_t j = 2; ok && j < v->as.list.len; ++j) {
+              const anl_sexpr *f = v->as.list.items[j];
+              if (!form_is(f, "field") || f->as.list.len != 3) continue;
+              const anl_sexpr *fty = f->as.list.items[2];
+              if (!type_needs_drop(b, fty)) continue;
+              size_t foff = 0;
+              const anl_sexpr *lty = NULL;
+              if (!variant_field_layout(b, v, f->as.list.items[1],
+                                        &foff, &lty))
+                { ok = false; break; }
+              (void)lty;
+              const char *fh = drop_helper(b, fty);
+              if (fh == NULL) { ok = false; break; }
+              ok = b_append(b, &def,
+                  "  %%f%zu = getelementptr i8, ptr %%p, i64 %zu\n"
+                  "  call void @%s(ptr %%f%zu)\n",
+                  fcount, po + foff, fh, fcount);
+              fcount += 1u;
+            }
+            if (ok) ok = b_append(b, &def, "  br label %%done\n");
+          }
+          vidx += 1u;
+        }
+        if (ok)
+          ok = b_append(b, &def,
+              "done:\n"
+              "  ret void\n"
+              "}\n\n");
+      }
+    }
+  } else {
+    ok = false;
+  }
+  if (ok && def.len > 0)
+    ok = anl_buf_append(&b->drop_defs, def.data, def.len);
+  anl_buf_free(&def);
+  if (!ok) {
+    entry->state = 0;
+    if (!b->failed) bfail(b, t, "failed to emit drop helper");
+    return NULL;
+  }
+  entry->state = 2;
+  return entry->name;
+}
+static bool emit_drop_mem(bfn *f, const anl_sexpr *t, char *ptr) {
+  if (f == NULL || t == NULL || !type_needs_drop(f->b, t)) return true;
+  const char *fn = drop_helper(f->b, t);
+  if (fn == NULL) return false;
+  em(f, "  call void @%s(ptr %s)", fn, ptr);
+  return true;
+}
+static bool emit_drop_value(bfn *f, const anl_sexpr *t, const char *llty,
+                            const char *val) {
+  if (f == NULL || t == NULL || !type_needs_drop(f->b, t)) return true;
+  if (llty == NULL || val == NULL) return bfail(f->b, t, "drop value has no type");
+  char *slot = new_val(f);
+  if (slot == NULL) return false;
+  char line[256];
+  int n = snprintf(line, sizeof(line), "  %s = alloca %s\n", slot, llty);
+  if (n < 0 || (size_t)n >= sizeof(line)) {
+    f->b->oom = true;
+    return false;
+  }
+  if (!anl_buf_append(&f->scratch, line, (size_t)n)) {
+    f->b->oom = true;
+    return false;
+  }
+  em(f, "  store %s %s, ptr %s", llty, val, slot);
+  return emit_drop_mem(f, t, slot);
 }
 static bool ffi_type_put(bctx *b, const anl_ffi_type *ft, anl_buf *o) {
   char tmp[64];
@@ -1983,6 +2410,22 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         *oderef = cty->as.list.items[1];
       }
     }
+    if (atom_eq(head, "move") && cty != NULL && type_needs_drop(b, cty)) {
+      size_t ti = 0;
+      if (!(is_atom(e) && temp_index(e, &ti))) {
+        const anl_sexpr *pcty = NULL;
+        char *pptr = NULL;
+        size_t palign = 0;
+        if (!place_ptr_ex(f, e, &pcty, &pptr, &palign)) return false;
+        char *pty = lltype(b, pcty);
+        if (!pty) return false;
+        size_t pnat = natural_align_of(b, pcty);
+        if (palign > 0 && pnat > 0 && palign < pnat)
+          em(f, "  store %s zeroinitializer, ptr %s, align %zu", pty, pptr, palign);
+        else
+          em(f, "  store %s zeroinitializer, ptr %s", pty, pptr);
+      }
+    }
     return true;
   }
   if (atom_eq(head, "store")) {
@@ -2128,7 +2571,29 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = icmp eq ptr %s, %s", v, av, bv);
     *ot = "i1"; *ov = v; *oct = btype_atom("bool"); return true;
   }
-  if (atom_eq(head, "drop")) return true;
+  if (atom_eq(head, "drop")) {
+    if (len != 2) return bfail(b, op, "drop takes one operand");
+    const anl_sexpr *operand = it[1];
+    size_t ti = 0;
+    if (is_atom(operand) && temp_index(operand, &ti)) {
+      char *ty = NULL, *val = NULL;
+      const anl_sexpr *cty = NULL;
+      if (!resolve_operand(f, operand, &ty, &val, &cty)) return false;
+      if (cty != NULL && type_needs_drop(b, cty)) {
+        if (!emit_drop_value(f, cty, ty, val)) return false;
+      }
+      return true;
+    }
+    if (is_atom(operand)) {
+      blocal *loc = find_local(f, operand);
+      if (loc != NULL && !type_needs_drop(b, loc->type)) return true;
+    }
+    const anl_sexpr *cty = NULL;
+    char *ptr = NULL;
+    if (!place_ptr_ex(f, operand, &cty, &ptr, NULL)) return false;
+    if (cty != NULL && !emit_drop_mem(f, cty, ptr)) return false;
+    return true;
+  }
   if (atom_eq(head, "loan.end")) return true;
   if (atom_eq(head, "check.cond")) {
     if (len != 2) return bfail(b, op, "check.cond takes one bool");
@@ -2146,19 +2611,35 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "region.open")) {
     if (len != 2 || !is_atom(it[1])) return bfail(b, op, "region.open takes one region name");
     if (f->region_count >= 16) return bfail(b, op, "too many dynamic regions");
+    for (size_t k = 0; k < f->region_count; ++k) {
+      const anl_sexpr *rn = f->region_names[k];
+      if (rn && is_atom(rn) && rn->as.atom.len == it[1]->as.atom.len &&
+          memcmp(rn->as.atom.data, it[1]->as.atom.data, rn->as.atom.len) == 0)
+        return bfail(b, op, "dynamic region opened more than once");
+    }
+    char *tok = new_val(f);
+    em(f, "  %s = call ptr @anl_region_open()", tok);
     char *slot = new_val(f);
-    em(f, "  %s = alloca ptr", slot);
-    em(f, "  store ptr null, ptr %s", slot);
+    {
+      char line[256];
+      int n = snprintf(line, sizeof(line), "  %s = alloca ptr\n", slot);
+      if (n < 0 || (size_t)n >= sizeof(line)) { b->oom = true; return false; }
+      if (!anl_buf_append(&f->scratch, line, (size_t)n)) { b->oom = true; return false; }
+    }
+    em(f, "  store ptr %s, ptr %s", tok, slot);
     f->region_names[f->region_count] = it[1];
     f->region_slots[f->region_count] = slot;
     f->region_count++;
-    *ot = "ptr"; *ov = slot; *oct = NULL; return true;
+    *ot = "ptr"; *ov = tok; *oct = btype_atom("region-token"); return true;
   }
   if (atom_eq(head, "region.close")) {
     if (len != 2) return bfail(b, op, "region.close takes token");
-    char *t=NULL,*v=NULL;
-    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @anl_region_free_slot(ptr %s)", v);
+    char *t = NULL, *v = NULL;
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    if (cty != NULL && !atom_eq(cty, "region-token"))
+      return bfail(b, op, "region.close requires a region token");
+    em(f, "  call void @anl_region_close(ptr %s)", v);
     return true;
   }
   if (atom_eq(head, "region.alloc")) {
@@ -2172,84 +2653,138 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       }
     }
     if (!slot) return bfail(b, op, "unknown dynamic region");
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[2], &t, &v, &cty)) return false;
-    size_t sz=1, al=1;
-    if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
+    if (cty == NULL) return bfail(b, op, "region.alloc requires a known value type");
+    size_t sz = 1, al = 1;
+    if (!type_size_align(b, cty, &sz, &al)) return false;
+    size_t nat_al = al > 0 ? al : 1;
+    size_t alloc_al = nat_al < 8 ? 8 : nat_al;
+    if (alloc_al > 32)
+      return bfail(b, op, "region allocation alignment exceeds runtime limit");
+    const char *drop_fn = NULL;
+    if (type_needs_drop(b, cty)) {
+      drop_fn = drop_helper(b, cty);
+      if (drop_fn == NULL) return false;
+    }
+    char *tok = new_val(f);
+    em(f, "  %s = load ptr, ptr %s", tok, slot);
     char *cell = new_val(f);
-    em(f, "  %s = call ptr @anl_region_push(ptr %s, i64 %zu)", cell, slot, sz);
-    em(f, "  store %s %s, ptr %s", t, v, cell);
-    *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
+    if (drop_fn != NULL)
+      em(f, "  %s = call ptr @anl_region_push(ptr %s, i64 %zu, i64 %zu, ptr @%s)",
+         cell, tok, sz, alloc_al, drop_fn);
+    else
+      em(f, "  %s = call ptr @anl_region_push(ptr %s, i64 %zu, i64 %zu, ptr null)",
+         cell, tok, sz, alloc_al);
+    em(f, "  store %s %s, ptr %s, align %zu", t, v, cell, nat_al);
+    const anl_sexpr *rt = b_region_ref_type(b, "ref-mut", it[1], cty);
+    if (rt == NULL) return false;
+    *ot = "ptr"; *ov = cell; *oct = rt; *oderef = cty; return true;
   }
   if (atom_eq(head, "own.new") || atom_eq(head, "shared.new")) {
     if (len != 2) return bfail(b, op, "own/shared new takes one value");
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
-    size_t sz=1, al=1;
-    if (cty) { if (!type_size_align(b, cty, &sz, &al)) return false; }
+    if (cty == NULL) return bfail(b, op, "own/shared new requires a known value type");
+    size_t sz = 1, al = 1;
+    if (!type_size_align(b, cty, &sz, &al)) return false;
+    size_t nat_al = al > 0 ? al : 1;
+    size_t alloc_al = nat_al < 8 ? 8 : nat_al;
+    if (alloc_al > 32)
+      return bfail(b, op, "handle payload alignment exceeds runtime limit");
     char *cell = new_val(f);
     if (atom_eq(head, "own.new"))
-      em(f, "  %s = call ptr @anl_cell_alloc(i64 %zu)", cell, sz);
+      em(f, "  %s = call ptr @anl_obj_alloc_align(i64 %zu, i64 %zu)", cell, sz, alloc_al);
     else
-      em(f, "  %s = call ptr @anl_shared_alloc(i64 %zu)", cell, sz);
-    em(f, "  store %s %s, ptr %s", t, v, cell);
-    *ot = "ptr"; *ov = cell; *oct = cty; *oderef = cty; return true;
+      em(f, "  %s = call ptr @anl_shared_alloc(i64 %zu, i64 %zu)", cell, sz, alloc_al);
+    em(f, "  store %s %s, ptr %s, align %zu", t, v, cell, nat_al);
+    const anl_sexpr *wt = b_wrap_type(b, atom_eq(head, "own.new") ? "own" : "shared", cty);
+    if (wt == NULL) return false;
+    *ot = "ptr"; *ov = cell; *oct = wt; *oderef = cty; return true;
   }
   if (atom_eq(head, "own.take")) {
     if (len != 2) return bfail(b, op, "own.take takes handle");
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
-    const anl_sexpr *inner = cty;
-    if (cty && is_list(cty) && cty->as.list.len >= 2 &&
-        (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
-      inner = cty->as.list.items[1];
+    if (!is_list(cty) || cty->as.list.len != 2 ||
+        !atom_eq(cty->as.list.items[0], "own"))
+      return bfail(b, op, "own.take requires an own handle");
+    const anl_sexpr *inner = cty->as.list.items[1];
     char *ity = lltype(b, inner);
     if (!ity) return false;
+    size_t id = f->cc_label++;
+    char *isnull = new_val(f);
     char *val = new_val(f);
+    em(f, "  %s = icmp eq ptr %s, null", isnull, v);
+    em(f, "  br i1 %s, label %%bb_own_take_bad_%zu, label %%bb_own_take_ok_%zu",
+       isnull, id, id);
+    em(f, "bb_own_take_bad_%zu:", id);
+    em(f, "  call void @anl_str_cleanup()");
+    em(f, "  call void @abort()");
+    em(f, "  unreachable");
+    em(f, "bb_own_take_ok_%zu:", id);
     em(f, "  %s = load %s, ptr %s", val, ity, v);
-    em(f, "  call void @anl_cell_free(ptr %s)", v);
+    em(f, "  call void @anl_obj_free(ptr %s)", v);
+    em(f, "  br label %%bb_own_take_done_%zu", id);
+    em(f, "bb_own_take_done_%zu:", id);
     *ot = ity; *ov = val; *oct = inner; return true;
   }
-  if (atom_eq(head, "own.drop")) {
-    if (len != 2) return bfail(b, op, "own.drop takes handle");
-    char *t=NULL,*v=NULL;
-    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @anl_cell_free(ptr %s)", v);
+  if (atom_eq(head, "own.drop") || atom_eq(head, "shared.drop")) {
+    const bool is_own = atom_eq(head, "own.drop");
+    if (len != 2) return bfail(b, op, "handle drop takes handle");
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    if (!is_list(cty) || cty->as.list.len != 2 ||
+        !atom_eq(cty->as.list.items[0], is_own ? "own" : "shared"))
+      return bfail(b, op, is_own ? "own.drop requires an own handle"
+                                 : "shared.drop requires a shared handle");
+    if (!emit_drop_value(f, cty, t, v)) return false;
     return true;
   }
   if (atom_eq(head, "shared.clone")) {
     if (len != 2) return bfail(b, op, "shared.clone takes handle");
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[1], &t, &v, &cty)) return false;
+    if (!is_list(cty) || cty->as.list.len != 2 ||
+        !atom_eq(cty->as.list.items[0], "shared"))
+      return bfail(b, op, "shared.clone requires a shared handle");
     em(f, "  call void @anl_shared_retain(ptr %s)", v);
-    *ot = "ptr"; *ov = v; *oct = cty; *oderef = cty; return true;
-  }
-  if (atom_eq(head, "shared.drop")) {
-    if (len != 2) return bfail(b, op, "shared.drop takes handle");
-    char *t=NULL,*v=NULL;
-    if (!resolve_operand(f, it[1], &t, &v, NULL)) return false;
-    em(f, "  call void @anl_shared_release(ptr %s)", v);
-    return true;
+    *ot = "ptr"; *ov = v; *oct = cty; *oderef = cty->as.list.items[1]; return true;
   }
   if (atom_eq(head, "shared.borrow")) {
     if (len != 4) return bfail(b, op, "invalid shared.borrow");
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
-    const anl_sexpr *inner = cty;
-    if (cty && is_list(cty) && cty->as.list.len >= 2 &&
-        (atom_eq(cty->as.list.items[0], "own") || atom_eq(cty->as.list.items[0], "shared")))
-      inner = cty->as.list.items[1];
-    *ot = "ptr"; *ov = v; *oderef = inner; return true;
+    if (!is_list(cty) || cty->as.list.len != 2 ||
+        !atom_eq(cty->as.list.items[0], "shared"))
+      return bfail(b, op, "shared.borrow requires a shared handle");
+    const anl_sexpr *inner = cty->as.list.items[1];
+    char *checked = new_val(f);
+    em(f, "  %s = call ptr @anl_shared_payload(ptr %s)", checked, v);
+    *ot = "ptr"; *ov = checked; *oderef = inner;
+    *oct = b_region_ref_type(b, "ref", it[2], inner);
+    if (*oct == NULL) return false;
+    return true;
   }
   if (atom_eq(head, "reborrow.shared") || atom_eq(head, "reborrow.mut")) {
     if (len != 4) return bfail(b, op, "invalid reborrow");
     size_t ri = 0;
-    char *t=NULL,*v=NULL; const anl_sexpr *cty=NULL;
+    char *t = NULL, *v = NULL; const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[3], &t, &v, &cty)) return false;
     const anl_sexpr *inner = NULL;
     if (temp_index(it[3], &ri)) inner = f->temp_deref[ri];
-    if (!inner) inner = cty;
-    *ot = "ptr"; *ov = v; *oderef = inner; return true;
+    if (inner == NULL && is_list(cty) && cty->as.list.len == 3 &&
+        is_atom(cty->as.list.items[0]) &&
+        (atom_eq(cty->as.list.items[0], "ref") ||
+         atom_eq(cty->as.list.items[0], "ref-mut")))
+      inner = cty->as.list.items[2];
+    if (inner == NULL) inner = cty;
+    if (inner == NULL) return bfail(b, op, "reborrow requires a reference type");
+    *ot = "ptr"; *ov = v; *oderef = inner;
+    *oct = b_region_ref_type(b, atom_eq(head, "reborrow.mut") ? "ref-mut" : "ref",
+                             it[2], inner);
+    if (*oct == NULL) return false;
+    return true;
   }
   if (atom_eq(head, "borrow.shared") || atom_eq(head, "borrow.mut")) {
     if (len != 4) return bfail(b, op, "invalid borrow");
@@ -2259,6 +2794,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *ot = "ptr";
     *ov = ptr;
     *oderef = cty;
+    *oct = b_region_ref_type(b, atom_eq(head, "borrow.mut") ? "ref-mut" : "ref",
+                             it[2], cty);
+    if (*oct == NULL) return false;
     return true;
   }
   if (atom_eq(head, "arith")) {
@@ -8021,32 +8559,33 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   f.is_main = atom_eq(fn->as.list.items[1], "main");
   f.ret_type = ret->as.list.items[1];
   anl_buf_init(&f.body);
+  anl_buf_init(&f.scratch);
   anl_buf sig; anl_buf_init(&sig);
   size_t pc = 0;
   for (size_t i = 1; i < params->as.list.len; ++i) {
     size_t idx = 0;
-    if (!add_local_entry(&f, params->as.list.items[i], &idx)) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
+    if (!add_local_entry(&f, params->as.list.items[i], &idx)) { anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
     blocal *loc = &f.locals[idx];
     char argname[32];
     snprintf(argname, sizeof(argname), "%%arg%zu", pc);
     if (!b_append(b, &sig, "%s%s %s", pc == 0 ? "" : ", ", loc->lltype, argname)) {
-      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+      anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
     pc += 1;
   }
   if (locals) {
     for (size_t i = 1; i < locals->as.list.len; ++i) {
       size_t idx = 0;
-      if (!add_local_entry(&f, locals->as.list.items[i], &idx)) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
+      if (!add_local_entry(&f, locals->as.list.items[i], &idx)) { anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
     }
   }
   if (f.is_main) {
     if (!b_append(b, &sig, "%si32 %%anl_argc, ptr %%anl_argv", sig.len > 0 ? ", " : "")) {
-      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+      anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
   }
   char *rty = lltype(b, f.ret_type);
-  if (!rty) { anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
+  if (!rty) { anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false; }
   const bool is_main = atom_eq(fn->as.list.items[1], "main");
   const bool is_export = fn_part(fn, "export") != NULL;
   const bool native_export =
@@ -8083,12 +8622,12 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
         !dbg_md_line(b, "!%zu = !{null}", arglist_md) ||
         !dbg_subprogram(b, f.sub_md, sub_name, linkage_name, f.fn_line,
                         types_md, f.sub_file_md)) {
-      anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+      anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
     }
     for (size_t i = 0; i < f.local_count; ++i) {
       f.local_var_md[i] = dbg_local_md(&f, i, i < pc ? i + 1u : 0);
       if (f.local_var_md[i] == 0) {
-        anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+        anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
       }
     }
     f.cur_line = f.fn_line;
@@ -8102,7 +8641,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
       if (!b_append(b, &ptypes, "%s%s", i == 0 ? "" : ", ",
                     f.locals[i].lltype)) {
         anl_buf_free(&ptypes);
-        anl_buf_free(&f.body);
+        anl_buf_free(&f.scratch); anl_buf_free(&f.body);
         anl_buf_free(&sig);
         return false;
       }
@@ -8112,7 +8651,7 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
   const char *emit_sym = fn_ll_symbol(b, fn->as.list.items[1], &emit_len);
   if (!emit_sym) {
     anl_buf_free(&ptypes);
-    anl_buf_free(&f.body);
+    anl_buf_free(&f.scratch); anl_buf_free(&f.body);
     anl_buf_free(&sig);
     return false;
   }
@@ -8129,13 +8668,13 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
                 (int)sig.len, sig.data ? (char *)sig.data : "",
                 is_inline ? " alwaysinline" : "")) {
     anl_buf_free(&ptypes);
-    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+    anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   if (b->dbg != NULL && !b_append(b, out, " !dbg !%zu", f.sub_md)) {
-    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+    anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   if (!b_append(b, out, " {\n")) {
-    anl_buf_free(&f.body); anl_buf_free(&sig); return false;
+    anl_buf_free(&f.scratch); anl_buf_free(&f.body); anl_buf_free(&sig); return false;
   }
   anl_buf_free(&sig);
   ssa_prepare(&f, blocks, pc);
@@ -8177,17 +8716,38 @@ static bool emit_function(bctx *b, const anl_sexpr *fn, anl_buf *out) {
          f.locals[i].lltype, iv, f.local_var_md[i]);
     }
   }
+  size_t scratch_pos = f.body.len;
   em(&f, "  br label %%bb_entry");
   for (size_t i = 1; i < blocks->as.list.len; ++i) {
     size_t bi = i - 1u;
     ssa_begin_block(&f, bi);
     if (!emit_block(&f, blocks->as.list.items[i])) {
-      anl_buf_free(&f.body); return false;
+      anl_buf_free(&f.scratch); anl_buf_free(&f.body); return false;
     }
     if (f.use_ssa && bi < 128u) f.ssa_exit_label[bi] = f.cur_label;
     ssa_end_block(&f, bi);
   }
-  if (!ssa_insert_phis(&f)) { anl_buf_free(&f.body); return false; }
+  if (!ssa_insert_phis(&f)) {
+    anl_buf_free(&f.scratch); anl_buf_free(&f.body); return false;
+  }
+  if (f.scratch.len > 0) {
+    anl_buf next;
+    anl_buf_init(&next);
+    bool ok = anl_buf_append(&next, f.body.data, scratch_pos) &&
+              anl_buf_append(&next, f.scratch.data, f.scratch.len) &&
+              anl_buf_append(&next, f.body.data + scratch_pos,
+                             f.body.len - scratch_pos);
+    if (!ok) {
+      anl_buf_free(&next);
+      anl_buf_free(&f.scratch);
+      anl_buf_free(&f.body);
+      b->oom = true;
+      return false;
+    }
+    anl_buf_free(&f.body);
+    f.body = next;
+  }
+  anl_buf_free(&f.scratch);
   dbg_set_node(&f, fn);
   em(&f, "bb_anl_unreachable:");
   em(&f, "  unreachable");
@@ -9787,6 +10347,7 @@ static const char k_anl_alloc_helper[] =
 "@anl_str_lock = internal global i32 0\n"
 "@anl_argc = internal global i64 0\n"
 "@anl_argv = internal global ptr null\n"
+"@anl_region_tokens = internal global ptr null\n"
 "define internal void @anl_str_lock_acquire() nounwind {\n"
 "entry:\n"
 "  br label %try\n"
@@ -9834,19 +10395,69 @@ static const char k_anl_alloc_helper[] =
 "  call void @anl_str_lock_acquire()\n"
 "  %h = load ptr, ptr @anl_str_head\n"
 "  store ptr null, ptr @anl_str_head\n"
+"  %rt = load ptr, ptr @anl_region_tokens\n"
+"  store ptr null, ptr @anl_region_tokens\n"
 "  call void @anl_str_lock_release()\n"
 "  br label %loop\n"
 "loop:\n"
 "  %p = phi ptr [ %h, %entry ], [ %next, %body ]\n"
 "  %isnull = icmp eq ptr %p, null\n"
-"  br i1 %isnull, label %done, label %body\n"
+"  br i1 %isnull, label %rtloop_pre, label %body\n"
 "body:\n"
 "  %next = load ptr, ptr %p\n"
 "  call void @free(ptr %p)\n"
 "  br label %loop\n"
+"rtloop_pre:\n"
+"  br label %rtloop\n"
+"rtloop:\n"
+"  %tp = phi ptr [ %rt, %rtloop_pre ], [ %tnext, %rtbody ]\n"
+"  %tisnull = icmp eq ptr %tp, null\n"
+"  br i1 %tisnull, label %done, label %rtbody\n"
+"rtbody:\n"
+"  %tnext = load ptr, ptr %tp\n"
+"  call void @anl_obj_free(ptr %tp)\n"
+"  br label %rtloop\n"
 "done:\n"
 "  ret void\n"
-"}\n\n"
+"}\n"
+"define internal dso_local ptr @anl_obj_alloc_align(i64 %size, i64 %align) nounwind {\n"
+"entry:\n"
+"  %small = icmp ult i64 %align, 8\n"
+"  %a0 = select i1 %small, i64 8, i64 %align\n"
+"  %z = icmp eq i64 %size, 0\n"
+"  %s0 = select i1 %z, i64 1, i64 %size\n"
+"  %t1 = add i64 %s0, %a0\n"
+"  %ov1 = icmp ult i64 %t1, %s0\n"
+"  %rawsz = add i64 %t1, 8\n"
+"  %ov2 = icmp ult i64 %rawsz, %t1\n"
+"  %am1 = sub i64 %a0, 1\n"
+"  %pow = and i64 %a0, %am1\n"
+"  %np = icmp ne i64 %pow, 0\n"
+"  %b1 = or i1 %ov1, %ov2\n"
+"  %bad = or i1 %b1, %np\n"
+"  br i1 %bad, label %fail, label %alloc\n"
+"alloc:\n"
+"  %raw = call ptr @malloc(i64 %rawsz)\n"
+"  %null = icmp eq ptr %raw, null\n"
+"  br i1 %null, label %fail, label %alignit\n"
+"alignit:\n"
+"  %rawi = ptrtoint ptr %raw to i64\n"
+"  %off = add i64 %rawi, 8\n"
+"  %sum = add i64 %off, %am1\n"
+"  %ov3 = icmp ult i64 %sum, %off\n"
+"  br i1 %ov3, label %fail, label %alignedb\n"
+"alignedb:\n"
+"  %neg = xor i64 %am1, -1\n";
+static const char k_anl_alloc_helper_b[] =
+"  %alignedi = and i64 %sum, %neg\n"
+"  %aligned = inttoptr i64 %alignedi to ptr\n"
+"  %back = getelementptr i8, ptr %aligned, i64 -8\n"
+"  store ptr %raw, ptr %back\n"
+"  ret ptr %aligned\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"}\n"
 "define internal dso_local ptr @anl_cell_alloc(i64 %size) nounwind {\n"
 "entry:\n"
 "  %z = icmp eq i64 %size, 0\n"
@@ -9862,66 +10473,168 @@ static const char k_anl_alloc_helper[] =
 "}\n"
 "define internal dso_local void @anl_cell_free(ptr %p) nounwind {\n"
 "entry:\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %done, label %body\n"
+"body:\n"
 "  call void @free(ptr %p)\n"
+"  br label %done\n"
+"done:\n"
 "  ret void\n"
 "}\n"
-"define internal dso_local ptr @anl_shared_alloc(i64 %size) nounwind {\n"
+"define internal dso_local void @anl_obj_free(ptr %p) nounwind {\n"
 "entry:\n"
-"  %tot = add i64 %size, 8\n"
-"  %base = call ptr @anl_cell_alloc(i64 %tot)\n"
-"  store i64 1, ptr %base\n"
-"  %p = getelementptr i8, ptr %base, i64 8\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %done, label %body\n"
+"body:\n"
+"  %back = getelementptr i8, ptr %p, i64 -8\n"
+"  %raw = load ptr, ptr %back\n"
+"  call void @free(ptr %raw)\n"
+"  br label %done\n"
+"done:\n"
+"  ret void\n"
+"}\n"
+"define internal dso_local ptr @anl_shared_alloc(i64 %size, i64 %align) nounwind {\n"
+"entry:\n"
+"  %toobig = icmp ugt i64 %align, 32\n"
+"  br i1 %toobig, label %fail, label %checksize\n"
+"checksize:\n"
+"  %z = icmp eq i64 %size, 0\n"
+"  %s0 = select i1 %z, i64 1, i64 %size\n"
+"  %tot = add i64 %s0, 32\n"
+"  %ov = icmp ult i64 %tot, %s0\n"
+"  br i1 %ov, label %fail, label %ok\n"
+"ok:\n"
+"  %base = call ptr @anl_obj_alloc_align(i64 %tot, i64 32)\n"
+"  store i64 1, ptr %base, align 8\n"
+"  %p = getelementptr i8, ptr %base, i64 32\n"
 "  ret ptr %p\n"
+"fail:\n"
+"  call void @abort()\n"
+"  unreachable\n"
 "}\n"
 "define internal dso_local void @anl_shared_retain(ptr %p) nounwind {\n"
 "entry:\n"
-"  %base = getelementptr i8, ptr %p, i64 -8\n"
-"  %c = load i64, ptr %base\n"
-"  %c2 = add i64 %c, 1\n"
-"  store i64 %c2, ptr %base\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"ok:\n"
+"  %base = getelementptr i8, ptr %p, i64 -32\n"
+"  %old = atomicrmw add ptr %base, i64 1 acq_rel\n"
+"  %low = icmp slt i64 %old, 1\n"
+"  %max = icmp eq i64 %old, 9223372036854775807\n"
+"  %bad = or i1 %low, %max\n"
+"  br i1 %bad, label %fail, label %done\n"
+"done:\n"
 "  ret void\n"
+"fail:\n"
+"  call void @anl_str_cleanup()\n"
+"  call void @abort()\n"
+"  unreachable\n"
 "}\n"
-"define internal dso_local void @anl_shared_release(ptr %p) nounwind {\n"
+"define internal dso_local ptr @anl_shared_payload(ptr %p) nounwind {\n"
 "entry:\n"
-"  %base = getelementptr i8, ptr %p, i64 -8\n"
-"  %c = load i64, ptr %base\n"
-"  %c2 = sub i64 %c, 1\n"
-"  store i64 %c2, ptr %base\n"
-"  %z = icmp sle i64 %c2, 0\n"
-"  br i1 %z, label %freeit, label %done\n"
-"freeit:\n"
-"  call void @anl_cell_free(ptr %base)\n"
-"  br label %done\n""done:\n"
-"  ret void\n"
-"}\n"
-"define internal dso_local ptr @anl_region_push(ptr %headp, i64 %size) nounwind {\n"
-"entry:\n"
-"  %tot = add i64 %size, 16\n"
-"  %base = call ptr @anl_cell_alloc(i64 %tot)\n"
-"  %old = load ptr, ptr %headp\n"
-"  store ptr %old, ptr %base\n"
-"  store ptr %base, ptr %headp\n"
-"  %p = getelementptr i8, ptr %base, i64 16\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"ok:\n"
 "  ret ptr %p\n"
+"fail:\n"
+"  call void @anl_str_cleanup()\n"
+"  call void @abort()\n"
+"  unreachable\n"
 "}\n"
-"define internal dso_local void @anl_region_free_slot(ptr %headp) nounwind {\n"
+"define internal dso_local ptr @anl_region_open() nounwind {\n"
 "entry:\n"
-"  %head = load ptr, ptr %headp\n"
+"  %tok = call ptr @anl_obj_alloc_align(i64 24, i64 8)\n"
+"  store ptr null, ptr %tok\n"
+"  %sp = getelementptr i8, ptr %tok, i64 8\n"
+"  store i64 1, ptr %sp\n"
+"  %hp = getelementptr i8, ptr %tok, i64 16\n"
+"  store ptr null, ptr %hp\n"
+"  call void @anl_str_lock_acquire()\n"
+"  %old = load ptr, ptr @anl_region_tokens\n"
+"  store ptr %old, ptr %tok\n"
+"  store ptr %tok, ptr @anl_region_tokens\n"
+"  call void @anl_str_lock_release()\n"
+"  ret ptr %tok\n"
+"}\n"
+"define internal dso_local ptr @anl_region_push(ptr %tok, i64 %size, i64 %align, ptr %dropfn) nounwind {\n"
+"entry:\n"
+"  %isnull = icmp eq ptr %tok, null\n"
+"  br i1 %isnull, label %fail, label %chkstate\n"
+"chkstate:\n"
+"  %sp = getelementptr i8, ptr %tok, i64 8\n";
+static const char k_anl_alloc_helper_c[] =
+"  %st = load i64, ptr %sp\n"
+"  %isopen = icmp eq i64 %st, 1\n"
+"  br i1 %isopen, label %chkargs, label %fail\n"
+"chkargs:\n"
+"  %alow = icmp ult i64 %align, 8\n"
+"  %ahigh = icmp ugt i64 %align, 32\n"
+"  %am1 = sub i64 %align, 1\n"
+"  %pow = and i64 %align, %am1\n"
+"  %np = icmp ne i64 %pow, 0\n"
+"  %b1 = or i1 %alow, %ahigh\n"
+"  %bad = or i1 %b1, %np\n"
+"  br i1 %bad, label %fail, label %calc\n"
+"calc:\n"
+"  %z = icmp eq i64 %size, 0\n"
+"  %s0 = select i1 %z, i64 1, i64 %size\n"
+"  %tot = add i64 %s0, 32\n"
+"  %ov = icmp ult i64 %tot, %s0\n"
+"  br i1 %ov, label %fail, label %alloc\n"
+"alloc:\n"
+"  %base = call ptr @anl_obj_alloc_align(i64 %tot, i64 32)\n"
+"  %hp = getelementptr i8, ptr %tok, i64 16\n"
+"  %old = load ptr, ptr %hp\n"
+"  store ptr %old, ptr %base\n"
+"  %dp = getelementptr i8, ptr %base, i64 8\n"
+"  store ptr %dropfn, ptr %dp\n"
+"  store ptr %base, ptr %hp\n"
+"  %payload = getelementptr i8, ptr %base, i64 32\n"
+"  ret ptr %payload\n"
+"fail:\n"
+"  call void @anl_str_cleanup()\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"}\n"
+"define internal dso_local void @anl_region_close(ptr %tok) nounwind {\n"
+"entry:\n"
+"  %isnull = icmp eq ptr %tok, null\n"
+"  br i1 %isnull, label %fail, label %chk\n"
+"chk:\n"
+"  %sp = getelementptr i8, ptr %tok, i64 8\n"
+"  %st = load i64, ptr %sp\n"
+"  %isopen = icmp eq i64 %st, 1\n"
+"  br i1 %isopen, label %ok, label %fail\n"
+"ok:\n"
+"  store i64 2, ptr %sp\n"
+"  %hp = getelementptr i8, ptr %tok, i64 16\n"
+"  %head = load ptr, ptr %hp\n"
+"  store ptr null, ptr %hp\n"
 "  br label %loop\n"
 "loop:\n"
-"  %p = phi ptr [ %head, %entry ], [ %next, %body ]\n"
+"  %p = phi ptr [ %head, %ok ], [ %next, %freeit ]\n"
 "  %isn = icmp eq ptr %p, null\n"
 "  br i1 %isn, label %done, label %body\n"
 "body:\n"
 "  %next = load ptr, ptr %p\n"
-"  call void @anl_cell_free(ptr %p)\n"
+"  %dp = getelementptr i8, ptr %p, i64 8\n"
+"  %fn = load ptr, ptr %dp\n"
+"  %hasfn = icmp ne ptr %fn, null\n"
+"  br i1 %hasfn, label %dropit, label %freeit\n"
+"dropit:\n"
+"  %payload = getelementptr i8, ptr %p, i64 32\n"
+"  call void %fn(ptr %payload)\n"
+"  br label %freeit\n"
+"freeit:\n"
+"  call void @anl_obj_free(ptr %p)\n"
 "  br label %loop\n"
 "done:\n"
-"  store ptr null, ptr %headp\n"
 "  ret void\n"
-"}\n"
-"\n"
-;
+"fail:\n"
+"  call void @anl_str_cleanup()\n"
+"  call void @abort()\n"
+"  unreachable\n"
+"}\n";
 
 static const char k_anl_str_from_i64[] =
 "define internal dso_local { ptr, i64 } @anl_str_from_i64(i64 %value) nounwind {\n"
@@ -14386,6 +15099,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   anl_buf_init(&b.globals);
   anl_buf_init(&b.declares);
+  anl_buf_init(&b.drop_defs);
   anl_buf_init(&b.dbg_md);
   if (is_list(module->functions)) scan_fnrefs(&b, module->functions);
   if (is_list(module->imports)) scan_fnrefs(&b, module->imports);
@@ -14522,6 +15236,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         return b.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
+  if (b.drop_defs.len > 0 &&
+      !anl_buf_append(out, b.drop_defs.data, b.drop_defs.len))
+    return ANL_ERR_OOM;
   size_t helpers_begin = out->len;
   if (b.need_str_join)
     if (!anl_buf_append(out, k_anl_str_join, strlen(k_anl_str_join))) return ANL_ERR_OOM;
@@ -14680,6 +15397,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   if (!ensure_plain_decl(&b, "R:malloc", "declare ptr @malloc(i64)") ||
       !ensure_plain_decl(&b, "R:free", "declare void @free(ptr)")) return ANL_ERR_OOM;
   if (!anl_buf_append(out, k_anl_alloc_helper, strlen(k_anl_alloc_helper))) return ANL_ERR_OOM;
+  if (!anl_buf_append(out, k_anl_alloc_helper_b, strlen(k_anl_alloc_helper_b))) return ANL_ERR_OOM;
+  if (!anl_buf_append(out, k_anl_alloc_helper_c, strlen(k_anl_alloc_helper_c))) return ANL_ERR_OOM;
   size_t helpers_end = out->len;
   if (!b_append(&b, out, "declare void @abort()\n")) return ANL_ERR_OOM;
   if (dbg != NULL &&
@@ -14764,6 +15483,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   anl_buf_free(&b.globals);
   anl_buf_free(&b.declares);
+  anl_buf_free(&b.drop_defs);
   anl_buf_free(&b.dbg_md);
   if (b.failed) return ANL_ERR_CHECK;
   return b.oom ? ANL_ERR_OOM : ANL_OK;

@@ -17,6 +17,7 @@ make mcp-test        # MCP stdio smoke test
 make mem-test        # native ASan/LSAN leak smoke test
 make io-test         # file/stdin/args/env dual-backend smoke test
 make backend-test    # native backend own/shared/region/reborrow/check.cond
+make llvm-own-region-test # LLVM region/own/shared/reborrow lifecycle, dual-backend parity, negative checks and ASan/UBSan smoke
 make consistency-test # interpreter/native output consistency + leak checks
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make simd-test       # u8x16 SIMD builtins and std.simd parity

@@ -731,6 +731,20 @@ static bool build_place_key(anl_fn_val *fnv, const anl_sexpr *expr,
            anl_buf_append_byte(buf, (unsigned char)'.') &&
            key_append_atom(fnv, buf, items[3]);
   }
+  if (atom_is(items[0], "deref") && len == 2) {
+    const anl_sexpr *operand = items[1];
+    if (!is_atom(operand)) {
+      return false;
+    }
+    if (is_temp_atom(operand)) {
+      return anl_buf_append(buf, "@handle:", 8) &&
+             key_append_atom(fnv, buf, operand);
+    }
+    if (operand->as.atom.len >= 1 && operand->as.atom.data[0] == '$') {
+      return build_place_key(fnv, operand, buf);
+    }
+    return false;
+  }
   return false;
 }
 
@@ -824,6 +838,9 @@ static size_t find_place_index(const anl_fn_val *fnv, const char *key,
 }
 
 static size_t place_key_index(anl_fn_val *fnv, const anl_sexpr *expr) {
+  if (place_contains_deref(expr)) {
+    return (size_t)-1;
+  }
   anl_buf buf;
   anl_buf_init(&buf);
   if (!build_place_key(fnv, expr, &buf)) {
@@ -934,6 +951,9 @@ static bool register_place_node(anl_fn_val *fnv, const char *key, size_t len,
 
 static bool collect_place_operand(anl_fn_val *fnv, const anl_sexpr *place,
                                   anl_place_node **head, size_t *count) {
+  if (place_contains_deref(place)) {
+    return true;
+  }
   const char *key = NULL;
   size_t len = 0;
   if (!place_key_copy(fnv, place, &key, &len)) {
@@ -1150,6 +1170,23 @@ static bool check_temp_uses(anl_fn_val *fnv, const anl_val_state *state,
         }
       }
     }
+    if (info->type != NULL && type_is_owned_temp(info->type)) {
+      const uint8_t status = state->temps[idx];
+      if (status == (uint8_t)ANL_TEMP_CONSUMED) {
+        if (report) {
+          val_fail(fnv->validator, expr, ANL_DIAG_E_INIT_READ, "V2",
+                   "temporary is already consumed");
+        }
+        return false;
+      }
+      if (status == (uint8_t)ANL_TEMP_MAYBE) {
+        if (report) {
+          val_fail(fnv->validator, expr, ANL_DIAG_E_INIT_READ, "V2",
+                   "temporary is consumed on only some paths");
+        }
+        return false;
+      }
+    }
     if (info->type != NULL) {
       anl_sem_kind kind = info->type->kind;
       if (kind == ANL_SEM_REF || kind == ANL_SEM_REF_MUT ||
@@ -1258,6 +1295,41 @@ static bool check_new_loan_conflict(anl_fn_val *fnv,
       if (report) {
         val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
                  "new loan conflicts with an active loan");
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool check_handle_loan_conflict(anl_fn_val *fnv,
+                                       const anl_val_state *state,
+                                       const anl_sexpr *atom, bool report,
+                                       const anl_sexpr *at) {
+  if (!is_atom(atom)) {
+    return true;
+  }
+  const char *key = NULL;
+  size_t key_len = 0;
+  bool have_key = false;
+  if (is_temp_atom(atom)) {
+    have_key = key_copy_text(fnv, "@handle:", atom, &key, &key_len);
+  } else if (atom->as.atom.len >= 1 && atom->as.atom.data[0] == '$') {
+    have_key = place_key_copy(fnv, atom, &key, &key_len);
+  }
+  if (!have_key) {
+    return true;
+  }
+  for (size_t i = 0; i < fnv->loan_count; ++i) {
+    if (!loan_is_live(state->loans[i]) ||
+        fnv->loans[i].key == NULL || fnv->loans[i].key_len == 0) {
+      continue;
+    }
+    if (keys_overlap(key, key_len, fnv->loans[i].key,
+                     fnv->loans[i].key_len)) {
+      if (report) {
+        val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                 "handle cannot be consumed while its payload is borrowed");
       }
       return false;
     }
@@ -3146,6 +3218,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (report && !drop_type_ok(fnv, operand, type)) {
         return false;
       }
+      if (!check_handle_loan_conflict(fnv, state, operand, report, op)) {
+        return false;
+      }
       return consume_temp_operand(fnv, state, operand, report);
     }
     if (!check_access_conflict(fnv, state, operand, true, report)) {
@@ -3514,11 +3589,19 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report);
   }
 
-  if (atom_is(head, "own.new") || atom_is(head, "shared.new") ||
-      atom_is(head, "own.take") || atom_is(head, "own.drop") ||
+  if (atom_is(head, "own.new") || atom_is(head, "shared.new")) {
+    if (len != 2) {
+      return true;
+    }
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "own.take") || atom_is(head, "own.drop") ||
       atom_is(head, "shared.drop")) {
     if (len != 2) {
       return true;
+    }
+    if (!check_handle_loan_conflict(fnv, state, items[1], report, op)) {
+      return false;
     }
     return consume_temp_operand(fnv, state, items[1], report);
   }
@@ -5140,7 +5223,47 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
           }
         } else if (atom_is(head, "borrow.shared") ||
                    atom_is(head, "borrow.mut") || index_op) {
-          has_key = place_key_copy(fnv, src_operand, &key, &key_len);
+          if (atom_is(head, "borrow.shared") ||
+              atom_is(head, "borrow.mut")) {
+            const size_t src_idx =
+                is_atom(src_operand) && is_temp_atom(src_operand)
+                    ? find_temp_info(fnv, src_operand)
+                    : (size_t)-1;
+            if (src_idx != (size_t)-1 &&
+                fnv->temps[src_idx].origin_loan != (size_t)-1) {
+              const size_t parent = fnv->temps[src_idx].origin_loan;
+              fnv->loans[loan_idx].parent_loan = parent;
+              if (parent < fnv->loan_count &&
+                  fnv->loans[parent].key != NULL &&
+                  fnv->loans[parent].key_len > 0) {
+                key = fnv->loans[parent].key;
+                key_len = fnv->loans[parent].key_len;
+                has_key = true;
+              }
+            } else if (is_list(src_operand) &&
+                       src_operand->as.list.len == 2 &&
+                       atom_is(src_operand->as.list.items[0], "deref") &&
+                       is_atom(src_operand->as.list.items[1]) &&
+                       is_temp_atom(src_operand->as.list.items[1])) {
+              const size_t inner_idx =
+                  find_temp_info(fnv, src_operand->as.list.items[1]);
+              if (inner_idx != (size_t)-1 &&
+                  fnv->temps[inner_idx].origin_loan != (size_t)-1) {
+                const size_t parent = fnv->temps[inner_idx].origin_loan;
+                fnv->loans[loan_idx].parent_loan = parent;
+                if (parent < fnv->loan_count &&
+                    fnv->loans[parent].key != NULL &&
+                    fnv->loans[parent].key_len > 0) {
+                  key = fnv->loans[parent].key;
+                  key_len = fnv->loans[parent].key_len;
+                  has_key = true;
+                }
+              }
+            }
+          }
+          if (!has_key) {
+            has_key = place_key_copy(fnv, src_operand, &key, &key_len);
+          }
         } else if (atom_is(head, "shared.borrow")) {
           has_key = key_copy_text(fnv, "@handle:", items[3], &key, &key_len);
         } else {

@@ -2566,6 +2566,125 @@ static bool resolve_operand_value(anl_fn_ctx *fc, const anl_sexpr *expr,
   return resolve_place(fc, expr, out);
 }
 
+typedef enum anl_place_mut_kind {
+  ANL_PLACE_MUT_OK = 0,
+  ANL_PLACE_MUT_SHARED,
+  ANL_PLACE_MUT_IMMUT_REF,
+  ANL_PLACE_MUT_IMMUT_SLICE,
+  ANL_PLACE_MUT_IMMUT_PTR
+} anl_place_mut_kind;
+
+typedef enum anl_place_life_kind {
+  ANL_PLACE_LIFE_UNKNOWN = 0,
+  ANL_PLACE_LIFE_FRAME,
+  ANL_PLACE_LIFE_REGION
+} anl_place_life_kind;
+
+static anl_place_mut_kind place_mut_kind(anl_fn_ctx *fc,
+                                         const anl_sexpr *place) {
+  const anl_sexpr *cur = place;
+  while (is_list(cur) && cur->as.list.len >= 2 &&
+         is_atom(cur->as.list.items[0])) {
+    const anl_sexpr *h = cur->as.list.items[0];
+    if (atom_is(h, "field") || atom_is(h, "index") ||
+        atom_is(h, "variant")) {
+      cur = cur->as.list.items[1];
+      continue;
+    }
+    if (atom_is(h, "deref") && cur->as.list.len == 2) {
+      anl_sem_type *op = NULL;
+      if (!resolve_deref_operand(fc, cur->as.list.items[1], &op) ||
+          op == NULL) {
+        return ANL_PLACE_MUT_OK;
+      }
+      switch (op->kind) {
+        case ANL_SEM_SHARED:
+          return ANL_PLACE_MUT_SHARED;
+        case ANL_SEM_REF:
+          return ANL_PLACE_MUT_IMMUT_REF;
+        case ANL_SEM_SLICE:
+          return ANL_PLACE_MUT_IMMUT_SLICE;
+        case ANL_SEM_PTR:
+          return ANL_PLACE_MUT_IMMUT_PTR;
+        default:
+          return ANL_PLACE_MUT_OK;
+      }
+    }
+    return ANL_PLACE_MUT_OK;
+  }
+  return ANL_PLACE_MUT_OK;
+}
+
+static bool check_place_writable(anl_fn_ctx *fc, const anl_sexpr *place,
+                                 const anl_sexpr *at, bool for_move) {
+  const anl_place_mut_kind kind = place_mut_kind(fc, place);
+  if (kind == ANL_PLACE_MUT_OK) {
+    return true;
+  }
+  const char *msg = "shared payload is immutable";
+  if (kind == ANL_PLACE_MUT_SHARED) {
+    msg = for_move ? "cannot move out of shared payload"
+                   : "shared payload is immutable";
+  } else if (kind == ANL_PLACE_MUT_IMMUT_REF) {
+    msg = for_move ? "cannot move out of an immutable reference"
+                   : "cannot mutate through an immutable reference";
+  } else if (kind == ANL_PLACE_MUT_IMMUT_SLICE) {
+    msg = for_move ? "cannot move out of an immutable slice"
+                   : "cannot mutate through an immutable slice";
+  } else {
+    msg = for_move ? "cannot move out of an immutable pointer"
+                   : "cannot mutate through an immutable pointer";
+  }
+  return chk_fail(fc->checker, at, ANL_DIAG_TYPE_INVALID, "TYPE", msg);
+}
+
+static anl_place_life_kind place_lifetime_region(anl_fn_ctx *fc,
+                                                const anl_sexpr *place,
+                                                const anl_sexpr **out_region) {
+  if (out_region != NULL) *out_region = NULL;
+  const anl_sexpr *cur = place;
+  while (is_list(cur) && cur->as.list.len >= 2 &&
+         is_atom(cur->as.list.items[0])) {
+    const anl_sexpr *h = cur->as.list.items[0];
+    if (atom_is(h, "field") || atom_is(h, "index") ||
+        atom_is(h, "variant")) {
+      cur = cur->as.list.items[1];
+      continue;
+    }
+    if (atom_is(h, "deref") && cur->as.list.len == 2) {
+      anl_sem_type *op = NULL;
+      if (!resolve_deref_operand(fc, cur->as.list.items[1], &op) ||
+          op == NULL) {
+        return ANL_PLACE_LIFE_UNKNOWN;
+      }
+      if (op->kind == ANL_SEM_REF || op->kind == ANL_SEM_REF_MUT ||
+          op->kind == ANL_SEM_SLICE || op->kind == ANL_SEM_SLICE_MUT) {
+        if (out_region != NULL) *out_region = op->region;
+        return op->region != NULL ? ANL_PLACE_LIFE_REGION
+                                  : ANL_PLACE_LIFE_UNKNOWN;
+      }
+      if (op->kind == ANL_SEM_OWN || op->kind == ANL_SEM_SHARED) {
+        return ANL_PLACE_LIFE_FRAME;
+      }
+      return ANL_PLACE_LIFE_UNKNOWN;
+    }
+    return ANL_PLACE_LIFE_UNKNOWN;
+  }
+  if (is_atom(cur) && is_sigil_ident(cur, '$')) {
+    return ANL_PLACE_LIFE_FRAME;
+  }
+  return ANL_PLACE_LIFE_UNKNOWN;
+}
+
+static anl_sexpr atom_view(const char *text) {
+  anl_sexpr e;
+  memset(&e, 0, sizeof(e));
+  e.kind = ANL_SEXPR_ATOM;
+  e.as.atom.data = text;
+  e.as.atom.len = strlen(text);
+  return e;
+}
+
 static bool check_region_atom(anl_fn_ctx *fc, const anl_sexpr *atom) {
   if (!is_ident_atom(atom)) {
     return chk_fail(fc->checker, atom, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -3896,6 +4015,9 @@ static bool check_slice_op(anl_fn_ctx *fc, const anl_sexpr *form,
                     "slice bounds are out of range");
   }
   const bool is_mut = atom_is(head, "slice.from.mut");
+  if (is_mut && !check_place_writable(fc, items[3], items[3], false)) {
+    return false;
+  }
   *result_type = type_region_ref(
       fc->checker, is_mut ? ANL_SEM_SLICE_MUT : ANL_SEM_SLICE, items[1],
       array->element);
@@ -3963,6 +4085,9 @@ static bool check_ptr_op(anl_fn_ctx *fc, const anl_sexpr *form,
     }
     anl_sem_type *place_type = NULL;
     if (!resolve_place(fc, items[1], &place_type)) {
+      return false;
+    }
+    if (!check_place_writable(fc, items[1], items[1], false)) {
       return false;
     }
     if (!sem_ptr_target_valid(fc->checker, place_type, 0)) {
@@ -4668,6 +4793,10 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "copy requires a Copy type");
     }
+    if (atom_is(head, "move") &&
+        !check_place_writable(fc, items[1], items[1], true)) {
+      return false;
+    }
     *result_type = type;
     *produces = true;
     return true;
@@ -4682,6 +4811,9 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     anl_sem_type *value_type = NULL;
     if (!resolve_place(fc, items[1], &place_type) ||
         !lookup_temp(fc, items[2], &value_type)) {
+      return false;
+    }
+    if (!check_place_writable(fc, items[1], items[1], false)) {
       return false;
     }
     return expect_assignable(fc, items[2], value_type, place_type);
@@ -8673,8 +8805,29 @@ static bool check_borrow_op(anl_fn_ctx *fc, const anl_sexpr *form,
     if (!resolve_place(fc, items[3], &place_type)) {
       return false;
     }
+    const bool is_mut = atom_is(head, "borrow.mut");
+    if (is_mut && !check_place_writable(fc, items[3], items[3], false)) {
+      return false;
+    }
+    const anl_sexpr *life_region = NULL;
+    const anl_place_life_kind life =
+        place_lifetime_region(fc, items[3], &life_region);
+    if (life == ANL_PLACE_LIFE_FRAME) {
+      anl_sexpr frame_atom = atom_view("frame");
+      if (!region_outlives_in_caller(fc, &frame_atom, items[2])) {
+        return chk_fail(fc->checker, items[2],
+                        ANL_DIAG_E_LOAN_OUTLIVES_REGION, "V7",
+                        "borrow region outlives the borrowed place");
+      }
+    } else if (life == ANL_PLACE_LIFE_REGION && life_region != NULL) {
+      if (!region_outlives_in_caller(fc, life_region, items[2])) {
+        return chk_fail(fc->checker, items[2],
+                        ANL_DIAG_E_LOAN_OUTLIVES_REGION, "V7",
+                        "borrow region outlives the borrowed place");
+      }
+    }
     const anl_sem_kind kind =
-        atom_is(head, "borrow.mut") ? ANL_SEM_REF_MUT : ANL_SEM_REF;
+        is_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF;
     *result_type =
         type_region_ref(fc->checker, kind, items[2], place_type);
     *produces = *result_type != NULL;
@@ -8690,6 +8843,11 @@ static bool check_borrow_op(anl_fn_ctx *fc, const anl_sexpr *form,
       (!is_mut && source->kind != ANL_SEM_REF)) {
     return chk_fail(fc->checker, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE",
                     "reborrow source has the wrong reference kind");
+  }
+  if (source->region == NULL ||
+      !region_outlives_in_caller(fc, source->region, items[2])) {
+    return chk_fail(fc->checker, items[2], ANL_DIAG_E_REGION_RELATION, "V7",
+                    "reborrow region is not shorter than the source region");
   }
   *result_type = type_region_ref(fc->checker,
                                  is_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF,
@@ -8768,6 +8926,9 @@ static bool check_region_index(anl_fn_ctx *fc, const anl_sexpr *form,
                       atom_is(head, "index.proven.mut");
   const bool is_checked = atom_is(head, "index.checked.shared") ||
                           atom_is(head, "index.checked.mut");
+  if (is_mut && !check_place_writable(fc, items[3], items[3], false)) {
+    return false;
+  }
   anl_sem_type *element = NULL;
   if (container->kind == ANL_SEM_ARRAY) {
     element = container->element;

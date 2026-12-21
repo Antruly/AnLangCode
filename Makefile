@@ -219,6 +219,9 @@ io-test: all
 backend-test: all
 	python3 tests/backend_smoke.py
 
+llvm-own-region-test: all
+	python3 tests/llvm_own_region_smoke.py
+
 debug-test: all
 	python3 tests/debug_line_smoke.py
 	python3 tests/debug_import_smoke.py
