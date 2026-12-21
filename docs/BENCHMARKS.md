@@ -32,6 +32,88 @@ stderr 同时打印原始数值与阈值对比行。基线保存在
 并输出 `bench-size regression detected`。如需有意变更样例或编译器输出，运行
 `make bench-size-update` 更新基线并在同一变更中说明原因。
 
+## 集合模块基准与属性序列（`make collections-bench-test`）
+
+运行：
+
+```sh
+make collections-bench-test   # --quick 冒烟：真实耗时/内存 + 属性序列 + 25% 门禁正反例
+make collections-bench        # 完整 10k/100k 基准、Python 对拍、JSON+Markdown 与基线门禁
+make collections-bench-update # 重新生成 tests/bench/collections_baseline.json
+```
+
+实现位于 `tests/bench/collections_bench.py`，冒烟/门禁测试为
+`tests/collections_bench_smoke.py`，基线为
+`tests/bench/collections_baseline.json`。覆盖模块：`std.map`、`std.set`、
+`std.strmap`、`std.gvec`、`std.gmap`、`std.gset`、`std.gstrmap`、`std.deque`、
+`std.pq`、`std.gpq`、`std.bitset`。每个模块按插入 / 查询 / 删除（位集为
+set/test/clear，队列/堆为 push/get/pop 等）执行 N 次操作，默认 N 为
+10,000 与 100,000（`--quick` 为 1,000 与 5,000）。
+
+测量方式：
+
+- 阶段耗时来自原生程序内 `time.monotonic_ns`，默认 7 次取最小值
+  （`--repeat` 可调整，使用最小值抑制共享机器调度/降频噪声）；外部 wall/CPU 与峰值 RSS 由
+  `/usr/bin/time`（或 `os.wait4` 回退）对真实子进程采集；
+- 每阶段计算确定性 64 位校验和，并与同一次运行中独立的 Python
+  `dict`/`set`/`list`/`deque`/`heapq`/`bytearray` 参考模型逐项比对（`parity`
+  与 `python.match`）；不一致或报告非零 `bad` 立即失败；
+- 输出 JSON（默认 `build/collections_bench.json`，`--json -` 可输出到 stdout）
+  与 Markdown 表（默认 `build/collections_bench.md` 并打印到 stdout）；
+- 回归门禁默认阈值 **25%**：每个 `module:size` 的 insert/lookup/remove、CPU ms、
+  峰值 RSS 不得超过基线的 `1.25x`，超限时以非零状态退出并打印各项实测/基线/上限；
+  `--update` 重新生成基线；
+- 属性/随机操作序列：对 11 个模块各生成固定种子随机操作序列（默认 24 步，含
+  空容器/缺键删除/覆盖更新/墓碑与扩容边界/无效句柄/未支持步长/迭代器与
+  字符串空键等），同一源码在参考解释器与原生后端（ASan/LSan 启用时检查泄漏）
+  运行并与 Python 模型逐行比对；冒烟测试同时验证 25% 门禁正例通过、篡改基线
+  负例失败、畸形基线与零大小边界。
+
+当前全量实测（Linux x86_64，Intel Core i7-14700K，`anlangc build` -O2，
+10k/100k，7 次取最小值；机器负载波动时绝对值会变化）：
+
+| 模块 | N | insert ms | lookup ms | remove ms | CPU ms | RSS KB | Python 参考 `match` |
+|---|---:|---:|---:|---:|---:|---:|---|
+| std.map | 10000 | 0.325 | 0.029 | 0.035 | 1.301 | 2204 | match |
+| std.map | 100000 | 4.850 | 0.700 | 0.657 | 7.532 | 5980 | match |
+| std.set | 10000 | 0.236 | 0.027 | 0.035 | 1.649 | 1924 | match |
+| std.set | 100000 | 3.485 | 0.500 | 0.503 | 6.283 | 4708 | match |
+| std.strmap | 10000 | 1.728 | 0.984 | 0.897 | 7.273 | 4384 | match |
+| std.strmap | 100000 | 24.693 | 18.497 | 18.607 | 78.573 | 33716 | match |
+| std.gvec | 10000 | 0.117 | 0.017 | 0.013 | 1.232 | 1924 | match |
+| std.gvec | 100000 | 0.890 | 0.165 | 0.123 | 2.393 | 2752 | match |
+| std.gmap | 10000 | 1.071 | 0.171 | 0.262 | 3.040 | 2592 | match |
+| std.gmap | 100000 | 12.164 | 1.772 | 3.211 | 19.747 | 13608 | match |
+| std.gset | 10000 | 0.624 | 0.157 | 0.164 | 2.412 | 2148 | match |
+| std.gset | 100000 | 7.633 | 1.744 | 1.818 | 13.182 | 7604 | match |
+| std.gstrmap | 10000 | 1.555 | 0.857 | 0.849 | 5.752 | 4612 | match |
+| std.gstrmap | 100000 | 26.067 | 16.357 | 17.850 | 78.454 | 33656 | match |
+| std.deque | 10000 | 0.244 | 0.024 | 0.046 | 1.395 | 1980 | match |
+| std.deque | 100000 | 2.022 | 0.238 | 0.466 | 3.856 | 2884 | match |
+| std.pq | 10000 | 0.812 | 0.024 | 1.476 | 3.996 | 2160 | match |
+| std.pq | 100000 | 6.746 | 0.236 | 20.303 | 29.847 | 5720 | match |
+| std.gpq | 10000 | 0.316 | 0.027 | 1.177 | 2.772 | 2148 | match |
+| std.gpq | 100000 | 2.225 | 0.186 | 11.163 | 15.352 | 3848 | match |
+| std.bitset | 10000 | 0.014 | 0.011 | 0.012 | 1.226 | 1700 | match |
+| std.bitset | 100000 | 0.143 | 0.115 | 0.128 | 1.752 | 1700 | match |
+
+Python 参考耗时表位于 `build/collections_bench.md`（运行后生成；每次运行时与 AnLang 结果同表
+输出，包含 `py insert/lookup/remove ms`）。基准驱动的真实优化（同机旧/新二进制
+交替 7 轮 100k 中位数对比）：
+
+- `std.gset`：`valid_header`/`valid` 改为长度校验后以 unchecked u64 合并读取头部；
+  探测、键读写、删除与 `rehash_buf` 在验证后使用 unchecked 槽位访问。
+  100k：insert 10.322 → 7.100 ms（-31.2%）、lookup 1.896 → 1.353 ms（-28.6%）、
+  remove 1.550 → 1.430 ms（-7.7%）。
+- `std.gmap`：同类头部合并校验、unchecked 值读取/删除/重排路径；
+  100k：lookup 1.551 → 1.345 ms（-13.3%）、remove 2.443 → 1.944 ms（-20.4%）。
+- `std.strmap`/`std.gstrmap`：`hash_of` 使用 `str.byte_at_unchecked`，`key_equals`
+  在边界检查后使用零拷贝 `bytes.as_string` + `str.eq`，头部校验与内部槽读写
+  复用 unchecked 原语；`std.mem.valid` 同步使用 unchecked 头字段读取。
+  `std.strmap` 100k insert 25.334 → 22.825 ms（-9.9%）、lookup 14.024 → 13.342 ms
+  （-4.9%）；`std.gstrmap` 在噪声范围内持平。所有公开签名、布局、无效/伪造头部
+  拒绝语义与冒烟/属性测试保持不变。
+
 ## 基准程序
 
 `tests/bench/all.*` 用同一组密集计算实现：

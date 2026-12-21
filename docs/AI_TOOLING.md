@@ -88,6 +88,9 @@ make mstr-reclaim-test # std.mstr detach/clear_and_release/free 回收生命周�
 make bench-mstr        # std.strbuf / std.mstr 可变字符串基准（双后端校验、复用与 replace）
 make bench-size        # 固定 -O2 样例编译时间/二进制大小 JSON 基线门禁（tests/bench_size_smoke.py，tests/bench/size_baseline.json，超阈值非零退出并打印原始数值；make bench 语义不变）
 make bench-size-update # 重新生成 tests/bench/size_baseline.json
+make collections-bench # 集合模块基准与属性序列（10k/100k insert/lookup/remove，JSON+Markdown，Python dict/set/参考对拍，CPU/RSS，25% 基线门禁，tests/bench/collections_bench.py + tests/bench/collections_baseline.json）
+make collections-bench-update # 重新生成 tests/bench/collections_baseline.json
+make collections-bench-test # 集合基准 --quick smoke 与 25% 门禁正反例（tests/collections_bench_smoke.py）
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
 make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试

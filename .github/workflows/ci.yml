@@ -220,6 +220,8 @@ jobs:
         run: make mstr-reclaim-test
       - name: Mutable string benchmark
         run: make bench-mstr
+      - name: Collections benchmark and property smoke test
+        run: make collections-bench-test
       - name: VS Code extension smoke test
         run: node editors/vscode/test/extension_smoke.js
       - name: VS Code debug adapter smoke test

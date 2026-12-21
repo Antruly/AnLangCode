@@ -66,6 +66,7 @@ make sanitize            # ASan + UBSan
 make provider-test       # provider 一致性 smoke 测试
 make provider-conformance-test # async/net/OS provider 一致性、安全与性能门禁
 make bench               # 跨语言基准与基线门禁
+make collections-bench-test # 集合基准/属性 smoke 与 25% 回归门禁
 ```
 
 标准库位于独立的 [AnLang](https://github.com/Antruly/AnLang) 仓库，检出到

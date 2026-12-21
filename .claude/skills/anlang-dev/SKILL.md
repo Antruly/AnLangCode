@@ -13,6 +13,9 @@ make sanitize        # ASan + UBSan
 make CSTD=c17 test   # C17 fallback
 make bench           # 10 toolchain benchmark + baseline comparison
 make bench-update    # update tests/bench/baseline.json after intentional changes
+make collections-bench      # collection module benchmarks (10k/100k ops, JSON+Markdown, Python reference, CPU/RSS, 25% gate)
+make collections-bench-update # update tests/bench/collections_baseline.json
+make collections-bench-test # quick collections benchmark + property smoke and gate positive/negative tests
 make mcp-test        # MCP stdio smoke test
 make mem-test        # native ASan/LSAN leak smoke test
 make io-test         # file/stdin/args/env dual-backend smoke test

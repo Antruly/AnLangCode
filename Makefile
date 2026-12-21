@@ -218,6 +218,15 @@ bench-size: all
 bench-size-update: all
 	@python3 tests/bench_size_smoke.py --update
 
+collections-bench: all
+	python3 tests/bench/collections_bench.py
+
+collections-bench-update: all
+	python3 tests/bench/collections_bench.py --update
+
+collections-bench-test: all
+	python3 tests/collections_bench_smoke.py
+
 mcp-test: all
 	python3 tests/mcp_smoke.py
 

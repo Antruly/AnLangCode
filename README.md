@@ -73,6 +73,7 @@ make sanitize            # ASan + UBSan run
 make provider-test       # provider conformance smoke tests
 make provider-conformance-test # async/net/OS conformance, security and perf gate
 make bench               # cross-language benchmarks and baseline gate
+make collections-bench-test # collections benchmark/property smoke and 25% gate
 ```
 
 The standard library lives in the separate
