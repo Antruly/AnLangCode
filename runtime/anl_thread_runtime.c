@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "anl_thread_runtime.h"
 
 #include <pthread.h>

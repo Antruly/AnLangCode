@@ -15,8 +15,8 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
 | `anlang_run` | 参考解释器运行，可指定 entry 和 args |
 | `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
-| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）或静态库归档（`--static`）到指定路径 |
-| `anlang_emit_llvm` | 返回生成的 LLVM IR 文本 |
+| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）或静态库归档（`--static`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`） |
+| `anlang_emit_llvm` | 返回生成的 LLVM IR 文本；支持 `cpu` 与 `target`（Linux/Windows triple 与 datalayout） |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
 | `anlang_anhi` | 导出 `.anhi` 机器可读接口 JSON（含 doc，`anlangc anhi`） |

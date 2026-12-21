@@ -91,7 +91,7 @@ anlangc build examples/hello/hello.anl -o hello
 anlangc native-run examples/hello/hello.anl
 ```
 
-`build`/`native-run` 默认在 `PATH` 中查找 `clang`，也可以用环境变量 `ANLANG_CLANG` 指定编译器路径。
+`build`/`native-run` 默认在 `PATH` 中查找 `clang`，也可以用环境变量 `ANLANG_CLANG` 指定编译器路径。`build --dry-run`（或 `--dry-run` 置于任意位置）只把将要执行的外部命令按 `dry-run: <shell-quoted argv>` 打印到 stdout，不生成产物也不会命中/写入 `.anlcache`；`native-run --target windows` 在非 Windows 主机上以退出码 2 拒绝执行。
 
 ## 6. 目标 CPU 配置（`--cpu`）
 
@@ -103,3 +103,23 @@ anlangc native-run examples/hello/hello.anl
 - `native`：传 `-march=native`；后端按宿主具备 AVX2 发射 AVX2 intrinsic（在支持 AVX2 的机器上可验证 `vpcmpeqb`/`vpmovmskb`/`vpshufb` 的 `ymm` 指令）。
 
 `emit-llvm` 也接受 `--cpu` 以选择对应的 IR 降级；`run`/`check` 接受 `--cpu` 但解释器语义不受影响。`--cpu` 的值写入 `.anlcache` 指纹，切换配置会触发重新编译。`anlangc --help` 列出该选项。
+
+
+## 7. 目标平台（`--target`）
+
+`emit-llvm`、`build`、`native-run`、`anlo` 与 `ffi-emit-llvm` 接受 `--target TARGET` / `--target=TARGET`（也读取环境变量 `ANLANG_TARGET`，命令行优先），可选值：
+
+- `host`：编译主机平台（默认；Linux 为 `x86_64-pc-linux-gnu`，Windows `_WIN32` 主机为 `x86_64-pc-windows-gnu`）；
+- `linux` / `x86_64-pc-linux-gnu`：Linux x86-64 ELF 目标，头部保持历史输出 `; anlang LLVM IR v1\ntarget triple = "x86_64-pc-linux-gnu"\n\n`（逐字节不变，无 datalayout 行）；
+- `windows` / `windows-gnu` / `x86_64-pc-windows-gnu` / `x86_64-w64-windows-gnu`：Windows x86-64 GNU/COFF 目标，头部发射
+  `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"` 与
+  `target triple = "x86_64-pc-windows-gnu"`，其余 IR 主体与 Linux 目标相同（Windows 专属 helper 只改变 `time`/`process` 等平台调用约定）。
+
+Windows 目标的驱动流程：`clang --target=x86_64-pc-windows-gnu -c -x ir module.ll -o module.o` 生成 COFF 对象，再调用 MinGW gcc（`ANLANG_MINGW_GCC`；Linux 交叉主机默认探测 `x86_64-w64-mingw32-gcc` 系列前缀，Windows 主机默认 `gcc`）链接：
+
+```sh
+x86_64-w64-mingw32-gcc -static -o app.exe module.o build-win/libanlangrt.a \
+  -lws2_32 -ladvapi32 -lz -lm -lpthread
+```
+
+运行时归档优先使用 `ANLANG_RUNTIME_ARCHIVE`，其次可执行文件同目录 `libanlangrt.a`（Windows 主机），Linux 交叉时使用 `build-win/libanlangrt.a`；Windows 运行时归档在 `Makefile.win` 中包含 `runtime/anl_win32_libc.c`（`stdout`/`stderr`/`stdin`、`dprintf`、`getline`、`memmem`、`__errno_location`、`setenv`/`unsetenv`、`dlopen` 系列 shim），`clock_gettime`/`nanosleep` 由 winpthreads 提供。`--target windows` 也用于 `emit-llvm` 与 `anlo`（输出 COFF `.anlo` 对象），`--shared` 输出 PE32+ DLL（默认 `lib<stem>.dll`）。Linux 目标参数与输出路径保持原样；目标 triple 写入 `.anlcache` 指纹。`make win-native-test` 运行 `tests/win_native_smoke.py` 检查 Linux IR fixture、Windows IR 头部、dry-run argv 构造、clang COFF 编译以及（工具链存在时）真实 PE 构建与 Wine 执行。

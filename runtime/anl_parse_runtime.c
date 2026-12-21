@@ -1,10 +1,11 @@
+#include <stdint.h>
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-long anl_parse_f64(const char *s, long len, double *out) {
+int64_t anl_parse_f64(const char *s, int64_t len, double *out) {
   if (!s || len <= 0 || len > 4096 || !out) return 0;
   char buf[4097];
   memcpy(buf, s, (size_t)len);

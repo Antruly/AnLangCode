@@ -5,7 +5,7 @@
 #include "anl_win32.h"
 #include "anl_regex_runtime.h"
 
-void *anl_regex_compile(const char *pat, long len) {
+void *anl_regex_compile(const char *pat, int64_t len) {
   (void)pat;
   (void)len;
   errno = ANL_ENOSYS;
@@ -14,7 +14,7 @@ void *anl_regex_compile(const char *pat, long len) {
 
 void anl_regex_free(void *handle) { (void)handle; }
 
-long anl_regex_match(void *handle, const char *text, long len) {
+int64_t anl_regex_match(void *handle, const char *text, int64_t len) {
   (void)handle;
   (void)text;
   (void)len;
@@ -32,7 +32,7 @@ typedef struct anl_regex_handle {
   int magic;
 } anl_regex_handle;
 
-void *anl_regex_compile(const char *pat, long len) {
+void *anl_regex_compile(const char *pat, int64_t len) {
   if (!pat || len < 0) return NULL;
   char *p = (char *)malloc((size_t)len + 1u);
   if (!p) return NULL;
@@ -58,7 +58,7 @@ void anl_regex_free(void *handle) {
   free(h);
 }
 
-long anl_regex_match(void *handle, const char *text, long len) {
+int64_t anl_regex_match(void *handle, const char *text, int64_t len) {
   anl_regex_handle *h = (anl_regex_handle *)handle;
   if (!h || h->magic != 0x55565258 || !text || len < 0) return 0;
   char *t = (char *)malloc((size_t)len + 1u);

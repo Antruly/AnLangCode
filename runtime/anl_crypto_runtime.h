@@ -1,59 +1,60 @@
 #ifndef ANLANG_CRYPTO_RUNTIME_H
 #define ANLANG_CRYPTO_RUNTIME_H
-long anl_crypto_sha256_hex(const unsigned char *in, long len, char *out65);
-long anl_crypto_hmac_sha256_hex(const unsigned char *key, long keylen,
-                               const unsigned char *msg, long msglen, char *out65);
-long anl_crypto_sha1_hex(const unsigned char *in, long len, char *out41);
-long anl_crypto_hmac_sha1_hex(const unsigned char *key, long keylen,
-                              const unsigned char *msg, long msglen, char *out41);
-long anl_crypto_sha512_hex(const unsigned char *in, long len, char *out129);
-long anl_crypto_sha384_hex(const unsigned char *in, long len, char *out97);
-long anl_crypto_hmac_sha512_hex(const unsigned char *key, long keylen,
-                               const unsigned char *msg, long msglen, char *out129);
-long anl_crypto_random(unsigned char *out, long len);
-unsigned char *anl_crypto_aes_gcm_encrypt(const unsigned char *key, long keylen,
-                                          const unsigned char *nonce, long noncelen,
-                                          const unsigned char *pt, long ptlen,
-                                          const unsigned char *aad, long aadlen,
-                                          long *outlen);
-unsigned char *anl_crypto_aes_gcm_decrypt(const unsigned char *key, long keylen,
-                                          const unsigned char *nonce, long noncelen,
-                                          const unsigned char *ct, long ctlen,
-                                          const unsigned char *aad, long aadlen,
-                                          long *outlen);
-unsigned char *anl_crypto_chacha20_poly1305_encrypt(const unsigned char *key, long keylen,
-                                                    const unsigned char *nonce, long noncelen,
-                                                    const unsigned char *pt, long ptlen,
-                                                    const unsigned char *aad, long aadlen,
-                                                    long *outlen);
-unsigned char *anl_crypto_chacha20_poly1305_decrypt(const unsigned char *key, long keylen,
-                                                    const unsigned char *nonce, long noncelen,
-                                                    const unsigned char *ct, long ctlen,
-                                                    const unsigned char *aad, long aadlen,
-                                                    long *outlen);
-unsigned char *anl_crypto_aes256_gcm_encrypt(const unsigned char *key, long keylen,
-                                            const unsigned char *nonce, long noncelen,
-                                            const unsigned char *pt, long ptlen,
-                                            const unsigned char *aad, long aadlen,
-                                            long *outlen);
-unsigned char *anl_crypto_aes256_gcm_decrypt(const unsigned char *key, long keylen,
-                                            const unsigned char *nonce, long noncelen,
-                                            const unsigned char *ct, long ctlen,
-                                            const unsigned char *aad, long aadlen,
-                                            long *outlen);
-long anl_crypto_pbkdf2_sha256_hex(const unsigned char *password, long plen,
-                                 const unsigned char *salt, long slen,
-                                 long iterations, long out_len, char *out129);
-unsigned char *anl_crypto_hkdf_sha256(const unsigned char *ikm, long ikmlen,
-                                      const unsigned char *salt, long saltlen,
-                                      const unsigned char *info, long infolen,
-                                      long outlen);
-unsigned char *anl_crypto_hkdf_sha512(const unsigned char *ikm, long ikmlen,
-                                      const unsigned char *salt, long saltlen,
-                                      const unsigned char *info, long infolen,
-                                      long outlen);
-long anl_crypto_ct_equal(const unsigned char *a, long alen,
-                         const unsigned char *b, long blen);
-void anl_crypto_zeroize(void *p, long len);
+#include <stdint.h>
+int64_t anl_crypto_sha256_hex(const unsigned char *in, int64_t len, char *out65);
+int64_t anl_crypto_hmac_sha256_hex(const unsigned char *key, int64_t keylen,
+                               const unsigned char *msg, int64_t msglen, char *out65);
+int64_t anl_crypto_sha1_hex(const unsigned char *in, int64_t len, char *out41);
+int64_t anl_crypto_hmac_sha1_hex(const unsigned char *key, int64_t keylen,
+                              const unsigned char *msg, int64_t msglen, char *out41);
+int64_t anl_crypto_sha512_hex(const unsigned char *in, int64_t len, char *out129);
+int64_t anl_crypto_sha384_hex(const unsigned char *in, int64_t len, char *out97);
+int64_t anl_crypto_hmac_sha512_hex(const unsigned char *key, int64_t keylen,
+                               const unsigned char *msg, int64_t msglen, char *out129);
+int64_t anl_crypto_random(unsigned char *out, int64_t len);
+unsigned char *anl_crypto_aes_gcm_encrypt(const unsigned char *key, int64_t keylen,
+                                          const unsigned char *nonce, int64_t noncelen,
+                                          const unsigned char *pt, int64_t ptlen,
+                                          const unsigned char *aad, int64_t aadlen,
+                                          int64_t *outlen);
+unsigned char *anl_crypto_aes_gcm_decrypt(const unsigned char *key, int64_t keylen,
+                                          const unsigned char *nonce, int64_t noncelen,
+                                          const unsigned char *ct, int64_t ctlen,
+                                          const unsigned char *aad, int64_t aadlen,
+                                          int64_t *outlen);
+unsigned char *anl_crypto_chacha20_poly1305_encrypt(const unsigned char *key, int64_t keylen,
+                                                    const unsigned char *nonce, int64_t noncelen,
+                                                    const unsigned char *pt, int64_t ptlen,
+                                                    const unsigned char *aad, int64_t aadlen,
+                                                    int64_t *outlen);
+unsigned char *anl_crypto_chacha20_poly1305_decrypt(const unsigned char *key, int64_t keylen,
+                                                    const unsigned char *nonce, int64_t noncelen,
+                                                    const unsigned char *ct, int64_t ctlen,
+                                                    const unsigned char *aad, int64_t aadlen,
+                                                    int64_t *outlen);
+unsigned char *anl_crypto_aes256_gcm_encrypt(const unsigned char *key, int64_t keylen,
+                                            const unsigned char *nonce, int64_t noncelen,
+                                            const unsigned char *pt, int64_t ptlen,
+                                            const unsigned char *aad, int64_t aadlen,
+                                            int64_t *outlen);
+unsigned char *anl_crypto_aes256_gcm_decrypt(const unsigned char *key, int64_t keylen,
+                                            const unsigned char *nonce, int64_t noncelen,
+                                            const unsigned char *ct, int64_t ctlen,
+                                            const unsigned char *aad, int64_t aadlen,
+                                            int64_t *outlen);
+int64_t anl_crypto_pbkdf2_sha256_hex(const unsigned char *password, int64_t plen,
+                                 const unsigned char *salt, int64_t slen,
+                                 int64_t iterations, int64_t out_len, char *out129);
+unsigned char *anl_crypto_hkdf_sha256(const unsigned char *ikm, int64_t ikmlen,
+                                      const unsigned char *salt, int64_t saltlen,
+                                      const unsigned char *info, int64_t infolen,
+                                      int64_t outlen);
+unsigned char *anl_crypto_hkdf_sha512(const unsigned char *ikm, int64_t ikmlen,
+                                      const unsigned char *salt, int64_t saltlen,
+                                      const unsigned char *info, int64_t infolen,
+                                      int64_t outlen);
+int64_t anl_crypto_ct_equal(const unsigned char *a, int64_t alen,
+                         const unsigned char *b, int64_t blen);
+void anl_crypto_zeroize(void *p, int64_t len);
 void anl_crypto_free(void *p);
 #endif

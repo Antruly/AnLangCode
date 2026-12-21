@@ -1,5 +1,6 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#include <stdint.h>
 #include <dirent.h>
 #include <limits.h>
 #include <stdio.h>
@@ -12,7 +13,7 @@
 #include "anlangc/win_compat.h"
 #endif
 
-static char *fs_dup(const char *s, long len) {
+static char *fs_dup(const char *s, int64_t len) {
   if (!s || len < 0 || len > 4096) return NULL;
   char *p = (char *)malloc((size_t)len + 1u);
   if (!p) return NULL;
@@ -67,20 +68,20 @@ static int fs_win_info_get(const char *path, fs_win_info *out) {
   return 1;
 }
 
-static long fs_win_kind(DWORD attrs) {
+static int64_t fs_win_kind(DWORD attrs) {
   if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) return 3;
   if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) return 2;
   return 1;
 }
 
-static long fs_win_mode(DWORD attrs) {
+static int64_t fs_win_mode(DWORD attrs) {
   int is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
   int readonly = (attrs & FILE_ATTRIBUTE_READONLY) != 0u;
   if (is_dir) return readonly ? 0555 : 0755;
   return readonly ? 0444 : 0644;
 }
 
-static char *fs_win_list_dir(const char *path, long *outlen) {
+static char *fs_win_list_dir(const char *path, int64_t *outlen) {
   char *wp = fs_win_path(path);
   if (!wp) return NULL;
   size_t wl = strlen(wp);
@@ -108,7 +109,7 @@ static char *fs_win_list_dir(const char *path, long *outlen) {
       if (!nn) { FindClose(h); for (size_t i = 0; i < count; ++i) free(names[i]); free(names); return NULL; }
       names = nn; cap = ncap;
     }
-    char *copy = fs_dup(fd.cFileName, (long)strlen(fd.cFileName));
+    char *copy = fs_dup(fd.cFileName, (int64_t)strlen(fd.cFileName));
     if (!copy) { FindClose(h); for (size_t i = 0; i < count; ++i) free(names[i]); free(names); return NULL; }
     names[count++] = copy;
   } while (FindNextFileA(h, &fd));
@@ -142,7 +143,7 @@ static char *fs_win_list_dir(const char *path, long *outlen) {
   free(names);
   out[pos] = '\0';
   (void)outlen;
-  if (outlen) *outlen = (long)pos;
+  if (outlen) *outlen = (int64_t)pos;
   return out;
 }
 
@@ -150,14 +151,14 @@ typedef struct fs_walk_ctx {
   char **paths;
   size_t count;
   size_t cap;
-  long max_entries;
-  long max_depth;
+  int64_t max_entries;
+  int64_t max_depth;
   int failed;
 } fs_walk_ctx;
 
 static void fs_walk_add(fs_walk_ctx *w, const char *rel) {
   if (w->failed) return;
-  if ((long)w->count >= w->max_entries) { w->failed = 1; return; }
+  if ((int64_t)w->count >= w->max_entries) { w->failed = 1; return; }
   if (w->count == w->cap) {
     size_t ncap = w->cap ? w->cap * 2u : 16u;
     char **np = (char **)realloc(w->paths, ncap * sizeof(char *));
@@ -172,7 +173,7 @@ static void fs_walk_add(fs_walk_ctx *w, const char *rel) {
 }
 
 static void fs_walk_dir(fs_walk_ctx *w, const char *base_abs,
-                        const char *rel_prefix, long depth) {
+                        const char *rel_prefix, int64_t depth) {
   if (w->failed || depth > w->max_depth) return;
   char *wp = fs_win_path(base_abs);
   if (!wp) { w->failed = 1; return; }
@@ -212,7 +213,7 @@ static void fs_walk_dir(fs_walk_ctx *w, const char *base_abs,
 }
 #endif
 
-char *anl_fs_list_dir(const char *path, long plen, long *outlen) {
+char *anl_fs_list_dir(const char *path, int64_t plen, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen) return NULL;
   char *p = fs_dup(path, plen);
@@ -236,7 +237,7 @@ char *anl_fs_list_dir(const char *path, long plen, long *outlen) {
       if (!nn) { closedir(d); for (size_t i = 0; i < count; ++i) free(names[i]); free(names); return NULL; }
       names = nn; cap = ncap;
     }
-    char *copy = fs_dup(ent->d_name, (long)strlen(ent->d_name));
+    char *copy = fs_dup(ent->d_name, (int64_t)strlen(ent->d_name));
     if (!copy) { closedir(d); for (size_t i = 0; i < count; ++i) free(names[i]); free(names); return NULL; }
     names[count++] = copy;
   }
@@ -262,12 +263,12 @@ char *anl_fs_list_dir(const char *path, long plen, long *outlen) {
   }
   free(names);
   out[pos] = '\0';
-  *outlen = (long)pos;
+  *outlen = (int64_t)pos;
   return out;
 #endif
 }
 
-char *anl_fs_realpath(const char *path, long plen, long *outlen) {
+char *anl_fs_realpath(const char *path, int64_t plen, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen) return NULL;
   char *p = fs_dup(path, plen);
@@ -275,18 +276,18 @@ char *anl_fs_realpath(const char *path, long plen, long *outlen) {
   char *rp = realpath(p, NULL);
   free(p);
   if (!rp) return NULL;
-  *outlen = (long)strlen(rp);
+  *outlen = (int64_t)strlen(rp);
   return rp;
 }
 
 void anl_fs_free(void *p) { free(p); }
 
-long anl_fs_kind(const char *path, long plen) {
+int64_t anl_fs_kind(const char *path, int64_t plen) {
   char *p = fs_dup(path, plen);
   if (!p) return 0;
 #ifdef _WIN32
   fs_win_info info;
-  long kind = fs_win_info_get(p, &info) ? fs_win_kind(info.attrs) : 0;
+  int64_t kind = fs_win_info_get(p, &info) ? fs_win_kind(info.attrs) : 0;
   free(p);
   return kind;
 #else
@@ -301,12 +302,12 @@ long anl_fs_kind(const char *path, long plen) {
 #endif
 }
 
-long anl_fs_mtime(const char *path, long plen) {
+int64_t anl_fs_mtime(const char *path, int64_t plen) {
   char *p = fs_dup(path, plen);
   if (!p) return -1;
 #ifdef _WIN32
   fs_win_info info;
-  long out = fs_win_info_get(p, &info) ? (long)info.mtime : -1;
+  int64_t out = fs_win_info_get(p, &info) ? (int64_t)info.mtime : -1;
   free(p);
   return out;
 #else
@@ -314,16 +315,16 @@ long anl_fs_mtime(const char *path, long plen) {
   int rc = stat(p, &st);
   free(p);
   if (rc != 0) return -1;
-  return (long)st.st_mtime;
+  return (int64_t)st.st_mtime;
 #endif
 }
 
-long anl_fs_mode(const char *path, long plen) {
+int64_t anl_fs_mode(const char *path, int64_t plen) {
   char *p = fs_dup(path, plen);
   if (!p) return -1;
 #ifdef _WIN32
   fs_win_info info;
-  long out = fs_win_info_get(p, &info) ? fs_win_mode(info.attrs) : -1;
+  int64_t out = fs_win_info_get(p, &info) ? fs_win_mode(info.attrs) : -1;
   free(p);
   return out;
 #else
@@ -331,7 +332,7 @@ long anl_fs_mode(const char *path, long plen) {
   int rc = stat(p, &st);
   free(p);
   if (rc != 0) return -1;
-  return (long)(st.st_mode & 07777);
+  return (int64_t)(st.st_mode & 07777);
 #endif
 }
 
@@ -340,14 +341,14 @@ typedef struct walk_ctx {
   char **paths;
   size_t count;
   size_t cap;
-  long max_entries;
-  long max_depth;
+  int64_t max_entries;
+  int64_t max_depth;
   int failed;
 } walk_ctx;
 
 static void walk_add(walk_ctx *w, const char *rel) {
   if (w->failed) return;
-  if ((long)w->count >= w->max_entries) { w->failed = 1; return; }
+  if ((int64_t)w->count >= w->max_entries) { w->failed = 1; return; }
   if (w->count == w->cap) {
     size_t ncap = w->cap ? w->cap * 2u : 16u;
     char **np = (char **)realloc(w->paths, ncap * sizeof(char *));
@@ -361,7 +362,7 @@ static void walk_add(walk_ctx *w, const char *rel) {
   w->paths[w->count++] = copy;
 }
 
-static void walk_dir(walk_ctx *w, const char *base_abs, const char *rel_prefix, long depth) {
+static void walk_dir(walk_ctx *w, const char *base_abs, const char *rel_prefix, int64_t depth) {
   if (w->failed || depth > w->max_depth) return;
   DIR *d = opendir(base_abs);
   if (!d) { w->failed = 1; return; }
@@ -383,7 +384,7 @@ static void walk_dir(walk_ctx *w, const char *base_abs, const char *rel_prefix, 
 }
 #endif
 
-char *anl_fs_walk(const char *path, long plen, long max_depth, long max_entries, long *outlen) {
+char *anl_fs_walk(const char *path, int64_t plen, int64_t max_depth, int64_t max_entries, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!path || !outlen || max_entries <= 0 || max_entries > 100000 || max_depth < 0 || max_depth > 64) return NULL;
   char *root = fs_dup(path, plen);
@@ -420,7 +421,7 @@ char *anl_fs_walk(const char *path, long plen, long max_depth, long max_entries,
   }
   free(w.paths);
   out[pos] = '\0';
-  *outlen = (long)pos;
+  *outlen = (int64_t)pos;
   return out;
 #else
   walk_ctx w;
@@ -454,12 +455,12 @@ char *anl_fs_walk(const char *path, long plen, long max_depth, long max_entries,
   }
   free(w.paths);
   out[pos] = '\0';
-  *outlen = (long)pos;
+  *outlen = (int64_t)pos;
   return out;
 #endif
 }
 
-long anl_fs_chmod(const char *path, long plen, long mode) {
+int64_t anl_fs_chmod(const char *path, int64_t plen, int64_t mode) {
   char *p = fs_dup(path, plen);
   if (!p) return 0;
 #ifdef _WIN32
@@ -485,7 +486,7 @@ long anl_fs_chmod(const char *path, long plen, long mode) {
 #endif
 }
 
-long anl_fs_symlink(const char *target, long tlen, const char *path, long plen) {
+int64_t anl_fs_symlink(const char *target, int64_t tlen, const char *path, int64_t plen) {
   char *t = fs_dup(target, tlen);
   char *p = fs_dup(path, plen);
   if (!t || !p) { free(t); free(p); return 0; }

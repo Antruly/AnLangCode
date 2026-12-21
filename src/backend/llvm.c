@@ -60,6 +60,7 @@ typedef struct bctx {
   bool oom;
   const anl_llvm_debug *dbg;
   const anl_llvm_native_config *native;
+  anl_llvm_target target;
   size_t next_md;
   anl_buf dbg_md;
   size_t file_md;
@@ -11842,6 +11843,45 @@ static const char k_anl_time[] =
 "\n"
 ;
 
+static const char k_anl_time_win[] =
+"define internal dso_local i64 @anl_time_unix_s() nounwind {\n"
+"entry:\n"
+"  %t = call i64 @time(ptr null)\n"
+"  ret i64 %t\n"
+"}\n"
+"define internal dso_local i64 @anl_time_monotonic_ns() nounwind {\n"
+"entry:\n"
+"  %ts = alloca [2 x i64]\n"
+"  store i64 0, ptr %ts\n"
+"  %ts1zero = getelementptr i64, ptr %ts, i64 1\n"
+"  store i64 0, ptr %ts1zero\n"
+"  %rc = call i32 @clock_gettime(i32 1, ptr %ts)\n"
+"  %sec = load i64, ptr %ts\n"
+"  %ns32p = getelementptr i8, ptr %ts, i64 8\n"
+"  %ns32 = load i32, ptr %ns32p\n"
+"  %nsec = zext i32 %ns32 to i64\n"
+"  %a = mul i64 %sec, 1000000000\n"
+"  %r = add i64 %a, %nsec\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local void @anl_time_sleep_ms(i64 %ms) nounwind {\n"
+"entry:\n"
+"  %ts = alloca [2 x i64]\n"
+"  store i64 0, ptr %ts\n"
+"  %ts1zero = getelementptr i64, ptr %ts, i64 1\n"
+"  store i64 0, ptr %ts1zero\n"
+"  %s = udiv i64 %ms, 1000\n"
+"  %rem = urem i64 %ms, 1000\n"
+"  %ns = mul i64 %rem, 1000000\n"
+"  store i64 %s, ptr %ts\n"
+"  %ns32 = trunc i64 %ns to i32\n"
+"  %ns32p = getelementptr i8, ptr %ts, i64 8\n"
+"  store i32 %ns32, ptr %ns32p\n"
+"  %rc = call i32 @nanosleep(ptr %ts, ptr null)\n"
+"  ret void\n"
+"}\n"
+"\n";
+
 static const char k_anl_process[] =
 "define internal dso_local i64 @anl_process_run(ptr %cmd, i64 %len) nounwind {\n"
 "entry:\n"
@@ -11890,6 +11930,62 @@ static const char k_anl_process[] =
 "}\n"
 "\n"
 ;
+
+static const char k_anl_process_win[] =
+"define internal dso_local i64 @anl_process_run(ptr %cmd, i64 %len) nounwind {\n"
+"entry:\n"
+"  %c = call ptr @anl_cstr(ptr %cmd, i64 %len)\n"
+"  %rc = call i32 @system(ptr %c)\n"
+"  %neg = icmp slt i32 %rc, 0\n"
+"  br i1 %neg, label %fail, label %ok\n"
+"fail:\n"
+"  ret i64 -1\n"
+"ok:\n"
+"  %r = sext i32 %rc to i64\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local i64 @anl_process_pid() nounwind {\n"
+"entry:\n"
+"  %p = call i32 @getpid()\n"
+"  %r = sext i32 %p to i64\n"
+"  ret i64 %r\n"
+"}\n"
+"define internal dso_local { ptr, i64 } @anl_process_cwd() nounwind {\n"
+"entry:\n"
+"  %buf = alloca [4096 x i8]\n"
+"  %p = call ptr @getcwd(ptr %buf, i64 4096)\n"
+"  %isnull = icmp eq ptr %p, null\n"
+"  br i1 %isnull, label %fail, label %ok\n"
+"fail:\n"
+"  %eb = call ptr @anl_alloc_or_abort(i64 0)\n"
+"  %er1 = insertvalue { ptr, i64 } undef, ptr %eb, 0\n"
+"  %er2 = insertvalue { ptr, i64 } %er1, i64 0, 1\n"
+"  ret { ptr, i64 } %er2\n"
+"ok:\n"
+"  %n = call i64 @strlen(ptr %p)\n"
+"  br label %loop\n"
+"loop:\n"
+"  %i = phi i64 [ 0, %ok ], [ %i2, %next ]\n"
+"  %done = icmp uge i64 %i, %n\n"
+"  br i1 %done, label %copy, label %body\n"
+"body:\n"
+"  %cp = getelementptr i8, ptr %p, i64 %i\n"
+"  %ch = load i8, ptr %cp\n"
+"  %isbs = icmp eq i8 %ch, 92\n"
+"  %newch = select i1 %isbs, i8 47, i8 %ch\n"
+"  store i8 %newch, ptr %cp\n"
+"  br label %next\n"
+"next:\n"
+"  %i2 = add i64 %i, 1\n"
+"  br label %loop\n"
+"copy:\n"
+"  %out = call ptr @anl_alloc_or_abort(i64 %n)\n"
+"  %cp2 = call ptr @memcpy(ptr %out, ptr %p, i64 %n)\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %out, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n";
 
 static const char k_anl_process_ext[] =
 "define internal dso_local { ptr, i64 } @anl_proc_take_string(ptr %p, ptr %lenp) nounwind {\n"
@@ -13703,10 +13799,39 @@ static bool rewrite_native_helpers(anl_buf *out, size_t begin, size_t end) {
   return true;
 }
 
+anl_llvm_target anl_llvm_host_target(void) {
+#ifdef _WIN32
+  return ANL_LLVM_TARGET_WINDOWS_GNU;
+#else
+  return ANL_LLVM_TARGET_LINUX;
+#endif
+}
+
+const char *anl_llvm_target_triple(anl_llvm_target target) {
+  switch (target) {
+  case ANL_LLVM_TARGET_WINDOWS_GNU:
+    return "x86_64-pc-windows-gnu";
+  case ANL_LLVM_TARGET_LINUX:
+  default:
+    return "x86_64-pc-linux-gnu";
+  }
+}
+
+const char *anl_llvm_target_datalayout(anl_llvm_target target) {
+  switch (target) {
+  case ANL_LLVM_TARGET_WINDOWS_GNU:
+    return "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+  case ANL_LLVM_TARGET_LINUX:
+  default:
+    return NULL;
+  }
+}
+
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
                                 const anl_ffi_env *ffi, const anl_llvm_debug *dbg,
                                 const char *cpu,
                                 const anl_llvm_native_config *native,
+                                anl_llvm_target target,
                                 anl_buf *out, anl_diag_list *diags) {
   if (!arena || !module || !out) return ANL_ERR_INVALID_ARGUMENT;
   bctx b;
@@ -13717,6 +13842,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   b.ffi = ffi;
   b.dbg = dbg;
   b.native = native;
+  b.target = target;
   if (cpu != NULL && (strcmp(cpu, "x86-64-v2") == 0 ||
                       strcmp(cpu, "x86-64-v3") == 0 ||
                       strcmp(cpu, "native") == 0)) {
@@ -13761,7 +13887,19 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !md_quote_buf(out, dbg->filename != NULL ? dbg->filename : "") ||
         !anl_buf_append(out, "\n", 1)) return ANL_ERR_OOM;
   }
-  if (!b_append(&b, out, "; anlang LLVM IR v1\ntarget triple = \"x86_64-pc-linux-gnu\"\n\n")) return ANL_ERR_OOM;
+  {
+    const char *datalayout = anl_llvm_target_datalayout(target);
+    const char *triple = anl_llvm_target_triple(target);
+    if (datalayout != NULL) {
+      if (!b_append(&b, out,
+                    "; anlang LLVM IR v1\ntarget datalayout = \"%s\"\ntarget triple = \"%s\"\n\n",
+                    datalayout, triple)) return ANL_ERR_OOM;
+    } else {
+      if (!b_append(&b, out,
+                    "; anlang LLVM IR v1\ntarget triple = \"%s\"\n\n",
+                    triple)) return ANL_ERR_OOM;
+    }
+  }
   if (is_list(module->types)) {
     for (size_t i = 1; i < module->types->as.list.len; ++i) {
       const anl_sexpr *t = module->types->as.list.items[i];
@@ -13924,13 +14062,20 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
                         strlen(k_anl_simd_shuffle_scalar))) return ANL_ERR_OOM;
   }
   if (b.need_process) {
-    if (!anl_buf_append(out, k_anl_process, strlen(k_anl_process))) return ANL_ERR_OOM;
+    const char *proc_helpers =
+        b.target == ANL_LLVM_TARGET_WINDOWS_GNU ? k_anl_process_win
+                                                : k_anl_process;
+    if (!anl_buf_append(out, proc_helpers, strlen(proc_helpers)))
+      return ANL_ERR_OOM;
   }
   if (b.need_process_ext) {
     if (!anl_buf_append(out, k_anl_process_ext, strlen(k_anl_process_ext))) return ANL_ERR_OOM;
   }
   if (b.need_time) {
-    if (!anl_buf_append(out, k_anl_time, strlen(k_anl_time))) return ANL_ERR_OOM;
+    const char *time_helpers =
+        b.target == ANL_LLVM_TARGET_WINDOWS_GNU ? k_anl_time_win : k_anl_time;
+    if (!anl_buf_append(out, time_helpers, strlen(time_helpers)))
+      return ANL_ERR_OOM;
   }
   if (b.need_vec) {
     if (!anl_buf_append(out, k_anl_vec, strlen(k_anl_vec)) ||
@@ -14050,31 +14195,45 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
 
 anl_status anl_llvm_emit(anl_arena *arena, const anl_core_module *module,
                       anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, NULL, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, NULL, NULL,
+                        anl_llvm_host_target(), out, diags);
 }
 
 anl_status anl_llvm_emit_cpu(anl_arena *arena, const anl_core_module *module,
                              const char *cpu, anl_buf *out,
                              anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, NULL, cpu, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, NULL, cpu, NULL,
+                        anl_llvm_host_target(), out, diags);
 }
 
 anl_status anl_llvm_emit_ffi(anl_arena *arena, const anl_core_module *module,
                            const anl_ffi_env *ffi, anl_buf *out,
                            anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, ffi, NULL, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, ffi, NULL, NULL, NULL,
+                        anl_llvm_host_target(), out, diags);
+}
+
+anl_status anl_llvm_emit_ffi_target(anl_arena *arena,
+                                    const anl_core_module *module,
+                                    const anl_ffi_env *ffi,
+                                    anl_llvm_target target,
+                                    anl_buf *out, anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, ffi, NULL, NULL, NULL, target,
+                        out, diags);
 }
 
 anl_status anl_llvm_emit_debug(anl_arena *arena, const anl_core_module *module,
                                const anl_llvm_debug *dbg, anl_buf *out,
                                anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, NULL, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, NULL, NULL,
+                        anl_llvm_host_target(), out, diags);
 }
 
 anl_status anl_llvm_emit_debug_cpu(anl_arena *arena, const anl_core_module *module,
                                    const anl_llvm_debug *dbg, const char *cpu,
                                    anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, cpu, NULL, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, NULL,
+                        anl_llvm_host_target(), out, diags);
 }
 
 anl_status anl_llvm_emit_native_cpu(anl_arena *arena,
@@ -14082,5 +14241,16 @@ anl_status anl_llvm_emit_native_cpu(anl_arena *arena,
                                     const anl_llvm_debug *dbg, const char *cpu,
                                     const anl_llvm_native_config *native,
                                     anl_buf *out, anl_diag_list *diags) {
-  return llvm_emit_impl(arena, module, NULL, dbg, cpu, native, out, diags);
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, native,
+                        anl_llvm_host_target(), out, diags);
+}
+
+anl_status anl_llvm_emit_target(anl_arena *arena,
+                                const anl_core_module *module,
+                                const anl_llvm_debug *dbg, const char *cpu,
+                                const anl_llvm_native_config *native,
+                                anl_llvm_target target,
+                                anl_buf *out, anl_diag_list *diags) {
+  return llvm_emit_impl(arena, module, NULL, dbg, cpu, native, target,
+                        out, diags);
 }

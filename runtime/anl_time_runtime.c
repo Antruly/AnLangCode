@@ -1,12 +1,13 @@
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <stdint.h>
 #include "anl_time_runtime.h"
 #include <stdio.h>
 #include <time.h>
 #include <errno.h>
 
-static int anl_time_gmtime_utc(long unix_s, struct tm *out) {
+static int anl_time_gmtime_utc(int64_t unix_s, struct tm *out) {
   time_t t = (time_t)unix_s;
 #ifdef _WIN32
   return gmtime_s(out, &t) == 0;
@@ -15,7 +16,7 @@ static int anl_time_gmtime_utc(long unix_s, struct tm *out) {
 #endif
 }
 
-long anl_time_format_utc(long unix_s, char *out, long cap) {
+int64_t anl_time_format_utc(int64_t unix_s, char *out, int64_t cap) {
   if (!out || cap <= 0) return -1;
   struct tm tm;
   if (!anl_time_gmtime_utc(unix_s, &tm)) return -1;
@@ -23,26 +24,26 @@ long anl_time_format_utc(long unix_s, char *out, long cap) {
                    tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
                    tm.tm_hour, tm.tm_min, tm.tm_sec);
   if (n < 0 || n >= cap) return -1;
-  return (long)n;
+  return (int64_t)n;
 }
 
-long anl_time_utc_part(long unix_s, long part) {
+int64_t anl_time_utc_part(int64_t unix_s, int64_t part) {
   struct tm tm;
   if (!anl_time_gmtime_utc(unix_s, &tm)) return -1;
   switch (part) {
-    case 0: return (long)tm.tm_year + 1900;
-    case 1: return (long)tm.tm_mon + 1;
-    case 2: return (long)tm.tm_mday;
-    case 3: return (long)tm.tm_hour;
-    case 4: return (long)tm.tm_min;
-    case 5: return (long)tm.tm_sec;
-    case 6: return (long)tm.tm_wday;
-    case 7: return (long)tm.tm_yday + 1;
+    case 0: return (int64_t)tm.tm_year + 1900;
+    case 1: return (int64_t)tm.tm_mon + 1;
+    case 2: return (int64_t)tm.tm_mday;
+    case 3: return (int64_t)tm.tm_hour;
+    case 4: return (int64_t)tm.tm_min;
+    case 5: return (int64_t)tm.tm_sec;
+    case 6: return (int64_t)tm.tm_wday;
+    case 7: return (int64_t)tm.tm_yday + 1;
     default: return -1;
   }
 }
 
-long anl_time_local_offset_minutes(long unix_s, long fallback) {
+int64_t anl_time_local_offset_minutes(int64_t unix_s, int64_t fallback) {
   time_t t = (time_t)unix_s;
   struct tm local_tm;
 #ifdef _WIN32
@@ -60,5 +61,5 @@ long anl_time_local_offset_minutes(long unix_s, long fallback) {
   if (local_as_epoch == (time_t)-1 && t != (time_t)-1) return fallback;
 #endif
   long long diff = (long long)local_as_epoch - (long long)t;
-  return (long)(diff / 60);
+  return (int64_t)(diff / 60);
 }

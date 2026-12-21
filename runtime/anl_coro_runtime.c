@@ -7,11 +7,11 @@
 
 typedef struct anl_coro_handle {
   int magic;
-  long state;
-  long done;
-  long nslots;
+  int64_t state;
+  int64_t done;
+  int64_t nslots;
   struct anl_coro_handle *next_live;
-  long slots[];
+  int64_t slots[];
 } anl_coro_handle;
 
 /* Thread-local liveness list: forged/stale handles are rejected by pointer
@@ -31,9 +31,9 @@ static anl_coro_handle *coro_check(void *h) {
   return NULL;
 }
 
-void *anl_coro_new(long initial_state, long nslots) {
+void *anl_coro_new(int64_t initial_state, int64_t nslots) {
   if (nslots < 0 || nslots > ANL_CORO_MAX_SLOTS) return NULL;
-  anl_coro_handle *c = (anl_coro_handle *)calloc(1u, sizeof(*c) + (size_t)nslots * sizeof(long));
+  anl_coro_handle *c = (anl_coro_handle *)calloc(1u, sizeof(*c) + (size_t)nslots * sizeof(int64_t));
   if (!c) return NULL;
   c->magic = ANL_CORO_MAGIC;
   c->state = initial_state;
@@ -56,35 +56,35 @@ void anl_coro_free(void *h) {
   free(c);
 }
 
-long anl_coro_get_state(void *h) {
+int64_t anl_coro_get_state(void *h) {
   anl_coro_handle *c = coro_check(h);
   return c ? c->state : -1;
 }
 
-void anl_coro_set_state(void *h, long state) {
+void anl_coro_set_state(void *h, int64_t state) {
   anl_coro_handle *c = coro_check(h);
   if (c) c->state = state;
 }
 
-long anl_coro_slot_get(void *h, long idx) {
+int64_t anl_coro_slot_get(void *h, int64_t idx) {
   anl_coro_handle *c = coro_check(h);
   if (!c || idx < 0 || idx >= c->nslots) return 0;
   return c->slots[idx];
 }
 
-long anl_coro_slot_set(void *h, long idx, long value) {
+int64_t anl_coro_slot_set(void *h, int64_t idx, int64_t value) {
   anl_coro_handle *c = coro_check(h);
   if (!c || idx < 0 || idx >= c->nslots) return 0;
   c->slots[idx] = value;
   return 1;
 }
 
-long anl_coro_get_done(void *h) {
+int64_t anl_coro_get_done(void *h) {
   anl_coro_handle *c = coro_check(h);
   return c ? (c->done ? 1 : 0) : 1;
 }
 
-void anl_coro_set_done(void *h, long flag) {
+void anl_coro_set_done(void *h, int64_t flag) {
   anl_coro_handle *c = coro_check(h);
   if (c) c->done = flag ? 1 : 0;
 }

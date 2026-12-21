@@ -28,9 +28,9 @@ extern char **environ;
 typedef struct anl_proc_slot {
   int alive;
   uint32_t gen;
-  long error;
-  long exit_code;
-  long signal;
+  int64_t error;
+  int64_t exit_code;
+  int64_t signal;
   char *out;
   size_t out_len;
   char *err;
@@ -39,11 +39,11 @@ typedef struct anl_proc_slot {
 
 static anl_proc_slot anl_proc_slots[ANL_PROC_MAX_SLOTS];
 
-static long anl_proc_encode(size_t idx, uint32_t gen) {
-  return (long)(((uint64_t)gen << ANL_PROC_SLOT_BITS) | (uint64_t)(idx + 1u));
+static int64_t anl_proc_encode(size_t idx, uint32_t gen) {
+  return (int64_t)(((uint64_t)gen << ANL_PROC_SLOT_BITS) | (uint64_t)(idx + 1u));
 }
 
-static anl_proc_slot *anl_proc_lookup(long handle) {
+static anl_proc_slot *anl_proc_lookup(int64_t handle) {
   if (handle <= 0) return NULL;
   uint64_t raw = (uint64_t)handle;
   uint64_t low = raw & ((1u << ANL_PROC_SLOT_BITS) - 1u);
@@ -55,7 +55,7 @@ static anl_proc_slot *anl_proc_lookup(long handle) {
   return slot;
 }
 
-static long anl_proc_alloc_slot(void) {
+static int64_t anl_proc_alloc_slot(void) {
   for (size_t i = 0; i < ANL_PROC_MAX_SLOTS; ++i) {
     anl_proc_slot *slot = &anl_proc_slots[i];
     if (slot->alive) continue;
@@ -79,10 +79,10 @@ static char *anl_proc_copy_bytes(const char *data, size_t len) {
   return out;
 }
 
-long anl_env_count(void) {
+int64_t anl_env_count(void) {
 #ifndef _WIN32
   if (environ == NULL) return 0;
-  long count = 0;
+  int64_t count = 0;
   for (char **p = environ; *p != NULL; ++p) {
     if (**p != '\0') count += 1;
   }
@@ -92,17 +92,17 @@ long anl_env_count(void) {
 #endif
 }
 
-char *anl_env_entry_at(long index, long *out_len) {
+char *anl_env_entry_at(int64_t index, int64_t *out_len) {
   if (out_len != NULL) *out_len = 0;
 #ifndef _WIN32
   if (index < 0 || environ == NULL) return NULL;
-  long i = 0;
+  int64_t i = 0;
   for (char **p = environ; *p != NULL; ++p) {
     if (**p == '\0') continue;
     if (i == index) {
       size_t len = strlen(*p);
       char *copy = anl_proc_copy_bytes(*p, len);
-      if (copy != NULL && out_len != NULL) *out_len = (long)len;
+      if (copy != NULL && out_len != NULL) *out_len = (int64_t)len;
       return copy;
     }
     i += 1;
@@ -118,7 +118,7 @@ void anl_process_free_buf(void *p) {
   free(p);
 }
 
-long anl_process_chdir(const char *path, long len) {
+int64_t anl_process_chdir(const char *path, int64_t len) {
 #ifndef _WIN32
   if (path == NULL || len < 0) {
     errno = EINVAL;
@@ -151,22 +151,22 @@ long anl_process_chdir(const char *path, long len) {
 #endif
 }
 
-long anl_process_result_error(long handle) {
+int64_t anl_process_result_error(int64_t handle) {
   anl_proc_slot *slot = anl_proc_lookup(handle);
   return slot != NULL ? slot->error : -1;
 }
 
-long anl_process_result_exit_code(long handle) {
+int64_t anl_process_result_exit_code(int64_t handle) {
   anl_proc_slot *slot = anl_proc_lookup(handle);
   return slot != NULL ? slot->exit_code : -1;
 }
 
-long anl_process_result_signal(long handle) {
+int64_t anl_process_result_signal(int64_t handle) {
   anl_proc_slot *slot = anl_proc_lookup(handle);
   return slot != NULL ? slot->signal : -1;
 }
 
-char *anl_process_result_string(long handle, long which, long *out_len) {
+char *anl_process_result_string(int64_t handle, int64_t which, int64_t *out_len) {
   if (out_len != NULL) *out_len = 0;
   anl_proc_slot *slot = anl_proc_lookup(handle);
   if (slot == NULL) return NULL;
@@ -182,11 +182,11 @@ char *anl_process_result_string(long handle, long which, long *out_len) {
     return NULL;
   }
   char *copy = anl_proc_copy_bytes(src, len);
-  if (copy != NULL && out_len != NULL) *out_len = (long)len;
+  if (copy != NULL && out_len != NULL) *out_len = (int64_t)len;
   return copy;
 }
 
-int anl_process_result_free(long handle) {
+int anl_process_result_free(int64_t handle) {
   anl_proc_slot *slot = anl_proc_lookup(handle);
   if (slot == NULL) return 0;
   free(slot->out);
@@ -305,7 +305,7 @@ static void anl_proc_argv_free(struct anl_proc_argv *argv) {
   argv->storage = NULL;
 }
 
-static int anl_proc_parse_argv(const char *blob, long blob_len,
+static int anl_proc_parse_argv(const char *blob, int64_t blob_len,
                                struct anl_proc_argv *out) {
   out->items = NULL;
   out->storage = NULL;
@@ -354,10 +354,10 @@ static int anl_proc_parse_argv(const char *blob, long blob_len,
 
 #endif /* !_WIN32 */
 
-long anl_process_capture(const char *argv_blob, long argv_len,
-                         const char *input, long input_len,
-                         unsigned long max_output, unsigned long timeout_ms) {
-  long handle = anl_proc_alloc_slot();
+int64_t anl_process_capture(const char *argv_blob, int64_t argv_len,
+                         const char *input, int64_t input_len,
+                         uint64_t max_output, uint64_t timeout_ms) {
+  int64_t handle = anl_proc_alloc_slot();
   if (handle == 0) return 0;
   anl_proc_slot *slot = anl_proc_lookup(handle);
   if (slot == NULL) return 0;
@@ -484,7 +484,7 @@ long anl_process_capture(const char *argv_blob, long argv_len,
   struct timespec start;
   memset(&start, 0, sizeof start);
   if (timeout_ms > 0ul) clock_gettime(CLOCK_MONOTONIC, &start);
-  long error = 0;
+  int64_t error = 0;
   int child_errno = 0;
 
   char chunk[65536];

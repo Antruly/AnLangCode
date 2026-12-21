@@ -7421,7 +7421,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "process result string requires handle"); return NULL; }
     long h = (long)raw_signed(hv->as.integer, 64);
     long which = atom_is(head, "process.result_stdout") ? 0l : 1l;
-    long n = 0;
+    int64_t n = 0;
     char *buf = anl_process_result_string(h, which, &n);
     if (buf == NULL || n <= 0) {
       if (buf != NULL) anl_process_free_buf(buf);
@@ -7583,7 +7583,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *evv = frame_temp(ev, frame, items[3], items[3]);
     anl_eval_value *fv = frame_temp(ev, frame, items[4], items[4]);
     if (pv == NULL || dv == NULL || evv == NULL || fv == NULL || pv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "file.walk_or requires path, depth, entries, fallback"); return NULL; }
-    long outlen = -1;
+    int64_t outlen = -1;
     char *res = anl_fs_walk(pv->as.string_value.data, (long)pv->as.string_value.len, (long)(dv->as.integer & 0xffffffffu), (long)(evv->as.integer & 0xffffffffu), &outlen);
     const char *src = (const char *)res;
     size_t olen = res && outlen >= 0 ? (size_t)outlen : fv->as.string_value.len;
@@ -7608,7 +7608,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *pv = frame_temp(ev, frame, items[1], items[1]);
     anl_eval_value *fv = frame_temp(ev, frame, items[2], items[2]);
     if (pv == NULL || fv == NULL || pv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_STRING) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "file path query requires strings"); return NULL; }
-    long outlen = -1;
+    int64_t outlen = -1;
     char *res = atom_is(head, "file.list_dir_or")
       ? anl_fs_list_dir(pv->as.string_value.data, (long)pv->as.string_value.len, &outlen)
       : anl_fs_realpath(pv->as.string_value.data, (long)pv->as.string_value.len, &outlen);
@@ -8008,8 +8008,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     const unsigned char *in = (const unsigned char *)dv->as.string_value.data;
-    long inlen = (long)dv->as.string_value.len;
-    long outlen = 0;
+    int64_t inlen = (int64_t)dv->as.string_value.len;
+    int64_t outlen = 0;
     unsigned char *buf;
     if (atom_is(head, "tls.handshake_step")) buf = anl_tls_mem_step(h, in, inlen, &outlen);
     else if (atom_is(head, "tls.read_step")) buf = anl_tls_mem_read_step(h, in, inlen, &outlen);
@@ -8020,7 +8020,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.take_out"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.take_out requires handle"); return NULL; }
-    long outlen = 0;
+    int64_t outlen = 0;
     unsigned char *buf = anl_tls_mem_take_out((void *)(intptr_t)raw_signed(hv->as.integer, 64), &outlen);
     return val_tls_runtime_buf(ev, form, buf, outlen);
   }
@@ -8053,7 +8053,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid tls.session_ticket"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
     if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "tls.session_ticket requires handle"); return NULL; }
-    long outlen = 0;
+    int64_t outlen = 0;
     unsigned char *buf = anl_tls_session_ticket((void *)(intptr_t)raw_signed(hv->as.integer, 64), &outlen);
     return val_tls_runtime_buf(ev, form, buf, outlen);
   }
@@ -8251,7 +8251,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     long dl = (long)dv->as.string_value.len;
     const unsigned char *ap = (const unsigned char *)av->as.string_value.data;
     long al = (long)av->as.string_value.len;
-    long outlen = -1;
+    int64_t outlen = -1;
     unsigned char *res;
     if (atom_is(head, "crypto.aes_gcm_encrypt_or"))
       res = anl_crypto_aes_gcm_encrypt(kp, kl, np, nl, dp, dl, ap, al, &outlen);
@@ -8460,7 +8460,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (dv == NULL || pv == NULL || fv == NULL || dv->type->kind != ANL_SEM_STRING || fv->type->kind != ANL_SEM_STRING || pv->type->kind != ANL_SEM_INT) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "zlib op requires string data, int param, string fallback"); return NULL;
     }
-    long outlen = -1;
+    int64_t outlen = -1;
     unsigned char *out = NULL;
     if (atom_is(head, "zlib.compress_or") || atom_is(head, "zlib.gzip_compress_or")) {
       int64_t level = raw_signed(pv->as.integer, 64);
@@ -9736,8 +9736,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (iv == NULL || iv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "env.entry_at requires u64"); return NULL; }
     uint64_t idx = iv->as.integer;
     if (idx > (uint64_t)INT64_MAX) return val_string(ev, "", 0);
-    long n = 0;
-    char *buf = anl_env_entry_at((long)idx, &n);
+    int64_t n = 0;
+    char *buf = anl_env_entry_at((int64_t)idx, &n);
     if (buf == NULL || n <= 0) {
       if (buf != NULL) anl_process_free_buf(buf);
       return val_string(ev, "", 0);

@@ -95,7 +95,7 @@ static void *net_wrap(net_sock_t fd) {
   return h;
 }
 
-static char *net_dup(const char *s, long len) {
+static char *net_dup(const char *s, int64_t len) {
   if (!s || len < 0 || len > 1024) return NULL;
   char *p = (char *)malloc((size_t)len + 1u);
   if (!p) return NULL;
@@ -104,7 +104,7 @@ static char *net_dup(const char *s, long len) {
   return p;
 }
 
-static void net_set_timeout(net_sock_t fd, int opt, long ms) {
+static void net_set_timeout(net_sock_t fd, int opt, int64_t ms) {
   if (ms <= 0) return;
 #ifdef _WIN32
   DWORD tv = (DWORD)ms;
@@ -130,7 +130,7 @@ static void net_set_nonblock(net_sock_t fd, int on) {
 #endif
 }
 
-static int net_wait_fd(net_sock_t fd, long timeout_ms, int events) {
+static int net_wait_fd(net_sock_t fd, int64_t timeout_ms, int events) {
   int timeout = timeout_ms < 0 ? -1 : (timeout_ms > 1000000 ? 1000000 : (int)timeout_ms);
 #ifdef _WIN32
   WSAPOLLFD pfd;
@@ -201,12 +201,12 @@ static int net_sock_getsockname(net_sock_t fd, struct sockaddr *addr,
 #endif
 }
 
-void *anl_net_tcp_connect(const char *host, long hlen, long port, long timeout_ms) {
+void *anl_net_tcp_connect(const char *host, int64_t hlen, int64_t port, int64_t timeout_ms) {
   char *h = net_dup(host, hlen);
   if (!h || hlen == 0 || port < 0 || port > 65535) { free(h); return NULL; }
   if (net_ensure_init() != 0) { free(h); return NULL; }
   char portbuf[32];
-  snprintf(portbuf, sizeof(portbuf), "%ld", port);
+  snprintf(portbuf, sizeof(portbuf), "%lld", (long long)port);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -225,7 +225,7 @@ void *anl_net_tcp_connect(const char *host, long hlen, long port, long timeout_m
     int ok = 0;
     if (rc == 0) ok = 1;
     else if (net_retryable_inprogress(net_last_errno())) {
-      long wait_ms = timeout_ms > 0 ? timeout_ms : 5000;
+      int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 5000;
       int wr = net_wait_fd(s, wait_ms, 2);
       if (wr > 0) {
         int err = 0;
@@ -238,7 +238,7 @@ void *anl_net_tcp_connect(const char *host, long hlen, long port, long timeout_m
 #endif
       }
     } else if (net_retryable_wouldblock(net_last_errno())) {
-      long wait_ms = timeout_ms > 0 ? timeout_ms : 5000;
+      int64_t wait_ms = timeout_ms > 0 ? timeout_ms : 5000;
       int wr = net_wait_fd(s, wait_ms, 2);
       if (wr > 0) {
         int err = 0;
@@ -263,12 +263,12 @@ void *anl_net_tcp_connect(const char *host, long hlen, long port, long timeout_m
   return net_wrap(fd);
 }
 
-void *anl_net_udp_connect(const char *host, long hlen, long port) {
+void *anl_net_udp_connect(const char *host, int64_t hlen, int64_t port) {
   char *h = net_dup(host, hlen);
   if (!h || hlen == 0 || port < 0 || port > 65535) { free(h); return NULL; }
   if (net_ensure_init() != 0) { free(h); return NULL; }
   char portbuf[32];
-  snprintf(portbuf, sizeof(portbuf), "%ld", port);
+  snprintf(portbuf, sizeof(portbuf), "%lld", (long long)port);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -290,12 +290,12 @@ void *anl_net_udp_connect(const char *host, long hlen, long port) {
   return net_wrap(fd);
 }
 
-void *anl_net_udp_bind(const char *host, long hlen, long port) {
+void *anl_net_udp_bind(const char *host, int64_t hlen, int64_t port) {
   char *h = net_dup(host, hlen);
   if (!h || port < 0 || port > 65535) { free(h); return NULL; }
   if (net_ensure_init() != 0) { free(h); return NULL; }
   char portbuf[32];
-  snprintf(portbuf, sizeof(portbuf), "%ld", port);
+  snprintf(portbuf, sizeof(portbuf), "%lld", (long long)port);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -319,7 +319,7 @@ void *anl_net_udp_bind(const char *host, long hlen, long port) {
   return net_wrap(fd);
 }
 
-long anl_net_udp_recvfrom(void *handle, unsigned char *buf, long maxlen, long timeout_ms) {
+int64_t anl_net_udp_recvfrom(void *handle, unsigned char *buf, int64_t maxlen, int64_t timeout_ms) {
   anl_net_handle *h = net_check(handle);
   if (!h || !buf || maxlen <= 0 || maxlen > ANL_NET_MAX_RECV) return -1;
   net_set_timeout(h->fd, SO_RCVTIMEO, timeout_ms);
@@ -340,24 +340,24 @@ long anl_net_udp_recvfrom(void *handle, unsigned char *buf, long maxlen, long ti
   } while (n < 0 && net_last_errno() == NET_EINTR);
   if (n < 0) { errno = net_last_errno(); return -1; }
   h->has_peer = 1;
-  return (long)n;
+  return (int64_t)n;
 }
 
-long anl_net_udp_send_last(void *handle, const unsigned char *data, long len) {
+int64_t anl_net_udp_send_last(void *handle, const unsigned char *data, int64_t len) {
   anl_net_handle *h = net_check(handle);
   if (!h || !data || len < 0 || !h->has_peer || h->peer_len == 0) return -1;
   int n = (int)sendto(h->fd, (const char *)data, (int)len, NET_MSG_NOSIGNAL,
                       (struct sockaddr *)&h->peer, (net_socklen_t)h->peer_len);
   if (n < 0) { errno = net_last_errno(); return -1; }
-  return (long)n;
+  return (int64_t)n;
 }
 
-void *anl_net_tcp_listen(const char *host, long hlen, long port, long backlog) {
+void *anl_net_tcp_listen(const char *host, int64_t hlen, int64_t port, int64_t backlog) {
   char *h = net_dup(host, hlen);
   if (!h || port < 0 || port > 65535) { free(h); return NULL; }
   if (net_ensure_init() != 0) { free(h); return NULL; }
   char portbuf[32];
-  snprintf(portbuf, sizeof(portbuf), "%ld", port);
+  snprintf(portbuf, sizeof(portbuf), "%lld", (long long)port);
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
@@ -385,18 +385,18 @@ void *anl_net_tcp_listen(const char *host, long hlen, long port, long backlog) {
   return net_wrap(fd);
 }
 
-long anl_net_local_port(void *handle) {
+int64_t anl_net_local_port(void *handle) {
   anl_net_handle *h = net_check(handle);
   if (!h) return -1;
   struct sockaddr_storage ss;
   net_socklen_t sl = (net_socklen_t)sizeof(ss);
   if (net_sock_getsockname(h->fd, (struct sockaddr *)&ss, &sl) != 0) return -1;
-  if (ss.ss_family == AF_INET) return (long)ntohs(((struct sockaddr_in *)&ss)->sin_port);
-  if (ss.ss_family == AF_INET6) return (long)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+  if (ss.ss_family == AF_INET) return (int64_t)ntohs(((struct sockaddr_in *)&ss)->sin_port);
+  if (ss.ss_family == AF_INET6) return (int64_t)ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
   return -1;
 }
 
-void *anl_net_tcp_accept(void *listener, long timeout_ms) {
+void *anl_net_tcp_accept(void *listener, int64_t timeout_ms) {
   anl_net_handle *l = net_check(listener);
   if (!l) return NULL;
   int rc = net_wait_fd(l->fd, timeout_ms, 1);
@@ -407,12 +407,12 @@ void *anl_net_tcp_accept(void *listener, long timeout_ms) {
   return net_wrap(cfd);
 }
 
-long anl_net_send(void *handle, const unsigned char *data, long len, long timeout_ms) {
+int64_t anl_net_send(void *handle, const unsigned char *data, int64_t len, int64_t timeout_ms) {
   anl_net_handle *h = net_check(handle);
   if (!h || !data || len < 0) return -1;
   if (len == 0) return 0;
   net_set_timeout(h->fd, SO_SNDTIMEO, timeout_ms);
-  long done = 0;
+  int64_t done = 0;
   while (done < len) {
     int n = (int)send(h->fd, (const char *)data + done,
                       (int)(len - done), NET_MSG_NOSIGNAL);
@@ -422,12 +422,12 @@ long anl_net_send(void *handle, const unsigned char *data, long len, long timeou
       return -1;
     }
     if (n == 0) break;
-    done += (long)n;
+    done += (int64_t)n;
   }
   return done;
 }
 
-long anl_net_recv(void *handle, unsigned char *buf, long maxlen, long timeout_ms) {
+int64_t anl_net_recv(void *handle, unsigned char *buf, int64_t maxlen, int64_t timeout_ms) {
   anl_net_handle *h = net_check(handle);
   if (!h || !buf || maxlen < 0 || maxlen > ANL_NET_MAX_RECV) return -1;
   if (maxlen == 0) return 0;
@@ -435,10 +435,10 @@ long anl_net_recv(void *handle, unsigned char *buf, long maxlen, long timeout_ms
   int n;
   do { n = (int)recv(h->fd, (char *)buf, (int)maxlen, 0); } while (n < 0 && net_last_errno() == NET_EINTR);
   if (n < 0) { errno = net_last_errno(); return -1; }
-  return (long)n;
+  return (int64_t)n;
 }
 
-long anl_net_resolve(const char *host, long hlen, char *out, long cap) {
+int64_t anl_net_resolve(const char *host, int64_t hlen, char *out, int64_t cap) {
   if (!host || hlen <= 0 || hlen > 1024 || !out || cap <= 0) return -1;
   if (net_ensure_init() != 0) return -1;
   char *h = net_dup(host, hlen);
@@ -479,7 +479,7 @@ long anl_net_resolve(const char *host, long hlen, char *out, long cap) {
   memcpy(out, chosen, len);
   out[len] = 0;
   freeaddrinfo(res);
-  return (long)len;
+  return (int64_t)len;
 }
 
 int anl_net_fd(void *handle) {
@@ -491,7 +491,7 @@ int anl_net_fd(void *handle) {
 #endif
 }
 
-long anl_net_handle_fd(void *handle) {
+int64_t anl_net_handle_fd(void *handle) {
   anl_net_handle *h = net_check(handle);
   if (!h) {
 #ifdef _WIN32
@@ -502,13 +502,13 @@ long anl_net_handle_fd(void *handle) {
     return -1;
   }
 #ifdef _WIN32
-  return (long)(intptr_t)h->fd;
+  return (int64_t)(intptr_t)h->fd;
 #else
-  return (long)h->fd;
+  return (int64_t)h->fd;
 #endif
 }
 
-long anl_net_wait(void *handle, long timeout_ms, long write_ready) {
+int64_t anl_net_wait(void *handle, int64_t timeout_ms, int64_t write_ready) {
   anl_net_handle *h = net_check(handle);
   if (!h) return 0;
   int rc = net_wait_fd(h->fd, timeout_ms, write_ready ? 2 : 1);

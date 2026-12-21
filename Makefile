@@ -257,6 +257,9 @@ generics-dwarf-test: all
 consistency-test: all
 	python3 tests/consistency.py
 
+win-native-test: all
+	python3 tests/win_native_smoke.py
+
 sync-test:
 	python3 scripts/check_sync.py
 

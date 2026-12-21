@@ -20,11 +20,23 @@ explicitly marked **unverified**. Raw guest output and the exact commands are in
   same vendored mbedTLS subset, not re-verified in the Windows VM in this slice), `std.zlib` compress/decompress, `std.process`/`std.env`/`std.time`,
   `std.fs` file/dir/walk/realpath/symlink operations, and existing interpreter
   examples and test cases.
-- Native code generation (`anlangc build` / `native-run`) is **not** ported yet:
-  `emit-llvm` still writes `target triple = "x86_64-pc-linux-gnu"`, the driver
-  expects Linux clang/link arguments, and the Windows 10 guest has no compiler
-  toolchain (`anlangc build` fails with `spawn 'clang' failed: No such file or
-  directory`, exit `127`). Native Windows linking is unverified.
+- Native code generation is ported for the Windows GNU target:
+  `emit-llvm` emits `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`
+  and `target triple = "x86_64-pc-windows-gnu"` when targeting Windows (the
+  default on `_WIN32` hosts; selected on Linux by `--target windows` or
+  `ANLANG_TARGET=windows`), while Linux-target IR stays byte-for-byte
+  unchanged. The driver compiles IR to a COFF object with
+  `clang --target=x86_64-pc-windows-gnu -c -x ir` and links with MinGW gcc
+  (`-static ... -lws2_32 -ladvapi32 -lz -lm -lpthread`) against
+  `build-win/libanlangrt.a`. Linux cross builds produced PE32+ `.exe` programs
+  (hello, a runtime smoke program, and the `winverify` net/crypto/os/misc
+  programs) that ran in the Windows 10 VM with exit `0` and output matching
+  the Windows interpreter line-for-line (raw output in
+  [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md)). `--dry-run` prints the exact
+  clang/linker argv without spawning tools. The Windows 10 guest still has no
+  compiler toolchain, so `anlangc.exe build` invoked *on the VM* fails with
+  `spawn 'clang' failed: No such file or directory` (exit `127`); building on
+  a real Windows host with MinGW-w64/LLVM installed remains unverified.
 - Unsupported primitives fail explicitly with `errno = ENOSYS` (AnLang/Linux
   numbering: `38`), never with silent success. Verified on Windows 10 for
   `std.os` epoll/eventfd/io_uring/mmap_shared/munmap/kqueue primitives,
@@ -73,11 +85,67 @@ this change adds `src/abi/dual_abi.c`, which is required for the `.anh`/`.anlo`
 dual-ABI symbols (`anl_dual_*`). Without it the Windows link fails with
 undefined references from `main.c` and `anl_imports.c`.
 
+### Native code generation (`--target windows`) cross-compile from Linux (verified)
+
+With the MinGW-w64 toolchain and an LLVM `clang` that supports the
+`x86_64-pc-windows-gnu` target on the Linux host, no compiler is needed on
+Windows: compile on Linux, copy the `.exe` through the share, run on Windows.
+
+Base note: the Windows 10 VM guest runs recorded in
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md) were collected on the pre-rebase
+lane commit `56e63bb` (base `1da0e33`, submodule `9df76fa`). After rebasing
+onto `9f9e3f0` (submodule `698808e`) the Linux cross build with MinGW-w64 GCC
+16 and the Linux host test suites were re-run and passed, but the guest was
+not re-run, so no additional Windows 10 VM execution is claimed for the
+rebased base.
+
+```sh
+# 1. Build the Windows compiler + Windows runtime archive (includes the
+#    Windows libc shim runtime/anl_win32_libc.c).
+make -f Makefile.win -j4 \
+  CC=/path/to/x86_64-w64-mingw32-gcc AR=/path/to/x86_64-w64-mingw32-ar
+
+# 2. Cross-build a native Windows executable from .anl.
+ANLANG_CLANG=clang \
+ANLANG_MINGW_GCC=/path/to/x86_64-w64-mingw32-gcc \
+./build/anlangc --target windows build examples/hello/hello.anl -o hello.exe
+
+# 3. Inspect the exact tool invocation without running tools.
+./build/anlangc --target windows build examples/hello/hello.anl -o hello.exe --dry-run
+# dry-run: clang -O2 --target=x86_64-pc-windows-gnu -c -x ir <tmp>.ll -o <tmp>.ll.o
+# dry-run: ...x86_64-w64-mingw32-gcc -static -o hello.exe <tmp>.ll.o \
+#          build-win/libanlangrt.a -lws2_32 -ladvapi32 -lz -lm -lpthread
+
+# 4. Emit Windows / Linux IR headers explicitly.
+./build/anlangc --target windows emit-llvm examples/hello/hello.anl hello_win.ll
+./build/anlangc --target linux   emit-llvm examples/hello/hello.anl hello_linux.ll
+```
+
+`--target windows` selects `x86_64-pc-windows-gnu`; `--target linux` keeps the
+historical `x86_64-pc-linux-gnu` header byte-for-byte. `ANLANG_TARGET` is the
+environment default; `ANLANG_RUNTIME_ARCHIVE` overrides the runtime archive
+path. Linux cross hosts default to `build-win/libanlangrt.a`; a Windows host
+uses the sibling `libanlangrt.a` next to `anlangc.exe`, then
+`build-win/libanlangrt.a`. `--shared` produces a PE32+ DLL (`lib<stem>.dll` by
+default), and default executable output on Windows target is `a.exe`.
+`--debug` emits DWARF debug info in the COFF object/PE executable. Runtime
+functions use fixed-width 64-bit boundary types (`int64_t`/`uint64_t`) so the
+generated IR's `i64` ABI matches Windows LLP64, and
+`runtime/anl_win32_libc.c` supplies the POSIX-shaped libc symbols the IR
+helpers call (`stdout`/`stderr`/`stdin`, `dprintf`, `getline`, `memmem`,
+`__errno_location`, `setenv`/`unsetenv`, `dlopen`/`dlsym`/`dlclose`).
+Windows-target helper IR also matches Windows semantics for `process.run`
+(`system()` returns the command exit code directly), `process.cwd`
+(forward-slash normalization), and `time.monotonic_ns`/`sleep_ms`
+(`struct timespec` has a 32-bit `tv_nsec` on Windows).
+
 The Windows 10 guest VM has no compiler toolchain installed (probe: `cl`,
 `clang`, `gcc`, `g++`, `cmake`, `ninja`, `make`, `git`, `zig`, `link`,
 `mingw32-make` all missing; only the Python WindowsApps stub is present). The
 validated flow is therefore: cross-compile on Linux, copy via the share, run on
-Windows.
+Windows. On the VM `anlangc.exe --target windows build ... --dry-run` prints
+the expected clang/gcc command, while a real `anlangc.exe build` fails with
+`spawn 'clang' failed` (exit `127`).
 
 ### Native MinGW-w64 on Windows (unverified)
 
@@ -87,9 +155,12 @@ The same `Makefile.win` is intended to work in an MSYS2/MinGW-w64 shell:
 make -f Makefile.win CC=gcc AR=ar
 ```
 
-This native build path was not exercised in this slice. MSVC is not supported
-yet (no project file; many C sources use GCC/Clang extensions such as
-`__int128`, `__atomic` builtins, `_Thread_local`).
+This native build path was not exercised in this slice. Building native
+Windows programs on a Windows host (`anlangc.exe --target windows build`)
+additionally requires `clang` and MinGW `gcc` on that host; the VM has neither,
+so only the Linux cross-compile path and Windows-host `emit-llvm`/`--dry-run`
+are verified. MSVC is not supported yet (no project file; many C sources use
+GCC/Clang extensions such as `__int128`, `__atomic` builtins, `_Thread_local`).
 
 ### CI notes
 
@@ -136,8 +207,25 @@ Raw guest transcript, commands and test-program inventory:
   `tests/cases/fnvalues_apply.anl`, `tests/cases/fnvalues_fold.anl`,
   `tests/cases/dual_abi_parity.anl`, `tests/cases/generics_parity_container.anl`
   all exit `0`
-- `emit-llvm` prints `target triple = "x86_64-pc-linux-gnu"`; `build` fails
-  with `anlangc: spawn 'clang' failed: No such file or directory` (exit `127`).
+- Native code generation slice:
+  - Windows-host `anlangc.exe emit-llvm` (default target) now prints
+    `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`
+    and `target triple = "x86_64-pc-windows-gnu"`;
+    `--target linux emit-llvm` prints `target triple = "x86_64-pc-linux-gnu"`
+  - Windows-host `anlangc.exe --target windows build ... --dry-run` prints
+    `clang -O2 --target=x86_64-pc-windows-gnu -c -x ir ...` and
+    `gcc -static -o ... -lws2_32 -ladvapi32 -lz -lm -lpthread` (exit `0`)
+  - Windows-host `anlangc.exe build` still fails with
+    `anlangc: spawn 'clang' failed: No such file or directory` (exit `127`)
+    because the guest has no compiler toolchain
+  - Cross-built on Linux and executed on the VM: `native_hello.exe` ->
+    `Hello, World!`; `native_smoke.exe` (stdout/stderr split, env, pid/time,
+    sleep) exit `0` with stderr `42`; `native_net.exe` loopback TCP ping/pong;
+    `native_crypto.exe` SHA/HMAC/PBKDF2/zlib vectors; `native_misc.exe` time,
+    process, env and fs probes; all exit `0`. `net`/`crypto`/`misc`/`hello`
+    native output matched the Windows interpreter output line-for-line
+    (ignoring `anlangc run`'s trailing printed return value and the differing
+    working-directory path).
 
 ### Host-side pre-checks (Wine 10.0 on Linux)
 
@@ -158,6 +246,9 @@ The Linux build and suites still pass after the portability and runtime fixes:
 
 ```text
 make -j4                    -> ok
+make win-native-test        -> win native smoke ok (Linux IR fixture, Windows IR,
+                               dry-run argv, clang COFF compile; real PE + Wine
+                               when MinGW + build-win/libanlangrt.a are available)
 make test                   -> anlangc tests: 24 run, 0 failed, version 0.1.0
 make sync-test              -> sync check ok: 18 MCP tools, 7 resources, 58 stdlib modules
 make consistency-test       -> consistency ok: 7 programs
@@ -186,7 +277,7 @@ make consistency-test       -> consistency ok: 7 programs
 | `std.async` | Unsupported (verified) | Default provider `epoll`: `async.new` returns `0` with `errno=ENOSYS` (38) on VM; non-Linux `timer_new` returns `NULL`/`0` and `timer_read` `-1` with `errno=ENOSYS`; no silent fallback |
 | `std.tls` | Unsupported (verified) | `tls.connect` returns `0`/`NULL`, `tls.send` returns `-1` with `errno=ENOSYS` on VM |
 | `std.regex` | Unsupported (verified) | `regex.compile` returns `0`/`NULL`, `regex.match` returns `false` with `errno=ENOSYS` on VM |
-| native `anlangc build`/`native-run` | Unverified / not ported | `emit-llvm` verified to still emit `target triple = "x86_64-pc-linux-gnu"`; `build` fails on VM with missing `clang` (exit `127`); Windows target triple, clang invocation, link flags, runtime archive and DLL/EXE naming are not implemented |
+| native code generation (`emit-llvm`/`build`/`native-run`) | Partial (verified cross-build + VM execution) | Target triple/datalayout platform-aware (`--target`/`ANLANG_TARGET`/`_WIN32`); Linux IR unchanged byte-for-byte; Linux cross-build (`clang --target=x86_64-pc-windows-gnu` + MinGW gcc `-lws2_32 -ladvapi32 -lz -lm -lpthread`) produced PE32+ `.exe` for hello, runtime smoke and `winverify_net/crypto/os/misc`, executed on Windows 10 VM matching interpreter output; `--dry-run` argv verified on Linux and Windows. Unverified: `anlangc.exe build` on a Windows host with MinGW/LLVM installed (VM lacks `clang`/`gcc`; on-VM `build` fails exit `127`), `--static` Windows archive, debugging Windows native `.exe` DWARF in VS Code, and debug runtime behavior beyond building/running a `--debug` PE under Wine |
 
 ### Error values and paths
 
@@ -230,10 +321,31 @@ make consistency-test       -> consistency ok: 7 programs
 - `dlopen` is also used by `runtime/anl_crypto_runtime.c` (Windows DLL names
   added) with a bundled-mbedTLS default on Windows.
 - `Makefile.win`: compiler library list includes `src/abi/dual_abi.c` so the
-  Windows link matches the POSIX build's dual-ABI symbols.
+  Windows link matches the POSIX build's dual-ABI symbols; Windows runtime
+  archive includes `runtime/anl_win32_libc.c`.
+- `src/backend/llvm.c` / `include/anlangc/backend.h`: target-aware IR header
+  (`anl_llvm_target` Linux/Windows-GNU, `anl_llvm_host_target`,
+  `anl_llvm_emit_target`); Linux header unchanged byte-for-byte, Windows emits
+  the COFF data layout + `x86_64-pc-windows-gnu` triple; Windows-target
+  variants of the `time`/`process.run`/`process.cwd` helper IR handle
+  Windows `timespec`, `system()` exit codes and forward-slash paths.
+- `src/main.c`: `--target`/`ANLANG_TARGET` target selection, `--dry-run`
+  command printing, target flag for clang, COFF compile + MinGW link path,
+  target-aware runtime archive discovery, `.anlcache`/instance cache target
+  key, `.exe`/`.dll` default names, and rejection of Windows-target
+  `native-run` on non-Windows hosts (and Linux-target builds on Windows hosts).
 
 ### Runtime
 
+- Runtime API boundary types migrated from `long`/`unsigned long` to
+  `int64_t`/`uint64_t` in the runtime headers/implementations so the generated
+  LLVM IR `i64` ABI matches Windows LLP64 (on Linux x86-64 these are the same
+  types, so behavior/ABI is unchanged).
+- `runtime/anl_win32_libc.c` (Windows runtime archive only): libc shims for
+  the POSIX-shaped symbols emitted by native IR (`stdout`/`stderr`/`stdin`
+  pointer globals backed by `__acrt_iob_func`, `dprintf`, `getline`, `memmem`,
+  `__errno_location`, `setenv`/`unsetenv`, `dlopen`/`dlsym`/`dlclose`);
+  `clock_gettime`/`nanosleep` come from winpthreads.
 - `runtime/anl_win32.h`: shared Win32 helpers; maps Win32/Winsock errors to the
   Linux/AnLang errno numbering used by `std.errno`
   (`EAGAIN=11`, `EINPROGRESS=115`, `EADDRINUSE=98`, `ECONNRESET=104`,
@@ -286,13 +398,14 @@ Windows-specific failures):
 1. Heap-allocate `imp_ctx` and `imp_rew` in `src/text/anl_imports.c` (or shrink
    their fixed arrays) so the compiler does not need the 16 MiB stack reserve;
    audit other large stack frames (`frontend.c` 4096-entry maps).
-2. Port native code generation to Windows: target triple (currently
-   `x86_64-pc-linux-gnu` in `emit-llvm` output), clang invocation,
-   `libanlangrt.a` link flags (`-lws2_32 -ladvapi32 -lz ...`), DLL/EXE naming,
-   debug/DWARF behavior.
+2. Verify Windows-host native code generation with an installed MinGW-w64 +
+   clang toolchain (the VM currently has no compiler), `--static` Windows
+   archive creation, and debug/DWARF debugging of Windows `.exe` programs in
+   the VS Code extension (release builds must still refuse debug).
 3. Add a native/cross Windows CI job (Linux MinGW-w64 cross-build and/or
-   MSYS2 native) and run the test suites there; currently only cross-compiled
-   binaries are executed in the local win10 VM.
+   MSYS2 native) and run the test suites there, including `make
+   win-native-test`; currently only cross-compiled binaries are executed in
+   the local win10 VM.
 4. Wire `std.async` to IOCP and verify `os.iocp_*` overlapped accept/recv/send/
    connect paths on Windows. Decide whether `std.os.file_open_*` needs an
    overlapped variant (regular file handles currently cannot associate with an
@@ -336,3 +449,12 @@ run.cmd
 ```
 
 The guest writes raw output to `\\host.lan\Data\winverify_out.txt`.
+
+For the native codegen slice, build the cross `.exe` files on Linux with the
+command above, stage `build-win/anlangc.exe`, `build-win/libanlangrt.a`,
+`lib/std`, `examples`, `tests/win32`, `tests/win_native` and the `.exe` files
+under the share, then run a guest script that exercises `emit-llvm` (default /
+`--target linux` / `--target windows`), `build --dry-run`, `build` (expected
+toolchain-missing exit `127`), and the cross-built `.exe` programs. The exact
+staging, script and raw guest output from 2026-12-21 are in
+[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).

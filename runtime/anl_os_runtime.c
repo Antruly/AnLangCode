@@ -61,7 +61,7 @@ typedef struct anl_os_ready_event {
 
 static _Thread_local anl_os_ready_event anl_os_ready[ANL_OS_MAX_READY];
 static _Thread_local uint64_t anl_os_ready_count = 0;
-static _Thread_local long anl_pipe_write_fd = -1;
+static _Thread_local int64_t anl_pipe_write_fd = -1;
 
 #ifdef __linux__
 static uint32_t os_events_to_epoll(uint32_t events) {
@@ -80,7 +80,7 @@ static uint32_t os_events_from_epoll(uint32_t events) {
   return out;
 }
 
-static int os_epoll_ctl(long epfd, long fd, int op, uint32_t events,
+static int os_epoll_ctl(int64_t epfd, int64_t fd, int op, uint32_t events,
                         uint64_t token) {
   if (epfd < 0 || fd < 0) {
     errno = ANL_EBADF;
@@ -97,17 +97,17 @@ static int os_epoll_ctl(long epfd, long fd, int op, uint32_t events,
 }
 #endif
 
-long anl_os_epoll_create(void) {
+int64_t anl_os_epoll_create(void) {
 #ifdef __linux__
   int fd = epoll_create1(EPOLL_CLOEXEC);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   errno = OS_ENOSYS;
   return -1;
 #endif
 }
 
-int anl_os_epoll_add(long epfd, long fd, uint32_t events, uint64_t token) {
+int anl_os_epoll_add(int64_t epfd, int64_t fd, uint32_t events, uint64_t token) {
 #ifdef __linux__
   return os_epoll_ctl(epfd, fd, EPOLL_CTL_ADD, events, token);
 #else
@@ -120,7 +120,7 @@ int anl_os_epoll_add(long epfd, long fd, uint32_t events, uint64_t token) {
 #endif
 }
 
-int anl_os_epoll_mod(long epfd, long fd, uint32_t events, uint64_t token) {
+int anl_os_epoll_mod(int64_t epfd, int64_t fd, uint32_t events, uint64_t token) {
 #ifdef __linux__
   return os_epoll_ctl(epfd, fd, EPOLL_CTL_MOD, events, token);
 #else
@@ -133,7 +133,7 @@ int anl_os_epoll_mod(long epfd, long fd, uint32_t events, uint64_t token) {
 #endif
 }
 
-int anl_os_epoll_del(long epfd, long fd) {
+int anl_os_epoll_del(int64_t epfd, int64_t fd) {
 #ifdef __linux__
   return os_epoll_ctl(epfd, fd, EPOLL_CTL_DEL, 0u, 0u);
 #else
@@ -144,7 +144,7 @@ int anl_os_epoll_del(long epfd, long fd) {
 #endif
 }
 
-long anl_os_epoll_wait(long epfd, long timeout_ms) {
+int64_t anl_os_epoll_wait(int64_t epfd, int64_t timeout_ms) {
 #ifdef __linux__
   if (epfd < 0) {
     errno = ANL_EBADF;
@@ -154,7 +154,7 @@ long anl_os_epoll_wait(long epfd, long timeout_ms) {
   int timeout;
   if (timeout_ms < 0) {
     timeout = -1;
-  } else if (timeout_ms > (long)INT_MAX) {
+  } else if (timeout_ms > (int64_t)INT_MAX) {
     timeout = INT_MAX;
   } else {
     timeout = (int)timeout_ms;
@@ -171,7 +171,7 @@ long anl_os_epoll_wait(long epfd, long timeout_ms) {
     anl_os_ready[i].token = evs[i].data.u64;
     anl_os_ready[i].events = os_events_from_epoll(evs[i].events);
   }
-  return (long)n;
+  return (int64_t)n;
 #else
   (void)epfd;
   (void)timeout_ms;
@@ -220,7 +220,7 @@ static int64_t os_kqueue_encode(const anl_kqueue_slot *slot, size_t index) {
   return (int64_t)h;
 }
 
-static anl_kqueue_slot *os_kqueue_get(long handle) {
+static anl_kqueue_slot *os_kqueue_get(int64_t handle) {
   if (handle <= 0) {
     errno = ANL_EBADF;
     return NULL;
@@ -264,7 +264,7 @@ static int os_kqueue_change(int kq, struct kevent *ch) {
   return r == 0 ? 1 : 0;
 }
 
-long anl_os_kqueue_create(void) {
+int64_t anl_os_kqueue_create(void) {
   size_t slot_index = 0u;
   int found = 0;
   for (size_t i = 0; i < (size_t)ANL_KQUEUE_MAX_HANDLES; ++i) {
@@ -290,10 +290,10 @@ long anl_os_kqueue_create(void) {
   if (slot->gen == 0u || slot->gen >= 0x7fffu) slot->gen = 1u;
   slot->fd = fd;
   slot->in_use = 1;
-  return (long)os_kqueue_encode(slot, slot_index);
+  return (int64_t)os_kqueue_encode(slot, slot_index);
 }
 
-int anl_os_kqueue_close(long handle) {
+int anl_os_kqueue_close(int64_t handle) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return 0;
   int fd = slot->fd;
@@ -312,7 +312,7 @@ int anl_os_kqueue_close(long handle) {
   return 1;
 }
 
-int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
+int anl_os_kqueue_add(int64_t handle, int64_t fd, int32_t filter, uint32_t flags,
                       uint32_t fflags, int64_t data, uint64_t token) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return 0;
@@ -352,7 +352,7 @@ int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
   return os_kqueue_change(slot->fd, &ch);
 }
 
-int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
+int anl_os_kqueue_remove(int64_t handle, int64_t fd, int32_t filter) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return 0;
   if (fd < 0) {
@@ -369,7 +369,7 @@ int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
   return os_kqueue_change(slot->fd, &ch);
 }
 
-long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
+int64_t anl_os_kqueue_wait(int64_t handle, uint32_t cap, int64_t timeout_ms) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return -1;
   if (timeout_ms < -1) {
@@ -405,7 +405,7 @@ long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
       int64_t rem = deadline_ns - os_kqueue_monotonic_ns();
       if (rem < 0) rem = 0;
       ts.tv_sec = (time_t)(rem / 1000000000LL);
-      ts.tv_nsec = (long)(rem % 1000000000LL);
+      ts.tv_nsec = (int64_t)(rem % 1000000000LL);
     }
     n = kevent(slot->fd, NULL, 0, evs, (int)want, tsp);
     if (n >= 0) break;
@@ -419,7 +419,7 @@ long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
     anl_kqueue_ready[i].flags = (uint32_t)evs[i].flags;
     anl_kqueue_ready[i].data = (int64_t)evs[i].data;
   }
-  return (long)n;
+  return (int64_t)n;
 }
 
 uint64_t anl_os_kqueue_event_token(uint64_t index) {
@@ -442,7 +442,7 @@ int64_t anl_os_kqueue_event_data(uint64_t index) {
   return anl_kqueue_ready[(size_t)index].data;
 }
 
-int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
+int anl_os_kqueue_timer_set(int64_t handle, uint64_t token, int64_t timeout_ms,
                             int64_t interval_ms) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return 0;
@@ -458,7 +458,7 @@ int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
   return os_kqueue_change(slot->fd, &ch);
 }
 
-int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
+int anl_os_kqueue_user_trigger(int64_t handle, uint64_t token) {
   anl_kqueue_slot *slot = os_kqueue_get(handle);
   if (slot == NULL) return 0;
   struct kevent ch;
@@ -467,18 +467,18 @@ int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
   return os_kqueue_change(slot->fd, &ch);
 }
 #else
-long anl_os_kqueue_create(void) {
+int64_t anl_os_kqueue_create(void) {
   errno = OS_ENOSYS;
   return -1;
 }
 
-int anl_os_kqueue_close(long handle) {
+int anl_os_kqueue_close(int64_t handle) {
   (void)handle;
   errno = OS_ENOSYS;
   return 0;
 }
 
-int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
+int anl_os_kqueue_add(int64_t handle, int64_t fd, int32_t filter, uint32_t flags,
                       uint32_t fflags, int64_t data, uint64_t token) {
   (void)handle;
   (void)fd;
@@ -491,7 +491,7 @@ int anl_os_kqueue_add(long handle, long fd, int32_t filter, uint32_t flags,
   return 0;
 }
 
-int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
+int anl_os_kqueue_remove(int64_t handle, int64_t fd, int32_t filter) {
   (void)handle;
   (void)fd;
   (void)filter;
@@ -499,7 +499,7 @@ int anl_os_kqueue_remove(long handle, long fd, int32_t filter) {
   return 0;
 }
 
-long anl_os_kqueue_wait(long handle, uint32_t cap, long timeout_ms) {
+int64_t anl_os_kqueue_wait(int64_t handle, uint32_t cap, int64_t timeout_ms) {
   (void)handle;
   (void)cap;
   (void)timeout_ms;
@@ -531,7 +531,7 @@ int64_t anl_os_kqueue_event_data(uint64_t index) {
   return 0;
 }
 
-int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
+int anl_os_kqueue_timer_set(int64_t handle, uint64_t token, int64_t timeout_ms,
                             int64_t interval_ms) {
   (void)handle;
   (void)token;
@@ -541,7 +541,7 @@ int anl_os_kqueue_timer_set(long handle, uint64_t token, int64_t timeout_ms,
   return 0;
 }
 
-int anl_os_kqueue_user_trigger(long handle, uint64_t token) {
+int anl_os_kqueue_user_trigger(int64_t handle, uint64_t token) {
   (void)handle;
   (void)token;
   errno = OS_ENOSYS;
@@ -614,60 +614,60 @@ static _Thread_local uint64_t anl_iocp_ready_count = 0;
 
 /* Map GetLastError()/WSAGetLastError()/completion status to AnLang errno
    following docs/OS_BACKENDS.md section 6; unknown codes map to EIO. */
-static int os_iocp_map_error(unsigned long code) {
+static int os_iocp_map_error(uint64_t code) {
   switch (code) {
-    case (unsigned long)WSAEWOULDBLOCK:
+    case (uint64_t)WSAEWOULDBLOCK:
       return ANL_EAGAIN;
-    case (unsigned long)WSAEINTR:
+    case (uint64_t)WSAEINTR:
       return ANL_EINTR;
-    case (unsigned long)WSAECONNRESET:
+    case (uint64_t)WSAECONNRESET:
       return ANL_ECONNRESET;
-    case (unsigned long)WSAECONNREFUSED:
+    case (uint64_t)WSAECONNREFUSED:
       return ANL_ECONNREFUSED;
-    case (unsigned long)WSAETIMEDOUT:
+    case (uint64_t)WSAETIMEDOUT:
       return ANL_ETIMEDOUT;
-    case (unsigned long)WSAEADDRINUSE:
+    case (uint64_t)WSAEADDRINUSE:
       return ANL_EADDRINUSE;
-    case (unsigned long)WSAEADDRNOTAVAIL:
+    case (uint64_t)WSAEADDRNOTAVAIL:
       return ANL_EADDRNOTAVAIL;
-    case (unsigned long)WSAENOTSOCK:
-    case (unsigned long)WSAEBADF:
+    case (uint64_t)WSAENOTSOCK:
+    case (uint64_t)WSAEBADF:
       return ANL_EBADF;
-    case (unsigned long)WSAEINVAL:
+    case (uint64_t)WSAEINVAL:
       return ANL_EINVAL;
-    case (unsigned long)WSAENOBUFS:
+    case (uint64_t)WSAENOBUFS:
       return ANL_ENOBUFS;
-    case (unsigned long)WSAEMSGSIZE:
+    case (uint64_t)WSAEMSGSIZE:
       return ANL_EMSGSIZE;
-    case (unsigned long)WSAESHUTDOWN:
+    case (uint64_t)WSAESHUTDOWN:
       return ANL_EPIPE;
-    case (unsigned long)WSAECONNABORTED:
+    case (uint64_t)WSAECONNABORTED:
       return ANL_ECONNABORTED;
-    case (unsigned long)ERROR_OPERATION_ABORTED:
+    case (uint64_t)ERROR_OPERATION_ABORTED:
       return ANL_ECANCELED;
-    case (unsigned long)ERROR_INVALID_HANDLE:
+    case (uint64_t)ERROR_INVALID_HANDLE:
       return ANL_EBADF;
-    case (unsigned long)ERROR_INVALID_PARAMETER:
+    case (uint64_t)ERROR_INVALID_PARAMETER:
       return ANL_EINVAL;
-    case (unsigned long)ERROR_ACCESS_DENIED:
+    case (uint64_t)ERROR_ACCESS_DENIED:
       return ANL_EACCES;
-    case (unsigned long)ERROR_FILE_NOT_FOUND:
-    case (unsigned long)ERROR_PATH_NOT_FOUND:
+    case (uint64_t)ERROR_FILE_NOT_FOUND:
+    case (uint64_t)ERROR_PATH_NOT_FOUND:
       return ANL_ENOENT;
-    case (unsigned long)ERROR_SHARING_VIOLATION:
+    case (uint64_t)ERROR_SHARING_VIOLATION:
       return ANL_EBUSY;
-    case (unsigned long)ERROR_FILE_EXISTS:
-    case (unsigned long)ERROR_ALREADY_EXISTS:
+    case (uint64_t)ERROR_FILE_EXISTS:
+    case (uint64_t)ERROR_ALREADY_EXISTS:
       return ANL_EEXIST;
-    case (unsigned long)ERROR_NOT_ENOUGH_MEMORY:
-    case (unsigned long)ERROR_OUTOFMEMORY:
+    case (uint64_t)ERROR_NOT_ENOUGH_MEMORY:
+    case (uint64_t)ERROR_OUTOFMEMORY:
       return ANL_ENOMEM;
-    case (unsigned long)ERROR_NOT_FOUND:
+    case (uint64_t)ERROR_NOT_FOUND:
       return ANL_ENOENT;
-    case (unsigned long)ERROR_NOT_SUPPORTED:
+    case (uint64_t)ERROR_NOT_SUPPORTED:
       return ANL_EOPNOTSUPP;
-    case (unsigned long)ERROR_BROKEN_PIPE:
-    case (unsigned long)ERROR_NO_DATA:
+    case (uint64_t)ERROR_BROKEN_PIPE:
+    case (uint64_t)ERROR_NO_DATA:
       return ANL_EPIPE;
     /* OVERLAPPED_ENTRY.Internal from GetQueuedCompletionStatusEx carries the
        NTSTATUS form of the same completion errors. */
@@ -753,11 +753,11 @@ static int64_t os_win_handle_register_impl(uintptr_t system_handle,
   return os_win_handle_encode(slot, slot_index);
 }
 
-long anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
-  return (long)os_win_handle_register_impl(system_handle, kind);
+int64_t anl_os_win_handle_register(uintptr_t system_handle, uint32_t kind) {
+  return (int64_t)os_win_handle_register_impl(system_handle, kind);
 }
 
-int anl_os_win_handle_unregister(long handle) {
+int anl_os_win_handle_unregister(int64_t handle) {
   anl_win_handle_slot *slot = os_win_handle_get(handle);
   if (slot == NULL) return 0;
   slot->sys = NULL;
@@ -821,7 +821,7 @@ static int os_win_socket_get(int64_t handle, SOCKET *out) {
   return 1;
 }
 
-static int os_win_copy_cstr(const char *src, long len, char *dst, size_t cap,
+static int os_win_copy_cstr(const char *src, int64_t len, char *dst, size_t cap,
                             int too_long_errno) {
   if (len < 0 || (size_t)len >= cap) {
     errno = too_long_errno;
@@ -835,7 +835,7 @@ static int os_win_copy_cstr(const char *src, long len, char *dst, size_t cap,
     dst[0] = '\0';
     return 1;
   }
-  for (long i = 0; i < len; ++i) {
+  for (int64_t i = 0; i < len; ++i) {
     if (src[i] == '\0') {
       errno = ANL_EINVAL;
       return 0;
@@ -846,7 +846,7 @@ static int os_win_copy_cstr(const char *src, long len, char *dst, size_t cap,
   return 1;
 }
 
-static long os_win_register_slot_at(size_t index, uintptr_t system_handle,
+static int64_t os_win_register_slot_at(size_t index, uintptr_t system_handle,
                                     uint32_t kind, uint32_t flags) {
   if (index >= (size_t)ANL_OS_WIN_MAX_HANDLES) {
     errno = ANL_EMFILE;
@@ -858,7 +858,7 @@ static long os_win_register_slot_at(size_t index, uintptr_t system_handle,
   slot->kind = kind;
   slot->fdflags = flags;
   slot->in_use = 1;
-  return (long)(index + 1u);
+  return (int64_t)(index + 1u);
 }
 
 static void os_win_slot_close_underlying(anl_win_handle_slot *slot) {
@@ -876,7 +876,7 @@ static void os_win_slot_close_underlying(anl_win_handle_slot *slot) {
   if (slot->gen == 0u || slot->gen >= 0x7fffu) slot->gen = 1u;
 }
 
-static int os_win_parse_v4(const char *ip, long len, uint32_t port,
+static int os_win_parse_v4(const char *ip, int64_t len, uint32_t port,
                            struct sockaddr_in *out) {
   char buf[ANL_OS_IP_MAX + 1];
   if (!os_win_copy_cstr(ip, len, buf, sizeof(buf), ANL_EINVAL)) return 0;
@@ -924,7 +924,7 @@ typedef struct os_win_file_info {
   long long mtime;
 } os_win_file_info;
 
-static int os_win_path_backslash_copy(const char *path, long len,
+static int os_win_path_backslash_copy(const char *path, int64_t len,
                                       char *out, size_t cap) {
   if (!os_win_copy_cstr(path, len, out, cap, ANL_ENAMETOOLONG)) return 0;
   for (char *p = out; *p != '\0'; ++p) {
@@ -940,7 +940,7 @@ static long long os_win_filetime_secs(FILETIME ft) {
   return (long long)((v - 116444736000000000ULL) / 10000000ULL);
 }
 
-static int os_win_file_info_path(const char *path, long len,
+static int os_win_file_info_path(const char *path, int64_t len,
                                  os_win_file_info *out) {
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
@@ -975,20 +975,20 @@ static int os_win_file_info_handle(anl_win_handle_slot *slot,
   return 1;
 }
 
-static long os_win_attrs_kind(DWORD attrs) {
+static int64_t os_win_attrs_kind(DWORD attrs) {
   if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0u) return 3;
   if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u) return 2;
   return 1;
 }
 
-static long os_win_attrs_mode(DWORD attrs) {
+static int64_t os_win_attrs_mode(DWORD attrs) {
   int is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
   int ro = (attrs & FILE_ATTRIBUTE_READONLY) != 0u;
   if (is_dir) return ro ? 0555 : 0755;
   return ro ? 0444 : 0644;
 }
 
-static long os_win_kind_path(const char *path, long len) {
+static int64_t os_win_kind_path(const char *path, int64_t len) {
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
   WIN32_FIND_DATAA fd;
@@ -1002,7 +1002,7 @@ static long os_win_kind_path(const char *path, long len) {
   return os_win_attrs_kind(attrs);
 }
 
-static int os_win_sock_from_fd(long fd, anl_win_handle_slot **slot_out,
+static int os_win_sock_from_fd(int64_t fd, anl_win_handle_slot **slot_out,
                                SOCKET *sock_out) {
   anl_win_handle_slot *slot = os_win_handle_get((int64_t)fd);
   if (slot == NULL) return 0;
@@ -1194,7 +1194,7 @@ static LPFN_ACCEPTEX os_iocp_get_acceptex(SOCKET sock) {
   if (WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
                (DWORD)sizeof(guid), &fn, (DWORD)sizeof(fn), &bytes, NULL,
                NULL) == SOCKET_ERROR) {
-    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    errno = os_iocp_map_error((uint64_t)WSAGetLastError());
     return NULL;
   }
   if (fn == NULL) {
@@ -1213,7 +1213,7 @@ static LPFN_CONNECTEX os_iocp_get_connectex(SOCKET sock) {
   if (WSAIoctl(sock, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid,
                (DWORD)sizeof(guid), &fn, (DWORD)sizeof(fn), &bytes, NULL,
                NULL) == SOCKET_ERROR) {
-    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    errno = os_iocp_map_error((uint64_t)WSAGetLastError());
     return NULL;
   }
   if (fn == NULL) {
@@ -1224,7 +1224,7 @@ static LPFN_CONNECTEX os_iocp_get_connectex(SOCKET sock) {
   return fn;
 }
 
-long anl_os_iocp_create(uint32_t concurrency) {
+int64_t anl_os_iocp_create(uint32_t concurrency) {
   size_t slot_index = 0u;
   int found = 0;
   for (size_t i = 0; i < (size_t)ANL_OS_IOCP_MAX_HANDLES; ++i) {
@@ -1241,30 +1241,30 @@ long anl_os_iocp_create(uint32_t concurrency) {
   HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0,
                                        (DWORD)concurrency);
   if (port == NULL) {
-    errno = os_iocp_map_error((unsigned long)GetLastError());
+    errno = os_iocp_map_error((uint64_t)GetLastError());
     return -1;
   }
   anl_iocp_slot *slot = &anl_iocp_slots[slot_index];
   if (slot->gen == 0u || slot->gen >= 0x7fffu) slot->gen = 1u;
   slot->port = port;
   slot->in_use = 1;
-  return (long)os_iocp_encode(slot, slot_index);
+  return (int64_t)os_iocp_encode(slot, slot_index);
 }
 
-int anl_os_iocp_associate(long iocp, long handle, uint64_t key) {
+int anl_os_iocp_associate(int64_t iocp, int64_t handle, uint64_t key) {
   anl_iocp_slot *slot = os_iocp_get(iocp);
   if (slot == NULL) return 0;
   HANDLE sys = os_iocp_resolve_handle(handle);
   if (sys == NULL) return 0;
   HANDLE r = CreateIoCompletionPort(sys, slot->port, (ULONG_PTR)key, 0);
   if (r == NULL) {
-    errno = os_iocp_map_error((unsigned long)GetLastError());
+    errno = os_iocp_map_error((uint64_t)GetLastError());
     return 0;
   }
   return 1;
 }
 
-long anl_os_iocp_wait(long iocp, long timeout_ms) {
+int64_t anl_os_iocp_wait(int64_t iocp, int64_t timeout_ms) {
   anl_iocp_slot *slot = os_iocp_get(iocp);
   if (slot == NULL) return -1;
   if (timeout_ms < -1) {
@@ -1289,7 +1289,7 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
   if (!ok) {
     DWORD err = GetLastError();
     if (err == WAIT_TIMEOUT) return 0;
-    errno = os_iocp_map_error((unsigned long)err);
+    errno = os_iocp_map_error((uint64_t)err);
     return -1;
   }
   if (count > (ULONG)ANL_OS_IOCP_MAX_READY) {
@@ -1301,8 +1301,8 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
     memset(ev, 0, sizeof *ev);
     ev->key = (uint64_t)entries[i].lpCompletionKey;
     ev->bytes = (uint64_t)entries[i].dwNumberOfBytesTransferred;
-    unsigned long st =
-        (unsigned long)(entries[i].Internal & (ULONG_PTR)0xFFFFFFFFu);
+    uint64_t st =
+        (uint64_t)(entries[i].Internal & (ULONG_PTR)0xFFFFFFFFu);
     ev->status = st == 0ul ? 0u : (uint64_t)os_iocp_map_error(st);
     OVERLAPPED *pov = entries[i].lpOverlapped;
     if (pov == NULL) continue;
@@ -1341,7 +1341,7 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
             if (setsockopt(req->sock, SOL_SOCKET, SO_UPDATE_ACCEPT_CONTEXT,
                            (const char *)&ls, (int)sizeof(ls)) != 0) {
               ev->status =
-                  (uint64_t)os_iocp_map_error((unsigned long)WSAGetLastError());
+                  (uint64_t)os_iocp_map_error((uint64_t)WSAGetLastError());
               closesocket(req->sock);
             } else {
               int64_t newfd = os_win_handle_register_impl(
@@ -1366,7 +1366,7 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
           if (setsockopt(req->sock, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT,
                          NULL, 0) != 0) {
             ev->status =
-                (uint64_t)os_iocp_map_error((unsigned long)WSAGetLastError());
+                (uint64_t)os_iocp_map_error((uint64_t)WSAGetLastError());
           }
         }
         break;
@@ -1377,7 +1377,7 @@ long anl_os_iocp_wait(long iocp, long timeout_ms) {
     }
     os_iocp_req_release(req);
   }
-  return (long)count;
+  return (int64_t)count;
 }
 
 uint64_t anl_os_iocp_event_key(uint64_t index) {
@@ -1400,7 +1400,7 @@ uint64_t anl_os_iocp_event_token(uint64_t index) {
   return anl_iocp_ready[(size_t)index].token;
 }
 
-int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
+int anl_os_iocp_post(int64_t iocp, uint64_t key, uint64_t bytes) {
   anl_iocp_slot *slot = os_iocp_get(iocp);
   if (slot == NULL) return 0;
   if (bytes > (uint64_t)0xFFFFFFFFu) {
@@ -1409,28 +1409,28 @@ int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
   }
   if (!PostQueuedCompletionStatus(slot->port, (DWORD)bytes, (ULONG_PTR)key,
                                   NULL)) {
-    errno = os_iocp_map_error((unsigned long)GetLastError());
+    errno = os_iocp_map_error((uint64_t)GetLastError());
     return 0;
   }
   return 1;
 }
 
-int anl_os_iocp_cancel(long handle) {
+int anl_os_iocp_cancel(int64_t handle) {
   HANDLE sys = os_iocp_resolve_handle(handle);
   if (sys == NULL) return 0;
   if (!CancelIoEx(sys, NULL)) {
-    errno = os_iocp_map_error((unsigned long)GetLastError());
+    errno = os_iocp_map_error((uint64_t)GetLastError());
     return 0;
   }
   return 1;
 }
 
-int anl_os_iocp_close(long iocp) {
+int anl_os_iocp_close(int64_t iocp) {
   anl_iocp_slot *slot = os_iocp_get(iocp);
   if (slot == NULL) return 0;
   HANDLE port = slot->port;
   BOOL ok = CloseHandle(port);
-  int saved = ok ? 0 : os_iocp_map_error((unsigned long)GetLastError());
+  int saved = ok ? 0 : os_iocp_map_error((uint64_t)GetLastError());
   slot->port = NULL;
   slot->in_use = 0;
   uint32_t gen = slot->gen;
@@ -1488,8 +1488,8 @@ int anl_os_iocp_overlapped_recv(int64_t iocp, int64_t fd, uint64_t max_len) {
   DWORD flags = 0;
   int rc = WSARecv(sock, &req->wsabuf, 1, &bytes, &flags, &req->ov, NULL);
   if (rc == 0) return 1;
-  unsigned long last = (unsigned long)WSAGetLastError();
-  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  uint64_t last = (uint64_t)WSAGetLastError();
+  if (last == (uint64_t)WSA_IO_PENDING) return 1;
   os_iocp_req_release(req);
   errno = os_iocp_map_error(last);
   return 0;
@@ -1522,8 +1522,8 @@ int anl_os_iocp_overlapped_send(int64_t iocp, int64_t fd, const char *data,
   DWORD bytes = 0;
   int rc = WSASend(sock, &req->wsabuf, 1, &bytes, 0, &req->ov, NULL);
   if (rc == 0) return 1;
-  unsigned long last = (unsigned long)WSAGetLastError();
-  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  uint64_t last = (uint64_t)WSAGetLastError();
+  if (last == (uint64_t)WSA_IO_PENDING) return 1;
   os_iocp_req_release(req);
   errno = os_iocp_map_error(last);
   return 0;
@@ -1539,7 +1539,7 @@ int anl_os_iocp_overlapped_accept(int64_t iocp, int64_t listen_fd) {
   SOCKET newsock = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0,
                               WSA_FLAG_OVERLAPPED);
   if (newsock == INVALID_SOCKET) {
-    errno = os_iocp_map_error((unsigned long)WSAGetLastError());
+    errno = os_iocp_map_error((uint64_t)WSAGetLastError());
     return 0;
   }
   anl_iocp_request *req = os_iocp_req_alloc(ANL_OS_IOCP_REQ_ACCEPT);
@@ -1564,8 +1564,8 @@ int anl_os_iocp_overlapped_accept(int64_t iocp, int64_t listen_fd) {
   BOOL ok = fn(listen_sock, newsock, buf, 0, (DWORD)addr_cap,
                (DWORD)addr_cap, &bytes, &req->ov);
   if (ok) return 1;
-  unsigned long last = (unsigned long)WSAGetLastError();
-  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  uint64_t last = (uint64_t)WSAGetLastError();
+  if (last == (uint64_t)WSA_IO_PENDING) return 1;
   closesocket(newsock);
   os_iocp_req_release(req);
   errno = os_iocp_map_error(last);
@@ -1590,20 +1590,20 @@ int anl_os_iocp_overlapped_connect(int64_t iocp, int64_t fd, const char *ip,
   BOOL ok = fn(sock, (struct sockaddr *)&req->addr, (int)sizeof(req->addr),
                NULL, 0, &bytes, &req->ov);
   if (ok) return 1;
-  unsigned long last = (unsigned long)WSAGetLastError();
-  if (last == (unsigned long)WSA_IO_PENDING) return 1;
+  uint64_t last = (uint64_t)WSAGetLastError();
+  if (last == (uint64_t)WSA_IO_PENDING) return 1;
   os_iocp_req_release(req);
   errno = os_iocp_map_error(last);
   return 0;
 }
 #else
-long anl_os_iocp_create(uint32_t concurrency) {
+int64_t anl_os_iocp_create(uint32_t concurrency) {
   (void)concurrency;
   errno = OS_ENOSYS;
   return -1;
 }
 
-int anl_os_iocp_associate(long iocp, long handle, uint64_t key) {
+int anl_os_iocp_associate(int64_t iocp, int64_t handle, uint64_t key) {
   (void)iocp;
   (void)handle;
   (void)key;
@@ -1611,7 +1611,7 @@ int anl_os_iocp_associate(long iocp, long handle, uint64_t key) {
   return 0;
 }
 
-long anl_os_iocp_wait(long iocp, long timeout_ms) {
+int64_t anl_os_iocp_wait(int64_t iocp, int64_t timeout_ms) {
   (void)iocp;
   (void)timeout_ms;
   errno = OS_ENOSYS;
@@ -1642,7 +1642,7 @@ uint64_t anl_os_iocp_event_token(uint64_t index) {
   return 0u;
 }
 
-int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
+int anl_os_iocp_post(int64_t iocp, uint64_t key, uint64_t bytes) {
   (void)iocp;
   (void)key;
   (void)bytes;
@@ -1650,13 +1650,13 @@ int anl_os_iocp_post(long iocp, uint64_t key, uint64_t bytes) {
   return 0;
 }
 
-int anl_os_iocp_cancel(long handle) {
+int anl_os_iocp_cancel(int64_t handle) {
   (void)handle;
   errno = OS_ENOSYS;
   return 0;
 }
 
-int anl_os_iocp_close(long iocp) {
+int anl_os_iocp_close(int64_t iocp) {
   (void)iocp;
   errno = OS_ENOSYS;
   return 0;
@@ -1713,17 +1713,17 @@ int64_t anl_os_iocp_recv_data(uint64_t index, char *buf, int64_t cap) {
 }
 #endif
 
-long anl_os_eventfd_create(void) {
+int64_t anl_os_eventfd_create(void) {
 #ifdef __linux__
   int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   errno = OS_ENOSYS;
   return -1;
 #endif
 }
 
-int anl_os_eventfd_signal(long fd, uint64_t value) {
+int anl_os_eventfd_signal(int64_t fd, uint64_t value) {
 #ifdef __linux__
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1747,7 +1747,7 @@ int anl_os_eventfd_signal(long fd, uint64_t value) {
 #endif
 }
 
-uint64_t anl_os_eventfd_drain(long fd) {
+uint64_t anl_os_eventfd_drain(int64_t fd) {
 #ifdef __linux__
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1767,7 +1767,7 @@ uint64_t anl_os_eventfd_drain(long fd) {
 #endif
 }
 
-int anl_os_fd_close(long fd) {
+int anl_os_fd_close(int64_t fd) {
 #ifdef __linux__
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1790,7 +1790,7 @@ int anl_os_fd_close(long fd) {
 #endif
 }
 
-int anl_os_fd_set_nonblock(long fd) {
+int anl_os_fd_set_nonblock(int64_t fd) {
 #ifdef __linux__
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1822,23 +1822,23 @@ int anl_os_fd_set_nonblock(long fd) {
 #endif
 }
 
-long anl_os_errno(void) {
-  return (long)errno;
+int64_t anl_os_errno(void) {
+  return (int64_t)errno;
 }
 
-long anl_os_set_errno(long value) {
+int64_t anl_os_set_errno(int64_t value) {
   int old = errno;
   errno = (int)value;
-  return (long)old;
+  return (int64_t)old;
 }
 
-long anl_os_fail_einval(void) {
+int64_t anl_os_fail_einval(void) {
   errno = ANL_EINVAL;
   return -1;
 }
 
 #ifdef __linux__
-static int os_copy_cstr(const char *src, long len, char *dst, size_t cap,
+static int os_copy_cstr(const char *src, int64_t len, char *dst, size_t cap,
                         int too_long_errno) {
   if (len < 0 || (size_t)len >= cap) {
     errno = too_long_errno;
@@ -1852,7 +1852,7 @@ static int os_copy_cstr(const char *src, long len, char *dst, size_t cap,
     dst[0] = '\0';
     return 1;
   }
-  for (long i = 0; i < len; ++i) {
+  for (int64_t i = 0; i < len; ++i) {
     if (src[i] == '\0') {
       errno = ANL_EINVAL;
       return 0;
@@ -1863,7 +1863,7 @@ static int os_copy_cstr(const char *src, long len, char *dst, size_t cap,
   return 1;
 }
 
-static int os_parse_v4(const char *ip, long len, uint32_t port,
+static int os_parse_v4(const char *ip, int64_t len, uint32_t port,
                        struct sockaddr_in *out) {
   char buf[ANL_OS_IP_MAX + 1];
   if (!os_copy_cstr(ip, len, buf, sizeof(buf), EINVAL)) return 0;
@@ -1884,7 +1884,7 @@ static int os_parse_v4(const char *ip, long len, uint32_t port,
 }
 #endif
 
-long anl_os_read(long fd, void *buf, long max_len) {
+int64_t anl_os_read(int64_t fd, void *buf, int64_t max_len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1900,7 +1900,7 @@ long anl_os_read(long fd, void *buf, long max_len) {
       errno = anl_win_map_wsa(WSAGetLastError());
       return 0;
     }
-    return (long)n;
+    return (int64_t)n;
   }
   DWORD got = 0;
   if (!ReadFile(slot->sys, buf, (DWORD)max_len, &got, NULL)) {
@@ -1909,7 +1909,7 @@ long anl_os_read(long fd, void *buf, long max_len) {
     errno = anl_win_map_winerror(err);
     return 0;
   }
-  return (long)got;
+  return (int64_t)got;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1922,7 +1922,7 @@ long anl_os_read(long fd, void *buf, long max_len) {
     n = read((int)fd, buf, (size_t)max_len);
   } while (n < 0 && errno == EINTR);
   if (n < 0) return 0;
-  return (long)n;
+  return (int64_t)n;
 #else
   (void)fd;
   (void)buf;
@@ -1932,7 +1932,7 @@ long anl_os_read(long fd, void *buf, long max_len) {
 #endif
 }
 
-long anl_os_read_into(long fd, void *buf, long len) {
+int64_t anl_os_read_into(int64_t fd, void *buf, int64_t len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1952,7 +1952,7 @@ long anl_os_read_into(long fd, void *buf, long len) {
       errno = anl_win_map_wsa(WSAGetLastError());
       return -1;
     }
-    return (long)n;
+    return (int64_t)n;
   }
   DWORD got = 0;
   if (!ReadFile(slot->sys, buf, (DWORD)len, &got, NULL)) {
@@ -1961,7 +1961,7 @@ long anl_os_read_into(long fd, void *buf, long len) {
     errno = anl_win_map_winerror(err);
     return -1;
   }
-  return (long)got;
+  return (int64_t)got;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -1978,7 +1978,7 @@ long anl_os_read_into(long fd, void *buf, long len) {
     n = read((int)fd, buf, (size_t)len);
   } while (n < 0 && errno == EINTR);
   if (n < 0) return -1;
-  return (long)n;
+  return (int64_t)n;
 #else
   (void)fd;
   (void)buf;
@@ -1988,7 +1988,7 @@ long anl_os_read_into(long fd, void *buf, long len) {
 #endif
 }
 
-long anl_os_write(long fd, const void *data, long len) {
+int64_t anl_os_write(int64_t fd, const void *data, int64_t len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2006,7 +2006,7 @@ long anl_os_write(long fd, const void *data, long len) {
   anl_win_handle_slot *slot = os_win_handle_get((int64_t)fd);
   if (slot == NULL) return -1;
   const unsigned char *p = (const unsigned char *)data;
-  long total = 0;
+  int64_t total = 0;
   if (slot->kind == ANL_OS_WIN_HANDLE_SOCKET) {
     while (total < len) {
       int n = send((SOCKET)(uintptr_t)slot->sys,
@@ -2018,7 +2018,7 @@ long anl_os_write(long fd, const void *data, long len) {
         return total > 0 ? total : -1;
       }
       if (n == 0) break;
-      total += (long)n;
+      total += (int64_t)n;
     }
     return total;
   }
@@ -2031,7 +2031,7 @@ long anl_os_write(long fd, const void *data, long len) {
       return total > 0 ? total : -1;
     }
     if (wrote == 0) break;
-    total += (long)wrote;
+    total += (int64_t)wrote;
   }
   return total;
 #elif defined(__linux__)
@@ -2049,7 +2049,7 @@ long anl_os_write(long fd, const void *data, long len) {
     return -1;
   }
   const unsigned char *p = (const unsigned char *)data;
-  long total = 0;
+  int64_t total = 0;
   while (total < len) {
     ssize_t n;
     do {
@@ -2064,7 +2064,7 @@ long anl_os_write(long fd, const void *data, long len) {
       errno = EIO;
       return -1;
     }
-    total += (long)n;
+    total += (int64_t)n;
   }
   return total;
 #else
@@ -2076,7 +2076,7 @@ long anl_os_write(long fd, const void *data, long len) {
 #endif
 }
 
-long anl_os_file_open_read(const char *path, long len) {
+int64_t anl_os_file_open_read(const char *path, int64_t len) {
 #ifdef _WIN32
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
@@ -2095,7 +2095,7 @@ long anl_os_file_open_read(const char *path, long len) {
     errno = e;
     return -1;
   }
-  return (long)fd;
+  return (int64_t)fd;
 #elif defined(__linux__)
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
@@ -2103,7 +2103,7 @@ long anl_os_file_open_read(const char *path, long len) {
   do {
     fd = open(buf, O_RDONLY | O_CLOEXEC);
   } while (fd < 0 && errno == EINTR);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   (void)path;
   (void)len;
@@ -2112,7 +2112,7 @@ long anl_os_file_open_read(const char *path, long len) {
 #endif
 }
 
-long anl_os_file_open_write(const char *path, long len) {
+int64_t anl_os_file_open_write(const char *path, int64_t len) {
 #ifdef _WIN32
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
@@ -2131,7 +2131,7 @@ long anl_os_file_open_write(const char *path, long len) {
     errno = e;
     return -1;
   }
-  return (long)fd;
+  return (int64_t)fd;
 #elif defined(__linux__)
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
@@ -2139,7 +2139,7 @@ long anl_os_file_open_write(const char *path, long len) {
   do {
     fd = open(buf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
   } while (fd < 0 && errno == EINTR);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   (void)path;
   (void)len;
@@ -2148,7 +2148,7 @@ long anl_os_file_open_write(const char *path, long len) {
 #endif
 }
 
-long anl_os_file_open_append(const char *path, long len) {
+int64_t anl_os_file_open_append(const char *path, int64_t len) {
 #ifdef _WIN32
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return -1;
@@ -2170,7 +2170,7 @@ long anl_os_file_open_append(const char *path, long len) {
     errno = e;
     return -1;
   }
-  return (long)fd;
+  return (int64_t)fd;
 #elif defined(__linux__)
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
@@ -2178,7 +2178,7 @@ long anl_os_file_open_append(const char *path, long len) {
   do {
     fd = open(buf, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
   } while (fd < 0 && errno == EINTR);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   (void)path;
   (void)len;
@@ -2187,7 +2187,7 @@ long anl_os_file_open_append(const char *path, long len) {
 #endif
 }
 
-long anl_os_seek(long fd, long offset, uint32_t whence) {
+int64_t anl_os_seek(int64_t fd, int64_t offset, uint32_t whence) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2212,7 +2212,7 @@ long anl_os_seek(long fd, long offset, uint32_t whence) {
     errno = anl_win_map_winerror(GetLastError());
     return -1;
   }
-  return (long)pos.QuadPart;
+  return (int64_t)pos.QuadPart;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2223,7 +2223,7 @@ long anl_os_seek(long fd, long offset, uint32_t whence) {
     return -1;
   }
   off_t rc = lseek((int)fd, (off_t)offset, (int)whence);
-  return (long)rc;
+  return (int64_t)rc;
 #else
   (void)fd;
   (void)offset;
@@ -2244,7 +2244,7 @@ static int os_win_socket_domain(uint32_t domain, int *out) {
   return 0;
 }
 
-static long os_win_make_socket(uint32_t domain, int type) {
+static int64_t os_win_make_socket(uint32_t domain, int type) {
   int af = 0;
   if (!os_win_socket_domain(domain, &af)) return -1;
   if (anl_win_wsa_startup() != 0) return -1;
@@ -2269,12 +2269,12 @@ static long os_win_make_socket(uint32_t domain, int type) {
   }
   anl_win_handle_slot *slot = os_win_handle_get(fd);
   if (slot != NULL) slot->fdflags |= 2u;
-  return (long)fd;
+  return (int64_t)fd;
 }
 
 #endif
 
-long anl_os_socket_stream(uint32_t domain) {
+int64_t anl_os_socket_stream(uint32_t domain) {
 #ifdef _WIN32
   return os_win_make_socket(domain, SOCK_STREAM);
 #elif defined(__linux__)
@@ -2283,7 +2283,7 @@ long anl_os_socket_stream(uint32_t domain) {
     return -1;
   }
   int fd = socket((int)domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   (void)domain;
   errno = OS_ENOSYS;
@@ -2291,7 +2291,7 @@ long anl_os_socket_stream(uint32_t domain) {
 #endif
 }
 
-long anl_os_socket_dgram(uint32_t domain) {
+int64_t anl_os_socket_dgram(uint32_t domain) {
 #ifdef _WIN32
   return os_win_make_socket(domain, SOCK_DGRAM);
 #elif defined(__linux__)
@@ -2300,7 +2300,7 @@ long anl_os_socket_dgram(uint32_t domain) {
     return -1;
   }
   int fd = socket((int)domain, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-  return (long)fd;
+  return (int64_t)fd;
 #else
   (void)domain;
   errno = OS_ENOSYS;
@@ -2308,7 +2308,7 @@ long anl_os_socket_dgram(uint32_t domain) {
 #endif
 }
 
-int anl_os_bind_v4(long fd, const char *ip, long len, uint32_t port) {
+int anl_os_bind_v4(int64_t fd, const char *ip, int64_t len, uint32_t port) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2345,7 +2345,7 @@ int anl_os_bind_v4(long fd, const char *ip, long len, uint32_t port) {
 #endif
 }
 
-int anl_os_listen(long fd, uint32_t backlog) {
+int anl_os_listen(int64_t fd, uint32_t backlog) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2376,7 +2376,7 @@ int anl_os_listen(long fd, uint32_t backlog) {
 #endif
 }
 
-long anl_os_accept(long fd) {
+int64_t anl_os_accept(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2407,7 +2407,7 @@ long anl_os_accept(long fd) {
   }
   anl_win_handle_slot *nslot = os_win_handle_get(nfd);
   if (nslot != NULL) nslot->fdflags |= 2u;
-  return (long)nfd;
+  return (int64_t)nfd;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2417,7 +2417,7 @@ long anl_os_accept(long fd) {
   do {
     cfd = accept4((int)fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
   } while (cfd < 0 && errno == EINTR);
-  return (long)cfd;
+  return (int64_t)cfd;
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -2425,7 +2425,7 @@ long anl_os_accept(long fd) {
 #endif
 }
 
-long anl_os_connect_v4(long fd, const char *ip, long len, uint32_t port) {
+int64_t anl_os_connect_v4(int64_t fd, const char *ip, int64_t len, uint32_t port) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2468,7 +2468,7 @@ long anl_os_connect_v4(long fd, const char *ip, long len, uint32_t port) {
 #endif
 }
 
-long anl_os_send(long fd, const void *data, long len) {
+int64_t anl_os_send(int64_t fd, const void *data, int64_t len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2488,7 +2488,7 @@ long anl_os_send(long fd, const void *data, long len) {
   if (!os_win_sock_from_fd(fd, &slot, &sock)) return -1;
   (void)slot;
   const unsigned char *p = (const unsigned char *)data;
-  long total = 0;
+  int64_t total = 0;
   while (total < len) {
     int n = send(sock, (const char *)p + total, (int)(len - total), 0);
     if (n == SOCKET_ERROR) {
@@ -2499,7 +2499,7 @@ long anl_os_send(long fd, const void *data, long len) {
       return total > 0 ? total : -1;
     }
     if (n == 0) break;
-    total += (long)n;
+    total += (int64_t)n;
   }
   return total;
 #elif defined(__linux__)
@@ -2517,7 +2517,7 @@ long anl_os_send(long fd, const void *data, long len) {
     return -1;
   }
   const unsigned char *p = (const unsigned char *)data;
-  long total = 0;
+  int64_t total = 0;
   while (total < len) {
     ssize_t n;
     do {
@@ -2532,7 +2532,7 @@ long anl_os_send(long fd, const void *data, long len) {
       errno = EIO;
       return -1;
     }
-    total += (long)n;
+    total += (int64_t)n;
   }
   return total;
 #else
@@ -2544,7 +2544,7 @@ long anl_os_send(long fd, const void *data, long len) {
 #endif
 }
 
-long anl_os_recv(long fd, void *buf, long max_len) {
+int64_t anl_os_recv(int64_t fd, void *buf, int64_t max_len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2564,7 +2564,7 @@ long anl_os_recv(long fd, void *buf, long max_len) {
     errno = anl_win_map_wsa(WSAGetLastError());
     return 0;
   }
-  return (long)n;
+  return (int64_t)n;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2577,7 +2577,7 @@ long anl_os_recv(long fd, void *buf, long max_len) {
     n = recv((int)fd, buf, (size_t)max_len, 0);
   } while (n < 0 && errno == EINTR);
   if (n < 0) return 0;
-  return (long)n;
+  return (int64_t)n;
 #else
   (void)fd;
   (void)buf;
@@ -2587,7 +2587,7 @@ long anl_os_recv(long fd, void *buf, long max_len) {
 #endif
 }
 
-long anl_os_recv_into(long fd, void *buf, long len) {
+int64_t anl_os_recv_into(int64_t fd, void *buf, int64_t len) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2611,7 +2611,7 @@ long anl_os_recv_into(long fd, void *buf, long len) {
     errno = anl_win_map_wsa(WSAGetLastError());
     return -1;
   }
-  return (long)n;
+  return (int64_t)n;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2628,7 +2628,7 @@ long anl_os_recv_into(long fd, void *buf, long len) {
     n = recv((int)fd, buf, (size_t)len, 0);
   } while (n < 0 && errno == EINTR);
   if (n < 0) return -1;
-  return (long)n;
+  return (int64_t)n;
 #else
   (void)fd;
   (void)buf;
@@ -2638,7 +2638,7 @@ long anl_os_recv_into(long fd, void *buf, long len) {
 #endif
 }
 
-long anl_os_local_port(long fd) {
+int64_t anl_os_local_port(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2659,7 +2659,7 @@ long anl_os_local_port(long fd) {
     errno = ANL_EAFNOSUPPORT;
     return -1;
   }
-  return (long)ntohs(addr.sin_port);
+  return (int64_t)ntohs(addr.sin_port);
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2673,7 +2673,7 @@ long anl_os_local_port(long fd) {
     errno = EAFNOSUPPORT;
     return -1;
   }
-  return (long)ntohs(addr.sin_port);
+  return (int64_t)ntohs(addr.sin_port);
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -2681,7 +2681,7 @@ long anl_os_local_port(long fd) {
 #endif
 }
 
-int anl_os_set_reuseaddr(long fd) {
+int anl_os_set_reuseaddr(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2715,7 +2715,7 @@ int anl_os_set_reuseaddr(long fd) {
 #endif
 }
 
-long anl_os_socket_error(long fd) {
+int64_t anl_os_socket_error(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2731,7 +2731,7 @@ long anl_os_socket_error(long fd) {
     errno = anl_win_map_wsa(WSAGetLastError());
     return -1;
   }
-  return (long)(err == 0 ? 0 : anl_win_map_wsa(err));
+  return (int64_t)(err == 0 ? 0 : anl_win_map_wsa(err));
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2740,7 +2740,7 @@ long anl_os_socket_error(long fd) {
   int err = 0;
   socklen_t len = (socklen_t)sizeof(err);
   if (getsockopt((int)fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0) return -1;
-  return (long)err;
+  return (int64_t)err;
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -2748,7 +2748,7 @@ long anl_os_socket_error(long fd) {
 #endif
 }
 
-int anl_os_shutdown(long fd, uint32_t how) {
+int anl_os_shutdown(int64_t fd, uint32_t how) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2785,7 +2785,7 @@ int anl_os_shutdown(long fd, uint32_t how) {
 #endif
 }
 
-long anl_os_pipe(void) {
+int64_t anl_os_pipe(void) {
 #ifdef _WIN32
   HANDLE r = NULL, w = NULL;
   if (!CreatePipe(&r, &w, NULL, 0)) {
@@ -2812,24 +2812,24 @@ long anl_os_pipe(void) {
   anl_win_handle_slot *wslot = os_win_handle_get(wfd);
   if (rslot != NULL) rslot->fdflags |= 1u;
   if (wslot != NULL) wslot->fdflags |= 1u;
-  anl_pipe_write_fd = (long)wfd;
-  return (long)rfd;
+  anl_pipe_write_fd = (int64_t)wfd;
+  return (int64_t)rfd;
 #elif defined(__linux__)
   int fds[2];
   if (pipe2(fds, O_CLOEXEC) != 0) return -1;
-  anl_pipe_write_fd = (long)fds[1];
-  return (long)fds[0];
+  anl_pipe_write_fd = (int64_t)fds[1];
+  return (int64_t)fds[0];
 #else
   errno = OS_ENOSYS;
   return -1;
 #endif
 }
 
-long anl_os_pipe_write(void) {
+int64_t anl_os_pipe_write(void) {
   return anl_pipe_write_fd;
 }
 
-long anl_os_dup(long fd) {
+int64_t anl_os_dup(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2851,13 +2851,13 @@ long anl_os_dup(long fd) {
   }
   anl_win_handle_slot *nslot = os_win_handle_get(nfd);
   if (nslot != NULL) nslot->fdflags = flags;
-  return (long)nfd;
+  return (int64_t)nfd;
 #elif defined(__linux__)
   int r;
   do {
     r = fcntl((int)fd, F_DUPFD_CLOEXEC, 0);
   } while (r < 0 && errno == EINTR);
-  return (long)r;
+  return (int64_t)r;
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -2865,7 +2865,7 @@ long anl_os_dup(long fd) {
 #endif
 }
 
-long anl_os_dup2(long oldfd, long newfd) {
+int64_t anl_os_dup2(int64_t oldfd, int64_t newfd) {
 #ifdef _WIN32
   if (oldfd == newfd) {
     errno = ANL_EINVAL;
@@ -2887,7 +2887,7 @@ long anl_os_dup2(long oldfd, long newfd) {
   if (target->in_use != 0) {
     os_win_slot_close_underlying(target);
   }
-  long out = os_win_register_slot_at(index, dup, kind, flags);
+  int64_t out = os_win_register_slot_at(index, dup, kind, flags);
   if (out < 0) {
     int e = errno;
     if (kind == ANL_OS_WIN_HANDLE_SOCKET) closesocket((SOCKET)dup);
@@ -2915,7 +2915,7 @@ long anl_os_dup2(long oldfd, long newfd) {
 #endif
 }
 
-long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
+int64_t anl_os_fcntl(int64_t fd, uint32_t cmd, int64_t arg) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -2941,7 +2941,7 @@ long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
       }
       return 0;
     case 1030u: { /* F_DUPFD_CLOEXEC */
-      long nfd = anl_os_dup(fd);
+      int64_t nfd = anl_os_dup(fd);
       if (nfd < 0) return -1;
       anl_win_handle_slot *nslot = os_win_handle_get((int64_t)nfd);
       if (nslot != NULL) nslot->fdflags |= 1u;
@@ -2956,7 +2956,7 @@ long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
   do {
     r = fcntl((int)fd, (int)cmd, arg);
   } while (r < 0 && errno == EINTR);
-  return (long)r;
+  return (int64_t)r;
 #else
   (void)fd;
   (void)cmd;
@@ -2967,7 +2967,7 @@ long anl_os_fcntl(long fd, uint32_t cmd, long arg) {
 }
 
 #ifdef __linux__
-static long anl_os_kind_from_mode(mode_t mode) {
+static int64_t anl_os_kind_from_mode(mode_t mode) {
   if (S_ISREG(mode)) return 1;
   if (S_ISDIR(mode)) return 2;
   if (S_ISLNK(mode)) return 3;
@@ -2975,17 +2975,17 @@ static long anl_os_kind_from_mode(mode_t mode) {
 }
 #endif
 
-long anl_os_stat_size(const char *path, long len) {
+int64_t anl_os_stat_size(const char *path, int64_t len) {
 #ifdef _WIN32
   os_win_file_info info;
   if (!os_win_file_info_path(path, len, &info)) return -1;
-  return (long)info.size;
+  return (int64_t)info.size;
 #elif defined(__linux__)
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
   struct stat st;
   if (stat(buf, &st) != 0) return -1;
-  return (long)st.st_size;
+  return (int64_t)st.st_size;
 #else
   (void)path;
   (void)len;
@@ -2994,7 +2994,7 @@ long anl_os_stat_size(const char *path, long len) {
 #endif
 }
 
-long anl_os_stat_mode(const char *path, long len) {
+int64_t anl_os_stat_mode(const char *path, int64_t len) {
 #ifdef _WIN32
   os_win_file_info info;
   if (!os_win_file_info_path(path, len, &info)) return -1;
@@ -3004,7 +3004,7 @@ long anl_os_stat_mode(const char *path, long len) {
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
   struct stat st;
   if (stat(buf, &st) != 0) return -1;
-  return (long)(st.st_mode & 07777);
+  return (int64_t)(st.st_mode & 07777);
 #else
   (void)path;
   (void)len;
@@ -3013,17 +3013,17 @@ long anl_os_stat_mode(const char *path, long len) {
 #endif
 }
 
-long anl_os_stat_mtime(const char *path, long len) {
+int64_t anl_os_stat_mtime(const char *path, int64_t len) {
 #ifdef _WIN32
   os_win_file_info info;
   if (!os_win_file_info_path(path, len, &info)) return -1;
-  return (long)info.mtime;
+  return (int64_t)info.mtime;
 #elif defined(__linux__)
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_copy_cstr(path, len, buf, sizeof(buf), ENAMETOOLONG)) return -1;
   struct stat st;
   if (stat(buf, &st) != 0) return -1;
-  return (long)st.st_mtime;
+  return (int64_t)st.st_mtime;
 #else
   (void)path;
   (void)len;
@@ -3032,7 +3032,7 @@ long anl_os_stat_mtime(const char *path, long len) {
 #endif
 }
 
-long anl_os_stat_kind(const char *path, long len) {
+int64_t anl_os_stat_kind(const char *path, int64_t len) {
 #ifdef _WIN32
   return os_win_kind_path(path, len);
 #elif defined(__linux__)
@@ -3049,7 +3049,7 @@ long anl_os_stat_kind(const char *path, long len) {
 #endif
 }
 
-long anl_os_fstat_size(long fd) {
+int64_t anl_os_fstat_size(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3059,7 +3059,7 @@ long anl_os_fstat_size(long fd) {
   if (slot == NULL) return -1;
   os_win_file_info info;
   if (!os_win_file_info_handle(slot, &info)) return -1;
-  return (long)info.size;
+  return (int64_t)info.size;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3067,7 +3067,7 @@ long anl_os_fstat_size(long fd) {
   }
   struct stat st;
   if (fstat((int)fd, &st) != 0) return -1;
-  return (long)st.st_size;
+  return (int64_t)st.st_size;
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -3075,7 +3075,7 @@ long anl_os_fstat_size(long fd) {
 #endif
 }
 
-long anl_os_fstat_mode(long fd) {
+int64_t anl_os_fstat_mode(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3093,7 +3093,7 @@ long anl_os_fstat_mode(long fd) {
   }
   struct stat st;
   if (fstat((int)fd, &st) != 0) return -1;
-  return (long)(st.st_mode & 07777);
+  return (int64_t)(st.st_mode & 07777);
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -3101,7 +3101,7 @@ long anl_os_fstat_mode(long fd) {
 #endif
 }
 
-long anl_os_fstat_mtime(long fd) {
+int64_t anl_os_fstat_mtime(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3111,7 +3111,7 @@ long anl_os_fstat_mtime(long fd) {
   if (slot == NULL) return -1;
   os_win_file_info info;
   if (!os_win_file_info_handle(slot, &info)) return -1;
-  return (long)info.mtime;
+  return (int64_t)info.mtime;
 #elif defined(__linux__)
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3119,7 +3119,7 @@ long anl_os_fstat_mtime(long fd) {
   }
   struct stat st;
   if (fstat((int)fd, &st) != 0) return -1;
-  return (long)st.st_mtime;
+  return (int64_t)st.st_mtime;
 #else
   (void)fd;
   errno = OS_ENOSYS;
@@ -3127,7 +3127,7 @@ long anl_os_fstat_mtime(long fd) {
 #endif
 }
 
-long anl_os_fstat_kind(long fd) {
+int64_t anl_os_fstat_kind(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {
     errno = ANL_EBADF;
@@ -3154,7 +3154,7 @@ long anl_os_fstat_kind(long fd) {
 #endif
 }
 
-int anl_os_rename(const char *oldp, long oldlen, const char *newp, long newlen) {
+int anl_os_rename(const char *oldp, int64_t oldlen, const char *newp, int64_t newlen) {
 #ifdef _WIN32
   char oldbuf[ANL_OS_PATH_MAX + 1];
   char newbuf[ANL_OS_PATH_MAX + 1];
@@ -3181,7 +3181,7 @@ int anl_os_rename(const char *oldp, long oldlen, const char *newp, long newlen) 
 #endif
 }
 
-int anl_os_unlink(const char *path, long len) {
+int anl_os_unlink(const char *path, int64_t len) {
 #ifdef _WIN32
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
@@ -3208,7 +3208,7 @@ int anl_os_unlink(const char *path, long len) {
 #endif
 }
 
-int anl_os_mkdir(const char *path, long len, uint32_t mode) {
+int anl_os_mkdir(const char *path, int64_t len, uint32_t mode) {
 #ifdef _WIN32
   (void)mode;
   char buf[ANL_OS_PATH_MAX + 1];
@@ -3231,7 +3231,7 @@ int anl_os_mkdir(const char *path, long len, uint32_t mode) {
 #endif
 }
 
-int anl_os_rmdir(const char *path, long len) {
+int anl_os_rmdir(const char *path, int64_t len) {
 #ifdef _WIN32
   char buf[ANL_OS_PATH_MAX + 1];
   if (!os_win_path_backslash_copy(path, len, buf, sizeof(buf))) return 0;
@@ -3252,7 +3252,7 @@ int anl_os_rmdir(const char *path, long len) {
 #endif
 }
 
-int anl_os_symlink(const char *target, long tlen, const char *path, long plen) {
+int anl_os_symlink(const char *target, int64_t tlen, const char *path, int64_t plen) {
 #ifdef _WIN32
   char targetbuf[ANL_OS_PATH_MAX + 1];
   char pathbuf[ANL_OS_PATH_MAX + 1];
@@ -3427,7 +3427,7 @@ static _Thread_local uint64_t anl_io_peek_count = 0;
 static struct anl_io_ring anl_io_rings[ANL_IO_URING_MAX_RINGS];
 
 static size_t os_io_page_align(size_t n) {
-  long ps = sysconf(_SC_PAGESIZE);
+  int64_t ps = sysconf(_SC_PAGESIZE);
   size_t page = (ps > 0) ? (size_t)ps : (size_t)4096;
   if (page == 0u || (page & (page - 1u)) != 0u) page = (size_t)4096;
   size_t rem = n % page;
@@ -3490,7 +3490,7 @@ static int os_io_ring_reserve_sqe(struct anl_io_ring *r, uint32_t *out_tail,
   if ((uint32_t)(tail - head) >= r->sq_entries) {
 #if defined(SYS_io_uring_enter)
     uint32_t pending = tail - head;
-    long rr;
+    int64_t rr;
     do {
       rr = syscall(SYS_io_uring_enter, (int)r->fd, (unsigned)pending,
                    0u, 0u, (void *)0, 0);
@@ -3544,7 +3544,7 @@ static uint64_t os_io_ring_alloc_user_data(struct anl_io_ring *r) {
 }
 #endif
 
-long anl_os_io_uring_init(uint32_t entries) {
+int64_t anl_os_io_uring_init(uint32_t entries) {
 #ifdef __linux__
 #if defined(SYS_io_uring_setup)
   if (entries == 0u || entries > 4096u) {
@@ -3568,7 +3568,7 @@ long anl_os_io_uring_init(uint32_t entries) {
   memset(params_raw, 0, sizeof params_raw);
   struct anl_io_uring_params *p =
       (struct anl_io_uring_params *)(void *)params_raw;
-  long fd = syscall(SYS_io_uring_setup, (unsigned)want, p);
+  int64_t fd = syscall(SYS_io_uring_setup, (unsigned)want, p);
   if (fd < 0) return -1;
   int fail = 0;
   if (p->sq_entries != want ||
@@ -3717,7 +3717,7 @@ long anl_os_io_uring_init(uint32_t entries) {
   r->cq_entries = p->cq_entries;
   r->next_user_data = 1u;
   r->in_use = 1;
-  return (long)os_io_ring_encode(r, slot);
+  return (int64_t)os_io_ring_encode(r, slot);
 #else
   (void)entries;
   errno = OS_ENOSYS;
@@ -4015,7 +4015,7 @@ uint64_t anl_os_io_uring_prep_accept(int64_t handle, int64_t fd,
 }
 
 uint64_t anl_os_io_uring_prep_connect(int64_t handle, int64_t fd,
-                                      const char *ip, long ip_len,
+                                      const char *ip, int64_t ip_len,
                                       uint32_t port) {
 #ifdef __linux__
   struct anl_io_ring *r = os_io_ring_get(handle, NULL);
@@ -4060,7 +4060,7 @@ uint64_t anl_os_io_uring_prep_connect(int64_t handle, int64_t fd,
 #endif
 }
 
-long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
+int64_t anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
                             int64_t timeout_ms) {
 #ifdef __linux__
 #if defined(SYS_io_uring_enter)
@@ -4082,7 +4082,7 @@ long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
     uint32_t avail = cq_tail - cq_head;
     uint32_t want = (uint32_t)min_complete;
     uint32_t wait_nr = want > avail ? want - avail : 0u;
-    long res = syscall(SYS_io_uring_enter, (int)r->fd, (unsigned)pending,
+    int64_t res = syscall(SYS_io_uring_enter, (int)r->fd, (unsigned)pending,
                        (unsigned)wait_nr, (unsigned)flags, (void *)0, 0);
     if (res >= 0) return res;
     if (errno != EINTR) return -1;
@@ -4111,7 +4111,7 @@ long anl_os_io_uring_submit(int64_t handle, int64_t min_complete,
 #endif
 }
 
-long anl_os_io_uring_peek(int64_t handle, uint32_t max_events) {
+int64_t anl_os_io_uring_peek(int64_t handle, uint32_t max_events) {
 #ifdef __linux__
   struct anl_io_ring *r = os_io_ring_get(handle, NULL);
   if (r == NULL) return -1;
@@ -4152,7 +4152,7 @@ long anl_os_io_uring_peek(int64_t handle, uint32_t max_events) {
     __atomic_store_n(r->cq_head, head + count, __ATOMIC_RELEASE);
   }
   anl_io_peek_count = (uint64_t)count;
-  return (long)count;
+  return (int64_t)count;
 #else
   (void)handle;
   (void)max_events;
@@ -4161,7 +4161,7 @@ long anl_os_io_uring_peek(int64_t handle, uint32_t max_events) {
 #endif
 }
 
-long anl_os_io_uring_result(int64_t handle, uint64_t index) {
+int64_t anl_os_io_uring_result(int64_t handle, uint64_t index) {
 #ifdef __linux__
   struct anl_io_ring *r = os_io_ring_get(handle, NULL);
   if (r == NULL) return -1;
@@ -4169,7 +4169,7 @@ long anl_os_io_uring_result(int64_t handle, uint64_t index) {
     errno = ANL_EINVAL;
     return -1;
   }
-  return (long)anl_io_peek[index].res;
+  return (int64_t)anl_io_peek[index].res;
 #else
   (void)handle;
   (void)index;
@@ -4226,7 +4226,7 @@ int anl_os_io_uring_destroy(int64_t handle) {
 #endif
 }
 
-long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr) {
+int64_t anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr) {
 #ifdef __linux__
   if (params_addr == 0) {
     errno = ANL_EINVAL;
@@ -4248,7 +4248,7 @@ long anl_os_io_uring_setup(uint32_t entries, uint64_t params_addr) {
 #endif
 }
 
-long anl_os_io_uring_enter(long fd, uint32_t to_submit,
+int64_t anl_os_io_uring_enter(int64_t fd, uint32_t to_submit,
                            uint32_t min_complete, uint32_t flags) {
 #ifdef __linux__
   if (fd < 0) {
@@ -4275,7 +4275,7 @@ long anl_os_io_uring_enter(long fd, uint32_t to_submit,
 #endif
 }
 
-long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
+int64_t anl_os_io_uring_register(int64_t fd, uint32_t opcode, uint64_t arg_addr,
                               uint32_t nr_args) {
 #ifdef __linux__
   if (fd < 0) {
@@ -4302,8 +4302,8 @@ long anl_os_io_uring_register(long fd, uint32_t opcode, uint64_t arg_addr,
 #endif
 }
 
-unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
-                                 unsigned long len) {
+uint64_t anl_os_mmap_shared(int64_t fd, uint64_t offset,
+                                 uint64_t len) {
 #ifdef __linux__
   if (len == 0) {
     errno = ANL_EINVAL;
@@ -4312,7 +4312,7 @@ unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
   void *p = mmap(NULL, (size_t)len, PROT_READ | PROT_WRITE, MAP_SHARED,
                  (int)fd, (off_t)offset);
   if (p == MAP_FAILED) return 0;
-  return (unsigned long)(uintptr_t)p;
+  return (uint64_t)(uintptr_t)p;
 #else
   (void)fd;
   (void)offset;
@@ -4322,7 +4322,7 @@ unsigned long anl_os_mmap_shared(long fd, unsigned long offset,
 #endif
 }
 
-int anl_os_munmap(uint64_t addr, unsigned long len) {
+int anl_os_munmap(uint64_t addr, uint64_t len) {
 #ifdef __linux__
   if (addr == 0) {
     errno = ANL_EINVAL;

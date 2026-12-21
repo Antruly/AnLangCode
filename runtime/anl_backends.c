@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -72,7 +73,7 @@ static void load_backends(void) {
   }
 }
 
-long anl_backend_name_copy(const char *provider, long plen, char *out, long cap) {
+int64_t anl_backend_name_copy(const char *provider, int64_t plen, char *out, int64_t cap) {
   if (!provider || plen < 0 || !out || cap <= 0) return -1;
   load_backends();
   for (size_t i = 0; i < sizeof(g_slots)/sizeof(g_slots[0]); ++i) {
@@ -81,13 +82,13 @@ long anl_backend_name_copy(const char *provider, long plen, char *out, long cap)
       if (n >= (size_t)cap) n = (size_t)cap - 1u;
       memcpy(out, g_slots[i].value, n);
       out[n] = '\0';
-      return (long)n;
+      return (int64_t)n;
     }
   }
   return -1;
 }
 
-long anl_backend_is(const char *provider, long plen, const char *name, long nlen) {
+int64_t anl_backend_is(const char *provider, int64_t plen, const char *name, int64_t nlen) {
   if (!provider || !name || plen < 0 || nlen < 0) return 0;
   load_backends();
   for (size_t i = 0; i < sizeof(g_slots)/sizeof(g_slots[0]); ++i) {

@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdint.h>
 
-unsigned char *anl_zlib_compress(const unsigned char *in, long len, long level, long *outlen) {
+unsigned char *anl_zlib_compress(const unsigned char *in, int64_t len, int64_t level, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len < 0 || !outlen) return NULL;
   int lvl = (int)level;
@@ -15,11 +15,11 @@ unsigned char *anl_zlib_compress(const unsigned char *in, long len, long level, 
   uLongf dl = bound;
   int rc = compress2(dst, &dl, in, (uLong)len, lvl);
   if (rc != Z_OK) { free(dst); return NULL; }
-  *outlen = (long)dl;
+  *outlen = (int64_t)dl;
   return dst;
 }
 
-unsigned char *anl_zlib_decompress(const unsigned char *in, long len, long max_out, long *outlen) {
+unsigned char *anl_zlib_decompress(const unsigned char *in, int64_t len, int64_t max_out, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len <= 0 || max_out <= 0 || !outlen) return NULL;
   z_stream s;
@@ -40,7 +40,7 @@ unsigned char *anl_zlib_decompress(const unsigned char *in, long len, long max_o
     s.avail_out = (uInt)(room > 0xffffffffu ? 0xffffffffu : room);
     int rc = inflate(&s, Z_NO_FLUSH);
     if (rc == Z_STREAM_END) {
-      *outlen = (long)s.total_out;
+      *outlen = (int64_t)s.total_out;
       inflateEnd(&s);
       return dst;
     }
@@ -60,7 +60,7 @@ unsigned char *anl_zlib_decompress(const unsigned char *in, long len, long max_o
 
 void anl_zlib_free(void *p) { free(p); }
 
-unsigned char *anl_gzip_compress(const unsigned char *in, long len, long level, long *outlen) {
+unsigned char *anl_gzip_compress(const unsigned char *in, int64_t len, int64_t level, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len < 0 || !outlen) return NULL;
   int lvl = (int)level;
@@ -79,12 +79,12 @@ unsigned char *anl_gzip_compress(const unsigned char *in, long len, long level, 
   s.avail_out = (uInt)(cap > 0xffffffffu ? 0xffffffffu : cap);
   int rc = deflate(&s, Z_FINISH);
   if (rc != Z_STREAM_END) { free(dst); deflateEnd(&s); return NULL; }
-  *outlen = (long)s.total_out;
+  *outlen = (int64_t)s.total_out;
   deflateEnd(&s);
   return dst;
 }
 
-unsigned char *anl_gzip_decompress(const unsigned char *in, long len, long max_out, long *outlen) {
+unsigned char *anl_gzip_decompress(const unsigned char *in, int64_t len, int64_t max_out, int64_t *outlen) {
   if (outlen) *outlen = -1;
   if (!in || len <= 0 || max_out <= 0 || !outlen) return NULL;
   z_stream s;
@@ -104,7 +104,7 @@ unsigned char *anl_gzip_decompress(const unsigned char *in, long len, long max_o
     size_t room = cap - pos;
     s.avail_out = (uInt)(room > 0xffffffffu ? 0xffffffffu : room);
     int rc = inflate(&s, Z_NO_FLUSH);
-    if (rc == Z_STREAM_END) { *outlen = (long)s.total_out; inflateEnd(&s); return dst; }
+    if (rc == Z_STREAM_END) { *outlen = (int64_t)s.total_out; inflateEnd(&s); return dst; }
     if (rc != Z_OK && rc != Z_BUF_ERROR) { free(dst); inflateEnd(&s); return NULL; }
     if (s.avail_out == 0) {
       if (cap >= (size_t)max_out) { free(dst); inflateEnd(&s); return NULL; }

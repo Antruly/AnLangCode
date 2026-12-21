@@ -47,13 +47,16 @@ static void print_usage(FILE *stream) {
         "                 print generated Core text for a .anl file\n"
         "  emit-llvm <file> [out.ll]\n"
         "                 emit textual LLVM IR\n"
-        "  build <file> [-o output] [--shared|--static] [--debug|-O0|-O2] [--cpu PROFILE] [--force]\n"
+        "  build <file> [-o output] [--shared|--static] [--debug|-O0|-O2] [--cpu PROFILE] [--force] [--dry-run]\n"
         "                 compile a native executable with clang\n"
         "                 (--shared: build a C ABI shared library; default output\n"
-        "                  lib<stem>.so in the current directory)\n"
+        "                  lib<stem>.so, or .dll for --target windows)\n"
         "                 (--static: build a C ABI static library archive; default\n"
         "                  output lib<stem>.anla in the current directory)\n"
         "                 (--cpu: baseline|x86-64-v2|x86-64-v3|native; default baseline)\n"
+        "                 (--target windows: emit x86_64-pc-windows-gnu IR/COFF and\n"
+        "                  cross-link with MinGW gcc from ANLANG_MINGW_GCC)\n"
+        "                 (--dry-run: print clang/ar/linker arguments without running)\n"
         "  native-run <file> [program-args...]\n"
         "                 compile and execute a native program\n"
         "  ffi-check <abi> <binding.anlbind> <file> [manifest.anldep]\n"
@@ -81,6 +84,11 @@ static void print_usage(FILE *stream) {
         "                 emit a native ABI object (.anlo) with .anlmeta\n"
         "                 metadata and a companion .anh interface\n"
         "  --cpu PROFILE  target CPU profile (baseline|x86-64-v2|x86-64-v3|native)\n"
+        "  --target TARGET  LLVM target platform: host|linux|windows|\n"
+        "                   x86_64-pc-linux-gnu|x86_64-pc-windows-gnu\n"
+        "                   (default: host; env ANLANG_TARGET; --target windows\n"
+        "                    cross-compiles on Linux via ANLANG_MINGW_GCC)\n"
+        "  --dry-run      print external tool command lines without spawning them\n"
         "  --manifest PATH  load manifest from PATH instead of searching upward\n"
         "  --json         emit diagnostics as JSON lines\n"
         "  --version      print compiler version\n"
@@ -147,6 +155,8 @@ static anl_expand_origin *g_exp_origins = NULL;
 static size_t g_exp_origin_count = 0;
 static bool g_json_diags = false;
 static const char *g_cpu = "baseline";
+static anl_llvm_target g_target = ANL_LLVM_TARGET_LINUX;
+static bool g_dry_run = false;
 static const char *g_diag_file = "";
 static const char *g_map_src = NULL;
 static size_t g_map_src_len = 0;
@@ -878,7 +888,13 @@ static int ffi_check_files(const char *abi_path, const char *binding_path,
 
 static int emit_llvm_file(const char *path, const char *out_path, bool debug,
                           const char *cpu);
+static void dry_run_print_argv(char *const argv[]);
+
 static int run_process(char *const argv[]) {
+  if (g_dry_run) {
+    dry_run_print_argv(argv);
+    return 0;
+  }
 #ifdef _WIN32
   errno = 0;
   int rc = anl_win_spawnvp(argv);
@@ -910,21 +926,187 @@ static int run_process(char *const argv[]) {
 #endif
 }
 
+static bool parse_target_name(const char *value, anl_llvm_target *out) {
+  if (value == NULL || value[0] == '\0') return false;
+  if (strcmp(value, "host") == 0) {
+    *out = anl_llvm_host_target();
+    return true;
+  }
+  if (strcmp(value, "linux") == 0 ||
+      strcmp(value, "x86_64-pc-linux-gnu") == 0) {
+    *out = ANL_LLVM_TARGET_LINUX;
+    return true;
+  }
+  if (strcmp(value, "windows") == 0 || strcmp(value, "windows-gnu") == 0 ||
+      strcmp(value, "x86_64-pc-windows-gnu") == 0 ||
+      strcmp(value, "x86_64-w64-windows-gnu") == 0) {
+    *out = ANL_LLVM_TARGET_WINDOWS_GNU;
+    return true;
+  }
+  return false;
+}
+
 static const char *clang_command(void) {
   const char *env = getenv("ANLANG_CLANG");
   if (env != NULL && env[0] != '\0') return env;
   return "clang";
 }
 
-static bool runtime_archive_path(char *buf, size_t n) {
-  ssize_t len = readlink("/proc/self/exe", buf, n - 1u);
-  if (len > 0) {
-    buf[len] = '\0';
-    char *slash = strrchr(buf, '/');
-    if (slash) {
-      snprintf(slash + 1, n - (size_t)(slash + 1 - buf), "libanlangrt.a");
-      if (access(buf, R_OK) == 0) return true;
+static void append_clang_target(char **argv, int *ai) {
+  if (g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    argv[(*ai)++] = "--target=x86_64-pc-windows-gnu";
+  }
+}
+
+static void dry_run_print_arg(const char *arg) {
+  bool simple = arg != NULL && arg[0] != '\0';
+  if (simple) {
+    for (const char *p = arg; *p != '\0'; ++p) {
+      char c = *p;
+      bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') ||
+                strchr("_-./:=+,@", c) != NULL;
+      if (!ok) {
+        simple = false;
+        break;
+      }
     }
+  }
+  if (simple) {
+    fputs(arg, stdout);
+    return;
+  }
+  fputc('\'', stdout);
+  for (const char *p = arg != NULL ? arg : ""; *p != '\0'; ++p) {
+    if (*p == '\'') {
+      fputs("'\\''", stdout);
+    } else {
+      fputc(*p, stdout);
+    }
+  }
+  fputc('\'', stdout);
+}
+
+static void dry_run_print_argv(char *const argv[]) {
+  fputs("dry-run:", stdout);
+  for (size_t i = 0; argv != NULL && argv[i] != NULL; ++i) {
+    fputc(' ', stdout);
+    dry_run_print_arg(argv[i]);
+  }
+  fputc('\n', stdout);
+  fflush(stdout);
+}
+
+#ifndef _WIN32
+static bool command_on_path(const char *cmd) {
+  if (cmd == NULL || cmd[0] == '\0') return false;
+  if (strchr(cmd, '/') != NULL
+#ifdef _WIN32
+      || strchr(cmd, '\\') != NULL
+#endif
+  ) {
+    return access(cmd, X_OK) == 0;
+  }
+  const char *path = getenv("PATH");
+  if (path == NULL) return false;
+  const size_t cmd_len = strlen(cmd);
+  const char *p = path;
+  while (*p != '\0') {
+#ifdef _WIN32
+    const char *end = strchr(p, ';');
+    const char sep = ';';
+#else
+    const char *end = strchr(p, ':');
+    const char sep = ':';
+#endif
+    const size_t seg_len = end != NULL ? (size_t)(end - p) : strlen(p);
+    if (seg_len > 0u && seg_len + 1u + cmd_len + 1u < 4096u) {
+      char cand[4096];
+      memcpy(cand, p, seg_len);
+      cand[seg_len] = '/';
+      memcpy(cand + seg_len + 1u, cmd, cmd_len + 1u);
+      if (access(cand, X_OK) == 0) return true;
+    }
+    if (end == NULL) break;
+    p = end + 1;
+    (void)sep;
+  }
+  return false;
+}
+#endif
+
+static const char *win_linker_command(void) {
+  const char *env = getenv("ANLANG_MINGW_GCC");
+  if (env != NULL && env[0] != '\0') return env;
+#ifdef _WIN32
+  return "gcc";
+#else
+  static const char *const candidates[] = {
+      "x86_64-w64-mingw32-gcc",
+      "x86_64-w64-mingw32-gcc-16-posix",
+      "x86_64-w64-mingw32-gcc-posix",
+      "x86_64-w64-mingw32-gcc-8.1.0",
+  };
+  for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+    if (command_on_path(candidates[i])) return candidates[i];
+  }
+  return candidates[0];
+#endif
+}
+
+static const char *ar_command(void) {
+  if (g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    const char *env = getenv("ANLANG_MINGW_AR");
+    if (env != NULL && env[0] != '\0') return env;
+#ifndef _WIN32
+    static const char *const candidates[] = {
+        "x86_64-w64-mingw32-ar",
+        "x86_64-w64-mingw32-ar-posix",
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); ++i) {
+      if (command_on_path(candidates[i])) return candidates[i];
+    }
+    return candidates[0];
+#else
+    return "ar";
+#endif
+  }
+  return "ar";
+}
+
+static bool runtime_archive_path(char *buf, size_t n) {
+  const char *env = getenv("ANLANG_RUNTIME_ARCHIVE");
+  if (env != NULL && env[0] != '\0' && access(env, R_OK) == 0) {
+    snprintf(buf, n, "%s", env);
+    return true;
+  }
+#ifndef _WIN32
+  if (g_target == ANL_LLVM_TARGET_LINUX) {
+#endif
+    ssize_t len = readlink("/proc/self/exe", buf, n - 1u);
+    if (len > 0) {
+      buf[len] = '\0';
+      char *slash = strrchr(buf, '/');
+      if (slash) {
+        snprintf(slash + 1, n - (size_t)(slash + 1 - buf), "libanlangrt.a");
+        if (access(buf, R_OK) == 0) return true;
+      }
+    }
+#ifndef _WIN32
+  }
+#endif
+  if (g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    if (access("build-win/libanlangrt.a", R_OK) == 0) {
+      snprintf(buf, n, "build-win/libanlangrt.a");
+      return true;
+    }
+#ifdef _WIN32
+    if (access("build/libanlangrt.a", R_OK) == 0) {
+      snprintf(buf, n, "build/libanlangrt.a");
+      return true;
+    }
+#endif
+    return false;
   }
   if (access("build/libanlangrt.a", R_OK) == 0) {
     snprintf(buf, n, "build/libanlangrt.a");
@@ -970,6 +1152,10 @@ static const char *build_kind_name(build_kind kind) {
 }
 
 static int run_process_stdin(char *const argv[], const char *stdin_path) {
+  if (g_dry_run) {
+    dry_run_print_argv(argv);
+    return 0;
+  }
 #ifdef _WIN32
   int saved = _dup(0);
   if (saved < 0) {
@@ -1061,6 +1247,7 @@ static int build_static_archive(const char *input, const char *output,
     argv[ai++] = (char *)clang_command();
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
+    append_clang_target(argv, &ai);
     if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
       snprintf(march, sizeof march, "-march=%s", cpu);
       argv[ai++] = march;
@@ -1109,7 +1296,7 @@ static int build_static_archive(const char *input, const char *output,
     if (rc == 0) {
       unlink(output);
       char *argv[5];
-      argv[0] = "ar";
+      argv[0] = (char *)ar_command();
       argv[1] = "-M";
       argv[2] = NULL;
       rc = run_process_stdin(argv, mri_path);
@@ -1140,7 +1327,60 @@ static int build_native_file_opt(const char *input, const char *output, bool deb
   ncfg.shared_runtime = libs != NULL && libs->len > 0u;
   const anl_llvm_native_config *nptr = ncfg.shared_runtime ? &ncfg : NULL;
   int rc = emit_llvm_file_ex(input, tmpl, debug, cpu, nptr);
-  if (rc == 0) {
+  if (rc == 0 && g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    char obj_path[1100];
+    snprintf(obj_path, sizeof obj_path, "%s.o", tmpl);
+    char *argv[64];
+    int ai = 0;
+    char march[64];
+    argv[ai++] = (char *)clang_command();
+    argv[ai++] = debug ? "-O0" : "-O2";
+    if (debug) argv[ai++] = "-g";
+    if (kind == BUILD_KIND_SHARED) argv[ai++] = "-fPIC";
+    append_clang_target(argv, &ai);
+    if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
+      snprintf(march, sizeof march, "-march=%s", cpu);
+      argv[ai++] = march;
+    }
+    argv[ai++] = "-c";
+    argv[ai++] = "-x";
+    argv[ai++] = "ir";
+    argv[ai++] = tmpl;
+    argv[ai++] = "-o";
+    argv[ai++] = obj_path;
+    argv[ai] = NULL;
+    rc = run_process(argv);
+    if (rc == 0) {
+      char *largv[160];
+      int li = 0;
+      char lib[1024];
+      largv[li++] = (char *)win_linker_command();
+      if (kind == BUILD_KIND_SHARED) {
+        largv[li++] = "-shared";
+      } else {
+        largv[li++] = "-static";
+      }
+      largv[li++] = "-o";
+      largv[li++] = (char *)output;
+      largv[li++] = obj_path;
+      if (runtime_archive_path(lib, sizeof lib)) {
+        largv[li++] = lib;
+      }
+      if (libs != NULL) {
+        for (size_t i = 0; i < libs->len && li < 150; ++i) {
+          largv[li++] = libs->items[i].bin_path;
+        }
+      }
+      largv[li++] = "-lws2_32";
+      largv[li++] = "-ladvapi32";
+      largv[li++] = "-lz";
+      largv[li++] = "-lm";
+      largv[li++] = "-lpthread";
+      largv[li] = NULL;
+      rc = run_process(largv);
+    }
+    unlink(obj_path);
+  } else if (rc == 0) {
     char *argv[160];
     int ai = 0;
     char lib[1024];
@@ -1238,7 +1478,6 @@ static void resolve_executable_path(const char *cmd, char *out, size_t cap) {
   snprintf(out, cap, "%s", cmd);
 }
 
-#define ANLANG_TARGET_ABI "x86_64-pc-linux-gnu"
 #define ANLINSTCACHE_FORMAT "anlangc-instance-cache 1"
 
 typedef struct build_inst_entry {
@@ -1335,7 +1574,8 @@ static bool build_instance_key(const anl_checked_instance *ci, bool debug,
   hash_field(&ctx, "version", ANLANG_VERSION_STRING,
              strlen(ANLANG_VERSION_STRING));
   hash_field(&ctx, "mode", mode, strlen(mode));
-  hash_field(&ctx, "abi", ANLANG_TARGET_ABI, strlen(ANLANG_TARGET_ABI));
+  const char *abi = anl_llvm_target_triple(g_target);
+  hash_field(&ctx, "abi", abi, strlen(abi));
   hash_field(&ctx, "cpu", cpu_name, strlen(cpu_name));
   hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
   hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
@@ -1585,6 +1825,8 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
                debug ? 5u : 7u);
     const char *kind_name = build_kind_name(kind);
     hash_field(&ctx, "kind", kind_name, strlen(kind_name));
+    const char *target_name = anl_llvm_target_triple(g_target);
+    hash_field(&ctx, "target", target_name, strlen(target_name));
     hash_field(&ctx, "input", abs_path, strlen(abs_path));
     hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
     hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
@@ -1796,7 +2038,7 @@ static int build_native_file_cached(const char *input, const char *output,
     memcpy(manifest_path, output, olen);
     memcpy(manifest_path + olen, ".anlinstcache", 14u);
   }
-  if (cache_path != NULL && have_fp && !force &&
+  if (!g_dry_run && cache_path != NULL && have_fp && !force &&
       cache_is_fresh(cache_path, output, fingerprint, kind) &&
       (insts.len == 0u ||
        (manifest_path != NULL &&
@@ -1809,7 +2051,7 @@ static int build_native_file_cached(const char *input, const char *output,
     return 0;
   }
   int rc = build_native_file_opt(input, output, debug, cpu, kind, &libs);
-  if (rc == 0) {
+  if (rc == 0 && !g_dry_run) {
     if (cache_path != NULL && have_fp) {
       write_cache_file(cache_path, fingerprint);
     }
@@ -1843,6 +2085,15 @@ static int build_native_file(const char *input, const char *output,
 
 static int native_run_file(const char *input, int extra_count, char **extra,
                            const char *cpu) {
+#ifndef _WIN32
+  if (g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    fprintf(stderr,
+            "anlangc: cannot execute a Windows-target program on a non-Windows "
+            "host; use 'anlangc build --target windows' and run the .exe on "
+            "Windows\n");
+    return 2;
+  }
+#endif
   char tmpl[1024] = "/tmp/anlangc-exe-XXXXXX";
   int fd = mkstemp(tmpl);
   if (fd < 0) {
@@ -1851,6 +2102,12 @@ static int native_run_file(const char *input, int extra_count, char **extra,
   }
   close(fd);
   unlink(tmpl);
+#ifdef _WIN32
+  if (g_target == ANL_LLVM_TARGET_WINDOWS_GNU) {
+    size_t tl = strlen(tmpl);
+    if (tl + 5u < sizeof tmpl) memcpy(tmpl + tl, ".exe", 5u);
+  }
+#endif
   int rc = build_native_file(input, tmpl, cpu);
   if (rc == 0) {
     int total = extra_count + 2;
@@ -1918,7 +2175,8 @@ static int ffi_emit_llvm_files(const char *abi_path, const char *binding_path,
       program != NULL ? anl_checked_program_module(program) : NULL;
   if (effective == NULL) effective = &module;
   if (status == ANL_OK)
-    status = anl_llvm_emit_ffi(&arena, effective, env, &ll, &diags);
+    status = anl_llvm_emit_ffi_target(&arena, effective, env, g_target, &ll,
+                                      &diags);
   int rc = 0;
   if (status != ANL_OK) {
     report_diags(stderr, core_text, core_len, &diags, "ffi llvm failed", status);
@@ -4816,20 +5074,11 @@ static int emit_llvm_file_ex(const char *path, const char *out_path,
     dbg.origin_count = g_exp_origin_count;
     dbg.instances = dbg_insts;
     dbg.instance_count = dbg_inst_count;
-    if (native != NULL) {
-      status = anl_llvm_emit_native_cpu(&arena, effective, &dbg, cpu, native,
-                                        &ll, &diagnostics);
-    } else {
-      status = anl_llvm_emit_debug_cpu(&arena, effective, &dbg, cpu, &ll,
-                                       &diagnostics);
-    }
+    status = anl_llvm_emit_target(&arena, effective, &dbg, cpu, native,
+                                  g_target, &ll, &diagnostics);
   } else if (status == ANL_OK) {
-    if (native != NULL) {
-      status = anl_llvm_emit_native_cpu(&arena, effective, NULL, cpu, native,
-                                        &ll, &diagnostics);
-    } else {
-      status = anl_llvm_emit_cpu(&arena, effective, cpu, &ll, &diagnostics);
-    }
+    status = anl_llvm_emit_target(&arena, effective, NULL, cpu, native,
+                                  g_target, &ll, &diagnostics);
   }
   int exit_code = 0;
   if (status != ANL_OK) {
@@ -5115,8 +5364,8 @@ static int anlo_file(const char *input, const char *out_path,
   }
   anl_buf ll;
   anl_buf_init(&ll);
-  status = anl_llvm_emit_native_cpu(&arena, effective, debug ? &dbg : NULL,
-                                    cpu, &ncfg, &ll, &diags);
+  status = anl_llvm_emit_target(&arena, effective, debug ? &dbg : NULL,
+                                cpu, &ncfg, g_target, &ll, &diags);
   if (status != ANL_OK) {
     report_diags(stderr, diag_text, diag_len, &diags, "anlo failed", status);
     anl_buf_free(&ll);
@@ -5198,6 +5447,7 @@ static int anlo_file(const char *input, const char *out_path,
     argv[ai++] = debug ? "-O0" : "-O2";
     if (debug) argv[ai++] = "-g";
     argv[ai++] = "-fPIC";
+    append_clang_target(argv, &ai);
     if (cpu != NULL && strcmp(cpu, "baseline") != 0) {
       snprintf(march, sizeof march, "-march=%s", cpu);
       argv[ai++] = march;
@@ -5266,6 +5516,17 @@ int main(int argc, char **argv) {
   int out_argc = 1;
   bool opts_done = false;
   const char *manifest_override = NULL;
+  g_target = anl_llvm_host_target();
+  g_dry_run = false;
+  const char *env_target = getenv("ANLANG_TARGET");
+  if (env_target != NULL && env_target[0] != '\0' &&
+      !parse_target_name(env_target, &g_target)) {
+    fprintf(stderr,
+            "anlangc: invalid ANLANG_TARGET value '%s' (expected "
+            "host|linux|windows|x86_64-pc-linux-gnu|x86_64-pc-windows-gnu)\n",
+            env_target);
+    return 2;
+  }
   for (int i = 1; i < argc; ++i) {
     if (strcmp(argv[i], "--") == 0) {
       opts_done = true;
@@ -5321,6 +5582,36 @@ int main(int argc, char **argv) {
         return 2;
       }
       g_cpu = cpu;
+      continue;
+    }
+    if (!opts_done && strcmp(argv[i], "--target") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "anlangc: --target requires a value\n");
+        return 2;
+      }
+      const char *value = argv[++i];
+      if (!parse_target_name(value, &g_target)) {
+        fprintf(stderr,
+                "anlangc: invalid --target value '%s' (expected "
+                "host|linux|windows|x86_64-pc-linux-gnu|x86_64-pc-windows-gnu)\n",
+                value);
+        return 2;
+      }
+      continue;
+    }
+    if (!opts_done && strncmp(argv[i], "--target=", 9) == 0) {
+      const char *value = argv[i] + 9;
+      if (!parse_target_name(value, &g_target)) {
+        fprintf(stderr,
+                "anlangc: invalid --target value '%s' (expected "
+                "host|linux|windows|x86_64-pc-linux-gnu|x86_64-pc-windows-gnu)\n",
+                value);
+        return 2;
+      }
+      continue;
+    }
+    if (!opts_done && strcmp(argv[i], "--dry-run") == 0) {
+      g_dry_run = true;
       continue;
     }
     if (strcmp(argv[i], "--json") == 0) { g_json_diags = true; continue; }
@@ -5394,6 +5685,14 @@ int main(int argc, char **argv) {
       return 2;
     }
     if (!in) { fprintf(stderr, "anlangc: build requires input file\n"); return 2; }
+#ifdef _WIN32
+    if (g_target == ANL_LLVM_TARGET_LINUX) {
+      fprintf(stderr,
+              "anlangc: Linux-target native builds are not supported on "
+              "Windows hosts\n");
+      return 2;
+    }
+#endif
     build_kind kind = shared ? BUILD_KIND_SHARED
                     : static_lib ? BUILD_KIND_STATIC
                     : BUILD_KIND_EXE;
@@ -5405,7 +5704,11 @@ int main(int argc, char **argv) {
         size_t stem_len = strlen(base);
         if (stem_len > 4u && strcmp(base + stem_len - 4u, ".anl") == 0)
           stem_len -= 4u;
-        const char *ext = kind == BUILD_KIND_SHARED ? ".so" : ".anla";
+        const char *ext = kind == BUILD_KIND_SHARED
+                              ? (g_target == ANL_LLVM_TARGET_WINDOWS_GNU
+                                     ? ".dll"
+                                     : ".so")
+                              : ".anla";
         const size_t ext_len = strlen(ext);
         if (3u + stem_len + ext_len >= sizeof shared_out) {
           fprintf(stderr, "anlangc: input file name too long\n");
@@ -5416,7 +5719,7 @@ int main(int argc, char **argv) {
         memcpy(shared_out + 3u + stem_len, ext, ext_len + 1u);
         out = shared_out;
       } else {
-        out = "a.out";
+        out = g_target == ANL_LLVM_TARGET_WINDOWS_GNU ? "a.exe" : "a.out";
       }
     }
     return build_native_file_cached(in, out, debug, force, g_cpu, kind);

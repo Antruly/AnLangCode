@@ -1,3 +1,4 @@
+#include <stdint.h>
 #include "anl_sync_runtime.h"
 
 #include <errno.h>

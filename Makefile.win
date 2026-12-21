@@ -33,7 +33,8 @@ APP_SRC := src/main.c
 
 LIB_OBJ := $(patsubst src/%.c,$(BUILD_DIR)/obj/%.o,$(LIB_SRC))
 APP_OBJ := $(patsubst src/%.c,$(BUILD_DIR)/obj/%.o,$(APP_SRC))
-RT_OBJ := $(BUILD_DIR)/rtobj/anl_regex_runtime.o \
+RT_OBJ := $(BUILD_DIR)/rtobj/anl_win32_libc.o \
+          $(BUILD_DIR)/rtobj/anl_regex_runtime.o \
           $(BUILD_DIR)/rtobj/anl_zlib_runtime.o \
           $(BUILD_DIR)/rtobj/anl_crypto_runtime.o \
           $(BUILD_DIR)/rtobj/anl_backends.o \
