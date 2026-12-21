@@ -585,7 +585,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 
 ## `std.mstr`
 
-纯 AnLang 可变字符串模块（池 + 世代槽表；阶段 11(b)–11(d2) 已实现，11(e) 条件阶段以无代码改动 + 基准实测证据关闭、11(f) 文档与同步收尾完成；完整设计、决策记录与弃用时间表见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；释放时立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
+纯 AnLang 可变字符串模块（池 + 世代槽表；阶段 11(b)–11(d2) 已实现，11(e) 条件阶段以无代码改动 + 基准实测证据关闭、11(f) 文档与同步收尾完成，后续显式生命周期切片补齐 `detach` 与 `clear_and_release`；完整设计、决策记录与弃用时间表见 `docs/MUTABLE_STRING.md`）。可变字符串句柄为 `u64`，编码 `(generation << 32) | (slot + 1)`（高 32 位世代永不为 0）；池句柄为 `i64`（0 无效）。池状态保存在单个 `bytes` 缓冲内：64 字节头部依次为魔数 `0x414E4C4D53545250`（`4705782555642974800`，偏移 0）、版本 `1`（偏移 8）、槽数 `cap`（偏移 16，2 的幂，范围 `[8, 1048576]`）、`live`（偏移 24）、自由链表头 `free_head`（偏移 32，`slot + 1` 编码）、`next_unused`（偏移 40）与保留字段（偏移 48、56，恒为 0）；随后是 `cap * 32` 字节固定槽表，每槽依次存放 `state`（u32，偏移 0：0=free、1=live、2=tombstone）、`generation`（u32，偏移 4，初始 1，释放时递增并在 `0xFFFFFFFF` 后回绕到 1）、数据缓冲句柄 `data_handle`（i64，偏移 8）、字节长度 `len`（u64，偏移 16）与 `next_free`（u64，偏移 24）。每个存活句柄独占独立 `bytes` 数据缓冲；`free` 立即 `bytes.free` 数据缓冲并把槽标为 tombstone、推进世代、压入自由链表，`detach` 则把内容所有权转移为独立不可变 `string` 后立即回收槽位，`clear_and_release` 释放当前容量并换成 8 字节最小缓冲而保持句柄存活，因此陈旧、重复或伪造句柄在读取数据前即被确定性拒绝。所有函数声明 `(effects alloc)`，不抛错、不使用 `errno`，失败返回 `0`/`false` 且不部分修改状态（失败不消耗槽、不改变长度/容量/内容）。
 
 - `pool_new(max_live u64) -> i64`：创建池；`max_live == 0` 取默认 8，否则向上取 2 的幂并夹取到 `[8, 1048576]`；`max_live > 1048576` 或分配失败返回 0；
 - `pool_destroy(pool i64) -> bool`：校验池头后释放所有 live 数据缓冲及池缓冲；无效或伪造池返回 false 且不调用 `bytes.free`；销毁后的池句柄按约定不得再使用；
@@ -604,12 +604,14 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `trim_end(pool i64, h u64) -> bool`：仅去除尾部字节值 `<= 0x20` 的字节并缩短逻辑长度，容量保留、句柄保持 live；空串或无尾部空白成功且不变；无效/陈旧句柄返回 false；
 - `clear(pool i64, h u64) -> bool`、`reset(pool i64, h u64) -> bool`、`reuse(pool i64, h u64) -> bool`：同义操作，把逻辑长度置 0 并保留已分配容量，句柄保持 live 且世代不变；无效/陈旧句柄返回 false；
 - `free(pool i64, h u64) -> bool`：释放数据缓冲、槽标为 tombstone、世代递增（跳过 0）并压入自由链表；重复释放、陈旧或伪造句柄返回 false 且不触碰已释放内存；
+- `detach(pool i64, h u64) -> string`：把当前内容所有权转移为独立不可变 `string` 并立即回收槽位（效果等价于接管数据缓冲后 tombstone、推进世代、压入自由链表；原生后端通过 `bytes.take_string` 零拷贝转交，解释器复制到 arena 后释放原缓冲）；调用后旧 `h` 立即失效（`is_live` 返回 false，后续操作返回失败哨兵），转移得到的字符串与池及槽位后续复用完全独立；空句柄 detach 返回 `""` 且同样释放槽位（可用 `is_live` 区分转移后的空串与失败）；无效/陈旧/伪造句柄返回 `""` 且不修改池；
+- `clear_and_release(pool i64, h u64) -> bool`：把逻辑长度置 0 并释放当前数据缓冲，替换为最小容量 8 字节的新缓冲；句柄保持 live、世代不变、可继续追加复用且 `capacity` 变为 8；无效/陈旧/伪造句柄或分配失败返回 false 且原状态不变；与保留容量的 `clear`/`reset`/`reuse` 互补；
 - 变更/释放后的旧句柄在 `len`/`capacity` 上返回 0，在 bool 操作上返回 false；池头部校验拒绝跨类型、伪造或损坏句柄（魔数、版本、槽数范围与 2 的幂、`live <= cap`、`free_head`/`next_unused` 范围、保留字段为 0 与 `bytes.len(pool) == 64 + cap*32`）。
 - `slice(pool i64, h u64, start u64, len u64) -> string`：按字节（不具 UTF-8 感知）安全夹取区间 `[start, start+len)`——`start` 夹取到当前长度，`take = min(len, cur_len - clamped_start)`——并复制为独立不可变 `string`（口径同 Core `bytes.slice_to_string`）；空区间返回 `""`；不改变 `h`、不与其数据缓冲产生别名；无效/陈旧/伪造句柄返回 `""`；
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2）；模块总数保持 51，完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2），后续显式生命周期切片已补齐 `detach`/`clear_and_release`；当前标准库模块总数为 62（与 MCP `anlang_stdlib` 描述及 `make sync-test` 一致），完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
 
 ## `std.hash`
 
@@ -890,11 +892,16 @@ DOM 读 API：
 ### `std.fs` result 风格错误 API
 
 - 类型：`i64_result`、`string_result`、`bool_result`（`ok` 带 `value`，`err` 带 `code`）；
-- `open_result(path, mode) -> i64_result`；
-- `read_file_result(path) -> string_result`（失败返回 errno）；
-- `write_file_result(path, content) -> bool_result`；
-- `append_file_result(path, content) -> bool_result`；
-- `remove_result(path) -> bool_result`；
+- 所有 result API 先做路径校验（空串或内嵌 NUL 返回 `EINVAL`，字节长度超过 4096 返回 `ENAMETOOLONG`），调用前清零线程 errno，并在底层未给出 errno 时回退 `EIO(5)`；失败路径返回明确 errno 而不是中止进程；
+- `open_result(path, mode) -> i64_result`：成功返回 `ok(fd > 0)`，失败返回 `err(errno)`；
+- `read_file_result(path) -> string_result`：成功返回 `ok(content)`（空文件为 `ok("")`）；空/NUL/超长路径、缺失、目录（`EISDIR`）以及读取/分配/关闭错误均返回 `err(errno)`，不会把读取错误当作成功；
+- `write_file_result(path, content) -> bool_result`、`append_file_result(path, content) -> bool_result`、`remove_result(path) -> bool_result`：成功返回 `ok(true)`，失败返回 `err(errno)`；
+- `copy_file_result(src, dst) -> bool_result`：读取 `src` 后写入 `dst`，传播读取/写入 errno（缺失 `src` 返回 `ENOENT`，目标目录不存在返回 `ENOENT`）；
+- `read_result(fd, n) -> string_result`：读取最多 `n` 字节；EOF 返回 `ok("")`，读取错误返回 `err(errno)`，`fd <= 0` 返回 `EBADF(9)` 而不进入运行时解引用；
+- `write_result(fd, data) -> i64_result`：返回写入字节数或 `err(errno)`，`fd <= 0` 返回 `EBADF`；
+- `flush_result(fd) -> bool_result`、`close_result(fd) -> bool_result`：成功 `ok(true)`，失败或 `fd <= 0` 返回 `err(errno)`/`EBADF`；
+- `seek_result(fd, offset, whence) -> i64_result` 与 `seek_set_result(fd, offset)`、`seek_cur_result(fd, offset)`、`seek_end_result(fd, offset)`：返回新偏移或 `err(errno)`，`fd <= 0` 返回 `EBADF`；
+- `mkdir_result(path) -> bool_result`（默认模式 0755，受 umask 约束）、`mkdir_mode_result(path, mode) -> bool_result`、`rmdir_result(path) -> bool_result`、`rename_result(old, new) -> bool_result`、`chmod_result(path, mode) -> bool_result`、`symlink_result(target, link_path) -> bool_result`：成功 `ok(true)`，失败返回 `err(errno)`；
 - `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EAGAIN/ENOMEM/EACCES/EEXIST/ENOTDIR/EISDIR/EINVAL/EFBIG/ENOSPC/ENAMETOOLONG/ENOSYS/ENOTEMPTY/ELOOP/EOVERFLOW/EINPROGRESS/ECANCELED`（未知值返回 `EUNKNOWN`，`0` 返回 `ok`）。
 
 ### `std.fs` 元数据、遍历、glob 与临时文件 API（Issue #13）

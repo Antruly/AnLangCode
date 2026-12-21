@@ -1,10 +1,10 @@
 # 可变 String、每字符串内存回收与 `std.strbuf` 统一设计 v0.1
 
-- 状态：设计 0.1 已完成实施与收尾（阶段 11(a) 设计文档；11(b) 池、世代槽表与最小可变字符串 API；11(c) `replace`/`trim`/`trim_end`/`append_range` 与固定种子双后端 fuzz 测试；11(d1) `slice`/`view`/`finish`/`dup` 与借用视图/独立副本双后端测试；11(d2) `std.strbuf` 共享 `bytes` 引擎统一、兼容层标注与 `tests/bench/bench_mstr.py` 基准；11(e) 条件阶段以无代码改动 + 实测证据关闭，见 §7.1；11(f) 最终文档与同步门禁收尾完成，见 §7.2 与 §7.3）
+- 状态：设计 0.1 已完成实施与收尾（阶段 11(a) 设计文档；11(b) 池、世代槽表与最小可变字符串 API；11(c) `replace`/`trim`/`trim_end`/`append_range` 与固定种子双后端 fuzz 测试；11(d1) `slice`/`view`/`finish`/`dup` 与借用视图/独立副本双后端测试；11(d2) `std.strbuf` 共享 `bytes` 引擎统一、兼容层标注与 `tests/bench/bench_mstr.py` 基准；11(e) 条件阶段以无代码改动 + 实测证据关闭，见 §7.1；11(f) 最终文档与同步门禁收尾完成，见 §7.2 与 §7.3；后续显式回收/生命周期切片补齐 `detach`/`clear_and_release` 与 result-style `std.fs` 缺口，新增 `tests/mstr_reclaim_smoke.py` 与 `make mstr-reclaim-test`）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #7（"Mutable String / per-string memory reclamation and result-style file errors"，由 `Antruly/uvcode#55` 迁移）
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`std.mem` 纯 AnLang 内存管理模块设计](STDLIB_MEM.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[线程与同步原语设计](CONCURRENCY.md)
-- 实现入口：`anlang/lib/std/mstr.anl`、`anlang/lib/std/strbuf.anl`、`tests/mstr_smoke.py`、`tests/mstr_fuzz.py`、`tests/mstr_view_smoke.py`、`tests/bench/bench_mstr.py`
+- 实现入口：`anlang/lib/std/mstr.anl`、`anlang/lib/std/strbuf.anl`、`tests/mstr_smoke.py`、`tests/mstr_fuzz.py`、`tests/mstr_view_smoke.py`、`tests/mstr_reclaim_smoke.py`、`tests/bench/bench_mstr.py`
 
 相关文档：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[`std.mem` 纯 AnLang 内存管理模块设计](STDLIB_MEM.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[线程与同步原语设计](CONCURRENCY.md)
 
@@ -212,6 +212,8 @@
 | `finish` | `(pool i64, h u64) -> string` | O(n) 复制 | 复制当前内容为独立不可变 `string`（新增字符串进入现有字符串 arena，生命周期见 [MEMORY.md](MEMORY.md) 的不可变字符串策略）；不修改/不消费 h；与 h 无别名 | 无效/陈旧句柄返回 `""` |
 | `dup` | `(pool i64, h u64) -> string` | O(n) 复制 | `finish` 的同义别名；用于明确“取得独立拥有副本”的调用点 | 无效/陈旧句柄返回 `""` |
 | `free` | `(pool i64, h u64) -> bool` | O(1) | 释放数据缓冲，槽置 tombstone，世代递增并压入自由链表；之后旧 h 的全部操作返回失败哨兵；重复 `free` 返回 `false` | `false` |
+| `detach` | `(pool i64, h u64) -> string` | O(1) 原生转移 / O(n) 解释器复制 | 把当前内容所有权转移为独立不可变 `string` 并立即回收槽位（tombstone、世代递增并压入自由链表；旧 h 的全部操作返回失败哨兵，`is_live` 为 false）；原生后端经 `bytes.take_string` 零拷贝转交并释放 bytes 头，解释器复制到 arena 后释放原缓冲；空句柄也返回 `""` 并回收槽位；返回字符串与池及槽位复用无关 | 无效/陈旧/伪造句柄返回 `""` 且不修改池 |
+| `clear_and_release` | `(pool i64, h u64) -> bool` | O(1) + 分配最小缓冲 | 逻辑长度置 0 并释放当前数据缓冲，替换为最小容量 8 字节的新缓冲；句柄保持 live、世代不变，可继续追加复用（`capacity` 变为 8）；与保留容量的 `clear`/`reset`/`reuse` 互补 | 无效/陈旧/伪造句柄或分配失败返回 `false` 且原状态不变 |
 
 明确不做（本模块 v1）：不提供原地 `insert`/`erase`/`sort`、不提供 `unsafe` 零拷贝裸指针构造、不提供跨线程同步池、不提供 `string` 反向可变转换（不可变 `string` 永远只读）。
 
@@ -370,12 +372,12 @@
   - 既有阶段记录（§6.3）：`strbuf_append_finish` 14.934 ms、`mstr_append_finish` 14.549 ms、`strbuf_vs_mstr_ratio=1.0265`；`mstr_reset_reuse` 每轮 1.085 ms、`reuse_speedup=13.7608`，容量跨轮恒定；`replace` 各用例中位数见 §6.3；多次运行 ratio 约 0.99–1.16，均满足 `>= 0.952` 等价阈值。
   - 11(f) 复核（§6.3 原始输出）：`strbuf_append_finish` 14.905 ms、`mstr_append_finish` 20.312 ms、`strbuf_vs_mstr_ratio=0.7338`、`reuse_speedup=10.4773`；所有校验和与既有记录一致；本轮 `PERF verdict FAIL (informational in stage 11(d2))` 仅反映 `mstr_append_finish` 的 5% 等价门槛未通过，属 informational（测量随机器负载有波动），不构成需要 C/运行时内建才能解除的功能或容量阻塞。
 - **容量/槽数证据**：池槽表固定大小，`free` 后墓碑槽进入自由链表复用，数据缓冲在 `free` 时立即 `bytes.free`，重复 create/free 不增长元数据；`ANL_MSTR_MAX_CAP = 16777216`（16 MiB）与 `std.mem` 对齐，基准工作负载最高 16,384,000 字节未触及上限；未观察到 16 MiB 或槽数上限阻塞现有需求。
-- **决策**：不启动 11(e)，不修改 C 编译器/运行时、Core 内建、`std.mem` 公开常量或 `std.strbuf` 公开签名；纯 AnLang `std.mstr` 方案保持为唯一实现，模块总数保持 50。
+- **决策**：不启动 11(e)，不修改 C 编译器/运行时、Core 内建、`std.mem` 公开常量或 `std.strbuf` 公开签名；纯 AnLang `std.mstr` 方案保持为唯一实现，当时模块总数保持 50（当前标准库模块总数为 62）。
 - **后续条件**：若后续独立 profiling 证明纯 AnLang `append+finish` 的等价门槛持续不达标并阻塞需求，或 16 MiB/槽数上限阻塞实际用例，应按 §7 单独立项并附带 profiling/基准证据评审“Core/运行时内建可变字符串”或“扩展 `std.mem` 固定 payload 槽表”方案；不得在无实测证据时提前修改 C 代码。本轮 informational FAIL 作为后续 profiling/优化跟踪项记录，不在 11(f) 中宣称该性能门槛已通过。
 
 ### 7.2 阶段 11(f) 完成记录
 
-11(f) 文档与同步门禁收尾已完成；未修改任何 `.anl`/C/测试源码或 `tests/bench/baseline.json`，模块总数保持 50：
+11(f) 文档与同步门禁收尾已完成；未修改任何 `.anl`/C/测试源码或 `tests/bench/baseline.json`，当时模块总数保持 50（当前为 62）：
 
 - **本文档**：状态行更新为 11(a)–11(d2) 已实现、11(e) 以无代码改动 + 实测证据关闭、11(f) 完成；§4.4 示例更新为已实现 API；§6.3 追加 11(f) 基准复核原始输出；本 §7.1–§7.3 记录决策、完成项与弃用时间表。
 - **内存策略**：`docs/MEMORY.md` 当前策略补充 `std.mstr` 显式可变缓冲（池 + 世代句柄、逐字符串 `free`、16 MiB 上限）与 `std.strbuf` 共享 `bytes` 引擎的兼容层说明，并链接本文档。

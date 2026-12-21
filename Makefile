@@ -206,6 +206,9 @@ mstr-fuzz-test: all
 mstr-view-test: all
 	python3 tests/mstr_view_smoke.py
 
+mstr-reclaim-test: all
+	python3 tests/mstr_reclaim_smoke.py
+
 io-test: all
 	python3 tests/io_smoke.py
 

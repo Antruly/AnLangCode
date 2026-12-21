@@ -80,6 +80,7 @@ make mem-handles-test  # std.mem generational 句柄表双后端测试（含负�
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）
 make mstr-fuzz-test    # std.mstr 固定种子 fuzz：双后端逐行一致并与 Python 模型比对
 make mstr-view-test    # std.mstr slice/view/finish/dup 借用视图生命周期与独立副本双后端测试
+make mstr-reclaim-test # std.mstr detach/clear_and_release/free 回收生命周期、大字符串/别名/小基准与 std.fs result 错误路径双后端 ASan/UBSan 测试
 make bench-mstr        # std.strbuf / std.mstr 可变字符串基准（双后端校验、复用与 replace）
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
 make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
@@ -158,7 +159,7 @@ make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队�
 make time-test         # std.time 时钟/休眠测试
 make process-test      # std.process 命令/pid/cwd 测试
 make process-time-test # std.time/std.env/std.process 日历/时长/时区/环境迭代/argv 捕获双后端测试
-make fs-result-test
+make fs-result-test      # std.fs result 风格错误 API 双后端测试
 make fs-list-test        # 目录遍历与 realpath 安全封装测试
 make fs-stat-test        # stat 元数据/文件类型/权限/mtime 测试
 make fs-walk-test        # 有界递归目录遍历与 fallback 测试    # std.fs result 错误 API 双后端测试

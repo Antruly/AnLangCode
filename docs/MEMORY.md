@@ -44,9 +44,13 @@ each live `u64` handle (`(generation << 32) | (slot + 1)`) owns one independent
 `bytes` data buffer. `free` releases that data buffer immediately, marks the
 slot as a tombstone and advances the generation, so stale, repeated or forged
 handles are rejected before any data access. `clear`/`reset`/`reuse` keep the
-allocated capacity for reuse; `slice`/`view`/`finish`/`dup` provide independent
-copies or documented borrow views (`view` is valid only until the next
-modification or `free` of that handle). All operations require the `alloc`
+allocated capacity for reuse; `clear_and_release` drops the content and releases
+the capacity back to an 8-byte minimum buffer while keeping the handle live;
+`detach` transfers the content into an independent immutable string and
+tombstones the slot immediately (zero-copy ownership transfer on native,
+copy-then-release on the interpreter). `slice`/`view`/`finish`/`dup` provide
+independent copies or documented borrow views (`view` is valid only until the
+next modification or `free` of that handle). All operations require the `alloc`
 effect, failures leave state unchanged, and buffer growth is capped at 16 MiB
 (`ANL_MSTR_MAX_CAP = 16777216`, aligned with `std.mem`). The pool slot table is
 fixed-size and reused, so repeated create/free does not grow metadata.

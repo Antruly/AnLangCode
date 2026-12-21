@@ -162,6 +162,8 @@ jobs:
         run: make mstr-fuzz-test
       - name: Mutable string view smoke test
         run: make mstr-view-test
+      - name: Mutable string reclaim and fs result smoke test
+        run: make mstr-reclaim-test
       - name: Mutable string benchmark
         run: make bench-mstr
       - name: VS Code extension smoke test
