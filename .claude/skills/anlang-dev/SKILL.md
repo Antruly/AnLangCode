@@ -31,6 +31,7 @@ make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend +
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity
 make unicode-grapheme-test # Unicode UAX #29 grapheme clusters + NFC/NFD normalization dual-backend vectors + linear performance sanity
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
+make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
 ```
 
 ## Language/compiler workflow

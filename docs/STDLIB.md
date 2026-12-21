@@ -208,6 +208,7 @@
 - `mkdir(path) -> bool`、`rmdir(path) -> bool`
 - `read_file_or(path, fallback) -> string`、`copy_file(src, dst) -> bool`
 - `last_error() -> i64`：最近一次文件操作失败的 POSIX errno；
+- 异步文件 IO：见下文「异步文件 IO API（纯 AnLang 线程池，Issue #13）」（`async_pool_new`/`async_read_file`/`async_write_file`/`async_job_*`/`async_pool_*`，`effects alloc task` 或 `io alloc task`）；
 - `std.errno` 常量函数：完整 Linux/通用 POSIX errno 集合（`ok/eperm/enoent/.../ehwpoison/eftype`，数值与 `asm-generic/errno*.h` 一致，含 `eagain`/`ewouldblock`、`edeadlk`/`edeadlock`、`euclean`/`efscorrupted` 等别名），以及 `name(code i64) -> string`（返回符号名如 `"EAGAIN"`，未知值返回 `"UNKNOWN"`，均无副作用）
 
 `std.io`:
@@ -879,7 +880,7 @@ DOM 读 API：
 - `write_file_result(path, content) -> bool_result`；
 - `append_file_result(path, content) -> bool_result`；
 - `remove_result(path) -> bool_result`；
-- `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EACCES/EEXIST/ENOTDIR/EISDIR/EINVAL/ENOSPC/ENAMETOOLONG/ENOSYS/ENOTEMPTY/ELOOP/EOVERFLOW`（未知值返回 `EUNKNOWN`，`0` 返回 `ok`）。
+- `error_name(code) -> string`：`EPERM/ENOENT/EIO/EBADF/EAGAIN/ENOMEM/EACCES/EEXIST/ENOTDIR/EISDIR/EINVAL/EFBIG/ENOSPC/ENAMETOOLONG/ENOSYS/ENOTEMPTY/ELOOP/EOVERFLOW/EINPROGRESS/ECANCELED`（未知值返回 `EUNKNOWN`，`0` 返回 `ok`）。
 
 ### `std.fs` 元数据、遍历、glob 与临时文件 API（Issue #13）
 
@@ -907,15 +908,18 @@ DOM 读 API：
 - `temp_file_write_result(dir, prefix, content) -> string_result` / `temp_file_write_or(dir, prefix, content, fallback) -> string`：独占创建并 `chmod(0600)` 后写入全部 `content` 并 flush/close；任一步失败时删除该文件并返回 errno（失败路径不留下半写文件）；
 - `remove_tree_result(path) -> bool_result` / `remove_tree(path) -> bool`：后序递归删除文件、符号链接或目录树；符号链接一律 unlink 而不跟随（不会删除链接目标或进入循环）；拒绝空/NUL/超长路径以及规范化后为 `/`、`.`、`..` 或以 `../` 开头的逃逸目标（`EINVAL`）；缺失返回 `ENOENT`，读取/删除失败返回 errno。
 
-### 异步文件 IO 计划（线程池 / io_uring 边界，不在事件循环内阻塞）
+### 异步文件 IO API（纯 AnLang 线程池，Issue #13）
 
-当前 `std.fs` 的文件、目录与遍历 API 都是同步阻塞调用（`effects io`），适合普通程序与工作线程；`std.async`/`std.sched`/`std.anio`/`std.coro` 事件循环回调中不得直接调用，以免阻塞整个循环。后续异步文件 IO 采用显式完成队列边界，计划如下：
+当前 `std.fs` 的同步文件、目录与遍历 API 仍是阻塞调用（`effects io`），适合普通程序与工作线程；`std.async`/`std.sched`/`std.anio`/`std.coro` 事件循环回调中不得直接调用。异步文件 API 使用有界纯 AnLang worker 池（基于 `std.thread` + `std.sync`），提交与轮询不执行阻塞文件 syscall，因此可由事件循环线程安全驱动：
 
-- 事件循环只做非阻塞就绪/完成派发，不执行 `open`/`read`/`write`/`close`/`stat`/`readdir` 等可能阻塞的 syscall；`std.async`/`std.anio` 继续拥有 loop、定时器、op-id/token、完成队列与取消/超时（RFC Antruly/anio#6，边界契约见 anio `docs/STDLIB_CONTRACT.md`）。
-- 传输层二选一：Linux `io_uring` provider 复用 `std.os` 的 `io_uring_init`/`io_uring_prep_read`/`io_uring_prep_write`/`io_uring_prep_close`/`io_uring_submit`/`io_uring_peek`/`io_uring_result` 原语直接提交文件操作；通用 POSIX/Windows provider 由有界 `std.thread` 工作线程池执行阻塞 syscall，经 wakeup eventfd/管道通知 loop，完成项回到 loop 的完成队列。provider 通过 `ANLANG_FS_ASYNC_BACKEND=io_uring|threadpool`（或配置文件）选择，未知 provider 显式失败，不静默回退。
-- 计划 API（本切片仅固化契约，尚未实现）：`open_async`/`read_async`/`write_async`/`close_async`/`stat_async`/`readdir_async` 接收 loop/句柄与参数，返回 op-id 句柄；提交后立即返回 op 句柄或队列满 `EAGAIN`；完成通过 loop `poll`/完成队列以 `(op, result/errno, bytes)` 收取；支持截止时间取消与背压；不向事件循环回调暴露裸 fd。
-- 缓冲与所有权：提交的路径与缓冲区在完成收取前必须保持有效并由调用方 pin 住（或由运行时间接拥有副本）；取消只在操作确定完成/回收后释放缓冲区与 fd，避免 use-after-free；大缓冲区采用有界分块与单次 16 MiB 上限，结果复制为 owned `string`。同步 API 不进入 loop，异步 API 不改变现有同步函数语义。
-- 安全与验收：提交前复用 `std.fs` 的纯 AnLang 路径校验（空/NUL 返回 `EINVAL`，>4096 返回 `ENAMETOOLONG`）；目录遍历保持不跟随符号链接与 `..` 逃逸防护；落地测试须覆盖线程池与 `io_uring` 双 provider、取消/超时/关闭竞争、ASan/UBSan/LSAN，以及 10k 条目 stat/walk 基准和异步 vs 阻塞吞吐/延迟的 25% 回归门禁。
+- 句柄与状态：`async_pool_new(max_workers u32, queue_cap u32) -> i64`（`(effects io alloc task)`；`0` 取默认值 `max_workers=2`、`queue_cap=64`；范围 `1..16` 与 `1..1024`，越界或不可用 provider 返回 `0`）；pool 句柄由 runtime 同步原子句柄表校验（0/负值/越界/篡改/已释放句柄在解引用前拒绝）；job 句柄编码 pool tag（27 位）、世代号（20 位）与槽位号（`slot+1`，低 16 位），伪造、跨 pool、已释放或世代不匹配的句柄返回确定性失败值而不触及 job 表；`async_state_invalid()=0`、`async_state_queued()=1`、`async_state_running()=2`、`async_state_done()=3`、`async_state_failed()=4`、`async_state_cancelled()=5`；`async_max_bytes()=16777216`（单次读写 16 MiB 上限）。
+- `async_backend() -> string`：返回 `ANLANG_FS_ASYNC_BACKEND` 配置值（未设置/空串为 `"threadpool"`）；当前切片仅实现 `threadpool` provider，设置为 `io_uring` 或其他名称时 `async_pool_new` 返回 `0`（显式失败，不静默回退）；配置读取只使用环境变量，配置文件与 `std.backend` provider 键扩展见后续 io_uring 接入。
+- 提交：`async_read_file(pool, path) -> i64`、`async_write_file(pool, path, data) -> i64`（`(effects alloc task)`）只做路径/参数校验、不超过 16 MiB 的路径+写入数据复制与有界队列入队，不打开文件、不阻塞；成功返回正 job 句柄；pool 无效/已 shutdown 返回 `-22`（`-EINVAL`），队列已满或 live job 槽位（`queue_cap + max_workers`）已满返回 `-11`（`-EAGAIN`），分配失败返回 `-12`（`-ENOMEM`）。路径校验失败（空串/内嵌 NUL `EINVAL`，>4096 字节 `ENAMETOOLONG`）或写入数据超过 16 MiB（`EFBIG`）仍返回正 job 句柄，job 直接进入 failed 状态并携带该 errno。
+- 执行与完成：`async_pool_poll(pool) -> bool` 与 `async_job_poll(pool, job) -> bool` 非阻塞地派发/回收 worker 并检查完成状态（终态 done/failed/cancelled 为 true，queued/running 或无效句柄为 false）；`async_job_wait(pool, job) -> bool` 阻塞等待终态（仅调用线程阻塞，事件循环线程应使用 `async_job_poll`）；`async_job_state(pool, job) -> i64` 返回上述状态码（无效/已释放为 `0`）；`async_job_error(pool, job) -> i64` 返回 `-1` 无效句柄、`-2` 尚未完成、`0` 成功、正 errno 失败/取消（如 `ENOENT=2`、`EACCES=13`、`EISDIR=21`、`EINVAL=22`、`EFBIG=27`、`ENAMETOOLONG=36`、`ECANCELED=125`）；读写按 64 KiB 分块执行（支持 >1 MiB 文件与二进制数据，`string` 长度全程按字节计，不截断 NUL），读取结果由 owned `string` 复制返回；`async_job_result(pool, job) -> string` 仅对成功 read job 返回内容（其余返回空串，空文件与失败通过 `async_job_error` 区分）。
+- 取消与释放：`async_job_cancel(pool, job) -> bool` 仅取消尚未开始的 queued job：置 cancelled/`ECANCELED` 并从有界队列移除（释放队列容量）后返回 true；对 running/终态/无效句柄返回 false；`async_job_free(pool, job) -> bool` 只释放终态 job 并回收路径/数据/结果缓冲，推进槽位世代号，queued/running/无效/重复释放返回 false；`async_pool_shutdown(pool) -> bool` 幂等：取消全部 queued job（`ECANCELED`）、等待正在运行的 job 完成、回收并 join 全部 worker 线程；`async_pool_free(pool) -> bool` 在仍有 live job 时拒绝（false），否则必要时先 shutdown，释放 worker context、状态缓冲与互斥锁并使旧 pool 句柄失效；`async_pool_active_workers(pool)` 与 `async_pool_live_jobs(pool)` 暴露当前 worker/live job 计数便于泄漏检查。
+- 安全边界：所有共享的 pool/job 状态仅位于内部 `bytes` 缓冲，访问由 `std.sync` 互斥锁保护；路径与 payload 在入队前复制、结果在发布终态前写入并仅由 job 所有，取消/释放只在确定终态后回收，避免 fd/缓冲区 use-after-free；worker 内每个打开的文件在成功与所有错误路径都成对 close，结果/读取超限先关闭再释放；`std.async` 的 loop、fd、timer 句柄不暴露给回调，异步 API 不改变现有同步函数语义。
+- 架构说明（为何对事件循环线程安全，以及 io_uring 如何替换）：提交、轮询与状态查询只在调用线程做短临界区状态操作（入队/检查/派发/回收已完成线程），不执行 `open`/`read`/`write`/`flush`/`close`/`lstat` 等可能阻塞的 syscall；文件操作全部在 `std.thread` worker 上执行，互斥锁不在 syscall 期间持有；完成结果经互斥锁发布后由 `async_job_poll` 非阻塞读取；`async_job_wait` 才会阻塞调用线程。解释器沿用 `thread.spawn` 同步执行 worker 的确定性模型：提交只入队（因此取消未开始 job 在双后端都确定），首次 poll/wait 才驱动 worker 完成。后续 Linux `io_uring` provider 可复用同一 job 状态机/队列/API 与错误码：`async_submit_priv` 改由 `std.os` 的 `io_uring_init`/`io_uring_prep_read`/`io_uring_prep_write`/`io_uring_prep_close`/`io_uring_prep_statx`（或等价原语）向环提交带 runtime 拥有缓冲与 pin 生命周期的 SQE，`async_job_poll` 通过 `io_uring_submit`/`io_uring_peek`/`io_uring_result` 消费 CQE 并映射 `res`/负 errno 到 job 终态，取消未开始 job 直接不提交或移除 SQE，shutdown 排空 CQ 并销毁环；loop 线程仍只做非阻塞完成交接，provider 由 `ANLANG_FS_ASYNC_BACKEND=threadpool|io_uring` 选择，未知或不可用 provider 显式失败不回退。
+- 验收测试：`make fs-async-test`（`tests/fs_async_smoke.py`）在解释器与原生双后端覆盖临时目录读写、并发读写、有界队列/队列满 `-EAGAIN`、取消未开始/释放队列容量、ENOENT/EACCES/EISDIR/EINVAL/ENAMETOOLONG/EFBIG、伪造/陈旧/跨 pool 句柄拒绝、>1 MiB 二进制文件 SHA-256 往返、重复任务 fd 与 worker 无泄漏（`/proc/self/fd`、`active_workers=0`、`live_jobs=0`）、provider 选择显式失败以及 ASan/LSan。
 
 ## `std.regex`
 

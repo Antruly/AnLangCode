@@ -845,6 +845,9 @@ fs-link-test: all
 fs-adv-test: all
 	python3 tests/fs_adv_smoke.py
 
+fs-async-test: all
+	python3 tests/fs_async_smoke.py
+
 string-escape-test: all
 	python3 tests/string_escape_smoke.py
 

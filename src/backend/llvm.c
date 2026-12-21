@@ -10,6 +10,7 @@
 #include <string.h>
 
 #define DBG_MAX_FILES 32u
+#define ANL_LLVM_MAX_DECLS 1024u
 
 typedef struct bfnref_name {
   const anl_sexpr *name;
@@ -24,7 +25,7 @@ typedef struct bctx {
   bfnref_name *fnref_names;
   anl_buf globals;
   anl_buf declares;
-  char *decl_names[256];
+  char *decl_names[ANL_LLVM_MAX_DECLS];
   size_t decl_count;
   size_t str_counter;
   bool need_str_join;
@@ -1448,7 +1449,7 @@ static bool decl_exists(bctx *b, const char *key) {
 }
 static bool add_decl(bctx *b, const char *key, const char *text) {
   if (decl_exists(b, key)) return true;
-  if (b->decl_count >= 256) return false;
+  if (b->decl_count >= ANL_LLVM_MAX_DECLS) return false;
   char *k = afmt(b, "%s", key);
   if (!k) return false;
   b->decl_names[b->decl_count++] = k;
@@ -1485,7 +1486,7 @@ static bool add_func_decl(bctx *b, const char *sym, size_t slen, const char *ret
   char key[256];
   snprintf(key, sizeof(key), "F:%.*s", (int)slen, sym);
   if (decl_exists(b, key)) return true;
-  if (b->decl_count >= 256) return false;
+  if (b->decl_count >= ANL_LLVM_MAX_DECLS) return false;
   char *k = afmt(b, "%s", key);
   if (!k) return false;
   b->decl_names[b->decl_count++] = k;
@@ -1497,7 +1498,7 @@ static bool add_global_decl(bctx *b, const char *sym, size_t slen, const char *t
   char key[256];
   snprintf(key, sizeof(key), "G:%.*s", (int)slen, sym);
   if (decl_exists(b, key)) return true;
-  if (b->decl_count >= 256) return false;
+  if (b->decl_count >= ANL_LLVM_MAX_DECLS) return false;
   char *k = afmt(b, "%s", key);
   if (!k) return false;
   b->decl_names[b->decl_count++] = k;

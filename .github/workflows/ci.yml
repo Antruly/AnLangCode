@@ -331,6 +331,7 @@ jobs:
           fs-walk-test
           fs-link-test
           fs-adv-test
+          fs-async-test
           utf8-test
           utf8-sanitize-test
           utf16-test
