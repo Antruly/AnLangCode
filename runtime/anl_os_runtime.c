@@ -647,8 +647,26 @@ static int os_iocp_map_error(unsigned long code) {
       return ANL_ECANCELED;
     case (unsigned long)ERROR_INVALID_HANDLE:
       return ANL_EBADF;
+    case (unsigned long)ERROR_INVALID_PARAMETER:
+      return ANL_EINVAL;
+    case (unsigned long)ERROR_ACCESS_DENIED:
+      return ANL_EACCES;
+    case (unsigned long)ERROR_FILE_NOT_FOUND:
+    case (unsigned long)ERROR_PATH_NOT_FOUND:
+      return ANL_ENOENT;
+    case (unsigned long)ERROR_SHARING_VIOLATION:
+      return ANL_EBUSY;
+    case (unsigned long)ERROR_FILE_EXISTS:
+    case (unsigned long)ERROR_ALREADY_EXISTS:
+      return ANL_EEXIST;
     case (unsigned long)ERROR_NOT_ENOUGH_MEMORY:
+    case (unsigned long)ERROR_OUTOFMEMORY:
       return ANL_ENOMEM;
+    case (unsigned long)ERROR_NOT_SUPPORTED:
+      return ANL_EOPNOTSUPP;
+    case (unsigned long)ERROR_BROKEN_PIPE:
+    case (unsigned long)ERROR_NO_DATA:
+      return ANL_EPIPE;
     /* OVERLAPPED_ENTRY.Internal from GetQueuedCompletionStatusEx carries the
        NTSTATUS form of the same completion errors. */
     case 0xC0000120ul: /* STATUS_CANCELLED */

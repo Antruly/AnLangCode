@@ -79,7 +79,10 @@ void *anl_timer_new(long delay_ms, long interval_ms) {
   g_timer_live = t;
   return t;
 #else
-  (void)delay_ms; (void)interval_ms; return NULL;
+  (void)delay_ms;
+  (void)interval_ms;
+  errno = ANL_ASYNC_ENOSYS;
+  return NULL;
 #endif
 }
 
@@ -93,6 +96,7 @@ long anl_timer_read(void *h) {
   if (n != (ssize_t)sizeof(v)) return 0;
   return v > (uint64_t)LONG_MAX ? LONG_MAX : (long)v;
 #else
+  errno = ANL_ASYNC_ENOSYS;
   return -1;
 #endif
 }
