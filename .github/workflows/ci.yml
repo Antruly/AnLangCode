@@ -138,6 +138,8 @@ jobs:
         run: make gstrmap-test
       - name: Generic priority queue smoke test
         run: make gpq-test
+      - name: Generic hash map smoke test
+        run: make gmap-test
       - name: Sanitizer tests
         run: make sanitize
       - name: C17 compatibility

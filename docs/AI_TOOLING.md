@@ -70,6 +70,7 @@ make gdeque-test       # std.gdeque 泛型 Deque<T>（含 pop/set/clear 与只�
 make gdeque-each-test  # std.gdeque 纯回调 each<T>/fold<T, U> 双后端测试
 make gstrmap-test      # std.gstrmap 泛型字符串键映射（u8/u32/u64 值，实现 A/B/C，含固定种子墓碑/伪造头部 fuzz 与 .anh 变更检测）双后端测试
 make gpq-test          # std.gpq 泛型优先队列 GPQ<T>（u8/u32/u64 元素 + 显式纯比较器函数值，实现 A/B/C：new/push/pop/peek_or/clear/free、稳定 FIFO、seq 饱和与重置、泛型库 .anh 模板往返/变更与缺失检测、固定种子伪造/损坏头部 fuzz 与纯调用者效果负例）双后端测试
+make gmap-test         # std.gmap 泛型哈希映射 GMap<K, V>（u8/u32/u64 键值 + 显式纯哈希/相等函数值，实现 A：new/len_h/capacity_h/len/capacity/contains/contains_h/get_or/get_or_h/put/free，固定容量 70% 负载失败并消费 key/value）双后端测试
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
 make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试
