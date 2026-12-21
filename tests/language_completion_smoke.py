@@ -455,8 +455,9 @@ def test_generics_fnvalues():
     run_pair("generics_parity_container",
              cases / "generics_parity_container.anl", container_expected, 0)
 
-    expect_check_reject("trait unsupported", [cases / "generics_bad_trait.anl"],
-                        "E_UNSUPPORTED")
+    expect_check_reject("duplicate trait rejected",
+                        [cases / "generics_bad_trait.anl"],
+                        "E_DUPLICATE_NAME")
     expect_check_reject("fnvalue export rejected",
                         [cases / "fnvalues_bad_export.anl"], "E_TYPE_INVALID")
     expect_check_reject("fnvalue bad effect",
@@ -718,29 +719,29 @@ def test_gap_probes():
                "(anl 1 (module smoke.g1) (const X u32 1) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
                "E_TYPE_INVALID", "unknown top-level")
-    expect_gap("trait",
+    expect_gap("trait_default_method",
                "(anl 1 (module smoke.g2) "
-               "(trait Eq (fn eq (params (a u32)) (ret bool) (effects))) "
+               "(trait Eq (fn eq (params (a Self) (b Self)) (ret bool) "
+               "(effects) (return (const bool true)))) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_UNSUPPORTED", "trait declarations are not supported")
-    expect_gap("impl",
-               "(anl 1 (module smoke.g3) (type struct S (field x u32)) "
-               "(impl Eq S (fn eq (params (a S)) (ret bool) (effects) "
-               "(return (const bool true)))) "
+               "E_UNSUPPORTED", "trait method bodies are not supported")
+    expect_gap("trait_generic_method",
+               "(anl 1 (module smoke.g3) "
+               "(trait Eq (fn eq (type-params (T)) (params (a T)) (ret bool) "
+               "(effects))) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_UNSUPPORTED", "impl blocks are not supported")
-    expect_gap("where",
+               "E_UNSUPPORTED", "generic trait methods are not supported")
+    expect_gap("trait_associated_type",
                "(anl 1 (module smoke.g4) "
-               "(fn f (type-params (T)) (where (Eq T)) (params (x T)) (ret T) "
-               "(effects) (return x)) "
+               "(trait Eq (type Item u64)) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_UNSUPPORTED", "where clauses are not supported")
-    expect_gap("bounds",
+               "E_UNSUPPORTED", "trait associated items are not supported")
+    expect_gap("trait_as_type",
                "(anl 1 (module smoke.g5) "
-               "(fn f (type-params (T)) (bounds (Eq T)) (params (x T)) (ret T) "
-               "(effects) (return x)) "
+               "(trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects))) "
+               "(fn f (params (x Eq)) (ret u32) (effects) (return (const u32 0))) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
-               "E_UNSUPPORTED", "trait bounds are not supported")
+               "E_UNKNOWN_NAME", "unknown type Eq")
     expect_gap("deref_noncopy",
                "(anl 1 (module smoke.g6) (type struct S (field x u32)) "
                "(fn main (params) (ret u32) (effects) "

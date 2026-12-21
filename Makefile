@@ -286,6 +286,9 @@ i128-test: all
 	python3 tests/i128_smoke.py
 traits-spec-test: all
 	python3 tests/traits_spec_smoke.py
+
+traits-test: all
+	python3 tests/traits_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

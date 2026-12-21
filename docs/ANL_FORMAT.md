@@ -103,7 +103,12 @@
 - 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数可以出现在函数值类型 `(fn ...)` 的参数/返回位置（引用外层绑定的类型参数），但不得本身再被应用；函数类型自身不得声明 `(type-params ...)`；`(inst ...)` 只能作为 `(call ...)` 目标或 `(fnref ...)` 目标。
 - 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`，取得单态函数值写 `(fnref (inst NAME TYPE...))`；省略 `(inst ...)`（裸调用/裸 `fnref` 泛型函数）、对非泛型函数写 `(inst ...)`、类型实参元数不符、未知模板或在 `let`/参数/返回类型/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 阶段 12(f2b2)-4e-1 起函数签名在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前还允许可选 `(regions r1 r2 ...)` 与可选单个 `(outlives r1 r2)`；区域名为标识符、不得重复或使用 `frame`/`static`，并为该函数签名/函数体类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 绑定区域名。未声明区域在类型检查阶段报 `E_UNKNOWN_NAME` `"unknown region"`；不写这些子句的函数保持原有行为。跨模块调用带 `(regions ...)` 的模板时前端按实参引用映射形式区域并替换返回类型区域；`.anh` 模板、跨模块导入与实例缓存保留区域形状。
-- 保留语法 `(trait ...)`、`(impl ...)`、`(where ...)` 以及函数签名中的 `(bounds ...)` 报 `E_UNSUPPORTED`（完整设计、错误码表与迁移路径见 [TRAITS.md](TRAITS.md)，当前诊断契约由 `make traits-spec-test` 固定）；用户函数名/类型名不得使用编译器保留前缀 `anl_mono_`（`E_DUPLICATE_NAME`）。
+- 阶段 2 起支持静态 trait/impl/约束切片（完整设计、错误码表与迁移路径见 [TRAITS.md](TRAITS.md)，测试入口 `make traits-test` 与 `make traits-spec-test`）：
+  - 顶层 `(trait NAME (fn METHOD (params ...) (ret ...) (effects ...))...)` 声明能力接口，方法签名可使用 `Self`、`(regions ...)`/`(outlives ...)`/`(safety ...)`，不接受方法体、关联项或泛型方法；
+  - 顶层 `(impl TRAIT TYPE (fn METHOD ...)...)` 为具体闭合类型（标量/`bool`/`string`、具体命名 struct/enum 或具体类型应用）实现 trait；方法名集合与签名（`Self := TYPE` 后的参数/返回/区域 alpha 等价/安全属性/效果）必须与 trait 一致，重复 impl 报 `E_IMPL_CONFLICT`，跨模块孤儿实现报 `E_ORPHAN_IMPL`，方法缺失/多余/签名不匹配报 `E_TRAIT_METHOD`，仅效果不一致报 `E_EFFECT_MISMATCH`；
+  - 函数签名在 `(type-params ...)` 之后、`(regions ...)` 之前可写一个 `(bounds (Trait Type)...)` 或等价 `(where (Trait Type)...)` 子句（不能同时写两者）；模板实例化时按替换后的义务查找唯一 impl，缺失报 `E_TRAIT_BOUND`（带 `in instance ...` 实例链）；顶层 `(where ...)` 仍报 `E_UNSUPPORTED`；
+  - 表达式/语句 `(call.trait TRAIT METHOD ARG...)` 或显式 `(call.trait (TRAIT TYPE) METHOD ARG...)` 在模板或具体函数中静态解析为唯一 impl 方法并改写为普通 `(call anl_impl_... )`；无法推断/冲突 `Self` 报 `E_TYPE_INVALID`；解释器与 LLVM 后端只看到普通具体调用，不生成 vtable 或运行时字典；
+  - trait 名不能作为普通类型使用（无 trait 对象/动态分派）；用户函数名/类型名/trait 名不得使用编译器保留前缀 `anl_mono_` 或 `anl_impl_`（`E_DUPLICATE_NAME`）。
 - 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
 
 ## 3. 表达式
@@ -154,6 +159,7 @@
 | `(bytes.slice_to_string_unchecked h off len)` | 返回缓冲内 `[off, off+len)` 的零拷贝视图，结果 `string`；前提 `off + len <= bytes.len(h)`，生命周期约束同 `bytes.as_string` |
 | `(do stmt... final-expr)` | 块表达式；内部 `let` 变量在块结束自动 `drop` |
 | `(call F args...)` | 调用函数；参数类型必须匹配，结果类型取函数签名 |
+| `(call.trait TRAIT METHOD args...)`、`(call.trait (TRAIT TYPE) METHOD args...)` | 静态 trait 方法调用；单态化阶段解析为唯一 impl 方法并改写为普通具体 `call`（`anl_impl_` 符号），无运行时查找；不在 `(type-params ...)` 的 bounds 中声明相应义务时模板结构检查报 `E_TRAIT_BOUND` |
 | `(fnref NAME)` | 引用模块内或导入可见的非泛型函数，产生对应函数类型的函数值；本身无效果，不需要 `unsafe` |
 | `(fnref (inst NAME TYPE...))` | 引用泛型函数模板 `NAME` 的显式实例，产生代入 `TYPE...` 后的函数类型；解析/单态化后重写为具体实例符号并在解释器与 LLVM 后端执行（模板体可引用外层绑定的类型参数）；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED` |
 | `(call.fn FVAL args...)` | 通过函数值间接调用；参数数量、类型和被调签名静态检查，效果并入调用者，不需要 `unsafe`；返回非 `unit` 时作为表达式使用 |

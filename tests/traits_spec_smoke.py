@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""BA-005 trait/impl design-first contract gate.
+"""BA-005 trait/impl contract gate (stage 2 static-dispatch slice).
 
-Stage 2 trait implementation is intentionally not part of this slice. This
-gate pins the current frontend/Core-parser diagnostics contract and the
-design document:
+Upgraded from the design-first E_UNSUPPORTED contract to the concrete stage 2
+semantics without weakening any of the 22 negative diagnostic checks:
 
-- docs/TRAITS.md has the required design sections, error-code table and the
-  four current E_UNSUPPORTED diagnostics, and is referenced from
+- docs/TRAITS.md has the required design sections, status update, error-code
+  table with the implemented semantic diagnostics and is referenced from
   docs/LANGUAGE_COMPLETION.md;
 - Makefile, CI, docs/AI_TOOLING.md and scripts/check_sync.py stay in sync;
 - docs/STDLIB.md and anlang/docs/STDLIB.md stay byte-identical and the MCP
   standard-library module count matches lib/std;
-- trait/impl/where/bounds in .anl, .anlir and import expansion still fail with
-  E_UNSUPPORTED [TYPE] and stable message text before the interpreter or LLVM
-  backend runs (including --json and all CLI commands, no output artifacts);
+- trait/impl/bounds/where inputs in .anl, .anlir and import expansion fail with
+  stable semantic diagnostics (unknown trait, duplicate trait, malformed
+  bounds, remaining unsupported top-level where, missing impl at
+  instantiation) before the interpreter or LLVM backend runs (including
+  --json and all CLI commands, no output artifacts);
 - existing generics/fnvalues positive fixtures still pass on both the
   reference interpreter and the LLVM native backend.
 """
@@ -40,10 +41,17 @@ MCP = ROOT / "mcp" / "anlang_mcp.py"
 CASES = ROOT / "tests" / "cases"
 
 CURRENT_MESSAGES = [
-    "trait declarations are not supported in this version",
-    "impl blocks are not supported in this version",
-    "trait bounds are not supported in this version",
+    "duplicate trait Eq",
+    "unknown trait Eq",
+    "bounds clause must list (TRAIT TYPE) obligations",
     "where clauses are not supported in this version",
+]
+
+IMPLEMENTED_CODES = [
+    "E_TRAIT_BOUND",
+    "E_ORPHAN_IMPL",
+    "E_IMPL_CONFLICT",
+    "E_TRAIT_METHOD",
 ]
 
 REQUIRED_SECTIONS = [
@@ -127,18 +135,19 @@ def write_case(name, filename, source):
     return path
 
 
-def expect_diag(label, path, message, check_position=True):
+def expect_diag(label, path, code, rule, message, check_position=True):
     global NEG_COUNT
     r = run([ANLANG, "check", path])
     out = r.stdout.decode("utf-8", "replace")
     err = r.stderr.decode("utf-8", "replace")
     text = out + err
     if r.returncode == 0:
-        fail(f"{label}: expected E_UNSUPPORTED rejection", text)
+        fail(f"{label}: expected {code} rejection", text)
     lines = [ln for ln in text.splitlines() if ln.strip()]
     if not lines:
         fail(f"{label}: no diagnostic output")
-    expected_re = r"^E_UNSUPPORTED \[TYPE\] at \d+:\d+: " + re.escape(message) + r"$"
+    expected_re = (r"^" + re.escape(code) + r" \[" + re.escape(rule) +
+                   r"\] at \d+:\d+: " + re.escape(message) + r"$")
     if not re.match(expected_re, lines[0]):
         fail(f"{label}: unstable diagnostic",
              f"expected /{expected_re}/", "got: " + repr(lines[0]), text)
@@ -149,7 +158,7 @@ def expect_diag(label, path, message, check_position=True):
     NEG_COUNT += 1
 
 
-def expect_json_diag(label, path, message):
+def expect_json_diag(label, path, code, rule, message):
     global CMD_COUNT
     r = run([ANLANG, "--json", "check", path])
     text = (r.stdout + r.stderr).decode("utf-8", "replace")
@@ -164,9 +173,9 @@ def expect_json_diag(label, path, message):
             obj = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if obj.get("code") != "E_UNSUPPORTED":
+        if obj.get("code") != code:
             fail(f"{label}: JSON code mismatch", obj)
-        if obj.get("rule") != "TYPE":
+        if obj.get("rule") != rule:
             fail(f"{label}: JSON rule mismatch", obj)
         if obj.get("message") != message:
             fail(f"{label}: JSON message mismatch", obj)
@@ -178,9 +187,10 @@ def expect_json_diag(label, path, message):
     CMD_COUNT += 1
 
 
-def expect_command_matrix(label, path, message, artifact_stem):
+def expect_command_matrix(label, path, code, rule, message, artifact_stem):
     global CMD_COUNT
-    expected_re = r"^E_UNSUPPORTED \[TYPE\] at \d+:\d+: " + re.escape(message) + r"$"
+    expected_re = (r"^" + re.escape(code) + r" \[" + re.escape(rule) +
+                   r"\] at \d+:\d+: " + re.escape(message) + r"$")
     for cmd in ("parse", "check", "run"):
         r = run([ANLANG, cmd, path])
         out = r.stdout
@@ -237,11 +247,12 @@ def test_docs_and_sync():
             fail(f"docs/TRAITS.md missing required section {heading!r}")
     DOC_CHECKS += 1
 
-    for needle in CURRENT_MESSAGES + PLANNED_CODES + [
+    for needle in CURRENT_MESSAGES + IMPLEMENTED_CODES + [
         "E_UNSUPPORTED", "coherence", "孤儿规则", "静态单态化", "动态分派",
         "对象安全", "vtable", "泛型", "函数值", "区域", "FFI",
         "解释器", "LLVM", "src/eval/eval.c", "src/backend/llvm.c",
         "迁移路径", "make traits-spec-test", "tests/traits_spec_smoke.py",
+        "make traits-test", "tests/traits_smoke.py",
         "GENERICS.md", "ANL_FORMAT.md", "FUNCTION_VALUES.md", "C_FFI.md",
         "LANGUAGE_COMPLETION.md",
     ]:
@@ -254,23 +265,24 @@ def test_docs_and_sync():
         fail("docs/TRAITS.md error-code/registry tables missing",
              f"{len(table_rows)} table rows")
     for msg in CURRENT_MESSAGES:
-        if not any(msg in row and "E_UNSUPPORTED" in row for row in table_rows):
-            fail("docs/TRAITS.md error code table missing E_UNSUPPORTED row",
-                 msg)
-    for code in PLANNED_CODES:
+        if not any(msg in row for row in table_rows):
+            fail("docs/TRAITS.md error code table missing message row", msg)
+    for code in IMPLEMENTED_CODES:
         if not any(code in row for row in table_rows):
-            fail("docs/TRAITS.md error code table missing planned code", code)
+            fail("docs/TRAITS.md error code table missing implemented code", code)
     DOC_CHECKS += 1
 
     completion = read_text(COMPLETION_DOC)
     for needle in ("docs/TRAITS.md", "make traits-spec-test",
-                   "tests/traits_spec_smoke.py"):
+                   "tests/traits_spec_smoke.py", "make traits-test",
+                   "tests/traits_smoke.py"):
         if needle not in completion:
             fail(f"docs/LANGUAGE_COMPLETION.md missing {needle!r}")
     DOC_CHECKS += 1
 
     ai_doc = read_text(AI_DOC)
-    for needle in ("traits-spec-test", "tests/traits_spec_smoke.py"):
+    for needle in ("traits-spec-test", "tests/traits_spec_smoke.py",
+                   "traits-test", "tests/traits_smoke.py"):
         if needle not in ai_doc:
             fail(f"docs/AI_TOOLING.md missing {needle!r}")
     makefile = read_text(MAKEFILE)
@@ -278,11 +290,16 @@ def test_docs_and_sync():
         fail("Makefile missing traits-spec-test target")
     if "python3 tests/traits_spec_smoke.py" not in makefile:
         fail("Makefile traits-spec-test does not run tests/traits_spec_smoke.py")
+    if not re.search(r"^traits-test\s*:\s*all\s*$", makefile, re.M):
+        fail("Makefile missing traits-test target")
+    if "python3 tests/traits_smoke.py" not in makefile:
+        fail("Makefile traits-test does not run tests/traits_smoke.py")
     ci_text = read_text(CI)
-    if "make traits-spec-test" not in ci_text:
-        fail(".github/workflows/ci.yml missing make traits-spec-test")
+    for step in ("make traits-spec-test", "make traits-test"):
+        if step not in ci_text:
+            fail(f".github/workflows/ci.yml missing {step}")
     sync_text = read_text(CHECK_SYNC)
-    for needle in ("traits-spec-test", "docs/TRAITS.md"):
+    for needle in ("traits-spec-test", "traits-test", "docs/TRAITS.md"):
         if needle not in sync_text:
             fail(f"scripts/check_sync.py missing {needle!r}")
     SYNC_CHECKS += 1
@@ -302,8 +319,8 @@ def test_docs_and_sync():
         fail(f"mcp/anlang_mcp.py stdlib module count is not {len(mods)}")
     SYNC_CHECKS += 1
     print(f"docs contract: {len(REQUIRED_SECTIONS)} sections, "
-          f"{len(CURRENT_MESSAGES)} current messages, "
-          f"{len(PLANNED_CODES)} planned codes, {len(mods)} stdlib modules")
+          f"{len(CURRENT_MESSAGES)} implemented message contracts, "
+          f"{len(IMPLEMENTED_CODES)} implemented codes, {len(mods)} stdlib modules")
     print("sync contract: Makefile/CI/AI_TOOLING/check_sync/LANGUAGE_COMPLETION ok")
 
 
@@ -313,8 +330,10 @@ def test_negative_diagnostics():
   (module smoke.traits_trait)
   (trait Eq
     (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
+  (trait Eq
+    (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[0]),
+''', "E_DUPLICATE_NAME", "NAME", "duplicate trait Eq"),
         ("impl_top", "impl_top.anl", '''(anl 1
   (module smoke.traits_impl)
   (type struct S (field x u32))
@@ -322,121 +341,133 @@ def test_negative_diagnostics():
     (fn eq (params (a S) (b S)) (ret bool) (effects)
       (return (const bool true))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[1]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("bounds_basic", "bounds_basic.anl", '''(anl 1
   (module smoke.traits_bounds)
   (fn f (type-params (T)) (bounds (Eq T)) (params (x T)) (ret T) (effects)
     (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[2]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("where_fn", "where_fn.anl", '''(anl 1
   (module smoke.traits_where)
   (fn f (type-params (T)) (where (Eq T)) (params (x T)) (ret T) (effects)
     (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[3]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("where_top", "where_top.anl", '''(anl 1
   (module smoke.traits_topwhere)
   (where (Eq u64))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[3]),
+''', "E_UNSUPPORTED", "TYPE", "where clauses are not supported in this version"),
         ("bounds_misplaced", "bounds_misplaced.anl", '''(anl 1
   (module smoke.traits_misplaced)
   (fn f (type-params (T)) (params (x T)) (ret T) (effects)
     (bounds (Eq T))
     (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[2]),
+''', "E_TYPE_INVALID", "TYPE",
+         "bounds/where must appear after type-params and before regions"),
         ("bounds_empty", "bounds_empty.anl", '''(anl 1
   (module smoke.traits_empty)
   (fn f (type-params (T)) (bounds) (params (x T)) (ret T) (effects)
     (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[2]),
+''', "E_TYPE_INVALID", "TYPE",
+         "bounds clause must list (TRAIT TYPE) obligations"),
         ("bounds_unknown_trait", "bounds_unknown_trait.anl", '''(anl 1
   (module smoke.traits_unknown)
   (fn f (type-params (T)) (bounds (NoSuchTrait T)) (params (x T)) (ret T)
     (effects) (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[2]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait NoSuchTrait"),
         ("bounds_multiple", "bounds_multiple.anl", '''(anl 1
   (module smoke.traits_multi)
+  (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
   (fn f (type-params (T)) (bounds (Eq T) (Ord T)) (params (x T)) (ret T)
     (effects) (return x))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[2]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Ord"),
         ("trait_and_bounds", "trait_and_bounds.anl", '''(anl 1
   (module smoke.traits_both)
   (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
   (fn f (type-params (T)) (bounds (Eq T)) (params (x T)) (ret T) (effects)
     (return x))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', CURRENT_MESSAGES[0]),
+  (fn main (params) (ret u32) (effects)
+    (let r (call (inst f u64) (const u64 9)))
+    (return (const u32 0))))
+''', "E_TRAIT_BOUND", "TYPE",
+         "in instance smoke.traits_both.f<u64>: no impl of trait Eq for type u64"),
     ]
     anlir_cases = [
         ("core_trait_top", "core_trait_top.anlir", '''(anlir 1 (module smoke.core_trait)
   (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
+  (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[0]),
+''', "E_DUPLICATE_NAME", "NAME", "duplicate trait Eq"),
         ("core_trait_types", "core_trait_types.anlir", '''(anlir 1 (module smoke.core_trait_types)
-  (types (trait Eq (fn eq (params (a u64)) (ret bool) (effects))))
+  (types
+    (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
+    (trait Eq (fn eq (params (a u64)) (ret bool) (effects))))
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[0]),
+''', "E_DUPLICATE_NAME", "NAME", "duplicate trait Eq"),
         ("core_impl_top", "core_impl_top.anlir", '''(anlir 1 (module smoke.core_impl)
   (impl Eq u64 (fn eq (params (a u64) (b u64)) (ret bool) (effects)
     (return (const bool true))))
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[1]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("core_impl_types", "core_impl_types.anlir", '''(anlir 1 (module smoke.core_impl_types)
   (types (impl Eq u64 (fn eq (params (a u64) (b u64)) (ret bool) (effects)
     (return (const bool true)))))
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[1]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("core_bounds", "core_bounds.anlir", '''(anlir 1 (module smoke.core_bounds)
   (functions
     (fn f (type-params (T)) (bounds (Eq T)) (params (x T)) (ret T) (effects)
       (blocks (block @entry (let %0 (copy $x)) (return %0))))
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[2]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("core_where", "core_where.anlir", '''(anlir 1 (module smoke.core_where)
   (functions
     (fn f (type-params (T)) (where (Eq T)) (params (x T)) (ret T) (effects)
       (blocks (block @entry (let %0 (copy $x)) (return %0))))
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[3]),
+''', "E_UNKNOWN_NAME", "NAME", "unknown trait Eq"),
         ("core_where_top", "core_where_top.anlir", '''(anlir 1 (module smoke.core_topwhere)
   (where (Eq u64))
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', CURRENT_MESSAGES[3]),
+''', "E_UNSUPPORTED", "TYPE",
+         "where clauses are not supported in this version"),
     ]
     paths = []
-    for label, filename, source, message in anl_cases + anlir_cases:
+    for label, filename, source, code, rule, message in anl_cases + anlir_cases:
         path = write_case(label, filename, source)
-        paths.append((label, path, message))
-        expect_diag(label, path, message)
+        paths.append((label, path, code, rule, message))
+        expect_diag(label, path, code, rule, message)
 
-    by_label = {label: (path, msg) for label, path, msg in paths}
+    by_label = {label: (path, code, rule, msg)
+                for label, path, code, rule, msg in paths}
     for label in ("trait_top", "bounds_basic", "core_trait_top",
                   "core_bounds", "core_impl_types", "core_where"):
-        path, msg = by_label[label]
-        expect_command_matrix(label, path, msg, "neg_" + label)
-        expect_json_diag(label + "_json", path, msg)
+        path, code, rule, msg = by_label[label]
+        expect_command_matrix(label, path, code, rule, msg, "neg_" + label)
+        expect_json_diag(label + "_json", path, code, rule, msg)
 
-    # Import expansion must reject the same reserved forms uniformly.
+    # Import expansion must surface the same semantic diagnostics uniformly.
     import_lib_trait = '''(anl 1
   (module smoke.imp_trait_lib)
+  (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
   (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
   (fn helper (params) (ret u32) (effects) (return (const u32 1))))
 '''
@@ -450,9 +481,10 @@ def test_negative_diagnostics():
     write_case("imp_lib_trait", "imp_trait/lib_trait.anl", import_lib_trait)
     main_path = lib_dir / "main.anl"
     main_path.write_text(import_main, encoding="utf-8")
-    expect_diag("imported_trait", main_path, CURRENT_MESSAGES[0])
+    expect_diag("imported_trait", main_path, "E_DUPLICATE_NAME", "NAME",
+                "duplicate trait Eq")
 
-    # Root module with an import must still reject a reserved declaration.
+    # Root module with an import must still reject the same semantic error.
     lib_ok = '''(anl 1
   (module smoke.imp_ok_lib)
   (fn helper (params) (ret u32) (effects) (return (const u32 1))))
@@ -461,6 +493,7 @@ def test_negative_diagnostics():
   (module smoke.imp_root_trait)
   (import "lib_ok.anl" (only helper))
   (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
+  (trait Eq (fn eq (params (a u64)) (ret bool) (effects)))
   (fn main (params) (ret u32) (effects) (return (call helper))))
 '''
     root_dir = TMP / "imp_root"
@@ -468,11 +501,12 @@ def test_negative_diagnostics():
     (root_dir / "lib_ok.anl").write_text(lib_ok, encoding="utf-8")
     root_path = root_dir / "main.anl"
     root_path.write_text(root_trait, encoding="utf-8")
-    expect_diag("root_with_import_trait", root_path, CURRENT_MESSAGES[0])
+    expect_diag("root_with_import_trait", root_path, "E_DUPLICATE_NAME", "NAME",
+                "duplicate trait Eq")
 
     # Imported modules with impl/bounds/where diagnostics.
     import_cases = [
-        ("imp_lib_impl", CURRENT_MESSAGES[1], '''(anl 1
+        ("imp_lib_impl", "E_UNKNOWN_NAME", "NAME", "unknown trait Eq", '''(anl 1
   (module smoke.imp_lib_impl)
   (type struct S (field x u32))
   (impl Eq S (fn eq (params (a S) (b S)) (ret bool) (effects)
@@ -483,7 +517,7 @@ def test_negative_diagnostics():
   (import "lib.anl" (only helper))
   (fn main (params) (ret u32) (effects) (return (call helper))))
 '''),
-        ("imp_lib_bounds", CURRENT_MESSAGES[2], '''(anl 1
+        ("imp_lib_bounds", "E_UNKNOWN_NAME", "NAME", "unknown trait Eq", '''(anl 1
   (module smoke.imp_lib_bounds)
   (fn helper (type-params (T)) (bounds (Eq T)) (params (x T)) (ret T)
     (effects) (return x)))
@@ -492,7 +526,7 @@ def test_negative_diagnostics():
   (import "lib.anl" (only helper))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
-        ("imp_lib_where", CURRENT_MESSAGES[3], '''(anl 1
+        ("imp_lib_where", "E_UNKNOWN_NAME", "NAME", "unknown trait Eq", '''(anl 1
   (module smoke.imp_lib_where)
   (fn helper (type-params (T)) (where (Eq T)) (params (x T)) (ret T)
     (effects) (return x)))
@@ -502,20 +536,29 @@ def test_negative_diagnostics():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
     ]
-    for label, msg, lib_src, main_src in import_cases:
+    for label, code, rule, msg, lib_src, main_src in import_cases:
         d = TMP / label
         d.mkdir()
         (d / "lib.anl").write_text(lib_src, encoding="utf-8")
         m = d / "main.anl"
         m.write_text(main_src, encoding="utf-8")
-        expect_diag(label, m, msg)
+        expect_diag(label, m, code, rule, msg)
 
-    # Boundary: unrelated reserved-prefix rule remains intact.
+    # Boundary: reserved-prefix rule remains intact for both prefixes.
     reserved = CASES / "generics_bad_reserved.anl"
     r = run([ANLANG, "check", reserved])
     text = (r.stdout + r.stderr).decode("utf-8", "replace")
     if r.returncode == 0 or "E_DUPLICATE_NAME" not in text or "reserved prefix anl_mono_" not in text:
         fail("reserved prefix boundary changed", text)
+    reserved_impl = write_case("reserved_impl", "reserved_impl.anl", '''(anl 1
+  (module smoke.reserved_impl)
+  (fn anl_impl_bad (params) (ret u32) (effects) (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''')
+    r = run([ANLANG, "check", reserved_impl])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if r.returncode == 0 or "E_DUPLICATE_NAME" not in text or "reserved prefix anl_impl_" not in text:
+        fail("reserved anl_impl_ prefix boundary changed", text)
 
 
 def test_positive_corpus():

@@ -21,6 +21,8 @@ make llvm-own-region-test # LLVM region/own/shared/reborrow lifecycle, dual-back
 make consistency-test # interpreter/native output consistency + leak checks
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
 make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPPORTED; 64-bit boundary dual-backend + clang IR parity
+make traits-test     # trait/impl/bounds/where 静态单态化垂直切片正反例与双后端对拍
+make traits-spec-test # trait/impl 诊断契约与设计文档门禁
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity
