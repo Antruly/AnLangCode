@@ -4,7 +4,7 @@
 - 日期：2026-12-22
 - 依赖：[编译器设计](COMPILER.md)、[Core IR 与验证规则](CORE_IR.md)、[原始指针与原始内存](RAW_MEMORY.md)
 - 格式规范：[`.anlbind` 绑定文件格式](ANLBIND_FORMAT.md)、[目标 ABI 描述格式](TARGET_ABI.md)
-- 实现入口：`src/ffi/ffi.c`、`src/ffi/anldep.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`
+- 实现入口：`src/ffi/ffi.c`、`src/ffi/anldep.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`runtime/anl_module_runtime.c`
 - 测试入口：`make ffi-test`（`tests/ffi_smoke.py`、`tests/ffi/testlib.c`、`tests/ffi/x86_64-linux.anlabi`）
 
 AnLang 必须能复用现有的 C 动态库。支持范围限定为 **C ABI**：链接时依赖 `.so`、`.dll`、`.dylib`，以及在运行时显式加载动态库。C++、Objective-C、C# 等语言的对象 ABI 不在范围内；需要时先提供稳定的 C 接口或中间层。
@@ -92,6 +92,7 @@ AnLang 的整数、浮点数和 C 类型之间没有隐式转换；语言侧整�
 当前实现状态（2026-12-22）：
 
 - `.anlbind` 解析/布局校验、`call.extern`/`call.fnptr`/`lib.open`/`lib.symbol`/`lib.close`/`export.fnptr`/`extern.global.get/set`/`ffi.make`/`ffi.get` 以及 `ffi-check`/`ffi-run`/`ffi-emit-llvm` 已落地；`make ffi-test` 在参考解释器与 clang 原生后端逐行对拍。
+- 原生 AnLang ABI 的显式类型化加载器复用同一组 `lib.open`/`lib.symbol`/`lib.close` 内建：当 `lib.open` 参数以 `.anl.so` 结尾时校验内嵌 `.anlmeta` 与 `anl_abi_*` 守卫符号，`lib.symbol` 的 `(lib.symbol h "SYMBOL" (fn (params ...) (ret ...) (effects ...)))` 形式解析导出符号并绑定标量 ABI 签名，`lib.close` 卸载并拒绝过期/伪造/重复关闭句柄；详见 [DUAL_ABI.md](DUAL_ABI.md) §2.6 与 `make native-module-test`。
 - 参考解释器 FFI 桥支持：最多 6 个整型/指针/布尔/回调参数；含浮点参数时最多 3 个参数（`f32`/`f64` 与整型/指针混合）；返回 `void`、整型、布尔、指针、`f32`/`f64`，以及最多 16 字节、字段为标量/指针（可嵌套）的按值小型聚合返回（按 x86-64 System V 八字节 INTEGER/SSE 分类）；常用回调签名（最多 6 个整型/指针/布尔参数，或最多 3 个含浮点参数；返回上述标量/指针或 `void`）；全局支持整数/布尔/浮点/指针及标量字段聚合（`<= 4096` 字节）。
 - 参考解释器对未支持签名显式拒绝并报 `E_UNSUPPORTED`（消息以 `reference interpreter ...` 开头）：按值聚合参数、大于 16 字节或含数组字段的聚合返回、浮点参数与聚合返回组合、含浮点参数且参数数超过 3、参数数超过 6、单次 FFI 调用多个回调参数、聚合参数/返回或嵌套函数指针的回调签名，以及其它未列出的全局类型。拒绝发生在调用前或结果解码前，不会按错误 ABI 静默调用。
 - LLVM 原生后端在外部 C 调用（`call.extern`/`call.fnptr`）处按目标 C ABI 对小型聚合参数/返回做八字节分类与 coercion（当前按 x86-64 System V 验证），大于 16 字节的聚合返回走隐藏 sret 指针、按值大聚合参数走 `byval`；`ffi-emit-llvm` 输出可直接交给 clang 编译链接。变参和复杂联合体按值 ABI 仍未开放。
@@ -125,9 +126,9 @@ AnLang 的整数、浮点数和 C 类型之间没有隐式转换；语言侧整�
 
 动态加载由随工具链分发的小型平台运行层提供，底层调用操作系统加载器：Linux 使用 `dlopen` 系列，macOS 使用系统动态加载接口，Windows 使用 `LoadLibrary` 系列。接口至少包括：
 
-- `lib.open`：按 `.anldep` 允许的策略打开库，得到线性句柄和区域；带 `alloc`、`io` 和不安全标记。
-- `lib.symbol`：按准确符号名和签名解析函数，得到绑定到库区域的 `extern_fn`；签名由绑定声明提供，加载器不能核对。
-- `lib.close`：消费句柄并使区域结束，检查不存在存活的函数指针或派生借用。
+- `lib.open`：按 `.anldep` 允许的策略打开库，得到线性句柄和区域；带 `alloc`、`io` 和不安全标记。路径以 `.anl.so` 结尾时切换到原生 AnLang 模块加载（校验 `.anlmeta` 与 ABI 守卫符号，见 [DUAL_ABI.md](DUAL_ABI.md) §2.6），非 `.anl.so` 名称保持 C 运行时加载语义。
+- `lib.symbol`：按准确符号名和签名解析函数，得到绑定到库区域的 `extern_fn`；C 绑定形式签名由 `.anlbind` 声明提供，加载器不能核对；原生模块形式 `(lib.symbol h "SYMBOL" (fn (params ...) (ret ...) (effects ...)))` 由 `.anl` 显式类型标注检查并解析导出符号。
+- `lib.close`：消费句柄并使区域结束，检查不存在存活的函数指针或派生借用；原生模块同时失效底层句柄，重复关闭/伪造/过期句柄被拒绝。
 
 运行时加载只适用于托管目标。完全静态链接、独立运行或不提供动态加载器的目标不能使用该接口。链接时动态依赖是优先方式；它由操作系统装载器在进程启动时处理，布局和符号解析更可靠，也更容易审计。
 

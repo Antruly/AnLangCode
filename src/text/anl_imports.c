@@ -668,7 +668,7 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
         !append_s(ctx, out, " ") ||
         !write_atom_raw(ctx, out, e->as.list.items[2]) ||
         !append_s(ctx, out, " ") ||
-        !write_atom_raw(ctx, out, e->as.list.items[3])) return false;
+        !write_expr(rw, out, e->as.list.items[3])) return false;
     return append_s(ctx, out, ")");
   }
   if (atom_is(head, "ffi.make") && e->as.list.len >= 3) {

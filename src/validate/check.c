@@ -3676,6 +3676,10 @@ static bool check_fnptr_call(anl_fn_ctx *fc, const anl_sexpr *form,
   return check_ffi_args(fc, form, fn_type->ffi_fn, 2, result_type, produces);
 }
 
+static bool native_module_path_suffix(const char *s, size_t n) {
+  return s != NULL && n >= 7u && memcmp(s + n - 7u, ".anl.so", 7u) == 0;
+}
+
 static bool check_lib_op(anl_fn_ctx *fc, const anl_sexpr *form,
                          bool allow_unsafe, anl_sem_type **result_type,
                          bool *produces) {
@@ -3691,18 +3695,66 @@ static bool check_lib_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "lib.open must be (lib.open REGION \"NAME\")");
     }
-    if (fc->checker->ffi == NULL) {
+    const bool native =
+        native_module_path_suffix(items[2]->as.string.data,
+                                  items[2]->as.string.len);
+    if (!native && fc->checker->ffi == NULL) {
       return chk_fail(fc->checker, form, ANL_DIAG_UNSUPPORTED, "V16",
                       "runtime library checking requires a binding environment");
     }
-    if (!anl_ffi_library_allowed(fc->checker->ffi, items[2]->as.string.data,
+    if (fc->checker->ffi != NULL &&
+        !anl_ffi_library_allowed(fc->checker->ffi, items[2]->as.string.data,
                                 items[2]->as.string.len)) {
       return chk_fail(fc->checker, items[2], ANL_DIAG_E_FFI_ABI, "V16",
                       "library is not allowed by project manifest");
     }
-    *result_type = type_library(fc->checker, items[1],
-                                items[2]->as.string.data,
-                                items[2]->as.string.len);
+    anl_sem_type *type = type_library(fc->checker, items[1],
+                                      items[2]->as.string.data,
+                                      items[2]->as.string.len);
+    if (type != NULL) type->native_module = native;
+    *result_type = type;
+    *produces = *result_type != NULL;
+    return *produces;
+  }
+  if (atom_is(head, "lib.symbol") && len == 5 &&
+      items[3]->kind == ANL_SEXPR_STRING) {
+    if (!is_ident_atom(items[1]) || !is_list(items[4])) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "lib.symbol must be (lib.symbol REGION %LIB \"SYMBOL\" "
+                      "(fn ...))");
+    }
+    anl_sem_type *handle = NULL;
+    if (!lookup_temp(fc, items[2], &handle)) {
+      return false;
+    }
+    if (handle->kind != ANL_SEM_LIBRARY ||
+        !atoms_equal(handle->region, items[1])) {
+      return chk_fail(fc->checker, items[2], ANL_DIAG_E_FFI_ABI, "V16",
+                      "library handle region does not match lib.symbol");
+    }
+    if (!handle->native_module) {
+      return chk_fail(fc->checker, items[2], ANL_DIAG_E_FFI_ABI, "V16",
+                      "lib.symbol typed lookup requires a native .anl.so "
+                      "handle");
+    }
+    const anl_sexpr *sym = items[3];
+    if (sym->as.string.len == 0 || sym->as.string.len >= 512u) {
+      return chk_fail(fc->checker, sym, ANL_DIAG_E_FFI_ABI, "V16",
+                      "invalid native module symbol name");
+    }
+    anl_ffi_function *fn = NULL;
+    char err[256];
+    err[0] = '\0';
+    anl_status st = anl_ffi_function_parse_type(
+        fc->checker->arena, "native", 6u, sym->as.string.data,
+        sym->as.string.len, items[4], &fn, err, sizeof err);
+    if (st != ANL_OK) {
+      return chk_fail_fmt(fc->checker, items[4], ANL_DIAG_UNSUPPORTED, "V16",
+                          "native module symbol type: %s",
+                          err[0] != '\0' ? err : "invalid signature");
+    }
+    *result_type = type_extern_fn(fc->checker, items[1], fn);
+    if (*result_type != NULL) (*result_type)->native_module = true;
     *produces = *result_type != NULL;
     return *produces;
   }

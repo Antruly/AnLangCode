@@ -10,6 +10,24 @@ conventional commit subjects.
 
 ### Added
 
+- Standalone native shared runtime `libanlangrt.so.1` and explicit typed
+  native module loader lifecycle: `make`/`make runtime-shared` builds a
+  reproducible `build/libanlangrt.so.1` (SONAME `libanlangrt.so.1`, symlink
+  `libanlangrt.so`) whose anonymous version script exports only public `anl_*`
+  runtime entries and hides internal `mt_*`/mbedtls helpers. `anlangc build
+  --anl-shared` now links `.anl.so` with `DT_NEEDED libanlangrt.so.1` and
+  `RUNPATH=$ORIGIN` so runtime provider symbols resolve from the shared runtime
+  instead of the host executable. `lib.open` on `.anl.so` paths validates the
+  embedded `.anlmeta` (ABI/layout/target/compiler/contract/codegen/exports) and
+  ABI guard symbol; `lib.symbol` adds the explicit typed form `(lib.symbol h
+  "SYMBOL" (fn (params ...) (ret ...) (effects ...)))` resolving exported
+  symbols with scalar ABI signatures; `lib.close` unloads and invalidates the
+  opaque generation handle, rejecting forged/stale/duplicate-closed handles and
+  post-unload calls on both the reference interpreter and LLVM/clang backend
+  (validator `E_LIBRARY_CLOSE_LIVE` plus runtime `anl_module_require_active`).
+  Tests: `make native-module-test` (`tests/native_module_runtime_smoke.py`);
+  documented in `docs/DUAL_ABI.md` §2.6, `docs/C_FFI.md` and
+  `docs/LANGUAGE_COMPLETION.md`.
 - Deterministic `.anla` archive CLI: `anlangc anla create <in.anlo> --anh
   <in.anh> [-o out.anla] [--json]`, `anla list <archive.anla> [--json]` and
   `anla extract <archive.anla> [-o dir] [--json]` package `module.anlo`,

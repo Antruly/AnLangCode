@@ -17,6 +17,13 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
+RUNTIME_SO = ROOT / "build" / "libanlangrt.so.1"
+if not RUNTIME_SO.is_file():
+    raise SystemExit("libanlangrt.so.1 missing; run make runtime-shared first")
+
+
+def install_runtime(directory):
+    shutil.copyfile(RUNTIME_SO, Path(directory) / "libanlangrt.so.1")
 
 LIBASAN = next((p for p in [
     "/usr/lib/x86_64-linux-gnu/libasan.so.8",
@@ -226,6 +233,7 @@ APP_EXPECTED = (b"42\n0\n7\n0\n9\nhi world\nhi \n6\n5\n1\n")
 
 with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     tmp = Path(td_raw)
+    install_runtime(tmp)
 
     # 1. Native .anl.so build with default companion header naming.
     lib_src = tmp / "foo.anl"
@@ -350,6 +358,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     # 4. Source-less dynamic consumer: header + .anl.so only.
     run_dir = tmp / "run"
     run_dir.mkdir()
+    install_runtime(run_dir)
     shutil.copyfile(header, run_dir / "foo.anh")
     shutil.copyfile(lib_so, run_dir / "libfoo.anl.so")
     app_src = run_dir / "app.anl"
@@ -600,6 +609,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     #     cross-boundary string/bytes handles and shared runtime state.
     mix = tmp / "mix"
     mix.mkdir()
+    install_runtime(mix)
     a_src = mix / "a.anl"
     a_src.write_text('''(anl 1 (module lib.a)
   (fn greet (params (s string)) (ret string) (effects alloc)

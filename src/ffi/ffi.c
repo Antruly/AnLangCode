@@ -3,6 +3,7 @@
 #include "anlangc/sexpr.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #define ANL_FFI_MAX_SCALARS 40u
@@ -1183,4 +1184,140 @@ const char *anl_ffi_type_desc_name(const anl_ffi_type_desc *desc,
     *len = desc->name->as.atom.len;
   }
   return desc->name->as.atom.data;
+}
+
+static bool native_sig_type(const anl_sexpr *t, anl_ffi_type *out,
+                            bool allow_void, char *err, size_t errcap) {
+  memset(out, 0, sizeof(*out));
+  if (!is_atom(t)) {
+    if (err != NULL && errcap > 0u) {
+      snprintf(err, errcap, "native module symbol types must be scalar atoms");
+    }
+    return false;
+  }
+  if (atom_is(t, "unit")) {
+    if (!allow_void) {
+      if (err != NULL && errcap > 0u) {
+        snprintf(err, errcap, "unit is only allowed as a return type");
+      }
+      return false;
+    }
+    out->kind = ANL_FFI_VOID;
+    return true;
+  }
+  if (atom_is(t, "bool")) {
+    out->kind = ANL_FFI_BOOL;
+    out->size = 1;
+    out->align = 1;
+    return true;
+  }
+  static const struct {
+    const char *name;
+    anl_ffi_type_kind kind;
+    unsigned bits;
+    bool is_signed;
+    size_t size;
+  } scalars[] = {
+      {"i8", ANL_FFI_INT, 8, true, 1},
+      {"i16", ANL_FFI_INT, 16, true, 2},
+      {"i32", ANL_FFI_INT, 32, true, 4},
+      {"i64", ANL_FFI_INT, 64, true, 8},
+      {"u8", ANL_FFI_INT, 8, false, 1},
+      {"u16", ANL_FFI_INT, 16, false, 2},
+      {"u32", ANL_FFI_INT, 32, false, 4},
+      {"u64", ANL_FFI_INT, 64, false, 8},
+      {"f32", ANL_FFI_FLOAT, 32, false, 4},
+      {"f64", ANL_FFI_FLOAT, 64, false, 8},
+  };
+  for (size_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); ++i) {
+    if (atom_is(t, scalars[i].name)) {
+      out->kind = scalars[i].kind;
+      out->bits = scalars[i].bits;
+      out->is_signed = scalars[i].is_signed;
+      out->size = scalars[i].size;
+      out->align = scalars[i].size;
+      return true;
+    }
+  }
+  if (err != NULL && errcap > 0u) {
+    snprintf(err, errcap,
+             "unsupported native module symbol type (expected scalar)");
+  }
+  return false;
+}
+
+anl_status anl_ffi_function_parse_type(anl_arena *arena, const char *name,
+                                       size_t name_len, const char *symbol,
+                                       size_t symbol_len,
+                                       const anl_sexpr *fn_type,
+                                       anl_ffi_function **out, char *err,
+                                       size_t errcap) {
+  if (out != NULL) *out = NULL;
+  if (arena == NULL || fn_type == NULL || out == NULL) {
+    return ANL_ERR_INVALID_ARGUMENT;
+  }
+  if (!is_form(fn_type, "fn") || fn_type->as.list.len != 4u) {
+    if (err != NULL && errcap > 0u) {
+      snprintf(err, errcap,
+               "expected (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    return ANL_ERR_CHECK;
+  }
+  const anl_sexpr *params = fn_type->as.list.items[1];
+  const anl_sexpr *ret = fn_type->as.list.items[2];
+  const anl_sexpr *effects = fn_type->as.list.items[3];
+  if (!is_form(params, "params") || !is_form(ret, "ret") ||
+      ret->as.list.len != 2u || !is_form(effects, "effects")) {
+    if (err != NULL && errcap > 0u) {
+      snprintf(err, errcap,
+               "expected (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    return ANL_ERR_CHECK;
+  }
+  size_t param_count = params->as.list.len - 1u;
+  if (param_count > 32u) {
+    if (err != NULL && errcap > 0u) snprintf(err, errcap, "too many parameters");
+    return ANL_ERR_CHECK;
+  }
+  anl_ffi_function *fn = (anl_ffi_function *)anl_arena_alloc(
+      arena, sizeof(anl_ffi_function), _Alignof(anl_ffi_function));
+  if (fn == NULL) return ANL_ERR_OOM;
+  memset(fn, 0, sizeof(*fn));
+  fn->name = name;
+  fn->name_len = name_len;
+  fn->symbol = symbol;
+  fn->symbol_len = symbol_len;
+  if (param_count > 0u) {
+    fn->params = (anl_ffi_type *)anl_arena_alloc(
+        arena, param_count * sizeof(anl_ffi_type), _Alignof(anl_ffi_type));
+    if (fn->params == NULL) return ANL_ERR_OOM;
+    memset(fn->params, 0, param_count * sizeof(anl_ffi_type));
+  }
+  fn->param_count = param_count;
+  for (size_t i = 0; i < param_count; ++i) {
+    if (!native_sig_type(params->as.list.items[i + 1u], &fn->params[i], false,
+                         err, errcap)) {
+      return ANL_ERR_CHECK;
+    }
+  }
+  if (!native_sig_type(ret->as.list.items[1], &fn->ret, true, err, errcap)) {
+    return ANL_ERR_CHECK;
+  }
+  unsigned mask = 0;
+  for (size_t i = 1; i < effects->as.list.len; ++i) {
+    const anl_sexpr *e = effects->as.list.items[i];
+    if (atom_is(e, "io")) mask |= 1u;
+    else if (atom_is(e, "alloc")) mask |= 2u;
+    else if (atom_is(e, "abort")) mask |= 4u;
+    else if (atom_is(e, "task")) mask |= 8u;
+    else {
+      if (err != NULL && errcap > 0u) {
+        snprintf(err, errcap, "unknown effect in native symbol type");
+      }
+      return ANL_ERR_CHECK;
+    }
+  }
+  fn->effects = mask;
+  *out = fn;
+  return ANL_OK;
 }

@@ -28,7 +28,8 @@ anlangc native-run file.anl arg1   # native build + execute with args
 anlangc build file.anl -o app      # native executable
 anlangc build --shared lib.anl -o libfoo.so  # C ABI shared library from (export c), no main needed
 anlangc build --static lib.anl -o libfoo.anla  # C ABI static library archive (bundles runtime), no main needed
-anlangc build --anl-shared lib.anl -o libfoo.anl.so  # native AnLang ABI shared library + foo.anh header
+anlangc build --anl-shared lib.anl -o libfoo.anl.so  # native AnLang ABI shared library + foo.anh header (DT_NEEDED libanlangrt.so.1)
+# explicit typed native loader: (lib.open "libfoo.anl.so"), (lib.symbol h "module.fn" (fn (params i32) (ret i32) (effects))), (call.fnptr ...), (lib.close h); see docs/DUAL_ABI.md §2.6
 anlangc build file.anl -o app --cpu native  # AVX2/ymm target profile (baseline|x86-64-v2|x86-64-v3|native)
 anlangc --target windows build file.anl -o app.exe  # x86_64-pc-windows-gnu cross build (ANLANG_MINGW_GCC / x86_64-w64-mingw32-gcc)
 anlangc --target windows emit-llvm file.anl  # Windows COFF datalayout + x86_64-pc-windows-gnu triple
@@ -40,7 +41,7 @@ anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic nativ
 anlangc anla list libfoo.anla [--json]      # verify metadata/checksums and list members
 anlangc anla extract libfoo.anla -o dir [--json]
 anlangc --json check file.anl      # JSON diagnostics
-make test && make consistency-test && make llvm-own-region-test && make generics-syntax-test && make mcp-test   # repo verification
+make test && make consistency-test && make llvm-own-region-test && make generics-syntax-test && make native-module-test && make mcp-test   # repo verification
 make pattern-match-test   # match expression syntax/semantics/parity gate
 make stdlib-evidence-test   # stdlib acceptance evidence dashboard + key smoke markers
 ```

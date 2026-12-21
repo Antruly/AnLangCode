@@ -111,6 +111,7 @@ typedef struct bfn {
   const anl_ffi_type_desc *temp_ffi_desc[2048];
   const anl_ffi_binding *temp_ffi_bind[2048];
   const anl_ffi_function *temp_ffi_fn[2048];
+  char *temp_module_handle[2048];
   /* Direct SSA promotion of scalar locals */
   bool use_ssa;
   int ssa_slot[256];
@@ -2120,6 +2121,18 @@ static bool ensure_rt_decl(bctx *b, const char *name) {
     return ensure_plain_decl(b, key, "declare ptr @dlsym(ptr, ptr)");
   if (strcmp(name, "dlclose") == 0)
     return ensure_plain_decl(b, key, "declare i32 @dlclose(ptr)");
+  if (strcmp(name, "anl_module_open_checked") == 0)
+    return ensure_plain_decl(b, key,
+                             "declare i64 @anl_module_open_checked(ptr)");
+  if (strcmp(name, "anl_module_symbol_checked") == 0)
+    return ensure_plain_decl(b, key,
+                             "declare ptr @anl_module_symbol_checked(i64, ptr)");
+  if (strcmp(name, "anl_module_close_checked") == 0)
+    return ensure_plain_decl(b, key,
+                             "declare void @anl_module_close_checked(i64)");
+  if (strcmp(name, "anl_module_require_active") == 0)
+    return ensure_plain_decl(b, key,
+                             "declare void @anl_module_require_active(i64)");
   if (strcmp(name, "write") == 0)
     return ensure_plain_decl(b, key, "declare i64 @write(i32, ptr, i64)");
   return false;
@@ -2672,17 +2685,20 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **opay, const anl_sexpr **opayd,
                      const anl_ffi_type_desc **ofdesc,
                      const anl_ffi_binding **ofbind,
-                     const anl_ffi_function **offn) {
+                     const anl_ffi_function **offn,
+                     char **omodule_handle) {
   bctx *b = f->b;
   *ot = NULL; *ov = NULL; *oct = NULL; *oderef = NULL; *opay = NULL; *opayd = NULL;
   *ofdesc = NULL; *ofbind = NULL; *offn = NULL;
+  if (omodule_handle != NULL) *omodule_handle = NULL;
   if (!is_list(op) || op->as.list.len == 0 || !is_atom(op->as.list.items[0]))
     return bfail(b, op, "invalid Core instruction");
   const anl_sexpr **it = (const anl_sexpr **)op->as.list.items;
   size_t len = op->as.list.len;
   const anl_sexpr *head = it[0];
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
-    return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind, offn);
+    return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind,
+                    offn, omodule_handle);
   if (atom_eq(head, "const")) {
     if (len < 2) return bfail(b, op, "const requires a type");
     const anl_sexpr *t = it[1];
@@ -8754,6 +8770,11 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     const anl_ffi_binding *bnd = f->temp_ffi_bind[fi];
     char *vty = NULL, *fnval = NULL;
     if (!resolve_operand(f, it[1], &vty, &fnval, NULL)) return false;
+    if (f->temp_module_handle[fi] != NULL) {
+      if (!ensure_rt_decl(b, "anl_module_require_active")) return false;
+      em(f, "  call void @anl_module_require_active(i64 %s)",
+         f->temp_module_handle[fi]);
+    }
     if (len - 2u != fn->param_count) return bfail(b, op, "fnptr argument count");
     return emit_ffi_call_expr(f, fn, it, 2, fnval, 0, false, bnd, ot, ov,
                               ofdesc, ofbind);
@@ -8761,10 +8782,52 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
   if (atom_eq(head, "lib.open")) {
     if (len != 3) return bfail(b, op, "invalid lib.open");
     const char *sname = NULL;
-    if (!cstr_operand(f, it[2], &sname) || !ensure_rt_decl(b, "dlopen")) return false;
+    if (!cstr_operand(f, it[2], &sname)) return false;
+    const anl_sexpr *ps = it[2];
+    const bool native_path =
+        is_list(ps) == false && ps->kind == ANL_SEXPR_STRING &&
+        ps->as.string.len >= 7u &&
+        memcmp(ps->as.string.data + ps->as.string.len - 7u, ".anl.so", 7u) == 0;
+    if (native_path) {
+      if (!ensure_rt_decl(b, "anl_module_open_checked")) return false;
+      char *v = new_val(f);
+      if (!v) return false;
+      em(f, "  %s = call i64 @anl_module_open_checked(ptr %s)", v, sname);
+      *ot = "i64"; *ov = v; *oct = btype_atom("i64");
+      return true;
+    }
+    if (!ensure_rt_decl(b, "dlopen")) return false;
     char *v = new_val(f);
     em(f, "  %s = call ptr @dlopen(ptr %s, i32 2)", v, sname);
     *ot = "ptr"; *ov = v; return true;
+  }
+  if (atom_eq(head, "lib.symbol") && len == 5 &&
+      it[3]->kind == ANL_SEXPR_STRING) {
+    char *lty = NULL, *lval = NULL;
+    if (!resolve_operand(f, it[2], &lty, &lval, NULL)) return false;
+    if (lty == NULL || strcmp(lty, "i64") != 0)
+      return bfail(b, op, "typed lib.symbol requires a native module handle");
+    if (!is_list(it[4]))
+      return bfail(b, it[4], "invalid native module symbol type");
+    anl_ffi_function *fn = NULL;
+    char err[256];
+    err[0] = '\0';
+    anl_status sst = anl_ffi_function_parse_type(
+        b->arena, "native", 6u, it[3]->as.string.data, it[3]->as.string.len,
+        it[4], &fn, err, sizeof err);
+    if (sst != ANL_OK || fn == NULL)
+      return bfail(b, it[4], "unsupported native module symbol type");
+    const char *sn = NULL;
+    if (!cstr_operand(f, it[3], &sn) ||
+        !ensure_rt_decl(b, "anl_module_symbol_checked"))
+      return false;
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = call ptr @anl_module_symbol_checked(i64 %s, ptr %s)", v,
+       lval, sn);
+    *ot = "ptr"; *ov = v; *offn = fn; *ofbind = NULL;
+    if (omodule_handle != NULL) *omodule_handle = lval;
+    return true;
   }
   if (atom_eq(head, "lib.symbol")) {
     if (len != 5 || !is_atom(it[3]) || !is_atom(it[4]))
@@ -8788,6 +8851,11 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (len != 2) return bfail(b, op, "invalid lib.close");
     char *lty = NULL, *lval = NULL;
     if (!resolve_operand(f, it[1], &lty, &lval, NULL)) return false;
+    if (lty != NULL && strcmp(lty, "i64") == 0) {
+      if (!ensure_rt_decl(b, "anl_module_close_checked")) return false;
+      em(f, "  call void @anl_module_close_checked(i64 %s)", lval);
+      return true;
+    }
     if (!ensure_rt_decl(b, "dlclose")) return false;
     em(f, "  call i32 @dlclose(ptr %s)", lval);
     return true;
@@ -9028,8 +9096,9 @@ static bool emit_block(bfn *f, const anl_sexpr *block) {
       const anl_ffi_type_desc *fdesc = NULL;
       const anl_ffi_binding *fbind = NULL;
       const anl_ffi_function *ffn = NULL;
+      char *modh = NULL;
       if (!lower_op(f, op->as.list.items[2], &ty, &val, &cty, &deref, &pay, &payd,
-                    &fdesc, &fbind, &ffn))
+                    &fdesc, &fbind, &ffn, &modh))
         return false;
       if (ty == NULL || val == NULL) return bfail(b, op, "instruction produced no value");
       f->temp_type[ti] = ty;
@@ -9041,13 +9110,16 @@ static bool emit_block(bfn *f, const anl_sexpr *block) {
       f->temp_ffi_desc[ti] = fdesc;
       f->temp_ffi_bind[ti] = fbind;
       f->temp_ffi_fn[ti] = ffn;
+      f->temp_module_handle[ti] = modh;
     } else {
       char *ty = NULL, *val = NULL;
       const anl_sexpr *cty = NULL, *deref = NULL, *pay = NULL, *payd = NULL;
       const anl_ffi_type_desc *fdesc = NULL;
       const anl_ffi_binding *fbind = NULL;
       const anl_ffi_function *ffn = NULL;
-      if (!lower_op(f, op, &ty, &val, &cty, &deref, &pay, &payd, &fdesc, &fbind, &ffn))
+      char *modh = NULL;
+      if (!lower_op(f, op, &ty, &val, &cty, &deref, &pay, &payd, &fdesc, &fbind,
+                    &ffn, &modh))
         return false;
     }
   }

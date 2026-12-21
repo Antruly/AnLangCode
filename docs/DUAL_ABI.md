@@ -1,9 +1,9 @@
 # 双 ABI：C ABI 与 AnLang 原生二进制接口
 
-- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库垂直切片（native ABI v1；Linux ELF64 基线）
+- 状态：阶段 2 静态 ABI 切片 + 阶段 3 `.anl.so` 动态库与独立共享运行时/显式加载器垂直切片（native ABI v1；Linux ELF64 基线）
 - 日期：2026-12-22
 - 关联：[issue #109](https://github.com/Antruly/AnLangCode/issues/109)、[编译器设计](COMPILER.md)、[C 互操作与动态库](C_FFI.md)、[命名规范](../anlang/docs/NAMING.md)
-- 测试：`make dual-abi-test`（`tests/dual_abi_smoke.py`）、`make dual-abi-dynamic-test`（`tests/dual_abi_dynamic_smoke.py`）、`make anla-cli-test`（`tests/anla_cli_smoke.py`）、`make consistency-test`
+- 测试：`make dual-abi-test`（`tests/dual_abi_smoke.py`）、`make dual-abi-dynamic-test`（`tests/dual_abi_dynamic_smoke.py`）、`make native-module-test`（`tests/native_module_runtime_smoke.py`）、`make anla-cli-test`（`tests/anla_cli_smoke.py`）、`make consistency-test`
 
 ## 1. 状态矩阵
 
@@ -17,10 +17,10 @@
 | 静态链接消费 `.anlo` / `.anla` | 已完成（原型） | `build` 查找同名 `.anlo` 或 `lib<stem>.anla`，校验 ABI/契约/导出集后进入最终链接 |
 | `.anlmeta` 元数据读取（ELF/ar/ET_DYN，prototype） | 已完成 | 有界解析 ELF64 可重定位对象与共享库、`ar` 归档；拒绝截断/畸形/多 `.anlmeta` 与 ELF 可执行文件 |
 | 共享 runtime 运行时状态（静态） | 已完成（linkonce_odr 合并） | 原生模式把后端 helper 与全局状态合并为 `linkonce_odr`，跨对象传递 `string`/`bytes` 句柄与释放配对有效 |
-| `.anl.so` 原生动态库（`build --anl-shared`） | 已完成（阶段 3 垂直切片） | Linux ELF64 PIC 动态库：导出模块命名空间符号与 `(export c)` 别名，内嵌 `.anlmeta`、SONAME 与伴随 `.anh`；`DT_NEEDED` 直接链接，编译期校验元数据，加载时 ABI 守卫符号校验 |
-| 动态库跨 `.so` 运行时状态 | 已完成（符号抢占合并） | 多个 `.anl.so` 与可执行文件用同一批 `linkonce_odr` 原生 helper/全局状态，ELF 默认可见性使进程内合并为单份；最终可执行文件以 `--whole-archive` + `--export-dynamic` 导出 C runtime 符号供 `.anl.so` 解析 |
-| 独立 `libanlangrt.so`（版本 soname/隐藏内部符号） | 未实现（后续） | 当前切片不单独产出共享 runtime；`.anl.so` 仅依赖 libc/system 库，其余 runtime C 符号由宿主可执行文件提供 |
-| `.anl.so` 运行时 `dlopen` 类型化加载器/卸载生命周期 | 未实现（后续） | 当前按 C++/系统链接器惯例走 ELF `DT_NEEDED` 启动加载与 ABI 守卫符号；显式插件热替换/卸载与句柄生命周期留待后续 |
+| `.anl.so` 原生动态库（`build --anl-shared`） | 已完成（阶段 3 垂直切片） | Linux ELF64 PIC 动态库：导出模块命名空间符号与 `(export c)` 别名，内嵌 `.anlmeta`、SONAME 与伴随 `.anh`；以 `DT_NEEDED libanlangrt.so.1` + `RUNPATH=$ORIGIN` 依赖独立共享运行时，编译期校验元数据，加载时 ABI 守卫符号校验 |
+| 动态库跨 `.so` 运行时状态 | 已完成（符号抢占合并 + 共享运行时依赖） | 多个 `.anl.so` 与可执行文件用同一批 `linkonce_odr` 原生 helper/全局状态，ELF 默认可见性使进程内合并为单份；runtime provider 符号（`anl_*`）由 `DT_NEEDED libanlangrt.so.1` 提供，不再依赖宿主可执行文件导出；宿主仍以 `--whole-archive` + `--export-dynamic` 参与跨库状态合并 |
+| 独立 `libanlangrt.so`（版本 soname/隐藏内部符号） | 已完成 | `make runtime-shared`（`make` 默认同时构建）生成可复现的 `build/libanlangrt.so.1`（SONAME `libanlangrt.so.1`）与 `libanlangrt.so` 符号链接；匿名版本脚本只导出公开 `anl_*` runtime 入口，隐藏 `mt_*`/mbedtls/内部 helper；`readelf -d`/`nm -D` 由 `make native-module-test` 断言 |
+| `.anl.so` 运行时 `dlopen` 类型化加载器/卸载生命周期 | 已完成 | `lib.open` 打开 `.anl.so` 路径时读取并校验内嵌 `.anlmeta`（ABI/layout/target/compiler/contract/codegen 与导出集）并解析 ABI 守卫符号；`lib.symbol` 的显式类型形式解析导出符号（标量 ABI 签名），`lib.close` 卸载；不透明句柄拒绝伪造/过期/重复关闭，卸载后调用由验证器与运行时守卫 `anl_module_require_active` 双重拒绝；解释器与原生后端一致 |
 | `.anla` 归档打包 CLI（`anlangc anla`） | 已完成 | `anla create/list/extract`：把 `.anlo`/`.anh`/`anla.manifest` 按固定顺序与固定时间戳（mtime 0、uid/gid 0、mode 100644）确定性打包为标准 ar 归档并写入尺寸与 SHA-256 校验和；`list`/`extract` 严格校验格式版本、ABI/契约元数据、校验和与成员路径，支持 `--json` 与稳定退出码；`build` 消费带清单的 `.anla` 时校验清单，保留无清单旧式手工 ar 兼容；`make anla-cli-test` 覆盖正反例、两次打包 SHA-256 一致与 ASan/LSan |
 | 跨模块泛型/模板原生导出 | 未实现（明确拒绝） | v1 拒绝公开泛型类型/函数；私有泛型也不进入接口 |
 | 原生模块自身 import 其他模块 | 未实现（明确拒绝） | v1 原生模块必须自包含；消费方 `.anl` 可以同时导入 `.anl`、`.anh` 静态/动态库与 `.anl` 源码 |
@@ -38,10 +38,21 @@ anlangc anh --native lib.anl -o lib.anh
 anlangc anlo lib.anl -o libfoo.anlo --anh libfoo.anh
 anlangc anlo --debug lib.anl -o libfoo.anlo   # 带 DWARF 调试信息
 
+# 独立共享运行时（SONAME libanlangrt.so.1，可复现、仅导出公开 anl_*）
+make runtime-shared        # 或 make：产出 build/libanlangrt.so.1 + libanlangrt.so
+
 # 原生 ABI 动态库（Linux ELF）：默认伴随头由 libfoo.anl.so 派生为 foo.anh
 anlangc build --anl-shared foo.anl -o libfoo.anl.so
 anlangc build --anl-shared foo.anl -o libfoo.anl.so --anh foo.anh
 anlangc build --anl-shared foo.anl -o libfoo.anl.so --debug   # 带 DWARF
+# .anl.so 以 DT_NEEDED libanlangrt.so.1 依赖共享运行时（使用 $ORIGIN 或 LD_LIBRARY_PATH 查找）
+
+# 显式类型化 dlopen 生命周期（同时支持解释器 run 与原生 build/native-run）
+#   (let h (unsafe (lib.open "libfoo.anl.so")))
+#   (let f (unsafe (lib.symbol h "demo.foo.add2"
+#                    (fn (params i32 i32) (ret i32) (effects)))))
+#   (let r (unsafe (call.fnptr f (const i32 20) (const i32 22))))
+#   (unsafe (lib.close h))
 
 # 消费方只保留 foo.anh + libfoo.anl.so（库源码与 .anl.so 可放在同目录）
 #   (import "foo.anh" (only add2 point_sum point choice))
@@ -133,12 +144,31 @@ export=point_sum
 - 元数据：`.anlmeta` 段随 `.so` 保留（`readelf -S` 可见），内容与 `.anlo` 相同（module/abi/layout/target/compiler/contract/codegen/export 列表）；`-Wl,-soname,<basename>` 写入 SONAME。
 - 伴随 `.anh`：与 `anh --native` 字节一致；默认从输出名派生（`libfoo.anl.so` -> `foo.anh`，`foo.anl.so` -> `foo.anh`），可用 `--anh` 覆盖。库源码和 `.so` 删除后，消费方只需 `.anh` + `.anl.so`。
 - 默认输出：未给 `-o` 时为当前目录 `lib<stem>.anl.so`；`--debug`/`-O0` 带 DWARF，release 不带调试段且同输入产物字节确定（两次构建 SHA-256 一致）。
-- 链接与运行：消费方 `build` 找到 `.anl.so` 后，校验 `.anh` 与 `.anl.so` 的 ABI/布局/目标/编译器版本、契约哈希、代码生成哈希和导出集合（与静态 `.anlo` 相同门禁），随后把 `.so` 作为普通 ELF 共享库传给 clang，产生 `DT_NEEDED` 并附加 `RUNPATH=$ORIGIN`，可执行文件与 `.so` 同目录即可直接运行（其他目录用 `LD_LIBRARY_PATH`；`native-run` 会自动把导入动态库所在目录加入 `LD_LIBRARY_PATH`）。同一消费方可同时导入静态 `.anlo`/`.anla` 与动态 `.anl.so`。
-- 加载时 ABI 守卫符号：库内定义全局数据符号 `anl_abi_v<abi>_l<layout>_<contract>_<codegen>`，消费方 IR 以 `llvm.compiler.used` 引用该符号；链接后是可执行文件的未定义符号，进程启动时由动态加载器解析。若运行时把同 soname 的 `.so` 替换为接口/契约不同的版本，加载器在 `main` 之前以 `undefined symbol: anl_abi_...` 拒绝；仅实现变化（接口/契约哈希不变）的替换继续运行并生效，无需重链消费方。
-- 共享 runtime 状态：`.anl.so`、静态 `.anlo` 与最终可执行文件都在 native 模式把后端 helper 与全局状态（`anl_str_head`、`anl_bytes_live_head`、锁等）发射为默认可见的 `linkonce_odr` 符号，ELF 动态链接的符号解析使可执行文件或首个依赖库的定义抢占其余副本，从而同进程只有一个字符串 arena / bytes 活链表；跨 `.so` 传递 `string`/`bytes` 句柄并跨库释放有效。宿主可执行文件在有动态原生导入时以 `--whole-archive libanlangrt.a --no-whole-archive` 与 `--export-dynamic` 链接，使 `.anl.so` 内部未解析的 `anl_*` C runtime/provider 符号由进程内唯一副本提供。ASan/LSAN（`LD_PRELOAD`）覆盖动态库调用与跨库释放。
+- 链接与运行：`.anl.so` 以 `-L<runtime-dir> -Wl,--no-as-needed -l:libanlangrt.so.1` 链接，产生 `DT_NEEDED libanlangrt.so.1` 并附加 `RUNPATH=$ORIGIN`；运行时把 `libanlangrt.so.1` 放在 `.so` 同目录、`LD_LIBRARY_PATH` 或系统库目录即可解析全部 `anl_*` runtime provider 符号，不再依赖宿主可执行文件提供这些符号。消费方 `build` 找到 `.anl.so` 后，校验 `.anh` 与 `.anl.so` 的 ABI/布局/目标/编译器版本、契约哈希、代码生成哈希和导出集合（与静态 `.anlo` 相同门禁），随后把 `.so` 作为普通 ELF 共享库传给 clang，产生 `DT_NEEDED` 并附加 `RUNPATH=$ORIGIN`，可执行文件与 `.so` 同目录即可直接运行（其他目录用 `LD_LIBRARY_PATH`；`native-run` 会自动把导入动态库与共享运行时所在目录加入 `LD_LIBRARY_PATH`）。同一消费方可同时导入静态 `.anlo`/`.anla` 与动态 `.anl.so`。
+- 加载时 ABI 守卫符号：库内定义全局数据符号 `anl_abi_v<abi>_l<layout>_<contract>_<codegen>`，消费方 IR 以 `llvm.compiler.used` 引用该符号；链接后是可执行文件的未定义符号，进程启动时由动态加载器解析。显式 `lib.open` 加载器同样从内嵌 `.anlmeta` 计算该符号名并 `dlsym` 校验，缺失即拒绝。若运行时把同 soname 的 `.so` 替换为接口/契约不同的版本，启动加载路径在 `main` 之前以 `undefined symbol: anl_abi_...` 拒绝，显式加载路径以 `ABI guard symbol mismatch` 拒绝；仅实现变化（接口/契约哈希不变）的替换继续运行并生效，无需重链消费方。
+- 共享 runtime 状态：`.anl.so`、静态 `.anlo` 与最终可执行文件都在 native 模式把后端 helper 与全局状态（`anl_str_head`、`anl_bytes_live_head`、锁等）发射为默认可见的 `linkonce_odr` 符号，ELF 动态链接的符号解析使可执行文件或首个依赖库的定义抢占其余副本，从而同进程只有一个字符串 arena / bytes 活链表；跨 `.so` 传递 `string`/`bytes` 句柄并跨库释放有效。runtime provider 符号（`anl_crypto_*`、`anl_zlib_*` 等）由 `libanlangrt.so.1` 提供；宿主可执行文件在有动态原生导入时仍以 `--whole-archive libanlangrt.a --no-whole-archive` 与 `--export-dynamic` 链接以参与跨库状态合并。ASan/LSAN（`LD_PRELOAD`）覆盖动态库调用、跨库释放与显式加载/卸载路径。
 - 缓存：`--anl-shared` 与其他 build kind 分开进入 `.anlcache` 指纹（`kind=anl-shared`），并校验伴随 `.anh` 存在；`--force` 强制重建。
 - 与 C ABI 共存：同一源码可同时产出 C ABI `.so`/`.anla` 与原生 `.anl.so`；`.anl.so` 中的 `(export c)` 别名可被 C/`dlopen`/`ctypes` 直接调用。
-- 当前限制：原生 ABI 仅支持 `x86_64-pc-linux-gnu` ELF64（`--anl-shared` 拒绝 Windows 目标；`--target windows` 仅覆盖编译器/可执行文件/C ABI `--shared` 的 COFF 路径，`anh --native`/`anlo` 的目标元数据仍固定为 Linux，macOS 未实现）；v1 原生模块仍拒绝 import、协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，也不提供独立 `libanlangrt.so`，依赖除 libc/libm/libpthread/libz 之外的 runtime provider 符号时需由宿主可执行文件或宿主进程提供；未提供显式 `dlopen` 类型化加载/卸载生命周期与签名验证。
+- 当前限制：原生 ABI 仅支持 `x86_64-pc-linux-gnu` ELF64（`--anl-shared` 拒绝 Windows 目标；`--target windows` 仅覆盖编译器/可执行文件/C ABI `--shared` 的 COFF 路径，`anh --native`/`anlo` 的目标元数据仍固定为 Linux，macOS 未实现）；v1 原生模块仍拒绝 import、协程与公开泛型；`.anl.so` 不静态嵌入 `libanlangrt.a`，而是 `DT_NEEDED` 独立的 `libanlangrt.so.1`（未随 `.so` 同目录/`LD_LIBRARY_PATH` 部署时由加载器报告缺失）；显式加载器的类型化符号仅支持标量整数/布尔/浮点参数与返回（`unit` 仅返回），未提供签名验证与跨进程隔离。
+
+### 2.6 显式类型化加载器（`lib.open` / `lib.symbol` / `lib.close`）
+
+除 Link-time `DT_NEEDED` 消费外，AnLang 程序可显式 `dlopen` 原生 `.anl.so` 并控制卸载生命周期。该能力由解释器与 LLVM/clang 原生后端共同实现（输出一致），运行时校验集中在 `runtime/anl_module_runtime.c`（静态链接进 `anlangc` 并导出在 `libanlangrt.so.1`）：
+
+```text
+(let h (unsafe (lib.open "libfoo.anl.so")))
+(let f (unsafe (lib.symbol h "demo.foo.add2"
+  (fn (params i32 i32) (ret i32) (effects)))))
+(let r (unsafe (call.fnptr f (const i32 20) (const i32 22))))
+(unsafe (lib.close h))
+```
+
+- `lib.open` 的字符串以 `.anl.so` 结尾时走原生模块路径（其他名称保持既有 C FFI/`.anldep` `dlopen` 语义，不受影响）：读取 ELF64 内嵌 `.anlmeta`，严格校验 `anlmeta 1`、模块 ID、ABI=1、layout=1、target=`x86_64-pc-linux-gnu`、compiler 版本、contract/codegen 哈希与导出集，随后 `dlopen(RTLD_NOW|RTLD_LOCAL)` 并 `dlsym` 校验 `anl_abi_v<abi>_l<layout>_<contract>_<codegen>` 守卫符号；失败时解释器给出 `E_FFI_ABI` 诊断，原生路径打印 `anlang native module error: ...` 并以非零退出。
+- `lib.symbol` 的显式类型形式 `(lib.symbol handle "SYMBOL" (fn (params TYPE...) (ret TYPE) (effects ...)))` 解析导出符号：接受导出名（如 `add2`）、`module.export`（如 `demo.foo.add2`）或已修饰的 `demo__foo__add2`，要求符号在 `.anlmeta` 导出集中；类型支持 `i8/i16/i32/i64/u8/u16/u32/u64/f32/f64/bool` 标量参数与返回以及 `unit` 返回，参数名不在签名中出现；`call.fnptr` 按显式类型检查参数并声明 effects。
+- 句柄为不透明、单调递增的 `int64` 句柄（非裸指针）：`lib.close` 卸载并失效该句柄；重复关闭、伪造/过期句柄、缺失/未导出符号均被拒绝；`lib.symbol` 解析出的函数值绑定所属句柄，调用前运行时调用 `anl_module_require_active` / `anl_module_is_active` 检查存活，卸载后的调用被拒绝（同时验证器在静态阶段以 `E_LIBRARY_CLOSE_LIVE` 拒绝关闭后仍被使用的函数指针）。
+- 同一进程可同时持有多个句柄（同一 `.so` 也可多次打开），关闭其中一个不影响其他句柄；关闭后重新 `lib.open` 获得新句柄。`lib.open` 声明 `io`+`alloc` effects 且必须位于 `unsafe` 上下文。
+- 伴随 C API（`runtime/anl_module_runtime.h`，`libanlangrt.so.1` 导出）：`anl_module_open` / `anl_module_symbol` / `anl_module_close` / `anl_module_is_active` / `anl_module_require_active` 以及 `*_checked` 变体（失败打印诊断并退出）与元数据查询；测试 `tests/native_module_runtime_smoke.py` 通过 `ctypes` 覆盖伪造句柄、过期句柄与重复关闭。
+- 构建与链接：`make runtime-shared` 生成可复现的 `build/libanlangrt.so.1`（SONAME `libanlangrt.so.1`，匿名版本脚本仅导出 `anl_*`，内部 `mt_*`/mbedtls 符号全部隐藏）；`anlangc build --anl-shared` 生成 `.anl.so` 时强制链接该共享运行时，`readelf -d` 可见 `NEEDED libanlangrt.so.1` 与 `RUNPATH $ORIGIN`，`nm -D` 可见 runtime provider 符号保持未定义而非静态嵌入。
 
 ### 2.5 确定性 `.anla` 归档（`anlangc anla`）
 
@@ -188,7 +218,7 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 - 解释器无法执行原生导入（明确诊断），检查/校验与原生构建共用同一套类型/效果/所有权/安全分类检查；`(safety unsafe)`、effects、权限/能力与签名均从 `.anh` 进入消费方检查，动态库不降低这些检查。
 - Debug 对象/动态库携带 DWARF 与源路径；release 对象/动态库不含调试段，且通过固定 `source_filename` 保证相同输入产生相同字节（不嵌入时间戳/绝对路径）。
 - `.anlcache` 指纹已纳入 `.anh` 与二进制 `.anlo`/`.anla`/`.anl.so` 的内容哈希与 build kind，实现变更（接口不变）也会触发消费方重新链接。
-- 动态库共享 runtime 状态依赖 ELF 默认可见性与 `linkonce_odr` 抢占，仅保证同一进程内的单份 arena/句柄表；当前不支持卸载生命周期（`dlclose`）后继续持有句柄，库不应在仍有分配或线程运行时被宿主卸载。
+- 动态库共享 runtime 状态依赖 ELF 默认可见性与 `linkonce_odr` 抢占，仅保证同一进程内的单份 arena/句柄表。显式加载器支持 `lib.close` 卸载并拒绝卸载后的 stale 句柄/函数调用，但库内已分配的句柄/后台线程仍由模块自身契约管理；仍不应在库内仍有分配或线程运行时卸载。`libanlangrt.so.1` 作为独立共享运行时仍需随部署提供（`$ORIGIN`/`LD_LIBRARY_PATH`/系统目录），且预编译二进制信任边界不变。
 
 ## 4. 测试覆盖
 
@@ -216,11 +246,17 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 - 元数据负例：修改 `.anl.so` 内嵌 compiler/abi/layout/contract、重算哈希 `.anh` 洗白、接口不同的 `.so`、截断/垃圾/ET_EXEC 冒充；effect/unsafe/类型/私有导入诊断；`--anl-shared` 与 `--shared`/`--static`/`--anh`/Windows 目标冲突、原生 import 与公开泛型拒绝。
 - 静态-动态互操作：两个 `.anl.so` + 静态 `.anlo` 同进程调用，跨库传递/释放 `string`/`bytes` 句柄，ASan/LSAN 检查。
 
+`tests/native_module_runtime_smoke.py`（`make native-module-test`）：
+
+- `libanlangrt.so.1`：`readelf -d` 断言 SONAME `libanlangrt.so.1`，`nm -D --defined-only` 断言导出集合全部为公开 `anl_*`、不含 mbedtls/`mt_*`/`dprintf`/内部 helper；删除 `build/rtobj` 后重建并断言两次 SHA-256 逐字节一致；`.anl.so` 断言 `SONAME`、`NEEDED libanlangrt.so.1`、`RUNPATH=$ORIGIN`、ABI 守卫符号与私有符号不导出，provider 依赖 `.anl.so` 的 `nm -D --undefined-only` 保留 `anl_crypto_ct_equal` 而未静态嵌入。
+- 正例：解释器与原生/clang 双后端加载并调用导出（含跨句柄复用、关闭句柄后另一句柄继续工作、重新打开新句柄、provider 符号由 `libanlangrt.so.1` 解析），输出逐行一致并检查 `emit-llvm` 包含 `anl_module_open/symbol/close/require_active` 检查；原生运行带 ASan/LSan（`LD_PRELOAD`）与 sanitized 编译器（`build-san/anlangc`）解释器运行无报告。
+- 负例：缺失/未导出符号；篡改内嵌 `.anlmeta` 的 abi/layout/compiler/target/contract（含守卫符号不匹配）、截断/垃圾/非 ELF/无 `.anlmeta` 的 `.so`、缺失文件；解释器与原生后端一致拒绝；`ctypes` 覆盖伪造句柄、过期句柄、重复关闭、导出列表与元数据篡改；静态验证器以 `E_LIBRARY_CLOSE_LIVE` 拒绝关闭后函数指针调用，运行时 `anl_module_require_active` 对卸载后句柄报错退出。
+
 ## 5. 后续步骤
 
 1. **`.anla` 打包 CLI**：已完成 `anlangc anla create/list/extract`（见 2.5；确定性 ar、清单校验和、JSON/退出码、负例与 ASan/LSan）；后续可扩展多模块依赖清单、签名与归档内 runtime 聚合策略。
 2. **原生模块导入**：库模块可导入其他 `.anh` 模块，接口中保留外部依赖与链接清单；拒绝环与缺失特征。
 3. **泛型策略**：库内预实例化导出或类型化模板跨模块单态化，补代码生成哈希语义与负例。
-4. **`.anl.so` 阶段 3 剩余项**：拆分 `libanlangrt.so`（隐藏内部符号、版本 soname、禁止库内静态嵌入 runtime）、显式 `dlopen` 类型化加载器与卸载生命周期（`lib.open`/`lib.symbol` 校验 `.anlmeta`）、插件热替换与并发/性能对比；本切片已完成 `.anl.so` 构建、伴随 `.anh`、`DT_NEEDED` 消费、编译期元数据校验与加载时 ABI 守卫符号。
+4. **`.anl.so` 阶段 3 后续**：独立 `libanlangrt.so`（隐藏内部符号、SONAME `libanlangrt.so.1`、可复现、禁止库内静态嵌入 runtime）与显式 `dlopen` 类型化加载器/卸载生命周期（`lib.open`/`lib.symbol`/`lib.close` 校验 `.anlmeta` 与 ABI 守卫符号、stale/伪造句柄拒绝）已完成；`.anl.so` 构建、伴随 `.anh`、`DT_NEEDED` 消费、编译期元数据校验与加载时 ABI 守卫符号亦已完成。后续可扩展插件热替换与并发/性能对比、更多类型签名与签名验证。
 5. **平台**：原生 AnLang ABI 的 Windows `dllexport`/导入库/元数据段与 macOS Mach-O（当前仅 `x86_64-pc-linux-gnu` ELF64 为受支持基线）；C ABI `--target windows --shared` 的 PE32+ `.dll` 产物名与 dry-run 已在 `make win-native-test` 覆盖，但 Windows 宿主真实链接/DLL 消费仍标记 unverified，Windows 原生 ABI 与 macOS 尚未实现。
 6. **供应链**：可复现构建清单、签名/哈希审计、TCB 文档强化。

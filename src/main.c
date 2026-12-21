@@ -1105,6 +1105,48 @@ static const char *ar_command(void) {
   return "ar";
 }
 
+static bool runtime_shared_path(char *buf, size_t n) {
+  const char *env = getenv("ANLANG_RUNTIME_SHARED");
+  if (env != NULL && env[0] != '\0') {
+    if (access(env, R_OK) == 0) {
+      snprintf(buf, n, "%s", env);
+      return true;
+    }
+  }
+#ifndef _WIN32
+  ssize_t len = readlink("/proc/self/exe", buf, n - 1u);
+  if (len > 0) {
+    buf[len] = '\0';
+    char *slash = strrchr(buf, '/');
+    if (slash) {
+      snprintf(slash + 1, n - (size_t)(slash + 1 - buf),
+               "libanlangrt.so.1");
+      if (access(buf, R_OK) == 0) return true;
+    }
+  }
+#endif
+  if (access("build/libanlangrt.so.1", R_OK) == 0) {
+    snprintf(buf, n, "build/libanlangrt.so.1");
+    return true;
+  }
+  return false;
+}
+
+static bool runtime_shared_dir(char *buf, size_t n) {
+  char path[2048];
+  if (!runtime_shared_path(path, sizeof path)) return false;
+  char *slash = strrchr(path, '/');
+  if (slash == NULL) {
+    snprintf(buf, n, ".");
+    return true;
+  }
+  size_t len = slash == path ? 1u : (size_t)(slash - path);
+  if (len + 1u >= n) return false;
+  memcpy(buf, path, len);
+  buf[len] = '\0';
+  return true;
+}
+
 static bool runtime_archive_path(char *buf, size_t n) {
   const char *env = getenv("ANLANG_RUNTIME_ARCHIVE");
   if (env != NULL && env[0] != '\0' && access(env, R_OK) == 0) {
@@ -1665,6 +1707,18 @@ static int build_native_file_direct(const char *input, const char *output,
       } else {
         argv[ai++] = lib;
       }
+    }
+    char rt_so[2048];
+    char rt_dir[2048];
+    char rt_l[2100];
+    char rt_rpath_link[2100];
+    if (runtime_shared_path(rt_so, sizeof rt_so) &&
+        runtime_shared_dir(rt_dir, sizeof rt_dir) && ai < 170) {
+      snprintf(rt_l, sizeof rt_l, "-L%s", rt_dir);
+      snprintf(rt_rpath_link, sizeof rt_rpath_link, "-Wl,-rpath-link,%s",
+               rt_dir);
+      argv[ai++] = rt_l;
+      argv[ai++] = rt_rpath_link;
     }
     if (libs != NULL) {
       for (size_t i = 0; i < libs->len && ai < 180; ++i) {
@@ -2477,6 +2531,13 @@ static int native_run_file(const char *input, int extra_count, char **extra,
     }
     char *saved_ld = NULL;
     if (have_dyn) {
+      char rt_dir[2048];
+      if (runtime_shared_dir(rt_dir, sizeof rt_dir)) {
+        if (!anl_buf_append_byte(&ld_dirs, (unsigned char)':') ||
+            !anl_buf_append(&ld_dirs, rt_dir, strlen(rt_dir))) {
+          have_dyn = false;
+        }
+      }
       const char *cur = getenv("LD_LIBRARY_PATH");
       if (cur != NULL && cur[0] != '\0') {
         size_t cl = strlen(cur);
@@ -5928,7 +5989,33 @@ static int anl_library_emit(const char *input, const char *out_path,
       argv[ai++] = march;
     }
     if (shared) {
+      char rt_so[2048];
+      char rt_dir[2048];
+      char rt_l[2100];
+      char rt_rpath_link[2100];
+      if (!runtime_shared_path(rt_so, sizeof rt_so) ||
+          !runtime_shared_dir(rt_dir, sizeof rt_dir)) {
+        fprintf(stderr,
+                "anlangc: libanlangrt.so.1 not found (build it with make "
+                "runtime-shared or set ANLANG_RUNTIME_SHARED)\n");
+        unlink(tmpl);
+        anl_buf_free(&ll);
+        anl_buf_free(&anh_out);
+        anl_buf_free(&raw);
+        anl_buf_free(&lowered);
+        anl_diag_list_free(&diags);
+        anl_arena_destroy(&arena);
+        return 1;
+      }
+      snprintf(rt_l, sizeof rt_l, "-L%s", rt_dir);
+      snprintf(rt_rpath_link, sizeof rt_rpath_link, "-Wl,-rpath-link,%s",
+               rt_dir);
       argv[ai++] = soname_arg;
+      argv[ai++] = "-Wl,-rpath,$ORIGIN";
+      argv[ai++] = rt_l;
+      argv[ai++] = rt_rpath_link;
+      argv[ai++] = "-Wl,--no-as-needed";
+      argv[ai++] = "-l:libanlangrt.so.1";
       argv[ai++] = "-Wl,--as-needed";
       argv[ai++] = "-x";
       argv[ai++] = "ir";

@@ -4,6 +4,7 @@
 #include "anlangc/arena.h"
 #include "anlangc/diag.h"
 #include "anlangc/status.h"
+#include "anlangc/sexpr.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -129,6 +130,19 @@ bool anl_ffi_library_allowed(const anl_ffi_env *env, const char *name,
                             size_t name_len);
 bool anl_ffi_target_matches(const anl_ffi_env *env, const char *target,
                            size_t target_len);
+
+/*
+ * Build a typed function descriptor from an AnLang function type form:
+ *   (fn (params TYPE...) (ret TYPE) (effects ...))
+ * Native module loader symbols support scalar integer, bool and float types
+ * (unit only as the return type). Returns ANL_ERR_CHECK on invalid shapes.
+ */
+anl_status anl_ffi_function_parse_type(anl_arena *arena, const char *name,
+                                       size_t name_len, const char *symbol,
+                                       size_t symbol_len,
+                                       const anl_sexpr *fn_type,
+                                       anl_ffi_function **out, char *err,
+                                       size_t errcap);
 const anl_ffi_type_desc *anl_ffi_find_type_desc(const anl_ffi_binding *binding,
                                               const char *name, size_t name_len);
 const char *anl_ffi_type_desc_name(const anl_ffi_type_desc *desc, size_t *len);

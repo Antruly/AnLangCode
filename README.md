@@ -127,8 +127,11 @@ link with `cc app.c libfoo.anla -lz -ldl -lm -lpthread`. `--anl-shared`
 builds a Linux ELF native AnLang ABI shared library (`.anl.so`) with an
 embedded `.anlmeta` section and companion `.anh` interface; consumers import the
 `.anh` and link directly through `DT_NEEDED` with compile-time metadata and
-load-time ABI guard validation. See [docs/C_FFI.md](docs/C_FFI.md) for the C ABI
-export rules and [docs/DUAL_ABI.md](docs/DUAL_ABI.md) for the native ABI.
+load-time ABI guard validation; `.anl.so` depends on the reproducible
+`libanlangrt.so.1` shared runtime (`make runtime-shared`) and can also be loaded
+explicitly with the typed `lib.open`/`lib.symbol`/`lib.close` lifecycle. See
+[docs/C_FFI.md](docs/C_FFI.md) for the C ABI export rules and
+[docs/DUAL_ABI.md](docs/DUAL_ABI.md) for the native ABI.
 
 ## How AnLangCode works
 

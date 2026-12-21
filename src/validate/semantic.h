@@ -77,6 +77,7 @@ struct anl_sem_type {
   size_t length;
   const char *library_name;
   size_t library_name_len;
+  bool native_module;
   const struct anl_ffi_function *ffi_fn;
   const anl_ffi_type_desc *ffi_desc;
   size_t ffi_size;

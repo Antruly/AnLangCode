@@ -29,6 +29,7 @@
 #include "../../runtime/anl_process_runtime.h"
 #include "../../runtime/anl_parse_runtime.h"
 #include "../../runtime/anl_os_runtime.h"
+#include "../../runtime/anl_module_runtime.h"
 #include <stdlib.h>
 #include <string.h>
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
@@ -60,6 +61,7 @@ struct anl_eval_value {
   anl_sem_type *type;
   struct eval_alloc *owner_alloc;
   const anl_sexpr *region_name;
+  int64_t module_handle;
   union {
     bool boolean;
     uint64_t integer;
@@ -273,6 +275,15 @@ static void *ev_alloc(anl_eval_ctx *ev, size_t size, size_t align) {
     ev->oom = true;
   }
   return p;
+}
+
+static bool ev_fail_copy(anl_eval_ctx *ev, const anl_sexpr *at,
+                         anl_diag_code code, const char *message) {
+  const char *msg = message != NULL ? message : "error";
+  size_t n = strlen(msg);
+  char *copy = (char *)ev_alloc(ev, n + 1u, 1);
+  if (copy != NULL) memcpy(copy, msg, n + 1u);
+  return ev_fail(ev, at, code, copy != NULL ? copy : "error");
 }
 
 static bool is_list(const anl_sexpr *e) {
@@ -4225,14 +4236,45 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid lib.open");
       return NULL;
     }
-    if (ev->chk->ffi == NULL ||
-        !anl_ffi_library_allowed(ev->chk->ffi, items[2]->as.string.data,
-                                items[2]->as.string.len)) {
+    const char *lname = items[2]->as.string.data;
+    const size_t llen = items[2]->as.string.len;
+    const bool native = llen >= 7u &&
+                        memcmp(lname + llen - 7u, ".anl.so", 7u) == 0;
+    if (ev->chk->ffi != NULL &&
+        !anl_ffi_library_allowed(ev->chk->ffi, lname, llen)) {
       ev_fail(ev, form, ANL_DIAG_E_FFI_ABI,
               "library is not allowed by project manifest");
       return NULL;
     }
+    if (!native && ev->chk->ffi == NULL) {
+      ev_fail(ev, form, ANL_DIAG_E_FFI_ABI,
+              "runtime library loading requires a binding environment");
+      return NULL;
+    }
 #if ANL_EVAL_HAVE_DLOPEN
+    if (native) {
+      char path[512];
+      if (llen == 0u || llen >= sizeof(path)) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED, "library name too long");
+        return NULL;
+      }
+      memcpy(path, lname, llen);
+      path[llen] = '\0';
+      char err[512];
+      err[0] = '\0';
+      int64_t handle = anl_module_open(path, err, (int64_t)sizeof(err));
+      if (handle <= 0) {
+        ev_fail_copy(ev, form, ANL_DIAG_E_FFI_ABI, err);
+        return NULL;
+      }
+      anl_sem_type *type = rt_type_library(ev, items[1], lname, llen);
+      if (type != NULL) type->native_module = true;
+      anl_eval_value *out = val_new(ev, type);
+      if (out != NULL) {
+        out->as.integer = (uint64_t)handle;
+      }
+      return out;
+    }
     char name[256];
     if (items[2]->as.string.len == 0 || items[2]->as.string.len >= sizeof(name)) {
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED, "library name too long");
@@ -4250,6 +4292,67 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     anl_eval_value *out = val_new(ev, type);
     if (out != NULL) {
       out->as.opaque_ptr = handle;
+    }
+    return out;
+#else
+    ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+            "dynamic loading is not supported on this host");
+    return NULL;
+#endif
+  }
+  if (atom_is(head, "lib.symbol") && len == 5 &&
+      items[3]->kind == ANL_SEXPR_STRING) {
+    if (!is_atom(items[1]) || !is_list(items[4])) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid lib.symbol");
+      return NULL;
+    }
+    anl_eval_value *handle = frame_temp(ev, frame, items[2], items[2]);
+    if (handle == NULL || handle->type == NULL ||
+        handle->type->kind != ANL_SEM_LIBRARY) {
+      ev_fail(ev, form, ANL_DIAG_E_FFI_ABI, "invalid library handle");
+      return NULL;
+    }
+    if (!handle->type->native_module) {
+      ev_fail(ev, form, ANL_DIAG_E_FFI_ABI,
+              "typed lib.symbol lookup requires a native .anl.so handle");
+      return NULL;
+    }
+    const char *sym = items[3]->as.string.data;
+    size_t symlen = items[3]->as.string.len;
+    if (symlen == 0u || symlen >= 512u) {
+      ev_fail(ev, form, ANL_DIAG_E_FFI_ABI, "invalid native module symbol name");
+      return NULL;
+    }
+    char symname[512];
+    memcpy(symname, sym, symlen);
+    symname[symlen] = '\0';
+    anl_ffi_function *fn = NULL;
+    char sig_err[256];
+    sig_err[0] = '\0';
+    anl_status sst = anl_ffi_function_parse_type(
+        ev->arena, "native", 6u, sym, symlen, items[4], &fn, sig_err,
+        sizeof sig_err);
+    if (sst != ANL_OK || fn == NULL) {
+      ev_fail_copy(ev, items[4], ANL_DIAG_UNSUPPORTED,
+                   sig_err[0] != '\0' ? sig_err
+                                      : "invalid native symbol signature");
+      return NULL;
+    }
+#if ANL_EVAL_HAVE_DLOPEN
+    char err[512];
+    err[0] = '\0';
+    int64_t mh = (int64_t)handle->as.integer;
+    void *sym_ptr = anl_module_symbol(mh, symname, err, (int64_t)sizeof(err));
+    if (sym_ptr == NULL) {
+      ev_fail_copy(ev, form, ANL_DIAG_E_FFI_ABI, err);
+      return NULL;
+    }
+    anl_sem_type *type = rt_type_extern_fn(ev, items[1], fn);
+    if (type != NULL) type->native_module = true;
+    anl_eval_value *out = val_new(ev, type);
+    if (out != NULL) {
+      out->as.opaque_ptr = sym_ptr;
+      out->module_handle = mh;
     }
     return out;
 #else
@@ -4303,6 +4406,19 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_E_FFI_ABI, "invalid library handle");
       return NULL;
     }
+    if (handle->type->native_module) {
+#if ANL_EVAL_HAVE_DLOPEN
+      char err[512];
+      err[0] = '\0';
+      int64_t mh = (int64_t)handle->as.integer;
+      if (anl_module_close(mh, err, (int64_t)sizeof(err)) != 0) {
+        ev_fail_copy(ev, form, ANL_DIAG_E_FFI_ABI, err);
+        return NULL;
+      }
+      handle->as.integer = 0;
+#endif
+      return val_unit(ev);
+    }
 #if ANL_EVAL_HAVE_DLOPEN
     if (handle->as.opaque_ptr != NULL) {
       dlclose(handle->as.opaque_ptr);
@@ -4320,6 +4436,11 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (ptr == NULL || ptr->type->kind != ANL_SEM_EXTERN_FN ||
         ptr->type->ffi_fn == NULL) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid extern function pointer");
+      return NULL;
+    }
+    if (ptr->module_handle != 0 && !anl_module_is_active(ptr->module_handle)) {
+      ev_fail(ev, form, ANL_DIAG_E_FFI_ABI,
+              "module is unloaded: stale symbol call rejected");
       return NULL;
     }
     return eval_ffi_invoke(ev, frame, ptr->type->ffi_fn, ptr->as.opaque_ptr, 2,

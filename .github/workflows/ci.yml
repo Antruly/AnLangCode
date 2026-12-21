@@ -164,6 +164,8 @@ jobs:
         run: make dual-abi-test
       - name: Dual ABI native .anl.so dynamic library tests
         run: make dual-abi-dynamic-test
+      - name: Native module shared runtime and typed loader tests
+        run: make native-module-test
       - name: Deterministic .anla archive packaging CLI tests
         run: make anla-cli-test
       - name: Backend regression and leak test

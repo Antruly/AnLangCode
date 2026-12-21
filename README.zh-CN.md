@@ -117,7 +117,10 @@ Linux ELF C ABI 动态库并链入 runtime 静态库，未给 `-o` 时在当前�
 [docs/C_FFI.md](docs/C_FFI.md) 第 7 节；`--anl-shared` 生成携带 `.anlmeta`
 与伴随 `.anh` 的 Linux ELF 原生 AnLang ABI 动态库 `.anl.so`，消费方导入
 `.anh` 后经 `DT_NEEDED` 直接链接，并在编译期校验元数据、运行时由加载器校验
-ABI 守卫符号，详见 [docs/DUAL_ABI.md](docs/DUAL_ABI.md)。
+ABI 守卫符号；`.anl.so` 通过 `DT_NEEDED` 依赖可复现的 `libanlangrt.so.1`
+共享运行时（`make runtime-shared`），并支持显式类型化
+`lib.open`/`lib.symbol`/`lib.close` 加载/卸载生命周期，详见
+[docs/DUAL_ABI.md](docs/DUAL_ABI.md)。
 
 ## AnLangCode 如何工作
 

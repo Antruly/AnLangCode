@@ -64,15 +64,21 @@ JSON_OBJ :=             $(BUILD_DIR)/jsonobj/anl_regex_runtime.o $(BUILD_DIR)/js
             $(BUILD_DIR)/jsonobj/anl_process_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_os_runtime.o \
             $(BUILD_DIR)/jsonobj/anl_sync_runtime.o \
-            $(BUILD_DIR)/jsonobj/anl_thread_runtime.o
+            $(BUILD_DIR)/jsonobj/anl_thread_runtime.o \
+            $(BUILD_DIR)/jsonobj/anl_module_runtime.o
+RT_SHARED := $(BUILD_DIR)/libanlangrt.so.1
+RT_SHARED_LINK := $(BUILD_DIR)/libanlangrt.so
+RT_OBJ := $(patsubst $(BUILD_DIR)/jsonobj/%.o,$(BUILD_DIR)/rtobj/%.o,$(JSON_OBJ))
 TARGET := $(BUILD_DIR)/anlangc
 TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean
+.PHONY: all test sanitize clean runtime-shared
 
-all: $(TARGET)
+all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
+
+runtime-shared: $(RT_SHARED) $(RT_SHARED_LINK)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -146,6 +152,24 @@ $(BUILD_DIR)/jsonobj/anl_sync_runtime.o: runtime/anl_sync_runtime.c | $(BUILD_DI
 $(BUILD_DIR)/jsonobj/anl_thread_runtime.o: runtime/anl_thread_runtime.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -D_GNU_SOURCE -pthread -c $< -o $@
+
+$(BUILD_DIR)/jsonobj/anl_module_runtime.o: runtime/anl_module_runtime.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -D_GNU_SOURCE -Iinclude -pthread -c $< -o $@
+
+$(BUILD_DIR)/rtobj/anl_%.o: runtime/anl_%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -fPIC $(SAN_FLAGS) -D_GNU_SOURCE -Iinclude -Ithird_party/mbedtls/include -pthread -c $< -o $@
+
+$(BUILD_DIR)/rtobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -fPIC $(SAN_FLAGS) -Iinclude -Ithird_party/mbedtls/include -w -c $< -o $@
+
+$(RT_SHARED): $(RT_OBJ) runtime/libanlangrt.map | $(BUILD_DIR)
+	$(CC) -shared -fPIC $(SAN_FLAGS) $(LDFLAGS) -Wl,-soname,$(notdir $@) -Wl,--version-script=runtime/libanlangrt.map -Wl,--build-id=none -Wl,-z,defs -o $@ $(RT_OBJ) -lz -lm -ldl -lpthread
+
+$(RT_SHARED_LINK): $(RT_SHARED)
+	ln -sf $(notdir $(RT_SHARED)) $@
 
 $(BUILD_DIR)/jsonobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
@@ -331,6 +355,10 @@ dual-abi-test: all
 
 dual-abi-dynamic-test: all
 	python3 tests/dual_abi_dynamic_smoke.py
+
+native-module-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/native_module_runtime_smoke.py
 
 anla-cli-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc

@@ -47,7 +47,7 @@ TOOLS = [
     },
     {
         "name": "anlang_build",
-        "description": "Compile a .anl/.anlir program to a native executable, C ABI shared library, C ABI static library archive, or native AnLang ABI shared library (clang/ar via anlangc build; --shared adds -shared -fPIC and does not require main; --static builds a .anla archive bundling libanlangrt.a and does not require main; --anl-shared builds a native ABI .anl.so with embedded .anlmeta and companion .anh header; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native; optional --target host|linux|windows).",
+        "description": "Compile a .anl/.anlir program to a native executable, C ABI shared library, C ABI static library archive, or native AnLang ABI shared library (clang/ar via anlangc build; --shared adds -shared -fPIC and does not require main; --static builds a .anla archive bundling libanlangrt.a and does not require main; --anl-shared builds a native ABI .anl.so with embedded .anlmeta, companion .anh header and DT_NEEDED libanlangrt.so.1 shared runtime; optional --cpu profile: baseline|x86-64-v2|x86-64-v3|native; optional --target host|linux|windows).",
         "inputSchema": {
             "type": "object",
             "properties": {

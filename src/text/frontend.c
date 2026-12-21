@@ -136,6 +136,7 @@ typedef struct anl_fn_gen {
   size_t scope_depth;
   size_t next_scope_id;
   const anl_sexpr *cur_src;
+  const anl_ffi_function *native_fn_temps[2048];
 } anl_fn_gen;
 
 static bool fail_code(anl_ctx *ctx, const anl_sexpr *at,
@@ -1765,7 +1766,8 @@ static bool type_is_synthetic(const anl_sexpr *t) {
   }
   if (is_list(t) && t->as.list.len >= 1) {
     const anl_sexpr *h = t->as.list.items[0];
-    if (atom_is(h, "anl-lib") || atom_is(h, "anl-fn")) {
+    if (atom_is(h, "anl-lib") || atom_is(h, "anl-fn") ||
+        atom_is(h, "anl-fn-native")) {
       return true;
     }
   }
@@ -6211,7 +6213,11 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail(g->ctx, expr, "lib.open takes a library name string");
     if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "lib.open requires an unsafe block");
-    if (g->ctx->ffi == NULL)
+    const char *lpath = items[1]->as.string.data;
+    const size_t lplen = items[1]->as.string.len;
+    const bool native_path = lplen >= 7u &&
+        memcmp(lpath + lplen - 7u, ".anl.so", 7u) == 0;
+    if (g->ctx->ffi == NULL && !native_path)
       return fail(g->ctx, expr, "lib.open requires an FFI binding environment");
     char region[32];
     snprintf(region, sizeof(region), "libreg%zu", g->region_counter++);
@@ -6230,8 +6236,15 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return *out_type != NULL;
   }
   if (atom_is(head, "lib.symbol")) {
-    if (len != 4 || !is_atom(items[1]) || !is_atom(items[2]) || !is_atom(items[3]))
+    if (len != 4 || !is_atom(items[1]))
+      return fail(g->ctx, expr, "lib.symbol takes HANDLE BINDING FN or "
+                                "HANDLE \"SYMBOL\" (fn ...)");
+    const bool native_sym = items[2]->kind == ANL_SEXPR_STRING;
+    if (!native_sym && (!is_atom(items[2]) || !is_atom(items[3])))
       return fail(g->ctx, expr, "lib.symbol takes HANDLE BINDING FN");
+    if (native_sym && !is_list(items[3]))
+      return fail(g->ctx, expr,
+                  "lib.symbol typed form takes HANDLE \"SYMBOL\" (fn ...)");
     anl_var *handle = find_var(g, items[1]);
     if (handle == NULL || !handle->is_temp || !is_list(handle->type) ||
         handle->type->as.list.len != 2 ||
@@ -6249,6 +6262,25 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                write_sexpr(g->ctx, &line, items[3]) &&
                emit_str(g->ctx, &line, ")))");
     if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }
+    if (native_sym) {
+      anl_ffi_function *fn = NULL;
+      char err[256];
+      err[0] = '\0';
+      anl_status st = anl_ffi_function_parse_type(
+          g->ctx->arena, "native", 6u, items[2]->as.string.data,
+          items[2]->as.string.len, items[3], &fn, err, sizeof err);
+      if (st != ANL_OK || fn == NULL) {
+        return fail_fmt(g->ctx, items[3], ANL_DIAG_UNSUPPORTED, "V16",
+                        "native module symbol type: %s",
+                        err[0] != '\0' ? err : "invalid signature");
+      }
+      if (t < sizeof(g->native_fn_temps) / sizeof(g->native_fn_temps[0])) {
+        g->native_fn_temps[t] = fn;
+      }
+      *out_type = make_type_list(g, "anl-fn-native", region_atom, items[3], 3);
+      *out_temp = t;
+      return *out_type != NULL;
+    }
     *out_type = make_type_list(g, "anl-fn", items[2], items[3], 3);
     *out_temp = t;
     return *out_type != NULL;
@@ -6275,11 +6307,23 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return fail(g->ctx, expr, "call.fnptr takes a function value and arguments");
     if (!g->is_unsafe_fn && g->unsafe_depth == 0)
       return fail(g->ctx, expr, "call.fnptr requires an unsafe block");
-    if (g->ctx->ffi == NULL)
-      return fail(g->ctx, expr, "call.fnptr requires an FFI environment");
     const anl_sexpr *ftype = NULL;
     size_t ftemp = 0;
     if (!lower_expr(g, items[1], &ftype, &ftemp)) return false;
+    if (is_list(ftype) && ftype->as.list.len == 3 &&
+        atom_is(ftype->as.list.items[0], "anl-fn-native")) {
+      const anl_ffi_function *fn =
+          ftemp < sizeof(g->native_fn_temps) / sizeof(g->native_fn_temps[0])
+              ? g->native_fn_temps[ftemp]
+              : NULL;
+      if (fn == NULL) {
+        return fail(g->ctx, items[1], "invalid native module function value");
+      }
+      return lower_ffi_call(g, expr, fn, NULL, NULL, 2, true, ftemp,
+                            out_type, out_temp);
+    }
+    if (g->ctx->ffi == NULL)
+      return fail(g->ctx, expr, "call.fnptr requires an FFI environment");
     if (!is_list(ftype) || ftype->as.list.len != 3 ||
         !atom_is(ftype->as.list.items[0], "anl-fn"))
       return fail(g->ctx, items[1], "call.fnptr requires a foreign function");
