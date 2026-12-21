@@ -356,6 +356,9 @@ thread-eval-test: all
 thread-test: all
 	python3 tests/thread_smoke.py
 
+thread-arena-test: all
+	python3 tests/thread_string_arena_smoke.py
+
 sync-runtime-test: all
 	python3 tests/sync_runtime_smoke.py
 

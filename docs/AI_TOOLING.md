@@ -84,6 +84,7 @@ make bench-mstr        # std.strbuf / std.mstr 可变字符串基准（双后端
 make sync-prim-test    # std.sync 原子/锁/条件变量包装双后端测试
 make thread-eval-test  # thread.spawn / thread.join 解释器模型与检查测试
 make thread-test       # std.thread 线程创建/join 原生+解释器双后端测试
+make thread-arena-test # std.thread 与 C ABI 共享库/静态库并发字符串 arena 压测（ASan/UBSan）
 make simd-test         # u8x16 SIMD 内建与 std.simd 双后端测试
 make simd32-test       # u8x32/shuffle/vec 批量拷贝与 --cpu 双后端测试
 make simd-prims2-test  # unchecked SIMD 载入、逐字节移位、nibble 分类与类型诊断双后端测试

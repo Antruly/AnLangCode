@@ -221,6 +221,7 @@ jobs:
           sync-eval-test
           thread-eval-test
           thread-test
+          thread-arena-test
           sync-runtime-test
           sync-prim-test
           rawptr-eval-test
