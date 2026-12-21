@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Verify std.gmap generic GMap<K, V> module (stage A) on interpreter and native."""
+"""Verify std.gmap generic GMap<K, V> module (stage A+B) on interpreter and native."""
 import hashlib
 import os
+import random
 import re
 import subprocess
 import sys
@@ -483,6 +484,39 @@ STATIC_HELPERS = r'''  (fn hash_any
     (call (inst free K V) m3)
     (println "pair ok")
     (return (const unit)))
+
+  (fn eq_false_u64
+    (params (a u64) (b u64)) (ret bool) (effects)
+    (drop a)
+    (drop b)
+    (return (const bool false)))
+
+  (fn count_state
+    (params (h i64) (cap u64) (want u64)) (ret u64) (effects alloc)
+    (let c (const u64 0))
+    (let i (const u64 0))
+    (while (lt i cap) (do
+      (let off (call slot_off i))
+      (if (eq (bytes.load_u32_le h off (const u64 0)) want)
+        (do (set c (add c (const u64 1))))
+        (do))
+      (set i (add i (const u64 1)))))
+    (return c))
+
+  (fn snapshot_range
+    (params (h i64) (off u64) (n u64)) (ret i64) (effects alloc)
+    (let dst (bytes.new n))
+    (if (le dst (const i64 0)) (do (return dst)) (do))
+    (let src (bytes.as_string h off n))
+    (let ok (bytes.append_range dst src (const u64 0) n))
+    (if (not ok) (do (bytes.free dst) (return (const i64 0))) (do))
+    (return dst))
+
+  (fn same_range
+    (params (h i64) (off u64) (snap i64) (n u64)) (ret bool) (effects alloc)
+    (let a (bytes.as_string h off n))
+    (let b (bytes.as_string snap (const u64 0) n))
+    (return (str.eq a b)))
 '''
 
 STATIC_EMPTY = r'''  (fn check_empty
@@ -591,7 +625,6 @@ def build_collision_src():
     (call assert_eq_u64 (call (inst capacity_h u64 u32) h6) (const u64 8))
     (call assert_eq_u64
       (bytes.load_u64_le h6 (const u64 24) (const u64 0)) (const u64 0))
-    (let before (call snapshot_bytes h6 (const u64 320)))
     (let r7 (call (inst put u64 u32) m6
       (const u64 70) (const u32 700)
       (fnref hash_zero_u64) (fnref eq_u64)))
@@ -601,18 +634,25 @@ def build_collision_src():
     (let m7 (get r7 map))
     (drop r7)
     (let h7 (get m7 buf))
-    (let after7 (call snapshot_bytes h7 (const u64 320)))
-    (let same7
-      (call same_bytes before after7 (const u64 0) (const u64 320)))
-    (call assert_false ok7)
+    (let grew7 (ne h7 h6))
+    (call assert_true ok7)
     (call assert_false had7)
     (call assert_eq_u64 (cast wrap u64 old7) (const u64 0))
-    (call assert_eq_i64 h7 h6)
-    (call assert_true same7)
-    (call assert_eq_u64 (call (inst len_h u64 u32) h7) (const u64 6))
-    (call assert_eq_u64 (get m7 len) (const u64 6))
+    (call assert_true grew7)
+    (call assert_eq_u64 (call (inst len_h u64 u32) h7) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) h7) (const u64 16))
+    (call assert_eq_u64 (get m7 len) (const u64 7))
+    (call assert_eq_u64 (get m7 cap) (const u64 16))
     (call assert_eq_u64
-      (bytes.load_u64_le h7 (const u64 16) (const u64 0)) (const u64 6))
+      (bytes.load_u64_le h7 (const u64 16) (const u64 0)) (const u64 7))
+    (call assert_eq_u64
+      (bytes.load_u64_le h7 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len h7) (const u64 576))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) h7 (const u64 70) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 700))
     (println "full")
     (call println_u64 (select ok7 (const u64 1) (const u64 0)))
     (call println_u64 (select had7 (const u64 1) (const u64 0)))
@@ -620,9 +660,7 @@ def build_collision_src():
     (drop old7)
     (call println_u64 (call (inst len_h u64 u32) h7))
     (call println_u64 (call (inst capacity_h u64 u32) h7))
-    (call println_u64 (select same7 (const u64 1) (const u64 0)))
-    (bytes.free before)
-    (bytes.free after7)
+    (call println_u64 (select grew7 (const u64 1) (const u64 0)))
     (let r8 (call (inst put u64 u32) m7
       (const u64 30) (const u32 333)
       (fnref hash_zero_u64) (fnref eq_u64)))
@@ -635,8 +673,9 @@ def build_collision_src():
     (call assert_true ok8)
     (call assert_true had8)
     (call assert_eq_u64 (cast wrap u64 old8) (const u64 300))
-    (call assert_eq_u64 (call (inst len_h u64 u32) h8) (const u64 6))
-    (call assert_eq_u64 (get m8 len) (const u64 6))
+    (call assert_eq_u64 (call (inst len_h u64 u32) h8) (const u64 7))
+    (call assert_eq_u64 (get m8 len) (const u64 7))
+    (call assert_eq_u64 (get m8 cap) (const u64 16))
     (println "over")
     (call println_u64 (select ok8 (const u64 1) (const u64 0)))
     (call println_u64 (select had8 (const u64 1) (const u64 0)))
@@ -659,7 +698,7 @@ def build_collision_src():
         (call (inst contains_h u64 u32) h8 (const u64 99)
           (fnref hash_zero_u64) (fnref eq_u64))
         (const u64 1) (const u64 0)))
-    (call (inst check_slot_tail u64 u32) h8 (const u64 8))
+    (call (inst check_slot_tail u64 u32) h8 (const u64 16))
     (call (inst free u64 u32) m8)
     (println "lowbit")
     (let lm0 (call (inst new u64 u32)))''')
@@ -879,7 +918,6 @@ STATIC_STATES = r'''  (fn check_states
     (call assert_true (call valid_header h6))
     (call assert_true (call (inst valid u64 u32) h6))
     (call assert_eq_u64 (call (inst len_h u64 u32) h6) (const u64 8))
-    (let bf (call snapshot_bytes h6 (const u64 320)))
     (drop m6)
     (let m6s (call (inst snap u64 u32) h6
       (const u64 8) (const u64 8) (const u32 8) (const u32 4)
@@ -893,22 +931,28 @@ STATIC_STATES = r'''  (fn check_states
     (let m7 (get r7 map))
     (drop r7)
     (let h7 (get m7 buf))
-    (let af (call snapshot_bytes h7 (const u64 320)))
-    (let sf (call same_bytes bf af (const u64 0) (const u64 320)))
-    (call assert_false ok7)
+    (let grew7 (ne h7 h6))
+    (call assert_true ok7)
     (call assert_false had7)
     (call assert_eq_u64 (cast wrap u64 old7) (const u64 0))
-    (call assert_true sf)
-    (call assert_eq_u64 (call (inst len_h u64 u32) h7) (const u64 8))
+    (call assert_true grew7)
+    (call assert_eq_u64 (call (inst len_h u64 u32) h7) (const u64 9))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) h7) (const u64 16))
+    (call assert_eq_u64 (get m7 len) (const u64 9))
+    (call assert_eq_u64 (get m7 cap) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le h7 (const u64 16) (const u64 0)) (const u64 9))
+    (call assert_eq_u64
+      (bytes.load_u64_le h7 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len h7) (const u64 576))
     (println "full")
     (call println_u64 (select ok7 (const u64 1) (const u64 0)))
     (call println_u64 (select had7 (const u64 1) (const u64 0)))
     (call println_u64 (cast wrap u64 old7))
     (call println_u64 (call (inst len_h u64 u32) h7))
-    (call println_u64 (select sf (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64 u32) h7))
+    (call println_u64 (select grew7 (const u64 1) (const u64 0)))
     (drop old7)
-    (bytes.free bf)
-    (bytes.free af)
     (call (inst free u64 u32) m7)
     (println "states ok")
     (return (const unit)))
@@ -1336,6 +1380,1787 @@ STATIC_U16 = r'''  (fn check_u16
     (return (const unit)))
 '''
 
+
+def _fref(name):
+    return name if name.startswith('(') else f'(fnref {name})'
+
+
+def _put_u64u32(tag, m_in, m_out, key, val, ok=True, had=False, old=0,
+                href='hash_u64', eref='eq_u64'):
+    hrf = _fref(href)
+    erf = _fref(eref)
+    return f'''    (let {tag}r (call (inst put u64 u32) {m_in}
+      (const u64 {key}) (const u32 {val}) {hrf} {erf}))
+    (let {tag}ok (get {tag}r ok))
+    (let {tag}had (get {tag}r had))
+    (let {tag}old (get {tag}r old))
+    (let {m_out} (get {tag}r map))
+    (drop {tag}r)
+    (call assert_{'true' if ok else 'false'} {tag}ok)
+    (call assert_{'true' if had else 'false'} {tag}had)
+    (call assert_eq_u64 (cast wrap u64 {tag}old) (const u64 {old}))
+    (drop {tag}old)
+'''
+
+
+def _remove_u64u32(tag, m_in, m_out, key, ok=True, had=False, old=0,
+                   href='hash_u64', eref='eq_u64'):
+    hrf = _fref(href)
+    erf = _fref(eref)
+    return f'''    (let {tag}r (call (inst remove u64 u32) {m_in}
+      (const u64 {key}) {hrf} {erf}))
+    (let {tag}ok (get {tag}r ok))
+    (let {tag}had (get {tag}r had))
+    (let {tag}old (get {tag}r old))
+    (let {m_out} (get {tag}r map))
+    (drop {tag}r)
+    (call assert_{'true' if ok else 'false'} {tag}ok)
+    (call assert_{'true' if had else 'false'} {tag}had)
+    (call assert_eq_u64 (cast wrap u64 {tag}old) (const u64 {old}))
+    (drop {tag}old)
+'''
+
+
+def build_stage_b_source():
+    lines = []
+
+    # ------------------------------------------------------------------
+    # check_b_remove_clear
+    # ------------------------------------------------------------------
+    b = []
+    b.append('''  (fn check_b_remove_clear
+    (params) (ret (GMap u64 u32)) (effects io alloc abort)
+    (println "b_remove_clear")
+    (let bm0 (call (inst new u64 u32)))''')
+    prev = 'bm0'
+    for i, (k, v) in enumerate([(10, 100), (20, 200), (30, 300),
+                                (40, 400), (50, 500)], 1):
+        nxt = f'bm{i}'
+        b.append(_put_u64u32(f'bi{i}', prev, nxt, k, v,
+                             href='hash_zero_u64', eref='eq_u64'))
+        prev = nxt
+    b.append('''    (let bh5 (get bm5 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bh5) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bh5) (const u64 8))''')
+    b.append(_remove_u64u32('br1', 'bm5', 'bm6', 20, True, True, 200,
+                            href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bh6 (get bm6 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bh6) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bh6) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh6 (const u64 16) (const u64 0)) (const u64 4))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh6 (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_eq_u64
+      (call count_state bh6 (const u64 8) (const u64 2)) (const u64 1))
+    (call assert_false
+      (call (inst contains_h u64 u32) bh6 (const u64 20)
+        (fnref hash_zero_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) bh6 (const u64 20) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 999))''')
+    for k, v in [(10, 100), (30, 300), (40, 400), (50, 500)]:
+        b.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) bh6 (const u64 {k}) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 {v}))''')
+    b.append('''    (println "b_removed")
+    (call println_u64 (select br1ok (const u64 1) (const u64 0)))
+    (call println_u64 (select br1had (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 200))
+    (call println_u64 (call (inst len_h u64 u32) bh6))
+    (call println_u64 (call (inst capacity_h u64 u32) bh6))
+    (call println_u64
+      (bytes.load_u64_le bh6 (const u64 24) (const u64 0)))''')
+    b.append(_remove_u64u32('br2', 'bm6', 'bm7', 20, True, False, 0,
+                            href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bh7 (get bm7 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bh7) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bh7) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh7 (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_eq_u64
+      (call count_state bh7 (const u64 8) (const u64 2)) (const u64 1))''')
+    b.append(_remove_u64u32('br3', 'bm7', 'bm8', 99, True, False, 0,
+                            href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bh8 (get bm8 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bh8) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bh8) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh8 (const u64 24) (const u64 0)) (const u64 1))
+    (println "b_remiss")
+    (call println_u64 (select br3ok (const u64 1) (const u64 0)))
+    (call println_u64 (select br3had (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 0))
+    (call println_u64 (call (inst len_h u64 u32) bh8))
+    (call println_u64 (call (inst capacity_h u64 u32) bh8))
+    (call println_u64
+      (bytes.load_u64_le bh8 (const u64 24) (const u64 0)))''')
+    b.append(_put_u64u32('bi6', 'bm8', 'bm9', 20, 222, True, False, 0,
+                         href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bh9 (get bm9 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bh9) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bh9) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh9 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state bh9 (const u64 8) (const u64 2)) (const u64 0))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) bh9 (const u64 20) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 222))
+    (println "b_reinsert")
+    (call println_u64 (select bi6ok (const u64 1) (const u64 0)))
+    (call println_u64 (select bi6had (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 0))
+    (call println_u64 (call (inst len_h u64 u32) bh9))
+    (call println_u64 (call (inst capacity_h u64 u32) bh9))
+    (call println_u64
+      (bytes.load_u64_le bh9 (const u64 24) (const u64 0)))''')
+    b.append('''    (let lbl0 (call (inst new u64 u32)))''')
+    prev = 'lbl0'
+    for i, (k, v) in enumerate([(1, 11), (2, 22), (3, 33), (4, 44),
+                                (5, 55)], 1):
+        nxt = f'lbl{i}'
+        b.append(_put_u64u32(f'lbi{i}', prev, nxt, k, v,
+                             href='hash_lowbit_u64', eref='eq_u64'))
+        prev = nxt
+    b.append(_remove_u64u32('lbr1', 'lbl5', 'lbl6', 2, True, True, 22,
+                            href='hash_lowbit_u64', eref='eq_u64'))
+    b.append('''    (let lblh6 (get lbl6 buf))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh6 (const u64 4) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 44))
+    (call assert_false
+      (call (inst contains_h u64 u32) lblh6 (const u64 2)
+        (fnref hash_lowbit_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh6 (const u64 3) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 33))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh6 (const u64 5) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 55))''')
+    b.append(_remove_u64u32('lbr2', 'lbl6', 'lbl7', 1, True, True, 11,
+                            href='hash_lowbit_u64', eref='eq_u64'))
+    b.append('''    (let lblh7 (get lbl7 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) lblh7) (const u64 3))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) lblh7) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le lblh7 (const u64 24) (const u64 0)) (const u64 2))
+    (call assert_false
+      (call (inst contains_h u64 u32) lblh7 (const u64 1)
+        (fnref hash_lowbit_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh7 (const u64 4) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 44))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh7 (const u64 3) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 33))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh7 (const u64 5) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64)))
+      (const u64 55))
+    (println "b_lowbit")
+    (call println_u64 (call (inst len_h u64 u32) lblh7))
+    (call println_u64 (call (inst capacity_h u64 u32) lblh7))
+    (call println_u64
+      (bytes.load_u64_le lblh7 (const u64 24) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh7 (const u64 4) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) lblh7 (const u64 3) (const u32 99)
+          (fnref hash_lowbit_u64) (fnref eq_u64))))
+    (call (inst free u64 u32) lbl7)''')
+    b.append(_remove_u64u32('br4', 'bm9', 'bm10', 30, True, True, 300,
+                            href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bh10 (get bm10 buf))
+    (call assert_eq_u64
+      (bytes.load_u64_le bh10 (const u64 24) (const u64 0)) (const u64 1))
+    (let bmc (call (inst clear u64 u32) bm10))
+    (let bhc (get bmc buf))
+    (call assert_eq_i64 bhc bh10)
+    (call assert_eq_u64 (get bmc len) (const u64 0))
+    (call assert_eq_u64 (get bmc cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmc kstride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmc vstride)) (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get bmc flags)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 0) (const u64 0)) (call magic))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 8) (const u64 0)) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 16) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u32_le bhc (const u64 32) (const u64 0)) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u32_le bhc (const u64 36) (const u64 0)) (const u64 4))
+    (call assert_eq_u64
+      (bytes.load_u32_le bhc (const u64 40) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u32_le bhc (const u64 44) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 48) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le bhc (const u64 56) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (call count_state bhc (const u64 8) (const u64 0))
+      (const u64 8))
+    (call check_zero_range bhc (const u64 64) (const u64 320))
+    (call assert_eq_u64 (bytes.len bhc) (const u64 320))
+    (println "b_clear")
+    (call println_u64 (call (inst len_h u64 u32) bhc))
+    (call println_u64 (call (inst capacity_h u64 u32) bhc))
+    (call println_u64
+      (bytes.load_u64_le bhc (const u64 24) (const u64 0)))
+    (call println_u64 (bytes.len bhc))''')
+    b.append(_put_u64u32('bi7', 'bmc', 'bmr1', 7, 77, True, False, 0,
+                         href='hash_zero_u64', eref='eq_u64'))
+    b.append(_remove_u64u32('br5', 'bmr1', 'bmr2', 7, True, True, 77,
+                            href='hash_zero_u64', eref='eq_u64'))
+    b.append(_put_u64u32('bi8', 'bmr2', 'bmr3', 8, 88, True, False, 0,
+                         href='hash_zero_u64', eref='eq_u64'))
+    b.append('''    (let bmrc (call (inst clear u64 u32) bmr3))
+    (let bmrc4 (call (inst put u64 u32) bmrc
+      (const u64 9) (const u32 99)
+      (fnref hash_zero_u64) (fnref eq_u64)))
+    (let bmrcok (get bmrc4 ok))
+    (let bmrchad (get bmrc4 had))
+    (let bmr4mold (get bmrc4 old))
+    (let bmr4m (get bmrc4 map))
+    (drop bmrc4)
+    (call assert_true bmrcok)
+    (call assert_false bmrchad)
+    (call assert_eq_u64 (cast wrap u64 bmr4mold) (const u64 0))
+    (drop bmr4mold)
+    (let bmr4h (get bmr4m buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) bmr4h) (const u64 1))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) bmr4h)
+      (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le bmr4h (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64 u32) bmr4h (const u64 7)
+        (fnref hash_zero_u64) (fnref eq_u64)))
+    (call assert_false
+      (call (inst contains_h u64 u32) bmr4h (const u64 8)
+        (fnref hash_zero_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) bmr4h (const u64 9) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 99))
+    (println "b_reuse")
+    (call println_u64 (call (inst len_h u64 u32) bmr4h))
+    (call println_u64 (call (inst capacity_h u64 u32) bmr4h))
+    (call println_u64
+      (bytes.load_u64_le bmr4h (const u64 24) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) bmr4h (const u64 9) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64))))''')
+    b.append('''    (let bmr4h2 (get bmr4m buf))
+    (let bmsn1 (call snapshot_bytes bmr4h2 (const u64 320)))
+    (let bmisr (call (inst remove u64 u32)
+      (call (inst snap u64 u32) bmr4h2 (const u64 2) (const u64 8)
+        (const u32 8) (const u32 4) (const u32 0))
+      (const u64 9) (fnref hash_zero_u64) (fnref eq_u64)))
+    (let bmisrok (get bmisr ok))
+    (let bmisrhad (get bmisr had))
+    (let bmisrold (get bmisr old))
+    (let bmismap (get bmisr map))
+    (drop bmisr)
+    (call assert_false bmisrok)
+    (call assert_false bmisrhad)
+    (call assert_eq_u64 (cast wrap u64 bmisrold) (const u64 0))
+    (drop bmisrold)
+    (call assert_eq_i64 (get bmismap buf) bmr4h2)
+    (call assert_eq_u64 (get bmismap len) (const u64 2))
+    (call assert_eq_u64 (get bmismap cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmismap kstride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmismap vstride))
+      (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get bmismap flags))
+      (const u64 0))
+    (drop bmismap)
+    (let bmisc (call (inst clear u64 u32)
+      (call (inst snap u64 u32) bmr4h2 (const u64 0) (const u64 8)
+        (const u32 8) (const u32 4) (const u32 0))))
+    (call assert_eq_i64 (get bmisc buf) bmr4h2)
+    (call assert_eq_u64 (get bmisc len) (const u64 0))
+    (call assert_eq_u64 (get bmisc cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmisc kstride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get bmisc vstride))
+      (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get bmisc flags))
+      (const u64 0))
+    (drop bmisc)
+    (let bmsn2 (call snapshot_bytes bmr4h2 (const u64 320)))
+    (call assert_true
+      (call same_bytes bmsn1 bmsn2 (const u64 0) (const u64 320)))
+    (bytes.free bmsn1)
+    (bytes.free bmsn2)
+    (call (inst free u64 u32) bmr4m)
+    (return (const unit)))''')
+    bsrc = "\n".join(b)
+    split_at = bsrc.index("    (let br4r (call (inst remove u64 u32) bm9")
+    lines.append(bsrc[:split_at] + "\n    (return bm9))")
+    lines.append("  (fn check_b_clear\n"
+                 "    (params (bm9 (GMap u64 u32)))\n"
+                 "    (ret unit) (effects io alloc abort)\n"
+                 + bsrc[split_at:])
+
+    # ------------------------------------------------------------------
+    # check_growth
+    # ------------------------------------------------------------------
+    g = []
+    g.append('''  (fn check_growth
+    (params) (ret unit) (effects io alloc abort)
+    (let gm0 (call (inst new u64 u32)))''')
+    prev = 'gm0'
+    for i in range(1, 7):
+        nxt = f'gm{i}'
+        g.append(_put_u64u32(f'gpi{i}', prev, nxt, i, i * 11))
+        prev = nxt
+    g.append('''    (let gh6 (get gm6 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) gh6) (const u64 6))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) gh6) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le gh6 (const u64 24) (const u64 0)) (const u64 0))
+    (println "g1")
+    (call println_u64 (call (inst len_h u64 u32) gh6))
+    (call println_u64 (call (inst capacity_h u64 u32) gh6))
+    (call println_u64
+      (bytes.load_u64_le gh6 (const u64 24) (const u64 0)))''')
+    g.append(_put_u64u32('gpi7', 'gm6', 'gm7', 7, 77))
+    g.append('''    (let gh7 (get gm7 buf))
+    (let ggrew7 (ne gh7 gh6))
+    (call assert_true ggrew7)
+    (call assert_eq_u64 (call (inst len_h u64 u32) gh7) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) gh7)
+      (const u64 16))
+    (call assert_eq_u64 (get gm7 len) (const u64 7))
+    (call assert_eq_u64 (get gm7 cap) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le gh7 (const u64 16) (const u64 0)) (const u64 7))
+    (call assert_eq_u64
+      (bytes.load_u64_le gh7 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len gh7) (const u64 576))
+    (call assert_eq_u64
+      (band (get gm7 cap) (sub (get gm7 cap) (const u64 1))) (const u64 0))''')
+    for k in range(1, 8):
+        g.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) gh7 (const u64 {k}) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 {k * 11}))''')
+    g.append('''    (println "b_growth")
+    (call println_u64 (select gpi7ok (const u64 1) (const u64 0)))
+    (call println_u64 (select gpi7had (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64 u32) gh7))
+    (call println_u64 (call (inst len_h u64 u32) gh7))
+    (call println_u64
+      (bytes.load_u64_le gh7 (const u64 24) (const u64 0)))''')
+    # oops gpi7 old variable dropped by helper, ok
+    g.append('''    (let gpw (call (inst put u64 u32) gm7
+      (const u64 5) (const u32 555)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let gpwok (get gpw ok))
+    (let gpwhad (get gpw had))
+    (let gpwold (get gpw old))
+    (let gmw8 (get gpw map))
+    (drop gpw)
+    (call assert_true gpwok)
+    (call assert_true gpwhad)
+    (call assert_eq_u64 (cast wrap u64 gpwold) (const u64 55))
+    (drop gpwold)
+    (let gh8 (get gmw8 buf))
+    (call assert_eq_i64 gh8 gh7)
+    (call assert_eq_u64 (call (inst len_h u64 u32) gh8) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) gh8)
+      (const u64 16))
+    (println "g3")
+    (call println_u64 (select gpwok (const u64 1) (const u64 0)))
+    (call println_u64 (select gpwhad (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 55))
+    (call println_u64 (call (inst len_h u64 u32) gh8))
+    (call println_u64 (call (inst capacity_h u64 u32) gh8))''')
+    prev = 'gmw8'
+    for i in range(8, 13):
+        nxt = f'gm{i}'
+        g.append(_put_u64u32(f'gpi{i}', prev, nxt, i, i * 11))
+        prev = nxt
+    g.append('''    (let gh12 (get gm12 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) gh12) (const u64 12))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) gh12)
+      (const u64 16))
+    (call assert_eq_u64
+      (band (get gm12 cap) (sub (get gm12 cap) (const u64 1))) (const u64 0))
+    (println "g4")
+    (call println_u64 (call (inst len_h u64 u32) gh12))
+    (call println_u64 (call (inst capacity_h u64 u32) gh12))''')
+    g.append(_put_u64u32('gpi13', 'gm12', 'gm13', 13, 143))
+    g.append('''    (let gh13 (get gm13 buf))
+    (let ggrew13 (ne gh13 gh12))
+    (call assert_true ggrew13)
+    (call assert_eq_u64 (call (inst len_h u64 u32) gh13) (const u64 13))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) gh13)
+      (const u64 32))
+    (call assert_eq_u64 (get gm13 len) (const u64 13))
+    (call assert_eq_u64 (get gm13 cap) (const u64 32))
+    (call assert_eq_u64
+      (bytes.load_u64_le gh13 (const u64 16) (const u64 0)) (const u64 13))
+    (call assert_eq_u64
+      (bytes.load_u64_le gh13 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len gh13) (const u64 1088))
+    (call assert_eq_u64
+      (band (get gm13 cap) (sub (get gm13 cap) (const u64 1))) (const u64 0))''')
+    for k in range(1, 14):
+        expv = 555 if k == 5 else k * 11
+        g.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) gh13 (const u64 {k}) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 {expv}))''')
+    g.append('''    (println "g5")
+    (call println_u64 (call (inst len_h u64 u32) gh13))
+    (call println_u64 (call (inst capacity_h u64 u32) gh13))
+    (call println_u64
+      (bytes.load_u64_le gh13 (const u64 24) (const u64 0)))
+    (call println_u64 (select ggrew13 (const u64 1) (const u64 0)))
+    (println "gvals")
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) gh13 (const u64 13) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) gh13 (const u64 5) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call (inst free u64 u32) gm13)
+    (return (const unit)))''')
+    lines.append("\n".join(g))
+
+    # ------------------------------------------------------------------
+    # check_growth_pair
+    # ------------------------------------------------------------------
+    gp = []
+    gp.append('''  (fn check_growth_pair
+    (type-params (K V))
+    (params (label string))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let gxm0 (call (inst new K V)))''')
+    prev = 'gxm0'
+    for i in range(1, 8):
+        nxt = f'gxm{i}'
+        gp.append(f'''    (let gxr{i} (call (inst put K V) {prev}
+      (cast wrap K (const u64 {i}))
+      (cast wrap V (const u64 {i * 11}))
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let gxok{i} (get gxr{i} ok))
+    (let gxhad{i} (get gxr{i} had))
+    (let gxold{i} (get gxr{i} old))
+    (let {nxt} (get gxr{i} map))
+    (drop gxr{i})
+    (call assert_true gxok{i})
+    (call assert_false gxhad{i})
+    (call assert_eq_u64 (cast wrap u64 gxold{i}) (const u64 0))
+    (drop gxold{i})''')
+        prev = nxt
+    gp.append('''    (let gxh7 (get gxm7 buf))
+    (call assert_eq_u64 (call (inst len_h K V) gxh7) (const u64 7))
+    (call assert_eq_u64 (call (inst capacity_h K V) gxh7) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le gxh7 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len gxh7)
+      (add (call header_len) (mul (const u64 16) (call slot_size))))''')
+    for i in range(1, 8):
+        gp.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h K V) gxh7
+          (cast wrap K (const u64 {i}))
+          (cast wrap V (const u64 999))
+          (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+      (const u64 {i * 11}))''')
+    gp.append('''    (let gxrem (call (inst remove K V) gxm7
+      (cast wrap K (const u64 3))
+      (fnref (inst hash_any K)) (fnref (inst eq_any K))))
+    (let gxrok (get gxrem ok))
+    (let gxrhad (get gxrem had))
+    (let gxrold (get gxrem old))
+    (let gxm8 (get gxrem map))
+    (drop gxrem)
+    (call assert_true gxrok)
+    (call assert_true gxrhad)
+    (call assert_eq_u64 (cast wrap u64 gxrold) (const u64 33))
+    (drop gxrold)
+    (let gxh8 (get gxm8 buf))
+    (call assert_eq_u64 (call (inst len_h K V) gxh8) (const u64 6))
+    (call assert_eq_u64 (call (inst capacity_h K V) gxh8) (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le gxh8 (const u64 24) (const u64 0)) (const u64 1))
+    (println "gp")
+    (call println_u64 (call (inst capacity_h K V) gxh8))
+    (call println_u64 (call (inst len_h K V) gxh8))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h K V) gxh8
+          (cast wrap K (const u64 1))
+          (cast wrap V (const u64 0))
+          (fnref (inst hash_any K)) (fnref (inst eq_any K)))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h K V) gxh8
+          (cast wrap K (const u64 7))
+          (cast wrap V (const u64 0))
+          (fnref (inst hash_any K)) (fnref (inst eq_any K)))))
+    (call (inst free K V) gxm8)
+    (return (const unit)))''')
+    lines.append("\n".join(gp))
+
+    # ------------------------------------------------------------------
+    # check_b_tombstones
+    # ------------------------------------------------------------------
+    t = []
+    t.append('''  (fn check_b_tombstones
+    (params) (ret unit) (effects io alloc abort)
+    (let tm0 (call (inst new u64 u32)))''')
+    prev = 'tm0'
+    for i, (k, v) in enumerate([(10, 100), (20, 200), (30, 300),
+                                (40, 400), (50, 500), (60, 600)], 1):
+        nxt = f'tm{i}'
+        t.append(_put_u64u32(f'tpi{i}', prev, nxt, k, v,
+                             href='hash_zero_u64', eref='eq_u64'))
+        prev = nxt
+    t.append('''    (let th6 (get tm6 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) th6) (const u64 6))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) th6) (const u64 8))''')
+    t.append(_remove_u64u32('tri1', 'tm6', 'tm7', 10, True, True, 100,
+                            href='hash_zero_u64', eref='eq_u64'))
+    t.append(_remove_u64u32('tri2', 'tm7', 'tm8', 20, True, True, 200,
+                            href='hash_zero_u64', eref='eq_u64'))
+    t.append('''    (let th8 (get tm8 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) th8) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) th8) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le th8 (const u64 24) (const u64 0)) (const u64 2))''')
+    t.append(_put_u64u32('tpi7', 'tm8', 'tm9', 70, 700, True, False, 0,
+                         href='hash_zero_u64', eref='eq_u64'))
+    t.append('''    (let th9 (get tm9 buf))
+    (let tcomp (ne th9 th8))
+    (call assert_true tcomp)
+    (call assert_eq_u64 (call (inst len_h u64 u32) th9) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) th9) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le th9 (const u64 16) (const u64 0)) (const u64 5))
+    (call assert_eq_u64
+      (bytes.load_u64_le th9 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len th9) (const u64 320))
+    (call assert_eq_u64
+      (call count_state th9 (const u64 8) (const u64 2)) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64 u32) th9 (const u64 10)
+        (fnref hash_zero_u64) (fnref eq_u64)))
+    (call assert_false
+      (call (inst contains_h u64 u32) th9 (const u64 20)
+        (fnref hash_zero_u64) (fnref eq_u64)))''')
+    for k, v in [(30, 300), (40, 400), (50, 500), (60, 600), (70, 700)]:
+        t.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) th9 (const u64 {k}) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 {v}))''')
+    t.append('''    (println "b_tomb")
+    (call println_u64 (select tpi7ok (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64 u32) th9))
+    (call println_u64 (call (inst len_h u64 u32) th9))
+    (call println_u64
+      (bytes.load_u64_le th9 (const u64 24) (const u64 0)))
+    (call println_u64 (select tcomp (const u64 1) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) th9 (const u64 70) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64))))
+    (call (inst free u64 u32) tm9)''')
+    t.append('''    (let trm0 (call (inst new u64 u32)))''')
+    t.append(_put_u64u32('tri3', 'trm0', 'trm1', 1, 11,
+                         href='hash_zero_u64', eref='eq_u64'))
+    t.append(_put_u64u32('tri4', 'trm1', 'trm2', 2, 22,
+                         href='hash_zero_u64', eref='eq_u64'))
+    t.append(_remove_u64u32('tri5', 'trm2', 'trm3', 1, True, True, 11,
+                            href='hash_zero_u64', eref='eq_u64'))
+    t.append(_put_u64u32('tri6', 'trm3', 'trm4', 3, 33,
+                         href='hash_zero_u64', eref='eq_u64'))
+    t.append('''    (let trh4 (get trm4 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) trh4) (const u64 2))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) trh4) (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le trh4 (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (call count_state trh4 (const u64 8) (const u64 1)) (const u64 2))
+    (call assert_eq_u64
+      (call count_state trh4 (const u64 8) (const u64 2)) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64 u32) trh4 (const u64 1)
+        (fnref hash_zero_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) trh4 (const u64 2) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 22))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) trh4 (const u64 3) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 33))
+    (println "treuse")
+    (call println_u64 (call (inst len_h u64 u32) trh4))
+    (call println_u64
+      (bytes.load_u64_le trh4 (const u64 24) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64 u32) trh4))
+    (call println_u64
+      (call count_state trh4 (const u64 8) (const u64 2)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) trh4 (const u64 2) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) trh4 (const u64 3) (const u32 0)
+          (fnref hash_zero_u64) (fnref eq_u64))))
+    (call (inst free u64 u32) trm4)
+    (return (const unit)))''')
+    lines.append("\n".join(t))
+
+    # ------------------------------------------------------------------
+    # check_rehash
+    # ------------------------------------------------------------------
+    r = []
+    r.append('''  (fn check_rehash
+    (params) (ret unit) (effects io alloc abort)
+    (let rhm0 (call (inst new u64 u32)))''')
+    prev = 'rhm0'
+    for i in range(1, 6):
+        nxt = f'rhm{i}'
+        r.append(_put_u64u32(f'rhp{i}', prev, nxt, i, i * 10))
+        prev = nxt
+    r.append('''    (let rhm5h (get rhm5 buf))
+    (let rh16 (call (inst rehash u64 u32) rhm5
+      (const u64 16) (fnref hash_u64) (fnref eq_false_u64)))
+    (let rh16h (get rh16 buf))
+    (let rh16grew (ne rh16h rhm5h))
+    (call assert_true rh16grew)
+    (call assert_eq_u64 (get rh16 len) (const u64 5))
+    (call assert_eq_u64 (get rh16 cap) (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 (get rh16 kstride)) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get rh16 vstride)) (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get rh16 flags)) (const u64 0))
+    (call assert_eq_u64 (call (inst len_h u64 u32) rh16h) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) rh16h)
+      (const u64 16))
+    (call assert_eq_u64
+      (bytes.load_u64_le rh16h (const u64 16) (const u64 0)) (const u64 5))
+    (call assert_eq_u64
+      (bytes.load_u64_le rh16h (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len rh16h) (const u64 576))''')
+    for i in range(1, 6):
+        r.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh16h (const u64 {i}) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 {i * 10}))''')
+    r.append('''    (println "b_rehash")
+    (println "rh1")
+    (call println_u64 (call (inst len_h u64 u32) rh16h))
+    (call println_u64 (call (inst capacity_h u64 u32) rh16h))
+    (call println_u64
+      (bytes.load_u64_le rh16h (const u64 24) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh16h (const u64 1) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh16h (const u64 5) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (let rh8 (call (inst rehash u64 u32) rh16
+      (const u64 8) (fnref hash_u64) (fnref eq_u64)))
+    (let rh8h (get rh8 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) rh8h) (const u64 5))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) rh8h)
+      (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le rh8h (const u64 24) (const u64 0)) (const u64 0))''')
+    for i in range(1, 6):
+        r.append(f'''    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh8h (const u64 {i}) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 {i * 10}))''')
+    r.append('''    (println "rh2")
+    (call println_u64 (call (inst len_h u64 u32) rh8h))
+    (call println_u64 (call (inst capacity_h u64 u32) rh8h))
+    (call println_u64
+      (bytes.load_u64_le rh8h (const u64 24) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh8h (const u64 1) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rh8h (const u64 5) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))''')
+    r.append(_remove_u64u32('rhr1', 'rh8', 'rhmr3', 3, True, True, 30))
+    r.append('''    (let rhc (call (inst rehash u64 u32) rhmr3
+      (const u64 8) (fnref hash_u64) (fnref eq_u64)))
+    (let rhch (get rhc buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) rhch) (const u64 4))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) rhch)
+      (const u64 8))
+    (call assert_eq_u64
+      (bytes.load_u64_le rhch (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64 u32) rhch (const u64 3)
+        (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rhch (const u64 1) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 10))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rhch (const u64 5) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 50))
+    (println "rh3")
+    (call println_u64 (call (inst len_h u64 u32) rhch))
+    (call println_u64 (call (inst capacity_h u64 u32) rhch))
+    (call println_u64
+      (bytes.load_u64_le rhch (const u64 24) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rhch (const u64 1) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) rhch (const u64 3) (const u32 999)
+          (fnref hash_u64) (fnref eq_u64))))
+    (call (inst free u64 u32) rhc)''')
+    r.append('''    (let rim0 (call (inst new u64 u32)))''')
+    prev = 'rim0'
+    for i in range(1, 11):
+        nxt = f'rim{i}'
+        r.append(_put_u64u32(f'rip{i}', prev, nxt, i, i * 10))
+        prev = nxt
+    r.append('''    (let rih10 (get rim10 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) rih10) (const u64 10))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) rih10)
+      (const u64 16))
+    (let risnap (call snapshot_bytes rih10 (const u64 576)))''')
+    prev = 'rim10'
+    for idx, nc in enumerate([0, 1, 4, 3, 12, 1048577, 2097152, 8]):
+        nxt = f'rimx{idx}'
+        r.append(f'''    (let {nxt} (call (inst rehash u64 u32) {prev}
+      (const u64 {nc}) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_i64 (get {nxt} buf) rih10)
+    (call assert_eq_u64 (get {nxt} len) (const u64 10))
+    (call assert_eq_u64 (get {nxt} cap) (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 (get {nxt} kstride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get {nxt} vstride))
+      (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get {nxt} flags))
+      (const u64 0))''')
+        prev = nxt
+    r.append(f'''    (let risnap2 (call snapshot_bytes rih10 (const u64 576)))
+    (call assert_true
+      (call same_bytes risnap risnap2 (const u64 0) (const u64 576)))
+    (bytes.free risnap)
+    (bytes.free risnap2)
+    (println "rinv")
+    (call println_u64 (call (inst len_h u64 u32) rih10))
+    (call println_u64 (call (inst capacity_h u64 u32) rih10))
+    (call println_u64
+      (bytes.load_u64_le rih10 (const u64 24) (const u64 0)))
+    (call println_u64 (const u64 1))
+    (call (inst free u64 u32) {prev})''')
+    r.append('''    (let rfb (call forge (const u64 576) (call magic) (const u64 16)
+      (const u64 0) (const u64 0) (const u64 8) (const u64 4)
+      (const u64 0) (const u64 0) (const u64 0) (const u64 0)))''')
+    for i in range(10):
+        r.append(f'''    (call assert_true
+      (bytes.store_u64_le rfb (add (call slot_off (const u64 {i}))
+        (const u64 8)) (const u64 {i + 1})))
+    (call assert_true
+      (bytes.store_u32_le rfb (add (call slot_off (const u64 {i}))
+        (const u64 16)) (const u32 {100 + i})))
+    (call assert_true
+      (bytes.store_u32_le rfb (call slot_off (const u64 {i}))
+        (const u32 1)))''')
+    r.append('''    (call assert_true (call valid_header rfb))
+    (let rfsnap (call snapshot_bytes rfb (const u64 576)))
+    (let rfs (call (inst snap u64 u32) rfb
+      (const u64 0) (const u64 16) (const u32 8) (const u32 4)
+      (const u32 0)))
+    (let rfr (call (inst rehash u64 u32) rfs
+      (const u64 8) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_i64 (get rfr buf) rfb)
+    (call assert_eq_u64 (get rfr len) (const u64 0))
+    (call assert_eq_u64 (get rfr cap) (const u64 16))
+    (call assert_eq_u64 (cast wrap u64 (get rfr kstride))
+      (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get rfr vstride))
+      (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get rfr flags))
+      (const u64 0))
+    (let rfsnap2 (call snapshot_bytes rfb (const u64 576)))
+    (let rfsame
+      (call same_bytes rfsnap rfsnap2 (const u64 0) (const u64 576)))
+    (call assert_true rfsame)
+    (call assert_eq_u64
+      (bytes.load_u64_le rfb (const u64 16) (const u64 0)) (const u64 0))
+    (call assert_eq_u64
+      (bytes.load_u64_le rfb (const u64 24) (const u64 0)) (const u64 0))
+    (println "rrollback")
+    (call println_u64 (call (inst len_h u64 u32) rfb))
+    (call println_u64 (call (inst capacity_h u64 u32) rfb))
+    (call println_u64
+      (bytes.load_u64_le rfb (const u64 24) (const u64 0)))
+    (call println_u64 (select rfsame (const u64 1) (const u64 0)))
+    (bytes.free rfsnap)
+    (bytes.free rfsnap2)
+    (call (inst free u64 u32) rfr)
+    (return (const unit)))''')
+    rsrc = "\n".join(r)
+    rsplit = rsrc.index("    (let rim0 (call (inst new u64 u32)))")
+    lines.append(rsrc[:rsplit] + "\n    (return (const unit)))")
+    lines.append("  (fn check_rehash_invalid\n"
+                 "    (params) (ret unit) (effects io alloc abort)\n"
+                 + rsrc[rsplit:])
+
+    # ------------------------------------------------------------------
+    # check_max_cap
+    # ------------------------------------------------------------------
+    m = []
+    m.append('''  (fn check_max_cap
+    (params) (ret unit) (effects io alloc abort)
+    (let mxcap (call max_cap))
+    (let mxtotal (add (call header_len) (mul mxcap (call slot_size))))
+    (let mxh (bytes.new mxtotal))
+    (call assert_true (gt mxh (const i64 0)))
+    (call assert_true (bytes.set_len mxh mxtotal))
+    (call assert_true (bytes.store_u64_le mxh (const u64 0) (call magic)))
+    (call assert_true (bytes.store_u64_le mxh (const u64 8) mxcap))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 16) (const u64 734004)))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 24) (const u64 0)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 32) (const u32 8)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 36) (const u32 4)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 40) (const u32 0)))
+    (call assert_true
+      (bytes.store_u32_le mxh (const u64 44) (const u32 0)))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 48) (const u64 0)))
+    (call assert_true
+      (bytes.store_u64_le mxh (const u64 56) (const u64 0)))
+    (let mxoff0 (call slot_off (const u64 0)))
+    (let mxoff1 (call slot_off (const u64 1)))
+    (call assert_true
+      (bytes.store_u64_le mxh (add mxoff0 (const u64 8)) (const u64 7)))
+    (call assert_true
+      (bytes.store_u32_le mxh (add mxoff0 (const u64 16)) (const u32 77)))
+    (call assert_true
+      (bytes.store_u32_le mxh mxoff0 (const u32 1)))
+    (call assert_true
+      (bytes.store_u64_le mxh (add mxoff1 (const u64 8)) (const u64 8)))
+    (call assert_true
+      (bytes.store_u32_le mxh (add mxoff1 (const u64 16)) (const u32 88)))
+    (call assert_true
+      (bytes.store_u32_le mxh mxoff1 (const u32 1)))
+    (call assert_true (call valid_header mxh))
+    (call assert_true (call (inst valid u64 u32) mxh))
+    (let mxm (call (inst snap u64 u32) mxh
+      (const u64 734004) mxcap (const u32 8) (const u32 4) (const u32 0)))
+    (let mxhdr (call snapshot_bytes mxh (const u64 64)))
+    (let mxsl0 (call snapshot_range mxh mxoff0 (const u64 32)))
+    (let mxsl1 (call snapshot_range mxh mxoff1 (const u64 32)))
+    (let mxput (call (inst put u64 u32) mxm
+      (const u64 9) (const u32 99)
+      (fnref hash_zero_u64) (fnref eq_u64)))
+    (let mxpok (get mxput ok))
+    (let mxphad (get mxput had))
+    (let mxpold (get mxput old))
+    (let mxpm (get mxput map))
+    (drop mxput)
+    (call assert_false mxpok)
+    (call assert_false mxphad)
+    (call assert_eq_u64 (cast wrap u64 mxpold) (const u64 0))
+    (drop mxpold)
+    (call assert_eq_i64 (get mxpm buf) mxh)
+    (call assert_eq_u64 (get mxpm len) (const u64 734004))
+    (call assert_eq_u64 (get mxpm cap) mxcap)
+    (let mxhsame
+      (call same_bytes mxhdr mxh (const u64 0) (const u64 64)))
+    (let mxs0same
+      (call same_range mxh mxoff0 mxsl0 (const u64 32)))
+    (let mxs1same
+      (call same_range mxh mxoff1 mxsl1 (const u64 32)))
+    (let mxslsame (and mxs0same mxs1same))
+    (call assert_true mxhsame)
+    (call assert_true mxs0same)
+    (call assert_true mxs1same)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxh (const u64 8) (const u64 0)) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxh (const u64 16) (const u64 0))
+      (const u64 734004))
+    (println "b_max")
+    (println "maxfull")
+    (call println_u64 (select mxpok (const u64 1) (const u64 0)))
+    (call println_u64 (select mxphad (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 0))
+    (call println_u64 (get mxpm len))
+    (call println_u64 (get mxpm cap))
+    (call println_u64 (select mxhsame (const u64 1) (const u64 0)))
+    (call println_u64 (select mxslsame (const u64 1) (const u64 0)))
+    (let mxrm (call (inst remove u64 u32) mxpm
+      (const u64 7) (fnref hash_zero_u64) (fnref eq_u64)))
+    (let mxrok (get mxrm ok))
+    (let mxrhad (get mxrm had))
+    (let mxrold (get mxrm old))
+    (let mxr_m (get mxrm map))
+    (drop mxrm)
+    (call assert_true mxrok)
+    (call assert_true mxrhad)
+    (call assert_eq_u64 (cast wrap u64 mxrold) (const u64 77))
+    (drop mxrold)
+    (let mxrh (get mxr_m buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) mxrh)
+      (const u64 734003))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) mxrh) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mxrh (const u64 24) (const u64 0)) (const u64 1))
+    (call assert_eq_u64
+      (bytes.load_u32_le mxrh mxoff0 (const u64 0)) (const u64 2))
+    (println "maxremove")
+    (call println_u64 (select mxrok (const u64 1) (const u64 0)))
+    (call println_u64 (select mxrhad (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 77))
+    (call println_u64 (call (inst len_h u64 u32) mxrh))
+    (call println_u64 (call (inst capacity_h u64 u32) mxrh))
+    (call println_u64
+      (bytes.load_u64_le mxrh (const u64 24) (const u64 0)))
+    (let mxput2 (call (inst put u64 u32) mxr_m
+      (const u64 9) (const u32 99)
+      (fnref hash_zero_u64) (fnref eq_u64)))
+    (let mx2ok (get mxput2 ok))
+    (let mx2had (get mxput2 had))
+    (let mx2old (get mxput2 old))
+    (let mx2m (get mxput2 map))
+    (drop mxput2)
+    (call assert_true mx2ok)
+    (call assert_false mx2had)
+    (call assert_eq_u64 (cast wrap u64 mx2old) (const u64 0))
+    (drop mx2old)
+    (let mx2h (get mx2m buf))
+    (let mx2grew (ne mx2h mxrh))
+    (call assert_true mx2grew)
+    (call assert_eq_u64 (call (inst len_h u64 u32) mx2h) (const u64 2))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) mx2h) mxcap)
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 16) (const u64 0)) (const u64 2))
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 24) (const u64 0)) (const u64 0))
+    (call assert_eq_u64 (bytes.len mx2h) mxtotal)
+    (call assert_eq_u64
+      (bytes.load_u64_le mx2h (const u64 8) (const u64 0)) mxcap)
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) mx2h (const u64 8) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 88))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) mx2h (const u64 9) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 99))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) mx2h (const u64 7) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64)))
+      (const u64 999))
+    (println "maxcompact")
+    (call println_u64 (select mx2ok (const u64 1) (const u64 0)))
+    (call println_u64 (call (inst capacity_h u64 u32) mx2h))
+    (call println_u64 (call (inst len_h u64 u32) mx2h))
+    (call println_u64
+      (bytes.load_u64_le mx2h (const u64 24) (const u64 0)))
+    (call println_u64 (select mx2grew (const u64 1) (const u64 0)))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) mx2h (const u64 8) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64))))
+    (call println_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) mx2h (const u64 9) (const u32 999)
+          (fnref hash_zero_u64) (fnref eq_u64))))
+    (bytes.free mxhdr)
+    (bytes.free mxsl0)
+    (bytes.free mxsl1)
+    (call (inst free u64 u32) mx2m)
+    (return (const unit)))''')
+    lines.append("\n".join(m))
+
+    return "\n".join(lines)
+
+
+STATIC_STAGE_B = build_stage_b_source()
+
+
+def build_bad_stage_b_src():
+    labels = []
+    lines = [r'''  (fn check_bad_b_stage_b
+    (params (label string) (h i64) (blen u64)
+      (cnt u64) (cap u64) (ks u32) (vs u32) (fl u32))
+    (ret unit) (effects io alloc abort)
+    (println label)
+    (let before (call snapshot_bytes h blen))
+    (call assert_eq_u64 (call (inst len_h u64 u32) h) (const u64 0))
+    (call assert_eq_u64 (call (inst capacity_h u64 u32) h) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u64 u32) h (const u64 1)
+        (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u64 u32) h (const u64 1) (const u32 77)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 77))
+    (call assert_eq_u64
+      (call (inst len u64 u32)
+        (call (inst snap u64 u32) h cnt cap ks vs fl))
+      (const u64 0))
+    (call assert_eq_u64
+      (call (inst capacity u64 u32)
+        (call (inst snap u64 u32) h cnt cap ks vs fl))
+      (const u64 0))
+    (call assert_false
+      (call (inst contains u64 u32)
+        (call (inst snap u64 u32) h cnt cap ks vs fl)
+        (const u64 1) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or u64 u32)
+          (call (inst snap u64 u32) h cnt cap ks vs fl)
+          (const u64 1) (const u32 77)
+          (fnref hash_u64) (fnref eq_u64)))
+      (const u64 77))
+    (let bpr (call (inst put u64 u32)
+      (call (inst snap u64 u32) h cnt cap ks vs fl)
+      (const u64 2) (const u32 9)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let bprok (get bpr ok))
+    (let bprhad (get bpr had))
+    (let bprold (get bpr old))
+    (let bprm (get bpr map))
+    (drop bpr)
+    (call assert_false bprok)
+    (call assert_false bprhad)
+    (call assert_eq_u64 (cast wrap u64 bprold) (const u64 0))
+    (drop bprold)
+    (call assert_eq_i64 (get bprm buf) h)
+    (call assert_eq_u64 (get bprm len) cnt)
+    (call assert_eq_u64 (get bprm cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get bprm kstride))
+      (cast wrap u64 ks))
+    (call assert_eq_u64 (cast wrap u64 (get bprm vstride))
+      (cast wrap u64 vs))
+    (call assert_eq_u64 (cast wrap u64 (get bprm flags))
+      (cast wrap u64 fl))
+    (drop bprm)
+    (let brr (call (inst remove u64 u32)
+      (call (inst snap u64 u32) h cnt cap ks vs fl)
+      (const u64 2) (fnref hash_u64) (fnref eq_u64)))
+    (let brrok (get brr ok))
+    (let brrhad (get brr had))
+    (let brrold (get brr old))
+    (let brrm (get brr map))
+    (drop brr)
+    (call assert_false brrok)
+    (call assert_false brrhad)
+    (call assert_eq_u64 (cast wrap u64 brrold) (const u64 0))
+    (drop brrold)
+    (call assert_eq_i64 (get brrm buf) h)
+    (call assert_eq_u64 (get brrm len) cnt)
+    (call assert_eq_u64 (get brrm cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get brrm kstride))
+      (cast wrap u64 ks))
+    (call assert_eq_u64 (cast wrap u64 (get brrm vstride))
+      (cast wrap u64 vs))
+    (call assert_eq_u64 (cast wrap u64 (get brrm flags))
+      (cast wrap u64 fl))
+    (drop brrm)
+    (let bcm (call (inst clear u64 u32)
+      (call (inst snap u64 u32) h cnt cap ks vs fl)))
+    (call assert_eq_i64 (get bcm buf) h)
+    (call assert_eq_u64 (get bcm len) cnt)
+    (call assert_eq_u64 (get bcm cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get bcm kstride))
+      (cast wrap u64 ks))
+    (call assert_eq_u64 (cast wrap u64 (get bcm vstride))
+      (cast wrap u64 vs))
+    (call assert_eq_u64 (cast wrap u64 (get bcm flags))
+      (cast wrap u64 fl))
+    (drop bcm)
+    (let brm (call (inst rehash u64 u32)
+      (call (inst snap u64 u32) h cnt cap ks vs fl)
+      (const u64 16) (fnref hash_u64) (fnref eq_u64)))
+    (call assert_eq_i64 (get brm buf) h)
+    (call assert_eq_u64 (get brm len) cnt)
+    (call assert_eq_u64 (get brm cap) cap)
+    (call assert_eq_u64 (cast wrap u64 (get brm kstride))
+      (cast wrap u64 ks))
+    (call assert_eq_u64 (cast wrap u64 (get brm vstride))
+      (cast wrap u64 vs))
+    (call assert_eq_u64 (cast wrap u64 (get brm flags))
+      (cast wrap u64 fl))
+    (drop brm)
+    (call (inst free u64 u32)
+      (call (inst snap u64 u32) h cnt cap ks vs fl))
+    (let after (call snapshot_bytes h blen))
+    (call assert_true
+      (call same_bytes before after (const u64 0) blen))
+    (bytes.free before)
+    (bytes.free after)
+    (bytes.free h)
+    (println "ok")
+    (return (const unit)))
+
+  (fn check_bad_stage_b
+    (params) (ret unit) (effects io alloc abort)''']
+
+    def magic_expr(kind):
+        if kind == 'magic':
+            return '(call magic)'
+        if kind == 'magic_plus1':
+            return '(add (call magic) (const u64 1))'
+        return f'(const u64 {kind})'
+
+    cases = [
+        ('bad_magic0', 320, 0, 8, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_magic1', 320, 'magic_plus1', 8, 0, 0, 8, 4, 0, 0, 0, 0),
+        ('bad_cap0', 320, 'magic', 0, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_cap4', 320, 'magic', 4, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_cap3', 320, 'magic', 3, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_cap12', 320, 'magic', 12, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_capmax1', 320, 'magic', 1048577, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_len9', 320, 'magic', 8, 9, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_tombs9', 320, 'magic', 8, 0, 9, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_sum9', 320, 'magic', 8, 5, 4, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_ks0', 320, 'magic', 8, 0, 0, 0, 4, 0, 0, 0, 0, 0),
+        ('bad_ks2', 320, 'magic', 8, 0, 0, 2, 4, 0, 0, 0, 0, 0),
+        ('bad_ks16', 320, 'magic', 8, 0, 0, 16, 4, 0, 0, 0, 0, 0),
+        ('bad_vs0', 320, 'magic', 8, 0, 0, 8, 0, 0, 0, 0, 0, 0),
+        ('bad_vs2', 320, 'magic', 8, 0, 0, 8, 2, 0, 0, 0, 0, 0),
+        ('bad_vs16', 320, 'magic', 8, 0, 0, 8, 16, 0, 0, 0, 0, 0),
+        ('bad_flags1', 320, 'magic', 8, 0, 0, 8, 4, 1, 0, 0, 0, 0),
+        ('bad_pad1', 320, 'magic', 8, 0, 0, 8, 4, 0, 1, 0, 0, 0),
+        ('bad_res0', 320, 'magic', 8, 0, 0, 8, 4, 0, 0, 1, 0, 0),
+        ('bad_res1', 320, 'magic', 8, 0, 0, 8, 4, 0, 0, 0, 1, 0),
+        ('bad_ks4', 320, 'magic', 8, 0, 0, 4, 4, 0, 0, 0, 0, 0),
+        ('bad_vs8', 320, 'magic', 8, 0, 0, 8, 8, 0, 0, 0, 0, 0),
+        ('bad_ks1', 320, 'magic', 8, 0, 0, 1, 4, 0, 0, 0, 0, 0),
+        ('bad_vs1', 320, 'magic', 8, 0, 0, 8, 1, 0, 0, 0, 0, 0),
+        ('bad_len319', 319, 'magic', 8, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_len321', 321, 'magic', 8, 0, 0, 8, 4, 0, 0, 0, 0, 0),
+        ('bad_slot_magic', 320, 0, 8, 0, 0, 8, 4, 0, 0, 0, 0, 1),
+        ('bad_slot_cap3', 320, 'magic', 3, 0, 0, 8, 4, 0, 0, 0, 0, 1),
+        ('bad_slot_flags', 320, 'magic', 8, 0, 0, 8, 4, 1, 0, 0, 0, 1),
+    ]
+    rng = random.Random(0x676d6171)
+    for c in cases:
+        if len(c) == 12:
+            c = c + (0,)
+        (label, blen, mg, cap, cnt, tombs, ks, vs, flags, pad, r0,
+         r1, scribble) = c
+        labels.append(label)
+        lines.append(f'    (let bh_{label} (call forge (const u64 {blen})'
+                     f' {magic_expr(mg)} (const u64 {cap})'
+                     f' (const u64 {cnt}) (const u64 {tombs})'
+                     f' (const u64 {ks}) (const u64 {vs})'
+                     f' (const u64 {flags}) (const u64 {pad})'
+                     f' (const u64 {r0}) (const u64 {r1})))')
+        if scribble:
+            for _ in range(4):
+                slot = rng.randrange(8)
+                off = 64 + slot * 32
+                st = rng.choice([3, 7, 99, 4294967295])
+                key = rng.randrange(1 << 32)
+                val = rng.randrange(1 << 32)
+                lines.append(f'''    (call assert_true
+      (bytes.store_u32_le bh_{label} (const u64 {off})
+        (const u32 {st})))
+    (call assert_true
+      (bytes.store_u64_le bh_{label} (const u64 {off + 8})
+        (const u64 {key})))
+    (call assert_true
+      (bytes.store_u32_le bh_{label} (const u64 {off + 16})
+        (const u32 {val})))''')
+        lines.append(f'''    (call check_bad_b_stage_b "{label}" bh_{label}
+      (const u64 {blen}) (const u64 {cnt}) (const u64 {cap})
+      (const u32 {ks}) (const u32 {vs}) (const u32 {flags}))''')
+    for label, blen in [('bad_trunc10', 10), ('bad_trunc63', 63)]:
+        labels.append(label)
+        lines.append(f'    (let bh_{label} (call small_buf (const u64 {blen})))')
+        lines.append(f'''    (call check_bad_b_stage_b "{label}" bh_{label}
+      (const u64 {blen}) (const u64 0) (const u64 8)
+      (const u32 8) (const u32 4) (const u32 0))''')
+    lines.append('''    (println "u16ops")
+    (let u16m0 (call (inst new u64 u32)))
+    (let u16r1 (call (inst put u64 u32) u16m0
+      (const u64 1) (const u32 11)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let u16ok1 (get u16r1 ok))
+    (let u16had1 (get u16r1 had))
+    (let u16old1 (get u16r1 old))
+    (let u16m1 (get u16r1 map))
+    (drop u16r1)
+    (call assert_true u16ok1)
+    (call assert_eq_u64 (cast wrap u64 u16old1) (const u64 0))
+    (drop u16old1)
+    (let u16r2 (call (inst put u64 u32) u16m1
+      (const u64 2) (const u32 22)
+      (fnref hash_u64) (fnref eq_u64)))
+    (let u16m2 (get u16r2 map))
+    (drop u16r2)
+    (let u16h (get u16m2 buf))
+    (call assert_eq_u64 (call (inst len_h u64 u32) u16h) (const u64 2))
+    (let u16before (call snapshot_bytes u16h (const u64 320)))
+    (let u16p (call (inst put u16 u32)
+      (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+        (const u32 2) (const u32 4) (const u32 0))
+      (const u16 3) (const u32 33)
+      (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+    (let u16pok (get u16p ok))
+    (let u16phad (get u16p had))
+    (let u16pold (get u16p old))
+    (let u16pm (get u16p map))
+    (drop u16p)
+    (call assert_false u16pok)
+    (call assert_false u16phad)
+    (call assert_eq_u64 (cast wrap u64 u16pold) (const u64 0))
+    (drop u16pold)
+    (call assert_eq_i64 (get u16pm buf) u16h)
+    (call assert_eq_u64 (get u16pm len) (const u64 2))
+    (call assert_eq_u64 (get u16pm cap) (const u64 8))
+    (call assert_eq_u64 (cast wrap u64 (get u16pm kstride))
+      (const u64 2))
+    (call assert_eq_u64 (cast wrap u64 (get u16pm vstride))
+      (const u64 4))
+    (call assert_eq_u64 (cast wrap u64 (get u16pm flags))
+      (const u64 0))
+    (drop u16pm)
+    (let u16rm (call (inst remove u16 u32)
+      (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+        (const u32 2) (const u32 4) (const u32 0))
+      (const u16 1)
+      (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+    (let u16rok (get u16rm ok))
+    (let u16rhad (get u16rm had))
+    (let u16rold (get u16rm old))
+    (let u16rmm (get u16rm map))
+    (drop u16rm)
+    (call assert_false u16rok)
+    (call assert_false u16rhad)
+    (call assert_eq_u64 (cast wrap u64 u16rold) (const u64 0))
+    (drop u16rold)
+    (call assert_eq_i64 (get u16rmm buf) u16h)
+    (call assert_eq_u64 (get u16rmm len) (const u64 2))
+    (call assert_eq_u64 (get u16rmm cap) (const u64 8))
+    (drop u16rmm)
+    (let u16cm (call (inst clear u16 u32)
+      (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+        (const u32 2) (const u32 4) (const u32 0))))
+    (call assert_eq_i64 (get u16cm buf) u16h)
+    (call assert_eq_u64 (get u16cm len) (const u64 2))
+    (call assert_eq_u64 (get u16cm cap) (const u64 8))
+    (drop u16cm)
+    (let u16rh (call (inst rehash u16 u32)
+      (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+        (const u32 2) (const u32 4) (const u32 0))
+      (const u64 16)
+      (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+    (call assert_eq_i64 (get u16rh buf) u16h)
+    (call assert_eq_u64 (get u16rh len) (const u64 2))
+    (call assert_eq_u64 (get u16rh cap) (const u64 8))
+    (drop u16rh)
+    (call assert_eq_u64 (call (inst len_h u16 u32) u16h) (const u64 0))
+    (call assert_eq_u64
+      (call (inst capacity_h u16 u32) u16h) (const u64 0))
+    (call assert_false
+      (call (inst contains_h u16 u32) u16h (const u16 1)
+        (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or_h u16 u32) u16h (const u16 1) (const u32 9)
+          (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+      (const u64 9))
+    (call assert_false
+      (call (inst contains u16 u32)
+        (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+          (const u32 2) (const u32 4) (const u32 0))
+        (const u16 1)
+        (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+    (call assert_eq_u64
+      (cast wrap u64
+        (call (inst get_or u16 u32)
+          (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+            (const u32 2) (const u32 4) (const u32 0))
+          (const u16 1) (const u32 9)
+          (fnref (inst hash_any u16)) (fnref (inst eq_any u16))))
+      (const u64 9))
+    (call (inst free u16 u32)
+      (call (inst snap u16 u32) u16h (const u64 2) (const u64 8)
+        (const u32 2) (const u32 4) (const u32 0)))
+    (let u16after (call snapshot_bytes u16h (const u64 320)))
+    (call assert_true
+      (call same_bytes u16before u16after (const u64 0) (const u64 320)))
+    (bytes.free u16before)
+    (bytes.free u16after)
+    (call assert_eq_u64 (call (inst len_h u64 u32) u16h) (const u64 2))
+    (call assert_true
+      (call (inst contains_h u64 u32) u16h (const u64 1)
+        (fnref hash_u64) (fnref eq_u64)))
+    (call (inst free u64 u32) u16m2)
+    (println "ok")
+    (return (const unit)))''')
+    labels.append('u16ops')
+    return "\n".join(lines), labels
+
+
+STATIC_BAD_STAGE_B, BAD_STAGE_B_LABELS = build_bad_stage_b_src()
+
+
+MASK64 = (1 << 64) - 1
+MAX_CAP = 1048576
+
+
+def _mix64(x):
+    x &= MASK64
+    x ^= x >> 33
+    x = (x * 0xff51afd7ed558ccd) & MASK64
+    x ^= x >> 33
+    x = (x * 0xc4ceb9fe1a85ec53) & MASK64
+    x ^= x >> 33
+    return x
+
+
+def _probe_start(hv, cap):
+    return _mix64(hv) & (cap - 1)
+
+
+class GMapModel:
+    def __init__(self, hmode):
+        self.hmode = hmode
+        self.cap = 8
+        self.states = [0] * self.cap
+        self.keys = [0] * self.cap
+        self.vals = [0] * self.cap
+        self.tombs = 0
+        self.data = {}
+        self.events = {'grow': 0, 'compact': 0, 'reuse': 0,
+                       'clear': 0, 'rehash': 0, 'remove': 0}
+
+    def hash(self, key):
+        if self.hmode == 'zero':
+            return 0
+        if self.hmode == 'lowbit':
+            return key & 1
+        return key & MASK64
+
+    def _check(self):
+        live = {}
+        for i in range(self.cap):
+            if self.states[i] == 1:
+                live[self.keys[i]] = self.vals[i]
+        if live != self.data:
+            raise AssertionError(f'model mismatch {live} != {self.data}')
+
+    def _find_slot(self, key):
+        hv = self.hash(key)
+        slot = _probe_start(hv, self.cap)
+        mask = self.cap - 1
+        for _ in range(self.cap):
+            st = self.states[slot]
+            if st == 0:
+                return self.cap
+            if st == 1 and self.keys[slot] == key:
+                return slot
+            slot = (slot + 1) & mask
+        return self.cap
+
+    def _find_insert_slot(self, key):
+        hv = self.hash(key)
+        slot = _probe_start(hv, self.cap)
+        mask = self.cap - 1
+        first_tomb = self.cap
+        for _ in range(self.cap):
+            st = self.states[slot]
+            if st == 0:
+                return first_tomb if first_tomb != self.cap else slot
+            if st == 1 and self.keys[slot] == key:
+                return slot
+            if st == 2 and first_tomb == self.cap:
+                first_tomb = slot
+            slot = (slot + 1) & mask
+        return first_tomb if first_tomb != self.cap else self.cap
+
+    def _rehash(self, new_cap):
+        old_cap = self.cap
+        old_states = self.states
+        old_keys = self.keys
+        old_vals = self.vals
+        ns = [0] * new_cap
+        nk = [0] * new_cap
+        nv = [0] * new_cap
+        mask = new_cap - 1
+        for i in range(old_cap):
+            if old_states[i] == 1:
+                k = old_keys[i]
+                v = old_vals[i]
+                slot = _probe_start(self.hash(k), new_cap)
+                placed = False
+                for _ in range(new_cap):
+                    if ns[slot] == 0:
+                        ns[slot] = 1
+                        nk[slot] = k
+                        nv[slot] = v
+                        placed = True
+                        break
+                    slot = (slot + 1) & mask
+                if not placed:
+                    raise AssertionError('model rehash overflow')
+        self.cap = new_cap
+        self.states = ns
+        self.keys = nk
+        self.vals = nv
+        self.tombs = 0
+        self._check()
+
+    def put(self, key, val):
+        cnt = len(self.data)
+        if (cnt + self.tombs) * 10 >= self.cap * 7:
+            if cnt * 10 >= self.cap * 7:
+                if self.cap >= MAX_CAP:
+                    return False, False, 0
+                self._rehash(self.cap * 2)
+                self.events['grow'] += 1
+            else:
+                self._rehash(self.cap)
+                self.events['compact'] += 1
+        slot = self._find_insert_slot(key)
+        if slot == self.cap:
+            return False, False, 0
+        st = self.states[slot]
+        if st == 1:
+            old = self.vals[slot]
+            if self.keys[slot] != key:
+                raise AssertionError('model eq mismatch')
+            self.vals[slot] = val
+            self.data[key] = val
+            self._check()
+            return True, True, old
+        if st == 2 and self.tombs > 0:
+            self.tombs -= 1
+            self.events['reuse'] += 1
+        self.keys[slot] = key
+        self.vals[slot] = val
+        self.states[slot] = 1
+        self.data[key] = val
+        self._check()
+        return True, False, 0
+
+    def remove(self, key):
+        slot = self._find_slot(key)
+        if slot == self.cap:
+            return True, False, 0
+        old = self.vals[slot]
+        self.states[slot] = 2
+        self.tombs = self.tombs + 1 if self.tombs < self.cap else self.cap
+        del self.data[key]
+        self.events['remove'] += 1
+        self._check()
+        return True, True, old
+
+    def get_or(self, key, fallback):
+        slot = self._find_slot(key)
+        if slot == self.cap:
+            return fallback
+        return self.vals[slot]
+
+    def contains(self, key):
+        return self._find_slot(key) != self.cap
+
+    def clear(self):
+        self.states = [0] * self.cap
+        self.keys = [0] * self.cap
+        self.vals = [0] * self.cap
+        self.tombs = 0
+        self.data = {}
+        self.events['clear'] += 1
+        self._check()
+
+    def rehash(self, new_cap):
+        if new_cap < 8 or new_cap > MAX_CAP:
+            return
+        if (new_cap & (new_cap - 1)) != 0:
+            return
+        if new_cap < len(self.data):
+            return
+        self._rehash(new_cap)
+        self.events['rehash'] += 1
+
+
+def build_fuzz_src():
+    rng = random.Random(0x676d6170)
+    configs = [
+        dict(name='fza', K='u8', V='u8', ks=1, vs=1, hmode='zero',
+             href='(fnref (inst hash_zero u8))',
+             eref='(fnref (inst eq_any u8))',
+             keys=list(range(1, 9))),
+        dict(name='fzb', K='u32', V='u64', ks=4, vs=8, hmode='lowbit',
+             href='(fnref (inst hash_lowbit u32))',
+             eref='(fnref (inst eq_any u32))',
+             keys=list(range(1, 11))),
+        dict(name='fzc', K='u64', V='u32', ks=8, vs=4, hmode='identity',
+             href='(fnref hash_u64)', eref='(fnref eq_u64)',
+             keys=list(range(1, 15))),
+    ]
+    chunk_defs = []
+    runner_defs = []
+    expected = ['fuzz']
+    events_total = {}
+    for cfg in configs:
+        sim = GMapModel(cfg['hmode'])
+        K = cfg['K']
+        V = cfg['V']
+        ks = cfg['ks']
+        vs = cfg['vs']
+        href = cfg['href']
+        eref = cfg['eref']
+        pool = cfg['keys']
+        name = cfg['name']
+        cfg_lines = [
+            f'  (fn fuzz_run_{name}',
+            '    (params) (ret unit) (effects io alloc abort)',
+            f'    (let {name}q0 (call (inst new {K} {V})))',
+        ]
+        orch_prev = f'{name}q0'
+        chunk_lines = []
+        chunk_ops = 0
+        chunk_last = 'm'
+        chunk_count = 0
+        for idx in range(50):
+            r = rng.randrange(100)
+            base = f'{name}v{idx}'
+            nm = f'{name}m{idx + 1}'
+            label = f'{name}op{idx}'
+            prev_m = 'm' if chunk_ops == 0 else chunk_last
+            if r < 50:
+                key = rng.choice(pool)
+                val = rng.randrange(1, 200)
+                ok, had, old = sim.put(key, val)
+                chunk_lines.append(f'''    (let {base}r (call (inst put {K} {V}) {prev_m}
+      (const {K} {key}) (const {V} {val}) {href} {eref}))
+    (let {base}ok (get {base}r ok))
+    (let {base}had (get {base}r had))
+    (let {base}old (get {base}r old))
+    (let {nm} (get {base}r map))
+    (drop {base}r)
+    (let {base}h (get {nm} buf))
+    (println "{label}p")
+    (call println_u64 (select {base}ok (const u64 1) (const u64 0)))
+    (call println_u64 (select {base}had (const u64 1) (const u64 0)))
+    (call println_u64 (cast wrap u64 {base}old))
+    (drop {base}old)
+    (call println_u64 (call (inst len_h {K} {V}) {base}h))
+    (call println_u64 (call (inst capacity_h {K} {V}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}p', 1 if ok else 0,
+                                 1 if had else 0, old,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 80:
+                key = rng.choice(pool)
+                ok, had, old = sim.remove(key)
+                chunk_lines.append(f'''    (let {base}r (call (inst remove {K} {V}) {prev_m}
+      (const {K} {key}) {href} {eref}))
+    (let {base}ok (get {base}r ok))
+    (let {base}had (get {base}r had))
+    (let {base}old (get {base}r old))
+    (let {nm} (get {base}r map))
+    (drop {base}r)
+    (let {base}h (get {nm} buf))
+    (println "{label}r")
+    (call println_u64 (select {base}ok (const u64 1) (const u64 0)))
+    (call println_u64 (select {base}had (const u64 1) (const u64 0)))
+    (call println_u64 (cast wrap u64 {base}old))
+    (drop {base}old)
+    (call println_u64 (call (inst len_h {K} {V}) {base}h))
+    (call println_u64 (call (inst capacity_h {K} {V}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}r', 1 if ok else 0,
+                                 1 if had else 0, old,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 88:
+                key = rng.choice(pool)
+                fb = rng.randrange(1, 200)
+                got = sim.get_or(key, fb)
+                chunk_lines.append(f'''    (let {base}h (get {prev_m} buf))
+    (let {base}got (call (inst get_or {K} {V}) {prev_m}
+      (const {K} {key}) (const {V} {fb}) {href} {eref}))
+    (let {nm} (call (inst snap {K} {V}) {base}h
+      (const u64 {len(sim.data)}) (const u64 {sim.cap})
+      (const u32 {ks}) (const u32 {vs}) (const u32 0)))
+    (println "{label}g")
+    (call println_u64 (cast wrap u64 {base}got))
+    (drop {base}got)
+    (call println_u64 (const u64 {len(sim.data)}))
+    (call println_u64 (const u64 {sim.cap}))
+    (call println_u64 (const u64 {sim.tombs}))''')
+                expected.extend([f'{label}g', got, len(sim.data),
+                                 sim.cap, sim.tombs])
+            elif r < 94:
+                key = rng.choice(pool)
+                found = sim.contains(key)
+                chunk_lines.append(f'''    (let {base}h (get {prev_m} buf))
+    (let {base}c (call (inst contains {K} {V}) {prev_m}
+      (const {K} {key}) {href} {eref}))
+    (let {nm} (call (inst snap {K} {V}) {base}h
+      (const u64 {len(sim.data)}) (const u64 {sim.cap})
+      (const u32 {ks}) (const u32 {vs}) (const u32 0)))
+    (println "{label}c")
+    (call println_u64 (select {base}c (const u64 1) (const u64 0)))
+    (call println_u64 (const u64 {len(sim.data)}))
+    (call println_u64 (const u64 {sim.cap}))
+    (call println_u64 (const u64 {sim.tombs}))''')
+                expected.extend([f'{label}c', 1 if found else 0,
+                                 len(sim.data), sim.cap, sim.tombs])
+            elif r < 96:
+                sim.clear()
+                chunk_lines.append(f'''    (let {nm} (call (inst clear {K} {V}) {prev_m}))
+    (let {base}h (get {nm} buf))
+    (println "{label}x")
+    (call println_u64 (call (inst len_h {K} {V}) {base}h))
+    (call println_u64 (call (inst capacity_h {K} {V}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}x', 0, sim.cap, 0])
+            else:
+                nc = rng.choice([sim.cap, 3, 12, 4, 1048577,
+                                 sim.cap])
+                sim.rehash(nc)
+                chunk_lines.append(f'''    (let {nm} (call (inst rehash {K} {V}) {prev_m}
+      (const u64 {nc}) {href} {eref}))
+    (let {base}h (get {nm} buf))
+    (println "{label}h")
+    (call println_u64 (call (inst len_h {K} {V}) {base}h))
+    (call println_u64 (call (inst capacity_h {K} {V}) {base}h))
+    (call println_u64
+      (bytes.load_u64_le {base}h (const u64 24) (const u64 0)))''')
+                expected.extend([f'{label}h', len(sim.data),
+                                 sim.cap, sim.tombs])
+            chunk_last = nm
+            chunk_ops += 1
+            if chunk_ops == 8 or idx == 49:
+                fname = f'fuzz_{name}_{chunk_count}'
+                chunk_defs.append(
+                    f'  (fn {fname}\n'
+                    f'    (params (m (GMap {K} {V})))\n'
+                    f'    (ret (GMap {K} {V})) (effects io alloc abort)\n'
+                    + "\n".join(chunk_lines) + "\n"
+                    + f'    (return {chunk_last}))')
+                resvar = f'{name}q{chunk_count + 1}'
+                cfg_lines.append(
+                    f'    (let {resvar} (call {fname} {orch_prev}))')
+                orch_prev = resvar
+                chunk_count += 1
+                chunk_lines = []
+                chunk_ops = 0
+                chunk_last = 'm'
+        for ev, cnt in sim.events.items():
+            events_total[ev] = events_total.get(ev, 0) + cnt
+        cfg_lines.append(f'    (call (inst free {K} {V}) {orch_prev})')
+        cfg_lines.append('    (return (const unit)))')
+        runner_defs.append("\n".join(cfg_lines))
+    check_lines = ['''  (fn check_fuzz
+    (params) (ret unit) (effects io alloc abort)
+    (println "fuzz")
+    (call fuzz_run_fza)
+    (call fuzz_run_fzb)
+    (call fuzz_run_fzc)
+    (println "fuzz ok")
+    (return (const unit)))''']
+    expected.append('fuzz ok')
+    for need in ('grow', 'compact', 'reuse', 'clear', 'rehash'):
+        if events_total.get(need, 0) == 0:
+            raise AssertionError(f'fuzz seed missing event {need}: '
+                                 f'{events_total}')
+    return "\n".join(chunk_defs + runner_defs + check_lines), [str(x) for x in expected]
+
+STATIC_FUZZ, FUZZ_EXPECTED = build_fuzz_src()
+
+STATIC_STAGE_B_RUN = '''  (fn run_stage_b_core
+    (params) (ret unit) (effects io alloc abort)
+    (let bmid (call check_b_remove_clear))
+    (call check_b_clear bmid)
+    (call check_growth)
+    (call (inst check_growth_pair u8 u8) "grow-u8-u8")
+    (call (inst check_growth_pair u8 u32) "grow-u8-u32")
+    (call (inst check_growth_pair u8 u64) "grow-u8-u64")
+    (call (inst check_growth_pair u32 u8) "grow-u32-u8")
+    (call (inst check_growth_pair u32 u32) "grow-u32-u32")
+    (call (inst check_growth_pair u32 u64) "grow-u32-u64")
+    (call (inst check_growth_pair u64 u8) "grow-u64-u8")
+    (call (inst check_growth_pair u64 u32) "grow-u64-u32")
+    (call (inst check_growth_pair u64 u64) "grow-u64-u64")
+    (call check_b_tombstones)
+    (call check_rehash)
+    (call check_rehash_invalid)
+    (call check_bad_stage_b)
+    (return (const unit)))
+
+  (fn run_stage_b_fuzz
+    (params) (ret unit) (effects io alloc abort)
+    (call check_fuzz)
+    (return (const unit)))
+'''
+
 # ---------------------------------------------------------------------------
 # Expected stdout and main smoke program.
 # ---------------------------------------------------------------------------
@@ -1362,15 +3187,15 @@ for k in ("u8", "u32", "u64"):
 expected_lines.extend([
     "empty", "0", "8", "0", "77", "0", "88", "0", "8", "empty ok",
     "collision",
-    "full", "0", "0", "0", "6", "8", "1",
-    "over", "1", "1", "300", "6",
+    "full", "1", "0", "0", "7", "16", "1",
+    "over", "1", "1", "300", "7",
     "chain", "100", "200", "333", "400", "500", "600", "999", "0",
     "lowbit", "11", "22", "33", "44", "55", "66", "0",
     "collision ok",
     "states",
     "unknown", "2", "1", "66",
     "tomb", "1", "1", "0", "99", "0",
-    "full", "0", "0", "0", "8", "1",
+    "full", "1", "0", "0", "9", "16", "1",
     "states ok",
 ])
 invalid_labels = [
@@ -1390,16 +3215,50 @@ expected_lines.extend([
     "invalid ok",
     "mismatch", "mismatch ok",
     "u16", "u16 ok",
-    "gmap smoke ok",
 ])
+expected_lines.extend([
+    "b_remove_clear",
+    "b_removed", "1", "1", "200", "4", "8", "1",
+    "b_remiss", "1", "0", "0", "4", "8", "1",
+    "b_reinsert", "1", "0", "0", "5", "8", "0",
+    "b_lowbit", "3", "8", "2", "44", "33",
+    "b_clear", "0", "8", "0", "320",
+    "b_reuse", "1", "8", "0", "99",
+    "g1", "6", "8", "0",
+    "b_growth", "1", "0", "16", "7", "0",
+    "g3", "1", "1", "55", "7", "16",
+    "g4", "12", "16",
+    "g5", "13", "32", "0", "1",
+    "gvals", "143", "555",
+])
+for k in ("u8", "u32", "u64"):
+    for v in ("u8", "u32", "u64"):
+        expected_lines.extend([
+            f"grow-{k}-{v}", "gp", "16", "6", "11", "77",
+        ])
+expected_lines.extend([
+    "b_tomb", "1", "8", "5", "0", "1", "700",
+    "treuse", "2", "0", "8", "0", "22", "33",
+    "b_rehash",
+    "rh1", "5", "16", "0", "10", "50",
+    "rh2", "5", "8", "0", "10", "50",
+    "rh3", "4", "8", "0", "10", "999",
+    "rinv", "10", "16", "0", "1",
+    "rrollback", "0", "16", "0", "1",
+])
+for label in BAD_STAGE_B_LABELS:
+    expected_lines.extend([label, "ok"])
+expected_lines.extend(FUZZ_EXPECTED)
+expected_lines.append("gmap smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
 tmp = Path(tempfile.mkdtemp(prefix="anlgmap-"))
 src = tmp / "gmap_smoke.anl"
 src.write_text(f'''(anl 1 (module gmap_smoke_test)
   (import "{ANLS}/gmap.anl"
-    (only GMap GMapPut new len_h capacity_h len capacity
-          contains contains_h get_or get_or_h put free max_cap initial_cap
+    (only GMap GMapPut GMapRemove new len_h capacity_h len capacity
+          contains contains_h get_or get_or_h put remove clear rehash free
+          max_cap initial_cap
           header_len slot_size magic slot_off supported_k supported_v mix64
           probe_start valid_header valid load_key store_key load_val store_val
           invalid))
@@ -1414,8 +3273,12 @@ src.write_text(f'''(anl 1 (module gmap_smoke_test)
 {STATIC_INVALID}
 {STATIC_MISMATCH}
 {STATIC_U16}
-  (fn main
-    (params) (ret u32) (effects io alloc abort)
+{STATIC_STAGE_B}
+{STATIC_BAD_STAGE_B}
+{STATIC_FUZZ}
+{STATIC_STAGE_B_RUN}
+  (fn run_stage_a_checks
+    (params) (ret unit) (effects io alloc abort)
     (call check_helpers)
     (call check_stride_helpers)
     (call (inst check_pair u8 u8) "u8-u8" (const u64 0))
@@ -1433,6 +3296,13 @@ src.write_text(f'''(anl 1 (module gmap_smoke_test)
     (call check_invalid)
     (call check_mismatch)
     (call check_u16)
+    (return (const unit)))
+
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (call run_stage_a_checks)
+    (call run_stage_b_core)
+    (call run_stage_b_fuzz)
     (println "gmap smoke ok")
     (return (const u32 0))))
 ''')
@@ -1471,6 +3341,56 @@ if interp_lines != rn.stdout.splitlines():
 print("native stdout:")
 sys.stdout.write(rn.stdout.decode("utf-8"))
 print("native ASan/LSan: clean")
+
+# Max-capacity boundary test, native-only: the 1M-slot tombstone compression
+# scan exceeds the interpreter's fixed instruction budget.
+maxcap_lines = [
+    "b_max",
+    "maxfull", "0", "0", "0", "734004", "1048576", "1", "1",
+    "maxremove", "1", "1", "77", "734003", "1048576", "1",
+    "maxcompact", "1", "1048576", "2", "0", "1", "88", "99",
+]
+maxcap_expected = ("\n".join(maxcap_lines) + "\n").encode()
+max_stage = STATIC_STAGE_B[STATIC_STAGE_B.index("  (fn check_max_cap"):]
+max_src = tmp / "gmap_max_cap.anl"
+max_src.write_text(f'''(anl 1 (module gmap_max_cap_test)
+  (import "{ANLS}/gmap.anl"
+    (only GMap GMapPut GMapRemove new len_h capacity_h len capacity
+          contains contains_h get_or get_or_h put remove clear rehash free
+          max_cap initial_cap
+          header_len slot_size magic slot_off supported_k supported_v mix64
+          probe_start valid_header valid load_key store_key load_val store_val
+          invalid))
+  (import "{ANLS}/testing.anl"
+    (only assert_true assert_false assert_eq_bool assert_eq_u64 assert_eq_i64))
+  (import "{ANLS}/io.anl" (only println_u64))
+
+{STATIC_HELPERS}
+{max_stage}
+  (fn main
+    (params) (ret u32) (effects io alloc abort)
+    (call check_max_cap)
+    (return (const u32 0))))
+''')
+max_exe = tmp / "gmap_max_cap"
+rb_max = run("build", max_src, "-o", max_exe)
+if rb_max.returncode != 0 or rb_max.stderr:
+    fail("max-cap native build failed", rb_max.stderr)
+rn_max = subprocess.run([str(max_exe)], cwd=str(ROOT),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        env=asan_env(), timeout=180)
+if rn_max.returncode != 0:
+    fail("max-cap native executable failed", f"rc={rn_max.returncode}",
+         rn_max.stderr)
+check_sanitizer("max-cap native", rn_max.stderr)
+if rn_max.stderr:
+    fail("max-cap native executable wrote stderr", rn_max.stderr)
+if rn_max.stdout != maxcap_expected:
+    fail("max-cap native stdout mismatch",
+         f"expected: {maxcap_expected!r}", f"got: {rn_max.stdout!r}")
+print("max-cap native stdout:")
+sys.stdout.write(rn_max.stdout.decode("utf-8"))
+print("max-cap native ASan/LSan: clean")
 
 # emit-llvm determinism and monomorphized symbols.
 ll1 = run("emit-llvm", src)
@@ -2069,6 +3989,24 @@ probes.append((
 ''',
     ("E_TYPE_INVALID",
      "generic function hash_generic cannot be used as a function value"),
+))
+probes.append((
+    "moved map after remove",
+    f'''(anl 1 (module gmap_bad_moved_remove)
+  (import "{ANLS}/gmap.anl" (only GMap new remove len))
+  (fn hash_u64 (params (k u64)) (ret u64) (effects) (return k))
+  (fn eq_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (eq a b)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let m (call (inst new u64 u32)))
+    (let r (call (inst remove u64 u32) m
+      (const u64 1) (fnref hash_u64) (fnref eq_u64)))
+    (drop r)
+    (let n (call (inst len u64 u32) m))
+    (drop n)
+    (return (const u32 0))))
+''',
+    ("E_INIT_READ", "use of moved local"),
 ))
 for idx, (label, text, needles) in enumerate(probes):
     probe = tmp / f"gmap_probe_{idx}.anl"
