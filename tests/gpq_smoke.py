@@ -1794,6 +1794,17 @@ while len(forged_cases) < 12:
             continue
     forged_cases.append((ty, blen, cap, n, seq, stride, flags))
 
+# u16 sentinel cases: header geometry can look valid for stride 2, but
+# sizeof u16 == 2 is unsupported, so every public API must return its
+# sentinel/unchanged input without touching header or slots.
+for cap, n, seq, stride, flags in [
+    (8, 3, 0x55, 2, 0),
+    (8, 0, MASK64, 2, 0),
+    (1, 1, 7, 2, 0),
+    (16, 4, 9, 2, 1),
+]:
+    forged_cases.append(("u16", 32 + cap * 16, cap, n, seq, stride, flags))
+
 forged_lines = [
     "  (fn check_forged_fuzz",
     "    (params) (ret unit) (effects io alloc abort)",
@@ -1904,6 +1915,299 @@ STAGE_B_SOURCE = "\n".join([
 ])
 
 # ---------------------------------------------------------------------------
+# Stage C: seq saturation and populated-header corruption fuzz.
+# ---------------------------------------------------------------------------
+U64_MAX = (1 << 64) - 1
+
+
+def cmp_key_lt_py(a, b):
+    return (a >> 4) < (b >> 4)
+
+
+def sat_push_model(slots, cap, value, seq, cmp):
+    if len(slots) == cap:
+        cap *= 2
+    s = seq
+    i = len(slots)
+    slots.append(None)
+    while i > 0:
+        p = (i - 1) >> 1
+        pv, ps = slots[p]
+        if before(value, s, pv, ps, cmp):
+            slots[i] = (pv, ps)
+            i = p
+        else:
+            break
+    slots[i] = (value, s)
+    nseq = U64_MAX if seq == U64_MAX else seq + 1
+    return cap, nseq
+
+
+def sat_pop_model(slots, cmp):
+    rv = slots[0]
+    n = len(slots)
+    m = n - 1
+    if m == 0:
+        del slots[0]
+        return rv
+    last = slots.pop()
+    i = 0
+    while True:
+        left = 2 * i + 1
+        if left < m:
+            best = left
+            bv = slots[left]
+            right = left + 1
+            if right < m and before(slots[right][0], slots[right][1],
+                                   slots[left][0], slots[left][1], cmp):
+                best = right
+                bv = slots[right]
+            if before(bv[0], bv[1], last[0], last[1], cmp):
+                slots[i] = bv
+                i = best
+            else:
+                break
+        else:
+            break
+    slots[i] = last
+    return rv
+
+
+SAT_VALS = [5, 3, 8, 3, 1, 3]
+sat_slots = []
+sat_cap = 8
+sat_seq = U64_MAX
+for sat_v in SAT_VALS:
+    sat_cap, sat_seq = sat_push_model(sat_slots, sat_cap, sat_v, sat_seq,
+                                      cmp_lt)
+sat_slot_seqs = [s for _, s in sat_slots]
+sat_popped = []
+sat_tmp = list(sat_slots)
+while sat_tmp:
+    sat_popped.append(sat_pop_model(sat_tmp, cmp_lt)[0])
+
+# All four values share key 0 under cmp_key_lt, so the comparator treats
+# them as equal. At seq saturation they carry equal seq = u64::MAX and the
+# stable FIFO tie-break no longer applies (spec section 4.2); the observed
+# deterministic pop order comes from heap slot placement and is modelled
+# below against the Python reference heap.
+EQ_VALS = [1, 2, 3, 4]
+eq_slots = []
+eq_seq = U64_MAX
+for eq_v in EQ_VALS:
+    _, eq_seq = sat_push_model(eq_slots, 8, eq_v, eq_seq, cmp_key_lt_py)
+eq_slot_seqs = [s for _, s in eq_slots]
+eq_popped = []
+eq_tmp = list(eq_slots)
+while eq_tmp:
+    eq_popped.append(sat_pop_model(eq_tmp, cmp_key_lt_py)[0])
+
+BND_VALS = [9, 4]
+bnd_slots = []
+bnd_seq = U64_MAX - 1
+for bnd_v in BND_VALS:
+    _, bnd_seq = sat_push_model(bnd_slots, 8, bnd_v, bnd_seq, cmp_lt)
+bnd_slot_seqs = [s for _, s in bnd_slots]
+
+SAT_SRC_LINES = [
+    "  (fn check_seq_sat",
+    "    (params) (ret unit) (effects io alloc abort)",
+    '    (println "seq-sat")',
+    "    (let maxv (const u64 18446744073709551615))",
+    "    (let hsa (call forged_header (const u64 160) (const u64 8)",
+    "      (const u64 0) maxv (const u64 8) (const u64 0)))",
+    "    (call assert_true (gt hsa (const i64 0)))",
+    "    (let sa0 (call (inst snap u64) hsa (const u64 0) (const u64 8)",
+    "      (const u32 8) (const u32 0)))",
+]
+sa_var = "sa0"
+for idx, sat_v in enumerate(SAT_VALS, 1):
+    SAT_SRC_LINES.append(
+        f"    (let sa{idx} (call (inst push u64) {sa_var} "
+        f"(const u64 {sat_v}) (fnref (inst cmp_lt u64))))")
+    sa_var = f"sa{idx}"
+SAT_SRC_LINES.extend([
+    "    (call assert_eq_u64 (bytes.load_u64_le hsa (const u64 16)",
+    "      (const u64 0)) maxv)",
+    f"    (call assert_eq_u64 (bytes.load_u64_le hsa (const u64 8) "
+    f"(const u64 0)) (const u64 {len(SAT_VALS)}))",
+])
+for idx, slot_seq in enumerate(sat_slot_seqs):
+    off = 32 + idx * 16 + 8
+    SAT_SRC_LINES.append(
+        f"    (call assert_eq_u64 (bytes.load_u64_le hsa (const u64 {off}) "
+        f"(const u64 0)) (const u64 {slot_seq}))")
+SAT_SRC_LINES.append('    (println "popped")')
+pvar = sa_var
+for k, expected_val in enumerate(sat_popped, 1):
+    SAT_SRC_LINES.extend([
+        f"    (let pr{k} (call (inst pop u64) {pvar} (const u64 999) "
+        f"(fnref (inst cmp_lt u64))))",
+        f"    (let pq{k} (get pr{k} queue))",
+        f"    (let pv{k} (get pr{k} value))",
+        f"    (drop pr{k})",
+        f"    (call assert_eq_u64 pv{k} (const u64 {expected_val}))",
+        f"    (call println_u64 pv{k})",
+    ])
+    pvar = f"pq{k}"
+SAT_SRC_LINES.extend([
+    "    (call assert_eq_u64 (call (inst len_h u64) hsa) (const u64 0))",
+    "    (call assert_eq_u64 (bytes.load_u64_le hsa (const u64 16)",
+    "      (const u64 0)) maxv)",
+    f"    (call (inst free u64) {pvar})",
+    "    ; seq saturation: equal-seq ties are not FIFO; observed deterministic",
+    f"    ; order {eq_popped} matches the Python heap reference model.",
+    '    (println "equal-sat")',
+    "    (let hsb (call forged_header (const u64 160) (const u64 8)",
+    "      (const u64 0) maxv (const u64 8) (const u64 0)))",
+    "    (let sb0 (call (inst snap u64) hsb (const u64 0) (const u64 8)",
+    "      (const u32 8) (const u32 0)))",
+])
+sb_var = "sb0"
+for idx, eq_v in enumerate(EQ_VALS, 1):
+    SAT_SRC_LINES.append(
+        f"    (let sb{idx} (call (inst push u64) {sb_var} "
+        f"(const u64 {eq_v}) (fnref (inst cmp_key_lt u64))))")
+    sb_var = f"sb{idx}"
+SAT_SRC_LINES.extend([
+    "    (call assert_eq_u64 (bytes.load_u64_le hsb (const u64 16)",
+    "      (const u64 0)) maxv)",
+])
+for idx, slot_seq in enumerate(eq_slot_seqs):
+    off = 32 + idx * 16 + 8
+    SAT_SRC_LINES.append(
+        f"    (call assert_eq_u64 (bytes.load_u64_le hsb (const u64 {off}) "
+        f"(const u64 0)) (const u64 {slot_seq}))")
+ev_var = sb_var
+for k, expected_val in enumerate(eq_popped, 1):
+    SAT_SRC_LINES.extend([
+        f"    (let er{k} (call (inst pop u64) {ev_var} (const u64 999) "
+        f"(fnref (inst cmp_key_lt u64))))",
+        f"    (let eq{k} (get er{k} queue))",
+        f"    (let ev{k} (get er{k} value))",
+        f"    (drop er{k})",
+        f"    (call assert_eq_u64 ev{k} (const u64 {expected_val}))",
+        f"    (call println_u64 ev{k})",
+    ])
+    ev_var = f"eq{k}"
+SAT_SRC_LINES.extend([
+    f"    (call (inst free u64) {ev_var})",
+    '    (println "boundary-sat")',
+    "    (let hsc (call forged_header (const u64 160) (const u64 8)",
+    "      (const u64 0) (const u64 18446744073709551614) "
+    "(const u64 8) (const u64 0)))",
+    "    (let sc0 (call (inst snap u64) hsc (const u64 0) (const u64 8)",
+    "      (const u32 8) (const u32 0)))",
+    "    (let sc1 (call (inst push u64) sc0 (const u64 9) "
+    "(fnref (inst cmp_lt u64))))",
+    "    (call assert_eq_u64 (bytes.load_u64_le hsc (const u64 16)",
+    "      (const u64 0)) maxv)",
+    "    (call assert_eq_u64 (bytes.load_u64_le hsc (const u64 40)",
+    "      (const u64 0)) (const u64 18446744073709551614))",
+    "    (let sc2 (call (inst push u64) sc1 (const u64 4) "
+    "(fnref (inst cmp_lt u64))))",
+    "    (call assert_eq_u64 (bytes.load_u64_le hsc (const u64 16)",
+    "      (const u64 0)) maxv)",
+    f"    (call assert_eq_u64 (bytes.load_u64_le hsc (const u64 40) "
+    f"(const u64 0)) (const u64 {bnd_slot_seqs[0]}))",
+    f"    (call assert_eq_u64 (bytes.load_u64_le hsc (const u64 56) "
+    f"(const u64 0)) (const u64 {bnd_slot_seqs[1]}))",
+    "    (call println_u64 (bytes.load_u64_le hsc (const u64 16)",
+    "      (const u64 0)))",
+    "    (call println_u64 (bytes.load_u64_le hsc (const u64 40)",
+    "      (const u64 0)))",
+    "    (call println_u64 (bytes.load_u64_le hsc (const u64 56)",
+    "      (const u64 0)))",
+    "    (call (inst free u64) sc2)",
+    '    (println "seq-sat ok")',
+    "    (return (const unit)))",
+])
+SAT_SRC = "\n".join(SAT_SRC_LINES)
+SAT_EXPECTED = (
+    ["seq-sat", "popped"] + [str(v) for v in sat_popped] +
+    ["equal-sat"] + [str(v) for v in eq_popped] +
+    ["boundary-sat", str(bnd_seq), str(bnd_slot_seqs[0]),
+     str(bnd_slot_seqs[1]), "seq-sat ok"]
+)
+
+STATIC_C_HELPERS = r"""  (fn check_corrupt_c
+    (params) (ret unit) (effects io alloc abort)
+    (println "corrupt-c")
+    (let q0 (call (inst new u64)))
+    (let q1 (call (inst push u64) q0 (const u64 9)
+      (fnref (inst cmp_lt u64))))
+    (let q2 (call (inst push u64) q1 (const u64 4)
+      (fnref (inst cmp_lt u64))))
+    (let q3 (call (inst push u64) q2 (const u64 7)
+      (fnref (inst cmp_lt u64))))
+    (let h (get q3 buf))
+    (let c0 (bytes.load_u64_le h (const u64 0) (const u64 0)))
+    (let l0 (bytes.load_u64_le h (const u64 8) (const u64 0)))
+    (let s0 (bytes.load_u64_le h (const u64 16) (const u64 0)))
+    (let sf0 (bytes.load_u64_le h (const u64 24) (const u64 0)))
+    (let snap (call snapshot_bytes h (const u64 160)))
+    ; corrupt cap to non-power-of-two
+    (call assert_true (bytes.store_u64_le h (const u64 0) (const u64 3)))
+    (call (inst guard_invalid u64) h (const u64 160) l0 c0
+      (const u32 8) (const u32 0))
+    (call assert_true (bytes.store_u64_le h (const u64 0) c0))
+    ; corrupt len > cap
+    (call assert_true (bytes.store_u64_le h (const u64 8) (const u64 9)))
+    (call (inst guard_invalid u64) h (const u64 160) l0 c0
+      (const u32 8) (const u32 0))
+    (call assert_true (bytes.store_u64_le h (const u64 8) l0))
+    ; corrupt stride (low 32 bits at offset 24)
+    (call assert_true (bytes.store_u64_le h (const u64 24) (const u64 4)))
+    (call (inst guard_invalid u64) h (const u64 160) l0 c0
+      (const u32 8) (const u32 0))
+    ; corrupt flags (high 32 bits at offset 24), stride stays 8
+    (call assert_true
+      (bytes.store_u64_le h (const u64 24) (const u64 4294967304)))
+    (call (inst guard_invalid u64) h (const u64 160) l0 c0
+      (const u32 8) (const u32 0))
+    (call assert_true (bytes.store_u64_le h (const u64 24) sf0))
+    (call assert_true (call (inst valid u64) h))
+    (call assert_eq_u64 (call (inst len_h u64) h) l0)
+    (call assert_eq_u64 (call (inst capacity_h u64) h) c0)
+    (call assert_eq_u64 (bytes.load_u64_le h (const u64 16)
+      (const u64 0)) s0)
+    (call assert_true
+      (call same_bytes h snap (const u64 0) (const u64 160)))
+    (let r1 (call (inst pop u64)
+      (call (inst snap u64) h (const u64 3) c0
+        (const u32 8) (const u32 0))
+      (const u64 99) (fnref (inst cmp_lt u64))))
+    (let rq1 (get r1 queue))
+    (let rv1 (get r1 value))
+    (drop r1)
+    (call assert_eq_u64 rv1 (const u64 4))
+    (let r2 (call (inst pop u64) rq1 (const u64 99)
+      (fnref (inst cmp_lt u64))))
+    (let rq2 (get r2 queue))
+    (let rv2 (get r2 value))
+    (drop r2)
+    (call assert_eq_u64 rv2 (const u64 7))
+    (let r3 (call (inst pop u64) rq2 (const u64 99)
+      (fnref (inst cmp_lt u64))))
+    (let rq3 (get r3 queue))
+    (let rv3 (get r3 value))
+    (drop r3)
+    (call assert_eq_u64 rv3 (const u64 9))
+    (call assert_eq_u64 (call (inst len_h u64) h) (const u64 0))
+    (bytes.free snap)
+    (call (inst free u64) rq3)
+    (println "corrupt-c ok")
+    (return (const unit)))
+"""
+
+STAGE_C_SOURCE = "\n".join([STATIC_C_HELPERS, SAT_SRC])
+STAGE_C_CALLS = [
+    "    (call check_seq_sat)",
+    "    (call check_corrupt_c)",
+]
+STAGE_C_EXPECTED = SAT_EXPECTED + ["corrupt-c", "corrupt-c ok"]
+
+# ---------------------------------------------------------------------------
 # Expected stdout and main smoke program.
 # ---------------------------------------------------------------------------
 expected_lines = ["helpers", "before", "helpers ok"]
@@ -1937,6 +2241,7 @@ expected_lines.extend([
     "maxcap", "maxcap ok",
 ])
 expected_lines.extend(STAGE_B_EXPECTED)
+expected_lines.extend(STAGE_C_EXPECTED)
 expected_lines.append("gpq smoke ok")
 expected = ("\n".join(expected_lines) + "\n").encode()
 
@@ -1958,6 +2263,7 @@ src.write_text(f'''(anl 1 (module gpq_smoke_test)
 {CHECK_TYPE_SRC}
 {CHECK_GROWTH_SRC}
 {STAGE_B_SOURCE}
+{STAGE_C_SOURCE}
   (fn main
     (params) (ret u32) (effects io alloc abort)
     (call check_helpers)
@@ -1973,7 +2279,7 @@ src.write_text(f'''(anl 1 (module gpq_smoke_test)
     (call check_mismatch)
     (call check_grow_direct)
     (call check_maxcap)
-  ''' + "\n".join(STAGE_B_CALLS) + f'''
+  ''' + "\n".join(STAGE_B_CALLS) + "\n" + "\n".join(STAGE_C_CALLS) + f'''
     (println "gpq smoke ok")
     (return (const u32 0))))
 ''')
@@ -2505,6 +2811,348 @@ for needle in ("gpq_5F_5Fpop__", "gpq_5F_5Fpeek_5For__",
         fail(f"stage B cross emit-llvm missing symbol {needle}")
 print(f"cross stage B emit-llvm sha256 run1={bh1} run2={bh2} identical=yes")
 
+# ---------------------------------------------------------------------------
+# Stage C: .anh template round-trip for a generic gpq library module,
+# change detection, missing-template diagnostics, cross-module (inst ...)
+# consumption with (fnref (inst cmp u64)), tampered .anh build and
+# emit-llvm determinism.
+# ---------------------------------------------------------------------------
+ccross = cross / "stage_c"
+ccross.mkdir()
+clib_src = ccross / "gpq_c_lib.anl"
+clib_src.write_text(f'''(anl 1
+  (module gpq_c_lib)
+  (import "{ANLS}/gpq.anl"
+    (only GPQ GPQPop GPQPeek new push pop peek_or clear free capacity_h))
+  (fn cmp
+    (type-params (T))
+    (params (a T) (b T)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn push_u64
+    (params (q (GPQ u64)) (x u64)) (ret (GPQ u64)) (effects alloc)
+    (return (call (inst push u64) q x (fnref (inst cmp u64)))))
+  (fn pop_u64
+    (params (q (GPQ u64)) (fallback u64)) (ret (GPQPop u64)) (effects alloc)
+    (return (call (inst pop u64) q fallback (fnref (inst cmp u64)))))
+  (fn peek_u64
+    (params (q (GPQ u64)) (fallback u64)) (ret (GPQPeek u64))
+    (effects alloc)
+    (return (call (inst peek_or u64) q fallback (fnref (inst cmp u64)))))
+  (fn clear_u64
+    (params (q (GPQ u64))) (ret (GPQ u64)) (effects alloc)
+    (return (call (inst clear u64) q)))
+  (fn qop_generic
+    (type-params (T))
+    (params (a T) (b T) (fallback T)) (ret T) (effects alloc)
+    (let q0 (call (inst new T)))
+    (let q1 (call (inst push T) q0 a (fnref (inst cmp T))))
+    (let q2 (call (inst push T) q1 b (fnref (inst cmp T))))
+    (let pk (call (inst peek_or T) q2 fallback (fnref (inst cmp T))))
+    (let pkq (get pk queue))
+    (let pkv (get pk value))
+    (drop pk)
+    (drop pkv)
+    (let po (call (inst pop T) pkq fallback (fnref (inst cmp T))))
+    (let poq (get po queue))
+    (let pov (get po value))
+    (drop po)
+    (let cl (call (inst clear T) poq))
+    (call (inst free T) cl)
+    (return pov)))
+''')
+clib_anh = ccross / "gpq_c_lib.anh"
+clib_anh2 = ccross / "gpq_c_lib2.anh"
+cr1 = run("anh", clib_src, "-o", clib_anh)
+cr2 = run("anh", clib_src, "-o", clib_anh2)
+if cr1.returncode != 0 or cr1.stderr or cr2.returncode != 0 or cr2.stderr:
+    fail("stage C anh generation failed", cr1.stderr, cr2.stderr)
+if not clib_anh.exists() or not clib_anh2.exists():
+    fail("stage C anh did not write interface files")
+if clib_anh.read_bytes() != clib_anh2.read_bytes():
+    fail("stage C anh output is not deterministic")
+canh_text = clib_anh.read_text()
+c_anh_needles = [
+    "(templates",
+    "(fn std__gpq__push (type-params (T))",
+    "(fn std__gpq__pop (type-params (T))",
+    "(fn std__gpq__peek_or (type-params (T))",
+    "(fn std__gpq__clear (type-params (T))",
+    "(fn std__gpq__before (type-params (T))",
+    "(fn cmp (type-params (T))",
+    "(fn qop_generic (type-params (T))",
+    "(fn push_u64",
+    "(fn pop_u64",
+    "(fn peek_u64",
+    "(fn clear_u64",
+    "(call (inst std__gpq__push T)",
+    "(call (inst std__gpq__pop T)",
+    "(call (inst std__gpq__peek_or T)",
+    "(call (inst std__gpq__clear T)",
+    "(fnref (inst cmp T))",
+]
+for needle in c_anh_needles:
+    if needle not in canh_text:
+        fail(f"stage C .anh missing {needle!r}", canh_text)
+print(f"stage C .anh sha256={sha256(clib_anh.read_bytes())}")
+print("stage C .anh templates contains push/pop/peek_or/clear/before/cmp wrappers")
+cchk = run("anh", "--check", clib_anh, clib_src)
+if (cchk.returncode != 0 or cchk.stderr or
+        b"anh check ok: gpq_c_lib" not in cchk.stdout):
+    fail("stage C anh --check failed", cchk.stdout, cchk.stderr)
+print("stage C anh --check:", cchk.stdout.decode("utf-8").strip())
+
+# Template body change detection in the generic library template.
+clib_text = clib_src.read_text()
+cbody_mut = clib_text.replace(
+    "    (let cl (call (inst clear T) poq))\n",
+    "    (let extra_c (call (inst capacity_h T) (get poq buf)))\n"
+    "    (drop extra_c)\n"
+    "    (let cl (call (inst clear T) poq))\n", 1)
+if cbody_mut == clib_text:
+    fail("failed to construct stage C generic template body edit")
+clib_body = ccross / "gpq_c_lib_body.anl"
+clib_body.write_text(cbody_mut)
+rbody_c = run("check", clib_body)
+if (rbody_c.returncode != 0 or rbody_c.stderr or
+        b"check ok: gpq_c_lib" not in rbody_c.stdout):
+    fail("stage C template body edit check failed",
+         rbody_c.stdout, rbody_c.stderr)
+rbody_c_chk = run("anh", "--check", clib_anh, clib_body)
+cbody_err = rbody_c_chk.stderr.decode("utf-8", "replace")
+if rbody_c_chk.returncode != 1:
+    fail("stage C template body edit --check expected rc=1",
+         f"rc={rbody_c_chk.returncode}", cbody_err)
+for needle in ("anh check failed:", "template function qop_generic:",
+               "(extra_c u64)"):
+    if needle not in cbody_err:
+        fail(f"stage C template body edit --check missing {needle!r}",
+             cbody_err)
+print("stage C anh template body change: detected")
+
+# Template signature change detection in the generic library template.
+csig_mut = clib_text.replace(
+    "    (params (a T) (b T) (fallback T)) (ret T) (effects alloc)\n",
+    "    (params (a T) (b T) (fallback T) (extra u64)) "
+    "(ret T) (effects alloc)\n", 1)
+if csig_mut == clib_text:
+    fail("failed to construct stage C generic template signature edit")
+clib_sig_c = ccross / "gpq_c_lib_sig.anl"
+clib_sig_c.write_text(csig_mut)
+rsig_c = run("anh", "--check", clib_anh, clib_sig_c)
+csig_err = rsig_c.stderr.decode("utf-8", "replace")
+if rsig_c.returncode != 1:
+    fail("stage C template signature edit --check expected rc=1",
+         f"rc={rsig_c.returncode}", csig_err)
+for needle in ("anh check failed:", "template function qop_generic:",
+               "(params (a T) (b T) (fallback T) (extra u64))"):
+    if needle not in csig_err:
+        fail(f"stage C template signature edit --check missing {needle!r}",
+             csig_err)
+print("stage C anh template signature change: detected")
+
+# Mutating an imported std.gpq template body (pop) is detected too.
+cgpq_src = (ANLS / "gpq.anl").read_text()
+pop_marker = ("    (ret (GPQPop T))\n    (effects alloc)\n"
+              "    (let h (get v buf))")
+if pop_marker not in cgpq_src:
+    fail("gpq pop template marker not found")
+pop_mut = cgpq_src.replace(
+    pop_marker,
+    "    (ret (GPQPop T))\n    (effects alloc)\n"
+    "    (let fuzz_pop (const u64 0))\n"
+    "    (drop fuzz_pop)\n"
+    "    (let h (get v buf))", 1)
+cgpq_dep = ccross / "gpq_c_dep_mut.anl"
+cgpq_dep.write_text(pop_mut)
+clib_dep_c = ccross / "gpq_c_lib_depmut.anl"
+clib_dep_c.write_text(clib_text.replace(f"{ANLS}/gpq.anl",
+                                        str(cgpq_dep), 1))
+rdep_c = run("check", clib_dep_c)
+if (rdep_c.returncode != 0 or rdep_c.stderr or
+        b"check ok: gpq_c_lib" not in rdep_c.stdout):
+    fail("stage C std.gpq pop template mutation check failed",
+         rdep_c.stdout, rdep_c.stderr)
+rdep_c_chk = run("anh", "--check", clib_anh, clib_dep_c)
+cdep_err = rdep_c_chk.stderr.decode("utf-8", "replace")
+if rdep_c_chk.returncode != 1:
+    fail("stage C std.gpq pop template change --check expected rc=1",
+         f"rc={rdep_c_chk.returncode}", cdep_err)
+for needle in ("anh check failed:", "template function std__gpq__pop:",
+               "(fuzz_pop u64)"):
+    if needle not in cdep_err:
+        fail(f"stage C std.gpq pop template change --check missing "
+             f"{needle!r}", cdep_err)
+print("stage C anh std.gpq pop template change: detected")
+
+# Deleting the std.gpq push template entry from .anh triggers the
+# documented E_TYPE_INVALID [INTERFACE] missing-template diagnostic.
+clib_anh_lines = clib_anh.read_text().splitlines(keepends=True)
+kept_clib = [ln for ln in clib_anh_lines
+             if "(fn std__gpq__push (type-params (T))" not in ln]
+if len(kept_clib) != len(clib_anh_lines) - 1:
+    fail("failed to delete stage C std__gpq__push template entry",
+         f"before={len(clib_anh_lines)} after={len(kept_clib)}")
+missing_clib_anh = ccross / "gpq_c_lib_missing.anh"
+missing_clib_anh.write_text("".join(kept_clib))
+cmiss = run("anh", "--check", missing_clib_anh, clib_src)
+cmiss_err = cmiss.stderr.decode("utf-8", "replace")
+if cmiss.returncode != 1:
+    fail("stage C missing template --check expected rc=1",
+         f"rc={cmiss.returncode}", cmiss_err)
+cmiss_needles = (
+    "anh check failed:",
+    "template function std__gpq__push: missing in interface",
+    "E_TYPE_INVALID [INTERFACE] generic template for "
+    "gpq_c_lib.std__gpq__push<T> is missing from interface",
+)
+for needle in cmiss_needles:
+    if needle not in cmiss_err:
+        fail(f"stage C missing template --check missing {needle!r}",
+             cmiss_err)
+print("stage C missing std.gpq template: E_TYPE_INVALID detected")
+
+# Second module imports the library and consumes it through the validated
+# .anh with cross-module (fnref (inst cmp u64)).
+c_cross_src = ccross / "gpq_c_main.anl"
+c_cross_src.write_text(f'''(anl 1
+  (module gpq_c_main)
+  (import "{clib_src}" (only cmp push_u64 pop_u64 peek_u64 clear_u64
+    qop_generic))
+  (import "{ANLS}/gpq.anl"
+    (only GPQ GPQPop GPQPeek new push pop peek_or clear free capacity_h))
+  (import "{ANLS}/io.anl" (only println_u64))
+  (fn main
+    (params) (ret u32) (effects io alloc)
+    (let q0 (call (inst new u64)))
+    (let q1 (call push_u64 q0 (const u64 9)))
+    (let q2 (call push_u64 q1 (const u64 4)))
+    (let pk (call peek_u64 q2 (const u64 77)))
+    (let pkq (get pk queue))
+    (let pkv (get pk value))
+    (drop pk)
+    (call println_u64 pkv)
+    (let po (call pop_u64 pkq (const u64 66)))
+    (let poq (get po queue))
+    (let pov (get po value))
+    (drop po)
+    (call println_u64 pov)
+    (let q3 (call (inst push u64) poq (const u64 1)
+      (fnref (inst cmp u64))))
+    (let q4 (call (inst push u64) q3 (const u64 8)
+      (fnref (inst cmp u64))))
+    (let pk2 (call (inst peek_or u64) q4 (const u64 88)
+      (fnref (inst cmp u64))))
+    (let pk2q (get pk2 queue))
+    (let pk2v (get pk2 value))
+    (drop pk2)
+    (call println_u64 pk2v)
+    (let po2 (call (inst pop u64) pk2q (const u64 99)
+      (fnref (inst cmp u64))))
+    (let po2q (get po2 queue))
+    (let po2v (get po2 value))
+    (drop po2)
+    (call println_u64 po2v)
+    (let q5 (call clear_u64 po2q))
+    (call println_u64 (get q5 len))
+    (call println_u64 (call (inst capacity_h u64) (get q5 buf)))
+    (call (inst free u64) q5)
+    (call println_u64 (call (inst qop_generic u64) (const u64 9)
+      (const u64 4) (const u64 0)))
+    (let ux (call (inst qop_generic u8) (const u8 9) (const u8 4)
+      (const u8 0)))
+    (call println_u64 (cast wrap u64 ux))
+    (return (const u32 0))))
+''')
+c_cross_expected = b"4\n4\n1\n1\n0\n8\n4\n4\n"
+cc_chk = run("check", c_cross_src)
+if (cc_chk.returncode != 0 or cc_chk.stderr or
+        b"check ok: gpq_c_main" not in cc_chk.stdout):
+    fail("stage C cross check failed", cc_chk.stdout, cc_chk.stderr)
+print("stage C cross check:", cc_chk.stdout.decode("utf-8").strip())
+cc_run = run("run", c_cross_src)
+if cc_run.returncode != 0 or cc_run.stderr:
+    fail("stage C cross interpreter failed", f"rc={cc_run.returncode}",
+         cc_run.stderr)
+c_cross_interp = split_interp(cc_run.stdout, c_cross_expected)
+if c_cross_interp is None:
+    fail("stage C cross interpreter stdout mismatch",
+         f"expected: {c_cross_expected!r}", f"got: {cc_run.stdout!r}")
+c_cross_exe = ccross / "gpq_c_main"
+cc_build = run("build", c_cross_src, "-o", c_cross_exe)
+if cc_build.returncode != 0 or cc_build.stderr:
+    fail("stage C cross native build failed", cc_build.stderr)
+cc_native = subprocess.run([str(c_cross_exe)], cwd=str(ROOT),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=asan_env(), timeout=180)
+if cc_native.returncode != 0:
+    fail("stage C cross native executable failed",
+         f"rc={cc_native.returncode}", cc_native.stderr)
+check_sanitizer("stage C cross native", cc_native.stderr)
+if cc_native.stderr:
+    fail("stage C cross native executable wrote stderr", cc_native.stderr)
+if cc_native.stdout != c_cross_expected:
+    fail("stage C cross native stdout mismatch",
+         f"expected: {c_cross_expected!r}", f"got: {cc_native.stdout!r}")
+if c_cross_interp != cc_native.stdout.splitlines():
+    fail("stage C cross interpreter/native stdout lines differ",
+         c_cross_interp, cc_native.stdout.splitlines())
+print("stage C cross program stdout:")
+sys.stdout.write(cc_native.stdout.decode("utf-8"))
+
+# Stage C consumer emit-llvm determinism and gpq instance symbols.
+c_ll1 = run("emit-llvm", c_cross_src)
+c_ll2 = run("emit-llvm", c_cross_src)
+if (c_ll1.returncode != 0 or c_ll1.stderr or
+        c_ll2.returncode != 0 or c_ll2.stderr):
+    fail("stage C cross emit-llvm failed", c_ll1.stderr, c_ll2.stderr)
+if c_ll1.stdout != c_ll2.stdout:
+    fail("stage C cross emit-llvm is not deterministic")
+chc1 = sha256(c_ll1.stdout)
+chc2 = sha256(c_ll2.stdout)
+if chc1 != chc2:
+    fail("stage C cross emit-llvm sha256 differs")
+if b"anl_mono_" not in c_ll1.stdout:
+    fail("stage C cross emit-llvm missing monomorphized instances")
+for forbidden in (b"(type-params", b"(inst "):
+    if forbidden in c_ll1.stdout:
+        fail(f"stage C cross emit-llvm leaked {forbidden!r}")
+csyms_c = sorted(set(m.decode() for m in
+                     re.findall(rb"anl_mono_[A-Za-z0-9_]+", c_ll1.stdout)))
+for needle in ("gpq_5F_5Fpush__", "gpq_5F_5Fpop__",
+               "gpq_5F_5Fpeek_5For__", "gpq_5F_5Fbefore__",
+               "gpq_5F_5Fclear__", "qop_5Fgeneric__", "cmp__"):
+    if not any(needle in sym for sym in csyms_c):
+        fail(f"stage C cross emit-llvm missing symbol {needle}")
+for suffix in ("u64",):
+    for fn_needle in ("gpq_5F_5Fpush__", "gpq_5F_5Fpop__",
+                      "gpq_5F_5Fpeek_5For__", "gpq_5F_5Fbefore__"):
+        if not any(fn_needle in sym and sym.endswith(suffix)
+                   for sym in csyms_c):
+            fail(f"stage C cross emit-llvm missing {fn_needle} "
+                 f"instance for {suffix}")
+print(f"stage C cross emit-llvm sha256 run1={chc1} run2={chc2} identical=yes")
+
+# Tampering with the checked .anh rejects the consumer build and leaves no
+# output or cache artifacts.
+orig_clib_anh_bytes = clib_anh.read_bytes()
+clib_anh.write_text("".join(kept_clib))
+c_tampered_exe = ccross / "gpq_c_main_tampered"
+c_tamp = run("build", c_cross_src, "-o", c_tampered_exe)
+c_tamp_err = c_tamp.stderr.decode("utf-8", "replace")
+if c_tamp.returncode != 1:
+    fail("stage C tampered .anh build expected rc=1",
+         f"rc={c_tamp.returncode}", c_tamp_err)
+for needle in ("interface mismatch:", "gpq_c_lib.anh",
+               "missing from interface") + cmiss_needles[1:]:
+    if needle not in c_tamp_err:
+        fail(f"stage C tampered .anh build missing {needle!r}", c_tamp_err)
+if (c_tampered_exe.exists() or
+        Path(str(c_tampered_exe) + ".anlcache").exists() or
+        Path(str(c_tampered_exe) + ".anlinstcache").exists()):
+    fail("stage C tampered .anh build left output or cache")
+clib_anh.write_bytes(orig_clib_anh_bytes)
+print("stage C consumer build with tampered .anh: interface mismatch detected")
+
 # Negative probes.
 probes = [
     ("omitted inst push",
@@ -2850,6 +3498,39 @@ probes = [
   (fn main (params) (ret u32) (effects alloc)
     (let q (call (inst new u64)))
     (let r (call pure_pop q (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_EFFECT_MISMATCH",
+      "operation effect is not allowed by function declaration")),
+    ("pure caller peek_or effect mismatch",
+     f'''(anl 1 (module gpq_bad_effect_peek)
+  (import "{ANLS}/gpq.anl" (only GPQ GPQPeek new peek_or))
+  (fn cmp_u64 (params (a u64) (b u64)) (ret bool) (effects)
+    (return (lt a b)))
+  (fn pure_peek
+    (params (v (GPQ u64)) (fallback u64)
+      (cmp (fn (params u64 u64) (ret bool) (effects))))
+    (ret (GPQPeek u64)) (effects)
+    (return (call (inst peek_or u64) v fallback cmp)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call pure_peek q (const u64 0) (fnref cmp_u64)))
+    (drop r)
+    (return (const u32 0))))
+''',
+     ("E_EFFECT_MISMATCH",
+      "operation effect is not allowed by function declaration")),
+    ("pure caller clear effect mismatch",
+     f'''(anl 1 (module gpq_bad_effect_clear)
+  (import "{ANLS}/gpq.anl" (only GPQ new clear))
+  (fn pure_clear
+    (params (v (GPQ u64)))
+    (ret (GPQ u64)) (effects)
+    (return (call (inst clear u64) v)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let q (call (inst new u64)))
+    (let r (call pure_clear q))
     (drop r)
     (return (const u32 0))))
 ''',
