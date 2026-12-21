@@ -114,6 +114,8 @@ jobs:
         run: make gvec-each-test
       - name: Generic vector borrowed element access test
         run: make generics-borrow-test
+      - name: Generic vector borrowed element alias loan test
+        run: make generics-borrow-alias-test
       - name: Manifest parser smoke test
         run: make manifest-test
       - name: Manifest import resolution smoke test

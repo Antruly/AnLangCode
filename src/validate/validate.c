@@ -53,6 +53,7 @@ typedef struct anl_val_local {
 typedef struct anl_loan_info {
   const anl_sexpr *id;
   bool is_mut;
+  bool is_buffer;
   const anl_sexpr *region;
   const char *key;
   size_t key_len;
@@ -103,12 +104,31 @@ typedef struct anl_place_node {
   struct anl_place_node *next;
 } anl_place_node;
 
+/* Provenance of i64 values that denote bytes handles (phase 12(f2b2) 4e-2).
+ * FRESH: allocated by bytes.new/bytes.new_from_raw in this function.
+ * ALIAS: derived from a buffer source; key_len == 0 is a wildcard alias
+ * (source could not be attributed to a single buffer place). UNKNOWN covers
+ * parameters, call results and control-flow merges that cannot be proven. */
+typedef enum anl_prov_kind {
+  ANL_PROV_UNKNOWN = 0,
+  ANL_PROV_FRESH,
+  ANL_PROV_ALIAS
+} anl_prov_kind;
+
+typedef struct anl_prov {
+  uint8_t kind;
+  const char *key;
+  size_t key_len;
+} anl_prov;
+
 typedef struct anl_val_state {
   anl_place_state *places;
   uint8_t *loans;
   uint8_t *regions;
   uint8_t *temps;
   uint8_t *local_taint;
+  anl_prov *temp_prov;
+  anl_prov *local_prov;
   uint64_t *facts_true;
   uint64_t *facts_false;
 } anl_val_state;
@@ -1245,6 +1265,583 @@ static bool check_new_loan_conflict(anl_fn_val *fnv,
   return true;
 }
 
+/* Buffer loan / i64 handle provenance helpers (phase 12(f2b2) 4e-2). */
+
+static anl_prov prov_unknown(void) {
+  anl_prov p;
+  p.kind = (uint8_t)ANL_PROV_UNKNOWN;
+  p.key = NULL;
+  p.key_len = 0;
+  return p;
+}
+
+static anl_prov prov_fresh(void) {
+  anl_prov p;
+  p.kind = (uint8_t)ANL_PROV_FRESH;
+  p.key = NULL;
+  p.key_len = 0;
+  return p;
+}
+
+static anl_prov prov_alias(const char *key, size_t key_len) {
+  anl_prov p;
+  p.kind = (uint8_t)ANL_PROV_ALIAS;
+  p.key = key;
+  p.key_len = key_len;
+  return p;
+}
+
+static anl_prov prov_join(anl_prov a, anl_prov b) {
+  if (a.kind == (uint8_t)ANL_PROV_UNKNOWN ||
+      b.kind == (uint8_t)ANL_PROV_UNKNOWN) {
+    return prov_unknown();
+  }
+  if (a.kind == (uint8_t)ANL_PROV_FRESH &&
+      b.kind == (uint8_t)ANL_PROV_FRESH) {
+    return prov_fresh();
+  }
+  if (a.kind == (uint8_t)ANL_PROV_ALIAS &&
+      b.kind == (uint8_t)ANL_PROV_ALIAS) {
+    if (a.key_len == 0 && b.key_len == 0) {
+      return prov_alias(NULL, 0);
+    }
+    if (a.key_len == b.key_len && a.key_len > 0 &&
+        memcmp(a.key, b.key, a.key_len) == 0) {
+      return a;
+    }
+  }
+  return prov_unknown();
+}
+
+static bool type_is_handle_i64(const anl_sem_type *type) {
+  return type != NULL && type->kind == ANL_SEM_INT && type->bits == 64 &&
+         type->is_signed;
+}
+
+static bool type_is_buffer_struct(const anl_sem_type *type) {
+  while (type != NULL &&
+         (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT)) {
+    type = type->inner;
+  }
+  if (type == NULL || type->kind != ANL_SEM_NAMED || type->named == NULL) {
+    return false;
+  }
+  if (type->named->kind != ANL_NAMED_STRUCT) {
+    return false;
+  }
+  const anl_sexpr *decl = type->named->decl;
+  if (!is_list(decl)) {
+    return false;
+  }
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (is_form(field, "field") && field->as.list.len == 3 &&
+        atom_is(field->as.list.items[1], "buf") &&
+        atom_is(field->as.list.items[2], "i64")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static const anl_sem_type *type_field_type(anl_validator *val,
+                                           const anl_sem_type *type,
+                                           const anl_sexpr *field_name) {
+  while (type != NULL &&
+         (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT)) {
+    type = type->inner;
+  }
+  if (type == NULL || type->kind != ANL_SEM_NAMED ||
+      type->named == NULL || type->named->kind != ANL_NAMED_STRUCT) {
+    return NULL;
+  }
+  const anl_sexpr *decl = type->named->decl;
+  if (!is_list(decl)) {
+    return NULL;
+  }
+  for (size_t i = 3; i < decl->as.list.len; ++i) {
+    const anl_sexpr *field = decl->as.list.items[i];
+    if (is_form(field, "field") && field->as.list.len == 3 &&
+        atoms_equal(field->as.list.items[1], field_name)) {
+      anl_sem_type *ft = NULL;
+      if (anl_check_resolve_unscoped_type(val->checker,
+                                          field->as.list.items[2], &ft)) {
+        return ft;
+      }
+      return NULL;
+    }
+  }
+  return NULL;
+}
+
+static const anl_sem_type *expr_sem_type(anl_fn_val *fnv,
+                                         const anl_sexpr *expr) {
+  if (is_atom(expr)) {
+    if (is_temp_atom(expr)) {
+      const size_t ti = find_temp_info(fnv, expr);
+      return ti == (size_t)-1 ? NULL : fnv->temps[ti].type;
+    }
+    if (expr->as.atom.len >= 1 && expr->as.atom.data[0] == '$' &&
+        fnv->root_places != NULL) {
+      const size_t li = local_index_for_place(fnv, expr);
+      return li == (size_t)-1 ? NULL : fnv->locals[li].type;
+    }
+    return NULL;
+  }
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return NULL;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  if (atom_is(items[0], "deref") && expr->as.list.len == 2) {
+    const anl_sem_type *inner = expr_sem_type(fnv, items[1]);
+    if (inner != NULL &&
+        (inner->kind == ANL_SEM_REF || inner->kind == ANL_SEM_REF_MUT)) {
+      return inner->inner;
+    }
+    return NULL;
+  }
+  if ((atom_is(items[0], "field") || atom_is(items[0], "get")) &&
+      expr->as.list.len == 3) {
+    const anl_sem_type *base = expr_sem_type(fnv, items[1]);
+    if (base == NULL) {
+      return NULL;
+    }
+    return type_field_type(fnv->validator, base, items[2]);
+  }
+  if (atom_is(items[0], "index") && expr->as.list.len == 3) {
+    const anl_sem_type *base = expr_sem_type(fnv, items[1]);
+    if (base != NULL && base->kind == ANL_SEM_ARRAY) {
+      return base->element;
+    }
+    return NULL;
+  }
+  return NULL;
+}
+
+static bool key_for_atom_ref(anl_fn_val *fnv, const anl_sexpr *atom,
+                             const char **out, size_t *out_len) {
+  if (!is_atom(atom)) {
+    return false;
+  }
+  if (is_temp_atom(atom)) {
+    const size_t ti = find_temp_info(fnv, atom);
+    if (ti != (size_t)-1 && fnv->temps[ti].origin_loan != (size_t)-1) {
+      const size_t li = fnv->temps[ti].origin_loan;
+      if (li < fnv->loan_count && fnv->loans[li].key != NULL &&
+          fnv->loans[li].key_len > 0) {
+        *out = fnv->loans[li].key;
+        *out_len = fnv->loans[li].key_len;
+        return true;
+      }
+    }
+    return key_copy_text(fnv, "@ref:", atom, out, out_len);
+  }
+  if (atom->as.atom.len >= 1 && atom->as.atom.data[0] == '$') {
+    return key_copy_text(fnv, "@ref:", atom, out, out_len);
+  }
+  return false;
+}
+
+static bool expr_buffer_base_key(anl_fn_val *fnv, const anl_sexpr *base,
+                                 const char **out, size_t *out_len) {
+  if (is_atom(base)) {
+    if (is_temp_atom(base)) {
+      const size_t ti = find_temp_info(fnv, base);
+      if (ti != (size_t)-1 && fnv->temps[ti].origin_loan != (size_t)-1) {
+        const size_t li = fnv->temps[ti].origin_loan;
+        if (li < fnv->loan_count && fnv->loans[li].key != NULL &&
+            fnv->loans[li].key_len > 0) {
+          *out = fnv->loans[li].key;
+          *out_len = fnv->loans[li].key_len;
+          return true;
+        }
+      }
+      const anl_sem_type *type = expr_sem_type(fnv, base);
+      if (type != NULL &&
+          (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT)) {
+        return key_copy_text(fnv, "@ref:", base, out, out_len);
+      }
+      return false;
+    }
+    if (base->as.atom.len >= 1 && base->as.atom.data[0] == '$') {
+      const anl_sem_type *type = expr_sem_type(fnv, base);
+      if (type != NULL &&
+          (type->kind == ANL_SEM_REF || type->kind == ANL_SEM_REF_MUT)) {
+        return key_copy_text(fnv, "@ref:", base, out, out_len);
+      }
+      return place_key_copy(fnv, base, out, out_len);
+    }
+    return false;
+  }
+  if (!is_list(base) || base->as.list.len == 0 ||
+      !is_atom(base->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)base->as.list.items;
+  if (atom_is(items[0], "deref") && base->as.list.len == 2 &&
+      is_atom(items[1])) {
+    return key_for_atom_ref(fnv, items[1], out, out_len);
+  }
+  return place_key_copy(fnv, base, out, out_len);
+}
+
+static bool prov_from_field_expr(anl_fn_val *fnv, const anl_sexpr *expr,
+                                 anl_prov *out) {
+  if (!is_list(expr) || expr->as.list.len != 3 ||
+      !is_atom(expr->as.list.items[0])) {
+    return false;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  const bool is_field = atom_is(items[0], "field");
+  const bool is_get = atom_is(items[0], "get");
+  if (!is_field && !is_get) {
+    return false;
+  }
+  const anl_sexpr *base = items[1];
+  const anl_sexpr *field_name = items[2];
+  const anl_sem_type *result_type = expr_sem_type(fnv, expr);
+  const anl_sem_type *base_type = expr_sem_type(fnv, base);
+  if (atom_is(field_name, "buf")) {
+    const char *key = NULL;
+    size_t key_len = 0;
+    if ((base_type != NULL && type_is_buffer_struct(base_type)) ||
+        (result_type != NULL && type_is_handle_i64(result_type))) {
+      if (expr_buffer_base_key(fnv, base, &key, &key_len)) {
+        *out = prov_alias(key, key_len);
+        return true;
+      }
+      if (type_is_buffer_struct(base_type)) {
+        *out = prov_alias(NULL, 0);
+        return true;
+      }
+    }
+  }
+  if (result_type != NULL && type_is_handle_i64(result_type) &&
+      base_type != NULL &&
+      (base_type->kind == ANL_SEM_NAMED ||
+       base_type->kind == ANL_SEM_ARRAY)) {
+    *out = prov_alias(NULL, 0);
+    return true;
+  }
+  return false;
+}
+
+static anl_prov eval_expr_prov(anl_fn_val *fnv, const anl_val_state *state,
+                               const anl_sexpr *expr) {
+  if (is_atom(expr)) {
+    if (is_temp_atom(expr)) {
+      const size_t ti = find_temp_info(fnv, expr);
+      if (ti != (size_t)-1) {
+        return state->temp_prov != NULL ? state->temp_prov[ti]
+                                        : prov_unknown();
+      }
+      return prov_unknown();
+    }
+    if (expr->as.atom.len >= 1 && expr->as.atom.data[0] == '$' &&
+        fnv->root_places != NULL) {
+      const size_t li = local_index_for_place(fnv, expr);
+      if (li != (size_t)-1) {
+        return state->local_prov != NULL ? state->local_prov[li]
+                                         : prov_unknown();
+      }
+    }
+    return prov_unknown();
+  }
+  if (!is_list(expr) || expr->as.list.len == 0 ||
+      !is_atom(expr->as.list.items[0])) {
+    return prov_unknown();
+  }
+  const anl_sexpr **items = (const anl_sexpr **)expr->as.list.items;
+  if ((atom_is(items[0], "copy") || atom_is(items[0], "move")) &&
+      expr->as.list.len == 2) {
+    return eval_expr_prov(fnv, state, items[1]);
+  }
+  anl_prov field_prov;
+  if (prov_from_field_expr(fnv, expr, &field_prov)) {
+    return field_prov;
+  }
+  return prov_unknown();
+}
+
+static bool atom_starts_with(const anl_sexpr *atom, const char *prefix) {
+  if (!is_atom(atom)) {
+    return false;
+  }
+  const size_t n = strlen(prefix);
+  return atom->as.atom.len >= n &&
+         memcmp(atom->as.atom.data, prefix, n) == 0;
+}
+
+/* Classify bytes.* handle operations. Returns true when the op accesses a
+ * bytes handle; *is_mut is false only for provably non-mutating reads. */
+static bool bytes_op_handle_access(const anl_sexpr *head, bool *is_mut) {
+  if (!is_atom(head) || !atom_starts_with(head, "bytes.")) {
+    return false;
+  }
+  if (atom_is(head, "bytes.new") || atom_is(head, "bytes.new_from_raw") ||
+      atom_is(head, "bytes.borrow_elem.shared") ||
+      atom_is(head, "bytes.borrow_elem.mut")) {
+    return false;
+  }
+  if (atom_is(head, "bytes.len") || atom_is(head, "bytes.capacity") ||
+      atom_is(head, "bytes.get_u8") || atom_is(head, "bytes.load_u64_le") ||
+      atom_is(head, "bytes.load_u64_le_unchecked") ||
+      atom_is(head, "bytes.load_u32_le") || atom_is(head, "bytes.as_string") ||
+      atom_is(head, "bytes.to_string") ||
+      atom_is(head, "bytes.slice_to_string") ||
+      atom_is(head, "bytes.slice_to_string_unchecked") ||
+      atom_is(head, "bytes.data_addr")) {
+    *is_mut = false;
+    return true;
+  }
+  *is_mut = true;
+  return true;
+}
+
+static bool bytes_op_mutating_name(const anl_sexpr *head) {
+  bool is_mut = false;
+  return bytes_op_handle_access(head, &is_mut) && is_mut;
+}
+
+static bool prov_matches_loan(const anl_fn_val *fnv, const anl_prov *prov,
+                              size_t loan_index) {
+  if (prov->kind != (uint8_t)ANL_PROV_ALIAS) {
+    return false;
+  }
+  if (prov->key_len == 0) {
+    return true;
+  }
+  const anl_loan_info *loan = &fnv->loans[loan_index];
+  if (loan->key == NULL || loan->key_len == 0) {
+    return false;
+  }
+  return keys_overlap(prov->key, prov->key_len, loan->key, loan->key_len);
+}
+
+static bool have_active_buffer_loan(const anl_fn_val *fnv,
+                                    const anl_val_state *state,
+                                    bool *any_mut) {
+  bool found = false;
+  bool mut = false;
+  for (size_t i = 0; i < fnv->loan_count; ++i) {
+    if (!fnv->loans[i].is_buffer || !loan_is_live(state->loans[i])) {
+      continue;
+    }
+    found = true;
+    if (loan_is_mut(fnv, i)) {
+      mut = true;
+    }
+  }
+  if (any_mut != NULL) {
+    *any_mut = mut;
+  }
+  return found;
+}
+
+static bool check_bytes_op_buffer_loan(anl_fn_val *fnv, anl_val_state *state,
+                                       const anl_sexpr *head,
+                                       const anl_sexpr *handle,
+                                       const anl_sexpr *at, bool report) {
+  bool is_mut = false;
+  if (!bytes_op_handle_access(head, &is_mut)) {
+    return true;
+  }
+  const anl_prov prov = eval_expr_prov(fnv, state, handle);
+  if (is_mut) {
+    if (prov.kind == (uint8_t)ANL_PROV_FRESH) {
+      return true;
+    }
+    if (prov.kind == (uint8_t)ANL_PROV_UNKNOWN) {
+      if (have_active_buffer_loan(fnv, state, NULL)) {
+        if (report) {
+          val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                   "cannot mutate buffer while a borrowed element reference "
+                   "is live");
+        }
+        return false;
+      }
+      return true;
+    }
+    for (size_t i = 0; i < fnv->loan_count; ++i) {
+      if (!fnv->loans[i].is_buffer || !loan_is_live(state->loans[i])) {
+        continue;
+      }
+      if (!prov_matches_loan(fnv, &prov, i)) {
+        continue;
+      }
+      if (report) {
+        val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                 "cannot mutate alias handle while a borrowed element "
+                 "reference is live");
+      }
+      return false;
+    }
+    return true;
+  }
+  /* Read-only access: only alias reads under an exclusive buffer loan are
+   * rejected. UNKNOWN reads stay allowed (documented conservative choice). */
+  if (prov.kind != (uint8_t)ANL_PROV_ALIAS) {
+    return true;
+  }
+  for (size_t i = 0; i < fnv->loan_count; ++i) {
+    if (!fnv->loans[i].is_buffer || !loan_is_live(state->loans[i]) ||
+        !loan_is_mut(fnv, i)) {
+      continue;
+    }
+    if (!prov_matches_loan(fnv, &prov, i)) {
+      continue;
+    }
+    if (report) {
+      val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+               "cannot read alias handle while an exclusive element "
+               "reference is live");
+    }
+    return false;
+  }
+  return true;
+}
+
+static bool fn_decl_may_write_buffers(anl_validator *val,
+                                      const anl_sexpr *decl,
+                                      const anl_sexpr **stack,
+                                      size_t depth) {
+  if (depth > 32u) {
+    return true;
+  }
+  for (size_t i = 0; i < depth; ++i) {
+    if (stack[i] == decl) {
+      return false;
+    }
+  }
+  stack[depth] = decl;
+  const anl_sexpr *blocks = find_fn_field(decl, "blocks");
+  if (!is_list(blocks)) {
+    return false;
+  }
+  for (size_t bi = 1; bi < blocks->as.list.len; ++bi) {
+    const anl_sexpr *block = blocks->as.list.items[bi];
+    if (!is_list(block) || block->as.list.len < 2) {
+      continue;
+    }
+    for (size_t j = 2; j + 1 < block->as.list.len; ++j) {
+      const anl_sexpr *op = instruction_op_form(block->as.list.items[j]);
+      if (!is_list(op) || op->as.list.len == 0 ||
+          !is_atom(op->as.list.items[0])) {
+        continue;
+      }
+      const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+      const size_t len = op->as.list.len;
+      const anl_sexpr *head = items[0];
+      if (bytes_op_mutating_name(head)) {
+        return true;
+      }
+      if (atom_is(head, "call")) {
+        const anl_sexpr *target = len >= 2 ? items[1] : NULL;
+        if (is_list(target) && is_form(target, "inst") &&
+            target->as.list.len >= 2) {
+          target = target->as.list.items[1];
+        }
+        if (!is_atom(target)) {
+          return true;
+        }
+        anl_fn_entry *entry = find_function_entry(val->checker, target);
+        if (entry == NULL) {
+          return true;
+        }
+        if (fn_decl_may_write_buffers(val, entry->decl, stack, depth + 1u)) {
+          return true;
+        }
+      } else if (atom_is(head, "call.indirect") ||
+                 atom_is(head, "call.fnptr") ||
+                 atom_is(head, "call.extern")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool call_target_may_write_buffers(anl_validator *val,
+                                          const anl_sexpr **items,
+                                          size_t len) {
+  if (len < 2) {
+    return true;
+  }
+  const anl_sexpr *target = items[1];
+  if (is_list(target) && is_form(target, "inst") &&
+      target->as.list.len >= 2) {
+    target = target->as.list.items[1];
+  }
+  if (!is_atom(target)) {
+    return true;
+  }
+  anl_fn_entry *entry = find_function_entry(val->checker, target);
+  if (entry == NULL) {
+    return true;
+  }
+  const anl_sexpr *stack[33];
+  return fn_decl_may_write_buffers(val, entry->decl, stack, 0);
+}
+
+static bool check_call_buffer_args(anl_fn_val *fnv, anl_val_state *state,
+                                   const anl_sexpr **items, size_t len,
+                                   const anl_sexpr *at, bool report) {
+  if (len < 2 || !have_active_buffer_loan(fnv, state, NULL)) {
+    return true;
+  }
+  const bool may_write =
+      call_target_may_write_buffers(fnv->validator, items, len);
+  for (size_t i = 2; i < len; ++i) {
+    const anl_sexpr *arg = items[i];
+    if (!type_is_handle_i64(expr_sem_type(fnv, arg))) {
+      continue;
+    }
+    const anl_prov prov = eval_expr_prov(fnv, state, arg);
+    if (prov.kind == (uint8_t)ANL_PROV_FRESH) {
+      continue;
+    }
+    if (may_write) {
+      if (prov.kind == (uint8_t)ANL_PROV_UNKNOWN) {
+        if (report) {
+          val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                   "cannot mutate buffer while a borrowed element reference "
+                   "is live");
+        }
+        return false;
+      }
+      for (size_t li = 0; li < fnv->loan_count; ++li) {
+        if (!fnv->loans[li].is_buffer ||
+            !loan_is_live(state->loans[li]) ||
+            !prov_matches_loan(fnv, &prov, li)) {
+          continue;
+        }
+        if (report) {
+          val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                   "cannot mutate alias handle while a borrowed element "
+                   "reference is live");
+        }
+        return false;
+      }
+    } else if (prov.kind == (uint8_t)ANL_PROV_ALIAS) {
+      for (size_t li = 0; li < fnv->loan_count; ++li) {
+        if (!fnv->loans[li].is_buffer ||
+            !loan_is_live(state->loans[li]) || !loan_is_mut(fnv, li) ||
+            !prov_matches_loan(fnv, &prov, li)) {
+          continue;
+        }
+        if (report) {
+          val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+                   "cannot read alias handle while an exclusive element "
+                   "reference is live");
+        }
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 static bool parse_integer_literal(const anl_sexpr *atom,
                                   const anl_sem_type *type,
                                   int64_t *signed_out, uint64_t *unsigned_out) {
@@ -2274,6 +2871,43 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       return val_fail(fnv->validator, form, ANL_DIAG_E_UNSAFE_CONTEXT,
                       "UNSAFE", unsafe_reason);
     }
+  }
+
+  /* Phase 12(f2b2) 4e-2: propagate i64 handle provenance and enforce buffer
+   * loan aliasing rules. */
+  if (is_form(form, "let") && form->as.list.len == 3 &&
+      is_temp_atom(form->as.list.items[1])) {
+    const size_t ti = find_temp_info(fnv, form->as.list.items[1]);
+    if (ti != (size_t)-1 && state->temp_prov != NULL) {
+      anl_prov rp = prov_unknown();
+      if (atom_is(head, "bytes.new") ||
+          atom_is(head, "bytes.new_from_raw")) {
+        rp = prov_fresh();
+      } else if ((atom_is(head, "copy") || atom_is(head, "move")) &&
+                 len == 2) {
+        rp = eval_expr_prov(fnv, state, items[1]);
+      } else if ((atom_is(head, "field") || atom_is(head, "get")) &&
+                 len == 3) {
+        (void)prov_from_field_expr(fnv, op, &rp);
+      }
+      state->temp_prov[ti] = rp;
+    }
+  }
+  if (atom_is(head, "store") && len == 3 && is_atom(items[1]) &&
+      items[1]->as.atom.len >= 1 && items[1]->as.atom.data[0] == '$' &&
+      fnv->root_places != NULL && state->local_prov != NULL) {
+    const size_t li = local_index_for_place(fnv, items[1]);
+    if (li != (size_t)-1) {
+      state->local_prov[li] = eval_expr_prov(fnv, state, items[2]);
+    }
+  }
+  if (len >= 2 &&
+      !check_bytes_op_buffer_loan(fnv, state, head, items[1], op, report)) {
+    return false;
+  }
+  if (atom_is(head, "call") &&
+      !check_call_buffer_args(fnv, state, items, len, op, report)) {
+    return false;
   }
 
   if (is_form(form, "let") && form->as.list.len == 3 &&
@@ -3821,6 +4455,16 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
     state->local_taint =
         (uint8_t *)val_alloc(fnv->validator, fnv->local_count, 1, 1);
   }
+  if (fnv->temp_count > 0) {
+    state->temp_prov = (anl_prov *)val_alloc(
+        fnv->validator, fnv->temp_count, sizeof(anl_prov),
+        _Alignof(anl_prov));
+  }
+  if (fnv->local_count > 0) {
+    state->local_prov = (anl_prov *)val_alloc(
+        fnv->validator, fnv->local_count, sizeof(anl_prov),
+        _Alignof(anl_prov));
+  }
   if (fnv->fact_words > 0) {
     state->facts_true = (uint64_t *)val_alloc(
         fnv->validator, fnv->fact_words, sizeof(uint64_t),
@@ -3834,9 +4478,17 @@ static anl_val_state *state_alloc(anl_fn_val *fnv) {
       (fnv->region_count > 0 && state->regions == NULL) ||
       (fnv->temp_count > 0 && state->temps == NULL) ||
       (fnv->local_count > 0 && state->local_taint == NULL) ||
+      (fnv->temp_count > 0 && state->temp_prov == NULL) ||
+      (fnv->local_count > 0 && state->local_prov == NULL) ||
       (fnv->fact_words > 0 &&
        (state->facts_true == NULL || state->facts_false == NULL))) {
     return NULL;
+  }
+  for (size_t i = 0; i < fnv->temp_count; ++i) {
+    state->temp_prov[i] = prov_unknown();
+  }
+  for (size_t i = 0; i < fnv->local_count; ++i) {
+    state->local_prov[i] = prov_unknown();
   }
   return state;
 }
@@ -3861,6 +4513,14 @@ static anl_val_state *state_copy(anl_fn_val *fnv, const anl_val_state *source) {
   }
   if (fnv->local_count > 0) {
     memcpy(copy->local_taint, source->local_taint, fnv->local_count);
+  }
+  if (fnv->temp_count > 0) {
+    memcpy(copy->temp_prov, source->temp_prov,
+           fnv->temp_count * sizeof(anl_prov));
+  }
+  if (fnv->local_count > 0) {
+    memcpy(copy->local_prov, source->local_prov,
+           fnv->local_count * sizeof(anl_prov));
   }
   if (fnv->fact_words > 0) {
     memcpy(copy->facts_true, source->facts_true,
@@ -3935,6 +4595,26 @@ static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
     uint8_t joined = destination->local_taint[i] | source->local_taint[i];
     if (destination->local_taint[i] != joined) {
       destination->local_taint[i] = joined;
+      changed = true;
+    }
+  }
+  for (size_t i = 0; i < fnv->temp_count; ++i) {
+    anl_prov joined =
+        prov_join(destination->temp_prov[i], source->temp_prov[i]);
+    if (destination->temp_prov[i].kind != joined.kind ||
+        destination->temp_prov[i].key != joined.key ||
+        destination->temp_prov[i].key_len != joined.key_len) {
+      destination->temp_prov[i] = joined;
+      changed = true;
+    }
+  }
+  for (size_t i = 0; i < fnv->local_count; ++i) {
+    anl_prov joined =
+        prov_join(destination->local_prov[i], source->local_prov[i]);
+    if (destination->local_prov[i].kind != joined.kind ||
+        destination->local_prov[i].key != joined.key ||
+        destination->local_prov[i].key_len != joined.key_len) {
+      destination->local_prov[i] = joined;
       changed = true;
     }
   }
@@ -4211,6 +4891,15 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
       if (loan_idx != (size_t)-1) {
         fnv->loans[loan_idx].is_mut = loan_is_mut_head(head);
         fnv->loans[loan_idx].region = region_atom;
+        fnv->loans[loan_idx].is_buffer = false;
+        if (bytes_elem_op) {
+          fnv->loans[loan_idx].is_buffer = true;
+        } else {
+          const anl_sem_type *src_type = expr_sem_type(fnv, src_operand);
+          if (type_is_buffer_struct(src_type)) {
+            fnv->loans[loan_idx].is_buffer = true;
+          }
+        }
 
         const char *key = NULL;
         size_t key_len = 0;
