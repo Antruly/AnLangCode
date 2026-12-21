@@ -15,7 +15,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 | `anlang_check` | 解析、类型检查、所有权/借用/区域/边界/效果验证，返回诊断（支持 path 或内联 source；`--json` 含 `suggestion` 字段） |
 | `anlang_run` | 参考解释器运行，可指定 entry 和 args |
 | `anlang_native_run` | 调用 `clang -O2` 编译并执行原生程序 |
-| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成依赖 `libanlangrt.so.1` 的 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`）；CLI 另有 `--module-graph-json PATH` / `--module-graph-log` 输出逐模块 rebuilt/reused 重建决策（MCP 暂不暴露） |
+| `anlang_build` | 编译原生可执行文件、C ABI 动态库（`--shared`）、C ABI 静态库归档（`--static`）或原生 AnLang ABI 动态库（`--anl-shared`，生成依赖 `libanlangrt.so.1` 的 `.anl.so` 与伴随 `.anh`）到指定路径；支持 `cpu` 与 `target`（`host`/`linux`/`windows`）；CLI 另有 `--module-graph-json PATH` / `--module-graph-log` 输出逐模块 rebuilt/reused 重建决策、`--repro-manifest FILE` 生成确定性构建清单与 `verify-repro-manifest <manifest.json>` 校验（MCP 暂不暴露） |
 | `anlang_emit_llvm` | 返回生成的 LLVM IR 文本；支持 `cpu` 与 `target`（Linux/Windows triple 与 datalayout） |
 | `anlang_fmt` | 返回稳定规范格式化结果 |
 | `anlang_summary` | 返回模块/类型/函数的 JSON 摘要（含 doc），可按符号过滤 |
@@ -106,6 +106,7 @@ make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态
 make dual-abi-dynamic-test # 原生 AnLang ABI 动态库：.anl.so 生成/伴随 .anh、DT_NEEDED 消费、加载时 ABI 守卫符号、元数据/契约校验、跨 .so runtime 状态与静态-动态互操作测试
 make native-module-test # 独立共享运行时 libanlangrt.so.1（SONAME/可复现/隐藏内部符号）与显式 .anl.so 类型化加载/卸载（lib.open/lib.symbol/lib.close、.anlmeta/守卫校验、stale/伪造句柄拒绝、解释器/原生一致、ASan/LSan；`tests/native_module_runtime_smoke.py`）
 make anla-cli-test     # 确定性 .anla 归档 CLI：固定成员顺序/时间戳与 SHA-256 清单、create/list/extract JSON 与稳定退出码、归档消费、篡改/截断/版本/路径穿越/缺清单负例、两次打包 sha256 一致、ASan/LSan
+make repro-manifest-test # 确定性构建清单：`build --repro-manifest FILE` 与 `verify-repro-manifest` 校验 schema/编译器与 clang 身份/源文件展开哈希/目标 triple+datalayout/release 无调试信息声明/产物 sha256+字节数，跨输出目录与 TMPDIR 非路径字段一致，篡改产物/清单/源文件与边界负例（`tests/repro_manifest_smoke.py`，见 `docs/REPRODUCIBLE_BUILDS.md`）
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试
 make strbuf-test       # std.strbuf 动态字符串构建器测试
 make set-test

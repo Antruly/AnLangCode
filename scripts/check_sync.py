@@ -44,7 +44,7 @@ if f"List {len(mods)} standard library modules" not in mcp_text:
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
-               "test", "sanitize", "string-thread-test", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "slice-bounds-test", "native-module-test", "pattern-match-test", "i128-test", "top-level-const-test", "traits-spec-test", "traits-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "process-signal-watch-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
+               "test", "sanitize", "string-thread-test", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "proven-trap-test", "consistency-test", "language-completion-test", "slice-bounds-test", "native-module-test", "pattern-match-test", "i128-test", "top-level-const-test", "traits-spec-test", "traits-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "repro-manifest-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "coro-sched-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "kqueue-compile-guard", "os-zero-copy-test", "process-time-test", "process-signals-test", "process-signal-watch-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update"]:
     if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
         errors.append(f"Makefile target missing: {target}")
 # key docs must exist and reference the drift gate
@@ -183,6 +183,36 @@ for rel in ("runtime/anl_module_runtime.c", "runtime/anl_module_runtime.h",
             "runtime/libanlangrt.map", "tests/native_module_runtime_smoke.py"):
     if not (ROOT / rel).is_file():
         errors.append(f"required native module runtime file missing: {rel}")
+repro_doc_path = ROOT / "docs" / "REPRODUCIBLE_BUILDS.md"
+if not repro_doc_path.is_file() or repro_doc_path.stat().st_size == 0:
+    errors.append("docs/REPRODUCIBLE_BUILDS.md missing or empty")
+else:
+    repro_doc = repro_doc_path.read_text()
+    for needle in ("anlang.build-manifest/1", "manifest_sha256",
+                   "--repro-manifest", "verify-repro-manifest",
+                   "make repro-manifest-test", "tests/repro_manifest_smoke.py",
+                   "debug_info"):
+        if needle not in repro_doc:
+            errors.append(f"docs/REPRODUCIBLE_BUILDS.md missing {needle!r}")
+compiler_doc = (ROOT / "docs" / "COMPILER.md").read_text()
+for needle in ("--repro-manifest", "verify-repro-manifest",
+               "REPRODUCIBLE_BUILDS.md"):
+    if needle not in compiler_doc:
+        errors.append(f"docs/COMPILER.md missing {needle!r}")
+if ("repro-manifest-test" not in ai_doc or
+        "tests/repro_manifest_smoke.py" not in ai_doc):
+    errors.append("docs/AI_TOOLING.md missing repro manifest test entry")
+if ("repro-manifest-test" not in makefile or
+        "tests/repro_manifest_smoke.py" not in makefile):
+    errors.append("Makefile missing repro-manifest-test target")
+if not (ROOT / "tests" / "repro_manifest_smoke.py").is_file():
+    errors.append("tests/repro_manifest_smoke.py missing")
+if "make repro-manifest-test" not in ci_text:
+    errors.append("CI workflow missing make repro-manifest-test step")
+if "repro-manifest-test" not in completion_doc:
+    errors.append("docs/LANGUAGE_COMPLETION.md missing repro-manifest-test reference")
+if "REPRODUCIBLE_BUILDS.md" not in completion_doc:
+    errors.append("docs/LANGUAGE_COMPLETION.md missing REPRODUCIBLE_BUILDS.md reference")
 # bilingual README links
 if "README.zh-CN.md" not in readme:
     errors.append("README.md missing Chinese language link")

@@ -15789,6 +15789,12 @@ const char *anl_llvm_target_datalayout(anl_llvm_target target) {
   }
 }
 
+const char *anl_llvm_target_effective_datalayout(anl_llvm_target target) {
+  const char *dl = anl_llvm_target_datalayout(target);
+  if (dl != NULL) return dl;
+  return "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+}
+
 static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module,
                                 const anl_ffi_env *ffi, const anl_llvm_debug *dbg,
                                 const char *cpu,

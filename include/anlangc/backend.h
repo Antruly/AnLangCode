@@ -21,6 +21,10 @@ typedef enum anl_llvm_target {
 
 const char *anl_llvm_target_triple(anl_llvm_target target);
 const char *anl_llvm_target_datalayout(anl_llvm_target target);
+/* Effective data layout string for manifests/summaries, including the
+ * canonical default for Linux whose textual IR header intentionally omits
+ * the data layout line (docs/LLVM_BACKEND.md). */
+const char *anl_llvm_target_effective_datalayout(anl_llvm_target target);
 anl_llvm_target anl_llvm_host_target(void);
 
 typedef struct anl_llvm_debug {

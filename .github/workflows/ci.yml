@@ -168,6 +168,8 @@ jobs:
         run: make native-module-test
       - name: Deterministic .anla archive packaging CLI tests
         run: make anla-cli-test
+      - name: Reproducible build manifest and verification tests
+        run: make repro-manifest-test
       - name: Backend regression and leak test
         run: make backend-test
       - name: LLVM own/region lifecycle smoke test
