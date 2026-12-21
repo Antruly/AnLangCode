@@ -6496,6 +6496,119 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (tls.last_error))", t)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "tls.connect_session")) {
+    if (len != 8) return fail(g->ctx, expr, "tls.connect_session takes host, port, timeout, ca_file, verify, alpn, ticket");
+    const anl_sexpr *ts[7]; size_t vs[7];
+    for (size_t i = 0; i < 7; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"u32") || !atom_is(ts[2],"i64") ||
+        !atom_is(ts[3],"string") || !atom_is(ts[4],"bool") || !atom_is(ts[5],"string") ||
+        !atom_is(ts[6],"string"))
+      return fail(g->ctx, expr, "tls.connect_session requires string, u32, i64, string, bool, string, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.connect_session %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2], vs[3], vs[4], vs[5], vs[6])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.client_new")) {
+    if (len != 5) return fail(g->ctx, expr, "tls.client_new takes host, ca_file, verify, alpn");
+    const anl_sexpr *ts[4]; size_t vs[4];
+    for (size_t i = 0; i < 4; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"string") ||
+        !atom_is(ts[2],"bool") || !atom_is(ts[3],"string"))
+      return fail(g->ctx, expr, "tls.client_new requires string, string, bool, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.client_new %%%zu %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2], vs[3])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.server_ctx_new")) {
+    if (len != 4) return fail(g->ctx, expr, "tls.server_ctx_new takes cert, key, alpn");
+    const anl_sexpr *ts[3]; size_t vs[3];
+    for (size_t i = 0; i < 3; ++i) {
+      if (!lower_expr(g, items[i+1], &ts[i], &vs[i])) return false;
+    }
+    if (!atom_is(ts[0],"string") || !atom_is(ts[1],"string") || !atom_is(ts[2],"string"))
+      return fail(g->ctx, expr, "tls.server_ctx_new requires string, string, string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.server_ctx_new %%%zu %%%zu %%%zu))",
+                         t, vs[0], vs[1], vs[2])) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.server_ctx_free")) {
+    if (len != 2) return fail(g->ctx, expr, "tls.server_ctx_free takes server context");
+    const anl_sexpr *ct=NULL; size_t cv=0;
+    if (!lower_expr(g,items[1],&ct,&cv) || !atom_is(ct,"i64"))
+      return fail(g->ctx, expr, "tls.server_ctx_free requires i64");
+    if (!emit_block_line(g, "(tls.server_ctx_free %%%zu)", cv)) return false;
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
+    *out_type = make_type_atom("unit"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.server_new")) {
+    if (len != 2) return fail(g->ctx, expr, "tls.server_new takes server context");
+    const anl_sexpr *ct=NULL; size_t cv=0;
+    if (!lower_expr(g,items[1],&ct,&cv) || !atom_is(ct,"i64"))
+      return fail(g->ctx, expr, "tls.server_new requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.server_new %%%zu))", t, cv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.handshake_step") || atom_is(head, "tls.read_step") || atom_is(head, "tls.write_step")) {
+    const char *op = atom_is(head, "tls.handshake_step") ? "tls.handshake_step" :
+                     atom_is(head, "tls.read_step") ? "tls.read_step" : "tls.write_step";
+    if (len != 3) return fail(g->ctx, expr, "tls step takes handle and string");
+    const anl_sexpr *ht=NULL,*dt=NULL; size_t hv=0,dv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&dt,&dv) ||
+        !atom_is(ht,"i64") || !atom_is(dt,"string"))
+      return fail(g->ctx, expr, "tls step requires i64 and string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu))", t, op, hv, dv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.take_out") || atom_is(head, "tls.session_ticket")) {
+    const char *op = atom_is(head, "tls.take_out") ? "tls.take_out" : "tls.session_ticket";
+    if (len != 2) return fail(g->ctx, expr, "tls string query takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64"))
+      return fail(g->ctx, expr, "tls string query requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.handshake_done") || atom_is(head, "tls.deadline_remaining")) {
+    const char *op = atom_is(head, "tls.handshake_done") ? "tls.handshake_done" : "tls.deadline_remaining";
+    if (len != 2) return fail(g->ctx, expr, "tls int query takes handle");
+    const anl_sexpr *ht=NULL; size_t hv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !atom_is(ht,"i64"))
+      return fail(g->ctx, expr, "tls int query requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, hv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.set_deadline")) {
+    if (len != 3) return fail(g->ctx, expr, "tls.set_deadline takes handle and timeout");
+    const anl_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&tt,&tv) ||
+        !atom_is(ht,"i64") || !atom_is(tt,"i64"))
+      return fail(g->ctx, expr, "tls.set_deadline requires i64 and i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.set_deadline %%%zu %%%zu))", t, hv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "tls.session_set")) {
+    if (len != 3) return fail(g->ctx, expr, "tls.session_set takes handle and ticket");
+    const anl_sexpr *ht=NULL,*tt=NULL; size_t hv=0,tv=0;
+    if (!lower_expr(g,items[1],&ht,&hv) || !lower_expr(g,items[2],&tt,&tv) ||
+        !atom_is(ht,"i64") || !atom_is(tt,"string"))
+      return fail(g->ctx, expr, "tls.session_set requires i64 and string");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (tls.session_set %%%zu %%%zu))", t, hv, tv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
     if (len != 2) return fail(g->ctx, expr, "math op takes f64");

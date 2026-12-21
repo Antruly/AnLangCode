@@ -6663,6 +6663,99 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "tls.connect_session")) {
+    if (len != 8) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.connect_session takes host, port, timeout, ca_file, verify, alpn, ticket");
+    anl_sem_type *h = NULL, *p = NULL, *to = NULL, *ca = NULL, *vf = NULL, *alpn = NULL, *tick = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &p) || !lookup_temp(fc, items[3], &to) ||
+        !lookup_temp(fc, items[4], &ca) || !lookup_temp(fc, items[5], &vf) ||
+        !lookup_temp(fc, items[6], &alpn) || !lookup_temp(fc, items[7], &tick) ||
+        h->kind != ANL_SEM_STRING || p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed ||
+        to->kind != ANL_SEM_INT || to->bits != 64 || !to->is_signed ||
+        ca->kind != ANL_SEM_STRING || vf->kind != ANL_SEM_BOOL ||
+        alpn->kind != ANL_SEM_STRING || tick->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.connect_session requires string, u32, i64, string, bool, string, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.client_new")) {
+    if (len != 5) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.client_new takes host, ca_file, verify, alpn");
+    anl_sem_type *h = NULL, *ca = NULL, *vf = NULL, *alpn = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &ca) ||
+        !lookup_temp(fc, items[3], &vf) || !lookup_temp(fc, items[4], &alpn) ||
+        h->kind != ANL_SEM_STRING || ca->kind != ANL_SEM_STRING ||
+        vf->kind != ANL_SEM_BOOL || alpn->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.client_new requires string, string, bool, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.server_ctx_new")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.server_ctx_new takes cert, key, alpn");
+    anl_sem_type *c = NULL, *k = NULL, *alpn = NULL;
+    if (!lookup_temp(fc, items[1], &c) || !lookup_temp(fc, items[2], &k) || !lookup_temp(fc, items[3], &alpn) ||
+        c->kind != ANL_SEM_STRING || k->kind != ANL_SEM_STRING || alpn->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.server_ctx_new requires string, string, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.server_ctx_free")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.server_ctx_free takes server context");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.server_ctx_free requires i64");
+    *produces = false; return true;
+  }
+  if (atom_is(head, "tls.server_new")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.server_new takes server context");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.server_new requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.handshake_step") || atom_is(head, "tls.read_step") || atom_is(head, "tls.write_step")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls step takes handle and string");
+    anl_sem_type *h = NULL, *d = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &d) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || d->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls step requires i64, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.take_out") || atom_is(head, "tls.session_ticket")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls query string takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls query string requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.handshake_done") || atom_is(head, "tls.deadline_remaining")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls query int takes handle");
+    anl_sem_type *h = NULL;
+    if (!lookup_temp(fc, items[1], &h) || h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls query int requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.set_deadline")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.set_deadline takes handle and timeout");
+    anl_sem_type *h = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        t->kind != ANL_SEM_INT || t->bits != 64 || !t->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.set_deadline requires i64, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "tls.session_set")) {
+    if (len != 3) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "tls.session_set takes handle and ticket");
+    anl_sem_type *h = NULL, *t = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &t) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed || t->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "tls.session_set requires i64, string");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
       atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "math op takes f64");

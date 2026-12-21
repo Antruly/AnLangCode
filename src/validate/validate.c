@@ -4296,6 +4296,34 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "tls.close") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if (atom_is(head, "tls.connect_session") && len == 8) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           consume_temp_operand(fnv, state, items[4], report) &&
+           consume_temp_operand(fnv, state, items[5], report) &&
+           consume_temp_operand(fnv, state, items[6], report) &&
+           consume_temp_operand(fnv, state, items[7], report);
+  }
+  if ((atom_is(head, "tls.client_new") && len == 5) ||
+      (atom_is(head, "tls.server_ctx_new") && len == 4)) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report) &&
+           (len != 5 || consume_temp_operand(fnv, state, items[4], report));
+  }
+  if ((atom_is(head, "tls.server_ctx_free") || atom_is(head, "tls.server_new") ||
+       atom_is(head, "tls.take_out") || atom_is(head, "tls.handshake_done") ||
+       atom_is(head, "tls.deadline_remaining") || atom_is(head, "tls.session_ticket")) &&
+      len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if ((atom_is(head, "tls.handshake_step") || atom_is(head, "tls.read_step") ||
+       atom_is(head, "tls.write_step") || atom_is(head, "tls.session_set") ||
+       atom_is(head, "tls.set_deadline")) && len == 3) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report);
+  }
   if ((atom_is(head, "math.sin") || atom_is(head, "math.cos") || atom_is(head, "math.tan") ||
        atom_is(head, "math.exp") || atom_is(head, "math.log") || atom_is(head, "math.log10")) && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
@@ -5353,6 +5381,13 @@ static bool validate_effects(anl_validator *val, anl_fn_ctx *fc) {
                  atom_is(head, "tls.query_string") || atom_is(head, "tls.query_int") ||
                  atom_is(head, "tls.x509_parse") || atom_is(head, "tls.x509_free") ||
                  atom_is(head, "tls.x509_verify") || atom_is(head, "tls.last_error") ||
+                 atom_is(head, "tls.connect_session") || atom_is(head, "tls.client_new") ||
+                 atom_is(head, "tls.server_ctx_new") || atom_is(head, "tls.server_ctx_free") ||
+                 atom_is(head, "tls.server_new") || atom_is(head, "tls.handshake_step") ||
+                 atom_is(head, "tls.read_step") || atom_is(head, "tls.write_step") ||
+                 atom_is(head, "tls.take_out") || atom_is(head, "tls.handshake_done") ||
+                 atom_is(head, "tls.set_deadline") || atom_is(head, "tls.deadline_remaining") ||
+                 atom_is(head, "tls.session_ticket") || atom_is(head, "tls.session_set") ||
                  atom_is(head, "net.tcp_connect") || atom_is(head, "net.tcp_listen") || atom_is(head, "net.udp_connect") ||
                  atom_is(head, "net.udp_bind") || atom_is(head, "net.udp_recvfrom_or") || atom_is(head, "net.udp_send_last") ||
                  atom_is(head, "net.tcp_accept") || atom_is(head, "net.local_port") ||

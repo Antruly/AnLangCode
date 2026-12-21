@@ -267,6 +267,7 @@ jobs:
           tls-test
           tls-server-test
           tls-next-test
+          tls-handshake-test
           backends-test
           net-test
           net-resolve-test

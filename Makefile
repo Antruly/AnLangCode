@@ -776,6 +776,9 @@ tls-server-test: all
 tls-next-test: all
 	python3 tests/tls_next_smoke.py
 
+tls-handshake-test: all
+	python3 tests/tls_handshake_smoke.py
+
 parse-f64-test: all
 	python3 tests/parse_f64_smoke.py
 
