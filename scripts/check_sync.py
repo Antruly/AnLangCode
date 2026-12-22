@@ -553,6 +553,31 @@ if "README.zh-CN.md" not in readme:
     errors.append("README.md missing Chinese language link")
 if "README.md" not in readme_cn:
     errors.append("README.zh-CN.md missing English language link")
+refresh_script = ROOT / "tests" / "stdlib_evidence_refresh_3_smoke.py"
+if not refresh_script.is_file():
+    errors.append("tests/stdlib_evidence_refresh_3_smoke.py missing")
+if "stdlib_evidence_refresh_3_smoke.py" not in makefile:
+    errors.append("Makefile stdlib-evidence-test missing refresh smoke script")
+if "stdlib_evidence_refresh_3_smoke.py" not in ci_text:
+    errors.append("CI workflow missing stdlib_evidence_refresh_3_smoke.py step")
+for needle in ("tests/stdlib_evidence_refresh_3_smoke.py",
+               "STDLIB EVIDENCE REFRESH 3 OK",
+               "docs/evidence/STDLIB_EVIDENCE.md"):
+    if needle not in ai_doc:
+        errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+for needle in ("阶段 7C", "阶段 7D", "进行中（未验证）",
+               "8B–8E", "Windows 10 VM", "kqueue / macOS / BSD"):
+    if needle not in completion_doc:
+        errors.append(f"docs/LANGUAGE_COMPLETION.md missing refresh status {needle!r}")
+backlog_text = (ROOT / "BACKLOG_AUDIT.md").read_text()
+for needle in ("仍缺证据项（2026-12-22 证据刷新",
+               "GAT 阶段 7C", "GAT 阶段 7D",
+               "trait objects 阶段 8B–8E",
+               "Windows VM", "kqueue / macOS / BSD"):
+    if needle not in backlog_text:
+        errors.append(f"BACKLOG_AUDIT.md missing refresh status {needle!r}")
+if "stdlib-evidence-refresh-3" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing stdlib-evidence-refresh-3 entry")
 if errors:
     print("sync check failed:")
     for e in errors:

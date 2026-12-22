@@ -107,3 +107,12 @@
 - 现状：`Makefile.win` 已与 POSIX `Makefile` 对齐编译库（含 `src/abi/anla_archive.c`、`src/repro_manifest.c`）、运行时（含 `runtime/anl_module_runtime.c`）与 mbedTLS 源列表并由 `BLD-002` 校验，但仓库尚无 Windows 发布包脚本/产物（zip/installer），`PKG-003` 为 `failed`；`docs/WINDOWS.md`/`docs/WINDOWS_TEST_LOG.md` 仍是历史基线证据，当前 rebase 基线未在 Windows 10 VM 复跑且宿主缺 MinGW-w64，`WIN-VERIFY-001` 为 `unverified`。
 - 任务：实现可复现 Windows 打包脚本或 `Makefile.win` 的 `dist` 目标（包含 `anlangc.exe`、`libanlangrt.a`、`lib/std` 与文档，带版本/校验和）；在具备 MinGW-w64 工具链的主机交叉构建并在 Windows 10 VM 运行 `anlangc.exe` 与原生程序，归档原始输出到 `docs/evidence/windows/current-baseline.log`（需含 `Windows 10` 与 `anlangc.exe` 标记）；更新 `docs/WINDOWS.md`、`docs/WINDOWS_TEST_LOG.md`、`docs/RELEASE_READINESS.md`。
 - 验收：打包产物脚本正反例与内容校验通过；当前基线 VM 原始日志归档；`make release-readiness-test` 中 `PKG-003` / `WIN-VERIFY-001` 在真实证据齐备后升级为 `passed`，否则保持 `failed`/`unverified`，不得虚标。
+
+## 仍缺证据项（2026-12-22 证据刷新，如实标记「未验证/进行中」）
+
+- **BA-005 GAT 阶段 7C（进行中/未验证）**：泛型 impl 本地 GAT 参数、supertrait 父 GAT 投影、`.anh` GAT 契约与空参数列表尚未实现，仍以稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝；计划门禁 `make traits-gat-generic-test`、`make traits-gat-contract-test` 尚未创建，无实现/契约/双后端证据。阶段 7A/7B 已完成并由 `make traits-gat-syntax-test`/`make traits-gat-test` 覆盖。
+- **BA-005 GAT 阶段 7D（进行中/未验证）**：文档、既有 GAT `E_UNSUPPORTED` 负例升级、全量验收与拒绝文本移除未完成。
+- **BA-005 trait objects 阶段 8B–8E（进行中/未验证）**：8B 对象安全/vtable 布局/静态构造、8C 动态分派解释器与 LLVM 双后端、8D 方法值、8E `.anh` 契约/ABI 版本/全量升级均未实现；当前仅 8A 语法/类型/诊断码由 `make traits-object-syntax-test` 固定，`(dyn Trait)`/`dyn.make`/`call.dyn`/方法值执行路径仍按既有诊断拒绝。
+- **Windows VM 与当前基线 MinGW 交叉构建（未验证）**：宿主缺 MinGW gcc 与 `build-win/libanlangrt.a`，`make win-native-test` 输出 `skip: real Windows cross link/VM not verified on this host`；当前基线未在 Windows 10 VM 复跑（BA-007/BA-017，`WIN-VERIFY-001` 仍为 unverified）。
+- **kqueue / macOS / BSD 真实路径（未验证）**：Linux 仅有 ENOSYS 桩与 `make kqueue-stub-test`/`kqueue-compile-guard`；`std.async` kqueue/IOCP provider 集成未接入，无 macOS/BSD runner 实跑证据（BA-006）。
+- **GitHub Actions 远端证据（未验证）**：分支未推送，`make stdlib-evidence-test` 在 CI gates shard 的运行结果仍待真实 GitHub Actions run URL/结论补充。

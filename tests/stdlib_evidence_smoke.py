@@ -118,6 +118,13 @@ MARKERS = {
     "agent-memory-test": "agent memory smoke ok:",
     "agent-journal-test": "agent journal smoke ok:",
     "agent-collab-test": "agent collab smoke ok:",
+    "traits-gat-test": "traits gat smoke ok",
+    "traits-object-syntax-test": "traits object syntax smoke ok",
+    "coro-match-test": "CORO MATCH SMOKE OK:",
+    "coro-try-result-test": "CORO_TRY_RESULT_OK:",
+    "os-udp-sendto-test": "OS_UDP_SENDTO_OK",
+    "os-udp-multicast-test": "OS_UDP_MULTICAST_OK",
+    "gmap-each-test": "GMAP_EACH_OK",
 }
 
 # Fast key targets that are executed fresh on every evidence run.
@@ -158,6 +165,13 @@ FRESH_TARGETS = [
     "fs-locking-test",
     "crypto-safe-test",
     "agent-native-test",
+    "traits-gat-test",
+    "traits-object-syntax-test",
+    "coro-match-test",
+    "coro-try-result-test",
+    "os-udp-sendto-test",
+    "os-udp-multicast-test",
+    "gmap-each-test",
 ]
 
 # Heavier key targets whose raw logs are captured once and validated by marker.
@@ -282,8 +296,9 @@ ROWS = [
      "AnLang Code #4；AnLang #16",
      "无独立吞吐基准"),
     ("std.coro", "无栈协程状态机与 yield 语法",
-     ["coro-test", "coro-yield-test", "coro-sched-test"],
-     "非法槽位/句柄、取消与恢复负例、双后端输出一致",
+     ["coro-test", "coro-yield-test", "coro-sched-test",
+      "coro-match-test", "coro-try-result-test"],
+     "非法槽位/句柄、取消与恢复负例、match result/enum/struct 模式与 (try ...) 错误传播负例、双后端输出一致",
      "coro-sched-test 输出 1k/10k 切换计时（captured log）",
      "AnLang Code #14/#16；AnLang #11",
      "跨平台协程后端与长期 CPU/RSS 门禁未建立"),
@@ -331,8 +346,8 @@ ROWS = [
      "AnLang Code #3/#4",
      "无独立 fuzz 与性能数据"),
     ("std.gmap", "泛型 GMap<K,V> 开放寻址映射",
-     ["gmap-test"],
-     "伪造/损坏头部 fuzz、纯调用者/移动后负例、非法容量/rehash、模板篡改",
+     ["gmap-test", "gmap-each-test"],
+     "伪造/损坏头部 fuzz、纯调用者/移动后负例、非法容量/rehash、模板篡改、each/fold 纯回调 effect/类型/重入负例",
      "无独立性能门禁",
      "AnLang Code #3/#4；AnLang #9",
      "无独立性能基准；模块计数断言已改为动态读取"),
@@ -361,8 +376,8 @@ ROWS = [
      "AnLang #4",
      "无独立性能数据"),
     ("std.gset", "泛型 GSet<K> 哈希集合",
-     ["gset-test"],
-     "伪造/损坏头部 fuzz、纯调用者/移动后负例、rehash 回滚、模板篡改",
+     ["gset-test", "gmap-each-test"],
+     "伪造/损坏头部 fuzz、纯调用者/移动后负例、rehash 回滚、模板篡改、each/fold 纯回调 effect/类型/重入负例",
      "无独立性能门禁",
      "AnLang Code #3/#4；AnLang #9",
      "无独立性能基准；模块计数断言已改为动态读取"),
@@ -475,10 +490,11 @@ ROWS = [
      "Windows 套接字路径与真实 TLS 集成未完整验证；无长期吞吐基准"),
     ("std.os", "低层 POSIX/io_uring/epoll/套接字/文件原语",
      ["os-test", "os-net-test", "os-fd-test", "os-meta-test", "os-zero-copy-test",
+      "os-udp-sendto-test", "os-udp-multicast-test",
       "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test",
       "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test",
       "win-iocp-test", "fs-locking-test", "provider-conformance-test"],
-     "非法 fd/参数、NUL/超长路径、越界缓冲、伪造句柄、io_uring 不可用跳过",
+     "非法 fd/参数、NUL/超长路径、越界缓冲、伪造句柄、未连接 UDP sendto/recvfrom 与组播 setsockopt 非法地址/选项/值/关闭 fd 负例、io_uring 不可用跳过",
      "无独立性能门禁",
      "AnLang Code #4/#15；AnLang #11/#15",
      "kqueue/IOCP 仅 Linux 桩；macOS/BSD/Windows 真实路径未验证"),
@@ -515,8 +531,8 @@ ROWS = [
      "AnLang Code #4；AnLang #16",
      "Windows 上返回 ENOSYS（win-suite 契约覆盖，真实实现未证明）"),
     ("std.sched", "协作式协程调度器/定时器/取消",
-     ["coro-sched-test", "async-anio-test"],
-     "非法/双取消/双释放、定时器边界、deadline 超时、公平 FIFO",
+     ["coro-sched-test", "async-anio-test", "coro-try-result-test"],
+     "非法/双取消/双释放、定时器边界、deadline 超时、公平 FIFO、result/(try ...) 协程任务隔离",
      "coro-sched-test 输出 1k/10k 切换计时（captured log）",
      "AnLang Code #14/#15；AnLang #11",
      "长时稳定性与跨平台后端性能门禁未建立"),
@@ -619,6 +635,53 @@ ROWS = [
      "无独立性能门禁",
      "AnLang Code #4；AnLang #16",
      "无压缩吞吐基准"),
+]
+
+# Language/stdlib slice evidence refreshed in this round. The slice rows are
+# rendered into the dashboard and validated by
+# tests/stdlib_evidence_refresh_3_smoke.py.
+SLICE_EVIDENCE = [
+    ("BA-005 GAT 阶段 7B 具体 impl/默认体/泛型函数投影", "traits-gat-test",
+     "LANGUAGE_COMPLETION generics", "双后端解释器/原生 + ASan/LSan + sanitized compiler"),
+    ("BA-005 阶段 8A trait 对象/方法值语法、类型与诊断码", "traits-object-syntax-test",
+     "LANGUAGE_COMPLETION generics", "结构化往返/诊断码/静态分派回归双后端"),
+    ("协程 match 模式", "coro-match-test",
+     "std.coro", "result/enum/struct 模式、槽位保持与双后端 parity"),
+    ("协程 Result/(try ...) 错误传播", "coro-try-result-test",
+     "std.coro std.sched", "跨 yield 错误传播、std.sched 隔离与双后端 parity"),
+    ("std.os 未连接 IPv4 UDP sendto/recvfrom", "os-udp-sendto-test",
+     "std.os", "源地址回读、零长度/截断边界、非法参数与 fd 泄漏"),
+    ("std.os IPv4 multicast setsockopt", "os-udp-multicast-test",
+     "std.os", "真实组播加入/离开、TTL/LOOP 读回、非法参数与 fd 泄漏"),
+    ("std.gmap/std.gset 纯回调 each/fold", "gmap-each-test",
+     "std.gmap std.gset", "空/单/增长/墓碑/损坏头部、纯回调负例与双后端 parity"),
+]
+
+UNVERIFIED_ITEMS = [
+    ("GAT 阶段 7C（泛型 impl 本地 GAT 参数、supertrait 父 GAT 投影、`.anh` GAT 契约、空参数）",
+     "进行中（未验证）",
+     "尚未实现；保留稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝；`make traits-gat-generic-test`/`make traits-gat-contract-test`（计划目标）尚无实现/双后端/契约证据"),
+    ("GAT 阶段 7D（文档、升级负例与全量验收）",
+     "进行中（未验证）",
+     "未移除 GAT `E_UNSUPPORTED` 拒绝文本；既有负例升级与全量验收未执行，见 `docs/TRAITS_GAT.md` 7D 计划"),
+    ("trait objects 阶段 8B（对象安全、vtable 布局与静态构造）",
+     "进行中（未验证）",
+     "`dyn.make` 构造/vtable/thunk/对象安全执行语义未实现，当前由结构后检查拒绝"),
+    ("trait objects 阶段 8C（动态分派解释器与 LLVM 双后端）",
+     "进行中（未验证）",
+     "`call.dyn` 间接分派、方法 thunk 借用/所有权与双后端 parity 未实现"),
+    ("trait objects 阶段 8D（方法值）",
+     "进行中（未验证）",
+     "方法值接收者绑定/借用/线性消费与 `call.fn` 调用未实现，保持既有拒绝文本"),
+    ("trait objects 阶段 8E（`.anh` 契约、ABI 版本与全量升级）",
+     "进行中（未验证）",
+     "`(trait-objects ...)` 可选契约段、ABI 版本检查与缓存失效未实现，见 `docs/TRAITS_OBJECTS.md`"),
+    ("Windows VM / 当前基线 MinGW 交叉构建",
+     "未验证",
+     "宿主缺 MinGW gcc 与 `build-win/libanlangrt.a`，`make win-native-test` 输出显式 skip；当前基线未在 Windows 10 VM 复跑（BA-007/BA-017）"),
+    ("kqueue / macOS / BSD 真实 provider 与套接字路径",
+     "未验证",
+     "Linux 仅 ENOSYS 桩（`make kqueue-stub-test`/`kqueue-compile-guard`）；无 macOS/BSD runner 实跑证据（BA-006）"),
 ]
 
 # Open-issue cross reference (snapshot 2026-12-22).
@@ -1012,8 +1075,30 @@ def render_doc(inventory, commits=None):
     lines.append("6. **68 模块刷新**：补入 `std.agent_journal` 缺失行，并按真实提交刷新 `std.agent_collab` 等 commit 列；证据表行数、`anlang/lib/std/*.anl` 实际模块数与 MCP 计数三方一致。")
     lines.append("7. **诚实状态与安全路径**：CI 结果列仅对本轮 fresh 目标写 `本地 PASS (fresh: ...)`，未重跑目标写“本轮未重跑”；门禁拒绝“本轮未重跑”被误标 PASS、拒绝临时目录路径（如 `/tmp`）进入仪表盘与日志。")
     lines.append("8. **生成幂等**：fresh 原始日志规范化易变计时/temp 路径，连续两次 `python3 tests/stdlib_evidence_smoke.py --write` 不产生差异。")
+    lines.append("9. **本轮切片刷新（2026-12-22）**：在 GAT 7B、coro match/result-try、stage 8A trait object syntax、os 未连接 UDP/multicast、gmap/gset each/fold 合入后刷新模块 commit 列与证据日志，新增 `traits-gat-test`、`traits-object-syntax-test`、`coro-match-test`、`coro-try-result-test`、`os-udp-sendto-test`、`os-udp-multicast-test`、`gmap-each-test` 的 marker、模块矩阵映射与 fresh 证据；新增 `tests/stdlib_evidence_refresh_3_smoke.py` 与 `make stdlib-evidence-test` 串联刷新门禁。")
     lines.append("")
-    lines.append("## 6. 未证明项摘要")
+    lines.append("## 6. 语言/标准库切片证据（本轮刷新）")
+    lines.append("")
+    lines.append("| 切片 | 命令 | 校验 marker | 模块/语言行 | 状态 | 原始日志 |")
+    lines.append("|---|---|---|---|---|---|")
+    for slice_name, target, module, note in SLICE_EVIDENCE:
+        marker = marker_for(target)
+        if target in FRESH_TARGETS:
+            status = f"本地 PASS (fresh: {target})"
+        elif target in LOG_TARGETS:
+            status = "本轮未重跑（历史 log marker 已校验）"
+        else:
+            status = "本轮未重跑（命令与测试脚本已校验）"
+        lines.append(f"| {slice_name} | `make {target}` | `{marker}` | {module} | {status}；{note} | `docs/evidence/logs/{target}.log` |")
+    lines.append("")
+    lines.append("## 7. 未验证/进行中项（如实记录）")
+    lines.append("")
+    lines.append("| 项目 | 状态 | 证据/缺口 |")
+    lines.append("|---|---|---|")
+    for item, status, detail in UNVERIFIED_ITEMS:
+        lines.append(f"| {item} | {status} | {detail} |")
+    lines.append("")
+    lines.append("## 8. 未证明项摘要")
     lines.append("")
     lines.append("- GitHub Actions 远端结果：分支未推送，需推送后补充各 job 的 run URL/结论；本地验证命令为 `make -j4 && make stdlib-evidence-test && make test && make sync-test && make consistency-test`。")
     lines.append("- `make tls-handshake-test` 在 2026-12-22 本地运行失败（`hs_neg` 原生输出与期望偏差：`verify_failed/handshake_failed` 变为 `unknown/-2/8`）；已记入 audit backlog，未在证据 gate 中伪装通过。")

@@ -1,0 +1,8 @@
+$ make coro-match-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+make[1]: “build-san/anlangc”已是最新。
+make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+python3 tests/coro_match_smoke.py
+CORO MATCH SMOKE OK: 6 positive cases (7 native dual-backend parity), 1 boundary cases, 27 negative checks, 34 sanitized checks

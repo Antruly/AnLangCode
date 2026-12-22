@@ -2,6 +2,8 @@
 
 所有标准库模块都用 `.anl` 编写，通过模块导入使用。
 
+当前共 68 个标准库模块；验收证据仪表盘（68 个模块行=实际模块数=MCP `List 68 standard library modules` 计数、逐模块真实 commit、关键 smoke fresh/log marker 与双后端证据、以及 GAT 7C/7D、trait objects 8B–8E、Windows VM/MinGW、kqueue/macOS 等仍未验证/进行中项）见 `docs/evidence/STDLIB_EVIDENCE.md`，由 `make stdlib-evidence-test` 校验；本轮证据刷新覆盖的切片验收入口：`make traits-gat-test`、`make traits-object-syntax-test`、`make coro-match-test`、`make coro-try-result-test`、`make os-udp-sendto-test`、`make os-udp-multicast-test`、`make gmap-each-test`；本文档在 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 保持逐字节一致。
+
 通用容器模块以显式泛型与单态化实现，当前标准库模块不使用 `trait`/`impl`/`where`/`bounds` 约束；语言层阶段 2 静态 trait/impl 垂直切片、阶段 3 trait 默认方法切片、阶段 4 泛型/blanket impl 切片、阶段 5 关联类型切片、阶段 6 supertrait 切片与关联常量切片已实现（`make traits-test`、`make traits-default-test`、`make traits-generic-test`、`make traits-assoc-test`、`make traits-super-test`、`make traits-const-test`，设计/错误码/迁移路径见 `docs/TRAITS.md`，阶段 7 GAT 泛型关联类型规格设计与实现见 `docs/TRAITS_GAT.md`、`make traits-gat-spec-test`、`make traits-gat-syntax-test`、`make traits-gat-test`；阶段 8 trait 对象/动态分派/方法值规格设计见 `docs/TRAITS_OBJECTS.md` 与 `make traits-object-spec-test`；阶段 8A 已在 `.anl`/`.anlir`/import 展开中结构化保留 `(dyn Trait)`、`(dyn.make ...)`、`(call.dyn ...)`、`(method ...)` 并新增 `E_TRAIT_OBJECT` 与畸形/未知 trait/对象安全诊断（`make traits-object-syntax-test`/`tests/traits_object_syntax_smoke.py`）；阶段 8B 已实现对象安全规则、`(dyn Trait)` 两指针胖指针表示、`(dyn.make ...)` 静态构造与静态只读 vtable/thunk/drop 槽（`VTABLE_ABI_VERSION = 1`、确定性内部符号与槽序）、`(drop ...)` 恰好一次消费/释放以及 FFI/`(export c)` 拒绝，`call.dyn` 暂以明确 `E_UNSUPPORTED` 拒绝，解释器/原生双后端与 ASan/LSan 门禁见 `make traits-object-safety-test`/`tests/traits_object_safety_smoke.py`），动态分派 `call.dyn`/方法值/阶段 7C 之后的 GAT 扩展/遗留 `(super ...)` 形态/泛型 trait 方法等仍为非目标或后续阶段。
 
 编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
@@ -628,7 +630,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2），后续显式生命周期切片已补齐 `detach`/`clear_and_release`；当前标准库模块总数为 64（与 MCP `anlang_stdlib` 描述及 `make sync-test` 一致），完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2），后续显式生命周期切片已补齐 `detach`/`clear_and_release`；当前标准库模块总数为 68（2026-12-22 证据刷新核对，与 MCP `anlang_stdlib` 描述及 `make sync-test` 一致），完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
 
 ## `std.hash`
 

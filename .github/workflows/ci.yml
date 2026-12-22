@@ -326,6 +326,9 @@ jobs:
       - name: Standard-library evidence dashboard gate (shard 1)
         if: matrix.shard == 1
         run: make stdlib-evidence-test
+      - name: Standard-library evidence refresh honesty gate (shard 1)
+        if: matrix.shard == 1
+        run: python3 tests/stdlib_evidence_refresh_3_smoke.py
       - name: Stdlib gates shard ${{ matrix.shard }} of 3
         run: |
           awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'

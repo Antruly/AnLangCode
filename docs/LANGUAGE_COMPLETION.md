@@ -36,6 +36,15 @@
 | pattern-match | `match` 模式匹配（enum 载荷/字面量/通配/struct 字段/result ok-err） | `src/text/frontend.c` | `make pattern-match-test`<br>`tests/pattern_match_smoke.py` | `make pattern-match-test`<br>`tests/pattern_match_smoke.py`<br>`make consistency-test` | `tests/pattern_match_smoke.py` | 已验证 enum 变体+载荷（Copy/非 Copy/泛型、`_`）、bool/整数/字符串字面量（含 `(const TYPE LIT)` 别名与边界范围）、通配 `_` 与绑定、struct/字段绑定（命名/位置/省略字段/字段字面量/嵌套）、`result` `ok`/`err` 与用户枚举 ok/err 解构、穷尽性（enum 缺分支等）、重复/不可达分支诊断、编译期绑定变量类型（lower 后局部类型断言）、类型不匹配与绑定错用负例、解释器/原生逐行输出对拍（含嵌套 `match`/表达式位置）与 ASan/LSan。限制：enum/result 载荷不支持可反驳嵌套模式（改写为嵌套 match）；单次 match 最多 64 分支。 | P1 | verified |
 <!-- LANGUAGE_MATRIX_END -->
 
+## 阶段状态与未验证项（2026-12-22 证据刷新）
+
+- 证据刷新门禁：`make stdlib-evidence-test` 串联 `tests/stdlib_evidence_smoke.py` 与 `tests/stdlib_evidence_refresh_3_smoke.py`，刷新 `docs/evidence/STDLIB_EVIDENCE.md` 与原始日志；`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（68 模块）。
+- GAT：阶段 7A 语法/数据模型与阶段 7B 具体 impl/默认体/泛型函数投影已完成并由 `make traits-gat-syntax-test`/`make traits-gat-test` 覆盖（解释器/原生双后端与 ASan/LSan）；**阶段 7C（泛型 impl 本地 GAT 参数、supertrait 父 GAT 投影、`.anh` GAT 契约与空参数）与阶段 7D（文档、升级负例与全量验收）仍为进行中（未验证）**，相关形态当前保留稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝，计划目标 `traits-gat-generic-test`/`traits-gat-contract-test` 尚无实现/契约/双后端证据。
+- Trait objects/方法值：阶段 8A 语法/类型/诊断码已实现并由 `make traits-object-syntax-test` 固定；**阶段 8B–8E：阶段 8B（对象安全、vtable 布局与静态构造）已实现并合入（`make traits-object-safety-test`）；阶段 8C（动态分派解释器与 LLVM 双后端）、阶段 8D（方法值）、阶段 8E（`.anh` 契约/ABI 版本与全量升级）仍为进行中（未验证）**，`call.dyn`/方法值执行路径当前按既有诊断拒绝。
+- Windows：**Windows 10 VM 当前基线复跑与 MinGW 交叉构建未验证**（宿主缺 MinGW gcc/`build-win/libanlangrt.a`，`make win-native-test` 输出显式 `skip: real Windows cross link/VM not verified on this host`；`WIN-VERIFY-001`/BA-007/BA-017 仍未关闭）。
+- 平台 provider：**kqueue / macOS / BSD 真实路径未验证**（Linux 仅 ENOSYS 桩，`make kqueue-stub-test`/`make kqueue-compile-guard`；`std.async` kqueue/IOCP provider 集成尚未接入；BA-006 仍未关闭）。
+- 本轮已合入且由双后端门禁覆盖的切片：coro match（`make coro-match-test`）、coro Result/`(try ...)`（`make coro-try-result-test`）、os 未连接 UDP sendto/recvfrom（`make os-udp-sendto-test`）、os IPv4 multicast setsockopt（`make os-udp-multicast-test`）、gmap/gset each/fold（`make gmap-each-test`）。
+
 ## 本轮发现并修复的真实缺口（回归测试已固化）
 
 1. **LLVM `mul.sat` 未饱和**：后端只对 `add.sat`/`sub.sat` 发射饱和 intrinsic，`mul.sat` 回落到普通 `mul`；u8 `20*20` 解释器 255、原生 144。修复为 `@llvm.[su]mul.with.overflow` + 方向/上界 select，覆盖 u8/u16/u32/u64、i8/i32；smoke 覆盖所有档位。
@@ -84,8 +93,16 @@ make i128-test
 make traits-test
 make traits-spec-test
 make traits-generic-test
+make traits-gat-test
+make traits-object-syntax-test
+make coro-match-test
+make coro-try-result-test
+make os-udp-sendto-test
+make os-udp-multicast-test
+make gmap-each-test
 make top-level-const-test
 make anh-const-test
+make stdlib-evidence-test
 make docs-drift-test
 make test
 make sync-test
@@ -106,6 +123,6 @@ make region-parity-test
 - `make traits-test`：`TRAITS_OK: 24 dual-backend positive checks, 53 negative diagnostic checks, 20 contract checks, ASan/LSan preload`；`traits smoke ok`。
 - `make traits-generic-test`：`TRAITS_GENERIC_OK: 8 dual-backend positive checks, 48 negative diagnostic checks, 13 contract checks, 4 sanitized compiler checks, ASan/LSan preload`；`traits generic smoke ok`。
 - `make traits-super-test`：`TRAITS_SUPER_OK: 9 dual-backend positive checks, 6 boundary checks, 57 negative diagnostic checks, 9 contract checks, 4 sanitized compiler checks, ASan/LSan preload`；`traits super smoke ok`。
-- `make test`：`anlangc tests: 24 run, 0 failed, version 0.1.0`；`make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules`；`make consistency-test`：8 个程序全部 `consistency ok`。
-- `make test`：`anlangc tests: 24 run, 0 failed, version 0.1.0`；`make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 65 stdlib modules`；`make consistency-test`：8 个程序全部 `consistency ok`。
+- `make test`：`anlangc tests: 24 run, 0 failed, version 0.1.0`；`make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 68 stdlib modules`；`make consistency-test`：8 个程序全部 `consistency ok`。
+- `make stdlib-evidence-test`：`stdlib evidence smoke ok: 68 modules, 43 fresh markers, 15 logged markers, docs byte-identical`；`make traits-gat-test`：`TRAITS_GAT_OK` / `traits gat smoke ok`；`make traits-object-syntax-test`：`TRAITS_OBJECT_SYNTAX_OK` / `traits object syntax smoke ok`；`make coro-match-test`：`CORO MATCH SMOKE OK`；`make coro-try-result-test`：`CORO_TRY_RESULT_OK`；`make os-udp-sendto-test`：`OS_UDP_SENDTO_OK`；`make os-udp-multicast-test`：`OS_UDP_MULTICAST_OK`；`make gmap-each-test`：`GMAP_EACH_OK`/`GSET_EACH_OK`；`make docs-drift-test`：`docs drift smoke ok`。
 - 额外回归：`make fnvalue-test rawptr-layout-test rawptr-ops-test rawptr-eval-test rawptr-llvm-test rawptr-smoke-test bytes-raw-test backend-test llvm-own-region-test generics-parity-test generics-callbacks-backend-test sync-eval-test thread-eval-test coro-test coro-yield-test c-abi-test dual-abi-test dual-abi-dynamic-test win-native-test win-suite-test mcp-test` 全部通过（Windows 真实交叉链接在 `win-native-test` 中显式 skip）。

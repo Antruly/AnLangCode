@@ -1,0 +1,8 @@
+$ make os-udp-sendto-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+python3 tests/os_udp_sendto_smoke.py
+fd leak interpreter: fd count before=3 after=3
+fd leak native: fd count before=3 after=3
+os udp sendto smoke ok
+OS_UDP_SENDTO_OK

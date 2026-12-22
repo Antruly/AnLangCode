@@ -1,0 +1,59 @@
+$ make gmap-each-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+python3 tests/gmap_each_smoke.py
+gmap.anl source check: no unsafe/ptr.* tokens
+interpreter stdout matches reference model
+native ASan/LSan clean; interpreter/native stdout lines match
+emit-llvm sha256: 8ada960849189475db439d0b2b67194cf0cd0ba4a08920df22a268524a92c43b
+emit-llvm each/fold instance symbols present
+cross-module callback .anh sha256=ab7229454cef3c6426cb587507db8cf58845eb6ffc4353201718dc2ea006adae
+anh --check: anh check ok: gmap_each_cross_lib
+callback cross check: check ok: gmap_each_cross_main
+callback cross interpreter/native stdout lines match
+each io callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+each alloc callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+fold io callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+fold alloc callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+each wrong arity callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+each wrong param callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+fold wrong param callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+each wrong return callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+fold wrong return callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+fold wrong init type: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+pure caller each: E_EFFECT_MISMATCH [V11] at 265:7: operation effect is not allowed by function declaration
+pure caller fold: E_EFFECT_MISMATCH [V11] at 265:15: operation effect is not allowed by function declaration
+callback reentry fold: E_EFFECT_MISMATCH [V11] at 265:224: operation effect is not allowed by function declaration
+each missing inst: E_TYPE_INVALID [TYPE] at 9:1: function std__gmap__each has type parameters; use (call (inst std__gmap__each T...) ...)
+fold missing inst: E_TYPE_INVALID [TYPE] at 10:1: function std__gmap__fold has type parameters; use (call (inst std__gmap__fold T...) ...)
+each consumes v: E_INIT_READ [V1] at 265:146: use of moved local
+fold consumes v: E_INIT_READ [V1] at 265:172: use of moved local
+GMAP_EACH_OK
+python3 tests/gset_each_smoke.py
+gset.anl source check: no unsafe/ptr.* tokens
+interpreter stdout matches reference model
+native ASan/LSan clean; interpreter/native stdout lines match
+emit-llvm sha256: 4e037aa7179c1e418b0fe2e172f23b3616554a3c668c52bf5b306a53194fccc0
+emit-llvm each/fold instance symbols present
+cross-module callback .anh sha256=213b39d85a130e296cdd5817241fad3df675978a160284241be957acd9f3d8e9
+anh --check: anh check ok: gset_each_cross_lib
+callback cross check: check ok: gset_each_cross_main
+callback cross interpreter/native stdout lines match
+each io callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+each alloc callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+fold io callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+fold alloc callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+each wrong arity callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+each wrong param callback: E_TYPE_INVALID [ANL] at 9:1: call argument type mismatch
+fold wrong param callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+each wrong return callback: E_TYPE_INVALID [ANL] at 8:1: call argument type mismatch
+fold wrong return callback: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+fold wrong init type: E_TYPE_INVALID [ANL] at 10:1: call argument type mismatch
+pure caller each: E_EFFECT_MISMATCH [V11] at 230:7: operation effect is not allowed by function declaration
+pure caller fold: E_EFFECT_MISMATCH [V11] at 230:15: operation effect is not allowed by function declaration
+callback reentry fold: E_EFFECT_MISMATCH [V11] at 230:189: operation effect is not allowed by function declaration
+each missing inst: E_TYPE_INVALID [TYPE] at 9:1: function std__gset__each has type parameters; use (call (inst std__gset__each T...) ...)
+fold missing inst: E_TYPE_INVALID [TYPE] at 10:1: function std__gset__fold has type parameters; use (call (inst std__gset__fold T...) ...)
+each consumes v: E_INIT_READ [V1] at 230:134: use of moved local
+fold consumes v: E_INIT_READ [V1] at 230:160: use of moved local
+GSET_EACH_OK

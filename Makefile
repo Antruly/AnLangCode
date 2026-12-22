@@ -420,6 +420,7 @@ ci-evidence-test:
 
 stdlib-evidence-test: all
 	python3 tests/stdlib_evidence_smoke.py
+	python3 tests/stdlib_evidence_refresh_3_smoke.py
 
 anhi-test: all
 	python3 tests/anhi_smoke.py

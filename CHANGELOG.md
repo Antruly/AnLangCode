@@ -42,6 +42,19 @@ conventional commit subjects.
   `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/STDLIB.md` and
   `anlang/docs/STDLIB.md` byte-identically), Makefile, CI, skills and
   `scripts/check_sync.py` are synced.
+- Standard-library and language evidence refresh (stdlib-evidence-refresh-3):
+  regenerated `docs/evidence/STDLIB_EVIDENCE.md` and raw logs after GAT stage
+  7B, coroutine match and Result/`(try ...)`, trait-object/method-value syntax
+  stage 8A, unconnected IPv4 UDP/multicast and `std.gmap`/`std.gset`
+  each/fold slices landed; refreshed per-module commit cells and added the
+  refreshed slice targets/markers/logs plus explicit truthful
+  `未验证/进行中` entries for GAT 7C/7D, trait objects 8B–8E, Windows
+  VM/MinGW and kqueue/macOS; kept `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identical for 68 modules; added
+  `tests/stdlib_evidence_refresh_3_smoke.py` wired into
+  `make stdlib-evidence-test`, CI, `docs/AI_TOOLING.md` and
+  `scripts/check_sync.py`. No compiler feature or existing test expectation
+  change.
 
 - Coroutine Result/`(try ...)` error-propagation vertical slice: coroutines
   may declare `(ret (result T))` with `(yield T)`, expanding into
