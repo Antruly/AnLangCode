@@ -15,8 +15,9 @@ Covers:
   type parameter, `.anlir` trait type, `(dyn Trait)` parameters/returns/fields/
   generic args/function types/imports, trait method `fnref`/`inst` forms,
   method-value expression/call forms, generic trait/generic trait method/
-  trait method bounds and GAT boundary) with stable `E_UNSUPPORTED`/
-  `E_UNKNOWN_NAME`/`E_TYPE_INVALID` diagnostics, exit code 1 and no crash;
+  trait method bounds and empty GAT parameter list boundary) with stable
+  `E_UNSUPPORTED`/`E_UNKNOWN_NAME`/`E_TYPE_INVALID` diagnostics, exit code 1
+  and no crash;
 - `--json` and all CLI commands consistently reject without stdout or output
   artifacts;
 - non-trait-object static trait and trait-free boundary programs still pass on
@@ -115,7 +116,7 @@ REQUIRED_TEXT = [
     "generic traits are not supported in this version",
     "generic trait methods are not supported in this version",
     "trait method bounds are not supported in this version",
-    "generic associated types are not supported in this version",
+    "associated type type-params must not be empty",
     "coherence",
     "孤儿规则",
     "supertrait",
@@ -148,7 +149,7 @@ REQUIRED_TABLE_TEXT = [
     "generic traits are not supported in this version",
     "generic trait methods are not supported in this version",
     "trait method bounds are not supported in this version",
-    "generic associated types are not supported in this version",
+    "associated type type-params must not be empty",
     "E_UNSUPPORTED",
     "E_UNKNOWN_NAME",
     "E_TYPE_INVALID",
@@ -312,7 +313,7 @@ def test_docs_and_sync():
                    "make traits-object-spec-test",
                    "tests/traits_objects_spec_smoke.py",
                    "TRAITS_OBJECTS_SPEC_OK",
-                   "generic associated types are not supported in this version"):
+                   "associated type type-params must not be empty"):
         if needle not in traits_doc:
             fail(f"docs/TRAITS.md missing stage 8 text {needle!r}")
     if "[TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)" not in traits_doc:
@@ -512,8 +513,16 @@ def rejection_cases():
   (module smoke.objects_gat_boundary)
   (trait Tr (assoc type Item (type-params ())))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-         "generic associated types are not supported in this version"),
+''', "E_TYPE_INVALID", "TYPE",
+         "associated type type-params must not be empty"),
+        ("gat_boundary_core", "main.anlir", '''(anlir 1
+  (module smoke.objects_gat_boundary_core)
+  (trait Tr (assoc type Item (type-params ())))
+  (functions
+    (fn main (params) (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_TYPE_INVALID", "TYPE",
+         "associated type type-params must not be empty"),
         ("method_expr_short", "main.anl", f'''(anl 1
   (module smoke.objects_method_expr)
   {TRAIT_DECL}
@@ -691,7 +700,7 @@ def test_rejections():
     for label in ("trait_as_param", "dyn_param", "fnref_trait_method",
                   "generic_trait_decl",
                   "trait_as_type_core", "method_expr_short",
-                  "imported_dyn"):
+                  "imported_dyn", "gat_boundary", "gat_boundary_core"):
         path, code, rule, msg = by_label[label]
         expect_command_matrix(label, path, code, rule, msg,
                               "objects_neg_" + label)

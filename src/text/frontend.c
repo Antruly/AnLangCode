@@ -1880,6 +1880,10 @@ static bool validate_assoc_type_params_decl_anl(anl_ctx *ctx,
                      "(type-params (T ...))");
   }
   const anl_sexpr *inner = form->as.list.items[1];
+  if (inner->as.list.len == 0u) {
+    return fail_code(ctx, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                     "associated type type-params must not be empty");
+  }
   for (size_t i = 0; i < inner->as.list.len; ++i) {
     const anl_sexpr *param = inner->as.list.items[i];
     if (!is_atom(param)) {

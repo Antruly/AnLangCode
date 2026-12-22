@@ -18,9 +18,10 @@ Covers:
   (trait-free output unchanged/byte-deterministic);
 - interpreter vs LLVM native parity, deterministic trait-erased IR and
   ASan/LSan checks with both the sanitized compiler and native binaries;
-- empty GAT parameter lists and legacy supertraits remain rejected as
+- empty GAT parameter lists are rejected as `E_TYPE_INVALID associated type
+  type-params must not be empty`, and legacy supertraits remain rejected as
   `E_UNSUPPORTED` (concrete and generic GAT support is covered by
-  traits_gat_smoke/traits_gat_generic_smoke).
+  traits_gat_smoke/traits_gat_generic_smoke/traits_gat_7d_smoke).
 Prints TRAITS_CONST_OK on success.
 """
 import json
@@ -392,6 +393,35 @@ def test_positive():
 ''', encoding="utf-8")
     check_dual("cross_module_assoc_const", main, b"12\n14\n14\n")
 
+    # GAT projection and associated constant coexist on one trait and resolve
+    # statically in both interpreter and native backends.
+    p = write_src("gat_const_coexist", '''(anl 1
+  (module smoke.const_gat_coexist)
+  (type struct Box (type-params (T)) (field value T))
+  (trait Tr
+    (assoc type Item (type-params (T)))
+    (assoc const N u64 (const u64 1))
+    (fn make (params (x Self)) (ret (Item u64)) (effects))
+    (fn getn (params (c Self)) (ret u64) (effects)
+      (return (add (const.trait (Tr Self) N) (const u64 1)))))
+  (impl Tr u64
+    (assoc type Item (type-params (U)) (Box U))
+    (assoc const N 4)
+    (fn make (params (x u64)) (ret (Box u64)) (effects)
+      (return (make (Box u64) (field value x))))
+    (fn getn (params (c u64)) (ret u64) (effects)
+      (let v (const.trait (Tr u64) N))
+      (drop c)
+      (return (add v (const u64 1)))))
+  (fn main (params) (ret u32) (effects io)
+    (let b (call.trait (Tr u64) make (const u64 7)))
+    (println (get b value))
+    (drop b)
+    (println (call.trait (Tr u64) getn (const u64 0)))
+    (return (const u32 0))))
+''')
+    check_dual("gat_and_assoc_const_coexist", p, b"7\n5\n")
+
     # .anlir round-trip: lowered Core keeps assoc const declarations/bindings
     # and resolves (assoc-const ...) into concrete const instructions.
     core_src = '''(anl 1
@@ -635,8 +665,8 @@ def test_negative():
     (fn get (params (c (Box T))) (ret u64) (effects)
       (let v (get c value)) (drop c) (drop v) (return (const u64 0))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
-        ("gat_still_unsupported", "E_UNSUPPORTED",
-         "generic associated types are not supported in this version", "TYPE",
+        ("gat_empty_params_rejected", "E_TYPE_INVALID",
+         "associated type type-params must not be empty", "TYPE",
          '''(anl 1
   (module smoke.ac_gat)
   (trait Tr

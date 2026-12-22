@@ -10,8 +10,9 @@ expectations or adding compiler features:
     equal the real last submodule commit, includes the refreshed slice targets
     (`traits-gat-test`, `traits-object-syntax-test`, `coro-match-test`,
     `coro-try-result-test`, `os-udp-sendto-test`, `os-udp-multicast-test`,
-    `gmap-each-test`) and truthful `未验证/进行中` entries for GAT 7C/7D,
-    trait objects 8B-8E, Windows VM/MinGW and kqueue/macOS;
+    `gmap-each-test`), completed GAT 7C/7D status in the language docs, and
+    truthful `未验证/进行中` entries for trait objects 8B-8E, Windows
+    VM/MinGW and kqueue/macOS;
   * committed raw logs exist for the refreshed slice targets with markers and
     no scratch paths;
   * evidence validator positive/negative/boundary fixtures (missing row,
@@ -418,7 +419,6 @@ def check_evidence_dashboard(inventory):
                 fail(f"log {log.name} leaked scratch pattern {pat!r}: {m.group(0)!r}")
     for needle in ("## 6. 语言/标准库切片证据（本轮刷新）",
                    "## 7. 未验证/进行中项（如实记录）",
-                   "GAT 阶段 7C", "GAT 阶段 7D",
                    "trait objects 阶段 8B", "trait objects 阶段 8C",
                    "trait objects 阶段 8D", "trait objects 阶段 8E",
                    "Windows VM / 当前基线 MinGW 交叉构建",
@@ -476,8 +476,8 @@ def check_language_statuses():
     backlog = BACKLOG_DOC.read_text(encoding="utf-8")
     for needle in (
         "## 仍缺证据项（2026-12-22 证据刷新",
-        "GAT 阶段 7C（进行中/未验证）",
-        "GAT 阶段 7D（进行中/未验证）",
+        "已完成 GAT 阶段 7C",
+        "已完成 GAT 阶段 7D",
         "trait objects 阶段 8B–8E（进行中/未验证）",
         "Windows VM 与当前基线 MinGW 交叉构建（未验证）",
         "kqueue / macOS / BSD 真实路径（未验证）",

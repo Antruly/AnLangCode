@@ -4,7 +4,7 @@
 
 - 标准库模块数：68（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 68 standard library modules` 计数一致）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`ed733a1`（2026-12-22）
+- 证据基线提交（anlang 子模块）：`2392810`（2026-12-22）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -206,8 +206,6 @@
 
 | 项目 | 状态 | 证据/缺口 |
 |---|---|---|
-| GAT 阶段 7C（泛型 impl 本地 GAT 参数、supertrait 父 GAT 投影、`.anh` GAT 契约、空参数） | 进行中（未验证） | 尚未实现；保留稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝；`make traits-gat-generic-test`/`make traits-gat-contract-test`（计划目标）尚无实现/双后端/契约证据 |
-| GAT 阶段 7D（文档、升级负例与全量验收） | 进行中（未验证） | 未移除 GAT `E_UNSUPPORTED` 拒绝文本；既有负例升级与全量验收未执行，见 `docs/TRAITS_GAT.md` 7D 计划 |
 | trait objects 阶段 8B（对象安全、vtable 布局与静态构造） | 进行中（未验证） | `dyn.make` 构造/vtable/thunk/对象安全执行语义未实现，当前由结构后检查拒绝 |
 | trait objects 阶段 8C（动态分派解释器与 LLVM 双后端） | 进行中（未验证） | `call.dyn` 间接分派、方法 thunk 借用/所有权与双后端 parity 未实现 |
 | trait objects 阶段 8D（方法值） | 进行中（未验证） | 方法值接收者绑定/借用/线性消费与 `call.fn` 调用未实现，保持既有拒绝文本 |

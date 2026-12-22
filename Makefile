@@ -386,6 +386,9 @@ traits-gat-generic-test: all
 traits-gat-contract-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_gat_contract_smoke.py
+traits-gat-7d-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_gat_7d_smoke.py
 traits-object-spec-test: all
 	python3 tests/traits_objects_spec_smoke.py
 traits-object-syntax-test: all

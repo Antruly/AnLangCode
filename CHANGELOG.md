@@ -11,6 +11,31 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 7D GAT empty-parameter semantics and full acceptance:
+  empty GAT parameter lists `(assoc type NAME (type-params ()))` are now
+  rejected uniformly in `.anl`, `.anlir` and imported modules with the
+  stable `E_TYPE_INVALID [TYPE] associated type type-params must not be empty` diagnostic (exit code 1,
+  no stdout, no IR/native artifact, no crash) and the remaining GAT
+  `E_UNSUPPORTED` placeholder gate in `src/text/parser.c` is removed.
+  Existing GAT negative tests in `tests/traits_assoc_smoke.py`,
+  `tests/traits_const_smoke.py`, `tests/traits_objects_spec_smoke.py`,
+  `tests/traits_gat_spec_smoke.py`, `tests/traits_gat_syntax_smoke.py`,
+  `tests/traits_gat_smoke.py` and `tests/traits_gat_generic_smoke.py` are
+  upgraded to semantic assertions with added positive/boundary coverage,
+  while legacy `(super ...)` and other genuinely unsupported forms keep
+  their `E_UNSUPPORTED` rejections. New `make traits-gat-7d-test`
+  (`tests/traits_gat_7d_smoke.py`, marker `TRAITS_GAT_7D_OK`) covers empty
+  parameter negatives across `.anl`/`.anlir`/imports and all CLI commands
+  with `--json`, zero-arity/GAT positive boundaries, dual-backend
+  interpreter/native parity, two-run `emit-llvm` SHA-256 determinism with
+  trait metadata erased, `.anh` contract serialization/change detection and
+  malformed interface rejection, ASan/LSan sanitized runs, and docs/CI/sync
+  checks. Docs (`docs/TRAITS_GAT.md`, `docs/TRAITS.md`,
+  `docs/ANL_FORMAT.md`, `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
+  Makefile, CI, skills, `scripts/check_sync.py` and this changelog are
+  synced.
+
 - Trait objects stage 8C dynamic dispatch `call.dyn`:
   `(call.dyn TRAIT METHOD RECEIVER ARG...)` now resolves to an internal
   `call.dyn.concrete` instruction carrying the deterministic vtable slot
@@ -257,8 +282,8 @@ conventional commit subjects.
   parameter rename and arity changes; malformed GAT interfaces rejected),
   while trait-free and non-GAT modules keep byte-identical `.anh` output and
   trait-erased deterministic LLVM IR. Empty `(type-params ())` parameter lists
-  retain the stable `E_UNSUPPORTED [TYPE] generic associated types are not
-  supported in this version` gate pending stage 7D. New
+  were later upgraded in stage 7D to the stable `E_TYPE_INVALID [TYPE]
+  associated type type-params must not be empty` diagnostic. New
   `make traits-gat-generic-test` (`tests/traits_gat_generic_smoke.py`, marker
   `TRAITS_GAT_GENERIC_OK`) and `make traits-gat-contract-test`
   (`tests/traits_gat_contract_smoke.py`, marker `TRAITS_GAT_CONTRACT_OK`) cover
@@ -295,11 +320,10 @@ conventional commit subjects.
   `E_TRAIT_METHOD`/`E_IMPL_CONFLICT` diagnostics for malformed type-params,
   invalid/primitive/reserved/Self names, duplicate parameters/associated names/
   bindings, projection and impl binding arity mismatches, illegal binding types
-  and missing/extra bindings. Projection substitution is not enabled yet: after
-  structural validation all valid GAT constructs are still uniformly rejected
-  with the existing stable `E_UNSUPPORTED [TYPE] generic associated types are
-  not supported in this version` text; existing GAT negative assertions are
-  unchanged. New `make traits-gat-syntax-test`
+  and missing/extra bindings. Projection substitution was not yet enabled in
+  stage 7A; stages 7B–7D enabled projections, concrete/generic impls,
+  supertrait/contracts and empty-parameter diagnostics (`E_TYPE_INVALID
+  associated type type-params must not be empty`). New `make traits-gat-syntax-test`
   (`tests/traits_gat_syntax_smoke.py`) covers declaration/impl binding/
   projection parsing and `.anlir` round-trips, import expansion preservation,
   structural negative diagnostics, 6+ gated GAT forms, stage 2–6 non-GAT
@@ -361,13 +385,10 @@ conventional commit subjects.
   (HRTB, const generics, trait-level type parameters, specialization), a phased
   implementation plan with per-phase acceptance commands, and risks/sync
   checklist. `docs/TRAITS.md` records the stage 7 status line and links to the
-  specification while keeping the existing stable `E_UNSUPPORTED` text
-  `generic associated types are not supported in this version`. New
-  `make traits-gat-spec-test` (`tests/traits_gat_spec_smoke.py`) validates the
-  documentation contract, links and sync surfaces and runs 6+ GAT forms through
-  the current compiler to assert stable `E_UNSUPPORTED`/`E_TYPE_INVALID`
-  rejection with exit code 1 and no crash, plus non-GAT dual-backend
-  regression checks; no compiler source behavior is changed. Docs
+  specification; later stages 7A–7D implement the full GAT semantics, upgrade
+  empty parameter lists to `E_TYPE_INVALID` `associated type type-params must not be empty`, and keep
+  the specification/link/sync gate in `make traits-gat-spec-test`
+  (`tests/traits_gat_spec_smoke.py`) with GAT/non-GAT dual-backend checks. Docs
   (`docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
   `docs/AI_TOOLING.md`, Makefile, CI, `scripts/check_sync.py` and changelog are
   synced.

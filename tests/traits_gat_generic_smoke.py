@@ -15,7 +15,8 @@ Covers:
   type direction) and inherited parent binding boundaries;
 - negative diagnostics for bound propagation failures, missing parent impls,
   parent projection bounds, missing/extra projection arity, local parameter
-  shadowing, and the preserved empty GAT parameter `E_UNSUPPORTED` gate;
+  shadowing, and empty GAT parameter lists rejected as `E_TYPE_INVALID
+  associated type type-params must not be empty`;
 - interpreter vs LLVM native line-by-line parity, two-run SHA-256
   deterministic trait-erased LLVM IR, and ASan/LSan checks for both the
   sanitized compiler and native binaries.
@@ -52,7 +53,7 @@ CMD_COUNT = 0
 SAN_COUNT = 0
 IR_SHA_COUNT = 0
 
-GAT_REJECT_TEXT = "generic associated types are not supported in this version"
+GAT_EMPTY_TEXT = "associated type type-params must not be empty"
 
 
 def fail(label, *details):
@@ -761,12 +762,12 @@ def test_negative():
 ''', "E_TYPE_MISMATCH", "TYPE",
         "associated type Tr.Item expects 2 type arguments, got 1")
 
-    add("empty_type_params_gate_preserved", "main.anl", '''(anl 1
+    add("empty_type_params_rejected", "main.anl", '''(anl 1
   (module smoke.gat7c_neg_empty)
   (trait Tr (assoc type Item (type-params ()))
     (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT)
+''', "E_TYPE_INVALID", "TYPE", GAT_EMPTY_TEXT)
 
     for label, filename, source, code, rule, message, exact, commands in cases:
         path = write_case("neg_" + label, filename, source)

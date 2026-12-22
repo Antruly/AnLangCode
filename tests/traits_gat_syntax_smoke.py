@@ -12,12 +12,12 @@ Covers:
 - stable structural diagnostics for malformed type-params, invalid/primitive/
   reserved/Self names, duplicate parameters/associated names/bindings, arity
   mismatches, missing/extra bindings and illegal binding types;
-- stage-7B/7C concrete and generic impl GAT declarations/bindings/projections
-  and supertrait+GAT combinations check successfully after structural
-  validation, while still-unsupported empty GAT parameter lists are rejected
-  with the stable
-  `E_UNSUPPORTED [TYPE] generic associated types are not supported in this
-  version` diagnostic (exit code 1, no stdout, no IR/native artifacts);
+- stage-7B/7C/7D concrete and generic impl GAT declarations/bindings/
+  projections and supertrait+GAT combinations check successfully after
+  structural validation, while malformed empty GAT parameter lists are
+  rejected with the stable `E_TYPE_INVALID [TYPE] associated type type-params
+  must not be empty` diagnostic (exit code 1, no stdout, no IR/native
+  artifacts);
 - non-GAT stage 2-6 positive programs, trait-free output determinism and
   interpreter/LLVM native parity regressions.
 Prints TRAITS_GAT_SYNTAX_OK on success.
@@ -51,7 +51,7 @@ GATE_COUNT = 0
 PAIR_COUNT = 0
 SAN_COUNT = 0
 
-GAT_REJECT_TEXT = "generic associated types are not supported in this version"
+GAT_EMPTY_TEXT = "associated type type-params must not be empty"
 
 
 def fail(label, *details):
@@ -181,9 +181,9 @@ def expect_diag(label, path, code, rule, message, commands=("check",)):
     NEG_COUNT += 1
 
 
-def expect_gate(label, path, full_matrix=False):
+def expect_empty_params_rejection(label, path, full_matrix=False):
     global GATE_COUNT
-    pattern = diag_regex("E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT)
+    pattern = diag_regex("E_TYPE_INVALID", "TYPE", GAT_EMPTY_TEXT)
     for cmd in ("parse", "check"):
         r = run([cmd, path])
         out = r.stdout.decode("utf-8", "replace")
@@ -197,7 +197,7 @@ def expect_gate(label, path, full_matrix=False):
         if out.strip():
             fail(f"{label}/{cmd}: unexpected stdout before gate", out)
         assert_no_crash(f"{label}/{cmd}", text)
-    expect_json(label, path, "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT)
+    expect_json(label, path, "E_TYPE_INVALID", "TYPE", GAT_EMPTY_TEXT)
     if full_matrix:
         r = run(["run", path])
         text = (r.stdout + r.stderr).decode("utf-8", "replace")
@@ -385,6 +385,10 @@ def test_structural_negatives():
         anl_trait("(assoc type Item (type-params))"),
         "E_TYPE_INVALID", "TYPE",
         "associated type type-params must be (type-params (T ...))")
+    add("decl_type_params_empty", "main.anl",
+        anl_trait("(assoc type Item (type-params ()))"),
+        "E_TYPE_INVALID", "TYPE",
+        "associated type type-params must not be empty")
     add("decl_type_params_non_list", "main.anl",
         anl_trait("(assoc type Item (type-params T))"),
         "E_TYPE_INVALID", "TYPE",
@@ -586,6 +590,12 @@ def test_structural_negatives():
                     "(fn g (params (c u64)) (ret u64) (effects)))",
         "E_TYPE_INVALID", "TYPE",
         "associated type type-params must be (type-params (T ...))",
+        ("parse", "check"))
+    add("ir_decl_type_params_empty", "main.anlir",
+        ir_traits % "(trait Tr (assoc type Item (type-params ())) "
+                    "(fn g (params (c u64)) (ret u64) (effects)))",
+        "E_TYPE_INVALID", "TYPE",
+        "associated type type-params must not be empty",
         ("parse", "check"))
     add("ir_decl_duplicate_param", "main.anlir",
         ir_traits % "(trait Tr (assoc type Item (type-params (T T))) "
@@ -870,7 +880,8 @@ def test_gate_forms():
         path = write_case("gate_" + label, filename, source)
         expect_check_ok(label, path)
 
-    # Stage-7C/structural unsupported forms still hit the stable gate.
+    # Empty GAT parameter list is a malformed declaration with a stable
+    # structural diagnostic across all CLI commands.
     gate_cases = [
         ("gat_empty_params", "main.anl", '''(anl 1
   (module smoke.gate_empty)
@@ -881,7 +892,7 @@ def test_gate_forms():
     ]
     for label, filename, source in gate_cases:
         path = write_case("gate_" + label, filename, source)
-        expect_gate(label, path, full_matrix=True)
+        expect_empty_params_rejection(label, path, full_matrix=True)
 
 def check_dual(label, path, expected_stdout, expected_ret=0):
     global PAIR_COUNT
@@ -1017,9 +1028,9 @@ def test_sanitized_compiler():
 
     gate = TMP / "gate_gat_empty_params" / "main.anl"
     r = run(["check", gate], exe=ANLANG_SAN, env=san_env())
-    check_no_sanitizer("sanitized gate negative", r.stderr)
-    if r.returncode != 1 or GAT_REJECT_TEXT.encode() not in r.stderr:
-        fail("sanitized gate mismatch", r.stdout, r.stderr)
+    check_no_sanitizer("sanitized empty-params negative", r.stderr)
+    if r.returncode != 1 or GAT_EMPTY_TEXT.encode() not in r.stderr:
+        fail("sanitized empty-params mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
 
     ir = TMP / "neg_ir_decl_bad_type_params" / "main.anlir"

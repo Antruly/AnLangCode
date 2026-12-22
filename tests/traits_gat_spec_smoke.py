@@ -6,16 +6,16 @@ Covers:
   contract text, contains no forbidden tool/placeholder words or scratch
   paths, and every relative Markdown link resolves;
 - docs/TRAITS.md records the stage 7 status line and links to the GAT design
-  while keeping the existing stable E_UNSUPPORTED rejection text;
+  with the final empty-parameter diagnostic contract;
 - Makefile, CI, docs/AI_TOOLING.md, scripts/check_sync.py, CHANGELOG.md and
   the byte-identical docs/STDLIB.md copies stay in sync (MCP stdlib module
   count unchanged);
-- after stages 7B/7C landed, the current compiler accepts declarations/method
-  signatures/concrete and generic impl GAT bindings/`(const.trait ...)`
+- after stages 7B/7C/7D landed, the current compiler accepts declarations/
+  method signatures/concrete and generic impl GAT bindings/`(const.trait ...)`
   projection targets/supertrait+GAT combinations and `.anlir`/imported GAT
-  traits, while still rejecting empty GAT parameter lists, malformed non-GAT
-  applied forms, impl binding shapes and extra-arg Core projections with
-  stable `E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1 and no
+  traits, while rejecting empty GAT parameter lists as `E_TYPE_INVALID`, and
+  malformed non-GAT applied forms, impl binding shapes and extra-arg Core
+  projections with stable `E_TYPE_INVALID` diagnostics, exit code 1 and no
   crash;
 - `--json` and all CLI commands consistently reject without stdout or output
   artifacts;
@@ -63,7 +63,7 @@ CMD_COUNT = 0
 POS_COUNT = 0
 SUPPORT_COUNT = 0
 
-GAT_REJECT_TEXT = "generic associated types are not supported in this version"
+GAT_EMPTY_TEXT = "associated type type-params must not be empty"
 
 REQUIRED_SECTIONS = [
     "## 1. 背景与当前状态",
@@ -84,7 +84,7 @@ REQUIRED_TEXT = [
     "(assoc type NAME (type-params (U ...)) TYPE)",
     "(assoc-type TRAIT ITEM SELF ARG1 ... ARGn)",
     "(Item ARG1 ... ARGn)",
-    GAT_REJECT_TEXT,
+    GAT_EMPTY_TEXT,
     "E_UNSUPPORTED",
     "E_TYPE_INVALID",
     "E_TYPE_MISMATCH",
@@ -122,7 +122,7 @@ REQUIRED_TEXT = [
 ]
 
 REQUIRED_TABLE_TEXT = [
-    GAT_REJECT_TEXT,
+    GAT_EMPTY_TEXT,
     "associated type Item cannot be applied to type arguments",
     "impl associated type binding must be (assoc type NAME TYPE)",
     "assoc-type must be (assoc-type TRAIT ITEM TYPE)",
@@ -290,7 +290,7 @@ def test_docs_and_sync():
     traits_doc = read_text(TRAITS_DOC)
     for needle in ("阶段 7", "docs/TRAITS_GAT.md", "TRAITS_GAT.md",
                    "make traits-gat-spec-test",
-                   "tests/traits_gat_spec_smoke.py", GAT_REJECT_TEXT):
+                   "tests/traits_gat_spec_smoke.py", GAT_EMPTY_TEXT):
         if needle not in traits_doc:
             fail(f"docs/TRAITS.md missing stage 7 text {needle!r}")
     if "[TRAITS_GAT.md](TRAITS_GAT.md)" not in traits_doc:
@@ -335,6 +335,25 @@ def test_docs_and_sync():
             mods.append(m.group(1))
             if m.group(1) not in stdlib_text:
                 fail(f"stdlib module missing from docs/STDLIB.md: {m.group(1)}")
+    if "traits-gat-7d-test" not in ai_doc or \
+            "tests/traits_gat_7d_smoke.py" not in ai_doc:
+        fail("docs/AI_TOOLING.md missing traits-gat-7d-test reference")
+    if "make traits-gat-7d-test" not in ci_text:
+        fail("CI workflow missing make traits-gat-7d-test step")
+    if "traits-gat-7d-test" not in makefile or \
+            "tests/traits_gat_7d_smoke.py" not in makefile:
+        fail("Makefile missing traits-gat-7d-test target or test script")
+    if "traits-gat-7d-test" not in sync_text or \
+            "tests/traits_gat_7d_smoke.py" not in sync_text:
+        fail("scripts/check_sync.py missing traits-gat-7d-test checks")
+    for needle in ("traits-gat-7d-test", "tests/traits_gat_7d_smoke.py",
+                   "TRAITS_GAT_7D_OK"):
+        if needle not in traits_doc:
+            fail(f"docs/TRAITS.md missing {needle!r}")
+    if "traits-gat-7d-test" not in changelog:
+        fail("CHANGELOG.md missing traits-gat-7d-test reference")
+    if "traits-gat-7d-test" not in stdlib_text:
+        fail("docs/STDLIB.md missing traits-gat-7d-test reference")
     mcp_text = read_text(MCP)
     if f"List {len(mods)} standard library modules" not in mcp_text:
         fail(f"mcp/anlang_mcp.py stdlib module count is not {len(mods)}")
@@ -355,7 +374,7 @@ def gat_cases():
   (trait Tr (assoc type Item (type-params ()))
     (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
+''', "E_TYPE_INVALID", "TYPE", GAT_EMPTY_TEXT),
         ("method_signature_applied_assoc", "main.anl", '''(anl 1
   (module smoke.gat_applied_method)
   (trait Tr (assoc type Item)

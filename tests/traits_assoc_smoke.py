@@ -13,9 +13,10 @@ Covers:
 - stable diagnostics (`E_TRAIT_METHOD`, `E_IMPL_CONFLICT`, `E_TYPE_INVALID`,
   `E_UNKNOWN_NAME`, `E_TRAIT_BOUND`, `E_UNSUPPORTED`; associated constants
   moved to the separate traits_const_smoke slice while empty GAT parameter
-  lists/legacy supertraits stay rejected; concrete and generic GAT support
-  lives in traits_gat_smoke/traits_gat_generic_smoke) with `--json` and
-  command/artifact consistency;
+  lists are rejected as `E_TYPE_INVALID associated type type-params must not
+  be empty` and legacy `(super ...)` forms stay `E_UNSUPPORTED`; concrete and
+  generic GAT support lives in traits_gat_smoke/traits_gat_generic_smoke) with
+  `--json` and command/artifact consistency;
 - `.anl`, `.anlir`, import expansion and `.anh` optional contracts (trait-free
   output unchanged/byte-deterministic);
 - interpreter vs LLVM native parity, deterministic trait-erased IR and
@@ -415,6 +416,32 @@ def test_positive():
 ''')
     check_dual("override_and_marker", p, b"to-ok\noverride-ok\n")
 
+    # GAT with a non-empty parameter list coexists with a zero-arity
+    # associated type; concrete impl projection resolves on both backends.
+    p = write_src("gat_positive", '''(anl 1
+  (module smoke.assoc_gat_positive)
+  (type struct Box (type-params (T)) (field value T))
+  (trait Container
+    (assoc type Item)
+    (assoc type Wrap (type-params (T)))
+    (fn first (params (c Self)) (ret Item) (effects))
+    (fn wrap (params (c Self) (x (Wrap u64))) (ret u64) (effects)))
+  (impl Container u64
+    (assoc type Item u64)
+    (assoc type Wrap (type-params (U)) (Box U))
+    (fn first (params (c u64)) (ret u64) (effects) (return c))
+    (fn wrap (params (c u64) (x (Box u64))) (ret u64) (effects)
+      (let v (get x value))
+      (drop x)
+      (return (add c v))))
+  (fn main (params) (ret u32) (effects io)
+    (println (call.trait (Container u64) first (const u64 4)))
+    (let b (make (Box u64) (field value (const u64 6))))
+    (println (call.trait (Container u64) wrap (const u64 3) b))
+    (return (const u32 0))))
+''')
+    check_dual("positive_gat_empty_boundary", p, b"4\n9\n")
+
     # Cross-module import expansion preserves associated declarations,
     # generic impl bindings, default bodies and generic projections.
     d = TMP / "imported"
@@ -621,8 +648,8 @@ def test_negative():
   (trait Tr (assoc const N u64)
     (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
-        ("assoc_gat", "E_UNSUPPORTED",
-         "generic associated types are not supported in this version", "TYPE",
+        ("assoc_gat_empty_params", "E_TYPE_INVALID",
+         "associated type type-params must not be empty", "TYPE",
          '''(anl 1
   (module smoke.assoc_gat)
   (trait Tr (assoc type Item (type-params ()))

@@ -1,28 +1,29 @@
 # 泛型关联类型（GAT）设计 v0.1（BA-005 阶段 7 规格单）
 
-- 状态：阶段 7 规格设计已完成（2026-12-22，分支 `feat/traits-gat-spec`）；规格切片**只新增规格文档与规格门禁测试，不修改 `src/` 编译器行为**；阶段 7A/7B 已实现语法/数据模型与具体 impl/默认体/泛型函数投影，阶段 7C 已实现泛型 impl、supertrait 父 GAT 投影与 `.anh` GAT 契约；空 `(type-params ())` 仍以既有稳定诊断 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝，待阶段 7D 收尾。
-- 阶段 7A 进度：语法与数据模型已完成（2026-12-22，分支 `feat/traits-gat-syntax`）；`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c` 接受并结构化表示 GAT trait 声明 `(assoc type NAME (type-params (T ...)))`、impl GAT 绑定 `(assoc type NAME (type-params (U ...)) TYPE)` 与带实参投影 `(assoc-type TRAIT ITEM SELF ARG...)`，完成名称/元数/畸形/重复约束诊断，保留 `.anl`/`.anlir` 往返与 import 展开；投影替换暂不启用，结构后检查仍统一以既有稳定文本 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝 GAT；阶段门禁 `make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`，输出 `TRAITS_GAT_SYNTAX_OK`）。
-- 阶段 7B 进度：具体 impl、默认体与泛型函数投影已完成（2026-12-22，分支 `feat/traits-gat-impl`）；`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c` 与 `src/backend/llvm.c` 实现具体 impl GAT 绑定与投影解析、方法签名匹配替换、默认体 `Self`/GAT 替换、泛型函数 `(assoc-type ... SELF ARGS...)` 单态化求值、`(const.trait (TRAIT PROJECTION) NAME)` 目标归一化、嵌套投影/递归预算（32 层及精确投影环检测）与稳定诊断；具体 GAT 绑定支持具体类型、既有泛型实例、枚举/结构体与 `(result T)`/`(array T N)` 具体类型；解释器与 LLVM 原生双后端逐行对拍、确定性无 trait 元数据 IR 与 ASan/LSan；阶段新增 `tests/traits_gat_smoke.py`（输出 `TRAITS_GAT_OK`）与 `make traits-gat-test`。空 `(type-params ())` 仍保留 7A 的稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝，待阶段 7D 处理。
-- 阶段 7C 进度：泛型 impl、supertrait 父 GAT 投影与 `.anh` 契约已完成（2026-12-22，分支 `feat/traits-gat-7c`）；`src/validate/check.c`、`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c` 与 `src/main.c` 实现泛型 impl 本地 GAT 参数按“先 impl 目标模式代入 impl 类型参数、再按投影实参替换本地 GAT 参数”的顺序解析、impl 级 bounds 传递与递归求解、supertrait 父 GAT 投影解析与传递闭包（含 trait 同时声明自身 GAT 与 supertrait、父 trait 默认体与 `const.trait` 投影目标、父 impl 声明顺序无关）、coherence/孤儿规则保持及 `.anh` 可选 `(traits ...)`/`(impls ...)` 段 GAT 声明/绑定规范化序列化与 `anh --check` 变更检测；无 trait/非 GAT 模块的 `.anh` 与 LLVM IR 输出保持字节/确定性兼容；阶段新增 `tests/traits_gat_generic_smoke.py`（输出 `TRAITS_GAT_GENERIC_OK`，`make traits-gat-generic-test`）与 `tests/traits_gat_contract_smoke.py`（输出 `TRAITS_GAT_CONTRACT_OK`，`make traits-gat-contract-test`），覆盖正例/负例/边界、解释器与 LLVM 原生逐行一致、ASan/LSan 与 `emit-llvm` 两次 SHA-256 确定性。空 `(type-params ())` 继续以既有稳定文本拒绝，阶段 7D 升级负例并移除占位拒绝文本。
+- 状态：阶段 7 规格与实现已完成（2026-12-22，分支 `feat/traits-gat-spec` / `feat/traits-gat-syntax` / `feat/traits-gat-impl` / `feat/traits-gat-7c` / `feat/traits-gat-7d`）；阶段 7-0 规格切片只新增规格文档与规格门禁测试、不修改 `src/` 编译器行为；阶段 7A/7B/7C/7D 已全部落地，空 `(type-params ())` 参数列表按最终契约以 `E_TYPE_INVALID [TYPE] associated type type-params must not be empty` 拒绝，旧 GAT 占位拒绝文本已移除。
+- 阶段 7A 进度：语法与数据模型已完成（2026-12-22，分支 `feat/traits-gat-syntax`）；`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c` 接受并结构化表示 GAT trait 声明 `(assoc type NAME (type-params (T ...)))`、impl GAT 绑定 `(assoc type NAME (type-params (U ...)) TYPE)` 与带实参投影 `(assoc-type TRAIT ITEM SELF ARG...)`，完成名称/元数/畸形/重复约束诊断，保留 `.anl`/`.anlir` 往返与 import 展开；投影替换在阶段 7B 起全面启用；阶段门禁 `make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`，输出 `TRAITS_GAT_SYNTAX_OK`）。
+- 阶段 7B 进度：具体 impl、默认体与泛型函数投影已完成（2026-12-22，分支 `feat/traits-gat-impl`）；`src/text/parser.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c` 与 `src/backend/llvm.c` 实现具体 impl GAT 绑定与投影解析、方法签名匹配替换、默认体 `Self`/GAT 替换、泛型函数 `(assoc-type ... SELF ARGS...)` 单态化求值、`(const.trait (TRAIT PROJECTION) NAME)` 目标归一化、嵌套投影/递归预算（32 层及精确投影环检测）与稳定诊断；具体 GAT 绑定支持具体类型、既有泛型实例、枚举/结构体与 `(result T)`/`(array T N)` 具体类型；解释器与 LLVM 原生双后端逐行对拍、确定性无 trait 元数据 IR 与 ASan/LSan；阶段新增 `tests/traits_gat_smoke.py`（输出 `TRAITS_GAT_OK`）与 `make traits-gat-test`。
+- 阶段 7C 进度：泛型 impl、supertrait 父 GAT 投影与 `.anh` 契约已完成（2026-12-22，分支 `feat/traits-gat-7c`）；`src/validate/check.c`、`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c` 与 `src/main.c` 实现泛型 impl 本地 GAT 参数按“先 impl 目标模式代入 impl 类型参数、再按投影实参替换本地 GAT 参数”的顺序解析、impl 级 bounds 传递与递归求解、supertrait 父 GAT 投影解析与传递闭包（含 trait 同时声明自身 GAT 与 supertrait、父 trait 默认体与 `const.trait` 投影目标、父 impl 声明顺序无关）、coherence/孤儿规则保持及 `.anh` 可选 `(traits ...)`/`(impls ...)` 段 GAT 声明/绑定规范化序列化与 `anh --check` 变更检测；无 trait/非 GAT 模块的 `.anh` 与 LLVM IR 输出保持字节/确定性兼容；阶段新增 `tests/traits_gat_generic_smoke.py`（输出 `TRAITS_GAT_GENERIC_OK`，`make traits-gat-generic-test`）与 `tests/traits_gat_contract_smoke.py`（输出 `TRAITS_GAT_CONTRACT_OK`，`make traits-gat-contract-test`）。
+- 阶段 7D 进度：空参数语义、负例升级与全量验收已完成（2026-12-22，分支 `feat/traits-gat-7d`）；`src/text/frontend.c`、`src/text/parser.c` 将空 GAT 参数列表 `(assoc type NAME (type-params ()))` 统一升级为 `E_TYPE_INVALID [TYPE] associated type type-params must not be empty`，移除 `src/text/parser.c` 中最后的 GAT `E_UNSUPPORTED` 占位拒绝路径；既有 `tests/traits_assoc_smoke.py`、`tests/traits_const_smoke.py`、`tests/traits_objects_spec_smoke.py`、`tests/traits_gat_*_smoke.py` 的 GAT 负例升级为语义断言并补正例/边界/双后端/ASan/LSan/确定性 IR/`.anh` 契约；新增 `tests/traits_gat_7d_smoke.py`（输出 `TRAITS_GAT_7D_OK`，`make traits-gat-7d-test`）并同步全部文档/CI/同步清单；遗留 `(super ...)` 等真正未支持路径仍按既有稳定诊断拒绝。
 - 范围：trait 内 `(assoc type NAME (type-params (T ...)))` 声明语法与约束、impl GAT 绑定形态、关联投影与单态化替换规则（含泛型 impl、trait 默认体、supertrait 传递、泛型函数投影与 `(const.trait ...)` 目标）、coherence 与孤儿规则保持、`.anh` 可选 `(traits ...)`/`(impls ...)` 契约扩展与无 trait 模块字节不变、稳定诊断与错误码表、明确非目标、分阶段实现计划与每阶段验收命令、风险与同步清单。
 - 相关文档：[TRAITS.md](TRAITS.md)、[GENERICS.md](GENERICS.md)、[ANL_FORMAT.md](ANL_FORMAT.md)、[AI_TOOLING.md](AI_TOOLING.md)、[LANGUAGE_COMPLETION.md](LANGUAGE_COMPLETION.md)、[GENERIC_CONTAINERS.md](GENERIC_CONTAINERS.md)、[FUNCTION_VALUES.md](FUNCTION_VALUES.md)、[C_FFI.md](C_FFI.md)。
-- 测试入口：`make traits-gat-spec-test`（`tests/traits_gat_spec_smoke.py`）、`make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`）、`make traits-gat-test`（`tests/traits_gat_smoke.py`）、`make traits-gat-generic-test`（`tests/traits_gat_generic_smoke.py`）、`make traits-gat-contract-test`（`tests/traits_gat_contract_smoke.py`）。
+- 测试入口：`make traits-gat-spec-test`（`tests/traits_gat_spec_smoke.py`）、`make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`）、`make traits-gat-test`（`tests/traits_gat_smoke.py`）、`make traits-gat-generic-test`（`tests/traits_gat_generic_smoke.py`）、`make traits-gat-contract-test`（`tests/traits_gat_contract_smoke.py`）、`make traits-gat-7d-test`（`tests/traits_gat_7d_smoke.py`，输出 `TRAITS_GAT_7D_OK`）。
 
 ## 1. 背景与当前状态
 
-BA-005 阶段 2 至阶段 6 已分别落地静态 trait/impl 分派、默认方法体、泛型/blanket impl、非泛型关联类型、supertrait 与整数标量关联常量。阶段 5 只支持零参数关联类型 `(assoc type NAME)`；带类型参数的泛型关联类型（generic associated types，GAT）是 BA-005 明确列出的剩余项，当前所有 GAT 形态都在解析/结构检查阶段以稳定诊断拒绝，不会进入单态化、解释器或 LLVM 后端。
+BA-005 阶段 2 至阶段 6 已分别落地静态 trait/impl 分派、默认方法体、泛型/blanket impl、非泛型关联类型、supertrait 与整数标量关联常量。阶段 5 只支持零参数关联类型 `(assoc type NAME)`；带类型参数的泛型关联类型（generic associated types，GAT）在阶段 7A–7D 中完成了语法/数据模型、具体与泛型 impl 绑定/投影、默认体、supertrait 传递、泛型函数投影、`.anh` 契约与空参数诊断升级，单态化后不进入解释器或 LLVM 后端的运行时表示。
 
-当前编译器（本规格单落地时的真实行为，由 `make traits-gat-spec-test` 固定）：
+当前编译器（阶段 7D 最终行为，由 `make traits-gat-spec-test` 与 `make traits-gat-7d-test` 固定）：
 
-1. `.anl` 与 `.anlir` 中 trait 声明 `(assoc type Item (type-params (T ...)))`（单项、多项或空参数列表）均报 `E_UNSUPPORTED [TYPE] at <line>:<column>: generic associated types are not supported in this version`；跨模块 import 展开后的模块同样报该诊断。
+1. `.anl` 与 `.anlir` 中 trait 声明非空 `(assoc type Item (type-params (T ...)))`（单项、多项）按阶段 7A–7D 语义接受并解析投影；空参数列表 `(assoc type Item (type-params ()))` 在 `.anl`、`.anlir` 与跨模块 import 展开中统一报 `E_TYPE_INVALID [TYPE] at <line>:<column>: associated type type-params must not be empty`。
 2. 非泛型关联类型被当作 GAT 应用（如方法签名/默认体/`(const.trait ...)` 目标中写 `(Item u64)`）报 `E_TYPE_INVALID [TYPE] at <line>:<column>: associated type Item cannot be applied to type arguments`。
 3. impl 内写 GAT 形态绑定 `(assoc type Item (type-params (T)) u64)` 报 `E_TYPE_INVALID [TYPE] at <line>:<column>: impl associated type binding must be (assoc type NAME TYPE)`。
 4. 手写 Core 投影 `(assoc-type Tr Item u64 u64)` 报 `E_TYPE_INVALID [TYPE] at <line>:<column>: assoc-type must be (assoc-type TRAIT ITEM TYPE)`。
 5. `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 对上述输入一致失败，退出码为 1，不产生程序 stdout、LLVM IR 或原生目标文件，不发生崩溃。
 
-阶段 7A 落地后，`.anl`/`.anlir`/导入展开会先把 GAT 声明、impl 绑定与带实参投影结构化保留（`lower` 可输出包含这些形态的 Core），并在结构阶段完成名称/元数/畸形/重复等约束诊断。阶段 7B 起，具体 impl 的 GAT 绑定/投影解析、方法签名替换、默认体 `Self`/GAT 替换、泛型函数投影单态化与 `const.trait` 目标归一化已启用并由 `make traits-gat-test` 覆盖；阶段 7C 起，泛型 impl 本地 GAT 参数、bounds 传递、supertrait 父 GAT 投影与传递闭包、coherence/孤儿规则保持及 `.anh` GAT 契约由 `make traits-gat-generic-test` 与 `make traits-gat-contract-test` 覆盖；投影替换仍在进入解释器/LLVM 前完全消除，不新增运行时指令。空 `(type-params ())` 仍统一报下方稳定 `E_UNSUPPORTED` 诊断，由 `make traits-gat-spec-test`、`make traits-gat-syntax-test` 与 `make traits-gat-test` 共同固定。
+阶段 7A 起，`.anl`/`.anlir`/导入展开把 GAT 声明、impl 绑定与带实参投影结构化保留（`lower` 可输出包含这些形态的 Core），并在结构阶段完成名称/元数/畸形/重复等约束诊断；阶段 7B 起启用具体 impl 投影解析、方法签名/默认体替换、泛型函数投影单态化与 `const.trait` 目标归一化；阶段 7C 起启用泛型 impl 本地参数、bounds 传递、supertrait 父 GAT 投影与 `.anh` GAT 契约；阶段 7D 启用空参数稳定诊断并移除占位拒绝。投影替换在进入解释器/LLVM 前完全消除，不新增运行时指令。
 
-本阶段不改变上述拒绝文本与退出行为；后续阶段按 §9 逐步升级为语义检查与单态化实现，在最终阶段才移除 `E_UNSUPPORTED` 拒绝。
+阶段 7 全部实现已完成：静态分派语义与阶段 2–6 行为保持不变，空 `(type-params ())` 等畸形声明以稳定 `E_TYPE_INVALID` 诊断拒绝，遗留 `(super ...)`、泛型 trait、泛型 trait 方法等真正未支持特性继续以既有 `E_UNSUPPORTED` 拒绝。
 
 ## 2. 语法与约束
 
@@ -57,7 +58,7 @@ GAT 声明扩展为：
 4. trait 级类型参数仍不支持：`(trait NAME (type-params ...) ...)` 继续报 `E_UNSUPPORTED [TYPE] generic traits are not supported in this version`。
 5. 每个 trait 的关联类型声明有确定元数 `arity`：`(assoc type NAME)` 为 0，`(assoc type NAME (type-params (T ...)))` 为参数列表长度。元数与参数名顺序属于 trait 契约的一部分。
 6. trait 方法签名与默认体只能在当前 trait 作用域内使用该 trait 的关联类型名：零元关联类型写作裸 `Item`；GAT 必须写作 `(Item ARG1 ... ARGn)`，实参个数必须等于声明元数。裸写非零元 GAT 名属于类型元数错误；对零元关联类型写 `(Item ARG...)` 报 `E_TYPE_INVALID`（当前稳定消息 `associated type Item cannot be applied to type arguments`）。方法本身仍不支持 `(type-params ...)`（既有 `E_UNSUPPORTED`“generic trait methods are not supported in this version”）。
-7. 畸形声明统一报 `E_TYPE_INVALID`：`(assoc type)`、`(assoc type NAME (type-params))`、`(assoc type NAME (type-params ()))`（实现后目标契约；当前实现因项长度大于 3 先命中 §7 的 `E_UNSUPPORTED` 拒绝）、参数列表含非原子、多余字段等。参数重名报 `E_DUPLICATE_NAME`。
+7. 畸形声明统一报 `E_TYPE_INVALID`：`(assoc type)`、`(assoc type NAME (type-params))`、`(assoc type NAME (type-params ()))`（报 `E_TYPE_INVALID` `associated type type-params must not be empty`）、参数列表含非原子、多余字段等。参数重名报 `E_DUPLICATE_NAME`。
 
 ### 2.2 impl 绑定形态
 
@@ -90,7 +91,7 @@ GAT 绑定扩展为：
 
 约束：
 
-1. 绑定元数必须与 trait 声明的关联类型元数一致；零元关联类型不得写 `(type-params ...)`，GAT 不得省略 `(type-params ...)`，否则报 `E_TYPE_INVALID`（实现后稳定消息 `impl associated type binding must be (assoc type NAME (type-params (T ...)) TYPE)` 或元数不匹配消息 `impl associated type binding for NAME must declare N type parameter(s)`）。
+1. 绑定元数必须与 trait 声明的关联类型元数一致；零元关联类型不得写 `(type-params ...)`，GAT 不得省略 `(type-params ...)`，否则报 `E_TYPE_INVALID`（稳定消息 `impl associated type binding must be (assoc type NAME (type-params (T ...)) TYPE)` 或元数不匹配消息 `impl associated type binding for NAME must declare N type parameter(s)`）。
 2. 绑定内 `(type-params (U ...))` 的本地参数名可以按位置与 trait 声明参数重命名（alpha 等价），但必须非空、合法、互不重复且不得遮蔽 impl 级类型参数或使用原始类型名；绑定类型 `TYPE` 同时处于 impl 级类型参数与这些本地 GAT 参数的词法作用域内。
 3. 每个本地 GAT 参数必须至少出现在 `TYPE` 一次（禁止未使用参数造成契约歧义），否则报 `E_TYPE_INVALID`（`impl associated type binding type parameter U is not used`）。
 4. `TYPE` 可以是具体类型、既有泛型实例类型、嵌套类型应用、impl 类型参数或 GAT 本地参数；不得是区域、函数、原始指针、槽类型或 128 位整数类型（沿用既有 `E_TYPE_INVALID`/`E_UNSUPPORTED` 约束，消息 `impl associated type binding must be a concrete non-region type`）。在具体 impl 中，代入后不得残留自由类型参数。
@@ -141,18 +142,19 @@ GAT 绑定扩展为：
 
 ## 6. 稳定诊断与错误码表
 
-### 6.1 当前实现拒绝路径（本规格单固定，`make traits-gat-spec-test` 实跑断言）
+### 6.1 当前实现诊断契约（阶段 7D 最终行为，`make traits-gat-spec-test` 与 `make traits-gat-7d-test` 实跑断言）
 
 | 触发形式 | 错误码 | 规则标签 | 稳定消息 | 退出码/行为 |
 |---|---|---|---|---|
-| trait 内 `(assoc type Item (type-params ()))`（空参数列表；`.anl`/`.anlir`/import 展开，含泛型 impl/supertrait 组合） | `E_UNSUPPORTED` | `TYPE` | `generic associated types are not supported in this version` | 退出码 1；无 stdout、无 IR/目标文件、无崩溃 |
+| trait 内 `(assoc type Item (type-params ()))`（空参数列表；`.anl`/`.anlir`/import 展开，含泛型 impl/supertrait 组合） | `E_TYPE_INVALID` | `TYPE` | `associated type type-params must not be empty` | 退出码 1；无 stdout、无 IR/目标文件、无崩溃 |
 | 非泛型关联类型被应用为 GAT（方法签名/`(const.trait ...)` 目标中的 `(Item u64)`） | `E_TYPE_INVALID` | `TYPE` | `associated type Item cannot be applied to type arguments` | 退出码 1；同上 |
 | impl 中 GAT 形态绑定 `(assoc type Item (type-params (T)) u64)`（`.anl`/`.anlir`） | `E_TYPE_INVALID` | `TYPE` | `impl associated type binding must be (assoc type NAME TYPE)` | 退出码 1；同上 |
 | 手写 Core GAT 投影多参数 `(assoc-type Tr Item u64 u64)` | `E_TYPE_INVALID` | `TYPE` | `assoc-type must be (assoc-type TRAIT ITEM TYPE)` | 退出码 1；同上 |
 | 非泛型 trait 显式拒绝保持既有错误文本 | `E_UNSUPPORTED` | `TYPE` | `generic traits are not supported in this version` | 既有契约不变 |
-| 非 GAT 关联类型/关联常量正例 | — | — | 既有阶段 5/6 行为与双后端正例不受影响 | 解释器与 LLVM 原生逐行一致 |
+| 遗留 `(super ...)` 形态 | `E_UNSUPPORTED` | `TYPE` | `supertraits are not supported in this version` | 退出码 1；同上 |
+| 非 GAT 关联类型/关联常量与 GAT 正例 | — | — | 阶段 5/6 与阶段 7 行为双后端正例不受影响 | 解释器与 LLVM 原生逐行一致 |
 
-阶段 7A 已在结构阶段启用以下稳定诊断（先于统一 `E_UNSUPPORTED` 门禁）：
+结构阶段稳定诊断（阶段 7A 起，阶段 7D 已启用空参数诊断）：
 
 - `E_TYPE_INVALID [TYPE]`：`associated type type-params must be (type-params (T ...))`、`associated type declaration must be (assoc type NAME) or (assoc type NAME (type-params (T ...)))`、`associated type type parameter NAME collides with a primitive type`、`associated type type parameter cannot be named Self`、`invalid associated type type parameter name`、`impl associated type binding must be (assoc type NAME (type-params (T ...)) TYPE)`、`impl associated type binding for NAME must declare N type parameter(s)`（实现按单复数输出 `type parameter`/`type parameters`）、`impl associated type binding type parameter NAME shadows impl type parameter`、`impl associated type binding must be a concrete non-region type`。
 - `E_DUPLICATE_NAME [NAME]`：`duplicate associated type type parameter NAME`、`duplicate associated type NAME`、`name NAME uses reserved prefix PREFIX`。
@@ -160,9 +162,9 @@ GAT 绑定扩展为：
 - `E_TRAIT_METHOD [TYPE]` / `E_IMPL_CONFLICT [TYPE]`：缺失/多余/重复关联类型与绑定沿用既有消息。
 - 既有非 GAT `(Item ARG...)`、impl GAT 形态绑定在非 GAT trait 上、以及非 GAT 手写投影多实参的负例文本保持不变。
 
-为保持既有 `traits_gat_spec_smoke.py` 的 `trait_gat_empty_params` 断言与负例文本不变，阶段 7A/7B/7C 将 `(type-params ())` 视为由统一门禁以 `E_UNSUPPORTED` 拒绝的结构形态；空参数诊断在阶段 7D 升级既有负例时启用。阶段 7C 已实现泛型 impl GAT 绑定与 supertrait+GAT 组合并移除对应占位拒绝，相关既有测试改为正面覆盖与空参数组合负例。
+阶段 7D 已完成空参数语义升级：`(type-params ())` 不再由占位 `E_UNSUPPORTED` 门禁拒绝，而是以 `E_TYPE_INVALID` `associated type type-params must not be empty` 在 `.anl`/`.anlir`/import 展开统一报告；既有 `traits_assoc_smoke.py`、`traits_const_smoke.py`、`traits_objects_spec_smoke.py` 与 `traits_gat_*_smoke.py` 负例均已升级为语义断言并补充正例、边界、双后端、ASan/LSan、确定性 IR 与 `.anh` 契约检查。
 
-### 6.2 实现后目标契约（阶段 7A–7D 落地时生效）
+### 6.2 最终诊断契约（阶段 7A–7D 已生效）
 
 | 情形 | 错误码 | 规则标签 | 稳定消息 |
 |---|---|---|---|
@@ -195,7 +197,7 @@ GAT 绑定扩展为：
 
 ## 8. 分阶段实现计划与验收命令
 
-核心原则：每个阶段都保持“GAT 在进入解释器/LLVM 前完全消除”，不得弱化既有 trait 回归、文档门禁与双后端对拍；当前 `E_UNSUPPORTED` 拒绝文本只有在阶段 7D 全部正反例与接缝测试升级完成后才可移除。
+核心原则：每个阶段都保持“GAT 在进入解释器/LLVM 前完全消除”，不得弱化既有 trait 回归、文档门禁与双后端对拍；阶段 7D 已完成全部正反例与接缝测试升级并移除旧 GAT 占位拒绝文本。
 
 | 阶段 | 改动范围 | 内容与验收 | 验收命令 | 状态 |
 |---|---|---|---|---|
@@ -203,7 +205,7 @@ GAT 绑定扩展为：
 | 7A 语法与数据模型 | `src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c` | 接受并结构化表示 GAT trait 声明、impl GAT 绑定与 `(assoc-type ... ARGS)`，完成名称/元数/畸形/重复约束诊断、`.anl`/`.anlir` 往返与 import 展开保留；暂由结构后检查统一报 `E_UNSUPPORTED`，不启用投影替换；新增 `tests/traits_gat_syntax_smoke.py` 覆盖声明/绑定/投影往返、import 展开、全部结构负例、6+ 门禁形态与阶段 2–6 非 GAT 双后端回归 | `make -j4 && make traits-gat-syntax-test`（新增）、`make traits-gat-spec-test`、`make traits-assoc-test`、`make traits-super-test`、`make traits-const-test`、`make traits-test`、`make test`、`make sync-test`、`make consistency-test` | 已完成（本切片：结构表示与约束诊断落地；投影替换仍禁用，结构后统一 `E_UNSUPPORTED`） |
 | 7B 具体 impl、默认体与泛型函数投影 | `src/validate/check.c`、`src/text/frontend.c`、`src/text/parser.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c` | 实现具体 impl 投影解析、方法签名匹配替换、默认体 `Self` 与 GAT 替换、泛型函数 `(assoc-type ... SELF ARGS...)` 单态化求值、`const.trait` 目标归一化、嵌套/递归预算（32 层）与稳定诊断；解释器/LLVM 双后端逐行对拍与 ASan/LSan；新增 `tests/traits_gat_smoke.py` 覆盖正例（结构/枚举/result 绑定、默认体、泛型投影、const.trait 归一化、import 与 `.anlir` 往返）、负例（缺绑定/歧义/递归预算/未知关联类型/重复绑定/类型不符/7C 门禁）与边界 | `make -j4 && make traits-gat-test`（新增）、`make traits-gat-spec-test`、`make traits-gat-syntax-test`、`make traits-test`、`make traits-assoc-test`、`make traits-const-test`、`make consistency-test` | 已完成（本切片） |
 | 7C 泛型 impl、supertrait 与契约 | `src/validate/check.c`、`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/main.c` | 泛型 impl 本地 GAT 参数替换与 bounds 传递、supertrait 父 GAT 投影解析与传递闭包、coherence/孤儿规则回归保持、`.anh` `(traits ...)`/`(impls ...)` GAT 序列化与变更检测、无 trait/非 GAT 模块字节不变 | `make -j4 && make traits-gat-generic-test`（新增）、`make traits-gat-contract-test`（新增）、`make traits-generic-test`、`make traits-assoc-test`、`make traits-super-test`、`make traits-const-test`、`make traits-default-test`、`make sync-test` | 已完成（本切片） |
-| 7D 文档、升级负例与全量验收 | `docs/TRAITS_GAT.md`、`docs/TRAITS.md`、`docs/ANL_FORMAT.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`docs/STDLIB.md` 双副本、`CHANGELOG.md`、`BACKLOG_AUDIT.md`、技能文档、`scripts/check_sync.py`、`Makefile`、CI | 将 `tests/traits_assoc_smoke.py`/`tests/traits_const_smoke.py` 等既有 GAT `E_UNSUPPORTED` 负例升级为语义断言并补正例/边界/负例/双后端/ASan/LSan/确定性 IR/`.anh` 契约；同步文档与技能；移除 GAT `E_UNSUPPORTED` 拒绝文本 | `make -j4 && make traits-gat-test && make traits-gat-generic-test && make traits-gat-contract-test && make traits-gat-spec-test && make traits-test && make traits-spec-test && make traits-default-test && make traits-generic-test && make traits-assoc-test && make traits-super-test && make traits-const-test && make test && make sync-test && make consistency-test && make docs-drift-test && make language-completion-test` | 计划 |
+| 7D 文档、升级负例与全量验收 | `docs/TRAITS_GAT.md`、`docs/TRAITS.md`、`docs/ANL_FORMAT.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`docs/STDLIB.md` 双副本、`CHANGELOG.md`、`BACKLOG_AUDIT.md`、技能文档、`scripts/check_sync.py`、`Makefile`、CI | 将 `tests/traits_assoc_smoke.py`/`tests/traits_const_smoke.py`/`tests/traits_objects_spec_smoke.py` 等既有 GAT 负例升级为 `E_TYPE_INVALID associated type type-params must not be empty` 语义断言并补正例/边界/双后端/ASan/LSan/确定性 IR/`.anh` 契约；新增 `tests/traits_gat_7d_smoke.py`（`TRAITS_GAT_7D_OK`）与 `make traits-gat-7d-test`；同步文档与技能并移除旧 GAT 拒绝文本 | `make -j4 && make traits-gat-7d-test && make traits-gat-test && make traits-gat-generic-test && make traits-gat-contract-test && make traits-gat-spec-test && make traits-gat-syntax-test && make traits-test && make traits-spec-test && make traits-default-test && make traits-generic-test && make traits-assoc-test && make traits-super-test && make traits-const-test && make test && make sync-test && make consistency-test && make docs-drift-test && make language-completion-test` | 已完成（本切片） |
 
 每阶段合入前都必须保证 `make test`、`make sync-test`、`make consistency-test` 与全部既有 `traits-*` 门禁保持通过；阶段 7D 验收还应包含 `make sanitize`（或等价 ASan/LSan 子集）与 `emit-llvm` 两次输出哈希一致。
 
@@ -213,7 +215,7 @@ GAT 绑定扩展为：
 
 1. **多解析路径漂移**：`.anl` 前端、`.anlir` Core 解析器、导入展开器、接口序列化（`.anh`）与检查器各自有 trait/关联类型解析分支；GAT 元数与名称必须五处一致，否则易出现模块内通过、跨模块失败或 `.anlir` 往返不一致。缓解：共享元数规则与同一组负例覆盖所有入口。
 2. **`.anh` 字节稳定与契约哈希**：任何无条件新增字段都会破坏无 trait/非 GAT 模块的逐字节兼容；GAT 字段必须仅在出现 GAT 时输出，并保持声明顺序与规范化文本。缓存/契约哈希扩展（2C）需与 GAT 契约字段同步，避免增量构建误复用。
-3. **诊断升级协调**：现有 `tests/traits_assoc_smoke.py`、`tests/traits_const_smoke.py` 与规格门禁固定当前 `generic associated types are not supported in this version` 文本；实现阶段必须同步更新预期并保留等量或更强的负例断言，不得静默删除断言。
+3. **诊断升级协调**：阶段 7D 已同步升级 `tests/traits_assoc_smoke.py`、`tests/traits_const_smoke.py`、`tests/traits_objects_spec_smoke.py`、`tests/traits_gat_*_smoke.py` 与规格门禁中的空参数负例，保留等量或更强的断言并补充正例/边界/双后端覆盖，未静默删除断言。
 4. **替换递归与规范化歧义**：GAT 投影可嵌套（绑定类型或投影实参含其他投影），必须用统一深度/实例预算和确定性类型键防无限展开；元数必须在归一化前校验，避免把 `(Item A B)` 误匹配为元数 1 的投影。
 5. **泛型 impl 与本地参数混淆**：impl 目标模式统一得到的类型参数替换与 GAT 本地参数替换处于不同命名空间，实现时需明确阶段顺序（先模式匹配 impl 参数，再按投影实参替换本地 GAT 参数），避免变量捕获或错误 free-parameter 残留。
 6. **supertrait 与默认体交互**：`(bounds (Child T))` 传递闭包可解析父 trait 投影与默认体，但父 GAT 绑定只能来自父 impl；默认体替换需同时处理 `Self`、GAT 投影和嵌套 `call.trait`/`const.trait`，否则双后端可能出现语义分歧。
@@ -222,10 +224,10 @@ GAT 绑定扩展为：
 
 ### 9.2 同步清单
 
-实现任一阶段时按以下清单同步（本规格单已同步其中的文档/门禁项，不改 `src/`）：
+实现任一阶段时按以下清单同步（阶段 7A–7D 已同步全部文档/门禁/编译器项）：
 
 - 编译器与接口：`src/text/parser.c`、`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/main.c`（`.anh` 契约）、`include/anlangc/diag.h`/`src/diag/diag.c`（仅在新增诊断码时）、`src/eval/eval.c` 与 `src/backend/llvm.c`（保持无新增 GAT 运行时指令，仅验证具体 Core 消费）。
 - 文档：`docs/TRAITS_GAT.md`、`docs/TRAITS.md`、`docs/ANL_FORMAT.md`、`docs/GENERICS.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（字节一致）、`CHANGELOG.md`（父仓库与需要时的 `anlang/CHANGELOG.md`）、`BACKLOG_AUDIT.md`（BA-005 状态）；不改变标准库模块列表与 MCP 模块计数，除非独立变更引入新模块。
-- 测试与门禁：`tests/traits_gat_spec_smoke.py`、后续新增 `tests/traits_gat_*_smoke.py`（已包含 `tests/traits_gat_generic_smoke.py` 与 `tests/traits_gat_contract_smoke.py`）、既有 `tests/traits_assoc_smoke.py`/`tests/traits_const_smoke.py`/`tests/traits_super_smoke.py` 的 GAT 负例升级、`tests/traits_spec_smoke.py`、`tests/docs_drift_smoke.py`、`tests/language_completion_smoke.py`。
-- 工具与流程：`Makefile`（`traits-gat-spec-test` 及后续阶段目标）、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`anlang` 与 `anlang-dev` 技能文档；如调整 MCP 工具说明或标准库摘要才更新 `mcp/anlang_mcp.py`。
+- 测试与门禁：`tests/traits_gat_spec_smoke.py`、`tests/traits_gat_*_smoke.py`（已包含 `tests/traits_gat_syntax_smoke.py`、`tests/traits_gat_smoke.py`、`tests/traits_gat_generic_smoke.py`、`tests/traits_gat_contract_smoke.py` 与 `tests/traits_gat_7d_smoke.py`）、既有 `tests/traits_assoc_smoke.py`/`tests/traits_const_smoke.py`/`tests/traits_super_smoke.py` 的 GAT 负例升级、`tests/traits_spec_smoke.py`、`tests/docs_drift_smoke.py`、`tests/language_completion_smoke.py`。
+- 工具与流程：`Makefile`（`traits-gat-spec-test`、`traits-gat-syntax-test`、`traits-gat-test`、`traits-gat-generic-test`、`traits-gat-contract-test`、`traits-gat-7d-test`）、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`anlang` 与 `anlang-dev` 技能文档；如调整 MCP 工具说明或标准库摘要才更新 `mcp/anlang_mcp.py`。
 - 提交与验收：遵循仓库提交规范；每阶段验证解释器与 LLVM 原生双后端逐行一致、ASan/LSan 无泄漏、既有 `traits-*` 与 `make test`/`make sync-test`/`make consistency-test` 全绿，不声称未运行的检查。

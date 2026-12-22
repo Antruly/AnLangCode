@@ -31,7 +31,6 @@ typedef struct anl_core_parser {
   size_t assoc_count;
   const anl_sexpr *cur_trait_name;
   const anl_sexpr *cur_gat_type_params;
-  const anl_sexpr *gat_expr;
   const anl_sexpr *dyn_gate_expr;
   core_dyn_gate_kind dyn_gate_kind;
   const anl_sexpr *trait_decls[1024];
@@ -1897,6 +1896,10 @@ static bool validate_core_assoc_type_params_decl(anl_core_parser *p,
                              "(type-params (T ...))");
   }
   const anl_sexpr *inner = form->as.list.items[1];
+  if (inner->as.list.len == 0u) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "associated type type-params must not be empty");
+  }
   for (size_t i = 0; i < inner->as.list.len; ++i) {
     const anl_sexpr *param = inner->as.list.items[i];
     if (!is_atom(param)) {
@@ -1932,9 +1935,6 @@ static bool validate_core_assoc_type_params_decl(anl_core_parser *p,
                              (int)param->as.atom.len, param->as.atom.data);
       }
     }
-  }
-  if (inner->as.list.len == 0u && p->gat_expr == NULL) {
-    p->gat_expr = item;
   }
   return true;
 }
@@ -4265,11 +4265,6 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
 
   if (pos != len) {
     return core_fail(p, items[pos], "unexpected top-level field");
-  }
-  if (p->gat_expr != NULL) {
-    return core_fail_at_code(
-        p, p->gat_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
-        "generic associated types are not supported in this version");
   }
   if (p->dyn_gate_expr != NULL) {
     switch (p->dyn_gate_kind) {

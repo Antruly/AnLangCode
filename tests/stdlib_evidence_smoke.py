@@ -658,12 +658,6 @@ SLICE_EVIDENCE = [
 ]
 
 UNVERIFIED_ITEMS = [
-    ("GAT 阶段 7C（泛型 impl 本地 GAT 参数、supertrait 父 GAT 投影、`.anh` GAT 契约、空参数）",
-     "进行中（未验证）",
-     "尚未实现；保留稳定 `E_UNSUPPORTED [TYPE] generic associated types are not supported in this version` 拒绝；`make traits-gat-generic-test`/`make traits-gat-contract-test`（计划目标）尚无实现/双后端/契约证据"),
-    ("GAT 阶段 7D（文档、升级负例与全量验收）",
-     "进行中（未验证）",
-     "未移除 GAT `E_UNSUPPORTED` 拒绝文本；既有负例升级与全量验收未执行，见 `docs/TRAITS_GAT.md` 7D 计划"),
     ("trait objects 阶段 8B（对象安全、vtable 布局与静态构造）",
      "进行中（未验证）",
      "`dyn.make` 构造/vtable/thunk/对象安全执行语义未实现，当前由结构后检查拒绝"),
