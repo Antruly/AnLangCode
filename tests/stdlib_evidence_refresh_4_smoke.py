@@ -593,7 +593,7 @@ def check_language_statuses():
         "## 仍缺证据项（2026-12-22 证据刷新",
         "GAT 阶段 7C（已完成/已验证）",
         "GAT 阶段 7D（已完成/已验证）",
-        "trait objects 阶段 8B–8E（8B/8C 已验证，8D–8E 进行中/未验证）",
+        "trait objects 阶段 8B–8E（8B/8C/8D 已验证，8E 进行中/未验证）",
         "make traits-gat-generic-test", "TRAITS_GAT_GENERIC_OK",
         "make traits-gat-contract-test", "TRAITS_GAT_CONTRACT_OK",
         "make traits-object-safety-test", "TRAITS_OBJECT_SAFETY_OK",

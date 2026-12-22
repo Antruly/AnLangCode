@@ -1033,7 +1033,8 @@ def test_negative_diagnostics():
 {impl}
   (fn main (params) (ret u32) (effects)
     (let x (const u64 1))
-    (let g (method (Tr u64) get x))
+    (let g (method (Tr u64)))
+    (drop x)
     (drop g)
     (return (const u32 0))))
 ''', "E_TYPE_INVALID", "ANL", "unknown expression form", gate=True)

@@ -617,6 +617,8 @@ static bool type_is_owned_temp(const anl_sem_type *type) {
       return true;
     case ANL_SEM_NAMED:
       return type->named->kind != ANL_NAMED_OPAQUE;
+    case ANL_SEM_FN:
+      return type->fn_linear;
     default:
       return false;
   }
@@ -2092,8 +2094,13 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
       return region_escapes(fnv, type->region);
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
-    case ANL_SEM_FN:
     case ANL_SEM_DYN:
+      return false;
+    case ANL_SEM_FN:
+      if (type->fn_method && type->fn_method_region != NULL &&
+          region_escapes(fnv, type->fn_method_region)) {
+        return true;
+      }
       return false;
     case ANL_SEM_ARRAY:
       return type_escapes_rec(fnv, type->element, visited, depth + 1);
@@ -3655,6 +3662,18 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
     return consume_temp_operand(fnv, state, items[4], report);
   }
+  if (atom_is(head, "method.make.concrete")) {
+    if (len < 7u) {
+      return true;
+    }
+    if (atom_is(items[4], "own") || atom_is(items[4], "capture-ref")) {
+      return consume_temp_operand(fnv, state, items[6], report);
+    }
+    return true;
+  }
+  if (atom_is(head, "method.make.dyn")) {
+    return true;
+  }
   if (atom_is(head, "call.dyn.concrete")) {
     if (len < 11u) {
       return true;
@@ -3740,6 +3759,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   }
 
   if (atom_is(head, "call.indirect") && len >= 2) {
+    if (!consume_temp_operand(fnv, state, items[1], report)) {
+      return false;
+    }
     for (size_t i = 2; i < len; ++i) {
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
@@ -6001,6 +6023,27 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
   } else if (atom_is(head, "call.dyn.concrete") && op->as.list.len >= 11u &&
              is_form(op->as.list.items[7], "effects")) {
     needed = effect_mask_from_form(op->as.list.items[7]);
+  } else if (atom_is(head, "method.make.concrete") &&
+             op->as.list.len >= 7u && is_atom(op->as.list.items[4]) &&
+             atom_is(op->as.list.items[4], "own")) {
+    const anl_sem_type *rt = fn_ctx_temp_type(fc, op->as.list.items[6]);
+    if (rt != NULL) {
+      switch (rt->kind) {
+        case ANL_SEM_UNIT:
+        case ANL_SEM_BOOL:
+        case ANL_SEM_INT:
+        case ANL_SEM_FLOAT:
+        case ANL_SEM_REF:
+        case ANL_SEM_REF_MUT:
+        case ANL_SEM_PTR:
+        case ANL_SEM_PTR_MUT:
+        case ANL_SEM_FN:
+          break;
+        default:
+          needed = 2u;
+          break;
+      }
+    }
   } else if (atom_is(head, "call") && op->as.list.len >= 2) {
     anl_fn_entry *entry =
         find_function_entry(val->checker, op->as.list.items[1]);

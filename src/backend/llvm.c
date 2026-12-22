@@ -41,6 +41,13 @@ typedef struct bctx {
   anl_buf dyn_defs;
   char *vtable_symbols[128];
   size_t vtable_count;
+  anl_buf method_defs;
+  bool has_method_values;
+  char *fnval_keys[256];
+  char *fnval_names[256];
+  size_t fnval_count;
+  size_t method_thunk_counter;
+  size_t method_drop_counter;
   char *decl_names[ANL_LLVM_MAX_DECLS];
   size_t decl_count;
   size_t str_counter;
@@ -310,6 +317,19 @@ static void scan_fnrefs(bctx *b, const anl_sexpr *e) {
   }
   for (size_t i = 1; i < e->as.list.len; ++i)
     scan_fnrefs(b, e->as.list.items[i]);
+}
+static void scan_method_values(const anl_sexpr *e, bool *found) {
+  if (*found || !is_list(e) || e->as.list.len == 0) return;
+  const anl_sexpr *h = e->as.list.items[0];
+  if (is_atom(h) &&
+      (atom_eq(h, "method.make.concrete") || atom_eq(h, "method.make.dyn"))) {
+    *found = true;
+    return;
+  }
+  for (size_t i = 1; i < e->as.list.len; ++i) {
+    scan_method_values(e->as.list.items[i], found);
+    if (*found) return;
+  }
 }
 static bool fn_name_address_taken(bctx *b, const anl_sexpr *name) {
   if (!is_atom(name)) return false;
@@ -914,7 +934,7 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
     if (!tput(b, t->as.list.items[1], o)) return false;
     return anl_buf_append_byte(o, ']');
   }
-  if (atom_eq(h, "fn") && t->as.list.len == 4)
+  if (atom_eq(h, "fn") && (t->as.list.len == 4 || t->as.list.len == 5))
     return anl_buf_append(o, "ptr", 3);
   if (atom_eq(h, "dyn") && t->as.list.len == 2)
     return anl_buf_append(o, "{ ptr, ptr }", 12);
@@ -1501,6 +1521,34 @@ static char *b_dup_text(bctx *b, const char *data, size_t len) {
   s[len] = '\0';
   return s;
 }
+static const char *b_fnval_descriptor(bctx *b, const char *sym,
+                                      size_t symlen) {
+  for (size_t i = 0; i < b->fnval_count; ++i) {
+    char *key = b->fnval_keys[i];
+    if (key != NULL && strlen(key) == symlen &&
+        memcmp(key, sym, symlen) == 0) {
+      return b->fnval_names[i];
+    }
+  }
+  if (b->fnval_count >= 256u) {
+    bfail(b, NULL, "too many static function value descriptors");
+    return NULL;
+  }
+  char *name = afmt(b, "anl_fnval_%zu", b->fnval_count);
+  char *key = b_dup_text(b, sym, symlen);
+  if (name == NULL || key == NULL) return NULL;
+  if (!b_append(b, &b->method_defs,
+                "@%s = internal constant { ptr, ptr, ptr } { ptr @%.*s, "
+                "ptr null, ptr null }\n",
+                name, (int)symlen, sym)) {
+    return NULL;
+  }
+  b->fnval_keys[b->fnval_count] = key;
+  b->fnval_names[b->fnval_count] = name;
+  b->fnval_count += 1u;
+  return name;
+}
+
 static const anl_sexpr *b_wrap_type(bctx *b, const char *ctor,
                                     const anl_sexpr *inner) {
   if (inner == NULL) return NULL;
@@ -1573,6 +1621,7 @@ static bool type_needs_drop_rec(bctx *b, const anl_sexpr *t,
     return false;
   const anl_sexpr *h = t->as.list.items[0];
   if (atom_eq(h, "own") || atom_eq(h, "shared")) return true;
+  if (atom_eq(h, "fn") && t->as.list.len == 5) return true;
   if (atom_eq(h, "dyn") && t->as.list.len == 2) return true;
   if (atom_eq(h, "result") && t->as.list.len == 2)
     return type_needs_drop_rec(b, t->as.list.items[1], visited, depth);
@@ -1709,6 +1758,24 @@ static const char *drop_helper(bctx *b, const anl_sexpr *t) {
           "done:\n"
           "  ret void\n"
           "}\n\n");
+    } else if (atom_eq(h, "fn") && t->as.list.len == 5) {
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n"
+          "  %%desc = load ptr, ptr %%p, align 8\n"
+          "  %%isnull = icmp eq ptr %%desc, null\n"
+          "  br i1 %%isnull, label %%done, label %%body\n"
+          "body:\n"
+          "  %%dp = getelementptr i8, ptr %%desc, i64 16\n"
+          "  %%dropfn = load ptr, ptr %%dp, align 8\n"
+          "  %%dn = icmp eq ptr %%dropfn, null\n"
+          "  br i1 %%dn, label %%done, label %%call\n"
+          "call:\n"
+          "  call void %%dropfn(ptr %%desc)\n"
+          "  br label %%done\n"
+          "done:\n"
+          "  ret void\n"
+          "}\n\n", name);
     } else if (atom_eq(h, "array") && t->as.list.len == 3) {
       const anl_sexpr *elem = t->as.list.items[1];
       const anl_sexpr *len_atom = t->as.list.items[2];
@@ -3083,6 +3150,396 @@ static bool b_emit_dyn_vtable(bfn *f, const anl_sexpr *op,
   return true;
 }
 
+static bool b_method_fntype_parts(bctx *b, const anl_sexpr *fntype,
+                                  const anl_sexpr **out_params,
+                                  const anl_sexpr **out_ret) {
+  if (!is_list(fntype) ||
+      (fntype->as.list.len != 4 && fntype->as.list.len != 5) ||
+      !is_atom(fntype->as.list.items[0]) ||
+      !atom_eq(fntype->as.list.items[0], "fn")) {
+    bfail(b, fntype, "method value requires a function type");
+    return false;
+  }
+  const anl_sexpr *params = fntype->as.list.items[1];
+  const anl_sexpr *ret_form = fntype->as.list.items[2];
+  if (!is_list(params) || params->as.list.len == 0 ||
+      !is_atom(params->as.list.items[0]) ||
+      !atom_eq(params->as.list.items[0], "params") ||
+      !is_list(ret_form) || ret_form->as.list.len != 2 ||
+      !is_atom(ret_form->as.list.items[0]) ||
+      !atom_eq(ret_form->as.list.items[0], "ret")) {
+    bfail(b, fntype, "malformed method value function type");
+    return false;
+  }
+  *out_params = params;
+  *out_ret = ret_form->as.list.items[1];
+  return true;
+}
+
+static bool b_method_parse_slot(bctx *b, const anl_sexpr *atom,
+                                size_t *out) {
+  if (!is_atom(atom) || atom->as.atom.len == 0) {
+    bfail(b, atom, "malformed method value vtable slot");
+    return false;
+  }
+  size_t v = 0;
+  for (size_t i = 0; i < atom->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)atom->as.atom.data[i];
+    if (c < '0' || c > '9' ||
+        v > ((size_t)-1 - (size_t)(c - '0')) / 10u) {
+      bfail(b, atom, "malformed method value vtable slot");
+      return false;
+    }
+    v = v * 10u + (size_t)(c - '0');
+  }
+  *out = v;
+  return true;
+}
+
+/* Emit a thunk for a bound concrete method value.  mode is ref / ref-mut /
+ * capture-ref (env is a pointer to the receiver value) or own (env is the
+ * descriptor base and the receiver payload sits at payload_off). */
+static bool b_method_concrete_thunk(bctx *b, const anl_sexpr *fntype,
+                                    const anl_sexpr *symbol, const char *mode,
+                                    const anl_sexpr *recv_cty,
+                                    size_t payload_off, const char *payload_ll,
+                                    char **out_thunk, char **out_drop) {
+  const anl_sexpr *params = NULL;
+  const anl_sexpr *ret_type = NULL;
+  if (!b_method_fntype_parts(b, fntype, &params, &ret_type)) return false;
+  char *rty = lltype(b, ret_type);
+  if (rty == NULL) return false;
+  size_t syml = 0;
+  const char *sym = fn_ll_symbol(b, symbol, &syml);
+  if (sym == NULL) return false;
+  const size_t id = b->method_thunk_counter++;
+  char *thunk = afmt(b, "anl_method_thunk_%zu", id);
+  if (thunk == NULL) return false;
+  anl_buf ptypes;
+  anl_buf callargs;
+  anl_buf_init(&ptypes);
+  anl_buf_init(&callargs);
+  bool ok = anl_buf_append(&ptypes, "ptr %env", 8u);
+  size_t arg_index = 0;
+  for (size_t pi = 1; ok && pi < params->as.list.len; ++pi) {
+    char *pty = lltype(b, params->as.list.items[pi]);
+    if (pty == NULL) {
+      ok = false;
+      break;
+    }
+    ok = b_append(b, &ptypes, ", %s %%a%zu", pty, arg_index);
+    if (ok && callargs.len > 0) ok = anl_buf_append(&callargs, ", ", 2u);
+    if (ok) {
+      ok = b_append(b, &callargs, "%s %%a%zu", pty, arg_index);
+    }
+    arg_index += 1u;
+  }
+  const bool is_own = strcmp(mode, "own") == 0;
+  anl_buf def;
+  anl_buf_init(&def);
+  if (ok) {
+    ok = b_append(b, &def, "define internal dso_local %s @%s(%.*s) "
+                            "nounwind {\nentry:\n",
+                  rty, thunk, (int)ptypes.len,
+                  ptypes.data != NULL ? (char *)ptypes.data : "");
+  }
+  if (ok && is_own) {
+    const char *rll = payload_ll;
+    if (rll == NULL) {
+      ok = false;
+    } else {
+      ok = b_append(b, &def,
+                    "  %%pp = getelementptr i8, ptr %%env, i64 %zu\n"
+                    "  %%recv = load %s, ptr %%pp\n"
+                    "  %%mp = getelementptr i8, ptr %%env, i64 24\n"
+                    "  store i8 1, ptr %%mp, align 1\n"
+                    "  %%rv = call %s @%.*s(%s %%recv",
+                    payload_off, rll, rty, (int)syml, sym, rll);
+    }
+    if (ok && callargs.len > 0) {
+      ok = anl_buf_append(&def, ", ", 2u) &&
+           anl_buf_append(&def, callargs.data, callargs.len);
+    }
+    if (ok) ok = anl_buf_append(&def, ")\n", 2u);
+  } else if (ok) {
+    ok = b_append(b, &def, "  %%rv = call %s @%.*s(ptr %%env", rty,
+                  (int)syml, sym);
+    if (ok && callargs.len > 0) {
+      ok = anl_buf_append(&def, ", ", 2u) &&
+           anl_buf_append(&def, callargs.data, callargs.len);
+    }
+    if (ok) ok = anl_buf_append(&def, ")\n", 2u);
+  }
+  if (ok) ok = b_append(b, &def, "  ret %s %%rv\n}\n\n", rty);
+  anl_buf_free(&ptypes);
+  anl_buf_free(&callargs);
+  if (ok && def.len > 0) {
+    ok = anl_buf_append(&b->method_defs, def.data, def.len);
+  }
+  anl_buf_free(&def);
+  if (!ok) {
+    if (!b->failed) bfail(b, symbol, "failed to emit method value thunk");
+    return false;
+  }
+  *out_thunk = thunk;
+  if (out_drop != NULL) *out_drop = NULL;
+  if (is_own) {
+    const char *inner_drop = NULL;
+    if (type_needs_drop(b, recv_cty)) {
+      inner_drop = drop_helper(b, recv_cty);
+      if (inner_drop == NULL) return false;
+    }
+    const size_t did = b->method_drop_counter++;
+    char *drop_fn = afmt(b, "anl_method_drop_%zu", did);
+    if (drop_fn == NULL) return false;
+    anl_buf ddef;
+    anl_buf_init(&ddef);
+    bool dok = b_append(b, &ddef,
+        "define internal dso_local void @%s(ptr %%desc) nounwind {\n"
+        "entry:\n"
+        "  %%mp = getelementptr i8, ptr %%desc, i64 24\n"
+        "  %%mv = load i8, ptr %%mp, align 1\n"
+        "  %%moved = icmp ne i8 %%mv, 0\n"
+        "  br i1 %%moved, label %%free, label %%drop\n"
+        "drop:\n"
+        "  %%pp = getelementptr i8, ptr %%desc, i64 %zu\n",
+        drop_fn, payload_off);
+    if (dok && inner_drop != NULL) {
+      dok = b_append(b, &ddef, "  call void @%s(ptr %%pp)\n", inner_drop);
+    }
+    if (dok) {
+      dok = b_append(b, &ddef,
+          "  br label %%free\n"
+          "free:\n"
+          "  call void @anl_obj_free(ptr %%desc)\n"
+          "  ret void\n"
+          "}\n\n");
+    }
+    if (dok && ddef.len > 0) {
+      dok = anl_buf_append(&b->method_defs, ddef.data, ddef.len);
+    }
+    anl_buf_free(&ddef);
+    if (!dok) {
+      if (!b->failed) bfail(b, symbol, "failed to emit method value drop");
+      return false;
+    }
+    if (out_drop != NULL) *out_drop = drop_fn;
+  }
+  return true;
+}
+
+static bool b_method_dyn_thunk(bctx *b, const anl_sexpr *fntype,
+                               size_t slot_index, char **out_thunk) {
+  const anl_sexpr *params = NULL;
+  const anl_sexpr *ret_type = NULL;
+  if (!b_method_fntype_parts(b, fntype, &params, &ret_type)) return false;
+  char *rty = lltype(b, ret_type);
+  if (rty == NULL) return false;
+  const size_t id = b->method_thunk_counter++;
+  char *thunk = afmt(b, "anl_method_thunk_%zu", id);
+  if (thunk == NULL) return false;
+  anl_buf ptypes;
+  anl_buf callargs;
+  anl_buf_init(&ptypes);
+  anl_buf_init(&callargs);
+  bool ok = anl_buf_append(&ptypes, "ptr %env", 8u);
+  ok = ok && anl_buf_append(&callargs, "ptr %data", 9u);
+  size_t arg_index = 0;
+  for (size_t pi = 1; ok && pi < params->as.list.len; ++pi) {
+    char *pty = lltype(b, params->as.list.items[pi]);
+    if (pty == NULL) {
+      ok = false;
+      break;
+    }
+    ok = b_append(b, &ptypes, ", %s %%a%zu", pty, arg_index);
+    if (ok) ok = b_append(b, &callargs, ", %s %%a%zu", pty, arg_index);
+    arg_index += 1u;
+  }
+  const size_t slot_offset = (3u + slot_index) * 8u;
+  anl_buf def;
+  anl_buf_init(&def);
+  if (ok) {
+    ok = b_append(b, &def,
+        "define internal dso_local %s @%s(%.*s) nounwind {\n"
+        "entry:\n"
+        "  %%data = load ptr, ptr %%env\n"
+        "  %%vtp = getelementptr i8, ptr %%env, i64 8\n"
+        "  %%vt = load ptr, ptr %%vtp\n"
+        "  %%slotp = getelementptr i8, ptr %%vt, i64 %zu\n"
+        "  %%fn = load ptr, ptr %%slotp\n"
+        "  %%rv = call %s %%fn(%.*s)\n"
+        "  ret %s %%rv\n"
+        "}\n\n",
+        rty, thunk, (int)ptypes.len,
+        ptypes.data != NULL ? (char *)ptypes.data : "", slot_offset, rty,
+        (int)callargs.len,
+        callargs.data != NULL ? (char *)callargs.data : "", rty);
+  }
+  anl_buf_free(&ptypes);
+  anl_buf_free(&callargs);
+  if (ok && def.len > 0) {
+    ok = anl_buf_append(&b->method_defs, def.data, def.len);
+  }
+  anl_buf_free(&def);
+  if (!ok) {
+    if (!b->failed) bfail(b, NULL, "failed to emit dynamic method value thunk");
+    return false;
+  }
+  *out_thunk = thunk;
+  return true;
+}
+
+static bool b_lower_method_make_concrete(bfn *f, const anl_sexpr *op,
+                                         char **ot, char **ov,
+                                         const anl_sexpr **oct) {
+  bctx *b = f->b;
+  const anl_sexpr **it = (const anl_sexpr **)op->as.list.items;
+  const size_t len = op->as.list.len;
+  if (len < 6u || len > 7u || !is_atom(it[3]) || !is_atom(it[4]) ||
+      !is_list(it[5])) {
+    return bfail(b, op, "malformed method.make.concrete instruction");
+  }
+  const bool is_static = atom_eq(it[4], "static");
+  const bool is_ref = atom_eq(it[4], "ref");
+  const bool is_ref_mut = atom_eq(it[4], "ref-mut");
+  const bool is_own = atom_eq(it[4], "own");
+  const bool is_capture = atom_eq(it[4], "capture-ref");
+  if (!is_static && !is_ref && !is_ref_mut && !is_own && !is_capture) {
+    return bfail(b, it[4], "malformed method.make.concrete mode");
+  }
+  if (is_static ? len != 6u : len != 7u) {
+    return bfail(b, op, "malformed method.make.concrete instruction");
+  }
+  if (is_static) {
+    size_t syml = 0;
+    const char *sym = fn_ll_symbol(b, it[3], &syml);
+    if (sym == NULL) return false;
+    const char *desc = b_fnval_descriptor(b, sym, syml);
+    if (desc == NULL) return false;
+    char *v = afmt(b, "@%s", desc);
+    if (v == NULL) return false;
+    *ot = "ptr";
+    *ov = v;
+    *oct = it[5];
+    return true;
+  }
+  char *rty = NULL;
+  char *rval = NULL;
+  const anl_sexpr *rcty = NULL;
+  if (!resolve_operand(f, it[6], &rty, &rval, &rcty)) return false;
+  (void)rty;
+  if (rcty == NULL) {
+    return bfail(b, op, "method value requires a receiver type");
+  }
+  const char *mode = is_own ? "own" : is_capture ? "capture-ref"
+                         : is_ref_mut ? "ref-mut" : "ref";
+  char *rll = NULL;
+  size_t rsz = 0;
+  size_t ral = 1;
+  size_t payload_off = 0;
+  if (is_own || is_capture) {
+    rll = lltype(b, rcty);
+    if (rll == NULL) return false;
+    if (!type_size_align(b, rcty, &rsz, &ral)) {
+      return bfail(b, rcty, "method value receiver has no layout");
+    }
+    if (ral == 0) ral = 1;
+    if (is_own) payload_off = align_up_sz(32, ral);
+  }
+  char *thunk = NULL;
+  char *drop_fn = NULL;
+  if (!b_method_concrete_thunk(b, it[5], it[3], mode, rcty, payload_off,
+                               rll, &thunk, &drop_fn)) {
+    return false;
+  }
+  char *desc = new_val(f);
+  if (desc == NULL) return false;
+  if (is_own) {
+    const size_t total = payload_off + rsz;
+    em(f, "  %s = call ptr @anl_obj_alloc_align(i64 %zu, i64 %zu)", desc,
+       total, ral);
+    em(f, "  store ptr @%s, ptr %s, align 8", thunk, desc);
+    char *ep = new_val(f);
+    char *dp = new_val(f);
+    char *mp = new_val(f);
+    char *pp = new_val(f);
+    if (ep == NULL || dp == NULL || mp == NULL || pp == NULL) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 8", ep, desc);
+    em(f, "  store ptr %s, ptr %s, align 8", desc, ep);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 16", dp, desc);
+    em(f, "  store ptr @%s, ptr %s, align 8", drop_fn, dp);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 24", mp, desc);
+    em(f, "  store i8 0, ptr %s, align 1", mp);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", pp, desc,
+       payload_off);
+    if (ral > 0) {
+      em(f, "  store %s %s, ptr %s, align %zu", rll, rval, pp, ral);
+    } else {
+      em(f, "  store %s %s, ptr %s", rll, rval, pp);
+    }
+  } else {
+    em(f, "  %s = alloca { ptr, ptr, ptr }", desc);
+    em(f, "  store ptr @%s, ptr %s, align 8", thunk, desc);
+    char *env = rval;
+    if (is_capture) {
+      char *pay = new_val(f);
+      if (pay == NULL) return false;
+      em(f, "  %s = alloca %s", pay, rll);
+      em(f, "  store %s %s, ptr %s, align %zu", rll, rval, pay, ral);
+      env = pay;
+    }
+    char *ep = new_val(f);
+    char *dp = new_val(f);
+    if (ep == NULL || dp == NULL) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 8", ep, desc);
+    em(f, "  store ptr %s, ptr %s, align 8", env, ep);
+    em(f, "  %s = getelementptr i8, ptr %s, i64 16", dp, desc);
+    em(f, "  store ptr null, ptr %s, align 8", dp);
+  }
+  *ot = "ptr";
+  *ov = desc;
+  *oct = it[5];
+  return true;
+}
+
+static bool b_lower_method_make_dyn(bfn *f, const anl_sexpr *op, char **ot,
+                                    char **ov, const anl_sexpr **oct) {
+  bctx *b = f->b;
+  const anl_sexpr **it = (const anl_sexpr **)op->as.list.items;
+  if (op->as.list.len != 8u || !is_atom(it[3]) || !is_atom(it[4]) ||
+      !is_atom(it[5]) || !is_list(it[6])) {
+    return bfail(b, op, "malformed method.make.dyn instruction");
+  }
+  if (!atom_eq(it[4], "ref") && !atom_eq(it[4], "ref-mut")) {
+    return bfail(b, it[4], "malformed method.make.dyn receiver kind");
+  }
+  size_t slot_index = 0;
+  if (!b_method_parse_slot(b, it[3], &slot_index)) return false;
+  char *rty = NULL;
+  char *rval = NULL;
+  const anl_sexpr *rcty = NULL;
+  if (!resolve_operand(f, it[7], &rty, &rval, &rcty)) return false;
+  (void)rty;
+  (void)rcty;
+  char *thunk = NULL;
+  if (!b_method_dyn_thunk(b, it[6], slot_index, &thunk)) return false;
+  char *desc = new_val(f);
+  if (desc == NULL) return false;
+  em(f, "  %s = alloca { ptr, ptr, ptr }", desc);
+  em(f, "  store ptr @%s, ptr %s, align 8", thunk, desc);
+  char *ep = new_val(f);
+  char *dp = new_val(f);
+  if (ep == NULL || dp == NULL) return false;
+  em(f, "  %s = getelementptr i8, ptr %s, i64 8", ep, desc);
+  em(f, "  store ptr %s, ptr %s, align 8", rval, ep);
+  em(f, "  %s = getelementptr i8, ptr %s, i64 16", dp, desc);
+  em(f, "  store ptr null, ptr %s, align 8", dp);
+  *ot = "ptr";
+  *ov = desc;
+  *oct = it[6];
+  return true;
+}
+
 static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **oct, const anl_sexpr **oderef,
                      const anl_sexpr **opay, const anl_sexpr **opayd,
@@ -3242,6 +3699,12 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     return true;
   }
   const anl_sexpr *head = it[0];
+  if (atom_eq(head, "method.make.concrete")) {
+    return b_lower_method_make_concrete(f, op, ot, ov, oct);
+  }
+  if (atom_eq(head, "method.make.dyn")) {
+    return b_lower_method_make_dyn(f, op, ot, ov, oct);
+  }
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
     return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind,
                     offn, omodule_handle);
@@ -3289,6 +3752,13 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     size_t syml = 0;
     const char *sym = fn_ll_symbol(b, it[1], &syml);
     if (!sym) return false;
+    if (b->has_method_values) {
+      const char *desc = b_fnval_descriptor(b, sym, syml);
+      if (desc == NULL) return false;
+      char *v = afmt(b, "@%s", desc);
+      if (!v) return false;
+      *ot = "ptr"; *ov = v; *oct = ft; return true;
+    }
     char *v = afmt(b, "@%.*s", (int)syml, sym);
     if (!v) return false;
     *ot = "ptr"; *ov = v; *oct = ft; return true;
@@ -3299,7 +3769,8 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     const anl_sexpr *cty = NULL;
     if (!resolve_operand(f, it[1], &fty, &fval, &cty)) return false;
     (void)fty;
-    if (!is_list(cty) || cty->as.list.len != 4 ||
+    if (!is_list(cty) ||
+        (cty->as.list.len != 4 && cty->as.list.len != 5) ||
         !is_atom(cty->as.list.items[0]) || !atom_eq(cty->as.list.items[0], "fn"))
       return bfail(b, op, "call.indirect requires a function value type");
     const anl_sexpr *fparams = cty->as.list.items[1];
@@ -3326,6 +3797,101 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       if (!b_append(b, &args, "%s%s %s", i == 0 ? "" : ", ", pty, av)) {
         anl_buf_free(&args); return false;
       }
+    }
+    if (b->has_method_values) {
+      char *target = new_val(f);
+      char *env = new_val(f);
+      char *dropp = new_val(f);
+      char *ep = new_val(f);
+      char *dp = new_val(f);
+      if (target == NULL || env == NULL || dropp == NULL || ep == NULL ||
+          dp == NULL) {
+        anl_buf_free(&args);
+        return false;
+      }
+      em(f, "  %s = load ptr, ptr %s", target, fval);
+      em(f, "  %s = getelementptr i8, ptr %s, i64 8", ep, fval);
+      em(f, "  %s = load ptr, ptr %s", env, ep);
+      em(f, "  %s = getelementptr i8, ptr %s, i64 16", dp, fval);
+      em(f, "  %s = load ptr, ptr %s", dropp, dp);
+      const size_t id = f->cc_label++;
+      char *isnull = new_val(f);
+      if (isnull == NULL) {
+        anl_buf_free(&args);
+        return false;
+      }
+      em(f, "  %s = icmp eq ptr %s, null", isnull, env);
+      em(f, "  br i1 %s, label %%bb_mv_dir_%zu, label %%bb_mv_env_%zu",
+         isnull, id, id);
+      em(f, "bb_mv_dir_%zu:", id);
+      const bool is_unit = atom_eq(ret_type, "unit");
+      const char *argtext = args.data != NULL ? (char *)args.data : "";
+      char *direct_v = NULL;
+      if (is_unit) {
+        em(f, "  call i8 %s(%.*s)", target, (int)args.len, argtext);
+      } else {
+        direct_v = new_val(f);
+        if (direct_v == NULL) {
+          anl_buf_free(&args);
+          return false;
+        }
+        em(f, "  %s = call %s %s(%.*s)", direct_v, rty, target,
+           (int)args.len, argtext);
+      }
+      em(f, "  br label %%bb_mv_join_%zu", id);
+      em(f, "bb_mv_env_%zu:", id);
+      char *enva = NULL;
+      if (is_unit) {
+        if (args.len > 0u) {
+          em(f, "  call i8 %s(ptr %s, %.*s)", target, env, (int)args.len,
+             argtext);
+        } else {
+          em(f, "  call i8 %s(ptr %s)", target, env);
+        }
+      } else {
+        char *env_v = new_val(f);
+        if (env_v == NULL) {
+          anl_buf_free(&args);
+          return false;
+        }
+        if (args.len > 0u) {
+          em(f, "  %s = call %s %s(ptr %s, %.*s)", env_v, rty, target, env,
+             (int)args.len, argtext);
+        } else {
+          em(f, "  %s = call %s %s(ptr %s)", env_v, rty, target, env);
+        }
+        enva = env_v;
+      }
+      em(f, "  br label %%bb_mv_join_%zu", id);
+      em(f, "bb_mv_join_%zu:", id);
+      char *rv = NULL;
+      if (!is_unit) {
+        rv = new_val(f);
+        if (rv == NULL) {
+          anl_buf_free(&args);
+          return false;
+        }
+        em(f, "  %s = phi %s [ %s, %%bb_mv_dir_%zu ], [ %s, %%bb_mv_env_%zu ]",
+           rv, rty, direct_v, id, enva, id);
+      }
+      const size_t cid = f->cc_label++;
+      char *hascleanup = new_val(f);
+      if (hascleanup == NULL) {
+        anl_buf_free(&args);
+        return false;
+      }
+      em(f, "  %s = icmp ne ptr %s, null", hascleanup, dropp);
+      em(f, "  br i1 %s, label %%bb_mv_cl_%zu, label %%bb_mv_done_%zu",
+         hascleanup, cid, cid);
+      em(f, "bb_mv_cl_%zu:", cid);
+      em(f, "  call void %s(ptr %s)", dropp, fval);
+      em(f, "  br label %%bb_mv_done_%zu", cid);
+      em(f, "bb_mv_done_%zu:", cid);
+      anl_buf_free(&args);
+      *ot = rty;
+      *ov = is_unit ? NULL : rv;
+      *oct = ret_type;
+      return true;
     }
     if (atom_eq(ret_type, "unit")) {
       em(f, "  call i8 %s(%.*s)", fval, (int)args.len,
@@ -16653,9 +17219,18 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   anl_buf_init(&b.declares);
   anl_buf_init(&b.drop_defs);
   anl_buf_init(&b.dyn_defs);
+  anl_buf_init(&b.method_defs);
   anl_buf_init(&b.dbg_md);
   if (is_list(module->functions)) scan_fnrefs(&b, module->functions);
   if (is_list(module->imports)) scan_fnrefs(&b, module->imports);
+  {
+    bool found = false;
+    if (is_list(module->functions))
+      scan_method_values(module->functions, &found);
+    if (!found && is_list(module->imports))
+      scan_method_values(module->imports, &found);
+    b.has_method_values = found;
+  }
   if (dbg != NULL) {
     b.next_md = 1;
     b.file_md = b.next_md++;
@@ -16794,6 +17369,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     return ANL_ERR_OOM;
   if (b.dyn_defs.len > 0 &&
       !anl_buf_append(out, b.dyn_defs.data, b.dyn_defs.len))
+    return ANL_ERR_OOM;
+  if (b.method_defs.len > 0 &&
+      !anl_buf_append(out, b.method_defs.data, b.method_defs.len))
     return ANL_ERR_OOM;
   size_t helpers_begin = out->len;
   if (b.need_str_join)
@@ -17042,6 +17620,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   anl_buf_free(&b.declares);
   anl_buf_free(&b.drop_defs);
   anl_buf_free(&b.dyn_defs);
+  anl_buf_free(&b.method_defs);
   anl_buf_free(&b.dbg_md);
   if (b.failed) return ANL_ERR_CHECK;
   return b.oom ? ANL_ERR_OOM : ANL_OK;

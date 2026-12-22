@@ -902,7 +902,7 @@ def test_object_safety_matrix():
 {OBJ_TRAIT}
 {OBJ_IMPL}
   (fn f (params (x u64)) (ret u32) (effects)
-    (let g (method (Tr u64) get x)) (drop g)
+    (let g (method (Tr u64))) (drop g)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_TYPE_INVALID", "ANL", "unknown expression form")

@@ -297,8 +297,9 @@ def test_roundtrip_and_imports():
     # The saved lowered Core is structurally accepted and rejected by the
     # execution-path gate (dyn.make has priority over the plain dyn type).
     expect_gate(
-        "anlir_roundtrip_combined", core, "E_TYPE_INVALID", "ANL",
-        "unknown expression form")
+        "anlir_roundtrip_combined", core, "E_UNSUPPORTED", "TYPE",
+        "method values for methods with region parameters are not supported "
+        "in this version", parse_can_pass=True)
     ROUNDTRIP_COUNT += 1
 
     # Import expansion preserves all four forms and mangles imported traits.
@@ -339,8 +340,9 @@ def test_roundtrip_and_imports():
         if needle not in low:
             fail(f"import expansion lost resolved dyn form {needle!r}", low)
     expect_gate(
-        "imported_dyn_gate", main_path, "E_TYPE_INVALID", "ANL",
-        "unknown expression form")
+        "imported_dyn_gate", main_path, "E_TRAIT_BOUND", "TYPE",
+        "no impl of trait smoke__obj_syntax_imp_lib__Tr for type u64",
+        parse_can_pass=True)
     ROUNDTRIP_COUNT += 1
 
     # Trait not visible in the importing module reports an unknown trait.
@@ -426,7 +428,8 @@ def test_anlir_forms():
         (let %2 (const u32 0))
         (return %2))))
 ''' + main_fn + "  ))\n",
-         "E_TYPE_INVALID", "ANL", "unknown expression form"),
+         "E_TRAIT_BOUND", "TYPE",
+         "no impl of trait Tr for type u64"),
     ]
     for label, functions, code, rule, msg in forms:
         src = ("(anlir 1 (module smoke.obj_syntax_" + label + ")\n" +
@@ -435,7 +438,8 @@ def test_anlir_forms():
         expect_gate(label, path, code, rule, msg,
                     full_matrix=(label in ("ir_dyn_make", "ir_call_dyn",
                                            "ir_method")),
-                    parse_can_pass=(label in ("ir_dyn_make", "ir_call_dyn")))
+                    parse_can_pass=(label in ("ir_dyn_make", "ir_call_dyn",
+                                              "ir_method")))
         ROUNDTRIP_COUNT += 1
 
     # Malformed / unknown trait forms in .anlir share the same structural
@@ -782,28 +786,35 @@ def test_gates():
   (fn f (params (x u64)) (ret u32) (effects)
     (let g (method Tr get x)) (drop g) (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_TRAIT_BOUND", "TYPE",
+         "no impl of trait Tr for type u64"),
         ("gate_method_explicit", f'''(anl 1
   (module smoke.obj_syntax_gate_m2)
 {trait}
   (fn f (params (x u64)) (ret u32) (effects)
     (let g (method (Tr u64) get x)) (drop g) (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_TRAIT_BOUND", "TYPE",
+         "no impl of trait Tr for type u64"),
         ("gate_method_unbound", f'''(anl 1
   (module smoke.obj_syntax_gate_m3)
 {trait}
   (fn f (params) (ret u32) (effects)
     (let g (method (Tr u64) get)) (drop g) (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_UNSUPPORTED", "TYPE",
+         "method values for methods with region parameters are not supported "
+         "in this version"),
     ]
     for label, source, code, rule, msg in cases:
         path = write_case(label, "main.anl", source)
         expect_gate(label, path, code, rule, msg,
                     full_matrix=label in ("gate_dyn_make",
                                           "gate_call_dyn", "gate_method_short"),
-                    parse_can_pass=(label in ("gate_dyn_make", "gate_call_dyn")))
+                    parse_can_pass=(label in ("gate_dyn_make", "gate_call_dyn",
+                                              "gate_method_short",
+                                              "gate_method_explicit",
+                                              "gate_method_unbound")))
     # Stage 8B: previously gated object-safe dyn type is accepted.
     pos_type = f'''(anl 1
   (module smoke.obj_syntax_gate_t_pos)

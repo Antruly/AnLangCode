@@ -538,7 +538,7 @@ def rejection_cases():
   {IMPL_DECL}
   (fn main (params) (ret u32) (effects)
     (let x (const u64 5))
-    (let f (method Tr get x))
+    (let f (method (Tr u64)))
     (return (const u32 0))))
 ''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
         ("method_call_sugar", "main.anl", f'''(anl 1

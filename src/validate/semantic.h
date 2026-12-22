@@ -91,6 +91,12 @@ struct anl_sem_type {
   unsigned fn_effects;
   const anl_sexpr *fn_name;
   const anl_fn_entry *fn_target;
+  /* Method value metadata carried by an internal (fn ... (method KIND REGION))
+     type marker. Function type equality ignores these fields so method values
+     remain compatible with ordinary (fn ...) signatures. */
+  bool fn_method;
+  bool fn_linear;
+  const anl_sexpr *fn_method_region;
   /* Trait name for (dyn Trait) values (ANL_SEM_DYN). */
   const anl_sexpr *dyn_trait;
 };

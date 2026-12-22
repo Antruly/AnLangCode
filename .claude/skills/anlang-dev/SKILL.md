@@ -49,6 +49,7 @@ make gmap-each-test  # std.gmap/std.gset 纯回调 each/fold 双后端测试（G
 make traits-object-syntax-test # 阶段 8A trait 对象/方法值语法、类型与诊断码门禁：`.anl`/`.anlir`/import 展开结构化保留 `(dyn Trait)`、`(dyn.make ...)`、`(call.dyn ...)`、`(method ...)`，新增 `E_TRAIT_OBJECT` 与畸形/未知 trait/对象安全诊断，统一 `.anlir` dyn 拒绝路径，结构合法未实现执行路径统一 `E_UNSUPPORTED`/既有拒绝文本，非 trait 泛型与静态 trait 双后端回归及 ASan/LSan（tests/traits_object_syntax_smoke.py）
 make traits-object-safety-test # 阶段 8B 对象安全、vtable 布局与静态构造门禁：对象安全矩阵稳定 `E_TRAIT_OBJECT`、`(dyn.make ...)` 胖指针/静态只读 vtable/thunk/drop 槽/槽序/ABI 版本 1/确定性 IR、`(drop ...)` 恰好一次消费释放、FFI/`(export c)` 拒绝、`call.dyn` 明确 `E_UNSUPPORTED`、解释器/原生 ASan/LSan 无泄漏与既有 traits-* 回归（tests/traits_object_safety_smoke.py，输出 `TRAITS_OBJECT_SAFETY_OK`）
 make traits-object-dyn-test # 阶段 8C 动态分派 `call.dyn` 门禁：vtable 槽位查表与解释器/LLVM 原生间接调用、方法 thunk 接收者借用/可变借用与 owned 消费释放、效果合并、unsafe 上下文、借用对象区域逃逸诊断、`(method ...)` 8D 前拒绝保持、ASan/LSan 无泄漏、emit-llvm 两次 SHA-256 确定、FFI/公开导出拒绝（tests/traits_object_dyn_smoke.py，输出 `TRAITS_OBJECT_DYN_OK`）
+make traits-object-method-value-test # 阶段 8D 方法值门禁：具体类型/[(dyn Trait)] 接收者方法值解析与类型检查、共享/可变借用与按值捕获线性消费释放、效果合并、函数类型兼容与 call.fn 调用、unsafe/区域目标与对象安全拒绝、fnref 回归、双后端 ASan/LSan、emit-llvm 两次 SHA-256 与无 trait 对象元数据回归（tests/traits_object_method_value_smoke.py，输出 `TRAITS_OBJECT_METHOD_VALUE_OK`）
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity

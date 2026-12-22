@@ -112,28 +112,6 @@ static bool core_fail_type(anl_core_parser *p, const anl_sexpr *expr,
   return false;
 }
 
-static void core_note_dyn_gate(anl_core_parser *p, const anl_sexpr *expr,
-                               core_dyn_gate_kind kind) {
-  if (expr == NULL) return;
-  if (p->dyn_gate_expr == NULL) {
-    p->dyn_gate_expr = expr;
-    p->dyn_gate_kind = kind;
-    return;
-  }
-  bool old_type = p->dyn_gate_kind == CORE_DYN_GATE_TYPE;
-  bool new_type = kind == CORE_DYN_GATE_TYPE;
-  if (old_type && !new_type) {
-    p->dyn_gate_expr = expr;
-    p->dyn_gate_kind = kind;
-    return;
-  }
-  if (!old_type && new_type) return;
-  if (expr->span.start < p->dyn_gate_expr->span.start) {
-    p->dyn_gate_expr = expr;
-    p->dyn_gate_kind = kind;
-  }
-}
-
 static anl_sexpr *core_new_atom(anl_core_parser *p, const char *text,
                               size_t len, anl_span span) {
   char *copy = (char *)anl_arena_alloc(p->arena, len + 1u, 1);
@@ -830,10 +808,21 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
           p, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
           "function types cannot declare type parameters");
     }
-    if (len != 4) {
+    if (len != 4 && len != 5) {
       return core_fail(
           p, expr,
           "function type must be (fn (params TYPE...) (ret TYPE) (effects ...))");
+    }
+    if (len == 5) {
+      const anl_sexpr *mark = items[4];
+      if (!is_form(mark, "method") || mark->as.list.len < 2u ||
+          mark->as.list.len > 3u || !is_atom(mark->as.list.items[1]) ||
+          (!atom_is(mark->as.list.items[1], "shared") &&
+           !atom_is(mark->as.list.items[1], "linear")) ||
+          (mark->as.list.len == 3u && !is_ident_atom(mark->as.list.items[2]))) {
+        return core_fail_at_code(p, mark, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "malformed method value type marker");
+      }
     }
     const anl_sexpr *params = items[1];
     if (!is_form(params, "params")) {
@@ -3390,7 +3379,6 @@ static bool core_validate_method_form(anl_core_parser *p,
                                "dyn method value requires a receiver");
     }
   }
-  core_note_dyn_gate(p, form, CORE_DYN_GATE_METHOD);
   return true;
 }
 

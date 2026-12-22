@@ -74,6 +74,7 @@ typedef struct eval_ffi_lib {
 
 struct anl_eval_value {
   anl_sem_type *type;
+  bool is_method_value;
   struct eval_alloc *owner_alloc;
   const anl_sexpr *region_name;
   int64_t module_handle;
@@ -116,6 +117,19 @@ struct anl_eval_value {
       const anl_sexpr *trait;
       const eval_dyn_vtable *vtable;
     } dyn;
+    struct {
+      bool dyn;
+      bool linear;
+      bool consumed;
+      bool method_mut;
+      int mode; /* 0 static, 1 ref, 2 ref-mut, 3 own, 4 capture-ref */
+      size_t slot;
+      const anl_sexpr *symbol;
+      const anl_sexpr *trait;
+      const anl_sexpr *method;
+      anl_eval_value *recv;
+      anl_eval_value **cell;
+    } method;
   } as;
 };
 
@@ -6084,6 +6098,17 @@ static bool eval_slice_bound_value(anl_eval_ctx *ev, anl_eval_frame *frame,
 static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value) {
   (void)ev;
   if (value == NULL || value->type == NULL) return;
+  if (value->is_method_value) {
+    if (!value->as.method.dyn &&
+        (value->as.method.mode == 3 || value->as.method.mode == 4)) {
+      if (value->as.method.recv != NULL && !value->as.method.consumed) {
+        eval_drop_value_tree(ev, value->as.method.recv);
+      }
+      value->as.method.recv = NULL;
+      value->as.method.consumed = true;
+    }
+    return;
+  }
   switch (value->type->kind) {
     case ANL_SEM_DYN:
       if (value->as.dyn.data != NULL) {
@@ -6128,6 +6153,269 @@ static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value) {
     default:
       return;
   }
+}
+
+static bool eval_parse_slot_atom(const anl_sexpr *atom, size_t *out) {
+  if (!is_atom(atom) || atom->as.atom.len == 0) return false;
+  size_t v = 0;
+  for (size_t i = 0; i < atom->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)atom->as.atom.data[i];
+    if (c < '0' || c > '9') return false;
+    if (v > ((size_t)-1 - (size_t)(c - '0')) / 10u) return false;
+    v = v * 10u + (size_t)(c - '0');
+  }
+  *out = v;
+  return true;
+}
+
+static anl_eval_value *eval_method_make_concrete(anl_eval_ctx *ev,
+                                                 anl_eval_frame *frame,
+                                                 const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 6u || len > 7u || !is_atom(items[1]) || !is_atom(items[2]) ||
+      !is_atom(items[3]) || !is_atom(items[4]) || !is_list(items[5])) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.concrete instruction");
+    return NULL;
+  }
+  int mode = -1;
+  if (atom_is(items[4], "static")) mode = 0;
+  else if (atom_is(items[4], "ref")) mode = 1;
+  else if (atom_is(items[4], "ref-mut")) mode = 2;
+  else if (atom_is(items[4], "own")) mode = 3;
+  else if (atom_is(items[4], "capture-ref")) mode = 4;
+  if (mode < 0 || (mode == 0 ? len != 6u : len != 7u)) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.concrete instruction");
+    return NULL;
+  }
+  anl_sem_type *fn_type = NULL;
+  if (!eval_resolve_type(ev, items[5], &fn_type) || fn_type == NULL ||
+      fn_type->kind != ANL_SEM_FN) {
+    ev_fail(ev, items[5], ANL_DIAG_TYPE_INVALID,
+            "method.make.concrete requires a function value type");
+    return NULL;
+  }
+  anl_eval_value *recv = NULL;
+  if (mode != 0) {
+    recv = frame_temp(ev, frame, items[6], items[6]);
+    if (recv == NULL) return NULL;
+  }
+  anl_eval_value *out = val_new(ev, fn_type);
+  if (out == NULL) return NULL;
+  out->is_method_value = true;
+  out->as.method.dyn = false;
+  out->as.method.linear = fn_type->fn_linear;
+  out->as.method.consumed = false;
+  out->as.method.mode = mode;
+  out->as.method.symbol = items[3];
+  out->as.method.trait = items[1];
+  out->as.method.method = items[2];
+  out->as.method.recv = recv;
+  out->as.method.cell = NULL;
+  if (mode == 4) {
+    anl_eval_value **cell = (anl_eval_value **)ev_alloc(
+        ev, sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (cell == NULL) return NULL;
+    *cell = recv;
+    out->as.method.cell = cell;
+  }
+  return out;
+}
+
+static anl_eval_value *eval_method_make_dyn(anl_eval_ctx *ev,
+                                            anl_eval_frame *frame,
+                                            const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  if (form->as.list.len != 8u || !is_atom(items[1]) || !is_atom(items[2]) ||
+      !is_atom(items[3]) || !is_atom(items[4]) || !is_atom(items[5]) ||
+      !is_list(items[6])) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.dyn instruction");
+    return NULL;
+  }
+  if (!atom_is(items[4], "ref") && !atom_is(items[4], "ref-mut")) {
+    ev_fail(ev, items[4], ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.dyn receiver kind");
+    return NULL;
+  }
+  const bool method_mut = atom_is(items[5], "mut");
+  if (!method_mut && !atom_is(items[5], "shared")) {
+    ev_fail(ev, items[5], ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.dyn receiver kind");
+    return NULL;
+  }
+  size_t slot = 0;
+  if (!eval_parse_slot_atom(items[3], &slot)) {
+    ev_fail(ev, items[3], ANL_DIAG_TYPE_INVALID,
+            "malformed method.make.dyn vtable slot");
+    return NULL;
+  }
+  anl_sem_type *fn_type = NULL;
+  if (!eval_resolve_type(ev, items[6], &fn_type) || fn_type == NULL ||
+      fn_type->kind != ANL_SEM_FN) {
+    ev_fail(ev, items[6], ANL_DIAG_TYPE_INVALID,
+            "method.make.dyn requires a function value type");
+    return NULL;
+  }
+  anl_eval_value *recv = frame_temp(ev, frame, items[7], items[7]);
+  if (recv == NULL) return NULL;
+  anl_eval_value *out = val_new(ev, fn_type);
+  if (out == NULL) return NULL;
+  out->is_method_value = true;
+  out->as.method.dyn = true;
+  out->as.method.linear = fn_type->fn_linear;
+  out->as.method.consumed = false;
+  out->as.method.method_mut = method_mut;
+  out->as.method.mode = atom_is(items[4], "ref-mut") ? 2 : 1;
+  out->as.method.slot = slot;
+  out->as.method.symbol = NULL;
+  out->as.method.trait = items[1];
+  out->as.method.method = items[2];
+  out->as.method.recv = recv;
+  out->as.method.cell = NULL;
+  return out;
+}
+
+static anl_eval_value *eval_call_method_indirect(anl_eval_ctx *ev,
+                                                 anl_eval_frame *frame,
+                                                 const anl_sexpr *form,
+                                                 anl_eval_value *fv) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  const size_t arg_count = len - 2u;
+  if (fv->type->fn_param_count != arg_count) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "indirect call argument count mismatch");
+    return NULL;
+  }
+  if (fv->as.method.linear && fv->as.method.consumed) {
+    ev_fail(ev, form, ANL_DIAG_E_INIT_READ,
+            "method value capture already consumed");
+    return NULL;
+  }
+  anl_eval_value **args = NULL;
+  if (arg_count > 0u) {
+    args = (anl_eval_value **)ev_alloc(
+        ev, arg_count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (args == NULL) return NULL;
+    for (size_t i = 0; i < arg_count; ++i) {
+      anl_eval_value *v = frame_temp(ev, frame, items[i + 2], items[i + 2]);
+      if (v == NULL) return NULL;
+      if (fv->type->fn_params != NULL &&
+          !anl_sem_type_equal(v->type, fv->type->fn_params[i])) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                "indirect call argument type mismatch");
+        return NULL;
+      }
+      args[i] = v;
+    }
+  }
+  const anl_sexpr *symbol = fv->as.method.symbol;
+  anl_eval_value *prefix = NULL;
+  if (!fv->as.method.dyn) {
+    if (fv->as.method.mode == 0) {
+      prefix = NULL;
+    } else if (fv->as.method.mode == 1 ||
+               fv->as.method.mode == 2) {
+      prefix = fv->as.method.recv;
+    } else if (fv->as.method.mode == 3) {
+      if (fv->as.method.recv == NULL) {
+        ev_fail(ev, form, ANL_DIAG_E_INIT_READ,
+                "method value capture already consumed");
+        return NULL;
+      }
+      prefix = fv->as.method.recv;
+    } else if (fv->as.method.mode == 4) {
+      if (fv->as.method.cell == NULL || *fv->as.method.cell == NULL) {
+        ev_fail(ev, form, ANL_DIAG_E_INIT_READ,
+                "method value capture is not available");
+        return NULL;
+      }
+      const anl_sexpr *region = fv->type->fn_method_region;
+      if (region == NULL) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+                "method value region marker missing");
+        return NULL;
+      }
+      anl_sem_type *ref_type = rt_type_region_ref(
+          ev, ANL_SEM_REF, region, (*fv->as.method.cell)->type);
+      if (ref_type == NULL) return NULL;
+      prefix = val_new(ev, ref_type);
+      if (prefix == NULL) return NULL;
+      prefix->as.place = fv->as.method.cell;
+    }
+  } else {
+    anl_eval_value *recv = fv->as.method.recv;
+    if (recv == NULL || recv->as.place == NULL || *recv->as.place == NULL ||
+        (*recv->as.place)->type == NULL ||
+        (*recv->as.place)->type->kind != ANL_SEM_DYN ||
+        (*recv->as.place)->as.dyn.data == NULL ||
+        (*recv->as.place)->as.dyn.vtable == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "method value receiver does not match Self");
+      return NULL;
+    }
+    anl_eval_value *dyn_val = *recv->as.place;
+    const eval_dyn_vtable *vt = dyn_val->as.dyn.vtable;
+    if (fv->as.method.slot >= vt->slot_count || vt->slots == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "method value vtable slot is out of range");
+      return NULL;
+    }
+    const eval_dyn_slot *slot = &vt->slots[fv->as.method.slot];
+    if (!slot->has_receiver || !is_atom(slot->symbol)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "method value vtable slot is not callable");
+      return NULL;
+    }
+    symbol = slot->symbol;
+    anl_eval_value *payload = dyn_val->as.dyn.data;
+    if (payload == NULL || payload->type == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "trait object payload is not initialized");
+      return NULL;
+    }
+    const anl_sexpr *region =
+        recv->type != NULL &&
+                (recv->type->kind == ANL_SEM_REF ||
+                 recv->type->kind == ANL_SEM_REF_MUT)
+            ? recv->type->region
+            : NULL;
+    anl_sem_type *ref_type = rt_type_region_ref(
+        ev, fv->as.method.method_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF,
+        region, payload->type);
+    if (ref_type == NULL) return NULL;
+    prefix = val_new(ev, ref_type);
+    if (prefix == NULL) return NULL;
+    prefix->as.place = &dyn_val->as.dyn.data;
+  }
+  const size_t total = arg_count + (prefix != NULL ? 1u : 0u);
+  anl_eval_value **full = NULL;
+  if (total > 0u) {
+    full = (anl_eval_value **)ev_alloc(
+        ev, total * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (full == NULL) return NULL;
+    size_t at = 0u;
+    if (prefix != NULL) full[at++] = prefix;
+    for (size_t i = 0; i < arg_count; ++i) full[at++] = args[i];
+  }
+  if (symbol == NULL || !is_atom(symbol)) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "method value has no callable target");
+    return NULL;
+  }
+  anl_eval_value *result = NULL;
+  if (!eval_function(ev, symbol->as.atom.data, symbol->as.atom.len, full,
+                     total, &result)) {
+    return NULL;
+  }
+  if (fv->as.method.linear) fv->as.method.consumed = true;
+  if (!fv->as.method.dyn && fv->as.method.mode == 3) {
+    fv->as.method.recv = NULL;
+  }
+  return result;
 }
 
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
@@ -6206,6 +6494,9 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
               "call.indirect requires a function value");
       return NULL;
+    }
+    if (fv->is_method_value) {
+      return eval_call_method_indirect(ev, frame, form, fv);
     }
     if (!eval_build_fn_table(ev)) {
       return NULL;
@@ -6332,6 +6623,12 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   }
   if (atom_is(head, "call.dyn.concrete")) {
     return eval_call_dyn_concrete(ev, frame, form);
+  }
+  if (atom_is(head, "method.make.concrete")) {
+    return eval_method_make_concrete(ev, frame, form);
+  }
+  if (atom_is(head, "method.make.dyn")) {
+    return eval_method_make_dyn(ev, frame, form);
   }
   if (atom_is(head, "drop") && len == 2) {
     anl_eval_value *dropped = eval_operand(ev, frame, items[1]);

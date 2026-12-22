@@ -252,6 +252,8 @@ jobs:
         run: make traits-object-safety-test
       - name: Trait objects stage 8C dynamic dispatch call.dyn dual-backend gate
         run: make traits-object-dyn-test
+      - name: Trait objects stage 8D method values dual-backend gate
+        run: make traits-object-method-value-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate

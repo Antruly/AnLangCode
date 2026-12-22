@@ -51,6 +51,31 @@ conventional commit subjects.
   `scripts/check_sync.py` with dual-backend positive/boundary/negative checks
   and preserved existing assertions/expectations. No compiler feature or
   existing test expectation change.
+- Trait objects stage 8D method values:
+  `(method (TRAIT TYPE) METHOD RECEIVER)`, `(method TRAIT METHOD RECEIVER)`
+  and `(method (TRAIT TYPE) METHOD)` now lower into internal
+  `method.make.concrete` / `method.make.dyn` instructions carrying a
+  `(fn ... (method shared|linear [REGION]))` marker that is ignored by
+  function type equality. Concrete shared/mutable reference receivers,
+  `(dyn Trait)` receivers (through vtable slot thunks), static unbound
+  concrete method values, and by-value captures (linear, heap descriptor,
+  exact-once release on call/drop) work on the interpreter and LLVM native
+  backend; effects merge into callers, `call.fn` and higher-order function
+  parameters accept method values, borrowed method values reject region
+  escape (`E_REGION_ESCAPE`), linear captures reject reuse/drop-after-move
+  (`E_INIT_READ`), and unsafe/region-target/non-object-safe/missing-effect/
+  missing-`alloc` forms report stable diagnostics. Static `fnref` values,
+  trait-object-free IR/`.anh` bytes, FFI/C ABI rejection and vtable ABI stay
+  unchanged; internal method thunks/descriptors are not exported. Both
+  backends match line-by-line with ASan/LSan-clean native runs and
+  deterministic two-run `emit-llvm` SHA-256. New
+  `make traits-object-method-value-test`
+  (`tests/traits_object_method_value_smoke.py`, marker
+  `TRAITS_OBJECT_METHOD_VALUE_OK`) covers positives, negative diagnostics,
+  8A-8C regressions and interface boundaries; docs
+  (`docs/TRAITS_OBJECTS.md`, `docs/TRAITS.md`, `docs/AI_TOOLING.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
+  Makefile, CI, skills and `scripts/check_sync.py` are synced.
 
 - Trait objects stage 8C dynamic dispatch `call.dyn`:
   `(call.dyn TRAIT METHOD RECEIVER ARG...)` now resolves to an internal
