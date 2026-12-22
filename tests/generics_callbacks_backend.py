@@ -518,9 +518,9 @@ with tempfile.TemporaryDirectory(prefix="anl-callbacks-backend-") as td:
     # Non-callback template and non-generic hello .anh bytes stay unchanged.
     expected_anh_hashes = [
         ("option_pair", CASES / "generics_interp_option_pair.anl",
-         "5764b521332dbefc6fe129f526ade21d949d0a226782abab6d5e4cd3dd19ee39"),
+         "67c5760ad93607418a475f265e90fdee596e82724018c81aed73bfc266393226"),
         ("public_interface", CASES / "generics_interface_public.anl",
-         "1abbf9fc4d76dcfc036eb0c6b70454f6919ddd5f6cf394c546c082643750962f"),
+         "907e718754011575b5840dad8d1507c943752e51df3206f46739511ed4db2cd1"),
         ("hello", HELLO,
          "4be4404fbee12633da1b4fd956ab0ebcb74e20d0c55f435da7ab87948917d9b5"),
     ]

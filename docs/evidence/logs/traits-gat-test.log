@@ -2,9 +2,7 @@ $ make traits-gat-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
 make[1]: 进入目录“/home/zwy/AnLangCode”
-cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g -fsanitize=address,undefined -fno-omit-frame-pointer -MMD -MP -c src/eval/eval.c -o build-san/obj/eval/eval.o
-ar rcs build-san/libanlangc.a build-san/obj/util/status.o build-san/obj/util/checked.o build-san/obj/util/arena.o build-san/obj/util/buf.o build-san/obj/util/sha256.o build-san/obj/diag/diag.o build-san/obj/text/sexpr.o build-san/obj/text/anl_manifest.o build-san/obj/text/parser.o build-san/obj/text/frontend.o build-san/obj/text/anl_imports.o build-san/obj/text/anl_module_graph.o build-san/obj/text/format.o build-san/obj/text/summary.o build-san/obj/layout.o build-san/obj/validate/check.o build-san/obj/validate/validate.o build-san/obj/ffi/ffi.o build-san/obj/ffi/anldep.o build-san/obj/abi/dual_abi.o build-san/obj/abi/anla_archive.o build-san/obj/repro_manifest.o build-san/obj/eval/eval.o build-san/obj/backend/llvm.o
-cc -fsanitize=address,undefined -fno-omit-frame-pointer -o build-san/anlangc build-san/obj/main.o build-san/libanlangc.a build-san/libanlangrt.a -ldl -lz -lm -lpthread
+make[1]: “build-san/anlangc”已是最新。
 make[1]: 离开目录“/home/zwy/AnLangCode”
 python3 tests/traits_gat_smoke.py
 TRAITS_GAT_OK: 9 dual-backend positive checks, 3 boundary checks, 19 negative diagnostic checks, 15 command-matrix checks, 5 sanitized compiler checks, ASan/LSan preload

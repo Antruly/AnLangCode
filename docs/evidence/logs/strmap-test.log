@@ -3,3 +3,16 @@ $ make strmap-test
 # normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/strmap_smoke.py
 strmap smoke ok
+python3 tests/strmap_arena_smoke.py
+interpreter/native output match (exact lines)
+helpers ok
+single-segment ok
+boundary-caps ok
+slot-layout ok
+keys ok
+rehash-transition ok
+corrupt ok
+two-segment-corrupt ok
+failure-atomic ok
+STRMAP_ARENA_OK
+native ASan/LSan: clean

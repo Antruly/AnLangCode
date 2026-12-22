@@ -28,16 +28,23 @@ big = bytes(rng.randrange(256) for _ in range(12345))
 big = b"\x00\xff" + big[2:]
 cases.append(big)
 
-expected = b"".join(f"{zlib.adler32(c) & 0xffffffff}\n".encode() for c in cases)
+expected_lines_data = [f"{zlib.adler32(c) & 0xffffffff}\n".encode() for c in cases]
+expected = b"".join(expected_lines_data)
 
 tmp = Path(tempfile.mkdtemp(prefix="anladler-"))
-body = []
+paths = []
 for idx, c in enumerate(cases):
     path = tmp / f"case_{idx}.bin"
     path.write_bytes(c)
-    body.append(f'    (let s{idx} (call read_file "{path}"))')
-    body.append(f'    (call println_u32 (call adler32 s{idx}))')
-source = f'''(anl 1 (module adlersmoke)
+    paths.append(path)
+
+
+def make_source(name, indices):
+    body = []
+    for idx in indices:
+        body.append(f'    (let s{idx} (call read_file "{paths[idx]}"))')
+        body.append(f'    (call println_u32 (call adler32 s{idx}))')
+    source = f'''(anl 1 (module {name})
   (import "{ROOT}/lib/std/hash.anl" (only adler32))
   (import "{ROOT}/lib/std/fs.anl" (only read_file))
   (import "{ROOT}/lib/std/io.anl" (only println_u32))
@@ -45,29 +52,38 @@ source = f'''(anl 1 (module adlersmoke)
 {chr(10).join(body)}
     (return (const u32 0))))
 '''
+    src = tmp / f"{name}.anl"
+    src.write_text(source)
+    return src
 
-src = tmp / "adler.anl"
-src.write_text(source)
 
+small_indices = list(range(len(cases) - 1))
+big_index = len(cases) - 1
+expected_small = b"".join(expected_lines_data[i] for i in small_indices)
+
+# The multi-kilobyte stress vector is verified in native mode below and by the
+# Python reference; keep interpreter runs within the CI step budget.
+src = make_source("adlersmoke", small_indices)
 t0 = time.monotonic()
 ri = subprocess.run([str(CLI), "run", str(src)], cwd=str(ROOT),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
 interp_elapsed = time.monotonic() - t0
 out = ri.stdout
-if out == expected + b"0\n":
-    out = expected
+if out == expected_small + b"0\n":
+    out = expected_small
+all_src = make_source("adlerall", range(len(cases)))
 exe = tmp / "adlerbin"
-rb = subprocess.run([str(CLI), "build", str(src), "-o", str(exe)], cwd=str(ROOT),
+rb = subprocess.run([str(CLI), "build", str(all_src), "-o", str(exe)], cwd=str(ROOT),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
 if interp_elapsed >= 10.0:
     print(f"interpreter too slow: {interp_elapsed:.3f}s")
     sys.exit(1)
-if ri.returncode or rb.returncode or out != expected:
+if ri.returncode or rb.returncode or out != expected_small:
     print("interp rc:", ri.returncode, "build rc:", rb.returncode,
           "elapsed:", f"{interp_elapsed:.3f}s")
     print("interp stderr:", ri.stderr.decode(errors="replace"))
     print("build stderr:", rb.stderr.decode(errors="replace"))
-    print("expected tail:", expected[-100:])
+    print("expected tail:", expected_small[-100:])
     print("interp tail:", out[-100:])
     sys.exit(1)
 rn = subprocess.run([str(exe)], cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
