@@ -422,7 +422,7 @@ def check_docs_and_sync(inventory):
                    "traits-gat-contract-test", "traits-object-safety-test",
                    "traits-object-dyn-test",
                    "tests/stdlib_evidence_refresh_4_smoke.py",
-                   "7C/8B/8C 已实现"):
+                   "GAT 7C/7D 已完成", "8B/8C/8D/8E 已实现"):
         if needle not in stdlib_text:
             fail(f"docs/STDLIB.md missing refresh 4 marker {needle!r}")
     for name in ("README.md", "README.zh-CN.md"):
@@ -478,18 +478,27 @@ def check_evidence_dashboard(inventory):
             rows[m.group(1)] = cells
     if len(rows) != len(inventory):
         fail(f"evidence dashboard rows {len(rows)} != modules {len(inventory)}")
+    sh = run(["git", "-C", str(ROOT / "anlang"), "rev-parse",
+              "--is-shallow-repository"], env=clean_env())
+    shallow = sh.returncode == 0 and sh.stdout.decode().strip() == "true"
     for module in inventory:
         if module not in rows:
             fail(f"missing evidence row: {module}")
-        real = run(["git", "-C", str(ROOT / "anlang"), "log", "-1",
-                    "--format=%h", "--", f"lib/std/{inventory[module]}"],
-                   env=clean_env())
-        if real.returncode != 0:
-            fail(f"cannot determine commit for {module}")
-        got = real.stdout.decode().strip()
         claimed = rows[module][5].strip("`")
-        if claimed != got:
-            fail(f"stale commit cell for {module}: {claimed} != {got}")
+        if shallow:
+            # Shallow CI checkouts have only the snapshot commit, so per-file
+            # history cannot be reconstructed; still require a valid hash.
+            if not re.fullmatch(r"[0-9a-f]{7,40}", claimed):
+                fail(f"malformed commit cell for {module}: {claimed}")
+        else:
+            real = run(["git", "-C", str(ROOT / "anlang"), "log", "-1",
+                        "--format=%h", "--", f"lib/std/{inventory[module]}"],
+                       env=clean_env())
+            if real.returncode != 0:
+                fail(f"cannot determine commit for {module}")
+            got = real.stdout.decode().strip()
+            if claimed != got:
+                fail(f"stale commit cell for {module}: {claimed} != {got}")
         cmd = rows[module][1].strip("`")
         if not cmd.startswith("make "):
             fail(f"malformed command cell for {module}: {cmd}")
@@ -524,7 +533,7 @@ def check_evidence_dashboard(inventory):
     base_errors = ev.validate_doc_text(text, inventory, mcp_count=count)
     if base_errors:
         fail("evidence dashboard rejected by validator", "; ".join(base_errors))
-    if ev.commit_cell_errors(text, inventory):
+    if not shallow and ev.commit_cell_errors(text, inventory):
         fail("evidence dashboard stale commit cells accepted?",
              ev.commit_cell_errors(text, inventory))
     mutations = {
@@ -789,9 +798,27 @@ def run_dual_backend_tests():
                  ir[:3000])
         check_dual_backend_ir("refresh4_dyn_owned", POSITIVE_DYN_OWNED,
                               b"20\n", tmp, expect_vtable=True)
-        # Boundary: method values remain rejected until stage 8D.
-        expect_negative("refresh4_dyn_method", BOUNDARY_DYN_METHOD,
-                        "E_TYPE_INVALID", "unknown expression form", tmp)
+        # Boundary/positive: stage 8D method values are implemented; the
+        # receiver method value checks and runs on both backends.
+        m_src = tmp / "refresh4_dyn_method.anl"
+        m_src.write_text(BOUNDARY_DYN_METHOD, encoding="utf-8")
+        m_chk = run([str(ANLANG), "check", str(m_src)], env=clean_env())
+        if m_chk.returncode != 0 or m_chk.stderr.strip():
+            fail("refresh4_dyn_method: check failed", m_chk.stdout, m_chk.stderr)
+        m_ri = run([str(ANLANG), "run", str(m_src)], env=clean_env())
+        if m_ri.returncode != 0 or m_ri.stderr.strip() or                 m_ri.stdout not in (b"", b"0\n"):
+            fail("refresh4_dyn_method: interpreter failed",
+                 m_ri.stdout, m_ri.stderr)
+        m_exe = tmp / "refresh4_dyn_method_bin"
+        m_rb = run([str(ANLANG), "build", str(m_src), "-o", str(m_exe)],
+                   env=clean_env())
+        if m_rb.returncode != 0 or m_rb.stderr.strip():
+            fail("refresh4_dyn_method: build failed", m_rb.stdout, m_rb.stderr)
+        m_rn = run([str(m_exe)], env=asan_env())
+        if m_rn.returncode != 0 or m_rn.stderr.strip() or \
+                m_rn.stdout not in (b"", b"0\n"):
+            fail("refresh4_dyn_method: native failed",
+                 m_rn.stdout, m_rn.stderr)
         # Negative: GAT 7C bound propagation, empty GAT params, 8B object
         # safety and 8C receiver checks reject on check/run/build.
         expect_negative("refresh4_neg_gat_bound", NEGATIVE_GAT_BOUND,
