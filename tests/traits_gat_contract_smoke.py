@@ -125,8 +125,12 @@ NONGAT_ANH = '''(anh 1
   (functions
     (fn main (params) (ret u32) (effects)))
   (traits
+    (contract-hash "ea4843931d6177795c288553305c43fc631bac8c446b2bdc9a6c05cc46300757")
+    (codegen-hash "ea4843931d6177795c288553305c43fc631bac8c446b2bdc9a6c05cc46300757")
     (trait Eq (assoc type Item) (fn eq (params (a Self) (b Self)) (ret bool) (effects))))
   (impls
+    (contract-hash "118fd27c3af97454cf3bc89e1d3c692aaca3dd6983ea1dbd12294829a27aa71c")
+    (codegen-hash "118fd27c3af97454cf3bc89e1d3c692aaca3dd6983ea1dbd12294829a27aa71c")
     (impl Eq u64 (assoc type Item u64) (fn eq (params (a u64) (b u64)) (ret bool) (effects))))
 )
 '''

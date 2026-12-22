@@ -2380,10 +2380,36 @@ typedef struct build_inst_list {
   size_t cap;
 } build_inst_list;
 
+/*
+ * Deterministic fingerprints of the module's trait/impl declarations
+ * (BA-005 stage 2C).  Trait contract hashes cover signatures, associated
+ * items, supertraits and generic impl headers without trait default bodies;
+ * codegen hashes additionally cover trait default bodies.  Impl method
+ * bodies are excluded from both so impl-only edits reuse the instance cache.
+ */
+typedef struct build_trait_fingerprint {
+  bool has_traits;
+  bool has_impls;
+  char traits_contract[65];
+  char traits_codegen[65];
+  char impls_contract[65];
+  char impls_codegen[65];
+} build_trait_fingerprint;
+
 static bool anh_emit_template_type_canonical(anl_buf *o, const anl_sexpr *t,
                                              bool *ok);
 static bool anh_emit_template_fn_canonical(anl_buf *o, const anl_sexpr *fn,
                                            bool *ok);
+static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
+                                          bool include_bodies, bool *ok);
+static bool anh_emit_impl_decl_canonical(anl_buf *o, const anl_sexpr *impl,
+                                         bool *ok);
+static bool build_trait_fingerprint_from_module(const anl_core_module *m,
+                                                build_trait_fingerprint *out);
+static bool build_parse_trait_fingerprint(anl_arena *arena, const char *input,
+                                          const char *src, size_t src_len,
+                                          anl_diag_list *diags,
+                                          build_trait_fingerprint *out);
 
 static void build_inst_list_free(build_inst_list *l) {
   for (size_t i = 0; i < l->len; ++i) free(l->items[i].symbol);
@@ -2448,7 +2474,8 @@ static bool build_template_codegen_hash(const anl_checked_instance *ci,
   return true;
 }
 
-static bool build_instance_key(const anl_checked_instance *ci, bool debug,
+static bool build_instance_key(const anl_checked_instance *ci,
+                               const build_trait_fingerprint *tfp, bool debug,
                                const char *cpu, const char *clang_path,
                                const char *clang_stat, char out_hex[65]) {
   char tpl_hash[65];
@@ -2469,6 +2496,14 @@ static bool build_instance_key(const anl_checked_instance *ci, bool debug,
   hash_field(&ctx, "clang_path", clang_path, strlen(clang_path));
   hash_field(&ctx, "clang_stat", clang_stat, strlen(clang_stat));
   hash_field(&ctx, "template_codegen", tpl_hash, 64u);
+  if (tfp != NULL && tfp->has_traits) {
+    hash_field(&ctx, "traits_contract", tfp->traits_contract, 64u);
+    hash_field(&ctx, "traits_codegen", tfp->traits_codegen, 64u);
+  }
+  if (tfp != NULL && tfp->has_impls) {
+    hash_field(&ctx, "impls_contract", tfp->impls_contract, 64u);
+    hash_field(&ctx, "impls_codegen", tfp->impls_codegen, 64u);
+  }
   for (size_t i = 0; i < ci->arg_count; ++i) {
     const char *arg =
         (ci->arg_texts != NULL && ci->arg_texts[i] != NULL)
@@ -2507,8 +2542,13 @@ static bool build_scan_instances(anl_arena *arena, const char *input,
   anl_core_module module;
   anl_checked_program *program = NULL;
   anl_status st = ANL_OK;
+  build_trait_fingerprint tfp;
+  memset(&tfp, 0, sizeof tfp);
   if (ok) {
     st = anl_core_parse(arena, core, core_len, &module, diags);
+  }
+  if (ok && st == ANL_OK) {
+    if (!build_trait_fingerprint_from_module(&module, &tfp)) ok = false;
   }
   if (ok && st == ANL_OK) {
     st = anl_core_check_program(arena, &module, diags, &program);
@@ -2519,8 +2559,8 @@ static bool build_scan_instances(anl_arena *arena, const char *input,
         anl_checked_program_instances(program, &count);
     for (size_t i = 0; i < count; ++i) {
       char key[65];
-      if (!build_instance_key(&insts[i], debug, cpu, clang_path, clang_stat,
-                              key) ||
+      if (!build_instance_key(&insts[i], &tfp, debug, cpu, clang_path,
+                              clang_stat, key) ||
           !build_inst_list_push(out, insts[i].symbol, key)) {
         ok = false;
         break;
@@ -2681,6 +2721,12 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
   } else {
     ok = false;
   }
+  build_trait_fingerprint tfp;
+  memset(&tfp, 0, sizeof tfp);
+  if (ok) {
+    (void)build_parse_trait_fingerprint(&arena, input, src, src_len, &diags,
+                                        &tfp);
+  }
   if (ok) {
     char *abs = realpath(input, NULL);
     const char *abs_path = abs != NULL ? abs : input;
@@ -2732,6 +2778,14 @@ static bool build_fingerprint(const char *input, bool debug, const char *cpu,
     hash_field(&ctx, "cpu", cpu != NULL ? cpu : "baseline",
                strlen(cpu != NULL ? cpu : "baseline"));
     hash_field(&ctx, "source", hash_src, hash_len);
+    if (tfp.has_traits) {
+      hash_field(&ctx, "traits_contract", tfp.traits_contract, 64u);
+      hash_field(&ctx, "traits_codegen", tfp.traits_codegen, 64u);
+    }
+    if (tfp.has_impls) {
+      hash_field(&ctx, "impls_contract", tfp.impls_contract, 64u);
+      hash_field(&ctx, "impls_codegen", tfp.impls_codegen, 64u);
+    }
     if (libs != NULL) {
       for (size_t i = 0; i < libs->len; ++i) {
         const build_native_lib *nl = &libs->items[i];
@@ -4774,7 +4828,7 @@ static bool anh_emit_assoc_canonical(anl_buf *o, const anl_sexpr *e,
 }
 
 static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
-                                          bool *ok) {
+                                          bool include_bodies, bool *ok) {
   *ok = false;
   if (!anh_form(t, "trait") || t->as.list.len < 3u ||
       t->as.list.items[1]->kind != ANL_SEXPR_ATOM) return false;
@@ -4802,7 +4856,8 @@ static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
       if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
     } else {
       bool emitted = false;
-      if (!anh_emit_trait_method_canonical(o, child, true, &emitted) ||
+      if (!anh_emit_trait_method_canonical(o, child, include_bodies,
+                                           &emitted) ||
           !emitted) return false;
     }
   }
@@ -4852,6 +4907,94 @@ static bool anh_emit_impl_decl_canonical(anl_buf *o, const anl_sexpr *impl,
   return true;
 }
 
+static bool anh_hash_decl_section(const anl_sexpr *section,
+                                  const char *decl_form, bool is_trait,
+                                  bool include_bodies, char out_hex[65],
+                                  bool *out_found) {
+  anl_sha256_ctx ctx;
+  anl_sha256_init(&ctx);
+  bool found = false;
+  if (section != NULL && section->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *decl = section->as.list.items[i];
+      if (!anh_form(decl, decl_form)) continue;
+      found = true;
+      anl_buf b;
+      anl_buf_init(&b);
+      bool emitted = false;
+      bool ok = is_trait
+                    ? anh_emit_trait_decl_canonical(&b, decl, include_bodies,
+                                                    &emitted)
+                    : anh_emit_impl_decl_canonical(&b, decl, &emitted);
+      if (!ok || !emitted) {
+        anl_buf_free(&b);
+        return false;
+      }
+      if (b.len > 0u) anl_sha256_update(&ctx, (const uint8_t *)b.data, b.len);
+      anl_sha256_update(&ctx, (const uint8_t *)"\n", 1u);
+      anl_buf_free(&b);
+    }
+  }
+  anl_sha256_final_hex(&ctx, out_hex);
+  if (out_found != NULL) *out_found = found;
+  return true;
+}
+
+static bool build_trait_fingerprint_from_module(const anl_core_module *m,
+                                                build_trait_fingerprint *out) {
+  memset(out, 0, sizeof *out);
+  if (m == NULL) return true;
+  if (m->traits != NULL && m->traits->kind == ANL_SEXPR_LIST) {
+    if (!anh_hash_decl_section(m->traits, "trait", true, false,
+                               out->traits_contract, &out->has_traits)) {
+      return false;
+    }
+    if (out->has_traits &&
+        !anh_hash_decl_section(m->traits, "trait", true, true,
+                               out->traits_codegen, NULL)) {
+      return false;
+    }
+  }
+  if (m->impls != NULL && m->impls->kind == ANL_SEXPR_LIST) {
+    if (!anh_hash_decl_section(m->impls, "impl", false, false,
+                               out->impls_contract, &out->has_impls)) {
+      return false;
+    }
+    if (out->has_impls) {
+      memcpy(out->impls_codegen, out->impls_contract, 65u);
+    }
+  }
+  return true;
+}
+
+static bool build_parse_trait_fingerprint(anl_arena *arena, const char *input,
+                                          const char *src, size_t src_len,
+                                          anl_diag_list *diags,
+                                          build_trait_fingerprint *out) {
+  memset(out, 0, sizeof *out);
+  anl_buf lowered;
+  anl_buf_init(&lowered);
+  const char *core = src;
+  size_t core_len = src_len;
+  bool ok = true;
+  if (path_has_suffix(input, ".anl")) {
+    if (anl_anl_lower(arena, src, src_len, &lowered, diags) != ANL_OK) {
+      ok = false;
+    } else {
+      core = lowered.data != NULL ? (const char *)lowered.data : "";
+      core_len = lowered.len;
+    }
+  }
+  anl_core_module module;
+  memset(&module, 0, sizeof module);
+  if (ok && anl_core_parse(arena, core, core_len, &module, diags) != ANL_OK) {
+    ok = false;
+  }
+  if (ok && !build_trait_fingerprint_from_module(&module, out)) ok = false;
+  anl_buf_free(&lowered);
+  return ok;
+}
+
 static bool anh_impl_entry_key(anl_buf *key, const anl_sexpr *impl) {
   if (!anh_form(impl, "impl") || impl->as.list.len < 3u) return false;
   const anl_sexpr **items = (const anl_sexpr **)impl->as.list.items;
@@ -4875,6 +5018,22 @@ static bool anh_impl_entry_key(anl_buf *key, const anl_sexpr *impl) {
 }
 
 static bool anh_emit_const_sexpr_canonical(anl_buf *o, const anl_sexpr *c);
+
+static bool anh_valid_hash_string(const anl_sexpr *s) {
+  if (s == NULL || s->kind != ANL_SEXPR_STRING) return false;
+  if (s->as.string.len != 64u) return false;
+  for (size_t i = 0; i < 64u; ++i) {
+    char c = s->as.string.data[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+static bool anh_valid_section_hash_form(const anl_sexpr *e) {
+  if (!anh_form(e, "contract-hash") && !anh_form(e, "codegen-hash"))
+    return false;
+  return e->as.list.len == 2u && anh_valid_hash_string(e->as.list.items[1]);
+}
 
 static bool anh_validate_root(const anl_sexpr *root,
                               const anl_sexpr **out_consts,
@@ -4941,13 +5100,31 @@ static bool anh_validate_root(const anl_sexpr *root,
     }
   }
   if (traits != NULL) {
+    bool seen_contract = false, seen_codegen = false;
     for (size_t i = 1; i < traits->as.list.len; ++i) {
-      if (!anh_validate_trait(traits->as.list.items[i])) return false;
+      const anl_sexpr *item = traits->as.list.items[i];
+      if (anh_valid_section_hash_form(item)) {
+        bool is_contract = anh_form(item, "contract-hash");
+        if (is_contract ? seen_contract : seen_codegen) return false;
+        if (is_contract) seen_contract = true;
+        else seen_codegen = true;
+        continue;
+      }
+      if (!anh_validate_trait(item)) return false;
     }
   }
   if (impls != NULL) {
+    bool seen_contract = false, seen_codegen = false;
     for (size_t i = 1; i < impls->as.list.len; ++i) {
-      if (!anh_validate_impl(impls->as.list.items[i])) return false;
+      const anl_sexpr *item = impls->as.list.items[i];
+      if (anh_valid_section_hash_form(item)) {
+        bool is_contract = anh_form(item, "contract-hash");
+        if (is_contract ? seen_contract : seen_codegen) return false;
+        if (is_contract) seen_contract = true;
+        else seen_codegen = true;
+        continue;
+      }
+      if (!anh_validate_impl(item)) return false;
     }
   }
   if (templates != NULL) {
@@ -6212,8 +6389,22 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       for (size_t i = 1; i < m->impls->as.list.len; ++i)
         if (anh_form(m->impls->as.list.items[i], "impl")) impcount++;
     }
+    build_trait_fingerprint tfp;
+    memset(&tfp, 0, sizeof tfp);
+    if ((trcount > 0 || impcount > 0) &&
+        !build_trait_fingerprint_from_module(m, &tfp)) {
+      return ANL_ERR_FORMAT;
+    }
     if (trcount > 0) {
-      if (!anh_puts(out, "  (traits\n")) return ANL_ERR_OOM;
+      if (!anh_puts(out, "  (traits\n") ||
+          !anh_puts(out, "    (contract-hash \"") ||
+          !anl_buf_append(out, tfp.traits_contract, 64u) ||
+          !anh_puts(out, "\")\n") ||
+          !anh_puts(out, "    (codegen-hash \"") ||
+          !anl_buf_append(out, tfp.traits_codegen, 64u) ||
+          !anh_puts(out, "\")\n")) {
+        return ANL_ERR_OOM;
+      }
       size_t seen = 0;
       for (size_t i = 1; i < m->traits->as.list.len; ++i) {
         const anl_sexpr *decl = m->traits->as.list.items[i];
@@ -6222,7 +6413,8 @@ static anl_status anh_generate_ex(const anl_core_module *m,
         anl_buf b;
         anl_buf_init(&b);
         bool emitted = false;
-        if (!anh_emit_trait_decl_canonical(&b, decl, &emitted) || !emitted) {
+        if (!anh_emit_trait_decl_canonical(&b, decl, true, &emitted) ||
+            !emitted) {
           anl_buf_free(&b);
           return ANL_ERR_FORMAT;
         }
@@ -6234,7 +6426,15 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       }
     }
     if (impcount > 0) {
-      if (!anh_puts(out, "  (impls\n")) return ANL_ERR_OOM;
+      if (!anh_puts(out, "  (impls\n") ||
+          !anh_puts(out, "    (contract-hash \"") ||
+          !anl_buf_append(out, tfp.impls_contract, 64u) ||
+          !anh_puts(out, "\")\n") ||
+          !anh_puts(out, "    (codegen-hash \"") ||
+          !anl_buf_append(out, tfp.impls_codegen, 64u) ||
+          !anh_puts(out, "\")\n")) {
+        return ANL_ERR_OOM;
+      }
       size_t seen = 0;
       for (size_t i = 1; i < m->impls->as.list.len; ++i) {
         const anl_sexpr *decl = m->impls->as.list.items[i];
@@ -6522,7 +6722,8 @@ static anl_status anh_collect_expected(const anl_core_module *m,
       anl_buf b;
       anl_buf_init(&b);
       bool emitted = false;
-      if (!anh_emit_trait_decl_canonical(&b, decl, &emitted) || !emitted) {
+      if (!anh_emit_trait_decl_canonical(&b, decl, true, &emitted) ||
+          !emitted) {
         anl_buf_free(&b);
         return ANL_ERR_FORMAT;
       }
@@ -6619,7 +6820,8 @@ static bool anh_collect_actual(const anl_sexpr *consts,
       anl_buf b;
       anl_buf_init(&b);
       bool emitted = false;
-      if (!anh_emit_trait_decl_canonical(&b, decl, &emitted) || !emitted) {
+      if (!anh_emit_trait_decl_canonical(&b, decl, true, &emitted) ||
+          !emitted) {
         anl_buf_free(&b);
         return false;
       }
@@ -6843,6 +7045,128 @@ static void anh_report_missing_templates(FILE *out, const anl_core_module *m,
     anh_print_template_params(out, decl);
     fputs(" is missing from interface\n", out);
     printed++;
+  }
+}
+
+typedef struct anh_section_hash_check {
+  bool ok;
+  bool expected_present;
+  bool actual_present;
+  bool has_contract;
+  bool has_codegen;
+  bool contract_valid;
+  bool codegen_valid;
+  char exp_contract[65];
+  char exp_codegen[65];
+  char stored_contract[65];
+  char stored_codegen[65];
+  char act_contract[65];
+  char act_codegen[65];
+} anh_section_hash_check;
+
+static bool anh_section_extract_hash(const anl_sexpr *sec, const char *field,
+                                     char out[65], bool *present) {
+  *present = false;
+  out[0] = '\0';
+  if (sec == NULL || sec->kind != ANL_SEXPR_LIST) return true;
+  for (size_t i = 1; i < sec->as.list.len; ++i) {
+    const anl_sexpr *item = sec->as.list.items[i];
+    if (!anh_form(item, field)) continue;
+    if (*present) return false;
+    if (item->as.list.len != 2u ||
+        !anh_valid_hash_string(item->as.list.items[1])) {
+      return false;
+    }
+    memcpy(out, item->as.list.items[1]->as.string.data, 64u);
+    out[64] = '\0';
+    *present = true;
+  }
+  return true;
+}
+
+static bool anh_eval_section_hashes(const anl_sexpr *sec,
+                                    const char *decl_form, bool is_trait,
+                                    bool include_codegen_bodies,
+                                    bool exp_present, const char *exp_c,
+                                    const char *exp_g,
+                                    anh_section_hash_check *out) {
+  memset(out, 0, sizeof *out);
+  out->expected_present = exp_present;
+  if (exp_present) {
+    memcpy(out->exp_contract, exp_c != NULL ? exp_c : "", 64u);
+    out->exp_contract[64] = '\0';
+    memcpy(out->exp_codegen, exp_g != NULL ? exp_g : "", 64u);
+    out->exp_codegen[64] = '\0';
+  }
+  if (sec == NULL) {
+    out->ok = !exp_present;
+    return true;
+  }
+  bool stored_c = false, stored_g = false;
+  bool extracted =
+      anh_section_extract_hash(sec, "contract-hash", out->stored_contract,
+                               &stored_c) &&
+      anh_section_extract_hash(sec, "codegen-hash", out->stored_codegen,
+                               &stored_g);
+  out->has_contract = stored_c;
+  out->has_codegen = stored_g;
+  bool present = false;
+  bool hashed =
+      anh_hash_decl_section(sec, decl_form, is_trait, false,
+                            out->act_contract, &present) &&
+      anh_hash_decl_section(sec, decl_form, is_trait,
+                            include_codegen_bodies, out->act_codegen,
+                            &present);
+  if (!extracted || !hashed) {
+    out->ok = false;
+    return true;
+  }
+  out->actual_present = present;
+  out->contract_valid =
+      stored_c && strcmp(out->stored_contract, out->act_contract) == 0;
+  out->codegen_valid =
+      stored_g && strcmp(out->stored_codegen, out->act_codegen) == 0;
+  out->ok = present == exp_present &&
+            (!present ||
+             (out->contract_valid && out->codegen_valid &&
+              strcmp(out->act_contract, out->exp_contract) == 0 &&
+              strcmp(out->act_codegen, out->exp_codegen) == 0));
+  return true;
+}
+
+static void anh_report_section_hash(FILE *out, const char *label,
+                                    const anh_section_hash_check *h,
+                                    int *diff_count) {
+  if (h->ok) return;
+  if (h->expected_present != h->actual_present) {
+    if (!h->actual_present) {
+      if (*diff_count < 10)
+        fprintf(out, "  %s section: missing in interface\n", label);
+    } else {
+      if (*diff_count < 10)
+        fprintf(out, "  %s section: unexpected in interface\n", label);
+    }
+    (*diff_count)++;
+    return;
+  }
+  if (!h->actual_present) return;
+  if (!h->has_contract || !h->contract_valid ||
+      strcmp(h->act_contract, h->exp_contract) != 0) {
+    if (*diff_count < 10) {
+      const char *got = h->has_contract ? h->stored_contract : "(missing)";
+      fprintf(out, "  %s contract-hash: expected %s, got %s\n", label,
+              h->exp_contract, got);
+    }
+    (*diff_count)++;
+  }
+  if (!h->has_codegen || !h->codegen_valid ||
+      strcmp(h->act_codegen, h->exp_codegen) != 0) {
+    if (*diff_count < 10) {
+      const char *got = h->has_codegen ? h->stored_codegen : "(missing)";
+      fprintf(out, "  %s codegen-hash: expected %s, got %s\n", label,
+              h->exp_codegen, got);
+    }
+    (*diff_count)++;
   }
 }
 
@@ -7142,6 +7466,25 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
     anl_buf_free(&eto);
     anl_buf_free(&ato);
   }
+  build_trait_fingerprint sfp;
+  memset(&sfp, 0, sizeof sfp);
+  if (!build_trait_fingerprint_from_module(&module, &sfp)) {
+    if (for_build)
+      fprintf(stderr, "interface check failed: %s: cannot normalize "
+                      "interface\n", iface_path);
+    else
+      fprintf(stderr, "anh check failed: cannot normalize interface '%s'\n",
+              iface_path);
+    goto done;
+  }
+  anh_section_hash_check trait_hashes, impl_hashes;
+  anh_eval_section_hashes(traits_section, "trait", true, true,
+                          sfp.has_traits, sfp.traits_contract,
+                          sfp.traits_codegen, &trait_hashes);
+  anh_eval_section_hashes(impls_section, "impl", false, false,
+                          sfp.has_impls, sfp.impls_contract,
+                          sfp.impls_codegen, &impl_hashes);
+  bool same_hashes = trait_hashes.ok && impl_hashes.ok;
   bool same_entries = anh_entries_equal(&ec, &ac) &&
                       anh_entries_equal(&et, &at) &&
                       anh_entries_equal(&ef, &af) &&
@@ -7149,7 +7492,7 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
                       anh_entries_equal(&eft, &aft) &&
                       anh_entries_equal(&etr, &atr) &&
                       anh_entries_equal(&eir, &air) &&
-                      same_trait_objects;
+                      same_trait_objects && same_hashes;
   bool same_module = module.id_len == mod_node->as.atom.len &&
       (module.id_len == 0 ||
        memcmp(module.id, mod_node->as.atom.data, module.id_len) == 0);
@@ -7180,6 +7523,8 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
     anh_report_entries(stderr, "template function", &eft, &aft, &diffs);
     anh_report_entries(stderr, "trait", &etr, &atr, &diffs);
     anh_report_entries(stderr, "impl", &eir, &air, &diffs);
+    anh_report_section_hash(stderr, "trait", &trait_hashes, &diffs);
+    anh_report_section_hash(stderr, "impl", &impl_hashes, &diffs);
     if (!same_trait_objects)
       anh_to_report_mismatch(stderr, expected_trait_objects,
                              actual_trait_objects);

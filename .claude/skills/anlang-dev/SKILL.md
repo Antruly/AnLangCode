@@ -44,6 +44,7 @@ make traits-gat-syntax-test # 阶段 7A GAT 语法与数据模型门禁：`.anl`
 make traits-gat-test # 阶段 7B GAT 具体实现门禁：具体 impl 绑定/投影解析、方法签名与默认体替换、泛型函数投影单态化、`const.trait` 目标归一化、递归预算/环检测、结构/枚举/result 绑定、负例/边界/`.anlir`/import、双后端逐行对拍与 ASan/LSan（tests/traits_gat_smoke.py）
 make traits-gat-generic-test # 阶段 7C GAT 泛型 impl/supertrait 门禁：泛型 impl 本地 GAT 参数替换与 bounds 传递、supertrait 父 GAT 投影解析与传递闭包、coherence/孤儿规则、跨模块/`.anlir`、正反例/边界、双后端逐行对拍与 ASan/LSan（tests/traits_gat_generic_smoke.py）
 make traits-gat-contract-test # 阶段 7C GAT `.anh` 契约门禁：`(traits ...)`/`(impls ...)` GAT 序列化、变更检测与畸形接口拒绝、无 trait/非 GAT `.anh` golden 字节与确定性 IR、双后端与 ASan/LSan（tests/traits_gat_contract_smoke.py）
+make traits-instcache-test # 阶段 2C trait/impl `.anh` `(contract-hash ...)`/`(codegen-hash ...)` 确定性哈希、`anh --check`/导入同目录 `.anh` 契约变更检测、实例缓存键/`.anlcache` 失效与 impl 方法体复用、无 trait 模块字节不变、双后端与 ASan/LSan（tests/traits_instcache_smoke.py，输出 TRAITS_INSTCACHE_OK）
 make traits-gat-7d-test # 阶段 7D GAT 空参数语义与全量验收门禁：空 `(type-params ())` `.anl`/`.anlir`/import 展开统一 E_TYPE_INVALID 诊断、空绑定 arity/shape、零元关联类型与 GAT 正例/边界双后端、`.anh` 契约/确定性 IR/ASan/LSan 与同步检查（tests/traits_gat_7d_smoke.py，输出 TRAITS_GAT_7D_OK）
 make gmap-each-test  # std.gmap/std.gset 纯回调 each/fold 双后端测试（GMAP_EACH_OK/GSET_EACH_OK）
 make traits-object-syntax-test # 阶段 8A trait 对象/方法值语法、类型与诊断码门禁：`.anl`/`.anlir`/import 展开结构化保留 `(dyn Trait)`、`(dyn.make ...)`、`(call.dyn ...)`、`(method ...)`，新增 `E_TRAIT_OBJECT` 与畸形/未知 trait/对象安全诊断，统一 `.anlir` dyn 拒绝路径，结构合法未实现执行路径统一 `E_UNSUPPORTED`/既有拒绝文本，非 trait 泛型与静态 trait 双后端回归及 ASan/LSan（tests/traits_object_syntax_smoke.py）

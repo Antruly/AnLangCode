@@ -248,6 +248,8 @@ jobs:
         run: make traits-gat-generic-test
       - name: Generic associated types stage 7C .anh GAT contract and change-detection smoke
         run: make traits-gat-contract-test
+      - name: Trait/impl .anh contract hashes and instance cache invalidation gate
+        run: make traits-instcache-test
       - name: Generic associated types stage 7D empty-parameter semantics and full acceptance smoke
         run: make traits-gat-7d-test
       - name: Trait objects and method values stage 8A syntax/type/diagnostics gate

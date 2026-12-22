@@ -6261,6 +6261,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   }
   anl_module_graph_session *mg = anl_module_graph_active();
   anl_module_graph_query mgq;
+  char source_hash[65];
+  char interface_hash[65];
   bool mg_active = false;
   char *mg_canon = NULL;
   anl_buf mg_desc;
@@ -6272,8 +6274,6 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   size_t mg_decl_start = ctx->decls.len;
   size_t mg_origin_before = ctx->origin_count;
   if (mg != NULL) {
-    char source_hash[65];
-    char interface_hash[65];
     memset(source_hash, 0, sizeof source_hash);
     memset(interface_hash, 0, sizeof interface_hash);
     memset(&mgq, 0, sizeof mgq);

@@ -74,7 +74,7 @@ TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test async-wakeup-test coro-string-test
+.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test traits-instcache-test async-wakeup-test coro-string-test
 
 all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
 
@@ -390,6 +390,9 @@ traits-gat-generic-test: all
 traits-gat-contract-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_gat_contract_smoke.py
+traits-instcache-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_instcache_smoke.py
 traits-gat-7d-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_gat_7d_smoke.py

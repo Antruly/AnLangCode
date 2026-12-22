@@ -83,8 +83,12 @@ STATIC_ANH = '''(anh 1
   (functions
     (fn main (params) (ret u32) (effects)))
   (traits
+    (contract-hash "2f91138de2a7933878856a0d899581de3857506ce24d961cd8d64bcfbf4b69b6")
+    (codegen-hash "2f91138de2a7933878856a0d899581de3857506ce24d961cd8d64bcfbf4b69b6")
     (trait Container (assoc type Item) (fn first (params (c Self)) (ret Item) (effects))))
   (impls
+    (contract-hash "b4fba59bfabbd57b2f981791a9d0761ee41e758626c560081d8e0886ed7be8b4")
+    (codegen-hash "b4fba59bfabbd57b2f981791a9d0761ee41e758626c560081d8e0886ed7be8b4")
     (impl Container u64 (assoc type Item u64) (fn first (params (c u64)) (ret u64) (effects))))
 )
 '''

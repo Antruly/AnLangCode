@@ -31,6 +31,29 @@ conventional commit subjects.
   (`docs/DUAL_ABI.md`, `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`,
   `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI
   and `scripts/check_sync.py` are synced.
+- BA-005 trait/impl stage 2C `.anh` contract hashes and instance-cache
+  invalidation: optional `.anh` `(traits ...)`/`(impls ...)` sections now carry
+  deterministic `(contract-hash "<sha256>")` and `(codegen-hash "<sha256>")`
+  fields (contract covers trait method signatures/associated items/supertraits
+  and impl generic headers/signatures/associated bindings; codegen additionally
+  covers trait default method bodies; impl method bodies remain excluded).
+  `anh --check` and build-time imported sibling `.anh` comparison reject
+  tampered, missing, or malformed hash fields and detect trait method
+  signature, default body, impl method signature, and generic impl header
+  changes. Trait/impl fingerprints fold into native instance cache keys
+  (`traits_contract`/`traits_codegen`/`impls_contract`/`impls_codegen`) and
+  `.anlcache` build fingerprints so impl method body edits reuse instance keys
+  and manifests byte-identically while trait/impl contract changes invalidate
+  `.anlcache`/instance-cache outputs; trait-free modules keep byte-identical
+  `.anh`/cache output and native ABI still rejects public trait/impl exports.
+  New `make traits-instcache-test` (`tests/traits_instcache_smoke.py`, marker
+  `TRAITS_INSTCACHE_OK`) covers positive reuse, negative contract mismatches,
+  `anh --check` rejection, deterministic SHA-256 across runs, dual-backend
+  parity, sanitized compiler/ASan/LSan checks, and docs/Makefile/CI/check_sync
+  sync; docs (`docs/TRAITS.md`, `docs/ANL_FORMAT.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/GENERICS.md`, `docs/AI_TOOLING.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically) updated.
+
 - Nested pattern matching vertical slice: `match` now supports arbitrary
   nested refutable patterns inside enum payloads, `result` ok payloads and
   struct fields (`(some (some v))`, `(ok (some x))`, nested literals,

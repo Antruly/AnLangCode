@@ -362,7 +362,7 @@ version=<ANLANG_VERSION_STRING>
 instance=<symbol> key=<64 lowercase hex>
 ```
 
-每个具化实例一行 `instance=`，按实例符号字典序排序，不含时间戳或绝对路径；相同输入重复构建得到逐字节相同的清单。非泛型构建（以及不含泛型实例的具体 Core `.anlir`）不创建该文件；若输出路径上存在旧清单，非泛型成功重建会将其移除。文件缺失、畸形或过期不会使构建失败，但会令缓存判定失效并触发重建与重写。实例键字段顺序与定义见 [GENERICS.md](GENERICS.md) 第 5.5 节。排序后的 `<symbol> <key>\n` 行仅在实例列表非空时以 `instances` 字段加入 `.anlcache` 构建指纹，因此任一实例键变化都会失效旧输出缓存，而空列表不改变非泛型 `.anlcache` 的文件格式与指纹字节；未变更的泛型输出重建命中缓存时输出 `anlangc: up to date` 且不调用 clang，清单保持不变。`make generics-instcache-test` 运行对应的实例缓存测试。
+每个具化实例一行 `instance=`，按实例符号字典序排序，不含时间戳或绝对路径；相同输入重复构建得到逐字节相同的清单。非泛型构建（以及不含泛型实例的具体 Core `.anlir`）不创建该文件；若输出路径上存在旧清单，非泛型成功重建会将其移除。文件缺失、畸形或过期不会使构建失败，但会令缓存判定失效并触发重建与重写。实例键字段顺序与定义见 [GENERICS.md](GENERICS.md) 第 5.5 节。排序后的 `<symbol> <key>\n` 行仅在实例列表非空时以 `instances` 字段加入 `.anlcache` 构建指纹，因此任一实例键变化都会失效旧输出缓存，而空列表不改变非泛型 `.anlcache` 的文件格式与指纹字节；未变更的泛型输出重建命中缓存时输出 `anlangc: up to date` 且不调用 clang，清单保持不变。阶段 2C 起声明了 trait/impl 的模块在实例键与构建指纹的 `source` 字段之后追加 `traits_contract`/`traits_codegen`/`impls_contract`/`impls_codegen`（仅存在的段；impl 方法体不参与哈希，trait 默认体参与 `codegen` 哈希），无 trait 模块不追加且字节不变。`make generics-instcache-test` 运行对应的实例缓存测试，`make traits-instcache-test` 运行 trait/impl 契约哈希与缓存失效门禁。
 
 `anlangc build --debug` 为具化泛型实例生成的 DWARF `DW_TAG_subprogram` 使用可读规范化展示名作为 `DW_AT_name`（如 `example.pair.pair_swap<u64,i32>`），同时以 LLVM `DISubprogram` 的 `linkageName:` 保留实际实例符号使其生成 `DW_AT_linkage_name`（`anl_mono_...`）；实例语句的 `DILocation` 回溯到模板源文件与行号（包括跨模块导入模板与带 `.anh` 接口校验的构建）。实例符号命名、`.anlinstcache` 键与清单格式不变；非泛型或发布构建（`-O2`）的 DWARF/无调试信息行为不变。`make generics-dwarf-test` 运行对应的调试 DWARF 测试（`tests/generics_dwarf.py`）。
 

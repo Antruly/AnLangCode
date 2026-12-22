@@ -1315,9 +1315,8 @@ bool anl_module_graph_begin_module(
       else anl_module_graph_origins_free(origins, ocount);
       if (origin_count_out != NULL) *origin_count_out = ocount;
       if (hit_out != NULL) *hit_out = true;
-    } else {
-      anl_buf_free(&tmp);
     }
+    anl_buf_free(&tmp);
     return true;
   }
   r = mg_add_record(s, q);
