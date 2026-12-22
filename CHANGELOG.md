@@ -11,6 +11,14 @@ conventional commit subjects.
 
 ### Added
 
+- Benchmark baseline gate: refreshed the stale initial-migration baseline
+  after investigating the CI `anlang/clang compile_ms` failure (the benchmark's
+  imported stdlib expanded Core/LLVM IR grew ~2.3x and compiler validation
+  features were added; same-host old-vs-new measurements are documented in
+  `docs/BENCHMARKS.md`). `tests/bench/run_bench.py` now normalizes `compile_ms`
+  against the same-run `c/clang` compile reference (`compile_reference`) before
+  applying the 3x/+5ms tolerance, and `bench-update` preserves baseline rows
+  for toolchains unavailable on the updating host.
 - Stabilized timing-sensitive smoke gates for slow CI runners without
   weakening assertions: hash CRC interpreter runs (`hash_crc16_cdma_gsm`,
   `hash_crc32c`, `hash_crc8_dvb_sae`) keep fixed/short vectors within a bounded

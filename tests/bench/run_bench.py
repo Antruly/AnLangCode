@@ -296,6 +296,11 @@ def main():
         baseline = json.loads(BASELINE.read_text())
     shutil.rmtree(tmp, ignore_errors=True)
     if update or baseline is None:
+        if isinstance(baseline, dict):
+            # Keep rows for toolchains unavailable on the updating host so the
+            # gate does not silently lose coverage on other runners.
+            for old_name, old_row in baseline.get("results", {}).items():
+                results.setdefault(old_name, old_row)
         data = {
             "expected_output": EXPECTED,
             "platform": platform.platform(),
@@ -303,6 +308,7 @@ def main():
             "cpu": next((ln.split(":",1)[1].strip() for ln in Path("/proc/cpuinfo").read_text().splitlines() if ln.startswith("model name")), "unknown"),
             "tolerance_factor": 3.0,
             "floor_ms": 5.0,
+            "compile_reference": "c/clang",
             "results": results,
         }
         BASELINE.write_text(json.dumps(data, indent=2) + "\n")
@@ -311,8 +317,26 @@ def main():
         return 0
     factor = float(baseline.get("tolerance_factor", 3.0))
     floor = float(baseline.get("floor_ms", 5.0))
+    # Absolute compile times depend on host speed and compiler toolchain
+    # version.  Normalize compile_ms by a same-run reference compile
+    # (c/clang against the reference's own baseline) so the gate tracks
+    # regressions rather than machine/toolchain drift, while still retaining
+    # the documented tolerance and floor.
+    ref_name = baseline.get("compile_reference", "c/clang")
+    base_ref = baseline.get("results", {}).get(ref_name, {})
+    cur_ref = results.get(ref_name, {})
+    compile_scale = None
+    old_ref_ms = base_ref.get("compile_ms")
+    cur_ref_ms = cur_ref.get("compile_ms")
+    if isinstance(old_ref_ms, (int, float)) and old_ref_ms > 0 and \
+            isinstance(cur_ref_ms, (int, float)):
+        compile_scale = cur_ref_ms / float(old_ref_ms)
     failed = False
     print("\ncomparison to baseline:")
+    if compile_scale is not None:
+        print(f"  compile_ms reference {ref_name}: "
+              f"{cur_ref_ms:.3f} ms vs baseline {old_ref_ms:.3f} ms "
+              f"(scale {compile_scale:.3f})")
     for name, vals in results.items():
         base = baseline.get("results", {}).get(name)
         if not base:
@@ -320,11 +344,16 @@ def main():
         for metric in ("compile_ms", "run_ms", "compute_ms"):
             cur = vals[metric]
             old = float(base[metric])
-            limit = max(old * factor, old + floor)
+            effective_old = old
+            scale_note = ""
+            if metric == "compile_ms" and compile_scale is not None:
+                effective_old = old * compile_scale
+                scale_note = f"  ref-scaled {effective_old:8.3f} ms"
+            limit = max(effective_old * factor, effective_old + floor)
             status = "ok" if cur <= limit else "REGRESSION"
             if status != "ok":
                 failed = True
-            print(f"  {name:<16} {metric:<10} {cur:9.3f} ms  baseline {old:8.3f} ms  ratio {cur/old if old else 0:5.2f}  {status}")
+            print(f"  {name:<16} {metric:<10} {cur:9.3f} ms  baseline {old:8.3f} ms{scale_note}  ratio {cur/effective_old if effective_old else 0:5.2f}  {status}")
     if failed:
         print("\nperformance regression detected")
         shutil.rmtree(tmp, ignore_errors=True)
