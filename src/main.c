@@ -1624,6 +1624,43 @@ static int build_static_archive(const char *input, const char *output,
   return rc;
 }
 
+static bool stage_anla_for_link(const char *src, const char *dir,
+                                size_t index, char *out, size_t cap) {
+  anl_buf raw;
+  anl_buf_init(&raw);
+  if (read_file(src, &raw) != ANL_OK || raw.len == 0u) {
+    anl_buf_free(&raw);
+    return false;
+  }
+  int n = snprintf(out, cap, "%s/link-%zu.a", dir, index);
+  if (n <= 0 || (size_t)n >= cap) {
+    anl_buf_free(&raw);
+    return false;
+  }
+  FILE *f = fopen(out, "wb");
+  if (f == NULL) {
+    anl_buf_free(&raw);
+    return false;
+  }
+  bool ok = fwrite(raw.data, 1u, raw.len, f) == raw.len;
+  if (fclose(f) != 0) ok = false;
+  anl_buf_free(&raw);
+  if (!ok) {
+    unlink(out);
+    return false;
+  }
+  char *argv[4];
+  argv[0] = (char *)ar_command();
+  argv[1] = "s";
+  argv[2] = out;
+  argv[3] = NULL;
+  if (run_process(argv) != 0) {
+    unlink(out);
+    return false;
+  }
+  return true;
+}
+
 static int build_native_file_direct(const char *input, const char *output,
                                     bool debug, const char *cpu,
                                     build_kind kind,
@@ -1640,6 +1677,8 @@ static int build_native_file_direct(const char *input, const char *output,
   char ir_dir[1024];
   char tmpl[1200];
   char obj_path[1200];
+  char staged[160][1024];
+  size_t staged_count = 0;
   obj_path[0] = '\0';
   if (!anl_temp_dir_create(ir_dir, sizeof ir_dir, "ir")) {
     fprintf(stderr, "anlangc: cannot create temporary IR directory: %s\n",
@@ -1704,7 +1743,17 @@ static int build_native_file_direct(const char *input, const char *output,
       }
       if (libs != NULL) {
         for (size_t i = 0; i < libs->len && li < 150; ++i) {
-          largv[li++] = libs->items[i].bin_path;
+          const char *lp = libs->items[i].bin_path;
+          if (path_has_suffix(lp, ".anla") && staged_count < 160u) {
+            if (!stage_anla_for_link(lp, ir_dir, staged_count,
+                                     staged[staged_count],
+                                     sizeof staged[staged_count])) {
+              rc = 1;
+              break;
+            }
+            lp = staged[staged_count++];
+          }
+          largv[li++] = (char *)lp;
         }
       }
       largv[li++] = "-lws2_32";
@@ -1774,7 +1823,17 @@ static int build_native_file_direct(const char *input, const char *output,
     }
     if (libs != NULL) {
       for (size_t i = 0; i < libs->len && ai < 180; ++i) {
-        argv[ai++] = libs->items[i].bin_path;
+        const char *lp = libs->items[i].bin_path;
+        if (path_has_suffix(lp, ".anla") && staged_count < 160u) {
+          if (!stage_anla_for_link(lp, ir_dir, staged_count,
+                                   staged[staged_count],
+                                   sizeof staged[staged_count])) {
+            rc = 1;
+            break;
+          }
+          lp = staged[staged_count++];
+        }
+        argv[ai++] = (char *)lp;
       }
     }
     argv[ai++] = "-lz";
@@ -1784,8 +1843,9 @@ static int build_native_file_direct(const char *input, const char *output,
     argv[ai++] = "-o";
     argv[ai++] = (char *)output;
     argv[ai] = NULL;
-    rc = run_process(argv);
+    if (rc == 0) rc = run_process(argv);
   }
+  for (size_t si = 0; si < staged_count; ++si) unlink(staged[si]);
   unlink(tmpl);
   if (obj_path[0] != '\0') unlink(obj_path);
   rmdir(ir_dir);
