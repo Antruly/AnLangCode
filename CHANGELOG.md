@@ -60,6 +60,31 @@ conventional commit subjects.
   `anlang/docs/STDLIB.md` byte-identically), `docs/OS_BACKENDS.md`,
   `docs/ANL_FORMAT.md`, `docs/AI_TOOLING.md`, Makefile, CI,
   `scripts/check_sync.py` and changelog are synced.
+- `std.gmap` and `std.gset` pure-callback iteration: new pure-AnLang templates
+  `gmap.each<K, V>(v, f)` / `gmap.fold<K, V, A>(v, init, f)` and
+  `gset.each<K>(v, f)` / `gset.fold<K, A>(v, init, f)` in
+  `anlang/lib/std/gmap.anl` and `anlang/lib/std/gset.anl`. Every call first
+  validates `valid<K, V>`/`valid<K>` plus the struct snapshot fields (`len`,
+  `cap`, strides, `flags`) and then visits live `state == 1` entries in
+  ascending slot order, skipping empty slots and tombstones, with callbacks
+  typed as pure `(effects)` function values checked under the existing exact
+  function-value/effect rules; valid buffers are freed once after traversal,
+  and empty maps/sets return `init` from `fold` without calling back. Invalid,
+  forged, corrupted-header, field-mismatched and `u16`-sentinel values call no
+  callback, read no slots, do not free, leave buffers byte-identical, and
+  return `init` from `fold`; pure callbacks cannot re-enter alloc-requiring
+  container iteration. New `make gmap-each-test` (`tests/gmap_each_smoke.py` +
+  `tests/gset_each_smoke.py`, raw markers `GMAP_EACH_OK`/`GSET_EACH_OK`) covers
+  empty/single/u8/u32/u64/tombstone/growth/compaction/wrap-around layouts
+  against Python reference models, callback invocation sequences,
+  effect/type/re-entry/ownership negatives, `.anh` template round-trips with
+  `(inst ...)`, deterministic emit-llvm SHA-256 with `anl_mono_` symbols, and
+  interpreter/native ASan/LSan line-by-line parity. Zero C changes, no
+  `unsafe`/`ptr.*`, existing public signatures and A/B/C behavior unchanged,
+  module count unchanged; docs (`docs/STDLIB.md` and `anlang/docs/STDLIB.md`
+  byte-identically), `docs/GENERICS.md`, `docs/GENERIC_MAP.md`,
+  `docs/GENERIC_SET.md`, `docs/AI_TOOLING.md`, Makefile, CI,
+  `scripts/check_sync.py` and skills are synced.
 - `std.os` unconnected IPv4 UDP vertical slice: new non-blocking
   `sendto_v4(fd, data, ip, port) -> i64`, `recvfrom_v4(fd, max_len) -> string`,
   zero-copy `recvfrom_v4_into(fd, h, off, len) -> i64`, and per-thread source

@@ -1,12 +1,12 @@
 # 泛型哈希映射 `std.gmap<K, V>` 设计 v0.1
 
-- 状态：设计草案 v0.1 冻结（gap plan 第 12 项 12(f2b2) 其余通用容器；实现 A/B/C 已完成，实现 D 可选且未获批准）
+- 状态：v1 已实现（gap plan 第 12 项 12(f2b2) 其余通用容器；实现 A/B/C 已完成，实现 D（纯回调 `each`/`fold`）已完成）
 - 日期：2026-12-21
 - 需求来源：`Antruly/AnLang` 议题 #2（工具链与标准库缺口）、议题 #4（语言表面能力）、GAP_PLAN 第 12 项 12(f2b2) 其余部分
 - 依赖：[编译器设计](COMPILER.md)、[泛型、单态化与最小 trait 设计](GENERICS.md)、[泛型字符串键映射 `std.gstrmap<V>` 设计](GENERIC_STRMAP.md)、[泛型优先队列 `std.gpq<T>` 设计](GENERIC_PQ.md)、[后续泛型容器设计与 `std.gdeque` 冻结规格](GENERIC_CONTAINERS.md)、[泛型回调迭代与借用元素访问设计](GENERIC_CALLBACKS.md)、[标准库文档](STDLIB.md)、[`.anl` 源语言格式](ANL_FORMAT.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[验证器设计](VALIDATOR.md)
-- 实现入口（已落地）：`anlang/lib/std/gmap.anl`、`tests/gmap_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
+- 实现入口（已落地）：`anlang/lib/std/gmap.anl`、`tests/gmap_smoke.py`、`tests/gmap_each_smoke.py`、`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`、`.claude/skills/anlang/SKILL.md`、`docs/STDLIB.md`、`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`README.md`、`README.zh-CN.md`、`docs/GENERICS.md`、`docs/GENERIC_CONTAINERS.md`
 
-本文原为纯设计规格，实现 A/B/C 已落地：`std.gmap` 作为标准库模块由 `make gmap-test`（`tests/gmap_smoke.py`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步；实现 D（可选回调/迭代器）保持未获批准。文中下列接口、布局与测试要求保留为冻结规格，现状以当前工作树为准。
+本文原为纯设计规格，实现 A/B/C/D 已落地：`std.gmap` 作为标准库模块由 `make gmap-test`（`tests/gmap_smoke.py`）覆盖，实现 D 的纯回调 `each<K, V>`/`fold<K, V, A>` 由 `make gmap-each-test`（`tests/gmap_each_smoke.py`，raw 标记 `GMAP_EACH_OK`）覆盖，`docs/STDLIB.md`/`anlang/docs/STDLIB.md` 已同步；迭代器与借用元素访问器仍未提供。文中下列接口、布局与测试要求保留为冻结规格，现状以当前工作树为准。
 
 ## 1. 状态、范围与术语
 
@@ -219,7 +219,7 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 
 ## 6. API 表（精确 `.anl` 签名与效果）
 
-所有公开函数均为泛型模板，类型参数固定为 `(K V)`；接收 `(GMap K V)` 的值 API 消费该线性结构体，接收 `h i64` 的 `*_h` 非消费辅助只读写字节头部/槽位。所有触碰 `bytes` 的函数声明 `(effects alloc)`；纯算术/布局/步长判定辅助声明 `(effects)`。`K` 与 `V` 仅限步长 1/4/8 的 Copy 标量（`u8`/`u32`/`u64` 等）。
+所有公开函数均为泛型模板，类型参数为 `(K V)`（`fold` 额外接受累加器类型参数 `A`）；接收 `(GMap K V)` 的值 API（含回调迭代 `each`/`fold`）消费该线性结构体，接收 `h i64` 的 `*_h` 非消费辅助只读写字节头部/槽位。所有触碰 `bytes` 的函数声明 `(effects alloc)`；纯算术/布局/步长判定辅助声明 `(effects)`。`K` 与 `V` 仅限步长 1/4/8 的 Copy 标量（`u8`/`u32`/`u64` 等）。
 
 ### 6.1 公开 API（冻结签名）
 
@@ -239,6 +239,8 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 | `clear` | `(fn clear (type-params (K V)) (params (v (GMap K V))) (ret (GMap K V)) (effects alloc))` | 校验 `valid<K, V>` 与字段一致性；成功清空全部槽位、`len=0`、`tombs=0`，保留 `cap`/步长/`flags`/`magic` 与 `buf`，返回 `len=0` 的新 `GMap`；无效/不匹配原样返回 `v` |
 | `rehash` | `(fn rehash (type-params (K V)) (params (v (GMap K V)) (new_cap u64) (hash (fn (params K) (ret u64) (effects))) (eq (fn (params K K) (ret bool) (effects)))) (ret (GMap K V)) (effects alloc))` | 校验 `valid<K, V>`、字段一致性、`new_cap ∈ [8, 1048576]` 为 2 的幂且 `new_cap >= len`；按 §5.2 构建新缓冲并原子替换，成功释放旧缓冲并返回 `cap=new_cap`、`len=存活数`、`tombs=0` 的新映射；失败原样返回 `v` 且旧缓冲逐字节不变；不调用 `eq` |
 | `free` | `(fn free (type-params (K V)) (params (v (GMap K V))) (ret unit) (effects alloc))` | 取出 `buf` 并 `drop v`；`valid<K, V>(buf)` 为真时调用 `bytes.free(buf)` 恰好一次，否则安全无操作；不清除其他值、不重复释放 |
+| `each` | `(fn each (type-params (K V)) (params (v (GMap K V)) (f (fn (params K V) (ret unit) (effects)))) (ret unit) (effects alloc))` | 实现 D 纯回调模板：先校验 `valid<K, V>(buf)` 与 `len`/`cap`/`kstride`/`vstride`/`flags` 字段一致性；有效时按槽位索引 `0..cap-1` 升序仅对 `state == 1` 存活条目经 `load_key`/`load_val` 读取并调用纯回调 `f(k, v)` 一次，跳过空槽与墓碑，遍历后释放 `bytes` 句柄恰好一次；无效/伪造/损坏头部/字段不匹配/`u16` 哨兵不调用回调、不读取槽位、不释放句柄且缓冲逐字节不变；回调效果按函数值精确匹配与 `call.fn` 调用者合并规则检查 |
+| `fold` | `(fn fold (type-params (K V A)) (params (v (GMap K V)) (init A) (f (fn (params A K V) (ret A) (effects)))) (ret A) (effects alloc))` | 实现 D 纯回调模板：校验、遍历次序与单次释放规则同 `each`；有效时以 `acc = init` 按槽位升序执行 `acc = f(acc, k, v)` 并返回最终累加值，空映射返回 `init`；无效/伪造/损坏头部/字段不匹配/`u16` 哨兵不调用回调、不读取槽位、不释放句柄并返回 `init`；回调效果按既有规则检查 |
 
 ### 6.2 辅助与内部模板函数（冻结签名）
 
@@ -266,10 +268,10 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 
 ### 6.3 所有权、效果与消费规则（冻结）
 
-- **线性 `GMap<K, V>` 恰好消费一次**：`len`/`capacity`/`contains`/`get_or`/`put`/`remove`/`clear`/`rehash`/`free` 接收 `(GMap K V)` 并消费实参；实现通过 `(get v buf)`/`(get v len)`/`(get v cap)`/`(get v kstride)`/`(get v vstride)`/`(get v flags)` 复制标量字段后显式 `drop v`（成功重构返回新结构体时），失败原样返回 `v` 时不重复丢弃。与 `std.gvec`/`std.gdeque` 一致，`len`/`capacity`/`contains`/`get_or` 消费结构体并只从中取出 `buf` 委托 `*_h`；需要在不放弃映射的情况下查询时使用 `contains_h`/`get_or_h`/`len_h`/`capacity_h`，或使用返回 `GMap` 的操作（`put`/`remove`/`clear`/`rehash`）。
+- **线性 `GMap<K, V>` 恰好消费一次**：`len`/`capacity`/`contains`/`get_or`/`put`/`remove`/`clear`/`rehash`/`free`/`each`/`fold` 接收 `(GMap K V)` 并消费实参；实现通过 `(get v buf)`/`(get v len)`/`(get v cap)`/`(get v kstride)`/`(get v vstride)`/`(get v flags)` 复制标量字段后显式 `drop v`（成功重构返回新结构体时），失败原样返回 `v` 时不重复丢弃。与 `std.gvec`/`std.gdeque` 一致，`len`/`capacity`/`contains`/`get_or` 消费结构体并只从中取出 `buf` 委托 `*_h`；需要在不放弃映射的情况下查询时使用 `contains_h`/`get_or_h`/`len_h`/`capacity_h`，或使用返回 `GMap` 的操作（`put`/`remove`/`clear`/`rehash`）。
 - **键、值与 `fallback` 消费**：`key`、`value`、`fallback` 在每个 API 的每条路径（成功、覆盖、未命中、墓碑、满容量、字段不匹配、无效头部、步长不支持、重排失败）恰好消费一次：存入槽位的路径由 `store_key`/`store_val` 消费，查询命中/未命中路径由 `load_val` 或返回 `fallback` 消费，其余路径显式 `drop key`/`drop value`/`drop fallback` 一次。`GMapPut<K, V>` / `GMapRemove<K, V>` 的 `map`、`old` 字段与 `ok`/`had` 由调用者按既有 `get`/`drop` 规则各消费一次。
 - **函数值**：`hash` 与 `eq` 是 Copy 静态函数值，无释放义务，任何路径不得 `drop`/`const`/`cast`，不得写入头部或槽位、不得跨调用保存；成功与失败路径均不重复消费，也不改变其调用约定。
-- **效果**：所有触碰 `bytes` 的公开函数（`new`、`len_h`、`capacity_h`、`len`、`capacity`、`contains`、`contains_h`、`get_or`、`get_or_h`、`put`、`remove`、`clear`、`rehash`、`free`）与内部触碰字节的 `valid_header`、`valid`、`load_key`、`store_key`、`load_val`、`store_val`、`rehash_buf` 及探测/槽读写辅助声明 `(effects alloc)`；纯辅助 `max_cap`、`initial_cap`、`header_len`、`slot_size`、`magic`、`slot_off`、`supported_k`、`supported_v`、`mix64`、`probe_start`、`invalid` 声明 `(effects)`。在仅声明 `(effects)` 的函数中调用任何 `std.gmap` 操作按既有 V11 规则报 `E_EFFECT_MISMATCH`。
+- **效果**：所有触碰 `bytes` 的公开函数（`new`、`len_h`、`capacity_h`、`len`、`capacity`、`contains`、`contains_h`、`get_or`、`get_or_h`、`put`、`remove`、`clear`、`rehash`、`free`、`each`、`fold`）与内部触碰字节的 `valid_header`、`valid`、`load_key`、`store_key`、`load_val`、`store_val`、`rehash_buf` 及探测/槽读写辅助声明 `(effects alloc)`；纯辅助 `max_cap`、`initial_cap`、`header_len`、`slot_size`、`magic`、`slot_off`、`supported_k`、`supported_v`、`mix64`、`probe_start`、`invalid` 声明 `(effects)`。在仅声明 `(effects)` 的函数中调用任何 `std.gmap` 操作按既有 V11 规则报 `E_EFFECT_MISMATCH`。`each`/`fold` 的回调参数类型精确为纯效果 `(fn (params ...) ... (effects))`，带 `io`/`alloc` 等效果的函数值按既有函数值精确匹配规则报 `E_TYPE_INVALID`（或 `E_TYPE_MISMATCH`）；纯回调内调用需要 `alloc` 的 `each`/`fold` 也按 V11 报 `E_EFFECT_MISMATCH`，即回调不可重入容器分配操作。
 - **无借用/引用 API**：`std.gmap<K, V>` 不提供 `get_ref`/`get_mut`/`with-gmap-ref` 或任何返回 `(ref ... ...)` 的函数，不注册新缓冲贷款。若调用者在活跃的 `Vec` 元素借用贷款期间把别名/未知来源 `i64` 句柄传给写入/释放函数（`put`/`remove`/`clear`/`rehash`/`free` 及其内部摘要），验证器按 4e-2 规则报 `E_LOAN_CONFLICT [V5]`；只读 `len_h`/`capacity_h`/`contains_h`/`get_or_h` 摘要为只读，共享贷款下对别名允许、独占贷款下对别名读取拒绝。本设计不宣称对结构体整体传参的别名提供新保护，也不得把 `std.gmap` 建在借用中的 `Vec` 缓冲上。
 
 ## 7. 诊断与错误码
@@ -313,6 +315,8 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 | 固定种子操作 fuzz 与 Python 参考模型（B/C） | 固定种子 `0x676d6170` 的确定性伪随机操作序列（`put`/`get_or`/`contains`/`remove`/`clear`/`rehash`，混合 `u8`/`u32`/`u64` 键值、弱哈希碰撞键、墓碑累积与阈值触发），逐步对照 Python `dict` 参考模型（含 `ok`/`had`/`old`、`len`/`capacity` 与头部 `tombs`）逐行比对；重跑输出完全确定 | 模型与双后端输出逐行一致，无泄漏 |
 | 伪造/损坏头部 fuzz（B/C） | 固定种子 `0x676d6171` 的确定性伪随机破坏序列（篡改魔数/`cap`/`len`/`tombs`/步长/`flags`/保留字段、截断长度、随机破坏槽状态与键/值字节），对除 `new` 外的全部 API 断言按 §3.4 返回哨兵/`false`/`fallback`/原输入结构体/无操作且头部与槽位逐字节不变 | 无崩溃、无 sanitizer 报告、字节逐字节相等 |
 
+实现 D 验收：`make gmap-each-test`（`tests/gmap_each_smoke.py`）→ raw 标记 `GMAP_EACH_OK`，覆盖空/单元素/`u8`·`u32`·`u64`/墓碑/扩容/同容量墓碑压缩/回绕布局、回调调用序列与 Python 参考模型对照、回调不重入负例、无效或损坏或伪造头部逐字节不变且不调用回调不读槽位、`.anh` 模板往返与 `(inst ...)`、`emit-llvm` 两次 SHA-256 一致与 `anl_mono_` 实例符号、解释器/原生（ASan/LSan）逐行一致、`E_EFFECT_MISMATCH`/`E_TYPE_INVALID` 负例；并保持 `make gmap-test` 全部既有断言通过。
+
 验收命令与期望成功行：设计阶段（本文档）`wc -l docs/GENERIC_MAP.md`；`grep -c '^## ' docs/GENERIC_MAP.md`（12）；相对链接检查无缺失；禁用词 grep 无命中；`make -j4`；`make test` → `anlangc tests: 24 run, 0 failed, version 0.1.0`；`make consistency-test`（6 行）；`make sync-test` → `sync check ok: 18 MCP tools, 7 resources, 54 stdlib modules`；`make mcp-test` → `mcp smoke ok`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`（rc=0）；`git status --short` 与 `git -C anlang status --short`。实现 A/B/C 每阶段运行 `make gmap-test` → `gmap smoke ok`，并同时通过 `make test`（`anlangc tests: 24 run, 0 failed, version 0.1.0`）、`make consistency-test`、`make sync-test`（A 之后为 `sync check ok: 18 MCP tools, 7 resources, 55 stdlib modules`）、`make mcp-test`、`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`（rc=0）与 `make sanitize`（`anlangc tests: 24 run, 0 failed, version 0.1.0`）。
 
 ## 9. 阶段拆分
@@ -325,7 +329,7 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 | 实现 A：模块骨架与固定容量核心 API（已完成） | 新增 `anlang/lib/std/gmap.anl`：`GMap<K, V>`、`GMapPut<K, V>`、64 字节头部、32 字节槽位、辅助 `max_cap`/`initial_cap`/`header_len`/`slot_size`/`magic`/`slot_off`/`supported_k`/`supported_v`/`mix64`/`probe_start`/`valid_header`/`valid`/`load_key`/`store_key`/`load_val`/`store_val`/`invalid` 与导出 `new`/`len_h`/`capacity_h`/`len`/`capacity`/`contains`/`contains_h`/`get_or`/`get_or_h`/`put`/`free`；`put` 在固定容量（初始 8）下插入/覆盖，满时返回 `ok=false`，不做增长/墓碑/重排；新增 `tests/gmap_smoke.py`（基本 API、9 种键值组合、弱哈希碰撞、重复键覆盖、无效/伪造/损坏头部字节不变、`u16` 哨兵、负例、双后端 parity、`.anh`/跨模块、`emit-llvm` 确定性） | **仅本阶段显式把模块计数从 54 变为 55**，并一次性完成 §10 全部同步项；不实现 `remove`/`clear`/`rehash`/增长/墓碑压缩与 `GMapRemove<K, V>`，不实现迭代器/回调/借用访问器；零 C 改动、无 `unsafe`/`ptr.*`；不修改既有模块与测试断言 | `make gmap-test` → `gmap smoke ok`；`make test` → `anlangc tests: 24 run, 0 failed, version 0.1.0`；`make consistency-test`（6 行）；`make sync-test` → `sync check ok: 18 MCP tools, 7 resources, 55 stdlib modules`；`make mcp-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`（rc=0）；`make sanitize` |
 | 实现 B：删除、清空、重排与增长边界（已完成） | 在 `anlang/lib/std/gmap.anl` 追加 `GMapRemove<K, V>` 与 `remove`/`clear`/`rehash`/内部 `rehash_buf`、70% 负载扩容与同容量墓碑压缩、最大容量边界与失败回滚；扩展 `tests/gmap_smoke.py`（墓碑/碰撞链、删除后查询、增长阈值、最大容量同容量压缩与满容量失败、清空复用、`rehash` 非法参数与回滚、固定种子 `0x676d6170` 与 Python `dict` 参考模型逐行比对） | 不新增模块、不改变模块计数（保持 55）；不新增 C 原语、不修改实现 A 公开签名/语义与既有测试断言；不实现迭代器/回调/借用访问器 | `make gmap-test` → `gmap smoke ok`；`make test`（`anlangc tests: 24 run, 0 failed, version 0.1.0`）；`make consistency-test`；`make sync-test`（55 stdlib modules）；`make mcp-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make sanitize` |
 | 实现 C：文档与测试加固（已完成） | 扩展 `tests/gmap_smoke.py`（保留既有断言）补齐 `.anh` 模板往返与 `anh --check` 模板体/签名变更检测、缺失模板 `E_TYPE_INVALID [INTERFACE]`、篡改 `.anh` 后 `build` 报 `interface mismatch` 且无产物/缓存、跨模块 `(fnref (inst ...))` 的 hash/eq 消费、`emit-llvm` 两次 SHA-256 一致与 `anl_mono_` 符号、固定种子 `0x676d6171` 伪造/损坏头部 fuzz、§7 全部负例诊断与运行时预算核对；同步 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（逐字节一致）、`docs/AI_TOOLING.md`、`docs/GENERICS.md` §6.2/§8 与 `docs/GENERIC_CONTAINERS.md` §2 实现记录 | 不新增模块、不改变模块计数（保持 55）；不实现回调/迭代器/借用访问器或其他容器，不新增 C 原语/诊断/导出或放宽检查；不改既有 gmap 公开签名/A/B 行为与测试断言 | `make gmap-test` → `gmap smoke ok`；`make test`；`make consistency-test`；`make sync-test`（55 stdlib modules）；`make mcp-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`make sanitize` |
-| 实现 D（可选，仅在后续明确批准时）：回调迭代或迭代器集成 | 若批准则另行设计评审并更新规格：可考虑 `each<K, V>(v (GMap K V), fallback K, f (fn (params K V) (ret unit) (effects)))`/`fold` 或只读槽位迭代器；须以 [GENERIC_CALLBACKS.md](GENERIC_CALLBACKS.md) 的借用/回调规则为准并冻结遍历次序（建议槽索引升序）、无效/字段不匹配路径与 `fallback` 消费语义 | 明确不在当前冻结 API 范围内；不新增模块、不改变模块计数（保持 55）；不实现借用元素引用访问器或新容器；未获批准前不做任何实现 | 若批准：`make gmap-test` → `gmap smoke ok` 并保持 A/B/C 全部门禁；当前不适用 |
+| 实现 D：纯回调 `each`/`fold`（已完成） | 在 `anlang/lib/std/gmap.anl` 追加纯 AnLang 模板 `each<K, V>` 与 `fold<K, V, A>`（阶段 D；零 C 改动、无 `unsafe`/`ptr.*`、不改变既有公开签名与 A/B/C 行为、模块计数保持 55、不使用 `hash`/`eq`）：先经 `valid<K, V>` 与 `len`/`cap`/`kstride`/`vstride`/`flags` 字段一致性校验，有效时按槽位索引升序对存活条目调用纯回调并单次释放缓冲，空映射不调用回调且 `fold` 返回 `init`，无效/伪造/损坏头部/字段不匹配/`u16` 哨兵不调用回调、不读槽位、不释放且缓冲逐字节不变；新增 `tests/gmap_each_smoke.py`、`make gmap-each-test`、CI 步骤与 `scripts/check_sync.py` 必需目标，覆盖枚举布局与 Python 参考模型对照、回调调用序列、回调重入/效果/类型/消费后读取负例、`.anh` 模板往返与 `(inst ...)`、`emit-llvm` 确定性与 `anl_mono_` 符号、双后端（ASan/LSan）逐行一致；同步两份 `STDLIB.md`、`docs/GENERICS.md`、`docs/GENERIC_MAP.md`、`docs/GENERIC_SET.md`、`docs/AI_TOOLING.md`、`CHANGELOG.md`、`Makefile`、CI 与 `scripts/check_sync.py` | 不新增模块、不改变模块计数（保持 55）；不实现迭代器/借用元素引用访问器或其他容器，不新增 C 原语/诊断/导出或放宽检查；不改既有 gmap 公开签名/A/B/C 行为与测试断言 | `make gmap-each-test` → `GMAP_EACH_OK`（同时运行 `tests/gset_each_smoke.py` → `GSET_EACH_OK`）；`make gmap-test` → `gmap smoke ok`；`make gset-test` → `gset smoke ok`；`make gvec-each-test`；`make gdeque-each-test`；`make test`；`make consistency-test`；`make docs-drift-test`；`make sync-test`（55 stdlib modules）；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 
 ## 10. 同步清单（实现阶段）
 
@@ -343,14 +347,14 @@ probe_step(slot u64, cap u64) -> u64 = band (add slot 1) (sub cap 1)
 **非目标**：
 - 不引入 trait/impl/bounds、trait 对象、动态分派、约束求解或效果多态；不实现 `std.gset<K>` 或其他容器；不替换或改造 `std.strmap`/`std.gstrmap`。
 - 不支持线性/非 Copy 键或值、结构体逐字段序列化、堆分配元素载荷、任意大小结构体键、元素析构或引用计数；`K`/`V` 仅限步长 1/4/8 的 Copy 标量，`u16` 等非支持步长由 `supported_k`/`supported_v` 拒绝。
-- 不引入闭包/捕获环境/方法语法，不把 `hash`/`eq` 存入映射或字节头部，不支持带效果或带区域的函数值、函数类型区域参数或高阶多态；不实现 `each`/`fold` 回调迭代或迭代器 API（阶段 D 仅作可选预留，当前明确为非目标）。
+- 不引入闭包/捕获环境/方法语法，不把 `hash`/`eq` 存入映射或字节头部，不支持带效果或带区域的函数值、函数类型区域参数或高阶多态；阶段 D 已实现纯回调 `each`/`fold`（只接受无捕获纯效果静态函数值），但仍不实现迭代器 API 或借用元素引用访问器。
 - 不提供 `put_h`/`remove_h`/`clear_h`/`rehash_h` 等额外写入辅助，不提供 `get_ref`/`get_mut`/`with-gmap-ref` 借用访问器或元素引用返回；不改变 `bytes.borrow_elem.*` 与 4e-2 规则；不提供 SIMD/SwissTable/开放寻址之外的高级探测方案，不宣称性能优于专用容器；不新增 C 原语、诊断枚举或编译器/运行时/LLVM 后端代码；不使用 `unsafe`/`ptr.*`。
 - 不提供世代号句柄、并发/线程安全保证或自动缩容；单线程串行使用，句柄生命周期由调用者维护；`remove` 只标记墓碑并保留槽位直到重排/清空；设计阶段不改变模块计数（保持 54），实现 A 的 54→55 是随模块、测试、文档、MCP、技能、README、Makefile、CI 与同步门禁一起进行的**显式独立步骤**。
 
 **开放问题（均已选定默认值，无待决项）**：
 - `GMapPut`/`GMapRemove` 是否携带 `ok bool`：**默认冻结为携带**，以区分操作失败与正常的新插入/未命中（否则无法从“映射不变”判断满容量或无效头部失败）。
 - `rehash` 是否保留不调用的 `eq` 参数：**默认冻结为保留**，使所有哈希依赖操作签名一致并在调用点检查函数值类型/效果；重排内部不调用 `eq`。
-- 是否在冻结范围提供 `each`/`fold` 或迭代器：**默认冻结为不提供**（阶段 D 可选，须另行批准并遵循 [GENERIC_CALLBACKS.md](GENERIC_CALLBACKS.md) 借用规则）。
+- 是否在冻结范围提供 `each`/`fold` 或迭代器：**已决议**：阶段 D 已实现纯回调 `each<K, V>`/`fold<K, V, A>`（遵循 [GENERIC_CALLBACKS.md](GENERIC_CALLBACKS.md) 的无捕获纯回调规则），迭代器与借用元素引用访问器仍冻结为不提供。
 - 魔数字段是否保留：**默认冻结为保留 `magic u64@0 = 7452720092032270337`**，用于拒绝伪造/误用句柄并与其他映射模块区分。
 
 **风险与缓解**：

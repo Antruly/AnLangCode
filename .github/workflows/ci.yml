@@ -148,6 +148,8 @@ jobs:
         run: make gmap-test
       - name: Generic hash set smoke test
         run: make gset-test
+      - name: Generic map and set callback smoke test
+        run: make gmap-each-test
       - name: Sanitizer tests
         run: make sanitize
       - name: Core IR and surface fuzz gate with ASan/UBSan

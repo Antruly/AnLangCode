@@ -521,6 +521,10 @@ gmap-test: all
 gset-test: all
 	python3 tests/gset_smoke.py
 
+gmap-each-test: all
+	python3 tests/gmap_each_smoke.py
+	python3 tests/gset_each_smoke.py
+
 fnvalue-test: all
 	python3 tests/fnvalue_smoke.py
 

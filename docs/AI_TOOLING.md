@@ -76,6 +76,7 @@ make gstrmap-test      # std.gstrmap 泛型字符串键映射（u8/u32/u64 值�
 make gpq-test          # std.gpq 泛型优先队列 GPQ<T>（u8/u32/u64 元素 + 显式纯比较器函数值，实现 A/B/C：new/push/pop/peek_or/clear/free、稳定 FIFO、seq 饱和与重置、泛型库 .anh 模板往返/变更与缺失检测、固定种子伪造/损坏头部 fuzz 与纯调用者效果负例）双后端测试
 make gmap-test         # std.gmap 泛型哈希映射 GMap<K, V>（u8/u32/u64 键值 + 显式纯哈希/相等函数值，实现 A/B/C：new/len_h/capacity_h/len/capacity/contains/contains_h/get_or/get_or_h/put/remove/clear/rehash/free、70% 负载增长/墓碑压缩/最大容量边界、固定种子操作与伪造/损坏头部 fuzz、泛型库 .anh 模板往返/变更与缺失检测、跨模块 (inst ...) 消费与纯调用者/借用贷款负例）双后端测试
 make gset-test         # std.gset 泛型哈希集合 GSet<K>（u8/u32/u64 键 + 显式纯哈希/相等函数值，实现 A/B/C：new/len_h/capacity_h/len/capacity/contains/contains_h/insert/remove/clear/rehash/free、70% 负载增长/墓碑压缩/最大容量边界、rehash 非法参数与回滚、固定种子操作 fuzz 与纯调用者/移动后负例、无效/伪造/损坏头部与字段不匹配、`u16` 哨兵、泛型库 .anh 模板往返与 `anh --check` 模板体/签名/依赖模板变更检测/缺失模板/篡改 .anh 接口不匹配、跨模块 (inst ...)/(fnref (inst ...)) 消费、emit-llvm 两次 SHA-256 一致与 anl_mono_ 符号、固定种子 0x67736575 伪造/损坏头部 fuzz 与完整负例诊断探针）双后端测试
+make gmap-each-test     # std.gmap/std.gset 纯回调 each/fold 双后端测试（GMAP_EACH_OK/GSET_EACH_OK）
 make manifest-test     # anlang.toml 清单解析、根发现与诊断测试
 make manifest-resolve-test # anlang.toml 清单模式导入搜索顺序、越界校验、接口/缓存集成测试
 make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke 测试
