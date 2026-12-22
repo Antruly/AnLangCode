@@ -92,7 +92,7 @@ MinGW-w64 `gcc`/`ar`）：
 
 ```sh
 scripts/win_package.sh          # Makefile.win + dist/windows/anlangc-<version>-windows-x86_64.zip
-scripts/win_package.sh verify --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+scripts/win_package.sh verify --zip dist/windows/anlangc-0.2.0-windows-x86_64.zip
 make win-packaging-test         # 清单/哈希/版本一致性/可复现性与脚本门禁
 ```
 

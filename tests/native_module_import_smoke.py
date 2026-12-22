@@ -143,7 +143,7 @@ PLAIN_SRC = '''(anl 1 (module demo.plain)
 # Byte-identical golden for an import-free native .anh interface.
 PLAIN_ANH = '''(anh 1
   (module demo.plain)
-  (abi (version 1) (layout-version 1) (target "x86_64-pc-linux-gnu") (compiler-version "0.1.0") (contract-hash "968e7580afaac1d9cad23fd9dda712639b3368a9e5368999e765aeb06f9687fe") (codegen-hash "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
+  (abi (version 1) (layout-version 1) (target "x86_64-pc-linux-gnu") (compiler-version "0.2.0") (contract-hash "968e7580afaac1d9cad23fd9dda712639b3368a9e5368999e765aeb06f9687fe") (codegen-hash "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"))
   (types
     (type struct pt (repr c) (field x u32) (field y u32)))
   (functions

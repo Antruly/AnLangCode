@@ -1,6 +1,6 @@
 # 发布就绪审计（Release Readiness Audit）
 
-状态日期：2026-12-22。审计范围：AnLangCode 编译器仓库（本仓库）与 `anlang`
+状态日期：2026-12-23。审计范围：AnLangCode 编译器仓库（本仓库）与 `anlang`
 标准库子模块，对应 AnLang#16（stdlib production readiness / 验收与门禁）以及
 AnLangCode/AnLang 发布验收要求。
 
@@ -22,8 +22,8 @@ AnLangCode/AnLang 发布验收要求。
 
 | 组件 | 版本 | 事实来源 | 说明 |
 | --- | --- | --- | --- |
-| `anlangc` 编译器 | `0.1.0` | `include/anlangc/version.h`、`CHANGELOG.md` | 预发布版本；`build/anlangc --version` 输出一致 |
-| AnLang 标准库子模块 | `0.1.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（68 个模块） |
+| `anlangc` 编译器 | `0.2.0` | `include/anlangc/version.h`、`CHANGELOG.md` | 稳定版本；`build/anlangc --version` 输出一致 |
+| AnLang 标准库子模块 | `0.2.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（68 个模块） |
 | VS Code 扩展 | `0.1.6` | `editors/vscode/package.json` | 编辑器测试构建按 patch 递增；README 徽章与安装示例已同步，生成的 `.vsix` 不再入库 |
 | deb 包 | 由 `include/anlangc/version.h` 派生 | `scripts/package_deb.py` | `make deb` 生成 `dist/anlangc_<version>_<arch>.deb`；门禁还会在临时目录构建并解包运行解释器/原生探针 |
 | VSIX | 由 `editors/vscode/package.json` 派生 | `scripts/package_vsix.py` | 门禁在临时目录打包并校验 manifest/入口/版本 |

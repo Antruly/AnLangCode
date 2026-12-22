@@ -335,7 +335,7 @@ def main():
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "protocolVersion": "2024-11-05",
                 "capabilities": {"tools": {"listChanged": False}, "resources": {}},
-                "serverInfo": {"name": "anlang-mcp", "version": "0.1.0"}
+                "serverInfo": {"name": "anlang-mcp", "version": "0.2.0"}
             }})
         elif method in ("notifications/initialized", "notifications/cancelled"):
             continue

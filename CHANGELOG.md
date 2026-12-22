@@ -9,6 +9,8 @@ conventional commit subjects.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-23
+
 ### Added
 
 - AnLang CI workflow's stdlib job now runs `(cd compiler && make sanitize)`

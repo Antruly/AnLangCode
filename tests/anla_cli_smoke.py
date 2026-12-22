@@ -246,7 +246,7 @@ def main():
             "abi=1",
             "layout=1",
             "target=x86_64-pc-linux-gnu",
-            "compiler=0.1.0",
+            "compiler=0.2.0",
             "entry=module.anlo size=%d sha256=%s" % (
                 anlo.stat().st_size, sha256_file(anlo)),
             "entry=module.anh size=%d sha256=%s" % (

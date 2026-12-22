@@ -97,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix="anlmanifest-") as tmp:
         base, "canonical",
         '[package]\n'
         'name = "myapp"\n'
-        'version = "0.1.0"\n'
+        'version = "0.2.0"\n'
         '\n'
         'include = ["src", "vendor"]\n'
         '\n'

@@ -352,7 +352,7 @@ with tempfile.TemporaryDirectory(prefix="anl-native-module-") as td_raw:
          "unsupported native ABI version 2"),
         ("layout", b"\nlayout=1\n", b"\nlayout=2\n",
          "unsupported native layout version 2"),
-        ("compiler", b"compiler=0.1.0\n", b"compiler=9.9.9\n",
+        ("compiler", b"compiler=0.2.0\n", b"compiler=9.9.9\n",
          "compiler version mismatch"),
         ("target", b"target=x86_64-pc-linux-gnu\n",
          b"target=x86_64-pc-linux-gnx\n", "target mismatch"),

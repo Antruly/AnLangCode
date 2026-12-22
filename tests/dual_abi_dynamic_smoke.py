@@ -304,7 +304,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     so_bytes = lib_so.read_bytes()
     for needle in (b"anlmeta 1\n", b"module=demo.dyn\n", b"abi=1\n",
                    b"layout=1\n", b"target=x86_64-pc-linux-gnu\n",
-                   b"compiler=0.1.0\n", b"export=point_sum\n",
+                   b"compiler=0.2.0\n", b"export=point_sum\n",
                    b"export=add2\n"):
         if needle not in so_bytes:
             fail(f".anl.so missing metadata {needle!r}")
@@ -503,7 +503,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     shutil.copyfile(lib_so, tamper / "libfoo.anl.so")
     shutil.copyfile(app_src, tamper / "app.anl")
     tamper_cases = [
-        (b"compiler=0.1.0", b"compiler=9.9.9",
+        (b"compiler=0.2.0", b"compiler=9.9.9",
          ["native library ABI mismatch", "compiler version mismatch"]),
         (b"\nabi=1\n", b"\nabi=2\n",
          ["native library ABI mismatch", "unsupported native ABI version 2"]),

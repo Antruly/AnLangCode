@@ -100,7 +100,7 @@ distribution zip (requires MinGW-w64 `gcc`/`ar` with zlib and winpthreads):
 
 ```sh
 scripts/win_package.sh          # Makefile.win + dist/windows/anlangc-<version>-windows-x86_64.zip
-scripts/win_package.sh verify --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+scripts/win_package.sh verify --zip dist/windows/anlangc-0.2.0-windows-x86_64.zip
 make win-packaging-test         # manifest/hash/version/reproducibility and script gate
 ```
 

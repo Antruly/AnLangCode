@@ -208,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
     anh_text = anh_path.read_text()
     for needle in ["(abi (version 1) (layout-version 1)",
                    '(target "x86_64-pc-linux-gnu")',
-                   '(compiler-version "0.1.0")',
+                   '(compiler-version "0.2.0")',
                    "(type struct point (repr c)",
                    "(type enum choice (variant none)",
                    "(fn point_sum",
@@ -445,7 +445,7 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
     bad(["check", tamper_dir / "app.anl"], "unsupported ABI version",
         ["unsupported native ABI version 2"])
 
-    comp = good_anh.replace('(compiler-version "0.1.0")',
+    comp = good_anh.replace('(compiler-version "0.2.0")',
                             '(compiler-version "9.9.9")', 1)
     (tamper_dir / "libx.anh").write_text(comp)
     bad(["check", tamper_dir / "app.anl"], "compiler version mismatch",
@@ -494,10 +494,10 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
     shutil.copyfile(anh_path, tamper_dir / "libx.anh")
     shutil.copyfile(anlo_path, tamper_dir / "libx.anlo")
     patched = (tamper_dir / "libx.anlo").read_bytes()
-    if b"compiler=0.1.0" not in patched:
+    if b"compiler=0.2.0" not in patched:
         fail("cannot find compiler field in .anlmeta")
     (tamper_dir / "libx.anlo").write_bytes(
-        patched.replace(b"compiler=0.1.0", b"compiler=9.9.9", 1))
+        patched.replace(b"compiler=0.2.0", b"compiler=9.9.9", 1))
     bad(["build", tamper_dir / "app.anl", "-o", tamper_dir / "app"],
         "patched object compiler", ["native library ABI mismatch",
                                     "compiler version mismatch"])

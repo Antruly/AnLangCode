@@ -45,7 +45,7 @@ verify options:
 Examples:
   scripts/win_package.sh
   scripts/win_package.sh --skip-build --out dist/windows
-  scripts/win_package.sh verify --zip dist/windows/anlangc-0.1.0-windows-x86_64.zip
+  scripts/win_package.sh verify --zip dist/windows/anlangc-0.2.0-windows-x86_64.zip
 EOF
 }
 
