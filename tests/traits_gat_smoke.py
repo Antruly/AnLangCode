@@ -13,9 +13,9 @@ Covers:
 - `.anl` / `.anlir` lowering round-trips and cross-module import expansion;
 - negative diagnostics for missing impl bindings, missing generic bounds,
   coherence ambiguity, duplicate bindings, recursive projection budgets/cycles,
-  unknown associated types/traits, compatibility/arity mismatches, and stable
-  stage-7C `E_UNSUPPORTED` gates (generic impl GAT binding, supertrait+GAT,
-  empty GAT parameter lists) plus preserved 7A rejection shapes;
+  unknown associated types/traits, compatibility/arity mismatches, and the
+  preserved empty GAT parameter list `E_UNSUPPORTED` gate (also in generic
+  impl/supertrait combinations) plus preserved 7A rejection shapes;
 - interpreter vs LLVM native line-by-line parity, deterministic trait-erased
   IR, and ASan/LSan checks for both compiler and native binaries.
 Prints TRAITS_GAT_OK on success.
@@ -794,22 +794,25 @@ def test_negative():
 ''', "E_TYPE_INVALID", "TYPE",
         "impl associated type binding for Item must declare 1 type parameter")
 
-    add("generic_impl_gat_unsupported", "main.anl", '''(anl 1
-  (module smoke.gat_neg_genimpl)
+    add("generic_impl_gat_empty_params_unsupported", "main.anl", '''(anl 1
+  (module smoke.gat_neg_genimpl_empty)
   (type struct Box (type-params (T)) (field value T))
-  (trait Container (assoc type Item (type-params (T))))
+  (trait Container
+    (assoc type Item (type-params (T)))
+    (assoc type Bad (type-params ())))
   (impl (type-params (T)) Container (Box T)
-    (assoc type Item (type-params (U)) (Box U)))
+    (assoc type Item (type-params (U)) (Box U))
+    (assoc type Bad u64))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT)
 
-    add("supertrait_gat_unsupported", "main.anl", '''(anl 1
-  (module smoke.gat_neg_super)
+    add("supertrait_gat_empty_params_unsupported", "main.anl", '''(anl 1
+  (module smoke.gat_neg_super_empty)
   (trait Base (fn b (params (c Self)) (ret u64) (effects)))
   (trait Tr
-    (assoc type Item (type-params (T)))
+    (assoc type Item (type-params ()))
     (supertrait Base)
-    (fn get (params (c Self)) (ret (Item u64)) (effects)))
+    (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT)
 
@@ -874,8 +877,8 @@ def test_negative():
             TMP / "neg_missing_projection_bound" / "main.anlir"),
         "recursion_budget": (
             TMP / "neg_recursion_budget" / "main.anlir"),
-        "generic_impl_gat_unsupported": (
-            TMP / "neg_generic_impl_gat_unsupported" / "main.anl"),
+        "empty_type_params_unsupported": (
+            TMP / "neg_empty_type_params_unsupported" / "main.anl"),
     }
     for label, (code, rule, message, exact) in {
         "missing_projection_bound": (
@@ -884,7 +887,7 @@ def test_negative():
         "recursion_budget": (
             "E_TRAIT_BOUND", "TYPE",
             "associated type projection depth limit (32) exceeded", False),
-        "generic_impl_gat_unsupported": (
+        "empty_type_params_unsupported": (
             "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT, True),
     }.items():
         expect_command_matrix(label, matrix[label], code, rule, message,
@@ -918,7 +921,7 @@ def test_sanitized_compiler():
     if r.returncode != 1 or "E_TRAIT_BOUND" not in text:
         fail("sanitized GAT negative mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
-    neg2 = TMP / "neg_generic_impl_gat_unsupported" / "main.anl"
+    neg2 = TMP / "neg_empty_type_params_unsupported" / "main.anl"
     r = run(["check", neg2], exe=ANLANG_SAN, env=san_env())
     check_no_sanitizer("sanitized GAT gate negative", r.stderr)
     text = (r.stdout + r.stderr).decode("utf-8", "replace")

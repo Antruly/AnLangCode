@@ -10,12 +10,12 @@ Covers:
 - Makefile, CI, docs/AI_TOOLING.md, scripts/check_sync.py, CHANGELOG.md and
   the byte-identical docs/STDLIB.md copies stay in sync (MCP stdlib module
   count unchanged);
-- after stage 7B landed, the current compiler accepts declarations/method
-  signatures/concrete impl GAT bindings/`(const.trait ...)` projection targets
-  and `.anlir`/imported GAT traits, while still rejecting empty GAT parameter
-  lists, generic impl GAT bindings, supertrait+GAT combinations, malformed
-  non-GAT applied forms, impl binding shapes and extra-arg Core projections
-  with stable `E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1 and no
+- after stages 7B/7C landed, the current compiler accepts declarations/method
+  signatures/concrete and generic impl GAT bindings/`(const.trait ...)`
+  projection targets/supertrait+GAT combinations and `.anlir`/imported GAT
+  traits, while still rejecting empty GAT parameter lists, malformed non-GAT
+  applied forms, impl binding shapes and extra-arg Core projections with
+  stable `E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1 and no
   crash;
 - `--json` and all CLI commands consistently reject without stdout or output
   artifacts;
@@ -356,14 +356,6 @@ def gat_cases():
     (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
-        ("generic_impl_gat_trait", "main.anl", '''(anl 1
-  (module smoke.gat_generic_impl)
-  (type struct Box (type-params (T)) (field value T))
-  (trait Tr (assoc type Item (type-params (T))))
-  (impl (type-params (T)) Tr (Box T)
-    (assoc type Item (type-params (U)) (Box U)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
         ("method_signature_applied_assoc", "main.anl", '''(anl 1
   (module smoke.gat_applied_method)
   (trait Tr (assoc type Item)
@@ -422,14 +414,6 @@ def gat_cases():
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
 ''', "E_TYPE_INVALID", "TYPE",
          "impl associated type binding must be (assoc type NAME TYPE)"),
-        ("gat_with_supertrait", "main.anl", '''(anl 1
-  (module smoke.gat_super)
-  (trait Base (fn b (params (c Self)) (ret u64) (effects)))
-  (trait Tr (assoc type Item (type-params (T)))
-    (supertrait Base)
-    (fn get (params (c Self)) (ret u64) (effects)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
     ]
     paths = []
     for label, filename, source, code, rule, message in cases:
@@ -554,9 +538,9 @@ def test_gat_rejections():
 
     by_label = {label: (path, code, rule, msg)
                 for label, path, code, rule, msg in cases}
-    for label in ("trait_gat_empty_params", "generic_impl_gat_trait",
+    for label in ("trait_gat_empty_params",
                   "method_signature_applied_assoc", "impl_binding_gat_shape",
-                  "anlir_impl_binding_gat_shape", "gat_with_supertrait"):
+                  "anlir_impl_binding_gat_shape"):
         path, code, rule, msg = by_label[label]
         expect_gat_command_matrix(label, path, code, rule, msg,
                                   "gat_neg_" + label)
@@ -610,6 +594,22 @@ def test_supported_gat_forms():
   (functions
     (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+'''),
+        ("generic_impl_gat_trait", "main.anl", '''(anl 1
+  (module smoke.gat_generic_impl)
+  (type struct Box (type-params (T)) (field value T))
+  (trait Tr (assoc type Item (type-params (T))))
+  (impl (type-params (T)) Tr (Box T)
+    (assoc type Item (type-params (U)) (Box U)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("gat_with_supertrait", "main.anl", '''(anl 1
+  (module smoke.gat_super)
+  (trait Base (fn b (params (c Self)) (ret u64) (effects)))
+  (trait Tr (assoc type Item (type-params (T)))
+    (supertrait Base)
+    (fn get (params (c Self)) (ret u64) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
     ]
     for label, filename, source in supported:

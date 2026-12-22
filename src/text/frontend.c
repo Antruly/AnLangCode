@@ -4432,7 +4432,9 @@ static const anl_sexpr *resolve_assoc_projection_anl(
                                    args, arg_count, &binding)) {
     return NULL;
   }
-  if (binding != NULL) return binding;
+  if (binding != NULL) {
+    return normalize_type_projection_anl(ctx, binding, 0u);
+  }
   const anl_sexpr *op = new_type_atom_like(ctx, "assoc-type", like);
   if (op == NULL) return NULL;
   const size_t len = 4u + arg_count;

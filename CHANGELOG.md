@@ -207,6 +207,33 @@ conventional commit subjects.
   command/artifact consistency and sanitized compiler checks; docs, Makefile,
   CI, skills, `scripts/check_sync.py` and the byte-identical `STDLIB.md`
   copies are synced (MCP stdlib module count unchanged).
+- BA-005 stage 7C generic associated types (GAT) generic impl, supertrait
+  and contract implementation: `src/validate/check.c`, `src/text/frontend.c`,
+  `src/text/parser.c`, `src/text/anl_imports.c` and `src/main.c` now support
+  generic impl GAT bindings with two-stage substitution (impl type parameters
+  from target pattern matching first, then local GAT parameters from
+  projection arguments), impl-level bounds propagation through projection
+  resolution, and supertrait parent GAT projections (`(assoc-type Parent ITEM
+  Self ARG...)`) resolved from the parent trait's own impl including
+  transitive supertrait closure, parent default bodies, `const.trait`
+  projection targets, generic parent/child impls and declaration-order
+  independence, while preserving coherence/orphan rules and the child/own GAT
+  coexistence boundary. `.anh` optional `(traits ...)`/`(impls ...)` sections
+  now canonically serialize GAT declarations and bindings with parameter
+  order/arity preservation and `anh --check` change detection (binding type,
+  parameter rename and arity changes; malformed GAT interfaces rejected),
+  while trait-free and non-GAT modules keep byte-identical `.anh` output and
+  trait-erased deterministic LLVM IR. Empty `(type-params ())` parameter lists
+  retain the stable `E_UNSUPPORTED [TYPE] generic associated types are not
+  supported in this version` gate pending stage 7D. New
+  `make traits-gat-generic-test` (`tests/traits_gat_generic_smoke.py`, marker
+  `TRAITS_GAT_GENERIC_OK`) and `make traits-gat-contract-test`
+  (`tests/traits_gat_contract_smoke.py`, marker `TRAITS_GAT_CONTRACT_OK`) cover
+  positive/boundary/negative cases, interpreter/native line-by-line parity,
+  two-run SHA-256 deterministic `emit-llvm`, ASan/LSan checks, cross-module
+  imports, `.anlir` round-trips and `.anh` golden/change detection; docs,
+  Makefile, CI, skills, `scripts/check_sync.py` and the byte-identical
+  `STDLIB.md` copies are synced (MCP stdlib module count unchanged).
 - Top-level const `.anh` interface export/import vertical slice: legacy
   `anlangc anh` and `anlangc anh --native` now emit an optional deterministic
   `(consts ...)` section containing evaluated public top-level constants as

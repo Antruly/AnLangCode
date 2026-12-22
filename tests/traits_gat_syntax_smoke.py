@@ -12,10 +12,10 @@ Covers:
 - stable structural diagnostics for malformed type-params, invalid/primitive/
   reserved/Self names, duplicate parameters/associated names/bindings, arity
   mismatches, missing/extra bindings and illegal binding types;
-- stage-7B concrete GAT declarations/bindings/projections check successfully
-  after structural validation, while still-unsupported stage-7C forms
-  (generic impl GAT bindings, supertrait+GAT, empty GAT parameter lists) are
-  rejected with the stable
+- stage-7B/7C concrete and generic impl GAT declarations/bindings/projections
+  and supertrait+GAT combinations check successfully after structural
+  validation, while still-unsupported empty GAT parameter lists are rejected
+  with the stable
   `E_UNSUPPORTED [TYPE] generic associated types are not supported in this
   version` diagnostic (exit code 1, no stdout, no IR/native artifacts);
 - non-GAT stage 2-6 positive programs, trait-free output determinism and
@@ -848,13 +848,6 @@ def test_gate_forms():
         (let %0 (const u32 0))
         (return %0))))))
 '''),
-    ]
-    for label, filename, source in supported:
-        path = write_case("gate_" + label, filename, source)
-        expect_check_ok(label, path)
-
-    # Stage-7C/structural unsupported forms still hit the stable gate.
-    gate_cases = [
         ("gat_generic_impl_binding", "main.anl", '''(anl 1
   (module smoke.gate_genimpl)
   (type struct Box (type-params (T)) (field value T))
@@ -872,6 +865,13 @@ def test_gate_forms():
     (fn get (params (c Self)) (ret (Item u64)) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
+    ]
+    for label, filename, source in supported:
+        path = write_case("gate_" + label, filename, source)
+        expect_check_ok(label, path)
+
+    # Stage-7C/structural unsupported forms still hit the stable gate.
+    gate_cases = [
         ("gat_empty_params", "main.anl", '''(anl 1
   (module smoke.gate_empty)
   (trait Tr (assoc type Item (type-params ()))
@@ -881,8 +881,7 @@ def test_gate_forms():
     ]
     for label, filename, source in gate_cases:
         path = write_case("gate_" + label, filename, source)
-        expect_gate(label, path, full_matrix=label in (
-            "gat_generic_impl_binding", "gat_supertrait"))
+        expect_gate(label, path, full_matrix=True)
 
 def check_dual(label, path, expected_stdout, expected_ret=0):
     global PAIR_COUNT
@@ -1016,7 +1015,7 @@ def test_sanitized_compiler():
         fail("sanitized negative mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
 
-    gate = TMP / "gate_gat_generic_impl_binding" / "main.anl"
+    gate = TMP / "gate_gat_empty_params" / "main.anl"
     r = run(["check", gate], exe=ANLANG_SAN, env=san_env())
     check_no_sanitizer("sanitized gate negative", r.stderr)
     if r.returncode != 1 or GAT_REJECT_TEXT.encode() not in r.stderr:

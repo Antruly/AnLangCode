@@ -238,6 +238,10 @@ jobs:
         run: make traits-gat-syntax-test
       - name: Generic associated types stage 7B concrete impl, defaults and generic projection smoke
         run: make traits-gat-test
+      - name: Generic associated types stage 7C generic impl, supertrait and bounds propagation smoke
+        run: make traits-gat-generic-test
+      - name: Generic associated types stage 7C .anh GAT contract and change-detection smoke
+        run: make traits-gat-contract-test
       - name: Trait objects and method values stage 8A syntax/type/diagnostics gate
         run: make traits-object-syntax-test
       - name: Trait objects, dynamic dispatch and method values design spec gate

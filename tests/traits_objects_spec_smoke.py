@@ -510,10 +510,7 @@ def rejection_cases():
          "trait method bounds are not supported in this version"),
         ("gat_boundary", "main.anl", '''(anl 1
   (module smoke.objects_gat_boundary)
-  (type struct Box (type-params (T)) (field value T))
-  (trait Tr (assoc type Item (type-params (T))))
-  (impl (type-params (T)) Tr (Box T)
-    (assoc type Item (type-params (U)) (Box U)))
+  (trait Tr (assoc type Item (type-params ())))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
          "generic associated types are not supported in this version"),

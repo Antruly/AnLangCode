@@ -2043,8 +2043,6 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   size_t super_count = 0;
   const anl_sexpr *assoc_const_names[64];
   size_t assoc_const_count = 0;
-  bool has_super_clause = false;
-  bool has_gat_decl = false;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *item = decl->as.list.items[i];
     if (is_form(item, "type-params")) {
@@ -2056,7 +2054,6 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
                                "supertraits are not supported in this version");
     }
     if (core_trait_super_clause_item(item)) {
-      has_super_clause = true;
       if (item->as.list.len < 2u) {
         return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "supertrait clause must list trait names");
@@ -2191,7 +2188,6 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
       if (item->as.list.len == 4u) {
         if (!validate_core_assoc_type_params_decl(p, item)) return false;
         assoc_arity = trait_assoc_arity_core(item);
-        has_gat_decl = true;
       }
       if (assoc_count >= 64u) {
         return core_fail(p, item, "too many associated type declarations");
@@ -2205,9 +2201,6 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
       return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                                "trait associated items are not supported in this version");
     }
-  }
-  if (has_super_clause && has_gat_decl && p->gat_expr == NULL) {
-    p->gat_expr = decl;
   }
   const anl_sexpr *saved_assoc[64];
   size_t saved_arities[64];
@@ -2630,9 +2623,6 @@ static bool validate_impl_block_inner(anl_core_parser *p,
           core_assoc_binding_type_allowed(p, item->as.list.items[4]);
       p->cur_gat_type_params = saved_gat;
       if (!binding_ok) return false;
-      if (params_inner != NULL && p->gat_expr == NULL) {
-        p->gat_expr = item;
-      }
     }
     if (bound_assoc_count >= 64u) {
       return core_fail(p, item, "too many associated type bindings");

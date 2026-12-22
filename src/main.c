@@ -4431,11 +4431,15 @@ static bool anh_valid_assoc_const_value(const anl_sexpr *type,
 }
 
 static bool anh_valid_assoc_decl(const anl_sexpr *e) {
-  if (!anh_form(e, "assoc") || !anh_valid_name_atom(e->as.list.items[2])) {
+  if (!anh_form(e, "assoc") || e->as.list.len < 3u ||
+      !anh_valid_name_atom(e->as.list.items[2])) {
     return false;
   }
   if (e->as.list.len == 3u && anh_atom_eq(e->as.list.items[1], "type")) {
     return true;
+  }
+  if (e->as.list.len == 4u && anh_atom_eq(e->as.list.items[1], "type")) {
+    return anh_valid_type_params_form(e->as.list.items[3]);
   }
   if (e->as.list.len == 5u && anh_atom_eq(e->as.list.items[1], "const")) {
     return anh_valid_assoc_const_value(e->as.list.items[3],
@@ -4445,11 +4449,16 @@ static bool anh_valid_assoc_decl(const anl_sexpr *e) {
 }
 
 static bool anh_valid_assoc_binding(const anl_sexpr *e) {
-  if (!anh_form(e, "assoc") || !anh_valid_name_atom(e->as.list.items[2])) {
+  if (!anh_form(e, "assoc") || e->as.list.len < 3u ||
+      !anh_valid_name_atom(e->as.list.items[2])) {
     return false;
   }
   if (e->as.list.len == 4u && anh_atom_eq(e->as.list.items[1], "type")) {
     return anh_valid_type_expr(e->as.list.items[3], 0);
+  }
+  if (e->as.list.len == 5u && anh_atom_eq(e->as.list.items[1], "type")) {
+    return anh_valid_type_params_form(e->as.list.items[3]) &&
+           anh_valid_type_expr(e->as.list.items[4], 0);
   }
   if (e->as.list.len == 4u && anh_atom_eq(e->as.list.items[1], "const")) {
     const anl_sexpr *value = e->as.list.items[3];
@@ -4588,19 +4597,33 @@ static bool anh_emit_trait_method_canonical(anl_buf *o, const anl_sexpr *fn,
 
 static bool anh_emit_assoc_canonical(anl_buf *o, const anl_sexpr *e,
                                      bool is_impl) {
-  if (!anh_form(e, "assoc") ||
+  if (!anh_form(e, "assoc") || e->as.list.len < 3u ||
       e->as.list.items[2]->kind != ANL_SEXPR_ATOM) return false;
   if (anh_atom_eq(e->as.list.items[1], "type")) {
-    if (e->as.list.len != (is_impl ? 4u : 3u)) return false;
     if (!anh_puts(o, "(assoc type ") ||
         !anl_buf_append(o, e->as.list.items[2]->as.atom.data,
                         e->as.list.items[2]->as.atom.len)) return false;
-    if (is_impl) {
-      if (!anh_puts(o, " ") ||
-          !anh_write_expr(o, e->as.list.items[3], 0)) {
-        return false;
+    if (!is_impl) {
+      if (e->as.list.len == 3u) {
+        return anl_buf_append_byte(o, (unsigned char)')');
       }
+      if (e->as.list.len != 4u ||
+          !anh_valid_type_params_form(e->as.list.items[3])) return false;
+      if (!anh_puts(o, " ") ||
+          !anh_write_expr(o, e->as.list.items[3], 0)) return false;
+      return anl_buf_append_byte(o, (unsigned char)')');
     }
+    if (e->as.list.len == 4u) {
+      if (!anh_puts(o, " ") ||
+          !anh_write_expr(o, e->as.list.items[3], 0)) return false;
+      return anl_buf_append_byte(o, (unsigned char)')');
+    }
+    if (e->as.list.len != 5u ||
+        !anh_valid_type_params_form(e->as.list.items[3])) return false;
+    if (!anh_puts(o, " ") ||
+        !anh_write_expr(o, e->as.list.items[3], 0) ||
+        !anh_puts(o, " ") ||
+        !anh_write_expr(o, e->as.list.items[4], 0)) return false;
     return anl_buf_append_byte(o, (unsigned char)')');
   }
   if (anh_atom_eq(e->as.list.items[1], "const")) {

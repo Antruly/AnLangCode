@@ -12242,6 +12242,250 @@ static bool gen_impl_region_index(const anl_sexpr *regions,
 static bool gen_type_keys_equal(anl_gen_ctx *g, const anl_sexpr *a,
                                 const anl_sexpr *b, bool *equal);
 
+static bool gen_impl_pattern_matches(anl_gen_ctx *g,
+                                     const anl_gen_impl *impl,
+                                     const anl_sexpr *concrete,
+                                     const anl_sexpr ***out_args,
+                                     size_t *out_arg_count, bool *matched);
+
+static bool gen_transform_trait_type_depth(
+    anl_gen_ctx *g, const anl_sexpr *t, const anl_sexpr *trait_decl,
+    const anl_sexpr *trait_name, const anl_gen_impl *impl,
+    const anl_sexpr *target, const anl_sexpr *trait_regions,
+    const anl_sexpr *impl_regions, size_t depth, const anl_sexpr **out);
+
+static bool gen_find_assoc_impl_matching(anl_gen_ctx *g,
+                                         const anl_sexpr *trait_name,
+                                         const anl_sexpr *target,
+                                         const anl_gen_impl **out_impl,
+                                         const anl_sexpr ***out_args,
+                                         size_t *out_arg_count) {
+  *out_impl = NULL;
+  if (out_args != NULL) *out_args = NULL;
+  if (out_arg_count != NULL) *out_arg_count = 0u;
+  char *target_key = NULL;
+  size_t target_key_len = 0u;
+  if (!gen_canonical_type_key(g, target, &target_key, &target_key_len)) {
+    return false;
+  }
+  for (size_t i = 0; i < g->impl_count; ++i) {
+    const anl_gen_impl *impl = &g->impls[i];
+    if (!atoms_equal(impl->trait_name, trait_name)) continue;
+    if (!impl->is_template) {
+      if (impl->type_key_len == target_key_len &&
+          memcmp(impl->type_key, target_key, target_key_len) == 0) {
+        *out_impl = impl;
+        return true;
+      }
+      continue;
+    }
+    const anl_sexpr **margs = NULL;
+    size_t mcount = 0u;
+    bool matched = false;
+    if (!gen_impl_pattern_matches(g, impl, target, &margs, &mcount,
+                                  &matched)) {
+      return false;
+    }
+    if (matched) {
+      *out_impl = impl;
+      if (out_args != NULL) *out_args = margs;
+      if (out_arg_count != NULL) *out_arg_count = mcount;
+      return true;
+    }
+  }
+  /* Parent impls declared after the child impl are not in g->impls yet
+   * during per-impl signature validation; build a temporary view directly
+   * from the module declaration so resolution stays order-independent. */
+  if (g->module->impls != NULL) {
+    const anl_sexpr *section = g->module->impls;
+    for (size_t i = 1; i < section->as.list.len; ++i) {
+      const anl_sexpr *decl = section->as.list.items[i];
+      if (!is_form(decl, "impl") || decl->as.list.len < 3u) continue;
+      const anl_sexpr **items = (const anl_sexpr **)decl->as.list.items;
+      const size_t len = decl->as.list.len;
+      size_t pos = 1u;
+      const anl_sexpr *tp_inner = NULL;
+      if (pos < len && is_form(items[pos], "type-params")) {
+        tp_inner = type_params_inner_chk(items[pos]);
+        pos += 1u;
+      }
+      if (pos < len && (is_form(items[pos], "bounds") ||
+                        is_form(items[pos], "where"))) {
+        pos += 1u;
+      }
+      if (pos + 2u > len || !is_atom(items[pos])) continue;
+      const anl_sexpr *tname = items[pos];
+      const anl_sexpr *tgt = items[pos + 1u];
+      if (!is_list(tp_inner) && tp_inner != NULL) continue;
+      if (!atoms_equal(tname, trait_name)) continue;
+      bool matched = false;
+      const anl_sexpr **margs = NULL;
+      size_t mcount = 0u;
+      if (tp_inner == NULL) {
+        char *decl_key = NULL;
+        size_t decl_key_len = 0u;
+        if (!gen_canonical_type_key(g, tgt, &decl_key, &decl_key_len)) {
+          return false;
+        }
+        matched = decl_key_len == target_key_len &&
+                  memcmp(decl_key, target_key, decl_key_len) == 0;
+      } else {
+        anl_gen_impl probe;
+        memset(&probe, 0, sizeof(probe));
+        probe.trait_name = tname;
+        probe.target = tgt;
+        probe.type_params_inner = tp_inner;
+        probe.is_template = true;
+        if (!gen_impl_pattern_matches(g, &probe, target, &margs, &mcount,
+                                      &matched)) {
+          return false;
+        }
+      }
+      if (!matched) continue;
+      size_t assoc_count = 0u;
+      for (size_t j = pos + 2u; j < len; ++j) {
+        const anl_sexpr *item = items[j];
+        if (!is_form(item, "assoc") || item->as.list.len < 2u ||
+            !is_atom(item->as.list.items[1]) ||
+            !atom_is(item->as.list.items[1], "type") ||
+            item->as.list.len < 4u || item->as.list.len > 5u) {
+          continue;
+        }
+        assoc_count += 1u;
+      }
+      anl_gen_impl *view = (anl_gen_impl *)gen_alloc(
+          g, sizeof(anl_gen_impl), _Alignof(anl_gen_impl));
+      if (view == NULL) return false;
+      memset(view, 0, sizeof(*view));
+      view->decl = decl;
+      view->trait_name = tname;
+      view->target = tgt;
+      view->type_params_inner = tp_inner;
+      view->is_template = tp_inner != NULL;
+      if (assoc_count > 0u) {
+        anl_gen_assoc_binding *assoc =
+            (anl_gen_assoc_binding *)gen_alloc(
+                g, assoc_count * sizeof(anl_gen_assoc_binding),
+                _Alignof(anl_gen_assoc_binding));
+        if (assoc == NULL) return false;
+        memset(assoc, 0, assoc_count * sizeof(anl_gen_assoc_binding));
+        size_t at = 0u;
+        for (size_t j = pos + 2u; j < len; ++j) {
+          const anl_sexpr *item = items[j];
+          if (!is_form(item, "assoc") || item->as.list.len < 2u ||
+              !is_atom(item->as.list.items[1]) ||
+              !atom_is(item->as.list.items[1], "type") ||
+              item->as.list.len < 4u || item->as.list.len > 5u) {
+            continue;
+          }
+          const anl_sexpr *params_inner = NULL;
+          const anl_sexpr *btype = item->as.list.items[3];
+          size_t arity = 0u;
+          if (item->as.list.len == 5u) {
+            params_inner = type_params_inner_chk(item->as.list.items[3]);
+            if (!is_list(params_inner)) continue;
+            arity = params_inner->as.list.len;
+            btype = item->as.list.items[4];
+          }
+          if (tp_inner != NULL) {
+            const anl_sexpr *sub = gen_subst_params_expr(
+                g, btype, tp_inner, margs, mcount);
+            if (sub == NULL) return false;
+            btype = sub;
+          }
+          assoc[at].name = item->as.list.items[2];
+          assoc[at].type = btype;
+          assoc[at].params_inner = params_inner;
+          assoc[at].arity = arity;
+          at += 1u;
+        }
+        view->assoc = assoc;
+        view->assoc_count = at;
+      }
+      view->type_params_inner = NULL;
+      view->is_template = false;
+      *out_impl = view;
+      if (out_args != NULL) *out_args = NULL;
+      if (out_arg_count != NULL) *out_arg_count = 0u;
+      return true;
+    }
+  }
+  return true;
+}
+
+/* Resolve a projection of a transitive supertrait during trait method
+ * signature matching and default-body substitution. The parent GAT binding
+ * always comes from the parent trait's own impl (possibly a generic impl
+ * matched against the same Self target); it is never inherited from the
+ * child impl. */
+static bool gen_transform_supertrait_projection(
+    anl_gen_ctx *g, const anl_sexpr *at, const anl_sexpr *pt_name,
+    const anl_sexpr *item_name, const anl_sexpr *target,
+    const anl_sexpr *const *args, size_t arity,
+    const anl_sexpr *trait_regions, const anl_sexpr *impl_regions,
+    size_t depth, const anl_sexpr **out, bool *resolved) {
+  *resolved = false;
+  const anl_sexpr *pt_decl = gen_find_trait_decl(g, pt_name);
+  if (pt_decl == NULL) return true;
+  const anl_sexpr *adecl = gen_trait_find_assoc_decl(pt_decl, item_name);
+  if (adecl == NULL) return true;
+  if (gen_trait_assoc_arity(adecl) != arity) return true;
+  const anl_gen_impl *found = NULL;
+  const anl_sexpr **match_args = NULL;
+  size_t match_arg_count = 0u;
+  if (!gen_find_assoc_impl_matching(g, pt_name, target, &found, &match_args,
+                                    &match_arg_count)) {
+    return false;
+  }
+  if (found == NULL) {
+    char *target_key = NULL;
+    size_t target_key_len = 0u;
+    if (!gen_canonical_type_key(g, target, &target_key, &target_key_len)) {
+      return false;
+    }
+    (void)target_key_len;
+    return gen_fail_fmt(g, at, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                        "no impl of trait %.*s for type %s",
+                        (int)pt_name->as.atom.len, pt_name->as.atom.data,
+                        target_key);
+  }
+  anl_gen_impl view = *found;
+  if (found->is_template) {
+    if (found->assoc_count > 0u) {
+      anl_gen_assoc_binding *eff = (anl_gen_assoc_binding *)gen_alloc(
+          g, found->assoc_count * sizeof(anl_gen_assoc_binding),
+          _Alignof(anl_gen_assoc_binding));
+      if (eff == NULL) return false;
+      memset(eff, 0, found->assoc_count * sizeof(anl_gen_assoc_binding));
+      for (size_t i = 0; i < found->assoc_count; ++i) {
+        eff[i] = found->assoc[i];
+        if (found->type_params_inner != NULL) {
+          const anl_sexpr *sub = gen_subst_params_expr(
+              g, found->assoc[i].type, found->type_params_inner, match_args,
+              match_arg_count);
+          if (sub == NULL) return false;
+          eff[i].type = sub;
+        }
+      }
+      view.assoc = eff;
+    }
+    view.type_params_inner = NULL;
+    view.is_template = false;
+  }
+  const anl_gen_assoc_binding *binding =
+      gen_impl_assoc_binding_entry(&view, item_name);
+  if (binding == NULL || binding->arity != arity) return true;
+  const anl_sexpr *applied = gen_apply_assoc_binding(g, binding, args, arity);
+  if (applied == NULL) return true;
+  if (!gen_transform_trait_type_depth(g, applied, pt_decl, pt_name, &view,
+                                      target, trait_regions, impl_regions,
+                                      depth + 1u, out)) {
+    return false;
+  }
+  *resolved = true;
+  return true;
+}
+
 static bool gen_transform_trait_type_depth(
     anl_gen_ctx *g, const anl_sexpr *t, const anl_sexpr *trait_decl,
     const anl_sexpr *trait_name, const anl_gen_impl *impl,
@@ -12296,21 +12540,63 @@ static bool gen_transform_trait_type_depth(
             trait_regions, impl_regions, depth + 1u, &self_t)) {
       return false;
     }
-    if (trait_decl != NULL && trait_name != NULL &&
-        atoms_equal(pt_name, trait_decl->as.list.items[1])) {
-      const anl_sexpr *decl = gen_trait_find_assoc_decl(trait_decl, item_name);
-      if (decl != NULL) {
-        const size_t arity = gen_trait_assoc_arity(decl);
-        const size_t got = t->as.list.len - 4u;
-        if (got == arity) {
-          bool self_is_target = false;
-          if (!gen_type_keys_equal(g, self_t, target, &self_is_target)) {
-            return false;
+    if (trait_decl != NULL && trait_name != NULL) {
+      const bool pt_is_current =
+          atoms_equal(pt_name, trait_decl->as.list.items[1]);
+      const bool pt_is_supertrait =
+          !pt_is_current && gen_find_trait_decl(g, pt_name) != NULL &&
+          gen_trait_extends_or_equals(g, trait_name, pt_name);
+      if (pt_is_current) {
+        const anl_sexpr *decl = gen_trait_find_assoc_decl(trait_decl, item_name);
+        if (decl != NULL) {
+          const size_t arity = gen_trait_assoc_arity(decl);
+          const size_t got = t->as.list.len - 4u;
+          if (got == arity) {
+            bool self_is_target = false;
+            if (!gen_type_keys_equal(g, self_t, target, &self_is_target)) {
+              return false;
+            }
+            if (self_is_target) {
+              const anl_gen_assoc_binding *binding =
+                  gen_impl_assoc_binding_entry(impl, item_name);
+              if (binding != NULL && binding->arity == arity) {
+                const anl_sexpr **args = NULL;
+                if (arity > 0u) {
+                  args = (const anl_sexpr **)gen_alloc(
+                      g, arity * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+                  if (args == NULL) return false;
+                  for (size_t i = 0; i < arity; ++i) {
+                    if (!gen_transform_trait_type_depth(
+                            g, t->as.list.items[4u + i], trait_decl,
+                            trait_name, impl, target, trait_regions,
+                            impl_regions, depth + 1u, &args[i])) {
+                      return false;
+                    }
+                  }
+                }
+                const anl_sexpr *applied =
+                    gen_apply_assoc_binding(g, binding, args, arity);
+                if (applied == NULL) return false;
+                return gen_transform_trait_type_depth(
+                    g, applied, trait_decl, trait_name, impl, target,
+                    trait_regions, impl_regions, depth + 1u, out);
+              }
+            }
           }
-          if (self_is_target) {
-            const anl_gen_assoc_binding *binding =
-                gen_impl_assoc_binding_entry(impl, item_name);
-            if (binding != NULL && binding->arity == arity) {
+        }
+      } else if (pt_is_supertrait) {
+        const anl_sexpr *pt_decl = gen_find_trait_decl(g, pt_name);
+        const anl_sexpr *decl =
+            gen_trait_find_assoc_decl(pt_decl, item_name);
+        if (decl != NULL) {
+          const size_t arity = gen_trait_assoc_arity(decl);
+          const size_t got = t->as.list.len - 4u;
+          if (got == arity) {
+            bool self_is_target = false;
+            if (!gen_type_keys_equal(g, self_t, target, &self_is_target)) {
+              return false;
+            }
+            if (self_is_target) {
               const anl_sexpr **args = NULL;
               if (arity > 0u) {
                 args = (const anl_sexpr **)gen_alloc(
@@ -12325,12 +12611,18 @@ static bool gen_transform_trait_type_depth(
                   }
                 }
               }
-              const anl_sexpr *applied =
-                  gen_apply_assoc_binding(g, binding, args, arity);
-              if (applied == NULL) return false;
-              return gen_transform_trait_type_depth(
-                  g, applied, trait_decl, trait_name, impl, target,
-                  trait_regions, impl_regions, depth + 1u, out);
+              const anl_sexpr *applied = NULL;
+              bool resolved = false;
+              if (!gen_transform_supertrait_projection(
+                      g, t, pt_name, item_name, target, args, arity,
+                      trait_regions, impl_regions, depth, &applied,
+                      &resolved)) {
+                return false;
+              }
+              if (resolved) {
+                *out = applied;
+                return true;
+              }
             }
           }
         }

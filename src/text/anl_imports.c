@@ -4654,7 +4654,9 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
     return false;
   }
   const anl_sexpr *saved_tp = rw->tparams;
+  const anl_sexpr *saved_trait_gat = rw->gat_params;
   rw->tparams = NULL;
+  rw->gat_params = NULL;
   const anl_sexpr *saved_assoc[64];
   size_t saved_count = rw->assoc_count;
   if (saved_count > 64u) saved_count = 64u;
@@ -4738,6 +4740,7 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
     }
   }
   rw->tparams = saved_tp;
+  rw->gat_params = saved_trait_gat;
   rw->assoc_count = saved_count;
   for (size_t k = 0; k < saved_count; ++k) {
     rw->assoc_names[k] = saved_assoc[k];
@@ -4780,7 +4783,9 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
                                       tname->as.atom.len, &tl);
   if (tn == NULL) return false;
   const anl_sexpr *saved_tp = rw->tparams;
+  const anl_sexpr *saved_impl_gat = rw->gat_params;
   rw->tparams = tp_form;
+  rw->gat_params = NULL;
   if (!append_s(ctx, out, "    (impl")) {
     rw->tparams = saved_tp;
     return false;
@@ -4798,6 +4803,7 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
   if (!append_s(ctx, out, " ") || !append(ctx, out, tn, tl) ||
       !append_s(ctx, out, " ") || !write_type(rw, out, target)) {
     rw->tparams = saved_tp;
+    rw->gat_params = saved_impl_gat;
     return false;
   }
   const anl_sexpr *saved_assoc[64];
@@ -4860,6 +4866,7 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
     }
   }
   rw->tparams = saved_tp;
+  rw->gat_params = saved_impl_gat;
   rw->assoc_count = saved_assoc_count;
   for (size_t k = 0; k < saved_assoc_count; ++k) {
     rw->assoc_names[k] = saved_assoc[k];

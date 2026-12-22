@@ -12,9 +12,9 @@ Covers:
 - coherence/orphan rules and generic blanket impl judgments unchanged;
 - stable diagnostics (`E_TRAIT_METHOD`, `E_IMPL_CONFLICT`, `E_TYPE_INVALID`,
   `E_UNKNOWN_NAME`, `E_TRAIT_BOUND`, `E_UNSUPPORTED`; associated constants
-  moved to the separate traits_const_smoke slice while stage-7C generic impl
-  GAT bindings/legacy supertraits stay rejected; concrete GAT support lives in
-  traits_gat_smoke) with `--json` and
+  moved to the separate traits_const_smoke slice while empty GAT parameter
+  lists/legacy supertraits stay rejected; concrete and generic GAT support
+  lives in traits_gat_smoke/traits_gat_generic_smoke) with `--json` and
   command/artifact consistency;
 - `.anl`, `.anlir`, import expansion and `.anh` optional contracts (trait-free
   output unchanged/byte-deterministic);
@@ -625,13 +625,8 @@ def test_negative():
          "generic associated types are not supported in this version", "TYPE",
          '''(anl 1
   (module smoke.assoc_gat)
-  (type struct Box (type-params (T)) (field value T))
-  (trait Tr (assoc type Item (type-params (T)))
+  (trait Tr (assoc type Item (type-params ()))
     (fn get (params (c Self)) (ret u64) (effects)))
-  (impl (type-params (T)) Tr (Box T)
-    (assoc type Item (type-params (U)) (Box U))
-    (fn get (params (c (Box T))) (ret u64) (effects)
-      (return (const u64 0))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
         ("assoc_supertrait", "E_UNSUPPORTED",
          "supertraits are not supported in this version", "TYPE", '''(anl 1
