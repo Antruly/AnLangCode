@@ -409,6 +409,7 @@ jobs:
           os-test
           os-net-test
           reuseport-test
+          os-udp-sendto-test
           os-fd-test
           os-meta-test
           os-zero-copy-test

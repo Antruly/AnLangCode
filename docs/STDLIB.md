@@ -1302,7 +1302,7 @@ io alloc）：`socket_v4() -> i64`、`bind_v4(fd i64, ip string, port u32) -> bo
 
 ## `std.os`
 
-平台无关的低层事件循环、文件与套接字系统调用原语（Linux 实现基于 epoll/eventfd/read/write/open/lseek/socket 系列；Windows 首阶段实现文件、stat、管道、dup/fcntl 子集与 Winsock 套接字，见 [WINDOWS.md](WINDOWS.md)；其余平台或不支持的入口安全返回 `-1`/`false`/空串/0 并设置 `ENOSYS`）。除 `read`/`recv` 返回新字符串外均不分配（运行时另有每线程固定 64 项就绪缓冲），需要 `io` 效果，并安全处理无效 fd 与非法路径/IP（含内嵌 NUL 与超长路径检查）：
+平台无关的低层事件循环、文件与套接字系统调用原语（Linux 实现基于 epoll/eventfd/read/write/open/lseek/socket 系列；Windows 首阶段实现文件、stat、管道、dup/fcntl 子集与 Winsock 套接字，见 [WINDOWS.md](WINDOWS.md)；其余平台或不支持的入口安全返回 `-1`/`false`/空串/0 并设置 `ENOSYS`）。除 `read`/`recv`/`recvfrom_v4`/`recvfrom_v4_peer_ip` 返回新字符串外均不分配（运行时另有每线程固定 64 项就绪缓冲与最近一次 `recvfrom_v4` 源地址/端口槽位），需要 `io` 效果，并安全处理无效 fd 与非法路径/IP（含内嵌 NUL 与超长路径检查）：
 
 - `epoll_create() -> i64`：`epoll_create1(EPOLL_CLOEXEC)`，成功返回 epoll fd，失败返回 `-1`；
 - `epoll_add(epfd i64, fd i64, events u32, token u64) -> bool`：注册 `fd` 并关联 `token`（`EPOLL_CTL_ADD`）；成功返回 `true`；
@@ -1440,6 +1440,11 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `accept(fd i64) -> i64`：`accept4(fd, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC)`，重试 `EINTR`；无待处理连接时返回 `-1`（`errno` 为 `EAGAIN`）；
 - `connect_v4(fd i64, ip string, port u32) -> i64`：对 `sockaddr_in` 调用 `connect`；立即成功返回 `0`，否则返回 `-1` 并保留 `errno`（非阻塞连接通常为 `EINPROGRESS`/`EINTR`，不重试 `EINPROGRESS`）；
 - `send(fd i64, data string) -> i64`：使用 `MSG_NOSIGNAL` 的全量发送循环，重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write` 相同；
+- `sendto_v4(fd i64, data string, ip string, port u32) -> i64`：非连接 IPv4 UDP `sendto(2)`（`MSG_NOSIGNAL | MSG_DONTWAIT`），`inet_pton` 解析点分十进制 IPv4，`port` 必须为 `0..65535`；`fd < 0` 返回 `-1`/`EBADF`，非法地址或端口越界返回 `-1`/`EINVAL`，遇 `EINTR` 自动重试，`EAGAIN` 不阻塞并保留 `errno`；零长度 `data` 发送空数据报并返回 `0`；成功返回发送字节数，其他失败返回 `-1` 并保留 `errno`；非 Linux 平台返回 `-1`/`ENOSYS`；
+- `recvfrom_v4(fd i64, max_len u64) -> string`：非连接 IPv4 UDP `recvfrom(2)`（`MSG_DONTWAIT`），至多 `min(max_len, 16 MiB)` 字节，遇 `EINTR` 重试且从不阻塞；成功（含零长度数据报）时把源点分十进制 IPv4 与主机字节序端口记录到当前线程槽位，返回接收数据（超过 `max_len` 的数据报截断到 `max_len`，零长度数据报返回 `""`）；空队列 `EAGAIN`、`fd < 0`/已关闭（`EBADF`）或其他错误返回 `""` 并保留 `errno`；非 Linux 平台返回 `""` 并设置 `ENOSYS`；
+- `recvfrom_v4_into(fd i64, h i64, off u64, len u64) -> i64`：非连接 IPv4 UDP 零拷贝 `recvfrom(2)` 到调用方 `bytes` 句柄 `h[off .. off+len)`，校验顺序与规则同 `recv_into`（无效/已释放句柄或越界返回 `-1`/`EINVAL` 且缓冲不变，`len == 0` 返回 `0` 且不发起系统调用、不改 `errno`，随后 `fd < 0` 返回 `-1`/`EBADF`），`len` 上限 16 MiB；成功时同样记录源 IPv4/端口，返回接收字节数（零长度数据报返回 `0`），空队列非阻塞返回 `-1` 并保留 `EAGAIN`，逻辑长度 `bytes.len(h)` 不变；非 Linux 平台返回 `-1`/`ENOSYS`；
+- `recvfrom_v4_peer_ip() -> string`：返回当前线程最近一次成功 `recvfrom_v4`/`recvfrom_v4_into` 的源点分十进制 IPv4 地址，尚无成功接收时返回 `""`；非 Linux 平台返回 `""` 并设置 `ENOSYS`；
+- `recvfrom_v4_peer_port() -> i64`：返回当前线程最近一次成功 `recvfrom_v4`/`recvfrom_v4_into` 的源端口（主机字节序），尚无成功接收时返回 `-1`；非 Linux 平台返回 `-1` 并设置 `ENOSYS`；
 - `recv(fd i64, max_len u64) -> string`：单次 `recv(2)`，上限 `min(max_len, 16 MiB)`；EOF/`EAGAIN`/错误返回 `""` 并保留 `errno`；
 - `recv_into(fd i64, h i64, off u64, len u64) -> i64`：零拷贝套接字读入，校验顺序与规则同 `read_into`（有效存活句柄与防溢出范围检查失败返回 `-1`/`EINVAL` 且缓冲不变，`len == 0` 返回 `0` 且不改 `errno`，`fd < 0` 返回 `-1`/`EBADF`），随后对 `h[off .. off+len)` 执行单次 `recv(2)`（flags 0）并重试 `EINTR`，`len` 上限 16 MiB；EOF 返回 `0`，错误（含非阻塞 `EAGAIN`）返回 `-1` 并保留 `errno`（`EAGAIN` 时 `errno = EAGAIN`），成功返回接收字节数；逻辑长度 `bytes.len(h)` 不变；
 - `send_from(fd i64, h i64, off u64, len u64) -> i64`：零拷贝套接字写出，校验顺序与规则同 `read_into`，随后使用 `MSG_NOSIGNAL` 对 `h[off .. off+len)` 执行全量 `send(2)` 循环并重试 `EINTR`；部分写入/`EAGAIN` 语义与 `write_from`/`send` 相同，`send` 写出 0 字节且累计为 0 时设 `errno = EIO` 返回 `-1`；

@@ -11,6 +11,29 @@ conventional commit subjects.
 
 ### Added
 
+- `std.os` unconnected IPv4 UDP vertical slice: new non-blocking
+  `sendto_v4(fd, data, ip, port) -> i64`, `recvfrom_v4(fd, max_len) -> string`,
+  zero-copy `recvfrom_v4_into(fd, h, off, len) -> i64`, and per-thread source
+  address queries `recvfrom_v4_peer_ip() -> string` /
+  `recvfrom_v4_peer_port() -> i64`, lowered across the S-expression frontend,
+  checker, validator, reference interpreter, LLVM backend and
+  `runtime/anl_os_runtime.c`. On Linux these use `sendto(2)`/`recvfrom(2)` with
+  `MSG_DONTWAIT` (plus `MSG_NOSIGNAL` for sends), retry `EINTR`, preserve
+  `EAGAIN` without blocking, cap receives at 16 MiB and truncate oversized
+  datagrams, report the successful source dotted-quad IPv4 and host-order port,
+  and return stable `EINVAL`/`EBADF` for invalid dotted-quad addresses, ports
+  above 65535, negative descriptors and closed descriptors; non-Linux builds
+  compile `ENOSYS` stubs. Zero-length datagrams send/receive as 0/empty while
+  updating the source slot, and existing connected UDP `send`/`recv`/
+  `setsockopt` behavior is unchanged. New `make os-udp-sendto-test`
+  (`tests/os_udp_sendto_smoke.py`) covers two-socket unconnected round-trips,
+  source IP/port readback, zero-length/truncation/16 MiB boundaries, empty
+  queue `EAGAIN`, invalid ip/port/fd and handle/range negatives, static
+  effect/type/arity diagnostics, interpreter/native/ASan line-by-line parity
+  and `/proc/self/fd` leak checks, outputting raw marker `OS_UDP_SENDTO_OK`.
+  Docs (`docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
+  `docs/OS_BACKENDS.md`, `docs/AI_TOOLING.md`, Makefile, CI,
+  `scripts/check_sync.py` and changelog are synced.
 - Top-level const `.anh` interface export/import vertical slice: legacy
   `anlangc anh` and `anlangc anh --native` now emit an optional deterministic
   `(consts ...)` section containing evaluated public top-level constants as

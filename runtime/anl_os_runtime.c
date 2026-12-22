@@ -67,6 +67,8 @@ typedef struct anl_os_ready_event {
 static _Thread_local anl_os_ready_event anl_os_ready[ANL_OS_MAX_READY];
 static _Thread_local uint64_t anl_os_ready_count = 0;
 static _Thread_local int64_t anl_pipe_write_fd = -1;
+static _Thread_local char anl_os_recvfrom_ip[16];
+static _Thread_local int64_t anl_os_recvfrom_port = -1;
 
 #ifdef __linux__
 static uint32_t os_events_to_epoll(uint32_t events) {
@@ -3038,6 +3040,114 @@ int64_t anl_os_connect_v4(int64_t fd, const char *ip, int64_t len, uint32_t port
   (void)ip;
   (void)len;
   (void)port;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_sendto_v4(int64_t fd, const void *data, int64_t len,
+                         const char *ip, int64_t ip_len, uint32_t port) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (len < 0) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  struct sockaddr_in addr;
+  if (!os_parse_v4(ip, ip_len, port, &addr)) return -1;
+  static const unsigned char empty = 0;
+  const void *buf = data != NULL ? data : (const void *)&empty;
+  if (len > 0 && data == NULL) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  ssize_t n;
+  do {
+    n = sendto((int)fd, buf, (size_t)len, MSG_NOSIGNAL | MSG_DONTWAIT,
+               (const struct sockaddr *)&addr, (socklen_t)sizeof(addr));
+  } while (n < 0 && errno == EINTR);
+  return (int64_t)n;
+#else
+  (void)fd;
+  (void)data;
+  (void)len;
+  (void)ip;
+  (void)ip_len;
+  (void)port;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_recvfrom_v4(int64_t fd, void *buf, int64_t max_len) {
+#ifdef __linux__
+  if (fd < 0) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (max_len < 0 || (buf == NULL && max_len > 0)) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (max_len > ANL_OS_MAX_IO) max_len = ANL_OS_MAX_IO;
+  static unsigned char empty = 0;
+  void *rbuf = buf != NULL ? buf : (void *)&empty;
+  struct sockaddr_in peer;
+  socklen_t plen;
+  ssize_t n;
+  do {
+    plen = (socklen_t)sizeof(peer);
+    memset(&peer, 0, sizeof(peer));
+    n = recvfrom((int)fd, rbuf, (size_t)max_len, MSG_DONTWAIT,
+                 (struct sockaddr *)&peer, &plen);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return -1;
+  if (peer.sin_family == AF_INET &&
+      inet_ntop(AF_INET, &peer.sin_addr, anl_os_recvfrom_ip,
+                sizeof(anl_os_recvfrom_ip)) != NULL) {
+    anl_os_recvfrom_port = (int64_t)ntohs(peer.sin_port);
+  } else {
+    anl_os_recvfrom_ip[0] = '\0';
+    anl_os_recvfrom_port = -1;
+  }
+  return (int64_t)n;
+#else
+  (void)fd;
+  (void)buf;
+  (void)max_len;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_recvfrom_v4_peer_ip(char *buf, int64_t cap) {
+#ifdef __linux__
+  if (buf == NULL || cap <= 0) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  size_t n = strlen(anl_os_recvfrom_ip);
+  if ((int64_t)n >= cap) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  memcpy(buf, anl_os_recvfrom_ip, n + 1u);
+  return (int64_t)n;
+#else
+  (void)buf;
+  (void)cap;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_recvfrom_v4_peer_port(void) {
+#ifdef __linux__
+  return anl_os_recvfrom_port;
+#else
   errno = OS_ENOSYS;
   return -1;
 #endif

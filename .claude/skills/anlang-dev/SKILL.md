@@ -64,6 +64,7 @@ make crypto-sign-test  # Ed25519 RFC 8032 sign/verify, X25519 RFC 7748 shared se
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
 make fs-async-test     # std.fs async worker pool/queue/cancel/large-file dual-backend smoke
 make fs-locking-test   # std.os/std.fs pread/pwrite/ftruncate/fsync/chmod/chown/flock/fcntl locks/atomic replace dual-backend smoke
+make os-udp-sendto-test # std.os unconnected IPv4 UDP sendto_v4/recvfrom_v4/recvfrom_v4_into + source peer queries dual-backend ASan/fd-leak smoke
 make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull streaming tokenizer dual-backend/ASan/large/deep smoke
 make json-patch-test   # std.json RFC 6902 JSON Patch + RFC 7396 JSON Merge Patch dual-backend vectors, atomic rollback, error classes, handle lifecycle, deep/large, ASan/LSAN
 make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)

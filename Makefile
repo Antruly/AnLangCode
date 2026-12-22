@@ -915,6 +915,9 @@ os-net-test: all
 reuseport-test: all
 	python3 tests/os_setsockopt_smoke.py
 
+os-udp-sendto-test: all
+	python3 tests/os_udp_sendto_smoke.py
+
 os-fd-test: all
 	python3 tests/os_fd_smoke.py
 

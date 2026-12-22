@@ -4146,7 +4146,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
        atom_is(head, "os.errno") || atom_is(head, "os.pipe") ||
        atom_is(head, "os.pipe_write") || atom_is(head, "os.sol_socket") ||
        atom_is(head, "os.so_reuseaddr") || atom_is(head, "os.so_reuseport") ||
-       atom_is(head, "os.so_keepalive")) && len == 1) {
+       atom_is(head, "os.so_keepalive") ||
+       atom_is(head, "os.recvfrom_v4_peer_ip") ||
+       atom_is(head, "os.recvfrom_v4_peer_port")) && len == 1) {
     return true;
   }
   if ((atom_is(head, "os.epoll_event_token") || atom_is(head, "os.epoll_event_events") ||
@@ -4194,21 +4196,23 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return true;
   }
   if ((atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
-       atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) && len == 5) {
+       atom_is(head, "os.recv_into") || atom_is(head, "os.send_from") ||
+       atom_is(head, "os.recvfrom_v4_into")) && len == 5) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report) &&
            consume_temp_operand(fnv, state, items[4], report);
   }
-  if (atom_is(head, "os.setsockopt") && len == 5) {
+  if ((atom_is(head, "os.setsockopt") || atom_is(head, "os.sendto_v4")) &&
+      len == 5) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[3], report) &&
            consume_temp_operand(fnv, state, items[4], report);
   }
   if ((atom_is(head, "os.read") || atom_is(head, "os.write") || atom_is(head, "os.send") ||
-       atom_is(head, "os.recv") || atom_is(head, "os.listen") ||
-       atom_is(head, "os.shutdown")) && len == 3) {
+       atom_is(head, "os.recv") || atom_is(head, "os.recvfrom_v4") ||
+       atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) && len == 3) {
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
@@ -5725,6 +5729,10 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
              atom_is(head, "os.socket_dgram") || atom_is(head, "os.bind_v4") ||
              atom_is(head, "os.listen") || atom_is(head, "os.accept") ||
              atom_is(head, "os.connect_v4") || atom_is(head, "os.send") ||
+             atom_is(head, "os.sendto_v4") || atom_is(head, "os.recvfrom_v4") ||
+             atom_is(head, "os.recvfrom_v4_into") ||
+             atom_is(head, "os.recvfrom_v4_peer_ip") ||
+             atom_is(head, "os.recvfrom_v4_peer_port") ||
              atom_is(head, "os.recv") || atom_is(head, "os.local_port") ||
              atom_is(head, "os.set_reuseaddr") || atom_is(head, "os.setsockopt") ||
              atom_is(head, "os.socket_error") ||

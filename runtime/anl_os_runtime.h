@@ -48,6 +48,11 @@ int anl_os_bind_v4(int64_t fd, const char *ip, int64_t len, uint32_t port);
 int anl_os_listen(int64_t fd, uint32_t backlog);
 int64_t anl_os_accept(int64_t fd);
 int64_t anl_os_connect_v4(int64_t fd, const char *ip, int64_t len, uint32_t port);
+int64_t anl_os_sendto_v4(int64_t fd, const void *data, int64_t len,
+                         const char *ip, int64_t ip_len, uint32_t port);
+int64_t anl_os_recvfrom_v4(int64_t fd, void *buf, int64_t max_len);
+int64_t anl_os_recvfrom_v4_peer_ip(char *buf, int64_t cap);
+int64_t anl_os_recvfrom_v4_peer_port(void);
 int64_t anl_os_send(int64_t fd, const void *data, int64_t len);
 int64_t anl_os_recv(int64_t fd, void *buf, int64_t max_len);
 int64_t anl_os_local_port(int64_t fd);

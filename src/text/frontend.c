@@ -12709,7 +12709,8 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
   if (atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
-      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) {
+      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from") ||
+      atom_is(head, "os.recvfrom_v4_into")) {
     if (len != 5)
       return fail(g->ctx, expr, "os zero-copy I/O takes fd, handle, off, len");
     const anl_sexpr *ft = NULL, *ht = NULL, *ot = NULL, *lt = NULL;
@@ -12723,7 +12724,9 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                        "os zero-copy I/O requires i64 fd, i64 handle, u64 off, u64 len");
     const char *op = atom_is(head, "os.read_into") ? "os.read_into" :
                      atom_is(head, "os.write_from") ? "os.write_from" :
-                     atom_is(head, "os.recv_into") ? "os.recv_into" : "os.send_from";
+                     atom_is(head, "os.recv_into") ? "os.recv_into" :
+                     atom_is(head, "os.send_from") ? "os.send_from"
+                                                   : "os.recvfrom_v4_into";
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu %%%zu))",
                          t, op, fv, hv, ov, lv))
@@ -12915,6 +12918,56 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s %%%zu %%%zu %%%zu))", t, op, fv, iv, pv)) return false;
     *out_type = make_type_atom(bind_op ? "bool" : "i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.sendto_v4")) {
+    if (len != 5)
+      return fail(g->ctx, expr, "os.sendto_v4 takes fd, data, ip, port");
+    const anl_sexpr *ft = NULL, *dt = NULL, *it = NULL, *pt = NULL;
+    size_t fv = 0, dv = 0, iv = 0, pv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &dt, &dv) ||
+        !lower_expr(g, items[3], &it, &iv) ||
+        !lower_expr(g, items[4], &pt, &pv))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(dt, "string") ||
+        !atom_is(it, "string") || !atom_is(pt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.sendto_v4 requires i64 fd, string data, string ip, u32 port");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.sendto_v4 %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, dv, iv, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4")) {
+    if (len != 3)
+      return fail(g->ctx, expr, "os.recvfrom_v4 takes fd and max_len");
+    const anl_sexpr *ft = NULL, *mt = NULL;
+    size_t fv = 0, mv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &mt, &mv) ||
+        !atom_is(ft, "i64") || !atom_is(mt, "u64"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.recvfrom_v4 requires i64 fd and u64 max_len");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.recvfrom_v4 %%%zu %%%zu))",
+                         t, fv, mv)) return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4_peer_ip")) {
+    if (len != 1)
+      return fail(g->ctx, expr, "os.recvfrom_v4_peer_ip takes no operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.recvfrom_v4_peer_ip))", t))
+      return false;
+    *out_type = make_type_atom("string"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4_peer_port")) {
+    if (len != 1)
+      return fail(g->ctx, expr, "os.recvfrom_v4_peer_port takes no operands");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.recvfrom_v4_peer_port))", t))
+      return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
   if (atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) {
     if (len != 3) return fail(g->ctx, expr, "os listen/shutdown takes fd and u32");

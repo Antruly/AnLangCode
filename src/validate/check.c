@@ -7754,7 +7754,8 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *produces = true; return true;
   }
   if (atom_is(head, "os.read_into") || atom_is(head, "os.write_from") ||
-      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from")) {
+      atom_is(head, "os.recv_into") || atom_is(head, "os.send_from") ||
+      atom_is(head, "os.recvfrom_v4_into")) {
     if (len != 5)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "os zero-copy I/O takes fd, handle, off, len");
@@ -7949,6 +7950,48 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = atom_is(head, "os.bind_v4")
                        ? type_basic(fc->checker, ANL_SEM_BOOL, 0, false)
                        : type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.sendto_v4")) {
+    if (len != 5)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.sendto_v4 takes fd, data, ip, port");
+    anl_sem_type *f = NULL, *d = NULL, *i = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &d) ||
+        !lookup_temp(fc, items[3], &i) || !lookup_temp(fc, items[4], &p) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        d->kind != ANL_SEM_STRING || i->kind != ANL_SEM_STRING ||
+        p->kind != ANL_SEM_INT || p->bits != 32 || p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.sendto_v4 requires i64 fd, string data, string ip, u32 port");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4")) {
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.recvfrom_v4 takes fd and max_len");
+    anl_sem_type *f = NULL, *m = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &m) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        m->kind != ANL_SEM_INT || m->bits != 64 || m->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.recvfrom_v4 requires i64 fd and u64 max_len");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4_peer_ip")) {
+    if (len != 1)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.recvfrom_v4_peer_ip takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_STRING, 0, false);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.recvfrom_v4_peer_port")) {
+    if (len != 1)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.recvfrom_v4_peer_port takes no operands");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
   if (atom_is(head, "os.listen") || atom_is(head, "os.shutdown")) {

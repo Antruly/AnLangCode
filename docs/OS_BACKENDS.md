@@ -45,7 +45,7 @@
 | 文件与 I/O | `read`/`write`/`file_open_read`/`file_open_write`/`file_open_append`/`seek` | 文件同步路径；异步文件操作由 `io_uring`/IOCP 新原语承载 |
 | 管道/复制/fcntl | `pipe`/`pipe_write`/`dup`/`dup2`/`fcntl` | Linux 专用；Windows 用句柄复制/继承封装等价语义，BSD 走 POSIX 兼容实现 |
 | stat/路径 | `stat_size`/`stat_mode`/`stat_mtime`/`stat_kind`、`fstat_*`、`rename`/`unlink`/`mkdir`/`rmdir`/`symlink` | 复用：Linux/POSIX 走 libc，Windows 走 `GetFileAttributesEx`/`SetFileInformationByHandle` 等封装并保持同签名 |
-| socket | `socket_stream`/`socket_dgram`/`bind_v4`/`listen`/`accept`/`connect_v4`/`send`/`recv`/`local_port`/`set_reuseaddr`/`setsockopt`/`socket_error`/`shutdown` | Linux/POSIX 保持 POSIX sockets；Windows 后端映射到 Winsock 并保持相同数值错误语义（`setsockopt` 仅 Linux 真实现，非 Linux 返回 `ENOSYS`） |
+| socket | `socket_stream`/`socket_dgram`/`bind_v4`/`listen`/`accept`/`connect_v4`/`send`/`recv`/`sendto_v4`/`recvfrom_v4`/`recvfrom_v4_into`/`recvfrom_v4_peer_ip`/`recvfrom_v4_peer_port`/`local_port`/`set_reuseaddr`/`setsockopt`/`socket_error`/`shutdown` | Linux/POSIX 保持 POSIX sockets；Windows 后端映射到 Winsock 并保持相同数值错误语义（`setsockopt` 与未连接 IPv4 UDP `sendto_v4`/`recvfrom_v4*` 仅 Linux 真实现，非 Linux 返回 `ENOSYS`） |
 
 关键边界决策：
 
@@ -53,7 +53,8 @@
 - 计划新增的 `os.io_uring_*`、`os.kqueue_*`、`os.iocp_*`/winsock 扩展各自有独立命名空间，互不覆盖。
 - `std.async` 对外 API（`new`/`add`/`remove`/`wait`/`ready_handle`/`ready_events`/`timer_*`/`close`）与事件掩码 `1=read`、`2=write`、`4=error` 保持不变；provider 差异被限制在运行时内部。
 - 套接字选项：`std.os.setsockopt(fd i64, level u32, optname u32, optval u32) -> i64` 在 Linux 调用真实 `setsockopt(2)`（`level` 为 `sol_socket()`，`optname` 支持 `so_reuseaddr()`/`so_reuseport()`/`so_keepalive()`，`optval` 仅接受 0/1）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0`/已关闭返回 `EBADF`，非法 level/optname/optval 返回 `EINVAL`）；非 Linux 平台返回 `-1` 并设置 `ENOSYS`。`make reuseport-test` 覆盖真实 loopback TCP 双 `SO_REUSEPORT` 同端口监听并均 accept、`SO_REUSEADDR` 正例与上述边界负例的解释器/原生 ASan 一致行为。
-- 现有 `std.os` 的线程局部就绪缓冲（64 项）、`pipe_write` 线程局部槽位、16 MiB `read` 上限、4096 字节路径检查继续作为安全契约的一部分。
+- 非连接 IPv4 UDP：`std.os.sendto_v4(fd i64, data string, ip string, port u32) -> i64` 在 Linux 对 `struct sockaddr_in` 调用 `sendto(2)`（`MSG_NOSIGNAL | MSG_DONTWAIT`）并重试 `EINTR`，零长度字符串发送空数据报返回 `0`；`recvfrom_v4(fd i64, max_len u64) -> string` 与零拷贝 `recvfrom_v4_into(fd i64, h i64, off u64, len u64) -> i64` 调用 `recvfrom(2)`（`MSG_DONTWAIT`，接收上限 16 MiB，超长数据报截断到 `max_len`），成功时记录源地址与主机字节序端口，供当前线程 `recvfrom_v4_peer_ip()` / `recvfrom_v4_peer_port()` 读回（未成功接收前分别为 `""` / `-1`）；`fd < 0` 或已关闭返回 `EBADF`，非法点分十进制 IPv4 或 `port > 65535` 返回 `EINVAL`，空队列非阻塞返回 `EAGAIN` 并保留 `errno`（`recvfrom_v4` 返回空串，`recvfrom_v4_into` 返回 `-1`），非 Linux 平台全部返回 `ENOSYS` 桩；既有连接式 UDP `send`/`recv`/`setsockopt` 语义不变。`make os-udp-sendto-test`（`tests/os_udp_sendto_smoke.py`，raw 标记 `OS_UDP_SENDTO_OK`）覆盖双 socket 往返与源地址/端口正确性、零长度/截断/16 MiB 上限、空队列 `EAGAIN`、非法 ip/port/fd 与零拷贝句柄/范围负例，以及解释器/原生 ASan 逐行一致和 fd 泄漏检查。
+- 现有 `std.os` 的线程局部就绪缓冲（64 项）、`pipe_write` 线程局部槽位、`recvfrom_v4` 源地址/端口线程局部槽位、16 MiB `read` 上限、4096 字节路径检查继续作为安全契约的一部分。
 
 ## 3. 平台后端矩阵
 

@@ -2423,6 +2423,10 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_listen", "declare i32 @anl_os_listen(i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_accept", "declare i64 @anl_os_accept(i64)") &&
          ensure_plain_decl(b, "R:anl_os_connect_v4", "declare i64 @anl_os_connect_v4(i64, ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_sendto_v4", "declare i64 @anl_os_sendto_v4(i64, ptr, i64, ptr, i64, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_recvfrom_v4", "declare i64 @anl_os_recvfrom_v4(i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_recvfrom_v4_peer_ip", "declare i64 @anl_os_recvfrom_v4_peer_ip(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_recvfrom_v4_peer_port", "declare i64 @anl_os_recvfrom_v4_peer_port()") &&
          ensure_plain_decl(b, "R:anl_os_send", "declare i64 @anl_os_send(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_recv", "declare i64 @anl_os_recv(i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
@@ -7842,7 +7846,8 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "os.read_into") || atom_eq(head, "os.write_from") ||
-      atom_eq(head, "os.recv_into") || atom_eq(head, "os.send_from")) {
+      atom_eq(head, "os.recv_into") || atom_eq(head, "os.send_from") ||
+      atom_eq(head, "os.recvfrom_v4_into")) {
     if (len != 5) return bfail(b, op, "os zero-copy I/O takes fd, handle, off, len");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
     if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
@@ -7852,7 +7857,8 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (!ensure_os_decls(b) || !ensure_bytes_decls(b)) return false;
     const int zop = atom_eq(head, "os.read_into") ? 0 :
                     atom_eq(head, "os.recv_into") ? 1 :
-                    atom_eq(head, "os.write_from") ? 2 : 3;
+                    atom_eq(head, "os.write_from") ? 2 :
+                    atom_eq(head, "os.send_from") ? 3 : 4;
     char *r = new_val(f);
     em(f, "  %s = call i64 @anl_os_zcopy(i64 %d, i64 %s, i64 %s, i64 %s, i64 %s)",
        r, zop, v1, v2, v3, v4);
@@ -8072,6 +8078,50 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
     }
     em(f, "  %s = call i64 @anl_os_connect_v4(i64 %s, ptr %s, i64 %s, i32 %s)", r, v1, ip, ipl, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.sendto_v4")) {
+    if (len != 5) return bfail(b, op, "os.sendto_v4 takes fd, data, ip, port");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *dp=new_val(f),*dl=new_val(f),*ip=new_val(f),*ipl=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", ipl, v3);
+    em(f, "  %s = call i64 @anl_os_sendto_v4(i64 %s, ptr %s, i64 %s, ptr %s, i64 %s, i32 %s)",
+       r, v1, dp, dl, ip, ipl, v4);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.recvfrom_v4")) {
+    if (len != 3) return bfail(b, op, "os.recvfrom_v4 takes fd and max_len");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_os_recvfrom_v4_string(i64 %s, i64 %s)",
+       r, v1, v2);
+    b->need_os = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "os.recvfrom_v4_peer_ip")) {
+    if (len != 1) return bfail(b, op, "os.recvfrom_v4_peer_ip takes no operands");
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call { ptr, i64 } @anl_os_recvfrom_v4_peer_ip_string()", r);
+    b->need_os = true;
+    *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+  }
+  if (atom_eq(head, "os.recvfrom_v4_peer_port")) {
+    if (len != 1) return bfail(b, op, "os.recvfrom_v4_peer_port takes no operands");
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_recvfrom_v4_peer_port()", r);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "os.listen") || atom_eq(head, "os.shutdown")) {
@@ -12310,13 +12360,19 @@ static const char k_anl_os_zcopy_helpers[] =
 "  ret i64 %r1\n"
 "chkwrite:\n"
 "  %iswrite = icmp eq i64 %op, 2\n"
-"  br i1 %iswrite, label %dowrite, label %dosend\n"
+"  br i1 %iswrite, label %dowrite, label %chksend\n"
 "dowrite:\n"
 "  %r2 = call i64 @anl_os_write(i64 %fd, ptr %buf, i64 %len)\n"
 "  ret i64 %r2\n"
+"chksend:\n"
+"  %issend = icmp eq i64 %op, 3\n"
+"  br i1 %issend, label %dosend, label %dorecvfrom\n"
 "dosend:\n"
 "  %r3 = call i64 @anl_os_send(i64 %fd, ptr %buf, i64 %len)\n"
 "  ret i64 %r3\n"
+"dorecvfrom:\n"
+"  %r4 = call i64 @anl_os_recvfrom_v4(i64 %fd, ptr %buf, i64 %len)\n"
+"  ret i64 %r4\n"
 "}\n"
 ;
 
@@ -15289,6 +15345,44 @@ static const char k_anl_os_helpers[] =
 "\n"
 ;
 
+static const char k_anl_os_udp_helpers[] =
+"define internal dso_local { ptr, i64 } @anl_os_recvfrom_v4_string(i64 %fd, i64 %maxlen) nounwind {\n"
+"entry:\n"
+"  %toolarge = icmp ugt i64 %maxlen, 16777216\n"
+"  %clamped = select i1 %toolarge, i64 16777216, i64 %maxlen\n"
+"  %iszero = icmp eq i64 %clamped, 0\n"
+"  br i1 %iszero, label %empty, label %alloc\n"
+"empty:\n"
+"  %zbuf = call ptr @anl_alloc_or_abort(i64 1)\n"
+"  %zcall = call i64 @anl_os_recvfrom_v4(i64 %fd, ptr %zbuf, i64 0)\n"
+"  %z1 = insertvalue { ptr, i64 } undef, ptr %zbuf, 0\n"
+"  %z2 = insertvalue { ptr, i64 } %z1, i64 0, 1\n"
+"  ret { ptr, i64 } %z2\n"
+"alloc:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 %clamped)\n"
+"  %n = call i64 @anl_os_recvfrom_v4(i64 %fd, ptr %buf, i64 %clamped)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n\n"
+"  %toomuch = icmp sgt i64 %n0, %clamped\n"
+"  %n1 = select i1 %toomuch, i64 %clamped, i64 %n0\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n1, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+"define internal dso_local { ptr, i64 } @anl_os_recvfrom_v4_peer_ip_string() nounwind {\n"
+"entry:\n"
+"  %buf = call ptr @anl_alloc_or_abort(i64 16)\n"
+"  %n = call i64 @anl_os_recvfrom_v4_peer_ip(ptr %buf, i64 16)\n"
+"  %neg = icmp slt i64 %n, 0\n"
+"  %n0 = select i1 %neg, i64 0, i64 %n\n"
+"  %r1 = insertvalue { ptr, i64 } undef, ptr %buf, 0\n"
+"  %r2 = insertvalue { ptr, i64 } %r1, i64 %n0, 1\n"
+"  ret { ptr, i64 } %r2\n"
+"}\n"
+"\n"
+;
+
 static const char k_anl_fs_helpers[] =
 "define internal dso_local { ptr, i64 } @anl_file_list_dir_string(ptr %path, i64 %plen, ptr %fb, i64 %fblen) nounwind {\n"
 "entry:\n"
@@ -16280,7 +16374,8 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
         !anl_buf_append(out, k_anl_fs_walk_helper, strlen(k_anl_fs_walk_helper))) return ANL_ERR_OOM;
   }
   if (b.need_os) {
-    if (!anl_buf_append(out, k_anl_os_helpers, strlen(k_anl_os_helpers))) return ANL_ERR_OOM;
+    if (!anl_buf_append(out, k_anl_os_helpers, strlen(k_anl_os_helpers)) ||
+        !anl_buf_append(out, k_anl_os_udp_helpers, strlen(k_anl_os_udp_helpers))) return ANL_ERR_OOM;
   }
   if (b.need_os && b.need_bytes) {
     if (!anl_buf_append(out, k_anl_os_zcopy_helpers, strlen(k_anl_os_zcopy_helpers))) return ANL_ERR_OOM;
