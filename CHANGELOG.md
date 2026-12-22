@@ -11,6 +11,28 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 7 generic associated types (GAT) design specification:
+  new `docs/TRAITS_GAT.md` defines the `(assoc type NAME (type-params
+  (T ...)))` trait declaration syntax and constraints, impl GAT binding form
+  `(assoc type NAME (type-params (U ...)) TYPE)`, associated projection and
+  monomorphization substitution rules for generic impls, trait default bodies,
+  supertrait transitivity, generic function projections and `(const.trait ...)`
+  targets, unchanged coherence/orphan rules, optional `.anh`
+  `(traits ...)`/`(impls ...)` contract extensions with byte-identical
+  trait-free output, stable diagnostic/error-code tables, explicit non-goals
+  (HRTB, const generics, trait-level type parameters, specialization), a phased
+  implementation plan with per-phase acceptance commands, and risks/sync
+  checklist. `docs/TRAITS.md` records the stage 7 status line and links to the
+  specification while keeping the existing stable `E_UNSUPPORTED` text
+  `generic associated types are not supported in this version`. New
+  `make traits-gat-spec-test` (`tests/traits_gat_spec_smoke.py`) validates the
+  documentation contract, links and sync surfaces and runs 6+ GAT forms through
+  the current compiler to assert stable `E_UNSUPPORTED`/`E_TYPE_INVALID`
+  rejection with exit code 1 and no crash, plus non-GAT dual-backend
+  regression checks; no compiler source behavior is changed. Docs
+  (`docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
+  `docs/AI_TOOLING.md`, Makefile, CI, `scripts/check_sync.py` and changelog are
+  synced.
 - Interpreter/LLVM region/own/shared parity proof gate: new
   `make region-parity-test` (`tests/region_parity_smoke.py`) proves identical
   dual-backend output for region alloc/borrow/reborrow (shared and mutable),

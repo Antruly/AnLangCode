@@ -370,6 +370,8 @@ traits-super-test: all
 traits-const-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_const_smoke.py
+traits-gat-spec-test: all
+	python3 tests/traits_gat_spec_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

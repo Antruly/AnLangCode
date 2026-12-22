@@ -35,6 +35,7 @@ make traits-generic-test # 泛型/blanket impl type-params/bounds/嵌套类型�
 make traits-assoc-test # 关联类型声明/绑定、trait 方法签名/默认体/call.trait 替换、泛型 impl 绑定、投影单态化、稳定诊断、.anlir/import/.anh、双后端与 ASan/LSan
 make traits-const-test # 关联常量声明/绑定、`(const.trait (TRAIT TYPE) NAME)` 访问与 `(assoc-const ...)` 投影单态化、trait 默认体/impl 方法/泛型函数/泛型 impl、稳定诊断、.anlir/import/.anh、双后端与 ASan/LSan
 make traits-spec-test # trait/impl 诊断契约与设计文档门禁
+make traits-gat-spec-test # 阶段 7 GAT 规格设计门禁：docs/TRAITS_GAT.md 章节/禁词/链接与当前编译器 6+ GAT 形态稳定 E_UNSUPPORTED/E_TYPE_INVALID 拒绝、退出码 1、无崩溃（tests/traits_gat_spec_smoke.py）
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity
