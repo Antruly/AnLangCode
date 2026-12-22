@@ -4171,9 +4171,15 @@ static bool check_ffi_args(anl_fn_ctx *fc, const anl_sexpr *form,
            type_equal(arg_type, expected);
     }
     if (arg_type->kind == ANL_SEM_CALLBACK_FN) {
-      return chk_fail(fc->checker, items[arg_start + i],
-                      ANL_DIAG_UNSUPPORTED, "V16",
-                      "variadic callback arguments are not supported");
+      /* Variadic callback arguments are exported C function pointers passed
+       * through the variadic GP/stack slots; defer signature support limits
+       * to the callback trampoline / interpreter call planning. */
+      if (arg_type->callback_fn == NULL) {
+        return chk_fail(fc->checker, items[arg_start + i],
+                        ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "variadic FFI argument type is not supported");
+      }
+      ok = true;
     }
     if (!ok) {
       return chk_fail(fc->checker, items[arg_start + i],

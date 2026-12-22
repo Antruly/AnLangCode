@@ -278,6 +278,8 @@ jobs:
         run: make ffi-union-varargs-test
       - name: C FFI multi-callback interpreter and native parity test
         run: make ffi-multi-callback-test
+      - name: C FFI variadic callback interpreter and native parity test
+        run: make variadic-callbacks-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: std.strmap arena segment storage dual-backend and ASan/LSan smoke

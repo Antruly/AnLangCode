@@ -249,7 +249,16 @@ MAIN_BINDING = f'''(anlbind 1 (id example.uv)
     (fn spill_dvec (symbol "anl_test_spill_dvec")
       (params (a c-double) (b c-double) (c c-double) (d c-double)
         (e c-double) (f c-double) (g c-double) (v dvec) (x c-double))
-      (ret c-double) (effects pure) (unwind none))))
+      (ret c-double) (effects pure) (unwind none))
+    (fn variadic_apply_cb (symbol "anl_test_variadic_apply_cb")
+      (params (n c-int)) (ret c-int) (effects pure) (unwind none)
+      (variadic true))
+    (fn variadic_two_cb (symbol "anl_test_variadic_two_cb")
+      (params (x c-int)) (ret c-int) (effects pure) (unwind none)
+      (variadic true))
+    (fn variadic_cb_double (symbol "anl_test_variadic_cb_double")
+      (params (n c-int)) (ret c-double) (effects pure) (unwind none)
+      (variadic true))))
 '''
 
 MAIN_BINDING_PATH = CASES / "uv.anlbind"
@@ -608,6 +617,40 @@ def test_fnptr_variadic_parity():
         fail("variadic call.fnptr missing explicit varargs function type")
 
 
+def test_variadic_callback_parity():
+    src = '''(anl 1 (module smoke.uvvcb)
+  (fn cb1 (params (a i32)) (ret i32) (effects) (export c)
+    (return (add a (const i32 1))))
+  (fn cb2 (params (a i32)) (ret i32) (effects) (export c)
+    (return (add a (const i32 2))))
+  (fn cbd (params (x f64)) (ret f64) (effects) (export c)
+    (return (fmul x (const f64 2.0))))
+  (fn main (params) (ret i32) (effects io)
+    (let f1 (unsafe (export.fnptr cb1)))
+    (let f2 (unsafe (export.fnptr cb2)))
+    (let fd (unsafe (export.fnptr cbd)))
+    (println (unsafe (call.extern example.uv variadic_apply_cb
+      (const i32 2) f1 (const i32 10) (const i32 20))))
+    (println (unsafe (call.extern example.uv variadic_two_cb
+      (const i32 10) f1 f2)))
+    (println (unsafe (call.extern example.uv variadic_cb_double
+      (const i32 2) fd (const f32 1.5) (const f64 2.25))))
+    (println (unsafe (call.extern example.uv variadic_cb_double
+      (const i32 9) fd
+      (const f64 1.0) (const f64 2.0) (const f64 3.0) (const f64 4.0)
+      (const f64 5.0) (const f64 6.0) (const f64 7.0) (const f64 8.0)
+      (const f64 9.0))))
+    (return (const i32 0))))
+'''
+    _, path = write_case("uv_variadic_cb", {"main.anl": src})
+    check_ffi_pair("variadic callback extras parity", MAIN_BINDING_PATH, path,
+                   b"32\n122\n7.5\n90\n",
+                   check_ir=['call i32 (i32, ...) @\"anl_test_variadic_apply_cb\"',
+                             'call i32 (i32, ...) @\"anl_test_variadic_two_cb\"',
+                             'call double (i32, ...) @\"anl_test_variadic_cb_double\"',
+                             'ptr @cbd'])
+
+
 def test_negative_boundaries():
     # Variable-argument binding whose C target aborts if actually called.
     var_binding = make_binding(
@@ -656,10 +699,12 @@ def test_negative_boundaries():
                  "E_TYPE_MISMATCH",
                  ["variadic FFI argument type is not supported"])
 
-    # Variadic callback extras are still explicitly unsupported.
+    # Variadic callback extras with an unsupported callback signature
+    # (four doubles) are rejected by the interpreter before touching target.
     src = '''(anl 1 (module smoke.uv_badcb)
-  (fn cb (params (a i32)) (ret i32) (effects) (export c)
-    (return a))
+  (fn cb (params (a f64) (b f64) (c f64) (d f64)) (ret f64)
+    (effects) (export c)
+    (return (fadd (fadd a b) (fadd c d))))
   (fn main (params) (ret i32) (effects io)
     (let f (unsafe (export.fnptr cb)))
     (let r (unsafe (call.extern example.uvneg forbidden_var (const i32 1) f)))
@@ -667,9 +712,11 @@ def test_negative_boundaries():
     (return (const i32 0))))
 '''
     _, path = write_case("neg_variadic_cb", {"main.anl": src})
-    check_reject("variadic callback extra rejected",
-                 [ANLANG, "ffi-run", ABI, var_binding, path],
-                 "E_UNSUPPORTED", ["variadic callback arguments are not supported"])
+    run_ffi_check("variadic callback checker accepts signature", var_binding,
+                  path)
+    check_ffi_run_reject("variadic callback wrong signature rejected",
+                         var_binding, path,
+                         ["unsupported callback signature in reference interpreter"])
 
     # Over-limit argument list (64 fixed/variadic arguments maximum).
     args = " ".join("(const i32 1)" for _ in range(64))
@@ -785,6 +832,7 @@ def main():
         print("note: libasan not found; ASan/LSan LD_PRELOAD checks will note skip")
     test_positive_dual_backend()
     test_fnptr_variadic_parity()
+    test_variadic_callback_parity()
     test_negative_boundaries()
     test_docs_sync()
     shutil.rmtree(CASES, ignore_errors=True)

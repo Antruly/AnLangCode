@@ -1219,6 +1219,9 @@ ffi-union-varargs-test: all $(TEST_FFI_LIB)
 ffi-multi-callback-test: all $(TEST_FFI_LIB)
 	python3 tests/ffi-multi-callback_smoke.py
 
+variadic-callbacks-test: all $(TEST_FFI_LIB)
+	python3 tests/variadic_callbacks_smoke.py
+
 bytes-raw-test: all
 	python3 tests/bytes_raw_smoke.py
 

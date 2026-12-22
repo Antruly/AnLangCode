@@ -393,7 +393,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - `(lib.open "NAME")`、`(lib.symbol HANDLE BINDING FN)`、`(lib.close HANDLE)`；
 - `(ffi.make BINDING TYPE (field NAME EXPR)...)` 构造 C 结构体/联合体按值聚合（联合体可只提供当前活动成员，多个成员按写入顺序覆盖偏移 0 字节）；
 - `(ffi.get AGG FIELD)` 读取按值聚合字段（会自动消费临时聚合值，联合体读取按 ABI 重新解释位模式）；
-- `(call.extern BINDING FN args...)`、`(call.fnptr F args...)`（变参绑定在固定参数后接受额外实参，按 C 默认实参提升并支持按值聚合）；
+- `(call.extern BINDING FN args...)`、`(call.fnptr F args...)`（变参绑定在固定参数后接受额外实参，按 C 默认实参提升并支持按值聚合和导出 C 回调函数指针）；
 - `(export.fnptr FN)` 获取声明为 `(export c)` 的函数的回调指针；
 - `(extern.global.get BINDING GLOBAL)`、`(extern.global.set BINDING GLOBAL VALUE)`；
 - 函数的 `(effects ...)` 后可以写 `(export c)` 声明 C 回调导出。
@@ -536,7 +536,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 
 ## 7. 当前限制
 
-- FFI 按值聚合支持结构体、联合体与嵌套聚合参数/返回及变参调用；超过 16 个回调参数、聚合/嵌套函数指针回调签名与变参回调实参仍显式拒绝；FFI 函数参数类型由生成的 Core 检查；
+- FFI 按值聚合支持结构体、联合体与嵌套聚合参数/返回及变参调用（含变参导出 C 回调实参）；超过 16 个回调参数与聚合/嵌套函数指针回调签名仍显式拒绝；FFI 函数参数类型由生成的 Core 检查；
 - 浮点（`f32`/`f64` 的 `fadd`/`fsub`/`fmul`/`fdiv`、比较与 `cast`）与位运算（`band`/`bor`/`bxor`/`bitnot`、`shl`/`shr`）已支持并由解释器与原生双后端测试覆盖；`i128`/`u128` 128 位整数目前仅能被解析/检查接受，解释器算术报 `E_UNSUPPORTED`、LLVM 后端不具备完整 128 位代码生成/打印支持（见 [LLVM_BACKEND.md](LLVM_BACKEND.md) §4）；
 - 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
 - 可见性：函数、类型或常量名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；

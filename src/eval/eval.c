@@ -4189,6 +4189,106 @@ static void ffi_place_scalar_bits(anl_ffi_call_frame *cframe,
   }
 }
 
+static bool ffi_cb_type_from_sem(const anl_sem_type *type,
+                                 anl_ffi_type *out) {
+  if (type == NULL || out == NULL) {
+    return false;
+  }
+  memset(out, 0, sizeof(*out));
+  switch (type->kind) {
+    case ANL_SEM_UNIT:
+      out->kind = ANL_FFI_VOID;
+      return true;
+    case ANL_SEM_BOOL:
+      out->kind = ANL_FFI_BOOL;
+      out->bits = 8u;
+      out->size = 1u;
+      out->align = 1u;
+      return true;
+    case ANL_SEM_INT:
+      if (type->bits != 8u && type->bits != 16u && type->bits != 32u &&
+          type->bits != 64u) {
+        return false;
+      }
+      out->kind = ANL_FFI_INT;
+      out->bits = type->bits;
+      out->is_signed = type->is_signed;
+      out->size = type->bits / 8u;
+      out->align = out->size;
+      return true;
+    case ANL_SEM_FLOAT:
+      if (type->bits != 32u && type->bits != 64u) {
+        return false;
+      }
+      out->kind = ANL_FFI_FLOAT;
+      out->bits = type->bits;
+      out->size = type->bits / 8u;
+      out->align = out->size;
+      return true;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      out->kind = ANL_FFI_POINTER;
+      out->bits = 64u;
+      out->size = 8u;
+      out->align = 8u;
+      return true;
+    default:
+      /* Aggregates, nested function pointers and other non-scalar callback
+       * signatures remain an explicit interpreter boundary. */
+      return false;
+  }
+}
+
+static bool ffi_vararg_callback_sig(anl_eval_ctx *ev,
+                                    const anl_fn_entry *entry,
+                                    anl_ffi_sig **out) {
+  *out = NULL;
+  if (entry == NULL || entry->decl == NULL) {
+    return false;
+  }
+  const anl_sexpr *params = find_fn_field(entry->decl, "params");
+  const anl_sexpr *ret = find_fn_field(entry->decl, "ret");
+  if (params == NULL || !is_list(params) || params->as.list.len < 1u ||
+      ret == NULL || !is_list(ret) || ret->as.list.len != 2) {
+    return false;
+  }
+  const size_t count = params->as.list.len - 1u;
+  anl_ffi_sig *sig = (anl_ffi_sig *)ev_alloc(ev, sizeof(*sig),
+                                             _Alignof(anl_ffi_sig));
+  if (sig == NULL) {
+    return false;
+  }
+  memset(sig, 0, sizeof(*sig));
+  if (count > 0u) {
+    sig->params = (anl_ffi_type *)ev_alloc(
+        ev, count * sizeof(anl_ffi_type), _Alignof(anl_ffi_type));
+    if (sig->params == NULL) {
+      return false;
+    }
+    memset(sig->params, 0, count * sizeof(anl_ffi_type));
+  }
+  sig->param_count = count;
+  for (size_t i = 0; i < count; ++i) {
+    const anl_sexpr *param = params->as.list.items[i + 1u];
+    if (!is_list(param) || param->as.list.len != 2) {
+      return false;
+    }
+    anl_sem_type *ptype = NULL;
+    if (!eval_resolve_type(ev, param->as.list.items[1], &ptype) ||
+        ptype == NULL ||
+        !ffi_cb_type_from_sem(ptype, &sig->params[i])) {
+      return false;
+    }
+  }
+  anl_sem_type *rtype = NULL;
+  if (!eval_resolve_type(ev, ret->as.list.items[1], &rtype) || rtype == NULL ||
+      !ffi_cb_type_from_sem(rtype, &sig->ret)) {
+    return false;
+  }
+  *out = sig;
+  return true;
+}
+
 static bool ffi_vararg_type_from_value(const anl_eval_value *arg,
                                        anl_ffi_type *out) {
   if (arg == NULL || arg->type == NULL || out == NULL) {
@@ -4452,12 +4552,24 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
     } else {
       if (arg_values[i]->type != NULL &&
           arg_values[i]->type->kind == ANL_SEM_CALLBACK_FN) {
-        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                "reference interpreter does not support variadic callback "
-                "arguments");
-        goto done;
-      }
-      if (!ffi_vararg_type_from_value(arg_values[i], &extra_types[i])) {
+        const anl_fn_entry *entry =
+            (const anl_fn_entry *)arg_values[i]->type->callback_fn;
+        if (entry == NULL) {
+          entry = (const anl_fn_entry *)arg_values[i]->as.callback_entry;
+        }
+        anl_ffi_sig *sig = NULL;
+        if (entry == NULL || !ffi_vararg_callback_sig(ev, entry, &sig)) {
+          ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                  "reference interpreter rejects unsupported callback "
+                  "signature in reference interpreter");
+          goto done;
+        }
+        extra_types[i].kind = ANL_FFI_POINTER;
+        extra_types[i].bits = 64u;
+        extra_types[i].size = 8u;
+        extra_types[i].align = 8u;
+        extra_types[i].sig = sig;
+      } else if (!ffi_vararg_type_from_value(arg_values[i], &extra_types[i])) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "variadic FFI argument type is not supported");
         goto done;

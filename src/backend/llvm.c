@@ -2908,7 +2908,8 @@ static bool ffi_promote_vararg(bfn *f, const anl_sexpr *arg,
   }
   if (cty != NULL && is_atom(cty)) {
     if (atom_eq(cty, "ptr") || atom_eq(cty, "ptr-mut") ||
-        atom_eq(cty, "rawptr") || atom_eq(cty, "rawptr-mut")) {
+        atom_eq(cty, "rawptr") || atom_eq(cty, "rawptr-mut") ||
+        atom_eq(cty, "__callback")) {
       if (strcmp(vty, "ptr") != 0) return false;
       out_ft->kind = ANL_FFI_POINTER;
       out_ft->bits = 64u;

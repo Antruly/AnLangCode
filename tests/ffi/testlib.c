@@ -683,3 +683,78 @@ int64_t anl_test_apply_16_cb(anl_test_int_cb cb0, anl_test_int_cb cb1,
   }
   return (int64_t)(uint64_t)h;
 }
+
+/* Variadic callback helpers (variadic-callbacks-test). */
+int32_t anl_test_variadic_apply_cb(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int32_t (*cb)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    int32_t x = va_arg(ap, int32_t);
+    s += cb(x);
+  }
+  va_end(ap);
+  return s;
+}
+
+int32_t anl_test_variadic_two_cb(int32_t x, ...) {
+  va_list ap;
+  va_start(ap, x);
+  int32_t (*cb1)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  int32_t (*cb2)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  va_end(ap);
+  return cb1(x) * 10 + cb2(x);
+}
+
+double anl_test_variadic_cb_double(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double (*cb)(double) = va_arg(ap, double (*)(double));
+  double s = 0.0;
+  for (int32_t i = 0; i < n; ++i) {
+    double d = va_arg(ap, double);
+    s += cb(d);
+  }
+  va_end(ap);
+  return s;
+}
+
+int32_t anl_test_variadic_cb_stack(int32_t a, int32_t b, int32_t c, int32_t d,
+                                   int32_t e, int32_t f, ...) {
+  va_list ap;
+  va_start(ap, f);
+  int32_t (*cb)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  int32_t x = va_arg(ap, int32_t);
+  va_end(ap);
+  return a + b + c + d + e + f + cb(x);
+}
+
+int32_t anl_test_variadic_mixed_cb(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int32_t (*ci)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  double (*cd)(double) = va_arg(ap, double (*)(double));
+  int32_t a = va_arg(ap, int32_t);
+  double b = va_arg(ap, double);
+  va_end(ap);
+  return ci(a) * 100 + (int32_t)(cd(b) * 10.0);
+}
+
+int32_t anl_test_variadic_cb_after_d(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double d = va_arg(ap, double);
+  int32_t (*cb)(int32_t) = va_arg(ap, int32_t (*)(int32_t));
+  int32_t x = va_arg(ap, int32_t);
+  va_end(ap);
+  return (int32_t)(d * 10.0) + cb(x);
+}
+
+void anl_test_variadic_cb_void(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  void (*cb)(int32_t) = va_arg(ap, void (*)(int32_t));
+  for (int32_t i = 0; i < n; ++i) cb(va_arg(ap, int32_t));
+  va_end(ap);
+}

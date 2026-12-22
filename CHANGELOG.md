@@ -11,6 +11,32 @@ conventional commit subjects.
 
 ### Added
 
+- Variadic FFI callback arguments: exported C function pointers passed after
+  `...` in variadic FFI calls are now accepted by the checker and executed
+  end-to-end. Per x86-64 System V, callback arguments occupy GP or stack slots
+  (never SSE registers), receive independent reference-interpreter trampoline
+  slots, count toward the existing 16-callback-per-call limit, and keep C
+  default argument promotions and `%al` SSE register counts correct when mixed
+  with narrow integers, booleans, floats/doubles and pointers. The reference
+  interpreter derives the callback signature from the exported function,
+  rejects unsupported callback signatures (aggregate/nested function pointer
+  or over-limit common callback forms) before touching the C target with
+  `E_UNSUPPORTED` (`reference interpreter ...`), and still rejects non-callback
+  invalid variadic argument types with `E_TYPE_MISMATCH`. The LLVM backend
+  emits the explicit variadic call with `ptr` callback arguments. New
+  `make variadic-callbacks-test` (`tests/variadic_callbacks_smoke.py`, marker
+  `VARIADIC_CALLBACKS_OK`) covers single/two/mixed variadic callbacks, promoted
+  float arguments with callbacks, the 8/9-argument SSE count boundary, stack
+  callback passing, dynamic `lib.symbol`/`call.fnptr`, negative signature/type
+  and 17-callback cases, interpreter-vs-clang parity, emit-llvm determinism,
+  and ASan/LSan. `tests/ffi_union_varargs_smoke.py` replaces its old
+  check-time rejection with dual-backend variadic callback coverage and new
+  negatives; docs (`docs/C_FFI.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/ANL_FORMAT.md`, `docs/AI_TOOLING.md`), Makefile, CI,
+  `.claude/skills/anlang-dev/SKILL.md` and `scripts/check_sync.py` are synced,
+  while `docs/STDLIB.md` and `anlang/docs/STDLIB.md` remain byte-identical and
+  unchanged.
+
 - Native ABI v1 source imports for native modules: `anh --native`, `anlo`
   and `build --anl-shared` now accept `(import ...)` of pure AnLang stdlib
   modules (`std/string.anl`, `std/io.anl`) and ordinary `.anl` source modules
