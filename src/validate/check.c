@@ -5397,6 +5397,111 @@ static bool check_dyn_make_concrete_op(anl_fn_ctx *fc, const anl_sexpr *form,
   return true;
 }
 
+static bool check_call_dyn_concrete_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                       anl_sem_type **result_type,
+                                       bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 11u || !is_atom(items[1]) || !is_atom(items[2]) ||
+      !is_atom(items[3]) || !is_atom(items[4]) || !is_atom(items[5]) ||
+      !is_atom(items[6]) || !is_form(items[7], "effects") ||
+      !is_form(items[8], "params")) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed call.dyn.concrete instruction");
+  }
+  for (size_t i = 0; i < items[3]->as.atom.len; ++i) {
+    if (!is_digit((unsigned char)items[3]->as.atom.data[i])) {
+      return chk_fail(chk, items[3], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed call.dyn.concrete vtable slot");
+    }
+  }
+  const bool recv_own = atom_is(items[4], "own");
+  const bool recv_ref = atom_is(items[4], "ref");
+  const bool recv_ref_mut = atom_is(items[4], "ref-mut");
+  if (!recv_own && !recv_ref && !recv_ref_mut) {
+    return chk_fail(chk, items[4], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed call.dyn.concrete receiver kind");
+  }
+  const bool method_mut = atom_is(items[5], "mut");
+  if (!method_mut && !atom_is(items[5], "shared")) {
+    return chk_fail(chk, items[5], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed call.dyn.concrete method receiver kind");
+  }
+  if (!atom_is(items[6], "yes") && !atom_is(items[6], "no")) {
+    return chk_fail(chk, items[6], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed call.dyn.concrete safety flag");
+  }
+  const anl_sexpr *trait_name = items[1];
+  const anl_sexpr *method_name = items[2];
+  anl_sem_type *recv_type = NULL;
+  if (!lookup_temp(fc, items[10], &recv_type)) {
+    return false;
+  }
+  const anl_sem_type *dyn_type = NULL;
+  if (recv_own) {
+    if (recv_type->kind != ANL_SEM_DYN) {
+      return chk_fail(chk, items[10], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "call.dyn receiver type mismatch");
+    }
+    dyn_type = recv_type;
+  } else if (recv_ref) {
+    if (recv_type->kind != ANL_SEM_REF || recv_type->inner == NULL ||
+        recv_type->inner->kind != ANL_SEM_DYN) {
+      return chk_fail(chk, items[10], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "call.dyn receiver type mismatch");
+    }
+    dyn_type = recv_type->inner;
+  } else {
+    if (recv_type->kind != ANL_SEM_REF_MUT || recv_type->inner == NULL ||
+        recv_type->inner->kind != ANL_SEM_DYN) {
+      return chk_fail(chk, items[10], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "call.dyn receiver type mismatch");
+    }
+    dyn_type = recv_type->inner;
+  }
+  if (dyn_type->dyn_trait == NULL ||
+      !atoms_equal(dyn_type->dyn_trait, trait_name)) {
+    return chk_fail(chk, items[10], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn receiver type mismatch");
+  }
+  if (method_mut && recv_ref) {
+    return chk_fail_fmt(chk, items[10], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "call.dyn mutable method requires a mutable trait "
+                        "object borrow");
+  }
+  const anl_sexpr *params_form = items[8];
+  const size_t arg_count = len - 11u;
+  if (params_form->as.list.len - 1u != arg_count) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn argument count does not match trait method "
+                    "signature");
+  }
+  for (size_t i = 0; i < arg_count; ++i) {
+    anl_sem_type *expected = NULL;
+    if (!resolve_inline_type(fc, params_form->as.list.items[i + 1u],
+                             &expected)) {
+      return false;
+    }
+    anl_sem_type *actual = NULL;
+    if (!lookup_temp(fc, items[11u + i], &actual)) {
+      return false;
+    }
+    if (!type_equal(actual, expected)) {
+      return chk_fail_fmt(chk, items[11u + i], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                          "call.dyn argument type mismatch");
+    }
+  }
+  (void)method_name;
+  anl_sem_type *ret_type = NULL;
+  if (!resolve_inline_type(fc, items[9], &ret_type)) {
+    return false;
+  }
+  *result_type = ret_type;
+  *produces = ret_type->kind != ANL_SEM_UNIT;
+  return true;
+}
+
 static bool check_call_dyn_op(anl_fn_ctx *fc, const anl_sexpr *form) {
   anl_type_checker *chk = fc->checker;
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
@@ -5428,8 +5533,8 @@ static bool check_call_dyn_op(anl_fn_ctx *fc, const anl_sexpr *form) {
   if (!chk_require_trait_object_safe(chk, trait_name, trait, form)) {
     return false;
   }
-  return chk_fail_fmt(chk, form, ANL_DIAG_UNSUPPORTED, "TYPE",
-                      "call.dyn is not supported in this version");
+  return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                  "call.dyn must be lowered before type checking");
 }
 
 static bool check_method_op(anl_fn_ctx *fc, const anl_sexpr *form) {
@@ -5537,6 +5642,9 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
   }
   if (atom_is(head, "call.dyn")) {
     return check_call_dyn_op(fc, form);
+  }
+  if (atom_is(head, "call.dyn.concrete")) {
+    return check_call_dyn_concrete_op(fc, form, result_type, produces);
   }
   if (atom_is(head, "method")) {
     return check_method_op(fc, form);
@@ -15654,6 +15762,46 @@ static bool gen_infer_op_type_concrete(anl_gen_ctx *g, const anl_sexpr *expr,
     *out = gen_new_list(g, parts, 2u, expr->span);
     return *out != NULL;
   }
+  if (atom_is(head, "call.dyn.concrete") && len >= 10u) {
+    *out = items[9];
+    return true;
+  }
+  if ((atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut") ||
+       atom_is(head, "reborrow.shared") || atom_is(head, "reborrow.mut")) &&
+      len == 4u && is_atom(items[2])) {
+    const anl_sexpr *inner = NULL;
+    if (atom_is(head, "borrow.shared") || atom_is(head, "borrow.mut")) {
+      if (!gen_place_type_concrete(g, items[3], &inner)) return false;
+    } else {
+      const anl_sexpr *src = NULL;
+      if (!gen_lookup_value_type_concrete(g, items[3], &src) ||
+          !is_list(src) || src->as.list.len != 3u) {
+        return false;
+      }
+      inner = src->as.list.items[2];
+    }
+    const bool is_mut = atom_is(head, "borrow.mut") ||
+                        atom_is(head, "reborrow.mut");
+    anl_sexpr *head_atom = gen_new_atom(g, is_mut ? "ref-mut" : "ref",
+                                        is_mut ? 7u : 3u, expr->span);
+    if (head_atom == NULL) return false;
+    const anl_sexpr *parts[3] = {head_atom, items[2], inner};
+    *out = gen_new_list(g, parts, 3u, expr->span);
+    return *out != NULL;
+  }
+  if (atom_is(head, "shared.borrow") && len == 4u && is_atom(items[2])) {
+    const anl_sexpr *handle = NULL;
+    if (!gen_lookup_value_type_concrete(g, items[3], &handle) ||
+        !is_list(handle) || handle->as.list.len != 2u) {
+      return false;
+    }
+    anl_sexpr *head_atom = gen_new_atom(g, "ref", 3u, expr->span);
+    if (head_atom == NULL) return false;
+    const anl_sexpr *parts[3] = {head_atom, items[2],
+                                 handle->as.list.items[1]};
+    *out = gen_new_list(g, parts, 3u, expr->span);
+    return *out != NULL;
+  }
   if (atom_is(head, "const") && len >= 2u) {
     *out = items[1];
     return true;
@@ -15872,7 +16020,9 @@ typedef struct gen_dyn_slot {
   bool has_receiver;
 } gen_dyn_slot;
 
-static bool gen_trait_method_receiver_is_self_ref(const anl_sexpr *method) {
+static bool gen_trait_method_receiver_info(const anl_sexpr *method,
+                                           bool *out_mut,
+                                           const anl_sexpr **out_region) {
   const anl_sexpr *params = find_fn_field(method, "params");
   if (params == NULL || !is_list(params) || params->as.list.len < 2u) {
     return false;
@@ -15880,12 +16030,21 @@ static bool gen_trait_method_receiver_is_self_ref(const anl_sexpr *method) {
   const anl_sexpr *param = params->as.list.items[1];
   if (!is_list(param) || param->as.list.len != 2u) return false;
   const anl_sexpr *pt = param->as.list.items[1];
-  return is_list(pt) && pt->as.list.len == 3u &&
-         is_atom(pt->as.list.items[0]) &&
-         (atom_is(pt->as.list.items[0], "ref") ||
-          atom_is(pt->as.list.items[0], "ref-mut")) &&
-         is_atom(pt->as.list.items[2]) &&
-         atom_is(pt->as.list.items[2], "Self");
+  if (!is_list(pt) || pt->as.list.len != 3u ||
+      !is_atom(pt->as.list.items[0]) ||
+      (!atom_is(pt->as.list.items[0], "ref") &&
+       !atom_is(pt->as.list.items[0], "ref-mut")) ||
+      !is_atom(pt->as.list.items[1]) || !is_atom(pt->as.list.items[2]) ||
+      !atom_is(pt->as.list.items[2], "Self")) {
+    return false;
+  }
+  if (out_mut != NULL) *out_mut = atom_is(pt->as.list.items[0], "ref-mut");
+  if (out_region != NULL) *out_region = pt->as.list.items[1];
+  return true;
+}
+
+static bool gen_trait_method_receiver_is_self_ref(const anl_sexpr *method) {
+  return gen_trait_method_receiver_info(method, NULL, NULL);
 }
 
 static bool gen_dyn_collect_slots(anl_gen_ctx *g,
@@ -15965,6 +16124,433 @@ static bool gen_dyn_collect_slots(anl_gen_ctx *g,
     slot->has_receiver = gen_trait_method_receiver_is_self_ref(method);
   }
   return true;
+}
+
+typedef struct gen_dyn_region_bind {
+  const anl_sexpr *formal;
+  const anl_sexpr *actual;
+} gen_dyn_region_bind;
+
+static bool gen_dyn_formal_region(const anl_sexpr *regions_form,
+                                  const anl_sexpr *atom) {
+  if (!is_atom(atom) || !is_list(regions_form)) return false;
+  for (size_t i = 1; i < regions_form->as.list.len; ++i) {
+    if (atoms_equal(regions_form->as.list.items[i], atom)) return true;
+  }
+  return false;
+}
+
+static const anl_sexpr *gen_dyn_region_lookup(
+    const gen_dyn_region_bind *binds, size_t count,
+    const anl_sexpr *formal) {
+  for (size_t i = 0; i < count; ++i) {
+    if (atoms_equal(binds[i].formal, formal)) return binds[i].actual;
+  }
+  return NULL;
+}
+
+static void gen_dyn_region_map_bind(const anl_sexpr *regions_form,
+                                    gen_dyn_region_bind *binds, size_t *count,
+                                const anl_sexpr *formal,
+                                const anl_sexpr *actual) {
+  if (!gen_dyn_formal_region(regions_form, formal) || !is_atom(actual)) {
+    return;
+  }
+  if (gen_dyn_region_lookup(binds, *count, formal) != NULL) return;
+  if (*count >= 32u) return;
+  binds[*count].formal = formal;
+  binds[*count].actual = actual;
+  *count += 1u;
+}
+
+static bool gen_dyn_bind_regions_type(const anl_sexpr *regions_form,
+                                      gen_dyn_region_bind *binds,
+                                      size_t *count,
+                                      const anl_sexpr *formal,
+                                      const anl_sexpr *actual) {
+  if (formal == NULL || actual == NULL || !is_list(formal) ||
+      !is_list(actual) || formal->as.list.len != actual->as.list.len ||
+      formal->as.list.len == 0u) {
+    return true;
+  }
+  const anl_sexpr *fhead = formal->as.list.items[0];
+  const anl_sexpr *ahead = actual->as.list.items[0];
+  if (!is_atom(fhead) || !is_atom(ahead) || !atoms_equal(fhead, ahead)) {
+    return true;
+  }
+  if ((atom_is(fhead, "ref") || atom_is(fhead, "ref-mut") ||
+       atom_is(fhead, "slice") || atom_is(fhead, "slice-mut")) &&
+      formal->as.list.len == 3u) {
+    gen_dyn_region_map_bind(regions_form, binds, count,
+                            formal->as.list.items[1],
+                            actual->as.list.items[1]);
+    return gen_dyn_bind_regions_type(regions_form, binds, count,
+                                     formal->as.list.items[2],
+                                     actual->as.list.items[2]);
+  }
+  for (size_t i = 1; i < formal->as.list.len; ++i) {
+    if (!gen_dyn_bind_regions_type(regions_form, binds, count,
+                                   formal->as.list.items[i],
+                                   actual->as.list.items[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool gen_dyn_subst_region_type(anl_gen_ctx *g,
+                                      const anl_sexpr *regions_form,
+                                      const gen_dyn_region_bind *binds,
+                                      size_t count, const anl_sexpr *t,
+                                      bool *unbound,
+                                      const anl_sexpr **out) {
+  if (t == NULL) {
+    *out = t;
+    return true;
+  }
+  if (is_atom(t) || !is_list(t) || t->as.list.len == 0u) {
+    *out = t;
+    return true;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)t->as.list.items;
+  const size_t len = t->as.list.len;
+  const anl_sexpr *head = items[0];
+  const bool is_ref = is_atom(head) &&
+      (atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+       atom_is(head, "slice") || atom_is(head, "slice-mut")) &&
+      len == 3u;
+  const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+      g, len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (new_items == NULL) return false;
+  for (size_t i = 0; i < len; ++i) new_items[i] = items[i];
+  if (is_ref) {
+    const anl_sexpr *reg = items[1];
+    const anl_sexpr *mapped = gen_dyn_region_lookup(binds, count, reg);
+    if (mapped != NULL) {
+      new_items[1] = mapped;
+    } else if (gen_dyn_formal_region(regions_form, reg)) {
+      *unbound = true;
+    }
+    const anl_sexpr *inner = NULL;
+    if (!gen_dyn_subst_region_type(g, regions_form, binds, count, items[2],
+                                   unbound, &inner)) {
+      return false;
+    }
+    new_items[2] = inner;
+  } else {
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *child = NULL;
+      if (!gen_dyn_subst_region_type(g, regions_form, binds, count,
+                                     items[i], unbound, &child)) {
+        return false;
+      }
+      new_items[i] = child;
+    }
+  }
+  *out = gen_new_list(g, new_items, len, t->span);
+  return *out != NULL;
+}
+
+static bool gen_dyn_find_slot_rec(anl_gen_ctx *g,
+                                  const anl_sexpr *trait_name,
+                                  const anl_sexpr *target_trait,
+                                  const anl_sexpr *method_name,
+                                  const anl_sexpr *at,
+                                  const anl_sexpr **seen,
+                                  size_t *seen_count, size_t *count,
+                                  bool *found, size_t *out_slot,
+                                  const anl_sexpr **out_method) {
+  if (*found) return true;
+  if (!is_atom(trait_name)) {
+    return gen_fail(g, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid trait name in call.dyn");
+  }
+  for (size_t i = 0; i < *seen_count; ++i) {
+    if (atoms_equal(seen[i], trait_name)) return true;
+  }
+  if (*seen_count >= 64u) {
+    return gen_fail(g, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "too many supertraits in trait object vtable");
+  }
+  seen[(*seen_count)++] = trait_name;
+  const anl_sexpr *trait = gen_find_trait_decl(g, trait_name);
+  if (trait == NULL) {
+    return gen_fail_fmt(g, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown trait %.*s", (int)trait_name->as.atom.len,
+                        trait_name->as.atom.data);
+  }
+  const anl_sexpr *direct[64];
+  size_t direct_count = 0;
+  if (!gen_trait_collect_supertraits(g, trait, direct, 64u,
+                                     &direct_count)) {
+    return false;
+  }
+  for (size_t i = 0; i < direct_count; ++i) {
+    if (!gen_dyn_find_slot_rec(g, direct[i], target_trait, method_name, at,
+                               seen, seen_count, count, found, out_slot,
+                               out_method)) {
+      return false;
+    }
+    if (*found) return true;
+  }
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *method = trait->as.list.items[i];
+    if (!is_form(method, "fn") || method->as.list.len < 2u ||
+        !is_atom(method->as.list.items[1])) {
+      continue;
+    }
+    if (atoms_equal(trait_name, target_trait) &&
+        atoms_equal(method->as.list.items[1], method_name)) {
+      *out_slot = *count;
+      *out_method = method;
+      *found = true;
+      return true;
+    }
+    *count += 1u;
+  }
+  return true;
+}
+
+static bool gen_dyn_find_slot(anl_gen_ctx *g, const anl_sexpr *trait_name,
+                              const anl_sexpr *method_name,
+                              const anl_sexpr *at, size_t *out_slot,
+                              const anl_sexpr **out_method) {
+  const anl_sexpr *seen[64];
+  size_t seen_count = 0;
+  size_t count = 0;
+  bool found = false;
+  *out_slot = 0;
+  *out_method = NULL;
+  if (!gen_dyn_find_slot_rec(g, trait_name, trait_name, method_name, at,
+                             seen, &seen_count, &count, &found, out_slot,
+                             out_method)) {
+    return false;
+  }
+  if (!found) {
+    return gen_fail_fmt(g, method_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown trait method %.*s.%.*s",
+                        (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                        (int)method_name->as.atom.len,
+                        method_name->as.atom.data);
+  }
+  return true;
+}
+
+static bool gen_rewrite_call_dyn(anl_gen_ctx *g, const anl_sexpr *form,
+                                 const anl_gen_subst *subst,
+                                 anl_gen_instance *requester,
+                                 const anl_sexpr **out) {
+  (void)subst;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 4u || !is_atom(items[1]) || !is_type_param_name_chk(items[1])) {
+    return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.dyn must be (call.dyn TRAIT METHOD RECEIVER ARG...)");
+  }
+  const anl_sexpr *trait_name = items[1];
+  const anl_sexpr *method_name = items[2];
+  const anl_sexpr *trait = gen_find_trait_decl(g, trait_name);
+  if (trait == NULL) {
+    return gen_fail_fmt(g, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown trait %.*s", (int)trait_name->as.atom.len,
+                        trait_name->as.atom.data);
+  }
+  if (!is_atom(method_name) || !is_ident_atom(method_name)) {
+    return gen_fail(g, method_name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.dyn method must be a method name");
+  }
+  const anl_sexpr *trait_method = gen_trait_find_method(trait, method_name);
+  if (trait_method == NULL) {
+    return gen_fail_fmt(g, method_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown trait method %.*s.%.*s",
+                        (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                        (int)method_name->as.atom.len,
+                        method_name->as.atom.data);
+  }
+  if (!chk_require_trait_object_safe(g->chk, trait_name, trait, form)) {
+    g->failed = true;
+    return false;
+  }
+  bool method_mut = false;
+  const anl_sexpr *receiver_formal_region = NULL;
+  if (!gen_trait_method_receiver_info(trait_method, &method_mut,
+                                      &receiver_formal_region)) {
+    return gen_fail_fmt(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "call.dyn method %.*s.%.*s has no Self receiver",
+                        (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                        (int)method_name->as.atom.len,
+                        method_name->as.atom.data);
+  }
+  const anl_sexpr *recv_type = NULL;
+  if (!gen_lookup_value_type_concrete(g, items[3], &recv_type) ||
+      recv_type == NULL) {
+    return gen_fail(g, items[3], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.dyn requires a trait object receiver temporary");
+  }
+  const char *recv_kind = NULL;
+  const anl_sexpr *recv_region = NULL;
+  const anl_sexpr *inner_dyn = NULL;
+  if (is_list(recv_type) && recv_type->as.list.len == 2u &&
+      is_atom(recv_type->as.list.items[0]) &&
+      atom_is(recv_type->as.list.items[0], "dyn")) {
+    recv_kind = "own";
+    inner_dyn = recv_type;
+  } else if (is_list(recv_type) && recv_type->as.list.len == 3u &&
+             is_atom(recv_type->as.list.items[0]) &&
+             (atom_is(recv_type->as.list.items[0], "ref") ||
+              atom_is(recv_type->as.list.items[0], "ref-mut"))) {
+    recv_kind = atom_is(recv_type->as.list.items[0], "ref-mut") ? "ref-mut"
+                                                                : "ref";
+    recv_region = recv_type->as.list.items[1];
+    inner_dyn = recv_type->as.list.items[2];
+  } else {
+    return gen_fail(g, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn receiver type mismatch");
+  }
+  if (!is_list(inner_dyn) || inner_dyn->as.list.len != 2u ||
+      !is_atom(inner_dyn->as.list.items[0]) ||
+      !atom_is(inner_dyn->as.list.items[0], "dyn") ||
+      !is_atom(inner_dyn->as.list.items[1]) ||
+      !atoms_equal(inner_dyn->as.list.items[1], trait_name)) {
+    return gen_fail(g, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn receiver type mismatch");
+  }
+  if (method_mut && strcmp(recv_kind, "ref") == 0) {
+    return gen_fail(g, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn mutable method requires a mutable trait "
+                    "object borrow");
+  }
+  const anl_sexpr *mparams = find_fn_field(trait_method, "params");
+  if (mparams == NULL || !is_list(mparams) || mparams->as.list.len < 2u) {
+    return gen_fail_fmt(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "trait method %.*s.%.*s has no valid parameters",
+                        (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                        (int)method_name->as.atom.len,
+                        method_name->as.atom.data);
+  }
+  const size_t expected_args = mparams->as.list.len - 2u;
+  const size_t actual_args = len - 4u;
+  if (actual_args != expected_args) {
+    return gen_fail(g, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.dyn argument count does not match trait method "
+                    "signature");
+  }
+  const anl_sexpr *regions_form = find_fn_field(trait_method, "regions");
+  gen_dyn_region_bind binds[32];
+  size_t bind_count = 0;
+  if (recv_region != NULL && receiver_formal_region != NULL) {
+    gen_dyn_region_map_bind(regions_form, binds, &bind_count,
+                        receiver_formal_region, recv_region);
+  }
+  for (size_t i = 0; i < expected_args; ++i) {
+    const anl_sexpr *formal_param = mparams->as.list.items[i + 2u];
+    if (!is_list(formal_param) || formal_param->as.list.len != 2u) {
+      return gen_fail(g, formal_param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed trait method parameter");
+    }
+    const anl_sexpr *arg_type = NULL;
+    if (gen_lookup_value_type_concrete(g, items[4u + i], &arg_type) &&
+        arg_type != NULL) {
+      if (!gen_dyn_bind_regions_type(regions_form, binds, &bind_count,
+                                     formal_param->as.list.items[1],
+                                     arg_type)) {
+        return false;
+      }
+    }
+  }
+  const anl_sexpr **new_params = (const anl_sexpr **)gen_alloc(
+      g, (expected_args + 1u) * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (new_params == NULL) return false;
+  new_params[0] = gen_new_atom(g, "params", 6u, form->span);
+  if (new_params[0] == NULL) return false;
+  bool unbound = false;
+  for (size_t i = 0; i < expected_args; ++i) {
+    const anl_sexpr *formal_param = mparams->as.list.items[i + 2u];
+    const anl_sexpr *subst_type = NULL;
+    if (!gen_dyn_subst_region_type(g, regions_form, binds, bind_count,
+                                   formal_param->as.list.items[1],
+                                   &unbound, &subst_type)) {
+      return false;
+    }
+    const anl_sexpr *rewritten = NULL;
+    if (!gen_rewrite_type(g, subst_type, NULL, false, requester,
+                          &rewritten)) {
+      return false;
+    }
+    new_params[i + 1u] = rewritten;
+  }
+  const anl_sexpr *mret = find_fn_field(trait_method, "ret");
+  const anl_sexpr *raw_ret = NULL;
+  if (mret != NULL && is_list(mret) && mret->as.list.len == 2u) {
+    raw_ret = mret->as.list.items[1];
+  } else {
+    raw_ret = gen_new_atom(g, "unit", 4u, form->span);
+    if (raw_ret == NULL) return false;
+  }
+  const anl_sexpr *subst_ret = NULL;
+  if (!gen_dyn_subst_region_type(g, regions_form, binds, bind_count, raw_ret,
+                                 &unbound, &subst_ret)) {
+    return false;
+  }
+  if (unbound) {
+    return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.dyn cannot infer trait method region");
+  }
+  const anl_sexpr *rewritten_ret = NULL;
+  if (!gen_rewrite_type(g, subst_ret, NULL, false, requester,
+                        &rewritten_ret)) {
+    return false;
+  }
+  const anl_sexpr *effects = find_fn_field(trait_method, "effects");
+  if (effects == NULL || !is_form(effects, "effects")) {
+    return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "trait method is missing an effects declaration");
+  }
+  size_t slot_index = 0;
+  const anl_sexpr *slot_method = NULL;
+  if (!gen_dyn_find_slot(g, trait_name, method_name, form, &slot_index,
+                         &slot_method)) {
+    return false;
+  }
+  (void)slot_method;
+  char slot_buf[32];
+  int slot_n = snprintf(slot_buf, sizeof(slot_buf), "%zu", slot_index);
+  if (slot_n < 0 || (size_t)slot_n >= sizeof(slot_buf)) {
+    g->oom = true;
+    g->failed = true;
+    return false;
+  }
+  const anl_sexpr *params_form = gen_new_list(g, new_params, expected_args + 1u,
+                                              form->span);
+  if (params_form == NULL) return false;
+  const anl_sexpr *new_len_items[11] = {
+      gen_new_atom(g, "call.dyn.concrete", 17u, form->span),
+      trait_name,
+      method_name,
+      gen_new_atom(g, slot_buf, (size_t)slot_n, form->span),
+      gen_new_atom(g, recv_kind, strlen(recv_kind), form->span),
+      gen_new_atom(g, method_mut ? "mut" : "shared", method_mut ? 3u : 6u,
+                   form->span),
+      gen_new_atom(g, function_is_unsafe(trait_method) ? "yes" : "no",
+                   function_is_unsafe(trait_method) ? 3u : 2u, form->span),
+      effects,
+      params_form,
+      rewritten_ret,
+      items[3],
+  };
+  for (size_t i = 0; i < 11u; ++i) {
+    if (new_len_items[i] == NULL) return false;
+  }
+  const size_t new_len = 11u + expected_args;
+  const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+      g, new_len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+  if (new_items == NULL) return false;
+  for (size_t i = 0; i < 11u; ++i) new_items[i] = new_len_items[i];
+  for (size_t i = 0; i < expected_args; ++i) {
+    new_items[11u + i] = items[4u + i];
+  }
+  *out = gen_new_list(g, new_items, new_len, form->span);
+  return *out != NULL;
 }
 
 static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
@@ -16130,6 +16716,9 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
     }
     *out = gen_new_list(g, new_items, new_len, form->span);
     return *out != NULL;
+  }
+  if (atom_is(head, "call.dyn")) {
+    return gen_rewrite_call_dyn(g, form, subst, requester, out);
   }
   if (atom_is(head, "call.trait")) {
     if (len < 3u) {

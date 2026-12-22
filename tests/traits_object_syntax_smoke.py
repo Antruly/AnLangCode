@@ -297,8 +297,8 @@ def test_roundtrip_and_imports():
     # The saved lowered Core is structurally accepted and rejected by the
     # execution-path gate (dyn.make has priority over the plain dyn type).
     expect_gate(
-        "anlir_roundtrip_combined", core, "E_UNSUPPORTED", "TYPE",
-        "call.dyn is not supported in this version")
+        "anlir_roundtrip_combined", core, "E_TYPE_INVALID", "ANL",
+        "unknown expression form")
     ROUNDTRIP_COUNT += 1
 
     # Import expansion preserves all four forms and mangles imported traits.
@@ -339,8 +339,8 @@ def test_roundtrip_and_imports():
         if needle not in low:
             fail(f"import expansion lost resolved dyn form {needle!r}", low)
     expect_gate(
-        "imported_dyn_gate", main_path, "E_UNSUPPORTED", "TYPE",
-        "call.dyn is not supported in this version")
+        "imported_dyn_gate", main_path, "E_TYPE_INVALID", "ANL",
+        "unknown expression form")
     ROUNDTRIP_COUNT += 1
 
     # Trait not visible in the importing module reports an unknown trait.
@@ -416,8 +416,8 @@ def test_anlir_forms():
         (let %1 (call.dyn Tr get %0))
         (return %1))))
 ''' + main_fn + "  ))\n",
-         "E_UNSUPPORTED", "TYPE",
-         "call.dyn is not supported in this version"),
+         "E_TYPE_MISMATCH", "TYPE",
+         "call.dyn receiver type mismatch"),
         ("ir_method", '''  (functions
     (fn f (params (x u64)) (ret u32) (effects)
       (blocks (block @entry
@@ -435,7 +435,7 @@ def test_anlir_forms():
         expect_gate(label, path, code, rule, msg,
                     full_matrix=(label in ("ir_dyn_make", "ir_call_dyn",
                                            "ir_method")),
-                    parse_can_pass=(label == "ir_dyn_make"))
+                    parse_can_pass=(label in ("ir_dyn_make", "ir_call_dyn")))
         ROUNDTRIP_COUNT += 1
 
     # Malformed / unknown trait forms in .anlir share the same structural
@@ -774,8 +774,8 @@ def test_gates():
   (fn f (params (x u64)) (ret u64) (effects)
     (return (call.dyn Tr get x)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-         "call.dyn is not supported in this version"),
+''', "E_TYPE_MISMATCH", "TYPE",
+         "call.dyn receiver type mismatch"),
         ("gate_method_short", f'''(anl 1
   (module smoke.obj_syntax_gate_m1)
 {trait}
@@ -803,7 +803,7 @@ def test_gates():
         expect_gate(label, path, code, rule, msg,
                     full_matrix=label in ("gate_dyn_make",
                                           "gate_call_dyn", "gate_method_short"),
-                    parse_can_pass=(label == "gate_dyn_make"))
+                    parse_can_pass=(label in ("gate_dyn_make", "gate_call_dyn")))
     # Stage 8B: previously gated object-safe dyn type is accepted.
     pos_type = f'''(anl 1
   (module smoke.obj_syntax_gate_t_pos)

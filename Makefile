@@ -394,6 +394,9 @@ traits-object-syntax-test: all
 traits-object-safety-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_object_safety_smoke.py
+traits-object-dyn-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_object_dyn_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

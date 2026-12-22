@@ -12,7 +12,6 @@ typedef enum core_dyn_gate_kind {
   CORE_DYN_GATE_NONE = 0,
   CORE_DYN_GATE_TYPE,
   CORE_DYN_GATE_DYN_MAKE,
-  CORE_DYN_GATE_CALL_DYN,
   CORE_DYN_GATE_METHOD
 } core_dyn_gate_kind;
 
@@ -3305,7 +3304,6 @@ static bool core_validate_call_dyn_form(anl_core_parser *p,
   if (!core_require_trait_object_safe(p, trait_name, trait, form)) {
     return false;
   }
-  core_note_dyn_gate(p, form, CORE_DYN_GATE_CALL_DYN);
   return true;
 }
 
@@ -4278,10 +4276,6 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
       case CORE_DYN_GATE_TYPE:
         return core_fail_at_code(p, p->dyn_gate_expr, ANL_DIAG_UNKNOWN_NAME,
                                  "NAME", "unknown type dyn");
-      case CORE_DYN_GATE_CALL_DYN:
-        return core_fail_at_code(
-            p, p->dyn_gate_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
-            "call.dyn is not supported in this version");
       case CORE_DYN_GATE_METHOD:
         return core_fail_at_code(p, p->dyn_gate_expr,
                                  ANL_DIAG_TYPE_INVALID, "ANL",

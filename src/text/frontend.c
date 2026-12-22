@@ -5170,11 +5170,12 @@ static bool lower_call_dyn(anl_fn_gen *g, const anl_sexpr *expr,
   const anl_sexpr *recv_type = NULL;
   size_t recv_temp = 0;
   if (!lower_expr(g, items[3], &recv_type, &recv_temp)) return false;
-  (void)recv_type;
   size_t arg_temps[32];
+  const anl_sexpr *arg_types[32];
   for (size_t i = 0; i < arg_count; ++i) {
-    const anl_sexpr *at = NULL;
-    if (!lower_expr(g, items[i + 4u], &at, &arg_temps[i])) return false;
+    if (!lower_expr(g, items[i + 4u], &arg_types[i], &arg_temps[i])) {
+      return false;
+    }
   }
   const anl_sexpr *mret = fn_find_field_anl(method, "ret");
   const anl_sexpr *ret_type = (mret != NULL && is_list(mret) &&
@@ -5182,18 +5183,51 @@ static bool lower_call_dyn(anl_fn_gen *g, const anl_sexpr *expr,
                                   ? mret->as.list.items[1]
                                   : make_type_atom("unit");
   if (ret_type == NULL) return false;
+  const anl_sexpr *mparams = fn_find_field_anl(method, "params");
+  const anl_sexpr *mregions = fn_find_field_anl(method, "regions");
+  anl_call_region_map rmap;
+  memset(&rmap, 0, sizeof(rmap));
+  if (mparams != NULL && is_list(mparams) && mparams->as.list.len >= 2u) {
+    const anl_sexpr *recv_param = mparams->as.list.items[1];
+    if (is_list(recv_param) && recv_param->as.list.len == 2u &&
+        is_list(recv_param->as.list.items[1]) &&
+        recv_param->as.list.items[1]->as.list.len == 3u &&
+        is_atom(recv_param->as.list.items[1]->as.list.items[1]) &&
+        is_list(recv_type) && recv_type->as.list.len == 3u &&
+        is_atom(recv_type->as.list.items[1])) {
+      region_map_bind_frontend(
+          &rmap, recv_param->as.list.items[1]->as.list.items[1],
+          recv_type->as.list.items[1]);
+    }
+    for (size_t i = 0; i < arg_count; ++i) {
+      if (mparams->as.list.len <= i + 2u) break;
+      const anl_sexpr *param = mparams->as.list.items[i + 2u];
+      if (!is_list(param) || param->as.list.len != 2u) continue;
+      (void)type_match_regions_frontend(arg_types[i], param->as.list.items[1],
+                                        mregions, &rmap);
+    }
+  }
+  if (rmap.count > 0u) {
+    ret_type = subst_regions_frontend(ctx, ret_type, &rmap);
+    if (ret_type == NULL) return false;
+  }
   anl_buf line;
   anl_buf_init(&line);
   bool ok = true;
   size_t result = 0;
+  const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0;
   if (as_statement) {
-    ok = emit_str(ctx, &line, "(call.dyn ") &&
+    ok = emit_str(ctx, &line,
+                  (wrap_unsafe ? "(unsafe (call.dyn " : "(call.dyn ")) &&
          write_sexpr(ctx, &line, trait_name) &&
          emit_str(ctx, &line, " ") &&
          write_sexpr(ctx, &line, method_name);
   } else {
     result = g->temp_counter++;
-    ok = emitf(ctx, &line, "(let %%%zu (call.dyn ", result) &&
+    ok = emitf(ctx, &line,
+               (wrap_unsafe ? "(let %%%zu (unsafe (call.dyn "
+                            : "(let %%%zu (call.dyn "),
+               result) &&
          write_sexpr(ctx, &line, trait_name) &&
          emit_str(ctx, &line, " ") &&
          write_sexpr(ctx, &line, method_name);
@@ -5202,7 +5236,10 @@ static bool lower_call_dyn(anl_fn_gen *g, const anl_sexpr *expr,
   for (size_t i = 0; ok && i < arg_count; ++i) {
     ok = emitf(ctx, &line, " %%%zu", arg_temps[i]);
   }
-  ok = ok && emit_str(ctx, &line, as_statement ? ")" : "))");
+  const char *tail = wrap_unsafe
+                         ? (as_statement ? "))" : ")))")
+                         : (as_statement ? ")" : "))");
+  ok = ok && emit_str(ctx, &line, tail);
   if (!ok) {
     anl_buf_free(&line);
     ctx->oom = true;

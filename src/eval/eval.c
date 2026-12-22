@@ -50,11 +50,19 @@ __extension__ typedef unsigned __int128 anl_u128;
 
 struct eval_alloc;
 
+typedef struct eval_dyn_slot {
+  const anl_sexpr *method;
+  const anl_sexpr *symbol;
+  bool has_receiver;
+} eval_dyn_slot;
+
 typedef struct eval_dyn_vtable {
   const anl_sexpr *trait;
   const anl_sexpr *type_key;
   size_t size;
   size_t align;
+  eval_dyn_slot *slots;
+  size_t slot_count;
 } eval_dyn_vtable;
 
 typedef struct eval_ffi_lib {
@@ -2607,6 +2615,32 @@ static anl_eval_value *eval_dyn_make(anl_eval_ctx *ev, anl_eval_frame *frame,
   vt->type_key = items[3];
   vt->size = sz;
   vt->align = al;
+  vt->slots = NULL;
+  vt->slot_count = 0;
+  const size_t slot_count = op->as.list.len - 5u;
+  if (slot_count > 0u) {
+    eval_dyn_slot *slots = (eval_dyn_slot *)ev_alloc(
+        ev, slot_count * sizeof(eval_dyn_slot), _Alignof(eval_dyn_slot));
+    if (slots == NULL) return NULL;
+    memset(slots, 0, slot_count * sizeof(eval_dyn_slot));
+    for (size_t i = 0; i < slot_count; ++i) {
+      const anl_sexpr *slot = items[5u + i];
+      if (!is_list(slot) || slot->as.list.len != 4u ||
+          !atom_is(slot->as.list.items[0], "slot") ||
+          !is_atom(slot->as.list.items[1]) ||
+          !is_atom(slot->as.list.items[2]) ||
+          !is_atom(slot->as.list.items[3])) {
+        ev_fail(ev, slot, ANL_DIAG_TYPE_INVALID,
+                "malformed dyn.make.concrete vtable slot");
+        return NULL;
+      }
+      slots[i].method = slot->as.list.items[1];
+      slots[i].symbol = slot->as.list.items[2];
+      slots[i].has_receiver = atom_is(slot->as.list.items[3], "yes");
+    }
+    vt->slots = slots;
+    vt->slot_count = slot_count;
+  }
   anl_sem_type *dyn_type = rt_type_dyn(ev, items[1]);
   if (dyn_type == NULL) return NULL;
   anl_eval_value *out = val_new(ev, dyn_type);
@@ -2616,6 +2650,127 @@ static anl_eval_value *eval_dyn_make(anl_eval_ctx *ev, anl_eval_frame *frame,
   out->as.dyn.vtable = vt;
   out->owner_alloc = alloc;
   return out;
+}
+
+static bool eval_function(anl_eval_ctx *ev, const char *name, size_t name_len,
+                          anl_eval_value **args, size_t arg_count,
+                          anl_eval_value **out);
+static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value);
+
+static anl_eval_value *eval_call_dyn_concrete(anl_eval_ctx *ev,
+                                              anl_eval_frame *frame,
+                                              const anl_sexpr *form) {
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 11u || !is_atom(items[3]) || !is_atom(items[4]) ||
+      !is_atom(items[5])) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "malformed call.dyn.concrete instruction");
+    return NULL;
+  }
+  size_t slot_index = 0;
+  for (size_t i = 0; i < items[3]->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)items[3]->as.atom.data[i];
+    if (c < '0' || c > '9') {
+      ev_fail(ev, items[3], ANL_DIAG_TYPE_INVALID,
+              "malformed call.dyn.concrete vtable slot");
+      return NULL;
+    }
+    if (slot_index > ((size_t)-1 - (size_t)(c - '0')) / 10u) {
+      ev_fail(ev, items[3], ANL_DIAG_TYPE_INVALID,
+              "malformed call.dyn.concrete vtable slot");
+      return NULL;
+    }
+    slot_index = slot_index * 10u + (size_t)(c - '0');
+  }
+  anl_eval_value *recv =
+      frame_temp(ev, frame, items[10], items[10]);
+  if (recv == NULL) return NULL;
+  const bool recv_own = atom_is(items[4], "own");
+  const bool recv_ref = atom_is(items[4], "ref");
+  const bool recv_ref_mut = atom_is(items[4], "ref-mut");
+  if (!recv_own && !recv_ref && !recv_ref_mut) {
+    ev_fail(ev, items[4], ANL_DIAG_TYPE_INVALID,
+            "malformed call.dyn.concrete receiver kind");
+    return NULL;
+  }
+  anl_eval_value *dyn_val = NULL;
+  if (recv_own) {
+    if (recv->type == NULL || recv->type->kind != ANL_SEM_DYN) {
+      ev_fail(ev, items[10], ANL_DIAG_TYPE_MISMATCH,
+              "call.dyn receiver type mismatch");
+      return NULL;
+    }
+    dyn_val = recv;
+  } else {
+    if (recv->type == NULL ||
+        (recv_ref && recv->type->kind != ANL_SEM_REF) ||
+        (recv_ref_mut && recv->type->kind != ANL_SEM_REF_MUT) ||
+        recv->as.place == NULL || *recv->as.place == NULL ||
+        (*recv->as.place)->type == NULL ||
+        (*recv->as.place)->type->kind != ANL_SEM_DYN) {
+      ev_fail(ev, items[10], ANL_DIAG_TYPE_MISMATCH,
+              "call.dyn receiver type mismatch");
+      return NULL;
+    }
+    dyn_val = *recv->as.place;
+  }
+  if (dyn_val->as.dyn.data == NULL || dyn_val->as.dyn.vtable == NULL) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "trait object receiver is not initialized");
+    return NULL;
+  }
+  const eval_dyn_vtable *vt = dyn_val->as.dyn.vtable;
+  if (slot_index >= vt->slot_count || vt->slots == NULL) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "call.dyn vtable slot is out of range");
+    return NULL;
+  }
+  const eval_dyn_slot *slot = &vt->slots[slot_index];
+  if (!slot->has_receiver || !is_atom(slot->symbol)) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "call.dyn vtable slot is not callable");
+    return NULL;
+  }
+  anl_eval_value *payload = dyn_val->as.dyn.data;
+  if (payload == NULL || payload->type == NULL) {
+    ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+            "trait object payload is not initialized");
+    return NULL;
+  }
+  const bool method_mut = atom_is(items[5], "mut");
+  const anl_sexpr *region =
+      (recv_ref || recv_ref_mut) ? recv->type->region : NULL;
+  anl_sem_type *ref_type = rt_type_region_ref(
+      ev, method_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF, region,
+      payload->type);
+  if (ref_type == NULL) return NULL;
+  anl_eval_value *ref = val_new(ev, ref_type);
+  if (ref == NULL) return NULL;
+  ref->as.place = &dyn_val->as.dyn.data;
+  const size_t call_arg_count = len - 11u;
+  const size_t total_args = call_arg_count + 1u;
+  anl_eval_value **args = (anl_eval_value **)ev_alloc(
+      ev, total_args * sizeof(anl_eval_value *),
+      _Alignof(anl_eval_value *));
+  if (args == NULL) return NULL;
+  args[0] = ref;
+  for (size_t i = 0; i < call_arg_count; ++i) {
+    anl_eval_value *av =
+        frame_temp(ev, frame, items[11u + i], items[11u + i]);
+    if (av == NULL) return NULL;
+    args[i + 1u] = av;
+  }
+  anl_eval_value *result = NULL;
+  if (!eval_function(ev, slot->symbol->as.atom.data,
+                     slot->symbol->as.atom.len, args, total_args,
+                     &result)) {
+    return NULL;
+  }
+  if (recv_own) {
+    eval_drop_value_tree(ev, dyn_val);
+  }
+  return result;
 }
 
 static anl_eval_value *eval_make_enum(anl_eval_ctx *ev, anl_eval_frame *frame,
@@ -6174,6 +6329,9 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
   }
   if (atom_is(head, "dyn.make.concrete")) {
     return eval_dyn_make(ev, frame, form);
+  }
+  if (atom_is(head, "call.dyn.concrete")) {
+    return eval_call_dyn_concrete(ev, frame, form);
   }
   if (atom_is(head, "drop") && len == 2) {
     anl_eval_value *dropped = eval_operand(ev, frame, items[1]);

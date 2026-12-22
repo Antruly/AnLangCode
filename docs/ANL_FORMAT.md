@@ -135,8 +135,7 @@
   - 表达式/语句 `(call.trait TRAIT METHOD ARG...)` 或显式 `(call.trait (TRAIT TYPE) METHOD ARG...)` 在模板或具体函数中静态解析为唯一 impl 方法并改写为普通 `(call anl_impl_... )`；无法推断/冲突 `Self` 报 `E_TYPE_INVALID`；解释器与 LLVM 后端只看到普通具体调用，不生成 vtable 或运行时字典；
   - 关联常量访问写 `(const.trait (TRAIT TYPE) NAME)`（显式 Self 类型，可出现在 trait 默认体、impl 方法与带 bound 的泛型函数投影中），前端降级为 Core `(assoc-const TRAIT ITEM TYPE)` 并在单态化/impl 解析时替换为具体 Core `(const TYPE LITERAL)`；无匹配 impl 或缺 bound 报 `E_TRAIT_BOUND`，未知 trait/常量报 `E_UNKNOWN_NAME`；
   - `.anh` 可选 `(traits ...)`/`(impls ...)` 段规范化序列化 GAT 声明 `(assoc type NAME (type-params (T ...)))` 与绑定 `(assoc type NAME (type-params (U ...)) TYPE)`，保留声明顺序、元数、参数名与参数顺序；impl 方法体变化不改变契约，绑定类型/元数/参数名变化由 `anh --check` 检为差异；无 trait 或非 GAT trait/impl 模块的 `.anh` 输出逐字节不变，原生 ABI 仍拒绝公开 trait/impl/GAT 导出；
-  - trait 名不能作为普通类型使用；trait 对象类型必须显式写 `(dyn Trait)`（阶段 8A 已结构化解析并保留 `(dyn Trait)` 类型与 `(dyn.make ...)`/`(call.dyn ...)`/`(method ...)` 形态，但尚未实现的执行路径由结构后检查统一拒绝，见 §2.3 与 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)）；用户函数名/类型名/trait 名不得使用编译器保留前缀 `anl_mono_` 或 `anl_impl_`（`E_DUPLICATE_NAME`）。
-- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
+  - trait 名不能作为普通类型使用；trait 对象类型必须显式写 `(dyn Trait)`（阶段 8A 已结构化解析并保留 `(dyn Trait)` 类型与 `(dyn.make ...)`/`(call.dyn ...)`/`(method ...)` 形态；`(dyn.make ...)`/`(drop ...)` 由阶段 8B 实现，`(call.dyn ...)` 动态分派由阶段 8C 实现，`(method ...)` 保持阶段 8D 前拒绝，见 §2.3 与 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)）；用户函数名/类型名/trait 名不得使用编译器保留前缀 `anl_mono_` 或 `anl_impl_`（`E_DUPLICATE_NAME`）。- 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
 
 ### 2.3 trait 对象与方法值语法（阶段 8A）
 
@@ -144,8 +143,8 @@
 
 ```text
 (dyn Trait)                              ; trait 对象类型（仅允许一个可见 trait）
-(dyn.make TRAIT EXPR)                    ; 构造 trait 对象（尚未实现执行路径）
-(call.dyn TRAIT METHOD RECEIVER ARG...)  ; 动态分派调用（尚未实现执行路径）
+(dyn.make TRAIT EXPR)                    ; 构造 trait 对象（阶段 8B 已实现）
+(call.dyn TRAIT METHOD RECEIVER ARG...)  ; 动态分派调用（阶段 8C 已实现）
 (method (TRAIT TYPE) METHOD RECEIVER)    ; 显式 trait 与具体 Self 类型的方法值
 (method TRAIT METHOD RECEIVER)           ; 从接收者推断 Self 的方法值
 (method (TRAIT TYPE) METHOD)             ; 无捕获静态未绑定方法值
@@ -154,8 +153,8 @@
 - `(dyn ...)` 必须且只能包含一个当前作用域可见的 trait；裸 `dyn`、空 `(dyn)` 或非原子参数报 `E_TYPE_INVALID [TYPE] dyn type must be (dyn TRAIT)`，多 trait 报 `E_TYPE_INVALID [TYPE] dyn type takes exactly one trait in this version`，未知/不可见 trait 报 `E_UNKNOWN_NAME [NAME] unknown trait Trait`。
 - 阶段 8B 已实现对象安全、胖指针与静态构造：`(dyn Trait)` 必须引用对象安全 trait（trait 级类型参数、泛型 trait 方法/impl 方法形态、关联类型/关联常量/GAT、按值/`own` `Self` 接收者、`Self` 非接收者位置、递归非对象安全 supertrait、默认体纯度违反等报 `E_TRAIT_OBJECT [TYPE]`，消息形态见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md) §7.2）；`(dyn Trait)` 运行时为两个指针宽度字段 `{data, vtable}`（`x86_64` 16 字节、对齐 8，`VTABLE_ABI_VERSION = 1`），按值线性消费。
 - `(dyn.make TRAIT EXPR)` 将 `EXPR` 的具体值移动并堆分配包装为 `(dyn Trait)`，要求 `alloc` 效果，静态唯一解析 `impl TRAIT S`（缺失报 `E_TRAIT_BOUND`）；生成的静态只读 vtable 为 `size: u64, align: u64, drop: fnptr, method[0]...`，按 supertrait 闭包深度优先前序（声明顺序）再当前 trait 方法声明顺序分配槽位，内部符号名 `anl_vtable_<encoded module>__<encoded trait>__<encoded type>`，thunk 第一参数为 data 指针并调用既有 `anl_impl_*` 具体方法；`(drop DYN_OBJ)` 经 vtable drop 槽丢弃具体值后释放 data，静态所有权保证恰好一次消费（重复消费 `E_INIT_READ`、未消费 `E_UNCONSUMED_VALUE`）。
-- `(dyn Trait)` 出现在 FFI/`(export c)`/原生公开导出签名报 `E_TYPE_INVALID [TYPE] trait-object type is not allowed in C ABI signatures`；`(call.dyn ...)` 结构合法时仍由结构后检查以明确 `E_UNSUPPORTED [TYPE] call.dyn is not supported in this version` 拒绝（阶段 8C 实现），`(method ...)` 在阶段 8D 实现前保持 `E_TYPE_INVALID [ANL] unknown expression form`，裸动态未绑定方法值报 `E_TRAIT_OBJECT [TYPE] dyn method value requires a receiver`。
-- 无 trait 对象模块的 `lower`/LLVM IR/`.anh` 字节不变；同一 `(Trait, ConcreteType)` 的 vtable/thunk IR 逐字节确定（`emit-llvm` 两次一致）。这些正反例在 `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 下一致；门禁 `make traits-object-safety-test`（`tests/traits_object_safety_smoke.py`，`TRAITS_OBJECT_SAFETY_OK`）与 `make traits-object-syntax-test`。
+- `(dyn Trait)` 出现在 FFI/`(export c)`/原生公开导出签名报 `E_TYPE_INVALID [TYPE] trait-object type is not allowed in C ABI signatures`；`(call.dyn TRAIT METHOD RECEIVER ARG...)` 在阶段 8C 已实现动态分派：解释器/LLVM 按 vtable 槽间接调用 thunk，接收者支持 `(ref r (dyn Trait))`/`(ref-mut r (dyn Trait))`/拥有 `(dyn Trait)`，接收者与实参数量/类型不匹配报 `E_TYPE_MISMATCH` 稳定诊断，方法效果并入调用者（`E_EFFECT_MISMATCH`），`(safety unsafe)` 方法需处于 `(unsafe ...)` 或 `(safety unsafe)` 函数（`E_UNSAFE_CONTEXT`），借用对象/返回借用逃逸沿用 `E_REGION_ESCAPE`/`E_LOAN_AFTER_END`/`E_LOAN_CONFLICT`；`(method ...)` 在阶段 8D 实现前保持 `E_TYPE_INVALID [ANL] unknown expression form`，裸动态未绑定方法值报 `E_TRAIT_OBJECT [TYPE] dyn method value requires a receiver`。
+- 无 trait 对象模块的 `lower`/LLVM IR/`.anh` 字节不变；同一 `(Trait, ConcreteType)` 的 vtable/thunk IR 逐字节确定（`emit-llvm` 两次一致）。这些正反例在 `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 下一致；门禁 `make traits-object-safety-test`（`tests/traits_object_safety_smoke.py`，`TRAITS_OBJECT_SAFETY_OK`）、`make traits-object-dyn-test`（`tests/traits_object_dyn_smoke.py`，`TRAITS_OBJECT_DYN_OK`）与 `make traits-object-syntax-test`。
 
 ## 3. 表达式
 

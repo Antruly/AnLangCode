@@ -11,6 +11,39 @@ conventional commit subjects.
 
 ### Added
 
+- Trait objects stage 8C dynamic dispatch `call.dyn`:
+  `(call.dyn TRAIT METHOD RECEIVER ARG...)` now resolves to an internal
+  `call.dyn.concrete` instruction carrying the deterministic vtable slot
+  index (supertrait closure depth-first order then trait method order),
+  receiver mode, merged trait method effects, unsafe flag, substituted
+  parameter/return types and receiver/argument temporaries. The reference
+  interpreter maps the vtable slot to the concrete `anl_impl_*` method and
+  prepares a borrow of the erased payload, while the LLVM backend loads the
+  fat-pointer `data`/`vtable` words and reads slot offset `(3 + slot) * 8`
+  before an indirect thunk call. Receivers accept `(ref r (dyn Trait))`,
+  `(ref-mut r (dyn Trait))` and owning `(dyn Trait)` values (mutable methods
+  reject shared borrows with `E_TYPE_MISMATCH`; owned receivers are consumed
+  and released after the call), mismatched receiver/argument types or
+  arities report stable `E_TYPE_MISMATCH` messages, method effects are merged
+  into callers (`E_EFFECT_MISMATCH` when undeclared), `(safety unsafe)` trait
+  methods require `(unsafe ...)` or a `(safety unsafe)` function
+  (`E_UNSAFE_CONTEXT call to unsafe trait method Trait.foo requires unsafe
+  context`), and borrowed trait object/return borrow escapes use the existing
+  `E_REGION_ESCAPE`/`E_LOAN_AFTER_END`/`E_LOAN_CONFLICT` diagnostics.
+  `(method ...)` keeps the stage 8D `E_TYPE_INVALID [ANL] unknown expression
+  form` rejection, static dispatch and `.anh`/ABI layout stay unchanged,
+  vtable symbols remain internal constants with no public interface leakage,
+  and FFI/`(export c)`/native public export rejections are preserved. Both
+  backends produce line-identical output with ASan/LSan-clean native runs,
+  deterministic two-run `emit-llvm` SHA-256, and new
+  `make traits-object-dyn-test` (`tests/traits_object_dyn_smoke.py`, marker
+  `TRAITS_OBJECT_DYN_OK`) covers positives, negative diagnostic codes,
+  stage 8A/8B regressions and interface boundaries. Docs
+  (`docs/TRAITS_OBJECTS.md`, `docs/TRAITS.md`, `docs/ANL_FORMAT.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), Makefile, CI, skills,
+  `scripts/check_sync.py` and this changelog are synced.
+
 - Trait objects stage 8B object safety, static vtable layout and construction:
   object-safety rules are enforced at `(dyn Trait)` type positions,
   `(dyn.make ...)` and `(call.dyn ...)` with stable `E_TRAIT_OBJECT` messages

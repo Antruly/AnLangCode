@@ -3137,6 +3137,110 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *oct = dyn_ty;
     return true;
   }
+  if (atom_eq(it[0], "call.dyn.concrete")) {
+    if (len < 11u || !is_atom(it[1]) || !is_atom(it[2]) ||
+        !is_atom(it[3]) || !is_atom(it[4]) || !is_atom(it[5]) ||
+        !is_atom(it[6]) || !form_is(it[7], "effects") ||
+        !form_is(it[8], "params")) {
+      return bfail(b, op, "malformed call.dyn.concrete instruction");
+    }
+    const bool recv_own = atom_eq(it[4], "own");
+    const bool recv_ref = atom_eq(it[4], "ref");
+    const bool recv_ref_mut = atom_eq(it[4], "ref-mut");
+    if (!recv_own && !recv_ref && !recv_ref_mut) {
+      return bfail(b, it[4], "invalid call.dyn receiver kind");
+    }
+    size_t slot_index = 0;
+    for (size_t i = 0; i < it[3]->as.atom.len; ++i) {
+      unsigned char c = (unsigned char)it[3]->as.atom.data[i];
+      if (c < '0' || c > '9') {
+        return bfail(b, it[3], "malformed call.dyn vtable slot");
+      }
+      if (slot_index > ((size_t)-1 - (size_t)(c - '0')) / 10u) {
+        return bfail(b, it[3], "malformed call.dyn vtable slot");
+      }
+      slot_index = slot_index * 10u + (size_t)(c - '0');
+    }
+    const anl_sexpr *params_form = it[8];
+    const size_t arg_count = len - 11u;
+    if (params_form->as.list.len == 0u ||
+        !is_atom(params_form->as.list.items[0]) ||
+        !atom_eq(params_form->as.list.items[0], "params") ||
+        params_form->as.list.len - 1u != arg_count) {
+      return bfail(b, params_form, "bad call.dyn params");
+    }
+    char *rty = lltype(b, it[9]);
+    if (rty == NULL) return false;
+    char *recv_ty = NULL;
+    char *recv_val = NULL;
+    const anl_sexpr *recv_cty = NULL;
+    if (!resolve_operand(f, it[10], &recv_ty, &recv_val, &recv_cty)) {
+      return false;
+    }
+    (void)recv_ty;
+    (void)recv_cty;
+    char *data = new_val(f);
+    char *vt = new_val(f);
+    if (data == NULL || vt == NULL) return false;
+    if (recv_own) {
+      em(f, "  %s = extractvalue { ptr, ptr } %s, 0", data, recv_val);
+      em(f, "  %s = extractvalue { ptr, ptr } %s, 1", vt, recv_val);
+    } else {
+      em(f, "  %s = load ptr, ptr %s", data, recv_val);
+      char *vtp = new_val(f);
+      if (vtp == NULL) return false;
+      em(f, "  %s = getelementptr i8, ptr %s, i64 8", vtp, recv_val);
+      em(f, "  %s = load ptr, ptr %s", vt, vtp);
+    }
+    const size_t slot_offset = (3u + slot_index) * 8u;
+    char *slotp = new_val(f);
+    char *fnv = new_val(f);
+    if (slotp == NULL || fnv == NULL) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", slotp, vt,
+       slot_offset);
+    em(f, "  %s = load ptr, ptr %s", fnv, slotp);
+    anl_buf call_args;
+    anl_buf_init(&call_args);
+    bool ok = b_append(b, &call_args, "ptr %s", data);
+    for (size_t i = 0; ok && i < arg_count; ++i) {
+      char *pty = lltype(b, params_form->as.list.items[i + 1u]);
+      if (pty == NULL) {
+        ok = false;
+        break;
+      }
+      char *aty = NULL;
+      char *av = NULL;
+      if (!resolve_operand(f, it[11u + i], &aty, &av, NULL)) {
+        ok = false;
+        break;
+      }
+      (void)aty;
+      ok = b_append(b, &call_args, ", %s %s", pty, av);
+    }
+    if (!ok) {
+      anl_buf_free(&call_args);
+      return false;
+    }
+    char *rv = new_val(f);
+    if (rv == NULL) {
+      anl_buf_free(&call_args);
+      return false;
+    }
+    em(f, "  %s = call %s %s(%.*s)", rv, rty, fnv, (int)call_args.len,
+       call_args.data != NULL ? (char *)call_args.data : "");
+    anl_buf_free(&call_args);
+    if (recv_own) {
+      const anl_sexpr *dyn_ty = b_wrap_type(b, "dyn", it[1]);
+      if (dyn_ty == NULL) return false;
+      if (!emit_drop_value(f, dyn_ty, "{ ptr, ptr }", recv_val)) {
+        return false;
+      }
+    }
+    *ot = rty;
+    *ov = rv;
+    *oct = it[9];
+    return true;
+  }
   const anl_sexpr *head = it[0];
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
     return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind,

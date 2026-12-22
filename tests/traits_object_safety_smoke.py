@@ -15,7 +15,7 @@ Covers:
 - `(drop ...)` exact-once consumption and release via the vtable drop slot,
   double-drop/use-after-move/unconsumed diagnostics, FFI/`(export c)` rejection
   with `trait-object type is not allowed in C ABI signatures`, and explicit
-  `E_UNSUPPORTED` retention for `call.dyn`;
+  `call.dyn` receiver/ownership gates in the stage 8B contract;
 - reference interpreter and LLVM native backends (including ASan/LSan leak
   checks), sanitized compiler checks, trait-free/static-trait regression
   determinism and byte-clean trait-object-free metadata;
@@ -887,18 +887,16 @@ def test_object_safety_matrix():
         (return %2))))))
 ''', "E_UNCONSUMED_VALUE", "V4",
          "owned temporary is not consumed before return", "main.anlir")
-    entry("call_dyn_still_unsupported", f'''(anl 1
+    entry("call_dyn_receiver_mismatch", f'''(anl 1
   (module smoke.os_call_dyn)
 {OBJ_TRAIT}
 {OBJ_IMPL}
   (fn f (params (x u64)) (ret u32) (effects alloc)
-    (let d (dyn.make Tr x))
-    (let y (call.dyn Tr get d))
-    (drop d)
+    (let y (call.dyn Tr get x))
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-         "call.dyn is not supported in this version")
+''', "E_TYPE_MISMATCH", "TYPE",
+         "call.dyn receiver type mismatch")
     entry("method_still_rejected", f'''(anl 1
   (module smoke.os_method_value)
 {OBJ_TRAIT}
@@ -945,7 +943,7 @@ def test_object_safety_matrix():
 
     check_stage = {"dyn_make_no_impl", "dyn_make_missing_alloc",
                    "dyn_double_drop", "dyn_use_after_move",
-                   "core_unconsumed_dyn"}
+                   "core_unconsumed_dyn", "call_dyn_receiver_mismatch"}
     for label, filename, source, code, rule, msg in add:
         path = write_case("neg_" + label, filename, source)
         expect_diag(label, path, code, rule, msg,
@@ -954,7 +952,7 @@ def test_object_safety_matrix():
     for label, filename, source, code, rule, msg in add:
         if label in ("dyn_make_no_impl", "dyn_make_missing_alloc",
                      "dyn_make_unknown_trait", "dyn_double_drop",
-                     "export_c_param", "call_dyn_still_unsupported"):
+                     "export_c_param", "call_dyn_receiver_mismatch"):
             path = TMP / ("neg_" + label) / filename
             expect_gate("gate_" + label, path, code, rule, msg,
                         parse_may_pass=(label in check_stage))

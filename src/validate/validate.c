@@ -5,6 +5,7 @@
 #include "semantic.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -2906,6 +2907,35 @@ static bool edge_bool_fact(anl_fn_val *fnv, size_t from, size_t to,
   return true;
 }
 
+static bool val_fail_dyn_unsafe(anl_validator *val, const anl_sexpr *at,
+                                const anl_sexpr *trait_name,
+                                const anl_sexpr *method_name) {
+  char tmp[512];
+  int n = snprintf(tmp, sizeof(tmp),
+                   "call to unsafe trait method %.*s.%.*s requires unsafe "
+                   "context",
+                   trait_name != NULL && is_atom(trait_name)
+                       ? (int)trait_name->as.atom.len : 0,
+                   trait_name != NULL && is_atom(trait_name)
+                       ? trait_name->as.atom.data : "",
+                   method_name != NULL && is_atom(method_name)
+                       ? (int)method_name->as.atom.len : 0,
+                   method_name != NULL && is_atom(method_name)
+                       ? method_name->as.atom.data : "");
+  if (n < 0) n = 0;
+  if ((size_t)n >= sizeof(tmp)) n = (int)sizeof(tmp) - 1;
+  char *copy = (char *)anl_arena_alloc(val->checker->arena, (size_t)n + 1u,
+                                       1);
+  if (copy == NULL) {
+    val->oom = true;
+    val->failed = true;
+    return false;
+  }
+  memcpy(copy, tmp, (size_t)n);
+  copy[n] = '\0';
+  return val_fail(val, at, ANL_DIAG_E_UNSAFE_CONTEXT, "UNSAFE", copy);
+}
+
 static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                         size_t instr_index, anl_val_state *state, bool report) {
   const anl_sexpr *op = instruction_op_form(form);
@@ -2935,6 +2965,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (entry != NULL && decl_is_unsafe_fn(entry->decl)) {
         unsafe_reason = "call to unsafe function requires unsafe context";
       }
+    } else if (unsafe_reason == NULL && atom_is(head, "call.dyn.concrete") &&
+               len >= 11 && atom_is(items[6], "yes") &&
+               !instruction_is_unsafe(fnv->fc, form)) {
+      return val_fail_dyn_unsafe(fnv->validator, form, items[1], items[2]);
     } else if (unsafe_reason == NULL &&
                (atom_is(head, "copy") || atom_is(head, "move")) && len == 2) {
       if (place_access_requires_unsafe(fnv, items[1])) {
@@ -3620,6 +3654,21 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       return true;
     }
     return consume_temp_operand(fnv, state, items[4], report);
+  }
+  if (atom_is(head, "call.dyn.concrete")) {
+    if (len < 11u) {
+      return true;
+    }
+    if (atom_is(items[4], "own") &&
+        !consume_temp_operand(fnv, state, items[10], report)) {
+      return false;
+    }
+    for (size_t i = 11u; i < len; ++i) {
+      if (!consume_temp_operand(fnv, state, items[i], report)) {
+        return false;
+      }
+    }
+    return true;
   }
   if (atom_is(head, "own.take") || atom_is(head, "own.drop") ||
       atom_is(head, "shared.drop")) {
@@ -5949,6 +5998,9 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
     if (fn_type != NULL && fn_type->kind == ANL_SEM_FN) {
       needed = fn_type->fn_effects;
     }
+  } else if (atom_is(head, "call.dyn.concrete") && op->as.list.len >= 11u &&
+             is_form(op->as.list.items[7], "effects")) {
+    needed = effect_mask_from_form(op->as.list.items[7]);
   } else if (atom_is(head, "call") && op->as.list.len >= 2) {
     anl_fn_entry *entry =
         find_function_entry(val->checker, op->as.list.items[1]);
