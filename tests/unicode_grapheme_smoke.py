@@ -5,15 +5,17 @@ Grapheme expected results come from the vendored Unicode 16.0.0 UCD files
 (GraphemeBreakProperty, emoji-data, DerivedCoreProperties InCB and the official
 GraphemeBreakTest), with a Python reference implementation of UAX #29 that is
 itself checked against every official test case.  Normalization expected
-results come from Python's unicodedata.normalize (Unicode 16.0.0), including
-preservation semantics for malformed UTF-8 bytes.
+results are computed from the vendored Unicode 16.0.0
+UnicodeData/CompositionExclusions files with a standalone NFC/NFD reference
+implementation, so the gate is independent of the host Python
+`unicodedata` version (Python 3.12 ships UCD 15.0, Python 3.14 ships 16.0),
+including preservation semantics for malformed UTF-8 bytes.
 """
 import random
 import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +25,137 @@ if not ANLANG.exists():
 
 UCD_DIR = ROOT / "anlang" / "scripts" / "ucd"
 UCD_VERSION = "16.0.0"
-if unicodedata.unidata_version != UCD_VERSION:
-    raise SystemExit(
-        f"unicodedata {unicodedata.unidata_version} does not match UCD {UCD_VERSION}"
-    )
+
+# Unicode normalization and decomposition references are derived from the
+# vendored Unicode 16.0.0 UnicodeData/CompositionExclusions files rather than
+# the host Python `unicodedata` module, whose bundled Unicode version differs
+# between supported Python releases (3.12 ships UCD 15.0, 3.14 ships UCD
+# 16.0).  This keeps the expected vectors identical on both.
+UCD_CCC = bytearray(0x110000)
+UCD_DECOMP = {}
+_ud_lines = (UCD_DIR / f"UnicodeData-{UCD_VERSION}.txt").read_text(
+    encoding="utf-8").splitlines()
+_i = 0
+while _i < len(_ud_lines):
+    _f = _ud_lines[_i].split(";")
+    _cp = int(_f[0], 16)
+    _name = _f[1]
+    _ccc = int(_f[3])
+    _dec = _f[5]
+    if _name.endswith(", First>"):
+        _f2 = _ud_lines[_i + 1].split(";")
+        _end = int(_f2[0], 16)
+        if _ccc:
+            UCD_CCC[_cp:_end + 1] = bytes([_ccc]) * (_end - _cp + 1)
+        _i += 2
+        continue
+    if _ccc:
+        UCD_CCC[_cp] = _ccc
+    if _dec and not _dec.startswith("<"):
+        UCD_DECOMP[_cp] = tuple(int(x, 16) for x in _dec.split())
+    _i += 1
+assert len(UCD_DECOMP) == 2081, len(UCD_DECOMP)
+assert sum(1 for v in UCD_CCC if v) == 934
+
+_COMP_EXCLUSIONS = set()
+for _line in (UCD_DIR / f"CompositionExclusions-{UCD_VERSION}.txt").read_text(
+        encoding="utf-8").splitlines():
+    _line = _line.split("#", 1)[0].strip()
+    if not _line:
+        continue
+    if ".." in _line:
+        _a, _b = _line.split("..")
+        _COMP_EXCLUSIONS.update(range(int(_a, 16), int(_b, 16) + 1))
+    else:
+        _COMP_EXCLUSIONS.add(int(_line, 16))
+# Full composition exclusions also exclude non-starter decompositions
+# (UCD CompositionExclusions section 4); build the composition table directly
+# with the starter rule instead of calling host unicodedata.normalize().
+UCD_COMPOSE = {}
+for _cp, _parts in UCD_DECOMP.items():
+    if len(_parts) == 2 and _cp not in _COMP_EXCLUSIONS and UCD_CCC[_parts[0]] == 0:
+        UCD_COMPOSE[_parts] = _cp
+
+_SBASE = 0xAC00
+_LBASE = 0x1100
+_VBASE = 0x1161
+_TBASE = 0x11A7
+_LCOUNT = 19
+_VCOUNT = 21
+_TCOUNT = 28
+_NCOUNT = _VCOUNT * _TCOUNT
+_SCOUNT = _LCOUNT * _NCOUNT
+
+_DECOMP_CACHE = {}
+
+
+def _ucd_decompose_cp(cp):
+    cached = _DECOMP_CACHE.get(cp)
+    if cached is not None:
+        return cached
+    if _SBASE <= cp < _SBASE + _SCOUNT:
+        idx = cp - _SBASE
+        lpart = _LBASE + idx // _NCOUNT
+        vpart = _VBASE + (idx % _NCOUNT) // _TCOUNT
+        tpart = _TBASE + idx % _TCOUNT
+        out = [lpart, vpart] if tpart == _TBASE else [lpart, vpart, tpart]
+    else:
+        parts = UCD_DECOMP.get(cp)
+        if not parts:
+            out = [cp]
+        else:
+            out = []
+            for p in parts:
+                out.extend(_ucd_decompose_cp(p))
+    _DECOMP_CACHE[cp] = tuple(out)
+    return _DECOMP_CACHE[cp]
+
+
+def _ucd_nfd_cps(cps):
+    seq = []
+    for cp in cps:
+        seq.extend(_ucd_decompose_cp(cp))
+    for i in range(1, len(seq)):
+        cc = UCD_CCC[seq[i]]
+        if cc == 0:
+            continue
+        j = i
+        while j > 0 and UCD_CCC[seq[j - 1]] > cc:
+            seq[j], seq[j - 1] = seq[j - 1], seq[j]
+            j -= 1
+    return seq
+
+
+def _ucd_compose_pair(a, b):
+    if _LBASE <= a < _LBASE + _LCOUNT and _VBASE <= b < _VBASE + _VCOUNT:
+        return _SBASE + ((a - _LBASE) * _VCOUNT + (b - _VBASE)) * _TCOUNT
+    if (_SBASE <= a < _SBASE + _SCOUNT and (a - _SBASE) % _TCOUNT == 0
+            and _TBASE < b < _TBASE + _TCOUNT):
+        return a + (b - _TBASE)
+    return UCD_COMPOSE.get((a, b))
+
+
+def _ucd_nfc_cps(cps):
+    seq = _ucd_nfd_cps(cps)
+    if not seq:
+        return []
+    out = [seq[0]]
+    starter_idx = 0 if UCD_CCC[seq[0]] == 0 else -1
+    last_cc = 0 if starter_idx == 0 else UCD_CCC[seq[0]]
+    for ch in seq[1:]:
+        cc = UCD_CCC[ch]
+        if starter_idx >= 0 and (last_cc == 0 or last_cc < cc):
+            comp = _ucd_compose_pair(out[starter_idx], ch)
+            if comp is not None:
+                out[starter_idx] = comp
+                continue
+        out.append(ch)
+        if cc == 0:
+            starter_idx = len(out) - 1
+            last_cc = 0
+        else:
+            last_cc = cc
+    return out
 
 GCB = bytearray(0x110000)
 INCB = bytearray(0x110000)
@@ -250,6 +379,12 @@ def ref_clusters(data):
     return out
 
 
+def _ucd_normalize_run(run, form):
+    cps = [ord(ch) for ch in run]
+    out = _ucd_nfd_cps(cps) if form == "NFD" else _ucd_nfc_cps(cps)
+    return "".join(chr(c) for c in out)
+
+
 def ref_norm_bytes(data, form):
     """Normalize maximal valid UTF-8 runs; malformed bytes are preserved."""
     out = bytearray()
@@ -261,7 +396,7 @@ def ref_norm_bytes(data, form):
         if dec is None:
             if i > run_start:
                 run = data[run_start:i].decode("utf-8")
-                out.extend(unicodedata.normalize(form, run).encode("utf-8"))
+                out.extend(_ucd_normalize_run(run, form).encode("utf-8"))
             out.append(data[i])
             i += 1
             run_start = i
@@ -270,15 +405,13 @@ def ref_norm_bytes(data, form):
             i += width
     if i > run_start:
         run = data[run_start:i].decode("utf-8")
-        out.extend(unicodedata.normalize(form, run).encode("utf-8"))
+        out.extend(_ucd_normalize_run(run, form).encode("utf-8"))
     return bytes(out)
 
 
 def canonical_decomposition(cp):
-    d = unicodedata.decomposition(chr(cp))
-    if not d or d.startswith("<"):
-        return None
-    return [int(x, 16) for x in d.split()]
+    parts = UCD_DECOMP.get(cp)
+    return list(parts) if parts is not None else None
 
 
 # Parse official GraphemeBreakTest and verify the Python reference against it.
@@ -462,7 +595,7 @@ NORM_BULK = [
 ]
 
 rng = random.Random(20261221)
-CCC_CPS = [cp for cp in range(0x110000) if unicodedata.combining(chr(cp)) != 0]
+CCC_CPS = [cp for cp in range(0x110000) if UCD_CCC[cp] != 0]
 assert len(CCC_CPS) == 934
 NORM_POOL = (
     [0x41, 0x61, 0x62, 0x45, 0x65, 0x73, 0x20, 0x30, 0x7c, 0x0a]

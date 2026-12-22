@@ -11,6 +11,16 @@ conventional commit subjects.
 
 ### Added
 
+- Unicode test gates are now independent of the host Python `unicodedata`
+  version (Python 3.12 ships UCD 15.0 while Python 3.14 ships UCD 16.0):
+  `tests/unicode_grapheme_smoke.py` derives NFC/NFD/canonical decomposition
+  from the vendored `UnicodeData`/`CompositionExclusions` 16.0.0 files and
+  `tests/unicode_wordbreak_smoke.py` derives category/East_Asian_Width/case
+  folding from the vendored `UnicodeData`/`EastAsianWidth`/`CaseFolding` 16.0.0
+  files, keeping identical UCD 16 expectations on both Python versions.
+  `docs/STDLIB.md`/`anlang/docs/STDLIB.md` links to compiler-only docs now use
+  absolute AnLangCode URLs so the AnLang docs link check passes in the
+  submodule checkout.
 - Release stabilization: `docs/evidence/windows/win-packaging/console.png` moved
   to `docs/assets/evidence/win-packaging-console.png` so the text-only CI
   evidence tree validates; `Makefile.win` now exposes a `win-dist` target that

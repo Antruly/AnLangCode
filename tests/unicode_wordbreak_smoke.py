@@ -2,10 +2,12 @@
 """Verify std.utf8 UAX #29 word breaks, UAX #14 line breaks and full case folding.
 
 Word and line expected results come from the vendored Unicode 16.0.0 UCD files
-(WordBreakProperty/WordBreakTest, LineBreak/LineBreakTest, emoji-data) with
-Python reference implementations that are themselves checked against every
-official test case.  Full case folding expected results come from Python's
-str.casefold (Unicode 16.0.0).  Malformed UTF-8 preservation semantics are
+(WordBreakProperty/WordBreakTest, LineBreak/LineBreakTest, emoji-data,
+UnicodeData and EastAsianWidth) with Python reference implementations that are
+themselves checked against every official test case.  Full case folding
+expected results come from the vendored CaseFolding-16.0.0.txt full case folding
+(C+F), independent of the host Python `unicodedata` version (Python 3.12 ships
+UCD 15.0, Python 3.14 ships 16.0).  Malformed UTF-8 preservation semantics are
 checked explicitly and through fixed/random vectors.
 """
 import random
@@ -13,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,10 +24,81 @@ if not ANLANG.exists():
 
 UCD_DIR = ROOT / "anlang" / "scripts" / "ucd"
 UCD_VERSION = "16.0.0"
-if unicodedata.unidata_version != UCD_VERSION:
-    raise SystemExit(
-        f"unicodedata {unicodedata.unidata_version} does not match UCD {UCD_VERSION}"
-    )
+
+# Unicode general category and East_Asian_Width for line-break rules come from
+# the vendored Unicode 16.0.0 UnicodeData/EastAsianWidth files, not the host
+# Python `unicodedata` module (Python 3.12 ships UCD 15.0, Python 3.14 ships
+# UCD 16.0).  Full case folding uses CaseFolding-16.0.0.txt.
+#
+# Category flags: bit 0 = unassigned (Cn), bit 1 = Mn/Mc, bit 2 = Pi,
+# bit 3 = Pf.  Only these properties are needed by the UAX #14 reference.
+CAT_CN = 1
+CAT_MNMC = 2
+CAT_PI = 4
+CAT_PF = 8
+UCD_CAT_FLAGS = bytearray([CAT_CN]) * 0x110000
+_ud_lines = (UCD_DIR / f"UnicodeData-{UCD_VERSION}.txt").read_text(
+    encoding="utf-8").splitlines()
+_i = 0
+
+
+def _cat_flags(cat):
+    flags = 0
+    if cat in ("Mn", "Mc"):
+        flags |= CAT_MNMC
+    if cat == "Pi":
+        flags |= CAT_PI
+    if cat == "Pf":
+        flags |= CAT_PF
+    return flags
+
+
+while _i < len(_ud_lines):
+    _f = _ud_lines[_i].split(";")
+    _cp = int(_f[0], 16)
+    _name = _f[1]
+    _flags = _cat_flags(_f[2])
+    if _name.endswith(", First>"):
+        _end = int(_ud_lines[_i + 1].split(";")[0], 16)
+        UCD_CAT_FLAGS[_cp:_end + 1] = bytes([_flags]) * (_end - _cp + 1)
+        _i += 2
+        continue
+    UCD_CAT_FLAGS[_cp] = _flags
+    _i += 1
+assert UCD_CAT_FLAGS[0x41] == 0 and UCD_CAT_FLAGS[0xE0000] == CAT_CN
+
+# East_Asian_Width F/W/H ranges from EastAsianWidth-16.0.0.txt with the
+# documented defaults for unassigned CJK/plane-2/plane-3 code points.
+UCD_EAW_WIDE = bytearray(0x110000)
+for _lo, _hi in ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF),
+                 (0x20000, 0x2FFFD), (0x30000, 0x3FFFD)):
+    UCD_EAW_WIDE[_lo:_hi + 1] = b"\x01" * (_hi - _lo + 1)
+for _line in (UCD_DIR / f"EastAsianWidth-{UCD_VERSION}.txt").read_text(
+        encoding="utf-8").splitlines():
+    _line = _line.split("#", 1)[0].strip()
+    if not _line:
+        continue
+    _rng, _val = [x.strip() for x in _line.split(";")[:2]]
+    if ".." in _rng:
+        _lo_s, _hi_s = _rng.split("..")
+        _lo, _hi = int(_lo_s, 16), int(_hi_s, 16)
+    else:
+        _lo = _hi = int(_rng, 16)
+    UCD_EAW_WIDE[_lo:_hi + 1] = bytes([1 if _val in ("F", "W", "H") else 0]) * (_hi - _lo + 1)
+
+UCD_CASE_FOLD = {}
+for _line in (UCD_DIR / f"CaseFolding-{UCD_VERSION}.txt").read_text(
+        encoding="utf-8").splitlines():
+    _line = _line.split("#", 1)[0].strip()
+    if not _line:
+        continue
+    _parts = [x.strip() for x in _line.split(";")]
+    if len(_parts) < 3 or _parts[1] not in ("C", "F"):
+        continue
+    _cp = int(_parts[0], 16)
+    _mapped = tuple(int(x, 16) for x in _parts[2].split())
+    if _mapped != (_cp,):
+        UCD_CASE_FOLD[_cp] = _mapped
 
 
 def parse_ucd_ranges(path, predicate=None):
@@ -271,17 +343,18 @@ def _line_tok_props(cp):
     if cached is not None:
         return cached
     c = LBCLS[cp]
-    cat = unicodedata.category(chr(cp))
-    ea = unicodedata.east_asian_width(chr(cp)) in ("F", "W", "H")
+    flags = UCD_CAT_FLAGS[cp]
+    ea = bool(UCD_EAW_WIDE[cp])
     if c in (AI, SG, XX):
         rc = AL
     elif c == SA:
-        rc = CM if cat in ("Mn", "Mc") else AL
+        rc = CM if (flags & CAT_MNMC) else AL
     elif c == CJ:
         rc = NS
     else:
         rc = c
-    out = (rc, ea, bool(EP[cp]) and cat == "Cn", cat == "Pi", cat == "Pf")
+    out = (rc, ea, bool(EP[cp]) and bool(flags & CAT_CN),
+           bool(flags & CAT_PI), bool(flags & CAT_PF))
     _LINE_PROP_CACHE[cp] = out
     return out
 
@@ -702,10 +775,14 @@ FOLD_FIXED = [
     b"a\x00\xffb",
 ]
 
-FOLD_SOURCES = [cp for cp in range(0x110000) if chr(cp).casefold() != chr(cp)]
+FOLD_SOURCES = sorted(UCD_CASE_FOLD)
 assert len(FOLD_SOURCES) == 1557
-FOLD_BULK = "|".join(chr(cp) for cp in FOLD_SOURCES).encode("utf-8")
-FOLD_BULK_EXPECTED = "|".join(chr(cp).casefold() for cp in FOLD_SOURCES).encode("utf-8")
+assert UCD_CASE_FOLD[0x00DF] == (0x0073, 0x0073)
+assert UCD_CASE_FOLD[0x0130] == (0x0069, 0x0307)
+
+
+def _fold_cp(cp):
+    return UCD_CASE_FOLD.get(cp, (cp,))
 
 
 def ref_fold_bytes(data):
@@ -719,9 +796,15 @@ def ref_fold_bytes(data):
             i += 1
         else:
             cp, width = dec
-            out.extend(chr(cp).casefold().encode("utf-8"))
+            for mapped in _fold_cp(cp):
+                out.extend(chr(mapped).encode("utf-8"))
             i += width
     return bytes(out)
+
+
+FOLD_BULK = "|".join(chr(cp) for cp in FOLD_SOURCES).encode("utf-8")
+FOLD_BULK_EXPECTED = "|".join(
+    "".join(chr(c) for c in _fold_cp(cp)) for cp in FOLD_SOURCES).encode("utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -995,7 +1078,7 @@ PERF_TEXT = "Straße é 世界 👨‍👩‍👧‍👦 🇨🇳 👍🏽 한�
 PERF_BASE_COUNTS = (
     len(ref_word_segments(PERF_TEXT.encode())),
     len(ref_line_segments(PERF_TEXT.encode())),
-    len(PERF_TEXT.casefold().encode()),
+    len(ref_fold_bytes(PERF_TEXT.encode())),
 )
 perf_src = tmp / "perf.anl"
 perf_src.write_text(
