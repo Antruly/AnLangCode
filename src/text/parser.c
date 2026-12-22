@@ -19,7 +19,11 @@ typedef struct anl_core_parser {
   const anl_sexpr *cur_type_params;
   bool allow_self_type;
   const anl_sexpr *assoc_names[64];
+  size_t assoc_arities[64];
   size_t assoc_count;
+  const anl_sexpr *cur_trait_name;
+  const anl_sexpr *cur_gat_type_params;
+  const anl_sexpr *gat_expr;
   const anl_sexpr *trait_decls[1024];
   size_t trait_decl_count;
   const anl_sexpr *impl_decls[1024];
@@ -545,8 +549,18 @@ static const anl_sexpr *core_find_trait_decl(anl_core_parser *p,
                                              const anl_sexpr *name);
 static const anl_sexpr *trait_find_assoc_decl_core(const anl_sexpr *trait,
                                                     const anl_sexpr *name);
+static size_t trait_assoc_arity_core(const anl_sexpr *decl);
 static bool core_assoc_contains(const anl_core_parser *p,
                                 const anl_sexpr *atom);
+
+static int core_assoc_index(const anl_core_parser *p,
+                            const anl_sexpr *atom) {
+  if (!is_atom(atom)) return -1;
+  for (size_t i = 0; i < p->assoc_count; ++i) {
+    if (atoms_equal(p->assoc_names[i], atom)) return (int)i;
+  }
+  return -1;
+}
 
 static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                 const anl_sexpr *type_params,
@@ -563,6 +577,18 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       return true;
     }
     if (core_assoc_contains(p, expr)) {
+      int ai = core_assoc_index(p, expr);
+      size_t arity = ai >= 0 ? p->assoc_arities[ai] : 0u;
+      if (arity > 0u) {
+        const anl_sexpr *tn = p->cur_trait_name;
+        return core_fail_fmt(
+            p, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+            "associated type %.*s.%.*s expects %zu type argument%s, got 0",
+            tn != NULL ? (int)tn->as.atom.len : 0,
+            tn != NULL ? tn->as.atom.data : "",
+            (int)expr->as.atom.len, expr->as.atom.data, arity,
+            arity == 1u ? "" : "s");
+      }
       return true;
     }
     if (is_128bit_int_type_atom(expr)) {
@@ -672,7 +698,7 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
     return true;
   }
   if (atom_is(head, "assoc-type")) {
-    if (len != 4u || !is_atom(items[1]) || !is_atom(items[2])) {
+    if (len < 4u || !is_atom(items[1]) || !is_atom(items[2])) {
       return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                                "assoc-type must be (assoc-type TRAIT ITEM TYPE)");
     }
@@ -683,7 +709,8 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                            (int)items[1]->as.atom.len,
                            items[1]->as.atom.data);
     }
-    if (trait_find_assoc_decl_core(ptrait, items[2]) == NULL) {
+    const anl_sexpr *adecl = trait_find_assoc_decl_core(ptrait, items[2]);
+    if (adecl == NULL) {
       return core_fail_fmt(p, items[2], ANL_DIAG_UNKNOWN_NAME, "NAME",
                            "unknown associated type %.*s.%.*s",
                            (int)items[1]->as.atom.len,
@@ -691,8 +718,34 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                            (int)items[2]->as.atom.len,
                            items[2]->as.atom.data);
     }
-    return validate_type_flags(p, items[3], type_params, inst_arg,
-                               in_type_app);
+    const size_t arity = trait_assoc_arity_core(adecl);
+    const size_t got = len - 4u;
+    if (arity == 0u) {
+      if (len != 4u) {
+        return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "assoc-type must be (assoc-type TRAIT ITEM TYPE)");
+      }
+    } else {
+      if (got != arity) {
+        return core_fail_fmt(
+            p, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+            "associated type %.*s.%.*s expects %zu type argument%s, got %zu",
+            (int)items[1]->as.atom.len, items[1]->as.atom.data,
+            (int)items[2]->as.atom.len, items[2]->as.atom.data, arity,
+            arity == 1u ? "" : "s", got);
+      }
+      if (p->gat_expr == NULL) p->gat_expr = expr;
+    }
+    if (!validate_type_flags(p, items[3], type_params, inst_arg,
+                             in_type_app)) {
+      return false;
+    }
+    for (size_t i = 4u; i < len; ++i) {
+      if (!validate_type_flags(p, items[i], type_params, inst_arg, true)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   if (atom_is(head, "fn")) {
@@ -743,10 +796,32 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                          "type parameter %.*s cannot be applied to type arguments",
                          (int)head->as.atom.len, head->as.atom.data);
   }
-  if (core_assoc_contains(p, head)) {
-    return core_fail_fmt(p, head, ANL_DIAG_TYPE_INVALID, "TYPE",
-                         "associated type %.*s cannot be applied to type arguments",
-                         (int)head->as.atom.len, head->as.atom.data);
+  int assoc_idx = core_assoc_index(p, head);
+  if (assoc_idx >= 0) {
+    const size_t arity = p->assoc_arities[assoc_idx];
+    const size_t got = len - 1u;
+    if (arity == 0u) {
+      return core_fail_fmt(p, head, ANL_DIAG_TYPE_INVALID, "TYPE",
+                           "associated type %.*s cannot be applied to type arguments",
+                           (int)head->as.atom.len, head->as.atom.data);
+    }
+    if (got != arity) {
+      const anl_sexpr *tn = p->cur_trait_name;
+      return core_fail_fmt(
+          p, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+          "associated type %.*s.%.*s expects %zu type argument%s, got %zu",
+          tn != NULL ? (int)tn->as.atom.len : 0,
+          tn != NULL ? tn->as.atom.data : "",
+          (int)head->as.atom.len, head->as.atom.data, arity,
+          arity == 1u ? "" : "s", got);
+    }
+    if (p->gat_expr == NULL) p->gat_expr = expr;
+    for (size_t i = 1u; i < len; ++i) {
+      if (!validate_type_flags(p, items[i], type_params, inst_arg, true)) {
+        return false;
+      }
+    }
+    return true;
   }
   const anl_sexpr *decl = core_find_type_decl(p, head);
   if (decl == NULL) {
@@ -1219,7 +1294,8 @@ static const anl_sexpr *trait_find_assoc_decl_core(const anl_sexpr *trait,
   if (!is_list(trait) || !is_atom(name)) return NULL;
   for (size_t i = 2; i < trait->as.list.len; ++i) {
     const anl_sexpr *item = trait->as.list.items[i];
-    if (is_form(item, "assoc") && item->as.list.len == 3u &&
+    if (is_form(item, "assoc") &&
+        (item->as.list.len == 3u || item->as.list.len == 4u) &&
         is_atom(item->as.list.items[1]) &&
         atom_is(item->as.list.items[1], "type") &&
         is_atom(item->as.list.items[2]) &&
@@ -1228,6 +1304,14 @@ static const anl_sexpr *trait_find_assoc_decl_core(const anl_sexpr *trait,
     }
   }
   return NULL;
+}
+
+static size_t trait_assoc_arity_core(const anl_sexpr *decl) {
+  if (!is_list(decl) || decl->as.list.len < 4u) return 0u;
+  const anl_sexpr *form = decl->as.list.items[3];
+  if (!is_form(form, "type-params") || form->as.list.len != 2u) return 0u;
+  const anl_sexpr *inner = form->as.list.items[1];
+  return is_list(inner) ? inner->as.list.len : 0u;
 }
 
 static const anl_sexpr *trait_find_assoc_const_decl_core(const anl_sexpr *trait,
@@ -1367,11 +1451,7 @@ static bool core_validate_assoc_const_value(
 
 static bool core_assoc_contains(const anl_core_parser *p,
                                 const anl_sexpr *atom) {
-  if (!is_atom(atom)) return false;
-  for (size_t i = 0; i < p->assoc_count; ++i) {
-    if (atoms_equal(p->assoc_names[i], atom)) return true;
-  }
-  return false;
+  return core_assoc_index(p, atom) >= 0;
 }
 
 static bool validate_blocks_field(anl_core_parser *p, const anl_sexpr *form);
@@ -1511,6 +1591,123 @@ done:
   return ok;
 }
 
+
+static bool validate_core_assoc_type_params_decl(anl_core_parser *p,
+                                                 const anl_sexpr *item) {
+  const anl_sexpr *form = item->as.list.items[3];
+  if (!is_form(form, "type-params") || form->as.list.len != 2u ||
+      !is_list(form->as.list.items[1])) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "associated type type-params must be "
+                             "(type-params (T ...))");
+  }
+  const anl_sexpr *inner = form->as.list.items[1];
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    const anl_sexpr *param = inner->as.list.items[i];
+    if (!is_atom(param)) {
+      return core_fail_at_code(p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "associated type type-params must be "
+                               "(type-params (T ...))");
+    }
+    if (atom_is(param, "Self")) {
+      return core_fail_at_code(
+          p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "associated type type parameter cannot be named Self");
+    }
+    if (!is_type_param_name_atom_core(param)) {
+      return core_fail_at_code(p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "invalid associated type type parameter name");
+    }
+    if (is_primitive_type_atom(param)) {
+      return core_fail_fmt(
+          p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "associated type type parameter %.*s collides with a primitive type",
+          (int)param->as.atom.len, param->as.atom.data);
+    }
+    if (name_has_reserved_prefix_core(param)) {
+      return core_fail_fmt(p, param, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                           "name %.*s uses reserved prefix %s",
+                           (int)param->as.atom.len, param->as.atom.data,
+                           reserved_prefix_name_core(param));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (atoms_equal(param, inner->as.list.items[j])) {
+        return core_fail_fmt(p, param, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                             "duplicate associated type type parameter %.*s",
+                             (int)param->as.atom.len, param->as.atom.data);
+      }
+    }
+  }
+  if (p->gat_expr == NULL) p->gat_expr = item;
+  return true;
+}
+
+static bool validate_core_assoc_binding_gat_params(
+    anl_core_parser *p, const anl_sexpr *item, const anl_sexpr *aname,
+    size_t trait_arity, const anl_sexpr **out_inner) {
+  const anl_sexpr *form = item->as.list.items[3];
+  if (!is_form(form, "type-params") || form->as.list.len != 2u ||
+      !is_list(form->as.list.items[1])) {
+    return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "impl associated type binding must be (assoc "
+                             "type NAME (type-params (T ...)) TYPE)");
+  }
+  const anl_sexpr *inner = form->as.list.items[1];
+  for (size_t i = 0; i < inner->as.list.len; ++i) {
+    const anl_sexpr *param = inner->as.list.items[i];
+    if (!is_atom(param)) {
+      return core_fail_at_code(p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "impl associated type binding must be (assoc "
+                               "type NAME (type-params (T ...)) TYPE)");
+    }
+    if (atom_is(param, "Self")) {
+      return core_fail_at_code(
+          p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "associated type type parameter cannot be named Self");
+    }
+    if (!is_type_param_name_atom_core(param)) {
+      return core_fail_at_code(p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "invalid associated type type parameter name");
+    }
+    if (is_primitive_type_atom(param)) {
+      return core_fail_fmt(
+          p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "associated type type parameter %.*s collides with a primitive type",
+          (int)param->as.atom.len, param->as.atom.data);
+    }
+    if (name_has_reserved_prefix_core(param)) {
+      return core_fail_fmt(p, param, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                           "name %.*s uses reserved prefix %s",
+                           (int)param->as.atom.len, param->as.atom.data,
+                           reserved_prefix_name_core(param));
+    }
+    for (size_t j = 0; j < i; ++j) {
+      if (atoms_equal(param, inner->as.list.items[j])) {
+        return core_fail_fmt(p, param, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                             "duplicate associated type type parameter %.*s",
+                             (int)param->as.atom.len, param->as.atom.data);
+      }
+    }
+    if (type_params_contains_core(p->cur_type_params, param)) {
+      return core_fail_fmt(
+          p, param, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "impl associated type binding type parameter %.*s shadows impl "
+          "type parameter",
+          (int)param->as.atom.len, param->as.atom.data);
+    }
+  }
+  if (inner->as.list.len != trait_arity) {
+    return core_fail_fmt(
+        p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "impl associated type binding for %.*s must declare %zu type "
+        "parameter%s",
+        (int)aname->as.atom.len, aname->as.atom.data, trait_arity,
+        trait_arity == 1u ? "" : "s");
+  }
+  *out_inner = inner;
+  return true;
+}
+
 static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   if (!is_form(decl, "trait") || decl->as.list.len < 3u ||
       !is_type_name_atom_core(decl->as.list.items[1])) {
@@ -1537,6 +1734,7 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
     return core_fail(p, decl, "too many trait declarations");
   }
   const anl_sexpr *assoc_names[64];
+  size_t assoc_arities_local[64];
   size_t assoc_count = 0;
   const anl_sexpr *super_names[64];
   size_t super_count = 0;
@@ -1646,13 +1844,12 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
         return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                                  "trait associated items are not supported in this version");
       }
-      if (item->as.list.len > 3u) {
-        return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
-                                 "generic associated types are not supported in this version");
-      }
-      if (item->as.list.len != 3u || !is_atom(item->as.list.items[2])) {
-        return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
-                                 "associated type declaration must be (assoc type NAME)");
+      if (item->as.list.len > 4u || item->as.list.len < 3u ||
+          !is_atom(item->as.list.items[2])) {
+        return core_fail_at_code(
+            p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+            "associated type declaration must be (assoc type NAME) or "
+            "(assoc type NAME (type-params (T ...)))");
       }
       const anl_sexpr *aname = item->as.list.items[2];
       if (!is_type_name_atom_core(aname)) {
@@ -1684,10 +1881,17 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
                                (int)aname->as.atom.len, aname->as.atom.data);
         }
       }
+      size_t assoc_arity = 0u;
+      if (item->as.list.len == 4u) {
+        if (!validate_core_assoc_type_params_decl(p, item)) return false;
+        assoc_arity = trait_assoc_arity_core(item);
+      }
       if (assoc_count >= 64u) {
         return core_fail(p, item, "too many associated type declarations");
       }
-      assoc_names[assoc_count++] = aname;
+      assoc_names[assoc_count] = aname;
+      assoc_arities_local[assoc_count] = assoc_arity;
+      assoc_count++;
       continue;
     }
     if (!is_form(item, "fn")) {
@@ -1696,15 +1900,20 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
     }
   }
   const anl_sexpr *saved_assoc[64];
+  size_t saved_arities[64];
   size_t saved_count = p->assoc_count;
   if (saved_count > 64u) saved_count = 64u;
   for (size_t k = 0; k < saved_count; ++k) {
     saved_assoc[k] = p->assoc_names[k];
+    saved_arities[k] = p->assoc_arities[k];
   }
+  const anl_sexpr *saved_trait_name = p->cur_trait_name;
   p->assoc_count = assoc_count;
   for (size_t k = 0; k < assoc_count; ++k) {
     p->assoc_names[k] = assoc_names[k];
+    p->assoc_arities[k] = assoc_arities_local[k];
   }
+  p->cur_trait_name = name;
   p->trait_decls[p->trait_decl_count++] = decl;
   bool ok = true;
   for (size_t i = 2; i < decl->as.list.len && ok; ++i) {
@@ -1729,7 +1938,9 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   p->assoc_count = saved_count;
   for (size_t k = 0; k < saved_count; ++k) {
     p->assoc_names[k] = saved_assoc[k];
+    p->assoc_arities[k] = saved_arities[k];
   }
+  p->cur_trait_name = saved_trait_name;
   return ok;
 }
 
@@ -1781,6 +1992,7 @@ static bool core_impl_target_allowed_named(anl_core_parser *p,
     }
     if (is_primitive_type_atom(t)) return true;
     if (type_params_contains_core(p->cur_type_params, t)) return true;
+    if (type_params_contains_core(p->cur_gat_type_params, t)) return true;
     if (atom_is(t, "Self") || !is_type_name_atom_core(t)) {
       return core_fail_at_code(p, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                                invalid_message);
@@ -1812,7 +2024,8 @@ static bool core_impl_target_allowed_named(anl_core_parser *p,
                              invalid_message);
   }
   const anl_sexpr *head = t->as.list.items[0];
-  if (type_params_contains_core(p->cur_type_params, head)) {
+  if (type_params_contains_core(p->cur_type_params, head) ||
+      type_params_contains_core(p->cur_gat_type_params, head)) {
     return core_fail_fmt(p, head, ANL_DIAG_TYPE_INVALID, "TYPE",
                          "type parameter %.*s cannot be applied to type arguments",
                          (int)head->as.atom.len, head->as.atom.data);
@@ -1990,7 +2203,8 @@ static bool validate_impl_block_inner(anl_core_parser *p,
       bound_assoc_const[bound_assoc_const_count++] = cname;
       continue;
     }
-    if (!atom_is(item->as.list.items[1], "type") || item->as.list.len != 4u ||
+    if (!atom_is(item->as.list.items[1], "type") ||
+        item->as.list.len < 4u || item->as.list.len > 5u ||
         !is_atom(item->as.list.items[2])) {
       return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
                                "impl associated type binding must be (assoc type NAME TYPE)");
@@ -2009,15 +2223,44 @@ static bool validate_impl_block_inner(anl_core_parser *p,
                              trait_name->as.atom.data, target_text);
       }
     }
-    if (trait_find_assoc_decl_core(trait, aname) == NULL) {
+    const anl_sexpr *trait_assoc = trait_find_assoc_decl_core(trait, aname);
+    if (trait_assoc == NULL) {
       return core_fail_fmt(p, aname, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
                            "impl %.*s %s has extra associated type %.*s",
                            (int)trait_name->as.atom.len,
                            trait_name->as.atom.data, target_text,
                            (int)aname->as.atom.len, aname->as.atom.data);
     }
-    if (!core_assoc_binding_type_allowed(p, item->as.list.items[3])) {
-      return false;
+    const size_t trait_arity = trait_assoc_arity_core(trait_assoc);
+    if (trait_arity == 0u) {
+      if (item->as.list.len != 4u) {
+        return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "impl associated type binding must be (assoc type NAME TYPE)");
+      }
+      if (!core_assoc_binding_type_allowed(p, item->as.list.items[3])) {
+        return false;
+      }
+    } else {
+      if (item->as.list.len != 5u ||
+          !is_form(item->as.list.items[3], "type-params")) {
+        return core_fail_at_code(
+            p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+            "impl associated type binding must be (assoc type NAME "
+            "(type-params (T ...)) TYPE)");
+      }
+      const anl_sexpr *gat_inner = NULL;
+      if (!validate_core_assoc_binding_gat_params(p, item, aname,
+                                                  trait_arity,
+                                                  &gat_inner)) {
+        return false;
+      }
+      const anl_sexpr *saved_gat = p->cur_gat_type_params;
+      p->cur_gat_type_params = gat_inner;
+      bool binding_ok =
+          core_assoc_binding_type_allowed(p, item->as.list.items[4]);
+      p->cur_gat_type_params = saved_gat;
+      if (!binding_ok) return false;
+      if (p->gat_expr == NULL) p->gat_expr = item;
     }
     if (bound_assoc_count >= 64u) {
       return core_fail(p, item, "too many associated type bindings");
@@ -2085,7 +2328,7 @@ static bool validate_impl_block_inner(anl_core_parser *p,
   for (size_t i = 2; i < trait->as.list.len; ++i) {
     const anl_sexpr *trait_item = trait->as.list.items[i];
     if (!is_form(trait_item, "assoc")) continue;
-    if (trait_item->as.list.len != 3u ||
+    if ((trait_item->as.list.len != 3u && trait_item->as.list.len != 4u) ||
         !is_atom(trait_item->as.list.items[1]) ||
         !atom_is(trait_item->as.list.items[1], "type") ||
         !is_atom(trait_item->as.list.items[2])) {
@@ -3452,6 +3695,11 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
 
   if (pos != len) {
     return core_fail(p, items[pos], "unexpected top-level field");
+  }
+  if (p->gat_expr != NULL) {
+    return core_fail_at_code(
+        p, p->gat_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+        "generic associated types are not supported in this version");
   }
   /* Normalize trait/impl declarations out of the types section. */
   if (raw_types != NULL) {

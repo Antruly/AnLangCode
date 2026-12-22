@@ -11,6 +11,30 @@ conventional commit subjects.
 
 ### Added
 
+- BA-005 stage 7A generic associated types (GAT) syntax and data model:
+  `src/text/parser.c`, `src/text/frontend.c` and `src/text/anl_imports.c` now
+  accept and structurally represent GAT trait declarations
+  `(assoc type NAME (type-params (T ...)))`, impl GAT bindings
+  `(assoc type NAME (type-params (U ...)) TYPE)` and parameterized projections
+  `(assoc-type TRAIT ITEM SELF ARG...)`, preserving them through `.anl`/`.anlir`
+  lowering round-trips and import expansion. Structural validation reports
+  stable `E_TYPE_INVALID`/`E_DUPLICATE_NAME`/`E_TYPE_MISMATCH`/
+  `E_TRAIT_METHOD`/`E_IMPL_CONFLICT` diagnostics for malformed type-params,
+  invalid/primitive/reserved/Self names, duplicate parameters/associated names/
+  bindings, projection and impl binding arity mismatches, illegal binding types
+  and missing/extra bindings. Projection substitution is not enabled yet: after
+  structural validation all valid GAT constructs are still uniformly rejected
+  with the existing stable `E_UNSUPPORTED [TYPE] generic associated types are
+  not supported in this version` text; existing GAT negative assertions are
+  unchanged. New `make traits-gat-syntax-test`
+  (`tests/traits_gat_syntax_smoke.py`) covers declaration/impl binding/
+  projection parsing and `.anlir` round-trips, import expansion preservation,
+  structural negative diagnostics, 6+ gated GAT forms, stage 2–6 non-GAT
+  dual-backend regressions, trait-free output determinism and sanitized
+  compiler checks. Docs (`docs/TRAITS_GAT.md`, `docs/TRAITS.md`,
+  `docs/AI_TOOLING.md`, `CHANGELOG.md`, `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), Makefile, CI and
+  `scripts/check_sync.py` are synced.
 - BA-005 stage 7 generic associated types (GAT) design specification:
   new `docs/TRAITS_GAT.md` defines the `(assoc type NAME (type-params
   (T ...)))` trait declaration syntax and constraints, impl GAT binding form

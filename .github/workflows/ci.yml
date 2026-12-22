@@ -226,6 +226,8 @@ jobs:
         run: make traits-const-test
       - name: Generic associated types design spec and rejection contract gate
         run: make traits-gat-spec-test
+      - name: Generic associated types syntax/data model structural gate and dual-backend smoke
+        run: make traits-gat-syntax-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
