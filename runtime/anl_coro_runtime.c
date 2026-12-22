@@ -1,3 +1,5 @@
+#include "anl_coro_runtime.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -13,9 +15,12 @@
      'i' i32   'I' u32
      'l' i64   'L' u64
      'f' f32   'd' f64
+     's' string (owned 16-byte {ptr,len}, align 8)
    Float slots store raw IEEE-754 bit patterns (low 32 bits for f32) and
    are transported through the typed API as uint64_t bit patterns, never as
-   numeric i64 conversions. */
+   numeric i64 conversions. String slots own a runtime-allocated copy of the
+   bytes; typed set copies and replaces, typed get moves the value out of the
+   slot into a process-lifetime view, and slot teardown releases owned bytes. */
 typedef enum anl_coro_type_code {
   ANL_CORO_T_I8 = 0,
   ANL_CORO_T_U8 = 1,
@@ -27,7 +32,8 @@ typedef enum anl_coro_type_code {
   ANL_CORO_T_I64 = 7,
   ANL_CORO_T_U64 = 8,
   ANL_CORO_T_F32 = 9,
-  ANL_CORO_T_F64 = 10
+  ANL_CORO_T_F64 = 10,
+  ANL_CORO_T_STRING = 11
 } anl_coro_type_code;
 
 /* Runtime state header layout mirrored by LLVM `%anl.coro.state`:
@@ -63,6 +69,71 @@ _Static_assert(sizeof(anl_coro_slot_desc) == 8u, "coro slot desc layout");
    use-after-free). Valid handles are only used from their owning thread. */
 static _Thread_local anl_coro_handle *g_coro_live = NULL;
 
+/* Process-lifetime tracking for owned coroutine string buffers. Slot-owned
+   buffers are unlinked and freed on replace/free/done; buffers moved out by
+   typed get remain valid until process cleanup so returned strings never
+   dangle or double-free. */
+typedef struct coro_str_node {
+  struct coro_str_node *next;
+  char *data;
+  size_t len;
+} coro_str_node;
+
+static coro_str_node *g_coro_str_head = NULL;
+static bool g_coro_str_atexit = false;
+
+void anl_coro_string_cleanup(void) {
+  coro_str_node *p = g_coro_str_head;
+  g_coro_str_head = NULL;
+  while (p != NULL) {
+    coro_str_node *next = p->next;
+    free(p->data);
+    free(p);
+    p = next;
+  }
+}
+
+static void coro_str_atexit_cleanup(void) {
+  anl_coro_string_cleanup();
+}
+
+static char *coro_str_alloc_copy(const char *data, size_t len) {
+  if (!g_coro_str_atexit) {
+    g_coro_str_atexit = true;
+    atexit(coro_str_atexit_cleanup);
+  }
+  if (len > (size_t)-1 - 1u) return NULL;
+  coro_str_node *node = (coro_str_node *)malloc(sizeof(*node));
+  if (node == NULL) return NULL;
+  char *buf = (char *)malloc(len + 1u);
+  if (buf == NULL) {
+    free(node);
+    return NULL;
+  }
+  if (len > 0u) memcpy(buf, data, len);
+  buf[len] = '\0';
+  node->data = buf;
+  node->len = len;
+  node->next = g_coro_str_head;
+  g_coro_str_head = node;
+  return buf;
+}
+
+static void coro_str_release(void *ptr) {
+  if (ptr == NULL) return;
+  coro_str_node **pp = &g_coro_str_head;
+  while (*pp != NULL) {
+    if ((void *)(*pp)->data == ptr) {
+      coro_str_node *node = *pp;
+      *pp = node->next;
+      free(node->data);
+      free(node);
+      return;
+    }
+    pp = &(*pp)->next;
+  }
+}
+
 static bool coro_type_info(uint8_t type, uint8_t *width, uint8_t *align,
                            bool *is_signed, bool *is_bool) {
   switch (type) {
@@ -77,6 +148,7 @@ static bool coro_type_info(uint8_t type, uint8_t *width, uint8_t *align,
     case ANL_CORO_T_U64: *width = 8; *align = 8; *is_signed = false; *is_bool = false; return true;
     case ANL_CORO_T_F32: *width = 4; *align = 4; *is_signed = false; *is_bool = false; return true;
     case ANL_CORO_T_F64: *width = 8; *align = 8; *is_signed = false; *is_bool = false; return true;
+    case ANL_CORO_T_STRING: *width = 16; *align = 8; *is_signed = false; *is_bool = false; return true;
     default: return false;
   }
 }
@@ -94,6 +166,7 @@ static bool coro_desc_char_code(uint8_t ch, uint8_t *out) {
     case 'L': *out = ANL_CORO_T_U64; return true;
     case 'f': *out = ANL_CORO_T_F32; return true;
     case 'd': *out = ANL_CORO_T_F64; return true;
+    case 's': *out = ANL_CORO_T_STRING; return true;
     default: return false;
   }
 }
@@ -193,6 +266,51 @@ void *anl_coro_new_typed(int64_t initial_state, int64_t nslots,
   return coro_alloc(initial_state, nslots, codes);
 }
 
+static bool coro_string_slot_addr(anl_coro_handle *c, int64_t idx,
+                                  uint8_t **out) {
+  if (!c || idx < 0 || (uint64_t)idx >= (uint64_t)c->nslots) return false;
+  const anl_coro_slot_desc *d = coro_desc(c, idx);
+  uint8_t w = 0, a = 0;
+  bool sg = false, bl = false;
+  if (!coro_type_info(d->type, &w, &a, &sg, &bl)) return false;
+  if (d->type != ANL_CORO_T_STRING || d->width != w || d->align != a)
+    return false;
+  if ((uint64_t)d->offset > c->data_size ||
+      16u > c->data_size - (uint64_t)d->offset)
+    return false;
+  *out = (uint8_t *)c + c->data_offset + d->offset;
+  return true;
+}
+
+static void coro_string_slot_load(const uint8_t *p, void **data,
+                                  uint64_t *len) {
+  void *d = NULL;
+  uint64_t l = 0;
+  memcpy(&d, p, sizeof(d));
+  memcpy(&l, p + sizeof(d), sizeof(l));
+  if (data != NULL) *data = d;
+  if (len != NULL) *len = l;
+}
+
+static void coro_string_slot_store(uint8_t *p, void *data, uint64_t len) {
+  memcpy(p, &data, sizeof(data));
+  memcpy(p + sizeof(data), &len, sizeof(len));
+}
+
+static void coro_release_string_slots(anl_coro_handle *c) {
+  if (c == NULL) return;
+  for (uint32_t i = 0; i < c->nslots; ++i) {
+    const anl_coro_slot_desc *d = coro_desc(c, (int64_t)i);
+    if (d->type != ANL_CORO_T_STRING) continue;
+    uint8_t *slot = NULL;
+    if (!coro_string_slot_addr(c, (int64_t)i, &slot)) continue;
+    void *data = NULL;
+    coro_string_slot_load(slot, &data, NULL);
+    if (data != NULL) coro_str_release(data);
+    coro_string_slot_store(slot, NULL, 0u);
+  }
+}
+
 void anl_coro_free(void *h) {
   anl_coro_handle *c = coro_check(h);
   if (!c) return;
@@ -201,6 +319,7 @@ void anl_coro_free(void *h) {
   if (*pp != c) return;
   *pp = c->next_live;
   c->next_live = NULL;
+  coro_release_string_slots(c);
   c->magic = 0;
   free(c);
 }
@@ -222,6 +341,7 @@ static bool coro_slot_read(anl_coro_handle *c, int64_t idx, uint8_t code,
   uint8_t w = 0, a = 0;
   bool sg = false, bl = false;
   if (!coro_type_info(d->type, &w, &a, &sg, &bl)) return false;
+  if (d->type == ANL_CORO_T_STRING || w > 8u) return false;
   if (d->type != code || d->width != w || d->align != a) return false;
   if ((uint64_t)d->offset > c->data_size ||
       (uint64_t)w > c->data_size - (uint64_t)d->offset)
@@ -247,6 +367,7 @@ static bool coro_slot_write(anl_coro_handle *c, int64_t idx, uint8_t code,
   uint8_t w = 0, a = 0;
   bool sg = false, bl = false;
   if (!coro_type_info(d->type, &w, &a, &sg, &bl)) return false;
+  if (d->type == ANL_CORO_T_STRING || w > 8u) return false;
   if (d->type != code || d->width != w || d->align != a) return false;
   if ((uint64_t)d->offset > c->data_size ||
       (uint64_t)w > c->data_size - (uint64_t)d->offset)
@@ -291,6 +412,41 @@ int64_t anl_coro_slot_set_typed(void *h, int64_t idx, int64_t typecode,
       typecode > (int64_t)ANL_CORO_T_F64)
     return 0;
   return coro_slot_write(c, idx, (uint8_t)typecode, value) ? 1 : 0;
+}
+
+int64_t anl_coro_slot_set_string(void *h, int64_t idx, const char *data,
+                                 int64_t len) {
+  anl_coro_handle *c = coro_check(h);
+  uint8_t *slot = NULL;
+  if (len < 0) return 0;
+  if (!coro_string_slot_addr(c, idx, &slot)) return 0;
+  if (len > 0 && data == NULL) return 0;
+  void *old = NULL;
+  coro_string_slot_load(slot, &old, NULL);
+  char *copy = NULL;
+  if (len > 0) {
+    copy = coro_str_alloc_copy(data, (size_t)len);
+    if (copy == NULL) return 0;
+  }
+  if (old != NULL) coro_str_release(old);
+  coro_string_slot_store(slot, copy, (uint64_t)len);
+  return 1;
+}
+
+anl_coro_string anl_coro_slot_get_string(void *h, int64_t idx) {
+  anl_coro_string out = {"", 0};
+  anl_coro_handle *c = coro_check(h);
+  uint8_t *slot = NULL;
+  if (!coro_string_slot_addr(c, idx, &slot)) return out;
+  void *data = NULL;
+  uint64_t len = 0;
+  coro_string_slot_load(slot, &data, &len);
+  coro_string_slot_store(slot, NULL, 0u);
+  if (data != NULL && len > 0u) {
+    out.data = (const char *)data;
+    out.len = (int64_t)len;
+  }
+  return out;
 }
 
 static bool coro_slot_query(void *h, int64_t idx, anl_coro_slot_desc *out) {
@@ -341,5 +497,7 @@ int64_t anl_coro_get_done(void *h) {
 
 void anl_coro_set_done(void *h, int64_t flag) {
   anl_coro_handle *c = coro_check(h);
-  if (c) c->done = flag ? 1 : 0;
+  if (!c) return;
+  c->done = flag ? 1 : 0;
+  if (flag) coro_release_string_slots(c);
 }

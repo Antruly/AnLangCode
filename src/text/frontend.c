@@ -12772,7 +12772,7 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
           atom_is(items[3], "u8") || atom_is(items[3], "u16") ||
           atom_is(items[3], "u32") || atom_is(items[3], "u64") ||
           atom_is(items[3], "bool") || atom_is(items[3], "f32") ||
-          atom_is(items[3], "f64")));
+          atom_is(items[3], "f64") || atom_is(items[3], "string")));
     if (len != (setop ? 5u : 4u) || !coro_scalar)
       return fail(g->ctx, expr,
                   setop ? "coro.slot_set_typed requires handle, index, Copy scalar type and value"

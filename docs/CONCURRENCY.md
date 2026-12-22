@@ -447,35 +447,5 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 
 - 语法范围：参数/返回/`yield`/局部变量支持全部 Copy 标量宽度 `u8`/`u16`/`u32`/`u64`/`i8`/`i16`/`i32`/`i64`/`bool` 与浮点标量 `f32`/`f64`（`ret` 与 `yield` 类型必须一致），按类型分槽（槽宽/对齐 1/2/4/8 字节，f32=4/4、f64=8/8 按 IEEE-754 位模式往返，运行时句柄头/描述符布局与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致，详见 `docs/COROUTINES.md`）；语句支持 `let`、`set`、`if`/`while`、`for`（`u32`/`u64` 循环变量）、`loop`（嵌套/`break`/`continue`/`yield`）、独立 `call`/`call.trait`/`call.fn`/`print`/`println`、`match` 语句（bool/整数/通配/绑定/const 字面量模式与 result/enum/struct 模式，含标量载荷/字段绑定、嵌套/通配与普通函数 match 一致的穷尽/重复/不可达/类型诊断）、`yield`/`return`/`break`/`continue`；支持 `if`/`for`/`loop`/`match` 分支内独立作用域与局部变量/循环变量/模式绑定跨 `yield` 类型化槽位保持。协程可声明 `(ret (result T))` 并配合 `(yield T)` 使用错误传播：`(result.ok EXPR)`/`(result.err (result T))` 构造 `(result T)`，`(try EXPR)` 在协程体内求出 `(result T)`，`ok` 载荷绑定为 `T` 标量槽位继续执行，`err` 时置协程完成标记并通过 `(return (result.err (result T)))` 终止且返回错误值，不破坏调度器状态；每个 `yield` 通过 `(result.ok T)` 返回，`return` 自动包装为 `(result.ok T)`（直接返回 `(result T)` 时原样返回）。`(try ...)`/`(result.ok ...)`/`(result.err ...)` 与协程 `match`（`coro_match_plan`/result/enum/struct 模式）同一函数体内可共存。
 - 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/嵌套 `coro`/其他不支持语句、非支持模式（非 Copy 标量绑定、顶层字符串 scrutinee、嵌套可反驳载荷）报稳定 `E_UNSUPPORTED`；非 Copy 标量签名/局部类型报 `E_UNSUPPORTED`，`ret`/`yield` 类型不一致与 `yield`/`return`/`set` 值类型不匹配、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表），类型化槽位 get/set 校验类型编码，不匹配返回 `0`/`false`。
-- 限制：固定 512 状态/256 槽位/32 参数；无字符串/结构体/引用/指针槽位（因此协程 `match` 模式绑定仅限 Copy 标量）；不支持协程 `unsafe` 或嵌套 `coro`、async/await 或原生栈协程。
-- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`，f32/f64 参数/返回/yield/局部、分支局部跨 yield、IEEE-754 位模式往返 NaN/Inf/-0.0、描述符/类型编码/布局、导入模块、LLVM bitcast 与结构体、稳定负例与解释器/原生/ASan/LSan）；`make coro-typed-test`（`tests/coro_typed_smoke.py`，全部整数/bool Copy 标量宽度/边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查、伪造/已释放句柄、稳定负例与解释器/原生/ASan/LSan）；`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-match-test`（`tests/coro_match_smoke.py`，协程 `match` result/enum/struct 模式、嵌套/绑定/通配、跨 `yield` 槽位、导入模块/泛型实例、稳定负例与解释器/原生/ASan/LSan）；`make coro-try-result-test`（`tests/coro_try_result_smoke.py`，协程 Result/`(try ...)` 传播、`(result.ok ...)`/`(result.err ...)`、跨 `yield` 错误终止、match 共存、`std.sched` 任务隔离、稳定负例与解释器/原生/ASan/LSan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。
-
-## 14. `std.async` 跨线程唤醒与停止（v1.1 垂直切片）
-
-既有 `std.async` 的 loop 句柄为每线程有界 64 槽世代表（`(generation << 32) | (slot + 1)`，`0` 无效），不可跨线程共享；阻塞在 `wait`（`epoll_wait`/io_uring poll）时也无法被其他线程打断。本节新增显式跨线程 wake/stop 句柄，保持 `epoll`、`io_uring` 与 `anio` provider 的既有行为不变。
-
-### 14.1 公共 API 与内建
-
-`anlang/lib/std/async.anl` 逐函数薄包装以下 Core 内建（六层一致：`src/text/parser.c`、`src/text/parser.c`/`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c` 与 `runtime/anl_async_runtime.c/.h`）：
-
-| 包装函数 | 内建形式 | 签名 / 效果 | 语义 |
-|---|---|---|---|
-| `wake_new(loop)` | `(async.wake_new loop)` | `(i64) -> i64` / `io alloc task` | 在当前线程存活 loop 上创建 eventfd wake 句柄（epoll 注册或 io_uring poll 挂起），返回正句柄或 0 |
-| `wake(wh)` | `(async.wake wh)` | `(i64) -> bool` / `io alloc task`（内建仅 `task`） | 任意线程触发 wake，使阻塞中的 `wait` 立即返回 0；成功返回 `true` |
-| `stop(wh)` | `(async.stop wh)` | `(i64) -> bool` / 同上 | 幂等设置停止标志并唤醒；重复调用与停止后 `wake` 均返回 `true` |
-| `stopped(wh)` | `(async.stopped wh)` | `(i64) -> bool` / 同上 | 查询停止标志（不与 `stop` 竞争写） |
-| `wake_close(wh)` | `(async.wake_close wh)` | `(i64) -> bool` / `io alloc task`（内建仅 `io alloc task`） | 释放 wake 句柄并关闭 eventfd；重复关闭返回 `false` |
-
-`wait(loop, timeout_ms)` 行为保持不变：返回就绪事件数量（0 超时，-1 错误）；若被 `wake`/`stop` 唤醒且无其他就绪事件，返回 0 并在观察到事件时排空 eventfd（预先触发的 wake 仅消费一次，后续 `wait` 重新按超时阻塞）；一旦停止标志生效，后续 `wait` 立即返回 0（不等待 timeout）；超时始终有界（`timeout_ms` 截断到 `0..1000000` 毫秒；io_uring 余量预算不变）。
-
-### 14.2 句柄表规则（显式）
-
-- **loop 句柄表**：每 OS 线程 `_Thread_local`（解释器为逻辑线程作用域，见 14.3）有界 64 槽，世代编码；仅创建它的线程/逻辑线程可使用，foreign-thread 使用 `wait` 返回 `-1`、`wake_new` 返回 0 且 `errno=EBADF`。关闭 loop 递增世代并释放其绑定的全部 wake 句柄（旧句柄副本立即失效）。
-- **wake 句柄表**：进程级有界 256 槽，世代编码 `(generation << 32) | (slot + 1)`，内部 `pthread_mutex_t` 保护；跨线程合法。句柄绑定创建时的 loop，`wake`/`stop`/`stopped`/`wake_close` 查找在锁内完成，eventfd 写入/关闭在锁内执行（非阻塞短临界区），`stopped` 标志以原子发布；`wake_close` 与 loop `close` 摘除句柄并推进世代，表项无 malloc 悬垂。wake eventfd 由 epoll 以 `data.u64 == 0` 哨兵注册（合法 net/timer 句柄指针非 0），io_uring 在每次 `wait` 重新挂起一次性 poll 并识别 wake user_data。
-- **稳定错误**：0、负数、越界、伪造世代、已关闭/已释放、因 loop 关闭而失效的 wake 句柄，以及已关闭/伪造 loop 句柄，全部在解引用前拒绝，布尔操作返回 `false`、`wake_new` 返回 0、`wait` 返回 `-1`，并设置 `errno=EBADF`；wake 表满返回 0 且 `errno=EMFILE`。
-
-### 14.3 解释器与 provider 边界
-
-- 参考解释器复用同一 C runtime 句柄表与 eventfd；`thread.spawn` 同步执行工作函数时通过内部 `anl_async_set_scope` 切换到新的逻辑线程作用域，主线程 loop 对工作函数表现为 foreign-thread（`wait=-1`/`wake_new=0` + `EBADF`），工作函数自建 loop 与 wake 句柄在其作用域内正常工作，返回后 `anl_async_release_scope` 释放其未关闭 loop；因此解释器与原生后端对正例/负例输出逐行一致。跨线程实时唤醒延迟在有界阈值内于原生 pthread 模式验证（解释器中 worker 同步执行后 eventfd 已就绪，`wait` 立即返回）。
-- provider：`epoll` 与 `io_uring` 支持完整 wake/stop；`anio` provider 的 loop/wait/close 既有行为不变，新的四个包装函数在 `anio` 下显式返回 `0`/`false` 并设 `errno=ENOSYS`（不静默回退到 C runtime；需要该能力时保持默认 `epoll`/`io_uring` provider）。
-- 测试：`make async-wakeup-test`（`tests/async_wakeup_smoke.py`，输出 `ASYNC_WAKEUP_OK`）覆盖正例（工作线程在期限内唤醒阻塞 `wait`，epoll 与 io_uring 可用时）、边界（有界 poll 超时、预触发 wake 只消费一次、双 stop 幂等、停止后 wake、停止后 wait 立即返回、wake_close 与 loop close 失效、0/伪造/已关闭句柄 `EBADF`）、foreign-thread loop 与工作线程自建 loop、anio `ENOSYS`、负例诊断（缺少 `task` 效果 `E_EFFECT_MISMATCH`、内建 arity/类型、未知表达式、裸非 unit 语句、包装实参、`.anlir` check 层 `E_TYPE_MISMATCH`/`E_TYPE_INVALID`），并运行解释器、原生 ASan/LSan、sanitized 解释器 `build-san/anlangc` 与 sanitized ASan/UBSan/LSan 原生 IR 构建；`make async-test`/`make async-provider-test`/`make async-anio-test` 保持通过。
+- 限制：固定 512 状态/256 槽位/32 参数；标量协程无字符串/结构体/引用/指针槽位（`(ret (result string))`+`(yield string)` 协程支持线性 owned `string` 槽位，仍无聚合/引用/指针槽位，因此协程 `match` 模式绑定仅限 Copy 标量）；不支持协程 `unsafe` 或嵌套 `coro`、async/await 或原生栈协程。
+- 测试：`make coro-string-test`（`tests/coro_string_slots_smoke.py`，owned string 槽位、`'s'`/类型 12/16 对齐 8、move 语义/清理、运行时与编译期负例、LLVM 字符串运行时调用、导入模块、解释器/原生/ASan/LSan）；`make coro-float-test`（`tests/coro_float_smoke.py`，f32/f64 参数/返回/yield/局部、分支局部跨 yield、IEEE-754 位模式往返 NaN/Inf/-0.0、描述符/类型编码/布局、导入模块、LLVM bitcast 与结构体、稳定负例与解释器/原生/ASan/LSan）；`make coro-typed-test`（`tests/coro_typed_smoke.py`，全部整数/bool Copy 标量宽度/边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查、伪造/已释放句柄、稳定负例与解释器/原生/ASan/LSan）；`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-match-test`（`tests/coro_match_smoke.py`，协程 `match` result/enum/struct 模式、嵌套/绑定/通配、跨 `yield` 槽位、导入模块/泛型实例、稳定负例与解释器/原生/ASan/LSan）；`make coro-try-result-test`（`tests/coro_try_result_smoke.py`，协程 Result/`(try ...)` 传播、`(result.ok ...)`/`(result.err ...)`、跨 `yield` 错误终止、match 共存、`std.sched` 任务隔离、稳定负例与解释器/原生/ASan/LSan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。

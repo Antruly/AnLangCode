@@ -189,6 +189,7 @@ make coro-typed-test   # 类型化协程门禁：全部 Copy 标量宽度参数/
 make coro-float-test # 浮点类型化协程门禁：f32/f64 参数/返回/yield/局部、分支局部跨 yield 保持、按类型分槽（f32=4/4, f64=8/8）与 IEEE-754 位模式往返（NaN/Inf/-0.0）、LLVM bitcast/结构体、导入模块、稳定诊断负例与解释器/原生/ASan/LSan 测试（tests/coro_float_smoke.py）
 make coro-match-test # 协程 match 模式垂直切片：result Ok/Err、enum 变体绑定、struct 字段模式、嵌套/绑定/通配、跨 yield typed 槽位保持/布局、导入模块/泛型实例调用、穷尽/重复/不可达/类型/效果/unsafe/不支持模式稳定负例与解释器/原生/ASan/LSan 测试（tests/coro_match_smoke.py）
 make coro-try-result-test # 协程 Result/(try ...) 错误传播垂直切片：`(ret (result T))`/`(yield T)`、`(result.ok ...)`/`(result.err ...)`、try ok/err 跨 yield 与嵌套表达式、match 模式共存、导入模块、std.sched 任务隔离、稳定负例与解释器/原生/ASan/LSan 测试（tests/coro_try_result_smoke.py）
+make coro-string-test # 协程 owned string 槽位门禁：`(ret (result string))`+`(yield string)` 参数/局部/yield/return/result/try、跨 yield 保持、's'/类型 12/16 对齐 8 布局、move 语义与清理、混合类型/非法描述符/越界/重复 free 运行时负例、use-after-move 跨 yield 负例、导入模块、LLVM 字符串运行时 lowering、解释器/原生/ASan/LSan 测试（tests/coro_string_slots_smoke.py，输出 CORO_STRING_OK）
 make async-anio-test   # std.sched 在 anio provider 下的 op token/完成队列截止时间 110、IO 取消与 echo（解释器/原生 + anio/epoll 回退）双后端测试
 make net-anio-test     # std.net TCP 传输在 anio provider 下的 connect/accept/send/recv/deadline 110/取消/负例与 provider 选择/回退双后端测试（`tests/net_anio_smoke.py`，含大负载部分写 echo）
 make time-test         # std.time 时钟/休眠测试

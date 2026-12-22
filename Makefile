@@ -74,7 +74,7 @@ TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test async-wakeup-test
+.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test async-wakeup-test coro-string-test
 
 all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
 
@@ -909,6 +909,10 @@ coro-match-test: all
 coro-try-result-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/coro_try_result_smoke.py
+
+coro-string-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/coro_string_slots_smoke.py
 
 fs-list-test: all
 	python3 tests/fs_list_smoke.py

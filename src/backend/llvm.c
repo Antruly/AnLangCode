@@ -192,6 +192,7 @@ static int coro_type_code_ll(const anl_sexpr *t) {
   if (atom_eq(t, "u64")) return 8;
   if (atom_eq(t, "f32")) return 9;
   if (atom_eq(t, "f64")) return 10;
+  if (atom_eq(t, "string")) return 11;
   return -1;
 }
 static bool form_is(const anl_sexpr *e, const char *t) {
@@ -2467,6 +2468,8 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_coro_slot_set", "declare i64 @anl_coro_slot_set(ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_get_typed", "declare i64 @anl_coro_slot_get_typed(ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_set_typed", "declare i64 @anl_coro_slot_set_typed(ptr, i64, i64, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_get_string", "declare { ptr, i64 } @anl_coro_slot_get_string(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_coro_slot_set_string", "declare i64 @anl_coro_slot_set_string(ptr, i64, ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_type", "declare i64 @anl_coro_slot_type(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_width", "declare i64 @anl_coro_slot_width(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_coro_slot_align", "declare i64 @anl_coro_slot_align(ptr, i64)") &&
@@ -7178,6 +7181,7 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     const bool setop = atom_eq(head, "coro.slot_set_typed");
     if (len != (setop ? 5u : 4u) || !is_atom(it[3]))
       return bfail(b, op, "invalid coro typed slot op");
+    const bool string_slot = atom_eq(it[3], "string");
     int code = coro_type_code_ll(it[3]);
     if (code < 0) return bfail(b, it[3], "coro typed slots require a Copy scalar type");
     char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
@@ -7187,6 +7191,23 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *hp=new_val(f),*i64v=new_val(f);
     em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
     em(f, "  %s = zext i32 %s to i64", i64v, v2);
+    if (string_slot) {
+      if (setop) {
+        if (strcmp(t3, "{ ptr, i64 }") != 0)
+          return bfail(b, it[4], "coro.slot_set_typed value type mismatch");
+        char *dp=new_val(f),*dl=new_val(f),*r=new_val(f),*c=new_val(f);
+        em(f, "  %s = extractvalue { ptr, i64 } %s, 0", dp, v3);
+        em(f, "  %s = extractvalue { ptr, i64 } %s, 1", dl, v3);
+        em(f, "  %s = call i64 @anl_coro_slot_set_string(ptr %s, i64 %s, ptr %s, i64 %s)",
+           r, hp, i64v, dp, dl);
+        em(f, "  %s = icmp ne i64 %s, 0", c, r);
+        b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+      }
+      char *r=new_val(f);
+      em(f, "  %s = call { ptr, i64 } @anl_coro_slot_get_string(ptr %s, i64 %s)",
+         r, hp, i64v);
+      b->need_json = true; *ot="{ ptr, i64 }"; *ov=r; *oct=btype_atom("string"); return true;
+    }
     char *slt = lltype(b, it[3]);
     if (slt == NULL) return false;
     if (setop) {

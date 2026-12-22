@@ -5353,6 +5353,7 @@ static anl_sem_type *coro_scalar_sem_type(anl_type_checker *chk,
   if (atom_is(t, "u64")) return type_basic(chk, ANL_SEM_INT, 64, false);
   if (atom_is(t, "f32")) return type_basic(chk, ANL_SEM_FLOAT, 32, false);
   if (atom_is(t, "f64")) return type_basic(chk, ANL_SEM_FLOAT, 64, false);
+  if (atom_is(t, "string")) return type_basic(chk, ANL_SEM_STRING, 0, false);
   return NULL;
 }
 
@@ -7648,6 +7649,10 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
         ix->kind != ANL_SEM_INT || ix->bits != 32 || ix->is_signed)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro typed slot op requires i64 handle and u32 index");
     if (setop && !coro_sem_same_scalar(slot_type, vv))
+      return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro.slot_set_typed value type mismatch");
+    /* Owned string slots consume/move their linear operand; scalar slots
+     * keep Copy semantics. */
+    if (setop && atom_is(items[3], "string") && vv->kind != ANL_SEM_STRING)
       return chk_fail(fc->checker, items[4], ANL_DIAG_TYPE_MISMATCH, "TYPE", "coro.slot_set_typed value type mismatch");
     *result_type = setop ? type_basic(fc->checker, ANL_SEM_BOOL, 0, false)
                          : slot_type;

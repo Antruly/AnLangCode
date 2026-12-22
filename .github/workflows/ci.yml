@@ -204,6 +204,8 @@ jobs:
         run: make coro-match-test
       - name: Coroutine Result/(try ...) error propagation dual-backend and ASan/LSan smoke
         run: make coro-try-result-test
+      - name: Owned coroutine string slots dual-backend and ASan/LSan smoke
+        run: make coro-string-test
       - name: Pattern matching language slice dual-backend and ASan smoke
         run: make pattern-match-test
       - name: Defer scope-exit cleanup dual-backend and ASan smoke

@@ -11,6 +11,30 @@ conventional commit subjects.
 
 ### Added
 
+- Owned coroutine string slots: `(coro ...)` with `(ret (result string))`
+  and `(yield string)` now supports `string` parameters, locals, `let`/`set`,
+  `yield`, `return`, `(result.ok ...)`/`(result.err (result string))` and
+  `(try ...)` payloads stored across yields alongside Copy scalar slots,
+  while scalar coroutines keep the existing `E_UNSUPPORTED` Copy-scalar-only
+  surface. `coro.new_typed` accepts descriptor `'s'` (type code 11,
+  `slot_type` returns 12, width 16, align 8, deterministic layout) and
+  `coro.slot_set_typed`/`coro.slot_get_typed ... string` copy-in/move-out
+  runtime-owned string buffers with cleanup on replacement, `set_done true`
+  and `coro.free` plus process-exit cleanup (`E_INIT_READ use of moved local`
+  enforces linear moves, including across yield; read-only `str.*`/`print*`
+  borrow). LLVM lowers string typed slots to `@anl_coro_slot_get_string` /
+  `@anl_coro_slot_set_string` with the shared `%anl.coro.state` /
+  `%anl.coro.slot` layout. New `make coro-string-test`
+  (`tests/coro_string_slots_smoke.py`, marker
+  `CORO_STRING_OK: positive/boundary/negative/parity/sanitized counts`)
+  covers positive, boundary (empty/1 KiB), runtime negative (mixed-type,
+  invalid descriptor code/length, out-of-range, double free, freed handles)
+  and compile negative cases, imported string coroutines, LLVM IR checks,
+  interpreter/native line-by-line parity and ASan/LSan-clean sanitized
+  compiler/native runs; docs (`docs/COROUTINES.md`, `docs/ANL_FORMAT.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), Makefile, CI and
+  `scripts/check_sync.py` are synced.
 - `std.async` cross-thread wake/stop vertical slice: `async.wake_new` /
   `async.wake` / `async.stop` / `async.stopped` / `async.wake_close`
   builtins (frontend, check, validator, evaluator, LLVM backend and

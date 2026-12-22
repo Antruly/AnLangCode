@@ -625,6 +625,37 @@ static bool type_is_owned_temp(const anl_sem_type *type) {
 }
 
 static bool consume_temp_operand(anl_fn_val *fnv, anl_val_state *state,
+                                 const anl_sexpr *atom, bool report);
+
+static bool consume_linear_string_operand(anl_fn_val *fnv,
+                                          anl_val_state *state,
+                                          const anl_sexpr *atom, bool report) {
+  if (!is_atom(atom) || !is_temp_atom(atom)) return true;
+  const size_t index = find_temp_info(fnv, atom);
+  if (index == (size_t)-1 || fnv->temps[index].type == NULL ||
+      fnv->temps[index].type->kind != ANL_SEM_STRING)
+    return consume_temp_operand(fnv, state, atom, report);
+  const uint8_t status = state->temps[index];
+  if (status == (uint8_t)ANL_TEMP_LIVE || status == (uint8_t)ANL_TEMP_ABSENT) {
+    state->temps[index] = (uint8_t)ANL_TEMP_CONSUMED;
+    return true;
+  }
+  if (report) {
+    if (status == (uint8_t)ANL_TEMP_CONSUMED) {
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
+               "temporary is already consumed");
+    } else if (status == (uint8_t)ANL_TEMP_MAYBE) {
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
+               "temporary is consumed on only some paths");
+    } else {
+      val_fail(fnv->validator, atom, ANL_DIAG_E_INIT_READ, "V2",
+               "temporary is not available");
+    }
+  }
+  return false;
+}
+
+static bool consume_temp_operand(anl_fn_val *fnv, anl_val_state *state,
                                  const anl_sexpr *atom, bool report) {
   if (!is_atom(atom) || !is_temp_atom(atom)) {
     return true;
@@ -1174,7 +1205,9 @@ static bool check_temp_uses(anl_fn_val *fnv, const anl_val_state *state,
         }
       }
     }
-    if (info->type != NULL && type_is_owned_temp(info->type)) {
+    const bool linear_owned = type_is_owned_temp(info->type) ||
+        info->type->kind == ANL_SEM_STRING;
+    if (info->type != NULL && linear_owned) {
       const uint8_t status = state->temps[idx];
       if (status == (uint8_t)ANL_TEMP_CONSUMED) {
         if (report) {
@@ -3038,8 +3071,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (is_form(form, "let") && form->as.list.len == 3 &&
       is_temp_atom(form->as.list.items[1])) {
     const size_t ti = find_temp_info(fnv, form->as.list.items[1]);
-    if (ti != (size_t)-1 && type_is_owned_temp(fnv->temps[ti].type)) {
-      state->temps[ti] = (uint8_t)ANL_TEMP_LIVE;
+    if (ti != (size_t)-1) {
+      if (type_is_owned_temp(fnv->temps[ti].type))
+        state->temps[ti] = (uint8_t)ANL_TEMP_LIVE;
+      else if (fnv->temps[ti].type != NULL &&
+               fnv->temps[ti].type->kind == ANL_SEM_STRING)
+        state->temps[ti] = (uint8_t)ANL_TEMP_ABSENT;
     }
   }
 
@@ -4104,6 +4141,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
            consume_temp_operand(fnv, state, items[3], report);
   }
   if (atom_is(head, "coro.slot_set_typed") && len == 5) {
+    if (is_atom(items[3]) && atom_is(items[3], "string"))
+      return consume_temp_operand(fnv, state, items[1], report) &&
+             consume_temp_operand(fnv, state, items[2], report) &&
+             consume_linear_string_operand(fnv, state, items[4], report);
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report) &&
            consume_temp_operand(fnv, state, items[4], report);

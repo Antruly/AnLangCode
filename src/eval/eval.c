@@ -9597,7 +9597,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     int code = eval_coro_type_code(items[3]);
     anl_sem_type *slot_type = NULL;
-    if (code < 0) {
+    const bool is_string = atom_is(items[3], "string");
+    if (code < 0 && !is_string) {
       ev_fail(ev, items[3], ANL_DIAG_TYPE_INVALID,
               "coro typed slots require a Copy scalar type");
       return NULL;
@@ -9612,6 +9613,22 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     long idx = (long)(iv->as.integer & 0xffffffffu);
+    if (is_string) {
+      if (setop) {
+        anl_eval_value *vv = frame_temp(ev, frame, items[4], items[4]);
+        if (vv == NULL) return NULL;
+        if (vv->type->kind != ANL_SEM_STRING) {
+          ev_fail(ev, items[4], ANL_DIAG_TYPE_MISMATCH,
+                  "coro.slot_set_typed value type mismatch");
+          return NULL;
+        }
+        int64_t ok = anl_coro_slot_set_string(
+            h, idx, vv->as.string_value.data, (int64_t)vv->as.string_value.len);
+        return val_bool(ev, ok != 0);
+      }
+      anl_coro_string s = anl_coro_slot_get_string(h, idx);
+      return val_string(ev, s.data != NULL ? s.data : "", (size_t)s.len);
+    }
     if (setop) {
       anl_eval_value *vv = frame_temp(ev, frame, items[4], items[4]);
       if (vv == NULL) return NULL;
