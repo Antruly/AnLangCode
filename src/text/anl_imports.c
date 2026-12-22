@@ -5,6 +5,7 @@
 #include "anlangc/sha256.h"
 #include <stdarg.h>
 #include "anlangc/sexpr.h"
+#include "anlangc/layout.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -5108,6 +5109,254 @@ static bool item_is_private(const anl_sexpr *item) {
 }
 static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root,
                                     imp_module **out_mod);
+
+/* --- trait object .anh contract validation (stage 8E) ------------------ */
+
+typedef enum imp_to_status {
+  IMP_TO_STATUS_OK = 0,
+  IMP_TO_STATUS_VERSION,
+  IMP_TO_STATUS_MALFORMED
+} imp_to_status;
+
+static bool imp_to_uint(const anl_sexpr *a, unsigned long *out) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM || a->as.atom.len == 0u ||
+      a->as.atom.len > 9u)
+    return false;
+  if (a->as.atom.len > 1u && a->as.atom.data[0] == '0') return false;
+  unsigned long v = 0;
+  for (size_t i = 0; i < a->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)a->as.atom.data[i];
+    if (c < '0' || c > '9') return false;
+    v = v * 10u + (unsigned long)(c - '0');
+  }
+  *out = v;
+  return true;
+}
+
+static bool imp_to_ident_slice(const char *s, size_t n) {
+  if (s == NULL || n == 0u) return false;
+  unsigned char c0 = (unsigned char)s[0];
+  if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')))
+    return false;
+  for (size_t i = 1; i < n; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '_'))
+      return false;
+  }
+  return true;
+}
+
+static bool imp_to_qualified(const anl_sexpr *a) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM) return false;
+  const char *dot = memchr(a->as.atom.data, '.', a->as.atom.len);
+  if (dot == NULL) return false;
+  size_t left = (size_t)(dot - a->as.atom.data);
+  size_t right = a->as.atom.len - left - 1u;
+  if (left == 0u || right == 0u) return false;
+  if (memchr(dot + 1, '.', right) != NULL) return false;
+  return imp_to_ident_slice(a->as.atom.data, left) &&
+         imp_to_ident_slice(dot + 1, right);
+}
+
+static bool imp_to_hex16(const anl_sexpr *a) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM || a->as.atom.len != 16u)
+    return false;
+  for (size_t i = 0; i < 16u; ++i) {
+    char c = a->as.atom.data[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+static imp_to_status imp_validate_trait_objects_section(
+    const anl_sexpr *sec, char *err, size_t errcap) {
+  if (!form_is(sec, "trait-objects")) {
+    snprintf(err, errcap, "missing trait-objects form");
+    return IMP_TO_STATUS_MALFORMED;
+  }
+  const anl_sexpr *abi = NULL;
+  const anl_sexpr *vtables = NULL;
+  for (size_t i = 1; i < sec->as.list.len; ++i) {
+    const anl_sexpr *child = sec->as.list.items[i];
+    if (form_is(child, "abi-version")) {
+      if (abi != NULL) {
+        snprintf(err, errcap, "duplicate abi-version field");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      abi = child;
+    } else if (form_is(child, "vtables")) {
+      if (vtables != NULL) {
+        snprintf(err, errcap, "duplicate vtables field");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      vtables = child;
+    } else {
+      snprintf(err, errcap, "unexpected or extra field in trait-objects");
+      return IMP_TO_STATUS_MALFORMED;
+    }
+  }
+  if (abi == NULL) {
+    snprintf(err, errcap, "missing abi-version field");
+    return IMP_TO_STATUS_MALFORMED;
+  }
+  if (abi->as.list.len != 2u) {
+    snprintf(err, errcap, "malformed abi-version field");
+    return IMP_TO_STATUS_MALFORMED;
+  }
+  unsigned long version = 0;
+  if (!imp_to_uint(abi->as.list.items[1], &version) || version == 0u) {
+    snprintf(err, errcap, "malformed abi-version value");
+    return IMP_TO_STATUS_MALFORMED;
+  }
+  if (version != (unsigned long)ANL_VTABLE_ABI_VERSION) {
+    snprintf(err, errcap,
+             "unsupported trait object ABI version %lu (expected %u)",
+             version, (unsigned)ANL_VTABLE_ABI_VERSION);
+    return IMP_TO_STATUS_VERSION;
+  }
+  if (vtables == NULL) {
+    snprintf(err, errcap, "missing vtables field");
+    return IMP_TO_STATUS_MALFORMED;
+  }
+  const anl_sexpr *names[64];
+  size_t name_count = 0;
+  for (size_t i = 1; i < vtables->as.list.len; ++i) {
+    const anl_sexpr *vt = vtables->as.list.items[i];
+    if (!form_is(vt, "vtable") || vt->as.list.len < 2u ||
+        !is_atom(vt->as.list.items[1]) ||
+        !imp_to_ident_slice(vt->as.list.items[1]->as.atom.data,
+                            vt->as.list.items[1]->as.atom.len)) {
+      snprintf(err, errcap, "malformed vtable entry");
+      return IMP_TO_STATUS_MALFORMED;
+    }
+    const anl_sexpr *vn = vt->as.list.items[1];
+    for (size_t j = 0; j < name_count; ++j) {
+      const anl_sexpr *other = names[j];
+      if (other->as.atom.len == vn->as.atom.len &&
+          memcmp(other->as.atom.data, vn->as.atom.data,
+                 vn->as.atom.len) == 0) {
+        snprintf(err, errcap, "duplicate vtable for trait %.*s",
+                 (int)vn->as.atom.len, vn->as.atom.data);
+        return IMP_TO_STATUS_MALFORMED;
+      }
+    }
+    if (name_count < 64u) names[name_count++] = vn;
+    for (size_t j = 2; j < vt->as.list.len; ++j) {
+      const anl_sexpr *slot = vt->as.list.items[j];
+      if (!form_is(slot, "slot") || slot->as.list.len != 7u) {
+        snprintf(err, errcap, "malformed vtable slot");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      unsigned long idx = 0;
+      if (!imp_to_uint(slot->as.list.items[1], &idx) ||
+          idx != (unsigned long)(j - 2u)) {
+        snprintf(err, errcap, "malformed vtable slot index");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      if (!imp_to_qualified(slot->as.list.items[2])) {
+        snprintf(err, errcap, "malformed vtable slot method");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      const anl_sexpr *recv = slot->as.list.items[3];
+      if (!atom_is(recv, "shared") && !atom_is(recv, "mut") &&
+          !atom_is(recv, "static")) {
+        snprintf(err, errcap, "malformed vtable slot receiver");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      const anl_sexpr *eff = slot->as.list.items[4];
+      if (!form_is(eff, "effects")) {
+        snprintf(err, errcap, "malformed vtable slot effects");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      for (size_t k = 1; k < eff->as.list.len; ++k) {
+        if (eff->as.list.items[k] == NULL ||
+            eff->as.list.items[k]->kind != ANL_SEXPR_ATOM ||
+            eff->as.list.items[k]->as.atom.len == 0u) {
+          snprintf(err, errcap, "malformed vtable slot effects");
+          return IMP_TO_STATUS_MALFORMED;
+        }
+      }
+      const anl_sexpr *ret = slot->as.list.items[5];
+      bool ret_ok = ret != NULL && (ret->kind == ANL_SEXPR_ATOM ||
+                                    ret->kind == ANL_SEXPR_LIST);
+      if (ret_ok && ret->kind == ANL_SEXPR_LIST) {
+        if (ret->as.list.len == 0u) ret_ok = false;
+        for (size_t k = 0; k < ret->as.list.len && ret_ok; ++k) {
+          const anl_sexpr *r = ret->as.list.items[k];
+          if (r == NULL || (r->kind != ANL_SEXPR_ATOM &&
+                            r->kind != ANL_SEXPR_LIST))
+            ret_ok = false;
+        }
+      }
+      if (!ret_ok) {
+        snprintf(err, errcap, "malformed vtable slot return type");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+      if (!imp_to_hex16(slot->as.list.items[6])) {
+        snprintf(err, errcap, "malformed vtable slot signature digest");
+        return IMP_TO_STATUS_MALFORMED;
+      }
+    }
+  }
+  return IMP_TO_STATUS_OK;
+}
+
+static bool imp_push_trait_object_diag(imp_ctx *ctx, const char *path,
+                                       const char *msg, anl_diag_code code,
+                                       const char *rule) {
+  anl_buf m;
+  anl_buf_init(&m);
+  bool ok = append_s(ctx, &m, "interface ") && append_s(ctx, &m, path) &&
+            append_s(ctx, &m, ": ") && append_s(ctx, &m, msg);
+  char *copy = NULL;
+  if (ok) copy = dup_str(ctx, (const char *)m.data, m.len);
+  anl_buf_free(&m);
+  if (!ok || copy == NULL) { ctx->oom = true; return false; }
+  if (ctx->diags != NULL) {
+    anl_diag d = {.code = code, .rule = rule, .node = (size_t)-1,
+                  .span = {0, 0}, .message = copy};
+    if (!anl_diag_list_push(ctx->diags, d)) { ctx->oom = true; return false; }
+  }
+  return true;
+}
+
+static bool imp_check_trait_objects_root(imp_ctx *ctx, const char *path,
+                                         const anl_sexpr *root,
+                                         anl_status *out_status) {
+  *out_status = ANL_OK;
+  if (!is_list(root)) return true;
+  const anl_sexpr *sec = NULL;
+  size_t count = 0;
+  for (size_t i = 0; i < root->as.list.len; ++i) {
+    const anl_sexpr *c = root->as.list.items[i];
+    if (form_is(c, "trait-objects")) {
+      if (sec == NULL) sec = c;
+      count++;
+    }
+  }
+  if (count == 0u) return true;
+  if (count > 1u) {
+    *out_status = ANL_ERR_CHECK;
+    return imp_push_trait_object_diag(
+        ctx, path, "malformed trait-objects section: duplicate trait-objects section",
+        ANL_DIAG_TYPE_INVALID, "INTERFACE");
+  }
+  char err[256];
+  err[0] = '\0';
+  imp_to_status st = imp_validate_trait_objects_section(sec, err, sizeof err);
+  if (st == IMP_TO_STATUS_OK) return true;
+  *out_status = ANL_ERR_CHECK;
+  if (st == IMP_TO_STATUS_VERSION) {
+    return imp_push_trait_object_diag(ctx, path, err, ANL_DIAG_E_FFI_ABI,
+                                      "FFI");
+  }
+  char msg[384];
+  snprintf(msg, sizeof msg, "malformed trait-objects section: %s", err);
+  return imp_push_trait_object_diag(ctx, path, msg, ANL_DIAG_TYPE_INVALID,
+                                    "INTERFACE");
+}
+
 static anl_status process_anh_file(imp_ctx *ctx, const char *path,
                                    imp_module **out_mod);
 
@@ -6331,6 +6580,12 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
     }
   }
   anl_status st = ANL_OK;
+  if (legacy_root != NULL && legacy_root->kind == ANL_SEXPR_LIST) {
+    anl_status to_status = ANL_OK;
+    if (!imp_check_trait_objects_root(ctx, path, legacy_root, &to_status))
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    if (to_status != ANL_OK) return to_status;
+  }
   if (legacy) {
     st = parse_legacy_anh(ctx, path, legacy_root, &iface);
     if (st != ANL_OK) return st;

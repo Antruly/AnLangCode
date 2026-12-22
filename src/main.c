@@ -16,6 +16,7 @@
 #include "anlangc/sexpr.h"
 #include "anlangc/status.h"
 #include "anlangc/anldep.h"
+#include "anlangc/layout.h"
 #include "anlangc/validate.h"
 #include "anlangc/version.h"
 #include "anlangc/sha256.h"
@@ -4758,7 +4759,7 @@ static bool anh_validate_root(const anl_sexpr *root,
                               const anl_sexpr **out_templates,
                               const anl_sexpr **out_mod) {
   if (!root || root->kind != ANL_SEXPR_LIST ||
-      root->as.list.len < 5u || root->as.list.len > 9u)
+      root->as.list.len < 5u || root->as.list.len > 10u)
     return false;
   if (!anh_atom_eq(root->as.list.items[0], "anh") ||
       !anh_atom_eq(root->as.list.items[1], "1")) return false;
@@ -4771,9 +4772,12 @@ static bool anh_validate_root(const anl_sexpr *root,
   const anl_sexpr *traits = NULL;
   const anl_sexpr *impls = NULL;
   const anl_sexpr *templates = NULL;
+  const anl_sexpr *trait_objects = NULL;
   for (size_t i = 3; i < root->as.list.len; ++i) {
     const anl_sexpr *section = root->as.list.items[i];
-    if (anh_form(section, "consts") && consts == NULL) {
+    if (anh_form(section, "trait-objects") && trait_objects == NULL) {
+      trait_objects = section;
+    } else if (anh_form(section, "consts") && consts == NULL) {
       consts = section;
     } else if (anh_form(section, "types") && types == NULL) {
       types = section;
@@ -5272,6 +5276,695 @@ static bool anh_collect_public_root_consts(
   return true;
 }
 
+
+/* --- trait object .anh contract (stage 8E) ----------------------------- */
+
+typedef struct anh_to_seen {
+  const anl_sexpr *names[64];
+  size_t count;
+} anh_to_seen;
+
+typedef struct anh_to_collect {
+  const anl_sexpr *traits[64];
+  size_t trait_count;
+  bool present;
+} anh_to_collect;
+
+static const anl_sexpr *anh_to_find_trait(const anl_core_module *m,
+                                          const anl_sexpr *name) {
+  if (m == NULL || m->traits == NULL || m->traits->kind != ANL_SEXPR_LIST ||
+      name == NULL || name->kind != ANL_SEXPR_ATOM) {
+    return NULL;
+  }
+  for (size_t i = 1; i < m->traits->as.list.len; ++i) {
+    const anl_sexpr *decl = m->traits->as.list.items[i];
+    if (!anh_form(decl, "trait") || decl->as.list.len < 2u) continue;
+    const anl_sexpr *tn = decl->as.list.items[1];
+    if (tn != NULL && tn->kind == ANL_SEXPR_ATOM &&
+        tn->as.atom.len == name->as.atom.len &&
+        memcmp(tn->as.atom.data, name->as.atom.data, name->as.atom.len) == 0) {
+      return decl;
+    }
+  }
+  return NULL;
+}
+
+static bool anh_to_atom_in_list(const anl_sexpr **names, size_t count,
+                                const anl_sexpr *atom) {
+  if (atom == NULL || atom->kind != ANL_SEXPR_ATOM) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (names[i]->as.atom.len == atom->as.atom.len &&
+        memcmp(names[i]->as.atom.data, atom->as.atom.data,
+               atom->as.atom.len) == 0)
+      return true;
+  }
+  return false;
+}
+
+static void anh_to_add_trait(const anl_core_module *m, anh_to_collect *c,
+                             const anl_sexpr *name) {
+  if (name == NULL || name->kind != ANL_SEXPR_ATOM) return;
+  if (anh_to_find_trait(m, name) == NULL) return;
+  if (anh_to_atom_in_list(c->traits, c->trait_count, name)) return;
+  if (c->trait_count >= 64u) return;
+  c->traits[c->trait_count++] = name;
+}
+
+static void anh_to_add_candidate(const anl_core_module *m, anh_to_collect *c,
+                                 const anl_sexpr *name) {
+  if (name == NULL) return;
+  if (name->kind == ANL_SEXPR_ATOM) {
+    anh_to_add_trait(m, c, name);
+    return;
+  }
+  if (name->kind == ANL_SEXPR_LIST && name->as.list.len >= 2u &&
+      name->as.list.items[0] != NULL &&
+      name->as.list.items[0]->kind == ANL_SEXPR_ATOM) {
+    /* Trait object method value type marker `(method (TRAIT TYPE) METHOD ...)`
+       or a qualified type application beginning with the trait name. */
+    if (anh_atom_eq(name->as.list.items[0], "shared") ||
+        anh_atom_eq(name->as.list.items[0], "linear"))
+      return;
+    anh_to_add_trait(m, c, name->as.list.items[0]);
+  }
+}
+
+static void anh_to_scan(const anl_core_module *m, const anl_sexpr *e,
+                        anh_to_collect *c) {
+  if (e == NULL) return;
+  if (e->kind != ANL_SEXPR_LIST || e->as.list.len == 0u) return;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (head != NULL && head->kind == ANL_SEXPR_ATOM) {
+    if (anh_atom_eq(head, "dyn") || anh_atom_eq(head, "dyn.make") ||
+        anh_atom_eq(head, "dyn.make.concrete")) {
+      c->present = true;
+      if (e->as.list.len >= 2u)
+        anh_to_add_candidate(m, c, e->as.list.items[1]);
+    } else if (anh_atom_eq(head, "call.dyn") ||
+               anh_atom_eq(head, "call.dyn.concrete")) {
+      c->present = true;
+      if (e->as.list.len >= 2u)
+        anh_to_add_candidate(m, c, e->as.list.items[1]);
+    } else if (anh_atom_eq(head, "method")) {
+      c->present = true;
+      if (e->as.list.len >= 2u)
+        anh_to_add_candidate(m, c, e->as.list.items[1]);
+    }
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i)
+    anh_to_scan(m, e->as.list.items[i], c);
+}
+
+static int anh_to_atom_cmp(const void *a, const void *b) {
+  const anl_sexpr *const *x = (const anl_sexpr *const *)a;
+  const anl_sexpr *const *y = (const anl_sexpr *const *)b;
+  size_t n = (*x)->as.atom.len < (*y)->as.atom.len
+                 ? (*x)->as.atom.len : (*y)->as.atom.len;
+  int cmp = n == 0u ? 0 : memcmp((*x)->as.atom.data, (*y)->as.atom.data, n);
+  if (cmp != 0) return cmp;
+  if ((*x)->as.atom.len < (*y)->as.atom.len) return -1;
+  if ((*x)->as.atom.len > (*y)->as.atom.len) return 1;
+  return 0;
+}
+
+static const anl_sexpr *anh_to_fn_field(const anl_sexpr *fn, const char *name) {
+  if (fn == NULL || fn->kind != ANL_SEXPR_LIST) return NULL;
+  for (size_t i = 2; i < fn->as.list.len; ++i)
+    if (anh_form(fn->as.list.items[i], name)) return fn->as.list.items[i];
+  return NULL;
+}
+
+static bool anh_to_receiver_kind(const anl_sexpr *fn, const char **out) {
+  *out = "static";
+  const anl_sexpr *params = anh_to_fn_field(fn, "params");
+  if (params == NULL || params->kind != ANL_SEXPR_LIST ||
+      params->as.list.len < 2u)
+    return true;
+  const anl_sexpr *param = params->as.list.items[1];
+  if (param == NULL || param->kind != ANL_SEXPR_LIST ||
+      param->as.list.len != 2u)
+    return true;
+  const anl_sexpr *pt = param->as.list.items[1];
+  if (pt != NULL && pt->kind == ANL_SEXPR_LIST && pt->as.list.len == 3u &&
+      pt->as.list.items[0] != NULL &&
+      pt->as.list.items[0]->kind == ANL_SEXPR_ATOM &&
+      anh_atom_eq(pt->as.list.items[2], "Self")) {
+    if (anh_atom_eq(pt->as.list.items[0], "ref")) *out = "shared";
+    else if (anh_atom_eq(pt->as.list.items[0], "ref-mut")) *out = "mut";
+  }
+  return true;
+}
+
+static bool anh_to_emit_effects(anl_buf *o, const anl_sexpr *fn) {
+  const anl_sexpr *eff = anh_to_fn_field(fn, "effects");
+  const anl_sexpr *atoms[64];
+  size_t count = 0;
+  if (eff != NULL && eff->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < eff->as.list.len && count < 64u; ++i) {
+      const anl_sexpr *a = eff->as.list.items[i];
+      if (a != NULL && a->kind == ANL_SEXPR_ATOM) atoms[count++] = a;
+    }
+  }
+  if (count > 1u) qsort(atoms, count, sizeof atoms[0], anh_to_atom_cmp);
+  if (!anh_puts(o, "(effects")) return false;
+  for (size_t i = 0; i < count; ++i) {
+    if (!anh_puts(o, " ") ||
+        !anl_buf_append(o, atoms[i]->as.atom.data, atoms[i]->as.atom.len))
+      return false;
+  }
+  return anl_buf_append_byte(o, (unsigned char)')');
+}
+
+static bool anh_to_slot_emit(const anl_core_module *m,
+                             const anl_sexpr *trait_name,
+                             const anl_sexpr *trait_decl,
+                             const anl_sexpr *method, size_t index,
+                             anl_buf *out) {
+  (void)m;
+  const anl_sexpr *mname = method->as.list.items[1];
+  const char *recv = "static";
+  anh_to_receiver_kind(method, &recv);
+  const anl_sexpr *params = anh_to_fn_field(method, "params");
+  const anl_sexpr *ret = anh_to_fn_field(method, "ret");
+  const anl_sexpr *safety = anh_to_fn_field(method, "safety");
+  const anl_sexpr *effects = anh_to_fn_field(method, "effects");
+  anl_buf eff_canon;
+  anl_buf_init(&eff_canon);
+  if (!anh_to_emit_effects(&eff_canon, method)) {
+    anl_buf_free(&eff_canon);
+    return false;
+  }
+  anl_buf sig;
+  anl_buf_init(&sig);
+  bool ok = anh_puts(&sig, "anlang-trait-vtable-slot-v1\n") &&
+            anl_buf_append(&sig, trait_name->as.atom.data,
+                           trait_name->as.atom.len) &&
+            anh_puts(&sig, ".") &&
+            anl_buf_append(&sig, mname->as.atom.data, mname->as.atom.len) &&
+            anh_puts(&sig, "|") && anh_puts(&sig, recv) && anh_puts(&sig, "|");
+  if (ok && params != NULL && params->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < params->as.list.len && ok; ++i) {
+      const anl_sexpr *p = params->as.list.items[i];
+      const anl_sexpr *pt = (p != NULL && p->kind == ANL_SEXPR_LIST &&
+                             p->as.list.len == 2u)
+                                ? p->as.list.items[1] : p;
+      ok = anh_puts(&sig, "p:") && anh_write_expr(&sig, pt, 0) &&
+           anh_puts(&sig, ";");
+    }
+  }
+  ok = ok && anh_puts(&sig, "|ret:") &&
+       anh_write_expr(&sig, ret != NULL && ret->kind == ANL_SEXPR_LIST &&
+                              ret->as.list.len == 2u
+                              ? ret->as.list.items[1] : ret, 0);
+  ok = ok && anh_puts(&sig, "|eff:") &&
+       anl_buf_append(&sig, eff_canon.data != NULL
+                              ? (const char *)eff_canon.data : "", eff_canon.len);
+  ok = ok && anh_puts(&sig, "|safety:") &&
+       anh_puts(&sig, (safety != NULL && safety->as.list.len == 2u &&
+                       anh_atom_eq(safety->as.list.items[1], "unsafe"))
+                          ? "unsafe" : "safe");
+  char hex[65];
+  if (ok) {
+    anl_sha256_ctx ctx;
+    anl_sha256_init(&ctx);
+    if (sig.len > 0u) anl_sha256_update(&ctx, sig.data, sig.len);
+    anl_sha256_final_hex(&ctx, hex);
+  }
+  anl_buf_free(&sig);
+  char idxbuf[32];
+  int n = snprintf(idxbuf, sizeof idxbuf, "%zu", index);
+  if (!ok || n <= 0 || (size_t)n >= sizeof idxbuf) {
+    anl_buf_free(&eff_canon);
+    return false;
+  }
+  bool wrote = anh_puts(out, " ") && anh_puts(out, "(slot ") &&
+               anl_buf_append(out, idxbuf, (size_t)n) &&
+               anh_puts(out, " ") &&
+               anl_buf_append(out, trait_name->as.atom.data,
+                              trait_name->as.atom.len) &&
+               anh_puts(out, ".") &&
+               anl_buf_append(out, mname->as.atom.data, mname->as.atom.len) &&
+               anh_puts(out, " ") && anh_puts(out, recv) && anh_puts(out, " ") &&
+               anl_buf_append(out, eff_canon.data != NULL
+                                      ? (const char *)eff_canon.data : "",
+                              eff_canon.len) &&
+               anh_puts(out, " ");
+  if (wrote && ret != NULL && ret->kind == ANL_SEXPR_LIST &&
+      ret->as.list.len == 2u) {
+    wrote = anh_write_expr(out, ret->as.list.items[1], 0);
+  } else if (wrote) {
+    wrote = anh_puts(out, "unit");
+  }
+  if (wrote) {
+    wrote = anh_puts(out, " ") && anl_buf_append(out, hex, 16u) &&
+            anl_buf_append_byte(out, (unsigned char)')');
+  }
+  (void)trait_decl;
+  (void)effects;
+  anl_buf_free(&eff_canon);
+  return wrote;
+}
+
+static bool anh_to_emit_vtable(const anl_core_module *m,
+                               const anl_sexpr *trait_name,
+                               anh_to_seen *seen, anl_buf *out,
+                               size_t *slot_count) {
+  if (anh_to_atom_in_list(seen->names, seen->count, trait_name)) return true;
+  if (seen->count >= 64u) return false;
+  seen->names[seen->count++] = trait_name;
+  const anl_sexpr *decl = anh_to_find_trait(m, trait_name);
+  if (decl == NULL) return false;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    const anl_sexpr *item = decl->as.list.items[i];
+    if (!anh_form(item, "supertrait") && !anh_form(item, "supertraits"))
+      continue;
+    for (size_t j = 1; j < item->as.list.len; ++j) {
+      const anl_sexpr *sup = item->as.list.items[j];
+      if (sup != NULL && sup->kind == ANL_SEXPR_ATOM &&
+          !anh_to_emit_vtable(m, sup, seen, out, slot_count))
+        return false;
+    }
+  }
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    const anl_sexpr *method = decl->as.list.items[i];
+    if (!anh_form(method, "fn") || method->as.list.len < 2u ||
+        method->as.list.items[1] == NULL ||
+        method->as.list.items[1]->kind != ANL_SEXPR_ATOM)
+      continue;
+    if (!anh_to_slot_emit(m, trait_name, decl, method, *slot_count, out))
+      return false;
+    *slot_count += 1u;
+  }
+  return true;
+}
+
+static bool anh_emit_trait_objects_section(const anl_core_module *m,
+                                           anl_buf *out, bool *present) {
+  *present = false;
+  if (m == NULL) return true;
+  anh_to_collect c;
+  memset(&c, 0, sizeof c);
+  const anl_sexpr *sections[4] = {m->types, m->functions, m->traits, m->impls};
+  for (size_t s = 0; s < 4u; ++s) {
+    const anl_sexpr *sec = sections[s];
+    if (sec == NULL || sec->kind != ANL_SEXPR_LIST) continue;
+    for (size_t i = 1; i < sec->as.list.len; ++i)
+      anh_to_scan(m, sec->as.list.items[i], &c);
+  }
+  if (!c.present) return true;
+  if (c.trait_count > 1u)
+    qsort(c.traits, c.trait_count, sizeof c.traits[0], anh_to_atom_cmp);
+  anl_buf vt;
+  anl_buf_init(&vt);
+  if (c.trait_count == 0u) {
+    if (!anh_puts(&vt, "(vtables)")) {
+      anl_buf_free(&vt);
+      return false;
+    }
+  } else {
+    if (!anh_puts(&vt, "(vtables")) {
+      anl_buf_free(&vt);
+      return false;
+    }
+    for (size_t i = 0; i < c.trait_count; ++i) {
+      anl_buf one;
+      anl_buf_init(&one);
+      if (!anh_puts(&one, "(vtable ") ||
+          !anl_buf_append(&one, c.traits[i]->as.atom.data,
+                          c.traits[i]->as.atom.len)) {
+        anl_buf_free(&one);
+        anl_buf_free(&vt);
+        return false;
+      }
+      anh_to_seen seen;
+      memset(&seen, 0, sizeof seen);
+      size_t slot_count = 0;
+      if (!anh_to_emit_vtable(m, c.traits[i], &seen, &one, &slot_count)) {
+        anl_buf_free(&one);
+        anl_buf_free(&vt);
+        return false;
+      }
+      if (!anl_buf_append_byte(&one, (unsigned char)')') ||
+          !anh_puts(&vt, " ") ||
+          !anl_buf_append(&vt, one.data != NULL ? (const char *)one.data : "",
+                          one.len)) {
+        anl_buf_free(&one);
+        anl_buf_free(&vt);
+        return false;
+      }
+      anl_buf_free(&one);
+    }
+    if (!anl_buf_append_byte(&vt, (unsigned char)')')) {
+      anl_buf_free(&vt);
+      return false;
+    }
+  }
+  char abi[64];
+  int n = snprintf(abi, sizeof abi, "(abi-version %u)",
+                   (unsigned)ANL_VTABLE_ABI_VERSION);
+  if (n <= 0 || (size_t)n >= sizeof abi) {
+    anl_buf_free(&vt);
+    return false;
+  }
+  bool ok = anh_puts(out, "  (trait-objects\n    ") &&
+            anl_buf_append(out, abi, (size_t)n) &&
+            anh_puts(out, "\n    ") &&
+            anl_buf_append(out, vt.data != NULL ? (const char *)vt.data : "",
+                           vt.len) &&
+            anh_puts(out, ")\n");
+  anl_buf_free(&vt);
+  if (!ok) return false;
+  *present = true;
+  return true;
+}
+
+
+typedef enum anh_to_status {
+  ANH_TO_STATUS_OK = 0,
+  ANH_TO_STATUS_VERSION,
+  ANH_TO_STATUS_MALFORMED
+} anh_to_status;
+
+static bool anh_to_parse_uint_atom(const anl_sexpr *a, unsigned long *out) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM || a->as.atom.len == 0u ||
+      a->as.atom.len > 9u)
+    return false;
+  if (a->as.atom.len > 1u && a->as.atom.data[0] == '0') return false;
+  unsigned long v = 0;
+  for (size_t i = 0; i < a->as.atom.len; ++i) {
+    unsigned char c = (unsigned char)a->as.atom.data[i];
+    if (c < '0' || c > '9') return false;
+    v = v * 10u + (unsigned long)(c - '0');
+  }
+  *out = v;
+  return true;
+}
+
+static bool anh_to_hex16_atom(const anl_sexpr *a) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM || a->as.atom.len != 16u)
+    return false;
+  for (size_t i = 0; i < 16u; ++i) {
+    char c = a->as.atom.data[i];
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
+static bool anh_to_atom_ident_slice(const char *s, size_t n) {
+  if (s == NULL || n == 0u) return false;
+  unsigned char c0 = (unsigned char)s[0];
+  if (!((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z'))) return false;
+  for (size_t i = 1; i < n; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '_'))
+      return false;
+  }
+  return true;
+}
+
+static bool anh_to_qualified_ok(const anl_sexpr *a) {
+  if (a == NULL || a->kind != ANL_SEXPR_ATOM) return false;
+  const char *dot = memchr(a->as.atom.data, '.', a->as.atom.len);
+  if (dot == NULL) return false;
+  size_t left = (size_t)(dot - a->as.atom.data);
+  size_t right = a->as.atom.len - left - 1u;
+  if (left == 0u || right == 0u) return false;
+  if (memchr(dot + 1, '.', right) != NULL) return false;
+  return anh_to_atom_ident_slice(a->as.atom.data, left) &&
+         anh_to_atom_ident_slice(dot + 1, right);
+}
+
+static anh_to_status anh_validate_trait_objects_section(
+    const anl_sexpr *sec, char *err, size_t errcap) {
+  if (!anh_form(sec, "trait-objects")) {
+    snprintf(err, errcap, "missing trait-objects form");
+    return ANH_TO_STATUS_MALFORMED;
+  }
+  const anl_sexpr *abi = NULL;
+  const anl_sexpr *vtables = NULL;
+  for (size_t i = 1; i < sec->as.list.len; ++i) {
+    const anl_sexpr *child = sec->as.list.items[i];
+    if (anh_form(child, "abi-version")) {
+      if (abi != NULL) {
+        snprintf(err, errcap, "duplicate abi-version field");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      abi = child;
+    } else if (anh_form(child, "vtables")) {
+      if (vtables != NULL) {
+        snprintf(err, errcap, "duplicate vtables field");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      vtables = child;
+    } else {
+      snprintf(err, errcap, "unexpected or extra field in trait-objects");
+      return ANH_TO_STATUS_MALFORMED;
+    }
+  }
+  if (abi == NULL) {
+    snprintf(err, errcap, "missing abi-version field");
+    return ANH_TO_STATUS_MALFORMED;
+  }
+  if (abi->as.list.len != 2u) {
+    snprintf(err, errcap, "malformed abi-version field");
+    return ANH_TO_STATUS_MALFORMED;
+  }
+  unsigned long version = 0;
+  if (!anh_to_parse_uint_atom(abi->as.list.items[1], &version) ||
+      version == 0u) {
+    snprintf(err, errcap, "malformed abi-version value");
+    return ANH_TO_STATUS_MALFORMED;
+  }
+  if (version != (unsigned long)ANL_VTABLE_ABI_VERSION) {
+    snprintf(err, errcap,
+             "unsupported trait object ABI version %lu (expected %u)",
+             version, (unsigned)ANL_VTABLE_ABI_VERSION);
+    return ANH_TO_STATUS_VERSION;
+  }
+  if (vtables == NULL) {
+    snprintf(err, errcap, "missing vtables field");
+    return ANH_TO_STATUS_MALFORMED;
+  }
+  const anl_sexpr *names[64];
+  size_t name_count = 0;
+  for (size_t i = 1; i < vtables->as.list.len; ++i) {
+    const anl_sexpr *vt = vtables->as.list.items[i];
+    if (!anh_form(vt, "vtable") || vt->as.list.len < 2u ||
+        !anh_valid_ident_atom(vt->as.list.items[1])) {
+      snprintf(err, errcap, "malformed vtable entry");
+      return ANH_TO_STATUS_MALFORMED;
+    }
+    const anl_sexpr *vn = vt->as.list.items[1];
+    for (size_t j = 0; j < name_count; ++j) {
+      const anl_sexpr *other = names[j];
+      if (other->as.atom.len == vn->as.atom.len &&
+          memcmp(other->as.atom.data, vn->as.atom.data,
+                 vn->as.atom.len) == 0) {
+        snprintf(err, errcap, "duplicate vtable for trait %.*s",
+                 (int)vn->as.atom.len, vn->as.atom.data);
+        return ANH_TO_STATUS_MALFORMED;
+      }
+    }
+    if (name_count < 64u) names[name_count++] = vn;
+    for (size_t j = 2; j < vt->as.list.len; ++j) {
+      const anl_sexpr *slot = vt->as.list.items[j];
+      if (!anh_form(slot, "slot") || slot->as.list.len != 7u) {
+        snprintf(err, errcap, "malformed vtable slot");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      unsigned long idx = 0;
+      if (!anh_to_parse_uint_atom(slot->as.list.items[1], &idx) ||
+          idx != (unsigned long)(j - 2u)) {
+        snprintf(err, errcap, "malformed vtable slot index");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      if (!anh_to_qualified_ok(slot->as.list.items[2])) {
+        snprintf(err, errcap, "malformed vtable slot method");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      const anl_sexpr *recv = slot->as.list.items[3];
+      if (!anh_atom_eq(recv, "shared") && !anh_atom_eq(recv, "mut") &&
+          !anh_atom_eq(recv, "static")) {
+        snprintf(err, errcap, "malformed vtable slot receiver");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      const anl_sexpr *eff = slot->as.list.items[4];
+      if (!anh_form(eff, "effects")) {
+        snprintf(err, errcap, "malformed vtable slot effects");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      for (size_t k = 1; k < eff->as.list.len; ++k) {
+        if (eff->as.list.items[k] == NULL ||
+            eff->as.list.items[k]->kind != ANL_SEXPR_ATOM ||
+            eff->as.list.items[k]->as.atom.len == 0u) {
+          snprintf(err, errcap, "malformed vtable slot effects");
+          return ANH_TO_STATUS_MALFORMED;
+        }
+      }
+      if (!anh_valid_type_expr(slot->as.list.items[5], 0)) {
+        snprintf(err, errcap, "malformed vtable slot return type");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+      if (!anh_to_hex16_atom(slot->as.list.items[6])) {
+        snprintf(err, errcap, "malformed vtable slot signature digest");
+        return ANH_TO_STATUS_MALFORMED;
+      }
+    }
+  }
+  return ANH_TO_STATUS_OK;
+}
+
+static bool anh_to_canonical_vtable(const anl_sexpr *vt, anl_buf *out) {
+  if (!anh_puts(out, "(vtable ") ||
+      !anl_buf_append(out, vt->as.list.items[1]->as.atom.data,
+                      vt->as.list.items[1]->as.atom.len))
+    return false;
+  for (size_t j = 2; j < vt->as.list.len; ++j) {
+    const anl_sexpr *slot = vt->as.list.items[j];
+    const anl_sexpr *eff = slot->as.list.items[4];
+    char idxbuf[32];
+    int n = snprintf(idxbuf, sizeof idxbuf, "%lu",
+                     (unsigned long)(j - 2u));
+    if (n <= 0 || (size_t)n >= sizeof idxbuf) return false;
+    if (!anh_puts(out, " (slot ") || !anl_buf_append(out, idxbuf, (size_t)n) ||
+        !anh_puts(out, " ") ||
+        !anl_buf_append(out, slot->as.list.items[2]->as.atom.data,
+                        slot->as.list.items[2]->as.atom.len) ||
+        !anh_puts(out, " ") || !anh_write_expr(out, slot->as.list.items[3], 0) ||
+        !anh_puts(out, " ") || !anh_write_expr(out, eff, 0) ||
+        !anh_puts(out, " ") ||
+        !anh_write_expr(out, slot->as.list.items[5], 0) ||
+        !anh_puts(out, " ") ||
+        !anl_buf_append(out, slot->as.list.items[6]->as.atom.data, 16u) ||
+        !anl_buf_append_byte(out, (unsigned char)')'))
+      return false;
+  }
+  return anl_buf_append_byte(out, (unsigned char)')');
+}
+
+static bool anh_to_canonical_section(const anl_sexpr *sec, anl_buf *out) {
+  const anl_sexpr *abi = NULL;
+  const anl_sexpr *vtables = NULL;
+  for (size_t i = 1; i < sec->as.list.len; ++i) {
+    const anl_sexpr *c = sec->as.list.items[i];
+    if (anh_form(c, "abi-version")) abi = c;
+    else if (anh_form(c, "vtables")) vtables = c;
+  }
+  if (abi == NULL || vtables == NULL) return false;
+  unsigned long version = 0;
+  if (!anh_to_parse_uint_atom(abi->as.list.items[1], &version)) return false;
+  char vers[32];
+  int n = snprintf(vers, sizeof vers, "%lu", version);
+  if (n <= 0 || (size_t)n >= sizeof vers) return false;
+  if (!anh_puts(out, "  (trait-objects\n    (abi-version ") ||
+      !anl_buf_append(out, vers, (size_t)n) ||
+      !anh_puts(out, ")\n    (vtables"))
+    return false;
+  for (size_t i = 1; i < vtables->as.list.len; ++i) {
+    if (!anh_puts(out, " ")) return false;
+    if (!anh_to_canonical_vtable(vtables->as.list.items[i], out))
+      return false;
+  }
+  return anh_puts(out, "))\n");
+}
+
+static const anl_sexpr *anh_to_find_section(const anl_sexpr *root,
+                                            size_t *out_count) {
+  const anl_sexpr *found = NULL;
+  size_t count = 0;
+  if (root != NULL && root->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 0; i < root->as.list.len; ++i) {
+      const anl_sexpr *c = root->as.list.items[i];
+      if (anh_form(c, "trait-objects")) {
+        if (found == NULL) found = c;
+        count++;
+      }
+    }
+  }
+  if (out_count != NULL) *out_count = count;
+  return found;
+}
+
+static const anl_sexpr *anh_to_vtable_by_name(const anl_sexpr *sec,
+                                              const anl_sexpr *name) {
+  const anl_sexpr *vtables = NULL;
+  for (size_t i = 1; i < sec->as.list.len; ++i)
+    if (anh_form(sec->as.list.items[i], "vtables"))
+      vtables = sec->as.list.items[i];
+  if (vtables == NULL) return NULL;
+  for (size_t i = 1; i < vtables->as.list.len; ++i) {
+    const anl_sexpr *vt = vtables->as.list.items[i];
+    if (anh_form(vt, "vtable") && vt->as.list.len >= 2u &&
+        vt->as.list.items[1]->kind == ANL_SEXPR_ATOM &&
+        vt->as.list.items[1]->as.atom.len == name->as.atom.len &&
+        memcmp(vt->as.list.items[1]->as.atom.data, name->as.atom.data,
+               name->as.atom.len) == 0)
+      return vt;
+  }
+  return NULL;
+}
+
+static bool anh_to_emit_vtable_canon(const anl_sexpr *vt, anl_buf *out) {
+  return anh_to_canonical_vtable(vt, out);
+}
+
+static void anh_to_report_mismatch(FILE *out, const anl_sexpr *expected_sec,
+                                   const anl_sexpr *actual_sec) {
+  const anl_sexpr *ev = NULL;
+  const anl_sexpr *av = NULL;
+  if (expected_sec != NULL) {
+    for (size_t i = 1; i < expected_sec->as.list.len; ++i)
+      if (anh_form(expected_sec->as.list.items[i], "vtables"))
+        ev = expected_sec->as.list.items[i];
+  }
+  if (actual_sec != NULL) {
+    for (size_t i = 1; i < actual_sec->as.list.len; ++i)
+      if (anh_form(actual_sec->as.list.items[i], "vtables"))
+        av = actual_sec->as.list.items[i];
+  }
+  if (ev != NULL) {
+    for (size_t i = 1; i < ev->as.list.len; ++i) {
+      const anl_sexpr *vt = ev->as.list.items[i];
+      if (!anh_form(vt, "vtable") || vt->as.list.len < 2u) continue;
+      const anl_sexpr *name = vt->as.list.items[1];
+      const anl_sexpr *other =
+          actual_sec != NULL ? anh_to_vtable_by_name(actual_sec, name) : NULL;
+      bool same = false;
+      if (other != NULL) {
+        anl_buf a, b;
+        anl_buf_init(&a);
+        anl_buf_init(&b);
+        bool ok = anh_to_emit_vtable_canon(vt, &a) &&
+                  anh_to_emit_vtable_canon(other, &b);
+        same = ok && a.len == b.len &&
+               (a.len == 0u || memcmp(a.data, b.data, a.len) == 0);
+        anl_buf_free(&a);
+        anl_buf_free(&b);
+      }
+      if (!same) {
+        fprintf(out, "  trait object contract mismatch for %.*s\n",
+                (int)name->as.atom.len, name->as.atom.data);
+        return;
+      }
+    }
+  }
+  if (av != NULL) {
+    for (size_t i = 1; i < av->as.list.len; ++i) {
+      const anl_sexpr *vt = av->as.list.items[i];
+      if (!anh_form(vt, "vtable") || vt->as.list.len < 2u) continue;
+      const anl_sexpr *name = vt->as.list.items[1];
+      if (expected_sec == NULL ||
+          anh_to_vtable_by_name(expected_sec, name) == NULL) {
+        fprintf(out, "  trait object contract mismatch for %.*s\n",
+                (int)name->as.atom.len, name->as.atom.data);
+        return;
+      }
+    }
+  }
+  fputs("  trait object contract mismatch\n", out);
+}
+
 static anl_status anh_generate_ex(const anl_core_module *m,
                                   const anh_private_generics *priv,
                                   const native_source_info *native,
@@ -5497,6 +6190,21 @@ static anl_status anh_generate_ex(const anl_core_module *m,
         if (!wrote) return ANL_ERR_OOM;
       }
     }
+  }
+  if (native == NULL) {
+    anl_buf tosec;
+    anl_buf_init(&tosec);
+    bool to_present = false;
+    if (!anh_emit_trait_objects_section(m, &tosec, &to_present)) {
+      anl_buf_free(&tosec);
+      return ANL_ERR_FORMAT;
+    }
+    if (to_present && tosec.len > 0u &&
+        !anl_buf_append(out, tosec.data, tosec.len)) {
+      anl_buf_free(&tosec);
+      return ANL_ERR_OOM;
+    }
+    anl_buf_free(&tosec);
   }
   if (!anh_puts(out, ")\n")) return ANL_ERR_OOM;
   if (native != NULL) {
@@ -6074,10 +6782,34 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
   const anl_sexpr *traits_section = NULL;
   const anl_sexpr *impls_section = NULL;
   const anl_sexpr *templates = NULL;
+  const anl_sexpr *actual_trait_objects = NULL;
   bool native_iface = false;
   if (root != NULL && root->kind == ANL_SEXPR_LIST) {
     for (size_t i = 2; i < root->as.list.len; ++i) {
       if (anh_form(root->as.list.items[i], "abi")) native_iface = true;
+    }
+    size_t to_count = 0;
+    actual_trait_objects = anh_to_find_section(root, &to_count);
+    if (to_count > 1u) {
+      fprintf(stderr,
+              "E_TYPE_INVALID [INTERFACE] malformed trait-objects section: "
+              "duplicate trait-objects section\n");
+      goto done;
+    }
+    if (actual_trait_objects != NULL) {
+      char toerr[256];
+      toerr[0] = '\0';
+      anh_to_status tost = anh_validate_trait_objects_section(
+          actual_trait_objects, toerr, sizeof toerr);
+      if (tost == ANH_TO_STATUS_VERSION) {
+        fprintf(stderr, "E_FFI_ABI [FFI] %s\n", toerr);
+        goto done;
+      } else if (tost != ANH_TO_STATUS_OK) {
+        fprintf(stderr,
+                "E_TYPE_INVALID [INTERFACE] malformed trait-objects section: "
+                "%s\n", toerr);
+        goto done;
+      }
     }
   }
   if (native_iface) {
@@ -6254,16 +6986,43 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
     goto done;
   }
 
-  bool same_module = module.id_len == mod_node->as.atom.len &&
-      (module.id_len == 0 ||
-       memcmp(module.id, mod_node->as.atom.data, module.id_len) == 0);
+  const anl_sexpr *expected_trait_objects = NULL;
+  {
+    anl_sexpr *eroot = NULL;
+    size_t ecnt = 0;
+    if (expected.len > 0u &&
+        anl_sexpr_parse_comments(&sarena,
+                                 (const char *)expected.data, expected.len,
+                                 &eroot, NULL) == ANL_OK) {
+      expected_trait_objects = anh_to_find_section(eroot, &ecnt);
+    }
+  }
+  bool same_trait_objects = false;
+  if (expected_trait_objects == NULL && actual_trait_objects == NULL) {
+    same_trait_objects = true;
+  } else if (expected_trait_objects != NULL && actual_trait_objects != NULL) {
+    anl_buf eto, ato;
+    anl_buf_init(&eto);
+    anl_buf_init(&ato);
+    bool eok = anh_to_canonical_section(expected_trait_objects, &eto);
+    bool aok = anh_to_canonical_section(actual_trait_objects, &ato);
+    same_trait_objects = eok && aok && eto.len == ato.len &&
+                         (eto.len == 0u ||
+                          memcmp(eto.data, ato.data, eto.len) == 0);
+    anl_buf_free(&eto);
+    anl_buf_free(&ato);
+  }
   bool same_entries = anh_entries_equal(&ec, &ac) &&
                       anh_entries_equal(&et, &at) &&
                       anh_entries_equal(&ef, &af) &&
                       anh_entries_equal(&ett, &att) &&
                       anh_entries_equal(&eft, &aft) &&
                       anh_entries_equal(&etr, &atr) &&
-                      anh_entries_equal(&eir, &air);
+                      anh_entries_equal(&eir, &air) &&
+                      same_trait_objects;
+  bool same_module = module.id_len == mod_node->as.atom.len &&
+      (module.id_len == 0 ||
+       memcmp(module.id, mod_node->as.atom.data, module.id_len) == 0);
   if (same_module && same_entries) {
     if (!for_build) {
       fputs("anh check ok: ", stdout);
@@ -6291,6 +7050,9 @@ static int anh_check_impl(const char *iface_path, const char *src_path,
     anh_report_entries(stderr, "template function", &eft, &aft, &diffs);
     anh_report_entries(stderr, "trait", &etr, &atr, &diffs);
     anh_report_entries(stderr, "impl", &eir, &air, &diffs);
+    if (!same_trait_objects)
+      anh_to_report_mismatch(stderr, expected_trait_objects,
+                             actual_trait_objects);
     anh_report_missing_templates(stderr, &module, &priv, &ett, &eft,
                                  &att, &aft);
     if (diffs == 0) fputs("  interface differs\n", stderr);

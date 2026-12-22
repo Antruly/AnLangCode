@@ -74,7 +74,7 @@ TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean runtime-shared agent-collab-test
+.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test
 
 all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
 
@@ -403,6 +403,8 @@ traits-object-dyn-test: all
 traits-object-method-value-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_object_method_value_smoke.py
+traits-object-abi-test: all
+	python3 tests/traits_object_abi_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

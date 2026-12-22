@@ -27,6 +27,24 @@ conventional commit subjects.
   (`docs/C_FFI.md`, `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`,
   `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI,
   skills, `scripts/check_sync.py` and existing FFI smoke expectations are synced.
+- BA-005 trait objects stage 8E `.anh` contract, ABI version gate and cache invalidation:
+  canonical `.anh` interfaces optionally emit `(trait-objects (abi-version 1) (vtables ...))`
+  only for modules exposing trait objects or method values, with lexical trait
+  vtable order, supertrait depth-first slot order plus declaration order, contiguous
+  slot indices, receiver/effects/return canonical SHA-256 short digests, and no
+  impl bodies or private symbols. `anh --check`, build sibling `.anh` checks and
+  `.anh` imports reject incompatible ABI versions with
+  `E_FFI_ABI [FFI] unsupported trait object ABI version N (expected 1)`, malformed
+  sections with `E_TYPE_INVALID [INTERFACE] malformed trait-objects section: ...`,
+  and contract changes with `trait object contract mismatch for Trait`, exiting 1
+  without artifacts/cache; contract changes invalidate incremental build cache
+  fingerprints. Trait-object-free and static-trait `.anh` output remains
+  byte-identical and deterministic. New `make traits-object-abi-test`
+  (`tests/traits_object_abi_smoke.py`, marker `TRAITS_OBJECT_ABI_OK`) covers ABI
+  version/malformed/tamper rejection, slot order/digest determinism, round-trips,
+  cache invalidation, dual-backend execution and doc sync. Docs updated:
+  `docs/TRAITS_OBJECTS.md`, `docs/TRAITS.md`, `docs/ANL_FORMAT.md`,
+  `docs/AI_TOOLING.md`, `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically.
 
 - BA-005 stage 7D GAT empty-parameter semantics and full acceptance:
   empty GAT parameter lists `(assoc type NAME (type-params ()))` are now

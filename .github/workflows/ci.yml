@@ -254,6 +254,8 @@ jobs:
         run: make traits-object-dyn-test
       - name: Trait objects stage 8D method values dual-backend gate
         run: make traits-object-method-value-test
+      - name: Trait objects stage 8E .anh contract, ABI version and cache invalidation gate
+        run: make traits-object-abi-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate
