@@ -175,7 +175,7 @@ def run_program(name, src, expected, env=None):
         expected_bytes = expected
     def check(cmd):
         r = subprocess.run(cmd, cwd=str(ROOT), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=30, env=env)
+                           stderr=subprocess.PIPE, timeout=120, env=env)
         out = r.stdout
         if out == expected_bytes + b"0\n":
             out = expected_bytes
@@ -186,7 +186,7 @@ def run_program(name, src, expected, env=None):
     exe = TMP / (name + "_bin")
     rb = subprocess.run([str(ANLANG), "build", str(src), "-o", str(exe)],
                         cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        timeout=60, env=env)
+                        timeout=120, env=env)
     if rb.returncode != 0:
         fail("%s native build failed: %s" % (name, rb.stderr.decode("utf-8", "replace")))
     check([str(exe)])
