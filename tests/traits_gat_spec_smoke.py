@@ -10,11 +10,13 @@ Covers:
 - Makefile, CI, docs/AI_TOOLING.md, scripts/check_sync.py, CHANGELOG.md and
   the byte-identical docs/STDLIB.md copies stay in sync (MCP stdlib module
   count unchanged);
-- the current compiler rejects 6+ GAT forms (trait declaration single/multi/
-  empty type-params, GAT in method signatures, impl GAT binding shape,
-  `(const.trait ...)` applied/malformed targets, `.anlir` trait/impl/projection
-  forms, imported modules and supertrait combination) with stable
-  `E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1 and no crash;
+- after stage 7B landed, the current compiler accepts declarations/method
+  signatures/concrete impl GAT bindings/`(const.trait ...)` projection targets
+  and `.anlir`/imported GAT traits, while still rejecting empty GAT parameter
+  lists, generic impl GAT bindings, supertrait+GAT combinations, malformed
+  non-GAT applied forms, impl binding shapes and extra-arg Core projections
+  with stable `E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1 and no
+  crash;
 - `--json` and all CLI commands consistently reject without stdout or output
   artifacts;
 - non-GAT trait and trait-free boundary programs still pass on both the
@@ -59,6 +61,7 @@ SYNC_CHECKS = 0
 NEG_COUNT = 0
 CMD_COUNT = 0
 POS_COUNT = 0
+SUPPORT_COUNT = 0
 
 GAT_REJECT_TEXT = "generic associated types are not supported in this version"
 
@@ -347,35 +350,18 @@ def test_docs_and_sync():
 
 def gat_cases():
     cases = [
-        ("trait_gat_single_param", "main.anl", '''(anl 1
-  (module smoke.gat_single)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c Self)) (ret u64) (effects)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
-        ("trait_gat_multi_param", "main.anl", '''(anl 1
-  (module smoke.gat_multi)
-  (trait Tr (assoc type Item (type-params (T U)))
-    (fn get (params (c Self)) (ret u64) (effects)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
         ("trait_gat_empty_params", "main.anl", '''(anl 1
   (module smoke.gat_empty)
   (trait Tr (assoc type Item (type-params ()))
     (fn get (params (c Self)) (ret u64) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
-        ("trait_gat_method_signature", "main.anl", '''(anl 1
-  (module smoke.gat_method_sig)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c Self)) (ret (Item u64)) (effects)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
-        ("trait_gat_const_trait_default", "main.anl", '''(anl 1
-  (module smoke.gat_const_default)
-  (trait Tr (assoc type Item (type-params (T))) (assoc const N u64 1)
-    (fn get (params (c Self)) (ret u64) (effects)
-      (return (const.trait (Tr (Item u64)) N))))
+        ("generic_impl_gat_trait", "main.anl", '''(anl 1
+  (module smoke.gat_generic_impl)
+  (type struct Box (type-params (T)) (field value T))
+  (trait Tr (assoc type Item (type-params (T))))
+  (impl (type-params (T)) Tr (Box T)
+    (assoc type Item (type-params (U)) (Box U)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
         ("method_signature_applied_assoc", "main.anl", '''(anl 1
@@ -394,14 +380,6 @@ def gat_cases():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_TYPE_INVALID", "TYPE",
          "impl associated type binding must be (assoc type NAME TYPE)"),
-        ("impl_binding_gat_trait", "main.anl", '''(anl 1
-  (module smoke.gat_impl_trait)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c Self)) (ret (Item u64)) (effects)))
-  (impl Tr u64 (assoc type Item (type-params (T)) u64)
-    (fn get (params (c u64)) (ret u64) (effects) (return c)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
         ("const_trait_applied_assoc_self", "main.anl", '''(anl 1
   (module smoke.gat_const_self)
   (trait Tr (assoc type Item) (assoc const N u64 1)
@@ -433,13 +411,6 @@ def gat_cases():
         (return %2))))))
 ''', "E_TYPE_INVALID", "TYPE",
          "assoc-type must be (assoc-type TRAIT ITEM TYPE)"),
-        ("anlir_trait_gat", "main.anlir", '''(anlir 1 (module smoke.gat_core_trait)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c u64)) (ret u64) (effects)))
-  (functions
-    (fn main (params) (ret u32) (effects)
-      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', "E_UNSUPPORTED", "TYPE", GAT_REJECT_TEXT),
         ("anlir_impl_binding_gat_shape", "main.anlir", '''(anlir 1 (module smoke.gat_core_impl)
   (trait Tr (assoc type Item)
     (fn get (params (c u64)) (ret u64) (effects)))
@@ -465,7 +436,6 @@ def gat_cases():
         path = write_case(label, filename, source)
         paths.append((label, path, code, rule, message))
     return paths
-
 
 def expect_gat_rejection(label, path, code, rule, message):
     global NEG_COUNT
@@ -578,34 +548,15 @@ def expect_gat_command_matrix(label, path, code, rule, message, artifact_stem,
 
 def test_gat_rejections():
     cases = gat_cases()
-
-    # Imported module GAT declaration must surface the same rejection.
-    imp = TMP / "imported"
-    imp.mkdir()
-    (imp / "lib.anl").write_text('''(anl 1
-  (module smoke.gat_imp_lib)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c Self)) (ret (Item u64)) (effects)))
-  (fn helper (params) (ret u32) (effects) (return (const u32 1))))
-''', encoding="utf-8")
-    main_path = imp / "main.anl"
-    main_path.write_text('''(anl 1
-  (module smoke.gat_imp_main)
-  (import "lib.anl" (only helper))
-  (fn main (params) (ret u32) (effects) (return (call helper))))
-''', encoding="utf-8")
-    cases.append(("imported_gat_trait", main_path, "E_UNSUPPORTED", "TYPE",
-                  GAT_REJECT_TEXT))
-
     for label, path, code, rule, message in cases:
         expect_gat_rejection(label, path, code, rule, message)
         expect_gat_json(label, path, code, rule, message)
 
     by_label = {label: (path, code, rule, msg)
                 for label, path, code, rule, msg in cases}
-    for label in ("trait_gat_single_param", "trait_gat_const_trait_default",
+    for label in ("trait_gat_empty_params", "generic_impl_gat_trait",
                   "method_signature_applied_assoc", "impl_binding_gat_shape",
-                  "anlir_trait_gat", "imported_gat_trait"):
+                  "anlir_impl_binding_gat_shape", "gat_with_supertrait"):
         path, code, rule, msg = by_label[label]
         expect_gat_command_matrix(label, path, code, rule, msg,
                                   "gat_neg_" + label)
@@ -616,6 +567,77 @@ def test_gat_rejections():
                               msg, "gat_neg_core_projection_extra_args",
                               include_parse=False)
 
+
+def test_supported_gat_forms():
+    global SUPPORT_COUNT
+    supported = [
+        ("trait_gat_single_param", "main.anl", '''(anl 1
+  (module smoke.gat_single)
+  (trait Tr (assoc type Item (type-params (T)))
+    (fn get (params (c Self)) (ret u64) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("trait_gat_multi_param", "main.anl", '''(anl 1
+  (module smoke.gat_multi)
+  (trait Tr (assoc type Item (type-params (T U)))
+    (fn get (params (c Self)) (ret u64) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("trait_gat_method_signature", "main.anl", '''(anl 1
+  (module smoke.gat_method_sig)
+  (trait Tr (assoc type Item (type-params (T)))
+    (fn get (params (c Self)) (ret (Item u64)) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("trait_gat_const_trait_default", "main.anl", '''(anl 1
+  (module smoke.gat_const_default)
+  (trait Tr (assoc type Item (type-params (T))) (assoc const N u64 1)
+    (fn get (params (c Self)) (ret u64) (effects)
+      (return (const.trait (Tr (Item u64)) N))))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("impl_binding_gat_trait", "main.anl", '''(anl 1
+  (module smoke.gat_impl_trait)
+  (trait Tr (assoc type Item (type-params (T)))
+    (fn get (params (c Self)) (ret (Item u64)) (effects)))
+  (impl Tr u64 (assoc type Item (type-params (T)) u64)
+    (fn get (params (c u64)) (ret u64) (effects) (return c)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("anlir_trait_gat", "main.anlir", '''(anlir 1 (module smoke.gat_core_trait)
+  (trait Tr (assoc type Item (type-params (T)))
+    (fn get (params (c u64)) (ret u64) (effects)))
+  (functions
+    (fn main (params) (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+'''),
+    ]
+    for label, filename, source in supported:
+        p = write_case("supported_" + label, filename, source)
+        r = run([ANLANG, "check", p])
+        text = (r.stdout + r.stderr).decode("utf-8", "replace")
+        if r.returncode != 0 or "check ok:" not in text:
+            fail(f"{label}: supported GAT form rejected", text)
+        SUPPORT_COUNT += 1
+    imp = TMP / "supported_imported"
+    imp.mkdir()
+    (imp / "lib.anl").write_text('''(anl 1
+  (module smoke.gat_imp_lib_supported)
+  (trait Tr (assoc type Item (type-params (T)))
+    (fn get (params (c Self)) (ret (Item u64)) (effects)))
+  (fn helper (params) (ret u32) (effects) (return (const u32 1))))
+''', encoding="utf-8")
+    main_path = imp / "main.anl"
+    main_path.write_text('''(anl 1
+  (module smoke.gat_imp_main_supported)
+  (import "lib.anl" (only helper))
+  (fn main (params) (ret u32) (effects) (return (call helper))))
+''', encoding="utf-8")
+    r = run([ANLANG, "check", main_path])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if r.returncode != 0 or "check ok:" not in text:
+        fail("imported_gat_trait: supported GAT import rejected", text)
+    SUPPORT_COUNT += 1
 
 def test_positive_boundaries():
     global POS_COUNT
@@ -701,12 +723,14 @@ def check_positive_dual(label, path, expected_stdout, expected_ret):
 def main():
     test_docs_and_sync()
     test_gat_rejections()
+    test_supported_gat_forms()
     test_positive_boundaries()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"TRAITS_GAT_SPEC_OK: {DOC_CHECKS} doc contract checks, "
           f"{LINK_COUNT} relative links resolved, {SYNC_CHECKS} sync checks, "
           f"{NEG_COUNT} GAT rejection checks, "
           f"{CMD_COUNT} command/JSON consistency checks, "
+          f"{SUPPORT_COUNT} supported GAT checks, "
           f"{POS_COUNT} dual-backend positive checks")
     print("traits gat spec smoke ok")
 

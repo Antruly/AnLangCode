@@ -896,6 +896,10 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
   }
   if (!is_list(t) || t->as.list.len == 0) return bfail(b, t, "invalid type");
   const anl_sexpr *h = t->as.list.items[0];
+  if (atom_eq(h, "assoc-type")) {
+    return bfail(b, t,
+                 "unresolved associated type projection in LLVM backend");
+  }
   if (atom_eq(h, "array") && t->as.list.len == 3) {
     if (!anl_buf_append_byte(o, '[')) return false;
     if (!anl_buf_append(o, t->as.list.items[2]->as.atom.data,

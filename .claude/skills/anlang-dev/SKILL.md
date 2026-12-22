@@ -40,6 +40,7 @@ make traits-const-test # 关联常量声明/绑定、`(const.trait (TRAIT TYPE) 
 make traits-spec-test # trait/impl 诊断契约与设计文档门禁
 make traits-gat-spec-test # 阶段 7 GAT 规格设计门禁：docs/TRAITS_GAT.md 章节/禁词/链接与当前编译器 6+ GAT 形态稳定 E_UNSUPPORTED/E_TYPE_INVALID 拒绝、退出码 1、无崩溃（tests/traits_gat_spec_smoke.py）
 make traits-gat-syntax-test # 阶段 7A GAT 语法与数据模型门禁：`.anl`/`.anlir`/import 展开结构化保留 GAT 声明、impl 绑定与带实参投影，名称/元数/畸形/重复约束稳定诊断，结构后仍统一 E_UNSUPPORTED 拒绝，阶段 2–6 非 GAT 双后端回归与 sanitized 编译器检查（tests/traits_gat_syntax_smoke.py）
+make traits-gat-test # 阶段 7B GAT 具体实现门禁：具体 impl 绑定/投影解析、方法签名与默认体替换、泛型函数投影单态化、`const.trait` 目标归一化、递归预算/环检测、结构/枚举/result 绑定、负例/边界/`.anlir`/import、双后端逐行对拍与 ASan/LSan（tests/traits_gat_smoke.py）
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity

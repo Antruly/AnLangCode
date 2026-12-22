@@ -12,8 +12,10 @@ Covers:
 - stable structural diagnostics for malformed type-params, invalid/primitive/
   reserved/Self names, duplicate parameters/associated names/bindings, arity
   mismatches, missing/extra bindings and illegal binding types;
-- every structurally valid GAT construct is still rejected after structural
-  validation with the existing stable
+- stage-7B concrete GAT declarations/bindings/projections check successfully
+  after structural validation, while still-unsupported stage-7C forms
+  (generic impl GAT bindings, supertrait+GAT, empty GAT parameter lists) are
+  rejected with the stable
   `E_UNSUPPORTED [TYPE] generic associated types are not supported in this
   version` diagnostic (exit code 1, no stdout, no IR/native artifacts);
 - non-GAT stage 2-6 positive programs, trait-free output determinism and
@@ -227,6 +229,16 @@ def expect_gate(label, path, full_matrix=False):
     GATE_COUNT += 1
 
 
+def expect_check_ok(label, path):
+    r = run(["check", path])
+    out = r.stdout.decode("utf-8", "replace")
+    err = r.stderr.decode("utf-8", "replace")
+    text = out + err
+    if r.returncode != 0 or "check ok:" not in text:
+        fail(f"{label}: expected check success", text)
+    assert_no_crash(label, text)
+
+
 def test_roundtrip_and_imports():
     global ROUNDTRIP_COUNT
     # .anl lowering accepts and preserves GAT declarations, impl bindings and
@@ -266,7 +278,8 @@ def test_roundtrip_and_imports():
             fail(f"lowered GAT Core missing {needle!r}", low)
     core = TMP / "roundtrip.anlir"
     core.write_bytes(r1.stdout)
-    expect_gate("anlir_roundtrip", core)
+    expect_check_ok("anlir_roundtrip", core)
+    expect_check_ok("anl_source_roundtrip", path)
     ROUNDTRIP_COUNT += 1
 
     # Explicit Core projection form in .anl sources is accepted and preserved.
@@ -286,7 +299,7 @@ def test_roundtrip_and_imports():
         fail("lowered explicit assoc-type projection missing", low)
     ecore = TMP / "explicit.anlir"
     ecore.write_bytes(r.stdout)
-    expect_gate("anlir_explicit_projection", ecore)
+    expect_check_ok("anlir_explicit_projection", ecore)
     ROUNDTRIP_COUNT += 1
 
     # .anlir parser accepts parameterized projections structurally (including
@@ -308,7 +321,9 @@ def test_roundtrip_and_imports():
         (return %0))))))
 '''
     ppath = write_case("roundtrip_proj", "main.anlir", proj_src)
-    expect_gate("anlir_projection_nested_args", ppath)
+    expect_diag("anlir_projection_nested_args_no_impl", ppath,
+                "E_TRAIT_BOUND", "TYPE", "no impl of trait Tr for type u64",
+                ("check",))
     ROUNDTRIP_COUNT += 1
 
     # Import expansion preserves GAT declarations, bindings and projections.
@@ -346,7 +361,7 @@ def test_roundtrip_and_imports():
                    "Item Self bool)"):
         if needle not in low:
             fail(f"import expansion lost GAT form {needle!r}", low)
-    expect_gate("imported_gat_gate", main_path)
+    expect_check_ok("imported_gat_ok", main_path)
     ROUNDTRIP_COUNT += 1
 
 
@@ -747,7 +762,10 @@ def test_structural_negatives():
 
 
 def test_gate_forms():
-    cases = [
+    # Stage-7B supported GAT forms check successfully after structural
+    # validation; projections in concrete impls, default bodies and generic
+    # functions are part of the 7B implementation.
+    supported = [
         ("gat_single_decl", "main.anl", '''(anl 1
   (module smoke.gate_single)
   (trait Tr (assoc type Item (type-params (T)))
@@ -791,28 +809,11 @@ def test_gate_forms():
       (return (make (Box u64) (field value c)))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
-        ("gat_generic_impl_binding", "main.anl", '''(anl 1
-  (module smoke.gate_genimpl)
-  (type struct Box (type-params (T)) (field value T))
-  (type struct Pair (type-params (A B)) (field first A) (field second B))
-  (trait Container (assoc type Item (type-params (T))))
-  (impl (type-params (T)) Container (Box T)
-    (assoc type Item (type-params (U)) (Pair T U)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-'''),
         ("gat_const_trait_target", "main.anl", '''(anl 1
   (module smoke.gate_const)
   (trait Tr (assoc type Item (type-params (T))) (assoc const N u64 1)
     (fn get (params (c Self)) (ret u64) (effects)
       (return (const.trait (Tr (Item u64)) N))))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-'''),
-        ("gat_supertrait", "main.anl", '''(anl 1
-  (module smoke.gate_super)
-  (trait Base (fn b (params (c Self)) (ret u64) (effects)))
-  (trait Tr (assoc type Item (type-params (T)))
-    (supertrait Base)
-    (fn get (params (c Self)) (ret (Item u64)) (effects)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 '''),
         ("gat_ir_trait_projection", "main.anlir", '''(anlir 1
@@ -839,6 +840,7 @@ def test_gate_forms():
     (fn use (params (x (assoc-type Tr Item u64 bool))) (ret u32)
       (effects)
       (blocks (block @entry
+        (drop $x)
         (let %0 (const u32 0))
         (return %0))))
     (fn main (params) (ret u32) (effects)
@@ -847,11 +849,40 @@ def test_gate_forms():
         (return %0))))))
 '''),
     ]
-    for label, filename, source in cases:
+    for label, filename, source in supported:
+        path = write_case("gate_" + label, filename, source)
+        expect_check_ok(label, path)
+
+    # Stage-7C/structural unsupported forms still hit the stable gate.
+    gate_cases = [
+        ("gat_generic_impl_binding", "main.anl", '''(anl 1
+  (module smoke.gate_genimpl)
+  (type struct Box (type-params (T)) (field value T))
+  (type struct Pair (type-params (A B)) (field first A) (field second B))
+  (trait Container (assoc type Item (type-params (T))))
+  (impl (type-params (T)) Container (Box T)
+    (assoc type Item (type-params (U)) (Pair T U)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("gat_supertrait", "main.anl", '''(anl 1
+  (module smoke.gate_super)
+  (trait Base (fn b (params (c Self)) (ret u64) (effects)))
+  (trait Tr (assoc type Item (type-params (T)))
+    (supertrait Base)
+    (fn get (params (c Self)) (ret (Item u64)) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+        ("gat_empty_params", "main.anl", '''(anl 1
+  (module smoke.gate_empty)
+  (trait Tr (assoc type Item (type-params ()))
+    (fn get (params (c Self)) (ret u64) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''),
+    ]
+    for label, filename, source in gate_cases:
         path = write_case("gate_" + label, filename, source)
         expect_gate(label, path, full_matrix=label in (
-            "gat_single_decl", "gat_ir_trait_projection"))
-
+            "gat_generic_impl_binding", "gat_supertrait"))
 
 def check_dual(label, path, expected_stdout, expected_ret=0):
     global PAIR_COUNT
@@ -985,7 +1016,7 @@ def test_sanitized_compiler():
         fail("sanitized negative mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
 
-    gate = TMP / "gate_gat_single_decl" / "main.anl"
+    gate = TMP / "gate_gat_generic_impl_binding" / "main.anl"
     r = run(["check", gate], exe=ANLANG_SAN, env=san_env())
     check_no_sanitizer("sanitized gate negative", r.stderr)
     if r.returncode != 1 or GAT_REJECT_TEXT.encode() not in r.stderr:

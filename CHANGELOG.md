@@ -34,6 +34,31 @@ conventional commit subjects.
   Docs (`docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
   `docs/OS_BACKENDS.md`, `docs/AI_TOOLING.md`, Makefile, CI,
   `scripts/check_sync.py` and changelog are synced.
+- BA-005 stage 7B generic associated types (GAT) concrete implementation:
+  `src/text/parser.c`, `src/text/frontend.c`, `src/validate/check.c`,
+  `src/validate/validate.c`, `src/eval/eval.c` and `src/backend/llvm.c` now
+  resolve concrete impl GAT bindings
+  `(assoc type NAME (type-params (U ...)) TYPE)` and projections
+  `(assoc-type TRAIT ITEM SELF ARG...)`, substitute trait method signatures
+  and default bodies (`Self` plus GAT replacement), monomorphize generic
+  function projections (including nested projection arguments), normalize
+  `(const.trait (TRAIT PROJECTION) NAME)` targets, and enforce a 32-level
+  projection recursion budget plus exact projection cycle detection with
+  stable `E_TRAIT_BOUND` diagnostics. Concrete bindings support structs,
+  enums, existing generic instances and concrete `result`/`array` forms;
+  residual projections are rejected before evaluation/LLVM emission. Empty
+  GAT parameter lists, generic impl GAT bindings and supertrait+GAT
+  combinations retain the stage-7A stable `E_UNSUPPORTED [TYPE] generic
+  associated types are not supported in this version` rejection pending
+  stage 7C. New `make traits-gat-test` (`tests/traits_gat_smoke.py`, marker
+  `TRAITS_GAT_OK`) covers positive dual-backend struct/enum/result bindings,
+  default bodies, generic projections, `const.trait` normalization,
+  `.anlir`/import round-trips, negative diagnostics (missing binding/bound,
+  coherence ambiguity, duplicate binding, recursion budget/cycle, unknown
+  associated type/trait, signature/arity mismatch and stage-7C gates),
+  command/artifact consistency and sanitized compiler checks; docs, Makefile,
+  CI, skills, `scripts/check_sync.py` and the byte-identical `STDLIB.md`
+  copies are synced (MCP stdlib module count unchanged).
 - Top-level const `.anh` interface export/import vertical slice: legacy
   `anlangc anh` and `anlangc anh --native` now emit an optional deterministic
   `(consts ...)` section containing evaluated public top-level constants as

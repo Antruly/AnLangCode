@@ -232,6 +232,8 @@ jobs:
         run: make traits-gat-spec-test
       - name: Generic associated types syntax/data model structural gate and dual-backend smoke
         run: make traits-gat-syntax-test
+      - name: Generic associated types stage 7B concrete impl, defaults and generic projection smoke
+        run: make traits-gat-test
       - name: Trait objects, dynamic dispatch and method values design spec gate
         run: make traits-object-spec-test
       - name: Documentation drift, links and docs contract test

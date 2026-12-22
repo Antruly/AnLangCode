@@ -667,6 +667,12 @@ static int eval_coro_type_code(const anl_sexpr *t) {
 static bool eval_resolve_type(anl_eval_ctx *ev, const anl_sexpr *expr,
                               anl_sem_type **out) {
   *out = NULL;
+  if (is_list(expr) && expr->as.list.len >= 4u &&
+      is_atom(expr->as.list.items[0]) &&
+      atom_is(expr->as.list.items[0], "assoc-type")) {
+    return ev_fail(ev, expr, ANL_DIAG_TYPE_INVALID,
+                   "unresolved associated type projection");
+  }
   if (!anl_check_resolve_unscoped_type(ev->chk, expr, out)) {
     ev->failed = true;
     return false;

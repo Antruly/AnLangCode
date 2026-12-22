@@ -18,8 +18,8 @@ Covers:
   (trait-free output unchanged/byte-deterministic);
 - interpreter vs LLVM native parity, deterministic trait-erased IR and
   ASan/LSan checks with both the sanitized compiler and native binaries;
-- GAT generic associated types and supertraits remain rejected as
-  `E_UNSUPPORTED`.
+- stage-7C generic impl GAT bindings and legacy supertraits remain rejected as
+  `E_UNSUPPORTED` (concrete GAT support is covered by traits_gat_smoke).
 Prints TRAITS_CONST_OK on success.
 """
 import json
@@ -638,8 +638,13 @@ def test_negative():
          "generic associated types are not supported in this version", "TYPE",
          '''(anl 1
   (module smoke.ac_gat)
-  (trait Tr (assoc type Item (type-params (T)))
-    (fn get (params (c Self)) (ret u64) (effects)))
+  (type struct Box (type-params (T)) (field value T))
+  (trait Tr
+    (assoc type Item (type-params (T)))
+    (assoc const N u64 (const u64 1)))
+  (impl (type-params (T)) Tr (Box T)
+    (assoc const N 1)
+    (assoc type Item (type-params (U)) (Box U)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
         ("supertrait_still_unsupported", "E_UNSUPPORTED",
          "supertraits are not supported in this version", "TYPE", '''(anl 1

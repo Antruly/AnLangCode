@@ -5980,6 +5980,47 @@ anl_status anl_core_validate(const anl_checked_program *program,
   val.checker = program->checker;
   val.diags = diags;
 
+  for (size_t section = 0; section < 3u; ++section) {
+    const anl_sexpr *sec = section == 0u ? val.checker->module->types
+        : section == 1u ? val.checker->module->imports
+        : val.checker->module->functions;
+    if (sec == NULL) continue;
+    /* Iterative preorder walk over section forms to reject any residual
+     * projection/assoc-const forms that escaped monomorphization. */
+    size_t cap = 256u;
+    const anl_sexpr **pending = (const anl_sexpr **)anl_arena_alloc(
+        val.checker->arena, cap * sizeof(const anl_sexpr *),
+        _Alignof(const anl_sexpr *));
+    if (pending == NULL) return ANL_ERR_OOM;
+    size_t count = 0;
+    pending[count++] = sec;
+    while (count > 0u) {
+      const anl_sexpr *e = pending[--count];
+      if (!is_list(e)) continue;
+      if (e->as.list.len > 0u && is_atom(e->as.list.items[0]) &&
+          (atom_is(e->as.list.items[0], "assoc-type") ||
+           atom_is(e->as.list.items[0], "assoc-const"))) {
+        const bool is_type = atom_is(e->as.list.items[0], "assoc-type");
+        return val_fail(&val, e, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        is_type ? "unresolved associated type projection"
+                                : "unresolved associated constant projection");
+      }
+      for (size_t i = 0; i < e->as.list.len; ++i) {
+        if (count == cap) {
+          size_t next = cap * 2u;
+          const anl_sexpr **grown = (const anl_sexpr **)anl_arena_alloc(
+              val.checker->arena, next * sizeof(const anl_sexpr *),
+              _Alignof(const anl_sexpr *));
+          if (grown == NULL) return ANL_ERR_OOM;
+          memcpy(grown, pending, count * sizeof(const anl_sexpr *));
+          pending = grown;
+          cap = next;
+        }
+        pending[count++] = e->as.list.items[i];
+      }
+    }
+  }
+
   for (anl_fn_ctx *fc = val.checker->checked_functions; fc != NULL;
        fc = fc->next_checked) {
     val.instance_context = fc->instance_context;
