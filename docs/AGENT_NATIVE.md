@@ -235,3 +235,89 @@ Issue #18 迁移记录（原 PR #22 `std.set`）未包含 memory 的更具体声
   事务、过期/TTL、压缩或性能基准；容量上限 8 条记录为有界垂直切片默认值，
   更大工作集与索引结构未验证；未接入 `audit_gate` 自动记录/回放记忆变更，
   未接入 MCP 或 VS Code 扩展。
+
+## 9. 确定性执行与重放垂直切片（`std.agent_journal`）
+
+RFC item 5（确定性执行与重放）的纯 AnLang 实现位于 `anlang/lib/std/agent_journal.anl`
+（`std.agent_journal`），测试入口为 `make agent-journal-test`
+（`tests/agent_journal_smoke.py`）。该切片接在已合入的 `std.agent` 审计日志与
+`std.agent_memory` 之上，不新增编译器或运行时原语，不使用 `unsafe`/`ptr.*`，
+跨模块导入与解释器/原生双后端输出逐字节一致。
+
+### 9.1 数据模型与规范格式（`anlang.journal/1`）
+
+- 日志是不可变规范 JSON 字符串：
+  `{"cursor":C,"digest":"...","events":[...],"journal":"anlang.journal/1","phase":"record|replay","pos":P,"seed":S,"time":T}`
+- 根键与事件键均按固定字典序输出；每个事件固定为
+  `{"kind":K,"name":N,"seq":I,"type":"string|u64|bool","value":V}`。
+- 事件类别 `kind` 为 `model_call`、`tool_call`、`io`、`time`、`random`；载荷
+  类型 `type` 为 `string`、`u64`、`bool`；`time`/`random` 事件载荷必须为 `u64`。
+- `seq` 从 1 开始连续递增，事件名称非空且仅接受 ASCII `[A-Za-z0-9_.-]`（最长
+  64 字节）；string 载荷最长 4096 字节。
+- `digest` 是不含自身成员的规范体
+  `{"cursor":...,"events":...,"journal":"anlang.journal/1","phase":...,"pos":...,"seed":...,"time":...}`
+  的 SHA-256 小写十六进制摘要；任何字节改动、摘要不匹配或非规范重序列化都被
+  稳定错误码拒绝。
+
+### 9.2 确定性时间与随机数游标
+
+- 日志携带冻结时间 `time`（u64），`journal_record_time(journal, name)` 记录
+  该冻结值；多次时间事件返回相同值，重放时重新校验记录值等于 `time`。
+- 随机值由 `mix64(seed + cursor)`（SplitMix64 混合，u64 回绕语义）确定性生成，
+  `journal_record_random(journal, name)` 生成并记录载荷后 `cursor` 加 1；
+  时间与效果事件不推进随机游标。重放阶段从 `cursor=0` 重新计算并校验每个
+  random 事件的记录值，不一致返回 `tampered`。
+
+### 9.3 记录与重放阶段
+
+- `journal_new(seed, frozen_time) -> string` 返回空 record 日志。
+- 记录 API：`journal_record_string`、`journal_record_u64`、`journal_record_bool`
+  （仅接受 `model_call`/`tool_call`/`io` 效果事件）、`journal_record_time`、
+  `journal_record_random`，均返回 `step_result`（新日志、序号与事件载荷）。
+- `journal_begin_replay(journal) -> journal_result` 将校验通过的 record 日志
+  转为 replay 阶段（`phase="replay"`、`pos=0`、`cursor=0`）。
+- `journal_replay_event(journal, kind, name, vtype) -> step_result` 按调用期望
+  校验当前事件（kind/name/type 不一致返回 `replay_mismatch`），重算并校验
+  time/random 确定性值，推进 `pos`/`cursor`，直接返回记录载荷值而不产生真实
+  副作用调用；事件耗尽返回 `replay_mismatch`/`end`。
+- `journal_canonical` 严格校验规范形式；`journal_verify` 校验摘要并重算全部
+  time/random 确定性值；`journal_stats` 返回各 kind 计数、`cursor`、`pos` 与
+  规范字节数。
+
+### 9.4 容量上限与稳定错误码
+
+常量：`max_events`（16）、`max_journal_bytes`（65536）、`max_name_len`（64）、
+`max_value_len`（4096）、`tag_journal`（`anlang.journal/1`）；阶段/类别/类型
+常量查询为 `phase_record`/`phase_replay`、`kind_*`、`type_*`。
+
+| 码 | 名称 | 含义 |
+|---|---|---|
+| 0 | `ok` | 成功 |
+| 1 | `invalid_journal` | 存储格式非 JSON/非规范、字段/序号/游标/阶段不变量非法 |
+| 2 | `invalid_kind` | 未知或当前操作不允许的事件类别 |
+| 3 | `invalid_name` | 事件名称为空、超长或含非法字符 |
+| 4 | `invalid_type` | 未知载荷类型 |
+| 5 | `invalid_value` | 非法载荷值 |
+| 6 | `limit_exceeded` | 事件数/名称/载荷/日志字节上限 |
+| 7 | `invalid_phase` | 当前阶段不允许该操作 |
+| 8 | `replay_mismatch` | 重放事件与调用期望不一致或事件耗尽 |
+| 9 | `tampered` | 摘要不匹配或 time/random 确定性值被篡改 |
+
+诊断 `detail` 为稳定短标识（如 `empty`、`json`、`root`、`tag`、`phase`、`seed`、
+`time`、`cursor`、`pos`、`digest`、`events`、`event`、`kind`、`name`、`seq`、
+`type`、`value`、`end`、`journal`）；`error_name(code)` 返回稳定名称（未知码
+返回 `unknown`）。
+
+### 9.5 当前状态与未验证项
+
+- 状态：`make agent-journal-test` 通过 122 项检查并输出
+  `agent journal smoke ok: ...`；覆盖正例记录→重放一致、冻结时间与确定性随机
+  序列、期望不匹配与篡改拒绝（空白/键序/摘要/值/类别名称/序号/游标/阶段）、
+  容量与边界（16 事件、64/65 字节名称、4096/4097 字节载荷、64 KiB 日志上限）、
+  非法日志负例、跨模块 helper 导入、解释器/原生逐字节对拍、原生二次运行确定性、
+  独立 Python 参考模型比对与 ASan/LSan；源码检查确认无 `unsafe`/`ptr.*`。
+- 未验证项：仅在当前 Linux x86_64 宿主机验证解释器与 clang 原生双后端，
+  Windows/macOS/BSD 未单独验证；摘要为无密钥 SHA-256，不提供机密性或抗重算
+  摘要的主动攻击者模型，仅检测结构/确定性篡改（调用方期望值用于 effect 载荷
+  校验）；未提供持久化/文件存储、压缩、并发追加、跨进程锁或性能基准；未接入
+  真实工具执行器/MCP 工具调用路径/VS Code 扩展。

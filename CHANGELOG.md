@@ -11,6 +11,19 @@ conventional commit subjects.
 
 ### Added
 
+- Agent-native deterministic execution journal vertical slice
+  (`std.agent_journal`, pure AnLang, no compiler/runtime primitives or
+  `unsafe`/`ptr.*`): numbered typed events (`model_call`/`tool_call`/`io`/
+  `time`/`random` with `string`/`u64`/`bool` payloads), frozen time and
+  seeded random cursor, record/replay phases that return recorded effect values
+  without real calls, expectation/determinism verification, tamper detection,
+  bounded capacity, statistics and strict canonical JSON `anlang.journal/1`
+  (fixed key order plus SHA-256 digest). New `make agent-journal-test`
+  (`tests/agent_journal_smoke.py`) covers positive/negative/boundary cases,
+  replay parity, tamper rejection, dual-backend byte-identical output,
+  deterministic native rerun and ASan/LSan; docs synced in
+  `docs/AGENT_NATIVE.md`, `docs/STDLIB.md` (both byte-identical copies),
+  `docs/AI_TOOLING.md`, MCP stdlib module description/count, skills and CI.
 - Agent-native memory store vertical slice (`std.agent_memory`, pure AnLang,
   no compiler/runtime primitives or `unsafe`/`ptr.*`): namespaced typed
   records (`string`/`u64`/`bool`) with key-based get/set/delete/list,

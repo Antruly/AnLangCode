@@ -321,6 +321,9 @@ agent-native-test: all
 agent-memory-test: all
 	python3 tests/agent_memory_smoke.py
 
+agent-journal-test: all
+	python3 tests/agent_journal_smoke.py
+
 language-completion-test: all
 	python3 tests/language_completion_smoke.py
 

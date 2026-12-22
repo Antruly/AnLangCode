@@ -93,6 +93,7 @@ MARKERS = {
     "consistency-test": "consistency ok:",
     "agent-native-test": "agent native smoke ok:",
     "agent-memory-test": "agent memory smoke ok:",
+    "agent-journal-test": "agent journal smoke ok:",
 }
 
 # Fast key targets that are executed fresh on every evidence run.
@@ -169,6 +170,12 @@ ROWS = [
      "无独立性能门禁",
      "AnLang Code #18（memory 细则由切片定义）",
      "仅宿主机 Linux x86_64 双后端 smoke；无跨平台、持久化/并发/事务/TTL 或性能证据"),
+    ("std.agent_journal", "确定性执行与重放垂直切片：带序号 typed 事件、冻结时间/随机游标、记录/重放阶段、篡改检出、规范 JSON `anlang.journal/1`",
+     ["agent-journal-test"],
+     "空白/键序/摘要/确定性值/类别名称/序号/游标/阶段篡改拒绝、期望不匹配、容量与日志字节边界、非法日志负例，源码无 unsafe/ptr.*；跨模块双后端对拍",
+     "无独立性能门禁",
+     "AnLang Code #18（RFC item 5，细则由切片定义）",
+     "仅宿主机 Linux x86_64 双后端 smoke；摘要无密钥，无持久化/并发/性能证据"),
     ("std.anio", "anio 异步事件循环/op 薄适配层",
      ["anio-adapter-test", "anio-revendor-test", "async-anio-test", "provider-conformance-test"],
      "陈旧/非法 loop 句柄、重复释放、未知 provider EINVAL、保留 provider ENOSYS",
