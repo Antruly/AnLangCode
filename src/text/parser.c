@@ -1185,6 +1185,141 @@ static const anl_sexpr *trait_find_assoc_decl_core(const anl_sexpr *trait,
   return NULL;
 }
 
+static const anl_sexpr *trait_find_assoc_const_decl_core(const anl_sexpr *trait,
+                                                         const anl_sexpr *name) {
+  if (!is_list(trait) || !is_atom(name)) return NULL;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (is_form(item, "assoc") && item->as.list.len == 5u &&
+        is_atom(item->as.list.items[1]) &&
+        atom_is(item->as.list.items[1], "const") &&
+        is_atom(item->as.list.items[2]) &&
+        atoms_equal(item->as.list.items[2], name)) {
+      return item;
+    }
+  }
+  return NULL;
+}
+
+static bool core_int_scalar_type_info(const anl_sexpr *t, unsigned *bits,
+                                      bool *is_signed) {
+  if (!is_atom(t)) return false;
+  static const struct {
+    const char *name;
+    unsigned bits;
+    bool is_signed;
+  } table[] = {
+      {"i8", 8, true},   {"i16", 16, true},  {"i32", 32, true},
+      {"i64", 64, true}, {"u8", 8, false},   {"u16", 16, false},
+      {"u32", 32, false}, {"u64", 64, false},
+  };
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+    if (atom_is(t, table[i].name)) {
+      *bits = table[i].bits;
+      *is_signed = table[i].is_signed;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool core_validate_assoc_const_type(anl_core_parser *p,
+                                           const anl_sexpr *t,
+                                           unsigned *bits, bool *is_signed) {
+  if (!is_atom(t)) {
+    return core_fail_at_code(
+        p, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "associated constant type must be an integer scalar type");
+  }
+  if (is_128bit_int_type_atom(t)) {
+    return core_fail_at_code(
+        p, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+        "128-bit integer types (i128/u128) are not supported");
+  }
+  if (core_int_scalar_type_info(t, bits, is_signed)) return true;
+  if (is_primitive_type_atom(t) || is_builtin_type_form_atom_core(t)) {
+    return core_fail_at_code(
+        p, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "associated constant type must be an integer scalar type");
+  }
+  if (is_type_name_atom_core(t) && t->as.atom.len > 0u &&
+      t->as.atom.data[0] >= 'A' && t->as.atom.data[0] <= 'Z') {
+    return core_fail_fmt(p, t, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown type %.*s", (int)t->as.atom.len,
+                         t->as.atom.data);
+  }
+  return core_fail_at_code(
+      p, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+      "associated constant type must be an integer scalar type");
+}
+
+static bool core_parse_int_literal_for_type(const anl_sexpr *lit,
+                                            unsigned bits, bool is_signed) {
+  if (!is_atom(lit) || lit->as.atom.len == 0u) return false;
+  const char *text = lit->as.atom.data;
+  const size_t len = lit->as.atom.len;
+  size_t start = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    if (!is_signed || len == 1u) return false;
+    negative = true;
+    start = 1u;
+  }
+  uint64_t magnitude = 0;
+  for (size_t i = start; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c < '0' || c > '9') return false;
+    uint64_t digit = (uint64_t)(c - '0');
+    if (magnitude > (UINT64_MAX - digit) / 10u) return false;
+    magnitude = magnitude * 10u + digit;
+  }
+  if (is_signed) {
+    uint64_t min_mag = bits == 64u ? ((uint64_t)1u << 63u)
+                                   : ((uint64_t)1u << (bits - 1u));
+    if (negative) return magnitude <= min_mag;
+    return magnitude <= min_mag - 1u;
+  }
+  if (negative) return false;
+  uint64_t max_mag = bits == 64u ? UINT64_MAX
+                                 : (((uint64_t)1u << bits) - 1u);
+  return magnitude <= max_mag;
+}
+
+static bool core_validate_assoc_const_value(
+    anl_core_parser *p, const anl_sexpr *at, const anl_sexpr *type,
+    const anl_sexpr *value, const anl_sexpr *name, bool is_impl,
+    const anl_sexpr *trait_name, const char *target_text) {
+  unsigned bits = 0;
+  bool is_signed = false;
+  if (!core_int_scalar_type_info(type, &bits, &is_signed)) {
+    return core_fail_at_code(
+        p, type, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "associated constant type must be an integer scalar type");
+  }
+  const anl_sexpr *lit = NULL;
+  if (is_atom(value)) {
+    lit = value;
+  } else if (is_form(value, "const") && value->as.list.len == 3u &&
+             is_atom(value->as.list.items[1]) &&
+             is_atom(value->as.list.items[2]) &&
+             atoms_equal(value->as.list.items[1], type)) {
+    lit = value->as.list.items[2];
+  }
+  if (lit == NULL || !core_parse_int_literal_for_type(lit, bits, is_signed)) {
+    if (is_impl && trait_name != NULL) {
+      return core_fail_fmt(
+          p, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "impl %.*s %s associated const %.*s value type mismatch",
+          (int)trait_name->as.atom.len, trait_name->as.atom.data, target_text,
+          (int)name->as.atom.len, name->as.atom.data);
+    }
+    return core_fail_fmt(p, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "associated const %.*s value type mismatch",
+                         (int)name->as.atom.len, name->as.atom.data);
+  }
+  return true;
+}
+
 static bool core_assoc_contains(const anl_core_parser *p,
                                 const anl_sexpr *atom) {
   if (!is_atom(atom)) return false;
@@ -1354,6 +1489,8 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   }
   const anl_sexpr *assoc_names[64];
   size_t assoc_count = 0;
+  const anl_sexpr *assoc_const_names[64];
+  size_t assoc_const_count = 0;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *item = decl->as.list.items[i];
     if (is_form(item, "type-params")) {
@@ -1370,8 +1507,58 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
                                  "trait associated item must be (assoc type NAME)");
       }
       if (atom_is(item->as.list.items[1], "const")) {
-        return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
-                                 "associated constants are not supported in this version");
+        if (item->as.list.len != 5u || !is_atom(item->as.list.items[2])) {
+          return core_fail_at_code(
+              p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+              "associated const declaration must be (assoc const NAME TYPE VALUE)");
+        }
+        const anl_sexpr *cname = item->as.list.items[2];
+        if (!is_type_name_atom_core(cname)) {
+          return core_fail_at_code(p, cname, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                   "invalid associated const name");
+        }
+        if (is_primitive_type_atom(cname)) {
+          return core_fail_fmt(
+              p, cname, ANL_DIAG_TYPE_INVALID, "TYPE",
+              "associated const name %.*s collides with a primitive type",
+              (int)cname->as.atom.len, cname->as.atom.data);
+        }
+        if (name_has_reserved_prefix_core(cname)) {
+          return core_fail_fmt(p, cname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                               "name %.*s uses reserved prefix %s",
+                               (int)cname->as.atom.len, cname->as.atom.data,
+                               reserved_prefix_name_core(cname));
+        }
+        for (size_t j = 0; j < assoc_const_count; ++j) {
+          if (atoms_equal(assoc_const_names[j], cname)) {
+            return core_fail_fmt(p, cname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                                 "duplicate associated const %.*s",
+                                 (int)cname->as.atom.len, cname->as.atom.data);
+          }
+        }
+        for (size_t j = 0; j < assoc_count; ++j) {
+          if (atoms_equal(assoc_names[j], cname)) {
+            return core_fail_fmt(p, cname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                                 "duplicate associated const %.*s",
+                                 (int)cname->as.atom.len, cname->as.atom.data);
+          }
+        }
+        if (assoc_const_count >= 64u) {
+          return core_fail(p, item, "too many associated const declarations");
+        }
+        unsigned cbits = 0;
+        bool csigned = false;
+        if (!core_validate_assoc_const_type(p, item->as.list.items[3],
+                                            &cbits, &csigned)) {
+          return false;
+        }
+        if (!core_validate_assoc_const_value(
+                p, item, item->as.list.items[3], item->as.list.items[4],
+                cname, false, NULL, NULL)) {
+          return false;
+        }
+        assoc_const_names[assoc_const_count++] = cname;
+        continue;
       }
       if (!atom_is(item->as.list.items[1], "type")) {
         return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -1403,6 +1590,13 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
       }
       for (size_t j = 0; j < assoc_count; ++j) {
         if (atoms_equal(assoc_names[j], aname)) {
+          return core_fail_fmt(p, aname, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                               "duplicate associated type %.*s",
+                               (int)aname->as.atom.len, aname->as.atom.data);
+        }
+      }
+      for (size_t j = 0; j < assoc_const_count; ++j) {
+        if (atoms_equal(assoc_const_names[j], aname)) {
           return core_fail_fmt(p, aname, ANL_DIAG_DUPLICATE_NAME, "NAME",
                                "duplicate associated type %.*s",
                                (int)aname->as.atom.len, aname->as.atom.data);
@@ -1626,6 +1820,8 @@ static bool validate_impl_block_inner(anl_core_parser *p,
   if (p->failed) return false;
   const anl_sexpr *bound_assoc[64];
   size_t bound_assoc_count = 0;
+  const anl_sexpr *bound_assoc_const[64];
+  size_t bound_assoc_const_count = 0;
   for (size_t i = method_start; i < len; ++i) {
     const anl_sexpr *item = items[i];
     if (!is_form(item, "assoc")) continue;
@@ -1634,8 +1830,45 @@ static bool validate_impl_block_inner(anl_core_parser *p,
                                "impl associated item must be (assoc type NAME TYPE)");
     }
     if (atom_is(item->as.list.items[1], "const")) {
-      return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
-                               "associated constants are not supported in this version");
+      if (item->as.list.len != 4u || !is_atom(item->as.list.items[2])) {
+        return core_fail_at_code(
+            p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+            "impl associated const binding must be (assoc const NAME VALUE)");
+      }
+      const anl_sexpr *cname = item->as.list.items[2];
+      if (!is_type_name_atom_core(cname)) {
+        return core_fail_at_code(p, cname, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "invalid associated const name");
+      }
+      for (size_t j = 0; j < bound_assoc_const_count; ++j) {
+        if (atoms_equal(bound_assoc_const[j], cname)) {
+          return core_fail_fmt(
+              p, cname, ANL_DIAG_E_IMPL_CONFLICT, "TYPE",
+              "conflicting associated const %.*s in impl %.*s %s",
+              (int)cname->as.atom.len, cname->as.atom.data,
+              (int)trait_name->as.atom.len, trait_name->as.atom.data,
+              target_text);
+        }
+      }
+      const anl_sexpr *cdecl =
+          trait_find_assoc_const_decl_core(trait, cname);
+      if (cdecl == NULL) {
+        return core_fail_fmt(
+            p, cname, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+            "impl %.*s %s has extra associated const %.*s",
+            (int)trait_name->as.atom.len, trait_name->as.atom.data,
+            target_text, (int)cname->as.atom.len, cname->as.atom.data);
+      }
+      if (!core_validate_assoc_const_value(
+              p, item, cdecl->as.list.items[3], item->as.list.items[3],
+              cname, true, trait_name, target_text)) {
+        return false;
+      }
+      if (bound_assoc_const_count >= 64u) {
+        return core_fail(p, item, "too many associated const bindings");
+      }
+      bound_assoc_const[bound_assoc_const_count++] = cname;
+      continue;
     }
     if (!atom_is(item->as.list.items[1], "type") || item->as.list.len != 4u ||
         !is_atom(item->as.list.items[2])) {
@@ -1758,6 +1991,38 @@ static bool validate_impl_block_inner(anl_core_parser *p,
                                copy);
     }
   }
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *trait_item = trait->as.list.items[i];
+    if (!is_form(trait_item, "assoc") || trait_item->as.list.len != 5u ||
+        !is_atom(trait_item->as.list.items[1]) ||
+        !atom_is(trait_item->as.list.items[1], "const") ||
+        !is_atom(trait_item->as.list.items[2])) {
+      continue;
+    }
+    const anl_sexpr *cname = trait_item->as.list.items[2];
+    bool found = false;
+    for (size_t j = 0; j < bound_assoc_const_count; ++j) {
+      if (atoms_equal(bound_assoc_const[j], cname)) {
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      char msg[512];
+      int n = snprintf(msg, sizeof msg,
+                       "impl %.*s %s is missing associated const %.*s",
+                       (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                       target_text,
+                       (int)cname->as.atom.len, cname->as.atom.data);
+      char *copy = (char *)anl_arena_alloc(p->arena,
+                                           (size_t)(n < 0 ? 0 : n) + 1u, 1);
+      if (copy == NULL) { p->oom = true; p->failed = true; return false; }
+      if (n > 0) memcpy(copy, msg, (size_t)n);
+      copy[n < 0 ? 0 : n] = '\0';
+      return core_fail_at_code(p, decl, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+                               copy);
+    }
+  }
   /* Every required trait method must be implemented. */
   for (size_t i = 2; i < trait->as.list.len; ++i) {
     const anl_sexpr *trait_method = trait->as.list.items[i];
@@ -1862,7 +2127,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "index.proven.shared", "index.proven.mut",
       "bytes.borrow_elem.shared", "bytes.borrow_elem.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
-      "call", "call.trait", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
+      "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
       "extern.global.get", "extern.global.set",
       "ffi.make", "ffi.get", "export.fnptr",
       "slice.from.shared", "slice.from.mut", "slice.len",
@@ -2250,6 +2515,39 @@ static bool validate_call_trait_form(anl_core_parser *p,
   return true;
 }
 
+static bool validate_assoc_const_form(anl_core_parser *p,
+                                      const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len != 4u) {
+    return core_fail_at_code(
+        p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "assoc-const must be (assoc-const TRAIT ITEM TYPE)");
+  }
+  const anl_sexpr *trait_name = form->as.list.items[1];
+  const anl_sexpr *item_name = form->as.list.items[2];
+  if (!is_atom(trait_name) || !is_atom(item_name)) {
+    return core_fail_at_code(
+        p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "assoc-const must be (assoc-const TRAIT ITEM TYPE)");
+  }
+  const anl_sexpr *trait = core_find_trait_decl(p, trait_name);
+  if (trait == NULL) {
+    return core_fail_fmt(p, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait %.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data);
+  }
+  if (trait_find_assoc_const_decl_core(trait, item_name) == NULL) {
+    return core_fail_fmt(p, item_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown associated const %.*s.%.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data,
+                         (int)item_name->as.atom.len,
+                         item_name->as.atom.data);
+  }
+  return validate_type_flags(p, form->as.list.items[3], p->cur_type_params,
+                             false, false);
+}
+
 static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                         bool allow_unsafe, bool bound_result) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -2344,6 +2642,9 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   }
   if (atom_is(head, "call.trait")) {
     return validate_call_trait_form(p, form);
+  }
+  if (atom_is(head, "assoc-const")) {
+    return validate_assoc_const_form(p, form);
   }
   if (atom_is(head, "fnref")) {
     if (form->as.list.len == 2 && is_list(form->as.list.items[1])) {

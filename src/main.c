@@ -4286,23 +4286,128 @@ static bool anh_valid_trait_method(const anl_sexpr *fn) {
   return seen_params && seen_ret && seen_eff;
 }
 
-static bool anh_valid_assoc_decl(const anl_sexpr *e) {
-  if (!anh_form(e, "assoc") || e->as.list.len != 3u ||
-      !anh_atom_eq(e->as.list.items[1], "type") ||
-      !anh_valid_name_atom(e->as.list.items[2])) {
-    return false;
+static bool anh_sp_atom(const anl_sexpr *e) {
+  return e != NULL && e->kind == ANL_SEXPR_ATOM;
+}
+
+static bool anh_int_scalar_type_info(const anl_sexpr *t, unsigned *bits,
+                                     bool *is_signed) {
+  if (!anh_sp_atom(t)) return false;
+  static const struct {
+    const char *name;
+    unsigned bits;
+    bool is_signed;
+  } table[] = {
+      {"i8", 8, true},   {"i16", 16, true},  {"i32", 32, true},
+      {"i64", 64, true}, {"u8", 8, false},   {"u16", 16, false},
+      {"u32", 32, false}, {"u64", 64, false},
+  };
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+    if (anh_atom_eq(t, table[i].name)) {
+      *bits = table[i].bits;
+      *is_signed = table[i].is_signed;
+      return true;
+    }
   }
+  return false;
+}
+
+static bool anh_int_literal_atom_ok(const anl_sexpr *lit) {
+  if (!anh_sp_atom(lit) || lit->as.atom.len == 0u) return false;
+  const char *text = lit->as.atom.data;
+  const size_t len = lit->as.atom.len;
+  size_t start = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    if (len == 1u) return false;
+    negative = true;
+    start = 1u;
+  }
+  uint64_t magnitude = 0;
+  for (size_t i = start; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c < '0' || c > '9') return false;
+    uint64_t digit = (uint64_t)(c - '0');
+    if (magnitude > (UINT64_MAX - digit) / 10u) return false;
+    magnitude = magnitude * 10u + digit;
+  }
+  if (negative && magnitude > ((uint64_t)1u << 63u)) return false;
   return true;
 }
 
-static bool anh_valid_assoc_binding(const anl_sexpr *e) {
-  if (!anh_form(e, "assoc") || e->as.list.len != 4u ||
-      !anh_atom_eq(e->as.list.items[1], "type") ||
-      !anh_valid_name_atom(e->as.list.items[2]) ||
-      !anh_valid_type_expr(e->as.list.items[3], 0)) {
+static bool anh_valid_assoc_const_value(const anl_sexpr *type,
+                                        const anl_sexpr *value) {
+  unsigned bits = 0;
+  bool is_signed = false;
+  if (!anh_int_scalar_type_info(type, &bits, &is_signed)) return false;
+  const anl_sexpr *lit = NULL;
+  if (anh_sp_atom(value)) {
+    lit = value;
+  } else if (anh_form(value, "const") && value->as.list.len == 3u &&
+             anh_sp_atom(value->as.list.items[1]) &&
+             anh_sp_atom(value->as.list.items[2])) {
+    const anl_sexpr *vtype = value->as.list.items[1];
+    if (anh_sp_atom(type) && vtype->as.atom.len == type->as.atom.len &&
+        memcmp(vtype->as.atom.data, type->as.atom.data,
+               type->as.atom.len) == 0) {
+      lit = value->as.list.items[2];
+    }
+  }
+  if (lit == NULL || !anh_int_literal_atom_ok(lit)) return false;
+  const char *text = lit->as.atom.data;
+  const size_t len = lit->as.atom.len;
+  bool negative = text[0] == '-';
+  if (negative && !is_signed) return false;
+  uint64_t magnitude = 0;
+  for (size_t i = negative ? 1u : 0u; i < len; ++i) {
+    magnitude = magnitude * 10u + (uint64_t)(text[i] - '0');
+  }
+  if (is_signed) {
+    uint64_t min_mag = bits == 64u ? ((uint64_t)1u << 63u)
+                                   : ((uint64_t)1u << (bits - 1u));
+    return negative ? magnitude <= min_mag : magnitude <= min_mag - 1u;
+  }
+  uint64_t max_mag = bits == 64u ? UINT64_MAX
+                                 : (((uint64_t)1u << bits) - 1u);
+  return magnitude <= max_mag;
+}
+
+static bool anh_valid_assoc_decl(const anl_sexpr *e) {
+  if (!anh_form(e, "assoc") || !anh_valid_name_atom(e->as.list.items[2])) {
     return false;
   }
-  return true;
+  if (e->as.list.len == 3u && anh_atom_eq(e->as.list.items[1], "type")) {
+    return true;
+  }
+  if (e->as.list.len == 5u && anh_atom_eq(e->as.list.items[1], "const")) {
+    return anh_valid_assoc_const_value(e->as.list.items[3],
+                                       e->as.list.items[4]);
+  }
+  return false;
+}
+
+static bool anh_valid_assoc_binding(const anl_sexpr *e) {
+  if (!anh_form(e, "assoc") || !anh_valid_name_atom(e->as.list.items[2])) {
+    return false;
+  }
+  if (e->as.list.len == 4u && anh_atom_eq(e->as.list.items[1], "type")) {
+    return anh_valid_type_expr(e->as.list.items[3], 0);
+  }
+  if (e->as.list.len == 4u && anh_atom_eq(e->as.list.items[1], "const")) {
+    const anl_sexpr *value = e->as.list.items[3];
+    if (anh_sp_atom(value)) return anh_int_literal_atom_ok(value);
+    if (anh_form(value, "const") && value->as.list.len == 3u &&
+        anh_sp_atom(value->as.list.items[1]) &&
+        anh_sp_atom(value->as.list.items[2])) {
+      unsigned bits = 0;
+      bool is_signed = false;
+      return anh_int_scalar_type_info(value->as.list.items[1], &bits,
+                                      &is_signed) &&
+             anh_int_literal_atom_ok(value->as.list.items[2]);
+    }
+    return false;
+  }
+  return false;
 }
 
 static bool anh_validate_trait(const anl_sexpr *t) {
@@ -4414,19 +4519,40 @@ static bool anh_emit_trait_method_canonical(anl_buf *o, const anl_sexpr *fn,
 }
 
 static bool anh_emit_assoc_canonical(anl_buf *o, const anl_sexpr *e,
-                                     bool include_type) {
-  if (!anh_form(e, "assoc") || e->as.list.len != (include_type ? 4u : 3u) ||
-      !anh_atom_eq(e->as.list.items[1], "type") ||
+                                     bool is_impl) {
+  if (!anh_form(e, "assoc") ||
       e->as.list.items[2]->kind != ANL_SEXPR_ATOM) return false;
-  if (!anh_puts(o, "(assoc type ") ||
-      !anl_buf_append(o, e->as.list.items[2]->as.atom.data,
-                      e->as.list.items[2]->as.atom.len)) return false;
-  if (include_type) {
-    if (!anh_puts(o, " ") || !anh_write_expr(o, e->as.list.items[3], 0)) {
+  if (anh_atom_eq(e->as.list.items[1], "type")) {
+    if (e->as.list.len != (is_impl ? 4u : 3u)) return false;
+    if (!anh_puts(o, "(assoc type ") ||
+        !anl_buf_append(o, e->as.list.items[2]->as.atom.data,
+                        e->as.list.items[2]->as.atom.len)) return false;
+    if (is_impl) {
+      if (!anh_puts(o, " ") ||
+          !anh_write_expr(o, e->as.list.items[3], 0)) {
+        return false;
+      }
+    }
+    return anl_buf_append_byte(o, (unsigned char)')');
+  }
+  if (anh_atom_eq(e->as.list.items[1], "const")) {
+    if (e->as.list.len != (is_impl ? 4u : 5u)) return false;
+    if (!anh_puts(o, "(assoc const ") ||
+        !anl_buf_append(o, e->as.list.items[2]->as.atom.data,
+                        e->as.list.items[2]->as.atom.len)) return false;
+    if (!is_impl) {
+      if (!anh_puts(o, " ") ||
+          !anh_write_expr(o, e->as.list.items[3], 0)) {
+        return false;
+      }
+    }
+    if (!anh_puts(o, " ") ||
+        !anh_write_expr(o, e->as.list.items[is_impl ? 3u : 4u], 0)) {
       return false;
     }
+    return anl_buf_append_byte(o, (unsigned char)')');
   }
-  return anl_buf_append_byte(o, (unsigned char)')');
+  return false;
 }
 
 static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,

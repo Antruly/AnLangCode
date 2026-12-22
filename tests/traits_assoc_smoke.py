@@ -11,7 +11,9 @@ Covers:
   and generic impl default methods;
 - coherence/orphan rules and generic blanket impl judgments unchanged;
 - stable diagnostics (`E_TRAIT_METHOD`, `E_IMPL_CONFLICT`, `E_TYPE_INVALID`,
-  `E_UNKNOWN_NAME`, `E_TRAIT_BOUND`, `E_UNSUPPORTED`) with `--json` and
+  `E_UNKNOWN_NAME`, `E_TRAIT_BOUND`, `E_UNSUPPORTED`; associated constants
+  moved to the separate traits_const_smoke slice while GATs/supertraits stay
+  rejected) with `--json` and
   command/artifact consistency;
 - `.anl`, `.anlir`, import expansion and `.anh` optional contracts (trait-free
   output unchanged/byte-deterministic);
@@ -611,8 +613,9 @@ def test_negative():
     (fn get (params (c (Box T))) (ret u64) (effects)
       (drop c) (return (const u64 0))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))'''),
-        ("assoc_const", "E_UNSUPPORTED",
-         "associated constants are not supported in this version", "TYPE", '''(anl 1
+        ("malformed_assoc_const", "E_TYPE_INVALID",
+         "associated const declaration must be (assoc const NAME TYPE VALUE)",
+         "TYPE", '''(anl 1
   (module smoke.assoc_const)
   (trait Tr (assoc const N u64)
     (fn get (params (c Self)) (ret u64) (effects)))

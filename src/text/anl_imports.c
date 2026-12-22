@@ -981,6 +981,27 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
         !write_type(rw, out, e->as.list.items[1])) return false;
     return append_s(ctx, out, ")");
   }
+  if (atom_is(head, "const.trait") && e->as.list.len == 3u) {
+    if (!append_s(ctx, out, "(const.trait ")) return false;
+    const anl_sexpr *target = e->as.list.items[1];
+    if (!is_list(target) || target->as.list.len != 2u ||
+        !is_atom(target->as.list.items[0])) {
+      return fail(ctx, "invalid const.trait target");
+    }
+    size_t tl = 0;
+    const char *tn = resolve_trait_name(rw, target->as.list.items[0]->as.atom.data,
+                                        target->as.list.items[0]->as.atom.len,
+                                        &tl);
+    if (!tn) return false;
+    if (!append_s(ctx, out, "(") || !append(ctx, out, tn, tl) ||
+        !append_s(ctx, out, " ") ||
+        !write_type(rw, out, target->as.list.items[1]) ||
+        !append_s(ctx, out, ") ")) return false;
+    const anl_sexpr *cname = e->as.list.items[2];
+    if (!is_atom(cname)) return fail(ctx, "invalid const.trait name");
+    if (!write_atom_raw(ctx, out, cname)) return false;
+    return append_s(ctx, out, ")");
+  }
   if (atom_is(head, "call.trait") && e->as.list.len >= 3u) {
     if (!append_s(ctx, out, "(call.trait ")) return false;
     const anl_sexpr *target = e->as.list.items[1];
@@ -2755,6 +2776,20 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
       ok = append_s(ctx, out, "      (assoc type ") &&
            write_atom_raw(ctx, out, item->as.list.items[2]) &&
            append_s(ctx, out, ")");
+    } else if (form_is(item, "assoc") && item->as.list.len == 5u &&
+               is_atom(item->as.list.items[1]) &&
+               atom_is(item->as.list.items[1], "const") &&
+               is_atom(item->as.list.items[2])) {
+      bool saved_consts = rw->consts_enabled;
+      rw->consts_enabled = true;
+      ok = append_s(ctx, out, "      (assoc const ") &&
+           write_atom_raw(ctx, out, item->as.list.items[2]) &&
+           append_s(ctx, out, " ") &&
+           write_type(rw, out, item->as.list.items[3]) &&
+           append_s(ctx, out, " ") &&
+           write_expr(rw, out, item->as.list.items[4]) &&
+           append_s(ctx, out, ")");
+      rw->consts_enabled = saved_consts;
     } else if (form_is(item, "fn")) {
       ok = write_trait_or_impl_method(rw, out, item, true);
     } else {
@@ -2847,6 +2882,18 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
                 append_s(ctx, out, " ") &&
                 write_type(rw, out, item->as.list.items[3]) &&
                 append_s(ctx, out, ")");
+    } else if (form_is(item, "assoc") && item->as.list.len == 4u &&
+               is_atom(item->as.list.items[1]) &&
+               atom_is(item->as.list.items[1], "const") &&
+               is_atom(item->as.list.items[2])) {
+      bool saved_consts = rw->consts_enabled;
+      rw->consts_enabled = true;
+      impl_ok = append_s(ctx, out, "      (assoc const ") &&
+                write_atom_raw(ctx, out, item->as.list.items[2]) &&
+                append_s(ctx, out, " ") &&
+                write_expr(rw, out, item->as.list.items[3]) &&
+                append_s(ctx, out, ")");
+      rw->consts_enabled = saved_consts;
     } else if (form_is(item, "fn")) {
       impl_ok = write_trait_or_impl_method(rw, out, item, true);
     } else {
