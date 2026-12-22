@@ -45,9 +45,12 @@ live in `tests/win_suite/` with the host/guest driver
   `include/anlangc/version.h`, `anlangc.exe --version`, `VERSION`, the
   manifest, the zip filename and the mbedTLS README. Verified on the Windows
   10 VM by SHA-256 check, `Expand-Archive`, hello/stdlib smoke, installer run
-  and manifest hash verification; raw output and screenshot are in
-  [docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).
-  Linux gate: `make win-packaging-test`.
+  and manifest hash verification; raw output is in
+  [docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/) and
+  the console screenshot is archived at
+  [docs/assets/evidence/win-packaging-console.png](assets/evidence/win-packaging-console.png).
+  Linux gate: `make win-packaging-test`; `make -f Makefile.win win-dist`
+  builds the package through `scripts/win_package.sh`.
 - Native code generation is ported for the Windows GNU target:
   `emit-llvm` emits `target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"`
   and `target triple = "x86_64-pc-windows-gnu"` when targeting Windows (the
@@ -276,8 +279,10 @@ The Windows distribution zip was verified on the Windows 10 19045 VM on
 `anlangc.exe run tests\win_suite\containers.anl` matched golden output,
 `smoke.cmd` exited `0`, `install.cmd C:\anlang-installed` installed and ran
 the compiler, and a PowerShell manifest check verified all 263 hashed files
-(`BAD=0`). Raw guest output and a console screenshot:
-[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).
+(`BAD=0`). Raw guest output is stored under
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/); the
+console screenshot is archived at
+[docs/assets/evidence/win-packaging-console.png](assets/evidence/win-packaging-console.png).
 
 `make win-packaging-test` (`tests/win_packaging_smoke.py`) builds the real
 package twice into different output directories, `TMPDIR`s and working
@@ -354,11 +359,12 @@ Raw guest transcript, commands and test-program inventory:
 The final released zip for this slice was built with
 `scripts/win_package.sh --skip-build` from the deterministic
 `build-win/anlangc.exe` + `build-win/libanlangrt.a` and verified on the
-Windows 10 10.0.19045.2965 QEMU guest. The guest output, exact script and
-screenshot are stored under
+Windows 10 10.0.19045.2965 QEMU guest. The guest output and exact script are
+stored under
 [docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/)
-(`raw_output.txt`, `console.png`, `README.md`); the full transcript is also in
-[WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
+(`raw_output.txt`, `README.md`), and the VNC console screenshot is archived at
+[docs/assets/evidence/win-packaging-console.png](assets/evidence/win-packaging-console.png);
+the full transcript is also in [WINDOWS_TEST_LOG.md](WINDOWS_TEST_LOG.md).
 
 ### Platform-independent stdlib suite (2026-12-22)
 
@@ -706,5 +712,13 @@ extract with PowerShell `Expand-Archive`, run `anlangc.exe --version`,
 `run examples\hello\hello.anl`, `run examples\stdlib\demo.anl`,
 `run tests\win_suite\containers.anl`, `smoke.cmd` and
 `install.cmd C:\anlang-installed`, and check every manifest hash with
-PowerShell `Get-FileHash`. The 2026-12-22 raw output and screenshot are in
-[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/).
+PowerShell `Get-FileHash`. The 2026-12-22 raw output is in
+[docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/) and the
+screenshot is archived at
+[docs/assets/evidence/win-packaging-console.png](assets/evidence/win-packaging-console.png).
+
+The package can also be built directly through the Windows makefile:
+
+```sh
+make -f Makefile.win win-dist
+```

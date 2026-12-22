@@ -549,14 +549,16 @@ def main():
     ids = {it["id"] for it in items}
     for expected_id in ("VER-CODE-001", "VER-ANL-001", "VER-EXT-001",
                         "BLD-001", "BLD-002", "PKG-001", "PKG-002",
-                        "CI-CODE-SANITIZERS", "CI-EVIDENCE-001",
+                        "PKG-003", "CI-CODE-SANITIZERS", "CI-EVIDENCE-001",
                         "EVD-BENCH-001", "EVD-WIN-001", "EVD-STDLIB-001",
                         "DOC-SEC-001", "DOC-LEGAL-001", "DOC-LIMITS-001",
                         "DOC-SYNC-001", "DOC-REPRO-001", "DOC-GATE-001"):
         if expected_id not in ids:
             fail(f"expected audit item missing: {expected_id}")
     statuses = {it["id"]: it["status"] for it in items}
-    for expected_id in ("PKG-003", "CI-CODE-UBUNTU", "CI-CODE-MACOS",
+    if statuses.get("PKG-003") != "passed":
+        fail(f"PKG-003 must pass with win-dist target, got {statuses.get('PKG-003')}")
+    for expected_id in ("CI-CODE-UBUNTU", "CI-CODE-MACOS",
                         "CI-CODE-WINDOWS", "CI-ANLANG-UBUNTU",
                         "CI-ANLANG-MACOS", "CI-ANLANG-WINDOWS",
                         "CI-ANLANG-SANITIZERS"):

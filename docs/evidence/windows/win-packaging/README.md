@@ -21,10 +21,11 @@ full transcript also appended to
 - `raw_output.txt` — raw guest report written to
   `\\host.lan\Data\win_packaging_out.txt` (3,290 bytes, CRLF preserved,
   SHA-256 `827241b19aa8373400a9ba6f1f03ab65e9705755fe4eacb0fcb6c9aa6efb7724`).
-- `console.png` — VNC screenshot of the guest console summary (1280x800 PNG,
-  49,114 bytes, SHA-256
-  `d40fc06b0a9fabb38e3593572ac4ef6e0036afe2fcc4303997b5ec2aabae88ee`)
-  showing version, hello, stdlib demo, `containers-ok`, manifest check
+- The VNC console screenshot is kept outside the text-only evidence archive at
+  [docs/assets/evidence/win-packaging-console.png](../../../assets/evidence/win-packaging-console.png)
+  (1280x800 PNG, 49,114 bytes, SHA-256
+  `d40fc06b0a9fabb38e3593572ac4ef6e0036afe2fcc4303997b5ec2aabae88ee`);
+  it shows version, hello, stdlib demo, `containers-ok`, manifest check
   `FILES_CHECKED=263 BAD=0`, `smoke.cmd`, installer and uninstaller results.
 - `run.cmd` — the CRLF guest batch script executed via `wp.cmd` that produced
   `raw_output.txt` (copies the three package files from

@@ -27,7 +27,7 @@ AnLangCode/AnLang 发布验收要求。
 | VS Code 扩展 | `0.1.6` | `editors/vscode/package.json` | 编辑器测试构建按 patch 递增；README 徽章与安装示例已同步，生成的 `.vsix` 不再入库 |
 | deb 包 | 由 `include/anlangc/version.h` 派生 | `scripts/package_deb.py` | `make deb` 生成 `dist/anlangc_<version>_<arch>.deb`；门禁还会在临时目录构建并解包运行解释器/原生探针 |
 | VSIX | 由 `editors/vscode/package.json` 派生 | `scripts/package_vsix.py` | 门禁在临时目录打包并校验 manifest/入口/版本 |
-| Windows 包 | 无 | `Makefile.win` | 尚无 zip/installer 打包脚本或产物，见 `PKG-003` |
+| Windows 包 | 由 `include/anlangc/version.h` 派生 | `Makefile.win`、`scripts/win_package.sh`、`scripts/win_package.py` | `make -f Makefile.win win-dist` 生成确定性 zip/manifest/SHA-256，Windows 10 VM 已验证，见 `PKG-003` |
 
 ## 审计矩阵
 
@@ -41,7 +41,7 @@ AnLangCode/AnLang 发布验收要求。
 | BLD-002 | 构建脚本 | `Makefile.win` 编译器库、运行时与 mbedTLS 源列表与 POSIX Makefile 对齐 | passed | `Makefile.win`, `Makefile` | zhuweiye | - |
 | PKG-001 | 打包 | VSIX 打包脚本可生成并校验扩展包（manifest/入口/版本） | passed | `scripts/package_vsix.py`, `editors/vscode/package.json` | zhuweiye | - |
 | PKG-002 | 打包 | `.deb` 打包脚本可生成并解包验证 `anlangc` 包（解释器/原生探针） | passed | `scripts/package_deb.py` | zhuweiye | - |
-| PKG-003 | 打包 | Windows 发布打包产物/脚本（zip/installer） | failed | `Makefile.win`, `docs/WINDOWS.md` | zhuweiye | `BA-017` |
+| PKG-003 | 打包 | Windows 发布打包产物/脚本（zip/installer） | passed | `Makefile.win`, `scripts/win_package.sh`, `scripts/win_package.py`, `docs/WINDOWS.md`, `docs/assets/evidence/win-packaging-console.png` | zhuweiye | - |
 | CI-CODE-UBUNTU | CI 矩阵 | Antruly/AnLangCode ubuntu CI 覆盖与最新归档证据 | failed | `docs/evidence/CI_EVIDENCE.md`, `docs/evidence/ci/anlangcode/50870413331/build-fail.log` | zhuweiye | `BA-016` |
 | CI-CODE-SANITIZERS | CI 矩阵 | Antruly/AnLangCode sanitizers（ASan/UBSan）覆盖与归档证据 | passed | `docs/evidence/CI_EVIDENCE.md`, `docs/evidence/ci/anlangcode/50767429057/sanitizers-green.log` | zhuweiye | - |
 | CI-CODE-MACOS | CI 矩阵 | Antruly/AnLangCode macOS job 与 runner 证据 | failed | `docs/evidence/ci/anlangcode/blockers/macos.json`, `docs/evidence/CI_EVIDENCE.md` | zhuweiye | `BA-016` |
@@ -75,9 +75,12 @@ AnLangCode/AnLang 发布验收要求。
 - **Windows**：`docs/WINDOWS.md` / `docs/WINDOWS_TEST_LOG.md` 记录了历史基线的
   Windows 10 VM 证据且文件完整（`EVD-WIN-001` passed），但文档也明确该基线 rebase
   后未复跑 VM，宿主当前无 MinGW-w64 工具链，因此当前基线验证为 `unverified`
-  （`WIN-VERIFY-001`），Windows 发布包（zip/installer）尚不存在（`PKG-003` failed）。
-  `Makefile.win` 的编译库/运行时/mbedTLS 源列表已与 POSIX `Makefile` 对齐并由门禁
-  校验（`BLD-002` passed），但这不等于 Windows 构建已验证。后续任务见 `BA-017`。
+  （`WIN-VERIFY-001`）。Windows 发布包脚本与产物已就绪：`Makefile.win` 提供
+  `win-dist` 目标调用 `scripts/win_package.sh`/`scripts/win_package.py` 生成确定性
+  zip/manifest/SHA-256，仓库内保留了 Windows 10 VM 的原始输出与截图证据
+  （`PKG-003` passed）。`Makefile.win` 的编译库/运行时/mbedTLS 源列表已与 POSIX
+  `Makefile` 对齐并由门禁校验（`BLD-002` passed），但这不等于当前基线已在 Windows
+  10 VM 复跑验证。后续任务见 `BA-017`。
 - **证据文件**：基准 `tests/bench/baseline.json`、`tests/bench/size_baseline.json`
   与 `docs/BENCHMARKS.md` 一致；CI 证据树通过 `scripts/ci_evidence.py validate`
   （拒绝本地模拟日志/篡改哈希）；标准库证据仪表盘与原始日志引用完整，68 个模块

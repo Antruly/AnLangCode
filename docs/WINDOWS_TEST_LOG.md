@@ -2565,11 +2565,12 @@ Package SHA-256:
 `4eda2d1d7ed3099aadd5d296d575f6ef3392b8d46fa79e03218de4e68eee8e58`
 (2,459,312 bytes). Raw guest report (3,290 bytes, SHA-256
 `827241b19aa8373400a9ba6f1f03ab65e9705755fe4eacb0fcb6c9aa6efb7724`,
-CRLF preserved) and console screenshot
-(SHA-256 `d40fc06b0a9fabb38e3593572ac4ef6e0036afe2fcc4303997b5ec2aabae88ee`)
-are stored in
+CRLF preserved) are stored in
 [docs/evidence/windows/win-packaging/](evidence/windows/win-packaging/) with
-per-artifact details in its `README.md`. Every guest section exited `0`:
+per-artifact details in its `README.md`; the console screenshot (SHA-256
+`d40fc06b0a9fabb38e3593572ac4ef6e0036afe2fcc4303997b5ec2aabae88ee`) is kept
+outside the text-only evidence tree at
+[docs/assets/evidence/win-packaging-console.png](assets/evidence/win-packaging-console.png). Every guest section exited `0`:
 `CERTUTIL_RC=0`, `EXTRACT_RC=0`, `VERSION_RC=0`, `HELLO_RC=0`,
 `STDLIB_DEMO_RC=0`, `STDLIB_SMOKE_RC=0`, `SMOKE_CMD_RC=0`, `INSTALL_RC=0`,
 `INSTALLED_VERSION_RC=0`, `INSTALLED_HELLO_RC=0`,

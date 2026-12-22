@@ -51,8 +51,7 @@ RT_OBJ := $(BUILD_DIR)/rtobj/anl_win32_libc.o \
           $(BUILD_DIR)/rtobj/anl_os_runtime.o \
           $(BUILD_DIR)/rtobj/anl_module_runtime.o \
           $(BUILD_DIR)/rtobj/anl_sync_runtime.o \
-          $(BUILD_DIR)/rtobj/anl_thread_runtime.o \
-          $(BUILD_DIR)/rtobj/anl_module_runtime.o
+          $(BUILD_DIR)/rtobj/anl_thread_runtime.o
 MT_SRC := third_party/mbedtls/library/md.c third_party/mbedtls/library/sha256.c \
           third_party/mbedtls/library/sha1.c third_party/mbedtls/library/sha512.c \
           third_party/mbedtls/library/md5.c third_party/mbedtls/library/md2.c \
@@ -70,9 +69,14 @@ LIB := $(BUILD_DIR)/libanlangc.a
 RT_LIB := $(BUILD_DIR)/libanlangrt.a
 TARGET := $(BUILD_DIR)/anlangc.exe
 
-.PHONY: all clean
+.PHONY: all clean win-dist
 
 all: $(TARGET) $(RT_LIB)
+
+# Build the reproducible Windows distribution package through the shared
+# packager (scripts/win_package.sh -> scripts/win_package.py).
+win-dist:
+	CC="$(CC)" AR="$(AR)" scripts/win_package.sh
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)

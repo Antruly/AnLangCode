@@ -11,6 +11,13 @@ conventional commit subjects.
 
 ### Added
 
+- Release stabilization: `docs/evidence/windows/win-packaging/console.png` moved
+  to `docs/assets/evidence/win-packaging-console.png` so the text-only CI
+  evidence tree validates; `Makefile.win` now exposes a `win-dist` target that
+  invokes `scripts/win_package.sh`, its duplicated `anl_module_runtime.o`
+  archive/link entry was removed to fix multiple-definition link errors, and
+  packaging/readiness gates assert unique `RT_OBJ`/`LIB_SRC` entries and
+  `PKG-003` passed status.
 - Closure and capture design specification: new `docs/CLOSURES.md` defines
   `(closure ...)` expression/type syntax with explicit `(captures ...)` lists
   (Copy-by-value capture for Copy types and explicit `(move NAME)`,

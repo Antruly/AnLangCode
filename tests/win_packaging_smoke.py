@@ -240,9 +240,24 @@ def main():
     for needle in ("CFLAGS ?= -O2", "-ffile-prefix-map=$(CURDIR)=.",
                    "-Wl,--no-insert-timestamp", "$(AR) rcsD",
                    "src/abi/anla_archive.c", "src/repro_manifest.c",
-                   "$(BUILD_DIR)/rtobj/anl_module_runtime.o"):
+                   "$(BUILD_DIR)/rtobj/anl_module_runtime.o",
+                   "win-dist:"):
         check(f"Makefile.win reproducible/build contract: {needle}",
               needle in mw)
+    # Link/archive lists must not repeat an object: duplicates cause multiple
+    # definition errors (anl_module_runtime.o was previously listed twice).
+    rt_block = re.search(r"^RT_OBJ\s*:=(.*?)^MT_SRC\s*:=", mw, re.M | re.S)
+    check("Makefile.win RT_OBJ block parses", bool(rt_block))
+    rt_tokens = rt_block.group(1).replace("\\", " ").split()
+    check("Makefile.win RT_OBJ has no duplicate objects",
+          len(rt_tokens) == len(set(rt_tokens)),
+          [obj for obj in rt_tokens if rt_tokens.count(obj) > 1])
+    lib_block = re.search(r"^LIB_SRC\s*:=(.*?)^APP_SRC\s*:=", mw, re.M | re.S)
+    check("Makefile.win LIB_SRC block parses", bool(lib_block))
+    lib_tokens = lib_block.group(1).replace("\\", " ").split()
+    check("Makefile.win LIB_SRC has no duplicate sources",
+          len(lib_tokens) == len(set(lib_tokens)),
+          [src for src in lib_tokens if lib_tokens.count(src) > 1])
     expect_ok([sys.executable, PACKAGE_PY, "--help"], "win_package.py --help")
     expect_ok([sys.executable, PACKAGE_PY, "build", "--help"],
               "win_package.py build --help")
