@@ -46,7 +46,7 @@ v1 **不支持**以下内容：
 - **`(shared T)`**：可以跨线程共享，但共享本身不提供原子性。读取不可变载荷可以在线程间同时进行；任何可变访问仍必须通过 `std.sync` 的原子句柄或由互斥锁保护的原始内存完成。`(shared T)` 中不允许包含原始指针（沿用 [RAW_MEMORY.md](RAW_MEMORY.md) 的共享字段限制）。
 - **原始指针**：来自 [RAW_MEMORY.md](RAW_MEMORY.md) 的 `(rawptr T)`/`(rawptr-mut T)` 可跨线程传递，但仅表示一个地址；其指向内存必须存活且并发访问必须无数据竞争（使用原子操作或互斥锁）。原始指针不携带线程所有权或生命周期检查，属于不安全契约。
 - **`string`**：不可变 `string` 是 Copy 值，底层缓冲区位于进程生命周期字符串 arena（见 [MEMORY.md](MEMORY.md)），可在多线程间只读共享。原生后端生成的字符串 arena 分配路径（`anl_alloc_or_abort` / `anl_str_free_tracked`）、`bytes` 活跃句柄链表和字符串 pin 空闲链表已用内部原子自旋锁（`@anl_str_lock`）保护，保证工作函数调用字符串构造/连接、`bytes`/`vec`/`strbuf` 分配释放以及 `str.pin`/`str.unpin` 时线程安全；`malloc`/`free` 在锁外执行。`str.pin` 返回的 `i64` 引用 id 可在 join 前经 `(cast wrap u64 ...)` / `(cast wrap i64 ...)` 传给工作线程只读 `str.pinned`，`unpin` 后不得再使用；非正 id 的 `pinned` 返回空串、`unpin` 为安全无操作，解释器与原生后端一致。主线程返回前按 [MEMORY.md](MEMORY.md) 执行 `anl_str_cleanup()` 时必须保证所有工作线程已 join；清理会在锁内摘链再在锁外释放，不能在仍有线程使用 arena 字符串时执行。C ABI `--shared`/`--static` 库与 `--anl-shared` `.anl.so` 没有生成的 `main`，因此字符串 arena 保持进程生命周期语义，需在宿主进程退出前停止所有并发调用且不要在仍有 arena 分配时卸载库。
-- **运行时共享状态（Issue #21 审计）**：除字符串 arena 外，`runtime/anl_backends.c` 的 provider 配置缓存、`runtime/anl_crypto_runtime.c` 与 `runtime/anl_tls_runtime.c` 的 OpenSSL 懒加载使用 `pthread_once`；`runtime/anl_process_runtime.c` 的进程结果/子进程句柄表与 `runtime/anl_os_runtime.c` 的 Linux io_uring 环表使用 `pthread_mutex_t`；`runtime/anl_async_runtime.c`、`runtime/anl_coro_runtime.c`、`runtime/anl_net_runtime.c` 与 `runtime/anl_tls_runtime.c` 的活动句柄链表为 `_Thread_local`；`runtime/anl_sync_runtime.c`、`runtime/anl_thread_runtime.c` 与 `runtime/anl_module_runtime.c` 句柄表已有内部锁；`runtime/anl_parse_runtime.c`、`runtime/anl_regex_runtime.c`、`runtime/anl_zlib_runtime.c`、`runtime/anl_fs_runtime.c` 与 `runtime/anl_time_runtime.c` 无进程级可变全局状态。同一有状态句柄（`bytes`、容器、io_uring/kqueue/IOCP 等）仍由调用方独占或外部同步；Windows/BSD 编译守卫的平台句柄表保持平台事件循环/外部同步契约。
+- **运行时共享状态（Issue #21 审计）**：除字符串 arena 外，`runtime/anl_backends.c` 的 provider 配置缓存、`runtime/anl_crypto_runtime.c` 与 `runtime/anl_tls_runtime.c` 的 OpenSSL 懒加载使用 `pthread_once`；`runtime/anl_process_runtime.c` 的进程结果/子进程句柄表与 `runtime/anl_os_runtime.c` 的 Linux io_uring 环表使用 `pthread_mutex_t`；`runtime/anl_async_runtime.c` 的 loop/timer 存活表为 `_Thread_local`（解释器附加逻辑线程作用域校验），而跨线程 wake 句柄表为进程级有界 256 槽表并使用内部 `pthread_mutex_t`（`g_async_wake_lock`）保护；`runtime/anl_coro_runtime.c`、`runtime/anl_net_runtime.c` 与 `runtime/anl_tls_runtime.c` 的活动句柄链表为 `_Thread_local`；`runtime/anl_sync_runtime.c`、`runtime/anl_thread_runtime.c` 与 `runtime/anl_module_runtime.c` 句柄表已有内部锁；`runtime/anl_parse_runtime.c`、`runtime/anl_regex_runtime.c`、`runtime/anl_zlib_runtime.c`、`runtime/anl_fs_runtime.c` 与 `runtime/anl_time_runtime.c` 无进程级可变全局状态。同一有状态句柄（`bytes`、容器、io_uring/kqueue/IOCP 等）仍由调用方独占或外部同步；Windows/BSD 编译守卫的平台句柄表保持平台事件循环/外部同步契约。
 
 ### 2.2 禁止跨线程的值
 
@@ -435,7 +435,7 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 
 - **通道与消息队列**：`std.sync` 不提供 channel/queue；后续可在现有 `mutex`/`condvar` 或高效 MPSC 队列上构建 `std.channel`。
 - **线程池与工作窃取运行时**：v1 只有一对一 `spawn`/`join`，没有任务提交队列、线程池、调度器或工作窃取；后续可在 `std.thread` 之上增加池化 API，并保持同样的 `task` 效果边界。
-- **与 `std.async` 集成**：单线程 epoll 事件循环与多线程互斥锁/条件变量相互独立；后续可设计事件循环唤醒（eventfd 通知）和跨线程回调投递，但不改变现有 `std.async` 语义。
+- **与 `std.async` 集成**：单线程 epoll 事件循环与多线程互斥锁/条件变量相互独立；v1.1 已新增显式跨线程唤醒/停止句柄（`std.async.wake_new`/`wake`/`stop`/`stopped`/`wake_close` 与 `async.*` 内建，eventfd 驱动，详见第 14 节），不改变既有 `std.async` 语义；跨线程回调投递仍不在范围内。
 - **取消与超时**：不支持取消运行中的线程、`join` 超时、条件变量限时等待（`wait_timeout`）；后续需定义取消点、资源清理和锁释放规则。
 - **异步/等待语法与 actor**：不引入 `async`/`await`、生成器线程、actor 邮箱或结构化并发语法；v1 的同步原语仅作为普通库函数存在。
 - **更丰富的原子宽度与操作**：`u8`/`i64`/`i32` 原子、exchange、fetch-and、浮点原子和自定义内存序组合留待后续；v1 固定 `u32`/`u64` 的 load/store/add/sub/cas，以及可选的原始内存 `u64`/`u32` 原子。
@@ -449,3 +449,33 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 - 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/嵌套 `coro`/其他不支持语句、非支持模式（非 Copy 标量绑定、顶层字符串 scrutinee、嵌套可反驳载荷）报稳定 `E_UNSUPPORTED`；非 Copy 标量签名/局部类型报 `E_UNSUPPORTED`，`ret`/`yield` 类型不一致与 `yield`/`return`/`set` 值类型不匹配、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表），类型化槽位 get/set 校验类型编码，不匹配返回 `0`/`false`。
 - 限制：固定 512 状态/256 槽位/32 参数；无字符串/结构体/引用/指针槽位（因此协程 `match` 模式绑定仅限 Copy 标量）；不支持协程 `unsafe` 或嵌套 `coro`、async/await 或原生栈协程。
 - 测试：`make coro-float-test`（`tests/coro_float_smoke.py`，f32/f64 参数/返回/yield/局部、分支局部跨 yield、IEEE-754 位模式往返 NaN/Inf/-0.0、描述符/类型编码/布局、导入模块、LLVM bitcast 与结构体、稳定负例与解释器/原生/ASan/LSan）；`make coro-typed-test`（`tests/coro_typed_smoke.py`，全部整数/bool Copy 标量宽度/边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查、伪造/已释放句柄、稳定负例与解释器/原生/ASan/LSan）；`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-match-test`（`tests/coro_match_smoke.py`，协程 `match` result/enum/struct 模式、嵌套/绑定/通配、跨 `yield` 槽位、导入模块/泛型实例、稳定负例与解释器/原生/ASan/LSan）；`make coro-try-result-test`（`tests/coro_try_result_smoke.py`，协程 Result/`(try ...)` 传播、`(result.ok ...)`/`(result.err ...)`、跨 `yield` 错误终止、match 共存、`std.sched` 任务隔离、稳定负例与解释器/原生/ASan/LSan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。
+
+## 14. `std.async` 跨线程唤醒与停止（v1.1 垂直切片）
+
+既有 `std.async` 的 loop 句柄为每线程有界 64 槽世代表（`(generation << 32) | (slot + 1)`，`0` 无效），不可跨线程共享；阻塞在 `wait`（`epoll_wait`/io_uring poll）时也无法被其他线程打断。本节新增显式跨线程 wake/stop 句柄，保持 `epoll`、`io_uring` 与 `anio` provider 的既有行为不变。
+
+### 14.1 公共 API 与内建
+
+`anlang/lib/std/async.anl` 逐函数薄包装以下 Core 内建（六层一致：`src/text/parser.c`、`src/text/parser.c`/`src/text/frontend.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c` 与 `runtime/anl_async_runtime.c/.h`）：
+
+| 包装函数 | 内建形式 | 签名 / 效果 | 语义 |
+|---|---|---|---|
+| `wake_new(loop)` | `(async.wake_new loop)` | `(i64) -> i64` / `io alloc task` | 在当前线程存活 loop 上创建 eventfd wake 句柄（epoll 注册或 io_uring poll 挂起），返回正句柄或 0 |
+| `wake(wh)` | `(async.wake wh)` | `(i64) -> bool` / `io alloc task`（内建仅 `task`） | 任意线程触发 wake，使阻塞中的 `wait` 立即返回 0；成功返回 `true` |
+| `stop(wh)` | `(async.stop wh)` | `(i64) -> bool` / 同上 | 幂等设置停止标志并唤醒；重复调用与停止后 `wake` 均返回 `true` |
+| `stopped(wh)` | `(async.stopped wh)` | `(i64) -> bool` / 同上 | 查询停止标志（不与 `stop` 竞争写） |
+| `wake_close(wh)` | `(async.wake_close wh)` | `(i64) -> bool` / `io alloc task`（内建仅 `io alloc task`） | 释放 wake 句柄并关闭 eventfd；重复关闭返回 `false` |
+
+`wait(loop, timeout_ms)` 行为保持不变：返回就绪事件数量（0 超时，-1 错误）；若被 `wake`/`stop` 唤醒且无其他就绪事件，返回 0 并在观察到事件时排空 eventfd（预先触发的 wake 仅消费一次，后续 `wait` 重新按超时阻塞）；一旦停止标志生效，后续 `wait` 立即返回 0（不等待 timeout）；超时始终有界（`timeout_ms` 截断到 `0..1000000` 毫秒；io_uring 余量预算不变）。
+
+### 14.2 句柄表规则（显式）
+
+- **loop 句柄表**：每 OS 线程 `_Thread_local`（解释器为逻辑线程作用域，见 14.3）有界 64 槽，世代编码；仅创建它的线程/逻辑线程可使用，foreign-thread 使用 `wait` 返回 `-1`、`wake_new` 返回 0 且 `errno=EBADF`。关闭 loop 递增世代并释放其绑定的全部 wake 句柄（旧句柄副本立即失效）。
+- **wake 句柄表**：进程级有界 256 槽，世代编码 `(generation << 32) | (slot + 1)`，内部 `pthread_mutex_t` 保护；跨线程合法。句柄绑定创建时的 loop，`wake`/`stop`/`stopped`/`wake_close` 查找在锁内完成，eventfd 写入/关闭在锁内执行（非阻塞短临界区），`stopped` 标志以原子发布；`wake_close` 与 loop `close` 摘除句柄并推进世代，表项无 malloc 悬垂。wake eventfd 由 epoll 以 `data.u64 == 0` 哨兵注册（合法 net/timer 句柄指针非 0），io_uring 在每次 `wait` 重新挂起一次性 poll 并识别 wake user_data。
+- **稳定错误**：0、负数、越界、伪造世代、已关闭/已释放、因 loop 关闭而失效的 wake 句柄，以及已关闭/伪造 loop 句柄，全部在解引用前拒绝，布尔操作返回 `false`、`wake_new` 返回 0、`wait` 返回 `-1`，并设置 `errno=EBADF`；wake 表满返回 0 且 `errno=EMFILE`。
+
+### 14.3 解释器与 provider 边界
+
+- 参考解释器复用同一 C runtime 句柄表与 eventfd；`thread.spawn` 同步执行工作函数时通过内部 `anl_async_set_scope` 切换到新的逻辑线程作用域，主线程 loop 对工作函数表现为 foreign-thread（`wait=-1`/`wake_new=0` + `EBADF`），工作函数自建 loop 与 wake 句柄在其作用域内正常工作，返回后 `anl_async_release_scope` 释放其未关闭 loop；因此解释器与原生后端对正例/负例输出逐行一致。跨线程实时唤醒延迟在有界阈值内于原生 pthread 模式验证（解释器中 worker 同步执行后 eventfd 已就绪，`wait` 立即返回）。
+- provider：`epoll` 与 `io_uring` 支持完整 wake/stop；`anio` provider 的 loop/wait/close 既有行为不变，新的四个包装函数在 `anio` 下显式返回 `0`/`false` 并设 `errno=ENOSYS`（不静默回退到 C runtime；需要该能力时保持默认 `epoll`/`io_uring` provider）。
+- 测试：`make async-wakeup-test`（`tests/async_wakeup_smoke.py`，输出 `ASYNC_WAKEUP_OK`）覆盖正例（工作线程在期限内唤醒阻塞 `wait`，epoll 与 io_uring 可用时）、边界（有界 poll 超时、预触发 wake 只消费一次、双 stop 幂等、停止后 wake、停止后 wait 立即返回、wake_close 与 loop close 失效、0/伪造/已关闭句柄 `EBADF`）、foreign-thread loop 与工作线程自建 loop、anio `ENOSYS`、负例诊断（缺少 `task` 效果 `E_EFFECT_MISMATCH`、内建 arity/类型、未知表达式、裸非 unit 语句、包装实参、`.anlir` check 层 `E_TYPE_MISMATCH`/`E_TYPE_INVALID`），并运行解释器、原生 ASan/LSan、sanitized 解释器 `build-san/anlangc` 与 sanitized ASan/UBSan/LSan 原生 IR 构建；`make async-test`/`make async-provider-test`/`make async-anio-test` 保持通过。

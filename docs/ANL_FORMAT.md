@@ -497,6 +497,20 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - `thread.spawn` 的 `f` 必须静态类型为 `(fn (params u64) (ret u64) (effects ... task))`，即单参数 `u64`、返回 `u64` 且效果集合包含 `task`；`arg` 必须为 `u64`。调用者效果集合必须覆盖 `{task, alloc} ∪ E`（`E` 为 `f` 的效果集合）。`thread.join` 等待并释放线程句柄，返回工作函数的 `u64` 结果。`std.thread` 的 `spawn`/`spawn_alloc`/`spawn_io`/`spawn_io_alloc` 分别固定工作函数效果组合，包装效果见 [STDLIB.md](STDLIB.md) 的 `std.thread` 小节。
 - 诊断：参数个数或内建形状错误报 `E_TYPE_INVALID`；句柄非 `i64`、原子值宽度不匹配、`order`/`slot` 非 `u32`、`thread.spawn` 工作函数签名不匹配或 `arg` 非 `u64`、`thread.join` 句柄非 `i64` 报 `E_TYPE_MISMATCH`；调用者缺少必需效果报 `E_EFFECT_MISMATCH`（规则 V11）；未知 `sync.*` / `thread.*` 名称报 `E_UNKNOWN_NAME`。
 
+### 6.4.1 异步循环跨线程唤醒/停止内建（`async.wake*` / `async.stop`）
+
+`async.wake_new`、`async.wake`、`async.stop`、`async.stopped`、`async.wake_close` 是 `std.async` 跨线程唤醒/停止 API 的底层封闭内建原语，均由 `lib/std/async.anl` 薄包装逐函数转发；其余 `async.*` 内建（`new`/`add`/`remove`/`wait`/`ready_*`/`close`/`timer_*`）语义不变。
+
+| 形式 | 参数 | 结果 | 效果 |
+|---|---|---|---|
+| `(async.wake_new loop)` | `loop i64`（当前线程存活 loop） | `i64`（wake 句柄或 0） | `io alloc task` |
+| `(async.wake wh)` / `(async.stop wh)` / `(async.stopped wh)` | `wh i64` | `bool` | `task` |
+| `(async.wake_close wh)` | `wh i64` | `bool` | `io alloc task` |
+
+- loop 句柄表为每线程（解释器按逻辑线程作用域区分）64 槽世代表，foreign-thread loop 句柄使用返回 `wait=-1`/`wake_new=0` 且 `errno=EBADF`；wake 句柄表为进程级 256 槽世代表，`wake`/`stop`/`stopped`/`wake_close` 可跨线程调用，返回句柄绑定一个 loop 并在 loop `close` 时随句柄表失效；0/伪造/已关闭句柄稳定返回 `false`/`0` 且 `errno=EBADF`。
+- `async.wake` 通过 eventfd 唤醒阻塞中的 `wait`（返回 0，超时预算仍有界）；`async.stop` 幂等设置停止标志并唤醒，停止后 `wait` 立即返回 0，重复 `stop` 与停止后 `wake` 返回 `true`；`async.wake_close` 释放绑定 eventfd。`anio` provider 显式返回未支持（包装层 `errno=ENOSYS`）。
+- 诊断：参数个数错误或句柄类型非 `i64` 报 `E_TYPE_INVALID`（包装层参数类型不匹配同期拒绝）；调用者缺少 `task`（或 `wake_new`/`wake_close` 的 `io alloc task`）报 `E_EFFECT_MISMATCH`；非 `unit` 结果必须作为表达式使用（裸语句报 `E_TYPE_INVALID`）；未知 `async.wake*`/`stop` 名称按未知表达式拒绝。解释器与 LLVM 原生后端逐行一致，运行时契约与测试矩阵见 [CONCURRENCY.md](CONCURRENCY.md) 与 [STDLIB.md](STDLIB.md)。
+
 ```text
 (anl 1
   (module example.thread_atomic)

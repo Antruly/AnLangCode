@@ -11,6 +11,28 @@ conventional commit subjects.
 
 ### Added
 
+- `std.async` cross-thread wake/stop vertical slice: `async.wake_new` /
+  `async.wake` / `async.stop` / `async.stopped` / `async.wake_close`
+  builtins (frontend, check, validator, evaluator, LLVM backend and
+  `runtime/anl_async_runtime.c/.h`) plus `std.async` thin wrappers. A
+  process-global bounded 256-slot generation-checked wake handle table binds
+  eventfd handles to loop-owning threads, while loop handles stay thread-local
+  (interpreters add logical thread scopes so spawned workers still observe
+  foreign-thread `EBADF`). `wait` can be woken/stopped within bounded time on
+  epoll and io_uring providers; stop is idempotent, wake after stop is
+  accepted, closed/forged/foreign-thread handles return stable
+  `false`/`0`/`-1` with `errno=EBADF`, and the anio provider keeps existing
+  behavior with explicit `errno=ENOSYS` for the new wrappers. New
+  `make async-wakeup-test` (`tests/async_wakeup_smoke.py`, marker
+  `ASYNC_WAKEUP_OK`) covers positive wake deadlines, timeout/double-stop/
+  wake-after-stop boundaries, handle invalidation, foreign-thread scope,
+  anio provider, negative diagnostics, interpreter/native parity and
+  sanitized ASan/UBSan/LSan interpreter and native IR runs. Docs
+  (`docs/CONCURRENCY.md`, `docs/ANL_FORMAT.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/AI_TOOLING.md`, `docs/STDLIB.md` and `anlang/docs/STDLIB.md`
+  byte-identically), Makefile, CI, `scripts/check_sync.py`, skills and this
+  changelog are synced.
+
 - Reference interpreter FFI multi-callback support: a single FFI call now accepts
   up to 16 callback arguments (previously one), assigning each callback argument
   an independent trampoline slot so same-signature, mixed-signature, stack-passed,

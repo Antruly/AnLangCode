@@ -436,6 +436,7 @@ jobs:
           async-timer-test
           async-provider-test
           async-anio-test
+          async-wakeup-test
           os-test
           os-net-test
           reuseport-test

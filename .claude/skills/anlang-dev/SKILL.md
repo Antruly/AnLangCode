@@ -79,6 +79,7 @@ make os-udp-sendto-test # std.os unconnected IPv4 UDP sendto_v4/recvfrom_v4/recv
 make json-stream-test  # std.json typed RFC 6901 pointer read/write + pull streaming tokenizer dual-backend/ASan/large/deep smoke
 make json-patch-test   # std.json RFC 6902 JSON Patch + RFC 7396 JSON Merge Patch dual-backend vectors, atomic rollback, error classes, handle lifecycle, deep/large, ASan/LSAN
 make async-anio-test   # std.async anio provider + std.sched op-token/deadline/cancel/echo dual-backend smoke (anio + epoll fallback)
+make async-wakeup-test # std.async cross-thread wake/stop eventfd handles, foreign-thread/anio errors, negatives, dual-backend + ASan/LSan (ASYNC_WAKEUP_OK)
 make win-iocp-test     # std.os IOCP post/cancel builtins: Linux ENOSYS stubs, diagnostics and LLVM lowering
 make win-native-test   # Windows IR triple/datalayout, Linux IR fixture, driver dry-run, cross PE build
 make net-unix-test     # std.net Unix domain stream/dgram socket 双后端 smoke（echo/错误路径/边界/句柄清理）

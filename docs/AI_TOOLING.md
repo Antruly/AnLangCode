@@ -161,6 +161,7 @@ make async-test        # epoll 事件循环与 TCP 就绪事件测试
 make async-timer-test  # timerfd 定时器与 epoll 集成测试
 make async-provider-test # std.async provider 选择（epoll/io_uring）与双后端 smoke 测试
 make async-anio-test   # std.async anio provider（std.anio loop/ready/timer）与 std.sched op token/deadline/取消/echo 双后端 smoke 测试
+make async-wakeup-test # std.async 跨线程唤醒/停止 eventfd 句柄（wake_new/wake/stop/stopped/wake_close、foreign-thread 与 anio 稳定错误、解释器/原生 + ASan/LSan，tests/async_wakeup_smoke.py，输出 ASYNC_WAKEUP_OK）
 make net-anio-test     # std.net TCP 在 anio provider 下的 std.anio_tcp/std.anio_op_tcp connect/accept/读写/超时取消/错误映射/provider 选择与 epoll/io_uring 回退双后端 smoke 测试
 make os-test           # std.os epoll/eventfd 低层系统调用原语双后端测试
 make anio-adapter-test # std.anio 薄适配层事件循环/定时器双后端 smoke 测试

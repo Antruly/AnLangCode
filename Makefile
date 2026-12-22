@@ -74,7 +74,7 @@ TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test
+.PHONY: all test sanitize clean runtime-shared agent-collab-test traits-object-abi-test async-wakeup-test
 
 all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
 
@@ -938,6 +938,10 @@ async-provider-test: all
 
 async-anio-test: all
 	python3 tests/async_anio_smoke.py
+
+async-wakeup-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/async_wakeup_smoke.py
 
 net-anio-test: all
 	python3 tests/net_anio_smoke.py
