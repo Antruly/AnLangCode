@@ -38,6 +38,9 @@ typedef struct bctx {
   anl_buf drop_defs;
   bdrop_entry drops[ANL_DROP_MAX];
   size_t drop_count;
+  anl_buf dyn_defs;
+  char *vtable_symbols[128];
+  size_t vtable_count;
   char *decl_names[ANL_LLVM_MAX_DECLS];
   size_t decl_count;
   size_t str_counter;
@@ -724,6 +727,9 @@ static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al)
   if (is_list(t) && t->as.list.len >= 1) {
     const anl_sexpr *h = t->as.list.items[0];
     if (atom_eq(h, "fn")) { *sz = 8; *al = 8; return true; }
+    if (atom_eq(h, "dyn") && t->as.list.len == 2) {
+      *sz = 16; *al = 8; return true;
+    }
     if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
         atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut")) {
       *sz = 8; *al = 8; return true;
@@ -910,6 +916,8 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
   }
   if (atom_eq(h, "fn") && t->as.list.len == 4)
     return anl_buf_append(o, "ptr", 3);
+  if (atom_eq(h, "dyn") && t->as.list.len == 2)
+    return anl_buf_append(o, "{ ptr, ptr }", 12);
   if (atom_eq(h, "own") || atom_eq(h, "shared") || atom_eq(h, "ref") ||
       atom_eq(h, "ref-mut") || atom_eq(h, "ptr") || atom_eq(h, "ptr-mut"))
     return anl_buf_append(o, "ptr", 3);
@@ -1565,6 +1573,7 @@ static bool type_needs_drop_rec(bctx *b, const anl_sexpr *t,
     return false;
   const anl_sexpr *h = t->as.list.items[0];
   if (atom_eq(h, "own") || atom_eq(h, "shared")) return true;
+  if (atom_eq(h, "dyn") && t->as.list.len == 2) return true;
   if (atom_eq(h, "result") && t->as.list.len == 2)
     return type_needs_drop_rec(b, t->as.list.items[1], visited, depth);
   if (atom_eq(h, "array") && t->as.list.len == 3)
@@ -1669,6 +1678,34 @@ static const char *drop_helper(bctx *b, const anl_sexpr *t) {
           "  call void @anl_str_cleanup()\n"
           "  call void @abort()\n"
           "  unreachable\n"
+          "done:\n"
+          "  ret void\n"
+          "}\n\n");
+    } else if (atom_eq(h, "dyn") && t->as.list.len == 2) {
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n"
+          "  %%data = load ptr, ptr %%p, align 8\n"
+          "  %%vtp = getelementptr i8, ptr %%p, i64 8\n"
+          "  %%vt = load ptr, ptr %%vtp, align 8\n", name);
+      if (ok) ok = b_append(b, &def,
+          "  %%data_null = icmp eq ptr %%data, null\n"
+          "  br i1 %%data_null, label %%done, label %%body\n"
+          "body:\n"
+          "  %%vt_null = icmp eq ptr %%vt, null\n"
+          "  br i1 %%vt_null, label %%free_data, label %%load_drop\n"
+          "load_drop:\n"
+          "  %%dropp = getelementptr i8, ptr %%vt, i64 16\n"
+          "  %%dropfn = load ptr, ptr %%dropp, align 8\n");
+      if (ok) ok = b_append(b, &def,
+          "  %%drop_null = icmp eq ptr %%dropfn, null\n"
+          "  br i1 %%drop_null, label %%free_data, label %%call_drop\n"
+          "call_drop:\n"
+          "  %%drop_rv = call i8 %%dropfn(ptr %%data)\n"
+          "  br label %%free_data\n"
+          "free_data:\n"
+          "  call void @anl_obj_free(ptr %%data)\n"
+          "  br label %%done\n"
           "done:\n"
           "  ret void\n"
           "}\n\n");
@@ -2843,6 +2880,209 @@ static bool slice_bound_operand(bfn *f, const anl_sexpr *operand,
   return true;
 }
 
+static bool b_encode_component(bctx *b, anl_buf *o,
+                               const char *data, size_t len) {
+  if (!b_append(b, o, "%zu_", len)) return false;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)data[i];
+    bool alnum = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                 (c >= 'A' && c <= 'Z');
+    if (alnum) {
+      if (!anl_buf_append_byte(o, c)) { b->oom = true; return false; }
+    } else if (!b_append(b, o, "_%02X", (unsigned)c)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static char *b_dyn_vtable_suffix(bctx *b, const anl_sexpr *trait,
+                                 const anl_sexpr *type_key) {
+  if (!is_atom(trait) || !is_atom(type_key)) return NULL;
+  const char *mod = b->module->id != NULL ? b->module->id : "";
+  size_t mod_len = b->module->id != NULL ? b->module->id_len : 0u;
+  anl_buf out;
+  anl_buf_init(&out);
+  bool ok = b_encode_component(b, &out, mod, mod_len) &&
+            anl_buf_append(&out, "__", 2u) &&
+            b_encode_component(b, &out, trait->as.atom.data,
+                               trait->as.atom.len) &&
+            anl_buf_append(&out, "__", 2u) &&
+            b_encode_component(b, &out, type_key->as.atom.data,
+                               type_key->as.atom.len);
+  if (!ok) {
+    anl_buf_free(&out);
+    b->oom = true;
+    return NULL;
+  }
+  char *s = b_dup_text(b, out.data != NULL ? (const char *)out.data : "",
+                       out.len);
+  anl_buf_free(&out);
+  return s;
+}
+
+static bool b_emit_dyn_vtable(bfn *f, const anl_sexpr *op,
+                              const anl_sexpr *trait,
+                              const anl_sexpr *concrete,
+                              const anl_sexpr *type_key,
+                              char **out_symbol) {
+  bctx *b = f->b;
+  char *suffix = b_dyn_vtable_suffix(b, trait, type_key);
+  if (suffix == NULL) return bfail(b, op, "invalid trait object vtable key");
+  char *vtable = afmt(b, "anl_vtable_%s", suffix);
+  if (vtable == NULL) return false;
+  for (size_t i = 0; i < b->vtable_count; ++i) {
+    if (b->vtable_symbols[i] != NULL &&
+        strcmp(b->vtable_symbols[i], vtable) == 0) {
+      *out_symbol = vtable;
+      return true;
+    }
+  }
+  if (b->vtable_count >= 128u) {
+    return bfail(b, op, "too many trait object vtables");
+  }
+  if (op->as.list.len < 5u) {
+    return bfail(b, op, "malformed dyn.make.concrete instruction");
+  }
+  const size_t slot_count = op->as.list.len - 5u;
+  anl_buf defs;
+  anl_buf_init(&defs);
+  bool ok = true;
+  const char *drop_fn = NULL;
+  if (type_needs_drop(b, concrete)) {
+    drop_fn = drop_helper(b, concrete);
+    if (drop_fn == NULL) ok = false;
+  }
+  char *drop_thunk = afmt(b, "anl_vtable_drop_%s", suffix);
+  if (drop_thunk == NULL) ok = false;
+  if (ok) {
+    ok = b_append(b, &defs,
+        "define internal dso_local i8 @%s(ptr %%data) nounwind {\n"
+        "entry:\n", drop_thunk);
+    if (ok && drop_fn != NULL) {
+      ok = b_append(b, &defs, "  call void @%s(ptr %%data)\n", drop_fn);
+    }
+    if (ok) ok = b_append(b, &defs, "  ret i8 0\n}\n\n");
+  }
+  for (size_t si = 0; ok && si < slot_count; ++si) {
+    const anl_sexpr *slot = op->as.list.items[5u + si];
+    if (!is_list(slot) || slot->as.list.len != 4u ||
+        !is_atom(slot->as.list.items[1]) ||
+        !is_atom(slot->as.list.items[2]) ||
+        !is_atom(slot->as.list.items[3])) {
+      ok = false;
+      bfail(b, slot, "malformed dyn.make.concrete vtable slot");
+      break;
+    }
+    const anl_sexpr *method = slot->as.list.items[1];
+    const anl_sexpr *symbol = slot->as.list.items[2];
+    const bool has_receiver = atom_eq(slot->as.list.items[3], "yes");
+    const anl_sexpr *decl = find_fn_decl(b, symbol, NULL);
+    if (decl == NULL) {
+      bfail(b, symbol, "unknown impl function for trait object vtable");
+      ok = false;
+      break;
+    }
+    const anl_sexpr *params = fn_part(decl, "params");
+    const anl_sexpr *ret = fn_part(decl, "ret");
+    if (params == NULL || !is_list(params) || ret == NULL ||
+        ret->as.list.len != 2u) {
+      bfail(b, decl, "malformed impl function for trait object thunk");
+      ok = false;
+      break;
+    }
+    char *rty = lltype(b, ret->as.list.items[1]);
+    if (rty == NULL) { ok = false; break; }
+    anl_buf ptypes, cargs;
+    anl_buf_init(&ptypes);
+    anl_buf_init(&cargs);
+    ok = anl_buf_append(&ptypes, "ptr %data", 9u);
+    if (ok && has_receiver)
+      ok = anl_buf_append(&cargs, "ptr %data", 9u);
+    size_t arg_index = 0;
+    for (size_t pi = 1; ok && pi < params->as.list.len; ++pi) {
+      if (pi == 1u && has_receiver) continue;
+      const anl_sexpr *param = params->as.list.items[pi];
+      if (!is_list(param) || param->as.list.len != 2u) {
+        bfail(b, param, "malformed impl parameter for trait object thunk");
+        ok = false;
+        break;
+      }
+      char *pty = lltype(b, param->as.list.items[1]);
+      if (pty == NULL) { ok = false; break; }
+      ok = b_append(b, &ptypes, ", %s %%a%zu", pty, arg_index);
+      if (ok && cargs.len > 0)
+        ok = b_append(b, &cargs, ", %s %%a%zu", pty, arg_index);
+      else if (ok)
+        ok = b_append(b, &cargs, "%s %%a%zu", pty, arg_index);
+      arg_index += 1u;
+    }
+    char *thunk = afmt(b, "anl_vtable_thunk_%s__%zu_%.*s", suffix, si,
+                       (int)method->as.atom.len, method->as.atom.data);
+    if (ok && thunk == NULL) ok = false;
+    if (ok) {
+      ok = b_append(b, &defs, "define internal dso_local %s @%s(",
+                    rty, thunk) &&
+           anl_buf_append(&defs, ptypes.data, ptypes.len) &&
+           b_append(b, &defs,
+                    ") nounwind {\nentry:\n  %%rv = call %s @%.*s(",
+                    rty, (int)symbol->as.atom.len, symbol->as.atom.data) &&
+           anl_buf_append(&defs, cargs.data, cargs.len) &&
+           b_append(b, &defs, ")\n  ret %s %%rv\n}\n\n", rty);
+    }
+    anl_buf_free(&ptypes);
+    anl_buf_free(&cargs);
+  }
+  size_t sz = 0, al = 0;
+  if (ok && !type_size_align(b, concrete, &sz, &al)) {
+    bfail(b, concrete, "trait object concrete type has no storage layout");
+    ok = false;
+  }
+  if (ok) {
+    if (al == 0) al = 1;
+    anl_buf tybuf, initbuf;
+    anl_buf_init(&tybuf);
+    anl_buf_init(&initbuf);
+    ok = anl_buf_append(&tybuf, "{ i64, i64, ptr", 15u);
+    for (size_t i = 0; ok && i < slot_count; ++i)
+      ok = anl_buf_append(&tybuf, ", ptr", 5u);
+    if (ok) ok = anl_buf_append(&tybuf, " }", 2u);
+    if (ok) {
+      ok = b_append(b, &initbuf, "{ i64 %zu, i64 %zu, ptr @%s", sz, al,
+                    drop_thunk);
+    }
+    for (size_t i = 0; ok && i < slot_count; ++i) {
+      const anl_sexpr *slot = op->as.list.items[5u + i];
+      const anl_sexpr *method = slot->as.list.items[1];
+      char *thunk = afmt(b, "anl_vtable_thunk_%s__%zu_%.*s", suffix, i,
+                         (int)method->as.atom.len, method->as.atom.data);
+      if (thunk == NULL) ok = false;
+      else ok = b_append(b, &initbuf, ", ptr @%s", thunk);
+    }
+    if (ok) ok = anl_buf_append(&initbuf, " }", 2u);
+    if (ok) {
+      ok = b_append(b, &defs, "@%s = internal constant ", vtable) &&
+           anl_buf_append(&defs, tybuf.data, tybuf.len) &&
+           anl_buf_append_byte(&defs, ' ') &&
+           anl_buf_append(&defs, initbuf.data, initbuf.len) &&
+           anl_buf_append(&defs, "\n\n", 2u);
+    }
+    anl_buf_free(&tybuf);
+    anl_buf_free(&initbuf);
+  }
+  if (ok) {
+    ok = anl_buf_append(&b->dyn_defs, defs.data, defs.len);
+  }
+  anl_buf_free(&defs);
+  if (!ok) {
+    if (!b->failed) bfail(b, op, "failed to emit trait object vtable");
+    return false;
+  }
+  b->vtable_symbols[b->vtable_count++] = b_dup_text(b, vtable, strlen(vtable));
+  *out_symbol = vtable;
+  return true;
+}
+
 static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **oct, const anl_sexpr **oderef,
                      const anl_sexpr **opay, const anl_sexpr **opayd,
@@ -2858,6 +3098,45 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     return bfail(b, op, "invalid Core instruction");
   const anl_sexpr **it = (const anl_sexpr **)op->as.list.items;
   size_t len = op->as.list.len;
+  if (atom_eq(it[0], "dyn.make.concrete")) {
+    if (len < 5u || !is_atom(it[1]) || !is_atom(it[3]) ||
+        (!is_list(it[2]) && !is_atom(it[2]))) {
+      return bfail(b, op, "malformed dyn.make.concrete instruction");
+    }
+    char *vty = NULL;
+    char *val = NULL;
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, it[4], &vty, &val, &cty)) return false;
+    if (cty == NULL) {
+      return bfail(b, op, "dyn.make requires a concrete value type");
+    }
+    char *vtable = NULL;
+    if (!b_emit_dyn_vtable(f, op, it[1], it[2], it[3], &vtable)) {
+      return false;
+    }
+    size_t sz = 0, al = 0;
+    if (!type_size_align(b, it[2], &sz, &al)) {
+      return bfail(b, it[2], "dyn.make concrete type has no layout");
+    }
+    if (al == 0) al = 1;
+    char *data = new_val(f);
+    if (data == NULL) return false;
+    em(f, "  %s = call ptr @anl_obj_alloc_align(i64 %zu, i64 %zu)",
+       data, sz, al);
+    em(f, "  store %s %s, ptr %s, align %zu", vty, val, data, al);
+    char *v0 = new_val(f);
+    char *v1 = new_val(f);
+    if (v0 == NULL || v1 == NULL) return false;
+    em(f, "  %s = insertvalue { ptr, ptr } undef, ptr %s, 0", v0, data);
+    em(f, "  %s = insertvalue { ptr, ptr } %s, ptr @%s, 1", v1, v0,
+       vtable);
+    const anl_sexpr *dyn_ty = b_wrap_type(b, "dyn", it[1]);
+    if (dyn_ty == NULL) return false;
+    *ot = "{ ptr, ptr }";
+    *ov = v1;
+    *oct = dyn_ty;
+    return true;
+  }
   const anl_sexpr *head = it[0];
   if (atom_eq(head, "unsafe") && len == 2 && is_list(it[1]))
     return lower_op(f, it[1], ot, ov, oct, oderef, opay, opayd, ofdesc, ofbind,
@@ -16269,6 +16548,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   anl_buf_init(&b.globals);
   anl_buf_init(&b.declares);
   anl_buf_init(&b.drop_defs);
+  anl_buf_init(&b.dyn_defs);
   anl_buf_init(&b.dbg_md);
   if (is_list(module->functions)) scan_fnrefs(&b, module->functions);
   if (is_list(module->imports)) scan_fnrefs(&b, module->imports);
@@ -16407,6 +16687,9 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   }
   if (b.drop_defs.len > 0 &&
       !anl_buf_append(out, b.drop_defs.data, b.drop_defs.len))
+    return ANL_ERR_OOM;
+  if (b.dyn_defs.len > 0 &&
+      !anl_buf_append(out, b.dyn_defs.data, b.dyn_defs.len))
     return ANL_ERR_OOM;
   size_t helpers_begin = out->len;
   if (b.need_str_join)
@@ -16654,6 +16937,7 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
   anl_buf_free(&b.globals);
   anl_buf_free(&b.declares);
   anl_buf_free(&b.drop_defs);
+  anl_buf_free(&b.dyn_defs);
   anl_buf_free(&b.dbg_md);
   if (b.failed) return ANL_ERR_CHECK;
   return b.oom ? ANL_ERR_OOM : ANL_OK;

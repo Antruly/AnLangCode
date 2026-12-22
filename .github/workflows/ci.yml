@@ -242,6 +242,8 @@ jobs:
         run: make traits-object-syntax-test
       - name: Trait objects, dynamic dispatch and method values design spec gate
         run: make traits-object-spec-test
+      - name: Trait objects stage 8B object safety, vtable layout and static construction gate
+        run: make traits-object-safety-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate

@@ -3454,6 +3454,7 @@ typedef struct native_source_info {
   bool has_coro;
   bool public_generic;
   bool public_trait;
+  bool public_trait_object;
   char generic_kind[16];
   char generic_name[128];
   char trait_name[128];
@@ -3463,6 +3464,21 @@ typedef struct native_source_info {
 static char *native_dup_atom(anl_arena *arena, const anl_sexpr *atom) {
   if (!atom || atom->kind != ANL_SEXPR_ATOM) return NULL;
   return anl_arena_strndup(arena, atom->as.atom.data, atom->as.atom.len);
+}
+
+static bool native_type_contains_dyn(const anl_sexpr *e) {
+  if (e == NULL || e->kind != ANL_SEXPR_LIST || e->as.list.len == 0) {
+    return false;
+  }
+  if (e->as.list.len >= 2u &&
+      e->as.list.items[0]->kind == ANL_SEXPR_ATOM &&
+      anh_atom_eq(e->as.list.items[0], "dyn")) {
+    return true;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (native_type_contains_dyn(e->as.list.items[i])) return true;
+  }
+  return false;
 }
 
 static bool native_scan_source(anl_arena *arena, const char *path,
@@ -3567,6 +3583,13 @@ static bool native_scan_source(anl_arena *arena, const char *path,
         }
         info->public_generic = true;
       } else if (!anh_atom_eq(name, "main")) {
+        for (size_t j = 2; j < item->as.list.len; ++j) {
+          const anl_sexpr *part = item->as.list.items[j];
+          if ((anh_form(part, "params") || anh_form(part, "ret")) &&
+              native_type_contains_dyn(part)) {
+            info->public_trait_object = true;
+          }
+        }
         if (info->export_count >= 512u) {
           snprintf(err, errcap, "too many native exports");
           return false;
@@ -3599,6 +3622,13 @@ static bool native_source_check_supported(const native_source_info *info,
   if (info->has_coro) {
     snprintf(err, errcap,
              "native module %s: coroutines are not supported in native ABI v1",
+             path);
+    return false;
+  }
+  if (info->public_trait_object) {
+    snprintf(err, errcap,
+             "native module %s: trait-object type is not allowed in C ABI "
+             "signatures",
              path);
     return false;
   }

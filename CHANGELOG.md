@@ -11,6 +11,38 @@ conventional commit subjects.
 
 ### Added
 
+- Trait objects stage 8B object safety, static vtable layout and construction:
+  object-safety rules are enforced at `(dyn Trait)` type positions,
+  `(dyn.make ...)` and `(call.dyn ...)` with stable `E_TRAIT_OBJECT` messages
+  for trait type parameters, generic trait/impl methods, associated
+  types/consts/GAT, by-value or `own` `Self` receivers, `Self` outside borrowed
+  receivers, recursive non-object-safe supertrait closures, default-body
+  purity and duplicate/ambiguous forms. `(dyn.make TRAIT EXPR)` resolves the
+  unique static impl (`E_TRAIT_BOUND`), requires `alloc`
+  (`E_EFFECT_MISMATCH`), moves the concrete value to a heap allocation and
+  produces an owning two-pointer `(dyn Trait)` fat pointer
+  (`{data, vtable}`, 16 bytes/align 8) with a static read-only vtable
+  (`VTABLE_ABI_VERSION = 1`; `size: u64, align: u64, drop: fnptr, method...`,
+  supertrait closure depth-first order then current trait declaration order,
+  deterministic internal symbol `anl_vtable_<encoded module>__<encoded trait>__<encoded type>`
+  and method thunks whose first parameter is the data pointer and whose body
+  calls the monomorphized `anl_impl_*` method). `(drop ...)` consumes the
+  dyn value exactly once, invokes the vtable drop slot and releases the data
+  allocation (`E_INIT_READ`/`E_UNCONSUMED_VALUE` on violations). FFI and
+  `(export c)`/public native signatures reject trait objects with
+  `trait-object type is not allowed in C ABI signatures`. `call.dyn` remains
+  explicitly rejected with `E_UNSUPPORTED` and method values keep the existing
+  rejection; modules without trait objects keep byte-identical IR/`.anh`.
+  Both the reference interpreter and LLVM native backend execute dyn.make/drop
+  with ASan/LSan-clean behavior and deterministic two-run `emit-llvm` SHA-256.
+  New `make traits-object-safety-test` (`tests/traits_object_safety_smoke.py`,
+  marker `TRAITS_OBJECT_SAFETY_OK`) covers positive/negative matrices, vtable
+  layout/slot order/ABI assertions and existing trait regressions.
+  Docs (`docs/TRAITS_OBJECTS.md`, `docs/TRAITS.md`, `docs/ANL_FORMAT.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), Makefile, CI, skills and
+  `scripts/check_sync.py` are synced.
+
 - Coroutine Result/`(try ...)` error-propagation vertical slice: coroutines
   may declare `(ret (result T))` with `(yield T)`, expanding into
   `NAME_next` returning `(result T)` while wrapping each yield and plain

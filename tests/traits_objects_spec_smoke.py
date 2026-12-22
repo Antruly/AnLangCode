@@ -430,19 +430,22 @@ def rejection_cases():
   (fn use (params (x (dyn Tr))) (ret u64) (effects)
     (return (const u64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Tr is not object-safe: method get takes Self by value"),
         ("dyn_return", "main.anl", f'''(anl 1
   (module smoke.objects_dyn_return)
   {TRAIT_DECL}
   (fn make (params) (ret (dyn Tr)) (effects) (return (const u64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Tr is not object-safe: method get takes Self by value"),
         ("dyn_field", "main.anl", f'''(anl 1
   (module smoke.objects_dyn_field)
   {TRAIT_DECL}
   (type struct S (field value (dyn Tr)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Tr is not object-safe: method get takes Self by value"),
         ("dyn_generic_arg", "main.anl", f'''(anl 1
   (module smoke.objects_dyn_generic)
   {TRAIT_DECL}
@@ -450,14 +453,16 @@ def rejection_cases():
   (fn use (params (b (Box (dyn Tr)))) (ret u64) (effects)
     (return (const u64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Tr is not object-safe: method get takes Self by value"),
         ("dyn_fn_type_param", "main.anl", f'''(anl 1
   (module smoke.objects_dyn_fntype)
   {TRAIT_DECL}
   (fn use (params (f (fn (params (dyn Tr)) (ret u64) (effects))))
     (ret u64) (effects) (return (const u64 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Tr is not object-safe: method get takes Self by value"),
         ("fnref_trait_method", "main.anl", f'''(anl 1
   (module smoke.objects_fnref_method)
   {TRAIT_DECL}
@@ -571,7 +576,7 @@ def expect_rejection(label, path, code, rule, message):
             fail(f"{label}: crash/backend artifact leaked: {needle!r}", text)
     if code in ("E_UNSUPPORTED", "E_UNKNOWN_NAME"):
         NEG_COUNT += 1
-    elif code == "E_TYPE_INVALID":
+    elif code in ("E_TYPE_INVALID", "E_TRAIT_OBJECT"):
         EXTRA_NEG_COUNT += 1
     else:
         fail(f"{label}: unexpected rejection code class", code)
@@ -780,6 +785,25 @@ def test_positive_boundaries():
 '''
     p = write_case("boundary_trait", "main.anl", static_trait)
     check_positive_dual("boundary_static_trait_wrapper", p, b"15\n", 0)
+
+    dyn_boundary = '''(anl 1
+  (module smoke.objects_boundary_dyn)
+  (trait Tr
+    (fn get (regions r) (params (x (ref r Self))) (ret u64) (effects)))
+  (impl Tr u64
+    (fn get (regions a) (params (x (ref a u64))) (ret u64) (effects)
+      (return (deref x))))
+  (fn box_u64 (params (x u64)) (ret (dyn Tr)) (effects alloc)
+    (return (dyn.make Tr x)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (let x (const u64 8))
+    (let d (call box_u64 x))
+    (drop d)
+    (println (const u64 8))
+    (return (const u32 0))))
+'''
+    p = write_case("boundary_dyn", "main.anl", dyn_boundary)
+    check_positive_dual("boundary_dyn_make_drop", p, b"8\n", 0)
 
 
 def main():

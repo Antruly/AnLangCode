@@ -44,6 +44,7 @@ make traits-gat-syntax-test # 阶段 7A GAT 语法与数据模型门禁：`.anl`
 make traits-gat-test # 阶段 7B GAT 具体实现门禁：具体 impl 绑定/投影解析、方法签名与默认体替换、泛型函数投影单态化、`const.trait` 目标归一化、递归预算/环检测、结构/枚举/result 绑定、负例/边界/`.anlir`/import、双后端逐行对拍与 ASan/LSan（tests/traits_gat_smoke.py）
 make gmap-each-test  # std.gmap/std.gset 纯回调 each/fold 双后端测试（GMAP_EACH_OK/GSET_EACH_OK）
 make traits-object-syntax-test # 阶段 8A trait 对象/方法值语法、类型与诊断码门禁：`.anl`/`.anlir`/import 展开结构化保留 `(dyn Trait)`、`(dyn.make ...)`、`(call.dyn ...)`、`(method ...)`，新增 `E_TRAIT_OBJECT` 与畸形/未知 trait/对象安全诊断，统一 `.anlir` dyn 拒绝路径，结构合法未实现执行路径统一 `E_UNSUPPORTED`/既有拒绝文本，非 trait 泛型与静态 trait 双后端回归及 ASan/LSan（tests/traits_object_syntax_smoke.py）
+make traits-object-safety-test # 阶段 8B 对象安全、vtable 布局与静态构造门禁：对象安全矩阵稳定 `E_TRAIT_OBJECT`、`(dyn.make ...)` 胖指针/静态只读 vtable/thunk/drop 槽/槽序/ABI 版本 1/确定性 IR、`(drop ...)` 恰好一次消费释放、FFI/`(export c)` 拒绝、`call.dyn` 明确 `E_UNSUPPORTED`、解释器/原生 ASan/LSan 无泄漏与既有 traits-* 回归（tests/traits_object_safety_smoke.py，输出 `TRAITS_OBJECT_SAFETY_OK`）
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity

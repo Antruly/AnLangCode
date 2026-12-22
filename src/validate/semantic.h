@@ -36,7 +36,8 @@ typedef enum anl_sem_kind {
   ANL_SEM_FFI_AGG,
   ANL_SEM_CALLBACK_FN,
   ANL_SEM_VECTOR,
-  ANL_SEM_FN
+  ANL_SEM_FN,
+  ANL_SEM_DYN
 } anl_sem_kind;
 
 typedef enum anl_effect_bits {
@@ -90,6 +91,8 @@ struct anl_sem_type {
   unsigned fn_effects;
   const anl_sexpr *fn_name;
   const anl_fn_entry *fn_target;
+  /* Trait name for (dyn Trait) values (ANL_SEM_DYN). */
+  const anl_sexpr *dyn_trait;
 };
 
 struct anl_fn_entry {

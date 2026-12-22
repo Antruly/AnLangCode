@@ -535,6 +535,11 @@ static const anl_sexpr *find_trait_decl_anl(anl_ctx *ctx,
 static const anl_sexpr *trait_find_assoc_decl_anl(const anl_sexpr *trait,
                                                    const anl_sexpr *name);
 static size_t trait_assoc_arity_anl(const anl_sexpr *decl);
+static bool require_trait_object_safe_anl(anl_ctx *ctx,
+                                          const anl_sexpr *trait_name,
+                                          const anl_sexpr *trait,
+                                          const anl_sexpr *at);
+static bool type_contains_dyn_expr(const anl_sexpr *t);
 
 static bool ctx_assoc_contains(const anl_ctx *ctx, const anl_sexpr *atom) {
   if (!is_atom(atom)) return false;
@@ -548,6 +553,19 @@ static const anl_sexpr *ctx_assoc_decl(const anl_ctx *ctx,
                                        const anl_sexpr *atom) {
   if (!is_atom(atom) || ctx->cur_trait_decl == NULL) return NULL;
   return trait_find_assoc_decl_anl(ctx->cur_trait_decl, atom);
+}
+
+static bool type_contains_dyn_expr(const anl_sexpr *t) {
+  if (is_list(t) && t->as.list.len >= 2u &&
+      is_atom(t->as.list.items[0]) && atom_is(t->as.list.items[0], "dyn")) {
+    return true;
+  }
+  if (is_list(t)) {
+    for (size_t i = 0; i < t->as.list.len; ++i) {
+      if (type_contains_dyn_expr(t->as.list.items[i])) return true;
+    }
+  }
+  return false;
 }
 
 static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
@@ -629,10 +647,14 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
       return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                        "dyn type must be (dyn TRAIT)");
     }
-    if (find_trait_decl_anl(ctx, items[1]) == NULL) {
+    const anl_sexpr *trait_decl = find_trait_decl_anl(ctx, items[1]);
+    if (trait_decl == NULL) {
       return fail_fmt(ctx, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
                       "unknown trait %.*s", (int)items[1]->as.atom.len,
                       items[1]->as.atom.data);
+    }
+    if (!require_trait_object_safe_anl(ctx, items[1], trait_decl, t)) {
+      return false;
     }
     return true;
   }
@@ -1676,6 +1698,39 @@ static bool require_trait_object_safe_anl(anl_ctx *ctx,
   return fail_fmt(ctx, at, ANL_DIAG_E_TRAIT_OBJECT, "TYPE", "%s", msg);
 }
 
+static bool expr_uses_trait_as_dyn_anl(const anl_sexpr *e,
+                                       const anl_sexpr *trait_name) {
+  if (!is_list(e) || e->as.list.len == 0) return false;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (is_atom(head) && e->as.list.len >= 2u &&
+      is_atom(e->as.list.items[1]) &&
+      atoms_equal(e->as.list.items[1], trait_name)) {
+    if (atom_is(head, "dyn") || atom_is(head, "dyn.make") ||
+        atom_is(head, "call.dyn")) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (expr_uses_trait_as_dyn_anl(e->as.list.items[i], trait_name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool trait_used_as_dyn_anl(anl_ctx *ctx, const anl_sexpr *trait_name) {
+  return ctx != NULL && ctx->module != NULL &&
+         expr_uses_trait_as_dyn_anl(ctx->module, trait_name);
+}
+
+static bool trait_has_type_params_anl(const anl_sexpr *decl) {
+  if (!is_list(decl)) return false;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    if (is_form(decl->as.list.items[i], "type-params")) return true;
+  }
+  return false;
+}
+
 static bool validate_effects_form_anl(anl_ctx *ctx, const anl_sexpr *form) {
   if (!is_form(form, "effects")) {
     return fail(ctx, form, "expected (effects ...) in function signature");
@@ -1700,6 +1755,14 @@ static bool validate_trait_method_anl(anl_ctx *ctx, const anl_sexpr *fn) {
       !is_ident_atom(fn->as.list.items[1])) {
     return fail_code(ctx, fn, ANL_DIAG_TYPE_INVALID, "TYPE",
                      "trait method must be (fn NAME (params ...) (ret T) (effects ...))");
+  }
+  if (ctx->cur_trait_name != NULL &&
+      trait_used_as_dyn_anl(ctx, ctx->cur_trait_name)) {
+    for (size_t i = 2; i < fn->as.list.len; ++i) {
+      if (is_form(fn->as.list.items[i], "type-params")) {
+        return true;
+      }
+    }
   }
   const anl_sexpr *mname = fn->as.list.items[1];
   for (size_t i = 2; i < fn->as.list.len; ++i) {
@@ -1945,6 +2008,13 @@ static bool validate_trait_decl_anl(anl_ctx *ctx, const anl_sexpr *decl) {
                         (int)name->as.atom.len, name->as.atom.data);
       }
     }
+  }
+  if (trait_has_type_params_anl(decl) && trait_used_as_dyn_anl(ctx, name)) {
+    if (ctx->trait_count >= 256u) {
+      return fail(ctx, decl, "too many trait declarations");
+    }
+    ctx->traits[ctx->trait_count++] = decl;
+    return true;
   }
   const anl_sexpr *assoc_names[64];
   size_t assoc_count = 0;
@@ -15208,8 +15278,7 @@ static bool lower_stmt_inner(anl_fn_gen *g, const anl_sexpr *stmt,
     if (!lower_expr(g, items[1], &type, &temp)) {
       return false;
     }
-    if (!is_dyn_type_form(g->info->ret_form->as.list.items[1]) &&
-        !type_assignable_expr(type, g->info->ret_form->as.list.items[1])) {
+    if (!type_assignable_expr(type, g->info->ret_form->as.list.items[1])) {
       if (type_involves_rawptr(g->ctx, type) ||
           type_involves_rawptr(g->ctx,
                                g->info->ret_form->as.list.items[1])) {
@@ -15790,11 +15859,19 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn, size_t order) {
       return fail(ctx, ret->as.list.items[1],
                   "exported C function cannot return a function value");
     }
+    if (type_contains_dyn_expr(ret->as.list.items[1])) {
+      return fail_code(ctx, ret->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "trait-object type is not allowed in C ABI signatures");
+    }
     for (size_t i = 1; i < params->as.list.len; ++i) {
       const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
       if (type_contains_fn_expr(ptype)) {
         return fail(ctx, ptype,
                     "exported C function cannot take a function value");
+      }
+      if (type_contains_dyn_expr(ptype)) {
+        return fail_code(ctx, ptype, ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "trait-object type is not allowed in C ABI signatures");
       }
     }
   }
@@ -16420,6 +16497,14 @@ static bool emit_trait_decl_body_frontend(anl_ctx *ctx, anl_buf *out,
     if (!is_form(method, "fn") || method->as.list.len < 2u) {
       return fail(ctx, method, "invalid trait method declaration");
     }
+    if (ctx->cur_trait_name != NULL &&
+        trait_used_as_dyn_anl(ctx, ctx->cur_trait_name)) {
+      bool has_tp = false;
+      for (size_t mi = 2; mi < method->as.list.len; ++mi) {
+        if (is_form(method->as.list.items[mi], "type-params")) has_tp = true;
+      }
+      if (has_tp) continue;
+    }
     anl_fn_info trait_info;
     if (!parse_trait_method_info(ctx, method, &trait_info)) return false;
     if (trait_info.body_start < method->as.list.len) {
@@ -16505,6 +16590,10 @@ static bool emit_trait_decl_frontend(anl_ctx *ctx, anl_buf *out,
   if (!emit_append(ctx, out, "    (trait ", 11) ||
       !write_sexpr(ctx, out, decl->as.list.items[1])) {
     return false;
+  }
+  if (trait_has_type_params_anl(decl) &&
+      trait_used_as_dyn_anl(ctx, decl->as.list.items[1])) {
+    return emit_append(ctx, out, ")\n", 2);
   }
   const anl_sexpr *assoc_names[64];
   size_t assoc_count = trait_collect_assoc_anl(decl, assoc_names, 64u);

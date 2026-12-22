@@ -21,6 +21,7 @@ typedef struct anl_core_parser {
   anl_diag_list *diags;
   bool failed;
   bool oom;
+  const anl_sexpr *root;
   const anl_sexpr *types_section;
   const anl_sexpr *imports_section;
   const anl_sexpr *functions_section;
@@ -597,6 +598,22 @@ static int core_assoc_index(const anl_core_parser *p,
 static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                 const anl_sexpr *type_params,
                                 bool inst_arg, bool in_type_app);
+static bool core_require_trait_object_safe(anl_core_parser *p,
+                                           const anl_sexpr *trait_name,
+                                           const anl_sexpr *trait,
+                                           const anl_sexpr *at);
+static bool type_form_contains_dyn_core(const anl_sexpr *t) {
+  if (is_list(t) && t->as.list.len >= 2u &&
+      is_atom(t->as.list.items[0]) && atom_is(t->as.list.items[0], "dyn")) {
+    return true;
+  }
+  if (is_list(t)) {
+    for (size_t i = 0; i < t->as.list.len; ++i) {
+      if (type_form_contains_dyn_core(t->as.list.items[i])) return true;
+    }
+  }
+  return false;
+}
 static bool validate_type(anl_core_parser *p, const anl_sexpr *expr) {
   return validate_type_flags(p, expr, p->cur_type_params, false, false);
 }
@@ -692,13 +709,16 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                                "dyn type must be (dyn TRAIT)");
     }
-    if (core_find_trait_decl(p, items[1]) == NULL) {
+    const anl_sexpr *trait_decl = core_find_trait_decl(p, items[1]);
+    if (trait_decl == NULL) {
       return core_fail_fmt(p, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
                            "unknown trait %.*s",
                            (int)items[1]->as.atom.len,
                            items[1]->as.atom.data);
     }
-    core_note_dyn_gate(p, expr, CORE_DYN_GATE_TYPE);
+    if (!core_require_trait_object_safe(p, items[1], trait_decl, expr)) {
+      return false;
+    }
     return true;
   }
   if (atom_is(head, "ptr-const")) {
@@ -1692,6 +1712,40 @@ static bool core_assoc_contains(const anl_core_parser *p,
 
 static bool validate_blocks_field(anl_core_parser *p, const anl_sexpr *form);
 
+static bool core_expr_uses_trait_as_dyn(const anl_sexpr *e,
+                                        const anl_sexpr *trait_name) {
+  if (!is_list(e) || e->as.list.len == 0) return false;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (is_atom(head) && e->as.list.len >= 2u &&
+      is_atom(e->as.list.items[1]) &&
+      atoms_equal(e->as.list.items[1], trait_name)) {
+    if (atom_is(head, "dyn") || atom_is(head, "dyn.make") ||
+        atom_is(head, "call.dyn")) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (core_expr_uses_trait_as_dyn(e->as.list.items[i], trait_name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool core_trait_used_as_dyn(anl_core_parser *p,
+                                   const anl_sexpr *trait_name) {
+  return p != NULL && p->root != NULL &&
+         core_expr_uses_trait_as_dyn(p->root, trait_name);
+}
+
+static bool core_trait_has_type_params(const anl_sexpr *decl) {
+  if (!is_list(decl)) return false;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    if (is_form(decl->as.list.items[i], "type-params")) return true;
+  }
+  return false;
+}
+
 static bool validate_trait_method_core(anl_core_parser *p,
                                        const anl_sexpr *fn) {
   if (!is_form(fn, "fn") || fn->as.list.len < 5u ||
@@ -1701,6 +1755,12 @@ static bool validate_trait_method_core(anl_core_parser *p,
   }
   const anl_sexpr *name = fn->as.list.items[1];
   size_t pos = 2;
+  if (p->cur_trait_name != NULL &&
+      core_trait_used_as_dyn(p, p->cur_trait_name)) {
+    for (size_t i = 2; i < fn->as.list.len; ++i) {
+      if (is_form(fn->as.list.items[i], "type-params")) return true;
+    }
+  }
   for (size_t i = 2; i < fn->as.list.len; ++i) {
     const anl_sexpr *part = fn->as.list.items[i];
     if (is_form(part, "type-params")) {
@@ -1970,6 +2030,11 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   }
   if (p->trait_decl_count >= 1024u) {
     return core_fail(p, decl, "too many trait declarations");
+  }
+  if (core_trait_has_type_params(decl) &&
+      core_trait_used_as_dyn(p, name)) {
+    p->trait_decls[p->trait_decl_count++] = decl;
+    return true;
   }
   const anl_sexpr *assoc_names[64];
   size_t assoc_arities_local[64];
@@ -3214,7 +3279,6 @@ static bool core_validate_dyn_make_form(anl_core_parser *p,
   if (!core_require_trait_object_safe(p, trait_name, trait, form)) {
     return false;
   }
-  core_note_dyn_gate(p, form, CORE_DYN_GATE_DYN_MAKE);
   return true;
 }
 
@@ -3943,6 +4007,28 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
                     (int)fname->as.atom.len, fname->as.atom.data);
       return false;
     }
+    const anl_sexpr *ret_form = NULL;
+    for (size_t i = 2; i < len; ++i) {
+      if (is_form(items[i], "ret") && items[i]->as.list.len == 2u) {
+        ret_form = items[i];
+        break;
+      }
+    }
+    if (ret_form != NULL &&
+        type_form_contains_dyn_core(ret_form->as.list.items[1])) {
+      return core_fail_at_code(
+          p, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+          "trait-object type is not allowed in C ABI signatures");
+    }
+    for (size_t i = 1; i < params_form->as.list.len; ++i) {
+      const anl_sexpr *param = params_form->as.list.items[i];
+      if (is_list(param) && param->as.list.len == 2u &&
+          type_form_contains_dyn_core(param->as.list.items[1])) {
+        return core_fail_at_code(
+            p, param->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+            "trait-object type is not allowed in C ABI signatures");
+      }
+    }
     pos += 1;
   }
 
@@ -4074,6 +4160,7 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
   if (!is_list(root) || root->as.list.len < 4) {
     return core_fail(p, root, "expected (anlir 1 (module ...) ...)");
   }
+  p->root = root;
   anl_sexpr **items = root->as.list.items;
   const size_t len = root->as.list.len;
 
@@ -4201,10 +4288,6 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
       case CORE_DYN_GATE_TYPE:
         return core_fail_at_code(p, p->dyn_gate_expr, ANL_DIAG_UNKNOWN_NAME,
                                  "NAME", "unknown type dyn");
-      case CORE_DYN_GATE_DYN_MAKE:
-        return core_fail_at_code(
-            p, p->dyn_gate_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
-            "dyn.make is not supported in this version");
       case CORE_DYN_GATE_CALL_DYN:
         return core_fail_at_code(
             p, p->dyn_gate_expr, ANL_DIAG_UNSUPPORTED, "TYPE",

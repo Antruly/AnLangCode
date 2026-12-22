@@ -151,9 +151,10 @@
 ```
 
 - `(dyn ...)` 必须且只能包含一个当前作用域可见的 trait；裸 `dyn`、空 `(dyn)` 或非原子参数报 `E_TYPE_INVALID [TYPE] dyn type must be (dyn TRAIT)`，多 trait 报 `E_TYPE_INVALID [TYPE] dyn type takes exactly one trait in this version`，未知/不可见 trait 报 `E_UNKNOWN_NAME [NAME] unknown trait Trait`。
-- 阶段 8A 对 `(dyn.make ...)`/`(call.dyn ...)` 执行结构检查、未知 trait/方法诊断与对象安全诊断（违反对象安全或裸动态未绑定方法值报 `E_TRAIT_OBJECT [TYPE]`，消息形态见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md) §7.2）；结构合法时由 `.anlir` 结构后检查统一拒绝：`dyn.make` 报 `E_UNSUPPORTED [TYPE] dyn.make is not supported in this version`，`call.dyn` 报 `E_UNSUPPORTED [TYPE] call.dyn is not supported in this version`。
-- 合法 `(dyn Trait)` 类型在阶段 8B/8C 实现前仍由结构后检查以既有 `E_UNKNOWN_NAME [NAME] unknown type dyn` 拒绝（`.anl` 与 `.anlir` 统一）；合法 `(method ...)` 形态在阶段 8D 实现前保持既有 `E_TYPE_INVALID [ANL] unknown expression form` 拒绝。
-- 这些诊断在 `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 下一致失败，退出码 1，不产生程序 stdout、LLVM IR 或原生目标文件；门禁 `make traits-object-syntax-test`（`tests/traits_object_syntax_smoke.py`）。
+- 阶段 8B 已实现对象安全、胖指针与静态构造：`(dyn Trait)` 必须引用对象安全 trait（trait 级类型参数、泛型 trait 方法/impl 方法形态、关联类型/关联常量/GAT、按值/`own` `Self` 接收者、`Self` 非接收者位置、递归非对象安全 supertrait、默认体纯度违反等报 `E_TRAIT_OBJECT [TYPE]`，消息形态见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md) §7.2）；`(dyn Trait)` 运行时为两个指针宽度字段 `{data, vtable}`（`x86_64` 16 字节、对齐 8，`VTABLE_ABI_VERSION = 1`），按值线性消费。
+- `(dyn.make TRAIT EXPR)` 将 `EXPR` 的具体值移动并堆分配包装为 `(dyn Trait)`，要求 `alloc` 效果，静态唯一解析 `impl TRAIT S`（缺失报 `E_TRAIT_BOUND`）；生成的静态只读 vtable 为 `size: u64, align: u64, drop: fnptr, method[0]...`，按 supertrait 闭包深度优先前序（声明顺序）再当前 trait 方法声明顺序分配槽位，内部符号名 `anl_vtable_<encoded module>__<encoded trait>__<encoded type>`，thunk 第一参数为 data 指针并调用既有 `anl_impl_*` 具体方法；`(drop DYN_OBJ)` 经 vtable drop 槽丢弃具体值后释放 data，静态所有权保证恰好一次消费（重复消费 `E_INIT_READ`、未消费 `E_UNCONSUMED_VALUE`）。
+- `(dyn Trait)` 出现在 FFI/`(export c)`/原生公开导出签名报 `E_TYPE_INVALID [TYPE] trait-object type is not allowed in C ABI signatures`；`(call.dyn ...)` 结构合法时仍由结构后检查以明确 `E_UNSUPPORTED [TYPE] call.dyn is not supported in this version` 拒绝（阶段 8C 实现），`(method ...)` 在阶段 8D 实现前保持 `E_TYPE_INVALID [ANL] unknown expression form`，裸动态未绑定方法值报 `E_TRAIT_OBJECT [TYPE] dyn method value requires a receiver`。
+- 无 trait 对象模块的 `lower`/LLVM IR/`.anh` 字节不变；同一 `(Trait, ConcreteType)` 的 vtable/thunk IR 逐字节确定（`emit-llvm` 两次一致）。这些正反例在 `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 下一致；门禁 `make traits-object-safety-test`（`tests/traits_object_safety_smoke.py`，`TRAITS_OBJECT_SAFETY_OK`）与 `make traits-object-syntax-test`。
 
 ## 3. 表达式
 

@@ -612,6 +612,7 @@ static bool type_is_owned_temp(const anl_sem_type *type) {
     case ANL_SEM_RESULT:
     case ANL_SEM_LIBRARY:
     case ANL_SEM_FFI_AGG:
+    case ANL_SEM_DYN:
       return true;
     case ANL_SEM_NAMED:
       return type->named->kind != ANL_NAMED_OPAQUE;
@@ -2091,6 +2092,7 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
     case ANL_SEM_FN:
+    case ANL_SEM_DYN:
       return false;
     case ANL_SEM_ARRAY:
       return type_escapes_rec(fnv, type->element, visited, depth + 1);
@@ -3612,6 +3614,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       return true;
     }
     return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "dyn.make.concrete")) {
+    if (len < 5u) {
+      return true;
+    }
+    return consume_temp_operand(fnv, state, items[4], report);
   }
   if (atom_is(head, "own.take") || atom_is(head, "own.drop") ||
       atom_is(head, "shared.drop")) {
@@ -5662,7 +5670,8 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
   unsigned needed = 0;
   bool is_foreign = false;
   if (atom_is(head, "own.new") || atom_is(head, "shared.new") ||
-      atom_is(head, "region.open") || atom_is(head, "region.alloc")) {
+      atom_is(head, "region.open") || atom_is(head, "region.alloc") ||
+      atom_is(head, "dyn.make.concrete")) {
     needed = 2u;
   } else if (atom_is(head, "check.cond")) {
     needed = 4u;

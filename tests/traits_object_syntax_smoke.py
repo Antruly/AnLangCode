@@ -184,7 +184,8 @@ def expect_diag(label, path, code, rule, message,
     NEG_COUNT += 1
 
 
-def expect_gate(label, path, code, rule, message, full_matrix=False):
+def expect_gate(label, path, code, rule, message, full_matrix=False,
+                parse_can_pass=False):
     global GATE_COUNT, CMD_COUNT
     pattern = diag_regex(code, rule, message)
     for cmd in ("parse", "check"):
@@ -192,6 +193,12 @@ def expect_gate(label, path, code, rule, message, full_matrix=False):
         out = r.stdout.decode("utf-8", "replace")
         err = r.stderr.decode("utf-8", "replace")
         text = out + err
+        if cmd == "parse" and parse_can_pass:
+            if r.returncode != 0 or "parse ok:" not in out or err:
+                fail(f"{label}/{cmd}: expected parse ok, got {r.returncode}",
+                     text)
+            CMD_COUNT += 1
+            continue
         if r.returncode != 1:
             fail(f"{label}/{cmd}: expected exit code 1, got {r.returncode}",
                  text)
@@ -365,12 +372,32 @@ def test_anlir_forms():
     main_fn = '''    (fn main (params) (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))
 '''
-    forms = [
-        ("ir_dyn_type", '''  (functions
+    # Stage 8B: valid `(dyn Trait)` in .anlir is accepted and round-trips.
+    ir_pos = ("(anlir 1 (module smoke.obj_syntax_ir_dyn_type)\n" + trait +
+              '''  (functions
     (fn use (params (x (dyn Tr))) (ret u32) (effects)
-      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
-''' + main_fn + "  ))\n",
-         "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
+      (blocks (block @entry (drop $x) (let %0 (const u32 0)) (return %0))))
+''' + main_fn + "  ))\n")
+    pos_path = write_case("ir_dyn_type_pos", "main.anlir", ir_pos)
+    r = run(["check", pos_path])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if r.returncode != 0 or "check ok:" not in text or r.stderr:
+        fail("ir_dyn_type positive check failed", text)
+    r = run(["run", pos_path])
+    if r.returncode != 0 or r.stdout != b"0\n" or r.stderr:
+        fail("ir_dyn_type positive run failed", r.stdout, r.stderr)
+    exe = TMP / "ir_dyn_type_pos.bin"
+    r = run(["build", pos_path, "-o", exe, "--force"])
+    if r.returncode != 0 or r.stderr:
+        fail("ir_dyn_type positive build failed", r.stdout, r.stderr)
+    llp = TMP / "ir_dyn_type_pos.ll"
+    r = run(["emit-llvm", pos_path, llp])
+    if r.returncode != 0 or r.stderr or not llp.exists():
+        fail("ir_dyn_type positive emit failed", r.stdout, r.stderr)
+    if "anl_vtable" in llp.read_text(encoding="utf-8", errors="replace"):
+        fail("ir_dyn_type positive leaked vtable metadata")
+    ROUNDTRIP_COUNT += 1
+    forms = [
         ("ir_dyn_make", '''  (functions
     (fn f (params (x u64)) (ret u32) (effects alloc)
       (blocks (block @entry
@@ -380,8 +407,8 @@ def test_anlir_forms():
         (let %2 (const u32 0))
         (return %2))))
 ''' + main_fn + "  ))\n",
-         "E_UNSUPPORTED", "TYPE",
-         "dyn.make is not supported in this version"),
+         "E_TRAIT_BOUND", "TYPE",
+         "no impl of trait Tr for type u64"),
         ("ir_call_dyn", '''  (functions
     (fn f (params (x u64)) (ret u64) (effects)
       (blocks (block @entry
@@ -406,8 +433,9 @@ def test_anlir_forms():
                trait + functions)
         path = write_case(label, "main.anlir", src)
         expect_gate(label, path, code, rule, msg,
-                    full_matrix=(label in ("ir_dyn_type", "ir_dyn_make",
-                                           "ir_call_dyn", "ir_method")))
+                    full_matrix=(label in ("ir_dyn_make", "ir_call_dyn",
+                                           "ir_method")),
+                    parse_can_pass=(label == "ir_dyn_make"))
         ROUNDTRIP_COUNT += 1
 
     # Malformed / unknown trait forms in .anlir share the same structural
@@ -716,7 +744,8 @@ def test_structural_negatives():
     (let g (method (Bad (dyn Bad)) get (const u64 1))) (drop g)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form")
+''', "E_TRAIT_OBJECT", "TYPE",
+         "trait Bad is not object-safe: method get takes Self by value")
     # Imported unknown trait on dyn.make.
     add("dyn_make_unknown_via_fn", body(
         "(let d (dyn.make Missing x)) (drop d) (return (const u32 0))"),
@@ -731,21 +760,14 @@ def test_gates():
     trait = ("  (trait Tr (fn get (regions r) (params (x (ref r Self))) "
              "(ret u64) (effects)))")
     cases = [
-        ("gate_dyn_type", f'''(anl 1
-  (module smoke.obj_syntax_gate_t)
-{trait}
-  (fn use (params (x (dyn Tr))) (ret u32) (effects)
-    (drop x) (return (const u32 0)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
         ("gate_dyn_make", f'''(anl 1
   (module smoke.obj_syntax_gate_m)
 {trait}
   (fn f (params (x u64)) (ret u32) (effects alloc)
     (let d (dyn.make Tr x)) (drop d) (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-         "dyn.make is not supported in this version"),
+''', "E_TRAIT_BOUND", "TYPE",
+         "no impl of trait Tr for type u64"),
         ("gate_call_dyn", f'''(anl 1
   (module smoke.obj_syntax_gate_c)
 {trait}
@@ -775,19 +797,26 @@ def test_gates():
     (let g (method (Tr u64) get)) (drop g) (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
-        ("gate_dyn_in_import", f'''(anl 1
-  (module smoke.obj_syntax_gate_imp)
-{trait}
-  (fn use (params (x (dyn Tr))) (ret u32) (effects)
-    (drop x) (return (const u32 0)))
-  (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type dyn"),
     ]
     for label, source, code, rule, msg in cases:
         path = write_case(label, "main.anl", source)
         expect_gate(label, path, code, rule, msg,
-                    full_matrix=label in ("gate_dyn_type", "gate_dyn_make",
-                                          "gate_call_dyn", "gate_method_short"))
+                    full_matrix=label in ("gate_dyn_make",
+                                          "gate_call_dyn", "gate_method_short"),
+                    parse_can_pass=(label == "gate_dyn_make"))
+    # Stage 8B: previously gated object-safe dyn type is accepted.
+    pos_type = f'''(anl 1
+  (module smoke.obj_syntax_gate_t_pos)
+{trait}
+  (fn use (params (x (dyn Tr))) (ret u32) (effects)
+    (drop x) (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+'''
+    pos_path = write_case("gate_dyn_type_pos", "main.anl", pos_type)
+    r = run(["check", pos_path])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if r.returncode != 0 or "check ok:" not in text or r.stderr:
+        fail("gate_dyn_type positive check failed", text)
 
 
 def check_dual(label, path, expected_stdout, expected_ret=0):
@@ -924,15 +953,15 @@ def test_sanitized_compiler():
     gate = TMP / "gate_dyn_make" / "main.anl"
     r = run(["check", gate], exe=ANLANG_SAN, env=san_env())
     check_no_sanitizer("sanitized gate negative", r.stderr)
-    if r.returncode != 1 or b"dyn.make is not supported in this version" \
+    if r.returncode != 1 or b"no impl of trait Tr for type u64" \
             not in r.stderr:
         fail("sanitized gate mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
 
-    ir = TMP / "ir_dyn_type" / "main.anlir"
-    r = run(["parse", ir], exe=ANLANG_SAN, env=san_env())
+    ir = TMP / "ir_dyn_type_pos" / "main.anlir"
+    r = run(["check", ir], exe=ANLANG_SAN, env=san_env())
     check_no_sanitizer("sanitized core parser dyn", r.stderr)
-    if r.returncode != 1 or b"unknown type dyn" not in r.stderr:
+    if r.returncode != 0 or b"check ok:" not in r.stdout or r.stderr:
         fail("sanitized core parser dyn mismatch", r.stdout, r.stderr)
     SAN_COUNT += 1
 

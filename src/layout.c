@@ -341,6 +341,16 @@ static bool layout_type(layout_ctx *lc, const anl_sexpr *t, size_t *sz,
     *al = 8;
     return true;
   }
+  if (atom_is(head, "dyn")) {
+    /* Fat pointer: data pointer followed by vtable pointer (TRAITS_OBJECTS.md
+       section 2.2; x86_64/Windows x64 pointer width and alignment). */
+    if (t->as.list.len != 2 || !is_atom(t->as.list.items[1])) {
+      return false;
+    }
+    *sz = 16;
+    *al = 8;
+    return true;
+  }
   if (atom_is(head, "array")) {
     size_t length = 0;
     size_t es = 0;

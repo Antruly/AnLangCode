@@ -12,6 +12,11 @@ typedef enum anl_repr_kind {
   ANL_REPR_C_PACKED
 } anl_repr_kind;
 
+/* Trait object fat-pointer/vtable ABI version (TRAITS_OBJECTS.md section 2.3).
+ * The vtable header layout is frozen for version 1: size, align, drop, then
+ * method slots in declaration/supertrait-closure order. */
+#define ANL_VTABLE_ABI_VERSION 1u
+
 /* Find a named type declaration in a list containing (type ...) forms.
  * The list may be a Core (types ...) section, a module root (anl 1 ...),
  * or any other list whose direct or (types ...) children are type decls. */

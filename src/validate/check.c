@@ -259,6 +259,15 @@ static anl_sem_type *type_basic(anl_type_checker *chk, anl_sem_kind kind,
   return type;
 }
 
+static anl_sem_type *type_dyn(anl_type_checker *chk,
+                              const anl_sexpr *trait_name) {
+  anl_sem_type *type = type_new(chk, ANL_SEM_DYN);
+  if (type != NULL) {
+    type->dyn_trait = trait_name;
+  }
+  return type;
+}
+
 static anl_sem_type *type_wrapped(anl_type_checker *chk, anl_sem_kind kind,
                                  anl_sem_type *inner) {
   anl_sem_type *type = type_new(chk, kind);
@@ -400,6 +409,8 @@ static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
       return a->callback_fn == b->callback_fn;
     case ANL_SEM_VECTOR:
       return a->bits == b->bits;
+    case ANL_SEM_DYN:
+      return atoms_equal(a->dyn_trait, b->dyn_trait);
     case ANL_SEM_FN: {
       if (a->fn_param_count != b->fn_param_count ||
           a->fn_effects != b->fn_effects ||
@@ -854,6 +865,7 @@ static bool type_is_shareable_rec(anl_type_checker *chk,
     case ANL_SEM_EXTERN_FN:
     case ANL_SEM_FFI_AGG:
     case ANL_SEM_CALLBACK_FN:
+    case ANL_SEM_DYN:
       return false;
     case ANL_SEM_OWN:
     case ANL_SEM_SHARED:
@@ -1054,6 +1066,75 @@ static bool sem_type_contains_rawptr(anl_type_checker *chk,
                                      const anl_sem_type *type) {
   const anl_named_type *visited[16] = {NULL};
   return sem_type_contains_rawptr_rec(chk, type, visited, 0);
+}
+
+static bool sem_type_contains_dyn_rec(anl_type_checker *chk,
+                                      const anl_sem_type *type,
+                                      const anl_named_type **visited,
+                                      size_t depth) {
+  if (type == NULL || depth > 16) return false;
+  switch (type->kind) {
+    case ANL_SEM_DYN:
+      return true;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+      return sem_type_contains_dyn_rec(chk, type->inner, visited, depth + 1);
+    case ANL_SEM_ARRAY:
+      return sem_type_contains_dyn_rec(chk, type->element, visited,
+                                       depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (named == NULL || named->kind == ANL_NAMED_OPAQUE) return false;
+      for (size_t i = 0; i < depth && i < 16; ++i) {
+        if (visited[i] == named) return false;
+      }
+      if (depth >= 16) return false;
+      const anl_named_type *next[16];
+      for (size_t i = 0; i < depth; ++i) next[i] = visited[i];
+      next[depth] = named;
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+            return false;
+          }
+          if (sem_type_contains_dyn_rec(chk, ft, next, depth + 1)) return true;
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) continue;
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) continue;
+            anl_sem_type *ft = NULL;
+            if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+              return false;
+            }
+            if (sem_type_contains_dyn_rec(chk, ft, next, depth + 1))
+              return true;
+          }
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+static bool sem_type_contains_dyn(anl_type_checker *chk,
+                                  const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
+  return sem_type_contains_dyn_rec(chk, type, visited, 0);
 }
 
 static bool sem_type_is_repr_field(const anl_sem_type *type) {
@@ -1395,11 +1476,18 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
       return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "dyn type must be (dyn TRAIT)");
     }
-    if (chk_find_trait_decl(chk, items[1]) == NULL) {
+    const anl_sexpr *trait_decl = chk_find_trait_decl(chk, items[1]);
+    if (trait_decl == NULL) {
+      if (chk->module != NULL && chk->module->traits == NULL) {
+        return true;
+      }
       return chk_fail_fmt(chk, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
                           "unknown trait %.*s",
                           (int)items[1]->as.atom.len,
                           items[1]->as.atom.data);
+    }
+    if (!chk_require_trait_object_safe(chk, items[1], trait_decl, t)) {
+      return false;
     }
     return true;
   }
@@ -1943,9 +2031,27 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
   }
 
   if (atom_is(head, "dyn")) {
-    if (!check_template_type(chk, expr, NULL, false, false)) return false;
-    return chk_fail(chk, expr, ANL_DIAG_UNKNOWN_NAME, "NAME",
-                    "unknown type dyn");
+    if (len == 1u) {
+      return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn type must be (dyn TRAIT)");
+    }
+    if (len > 2u) {
+      return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn type takes exactly one trait in this version");
+    }
+    if (!is_atom(items[1]) || !is_type_param_name_chk(items[1])) {
+      return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn type must be (dyn TRAIT)");
+    }
+    const anl_sexpr *trait_decl = chk_find_trait_decl(chk, items[1]);
+    if (trait_decl != NULL &&
+        !chk_require_trait_object_safe(chk, items[1], trait_decl, expr)) {
+      return false;
+    }
+    anl_sem_type *type = type_dyn(chk, items[1]);
+    if (type == NULL) return false;
+    *out = type;
+    return true;
   }
 
   if (atom_is(head, "own") || atom_is(head, "shared") ||
@@ -3314,6 +3420,12 @@ static bool type_match_regions(anl_fn_ctx *fc, const anl_sexpr *regions_form,
       return formal->callback_fn == actual->callback_fn;
     case ANL_SEM_VECTOR:
       return formal->bits == actual->bits;
+    case ANL_SEM_DYN:
+      if (!atoms_equal(formal->dyn_trait, actual->dyn_trait)) {
+        return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "operand type does not match");
+      }
+      return true;
     case ANL_SEM_FN:
       if (!type_equal(formal, actual)) {
         return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
@@ -3364,6 +3476,7 @@ static bool type_substitute_regions(anl_type_checker *chk,
     case ANL_SEM_CALLBACK_FN:
     case ANL_SEM_VECTOR:
     case ANL_SEM_FN:
+    case ANL_SEM_DYN:
       *out = (anl_sem_type *)type;
       return true;
     case ANL_SEM_ARRAY: {
@@ -5091,6 +5204,14 @@ static void chk_format_type(const anl_sem_type *type, char *buf, size_t cap,
         chk_buf_append(buf, cap, len, "<named>");
       }
       return;
+    case ANL_SEM_DYN:
+      chk_buf_append(buf, cap, len, "(dyn ");
+      if (type->dyn_trait != NULL && is_atom(type->dyn_trait)) {
+        chk_buf_append_n(buf, cap, len, type->dyn_trait->as.atom.data,
+                         type->dyn_trait->as.atom.len);
+      }
+      chk_buf_append(buf, cap, len, ")");
+      return;
     case ANL_SEM_FN:
       chk_buf_append(buf, cap, len, "(fn (params");
       for (size_t i = 0; i < type->fn_param_count; ++i) {
@@ -5228,6 +5349,54 @@ static bool check_dyn_make_op(anl_fn_ctx *fc, const anl_sexpr *form) {
                       "dyn.make is not supported in this version");
 }
 
+static bool check_dyn_make_concrete_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                       anl_sem_type **result_type,
+                                       bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 5u || !is_atom(items[1]) ||
+      !is_type_param_name_chk(items[1])) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed dyn.make.concrete instruction");
+  }
+  const anl_sexpr *trait_name = items[1];
+  anl_sem_type *concrete = NULL;
+  if (!resolve_inline_type(fc, items[2], &concrete)) {
+    return false;
+  }
+  if (!is_atom(items[3]) || !is_atom(items[4])) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed dyn.make.concrete instruction");
+  }
+  anl_sem_type *operand = NULL;
+  if (!lookup_temp(fc, items[4], &operand)) {
+    return false;
+  }
+  if (!type_equal(operand, concrete)) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "dyn.make operand type mismatch");
+  }
+  for (size_t i = 5u; i < len; ++i) {
+    const anl_sexpr *slot = items[i];
+    if (!is_list(slot) || slot->as.list.len != 4u ||
+        !atom_is(slot->as.list.items[0], "slot") ||
+        !is_atom(slot->as.list.items[1]) ||
+        !is_atom(slot->as.list.items[2]) ||
+        !is_atom(slot->as.list.items[3]) ||
+        (!atom_is(slot->as.list.items[3], "yes") &&
+         !atom_is(slot->as.list.items[3], "no"))) {
+      return chk_fail(chk, slot, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed dyn.make.concrete vtable slot");
+    }
+  }
+  anl_sem_type *type = type_dyn(chk, trait_name);
+  if (type == NULL) return false;
+  *result_type = type;
+  *produces = true;
+  return true;
+}
+
 static bool check_call_dyn_op(anl_fn_ctx *fc, const anl_sexpr *form) {
   anl_type_checker *chk = fc->checker;
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
@@ -5362,6 +5531,9 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
 
   if (atom_is(head, "dyn.make")) {
     return check_dyn_make_op(fc, form);
+  }
+  if (atom_is(head, "dyn.make.concrete")) {
+    return check_dyn_make_concrete_op(fc, form, result_type, produces);
   }
   if (atom_is(head, "call.dyn")) {
     return check_call_dyn_op(fc, form);
@@ -10593,6 +10765,12 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
                         ? "exported C function signature cannot contain raw pointer types"
                         : "raw pointer types are not allowed in a safe function signature");
   }
+  if (fc.is_exported_c && sem_type_contains_dyn(chk, fc.return_type)) {
+    if (chk->failed) return false;
+    return chk_fail(chk, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                    "TYPE",
+                    "trait-object type is not allowed in C ABI signatures");
+  }
   if (fc.is_exported_c && fc.regions_form != NULL &&
       fc.regions_form->as.list.len > 1) {
     return chk_fail(chk, fn, ANL_DIAG_TYPE_INVALID, "V16",
@@ -10619,6 +10797,12 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
                       fc.is_exported_c
                           ? "exported C function signature cannot contain raw pointer types"
                           : "raw pointer types are not allowed in a safe function signature");
+    }
+    if (fc.is_exported_c && sem_type_contains_dyn(chk, param_type)) {
+      if (chk->failed) return false;
+      return chk_fail(chk, param->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                      "TYPE",
+                      "trait-object type is not allowed in C ABI signatures");
     }
     if ((fc.is_exported_c && !abi_compatible_core_type(param_type)) ||
         !add_local(&fc, param->as.list.items[0], param_type, true)) {
@@ -14676,6 +14860,29 @@ static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
     return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "type form must start with an atom");
   }
+  if (atom_is(head, "dyn")) {
+    if (len != 2u || !is_atom(items[1])) {
+      return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn type must be (dyn TRAIT)");
+    }
+    const anl_sexpr *trait_decl = gen_find_trait_decl(g, items[1]);
+    if (trait_decl == NULL) {
+      if (g->trait_decl_count > 0u) {
+        return gen_fail_fmt(g, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
+                            "unknown trait %.*s",
+                            (int)items[1]->as.atom.len,
+                            items[1]->as.atom.data);
+      }
+      *out = t;
+      return true;
+    }
+    if (!chk_require_trait_object_safe(g->chk, items[1], trait_decl, t)) {
+      g->failed = true;
+      return false;
+    }
+    *out = t;
+    return true;
+  }
   if (atom_is(head, "own") || atom_is(head, "shared") ||
       atom_is(head, "result") || atom_is(head, "ptr") ||
       atom_is(head, "ptr-mut") || atom_is(head, "rawptr") ||
@@ -15147,6 +15354,14 @@ static bool gen_infer_op_type_concrete(anl_gen_ctx *g, const anl_sexpr *expr,
   if (atom_is(head, "unsafe") && len == 2u && is_list(items[1])) {
     return gen_infer_op_type_concrete(g, items[1], out);
   }
+  if ((atom_is(head, "dyn.make") || atom_is(head, "dyn.make.concrete")) &&
+      len >= 2u && is_atom(items[1])) {
+    const anl_sexpr *dyn_atom = gen_new_atom(g, "dyn", 3u, expr->span);
+    if (dyn_atom == NULL) return false;
+    const anl_sexpr *parts[2] = {dyn_atom, items[1]};
+    *out = gen_new_list(g, parts, 2u, expr->span);
+    return *out != NULL;
+  }
   if (atom_is(head, "const") && len >= 2u) {
     *out = items[1];
     return true;
@@ -15359,6 +15574,107 @@ static bool gen_is_hidden_local_move_keep(const anl_sexpr *e) {
   return false;
 }
 
+typedef struct gen_dyn_slot {
+  const anl_sexpr *method;
+  const anl_sexpr *symbol;
+  bool has_receiver;
+} gen_dyn_slot;
+
+static bool gen_trait_method_receiver_is_self_ref(const anl_sexpr *method) {
+  const anl_sexpr *params = find_fn_field(method, "params");
+  if (params == NULL || !is_list(params) || params->as.list.len < 2u) {
+    return false;
+  }
+  const anl_sexpr *param = params->as.list.items[1];
+  if (!is_list(param) || param->as.list.len != 2u) return false;
+  const anl_sexpr *pt = param->as.list.items[1];
+  return is_list(pt) && pt->as.list.len == 3u &&
+         is_atom(pt->as.list.items[0]) &&
+         (atom_is(pt->as.list.items[0], "ref") ||
+          atom_is(pt->as.list.items[0], "ref-mut")) &&
+         is_atom(pt->as.list.items[2]) &&
+         atom_is(pt->as.list.items[2], "Self");
+}
+
+static bool gen_dyn_collect_slots(anl_gen_ctx *g,
+                                  const anl_sexpr *trait_name,
+                                  const anl_sexpr *concrete_type,
+                                  const anl_sexpr *at,
+                                  anl_gen_instance *requester,
+                                  const anl_gen_impl *known_impl,
+                                  const anl_sexpr **seen, size_t *seen_count,
+                                  gen_dyn_slot **slots, size_t *slot_count,
+                                  size_t *slot_cap) {
+  if (!is_atom(trait_name)) {
+    return gen_fail(g, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "invalid trait name in dyn.make");
+  }
+  for (size_t i = 0; i < *seen_count; ++i) {
+    if (atoms_equal(seen[i], trait_name)) return true;
+  }
+  if (*seen_count >= 64u) {
+    return gen_fail(g, at, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "too many supertraits in trait object vtable");
+  }
+  seen[(*seen_count)++] = trait_name;
+  const anl_sexpr *trait = gen_find_trait_decl(g, trait_name);
+  if (trait == NULL) {
+    return gen_fail_fmt(g, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown trait %.*s", (int)trait_name->as.atom.len,
+                        trait_name->as.atom.data);
+  }
+  const anl_sexpr *direct[64];
+  size_t direct_count = 0;
+  if (!gen_trait_collect_supertraits(g, trait, direct, 64u, &direct_count)) {
+    return false;
+  }
+  for (size_t i = 0; i < direct_count; ++i) {
+    if (!gen_dyn_collect_slots(g, direct[i], concrete_type, at, requester,
+                               NULL, seen, seen_count, slots, slot_count,
+                               slot_cap)) {
+      return false;
+    }
+  }
+  const anl_gen_impl *impl = known_impl;
+  if (impl == NULL) {
+    if (!gen_resolve_impl(g, trait_name, concrete_type, at, requester,
+                          &impl)) {
+      return false;
+    }
+  }
+  if (impl == NULL) {
+    return gen_fail_fmt(g, at, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                        "no impl of trait %.*s for type",
+                        (int)trait_name->as.atom.len, trait_name->as.atom.data);
+  }
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *method = trait->as.list.items[i];
+    if (!is_form(method, "fn") || method->as.list.len < 2u ||
+        !is_atom(method->as.list.items[1])) {
+      continue;
+    }
+    const anl_sexpr *mname = method->as.list.items[1];
+    const anl_gen_impl_method *im = gen_impl_find_method(impl, mname);
+    if (im == NULL || im->symbol_atom == NULL) {
+      return gen_fail_fmt(
+          g, at, ANL_DIAG_E_TRAIT_METHOD, "TYPE",
+          "impl %.*s %s is missing method %.*s",
+          (int)trait_name->as.atom.len, trait_name->as.atom.data,
+          impl->type_key != NULL ? impl->type_key : "", 
+          (int)mname->as.atom.len, mname->as.atom.data);
+    }
+    if (!gen_reserve(g, (void **)slots, slot_cap, *slot_count + 1u,
+                     sizeof(gen_dyn_slot), _Alignof(gen_dyn_slot))) {
+      return false;
+    }
+    gen_dyn_slot *slot = &(*slots)[(*slot_count)++];
+    slot->method = mname;
+    slot->symbol = im->symbol_atom;
+    slot->has_receiver = gen_trait_method_receiver_is_self_ref(method);
+  }
+  return true;
+}
+
 static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
                            const anl_gen_subst *subst,
                            anl_gen_instance *requester,
@@ -15447,6 +15763,81 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
     }
     *out = form;
     return true;
+  }
+  if (atom_is(head, "dyn.make")) {
+    if (len != 3u || !is_atom(items[1]) ||
+        !is_type_param_name_chk(items[1])) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn.make must be (dyn.make TRAIT EXPR)");
+    }
+    const anl_sexpr *trait_name = items[1];
+    const anl_sexpr *trait_decl = gen_find_trait_decl(g, trait_name);
+    if (trait_decl == NULL) {
+      return gen_fail_fmt(g, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                          "unknown trait %.*s", (int)trait_name->as.atom.len,
+                          trait_name->as.atom.data);
+    }
+    if (!chk_require_trait_object_safe(g->chk, trait_name, trait_decl, form)) {
+      g->failed = true;
+      return false;
+    }
+    const anl_sexpr *stype = NULL;
+    if (!is_atom(items[2]) ||
+        !gen_lookup_value_type_concrete(g, items[2], &stype) ||
+        stype == NULL) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn.make requires a concrete value temporary");
+    }
+    const anl_sexpr *concrete_type = NULL;
+    if (!gen_rewrite_type(g, stype, subst, false, requester, &concrete_type)) {
+      return false;
+    }
+    const anl_gen_impl *impl = NULL;
+    if (!gen_resolve_impl(g, trait_name, concrete_type, form, requester,
+                          &impl)) {
+      return false;
+    }
+    const anl_sexpr *seen[64];
+    size_t seen_count = 0;
+    gen_dyn_slot *slots = NULL;
+    size_t slot_count = 0;
+    size_t slot_cap = 0;
+    if (!gen_dyn_collect_slots(g, trait_name, concrete_type, form, requester,
+                               impl, seen, &seen_count, &slots, &slot_count,
+                               &slot_cap)) {
+      return false;
+    }
+    if (impl->type_key == NULL) {
+      return gen_fail(g, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "dyn.make impl has no type key");
+    }
+    const size_t new_len = 5u + slot_count;
+    const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+        g, new_len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+    if (new_items == NULL) return false;
+    anl_sexpr *new_head = gen_new_atom(g, "dyn.make.concrete", 17u,
+                                       head->span);
+    anl_sexpr *type_key_atom = gen_new_atom(g, impl->type_key,
+                                           impl->type_key_len, form->span);
+    if (new_head == NULL || type_key_atom == NULL) return false;
+    new_items[0] = new_head;
+    new_items[1] = trait_name;
+    new_items[2] = concrete_type;
+    new_items[3] = type_key_atom;
+    new_items[4] = items[2];
+    for (size_t i = 0; i < slot_count; ++i) {
+      anl_sexpr *slot_head = gen_new_atom(g, "slot", 4u, form->span);
+      const anl_sexpr *recv_atom = gen_new_atom(
+          g, slots[i].has_receiver ? "yes" : "no",
+          slots[i].has_receiver ? 3u : 2u, form->span);
+      if (slot_head == NULL || recv_atom == NULL) return false;
+      const anl_sexpr *slot_parts[4] = {slot_head, slots[i].method,
+                                        slots[i].symbol, recv_atom};
+      new_items[5u + i] = gen_new_list(g, slot_parts, 4u, form->span);
+      if (new_items[5u + i] == NULL) return false;
+    }
+    *out = gen_new_list(g, new_items, new_len, form->span);
+    return *out != NULL;
   }
   if (atom_is(head, "call.trait")) {
     if (len < 3u) {
@@ -16617,6 +17008,7 @@ bool anl_sem_type_droppable(const anl_sem_type *type) {
     case ANL_SEM_SLICE_MUT:
     case ANL_SEM_STRING:
     case ANL_SEM_VECTOR:
+    case ANL_SEM_DYN:
       return true;
     case ANL_SEM_NAMED:
       return type->named->kind != ANL_NAMED_OPAQUE;

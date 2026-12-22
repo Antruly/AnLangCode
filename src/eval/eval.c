@@ -50,6 +50,13 @@ __extension__ typedef unsigned __int128 anl_u128;
 
 struct eval_alloc;
 
+typedef struct eval_dyn_vtable {
+  const anl_sexpr *trait;
+  const anl_sexpr *type_key;
+  size_t size;
+  size_t align;
+} eval_dyn_vtable;
+
 typedef struct eval_ffi_lib {
   char *name;
   size_t len;
@@ -96,6 +103,11 @@ struct anl_eval_value {
     void *opaque_ptr;
     const void *callback_entry;
     size_t fn_index;
+    struct {
+      anl_eval_value *data;
+      const anl_sexpr *trait;
+      const eval_dyn_vtable *vtable;
+    } dyn;
   } as;
 };
 
@@ -366,6 +378,13 @@ static anl_sem_type *rt_type_wrapped(anl_eval_ctx *ev, anl_sem_kind kind,
   anl_sem_type *t = rt_type_new(ev, kind);
   if (t != NULL) {
     t->inner = inner;
+  }
+  return t;
+}
+static anl_sem_type *rt_type_dyn(anl_eval_ctx *ev, const anl_sexpr *trait) {
+  anl_sem_type *t = rt_type_new(ev, ANL_SEM_DYN);
+  if (t != NULL) {
+    t->dyn_trait = trait;
   }
   return t;
 }
@@ -746,6 +765,7 @@ static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
     case ANL_SEM_STRING:
     case ANL_SEM_SLICE:
     case ANL_SEM_SLICE_MUT:
+    case ANL_SEM_DYN:
       *size = 16;
       *align = 8;
       return true;
@@ -2558,6 +2578,43 @@ static anl_eval_value *eval_make_struct(anl_eval_ctx *ev, anl_eval_frame *frame,
     out->as.aggregate.items = fields;
     out->as.aggregate.count = count;
   }
+  return out;
+}
+
+static anl_eval_value *eval_dyn_make(anl_eval_ctx *ev, anl_eval_frame *frame,
+                                     const anl_sexpr *op) {
+  const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+  if (op->as.list.len < 5u || !is_atom(items[1]) || !is_atom(items[3])) {
+    ev_fail(ev, op, ANL_DIAG_TYPE_INVALID,
+            "malformed dyn.make.concrete instruction");
+    return NULL;
+  }
+  anl_eval_value *payload = frame_temp(ev, frame, items[4], items[4]);
+  if (payload == NULL) return NULL;
+  size_t sz = 0, al = 1;
+  if (!eval_type_size_align(ev, payload->type, &sz, &al)) {
+    ev_fail(ev, op, ANL_DIAG_TYPE_INVALID,
+            "dyn.make concrete type has no layout");
+    return NULL;
+  }
+  eval_alloc *alloc = eval_alloc_new(ev, sz, al, EVAL_ORIGIN_OWN);
+  if (alloc == NULL) return NULL;
+  alloc->root_type = payload->type;
+  eval_dyn_vtable *vt = (eval_dyn_vtable *)ev_alloc(
+      ev, sizeof(eval_dyn_vtable), _Alignof(eval_dyn_vtable));
+  if (vt == NULL) return NULL;
+  vt->trait = items[1];
+  vt->type_key = items[3];
+  vt->size = sz;
+  vt->align = al;
+  anl_sem_type *dyn_type = rt_type_dyn(ev, items[1]);
+  if (dyn_type == NULL) return NULL;
+  anl_eval_value *out = val_new(ev, dyn_type);
+  if (out == NULL) return NULL;
+  out->as.dyn.data = payload;
+  out->as.dyn.trait = items[1];
+  out->as.dyn.vtable = vt;
+  out->owner_alloc = alloc;
   return out;
 }
 
@@ -5869,6 +5926,55 @@ static bool eval_slice_bound_value(anl_eval_ctx *ev, anl_eval_frame *frame,
   return true;
 }
 
+static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value) {
+  (void)ev;
+  if (value == NULL || value->type == NULL) return;
+  switch (value->type->kind) {
+    case ANL_SEM_DYN:
+      if (value->as.dyn.data != NULL) {
+        eval_drop_value_tree(ev, value->as.dyn.data);
+        value->as.dyn.data = NULL;
+      }
+      if (value->owner_alloc != NULL &&
+          value->owner_alloc->state == EVAL_ALLOC_ALIVE) {
+        value->owner_alloc->state = EVAL_ALLOC_FREED;
+      }
+      return;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+      if (value->owner_alloc != NULL &&
+          value->owner_alloc->state == EVAL_ALLOC_ALIVE) {
+        value->owner_alloc->state = EVAL_ALLOC_FREED;
+      }
+      return;
+    case ANL_SEM_ARRAY:
+      for (size_t i = 0; i < value->as.aggregate.count; ++i) {
+        eval_drop_value_tree(ev, value->as.aggregate.items[i]);
+      }
+      return;
+    case ANL_SEM_RESULT:
+      if (value->as.result.ok && value->as.result.payload != NULL) {
+        eval_drop_value_tree(ev, value->as.result.payload);
+      }
+      return;
+    case ANL_SEM_NAMED:
+      if (value->type->named != NULL &&
+          value->type->named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 0; i < value->as.aggregate.count; ++i) {
+          eval_drop_value_tree(ev, value->as.aggregate.items[i]);
+        }
+      } else if (value->type->named != NULL &&
+                 value->type->named->kind == ANL_NAMED_ENUM) {
+        for (size_t i = 0; i < value->as.enum_value.count; ++i) {
+          eval_drop_value_tree(ev, value->as.enum_value.items[i]);
+        }
+      }
+      return;
+    default:
+      return;
+  }
+}
+
 static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                               const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len == 0 ||
@@ -6066,12 +6172,18 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return val_unit(ev);
   }
+  if (atom_is(head, "dyn.make.concrete")) {
+    return eval_dyn_make(ev, frame, form);
+  }
+  if (atom_is(head, "drop") && len == 2) {
+    anl_eval_value *dropped = eval_operand(ev, frame, items[1]);
+    if (dropped == NULL) return NULL;
+    eval_drop_value_tree(ev, dropped);
+    return val_unit(ev);
+  }
   if (atom_is(head, "drop") || atom_is(head, "loan.end") ||
       atom_is(head, "region.close") || atom_is(head, "shared.drop") ||
       atom_is(head, "own.drop")) {
-    if (atom_is(head, "drop") && len == 2) {
-      (void)eval_operand(ev, frame, items[1]);
-    }
     return val_unit(ev);
   }
   if (atom_is(head, "arith")) {
