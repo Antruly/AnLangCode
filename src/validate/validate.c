@@ -2165,6 +2165,7 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
       if (named->kind == ANL_NAMED_STRUCT) {
         for (size_t i = 3; i < decl->as.list.len; ++i) {
           const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
           anl_sem_type *field_type = NULL;
           if (anl_check_resolve_unscoped_type(fnv->validator->checker,
                                              field->as.list.items[2],
@@ -2176,8 +2177,11 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
       } else {
         for (size_t i = 3; i < decl->as.list.len; ++i) {
           const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant") || variant->as.list.len < 2)
+            continue;
           for (size_t j = 2; j < variant->as.list.len; ++j) {
             const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) continue;
             anl_sem_type *field_type = NULL;
             if (anl_check_resolve_unscoped_type(fnv->validator->checker,
                                                field->as.list.items[2],

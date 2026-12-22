@@ -545,7 +545,8 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
         "native anh check signature diff",
         ["anh check failed:", "function point_sum:", "params"])
 
-    # 14. Native ABI v1 rejects public generics and imports in modules.
+    # 14. Native ABI v1 rejects public generics and native .anh interface
+    #     imports, while .anl source imports compile into the module.
     gen_src = tmp / "gen.anl"
     gen_src.write_text('''(anl 1 (module demo.gen)
   (type struct Box (type-params (T)) (field value T))
@@ -560,10 +561,29 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
   (import "{lib_src}" (only version))
   (fn f (params) (ret u32) (effects) (return (call version))))
 ''')
-    bad(["anh", "--native", imp_src], "native import anh",
-        ["imports are not supported"])
-    bad(["anlo", imp_src, "-o", tmp / "imp.anlo"], "native import anlo",
-        ["imports are not supported"])
+    imp_anh = tmp / "impmod.anh"
+    ok(["anh", "--native", imp_src, "-o", imp_anh], "native source import anh")
+    imp_text = imp_anh.read_text()
+    if "(fn f" not in imp_text:
+        fail("importing native .anh missing root export", extra=imp_text)
+    for forbidden in ("demo__abi__", "(fn version"):
+        if forbidden in imp_text:
+            fail(f"importing native .anh leaked imported name {forbidden!r}",
+                 extra=imp_text)
+    ok(["anh", "--check", imp_anh, imp_src], "native source import anh check",
+       stdout_contains=b"anh check ok: demo.impmod")
+    ok(["anlo", imp_src, "-o", tmp / "imp.anlo", "--anh", imp_anh],
+       "native source import anlo")
+    bad_imp = tmp / "bad_anhim.anl"
+    bad_imp.write_text(f'''(anl 1 (module demo.badim)
+  (import "{anh_path}" (only add2))
+  (fn f (params) (ret i32) (effects)
+    (return (call add2 (const i32 1) (const i32 2)))))
+''')
+    bad(["anh", "--native", bad_imp], "native .anh import anh",
+        ["importing native .anh interface"])
+    bad(["anlo", bad_imp, "-o", tmp / "badim.anlo"], "native .anh import anlo",
+        ["importing native .anh interface"])
 
     # 15. Library source removed: consumer still compiles/runs from .anh + .anlo.
     gone_dir = tmp / "gone"

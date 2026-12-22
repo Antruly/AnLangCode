@@ -3451,6 +3451,8 @@ typedef struct native_source_info {
   char *export_names[512];
   const char *exports[512];
   size_t export_count;
+  const char *type_exports[512];
+  size_t type_export_count;
   bool has_import;
   bool has_coro;
   bool public_generic;
@@ -3461,6 +3463,38 @@ typedef struct native_source_info {
   char trait_name[128];
   bool ok;
 } native_source_info;
+
+typedef struct native_scan_visited {
+  const char *paths[64];
+  size_t count;
+} native_scan_visited;
+
+static bool native_name_in_list(const char *const *names, size_t count,
+                                const anl_sexpr *atom) {
+  if (atom == NULL || atom->kind != ANL_SEXPR_ATOM) return false;
+  for (size_t i = 0; i < count; ++i) {
+    const char *name = names[i];
+    if (name == NULL) continue;
+    if (strlen(name) == atom->as.atom.len &&
+        memcmp(name, atom->as.atom.data, atom->as.atom.len) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool native_fn_exported_info(const native_source_info *info,
+                                    const anl_sexpr *name) {
+  if (info == NULL) return false;
+  return native_name_in_list(info->exports, info->export_count, name);
+}
+
+static bool native_type_exported_info(const native_source_info *info,
+                                      const anl_sexpr *name) {
+  if (info == NULL) return false;
+  return native_name_in_list(info->type_exports, info->type_export_count,
+                             name);
+}
 
 static char *native_dup_atom(anl_arena *arena, const anl_sexpr *atom) {
   if (!atom || atom->kind != ANL_SEXPR_ATOM) return NULL;
@@ -3482,19 +3516,61 @@ static bool native_type_contains_dyn(const anl_sexpr *e) {
   return false;
 }
 
-static bool native_scan_source(anl_arena *arena, const char *path,
-                               native_source_info *info, char *err,
-                               size_t errcap) {
-  memset(info, 0, sizeof *info);
-  if (arena == NULL || path == NULL) return false;
-  if (!path_has_suffix(path, ".anl")) {
-    snprintf(err, errcap, "native ABI v1 requires .anl source input");
+/* Returns 1 when the path was newly added, 0 when it was already visited,
+   and -1 on allocation failure. */
+static int native_scan_visited_add(anl_arena *arena, native_scan_visited *v,
+                                   const char *path) {
+  char *canon = realpath(path, NULL);
+  const char *key = canon != NULL ? canon : path;
+  for (size_t i = 0; i < v->count; ++i) {
+    if (strcmp(v->paths[i], key) == 0) {
+      free(canon);
+      return 0;
+    }
+  }
+  if (v->count >= 64u) {
+    free(canon);
+    return 0;
+  }
+  size_t n = strlen(key);
+  char *copy = (char *)anl_arena_alloc(arena, n + 1u, 1);
+  if (copy == NULL) {
+    free(canon);
+    return -1;
+  }
+  memcpy(copy, key, n + 1u);
+  v->paths[v->count++] = copy;
+  free(canon);
+  return 1;
+}
+
+static bool native_scan_source_rec(anl_arena *arena, const char *path,
+                                   bool is_root, native_source_info *info,
+                                   native_scan_visited *visited, int depth,
+                                   char *err, size_t errcap) {
+  if (depth > 32) {
+    snprintf(err, errcap, "native module %s: import nesting is too deep",
+             path);
     return false;
+  }
+  int added = native_scan_visited_add(arena, visited, path);
+  if (added < 0) {
+    snprintf(err, errcap, "out of memory");
+    return false;
+  }
+  if (added == 0) return true;
+  if (!path_has_suffix(path, ".anl")) {
+    if (is_root) {
+      snprintf(err, errcap, "native ABI v1 requires .anl source input");
+      return false;
+    }
+    return true;
   }
   anl_buf raw;
   anl_buf_init(&raw);
   if (read_file(path, &raw) != ANL_OK) {
     anl_buf_free(&raw);
+    if (!is_root) return true;
     snprintf(err, errcap, "cannot read source file");
     return false;
   }
@@ -3516,6 +3592,7 @@ static bool native_scan_source(anl_arena *arena, const char *path,
   if (st != ANL_OK || root == NULL || root->kind != ANL_SEXPR_LIST ||
       root->as.list.len < 3 || !anh_atom_eq(root->as.list.items[0], "anl") ||
       !anh_atom_eq(root->as.list.items[1], "1")) {
+    if (!is_root) return true;
     snprintf(err, errcap, "invalid .anl source");
     return false;
   }
@@ -3523,6 +3600,38 @@ static bool native_scan_source(anl_arena *arena, const char *path,
     const anl_sexpr *item = root->as.list.items[i];
     if (anh_form(item, "import")) {
       info->has_import = true;
+      const anl_sexpr *str = item->as.list.len >= 2
+                                 ? item->as.list.items[1] : NULL;
+      if (str == NULL || str->kind != ANL_SEXPR_STRING) continue;
+      size_t line = 1, col = 1;
+      diag_line_col(text, text_len, str->span.start, &line, &col);
+      char *resolved = NULL;
+      anl_diag_list rdiags;
+      anl_diag_list_init(&rdiags);
+      anl_status rst = anl_resolve_import_at(
+          arena, &g_cli_import_context, path, str->as.string.data,
+          str->as.string.len, line, col, &resolved, &rdiags);
+      anl_diag_list_free(&rdiags);
+      if (rst == ANL_ERR_OOM) {
+        snprintf(err, errcap, "out of memory");
+        return false;
+      }
+      if (rst != ANL_OK || resolved == NULL) {
+        /* Resolution diagnostics are reported by the frontend expansion. */
+        continue;
+      }
+      if (path_has_suffix(resolved, ".anh")) {
+        snprintf(err, errcap,
+                 "native module %s: importing native .anh interface %.*s is "
+                 "not supported in native ABI v1",
+                 path, (int)str->as.string.len, str->as.string.data);
+        return false;
+      }
+      if (access(resolved, R_OK) != 0) continue;
+      if (!native_scan_source_rec(arena, resolved, false, info, visited,
+                                  depth + 1, err, errcap)) {
+        return false;
+      }
       continue;
     }
     if (anh_form(item, "coro")) {
@@ -3552,7 +3661,8 @@ static bool native_scan_source(anl_arena *arena, const char *path,
       bool priv = anh_decl_has_form(item, "private");
       bool generic = anh_decl_has_form(item, "type-params");
       if (priv) {
-        if (!anh_priv_push(arena, &info->private_types, name)) {
+        if (is_root &&
+            !anh_priv_push(arena, &info->private_types, name)) {
           snprintf(err, errcap, "out of memory");
           return false;
         }
@@ -3563,6 +3673,17 @@ static bool native_scan_source(anl_arena *arena, const char *path,
                    (int)name->as.atom.len, name->as.atom.data);
         }
         info->public_generic = true;
+      } else if (is_root) {
+        if (info->type_export_count >= 512u) {
+          snprintf(err, errcap, "too many native type exports");
+          return false;
+        }
+        char *copy = native_dup_atom(arena, name);
+        if (copy == NULL) {
+          snprintf(err, errcap, "out of memory");
+          return false;
+        }
+        info->type_exports[info->type_export_count++] = copy;
       }
       continue;
     }
@@ -3572,7 +3693,7 @@ static bool native_scan_source(anl_arena *arena, const char *path,
       bool priv = anh_decl_has_form(item, "private");
       bool generic = anh_decl_has_form(item, "type-params");
       if (priv) {
-        if (!anh_priv_push(arena, &info->private_fns, name)) {
+        if (is_root && !anh_priv_push(arena, &info->private_fns, name)) {
           snprintf(err, errcap, "out of memory");
           return false;
         }
@@ -3583,7 +3704,7 @@ static bool native_scan_source(anl_arena *arena, const char *path,
                    (int)name->as.atom.len, name->as.atom.data);
         }
         info->public_generic = true;
-      } else if (!anh_atom_eq(name, "main")) {
+      } else if (is_root && !anh_atom_eq(name, "main")) {
         for (size_t j = 2; j < item->as.list.len; ++j) {
           const anl_sexpr *part = item->as.list.items[j];
           if ((anh_form(part, "params") || anh_form(part, "ret")) &&
@@ -3611,15 +3732,20 @@ static bool native_scan_source(anl_arena *arena, const char *path,
   return true;
 }
 
+static bool native_scan_source(anl_arena *arena, const char *path,
+                               native_source_info *info, char *err,
+                               size_t errcap) {
+  memset(info, 0, sizeof *info);
+  if (arena == NULL || path == NULL) return false;
+  native_scan_visited visited;
+  memset(&visited, 0, sizeof visited);
+  return native_scan_source_rec(arena, path, true, info, &visited, 0, err,
+                                errcap);
+}
+
 static bool native_source_check_supported(const native_source_info *info,
                                           const char *path, char *err,
                                           size_t errcap) {
-  if (info->has_import) {
-    snprintf(err, errcap,
-             "native module %s: imports are not supported in native ABI v1",
-             path);
-    return false;
-  }
   if (info->has_coro) {
     snprintf(err, errcap,
              "native module %s: coroutines are not supported in native ABI v1",
@@ -6002,7 +6128,8 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       const anl_sexpr *t = m->types->as.list.items[i];
       if (!anh_source_type_ok(t) || anh_type_is_generic(t)) continue;
       if (native != NULL &&
-          anh_priv_has(native->private_types, t->as.list.items[2])) continue;
+          (anh_priv_has(native->private_types, t->as.list.items[2]) ||
+           !native_type_exported_info(native, t->as.list.items[2]))) continue;
       tcount++;
     }
   }
@@ -6015,7 +6142,8 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       const anl_sexpr *t = m->types->as.list.items[i];
       if (!anh_source_type_ok(t) || anh_type_is_generic(t)) continue;
       if (native != NULL &&
-          anh_priv_has(native->private_types, t->as.list.items[2])) continue;
+          (anh_priv_has(native->private_types, t->as.list.items[2]) ||
+           !native_type_exported_info(native, t->as.list.items[2]))) continue;
       seen++;
       anl_buf b;
       anl_buf_init(&b);
@@ -6037,7 +6165,8 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       if (!anh_source_fn_ok(fn) || anh_fn_is_generic(fn)) continue;
       if (native != NULL &&
           (anh_priv_has(native->private_fns, fn->as.list.items[1]) ||
-           anh_atom_eq(fn->as.list.items[1], "main")))
+           anh_atom_eq(fn->as.list.items[1], "main") ||
+           !native_fn_exported_info(native, fn->as.list.items[1])))
         continue;
       fcount++;
     }
@@ -6052,7 +6181,8 @@ static anl_status anh_generate_ex(const anl_core_module *m,
       if (!anh_source_fn_ok(fn) || anh_fn_is_generic(fn)) continue;
       if (native != NULL &&
           (anh_priv_has(native->private_fns, fn->as.list.items[1]) ||
-           anh_atom_eq(fn->as.list.items[1], "main")))
+           anh_atom_eq(fn->as.list.items[1], "main") ||
+           !native_fn_exported_info(native, fn->as.list.items[1])))
         continue;
       seen++;
       const anl_sexpr *nm = fn->as.list.items[1];

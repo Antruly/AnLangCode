@@ -11,6 +11,26 @@ conventional commit subjects.
 
 ### Added
 
+- Native ABI v1 source imports for native modules: `anh --native`, `anlo`
+  and `build --anl-shared` now accept `(import ...)` of pure AnLang stdlib
+  modules (`std/string.anl`, `std/io.anl`) and ordinary `.anl` source modules
+  (including transitive imports), compiling imported code into the root module
+  as internal/hidden code with no unresolved imported symbols. `.anh`
+  interfaces emit only root public declarations (import-free modules remain
+  byte-identical), `anh --check` and contract hashes still validate, and
+  coroutines, public generics, public traits and native `.anh` interface
+  imports remain rejected with stable diagnostics. Effect/unsafe violations
+  across imports are enforced by the checker. New
+  `make native-module-import-test` (`tests/native_module_import_smoke.py`,
+  marker `NATIVE_MODULE_IMPORT_OK`) covers positive stdlib/source imports
+  consumed via `.anh` + `.anl.so` typed loader with interpreter/native parity,
+  ELF `readelf -d`/`nm -D` hidden-symbol checks, unknown module, contract
+  mismatch, missing `libanlangrt.so.1`, boundary cases and ASan/LSan runs. Also
+  fixes validator scanning of `(repr c)` struct annotations when checking
+  named-type return values (including imported structs). Docs
+  (`docs/DUAL_ABI.md`, `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI
+  and `scripts/check_sync.py` are synced.
 - Nested pattern matching vertical slice: `match` now supports arbitrary
   nested refutable patterns inside enum payloads, `result` ok payloads and
   struct fields (`(some (some v))`, `(ok (some x))`, nested literals,

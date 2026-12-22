@@ -170,6 +170,8 @@ jobs:
         run: make dual-abi-dynamic-test
       - name: Native module shared runtime and typed loader tests
         run: make native-module-test
+      - name: Native module import vertical slice tests
+        run: make native-module-import-test
       - name: Deterministic .anla archive packaging CLI tests
         run: make anla-cli-test
       - name: Reproducible build manifest and verification tests

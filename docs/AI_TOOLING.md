@@ -112,6 +112,7 @@ make ffi-multi-callback-test # C FFI 多回调门禁：单次 FFI 调用多个�
 make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态链接消费、契约/ABI 校验与双后端/负例测试
 make dual-abi-dynamic-test # 原生 AnLang ABI 动态库：.anl.so 生成/伴随 .anh、DT_NEEDED 消费、加载时 ABI 守卫符号、元数据/契约校验、跨 .so runtime 状态与静态-动态互操作测试
 make native-module-test # 独立共享运行时 libanlangrt.so.1（SONAME/可复现/隐藏内部符号）与显式 .anl.so 类型化加载/卸载（lib.open/lib.symbol/lib.close、.anlmeta/守卫校验、stale/伪造句柄拒绝、解释器/原生一致、ASan/LSan；`tests/native_module_runtime_smoke.py`）
+make native-module-import-test # 原生模块 v1 导入纯 .anl stdlib/源码模块（编译期内联自包含、根模块 .anh 过滤与无 import 字节锁定、契约哈希/anh --check、跨导入 effect/unsafe 违例、未知模块/协程/公开泛型/.anh 接口导入拒绝、readelf/nm 隐藏导入符号、typed loader 双后端对拍与 ASan/LSan；`tests/native_module_import_smoke.py`，输出 NATIVE_MODULE_IMPORT_OK）
 make anla-cli-test     # 确定性 .anla 归档 CLI：固定成员顺序/时间戳与 SHA-256 清单、create/list/extract JSON 与稳定退出码、归档消费、篡改/截断/版本/路径穿越/缺清单负例、两次打包 sha256 一致、ASan/LSan
 make repro-manifest-test # 确定性构建清单：`build --repro-manifest FILE` 与 `verify-repro-manifest` 校验 schema/编译器与 clang 身份/源文件展开哈希/目标 triple+datalayout/release 无调试信息声明/产物 sha256+字节数，跨输出目录与 TMPDIR 非路径字段一致，篡改产物/清单/源文件与边界负例（`tests/repro_manifest_smoke.py`，见 `docs/REPRODUCIBLE_BUILDS.md`）
 make bytes-raw-test    # bytes.new_from_raw/append_raw/copy_to_raw 双后端与 unsafe 测试

@@ -5460,8 +5460,12 @@ static bool write_decl(imp_rew *rw, const anl_sexpr *decl) {
       idx += 1u;
     }
     if (decl->as.list.len > idx && form_is(decl->as.list.items[idx], "export")) {
-      if (!append_s(ctx, out, "      ") || !write_expr(rw, out, decl->as.list.items[idx]) ||
-          !append_s(ctx, out, "\n")) return false;
+      /* Imported module code is internal to the importing module: its C ABI
+         aliases must not leak into the consumer's dynamic export table. */
+      if (!rw->mod->mangled) {
+        if (!append_s(ctx, out, "      ") || !write_expr(rw, out, decl->as.list.items[idx]) ||
+            !append_s(ctx, out, "\n")) return false;
+      }
       idx += 1u;
     }
     if (!append_s(ctx, out, "      ")) return false;

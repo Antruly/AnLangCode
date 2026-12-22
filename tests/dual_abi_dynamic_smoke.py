@@ -597,7 +597,9 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
   (fn f (params) (ret u32) (effects) (return (call version))))
 ''')
     bad(["build", "--anl-shared", imp_src, "-o", tmp / "imp.anl.so"],
-        "anl-shared native import", ["imports are not supported"])
+        "anl-shared native .anh import",
+        ["importing native .anh interface",
+         "not supported in native ABI v1"])
     gen_src = tmp / "gen.anl"
     gen_src.write_text('''(anl 1 (module demo.gen)
   (fn id (type-params (T)) (params (x T)) (ret T) (effects) (return x)))
