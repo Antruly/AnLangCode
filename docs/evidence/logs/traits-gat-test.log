@@ -1,9 +1,9 @@
 $ make traits-gat-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
-make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 进入目录“/home/zwy/AnLangCode”
 make[1]: “build-san/anlangc”已是最新。
-make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 离开目录“/home/zwy/AnLangCode”
 python3 tests/traits_gat_smoke.py
 TRAITS_GAT_OK: 9 dual-backend positive checks, 3 boundary checks, 19 negative diagnostic checks, 15 command-matrix checks, 5 sanitized compiler checks, ASan/LSan preload
 traits gat smoke ok

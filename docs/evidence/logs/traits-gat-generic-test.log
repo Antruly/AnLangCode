@@ -1,9 +1,9 @@
 $ make traits-gat-generic-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
-make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 进入目录“/home/zwy/AnLangCode”
 make[1]: “build-san/anlangc”已是最新。
-make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 离开目录“/home/zwy/AnLangCode”
 python3 tests/traits_gat_generic_smoke.py
 TRAITS_GAT_GENERIC_OK: 7 dual-backend positive checks, 3 boundary checks, 10 negative diagnostic checks, 15 command-matrix checks, 7 SHA-256 deterministic IR checks, 4 sanitized compiler checks, ASan/LSan preload
 traits gat generic smoke ok

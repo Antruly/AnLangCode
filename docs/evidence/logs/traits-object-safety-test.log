@@ -1,9 +1,9 @@
 $ make traits-object-safety-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
-make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 进入目录“/home/zwy/AnLangCode”
 make[1]: “build-san/anlangc”已是最新。
-make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: 离开目录“/home/zwy/AnLangCode”
 python3 tests/traits_object_safety_smoke.py
 TRAITS_OBJECT_SAFETY_OK: 22 dual-backend positive checks, 44 negative diagnostic checks, 163 command/JSON checks, 2 vtable layout/slot/ABI checks, 3 trait regression checks, 7 sanitized compiler checks, 1 doc sync check, ASan/LSan preload
 traits object safety smoke ok
