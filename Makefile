@@ -74,7 +74,7 @@ TEST_BIN := $(BUILD_DIR)/anlangc-tests
 TEST_FFI_LIB := $(BUILD_DIR)/libanltest.so
 TEST_DEFS := -DANL_TEST_FFI_LIB='"$(TEST_FFI_LIB)"'
 
-.PHONY: all test sanitize clean runtime-shared
+.PHONY: all test sanitize clean runtime-shared agent-collab-test
 
 all: $(TARGET) $(RT_SHARED) $(RT_SHARED_LINK)
 
@@ -327,6 +327,8 @@ agent-memory-test: all
 
 agent-journal-test: all
 	python3 tests/agent_journal_smoke.py
+agent-collab-test: all
+	python3 tests/agent_collab_smoke.py
 
 language-completion-test: all
 	python3 tests/language_completion_smoke.py

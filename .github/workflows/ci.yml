@@ -188,6 +188,8 @@ jobs:
         run: make agent-memory-test
       - name: Agent journal deterministic replay dual-backend and ASan/LSan smoke
         run: make agent-journal-test
+      - name: Agent collaboration channel primitives dual-backend and ASan/LSan smoke
+        run: make agent-collab-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
       - name: Coroutine entry module, for/match/call and branch scope slice

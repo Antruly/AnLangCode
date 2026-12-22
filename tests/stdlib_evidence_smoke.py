@@ -94,6 +94,7 @@ MARKERS = {
     "agent-native-test": "agent native smoke ok:",
     "agent-memory-test": "agent memory smoke ok:",
     "agent-journal-test": "agent journal smoke ok:",
+    "agent-collab-test": "agent collab smoke ok:",
 }
 
 # Fast key targets that are executed fresh on every evidence run.
@@ -176,6 +177,12 @@ ROWS = [
      "无独立性能门禁",
      "AnLang Code #18（RFC item 5，细则由切片定义）",
      "仅宿主机 Linux x86_64 双后端 smoke；摘要无密钥，无持久化/并发/性能证据"),
+    ("std.agent_collab", "多 Agent 协作垂直切片：命名频道/typed 消息、受控 handoff、共享任务队列与确定性规范 JSON",
+     ["agent-collab-test"],
+     "非法参数/状态/权限/非规范序列化/跨引用/容量与长度边界/背压，源码无 unsafe/ptr.*；跨模块导入与 Python 参考模型双后端对拍",
+     "无独立性能门禁",
+     "AnLang Code #18（协作细则由切片定义）",
+     "仅宿主机 Linux x86_64 双后端 smoke；无跨平台、真实并发/进程通信、持久化或性能证据"),
     ("std.anio", "anio 异步事件循环/op 薄适配层",
      ["anio-adapter-test", "anio-revendor-test", "async-anio-test", "provider-conformance-test"],
      "陈旧/非法 loop 句柄、重复释放、未知 provider EINVAL、保留 provider ENOSYS",
@@ -370,6 +377,12 @@ ROWS = [
      "无独立性能门禁",
      "AnLang Code #4；AnLang #17",
      "loopback 仅 IPv4 本机；代理/HTTPS/压缩协商未实现（Issue #17）"),
+    ("std.http1_server", "纯 AnLang HTTP/1.1 服务端会话/路由/静态文件",
+     ["http1-server-test"],
+     "畸形请求/走私分类/头注入、chunked 与正文上限、超时与路径穿越防护",
+     "无独立性能门禁",
+     "AnLang Code #4；AnLang #17",
+     "loopback 仅本机；无 HTTPS/代理/压缩协商与独立性能证据"),
     ("std.http2", "HTTP/2 帧/HPACK/连接适配",
      ["std-http2-test", "std-protocols-test"],
      "畸形帧/HPACK、流状态与错误码负例",

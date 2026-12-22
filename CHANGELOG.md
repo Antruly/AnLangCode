@@ -65,6 +65,22 @@ conventional commit subjects.
   deterministic native rerun and ASan/LSan; docs synced in
   `docs/AGENT_NATIVE.md`, `docs/STDLIB.md` (both byte-identical copies),
   `docs/AI_TOOLING.md`, MCP stdlib module description/count, skills and CI.
+- Agent collaboration primitives vertical slice (`std.agent_collab`, pure
+  AnLang, no compiler/runtime primitives or `unsafe`/`ptr.*`): named bounded
+  channels with typed `string`/`u64`/`bool` messages and FIFO receive,
+  controlled request/accept/reject handoffs, shared task queue with owner,
+  status and priority plus deterministic ordering (name bytes, priority
+  descending/id ascending, sequence order, no hash iteration dependence),
+  bounded capacities and stable error codes including backpressure, strict
+  canonical JSON serialization (`anlang.collab/1`, fixed key order) with
+  byte-level canonical validation, sequence-addressable history and
+  statistics, cross-module import parity and interpreter/native
+  byte-identical output. New `make agent-collab-test`
+  (`tests/agent_collab_smoke.py`) covers positive/negative/boundary cases,
+  capacity/backpressure, deterministic rerun, interpreter/native byte
+  parity, independent Python reference model and ASan/LSan; docs synced in
+  `docs/AGENT_NATIVE.md`, `docs/STDLIB.md` (both byte-identical copies),
+  `docs/AI_TOOLING.md` and MCP stdlib module description/count.
 - Agent-native memory store vertical slice (`std.agent_memory`, pure AnLang,
   no compiler/runtime primitives or `unsafe`/`ptr.*`): namespaced typed
   records (`string`/`u64`/`bool`) with key-based get/set/delete/list,

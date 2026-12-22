@@ -289,6 +289,82 @@ RFC item 5（确定性执行与重放）的纯 AnLang 实现位于 `anlang/lib/s
 常量：`max_events`（16）、`max_journal_bytes`（65536）、`max_name_len`（64）、
 `max_value_len`（4096）、`tag_journal`（`anlang.journal/1`）；阶段/类别/类型
 常量查询为 `phase_record`/`phase_replay`、`kind_*`、`type_*`。
+## 10. 多 Agent 协作垂直切片（`std.agent_collab`）
+
+在 `std.agent` 与 `std.agent_memory` 之上新增纯 AnLang 多 Agent 协作模块
+`std.agent_collab`（`anlang/lib/std/agent_collab.anl`），测试入口为
+`make agent-collab-test`（`tests/agent_collab_smoke.py`）。本切片按任务契约与
+既有 Agent-Native 约定实现；不新增编译器或运行时原语，不使用 `unsafe` 或
+`ptr.*`，跨模块导入和解释器/原生双后端输出逐字节一致。当前仓库可读的
+Issue #18 迁移记录未包含协作原语的更具体声明，因此以本切片契约为准。
+
+### 10.1 数据模型与语义
+
+- 协作状态是不可变规范 JSON 字符串（标签 `anlang.collab/1`），根键固定为
+  `channels`、`format`、`history`、`tasks`；所有变更函数返回新状态字符串与
+  本次变更写入的 1-based 历史序号，失败返回结构化错误且不修改输入状态。
+  校验函数 `collab_canonical(state) -> canonical_result` 严格校验并逐字节
+  返回规范状态；`collab_new()` 返回规范空状态。
+- 命名频道：`channel_create(state, channel, cap, agent)` 创建容量
+  `1..max_channel_cap` 的有界频道并校验名称与 agent；频道名唯一。每个频道
+  对象键序固定为 `cap`、`messages`、`name`，`channels` 按频道名的 UTF-8
+  字节字典序严格升序排列。
+- typed 消息：`message_send_string` / `message_send_u64` / `message_send_bool`
+  发送 `string` / `u64` / `bool` 消息；消息对象键序固定为 `body`、`channel`、
+  `kind`、`seq`、`sender`，频道内消息按 `seq` 严格升序（FIFO）。频道已满时
+  发送返回稳定 `backpressure` 错误码（detail `channel`）。
+  `message_recv(state, channel, receiver)` 接收最旧消息并按类型返回
+  `recv_result` 的 `ok_string` / `ok_u64` / `ok_bool`（携带新状态、变更历史
+  序号、原消息 `msg_seq`、`sender` 与值）或空频道 `not_found`（detail
+  `message`）。
+- 共享任务队列：`task_create(state, task, priority, agent)` 创建无 owner 的
+  `open` 任务（`priority` 为 `u64`）；`task_claim` 由 agent 领取为 `active`
+  并成为 owner；`task_set_status` 仅允许 owner 在 `active`/`blocked` 与
+  `done` 之间按合法迁移修改状态（`done` 终态）；任务对象键序固定为
+  `handoff`、`id`、`owner`、`priority`、`status`、`version`，`tasks` 按
+  `(priority 降序, id 升序)` 确定性排列（不依赖哈希迭代顺序），
+  `task_list_status` 按同一顺序过滤状态。
+- 受控 handoff：`handoff_request(state, task, from_agent, to_agent)` 仅允许
+  当前 owner 对 `active`/`blocked` 且无待处理 handoff 的任务发起（禁止自
+  handoff）；`handoff_accept` 仅允许指定目标 agent 接受并成为新 owner，
+  `handoff_reject` 仅允许目标 agent 拒绝且 owner 不变；存在待处理 handoff
+  时 `task_set_status` 返回 `conflict`。成功 handoff 均递增任务版本并记录
+  历史。
+- 历史与查询：每次成功变更追加一条历史事件（键序 `agent`、`channel`、
+  `detail`、`kind`、`seq`、`task`；事件种类 `channel_created`、
+  `message_sent`、`message_received`、`task_created`、`task_claimed`、
+  `task_status_changed`、`handoff_requested`、`handoff_accepted`、
+  `handoff_rejected`），`seq` 连续递增。`history_get(state, seq)` 按 1-based
+  序号查询，`history_list`/`history_count` 返回规范数组与数量；
+  `channel_get`/`channel_list`、`task_get`/`task_list`/`task_list_status`
+  与 `collab_stats` 返回频道、任务、历史及状态计数/字节数统计。
+- 结果类型：`collab_result`（`ok state seq` / `err code detail`）、
+  `recv_result`、`canonical_result`、`list_result`（`ok canonical count`）、
+  `item_result`（`ok canonical`）、`stats_result`（`ok channels messages
+  tasks open active blocked done pending_handoffs history bytes`）、
+  `count_result`（`ok count`）。
+
+### 10.2 规范序列化与确定性
+
+- 固定键序、频道名升序、任务优先级/标识降序升序、消息与历史序号升序，
+  所有字符串经 `std.json.quote` 规范化转义；无哈希遍历依赖。
+- 严格规范校验要求输入 JSON 语法有效、根键集合精确、内容与重建的规范文本
+  逐字节一致：空白/键序/转义等非规范序列化返回 `invalid_state`（detail
+  `canonical`）；根结构/标签/频道/消息/任务/历史/排序/容量/跨引用等分别返回
+  稳定 detail（如 `empty`、`json`、`root`、`tag`、`channels`、`cap`、
+  `messages`、`kind`、`body`、`channel`、`seq`、`sort`、`owner`、`handoff`、
+  `version`、`id`、`agent`、`detail`、`event`、`task`、`message`），容量上限
+  返回 `limit_exceeded`。
+- 同一输入序列在解释器与原生 LLVM 后端产生逐字节相同输出，原生二次运行
+  结果一致。
+
+### 10.3 容量上限与稳定错误码
+
+常量：`max_channels`（8）、`max_tasks`（8）、`max_channel_cap`（8）、
+`max_history`（64）、`max_message_len`（4096 字节，仅 string 消息体）、
+`max_name_len`（64）、`max_agent_len`（64）、`max_task_len`（64）、
+`max_state_bytes`（262144）、`tag_collab`（`anlang.collab/1`）。频道名/agent/
+任务标识非空且仅接受 ASCII `[A-Za-z0-9_.-]`。
 
 | 码 | 名称 | 含义 |
 |---|---|---|
@@ -321,3 +397,30 @@ RFC item 5（确定性执行与重放）的纯 AnLang 实现位于 `anlang/lib/s
   摘要的主动攻击者模型，仅检测结构/确定性篡改（调用方期望值用于 effect 载荷
   校验）；未提供持久化/文件存储、压缩、并发追加、跨进程锁或性能基准；未接入
   真实工具执行器/MCP 工具调用路径/VS Code 扩展。
+| 1 | `invalid_state` | 状态 JSON/字段/排序/跨引用/标签非法或非规范 |
+| 2 | `invalid_argument` | API 参数非法（如 agent 标识） |
+| 3 | `invalid_channel` | 频道名非法或容量为 0 |
+| 4 | `invalid_task` | 任务标识非法 |
+| 5 | `not_found` | 频道、任务、消息或历史序号不存在 |
+| 6 | `backpressure` | 频道缓冲已满 |
+| 7 | `denied` | owner 或 handoff 目标校验拒绝 |
+| 8 | `conflict` | 频道/任务重复或 handoff 状态冲突 |
+| 9 | `limit_exceeded` | 容量、长度或状态字节上限超限 |
+| 10 | `invalid_status` | 任务状态名非法或迁移不允许 |
+
+`error_name(code)` 返回稳定名称（未知码为 `unknown`）。
+
+### 10.4 当前状态与未验证项
+
+- 状态：`make agent-collab-test` 通过 170 项检查并输出
+  `agent collab smoke ok: 170 checks ...`；覆盖正例（频道/消息/任务/
+  handoff/历史/统计）、负例（非法参数/标识符/状态/迁移/权限/handoff/非规范
+  序列化）、边界（64 字节标识符、8 容量频道与 4096/4097 string、7/8/9 条
+  频道与任务、64/65 条历史、cap 0/9）、背压、确定性重跑、解释器与原生逐字节
+  对拍、独立 Python 参考模型、跨模块导入（helper 模块）以及 ASan/LSan；
+  源码检查确认无 `unsafe`/`ptr.*` token。
+- 未验证项：仅在当前 Linux x86_64 宿主机验证解释器与 clang 原生双后端，
+  Windows/macOS/BSD 未单独验证；模型是纯函数式不可变状态字符串，不提供真实
+  并发/线程/进程通信、网络传输、持久化、崩溃恢复、跨进程锁、事务或性能
+  基准；容量上限（8 频道/8 任务/64 历史）为有界垂直切片默认值，更大工作集
+  与索引结构未验证；未接入 `std.agent` 审计日志、MCP 或 VS Code 扩展。
