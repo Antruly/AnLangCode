@@ -27,7 +27,7 @@ AnLangCode/AnLang 发布验收要求。
 | VS Code 扩展 | `0.1.6` | `editors/vscode/package.json` | 编辑器测试构建按 patch 递增；README 徽章与安装示例已同步，生成的 `.vsix` 不再入库 |
 | deb 包 | 由 `include/anlangc/version.h` 派生 | `scripts/package_deb.py` | `make deb` 生成 `dist/anlangc_<version>_<arch>.deb`；门禁还会在临时目录构建并解包运行解释器/原生探针 |
 | VSIX | 由 `editors/vscode/package.json` 派生 | `scripts/package_vsix.py` | 门禁在临时目录打包并校验 manifest/入口/版本 |
-| Windows 包 | 由 `include/anlangc/version.h` 派生 | `Makefile.win`、`scripts/win_package.sh`、`scripts/win_package.py` | `make -f Makefile.win win-dist` 生成确定性 zip/manifest/SHA-256，Windows 10 VM 已验证，见 `PKG-003` |
+| Windows 包 | 由 `include/anlangc/version.h` 派生 | `Makefile.win`、`scripts/win_package.sh`、`scripts/win_package.py` | `make -f Makefile.win win-dist` 生成确定性 zip/manifest/SHA-256，Windows 10 VM 历史归档验证了打包流程（当前基线复跑见 `WIN-VERIFY-001`），见 `PKG-003` |
 
 ## 审计矩阵
 
