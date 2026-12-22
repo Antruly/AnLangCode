@@ -720,6 +720,25 @@ static bool write_type(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
   }
   if (!is_list(e)) return true;
   if (e->as.list.len == 0) return append_s(ctx, out, "()");
+  if (atom_is(e->as.list.items[0], "dyn")) {
+    if (!append_s(ctx, out, "(dyn")) return false;
+    for (size_t i = 1u; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ")) return false;
+      const anl_sexpr *it = e->as.list.items[i];
+      if (i == 1u && is_atom(it)) {
+        size_t tl = 0;
+        const char *tn = resolve_trait_name(rw, it->as.atom.data,
+                                            it->as.atom.len, &tl);
+        if (!tn) return false;
+        if (!append(ctx, out, tn, tl)) return false;
+      } else if (is_atom(it)) {
+        if (!append(ctx, out, it->as.atom.data, it->as.atom.len)) return false;
+      } else if (!write_type(rw, out, it)) {
+        return false;
+      }
+    }
+    return append_s(ctx, out, ")");
+  }
   if (atom_is(e->as.list.items[0], "assoc-type") && e->as.list.len >= 4u &&
       is_atom(e->as.list.items[1]) && is_atom(e->as.list.items[2])) {
     size_t tl = 0;
@@ -1084,6 +1103,75 @@ static bool write_expr(imp_rew *rw, anl_buf *out, const anl_sexpr *e) {
     const anl_sexpr *cname = e->as.list.items[2];
     if (!is_atom(cname)) return fail(ctx, "invalid const.trait name");
     if (!write_atom_raw(ctx, out, cname)) return false;
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "dyn.make") && e->as.list.len >= 2u) {
+    if (!append_s(ctx, out, "(dyn.make")) return false;
+    for (size_t i = 1u; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ")) return false;
+      const anl_sexpr *it = e->as.list.items[i];
+      if (i == 1u && is_atom(it)) {
+        size_t tl = 0;
+        const char *tn = resolve_trait_name(rw, it->as.atom.data,
+                                            it->as.atom.len, &tl);
+        if (!tn) return false;
+        if (!append(ctx, out, tn, tl)) return false;
+      } else if (!write_expr(rw, out, it)) {
+        return false;
+      }
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "call.dyn") && e->as.list.len >= 3u) {
+    if (!append_s(ctx, out, "(call.dyn")) return false;
+    const anl_sexpr *target = e->as.list.items[1];
+    if (!is_atom(target)) return fail(ctx, "invalid call.dyn target");
+    size_t tl = 0;
+    const char *tn = resolve_trait_name(rw, target->as.atom.data,
+                                        target->as.atom.len, &tl);
+    if (!tn) return false;
+    if (!append_s(ctx, out, " ") || !append(ctx, out, tn, tl)) return false;
+    const anl_sexpr *mname = e->as.list.items[2];
+    if (!is_atom(mname)) return fail(ctx, "invalid call.dyn method");
+    if (!append_s(ctx, out, " ") || !write_atom_raw(ctx, out, mname))
+      return false;
+    for (size_t i = 3u; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
+    return append_s(ctx, out, ")");
+  }
+  if (atom_is(head, "method") && e->as.list.len >= 3u) {
+    if (!append_s(ctx, out, "(method")) return false;
+    const anl_sexpr *target = e->as.list.items[1];
+    if (is_list(target) && target->as.list.len == 2u &&
+        is_atom(target->as.list.items[0])) {
+      size_t tl = 0;
+      const char *tn = resolve_trait_name(rw, target->as.list.items[0]->as.atom.data,
+                                          target->as.list.items[0]->as.atom.len,
+                                          &tl);
+      if (!tn) return false;
+      if (!append_s(ctx, out, " (") || !append(ctx, out, tn, tl) ||
+          !append_s(ctx, out, " ") ||
+          !write_type(rw, out, target->as.list.items[1]) ||
+          !append_s(ctx, out, ")")) return false;
+    } else if (is_atom(target)) {
+      size_t tl = 0;
+      const char *tn = resolve_trait_name(rw, target->as.atom.data,
+                                          target->as.atom.len, &tl);
+      if (!tn) return false;
+      if (!append_s(ctx, out, " ") || !append(ctx, out, tn, tl)) return false;
+    } else if (!append_s(ctx, out, " ") || !write_expr(rw, out, target)) {
+      return false;
+    }
+    const anl_sexpr *mname = e->as.list.items[2];
+    if (!is_atom(mname)) return fail(ctx, "invalid method value name");
+    if (!append_s(ctx, out, " ") || !write_atom_raw(ctx, out, mname))
+      return false;
+    for (size_t i = 3u; i < e->as.list.len; ++i) {
+      if (!append_s(ctx, out, " ") || !write_expr(rw, out, e->as.list.items[i]))
+        return false;
+    }
     return append_s(ctx, out, ")");
   }
   if (atom_is(head, "call.trait") && e->as.list.len >= 3u) {

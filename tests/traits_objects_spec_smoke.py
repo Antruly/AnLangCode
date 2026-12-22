@@ -678,7 +678,7 @@ def test_rejections():
   (fn main (params) (ret u32) (effects) (return (call helper))))
 ''', encoding="utf-8")
     cases.append(("imported_dyn", main_path, "E_UNKNOWN_NAME", "NAME",
-                  "unknown type dyn"))
+                  "unknown trait Tr"))
 
     for label, path, code, rule, message in cases:
         expect_rejection(label, path, code, rule, message)

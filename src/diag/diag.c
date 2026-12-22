@@ -129,6 +129,8 @@ const char *anl_diag_code_name(anl_diag_code code) {
       return "E_IMPL_CONFLICT";
     case ANL_DIAG_E_TRAIT_METHOD:
       return "E_TRAIT_METHOD";
+    case ANL_DIAG_E_TRAIT_OBJECT:
+      return "E_TRAIT_OBJECT";
   }
   return "UNKNOWN";
 }

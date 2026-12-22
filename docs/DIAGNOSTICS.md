@@ -1,6 +1,6 @@
 # 编译器诊断错误码目录
 
-本目录扫描 `src/` 中的全部 `E_` 错误码（当前 32 个，权威映射位于
+本目录扫描 `src/` 中的全部 `E_` 错误码（当前 33 个，权威映射位于
 `include/anlangc/diag.h` 与 `src/diag/diag.c`），为每个错误码记录名称、触发条件、
 最小可复现负例，以及解释器/原生后端/前端检查阶段的一致行为。
 
@@ -595,4 +595,22 @@
   (trait Eq (fn eq (params (a Self) (b Self)) (ret bool) (effects)))
   (impl Eq u64)
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
+```
+
+## `E_TRAIT_OBJECT`
+
+- **名称**: trait 对象/方法值违反对象安全 / trait object
+- **阶段**: 前端与结构后检查（`TYPE`）
+- **触发条件**: `(dyn.make ...)` / `(call.dyn ...)` 引用的 trait 不满足对象安全（例如方法按值接收 `Self`、返回 `Self`、关联类型/常量、泛型方法或非对象安全 supertrait），或 `(method (TRAIT (dyn Trait)) METHOD)` 未绑定接收者。
+- **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在前端或结构后检查阶段以 `E_TRAIT_OBJECT` 拒绝，不进入解释器或 LLVM 后端，不产生输出文件。
+- **示例模式**: check
+
+```anl
+(anl 1
+  (module example.diag_trait_object)
+  (trait Tr (fn get (params (c Self)) (ret u64) (effects)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let d (dyn.make Tr (const u64 1)))
+    (drop d)
+    (return (const u32 0))))
 ```

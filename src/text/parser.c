@@ -8,6 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef enum core_dyn_gate_kind {
+  CORE_DYN_GATE_NONE = 0,
+  CORE_DYN_GATE_TYPE,
+  CORE_DYN_GATE_DYN_MAKE,
+  CORE_DYN_GATE_CALL_DYN,
+  CORE_DYN_GATE_METHOD
+} core_dyn_gate_kind;
+
 typedef struct anl_core_parser {
   anl_arena *arena;
   anl_diag_list *diags;
@@ -24,6 +32,8 @@ typedef struct anl_core_parser {
   const anl_sexpr *cur_trait_name;
   const anl_sexpr *cur_gat_type_params;
   const anl_sexpr *gat_expr;
+  const anl_sexpr *dyn_gate_expr;
+  core_dyn_gate_kind dyn_gate_kind;
   const anl_sexpr *trait_decls[1024];
   size_t trait_decl_count;
   const anl_sexpr *impl_decls[1024];
@@ -101,6 +111,28 @@ static bool core_fail_type(anl_core_parser *p, const anl_sexpr *expr,
   }
   p->failed = true;
   return false;
+}
+
+static void core_note_dyn_gate(anl_core_parser *p, const anl_sexpr *expr,
+                               core_dyn_gate_kind kind) {
+  if (expr == NULL) return;
+  if (p->dyn_gate_expr == NULL) {
+    p->dyn_gate_expr = expr;
+    p->dyn_gate_kind = kind;
+    return;
+  }
+  bool old_type = p->dyn_gate_kind == CORE_DYN_GATE_TYPE;
+  bool new_type = kind == CORE_DYN_GATE_TYPE;
+  if (old_type && !new_type) {
+    p->dyn_gate_expr = expr;
+    p->dyn_gate_kind = kind;
+    return;
+  }
+  if (!old_type && new_type) return;
+  if (expr->span.start < p->dyn_gate_expr->span.start) {
+    p->dyn_gate_expr = expr;
+    p->dyn_gate_kind = kind;
+  }
 }
 
 static anl_sexpr *core_new_atom(anl_core_parser *p, const char *text,
@@ -573,6 +605,10 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                 const anl_sexpr *type_params,
                                 bool inst_arg, bool in_type_app) {
   if (is_atom(expr)) {
+    if (atom_is(expr, "dyn")) {
+      return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "dyn type must be (dyn TRAIT)");
+    }
     if (p->allow_self_type && atom_is(expr, "Self")) {
       return true;
     }
@@ -642,6 +678,29 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
     return core_fail(p, expr, "type form must start with an atom");
   }
 
+  if (atom_is(head, "dyn")) {
+    if (len == 1u) {
+      return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "dyn type must be (dyn TRAIT)");
+    }
+    if (len > 2u) {
+      return core_fail_at_code(
+          p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "dyn type takes exactly one trait in this version");
+    }
+    if (!is_atom(items[1]) || !is_type_name_atom_core(items[1])) {
+      return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "dyn type must be (dyn TRAIT)");
+    }
+    if (core_find_trait_decl(p, items[1]) == NULL) {
+      return core_fail_fmt(p, items[1], ANL_DIAG_UNKNOWN_NAME, "NAME",
+                           "unknown trait %.*s",
+                           (int)items[1]->as.atom.len,
+                           items[1]->as.atom.data);
+    }
+    core_note_dyn_gate(p, expr, CORE_DYN_GATE_TYPE);
+    return true;
+  }
   if (atom_is(head, "ptr-const")) {
     return core_fail_type(p, expr,
                           "ptr-const is only allowed in .anlbind bindings");
@@ -1326,6 +1385,185 @@ static const anl_sexpr *trait_find_assoc_const_decl_core(const anl_sexpr *trait,
     }
   }
   return NULL;
+}
+
+static const anl_sexpr *core_fn_field(const anl_sexpr *fn,
+                                     const char *name) {
+  if (!is_list(fn)) return NULL;
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    if (is_form(fn->as.list.items[i], name)) return fn->as.list.items[i];
+  }
+  return NULL;
+}
+
+static bool core_type_mentions_self(const anl_sexpr *t) {
+  if (is_atom(t)) return atom_is(t, "Self");
+  if (!is_list(t)) return false;
+  for (size_t i = 0; i < t->as.list.len; ++i) {
+    if (core_type_mentions_self(t->as.list.items[i])) return true;
+  }
+  return false;
+}
+
+static bool core_trait_object_problem(anl_core_parser *p,
+                                      const anl_sexpr *trait,
+                                      const anl_sexpr *trait_name,
+                                      const anl_sexpr **visited,
+                                      size_t *visited_count, char *msg,
+                                      size_t cap) {
+  if (!is_list(trait) || !is_atom(trait_name)) return true;
+  for (size_t i = 0; i < *visited_count; ++i) {
+    if (atoms_equal(visited[i], trait_name)) return true;
+  }
+  if (*visited_count >= 32u) return true;
+  visited[(*visited_count)++] = trait_name;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (is_form(item, "type-params")) {
+      snprintf(msg, cap, "trait %.*s is not object-safe: trait type parameters",
+               (int)trait_name->as.atom.len, trait_name->as.atom.data);
+      return false;
+    }
+    if (core_trait_super_clause_item(item)) {
+      for (size_t j = 1; j < item->as.list.len; ++j) {
+        const anl_sexpr *sup = item->as.list.items[j];
+        if (!is_atom(sup)) continue;
+        const anl_sexpr *parent = core_find_trait_decl(p, sup);
+        if (parent == NULL) continue;
+        char inner[512];
+        inner[0] = '\0';
+        if (!core_trait_object_problem(p, parent, sup, visited, visited_count,
+                                       inner, sizeof(inner))) {
+          snprintf(msg, cap,
+                   "trait %.*s is not object-safe: supertrait %.*s is not "
+                   "object-safe",
+                   (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                   (int)sup->as.atom.len, sup->as.atom.data);
+          return false;
+        }
+      }
+      continue;
+    }
+    if (is_form(item, "assoc") && item->as.list.len >= 3u &&
+        is_atom(item->as.list.items[1]) && is_atom(item->as.list.items[2])) {
+      if (atom_is(item->as.list.items[1], "type")) {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: associated type %.*s",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 (int)item->as.list.items[2]->as.atom.len,
+                 item->as.list.items[2]->as.atom.data);
+        return false;
+      }
+      if (atom_is(item->as.list.items[1], "const")) {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: associated const %.*s",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 (int)item->as.list.items[2]->as.atom.len,
+                 item->as.list.items[2]->as.atom.data);
+        return false;
+      }
+    }
+    if (!is_form(item, "fn")) continue;
+    const anl_sexpr *mname = item->as.list.len >= 2u
+                                 ? item->as.list.items[1] : NULL;
+    for (size_t j = 2; j < item->as.list.len; ++j) {
+      const anl_sexpr *part = item->as.list.items[j];
+      if (is_form(part, "type-params")) {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: generic method %.*s",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 mname != NULL ? (int)mname->as.atom.len : 0,
+                 mname != NULL ? mname->as.atom.data : "");
+        return false;
+      }
+      if (is_form(part, "bounds") || is_form(part, "where")) {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: method %.*s has bounds",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 mname != NULL ? (int)mname->as.atom.len : 0,
+                 mname != NULL ? mname->as.atom.data : "");
+        return false;
+      }
+    }
+    const anl_sexpr *params = core_fn_field(item, "params");
+    if (params != NULL && is_list(params)) {
+      for (size_t pi = 1; pi < params->as.list.len; ++pi) {
+        const anl_sexpr *param = params->as.list.items[pi];
+        if (!is_list(param) || param->as.list.len != 2u) continue;
+        const anl_sexpr *pt = param->as.list.items[1];
+        if (!core_type_mentions_self(pt)) continue;
+        if (pi == 1u) {
+          if (is_list(pt) && pt->as.list.len == 3u &&
+              is_atom(pt->as.list.items[0]) &&
+              (atom_is(pt->as.list.items[0], "ref") ||
+               atom_is(pt->as.list.items[0], "ref-mut")) &&
+              is_atom(pt->as.list.items[2]) &&
+              atom_is(pt->as.list.items[2], "Self")) {
+            continue;
+          }
+          bool by_value =
+              (is_atom(pt) && atom_is(pt, "Self")) ||
+              (is_list(pt) && pt->as.list.len == 2u &&
+               is_atom(pt->as.list.items[0]) &&
+               atom_is(pt->as.list.items[0], "own") &&
+               is_atom(pt->as.list.items[1]) &&
+               atom_is(pt->as.list.items[1], "Self"));
+          if (by_value) {
+            snprintf(msg, cap,
+                     "trait %.*s is not object-safe: method %.*s takes Self "
+                     "by value",
+                     (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                     mname != NULL ? (int)mname->as.atom.len : 0,
+                     mname != NULL ? mname->as.atom.data : "");
+            return false;
+          }
+        }
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: method %.*s mentions Self "
+                 "outside receiver",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 mname != NULL ? (int)mname->as.atom.len : 0,
+                 mname != NULL ? mname->as.atom.data : "");
+        return false;
+      }
+    }
+    const anl_sexpr *ret = core_fn_field(item, "ret");
+    if (ret != NULL && is_list(ret) && ret->as.list.len == 2u &&
+        core_type_mentions_self(ret->as.list.items[1])) {
+      const anl_sexpr *rt = ret->as.list.items[1];
+      if (is_atom(rt) && atom_is(rt, "Self")) {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: method %.*s returns Self",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 mname != NULL ? (int)mname->as.atom.len : 0,
+                 mname != NULL ? mname->as.atom.data : "");
+      } else {
+        snprintf(msg, cap,
+                 "trait %.*s is not object-safe: method %.*s mentions Self "
+                 "outside receiver",
+                 (int)trait_name->as.atom.len, trait_name->as.atom.data,
+                 mname != NULL ? (int)mname->as.atom.len : 0,
+                 mname != NULL ? mname->as.atom.data : "");
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool core_require_trait_object_safe(anl_core_parser *p,
+                                           const anl_sexpr *trait_name,
+                                           const anl_sexpr *trait,
+                                           const anl_sexpr *at) {
+  char msg[512];
+  msg[0] = '\0';
+  const anl_sexpr *visited[32];
+  size_t visited_count = 0;
+  if (core_trait_object_problem(p, trait, trait_name, visited,
+                                &visited_count, msg, sizeof(msg))) {
+    return true;
+  }
+  return core_fail_fmt(p, at, ANL_DIAG_E_TRAIT_OBJECT, "TYPE", "%s", msg);
 }
 
 static bool core_int_scalar_type_info(const anl_sexpr *t, unsigned *bits,
@@ -2563,8 +2801,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "index.proven.shared", "index.proven.mut",
       "bytes.borrow_elem.shared", "bytes.borrow_elem.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
-      "result.make-ok", "result.make-err",
-      "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
+      "result.make-ok", "result.make-err", "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond", "dyn.make", "call.dyn", "method",
       "extern.global.get", "extern.global.set",
       "ffi.make", "ffi.get", "export.fnptr",
       "slice.from.shared", "slice.from.mut", "slice.len",
@@ -2958,6 +3195,153 @@ static bool validate_call_trait_form(anl_core_parser *p,
   return true;
 }
 
+static bool core_validate_dyn_make_form(anl_core_parser *p,
+                                         const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len != 3u ||
+      !is_atom(form->as.list.items[1]) ||
+      !is_type_name_atom_core(form->as.list.items[1])) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "dyn.make must be (dyn.make TRAIT EXPR)");
+  }
+  const anl_sexpr *trait_name = form->as.list.items[1];
+  const anl_sexpr *trait = core_find_trait_decl(p, trait_name);
+  if (trait == NULL) {
+    return core_fail_fmt(p, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait %.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data);
+  }
+  if (!core_require_trait_object_safe(p, trait_name, trait, form)) {
+    return false;
+  }
+  core_note_dyn_gate(p, form, CORE_DYN_GATE_DYN_MAKE);
+  return true;
+}
+
+static bool core_validate_call_dyn_form(anl_core_parser *p,
+                                         const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len < 4u ||
+      !is_atom(form->as.list.items[1]) ||
+      !is_type_name_atom_core(form->as.list.items[1])) {
+    return core_fail_at_code(
+        p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "call.dyn must be (call.dyn TRAIT METHOD RECEIVER ARG...)");
+  }
+  const anl_sexpr *trait_name = form->as.list.items[1];
+  const anl_sexpr *method_name = form->as.list.items[2];
+  const anl_sexpr *trait = core_find_trait_decl(p, trait_name);
+  if (trait == NULL) {
+    return core_fail_fmt(p, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait %.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data);
+  }
+  if (!is_atom(method_name) || !is_ident_atom(method_name)) {
+    return core_fail_at_code(p, method_name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "call.dyn method must be a method name");
+  }
+  if (trait_find_method_core(trait, method_name) == NULL) {
+    return core_fail_fmt(p, method_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait method %.*s.%.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data,
+                         (int)method_name->as.atom.len,
+                         method_name->as.atom.data);
+  }
+  if (!core_require_trait_object_safe(p, trait_name, trait, form)) {
+    return false;
+  }
+  core_note_dyn_gate(p, form, CORE_DYN_GATE_CALL_DYN);
+  return true;
+}
+
+static bool core_validate_method_form(anl_core_parser *p,
+                                      const anl_sexpr *form) {
+  if (!is_list(form) || form->as.list.len < 3u) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "ANL",
+                             "unknown expression form");
+  }
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  bool explicit_trait = false;
+  const anl_sexpr *trait_name = NULL;
+  const anl_sexpr *explicit_type = NULL;
+  const anl_sexpr *method_name = NULL;
+  bool has_receiver = false;
+  if (len == 3u) {
+    if (is_list(items[1]) && items[1]->as.list.len == 2u &&
+        is_atom(items[1]->as.list.items[0])) {
+      explicit_trait = true;
+      trait_name = items[1]->as.list.items[0];
+      explicit_type = items[1]->as.list.items[1];
+      method_name = items[2];
+    } else {
+      return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "ANL",
+                               "unknown expression form");
+    }
+  } else if (len == 4u) {
+    if (is_list(items[1]) && items[1]->as.list.len == 2u &&
+        is_atom(items[1]->as.list.items[0])) {
+      explicit_trait = true;
+      trait_name = items[1]->as.list.items[0];
+      explicit_type = items[1]->as.list.items[1];
+      method_name = items[2];
+    } else if (is_atom(items[1])) {
+      trait_name = items[1];
+      method_name = items[2];
+    } else {
+      return core_fail_at_code(
+          p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+          "method value must be (method (TRAIT TYPE) METHOD RECEIVER) or "
+          "(method TRAIT METHOD RECEIVER)");
+    }
+    has_receiver = true;
+  } else {
+    return core_fail_at_code(
+        p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+        "method value takes only a receiver; partial application is not "
+        "supported in this version");
+  }
+  if (!is_atom(trait_name) || !is_type_name_atom_core(trait_name)) {
+    return core_fail_at_code(p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "method value trait must be a trait name");
+  }
+  const anl_sexpr *trait = core_find_trait_decl(p, trait_name);
+  if (trait == NULL) {
+    return core_fail_fmt(p, trait_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait %.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data);
+  }
+  if (!is_atom(method_name) || !is_ident_atom(method_name)) {
+    return core_fail_at_code(p, method_name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                             "method value method must be a method name");
+  }
+  if (trait_find_method_core(trait, method_name) == NULL) {
+    return core_fail_fmt(p, method_name, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                         "unknown trait method %.*s.%.*s",
+                         (int)trait_name->as.atom.len,
+                         trait_name->as.atom.data,
+                         (int)method_name->as.atom.len,
+                         method_name->as.atom.data);
+  }
+  if (explicit_trait && explicit_type != NULL) {
+    if (!validate_type_flags(p, explicit_type, p->cur_type_params, false,
+                             false)) {
+      return false;
+    }
+    if (!has_receiver && is_list(explicit_type) &&
+        explicit_type->as.list.len == 2u &&
+        is_atom(explicit_type->as.list.items[0]) &&
+        atom_is(explicit_type->as.list.items[0], "dyn")) {
+      return core_fail_at_code(p, form, ANL_DIAG_E_TRAIT_OBJECT, "TYPE",
+                               "dyn method value requires a receiver");
+    }
+  }
+  core_note_dyn_gate(p, form, CORE_DYN_GATE_METHOD);
+  return true;
+}
+
 static bool validate_assoc_const_form(anl_core_parser *p,
                                       const anl_sexpr *form) {
   if (!is_list(form) || form->as.list.len != 4u) {
@@ -3085,6 +3469,15 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
   }
   if (atom_is(head, "call.trait")) {
     return validate_call_trait_form(p, form);
+  }
+  if (atom_is(head, "dyn.make")) {
+    return core_validate_dyn_make_form(p, form);
+  }
+  if (atom_is(head, "call.dyn")) {
+    return core_validate_call_dyn_form(p, form);
+  }
+  if (atom_is(head, "method")) {
+    return core_validate_method_form(p, form);
   }
   if (atom_is(head, "assoc-const")) {
     return validate_assoc_const_form(p, form);
@@ -3802,6 +4195,28 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
     return core_fail_at_code(
         p, p->gat_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
         "generic associated types are not supported in this version");
+  }
+  if (p->dyn_gate_expr != NULL) {
+    switch (p->dyn_gate_kind) {
+      case CORE_DYN_GATE_TYPE:
+        return core_fail_at_code(p, p->dyn_gate_expr, ANL_DIAG_UNKNOWN_NAME,
+                                 "NAME", "unknown type dyn");
+      case CORE_DYN_GATE_DYN_MAKE:
+        return core_fail_at_code(
+            p, p->dyn_gate_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+            "dyn.make is not supported in this version");
+      case CORE_DYN_GATE_CALL_DYN:
+        return core_fail_at_code(
+            p, p->dyn_gate_expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+            "call.dyn is not supported in this version");
+      case CORE_DYN_GATE_METHOD:
+        return core_fail_at_code(p, p->dyn_gate_expr,
+                                 ANL_DIAG_TYPE_INVALID, "ANL",
+                                 "unknown expression form");
+      case CORE_DYN_GATE_NONE:
+      default:
+        break;
+    }
   }
   /* Normalize trait/impl declarations out of the types section. */
   if (raw_types != NULL) {

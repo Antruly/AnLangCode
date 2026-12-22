@@ -354,6 +354,12 @@ def check_repo_sync(root):
         errors.append("anlang/docs/STDLIB.md missing")
     elif stdlib_doc.read_bytes() != submodule_doc.read_bytes():
         errors.append("docs/STDLIB.md and anlang/docs/STDLIB.md differ")
+    catalog_text = docs_path.read_text(encoding="utf-8")
+    if "## `E_TRAIT_OBJECT`" not in catalog_text:
+        errors.append("docs/DIAGNOSTICS.md missing E_TRAIT_OBJECT entry")
+    diag_h = root / "include" / "anlangc" / "diag.h"
+    if diag_h.is_file() and "ANL_DIAG_E_TRAIT_OBJECT" not in diag_h.read_text(encoding="utf-8"):
+        errors.append("include/anlangc/diag.h missing ANL_DIAG_E_TRAIT_OBJECT")
     return errors
 
 

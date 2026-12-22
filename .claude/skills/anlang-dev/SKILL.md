@@ -43,6 +43,7 @@ make traits-gat-spec-test # 阶段 7 GAT 规格设计门禁：docs/TRAITS_GAT.md
 make traits-gat-syntax-test # 阶段 7A GAT 语法与数据模型门禁：`.anl`/`.anlir`/import 展开结构化保留 GAT 声明、impl 绑定与带实参投影，名称/元数/畸形/重复约束稳定诊断，结构后仍统一 E_UNSUPPORTED 拒绝，阶段 2–6 非 GAT 双后端回归与 sanitized 编译器检查（tests/traits_gat_syntax_smoke.py）
 make traits-gat-test # 阶段 7B GAT 具体实现门禁：具体 impl 绑定/投影解析、方法签名与默认体替换、泛型函数投影单态化、`const.trait` 目标归一化、递归预算/环检测、结构/枚举/result 绑定、负例/边界/`.anlir`/import、双后端逐行对拍与 ASan/LSan（tests/traits_gat_smoke.py）
 make gmap-each-test  # std.gmap/std.gset 纯回调 each/fold 双后端测试（GMAP_EACH_OK/GSET_EACH_OK）
+make traits-object-syntax-test # 阶段 8A trait 对象/方法值语法、类型与诊断码门禁：`.anl`/`.anlir`/import 展开结构化保留 `(dyn Trait)`、`(dyn.make ...)`、`(call.dyn ...)`、`(method ...)`，新增 `E_TRAIT_OBJECT` 与畸形/未知 trait/对象安全诊断，统一 `.anlir` dyn 拒绝路径，结构合法未实现执行路径统一 `E_UNSUPPORTED`/既有拒绝文本，非 trait 泛型与静态 trait 双后端回归及 ASan/LSan（tests/traits_object_syntax_smoke.py）
 make sync-test       # AI skills/MCP/docs/stdlib/Makefile sync check
 make stdlib-evidence-test # stdlib acceptance evidence matrix, key smoke markers, dual-backend gap tests
 make simd-test       # u8x16 SIMD builtins and std.simd parity

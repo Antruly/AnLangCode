@@ -43,7 +43,8 @@ typedef enum anl_diag_code {
   ANL_DIAG_E_TRAIT_BOUND,
   ANL_DIAG_E_ORPHAN_IMPL,
   ANL_DIAG_E_IMPL_CONFLICT,
-  ANL_DIAG_E_TRAIT_METHOD
+  ANL_DIAG_E_TRAIT_METHOD,
+  ANL_DIAG_E_TRAIT_OBJECT
 } anl_diag_code;
 
 typedef struct anl_span {

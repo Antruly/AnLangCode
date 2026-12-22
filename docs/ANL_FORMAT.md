@@ -128,14 +128,32 @@
 - 类型语法新增类型应用 `(Ctor TYPE...)`，其中 `Ctor` 是已声明泛型类型，元数必须匹配；无参数类型只能写原子形式。模板体内类型参数可以出现在函数值类型 `(fn ...)` 的参数/返回位置（引用外层绑定的类型参数），但不得本身再被应用；函数类型自身不得声明 `(type-params ...)`；`(inst ...)` 只能作为 `(call ...)` 目标或 `(fnref ...)` 目标。
 - 调用泛型函数写显式实例化 `(call (inst NAME TYPE...) ARG...)`，取得单态函数值写 `(fnref (inst NAME TYPE...))`；省略 `(inst ...)`（裸调用/裸 `fnref` 泛型函数）、对非泛型函数写 `(inst ...)`、类型实参元数不符、未知模板或在 `let`/参数/返回类型/`call.fn` 目标等非 `call`/非 `fnref` 目标位置使用 `(inst ...)` 都会在解析/结构检查阶段报错。
 - 阶段 12(f2b2)-4e-1 起函数签名在可选 `(type-params ...)`/`(bounds ...)`/`(where ...)` 之后、`(params ...)` 之前还允许可选 `(regions r1 r2 ...)` 与可选单个 `(outlives r1 r2)`；区域名为标识符、不得重复或使用 `frame`/`static`，并为该函数签名/函数体类型中的 `(ref r T)`/`(ref-mut r T)`/`(slice ...)` 绑定区域名。未声明区域在类型检查阶段报 `E_UNKNOWN_NAME` `"unknown region"`；不写这些子句的函数保持原有行为。跨模块调用带 `(regions ...)` 的模板时前端按实参引用映射形式区域并替换返回类型区域；`.anh` 模板、跨模块导入与实例缓存保留区域形状。
-- 阶段 2/3/4/5/6 起支持静态 trait/impl/约束切片、默认方法、泛型 impl、关联类型与关联常量（完整设计、错误码表与迁移路径见 [TRAITS.md](TRAITS.md)，阶段 7 GAT 泛型关联类型规格设计见 [TRAITS_GAT.md](TRAITS_GAT.md)，测试入口 `make traits-test`、`make traits-spec-test`、`make traits-default-test`、`make traits-generic-test`、`make traits-assoc-test`、`make traits-const-test` 与 `make traits-gat-spec-test`）：
+- 阶段 2/3/4/5/6 起支持静态 trait/impl/约束切片、默认方法、泛型 impl、关联类型与关联常量（完整设计、错误码表与迁移路径见 [TRAITS.md](TRAITS.md)，阶段 7 GAT 泛型关联类型规格设计见 [TRAITS_GAT.md](TRAITS_GAT.md)，阶段 8 trait 对象/方法值语法与诊断见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)，测试入口 `make traits-test`、`make traits-spec-test`、`make traits-default-test`、`make traits-generic-test`、`make traits-assoc-test`、`make traits-const-test`、`make traits-gat-spec-test`、`make traits-object-spec-test` 与 `make traits-object-syntax-test`）：
   - 顶层 `(trait NAME ...)` 声明能力接口，子项为 `(fn METHOD (params ...) (ret ...) (effects ...) [默认体...])`、`(assoc type NAME)` 或 supertrait 子句 `(supertrait Parent...)` / `(supertraits Parent...)` 或 `(assoc const NAME TYPE VALUE)`（TYPE 为整数标量类型，VALUE 为纯整数字面量/既有 const 形式）；方法签名可使用 `Self`、当前 trait 声明的关联类型名、`(regions ...)`/`(outlives ...)`/`(safety ...)`，不支持泛型 trait 方法；supertrait 父 trait 必须已声明、不可重复或成环，`impl Child for T`（具体/泛型/blanket）必须同时具备通过 impl 表或 bounds 求解的 `impl Parent for T`（否则 `E_TRAIT_BOUND`），`(bounds (Child T))`/`(where (Child T))` 通过 supertrait 传递蕴含允许 `(call.trait Parent ...)` 与默认体/关联投影解析；supertrait 子句只允许在 trait 声明中（其他位置报 `E_TYPE_INVALID`）；GAT 泛型关联类型实现（当前仍以稳定 `E_UNSUPPORTED` 文本 `generic associated types are not supported in this version` 拒绝，阶段 7 规格见 [TRAITS_GAT.md](TRAITS_GAT.md)）与遗留 `(super ...)` 形态以 `E_UNSUPPORTED` 拒绝；
   - 顶层 `(impl [type-params] [bounds] TRAIT TYPE [(assoc type NAME TYPE)|(assoc const NAME VALUE)...] (fn METHOD ...)...)` 为具体闭合类型（标量/`bool`/`string`、具体命名 struct/enum 或具体类型应用）或泛型/blanket 模式实现 trait；泛型 impl 形式为 `(impl (type-params (T ...)) [(bounds|where (TRAIT TYPE)...)] TRAIT TYPE ...)`，目标可使用嵌套类型应用（如 `(Box (Box T))`）、多类型参数与裸类型参数 blanket 目标，每个类型参数必须被目标使用且不可被应用，bounds 仅在声明 type-params 时允许且 bounds/where 不可同时/重复出现；impl 级 bounds 在实例化时随具体类型实参传递并递归求解（缺失/递归义务报 `E_TRAIT_BOUND`）。每个 trait 关联类型与关联常量必须在 impl 中恰好绑定一次（关联类型绑定为具体类型、既有泛型实例或泛型 impl 类型参数；关联常量绑定为与声明 TYPE 匹配的纯整数字面量/既有 `(const TYPE LITERAL)` 形式；缺失/多余报 `E_TRAIT_METHOD`，重复报 `E_IMPL_CONFLICT`，非法绑定类型或值类型/范围不符报 `E_TYPE_INVALID`）；方法名集合与签名（`Self := TYPE` 与关联类型名 := 绑定后的参数/返回/区域 alpha 等价/安全属性/效果）必须与 trait 一致，模板/具体/blanket 模式重叠报 `E_IMPL_CONFLICT`，跨模块孤儿实现（头部为外部类型或未覆盖类型参数）报 `E_ORPHAN_IMPL`，方法缺失/多余/签名不匹配报 `E_TRAIT_METHOD`，仅效果不一致报 `E_EFFECT_MISMATCH`；
   - 函数签名在 `(type-params ...)` 之后、`(regions ...)` 之前可写一个 `(bounds (Trait Type)...)` 或等价 `(where (Trait Type)...)` 子句（不能同时写两者）；模板实例化时按替换后的义务查找唯一 impl，缺失报 `E_TRAIT_BOUND`（带 `in instance ...` 实例链）；顶层 `(where ...)` 仍报 `E_UNSUPPORTED`；
   - 表达式/语句 `(call.trait TRAIT METHOD ARG...)` 或显式 `(call.trait (TRAIT TYPE) METHOD ARG...)` 在模板或具体函数中静态解析为唯一 impl 方法并改写为普通 `(call anl_impl_... )`；无法推断/冲突 `Self` 报 `E_TYPE_INVALID`；解释器与 LLVM 后端只看到普通具体调用，不生成 vtable 或运行时字典；
   - 关联常量访问写 `(const.trait (TRAIT TYPE) NAME)`（显式 Self 类型，可出现在 trait 默认体、impl 方法与带 bound 的泛型函数投影中），前端降级为 Core `(assoc-const TRAIT ITEM TYPE)` 并在单态化/impl 解析时替换为具体 Core `(const TYPE LITERAL)`；无匹配 impl 或缺 bound 报 `E_TRAIT_BOUND`，未知 trait/常量报 `E_UNKNOWN_NAME`；
-  - trait 名不能作为普通类型使用（无 trait 对象/动态分派）；用户函数名/类型名/trait 名不得使用编译器保留前缀 `anl_mono_` 或 `anl_impl_`（`E_DUPLICATE_NAME`）。
+  - trait 名不能作为普通类型使用；trait 对象类型必须显式写 `(dyn Trait)`（阶段 8A 已结构化解析并保留 `(dyn Trait)` 类型与 `(dyn.make ...)`/`(call.dyn ...)`/`(method ...)` 形态，但尚未实现的执行路径由结构后检查统一拒绝，见 §2.3 与 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)）；用户函数名/类型名/trait 名不得使用编译器保留前缀 `anl_mono_` 或 `anl_impl_`（`E_DUPLICATE_NAME`）。
 - 泛型模板经降级保留在中间 Core 中（带 `(type-params ...)` 与类型应用）；`anlangc parse`/`lower` 保持该中间形态。阶段 12(c) 起 `anlangc check`/`run` 等在解析后执行模板提取与按需单态化，再对具体 Core 做类型/效果/所有权检查与解释执行；阶段 12(e1) 起原生 `build`/`emit-llvm`/`native-run` 同样使用单态化后的具体 Core 生成 LLVM 并执行，不再对泛型输入报 `E_UNSUPPORTED`（泛型语法/检查错误保留原有诊断码）；阶段 12(e2a) 起导入重写器保留泛型声明与 `(inst ...)`/类型应用并写入 `.anh` 模板段，阶段 12(e3) 起调试实例 DWARF 行映射已落地（`make generics-dwarf-test`）。完整语义见 [GENERICS.md](GENERICS.md)。
+
+### 2.3 trait 对象与方法值语法（阶段 8A）
+
+阶段 8A 在 `.anl`、`.anlir` 与导入展开中结构化解析并保留以下显式形态（不改变既有 `call.trait` 静态单态化分派）：
+
+```text
+(dyn Trait)                              ; trait 对象类型（仅允许一个可见 trait）
+(dyn.make TRAIT EXPR)                    ; 构造 trait 对象（尚未实现执行路径）
+(call.dyn TRAIT METHOD RECEIVER ARG...)  ; 动态分派调用（尚未实现执行路径）
+(method (TRAIT TYPE) METHOD RECEIVER)    ; 显式 trait 与具体 Self 类型的方法值
+(method TRAIT METHOD RECEIVER)           ; 从接收者推断 Self 的方法值
+(method (TRAIT TYPE) METHOD)             ; 无捕获静态未绑定方法值
+```
+
+- `(dyn ...)` 必须且只能包含一个当前作用域可见的 trait；裸 `dyn`、空 `(dyn)` 或非原子参数报 `E_TYPE_INVALID [TYPE] dyn type must be (dyn TRAIT)`，多 trait 报 `E_TYPE_INVALID [TYPE] dyn type takes exactly one trait in this version`，未知/不可见 trait 报 `E_UNKNOWN_NAME [NAME] unknown trait Trait`。
+- 阶段 8A 对 `(dyn.make ...)`/`(call.dyn ...)` 执行结构检查、未知 trait/方法诊断与对象安全诊断（违反对象安全或裸动态未绑定方法值报 `E_TRAIT_OBJECT [TYPE]`，消息形态见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md) §7.2）；结构合法时由 `.anlir` 结构后检查统一拒绝：`dyn.make` 报 `E_UNSUPPORTED [TYPE] dyn.make is not supported in this version`，`call.dyn` 报 `E_UNSUPPORTED [TYPE] call.dyn is not supported in this version`。
+- 合法 `(dyn Trait)` 类型在阶段 8B/8C 实现前仍由结构后检查以既有 `E_UNKNOWN_NAME [NAME] unknown type dyn` 拒绝（`.anl` 与 `.anlir` 统一）；合法 `(method ...)` 形态在阶段 8D 实现前保持既有 `E_TYPE_INVALID [ANL] unknown expression form` 拒绝。
+- 这些诊断在 `parse`/`check`/`run`/`emit-llvm`/`build`/`native-run` 与 `--json` 下一致失败，退出码 1，不产生程序 stdout、LLVM IR 或原生目标文件；门禁 `make traits-object-syntax-test`（`tests/traits_object_syntax_smoke.py`）。
 
 ## 3. 表达式
 
@@ -510,5 +528,5 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
 - `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
 - `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；`match` 的 enum 载荷与 `result` ok 载荷不支持可反驳嵌套模式（使用嵌套 `match`），详见 §3.1；
-- 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持方法值、部分应用或与 C 函数指针互转；
+- 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持部分应用或与 C 函数指针互转；阶段 8A 起 `(method ...)` 方法值语法已结构化解析并保留但执行语义尚未实现（阶段 8D，当前由结构后检查拒绝）；
 - 函数值不能跨越 C ABI：不能出现在 `(export c)` 签名或 extern 绑定中，也不能传给 `(call.fnptr ...)`；需要 C 回调时仍使用 `(export c)` 包装函数并配合 `(export.fnptr ...)` / `(call.fnptr ...)`（见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)）。

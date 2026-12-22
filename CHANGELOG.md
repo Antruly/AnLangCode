@@ -85,6 +85,35 @@ conventional commit subjects.
   byte-identically), `docs/GENERICS.md`, `docs/GENERIC_MAP.md`,
   `docs/GENERIC_SET.md`, `docs/AI_TOOLING.md`, Makefile, CI,
   `scripts/check_sync.py` and skills are synced.
+- BA-005 stage 8A trait objects and method values syntax, types and
+  diagnostics: the `.anl` frontend, `.anlir` Core parser, import expander and
+  checker now structurally parse and preserve `(dyn Trait)`, `(dyn.make ...)`,
+  `(call.dyn ...)` and all three `(method ...)` forms (`lower`/`.anlir`/
+  import round-trips stay consistent). New stable diagnostic code
+  `E_TRAIT_OBJECT` (synced `include/anlangc/diag.h`, `src/diag/diag.c`,
+  `docs/DIAGNOSTICS.md` with a runnable minimal negative and
+  `tests/diagnostics_catalog_smoke.py`) reports non-object-safe traits in
+  `dyn.make`/`call.dyn` and unbound dynamic method values. Malformed dyn types
+  report `E_TYPE_INVALID [TYPE] dyn type must be (dyn TRAIT)` /
+  `dyn type takes exactly one trait in this version`; unknown or invisible
+  traits report `E_UNKNOWN_NAME [NAME] unknown trait Trait`. The `.anlir` dyn
+  rejection path is unified to `E_UNKNOWN_NAME [NAME] unknown type dyn`, while
+  structurally valid unsupported execution paths are rejected after structural
+  validation: `dyn.make`/`call.dyn` report explicit `E_UNSUPPORTED [TYPE]`
+  messages and method values keep the existing
+  `E_TYPE_INVALID [ANL] unknown expression form` rejection until stages 8B–8D.
+  Static trait dispatch, generic monomorphization and existing rejection texts
+  for trait-as-type/`fnref`/generic-trait/GAT inputs are unchanged. New
+  `make traits-object-syntax-test` (`tests/traits_object_syntax_smoke.py`)
+  covers positive structural round-trips, malformed/unknown-trait/object-safety
+  negatives, `.anlir` round-trips, import expansion, trait-free generic
+  regressions, interpreter/LLVM native static-trait regressions with
+  ASan/LSan and sanitized compiler checks; output includes
+  `TRAITS_OBJECT_SYNTAX_OK`. Docs (`docs/TRAITS_OBJECTS.md`,
+  `docs/TRAITS.md`, `docs/ANL_FORMAT.md`, `docs/DIAGNOSTICS.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), Makefile, CI and
+  `scripts/check_sync.py` are synced.
 - `std.os` unconnected IPv4 UDP vertical slice: new non-blocking
   `sendto_v4(fd, data, ip, port) -> i64`, `recvfrom_v4(fd, max_len) -> string`,
   zero-copy `recvfrom_v4_into(fd, h, off, len) -> i64`, and per-thread source
