@@ -97,6 +97,7 @@ typedef struct anl_const_entry {
   const anl_sexpr *name;
   const anl_sexpr *type;
   const anl_sexpr *expr;
+  bool is_private;
   size_t order;
   int state;
   const anl_sexpr *forward_at;
@@ -6186,6 +6187,7 @@ static bool parse_const_decl(anl_ctx *ctx, const anl_sexpr *item,
                     (int)name->as.atom.len, name->as.atom.data);
   }
   size_t pos = 2u;
+  bool is_private = false;
   if (pos < item->as.list.len &&
       (is_form(item->as.list.items[pos], "private") ||
        is_form(item->as.list.items[pos], "pub"))) {
@@ -6193,6 +6195,7 @@ static bool parse_const_decl(anl_ctx *ctx, const anl_sexpr *item,
       return fail(ctx, item->as.list.items[pos],
                   "visibility annotation takes no arguments");
     }
+    is_private = is_form(item->as.list.items[pos], "private");
     pos += 1u;
   }
   if (item->as.list.len != pos + 2u) {
@@ -6222,6 +6225,7 @@ static bool parse_const_decl(anl_ctx *ctx, const anl_sexpr *item,
   entry->name = name;
   entry->type = type;
   entry->expr = expr;
+  entry->is_private = is_private;
   entry->order = order;
   entry->type_desc = desc;
   return true;
@@ -15641,6 +15645,7 @@ static bool emit_impl_decl_frontend(anl_ctx *ctx, anl_buf *out,
 static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
                                 const char *source, size_t length,
                                 anl_buf *out_core, anl_anl_line_map *map_out,
+                                anl_export_const_list *consts_out,
                                 anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out_core == NULL) {
     return ANL_ERR_INVALID_ARGUMENT;
@@ -15797,6 +15802,41 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
   if (!emit_append(&ctx, out_core, "  ))\n", 5)) {
     return ANL_ERR_OOM;
   }
+  if (consts_out != NULL) {
+    consts_out->items = NULL;
+    consts_out->count = 0;
+    size_t count = 0;
+    for (size_t i = 0; i < ctx.const_count; ++i) {
+      if (!ctx.consts[i].is_private) count++;
+    }
+    if (count > 0) {
+      anl_export_const *items = (anl_export_const *)anl_arena_alloc(
+          arena, count * sizeof(anl_export_const),
+          _Alignof(anl_export_const));
+      if (items == NULL) { ctx.oom = true; return ANL_ERR_OOM; }
+      size_t k = 0;
+      for (size_t i = 0; i < ctx.const_count; ++i) {
+        const anl_const_entry *e = &ctx.consts[i];
+        if (e->is_private) continue;
+        anl_export_const *x = &items[k++];
+        memset(x, 0, sizeof(*x));
+        x->name = e->name->as.atom.data;
+        x->name_len = e->name->as.atom.len;
+        x->type = e->type->as.atom.data;
+        x->type_len = e->type->as.atom.len;
+        x->kind = (int)e->value.kind;
+        x->bits = e->value.bits;
+        x->is_signed = e->value.is_signed;
+        x->raw = e->value.raw;
+        x->f = e->value.f;
+        x->b = e->value.b;
+        x->data = e->value.data;
+        x->len = e->value.len;
+      }
+      consts_out->items = items;
+      consts_out->count = count;
+    }
+  }
   if (map_out != NULL) {
     map_out->count = ctx.map_count;
     map_out->entries = NULL;
@@ -15814,17 +15854,32 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
 
 anl_status anl_anl_lower(anl_arena *arena, const char *source, size_t length,
                        anl_buf *out_core, anl_diag_list *diags) {
-  return anl_lower_impl(arena, NULL, source, length, out_core, NULL, diags);
+  return anl_lower_impl(arena, NULL, source, length, out_core, NULL, NULL,
+                        diags);
 }
 
 anl_status anl_anl_lower_ffi(anl_arena *arena, const anl_ffi_env *ffi,
                            const char *source, size_t length,
                            anl_buf *out_core, anl_diag_list *diags) {
-  return anl_lower_impl(arena, ffi, source, length, out_core, NULL, diags);
+  return anl_lower_impl(arena, ffi, source, length, out_core, NULL, NULL,
+                        diags);
 }
 
 anl_status anl_anl_lower_mapped(anl_arena *arena, const char *source,
                               size_t length, anl_buf *out_core,
                               anl_anl_line_map *map, anl_diag_list *diags) {
-  return anl_lower_impl(arena, NULL, source, length, out_core, map, diags);
+  return anl_lower_impl(arena, NULL, source, length, out_core, map, NULL,
+                        diags);
+}
+
+anl_status anl_anl_lower_mapped_consts(
+    anl_arena *arena, const char *source, size_t length, anl_buf *out_core,
+    anl_anl_line_map *map, anl_export_const_list *consts,
+    anl_diag_list *diags) {
+  if (consts != NULL) {
+    consts->items = NULL;
+    consts->count = 0;
+  }
+  return anl_lower_impl(arena, NULL, source, length, out_core, map, consts,
+                        diags);
 }

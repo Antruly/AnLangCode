@@ -212,6 +212,8 @@ jobs:
         run: make traits-spec-test
       - name: Top-level const declarations and dual-backend smoke
         run: make top-level-const-test
+      - name: Top-level const .anh interface export/import smoke
+        run: make anh-const-test
       - name: Trait/impl static dispatch vertical slice smoke test
         run: make traits-test
       - name: Trait default method bodies dual-backend and ASan smoke test

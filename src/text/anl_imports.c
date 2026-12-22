@@ -3894,7 +3894,8 @@ static char *mangle_atom(imp_ctx *ctx, imp_module *m,
   return mangle(ctx, m->id, nm);
 }
 
-static bool anh_push_diag(imp_ctx *ctx, const char *path, const char *err) {
+static bool anh_push_diag_code(imp_ctx *ctx, const char *path,
+                               const char *err, anl_diag_code code) {
   anl_buf msg;
   anl_buf_init(&msg);
   bool ok = append_s(ctx, &msg, "native interface ") &&
@@ -3906,7 +3907,7 @@ static bool anh_push_diag(imp_ctx *ctx, const char *path, const char *err) {
   anl_buf_free(&msg);
   if (!ok || copy == NULL) return false;
   if (ctx->diags != NULL) {
-    anl_diag d = {.code = ANL_DIAG_TYPE_INVALID,
+    anl_diag d = {.code = code,
                   .rule = "DUAL_ABI",
                   .node = (size_t)-1,
                   .span = {0, 0},
@@ -3914,6 +3915,10 @@ static bool anh_push_diag(imp_ctx *ctx, const char *path, const char *err) {
     if (!anl_diag_list_push(ctx->diags, d)) return false;
   }
   return true;
+}
+
+static bool anh_push_diag(imp_ctx *ctx, const char *path, const char *err) {
+  return anh_push_diag_code(ctx, path, err, ANL_DIAG_TYPE_INVALID);
 }
 
 static bool write_anh_type(imp_ctx *ctx, imp_module *m, anl_buf *out,
@@ -4093,6 +4098,298 @@ static bool emit_anh_fn_decl(imp_ctx *ctx, imp_module *m,
   return append_s(ctx, &ctx->decls, ")\n");
 }
 
+static bool emit_anh_const_decl(imp_ctx *ctx, imp_module *m,
+                                const anl_sexpr *c) {
+  const anl_sexpr *name = c->as.list.items[1];
+  const anl_sexpr *type = c->as.list.items[2];
+  const anl_sexpr *value = c->as.list.items[3];
+  char *mn = mangle_atom(ctx, m, name);
+  if (mn == NULL) return false;
+  if (!append_s(ctx, &ctx->decls, "    (const ") ||
+      !append_s(ctx, &ctx->decls, mn) ||
+      !append_s(ctx, &ctx->decls, " ") ||
+      !append(ctx, &ctx->decls, type->as.atom.data, type->as.atom.len) ||
+      !append_s(ctx, &ctx->decls, " ")) {
+    return false;
+  }
+  if (value->kind == ANL_SEXPR_STRING) {
+    if (!write_anh_string(ctx, &ctx->decls, value->as.string.data,
+                          value->as.string.len))
+      return false;
+  } else if (value->kind == ANL_SEXPR_ATOM) {
+    if (!append(ctx, &ctx->decls, value->as.atom.data, value->as.atom.len))
+      return false;
+  } else {
+    return fail(ctx, "invalid const value in native interface");
+  }
+  return append_s(ctx, &ctx->decls, ")\n");
+}
+
+static bool legacy_iface_type_expr_ok(const anl_sexpr *e, size_t depth) {
+  if (e == NULL || depth > 256u) return false;
+  if (e->kind == ANL_SEXPR_ATOM) return e->as.atom.len > 0u;
+  if (e->kind != ANL_SEXPR_LIST || e->as.list.len == 0u) return false;
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (!legacy_iface_type_expr_ok(e->as.list.items[i], depth + 1u))
+      return false;
+  }
+  return true;
+}
+
+static bool legacy_iface_type_ok(const anl_sexpr *t) {
+  if (!form_is(t, "type") || t->as.list.len < 3u) return false;
+  const anl_sexpr *kind = t->as.list.items[1];
+  const anl_sexpr *name = t->as.list.items[2];
+  if (!atom_is(kind, "struct") && !atom_is(kind, "enum") &&
+      !atom_is(kind, "opaque"))
+    return false;
+  if (!is_atom(name) || name->as.atom.len == 0u) return false;
+  if (atom_is(kind, "opaque")) return t->as.list.len == 3u;
+  for (size_t i = 3; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (form_is(part, "repr")) {
+      if (!atom_is(kind, "struct") ||
+          (part->as.list.len != 2u && part->as.list.len != 3u) ||
+          !atom_is(part->as.list.items[1], "c") ||
+          (part->as.list.len == 3u &&
+           !atom_is(part->as.list.items[2], "packed")))
+        return false;
+    } else if (form_is(part, "field")) {
+      if (!atom_is(kind, "struct") || part->as.list.len != 3u ||
+          !is_atom(part->as.list.items[1]) ||
+          !legacy_iface_type_expr_ok(part->as.list.items[2], 0))
+        return false;
+    } else if (form_is(part, "variant")) {
+      if (!atom_is(kind, "enum") || part->as.list.len < 2u ||
+          !is_atom(part->as.list.items[1]))
+        return false;
+      for (size_t j = 2; j < part->as.list.len; ++j) {
+        const anl_sexpr *vf = part->as.list.items[j];
+        if (!form_is(vf, "field") || vf->as.list.len != 3u ||
+            !is_atom(vf->as.list.items[1]) ||
+            !legacy_iface_type_expr_ok(vf->as.list.items[2], 0))
+          return false;
+      }
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool legacy_iface_fn_ok(const anl_sexpr *fn) {
+  if (!form_is(fn, "fn") || fn->as.list.len < 2u ||
+      !is_atom(fn->as.list.items[1]) || fn->as.list.items[1]->as.atom.len == 0u)
+    return false;
+  bool seen_params = false, seen_ret = false, seen_eff = false;
+  for (size_t i = 2; i < fn->as.list.len; ++i) {
+    const anl_sexpr *c = fn->as.list.items[i];
+    if (form_is(c, "regions")) {
+      for (size_t j = 1; j < c->as.list.len; ++j)
+        if (!is_atom(c->as.list.items[j])) return false;
+    } else if (form_is(c, "outlives")) {
+      if (c->as.list.len != 3u || !is_atom(c->as.list.items[1]) ||
+          !is_atom(c->as.list.items[2]))
+        return false;
+    } else if (form_is(c, "params")) {
+      seen_params = true;
+      for (size_t j = 1; j < c->as.list.len; ++j) {
+        const anl_sexpr *p = c->as.list.items[j];
+        if (!is_list(p) || p->as.list.len != 2u ||
+            !is_atom(p->as.list.items[0]) ||
+            !legacy_iface_type_expr_ok(p->as.list.items[1], 0))
+          return false;
+      }
+    } else if (form_is(c, "ret")) {
+      seen_ret = true;
+      if (c->as.list.len != 2u ||
+          !legacy_iface_type_expr_ok(c->as.list.items[1], 0))
+        return false;
+    } else if (form_is(c, "effects")) {
+      seen_eff = true;
+      for (size_t j = 1; j < c->as.list.len; ++j)
+        if (!is_atom(c->as.list.items[j])) return false;
+    } else if (form_is(c, "safety")) {
+      if (c->as.list.len != 2u ||
+          (!atom_is(c->as.list.items[1], "safe") &&
+           !atom_is(c->as.list.items[1], "unsafe")))
+        return false;
+    } else if (form_is(c, "export")) {
+      if (c->as.list.len != 2u || !atom_is(c->as.list.items[1], "c"))
+        return false;
+    } else if (form_is(c, "doc")) {
+      if (c->as.list.len != 2u ||
+          c->as.list.items[1]->kind != ANL_SEXPR_STRING)
+        return false;
+    } else {
+      return false;
+    }
+  }
+  return seen_params && seen_ret && seen_eff;
+}
+
+static bool legacy_iface_const_type(const anl_sexpr *t, int *kind,
+                                    unsigned *bits, bool *signed_int) {
+  if (!is_atom(t)) return false;
+  *kind = -1;
+  *bits = 0;
+  *signed_int = false;
+  if (atom_is(t, "bool")) { *kind = 2; return true; }
+  if (atom_is(t, "string")) { *kind = 3; return true; }
+  static const struct {
+    const char *name;
+    unsigned bits;
+    bool is_signed;
+  } ints[] = {{"i8", 8, true},   {"i16", 16, true},
+              {"i32", 32, true}, {"i64", 64, true},
+              {"u8", 8, false},  {"u16", 16, false},
+              {"u32", 32, false}, {"u64", 64, false}};
+  for (size_t i = 0; i < 8u; ++i) {
+    if (atom_is(t, ints[i].name)) {
+      *kind = 0;
+      *bits = ints[i].bits;
+      *signed_int = ints[i].is_signed;
+      return true;
+    }
+  }
+  if (atom_is(t, "f32")) { *kind = 1; *bits = 32; return true; }
+  if (atom_is(t, "f64")) { *kind = 1; *bits = 64; return true; }
+  return false;
+}
+
+static bool legacy_iface_const_ok(const anl_sexpr *c) {
+  if (!form_is(c, "const") || c->as.list.len != 4u) return false;
+  if (!is_atom(c->as.list.items[1]) ||
+      c->as.list.items[1]->as.atom.len == 0u)
+    return false;
+  int kind = -1;
+  unsigned bits = 0;
+  bool signed_int = false;
+  if (!legacy_iface_const_type(c->as.list.items[2], &kind, &bits, &signed_int))
+    return false;
+  const anl_sexpr *v = c->as.list.items[3];
+  if (kind == 2) {
+    return is_atom(v) && (atom_is(v, "true") || atom_is(v, "false"));
+  }
+  if (kind == 3) return v != NULL && v->kind == ANL_SEXPR_STRING;
+  if (!is_atom(v) || v->as.atom.len == 0u) return false;
+  if (kind == 0) {
+    if (v->as.atom.data[0] == '-' && !signed_int) return false;
+    size_t start = v->as.atom.data[0] == '-' ? 1u : 0u;
+    if (start == v->as.atom.len) return false;
+    uint64_t magnitude = 0;
+    for (size_t i = start; i < v->as.atom.len; ++i) {
+      char ch = v->as.atom.data[i];
+      if (ch < '0' || ch > '9') return false;
+      unsigned digit = (unsigned)(ch - '0');
+      if (magnitude > (UINT64_MAX - digit) / 10u) return false;
+      magnitude = magnitude * 10u + digit;
+    }
+    bool negative = v->as.atom.data[0] == '-';
+    if (signed_int) {
+      uint64_t min_mag = (uint64_t)1u << (bits - 1u);
+      return negative ? magnitude <= min_mag : magnitude <= min_mag - 1u;
+    }
+    uint64_t mask = bits >= 64u ? UINT64_MAX
+                                : (((uint64_t)1u << bits) - 1u);
+    return magnitude <= mask;
+  }
+  bool has_digit = false;
+  for (size_t i = 0; i < v->as.atom.len; ++i) {
+    char ch = v->as.atom.data[i];
+    if (ch >= '0' && ch <= '9') has_digit = true;
+    else if (ch != '+' && ch != '-' && ch != '.' && ch != 'e' && ch != 'E')
+      return false;
+  }
+  return has_digit;
+}
+
+static anl_status parse_legacy_anh(imp_ctx *ctx, const char *path,
+                                   const anl_sexpr *root,
+                                   anl_dual_interface *out) {
+  if (root == NULL || root->kind != ANL_SEXPR_LIST ||
+      root->as.list.len < 5u || !atom_is(root->as.list.items[0], "anh") ||
+      !atom_is(root->as.list.items[1], "1")) {
+    anh_push_diag_code(ctx, path, "invalid legacy interface structure",
+                       ANL_DIAG_TYPE_INVALID);
+    return ANL_ERR_FORMAT;
+  }
+  const anl_sexpr *mod = root->as.list.items[2];
+  if (!form_is(mod, "module") || mod->as.list.len != 2u ||
+      !is_atom(mod->as.list.items[1])) {
+    anh_push_diag_code(ctx, path, "invalid module declaration", ANL_DIAG_TYPE_INVALID);
+    return ANL_ERR_FORMAT;
+  }
+  const anl_sexpr *consts = NULL;
+  const anl_sexpr *types = NULL;
+  const anl_sexpr *fns = NULL;
+  for (size_t i = 3u; i < root->as.list.len; ++i) {
+    const anl_sexpr *section = root->as.list.items[i];
+    if (form_is(section, "consts") && consts == NULL) consts = section;
+    else if (form_is(section, "types") && types == NULL) types = section;
+    else if (form_is(section, "functions") && fns == NULL) fns = section;
+    else if (form_is(section, "traits") || form_is(section, "impls") ||
+             form_is(section, "templates")) {
+      anh_push_diag_code(ctx, path,
+                         "importing .anh interfaces with traits/impls/templates is not supported",
+                         ANL_DIAG_UNSUPPORTED);
+      return ANL_ERR_CHECK;
+    } else {
+      anh_push_diag_code(ctx, path, "invalid or duplicate interface section",
+                         ANL_DIAG_TYPE_INVALID);
+      return ANL_ERR_FORMAT;
+    }
+  }
+  if (types == NULL || fns == NULL) {
+    anh_push_diag_code(ctx, path, "interface is missing types or functions",
+                       ANL_DIAG_TYPE_INVALID);
+    return ANL_ERR_FORMAT;
+  }
+  for (size_t i = 1u; i < types->as.list.len; ++i) {
+    if (!legacy_iface_type_ok(types->as.list.items[i])) {
+      anh_push_diag_code(ctx, path, "invalid type declaration in interface",
+                         ANL_DIAG_TYPE_INVALID);
+      return ANL_ERR_FORMAT;
+    }
+  }
+  for (size_t i = 1u; i < fns->as.list.len; ++i) {
+    if (!legacy_iface_fn_ok(fns->as.list.items[i])) {
+      anh_push_diag_code(ctx, path, "invalid function declaration in interface",
+                         ANL_DIAG_TYPE_INVALID);
+      return ANL_ERR_FORMAT;
+    }
+  }
+  if (consts != NULL) {
+    for (size_t i = 1u; i < consts->as.list.len; ++i) {
+      const anl_sexpr *c = consts->as.list.items[i];
+      if (!legacy_iface_const_ok(c)) {
+        anh_push_diag_code(ctx, path,
+                           "unsupported const declaration in interface",
+                           ANL_DIAG_UNSUPPORTED);
+        return ANL_ERR_CHECK;
+      }
+      const anl_sexpr *nm = c->as.list.items[1];
+      for (size_t j = 1u; j < i; ++j) {
+        const anl_sexpr *pnm = consts->as.list.items[j]->as.list.items[1];
+        if (nm->as.atom.len == pnm->as.atom.len &&
+            memcmp(nm->as.atom.data, pnm->as.atom.data, nm->as.atom.len) == 0) {
+          anh_push_diag_code(ctx, path, "duplicate const in interface",
+                             ANL_DIAG_DUPLICATE_NAME);
+          return ANL_ERR_CHECK;
+        }
+      }
+    }
+  }
+  memset(out, 0, sizeof *out);
+  out->module_id = dup_str(ctx, mod->as.list.items[1]->as.atom.data,
+                           mod->as.list.items[1]->as.atom.len);
+  if (out->module_id == NULL) return ANL_ERR_OOM;
+  out->consts = consts;
+  out->types = types;
+  out->functions = fns;
+  return ANL_OK;
+}
+
 static anl_status process_anh_file(imp_ctx *ctx, const char *path,
                                    imp_module **out_mod) {
   anl_buf raw;
@@ -4108,18 +4405,49 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
   anl_buf_free(&raw);
   if (text == NULL) return ANL_ERR_OOM;
   anl_dual_interface iface;
+  memset(&iface, 0, sizeof iface);
   char err[512];
   err[0] = '\0';
-  anl_status st = anl_dual_interface_parse(ctx->arena, text, text_len, &iface,
-                                           err, sizeof err);
-  if (st != ANL_OK) {
-    anh_push_diag(ctx, path, err);
-    return st;
+  anl_sexpr *legacy_root = NULL;
+  bool legacy = false;
+  if (anl_sexpr_parse_comments(ctx->arena, text, text_len, &legacy_root,
+                               NULL) == ANL_OK &&
+      legacy_root != NULL && legacy_root->kind == ANL_SEXPR_LIST) {
+    bool has_abi = false;
+    for (size_t i = 3u; i < legacy_root->as.list.len; ++i) {
+      if (form_is(legacy_root->as.list.items[i], "abi")) {
+        has_abi = true;
+        break;
+      }
+    }
+    if (!has_abi && legacy_root->as.list.len >= 3u &&
+        atom_is(legacy_root->as.list.items[0], "anh") &&
+        atom_is(legacy_root->as.list.items[1], "1")) {
+      legacy = true;
+    }
   }
-  st = anl_dual_meta_compatible(&iface.meta, err, sizeof err);
-  if (st != ANL_OK) {
-    anh_push_diag(ctx, path, err);
-    return st;
+  anl_status st = ANL_OK;
+  if (legacy) {
+    st = parse_legacy_anh(ctx, path, legacy_root, &iface);
+    if (st != ANL_OK) return st;
+  } else {
+    st = anl_dual_interface_parse(ctx->arena, text, text_len, &iface, err,
+                                  sizeof err);
+    if (st != ANL_OK) {
+      anl_diag_code code = ANL_DIAG_TYPE_INVALID;
+      if (strncmp(err, "unsupported const", 17u) == 0) {
+        code = ANL_DIAG_UNSUPPORTED;
+      } else if (strncmp(err, "duplicate const", 15u) == 0) {
+        code = ANL_DIAG_DUPLICATE_NAME;
+      }
+      anh_push_diag_code(ctx, path, err, code);
+      return st;
+    }
+    st = anl_dual_meta_compatible(&iface.meta, err, sizeof err);
+    if (st != ANL_OK) {
+      anh_push_diag(ctx, path, err);
+      return st;
+    }
   }
   imp_module *m = find_module(ctx, iface.module_id);
   if (m != NULL && m->done) {
@@ -4188,6 +4516,29 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
       return ANL_ERR_OOM;
     }
   }
+  if (iface.consts != NULL) {
+    for (size_t i = 1; i < iface.consts->as.list.len; ++i) {
+      const anl_sexpr *c = iface.consts->as.list.items[i];
+      const anl_sexpr *nm = c->as.list.items[1];
+      if (m->const_count >= IMP_MAX_SYMS ||
+          m->decl_const_count >= IMP_MAX_SYMS) {
+        m->in_progress = false;
+        fail(ctx, "too many const exports");
+        return ANL_ERR_CHECK;
+      }
+      m->consts[m->const_count] =
+          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      m->decl_consts[m->decl_const_count] =
+          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (m->consts[m->const_count] == NULL ||
+          m->decl_consts[m->decl_const_count] == NULL) {
+        m->in_progress = false;
+        return ANL_ERR_OOM;
+      }
+      m->const_count += 1u;
+      m->decl_const_count += 1u;
+    }
+  }
   for (size_t i = 1; i < iface.types->as.list.len; ++i) {
     if (!emit_anh_type_decl(ctx, m, iface.types->as.list.items[i])) {
       m->in_progress = false;
@@ -4198,6 +4549,14 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
     if (!emit_anh_fn_decl(ctx, m, iface.functions->as.list.items[i])) {
       m->in_progress = false;
       return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    }
+  }
+  if (iface.consts != NULL) {
+    for (size_t i = 1; i < iface.consts->as.list.len; ++i) {
+      if (!emit_anh_const_decl(ctx, m, iface.consts->as.list.items[i])) {
+        m->in_progress = false;
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      }
     }
   }
   m->in_progress = false;

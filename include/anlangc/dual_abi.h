@@ -36,6 +36,7 @@ typedef struct anl_dual_meta {
 typedef struct anl_dual_interface {
   const char *module_id;
   anl_dual_meta meta;
+  const anl_sexpr *consts;
   const anl_sexpr *types;
   const anl_sexpr *functions;
 } anl_dual_interface;

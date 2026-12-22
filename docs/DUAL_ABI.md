@@ -10,9 +10,9 @@
 | 能力 | 状态 | 说明 |
 |---|---|---|
 | C ABI `(export c)` + `build --shared/--static` | 已完成（保持） | 现有 `.so` / `.anla` 与 C 头文件流程不变；`make c-abi-test` 覆盖 |
-| 传统 `.anh` 接口一致性（`anlangc anh` / `anh --check`） | 已完成（字节不变） | 默认 `anh` 输出仍为无 `(abi ...)` 的旧格式，兼容既有哈希锁定测试 |
+| 传统 `.anh` 接口一致性（`anlangc anh` / `anh --check`） | 已完成（无 const 模块字节不变） | 默认 `anh` 输出仍为无 `(abi ...)` 的旧格式，兼容既有哈希锁定测试；公开顶层常量以可选 `(consts ...)` 段导出 |
 | 原生 `.anh` 接口生成（`anh --native`、`anlo` 附带） | 已完成（v1 原型） | 携带 ABI/布局版本、目标三元组、编译器版本、契约哈希、代码生成哈希与安全摘要 |
-| `.anh` 独立导入验证（不读库源码） | 已完成 | `import "foo.anh"` 解析/校验元数据与契约哈希，生成类型与外部函数声明 |
+| `.anh` 独立导入验证（不读库源码） | 已完成 | `import "foo.anh"` 解析/校验元数据与契约哈希，生成类型、外部函数与导出常量声明 |
 | `.anlo` 对象生成（`anlangc anlo`） | 已完成 | 发射 ELF64 对象，公开函数按模块命名空间导出，私有函数 internal，内嵌 `.anlmeta` |
 | 静态链接消费 `.anlo` / `.anla` | 已完成（原型） | `build` 查找同名 `.anlo` 或 `lib<stem>.anla`，校验 ABI/契约/导出集后进入最终链接 |
 | `.anlmeta` 元数据读取（ELF/ar/ET_DYN，prototype） | 已完成 | 有界解析 ELF64 可重定位对象与共享库、`ar` 归档；拒绝截断/畸形/多 `.anlmeta` 与 ELF 可执行文件 |
@@ -97,7 +97,8 @@ anlangc anh --check lib.anh lib.anl
 
 - 模块只包含公开、非泛型、非 `main` 的类型与函数；`(private)` 声明不进入接口。
 - 类型规范化保留 `struct`/`enum`/`opaque`、`(repr c [packed])`、字段与变体；函数规范化保留 `regions`/`outlives`/`safety`/`export c`/`doc`。
-- **契约哈希**：对去掉 `  (abi ...)\n` 整行后的规范接口正文（即旧格式 `.anh` 字节）计算 SHA-256。函数正文变化不改变契约哈希。
+- **公开常量段**：模块存在公开顶层常量时，在 `(abi ...)` 与 `(types ...)` 之间输出确定性的可选 `(consts ...)` 段，每项为求值后的 `(const NAME TYPE VALUE)`（类型限整数标量/`f32`/`f64`/`bool`/`string`，值按规范字面量格式化并以名称字典序排序）；`(private)` 常量不导出，无公开常量时不输出该段且既有 `.anh` 字节不变。导入侧解析并校验该段，将常量类型与求值带入消费方展开与检查，不支持的常量形态报稳定 `E_UNSUPPORTED`，重复名报 `E_DUPLICATE_NAME`；仅含常量/类型而无函数导出的 `.anh` 导入不要求伴随二进制库。传统无 `(abi ...)` `.anh` 接口同样支持该可选段并可在 `import` 中读取常量（含 traits/impls/templates 的接口导入仍明确拒绝）。
+- **契约哈希**：对去掉 `  (abi ...)\n` 整行后的规范接口正文（即旧格式 `.anh` 字节）计算 SHA-256；正文包含可选 `(consts ...)` 段，因此常量类型/值变化会改变契约哈希。函数正文变化不改变契约哈希。
 - **代码生成哈希**：v1 无公开泛型模板，固定为空输入 SHA-256；后续用于公开模板/可内联定义，单独正文变化不改变它。
 - 导入侧校验：结构、类型/函数签名、`contract-hash` 自洽、ABI/布局版本、目标、编译器版本；任何不一致拒绝并给出 `[DUAL_ABI]` 诊断。
 
@@ -224,7 +225,7 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 
 `tests/dual_abi_smoke.py`（`make dual-abi-test`）：
 
-- 旧 `.anh` 哈希锁定不变；原生 `.anh` 确定性/元数据/可见性过滤、`anh --check`。
+- 旧 `.anh` 哈希锁定不变（无公开常量模块逐字节不变）；原生 `.anh` 确定性/元数据/可见性过滤、`anh --check`；顶层常量可选 `(consts ...)` 段导出/排序/private 过滤、名/类型/值 mismatch 与 `.anh` 常量导入（`make anh-const-test`）。
 - `.anlo` 确定性、`.anlmeta` 段、C 别名 + 模块命名空间导出、私有函数不导出、debug DWARF。
 - 解释器 / 原生整程序 / 拆分 `.anlo` 消费方输出一致（含结构体、枚举、`string`、`bytes` 句柄、unsafe 函数），ASan/LSAN 泄漏检查。
 - cache 复用与实现变更后重链接；C ABI `--shared`/`--static` 无回归；手工 `.anla` 归档消费。

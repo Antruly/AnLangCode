@@ -68,6 +68,7 @@
 - 常量初始化器必须无效果/纯：调用声明了效果（`io`/`alloc`/`abort`/`task`）的函数或 `print`/`println`/`eprint` 等副作用操作报 `E_EFFECT_MISMATCH`（消息含 `must be pure`）；调用无效果函数也不在允许的组合内，报 `E_UNSUPPORTED`（消息含 `cannot evaluate`）；其他无法求值的表达式同样报 `E_UNSUPPORTED`。
 - 初始化器只能引用在其之前声明的常量（含函数体中对常量的引用）；引用尚未声明的后续常量报 `E_UNKNOWN_NAME`（消息含 `forward reference`），自引用或互相引用成环报 `E_UNSUPPORTED`（消息含 `circular reference` 与 `cycle`）。类型不匹配（声明类型与求值结果不一致，或运算/比较操作数类型不一致）报 `E_TYPE_MISMATCH`；未知常量名报 `E_UNKNOWN_NAME`。
 - 跨模块导入：非 `(private)` 常量与函数/类型一样可由其他模块导入，支持限定访问 `<module-id>.NAME`、`(only NAME)` 与 `(only (NAME ALIAS))` 别名；模块内常量在合并后的程序中按模块名前缀隔离，`(private)` 常量不能被其他模块导入或限定访问。
+- `.anh` 接口导出与导入：传统 `anlangc anh` 与 `anlangc anh --native` 在当前模块存在公开顶层常量时，于 `(module ...)`（原生接口在 `(abi ...)` 之后）追加确定性的可选 `(consts ...)` 段，每项为求值后的规范字面量 `(const NAME TYPE VALUE)`（`string` 按规范转义，浮点按 `%.17g` 并保留小数点），声明按常量名字典序排序；`(private)` 常量不导出，无公开常量的模块不输出该段且 `.anh` 字节不变。`anh --check` 与 `build` 的同目录 `.anh` 校验按常量名比较类型与值，缺失/多余/不一致均报告 `const NAME` 差异；跨模块 `(import "foo.anh" ...)`（原生 ABI 接口与无 ABI 的传统接口）可读取导出的常量类型与求值，并在消费方展开为常量声明（`(private)` 不可导入）。`.anh` 中不支持的常量形态（非标量类型、畸形/越界值等）稳定报 `E_UNSUPPORTED`，重复常量名报 `E_DUPLICATE_NAME`，不会静默忽略。
 - 例：
   ```text
   (const BASE u32 40)

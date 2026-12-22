@@ -11,6 +11,23 @@ conventional commit subjects.
 
 ### Added
 
+- Top-level const `.anh` interface export/import vertical slice: legacy
+  `anlangc anh` and `anlangc anh --native` now emit an optional deterministic
+  `(consts ...)` section containing evaluated public top-level constants as
+  `(const NAME TYPE VALUE)` declarations sorted by name, while `(private)`
+  constants are excluded and modules without public constants keep
+  byte-identical `.anh` output (hash-locked legacy hello interface unchanged).
+  `anh --check` and `build` interface mismatch gates compare const name, type
+  and value with `const NAME` diff diagnostics; cross-module `import` from
+  both native and legacy `.anh` interfaces consumes exported const types and
+  values (including const-only interface builds without a binary library),
+  reporting stable `E_UNSUPPORTED` for unsupported const shapes and
+  `E_DUPLICATE_NAME` for duplicates rather than silently ignoring them. The
+  frontend lowering API exposes evaluated public constants to the interface
+  writer; new `make anh-const-test` (`tests/anh_const_smoke.py`) covers
+  public/private export, no-const byte stability, tampered `.anh` rejection,
+  interpreter/native parity and negative diagnostics, and docs, Makefile, CI,
+  skills, `scripts/check_sync.py` and changelog are synced.
 - BA-005 stage 7A generic associated types (GAT) syntax and data model:
   `src/text/parser.c`, `src/text/frontend.c` and `src/text/anl_imports.c` now
   accept and structurally represent GAT trait declarations

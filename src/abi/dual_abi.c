@@ -398,6 +398,137 @@ done:
   return status;
 }
 
+static bool validate_const_type_atom(const anl_sexpr *t, int *kind,
+                                     unsigned *bits, bool *is_signed) {
+  if (t == NULL || t->kind != ANL_SEXPR_ATOM) return false;
+  *kind = -1;
+  *bits = 0;
+  *is_signed = false;
+  if (atom_is(t, "bool")) { *kind = 2; return true; }
+  if (atom_is(t, "string")) { *kind = 3; return true; }
+  static const struct {
+    const char *name;
+    int kind;
+    unsigned bits;
+    bool is_signed;
+  } table[] = {
+      {"i8", 0, 8, true},   {"i16", 0, 16, true},
+      {"i32", 0, 32, true}, {"i64", 0, 64, true},
+      {"u8", 0, 8, false},  {"u16", 0, 16, false},
+      {"u32", 0, 32, false}, {"u64", 0, 64, false},
+      {"f32", 1, 32, false}, {"f64", 1, 64, false},
+  };
+  for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+    if (atom_is(t, table[i].name)) {
+      *kind = table[i].kind;
+      *bits = table[i].bits;
+      *is_signed = table[i].is_signed;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool validate_const_int_value(const anl_sexpr *v, unsigned bits,
+                                     bool is_signed) {
+  if (v == NULL || v->kind != ANL_SEXPR_ATOM || v->as.atom.len == 0) return false;
+  const char *text = v->as.atom.data;
+  const size_t len = v->as.atom.len;
+  size_t start = 0;
+  bool negative = false;
+  if (text[0] == '-') {
+    if (!is_signed || len == 1) return false;
+    negative = true;
+    start = 1;
+  }
+  uint64_t magnitude = 0;
+  for (size_t i = start; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c < '0' || c > '9') return false;
+    unsigned digit = (unsigned)(c - '0');
+    if (magnitude > (UINT64_MAX - digit) / 10u) return false;
+    magnitude = magnitude * 10u + digit;
+  }
+  if (bits >= 64u) {
+    if (is_signed) {
+      uint64_t min_mag = (uint64_t)1u << 63u;
+      return negative ? magnitude <= min_mag : magnitude <= min_mag - 1u;
+    }
+    return !negative;
+  }
+  uint64_t mask = ((uint64_t)1u << bits) - 1u;
+  if (is_signed) {
+    uint64_t min_mag = (uint64_t)1u << (bits - 1u);
+    uint64_t max_mag = min_mag - 1u;
+    return negative ? magnitude <= min_mag : magnitude <= max_mag;
+  }
+  return !negative && magnitude <= mask;
+}
+
+static bool validate_const_float_value(const anl_sexpr *v, unsigned bits) {
+  if (v == NULL || v->kind != ANL_SEXPR_ATOM || v->as.atom.len == 0 ||
+      v->as.atom.len >= 64u)
+    return false;
+  const char *text = v->as.atom.data;
+  const size_t len = v->as.atom.len;
+  bool has_digit = false;
+  for (size_t i = 0; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (c >= '0' && c <= '9') has_digit = true;
+    else if (c != '+' && c != '-' && c != '.' && c != 'e' && c != 'E')
+      return false;
+  }
+  if (!has_digit) return false;
+  char buffer[64];
+  memcpy(buffer, text, len);
+  buffer[len] = '\0';
+  char *end = NULL;
+  (void)strtod(buffer, &end);
+  if (end == buffer || *end != '\0') return false;
+  (void)bits;
+  return true;
+}
+
+static bool validate_const_decl(const anl_sexpr *c, char *err, size_t errcap) {
+  if (!form_is(c, "const") || c->as.list.len != 4u) {
+    dual_err(err, errcap, "unsupported const declaration in native interface");
+    return false;
+  }
+  const anl_sexpr *name = c->as.list.items[1];
+  const anl_sexpr *type = c->as.list.items[2];
+  const anl_sexpr *value = c->as.list.items[3];
+  if (!atom_ident(name, false)) {
+    dual_err(err, errcap, "unsupported const name in native interface");
+    return false;
+  }
+  int kind = -1;
+  unsigned bits = 0;
+  bool is_signed = false;
+  if (!validate_const_type_atom(type, &kind, &bits, &is_signed)) {
+    dual_err(err, errcap,
+             "unsupported const type %.*s in native interface",
+             type != NULL && type->kind == ANL_SEXPR_ATOM
+                 ? (int)type->as.atom.len : 1,
+             type != NULL && type->kind == ANL_SEXPR_ATOM
+                 ? type->as.atom.data : "?");
+    return false;
+  }
+  bool ok = false;
+  if (kind == 0) ok = validate_const_int_value(value, bits, is_signed);
+  else if (kind == 1) ok = validate_const_float_value(value, bits);
+  else if (kind == 2)
+    ok = value != NULL && value->kind == ANL_SEXPR_ATOM &&
+         (atom_is(value, "true") || atom_is(value, "false"));
+  else ok = value != NULL && value->kind == ANL_SEXPR_STRING;
+  if (!ok) {
+    dual_err(err, errcap,
+             "unsupported const value for %.*s in native interface",
+             (int)name->as.atom.len, name->as.atom.data);
+    return false;
+  }
+  return true;
+}
+
 static bool validate_type_expr(const anl_sexpr *e, size_t depth) {
   if (e == NULL || depth > 256u) return false;
   if (e->kind == ANL_SEXPR_ATOM) return e->as.atom.len > 0u;
@@ -639,17 +770,33 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
     dual_err(err, errcap, "invalid interface syntax");
     return ANL_ERR_FORMAT;
   }
-  if (root->as.list.len != 6u || !atom_is(root->as.list.items[0], "anh") ||
+  if ((root->as.list.len != 6u && root->as.list.len != 7u) ||
+      !atom_is(root->as.list.items[0], "anh") ||
       !atom_is(root->as.list.items[1], "1")) {
     dual_err(err, errcap,
              "native interface must be (anh 1 (module ...) (abi ...) "
-             "(types ...) (functions ...))");
+             "[(consts ...)] (types ...) (functions ...))");
     return ANL_ERR_FORMAT;
   }
   const anl_sexpr *mod = root->as.list.items[2];
   const anl_sexpr *abi = root->as.list.items[3];
-  const anl_sexpr *types = root->as.list.items[4];
-  const anl_sexpr *fns = root->as.list.items[5];
+  const anl_sexpr *consts = NULL;
+  const anl_sexpr *types = NULL;
+  const anl_sexpr *fns = NULL;
+  if (root->as.list.len == 6u) {
+    types = root->as.list.items[4];
+    fns = root->as.list.items[5];
+  } else {
+    if (!form_is(root->as.list.items[4], "consts")) {
+      dual_err(err, errcap,
+               "native interface sections must be module/abi/consts/types/"
+               "functions");
+      return ANL_ERR_FORMAT;
+    }
+    consts = root->as.list.items[4];
+    types = root->as.list.items[5];
+    fns = root->as.list.items[6];
+  }
   if (!form_is(mod, "module") || mod->as.list.len != 2u ||
       !atom_ident(mod->as.list.items[1], true)) {
     dual_err(err, errcap, "invalid module declaration in native interface");
@@ -672,9 +819,28 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
   if (module_id == NULL) return ANL_ERR_OOM;
 
   if (types->as.list.len - 1u > 4096u ||
-      fns->as.list.len - 1u > 4096u) {
+      fns->as.list.len - 1u > 4096u ||
+      (consts != NULL && consts->as.list.len - 1u > 4096u)) {
     dual_err(err, errcap, "native interface has too many declarations");
     return ANL_ERR_CHECK;
+  }
+  if (consts != NULL) {
+    for (size_t i = 1; i < consts->as.list.len; ++i) {
+      const anl_sexpr *c = consts->as.list.items[i];
+      if (!validate_const_decl(c, err, errcap)) return ANL_ERR_CHECK;
+      const anl_sexpr *nm = c->as.list.items[1];
+      for (size_t j = 1; j < i; ++j) {
+        const anl_sexpr *prev = consts->as.list.items[j];
+        const anl_sexpr *pnm = prev->as.list.items[1];
+        if (nm->as.atom.len == pnm->as.atom.len &&
+            memcmp(nm->as.atom.data, pnm->as.atom.data, nm->as.atom.len) == 0) {
+          dual_err(err, errcap,
+                   "duplicate const %.*s in native interface",
+                   (int)nm->as.atom.len, nm->as.atom.data);
+          return ANL_ERR_CHECK;
+        }
+      }
+    }
   }
   for (size_t i = 1; i < types->as.list.len; ++i) {
     if (!validate_type_decl(types->as.list.items[i])) {
@@ -748,6 +914,7 @@ anl_status anl_dual_interface_parse(anl_arena *arena, const char *text,
   }
   out->module_id = module_id;
   out->meta = meta;
+  out->consts = consts;
   out->types = types;
   out->functions = fns;
   return ANL_OK;
