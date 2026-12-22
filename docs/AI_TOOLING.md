@@ -61,7 +61,8 @@ make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
 make containers-test   # std.deque / std.bitset / std.pq 双后端测试
-make strmap-test       # std.strmap 字符串键哈希映射双后端测试
+make strmap-test       # std.strmap 字符串键哈希映射双后端测试（含 tests/strmap_arena_smoke.py 的 arena 槽段存储、伪造/重复句柄与失败原子性）
+make strmap-arena-test # std.strmap 1–2 个 std.mem arena 槽段存储、边界容量、伪造/损坏头部与 ASan/LSan 双后端测试（tests/strmap_arena_smoke.py）
 make vec64-test        # std.vec64 动态 u64 向量双后端测试
 make gvec-test         # std.gvec 泛型 Vec<T>（u8/u32/u64）与只读迭代器双后端测试
 make gvec-each-test    # std.gvec 纯回调 each<T>/fold<T, U> 双后端测试

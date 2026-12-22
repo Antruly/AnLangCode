@@ -54,6 +54,24 @@ conventional commit subjects.
   `docs/LANGUAGE_COMPLETION.md`, `docs/GENERICS.md`, `docs/AI_TOOLING.md`,
   `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically) updated.
 
+- `std.strmap` arena slot storage (`docs/STDLIB_MEM.md` stage 10(d2)): the
+  slot array lives in 1–2 `std.mem` arena segments (one segment through
+  524288 slots; two 16 MiB segments at 1048576 slots with the second arena
+  handle in header offset 56), preserving the 64-byte outer header, the
+  independent keys buffer, the public API and existing smoke output. `valid`
+  checks arena magic/version/capacity/length via `std.mem`, requires the arena
+  payload capacity to match `seg_payload(cap)`, rejects forged or duplicate
+  segment/key handles, and requires a live keys buffer with matching
+  `keylen`; `rehash` rolls back the header on failed commit and
+  `clear`/`zero_segments` pre-check segment capacity and keys liveness so
+  failure paths do not partially modify state. `make strmap-test` now also
+  runs `tests/strmap_arena_smoke.py` (marker `STRMAP_ARENA_OK`; standalone
+  `make strmap-arena-test`) covering single/two-segment boundaries,
+  `32 + local*32` slot offsets, forged/corrupted headers and failure atomicity
+  on interpreter and native backends with ASan/LSan. Docs (`docs/STDLIB.md`
+  and `anlang/docs/STDLIB.md` byte-identically, `docs/STDLIB_MEM.md` §13.6,
+  `docs/AI_TOOLING.md`), Makefile, CI, `scripts/check_sync.py` and the
+  evidence dashboard are synced.
 - Nested pattern matching vertical slice: `match` now supports arbitrary
   nested refutable patterns inside enum payloads, `result` ok payloads and
   struct fields (`(some (some v))`, `(ok (some x))`, nested literals,

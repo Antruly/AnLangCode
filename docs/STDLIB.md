@@ -382,7 +382,7 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 
 ## `std.strmap`
 
-纯 AnLang 实现的开放寻址哈希表（`string -> i64`），状态保存在 `bytes` 缓冲句柄内：64 字节头部依次存放魔数、容量、条目数、墓碑数、槽位缓冲句柄、键缓冲句柄、键缓冲长度和保留字段；槽位缓冲每槽 32 字节（哈希标记、键偏移、键长度、`i64` 值）；键字节复制到独立键缓冲，支持空串、内嵌 NUL 与任意字节，不假设 NUL 结尾。哈希为本地 FNV-1a 64 位加位混合（确定性且分布均匀）；空槽标记为 0、墓碑标记为 1，其余槽保存混合哈希标记并用 `key_equals` 校验长度与字节。负载因子 `(live + tombs) / cap >= 0.7` 时自动扩容（容量翻倍，上限 1,048,576 槽位）或同容量重排以压缩墓碑并重建紧凑键缓冲。热路径优化（基准见 `docs/BENCHMARKS.md`）：`hash_of` 在取得长度后使用 `str.byte_at_unchecked`；`key_equals` 在长度与偏移边界检查后通过 `bytes.as_string` 零拷贝视图与 `str.eq` 比较；`valid`/各操作在 `bytes.len` 校验后使用 unchecked 头字段读取，内部探测、重排与写入通过 `(private)` 的 `slot_load_fast`/`slot_store_fast`/`store_entry_fast` 跳过已校验范围内的重复边界检查；公开辅助签名、布局、失败语义与损坏头部拒绝行为不变。
+纯 AnLang 实现的开放寻址哈希表（`string -> i64`），状态保存在 64 字节外层 `bytes` 头部中：`magic@0`、`cap@8`、`cnt@16`、`tomb@24`、第一槽段 arena 句柄 `seg1@32`、独立键缓冲句柄 `keys@40`、键缓冲逻辑长度 `keylen@48`（等于 `bytes.len(keys)`）、第二槽段 arena 句柄 `seg2@56`（仅 `cap == 1048576` 时非 0，其余容量恒为 0）。槽位存储按 `docs/STDLIB_MEM.md` §13.3/10(d2) 拆分为 1–2 个 `std.mem` arena 段：`cap <= 524288` 使用单个 `seg1`，`cap == 1048576` 使用两个各承载 524288 槽的段，每段载荷容量恰为 `524288*32 = 16777216` 字节（arena 头固定 32 字节）；每槽 32 字节（`tag@0`、`key_off@8`、`key_len@16`、`i64` 值@24），槽偏移为 `32 + local*32`（`slot < 524288` 选 `seg1`，否则选 `seg2` 且 `local = slot - 524288`）。`valid` 通过 `std.mem.valid` 校验 1–2 个 arena 的 magic/version/容量/长度，要求 arena 载荷容量等于 `seg_payload(cap)`，并拒绝伪造句柄与 `h`/`seg1`/`seg2`/`keys` 之间的重复句柄；键字节复制到独立键缓冲，支持空串、内嵌 NUL 与任意字节，不假设 NUL 结尾。`rehash` 先构建新段与新键缓冲并在全部成功后提交头部（提交失败时回滚头部）再释放旧段与旧键缓冲，非法参数或分配/构建失败时头部与旧缓冲保持不变；`clear` 在修改前校验段容量与键句柄存活，失败路径不部分修改。哈希为本地 FNV-1a 64 位加位混合（确定性且分布均匀）；空槽标记为 0、墓碑标记为 1，其余槽保存混合哈希标记并用 `key_equals` 校验长度与字节。负载因子 `(live + tombs) / cap >= 0.7` 时自动扩容（容量翻倍，上限 1,048,576 槽位）或同容量重排以压缩墓碑并重建紧凑键缓冲。热路径优化（基准见 `docs/BENCHMARKS.md`）：`hash_of` 在取得长度后使用 `str.byte_at_unchecked`；`key_equals` 在长度与偏移边界检查后通过 `bytes.as_string` 零拷贝视图与 `str.eq` 比较；`valid`/各操作在 `bytes.len` 校验后使用 unchecked 头字段读取，内部探测、重排与写入通过 `(private)` 的 `slot_load_fast`/`slot_store_fast`/`store_entry_fast` 跳过已校验范围内的重复边界检查；公开辅助签名、布局、失败语义与损坏头部拒绝行为不变。测试入口 `make strmap-test`（`tests/strmap_smoke.py` + `tests/strmap_arena_smoke.py`，后者输出 `STRMAP_ARENA_OK`，覆盖单/双段边界、槽偏移、伪造/损坏/重复句柄与失败原子性）与 `make strmap-arena-test`（仅 arena 存储测试）在解释器、原生后端及 ASan/LSan 下运行。
 
 - `new(cap u64) -> i64`：创建映射，容量取不小于 `max(cap, 8)` 的最小 2 的幂，最大 1,048,576 槽位；超过上限或分配失败返回 0；
 - `len(h i64) -> u64`：存活条目数，无效句柄返回 0；
@@ -390,8 +390,8 @@ Core 内建：`file.open/read/write/flush/close/seek/read_all/write_all/append_a
 - `get_or(h i64, key string, fallback i64) -> i64`：读取键对应值，缺失或无效句柄返回 fallback；
 - `contains(h i64, key string) -> bool`：键是否存在，无效句柄返回 false；
 - `remove(h i64, key string) -> bool`：删除存活条目并放置墓碑，条目数减一；缺失或无效句柄返回 false；
-- `clear(h i64) -> bool`：清空条目与墓碑（重置槽位与键缓冲长度，保留容量），无效句柄返回 false；
-- `free(h i64) -> unit`：释放映射及内部缓冲，无效句柄安全无操作；
+- `clear(h i64) -> bool`：清空条目与墓碑（重置 1–2 个槽段与键缓冲长度，保留容量），修改前校验，无效句柄或失败返回 false 且不部分修改；
+- `free(h i64) -> unit`：释放映射、槽段与键缓冲，无效句柄安全无操作；
 - 所有函数声明 `(effects alloc)`，解释器与原生后端行为一致。
 
 ## `std.vec64`

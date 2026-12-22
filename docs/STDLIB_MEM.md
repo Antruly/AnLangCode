@@ -1,13 +1,13 @@
 # `std.mem` 纯 AnLang 内存管理模块设计 v0.1
 
-- 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；10(d1) 迁移评估已完成，见 §13；迁移实施 10(d2..) 仍为计划）
+- 状态：设计草案 0.1（阶段 10(b) arena 子面与 10(c) 句柄表子面已实现；10(d1) 迁移评估已完成，见 §13；10(d2) `std.strmap` arena 槽段迁移已实现并有验收证据，见 §13.4/§13.6；10(d3..) 仍为计划）
 - 日期：2026-12-21
 - 依赖：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
 - 实现入口（已落地）：`anlang/lib/std/mem.anl`、`tests/mem_arena_smoke.py`、`tests/mem_handles_smoke.py`
 
 相关文档：[标准库文档](STDLIB.md)、[标准库设计原则](STDLIB_DESIGN.md)、[字符串与运行时内存策略](MEMORY.md)、[原始指针与原始内存设计](RAW_MEMORY.md)、[Core IR 测试文本格式](CORE_TEXT.md)、[线程与同步原语设计](CONCURRENCY.md)、[`std.os` 平台后端设计](OS_BACKENDS.md)
 
-本文记录一个纯 AnLang 的 `std.mem` 模块设计，提供两类可复用内存设施：建立在 `bytes` 句柄之上的 **bump/arena 分配器**（子面 A）与 **generational 句柄表**（子面 B）。两者均已实现并由 `make mem-arena-test`、`make mem-handles-test` 与 `make mem-test` 覆盖；后续迁移阶段（10(d2..)）仍按 §9/§13 的计划推进。`std.mem` 只使用现有 `bytes.*` 安全原语和纯 AnLang 函数，不新增任何 Core 内建、编译器降低、运行时 C 代码、诊断码或裸指针边界。
+本文记录一个纯 AnLang 的 `std.mem` 模块设计，提供两类可复用内存设施：建立在 `bytes` 句柄之上的 **bump/arena 分配器**（子面 A）与 **generational 句柄表**（子面 B）。两者均已实现并由 `make mem-arena-test`、`make mem-handles-test` 与 `make mem-test` 覆盖；`std.strmap` 的 10(d2) arena 槽段迁移已实现并由 `make strmap-test`（含 `tests/strmap_arena_smoke.py`，标记 `STRMAP_ARENA_OK`）与 `make strmap-arena-test` 覆盖；后续迁移阶段（10(d3..)）仍按 §9/§13 的计划推进。`std.mem` 只使用现有 `bytes.*` 安全原语和纯 AnLang 函数，不新增任何 Core 内建、编译器降低、运行时 C 代码、诊断码或裸指针边界。
 
 本文使用以下术语：
 
@@ -344,7 +344,8 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 | 10(b) | **已实现**：创建 `anlang/lib/std/mem.anl` 的 arena 子面（`arena_new`/`arena_alloc`/`arena_reset`/`arena_used`/`arena_checkpoint`/`arena_restore`/`arena_free`）；新增 `tests/mem_arena_smoke.py`（双后端 + 负例 + 精确输出断言）；在 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 增加 `std.mem` 章节并保持字节一致，`scripts/check_sync.py` 模块计数更新为 43（子模块先提交，父仓库更新指针与文档） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`（计划）；`make mem-test`（既有运行时内存门禁保持通过）；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 10(c) | **已实现**：在 `mem.anl` 增加句柄表子面（`hslot_new`/`hslot_alloc`/`hslot_resolve`/`hslot_free`/`hslot_live_count`/`hslot_destroy`）与内部 `next_generation`；新增 `tests/mem_handles_smoke.py`（双后端、陈旧/重复释放、表满、payload 增长、世代回绕辅助函数、精确输出行）；同步 `docs/STDLIB.md`/`anlang/docs/STDLIB.md` 与同步门禁（仍为 43 个模块） | `make -j4`；`make test`；`python3 tests/mem_arena_smoke.py`；`python3 tests/mem_handles_smoke.py`（计划）；`make sanitize`；`make mem-test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 10(d1) | **已完成**：在本文档新增 §13 迁移评估（逐模块现状/最坏占用/收益/风险/决策、`std.strmap` 容量冲突决策、推荐顺序与验收命令、非目标）；不修改任何 `.anl` 模块、测试、构建或同步脚本 | `wc -l docs/STDLIB_MEM.md`；`grep -n '^## ' docs/STDLIB_MEM.md`；相对链接检查对 `docs/STDLIB_MEM.md` 全部通过；`make -j4`；`make test`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
-| 10(d2..) | **计划**：按 §13.4 的决策与顺序实施的迁移子阶段（`10(d2)` `std.strmap` 槽位存储迁移到 arena 段；`10(d3)` `std.vec64`、`10(d4)` `std.deque`、`10(d5)` `std.json`/`anjson` 节点区为条件触发/暂缓；`anio` 在独立仓库实施并只在本文记录契约与提交指针）；每个子阶段保持公开 API 与既有测试输出不变；涉及模块文档/同步规则时更新 `docs/STDLIB.md`、`scripts/check_sync.py` 期望、README/MCP/技能描述 | 各子阶段验收命令见 §13.4；整体门禁沿用原 10(d) 全量清单：`make -j4`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench`（基线不得随意更新） |
+| 10(d2) | **已实现**：`std.strmap` 槽位存储迁移到 1–2 个 `std.mem` arena 段（按 §13.3；外层 64 字节头、独立 `keys` 缓冲、公开 API 与既有测试输出不变）；`valid` 通过 `std.mem.valid` 校验 1–2 个 arena 的 magic/version/容量/长度并拒绝伪造/重复句柄，同时要求键句柄存活且 `keylen == bytes.len(keys)`；`rehash` 提交失败回滚头部、`clear`/`zero_segments` 修改前预校验容量与键句柄存活以保证失败路径不部分修改；新增 `tests/strmap_arena_smoke.py`（`make strmap-test` 运行既有 `tests/strmap_smoke.py` + 新测试，`make strmap-arena-test` 单独运行，标记 `STRMAP_ARENA_OK`）；同步 `docs/STDLIB.md`/`anlang/docs/STDLIB.md`、`docs/AI_TOOLING.md`、`Makefile`、CI、`scripts/check_sync.py`、`CHANGELOG.md` 与证据仪表盘；详细记录见 §13.6（`anlang` 子模块提交 `e0ffcfb`） | `make -j4`；`make strmap-test`（输出含 `strmap smoke ok` 与 `STRMAP_ARENA_OK`，原生 ASan/LSan clean）；`make test`；`make sanitize`；`make consistency-test`；`make sync-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 10(d3..) | **计划**：按 §13.4 的决策与顺序实施的剩余迁移子阶段（`10(d3)` `std.vec64`、`10(d4)` `std.deque`、`10(d5)` `std.json`/`anjson` 节点区为条件触发/暂缓；`anio` 在独立仓库实施并只在本文记录契约与提交指针）；每个子阶段保持公开 API 与既有测试输出不变；涉及模块文档/同步规则时更新 `docs/STDLIB.md`、`scripts/check_sync.py` 期望、README/MCP/技能描述 | 各子阶段验收命令见 §13.4；整体门禁沿用原 10(d) 全量清单：`make -j4`；`make test`；`make sanitize`；`make debug-test`；`make mcp-test`；`make sync-test`；`make provider-test`；`make consistency-test`；`diff -q docs/STDLIB.md anlang/docs/STDLIB.md`；`node editors/vscode/test/extension_smoke.js`；`node editors/vscode/test/dap_smoke.js`；`make bench`（基线不得随意更新） |
 
 阶段依赖与风险控制：
 
@@ -443,7 +444,7 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 
 - 当 `cap <= 524288` 时，槽数组放在一个 arena 段中，载荷 `cap*32 <= 16,777,216` 字节，且 `cap` 为 2 的幂、槽宽 32 字节，因此每段载荷也是不低于 256 字节的 2 的幂，恰好满足 arena 容量约束（`anlang/lib/std/strmap.anl:4-14,196-198,280-283`；`anlang/lib/std/mem.anl:4-14,51-71`）。
 - 当 `cap = 1048576` 时，拆为两个各 `524288` 槽的段，每段槽载荷 `524288*32 = 16,777,216` 字节，恰等于 `ANL_MEM_MAX_CAP`；每段的 `bytes` 句柄还包含独立的 32 字节 arena 头（不占用 payload 配额）。
-- `strmap` 的 64 字节外层头仍是 `bytes` 句柄，保持 `magic`/`cap`/`cnt`/`tomb`/`keys`/`keylen` 字段语义；偏移 32 指向第一段 arena，偏移 56（当前保留、初始化为 0，`anlang/lib/std/strmap.anl:313`，当前 `valid` 不解释该字段，`:38-76`）在实施时用于第二段 arena 句柄；`keys` 缓冲仍保留为独立 `bytes`（键总字节无上限）。
+- `strmap` 的 64 字节外层头仍是 `bytes` 句柄，保持 `magic`/`cap`/`cnt`/`tomb`/`keys`/`keylen` 字段语义；偏移 32 指向第一段 arena，偏移 56（10(d1) 时的保留字段；10(d2) 已实施为第二段 arena 句柄，仅 `cap == 1048576` 时非 0，`valid` 校验其非 0 且与 `h`/`seg1`/`keys` 互异；见 §13.6）用于第二段 arena 句柄；`keys` 缓冲仍保留为独立 `bytes`（键总字节无上限）。
 - 槽访问偏移从槽数组缓冲偏移 0 改为对应 arena 段的 `32 + slot*32`（或按段内槽号计算），单段时不增加分支；两段时按 `slot < 524288` 选择段。
 
 **理由**：
@@ -464,13 +465,13 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 
 | 顺序 | 阶段 | 内容与前置条件 | 验收命令（单条） |
 |---|---|---|---|
-| 1 | `10(d2)` | **立即实施候选**：`std.strmap` 槽位存储改为 1–2 个 `std.mem` arena 段（按 §13.3）；外层头、`keys`、公开 API 与测试输出不变 | `make strmap-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
+| 1 | `10(d2)` | **已完成**：`std.strmap` 槽位存储改为 1–2 个 `std.mem` arena 段（按 §13.3）；外层头、`keys`、公开 API 与测试输出不变；`tests/strmap_arena_smoke.py` 与 `make strmap-test` / `make strmap-arena-test` 覆盖正例/边界/负例双后端与 ASan/LSan；实施记录与证据见 §13.6 | `make strmap-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 2 | `10(d3)` | **暂缓**：`std.vec64` 仅在出现共享校验需求或测量证明外层头+arena 替换方案的收益高于额外分配/间接访问开销时启动；实施须同时覆盖非 2 的幂初始容量与上限增长 | `make vec64-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 3 | `10(d4)` | **暂缓**：`std.deque` 复用 `10(d3)` 的设计，并额外覆盖环形重排与失败回滚；依赖 `10(d3)` 结论 | `make containers-test && make test && make sanitize && make consistency-test && make sync-test && diff -q docs/STDLIB.md anlang/docs/STDLIB.md` |
 | 4 | `10(d5)` | **暂缓（条件触发）**：`std.json`/`anjson` 节点区仅在解决 >16 MiB 节点/源缓冲的存储上限（多段或显式输入上限）、完成基准测量且上游接受 vendored 改动后启动 | `make json-test && make json-query-test && make json-pointer-test && make json-unescape-test && python3 tests/json_native_parity.py && make test && make sanitize` |
 | 外部 | `anio`（独立仓库） | 不占本仓库阶段号：在 `Antruly/anio` 用 `hslot_*` 替换对象/句柄表，保持 `std.os <- anio <- std.anio` 无环，独立提交后在本节记录提交指针 | 验收在外部仓库执行；本仓库无实现改动 |
 
-补充门槛：`10(d2)` 完成后必须仍满足 `make strmap-test` 输出 `strmap smoke ok`、`make test` 保持 `anlangc tests: 24 run, 0 failed`、`make sync-test` 保持模块计数 43；`10(d3)`–`10(d5)` 在触发前不修改任何对应模块，保持原实现与测试。
+补充门槛：`10(d2)` 完成后必须仍满足 `make strmap-test` 输出 `strmap smoke ok` 与 `STRMAP_ARENA_OK`、`make test` 保持 `anlangc tests: 24 run, 0 failed`、`make sync-test` 保持当前模块计数（68）；`10(d3)`–`10(d5)` 在触发前不修改任何对应模块，保持原实现与测试。
 
 ### 13.5 非目标（不在 10(d) / 10(d1) 内）
 
@@ -480,3 +481,21 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 - 不在 10(d1) 内迁移任何模块实现，也不在 10(d) 内自动启动 `10(d3)`–`10(d5)`（仅按 13.4 的触发条件另行决定）。
 - 不在本仓库实现、修改或 vendoring `anio`，不改变 `std.os <- anio <- std.anio` 依赖方向；不把 `anio` 的句柄表复制进本仓库。
 - 不修改 `tests/*`、`Makefile`、CI、`scripts/check_sync.py` 期望或性能基线；不修改 `docs/STDLIB.md` 与 `anlang/docs/STDLIB.md`（10(d1) 模块表未变，保持两份字节一致）。
+
+### 13.6 10(d2) 实施记录与证据
+
+- 状态：**已实现**（`anlang/lib/std/strmap.anl`；`anlang` 子模块提交 `e0ffcfb`，父仓库同步文档、测试、构建与同步门禁）。
+- 实现要点：
+  - 外层 64 字节 `bytes` 头保持 `magic@0`、`cap@8`、`cnt@16`、`tomb@24`、`seg1@32`、`keys@40`、`keylen@48`、`seg2@56`；`cap <= 524288` 为单段（`seg2 == 0`），`cap == 1048576` 为双段（`seg2 != 0`），每段 payload = `seg_slots * slot_size = 524288 * 32 = 16777216` 字节（`std.mem.arena_new`，另含 32 字节 arena 头）；槽偏移为 `32 + local * 32`，`slot < 524288` 时 `local = slot` 且使用 `seg1`，否则 `local = slot - 524288` 且使用 `seg2`。
+  - `valid` 通过 `std.mem.valid` 校验 1–2 个 arena 的 magic/version/容量/长度，要求 arena `cap@16 == seg_payload(cap)`，拒绝 `seg1`/`seg2`/`keys`/`h` 之间的重复或伪造句柄，并要求键句柄存活且 `keylen == bytes.len(keys)`；所有无效/伪造/损坏头部路径不修改头部与缓冲。
+  - `rehash` 先分配新段与新键缓冲并复制条目，全部成功后才写头部（写入失败通过内部 `restore_header` 回滚旧头部），随后释放旧段与旧键缓冲；非法参数、无效句柄或分配/构建失败不修改旧头部/旧缓冲。`clear` 在清零前校验键句柄存活，`zero_segments`/`zero_arena` 在清零前校验参与段容量，失败路径不部分修改。
+  - `keys` 仍为独立 `bytes` 缓冲（`bytes.new(16)` 起步、`append_range` 增长、`clear` 截断、`rehash` 重建紧凑缓冲），行为与公开 API（`new`/`len`/`put`/`get_or`/`contains`/`remove`/`clear`/`free`）保持不变；不加世代号、不改变 `ANL_MEM_MAX_CAP` 等常量。
+  - 测试：`tests/strmap_arena_smoke.py`（标记 `STRMAP_ARENA_OK`）覆盖单/双段边界（8/524288/524289/1048576 槽）、arena 头部 magic/version/cap/len 与 `32 + local*32` 槽偏移、跨段写入/墓碑/清空、键缓冲长度与二进制/UTF-8 键行为不变、单段→双段 `rehash` 与非法 `rehash` 原子性、外层头与 arena 字段逐项损坏、伪造/重复/跨类型句柄拒绝、`clear`/`free` 失败不部分修改、解释器与原生输出逐行一致及原生 ASan/LSan clean；`make strmap-test` 继续运行既有 `tests/strmap_smoke.py`（输出 `strmap smoke ok`）并追加新测试，`make strmap-arena-test` 单独运行新测试。
+- 本地验证证据（2026-12-22，仓库根目录）：
+  - `make -j4`：成功构建 `build/anlangc`
+  - `make strmap-test`：`strmap smoke ok`、`STRMAP_ARENA_OK`、`native ASan/LSan: clean`
+  - `make test`：`anlangc tests: 24 run, 0 failed`
+  - `make sanitize`：`anlangc tests: 24 run, 0 failed`（ASan/UBSan）
+  - `make consistency-test`：`consistency ok: ...`（全部案例）
+  - `make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 68 stdlib modules`
+  - `diff -q docs/STDLIB.md anlang/docs/STDLIB.md`：无输出（rc=0，两份字节一致）

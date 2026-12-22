@@ -280,6 +280,8 @@ jobs:
         run: make ffi-multi-callback-test
       - name: Memory leak smoke test
         run: make mem-test
+      - name: std.strmap arena segment storage dual-backend and ASan/LSan smoke
+        run: make strmap-test
       - name: Mutable string smoke test
         run: make mstr-test
       - name: Mutable string fuzz test
@@ -361,7 +363,6 @@ jobs:
           awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'
           vec-test
           containers-test
-          strmap-test
           vec64-test
           mem-arena-test
           mem-handles-test

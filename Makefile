@@ -505,6 +505,10 @@ deque-test: all
 
 strmap-test: all
 	python3 tests/strmap_smoke.py
+	python3 tests/strmap_arena_smoke.py
+
+strmap-arena-test: all
+	python3 tests/strmap_arena_smoke.py
 
 vec64-test: all
 	python3 tests/vec64_smoke.py
