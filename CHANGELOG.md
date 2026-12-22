@@ -11,6 +11,10 @@ conventional commit subjects.
 
 ### Added
 
+- AnLang CI workflow's stdlib job now runs `(cd compiler && make sanitize)`
+  (ASan/UBSan) after functional/stdlib tests; CI-ANLANG-SANITIZERS stays
+  `failed` in the release-readiness matrix until a real archived GitHub run
+  on the updated workflow supplies evidence.
 - Benchmark baseline gate: refreshed the stale initial-migration baseline
   after investigating the CI `anlang/clang compile_ms` failure (the benchmark's
   imported stdlib expanded Core/LLVM IR grew ~2.3x and compiler validation
