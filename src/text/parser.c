@@ -2932,6 +2932,8 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "net.wrap_fd",
       "async.new", "async.add", "async.remove", "async.wait",
       "async.ready_handle", "async.ready_events", "async.close",
+      "async.wake_new", "async.wake", "async.stop", "async.stopped",
+      "async.wake_close",
       "async.timer_new", "async.timer_read", "async.timer_close", "async.timer_fd",
       "sync.atomic_new_u64", "sync.atomic_new_u32", "sync.atomic_free",
       "sync.atomic_load_u64", "sync.atomic_load_u32",

@@ -2449,6 +2449,11 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_async_wait", "declare i64 @anl_async_wait(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_async_ready_handle", "declare i64 @anl_async_ready_handle(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_async_ready_events", "declare i64 @anl_async_ready_events(ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_async_wake_new", "declare ptr @anl_async_wake_new(ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_wake", "declare i64 @anl_async_wake(ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_stop", "declare i64 @anl_async_stop(ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_stopped", "declare i64 @anl_async_stopped(ptr)") &&
+         ensure_plain_decl(b, "R:anl_async_wake_close", "declare i64 @anl_async_wake_close(ptr)") &&
          ensure_plain_decl(b, "R:anl_timer_new", "declare ptr @anl_timer_new(i64, i64)") &&
          ensure_plain_decl(b, "R:anl_timer_read", "declare i64 @anl_timer_read(ptr)") &&
          ensure_plain_decl(b, "R:anl_timer_handle_fd", "declare i64 @anl_timer_handle_fd(ptr)") &&
@@ -7510,6 +7515,32 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
     em(f, "  call void @anl_async_close(ptr %s)", lp);
     b->need_json = true; return true;
+  }
+  if (atom_eq(head, "async.wake_new")) {
+    if (len != 2) return bfail(b, op, "async.wake_new takes loop");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *lp=new_val(f),*wp=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", lp, v1);
+    em(f, "  %s = call ptr @anl_async_wake_new(ptr %s)", wp, lp);
+    em(f, "  %s = ptrtoint ptr %s to i64", r, wp);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "async.wake") || atom_eq(head, "async.stop") ||
+      atom_eq(head, "async.stopped") || atom_eq(head, "async.wake_close")) {
+    if (len != 2) return bfail(b, op, "async wake op takes handle");
+    char *t1=NULL,*v1=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *wp=new_val(f),*r=new_val(f),*c=new_val(f);
+    const char *fn = atom_eq(head,"async.wake") ? "anl_async_wake" :
+                     atom_eq(head,"async.stop") ? "anl_async_stop" :
+                     atom_eq(head,"async.stopped") ? "anl_async_stopped" : "anl_async_wake_close";
+    em(f, "  %s = inttoptr i64 %s to ptr", wp, v1);
+    em(f, "  %s = call i64 @%s(ptr %s)", r, fn, wp);
+    em(f, "  %s = icmp ne i64 %s, 0", c, r);
+    b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
   }
   if (atom_eq(head, "file.chmod")) {
     if (len != 3) return bfail(b, op, "file.chmod takes path and mode");

@@ -12950,6 +12950,26 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (const unit))", t)) return false;
     *out_type = make_type_atom("unit"); *out_temp = t; return true;
   }
+  if (atom_is(head, "async.wake_new")) {
+    if (len != 2) return fail(g->ctx, expr, "async.wake_new takes loop");
+    const anl_sexpr *lt=NULL; size_t lv=0;
+    if (!lower_expr(g,items[1],&lt,&lv) || !atom_is(lt,"i64")) return fail(g->ctx, expr, "async.wake_new requires i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (async.wake_new %%%zu))", t, lv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "async.wake") || atom_is(head, "async.stop") ||
+      atom_is(head, "async.stopped") || atom_is(head, "async.wake_close")) {
+    if (len != 2) return fail(g->ctx, expr, "async wake op takes handle");
+    const anl_sexpr *wt=NULL; size_t wv=0;
+    if (!lower_expr(g,items[1],&wt,&wv) || !atom_is(wt,"i64")) return fail(g->ctx, expr, "async wake op requires i64");
+    const char *op = atom_is(head,"async.wake") ? "async.wake" :
+                     atom_is(head,"async.stop") ? "async.stop" :
+                     atom_is(head,"async.stopped") ? "async.stopped" : "async.wake_close";
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (%s %%%zu))", t, op, wv)) return false;
+    *out_type = make_type_atom("bool"); *out_temp = t; return true;
+  }
   if (atom_is(head, "sync.atomic_new_u64") || atom_is(head, "sync.atomic_new_u32")) {
     if (len != 2) return fail_code(g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE", "sync atomic op has wrong arity");
     const bool u64 = atom_is(head, "sync.atomic_new_u64");

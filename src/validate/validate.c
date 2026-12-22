@@ -4179,6 +4179,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "async.close") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if ((atom_is(head, "async.wake_new") || atom_is(head, "async.wake") ||
+       atom_is(head, "async.stop") || atom_is(head, "async.stopped") ||
+       atom_is(head, "async.wake_close")) && len == 2) {
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
   if ((atom_is(head, "sync.atomic_new_u64") ||
        atom_is(head, "sync.atomic_new_u32") ||
        atom_is(head, "sync.atomic_free")) && len == 2) {
@@ -5744,6 +5749,11 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
       atom_is(head, "region.open") || atom_is(head, "region.alloc") ||
       atom_is(head, "dyn.make.concrete")) {
     needed = 2u;
+  } else if (atom_is(head, "async.wake_new") || atom_is(head, "async.wake_close")) {
+    needed = 1u | 2u | 8u;
+  } else if (atom_is(head, "async.wake") || atom_is(head, "async.stop") ||
+             atom_is(head, "async.stopped")) {
+    needed = 8u;
   } else if (atom_is(head, "check.cond")) {
     needed = 4u;
   } else if (atom_is(head, "lib.open")) {

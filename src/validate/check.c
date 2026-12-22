@@ -7793,6 +7793,23 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "async.close requires i64");
     *produces = false; return true;
   }
+  if (atom_is(head, "async.wake_new")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "async.wake_new takes loop");
+    anl_sem_type *l = NULL;
+    if (!lookup_temp(fc, items[1], &l) || l->kind != ANL_SEM_INT || l->bits != 64 || !l->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "async.wake_new requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "async.wake") || atom_is(head, "async.stop") ||
+      atom_is(head, "async.stopped") || atom_is(head, "async.wake_close")) {
+    if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "async wake op takes handle");
+    anl_sem_type *w = NULL;
+    if (!lookup_temp(fc, items[1], &w) || w->kind != ANL_SEM_INT || w->bits != 64 || !w->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "async wake op requires i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
+    *produces = true; return true;
+  }
   if (atom_is(head, "sync.atomic_new_u64") || atom_is(head, "sync.atomic_new_u32") ||
       atom_is(head, "sync.atomic_free") ||
       atom_is(head, "sync.atomic_load_u64") || atom_is(head, "sync.atomic_load_u32") ||

@@ -6031,15 +6031,19 @@ static anl_eval_value *eval_thread_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     const uint64_t new_id = ev->sync_next_thread_id;
     ev->sync_next_thread_id += 1u;
     const uint64_t saved_thread = ev->sync_thread;
+    const uint64_t saved_async_scope = anl_async_current_scope();
     uint64_t saved_tls[EVAL_SYNC_TLS_COUNT];
     memcpy(saved_tls, ev->sync_tls, sizeof(saved_tls));
     ev->sync_thread = new_id;
+    anl_async_set_scope(new_id);
     memset(ev->sync_tls, 0, sizeof(ev->sync_tls));
     anl_eval_value *result = NULL;
     const bool ok = eval_function(ev, entry->name->as.atom.data,
                                   entry->name->as.atom.len, &arg, 1u,
                                   &result);
     ev->sync_thread = saved_thread;
+    anl_async_set_scope(saved_async_scope);
+    anl_async_release_scope(new_id);
     memcpy(ev->sync_tls, saved_tls, sizeof(saved_tls));
     if (!ok || result == NULL) {
       slot->used = false;
@@ -9744,6 +9748,25 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (lv == NULL || lv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "async.close requires handle"); return NULL; }
     anl_async_close((void *)(intptr_t)raw_signed(lv->as.integer, 64));
     return val_unit(ev);
+  }
+  if (atom_is(head, "async.wake_new")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid async.wake_new"); return NULL; }
+    anl_eval_value *lv = frame_temp(ev, frame, items[1], items[1]);
+    if (lv == NULL || lv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "async.wake_new requires loop handle"); return NULL; }
+    void *wh = anl_async_wake_new((void *)(intptr_t)raw_signed(lv->as.integer, 64));
+    return val_i64(ev, (int64_t)(intptr_t)wh);
+  }
+  if (atom_is(head, "async.wake") || atom_is(head, "async.stop") ||
+      atom_is(head, "async.stopped") || atom_is(head, "async.wake_close")) {
+    if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid async wake op"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    if (hv == NULL || hv->type->kind != ANL_SEM_INT) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "async wake op requires handle"); return NULL; }
+    void *wh = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    int64_t r = atom_is(head, "async.wake") ? anl_async_wake(wh)
+              : atom_is(head, "async.stop") ? anl_async_stop(wh)
+              : atom_is(head, "async.stopped") ? anl_async_stopped(wh)
+              : anl_async_wake_close(wh);
+    return val_bool(ev, r != 0);
   }
   if (atom_is(head, "file.chmod")) {
     if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid file.chmod"); return NULL; }

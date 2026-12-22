@@ -3,11 +3,13 @@
 #include <string.h>
 #include <errno.h>
 #include <limits.h>
+#include <pthread.h>
 #ifdef __linux__
 #include <sys/epoll.h>
 #include <poll.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/eventfd.h>
 #include <sys/timerfd.h>
 #endif
 #include "anl_net_runtime.h"
@@ -27,6 +29,8 @@
 #define ANL_ASYNC_MAX_READY 64
 #define ANL_ASYNC_MAX_SLOTS 64
 #define ANL_ASYNC_MAX_TIMEOUTS 64
+#define ANL_ASYNC_WAKE_CAP 256
+#define ANL_ASYNC_WAKE_MAGIC 0x57414b45
 #define ANL_ASYNC_PROVIDER_EPOLL 0
 #define ANL_ASYNC_PROVIDER_IO_URING 1
 
@@ -136,6 +140,7 @@ typedef struct anl_async_slot {
   int active;
 } anl_async_slot;
 
+struct anl_async_wake_entry;
 typedef struct anl_async_loop {
   int epfd;
   int magic;
@@ -143,6 +148,7 @@ typedef struct anl_async_loop {
   int count;
   int64_t ring;
   int timeout_count;
+  struct anl_async_wake_entry *wakes_head;
   anl_async_slot slots[ANL_ASYNC_MAX_SLOTS];
   uint64_t timeouts[ANL_ASYNC_MAX_TIMEOUTS];
   anl_async_event ready[ANL_ASYNC_MAX_READY];
@@ -157,10 +163,34 @@ typedef struct anl_async_loop_slot {
   anl_async_loop *loop;
   uint32_t gen;
   int in_use;
+  uint64_t scope;
 } anl_async_loop_slot;
+
+/* Process-global cross-thread wake handle table. Each wake owns an eventfd
+   registered with one loop; wake/stop/stopped/wake_close may be called from
+   any thread. Handles encode (generation << 32) | (slot + 1); freed, stale
+   and forged handles are rejected before any dereference. Lock order: the
+   wake table mutex is never held while blocking in poll/epoll_wait. */
+typedef struct anl_async_wake_entry {
+  int fd;
+  int magic;
+  int stopped;
+  int in_use;
+  uint32_t gen;
+  uint64_t uring_ud;
+  anl_async_loop *loop;
+  struct anl_async_wake_entry *next;
+} anl_async_wake_entry;
+
+static pthread_mutex_t g_async_wake_lock = PTHREAD_MUTEX_INITIALIZER;
+static anl_async_wake_entry g_async_wakes[ANL_ASYNC_WAKE_CAP];
 
 static _Thread_local anl_async_loop_slot
     g_async_loops[ANL_ASYNC_MAX_SLOTS];
+static _Thread_local uint64_t g_async_scope = 0;
+
+void anl_async_set_scope(uint64_t scope) { g_async_scope = scope; }
+uint64_t anl_async_current_scope(void) { return g_async_scope; }
 
 static int async_slot_index(void *h, size_t *idx_out, uint32_t *gen_out) {
   if (!h) return 0;
@@ -171,7 +201,8 @@ static int async_slot_index(void *h, size_t *idx_out, uint32_t *gen_out) {
   if (low == 0u || low > (uint32_t)ANL_ASYNC_MAX_SLOTS || gen == 0u) return 0;
   size_t idx = (size_t)(low - 1u);
   if (!g_async_loops[idx].in_use || g_async_loops[idx].gen != gen ||
-      g_async_loops[idx].loop == NULL)
+      g_async_loops[idx].loop == NULL ||
+      g_async_loops[idx].scope != g_async_scope)
     return 0;
   *idx_out = idx;
   if (gen_out != NULL) *gen_out = gen;
@@ -198,6 +229,7 @@ static void *async_handle_alloc(anl_async_loop *l) {
     g_async_loops[i].gen = gen;
     g_async_loops[i].loop = l;
     g_async_loops[i].in_use = 1;
+    g_async_loops[i].scope = g_async_scope;
     uint64_t h = ((uint64_t)gen << 32) | (uint64_t)(i + 1u);
     return (void *)(uintptr_t)h;
   }
@@ -277,9 +309,90 @@ void *anl_async_new(void) {
   return NULL;
 }
 
-void anl_async_close(void *handle) {
-  size_t idx = 0;
-  if (!async_slot_index(handle, &idx, NULL)) return;
+static void wake_slot_invalidate_locked(anl_async_wake_entry *w) {
+  if (w->loop != NULL) {
+    anl_async_wake_entry **pp = &w->loop->wakes_head;
+    while (*pp != NULL && *pp != w) pp = &(*pp)->next;
+    if (*pp == w) *pp = w->next;
+    w->loop = NULL;
+  }
+  w->next = NULL;
+#ifdef __linux__
+  if (w->fd >= 0) close(w->fd);
+#endif
+  w->fd = -1;
+  w->magic = 0;
+  __atomic_store_n(&w->stopped, 0, __ATOMIC_RELEASE);
+  w->uring_ud = 0u;
+  w->in_use = 0;
+  uint32_t gen = w->gen + 1u;
+  if (gen == 0u || gen >= 0x7fffffffu) gen = 1u;
+  w->gen = gen;
+}
+
+static anl_async_wake_entry *wake_check_locked(void *h) {
+  if (!h) return NULL;
+  uint64_t u = (uint64_t)(uintptr_t)h;
+  uint32_t low = (uint32_t)(u & 0xffffffffu);
+  uint32_t gen = (uint32_t)(u >> 32);
+  if (low == 0u || low > (uint32_t)ANL_ASYNC_WAKE_CAP || gen == 0u) return NULL;
+  anl_async_wake_entry *w = &g_async_wakes[(size_t)(low - 1u)];
+  if (!w->in_use || w->gen != gen || w->magic != ANL_ASYNC_WAKE_MAGIC ||
+      w->loop == NULL || w->fd < 0)
+    return NULL;
+  return w;
+}
+
+static int wake_signal_fd(int fd) {
+#ifdef __linux__
+  uint64_t one = 1u;
+  ssize_t n;
+  do { n = write(fd, &one, sizeof one); } while (n < 0 && errno == EINTR);
+  if (n == (ssize_t)sizeof one) return 1;
+  if (n < 0 && errno == EAGAIN) return 1;
+  return 0;
+#else
+  (void)fd;
+  return 0;
+#endif
+}
+
+static void wake_drain_fd(int fd) {
+#ifdef __linux__
+  if (fd < 0) return;
+  uint64_t v = 0;
+  for (;;) {
+    ssize_t n = read(fd, &v, sizeof v);
+    if (n == (ssize_t)sizeof v) continue;
+    if (n < 0 && errno == EINTR) continue;
+    break;
+  }
+#else
+  (void)fd;
+#endif
+}
+
+static int loop_wake_stopped(anl_async_loop *l) {
+  int stopped = 0;
+  pthread_mutex_lock(&g_async_wake_lock);
+  for (anl_async_wake_entry *w = l->wakes_head; w != NULL; w = w->next) {
+    if (__atomic_load_n(&w->stopped, __ATOMIC_ACQUIRE)) {
+      stopped = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return stopped;
+}
+
+static void loop_wakes_drain(anl_async_loop *l) {
+  pthread_mutex_lock(&g_async_wake_lock);
+  for (anl_async_wake_entry *w = l->wakes_head; w != NULL; w = w->next)
+    wake_drain_fd(w->fd);
+  pthread_mutex_unlock(&g_async_wake_lock);
+}
+
+static void async_close_slot(size_t idx) {
   anl_async_loop *l = g_async_loops[idx].loop;
   g_async_loops[idx].loop = NULL;
   g_async_loops[idx].in_use = 0;
@@ -288,6 +401,27 @@ void anl_async_close(void *handle) {
   g_async_loops[idx].gen = gen;
   if (!l || l->magic != ANL_ASYNC_MAGIC) return;
   l->magic = 0;
+  pthread_mutex_lock(&g_async_wake_lock);
+  anl_async_wake_entry *w = l->wakes_head;
+  l->wakes_head = NULL;
+  while (w != NULL) {
+    anl_async_wake_entry *next = w->next;
+    w->loop = NULL;
+    w->next = NULL;
+#ifdef __linux__
+    if (w->fd >= 0) close(w->fd);
+#endif
+    w->fd = -1;
+    w->magic = 0;
+    __atomic_store_n(&w->stopped, 0, __ATOMIC_RELEASE);
+    w->uring_ud = 0u;
+    w->in_use = 0;
+    uint32_t wgen = w->gen + 1u;
+    if (wgen == 0u || wgen >= 0x7fffffffu) wgen = 1u;
+    w->gen = wgen;
+    w = next;
+  }
+  pthread_mutex_unlock(&g_async_wake_lock);
 #ifdef __linux__
   if (l->provider == ANL_ASYNC_PROVIDER_IO_URING) {
     if (l->ring > 0) (void)anl_os_io_uring_destroy(l->ring);
@@ -298,6 +432,129 @@ void anl_async_close(void *handle) {
   l->epfd = -1;
   l->ring = 0;
   free(l);
+}
+
+void anl_async_close(void *handle) {
+  size_t idx = 0;
+  if (!async_slot_index(handle, &idx, NULL)) return;
+  async_close_slot(idx);
+}
+
+void anl_async_release_scope(uint64_t scope) {
+  for (size_t i = 0; i < (size_t)ANL_ASYNC_MAX_SLOTS; ++i) {
+    if (g_async_loops[i].in_use && g_async_loops[i].scope == scope)
+      async_close_slot(i);
+  }
+}
+
+void *anl_async_wake_new(void *handle) {
+  anl_async_loop *l = async_check(handle);
+  if (!l) {
+    errno = ANL_ASYNC_EBADF;
+    return NULL;
+  }
+#ifdef __linux__
+  int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  if (fd < 0) return NULL;
+  pthread_mutex_lock(&g_async_wake_lock);
+  size_t idx = (size_t)ANL_ASYNC_WAKE_CAP;
+  for (size_t i = 0; i < (size_t)ANL_ASYNC_WAKE_CAP; ++i) {
+    if (!g_async_wakes[i].in_use) {
+      idx = i;
+      break;
+    }
+  }
+  if (idx == (size_t)ANL_ASYNC_WAKE_CAP) {
+    pthread_mutex_unlock(&g_async_wake_lock);
+    close(fd);
+    errno = EMFILE;
+    return NULL;
+  }
+  anl_async_wake_entry *w = &g_async_wakes[idx];
+  if (w->gen == 0u || w->gen >= 0x7fffffffu) w->gen = 1u;
+  w->fd = fd;
+  w->magic = ANL_ASYNC_WAKE_MAGIC;
+  __atomic_store_n(&w->stopped, 0, __ATOMIC_RELEASE);
+  w->in_use = 1;
+  w->uring_ud = 0u;
+  w->loop = l;
+  w->next = l->wakes_head;
+  l->wakes_head = w;
+  uint64_t h = ((uint64_t)w->gen << 32) | (uint64_t)(idx + 1u);
+  if (l->provider == ANL_ASYNC_PROVIDER_EPOLL) {
+    struct epoll_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.events = EPOLLIN;
+    ev.data.u64 = 0u;
+    if (epoll_ctl(l->epfd, EPOLL_CTL_ADD, fd, &ev) != 0) {
+      int e = errno;
+      wake_slot_invalidate_locked(w);
+      pthread_mutex_unlock(&g_async_wake_lock);
+      errno = e;
+      return NULL;
+    }
+  }
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return (void *)(uintptr_t)h;
+#else
+  errno = ANL_ASYNC_ENOSYS;
+  return NULL;
+#endif
+}
+
+int64_t anl_async_wake(void *handle) {
+  pthread_mutex_lock(&g_async_wake_lock);
+  anl_async_wake_entry *w = wake_check_locked(handle);
+  if (!w) {
+    pthread_mutex_unlock(&g_async_wake_lock);
+    errno = ANL_ASYNC_EBADF;
+    return 0;
+  }
+  int ok = wake_signal_fd(w->fd);
+  pthread_mutex_unlock(&g_async_wake_lock);
+  if (!ok) errno = EIO;
+  return ok ? 1 : 0;
+}
+
+int64_t anl_async_stop(void *handle) {
+  pthread_mutex_lock(&g_async_wake_lock);
+  anl_async_wake_entry *w = wake_check_locked(handle);
+  if (!w) {
+    pthread_mutex_unlock(&g_async_wake_lock);
+    errno = ANL_ASYNC_EBADF;
+    return 0;
+  }
+  __atomic_store_n(&w->stopped, 1, __ATOMIC_RELEASE);
+  int ok = wake_signal_fd(w->fd);
+  pthread_mutex_unlock(&g_async_wake_lock);
+  if (!ok) errno = EIO;
+  return ok ? 1 : 0;
+}
+
+int64_t anl_async_stopped(void *handle) {
+  pthread_mutex_lock(&g_async_wake_lock);
+  anl_async_wake_entry *w = wake_check_locked(handle);
+  if (!w) {
+    pthread_mutex_unlock(&g_async_wake_lock);
+    errno = ANL_ASYNC_EBADF;
+    return 0;
+  }
+  int stopped = __atomic_load_n(&w->stopped, __ATOMIC_ACQUIRE);
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return stopped ? 1 : 0;
+}
+
+int64_t anl_async_wake_close(void *handle) {
+  pthread_mutex_lock(&g_async_wake_lock);
+  anl_async_wake_entry *w = wake_check_locked(handle);
+  if (!w) {
+    pthread_mutex_unlock(&g_async_wake_lock);
+    errno = ANL_ASYNC_EBADF;
+    return 0;
+  }
+  wake_slot_invalidate_locked(w);
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return 1;
 }
 
 #ifdef __linux__
@@ -442,6 +699,40 @@ static int async_uring_rearm(anl_async_loop *l) {
   return 1;
 }
 
+static int async_uring_arm_wakes(anl_async_loop *l) {
+  int ok = 1;
+  pthread_mutex_lock(&g_async_wake_lock);
+  for (anl_async_wake_entry *w = l->wakes_head; w != NULL; w = w->next) {
+    if (w->uring_ud != 0u || w->fd < 0) continue;
+    uint64_t ud = anl_os_io_uring_prep_poll(l->ring, (int64_t)w->fd, 1u);
+    if (ud == 0u) {
+      int e = errno;
+      if (e == 0) e = EINVAL;
+      errno = e;
+      ok = 0;
+      break;
+    }
+    w->uring_ud = ud;
+  }
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return ok;
+}
+
+static int async_uring_consume_wake(anl_async_loop *l, uint64_t ud) {
+  int found = 0;
+  if (ud == 0u) return 0;
+  pthread_mutex_lock(&g_async_wake_lock);
+  for (anl_async_wake_entry *w = l->wakes_head; w != NULL; w = w->next) {
+    if (w->uring_ud == ud) {
+      w->uring_ud = 0u;
+      found = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_async_wake_lock);
+  return found;
+}
+
 static int64_t async_uring_wait(anl_async_loop *l, int64_t timeout_ms) {
   int has_budget = 0;
   int64_t start_ns = 0;
@@ -455,17 +746,28 @@ static int64_t async_uring_wait(anl_async_loop *l, int64_t timeout_ms) {
   }
   l->count = 0;
   for (;;) {
+    if (loop_wake_stopped(l)) {
+      loop_wakes_drain(l);
+      l->count = 0;
+      return 0;
+    }
     if (!async_uring_rearm(l)) return -1;
+    if (!async_uring_arm_wakes(l)) return -1;
     if (!async_uring_flush(l)) return -1;
     int64_t n = anl_os_io_uring_peek(l->ring, (uint32_t)ANL_ASYNC_MAX_READY);
     if (n < 0) return -1;
     int ready = 0;
+    int wake_hit = 0;
     for (int64_t i = 0; i < n; ++i) {
       uint64_t ud = anl_os_io_uring_user_data(l->ring, (uint64_t)i);
       int64_t res = anl_os_io_uring_result(l->ring, (uint64_t)i);
       if (ud == 0u) continue;
       if (async_uring_is_timeout(l, ud)) {
         async_uring_remove_timeout(l, ud);
+        continue;
+      }
+      if (async_uring_consume_wake(l, ud)) {
+        wake_hit = 1;
         continue;
       }
       int idx = async_uring_find_poll_ud(l, ud);
@@ -493,9 +795,19 @@ static int64_t async_uring_wait(anl_async_loop *l, int64_t timeout_ms) {
       }
       l->slots[idx].poll_ud = 0u;
     }
+    if (loop_wake_stopped(l)) {
+      loop_wakes_drain(l);
+      l->count = 0;
+      return 0;
+    }
+    if (wake_hit) loop_wakes_drain(l);
     if (ready > 0) {
       l->count = ready;
       return (int64_t)ready;
+    }
+    if (wake_hit) {
+      l->count = 0;
+      return 0;
     }
     if (timeout_ms == 0) return 0;
     if (has_budget) {
@@ -588,20 +900,38 @@ int64_t anl_async_wait(void *handle, int64_t timeout_ms) {
 #ifdef __linux__
   if (l->provider == ANL_ASYNC_PROVIDER_IO_URING)
     return async_uring_wait(l, timeout_ms);
+  if (loop_wake_stopped(l)) {
+    loop_wakes_drain(l);
+    l->count = 0;
+    return 0;
+  }
   struct epoll_event evs[ANL_ASYNC_MAX_READY];
   int timeout = timeout_ms < 0 ? -1 : (timeout_ms > 1000000 ? 1000000 : (int)timeout_ms);
   int n;
   do { n = epoll_wait(l->epfd, evs, ANL_ASYNC_MAX_READY, timeout); } while (n < 0 && errno == EINTR);
   if (n < 0) return -1;
-  l->count = n;
+  int out = 0;
+  int wake_hit = 0;
   for (int i = 0; i < n; ++i) {
-    l->ready[i].net = evs[i].data.ptr;
-    unsigned out = 0;
-    if (evs[i].events & (EPOLLIN | EPOLLHUP | EPOLLRDHUP | EPOLLERR)) out |= 1u;
-    if (evs[i].events & EPOLLOUT) out |= 2u;
-    l->ready[i].events = out;
+    if (evs[i].data.u64 == 0u) {
+      wake_hit = 1;
+      continue;
+    }
+    l->ready[out].net = evs[i].data.ptr;
+    unsigned bits = 0;
+    if (evs[i].events & (EPOLLIN | EPOLLHUP | EPOLLRDHUP | EPOLLERR)) bits |= 1u;
+    if (evs[i].events & EPOLLOUT) bits |= 2u;
+    l->ready[out].events = bits;
+    out++;
   }
-  return (int64_t)n;
+  if (loop_wake_stopped(l)) {
+    loop_wakes_drain(l);
+    l->count = 0;
+    return 0;
+  }
+  if (wake_hit) loop_wakes_drain(l);
+  l->count = out;
+  return (int64_t)out;
 #else
   (void)timeout_ms; return -1;
 #endif
