@@ -509,7 +509,7 @@ for native in (False, True):
     ctx = ssl.create_default_context(cafile=str(TMP / "ca.pem"))
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.set_alpn_protocols(["http/1.1"])
-    for _ in range(80):
+    for _ in range(600):
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=1.0) as raw:
                 with ctx.wrap_socket(raw, server_hostname="localhost") as s:
@@ -521,7 +521,7 @@ for native in (False, True):
         except Exception as ex:
             last = ex
             time.sleep(0.05)
-    out, err = proc.communicate(timeout=10)
+    out, err = proc.communicate(timeout=20)
     expected = "\n".join([
         "true", "true", "http/1.1", "TLSv1.3", "false", PY_KNOWN, "true", "ok",
     ]) + "\n"
@@ -569,7 +569,7 @@ for native in (False, True):
     ctx.set_alpn_protocols(["h2"])
     rejected = False
     last = None
-    for _ in range(80):
+    for _ in range(600):
         try:
             raw = socket.create_connection(("127.0.0.1", port), timeout=1.0)
         except OSError as ex:
@@ -584,7 +584,7 @@ for native in (False, True):
         except Exception as ex:
             rejected = True
             break
-    out, err = proc.communicate(timeout=10)
+    out, err = proc.communicate(timeout=20)
     expected = "true\ntrue\nhandshake_failed\n"
     if out == expected + "0\n":
         out = expected

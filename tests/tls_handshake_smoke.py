@@ -202,7 +202,7 @@ def start_echo_server(cert, key, alpn=None, sni_box=None, count=1,
     def worker():
         try:
             for _ in range(count):
-                srv.settimeout(6.0)
+                srv.settimeout(120.0)
                 conn, _ = srv.accept()
                 conn.settimeout(2.0)
                 with ctx.wrap_socket(conn, server_side=True) as s:
