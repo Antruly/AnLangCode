@@ -113,7 +113,7 @@
 - 函数类型不得出现在 `(export c)` 签名、extern/C 绑定或任何 C ABI 类型位置中（检查期报 `E_TYPE_INVALID`）。
 - 泛型声明（函数或泛型类型字段/载荷）中的函数类型可以引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`），原始指针类型仍不得出现在函数类型参数/返回中；非泛型上下文中的未绑定类型原子仍按既有规则报错。
 - `(fnref (inst NAME TYPE...))` 可取得泛型函数模板 `NAME` 的显式实例函数值；`NAME` 必须是非私有泛型函数模板，类型实参元数必须与 `(type-params ...)` 匹配，结果类型为代入类型实参后的函数类型。该函数值会单态化并重写为具体实例符号，在解释器与 LLVM 后端执行；目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED`。
-- v1 没有闭包：函数值只是静态函数引用，不捕获环境或局部变量，与 C 函数指针（`(fnptr ...)` / `(extern_fn ...)`）严格分离、不能互转。
+- v1 没有闭包：函数值只是静态函数引用，不捕获环境或局部变量，与 C 函数指针（`(fnptr ...)` / `(extern_fn ...)`）严格分离、不能互转。闭包与捕获设计规格见 [CLOSURES.md](CLOSURES.md)（阶段 0 门禁 `make closures-spec-test` / `tests/closures_spec_smoke.py`，输出 `CLOSURES_SPEC_OK`）；当前 `(closure ...)`/`(lambda ...)` 表达式与 `(closure ...)` 类型仍按规格第 10 节的稳定拒绝契约处理（`E_TYPE_INVALID`/`E_UNKNOWN_NAME`），尚未实现执行语义。
 
 详见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)。
 
@@ -545,5 +545,5 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
 - `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
 - `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；普通函数 `match` 支持任意层级的 enum/result/struct 嵌套可反驳模式（详见 §3.1），协程 `match` 语句的 enum/result 载荷仍限不可反驳嵌套模式；
-- 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持部分应用或与 C 函数指针互转；阶段 8A 起 `(method ...)` 方法值语法已结构化解析并保留但执行语义尚未实现（阶段 8D，当前由结构后检查拒绝）；
+- 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持部分应用或与 C 函数指针互转；闭包与捕获的设计规格、显式 `(move ...)`/`(borrow ...)`/`(borrow-mut ...)` 捕获规则、区域/`own`/效果/unsafe 传播、`.anh`/增量哈希与分阶段路线图见 [CLOSURES.md](CLOSURES.md)（门禁 `make closures-spec-test`/`tests/closures_spec_smoke.py`，当前尚未实现 `(closure ...)` 语法）；阶段 8A 起 `(method ...)` 方法值语法已结构化解析并保留且由阶段 8D 实现执行语义，详见 [TRAITS_OBJECTS.md](TRAITS_OBJECTS.md)；
 - 函数值不能跨越 C ABI：不能出现在 `(export c)` 签名或 extern 绑定中，也不能传给 `(call.fnptr ...)`；需要 C 回调时仍使用 `(export c)` 包装函数并配合 `(export.fnptr ...)` / `(call.fnptr ...)`（见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)）。

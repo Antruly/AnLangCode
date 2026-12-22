@@ -44,14 +44,15 @@ if f"List {len(mods)} standard library modules" not in mcp_text:
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
-               "test", "ffi-aggregate-test", "ffi-union-varargs-test", "ffi-multi-callback-test", "variadic-callbacks-test", "async-wakeup-test", "coro-string-test", "sanitize", "pattern-match-nested-test", "string-thread-test", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "region-parity-test", "proven-trap-test", "consistency-test", "agent-native-test", "agent-memory-test", "agent-journal-test", "agent-collab-test", "coro-typed-test", "coro-float-test", "coro-match-test", "coro-try-result-test", "language-completion-test", "slice-bounds-test", "deref-noncopy-test", "native-module-test", "native-module-import-test", "pattern-match-test", "defer-test", "i128-test", "top-level-const-test", "anh-const-test", "traits-spec-test", "traits-test", "traits-default-test", "traits-generic-test", "traits-assoc-test", "traits-super-test", "traits-const-test", "traits-gat-spec-test", "traits-gat-syntax-test", "traits-gat-test", "traits-gat-generic-test", "traits-gat-contract-test", "traits-instcache-test", "traits-gat-7d-test", "traits-object-syntax-test", "traits-object-spec-test", "traits-object-safety-test", "traits-object-dyn-test", "traits-object-method-value-test", "traits-object-abi-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "release-readiness-test", "deb", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "repro-manifest-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "http2-frames-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "http1-server-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gmap-each-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "net-anio-test", "coro-sched-test", "coro-entry-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "win-packaging-test", "kqueue-compile-guard", "os-zero-copy-test", "reuseport-test", "os-udp-sendto-test", "os-udp-multicast-test", "process-time-test", "process-signals-test", "process-signal-watch-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update", "collections-bench", "collections-bench-update", "collections-bench-test", "strmap-arena-test"]:
+               "test", "ffi-aggregate-test", "ffi-union-varargs-test", "ffi-multi-callback-test", "variadic-callbacks-test", "async-wakeup-test", "coro-string-test", "sanitize", "pattern-match-nested-test", "string-thread-test", "mcp-test", "mem-test", "io-test", "backend-test", "llvm-own-region-test", "region-parity-test", "proven-trap-test", "consistency-test", "agent-native-test", "agent-memory-test", "agent-journal-test", "agent-collab-test", "coro-typed-test", "coro-float-test", "coro-match-test", "coro-try-result-test", "language-completion-test", "slice-bounds-test", "deref-noncopy-test", "native-module-test", "native-module-import-test", "pattern-match-test", "defer-test", "i128-test", "top-level-const-test", "anh-const-test", "traits-spec-test", "traits-test", "traits-default-test", "traits-generic-test", "traits-assoc-test", "traits-super-test", "traits-const-test", "traits-gat-spec-test", "traits-gat-syntax-test", "traits-gat-test", "traits-gat-generic-test", "traits-gat-contract-test", "traits-instcache-test", "traits-gat-7d-test", "traits-object-syntax-test", "traits-object-spec-test", "traits-object-safety-test", "traits-object-dyn-test", "traits-object-method-value-test", "traits-object-abi-test", "closures-spec-test", "docs-drift-test", "fixture-discovery-test", "diagnostics-catalog-test", "ci-evidence-test", "sync-test", "release-readiness-test", "deb", "anhi-test", "dual-abi-test", "dual-abi-dynamic-test", "module-graph-test", "anla-cli-test", "repro-manifest-test", "fuzz-test", "fuzz-gate-test", "http2-hpack-test", "http2-frames-test", "visibility-test", "incremental-hash-test", "diag-test", "vec-test", "strbuf-test", "strbuf-hex-test", "strbuf-slice-test", "mstr-test", "mstr-fuzz-test", "mstr-view-test", "mstr-reclaim-test", "bench-mstr", "stdlib-evidence-test", "set-test", "map-test", "for-test", "safety-test", "deps-test", "property-test", "codec-test", "fs-result-test", "fs-adv-test", "fs-async-test", "fs-locking-test", "utf8-test", "utf8-stream-test", "unicode-case-test", "unicode-grapheme-test", "unicode-wordbreak-test", "json-query-test", "json-stream-test", "json-dom-test", "json-patch-test", "std-http1-test", "std-http2-test", "std-http3-test", "std-grpc-test", "std-protocols-test", "std-protocols2-test", "http-client-test", "http1-server-test", "anio-adapter-test", "anio-revendor-test", "tls-next-test", "tls-handshake-test", "tls-server-suite-test", "crypto-safe-test", "crypto-sign-test", "provider-conformance-test", "simd-test", "simd32-test", "simd-prims2-test", "bytes-prims3-test", "bytes-prims4-test", "unchecked-prims5-test", "prims6-test", "c-abi-test", "ffi-test", "bytes-raw-test", "manifest-test", "manifest-cli-test", "gopt-test", "gpair-test", "gres-test", "gdeque-test", "gdeque-each-test", "gstrmap-test", "gpq-test", "gmap-test", "gmap-each-test", "gset-test", "gvec-each-test", "generics-borrow-test", "generics-borrow-alias-test", "thread-test", "thread-arena-test", "async-provider-test", "async-anio-test", "net-anio-test", "coro-sched-test", "coro-entry-test", "io-uring-test", "io-uring-ring-test", "io-uring-ops-test", "io-uring-sock-test", "kqueue-stub-test", "iocp-stub-test", "iocp-overlapped-stub-test", "win-iocp-test", "win-native-test", "win-suite-test", "win-packaging-test", "kqueue-compile-guard", "os-zero-copy-test", "reuseport-test", "os-udp-sendto-test", "os-udp-multicast-test", "process-time-test", "process-signals-test", "process-signal-watch-test", "net-unix-test", "bench", "ir-fuzz-test", "ir-fuzz-bench-test", "bench-size", "bench-size-update", "collections-bench", "collections-bench-update", "collections-bench-test", "strmap-arena-test"]:
     if not re.search(rf"^{re.escape(target)}:", makefile, re.M):
         errors.append(f"Makefile target missing: {target}")
 # key docs must exist and reference the drift gate
 for rel in ["docs/ANL_FORMAT.md", "docs/FUNCTION_VALUES.md", "docs/CONCURRENCY.md",
             "docs/DEBUGGING.md", "docs/LLVM_BACKEND.md", "docs/DUAL_ABI.md",
             "docs/WINDOWS.md", "docs/RAW_MEMORY.md", "docs/TRAITS.md",
-            "docs/TRAITS_GAT.md", "docs/TRAITS_OBJECTS.md", "docs/DIAGNOSTICS.md"]:
+            "docs/TRAITS_GAT.md", "docs/TRAITS_OBJECTS.md", "docs/DIAGNOSTICS.md",
+            "docs/CLOSURES.md"]:
     if not (ROOT / rel).is_file() or (ROOT / rel).stat().st_size == 0:
         errors.append(f"key doc missing: {rel}")
 traits_doc = (ROOT / "docs" / "TRAITS.md").read_text()
@@ -832,6 +833,48 @@ if "STRMAP_ARENA_OK" not in (ROOT / "tests" / "strmap_arena_smoke.py").read_text
     errors.append("tests/strmap_arena_smoke.py missing STRMAP_ARENA_OK marker")
 if "strmap" not in (ROOT / "docs" / "STDLIB.md").read_text() or "10(d2)" not in (ROOT / "docs" / "STDLIB.md").read_text():
     errors.append("docs/STDLIB.md missing std.strmap 10(d2) arena notes")
+closures_doc_path = ROOT / "docs" / "CLOSURES.md"
+if not closures_doc_path.is_file() or closures_doc_path.stat().st_size == 0:
+    errors.append("docs/CLOSURES.md missing or empty")
+else:
+    closures_doc = closures_doc_path.read_text()
+    for needle in ("## 1. 背景与当前状态", "## 11. 分阶段实现路线图与每阶段门禁",
+                   "## 12. 非目标、风险与同步清单",
+                   "(closure", "(captures", "(move NAME)", "(borrow NAME)",
+                   "(borrow-mut NAME)", "E_TYPE_INVALID", "E_UNKNOWN_NAME",
+                   "E_EFFECT_MISMATCH", "E_UNSAFE_CONTEXT", "E_INIT_READ",
+                   "E_UNCONSUMED_VALUE", "E_LOAN_CONFLICT", "E_REGION_ESCAPE",
+                   "E_UNSUPPORTED", "closures_codegen", ".anh",
+                   "make closures-spec-test", "tests/closures_spec_smoke.py",
+                   "CLOSURES_SPEC_OK", "ANL_FORMAT.md",
+                   "LANGUAGE_COMPLETION.md", "不修改 `src/`"):
+        if needle not in closures_doc:
+            errors.append(f"docs/CLOSURES.md missing {needle!r}")
+if ("closures-spec-test" not in ai_doc or
+        "tests/closures_spec_smoke.py" not in ai_doc or
+        "docs/CLOSURES.md" not in ai_doc or "CLOSURES_SPEC_OK" not in ai_doc):
+    errors.append("docs/AI_TOOLING.md missing closure spec test/doc entry")
+if "closures-spec-test" not in makefile or "tests/closures_spec_smoke.py" not in makefile:
+    errors.append("Makefile missing closures-spec-test target")
+if "make closures-spec-test" not in ci_text:
+    errors.append("CI workflow missing make closures-spec-test step")
+if not (ROOT / "tests" / "closures_spec_smoke.py").is_file():
+    errors.append("tests/closures_spec_smoke.py missing")
+anl_format_closures = (ROOT / "docs" / "ANL_FORMAT.md").read_text()
+for needle in ("[CLOSURES.md](CLOSURES.md)", "closures-spec-test",
+               "closures_spec_smoke.py", "没有闭包"):
+    if needle not in anl_format_closures:
+        errors.append(f"docs/ANL_FORMAT.md missing closure spec ref {needle!r}")
+for needle in ("docs/CLOSURES.md", "[CLOSURES.md](CLOSURES.md)",
+               "closures-spec-test", "tests/closures_spec_smoke.py",
+               "没有闭包语法"):
+    if needle not in completion_doc:
+        errors.append(f"docs/LANGUAGE_COMPLETION.md missing closure spec ref {needle!r}")
+for needle in ("CLOSURES.md", "closures-spec-test"):
+    if needle not in stdlib_doc:
+        errors.append(f"docs/STDLIB.md missing closure spec ref {needle!r}")
+if "closures-spec-test" not in (ROOT / "CHANGELOG.md").read_text() or "docs/CLOSURES.md" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing closure spec entry")
 if errors:
     print("sync check failed:")
     for e in errors:

@@ -11,6 +11,28 @@ conventional commit subjects.
 
 ### Added
 
+- Closure and capture design specification: new `docs/CLOSURES.md` defines
+  `(closure ...)` expression/type syntax with explicit `(captures ...)` lists
+  (Copy-by-value capture for Copy types and explicit `(move NAME)`,
+  `(borrow NAME)` and `(borrow-mut NAME)`), ownership and exactly-once release
+  rules, mutable capture rules, region/lifetime/`own` interaction, effect and
+  `unsafe` propagation, interaction with `(fnref NAME)`/`call.fn`/generics/
+  trait method values/coroutines/FFI, optional `.anh`/incremental-hash and
+  `closures_codegen` cache-key contract, stable error-code/negative-case
+  tables, staged implementation roadmap with per-stage gates, and a risk/sync
+  checklist. `docs/ANL_FORMAT.md` and `docs/LANGUAGE_COMPLETION.md` link to
+  the specification while keeping the documented "no closure syntax" gap.
+  New `make closures-spec-test` (`tests/closures_spec_smoke.py`, marker
+  `CLOSURES_SPEC_OK`) validates required sections/keywords/error codes/roadmap
+  headings and relative links, syncs Makefile/CI/AI_TOOLING/check_sync/STDLIB
+  copies, asserts the current compiler's stable rejections for closure-like
+  `.anl`/`.anlir`/import forms (exit code 1, no artifacts/crash, `--json` and
+  command matrix), and runs static function value, borrowed-region and
+  aggregate function value boundary baselines on the reference interpreter and
+  LLVM native backend with ASan/LSan. No compiler `src/` behavior is changed;
+  the closure feature itself remains unimplemented, and `docs/STDLIB.md` /
+  `anlang/docs/STDLIB.md` stay byte-identical with the MCP stdlib module count
+  unchanged.
 - Variadic FFI callback arguments: exported C function pointers passed after
   `...` in variadic FFI calls are now accepted by the checker and executed
   end-to-end. Per x86-64 System V, callback arguments occupy GP or stack slots

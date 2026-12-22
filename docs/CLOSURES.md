@@ -1,0 +1,470 @@
+# 一等闭包与捕获设计 v0.1
+
+- 状态：规格设计与当前拒绝契约（2026-12-22，分支 `feat/closures-spec`）；阶段 0 门禁已落地，编译器实现尚未开始
+- 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
+- 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
+- 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
+- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）
+- 本阶段约束：只新增规格、测试与同步文档，**不修改 `src/`**、不实现闭包语法或执行语义，不改变现有编译器行为。
+
+本文使用以下术语：
+
+- **静态函数值**：现有 `(fnref NAME)` / `(fnref (inst NAME TYPE...))` 产生的 `(fn (params T...) (ret T) (effects E...))` 值，Copy、无环境、指针宽度。
+- **闭包表达式**：本设计新增的 `(closure ...)` 表达式，显式声明参数、返回类型、效果、捕获列表与函数体。
+- **捕获列表**：`(captures ...)` 中逐项声明的捕获，支持 Copy 值捕获、显式 `(move NAME)`、`(borrow NAME)` 与 `(borrow-mut NAME)`。
+- **闭包环境**：闭包值携带的捕获值/借用/所有权句柄集合；捕获力非空时在构造点分配并在消费时释放。
+- **可调用值**：静态函数值、闭包值与 trait 方法值的统称，三者共享 `(call.fn ...)` 调用语法但静态类型与构造规则不同。
+
+## 1. 背景与当前状态
+
+`docs/LANGUAGE_COMPLETION.md` 的 `parse-frontend` 行记录缺口「没有闭包语法」；`docs/FUNCTION_VALUES.md` 第 12 节也明确 v1 只有静态 `fnref`，捕获局部变量的函数值另行设计。当前编译器对闭包相关形态尚未实现，实跑观察到的稳定拒绝契约如下（`anlangc check` 退出码 `1`，不写 IR/二进制）：
+
+| 当前输入形态 | 实跑诊断 |
+|---|---|
+| `(closure (params ...) (ret ...) (effects ...) (captures ...) BODY...)` 表达式位置 | `E_TYPE_INVALID [ANL] at 行:列: unknown expression form` |
+| `(lambda ...)` 表达式位置 | `E_TYPE_INVALID [ANL] at 行:列: unknown expression form` |
+| `(fn (params ...) ...)` 表达式位置 | `E_TYPE_INVALID [ANL] at 行:列: unknown expression form` |
+| `(capture x)` 表达式位置 | `E_TYPE_INVALID [ANL] at 行:列: unknown expression form` |
+| 参数/返回/字段/泛型实参中的 `(closure ...)` 类型 | `E_UNKNOWN_NAME [NAME] at 行:列: unknown type closure` |
+| `(fnref add1 (captures (move x)))` | `E_TYPE_INVALID [ANL] at 行:列: fnref takes a function name` |
+
+本规格定义完整目标语义、错误码、`.anh`/增量哈希策略与分阶段路线图。阶段 0 只冻结文档与拒绝契约；后续阶段必须按第 11 节逐阶段落地，并在同一变更中把记录本表升级为真实语义测试（不得削弱既有负例覆盖）。
+
+设计目标：
+
+1. 捕获必须显式：Copy 捕获可以写 `NAME`，非 Copy 必须显式 `(move NAME)` 或 `(borrow NAME)`/`(borrow-mut NAME)`；禁止隐式捕获、隐式按值复制非 Copy 值或隐式借用。
+2. 生命周期与区域、`own`、贷款规则共用现有验证器不变量，不引入 GC、引用计数或运行时类型擦除。
+3. 效果与 `unsafe` 边界保持显式：闭包体声明的效果与安全属性是闭包类型的一部分，调用点完整传播。
+4. 与现有静态 `fnref`/`call.fn`、泛型单态化、trait 方法值、协程和 FFI 边界清晰组合，不破坏无闭包模块的 `.anh`、IR 与缓存字节稳定性。
+5. 解释器与 LLVM 原生后端语义逐行一致，满足 issue #1 的区域/`own` lowering 和无缺少依据的 alias 假设要求，并满足 issue #4 的 ASan/LSan/UBSan、负例 fuzz 与性能/二进制大小门禁要求。
+
+## 2. 闭包语法与类型
+
+### 2.1 闭包表达式语法
+
+```text
+closure-expr :=
+  (closure
+    [(safety unsafe)]
+    (params (NAME TYPE)...)
+    (ret TYPE)
+    (effects EFFECT...)
+    (captures CAPTURE...)
+    STATEMENT...)
+
+CAPTURE := NAME
+         | (move NAME)
+         | (borrow NAME)
+         | (borrow-mut NAME)
+```
+
+规则：
+
+- `(params ...)` 与 `(ret ...)` 与函数声明一致，显式写出参数名/类型与返回类型；无参数写 `(params)`，返回 `unit` 写 `(ret unit)`。
+- `(effects EFFECT...)` 必须显式写出，可为空 `(effects)`；效果取自 `io`、`alloc`、`abort`、`task`，作为集合参与类型相等与调用点效果检查。闭包体本身的副作用受该集合约束；捕获力非空的闭包构造还要求调用者声明 `alloc`（见第 6 节）。
+- `(captures ...)` 必须显式写出；没有捕获时写 `(captures)`。省略 `(captures ...)`、使用空捕获项或未知捕获模式均为 `E_TYPE_INVALID`。
+- 可选 `(safety unsafe)` 位于 `(closure` 之后、`(params ...)` 之前；省略表示安全闭包。不安全闭包体可直接执行原始指针操作，其类型包含不安全标记，调用点需要不安全上下文（见第 6 节）。
+- 闭包体是语句序列；自然到达末尾且返回类型为 `unit` 时隐式返回 `unit`，非 `unit` 必须显式 `return`。`yield`、嵌套 `coro`、顶层声明、`defer` 之外的声明形式在闭包体内按普通函数规则检查。
+- 闭包表达式是表达式，可出现在 `let`、`return`、调用实参、`make` 字段、枚举载荷、固定数组元素、`if`/`match` 分支结果与 `call.fn` 目标位置。
+- 闭包表达式不得声明 `(type-params ...)`、`(regions ...)`、`(outlives ...)` 或 `(export c)`；出现时按第 10 节报错。外层泛型函数的 `(type-params ...)` 可在闭包参数/返回/捕获类型中引用，随外层模板实例化替换。
+- 闭包值不自动转为 `(fnptr ...)`/`(extern_fn ...)`，也不能出现在 `(export c)`、extern 声明、`.anlbind`、trait 声明或模块公开接口中（见第 7、9 节）。
+
+### 2.2 捕获项
+
+| 捕获形式 | 允许的值类别 | 构造点行为 | 闭包体内绑定 | 释放/结束 |
+|---|---|---|---|---|
+| `NAME` | 仅 `Copy` 类型 | 复制当前值的快照到环境 | 不可变的值 `T` | 无资源释放；随环境释放 |
+| `(move NAME)` | 任意拥有类型（含非 Copy、`own T`） | 移动 `NAME` 到环境，源位置变为 moved | 拥有的局部 `T`；可 `(set NAME EXPR)`，禁止整体移出 | 闭包 drop 时按普通 Droppable 规则释放一次 |
+| `(borrow NAME)` | 可借用的局部/参数/字段地点 | 建立共享贷款，记录区域 `r` | 类型为 `(ref r T)` 的只读引用 | 闭包 drop/离开作用域时结束贷款 |
+| `(borrow-mut NAME)` | 可写且唯一的局部/参数/字段地点 | 建立独占贷款，记录区域 `r` | 类型为 `(ref-mut r T)` 的可变引用 | 闭包 drop/离开作用域时结束贷款 |
+
+- `NAME` 与 `(move NAME)` 的捕获名必须在当前词法作用域中已初始化；未声明报 `E_UNKNOWN_NAME`，未初始化/已移动报 `E_INIT_READ`。
+- 同一闭包内捕获名不得重复，绑定别名不得与外层局部同名遮蔽；重复捕获同一源变量（包括混用 `(move x)` 与 `(borrow x)`）报 `E_DUPLICATE_NAME`。
+- 捕获目标必须是局部变量、参数或可寻址字段投影中的绑定名；捕获任意临时表达式、常量、函数名或类型名报 `E_TYPE_INVALID`（消息含 `closure capture must be a binding`）。
+- 默认 `NAME` 捕获非 Copy 类型报 `E_TYPE_INVALID`（消息 `non-Copy capture requires explicit (move NAME), (borrow NAME) or (borrow-mut NAME)`），不得静默 clone。
+- 捕获列表的声明顺序同时是闭包环境中字段的确定顺序；相邻相同模式/类型仍按名字与声明顺序区分，保证 `.anlir`/IR/哈希确定性。
+
+### 2.3 闭包类型
+
+闭包值具有独立于静态函数类型的静态类型：
+
+```text
+closure-type :=
+  (closure
+    [(safety unsafe)]
+    (regions REGION...)
+    (params TYPE...)
+    (ret TYPE)
+    (effects EFFECT...)
+    (captures CAPTYPE...))
+
+CAPTYPE := (copy TYPE)
+         | (move TYPE)
+         | (borrow REGION TYPE)
+         | (borrow-mut REGION TYPE)
+```
+
+规则：
+
+- `(regions REGION...)` 可省略，表示无借用捕获；每个出现在 `(borrow REGION TYPE)`/`(borrow-mut REGION TYPE)` 中的区域必须在 `(regions ...)` 中声明，未声明报 `E_UNKNOWN_NAME`（消息 `unknown region`），重复声明报 `E_DUPLICATE_NAME`；区域名不得使用 `frame`/`static` 保留名，规则与函数 `(regions ...)` 一致。
+- 类型相等按参数类型序列、返回类型、效果集合（集合相等、规范顺序）、安全属性、区域 alpha 等价与捕获类型序列（模式、区域绑定与类型）结构比较；规范打印按声明顺序输出捕获，效果按 `io alloc abort task` 固定顺序输出。
+- 闭包类型是线性/非 Copy 类型；捕获力非空的闭包值要求恰好消费一次（`drop`、move、传参、返回、存入聚合后由聚合 drop）。无捕获闭包表达式 `(closure ... (captures) BODY...)` 在结构上退化为静态函数值，其类型规范化为对应的 `(fn (params T...) (ret T) (effects E...))`（安全闭包）或带安全标记的内部函数类型；它与 `(fnref NAME)` 类型相等、可互操作，是 Copy 值，无分配与释放义务。
+- 非 Copy 闭包值不能与 `(fn ...)` 互相赋值、比较、`cast`、`cmp`、`print`、`const` 或序列化；`call.fn` 是唯一调用入口（见第 7 节）。
+- 闭包类型可出现于模块内部局部变量、参数、返回、结构体字段、枚举载荷、固定数组、泛型实例内部；不得出现在 `(export c)`、extern/C 绑定、trait 声明/impl 公共签名、`.anh` 公开接口或 `.anl.so` 导出符号中（违反按第 9、10 节报错）。
+- 闭包类型中的 `rawptr`/`rawptr-mut` 仅允许出现在 `(safety unsafe)` 闭包；安全闭包类型出现原始指针报 `E_TYPE_INVALID`，与函数签名限制一致。
+
+## 3. 捕获规则与所有权
+
+### 3.1 构造点求值顺序
+
+在闭包表达式所在的表达式求值位置，按以下顺序执行：
+
+1. 从左到右检查/求值捕获列表的源绑定：
+   - `NAME`：验证 `Copy` 后复制当前值到新环境槽；
+   - `(move NAME)`：验证已初始化后将源位置标记 moved，并把所有权移入环境槽；
+   - `(borrow NAME)` / `(borrow-mut NAME)`：对源位置建立新贷款并记录区域 `r`。
+2. 若捕获力非空，执行环境分配（要求调用者具备 `alloc` 效果并消耗该效果）；无捕获闭包不分配，不要求 `alloc`。
+3. 在作用域中产生闭包值；闭包体此时不执行。
+
+捕获求值采用从左到右固定顺序；左侧捕获导致贷款/移动冲突时立即报错，不产生部分构造的闭包值。捕获构造本身不执行闭包体，因此不引入闭包体声明的 `io`/`abort`/`task` 效果；但捕获力非空的构造总是需要 `alloc`。
+
+### 3.2 所有权与移动
+
+- 捕获值在闭包构造点被复制或移动一次；之后闭包环境拥有相应槽的所有权。
+- 被 `(move NAME)` 捕获的源变量在构造点后立即视为 moved：后续读取、再次捕获、显式 `drop`、自动 drop 均不重复执行；读取报 `E_INIT_READ`（消息含 `use of moved local`）。
+- 被 `(borrow NAME)`/`(borrow-mut NAME)` 捕获的源变量在闭包存活期间不能移动、显式 `drop` 或被冲突地重新借用；违反按 `E_LOAN_CONFLICT`/`E_INIT_READ` 拒绝。贷款在闭包 drop 或离开作用域时结束。
+- 闭包值是线性拥有值：必须恰好消费一次（`drop`、按值传递、按值返回、移入聚合并由聚合消费、作为调用实参按被调参数消费）。作用域结束仍存活报 `E_UNCONSUMED_VALUE`；消费后再次使用报 `E_INIT_READ`；对无捕获闭包/静态函数值显式 `drop` 仍按现有不可释放值规则报 `E_LINEAR_DROP`。
+- 捕获力非空的闭包不能是 Copy：复制尝试报 `E_TYPE_MISMATCH`（消息含 `closure value is not Copy`），必须显式 move/重新构造。
+- `drop` 闭包时：先按捕获声明逆序释放拥有的捕获槽（`(move NAME)` 按类型 Droppable 规则释放，重复释放由所有权验证器阻止），再结束 `(borrow ...)`/`(borrow-mut ...)` 贷款并释放环境分配；整个过程恰好一次。
+- 闭包存入结构体/枚举/固定数组后，移动/`drop`/匹配消费遵循现有非 Copy 聚合规则；聚合的自动 drop 负责释放其中闭包环境。
+
+### 3.3 与 `(move)`/`copy` 核心操作的关系
+
+前端降级到 Core 后，捕获槽读取遵循现有 Copy 判定：
+
+- Copy 捕获槽读取生成 `copy`；
+- 非 Copy `(move ...)` 捕获槽读取在普通表达式中生成 `move`（会移动槽，后续读取受 `E_INIT_READ` 约束），但 v1 禁止把非 Copy 捕获值整体移出闭包体（见第 5 节），因此只能出现在诊断为 `E_TYPE_INVALID` 的形态之外；
+- 借用捕获槽返回引用值（引用本身为 Copy），对引用的读/写分别经 `deref`/`write` 并受贷款和区域规则约束。
+
+## 4. 区域、生命周期与 `own` 交互
+
+### 4.1 闭包区域与生命周期
+
+- 每个 `(borrow NAME)`/`(borrow-mut NAME)` 捕获获得一个捕获区域 `r`，绑定到源位置的作用域与活动贷款；闭包值自身的有效区域是所有借用捕获区域与分配生命周期约束的交集。
+- 闭包值不能比任一借用捕获的源位置存活更久：返回闭包、存入跨作用域返回的聚合、或将闭包移入生命周期更长的区域时，验证器报 `E_REGION_ESCAPE`（消息含 `closure escapes captured` 与区域名）。
+- 借用闭包调用（`call.fn`）对借用捕获的使用不得超出其区域；闭包离开作用域或显式 drop 后贷款结束，再使用闭包报 `E_INIT_READ`/`E_LOAN_AFTER_END`；源位置在贷款结束前被关闭/释放报 `E_LOAN_END_LIVE_REF`/`E_REGION_CLOSE_LIVE`。
+- 闭包类型中的区域参数可按现有函数区域规则进行显式区域映射/替换：把借用闭包传入声明 `(regions r)` 的函数、返回类型含区域参数的函数指针/泛型实例时，实参捕获区域必须满足对应 `outlives`/关系约束，否则报 `E_LOAN_OUTLIVES_REGION`/`E_REGION_RELATION`。
+- 无捕获闭包规范化后的函数类型不含区域，与现有 `(fn ...)` 区域规则一致（`(fnref NAME)` 仍不引用带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数）。
+- 闭包体的局部变量与参数按普通函数区域/贷款规则检查；`(defer ...)` 在闭包体作用域内按现有 LIFO 语义执行，返回值求值后、环境释放前执行，闭包体的 `defer` 不得引用已经移动/结束的捕获槽。
+
+### 4.2 `own` 交互
+
+- `(own T)` 不是 Copy，默认 `NAME` 捕获报 `E_TYPE_INVALID`，必须用 `(move NAME)` 或借用形式。
+- `(move NAME)` 捕获 `(own T)`：所有权转入闭包环境，源 `own` 句柄变为 moved；闭包 drop 时按 `own.drop` 语义释放载荷与分配一次；返回、传递、存入聚合后由新的所有者负责一次释放。禁止同时保留源句柄使用或 `own.take`（`E_INIT_READ`/`E_LOAN_CONFLICT`）。
+- `(borrow NAME)`/`(borrow-mut NAME)` 捕获 `(own T)`：闭包借用被拥有载荷（共享借用绑定为 `(ref r T)`，可变借用绑定为 `(ref-mut r T)`；对 `shared T` 只允许 `(borrow NAME)`，`(borrow-mut NAME)` 对不可变共享载荷报 `E_TYPE_INVALID`）。闭包存活期间不能 `own.take`、`own.drop`、移动或冲突地重借该句柄，否则报 `E_LOAN_CONFLICT`；闭包 drop 后贷款结束。
+- `own` 载荷内部的活动引用不能逃出 `own` 的释放边界；把借用载荷的闭包返回出 `own` 所在区域报 `E_REGION_ESCAPE`。
+- 闭包值本身不引入新的 `own` 包装：非 Copy 闭包值按线性句柄管理，环境分配由编译器内部管理；`own.new`/`own.take` 不接受闭包类型作为载荷（`E_TYPE_INVALID`，与现有 `own` 载荷限制及函数值限制一致）。
+
+### 4.3 与 `shared`/rawptr/FFI 指针
+
+- `(shared T)` 句柄可被 `(move NAME)` 捕获（所有权转移一次）或被 `(borrow NAME)` 共享借用；不可变载荷禁止可变借用捕获。
+- 原始指针（`(rawptr T)`/`(rawptr-mut T)`、`(rawptr c T)` 等）按 Copy 值捕获只允许出现在 `(safety unsafe)` 闭包或通过显式 `(unsafe ...)` 包装的使用中；安全闭包捕获原始指针报 `E_TYPE_INVALID` 或 `E_UNSAFE_CONTEXT`（诊断阶段按第 6 节）。原始指针捕获不建立区域/贷款保护，其有效性由不安全契约负责，不能把安全闭包当作 memory-safe 保证的 escape hatch。
+- 不能捕获 `(extern_fn r sig)`、`lib.symbol` 结果、C 回调指针并转成安全闭包；FFI 边界仍按 `docs/C_FFI.md` 显式 `unsafe` 契约处理。
+
+## 5. 可变捕获规则
+
+AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式模式表达，不引入隐式捕获或不可见共享可变状态。
+
+1. **Copy 值捕获 `NAME`**：闭包体内绑定为不可变只读值。试图 `(set NAME ...)`、移动/`drop` 捕获值、或把它当作可变借用/可变引用传入，报 `E_TYPE_INVALID`（消息 `cannot mutate copy capture NAME`）。
+2. **`(move NAME)` 拥有捕获**：
+   - 闭包体内可读取（Copy 按值复制，非 Copy 仅允许 Copy 字段投影/借用读取），可用 `(set NAME EXPR)` 整体重初始化环境槽：先按普通 `set` 规则释放/丢弃旧值，再写入新值；对非 Copy 旧值释放恰好一次。
+   - v1 禁止把 `(move NAME)` 捕获值整体移出闭包体（包括 `(return NAME)` 或按值传给消费参数），报 `E_TYPE_INVALID`（消息 `cannot move out of owned closure capture; use set or return a copied value`）。这样闭包的每次调用不改变“捕获槽是否已移动”的外部状态，调用可重复且调用点无需闭包调用摘要；需要取回拥有值的场景由外层状态句柄/显式返回新值设计承担。
+   - 对 `(move NAME)` 的 `(set NAME EXPR)` 不额外产生效果；若 `EXPR` 有副作用/效果，按闭包声明的 `(effects ...)` 检查并在调用点传播。
+   - 因闭包值本身线性且不可 Copy，多个闭包持有各自独立环境与状态，不共享可变状态；同一闭包值的调用按独占借用处理（见下）。
+3. **`(borrow NAME)` 共享借用捕获**：闭包体内绑定为只读 `(ref r T)`；只允许经 `deref`/字段投影读取与把 Copy 值复制出来；任何 `write`、可变借用、`set`、`drop` 或非 Copy 值移动报 `E_TYPE_INVALID`（消息 `cannot mutate shared borrow capture NAME`）。共享贷款持续到闭包 drop，期间源位置不可移动/释放/独占借用；违反报 `E_LOAN_CONFLICT`。
+4. **`(borrow-mut NAME)` 可变借用捕获**：闭包体内绑定为 `(ref-mut r T)`，使用现有 `(write NAME EXPR)`、`deref` 与字段投影修改被借位置；`(deref NAME)` 对非 Copy 载荷的 move 语义仍适用。独占贷款持续到闭包 drop；闭包存活期间源位置不能被读取、移动、释放或被另一共享/独占借用，否则报 `E_LOAN_CONFLICT`。闭包体不得把借用本身重新借出到逃逸区域，违反区域规则报 `E_REGION_ESCAPE`。
+5. **调用期访问规则**：`call.fn` 调用非 Copy 闭包值按“借出闭包值”处理：
+   - 闭包体不修改任何捕获时，调用只需共享访问闭包值；但闭包值本身仍为线性，重复调用合法（每次调用借用，不消费闭包值）。
+   - 闭包体含对 `(move ...)` 的 `set` 或使用 `(borrow-mut ...)` 时，调用需要独占借用闭包值；对闭包值的活跃共享借用/别名冲突报 `E_LOAN_CONFLICT`。
+   - 调用期间同一闭包的借用捕获源仍受其构造时建立的贷款约束；重入调用若导致同一独占借用重叠，验证器/运行时不得产生别名 UB（解释器确定性拒绝或静态拒绝，原生后端不得发射带无依据 `noalias` 的 IR）。
+6. **并发限制**：v1 闭包值不可跨线程发送或用于 `thread.spawn`；可变捕获不属于原子状态，跨线程使用报 `E_TYPE_MISMATCH`/`E_UNSUPPORTED`（与现有工作函数固定签名一致）。
+
+## 6. 效果、unsafe 与安全边界
+
+### 6.1 效果集合
+
+- 闭包声明必须显式列出 `(effects ...)`；闭包体内每条操作都要在声明集合内，违反报 `E_EFFECT_MISMATCH`（`operation effect is not allowed by function declaration`，规则 V11/V12）。
+- 闭包构造：
+  - 无捕获闭包（规范化为静态函数类型）无效果，不要求 `alloc`；
+  - 捕获力非空的闭包构造需要 `alloc` 效果（环境分配），调用者未声明报 `E_EFFECT_MISMATCH`；构造本身不执行闭包体，不消耗闭包体声明的 `io`/`abort`/`task` 效果；
+  - `drop` 闭包不需要额外语言效果；内部释放不得泄漏（ASan/LSan 验证）。
+- `call.fn` 调用闭包：被调闭包的效果集合必须包含在调用者声明集合内；缺失报 `E_EFFECT_MISMATCH`（消息 `indirect call requires effect ...`）。不做隐式效果提升/降级：纯闭包不能赋给要求带效果闭包类型的位置，带效果闭包也不能传给纯闭包类型参数（`E_TYPE_MISMATCH`）。
+- 规范效果顺序沿用 `io alloc abort task`；类型相等按集合比较。
+
+### 6.2 unsafe 传播
+
+- 安全闭包体内执行原始指针操作、unsafe 函数调用或 FFI 调用必须包在 `(unsafe ...)` 内，否则报 `E_UNSAFE_CONTEXT`；包装后内部不安全操作不使闭包类型变为 unsafe。
+- `(safety unsafe)` 闭包体可直接执行不安全操作；其闭包类型包含 `(safety unsafe)`。调用 `(safety unsafe)` 闭包需要在 `(safety unsafe)` 函数或 `(unsafe ...)` 包装内，否则报 `E_UNSAFE_CONTEXT`（消息含 `call to unsafe closure requires unsafe context`）。安全闭包类型与不安全闭包类型不相等，不能互相赋值/传参/返回（`E_TYPE_MISMATCH`）。
+- 不安全闭包不能被 C 调用者或公开接口以任何方式暴露（第 7、9 节）；`(fnref NAME)` 对带 `(safety unsafe)` 函数的既有 `E_UNSUPPORTED` 拒绝保持不变。
+- 闭包捕获 `own`/`shared`/引用与贷款必须保持线性与别名安全；验证器不得因闭包环境指针而放宽 `E_LOAN_CONFLICT`/`E_INIT_READ`/`E_REGION_ESCAPE` 等检查，LLVM 后端不得对闭包环境或借用指针发射缺少证明的 `noalias`/`dereferenceable`/`nonnull` 属性（与 issue #1 要求一致）。
+
+### 6.3 安全属性与未定义行为边界
+
+- 在验证通过的 Core 中，闭包值只能由合法闭包表达式产生；不存在 null 闭包、默认闭包、整数/指针 `cast` 为闭包或 `unsafe` 伪造闭包的路径。
+- 捕获槽的读取/写入经过与普通局部/引用相同的初始化、移动与贷款检查；闭包环境的释放恰好一次，避免悬空借用与 double free。
+- 对借用/可变借用捕获，源位置与闭包值生命周期由静态区域检查约束；无法静态证明的逃逸、冲突或未消费值必须拒绝，而不是转为运行时 UB。
+- 运行时若解释器遇到环境与静态类型不一致（编译器内部缺陷）按内部错误终止，不作为语言语义或 UB。
+
+## 7. 与现有语言特性的交互
+
+### 7.1 `(fnref NAME)` 与 `(fnref (inst NAME TYPE...))`
+
+- `fnref` 保持 v1 语义不变：只接受模块内或导入可见的静态函数名/显式泛型实例，产生无环境 `(fn ...)` 类型，Copy、无释放义务；不能引用闭包、闭包 lift 后的内部符号或局部变量。
+- `(fnref NAME (captures ...))` 不是闭包构造语法；现有 `E_TYPE_INVALID [ANL] fnref takes a function name` 拒绝保持为稳定负例，后续不会把 `fnref` 改成捕获构造入口。
+- 无捕获闭包 `(closure (params ...) (ret ...) (effects ...) (captures) BODY...)` 规范化为等价静态函数类型，可与 `(fnref NAME)` 值类型相等、互相传参/赋值/返回，并共享 `call.fn` 路径；其内部 lift 函数符号不得被用户 `fnref` 引用（`E_UNKNOWN_NAME` 或 `E_TYPE_INVALID`）。
+- 带 `(regions ...)` 或 `(safety unsafe)` 的静态函数 `fnref` 仍按现有规则报 `E_UNSUPPORTED`；闭包不通过 `fnref` 构造或暴露。
+
+### 7.2 `(call.fn ...)` 与 `(call.indirect ...)`
+
+- 表面 `(call.fn FVAL ARG...)` 是统一调用入口，接受静态 `(fn ...)` 值、无捕获闭包（同为函数类型）、带捕获闭包类型与 trait 方法值；按 `FVAL` 静态类型选择调用约定，不需要运行时类型标签或 `unsafe`。
+- 静态函数值与无捕获闭包降级为现有 Core `(call.indirect %f args...)`，LLVM 为带精确签名的直接/间接函数调用，无环境参数。
+- 带捕获闭包降级为内部 Core `(call.closure %c args...)`，LLVM 从环境对象读取代码指针与环境指针并以隐藏环境参数调用 lift 函数；效果并入调用者，实参与返回类型静态精确匹配（`E_TYPE_MISMATCH`），`unit` 返回仍遵循现有 `call.fn` 语句/表达式规则。
+- 企图把 `(extern_fn ...)`/`(fnptr ...)` 与闭包类型混用/互转报 `E_TYPE_MISMATCH`；对闭包用 `(call.fnptr ...)` 仍要求不安全上下文且参数类型不匹配时拒绝（`E_TYPE_MISMATCH`/`E_UNSAFE_CONTEXT`）。
+
+### 7.3 泛型与单态化
+
+- 闭包类型与闭包表达式可出现在泛型函数/泛型类型模板内，参数/返回/捕获类型可引用外层 `(type-params ...)`；实例化时按具体类型实参替换捕获类型与闭包体类型，并在同一个具体 Core 模块中 lift 对应闭包函数，符号名基于规范化实例身份确定性生成（`anl_closure_<module>__<instance>__<n>`，不导出）。
+- 泛型函数带 `(bounds ...)`/`(where ...)` 时，闭包体内 `call.trait`/`const.trait`/关联类型投影按外层 bounds 求解；缺失/冲突遵循 `E_TRAIT_BOUND`/`E_IMPL_CONFLICT` 等现有稳定诊断。闭包自身不得声明 `(type-params ...)`、bounds 或 where（`E_TYPE_INVALID`）。
+- `(fnref (inst NAME TYPE...))` 仍只用于静态泛型函数实例；把闭包作为泛型实参的类型仅限模块内部具体实例，不能出现在 `.anh` 公开模板签名中（第 9 节）。
+- 泛型实例化预算、确定性 IR 与实例缓存键（`anlinstcache`）必须包含闭包 lift 定义与其捕获描述，见第 9 节。
+
+### 7.4 trait 与 trait 方法值
+
+- trait 方法值 `(method ...)` 的既有设计（`docs/TRAITS_OBJECTS.md`）继续生效：接收者绑定、共享/可变借用与按值捕获、`alloc` 要求、线性消费释放与 `call.fn` 调用规则不变；本文不把 `(method ...)` 改写成 `(closure ...)`。
+- `call.fn` 统一接受 trait 方法值与闭包值，但二者静态类型不同、不可互相赋值或转换；方法值捕获规则与闭包 `(captures ...)` 语法互不替代。
+- 闭包体可调用 `call.trait` 静态分派、`call.dyn` 动态分派、`method` 方法值构造与 `call.fn`；闭包捕获的值作为 `Self`/接收者传入时遵循现有借用/消费规则。
+- v1 trait 声明/impl 方法签名中不得出现 `(closure ...)` 类型（`E_UNSUPPORTED`，消息 `closure types are not allowed in trait signatures in this version`）；闭包不自动实现 trait，也不隐式转换为 `(dyn Trait)`（需要时用显式包装类型并在安全边界包装，或留待后续扩展）。trait 对象方法值捕获与闭包捕获的代码生成可共享内部环境表示，但对外语义与诊断保持分离。
+
+### 7.5 协程
+
+- 闭包值不得作为协程 `(params ...)`、`(ret ...)`、`(yield ...)` 或局部变量的类型（除非是无捕获闭包规范化后的既有函数类型且该位置本身接受函数值；当前协程槽位仍只支持 Copy 标量与 owned `string`，函数值槽位未开放）。违反报 `E_UNSUPPORTED`（消息 `closure values are not supported in coroutine slots in this version`）。
+- 协程体内构造带捕获闭包、捕获跨 `yield` 的协程局部变量、在闭包体内使用 `yield` 均报 `E_UNSUPPORTED`（`yield is only allowed inside a (coro ...) body` 或 `closure is not supported inside coro`）；不得把协程帧槽地址泄露给闭包环境。
+- 协程函数（展开后的 `NAME_new`/`NAME_next` 等）自身可调用闭包/静态函数值，但不得把闭包环境跨 `yield` 状态保存；后续阶段若扩展槽位再重新评估。
+
+### 7.6 FFI 与 C 边界
+
+- 闭包值与闭包类型不得出现在 `(export c)` 参数/返回、extern 声明、`.anlbind`、`lib.symbol`、`call.fnptr`、`export.fnptr` 或原生 `.anh`/`.anl.so` 公开 ABI 中：检查期报 `E_TYPE_INVALID [TYPE] closure type is not allowed in C ABI signatures`（或 `E_UNSUPPORTED` 于接口导出阶段），与既有函数类型/trait 对象 C ABI 拒绝一致。
+- 闭包不能直接转成 C 函数指针或 `(extern_fn ...)`；C 回调仍通过 `(export c)` 包装函数 + `(unsafe (export.fnptr ...))` 处理。包装层可有自己的显式状态句柄并把它作为普通 C ABI 参数传入，但不能把捕获环境隐含进 C 回调，也不能把 C 指针伪造为闭包。
+- FFI 调用在闭包体内按既有 `unsafe`/效果规则检查；`(safety unsafe)` 闭包调用 FFI 仍需声明其调用效果与 unsafe 上下文；安全闭包中的 FFI 调用必须位于 `(unsafe ...)` 内。
+- `thread.spawn` 的工作函数仍必须是 `(fn (params u64) (ret u64) (effects ... task))` 静态函数值/无捕获闭包；带捕获闭包不能跨线程发送或作为工作函数（`E_TYPE_MISMATCH`/`E_UNSUPPORTED`）。
+
+## 8. Core IR 降级、解释器与 LLVM 表示
+
+### 8.1 Core 类型与指令（计划）
+
+- Core 类型新增闭包形态 `(closure [(unsafe)] (regions ...) (params ...) (ret ...) (effects ...) (captures ...))`，语义类别复用/扩展 `ANL_SEM_FN`（或新增 `ANL_SEM_CLOSURE`），携带参数/返回/效果/安全/捕获描述与环境布局；`type_is_copy` 对捕获力非空闭包为 false、对无捕获规范化函数类型为 true。
+- 前端将闭包表达式降级为确定性的内部顶层声明与指令：
+  ```text
+  ; 捕获力非空时的降级示意
+  (let %env (capture.env (copy $x) (move $y) (borrow r $z) (borrow-mut r $w)))
+  (let %c (closure.make %env anl_closure_<module>__<id>))
+  ; 调用
+  (call.closure %c %arg1 ...)
+  ; 消费
+  (closure.drop %c)
+  ```
+  - 无捕获闭包降级为 lift 函数的静态函数引用 `(let %c (fnref anl_closure_...))`（安全无区域/unsafe 标记时类型即 `(fn ...)`），复用现有 `call.indirect`/LLVM 间接调用路径。
+  - 捕获力非空闭包产生内部环境对象（确定性字段布局：按捕获声明顺序，每项模式/类型/区域/对齐固定）与静态代码指针；`closure.make` 生成线性闭包值，`call.closure` 以隐藏环境参数调用 lift 函数，`closure.drop` 按逆序执行捕获释放与贷款结束并释放环境。
+  - lift 函数符号 `anl_closure_<encoded-module>__<deterministic-id>` 不导出、不可被用户 `fnref` 引用；id 由源码顺序、规范化签名、捕获描述与函数体哈希确定性派生，两次 `emit-llvm` 必须逐字节一致。
+- Core parser/checker/validator 新增对上述指令与类型的独立校验：`(capture.env ...)` 的捕获模式/类型/线性；`closure.make` 的 `alloc` 效果与捕获求值顺序；`call.closure` 的实参/返回/效果/unsafe 与闭包值访问冲突；`closure.drop` 的恰好一次消费与释放。直接提交的畸形 `.anlir` 也必须在前端之前被拒绝（沿用现有统一诊断模型）。
+
+### 8.2 参考解释器
+
+- 解释器闭包值表示为 `{lift_fn_index, env_handle}` 或等价的不可伪造内部句柄：lift 函数进入已验证函数表，环境是解释器拥有的独立槽数组（捕获 Copy 值为拷贝、move 值为拥有的值、borrow/borrow-mut 为对源位置/帧的受控引用与贷款记录）。
+- 环境分配与释放由解释器帧/堆管理；`capture.env`/`closure.make` 记录所有权与贷款，`call.closure` 按 lift 函数执行并处理返回/效果，`closure.drop` 逆序释放捕获并结束贷款；对已消费/伪造句柄/越界 lift 索引按内部错误或稳定诊断处理，不产生宿主 UB。
+- 解释器构造捕获与贷款时执行与验证器一致的冲突检查，确保与原生后端相同的正反例结果；与静态函数值/方法值共享 `call.indirect` 分派但按静态类型区分。
+
+### 8.3 LLVM 后端
+
+- 类型映射：捕获力非空闭包值表示为指针宽度环境对象（内部结构体/堆分配）；无捕获闭包与静态函数值同为 `ptr`（函数地址）。
+- 闭包环境布局按确定性字段顺序与目标 datalayout/ABI 对齐；捕获的 Copy 值内联存储，move 捕获值按类型存储，borrow/borrow-mut 捕获存储指向源位置/借用的指针及区域生命周期元数据（仅编译期使用，不进入运行时代码）。`alloc` 环境用 `calloc`/`malloc` 等价内部分配并在 `closure.drop` 释放，释放路径不得泄漏（ASan/LSan）。
+- lift 函数发射为内部函数（隐藏/内部链接），签名包含隐藏环境参数与显式参数，返回类型与 `lltype` 映射一致；`call.closure` 从闭包值读取代码与环境指针并发射精确签名的间接调用；`unit` 返回沿用 `i8` 约定。
+- 借用捕获的环境指针与贷款区域不得产生缺少证明的 `noalias`/`nonnull`/`dereferenceable`/`!tbaa` 假设；`(move ...)` 捕获的 move-in/move-out 使用现有零初始化/移动语义，环境释放按逆序 drop；区域/贷款冲突必须在检查/验证阶段拒绝。
+- 被 `closure.make`/`fnref` 取地址的 lift 函数与函数定义不得被 `alwaysinline` 消除；确定性符号与 IR 两次输出一致，ASan/UBSan/LSan clean。
+
+## 9. `.anh` 契约与增量/缓存哈希
+
+- **公开接口禁止闭包类型**：v1 模块接口（`.anh` 公开函数/类型/常量/trait/impl/导出、原生 ABI `.anh`、`.anl.so` 导出符号、`anhi`/`summary` 公开签名）不得包含 `(closure ...)` 类型或闭包值。检查/导出阶段报 `E_UNSUPPORTED [INTERFACE] closure types are not allowed in module interfaces in this version`（C ABI 位置优先按第 7.6 节 `E_TYPE_INVALID [TYPE] closure type is not allowed in C ABI signatures`），退出码 `1` 且不写 `.anh`/`.anlo`/`.anl.so`/IR/二进制。
+- **`.anh` 字节稳定性**：由于合法闭包是模块内部实现细节且无公开闭包类型，所有闭包程序与无闭包程序生成的传统/原生 `.anh` 内容与结构保持不变；模块内部闭包体的增加/修改不改变公开 `.anh` 契约，不向 `.anh` 引入新的必选段。若后续 ABI 扩展需要接口闭包段，必须使用可选 `(closures (abi-version 1) ...)` 段并校验闭包 ABI 版本（`ABI 版本`）：版本不兼容报 `E_FFI_ABI [FFI] unsupported closure ABI version N (expected 1)`，畸形段报 `E_TYPE_INVALID [INTERFACE] malformed closures section: ...`，本阶段不发射该段。
+- **增量构建与实例缓存**：闭包 lift 声明属于模块内部代码生成指纹。对包含闭包的模块，实例缓存键/构建指纹在现有内容哈希与 trait/impl 哈希之外追加确定性字段 `closures_codegen`（SHA-256，输入为按 lift 符号名排序的规范化闭包声明：符号名、捕获模式/类型/区域、闭包类型/效果/安全、deferred 捕获初始化与函数体 Core 规范化文本；不包含私有调试信息或宿主路径）。闭包体、捕获模式/类型、效果、unsafe 标记或 lift 符号变化使 `closures_codegen` 变化并失效 `.anlcache`/`.anlinstcache`；无闭包模块不追加该字段，缓存键与 `.anh` 逐字节不变；同一输入两次构建/`emit-llvm` 的 `closures_codegen` 与 IR 必须一致。
+- **`.anlir` 直接输入**：Core parser/checker 对闭包类型/指令与非法段统一稳定拒绝；合法闭包模块的 `.anlir` 仅作为内部 Core 表示，不允许通过 `.anlir` 绕过接口闭包禁令。导入展开时闭包 lift 符号按模块前缀隔离，跨模块导入可见性规则与函数/类型一致，私有闭包 lift 符号不导出。
+- **MCP/文档工具**：不新增 MCP 工具、CLI 子命令或标准库模块；`anlang_check`/`anlang_run`/`anlang_native_run`/`anlang_build`/`anlang_emit_llvm` 在实现阶段自然返回闭包诊断与执行结果，`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 保持逐字节一致，MCP 标准库模块计数不变。
+
+## 10. 错误码表与负例矩阵
+
+### 10.1 当前实跑拒绝契约（阶段 0，测试固定）
+
+| 负例形态 | 错误码 / 规则 | 当前稳定消息 |
+|---|---|---|
+| `(closure ...)` 表达式 | `E_TYPE_INVALID` / `ANL` | `unknown expression form` |
+| `(lambda ...)` 表达式 | `E_TYPE_INVALID` / `ANL` | `unknown expression form` |
+| `(fn ...)` 表达式位置 | `E_TYPE_INVALID` / `ANL` | `unknown expression form` |
+| `(capture x)` 表达式 | `E_TYPE_INVALID` / `ANL` | `unknown expression form` |
+| 任意类型位置 `(closure ...)` | `E_UNKNOWN_NAME` / `NAME` | `unknown type closure` |
+| `(fnref add1 (captures (move x)))` | `E_TYPE_INVALID` / `ANL` | `fnref takes a function name` |
+| 导入模块中的 `(closure ...)` 类型 | `E_UNKNOWN_NAME` / `NAME` | `unknown type closure` |
+| `.anlir` 类型位置中的 `(closure ...)` | `FORMAT` / `SYNTAX` | `unknown type form` |
+| `.anlir` 指令位置中的 `(closure ...)` | `FORMAT` / `SYNTAX` | `unknown instruction` |
+
+当前所有命令（`parse`/`check`/`run`/`emit-llvm`/`build`/`native-run`、`--json`）必须统一以退出码 `1` 拒绝、stdout 不输出程序结果、不写 IR/二进制、不崩溃；该契约由 `tests/closures_spec_smoke.py` 实跑断言。
+
+### 10.2 目标语义错误码与稳定诊断（实现阶段）
+
+| 情形 | 错误码 | 规则/阶段 | 稳定消息要点 |
+|---|---|---|---|
+| 闭包语法畸形、缺少 `(captures ...)`、未知捕获模式、捕获非绑定表达式、非 Copy 默认捕获、闭包类型出现 `(type-params ...)`/`(regions ...)`/`(export c)`、`rawptr` 出现在安全闭包、变异只读捕获、移出拥有捕获、`own` 载荷限制 | `E_TYPE_INVALID` | 前端/类型检查 | `malformed closure` / `non-Copy capture requires explicit ...` / `cannot mutate copy capture` / `cannot mutate shared borrow capture` / `cannot move out of owned closure capture` |
+| 捕获名不存在、未绑定区域、未知 `call.fn` 目标 | `E_UNKNOWN_NAME` | 名称解析 | `unknown closure capture NAME` / `unknown region` / `unknown name` |
+| 重复捕获名/捕获模式、重复区域名 | `E_DUPLICATE_NAME` | 名称/结构检查 | `duplicate closure capture NAME` / `duplicate region` |
+| 实参/返回/捕获类型不匹配、闭包拷贝、闭包与 `(fn ...)`/方法值/C 指针混用、调用不安全闭包类型不匹配 | `E_TYPE_MISMATCH` | 类型检查 | `call.fn argument ...` / `closure value is not Copy` / `closure signature mismatch` |
+| 闭包体效果超出声明、捕获力非空构造缺少 `alloc`、调用缺少闭包效果 | `E_EFFECT_MISMATCH` | 效果检查（V11/V12） | `operation effect is not allowed` / `closure construction requires alloc` / `indirect call requires effect` |
+| 安全闭包体未包装不安全操作、调用 `(safety unsafe)` 闭包缺少不安全上下文 | `E_UNSAFE_CONTEXT` | 安全检查 | `requires unsafe context` / `call to unsafe closure requires unsafe context` |
+| 移动捕获后再用、闭包 drop/调用消费后使用、捕获未初始化 | `E_INIT_READ` | 所有权验证 | `use of moved local` / `read of uninitialized local` / `use of consumed closure` |
+| 捕获力非空闭包未消费、作用域退出仍存活 | `E_UNCONSUMED_VALUE` | 所有权验证 | `unconsumed closure value` |
+| 对无捕获闭包/静态函数值 `drop` | `E_LINEAR_DROP` | 所有权验证 | 沿用不可释放值诊断 |
+| 借用/可变借用捕获与活动贷款冲突、移动/释放被借用源、调用期借用冲突 | `E_LOAN_CONFLICT` | 贷款验证 | `place conflicts with an active loan` / `closure capture conflicts with active loan` |
+| 闭包离开作用域后仍使用、贷款结束后使用捕获 | `E_LOAN_AFTER_END` | 贷款验证 | 沿用现有贷款结束诊断 |
+| 闭包逃逸出捕获区域、返回借用捕获闭包 | `E_REGION_ESCAPE` | 区域验证 | `closure escapes captured region` |
+| 闭包区域关系不满足、借用捕获区域短于目标 | `E_LOAN_OUTLIVES_REGION` | 区域/关系验证 | `closure capture region does not outlive` |
+| 区域关闭时活动闭包贷款仍存在 | `E_LOAN_END_LIVE_REF` / `E_REGION_CLOSE_LIVE` | 区域验证 | 沿用现有区域关闭诊断 |
+| 闭包出现在 C ABI/`export c`/extern/`lib.symbol`/`call.fnptr` 边界 | `E_TYPE_INVALID` / `E_UNSUPPORTED` | 类型/FFI | `closure type is not allowed in C ABI signatures` |
+| 闭包出现在 `.anh`/模块公开接口/`anhi` 导出 | `E_UNSUPPORTED` | 接口导出 | `closure types are not allowed in module interfaces in this version` |
+| trait 签名使用闭包类型、闭包出现在协程槽位/协程内构造、捕获 `thread.spawn`/线程发送、泛型/unsafe 目标不支持路径 | `E_UNSUPPORTED` | 检查/接口 | `closure types are not allowed in trait signatures in this version` / `closure values are not supported in coroutine slots in this version` |
+| 未来 `.anh` 闭包 ABI 段版本不兼容 | `E_FFI_ABI` | 接口加载 | `unsupported closure ABI version N (expected 1)` |
+| `(map ...)`、模式匹配 `match` 等不支持闭包捕获语义的位置 | 按所在位置既有码 | 检查 | 不新增未定义语法，不静默忽略 |
+
+诊断沿用现有 `ANL_DIAG` 结构：稳定错误码、规则、源位置/跨模块源映射、期望/实际类型与位置，级联错误合并抑制，顺序确定；不得只输出自然语言而无错误码，也不得泄漏内部索引/宿主地址/工具名。任何新错误码都必须同步 `docs/DIAGNOSTICS.md` 与错误码目录门禁，本规格不新增闭包专属错误码，优先复用现有码。
+
+### 10.3 负例与边界矩阵（实现阶段测试要求）
+
+| ID | 场景 | 预期 |
+|---|---|---|
+| C01 | 非 Copy 值默认 `NAME` 捕获 | `E_TYPE_INVALID` |
+| C02 | `(move x)` 后再次使用/捕获 `x` | `E_INIT_READ` |
+| C03 | `(borrow x)` 后移动/释放/可变借用 `x` | `E_LOAN_CONFLICT` |
+| C04 | `(borrow-mut x)` 后读取/借用 `x`，或两个可变借用捕获 | `E_LOAN_CONFLICT` |
+| C05 | 借用捕获闭包返回/逃逸源作用域 | `E_REGION_ESCAPE` |
+| C06 | 闭包存活期间 `own.take`/`own.drop` 被借用句柄 | `E_LOAN_CONFLICT` |
+| C07 | 捕获力非空闭包作用域结束未消费 | `E_UNCONSUMED_VALUE` |
+| C08 | 闭包消费后再次 `call.fn`/`drop` | `E_INIT_READ` |
+| C09 | 修改 Copy/共享借用捕获、移出拥有捕获 | `E_TYPE_INVALID` |
+| C10 | 闭包体效果超出声明/构造缺 `alloc`/调用缺效果 | `E_EFFECT_MISMATCH` |
+| C11 | 安全闭包未包裹原始操作、调用不安全闭包缺 `unsafe` | `E_UNSAFE_CONTEXT` |
+| C12 | 闭包用于 `(export c)`/extern/FFI/`.anh` 公开接口 | `E_TYPE_INVALID` / `E_UNSUPPORTED` |
+| C13 | 闭包用于 trait 签名/协程槽位/协程体构造/`thread.spawn` | `E_UNSUPPORTED` / `E_TYPE_MISMATCH` |
+| C14 | 捕获名重复/未知、区域未声明、实参/返回类型不符 | `E_DUPLICATE_NAME` / `E_UNKNOWN_NAME` / `E_TYPE_MISMATCH` |
+| C15 | 无捕获闭包与静态 `fnref` 互操作、闭包拷贝 | 前者正例；拷贝报 `E_TYPE_MISMATCH` |
+
+## 11. 分阶段实现路线图与每阶段门禁
+
+以下阶段按依赖顺序拆分；每个阶段必须同时提交实现、解释器与原生双后端测试（逐步启用，不再以 `E_UNSUPPORTED` 代替真实语义）、文档更新与同步检查。门禁命令中带 `make closures-*-test` 的目标在对应实现阶段随实现新增并接入 Makefile/CI/`scripts/check_sync.py`/`docs/AI_TOOLING.md`；阶段 0 只新增并运行 `closures-spec-test`。
+
+### 阶段 0：规格与拒绝契约（已完成）
+
+- 产出：`docs/CLOSURES.md`（本文）、`tests/closures_spec_smoke.py`、`make closures-spec-test`、CI/AI_TOOLING/CHANGELOG/check_sync/STDLIB 同步；`docs/ANL_FORMAT.md` 与 `docs/LANGUAGE_COMPLETION.md` 指向本规格并保留「尚未实现」缺口记录。
+- 门禁（必须全部通过）：
+
+```sh
+make -j4
+make closures-spec-test
+make docs-drift-test
+make test
+make sync-test
+make consistency-test
+```
+
+- 验收：文档必需章节/关键词/错误码/路线图标题/链接与同步面校验通过；当前编译器对 `(closure ...)`/`(lambda ...)`/`(fn ...)` 表达式、`(closure ...)` 类型、`(fnref NAME (captures ...))` 与导入模块形态统一稳定拒绝（退出码 `1`、无产物、无崩溃）；现有静态函数值、借用/区域与 trait/方法值正例在解释器与 LLVM 原生双后端输出一致并通过 ASan/LSan。
+
+### 阶段 1：前端语法、类型与捕获检查
+
+- 范围：`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`（及必要头文件/`src/validate/semantic.h`），解析 `(closure ...)`、捕获列表、闭包类型与环境类型表示；实现第 2–6 节的结构/名称/类型/效果/unsafe/所有权/贷款/区域静态检查；执行路径暂以显式 `E_UNSUPPORTED` 拒绝或仅支持解析/检查，不生成运行代码。
+- 变更文件：`src/text/frontend.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/text/parser.c`（如需 Core 类型语法）、`include/anlangc/` 头文件、`docs/ANL_FORMAT.md`、`tests/closures_syntax_smoke.py`、Makefile/CI/sync 文档。
+- 门禁：`make closures-syntax-test`（新增）、`make closures-spec-test`（同步更新阶段状态/当前拒绝表）、`make test`、`make docs-drift-test`、`make sync-test`、`make consistency-test`。
+- 验收：正例解析/类型检查通过（解释器/原生执行路径若未实现则以明确 `E_UNSUPPORTED` 拒绝），C01–C14 所有静态错误码与 `--json`/全命令矩阵稳定一致，无崩溃/泄漏/产物。
+
+### 阶段 2：Core IR 降级与验证
+
+- 范围：`src/text/frontend.c` 降级 `capture.env`/`closure.make`/`call.closure`/`closure.drop` 与 `anl_closure_` lift 声明；`src/text/parser.c` Core 文本类型/指令与 opcode 白名单；`src/validate/check.c`、`src/validate/validate.c` 校验线性/捕获/贷款/效果/unsafe；确定性符号与布局；`.anlir` 往返与畸形 Core 负例。
+- 变更文件：`src/text/frontend.c`、`src/text/parser.c`、`src/validate/check.c`、`src/validate/validate.c`、`docs/CORE_IR.md`、`docs/CORE_TEXT.md`、`docs/VALIDATOR.md`、`docs/ANL_FORMAT.md`、`docs/CLOSURES.md`、测试与同步面。
+- 门禁：`make closures-core-test`（新增）、`make closures-syntax-test`、`make test`、`make consistency-test`、`make safety-test`、`make closures-spec-test`。
+- 验收：`lower` 输出结构化闭包指令与确定性 lift 符号；手写 `.anlir` 正/负例通过同一验证器；闭包类型/指令未泄漏到解释器/LLVM 未验证路径；无闭包模块既有 IR/Core 输出不变。
+
+### 阶段 3：参考解释器执行
+
+- 范围：`src/eval/eval.c` 实现闭包值 `{lift_fn_index, env}`、捕获环境分配/初始化/逆序释放、`call.closure` 调用/返回/效果、`closure.drop` 与贷款结束；`call.fn` 统一分派；解释器帧/堆管理与错误路径清理。
+- 变更文件：`src/eval/eval.c`、`include/anlangc/`（如需要求值接口）、`tests/closures_interp_smoke.py`、相关文档/同步面。
+- 门禁：`make closures-interp-test`（新增）、`make closures-core-test`、`make test`、`make consistency-test`（新增闭包代表用例）、`make sanitize`。
+- 验收：Copy/move/borrow/borrow-mut 捕获、可变捕获规则、嵌套闭包、闭包返回/聚合存储、`own`/区域生命周期与贷款冲突正反例；解释器输出确定性与错误路径清理（ASan/LSan）；C01–C15 语义负例与错误码稳定。
+
+### 阶段 4：LLVM 原生后端与双后端一致性
+
+- 范围：`src/backend/llvm.c` 实现闭包环境布局/分配/释放、lift 函数内部链接与隐藏环境参数、`capture.env`/`closure.make`/`call.closure`/`closure.drop` lowering、确定性符号与 IR、`alwaysinline` 取地址保护、无缺少依据的 alias 假设（issue #1）；`capture.env`/闭包值在 `if`/`match`/数组/结构体中传递。
+- 变更文件：`src/backend/llvm.c`、`docs/LLVM_BACKEND.md`、`tests/closures_backend_smoke.py`、`tests/closures_parity_smoke.py`、相关文档/同步面。
+- 门禁：`make closures-backend-test`（新增）、`make closures-parity-test`（新增）、`make closures-interp-test`、`make consistency-test`、`make region-parity-test`、`make llvm-own-region-test`、`make sanitize`、`make safety-test`。
+- 验收：解释器与 clang 原生逐行输出/退出码一致；ASan/LSan/UBSan 无泄漏/错误；两次 `emit-llvm` SHA-256 一致；无闭包模块与静态函数值 IR 回归不变；闭包捕获区域/`own`/贷款逃逸正负例双后端一致。
+
+### 阶段 5：泛型、trait 方法值、协程、FFI 与接口/哈希互操作
+
+- 范围：泛型单态化中的闭包类型替换与 lift 实例化、bounds/trait 求解；`call.fn` 与 trait 方法值的统一调用分派（语义不混合）；协程/FFI/export/`thread.spawn` 拒绝路径与诊断；`.anh` 公开接口拒绝与 `closures_codegen` 实例缓存/构建指纹（第 9 节）；`src/abi/dual_abi.c` 与 `src/main.c` 接口/缓存路径（如需要）；模块导入/私有符号隔离。
+- 变更文件：`src/text/check.c`、`src/text/frontend.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`、`docs/GENERICS.md`、`docs/TRAITS_OBJECTS.md`、`docs/COROUTINES.md`、`docs/C_FFI.md`、`docs/DUAL_ABI.md`、`docs/ANL_FORMAT.md`、`docs/CLOSURES.md`、测试与同步面。
+- 门禁：`make closures-interop-test`（新增）、`make generics-parity-test`、`make generics-instcache-test`、`make traits-object-method-value-test`、`make traits-instcache-test`、`make dual-abi-test`、`make ffi-test`、`make closures-spec-test`、`make docs-drift-test`、`make sync-test`。
+- 验收：泛型闭包实例/缓存失效与确定性；trait 方法值回归不变；协程/FFI/导出/`.anh` 公开接口闭包形态稳定拒绝且不写产物；无闭包模块 `.anh` 与缓存键逐字节不变；`.anh` 版本/畸形段策略按第 9 节测试。
+
+### 阶段 6：安全、fuzz、性能与文档收敛（issue #4）
+
+- 范围：闭包负例语料与畸形输入 fuzz（Core/AST/`.anh`/`.anlir`）、ASan/UBSan/LSan 清理、贷款/区域/移动负例回归、闭包调用微基准与二进制大小门禁（对比静态 `fnref` 与等价捕获闭包，设定可接受阈值并检查无回归）、文档/技能/MCP 同步更新、`docs/LANGUAGE_COMPLETION.md` 能力矩阵缺口收敛（仅在双后端正/负/安全测试齐备后更新状态）。
+- 门禁：`make closures-fuzz-test`（新增）、`make fuzz-test`、`make fuzz-gate-test`、`make safety-test`、`make sanitize`、`make bench`、`make closures-parity-test`、`make closures-slots-test`（如新增槽位/扩展）、`make closures-spec-test`、`make docs-drift-test`、`make sync-test`、`make consistency-test`。
+- 验收：所有负例稳定诊断且无崩溃/泄漏；性能基线与二进制大小门禁通过并记录证据；文档同步检查全绿；`LANGUAGE_COMPLETION.md` 中「没有闭包语法」缺口按真实实现状态更新，未验证项显式标注而非伪造完成。
+
+## 12. 非目标、风险与同步清单
+
+### 12.1 非目标（v1 之外）
+
+- 隐式捕获、隐式 clone/复制非 Copy 值、自动引用计数或 GC 环境。
+- 闭包跨 C ABI/FFI 传递、闭包与 C 函数指针自动互转、C 回调捕获环境。
+- 闭包自动实现 trait、闭包转 `(dyn Trait)`、闭包类型作为 trait 方法签名公开类型。
+- 闭包值进入协程槽位、跨线程发送或作为 `thread.spawn` 工作函数。
+- 闭包作为 `.anh` 公开接口类型、跨模块 `.anh` 闭包类型导入/导出、闭包动态库 ABI 导出。
+- 闭包体 `yield`、嵌套 `coro`、闭包内声明 `(type-params ...)`/trait/impl/顶层项、可恢复闭包消费（consuming closure）等未来扩展；需要时另行设计并更新本规格。
+
+### 12.2 风险与缓解
+
+| 风险 | 缓解 |
+|---|---|
+| 环境指针别名与生命周期导致悬空/UB | 复用区域/贷款/所有权验证器；借用捕获显式贷款、逃逸报 `E_REGION_ESCAPE`；issue #1 要求原生无缺少依据 alias 属性 |
+| 捕获求值顺序/重复释放/泄漏 | 固定从左到右捕获构造、逆序 drop、线性恰好一次消费；ASan/UBSan/LSan 双后端测试 |
+| 闭包调用可变捕获与重入产生别名 | 独占/共享借用规则、调用期访问检查、不可 Copy 闭包值；解释器确定性拒绝、原生不发射无依据 `noalias` |
+| `.anh`/缓存字节漂移或增量失效不完整 | 公开接口禁止闭包类型；`closures_codegen` 仅内部追加且对无闭包模块省略；两次输出哈希比对与负例篡改测试 |
+| 与泛型/trait/方法值/协程/FFI 组合复杂 | 按阶段拆分互操作矩阵，每阶段双后端与回归门禁；方法值语义保持不变并共用内部调用路径 |
+| issue #4 安全/fuzz/性能要求未闭环 | 阶段 6 专用负例语料/fuzz/基准/二进制大小门禁并接入 CI，未验证项显式记录 |
+
+### 12.3 同步清单
+
+每次修改本规格或后续实现闭包时，必须同步更新并运行对应门禁：
+
+- 文档：`docs/CLOSURES.md`、`docs/ANL_FORMAT.md`、`docs/FUNCTION_VALUES.md`、`docs/CORE_IR.md`、`docs/CORE_TEXT.md`、`docs/VALIDATOR.md`、`docs/LLVM_BACKEND.md`、`docs/GENERICS.md`、`docs/TRAITS_OBJECTS.md`、`docs/COROUTINES.md`、`docs/C_FFI.md`、`docs/DUAL_ABI.md`、`docs/DIAGNOSTICS.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`CHANGELOG.md`
+- 工具与同步：`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`（如需工具描述/资源，但不新增闭包专用工具或标准库模块）、项目技能文档 `anlang/SKILL.md` 与 `anlang-dev/SKILL.md`
+- 标准库文档：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 必须逐字节一致；标准库模块列表与 MCP `List <N> standard library modules` 计数保持一致（当前 69 个模块，本规格不新增模块）
+- 测试：`tests/closures_spec_smoke.py`（当前门禁，输出 `CLOSURES_SPEC_OK`）以及阶段 1–6 新增的双后端/负例/ASan/LSan/fuzz/性能测试；不得削弱既有 `make test`、`make consistency-test`、`make docs-drift-test`、`make sync-test` 覆盖。
+
+### 12.4 验证命令（阶段 0 当前可执行）
+
+```sh
+make -j4
+make closures-spec-test
+make docs-drift-test
+make test
+make sync-test
+make consistency-test
+```
+
+当前阶段 0 成功标记：`CLOSURES_SPEC_OK` 与 `closures spec smoke ok`。
