@@ -98,6 +98,17 @@ conventional commit subjects.
   and `anlang/docs/STDLIB.md` byte-identically, `docs/STDLIB_MEM.md` §13.6,
   `docs/AI_TOOLING.md`), Makefile, CI, `scripts/check_sync.py` and the
   evidence dashboard are synced.
+- HTTP/2 cleartext (h2c) framing and connection layer: new pure-AnLang
+  `std.http2_h2c` module built on `std.http2` and `std.net` with strict frame
+  encode/parse (DATA/HEADERS/CONTINUATION/PRIORITY/RST_STREAM/SETTINGS/PING/
+  GOAWAY/WINDOW_UPDATE/unknown), maximum frame-size and stream-id validation,
+  SETTINGS ACK, PING echo, flow-control windows, connection state queries,
+  synchronous loopback client/server requests (headers/body/trailers) and
+  bounded I/O deadlines; new `make http2-frames-test`
+  (`tests/http2_frames_smoke.py`, marker `http2 frames smoke ok`) runs pure
+  checks, loopback exchanges and raw-wire negative scenarios on interpreter
+  and native backends. Docs (`docs/STDLIB.md` dual copy, `docs/AI_TOOLING.md`,
+  skills, MCP description, READMEs, evidence counts) updated.
 - Nested pattern matching vertical slice: `match` now supports arbitrary
   nested refutable patterns inside enum payloads, `result` ok payloads and
   struct fields (`(some (some v))`, `(ok (some x))`, nested literals,

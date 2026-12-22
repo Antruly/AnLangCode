@@ -100,6 +100,7 @@ make agent-native-test # std.agent typed tool schema/args validation, least-priv
 make agent-memory-test # std.agent_memory namespaced typed memory store (string/u64/bool), get/set/delete/list, versions/updates, canonical JSON, capacity + stable error codes dual-backend + ASan/LSan smoke
 make agent-journal-test # std.agent_journal deterministic execution journal: numbered typed events, frozen time/random cursor, record/replay phases, tamper detection, canonical `anlang.journal/1` + capacity/stats dual-backend + ASan/LSan smoke
 make http2-hpack-test  # std.http2 HPACK vectors/round-trip/errors + frame and stream state-machine validation dual-backend smoke
+make http2-frames-test # std.http2_h2c h2c frame/connection layer: strict encode/parse, continuation/settings/ping/flow-control/RST/GOAWAY, loopback exchange and raw-wire negative scenarios dual-backend smoke
 ```
 
 ## Language/compiler workflow

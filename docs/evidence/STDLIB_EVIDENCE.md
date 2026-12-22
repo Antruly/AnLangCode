@@ -2,9 +2,9 @@
 
 本文件由 `tests/stdlib_evidence_smoke.py --write` 从仓库事实生成，禁止手工填写或留空。
 
-- 标准库模块数：68（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 68 standard library modules` 计数一致）
+- 标准库模块数：69（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 69 standard library modules` 计数一致）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`e0ffcfb`（2026-12-22）
+- 证据基线提交（anlang 子模块）：`46704e3`（2026-12-22）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -12,7 +12,7 @@
 
 ## 1. 方法与判定口径
 
-- **模块/能力**：覆盖全部 68 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
+- **模块/能力**：覆盖全部 69 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
 - **测试命令**：全部为仓库中真实存在的 Makefile 目标；脚本逐项解析 `Makefile` 确认目标存在。
 - **双后端标记**：由脚本扫描每个目标的 Makefile 命令与测试源码，确认同时包含解释器 `run` 与原生 `build` 路径；含 `LD_PRELOAD`/`libasan` 的目标标记 ASan/LSan。
 - **安全/负例测试**：列出该模块测试中实际存在的非法句柄、越界、畸形输入、fuzz/向量/中止等负例；不足部分写入未证明项与 audit backlog。
@@ -64,6 +64,7 @@
 | `std.http1_client` 纯 AnLang HTTP/1.1 客户端 | `make http-client-test` | 解释器+原生（I+N）+ASan/LSan | 畸形响应、chunked/trailer 错误、重定向上限、头/体限制与超时 | 无独立性能门禁 | `96cea83` | 本轮未重跑（历史 log marker 已校验: http-client-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | loopback 仅 IPv4 本机；代理/HTTPS/压缩协商未实现（Issue #17） |
 | `std.http1_server` 纯 AnLang HTTP/1.1 服务端会话/路由/静态文件 | `make http1-server-test` | 解释器+原生（I+N）+ASan/LSan | 畸形请求/走私分类/头注入、chunked 与正文上限、超时与路径穿越防护 | 无独立性能门禁 | `d636827` | 本轮未重跑（命令与测试脚本已校验: http1-server-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | loopback 仅本机；无 HTTPS/代理/压缩协商与独立性能证据 |
 | `std.http2` HTTP/2 帧/HPACK/连接适配 | `make std-http2-test std-protocols-test` | 解释器+原生（I+N） | 畸形帧/HPACK、流状态与错误码负例 | 无独立性能门禁 | `223346b` | 本轮未重跑（命令与测试脚本已校验: std-http2-test, std-protocols-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | 未在本轮证据 gate 重跑；无独立性能数据 |
+| `std.http2_h2c` HTTP/2 明文 h2c 帧/连接层与 loopback 交换 | `make http2-frames-test` | 解释器+原生（I+N）+ASan/LSan | 严格帧尺寸/stream id/CONTINUATION 顺序/SETTINGS ACK/PING 回显/flow-control/RST/GOAWAY 负例、非法句柄、原始字节对端场景与双后端对拍 | 无独立性能门禁 | `b351719` | 本轮未重跑（命令与测试脚本已校验: http2-frames-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | 仅 h2c 明文同步 loopback；无 TLS/ALPN、并发调度或推送证据 |
 | `std.http3` HTTP/3 帧/QPACK/连接适配 | `make std-http3-test std-protocols2-test` | 解释器+原生（I+N） | 非法帧/QPACK、连接状态与边界负例 | 无独立性能门禁 | `e652fbb` | 本轮未重跑（命令与测试脚本已校验: std-http3-test, std-protocols2-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | 未在本轮证据 gate 重跑；QUIC 传输层仍为延迟设计阶段（Issue #17） |
 | `std.grpc` gRPC 帧/status/metadata 与 protobuf codec | `make std-grpc-test std-protocols2-test` | 解释器+原生（I+N） | 畸形帧/状态/metadata 与 protobuf wire 负例 | 无独立性能门禁 | `e652fbb` | 本轮未重跑（命令与测试脚本已校验: std-grpc-test, std-protocols2-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #17 | 未在本轮证据 gate 重跑；流式/压缩等高级特性未证明 |
 | `std.io` 标量输出、stderr、stdin 读取 | `make io-test test consistency-test stdlib-evidence-test` | 解释器+原生（I+N）+ASan/LSan | 越界 args、缺失 env、stdin 边界；新增全标量 print/eprint 与断言负例 | 无独立性能门禁 | `6debe80` | 本地 PASS (fresh: io-test)；本轮未重跑（历史 log marker 已校验: test, consistency-test）；当前验收门禁（stdlib-evidence-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #3/#4；AnLang #3 | Windows 控制台编码未单独验证 |

@@ -315,11 +315,11 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 68 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 69 stdlib modules
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
-make stdlib-evidence-test -> stdlib evidence smoke ok (68 modules; see docs/evidence/STDLIB_EVIDENCE.md)
+make stdlib-evidence-test -> stdlib evidence smoke ok (69 modules; see docs/evidence/STDLIB_EVIDENCE.md)
 ```
 
 Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,
@@ -327,7 +327,7 @@ Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
-`json-test`, `json-query-test`, `json-stream-test`, `json-patch-test`, `std-http1-test`, `std-http2-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `anio-revendor-test`, `time-test`, `codec-test`, `process-test`, `process-time-test`, `process-signals-test`, `process-signal-watch-test`,
+`json-test`, `json-query-test`, `json-stream-test`, `json-patch-test`, `std-http1-test`, `std-http2-test`, `http2-hpack-test`, `http2-frames-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `anio-revendor-test`, `time-test`, `codec-test`, `process-test`, `process-time-test`, `process-signals-test`, `process-signal-watch-test`,
 `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`, `fs-adv-test`, `fs-async-test`, `fs-locking-test`,
 `utf8-test`, `utf8-stream-test`, `unicode-case-test`, `unicode-grapheme-test`, `unicode-wordbreak-test`, `regex-test`, `zlib-test`, `crypto-test`, `crypto-safe-test`, `crypto-sign-test`, `aead-test`, `tls-test`,
 `tls-server-test`, `tls-next-test`, `tls-handshake-test`, `tls-server-suite-test`, `net-test`, `net-resolve-test`, `net-udp-test`,

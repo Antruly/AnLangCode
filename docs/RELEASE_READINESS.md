@@ -54,7 +54,7 @@ AnLangCode/AnLang 发布验收要求。
 | EVD-BENCH-001 | 证据文件 | 性能/二进制大小基线 JSON 与 `docs/BENCHMARKS.md` 一致完整 | passed | `tests/bench/baseline.json`, `tests/bench/size_baseline.json`, `docs/BENCHMARKS.md` | zhuweiye | - |
 | EVD-WIN-001 | 证据文件 | Windows 状态矩阵与原始 VM 测试日志文件存在且内容完整 | passed | `docs/WINDOWS.md`, `docs/WINDOWS_TEST_LOG.md` | zhuweiye | - |
 | WIN-VERIFY-001 | Windows | 当前 rebase 基线在 Windows 10 VM 复跑并归档原始输出 | unverified | `docs/WINDOWS.md`, `docs/WINDOWS_TEST_LOG.md` | zhuweiye | `BA-017` |
-| EVD-STDLIB-001 | 证据文件 | 标准库证据仪表盘（68 模块，行数=实际=MCP 计数）与 `docs/evidence/logs` 日志引用一致，fresh/本轮未重跑状态如实标注 | passed | `docs/evidence/STDLIB_EVIDENCE.md`, `docs/evidence/logs` | zhuweiye | - |
+| EVD-STDLIB-001 | 证据文件 | 标准库证据仪表盘（69 模块，行数=实际=MCP 计数）与 `docs/evidence/logs` 日志引用一致，fresh/本轮未重跑状态如实标注 | passed | `docs/evidence/STDLIB_EVIDENCE.md`, `docs/evidence/logs` | zhuweiye | - |
 | DOC-SEC-001 | 文档/安全 | AnLangCode 与 AnLang 安全策略含支持版本/私下报告/安全边界 | passed | `SECURITY.md`, `anlang/SECURITY.md` | zhuweiye | - |
 | DOC-LEGAL-001 | 文档/安全 | 许可证、贡献/治理/行为准则、免责声明与第三方声明文件齐全 | passed | `LICENSE`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `anlang/DISCLAIMER.md` | zhuweiye | - |
 | DOC-LIMITS-001 | 文档/安全 | 已知限制与当前状态（README 差距/状态、Windows 未验证标记） | passed | `README.md`, `README.zh-CN.md`, `docs/WINDOWS.md`, `docs/LANGUAGE_COMPLETION.md` | zhuweiye | - |

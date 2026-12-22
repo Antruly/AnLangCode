@@ -833,6 +833,9 @@ std-http2-test: all
 http2-hpack-test: all
 	python3 tests/http2_hpack_smoke.py
 
+http2-frames-test: all
+	python3 tests/http2_frames_smoke.py
+
 std-http3-test: all
 	$(TARGET) check tests/std/http3_qpack_test.anl
 	$(TARGET) run tests/std/http3_qpack_test.anl

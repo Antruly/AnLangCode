@@ -6,8 +6,8 @@ and trait-object stages 8B/8C without changing compiler behavior or existing
 test expectations:
 
   * `docs/STDLIB.md` and `anlang/docs/STDLIB.md` are byte-identical and cover
-    all 68 `anlang/lib/std/*.anl` modules, matching MCP and README counts;
-  * `docs/evidence/STDLIB_EVIDENCE.md` has 68 module rows whose commit cells
+    all 69 `anlang/lib/std/*.anl` modules, matching MCP and README counts;
+  * `docs/evidence/STDLIB_EVIDENCE.md` has 69 module rows whose commit cells
     equal the real last submodule commit, includes rows/markers/fresh logs for
     `traits-gat-generic-test`, `traits-gat-contract-test`,
     `traits-object-safety-test` and `traits-object-dyn-test`, keeps the
@@ -405,8 +405,8 @@ def check_docs_and_sync(inventory):
     if STDLIB_DOC.read_bytes() != SUBMODULE_STDLIB_DOC.read_bytes():
         fail("docs/STDLIB.md and anlang/docs/STDLIB.md differ")
     count = len(inventory)
-    if count != 68:
-        fail(f"expected 68 stdlib modules, found {count}")
+    if count != 69:
+        fail(f"expected 69 stdlib modules, found {count}")
     mcp_text = MCP.read_text(encoding="utf-8")
     counts = re.findall(r"List\s+(\d+)\s+standard library modules", mcp_text)
     if counts != [str(count)]:
@@ -415,7 +415,7 @@ def check_docs_and_sync(inventory):
     for module in inventory:
         if module not in stdlib_text:
             fail(f"module missing from docs/STDLIB.md: {module}")
-    for needle in ("当前共 68 个标准库模块", "make stdlib-evidence-test",
+    for needle in ("当前共 69 个标准库模块", "make stdlib-evidence-test",
                    "GAT 7C/7D", "gmap-each-test", "os-udp-sendto-test",
                    "os-udp-multicast-test", "coro-try-result-test",
                    "traits-object-syntax-test", "traits-gat-generic-test",
