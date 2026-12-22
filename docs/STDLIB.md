@@ -2,7 +2,7 @@
 
 所有标准库模块都用 `.anl` 编写，通过模块导入使用。
 
-通用容器模块以显式泛型与单态化实现，当前标准库模块不使用 `trait`/`impl`/`where`/`bounds` 约束；语言层阶段 2 静态 trait/impl 垂直切片、阶段 3 trait 默认方法切片、阶段 4 泛型/blanket impl 切片、阶段 5 关联类型切片、阶段 6 supertrait 切片与关联常量切片已实现（`make traits-test`、`make traits-default-test`、`make traits-generic-test`、`make traits-assoc-test`、`make traits-super-test`、`make traits-const-test`，设计/错误码/迁移路径见 `docs/TRAITS.md`，阶段 7 GAT 泛型关联类型规格设计见 `docs/TRAITS_GAT.md` 与 `make traits-gat-spec-test`，阶段 7A GAT 语法与数据模型结构化表示/约束诊断与双后端门禁见 `make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`），当前 GAT 仍以 `E_UNSUPPORTED` 拒绝），动态分派/trait 对象/GAT 泛型关联类型实现/遗留 `(super ...)` 形态/泛型 trait 方法等仍为非目标。
+通用容器模块以显式泛型与单态化实现，当前标准库模块不使用 `trait`/`impl`/`where`/`bounds` 约束；语言层阶段 2 静态 trait/impl 垂直切片、阶段 3 trait 默认方法切片、阶段 4 泛型/blanket impl 切片、阶段 5 关联类型切片、阶段 6 supertrait 切片与关联常量切片已实现（`make traits-test`、`make traits-default-test`、`make traits-generic-test`、`make traits-assoc-test`、`make traits-super-test`、`make traits-const-test`，设计/错误码/迁移路径见 `docs/TRAITS.md`，阶段 7 GAT 泛型关联类型规格设计见 `docs/TRAITS_GAT.md` 与 `make traits-gat-spec-test`，阶段 7A GAT 语法与数据模型结构化表示/约束诊断与双后端门禁见 `make traits-gat-syntax-test`（`tests/traits_gat_syntax_smoke.py`），当前 GAT 仍以 `E_UNSUPPORTED` 拒绝；阶段 8 trait 对象/动态分派/方法值规格设计见 `docs/TRAITS_OBJECTS.md` 与 `make traits-object-spec-test`，当前 trait 名作类型、`(dyn Trait)` 与方法值仍以 `E_UNKNOWN_NAME`/`E_UNSUPPORTED`/`E_TYPE_INVALID` 拒绝），动态分派/trait 对象/GAT 泛型关联类型实现/遗留 `(super ...)` 形态/泛型 trait 方法等仍为非目标。
 
 编译器诊断错误码名称、触发条件、最小负例与双后端一致行为见 `docs/DIAGNOSTICS.md`（`make diagnostics-catalog-test` 门禁）。
 

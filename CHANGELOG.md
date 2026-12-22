@@ -35,6 +35,26 @@ conventional commit subjects.
   `docs/AI_TOOLING.md`, `CHANGELOG.md`, `docs/STDLIB.md` and
   `anlang/docs/STDLIB.md` byte-identically), Makefile, CI and
   `scripts/check_sync.py` are synced.
+- BA-005 stage 8 trait objects, dynamic dispatch and method values design
+  specification: new `docs/TRAITS_OBJECTS.md` defines `(dyn Trait)` fat
+  pointer/vtable representation and layout, object safety rules, fat pointer
+  lifetime/ownership semantics, method value syntax with receiver binding and
+  effect/ownership rules, monomorphization vs dynamic dispatch tradeoffs,
+  optional `.anh` trait-object contracts and ABI versioning, current observed
+  rejection contract plus future stable diagnostic/error-code tables (including
+  planned `E_TRAIT_OBJECT`), explicit non-goals, a phased implementation plan
+  with per-phase acceptance commands and changed files, and a risks/sync
+  checklist. `docs/TRAITS.md` records the stage 8 status line and links to the
+  specification. New `make traits-object-spec-test`
+  (`tests/traits_objects_spec_smoke.py`) validates the documentation contract,
+  forbidden words/scratch paths, relative links and sync surfaces, then runs
+  6+ current rejection forms through the compiler to assert stable
+  `E_UNKNOWN_NAME`/`E_UNSUPPORTED`/`E_TYPE_INVALID` diagnostics, exit code 1
+  and no crash, plus trait-free/static-trait explicit-wrapper dual-backend
+  positive regressions with ASan/LSan; output includes `TRAITS_OBJECTS_SPEC_OK`.
+  No `src/` compiler behavior is changed. Docs (`docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), `docs/AI_TOOLING.md`, Makefile,
+  CI, `scripts/check_sync.py` and changelog are synced.
 - BA-005 stage 7 generic associated types (GAT) design specification:
   new `docs/TRAITS_GAT.md` defines the `(assoc type NAME (type-params
   (T ...)))` trait declaration syntax and constraints, impl GAT binding form

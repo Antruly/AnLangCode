@@ -375,6 +375,8 @@ traits-gat-spec-test: all
 traits-gat-syntax-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_gat_syntax_smoke.py
+traits-object-spec-test: all
+	python3 tests/traits_objects_spec_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 
