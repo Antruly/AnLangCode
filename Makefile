@@ -165,6 +165,8 @@ $(BUILD_DIR)/rtobj/mt_%.o: third_party/mbedtls/library/%.c | $(BUILD_DIR)
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -fPIC $(SAN_FLAGS) -Iinclude -Ithird_party/mbedtls/include -w -c $< -o $@
 
+$(JSON_OBJ) $(RT_OBJ): include/anlangc/version.h
+
 $(RT_SHARED): $(RT_OBJ) runtime/libanlangrt.map | $(BUILD_DIR)
 	$(CC) -shared -fPIC $(SAN_FLAGS) $(LDFLAGS) -Wl,-soname,$(notdir $@) -Wl,--version-script=runtime/libanlangrt.map -Wl,--build-id=none -Wl,-z,defs -o $@ $(RT_OBJ) -lz -lm -ldl -lpthread
 
