@@ -48,6 +48,7 @@ typedef struct anl_var {
   size_t temp_id;
   bool auto_drop;
   bool consumed;
+  size_t borrow_source;
 } anl_var;
 
 typedef struct anl_scope {
@@ -3328,6 +3329,7 @@ static bool add_var(anl_fn_gen *g, const anl_sexpr *name, const anl_sexpr *type)
   g->vars[g->var_count].temp_id = 0;
   g->vars[g->var_count].auto_drop = false;
   g->vars[g->var_count].consumed = false;
+  g->vars[g->var_count].borrow_source = (size_t)-1;
   g->var_count += 1;
   return true;
 }
@@ -3353,6 +3355,7 @@ static bool add_temp_var(anl_fn_gen *g, const anl_sexpr *name,
   g->vars[g->var_count].temp_id = temp_id;
   g->vars[g->var_count].auto_drop = false;
   g->vars[g->var_count].consumed = false;
+  g->vars[g->var_count].borrow_source = (size_t)-1;
   g->var_count += 1;
   return true;
 }
@@ -10809,12 +10812,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          var->core_name->as.atom.data)) {
       return false;
     }
+    const size_t source_idx = (size_t)(var - g->vars);
     const anl_sexpr *frame = make_type_atom("frame");
     const anl_sexpr *ref_type = make_type_list(
         g, is_mut ? "ref-mut" : "ref", frame, var->type, 3);
     if (ref_type == NULL || !add_temp_var(g, items[2], ref_type, ref_temp)) {
       return false;
     }
+    g->vars[g->var_count - 1u].borrow_source = source_idx;
     const anl_sexpr *body_type = NULL;
     size_t body_temp = 0;
     if (!lower_expr(g, items[3], &body_type, &body_temp)) {
@@ -10966,15 +10971,24 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     }
     const anl_sexpr *inner = rtype->as.list.items[2];
     /* Copy-ness of T is decided after monomorphization (GENERICS.md 4.2).
-     * Emit the copy and let the concrete instance check it. */
-    if (!type_is_copy_expr(inner) &&
-        !type_expr_mentions_params(inner, g->ctx->cur_type_params) &&
-        !(g->ctx->allow_self_type && atom_is(inner, "Self"))) {
-      return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
-                       "deref of non-Copy values is not supported");
+     * Copy values stay copies; concrete non-Copy values move out of the
+     * referenced place.  Generic pointees keep the copy form so the
+     * monomorphizer can rewrite it to a move for non-Copy instances. */
+    const bool maybe_copy =
+        type_is_copy_expr(inner) ||
+        type_expr_mentions_params(inner, g->ctx->cur_type_params) ||
+        (g->ctx->allow_self_type && atom_is(inner, "Self"));
+    if (!type_is_copy_expr(inner) && is_atom(items[1])) {
+      anl_var *ref = find_var(g, items[1]);
+      if (ref != NULL && ref->is_temp &&
+          ref->borrow_source != (size_t)-1 &&
+          ref->borrow_source < g->var_count) {
+        g->vars[ref->borrow_source].consumed = true;
+      }
     }
     const size_t t = g->temp_counter++;
-    if (!emit_block_line(g, "(let %%%zu (copy (deref %%%zu)))", t, rtemp)) {
+    if (!emit_block_line(g, "(let %%%zu (%s (deref %%%zu)))", t,
+                         maybe_copy ? "copy" : "move", rtemp)) {
       return false;
     }
     *out_type = inner;

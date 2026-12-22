@@ -216,6 +216,8 @@ jobs:
         run: make defer-test
       - name: Runtime slice bounds and with-index smoke test
         run: make slice-bounds-test
+      - name: Non-Copy deref move semantics dual-backend and ASan/LSan smoke
+        run: make deref-noncopy-test
       - name: Process signal self-pipe watch dual-backend and ASan/UBSan/LSan smoke
         run: make process-signal-watch-test
       - name: 128-bit integer rejection and dual-backend smoke

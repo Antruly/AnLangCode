@@ -500,6 +500,38 @@ def test_ownership_regions_rawptr():
     _, rt_path = write_project("slice_runtime_bounds", rt_slice)
     run_pair("slice_runtime_bounds", rt_path, b"2\n30\n", 0)
 
+    deref_noncopy = '''(anl 1
+  (module smoke.deref_noncopy)
+  (type struct S (field x u32))
+  (fn main (params) (ret u32) (effects io)
+    (let s (make S (field x (const u32 3))))
+    (let r (with-borrow-mut s b (deref b)))
+    (println (get r x))
+    (drop r)
+    (return (const u32 0))))
+'''
+    proj, path = write_project("deref_noncopy", deref_noncopy)
+    run_pair("deref_noncopy", path, b"3\n", 0)
+
+    deref_noncopy_generic = '''(anl 1
+  (module smoke.deref_noncopy_generic)
+  (type struct S (field x u32) (field s string))
+  (fn id (type-params (T)) (params (x T)) (ret T) (effects)
+    (let local x)
+    (let r (with-borrow-mut local b (deref b)))
+    (return r))
+  (fn main (params) (ret u32) (effects io)
+    (let s (make S (field x (const u32 3)) (field s "moved")))
+    (let v (call (inst id S) s))
+    (println (get v x))
+    (println (get v s))
+    (drop v)
+    (return (const u32 0))))
+'''
+    proj, path = write_project("deref_noncopy_generic",
+                               deref_noncopy_generic)
+    run_pair("deref_noncopy_generic", path, b"3\nmoved\n", 0)
+
     run_pair("rawptr_ops", ROOT / "tests" / "cases" / "rawptr_ops.anl",
              b"", 11)
 
@@ -850,22 +882,6 @@ def test_gap_probes():
                "(fn f (params (x Eq)) (ret u32) (effects) (return (const u32 0))) "
                "(fn main (params) (ret u32) (effects) (return (const u32 0))))",
                "E_UNKNOWN_NAME", "unknown type Eq")
-    expect_gap("deref_noncopy",
-               "(anl 1 (module smoke.g6) (type struct S (field x u32)) "
-               "(fn main (params) (ret u32) (effects) "
-               "(let s (make S (field x (const u32 3)))) "
-               "(let r (with-borrow s b (deref b))) (return (const u32 0))))",
-               "E_UNSUPPORTED", "deref of non-Copy values is not supported")
-    expect_gap("deref_noncopy_generic",
-               "(anl 1 (module smoke.g7) (type struct S (field x u32)) "
-               "(fn id (type-params (T)) (params (x T)) (ret T) (effects) "
-               "(let local x) (let r (with-borrow local b (deref b))) "
-               "(return r)) "
-               "(fn main (params) (ret u32) (effects) "
-               "(let s (make S (field x (const u32 3)))) "
-               "(let v (call (inst id S) s)) (drop v) "
-               "(return (const u32 0))))",
-               "E_UNSUPPORTED", "deref of non-Copy values is not supported")
     expect_gap("fnref_regions",
                "(anl 1 (module smoke.g8) "
                "(fn id (type-params (T)) (regions r) (params (x (ref r T))) "

@@ -67,7 +67,7 @@
 - 验收：正反例双后端，错误诊断行号指向源文件，`tests/coro_*` 扩展。
 
 ### BA-009 切片/引用语言面缺口
-- 现状（已落地，2026-12-22）：`with-slice`/`with-slice-mut` 支持运行期求值的整数 `START`/`LEN` 表达式（Core `slice.from.*` 临时值），字面量保留检查期校验；运行期越界/负值/溢出在解释器与 LLVM 后端统一确定性 trap（`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70），零长度与 `START == N` 边界合法且双后端逐行一致；`with-index`/`with-index-mut` 运行期索引越界（含负值与 `u64` 最大值）走 fallback 且 checked GEP 非 `inbounds` 无 UB；非 Copy 元素 `deref` 保留稳定 `E_UNSUPPORTED`（`deref of non-Copy values is not supported`）。此前修复的 `with-index` `(R)` 语法与 `with-slice-mut` 重复 drop 保持回归覆盖。
+- 现状（已落地，2026-12-22）：`with-slice`/`with-slice-mut` 支持运行期求值的整数 `START`/`LEN` 表达式（Core `slice.from.*` 临时值），字面量保留检查期校验；运行期越界/负值/溢出在解释器与 LLVM 后端统一确定性 trap（`anl trap: E_CONTROL_FLOW: slice bounds out of range`，退出码 70），零长度与 `START == N` 边界合法且双后端逐行一致；`with-index`/`with-index-mut` 运行期索引越界（含负值与 `u64` 最大值）走 fallback 且 checked GEP 非 `inbounds` 无 UB；非 Copy 元素 `deref` 已升级为可变引用 move 语义垂直切片（`make deref-noncopy-test`/`tests/deref_noncopy_smoke.py`），保留移动后使用/重复移动/贷款冲突/共享引用拒绝诊断。此前修复的 `with-index` `(R)` 语法与 `with-slice-mut` 重复 drop 保持回归覆盖。
 - 建议：非 Copy 聚合的引用读取/移动语义若后续需要再单独设计；当前按 `docs/ANL_FORMAT.md` §6.1 明确为不支持诊断。
 - 验收（已落地）：`tests/slice_bounds_smoke.py` / `make slice-bounds-test` 覆盖双后端正例、零长度/边界值、越界/负值/溢出 trap 负例、Core `.anlir` 临时边界、ASan/UBSan/LSan 与文档同步。
 

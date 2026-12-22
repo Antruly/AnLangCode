@@ -349,6 +349,10 @@ slice-bounds-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/slice_bounds_smoke.py
 
+deref-noncopy-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/deref_noncopy_smoke.py
+
 i128-test: all
 	python3 tests/i128_smoke.py
 traits-spec-test: all

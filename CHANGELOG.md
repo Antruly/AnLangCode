@@ -37,6 +37,25 @@ conventional commit subjects.
   while `docs/STDLIB.md` and `anlang/docs/STDLIB.md` remain byte-identical and
   unchanged.
 
+- Non-Copy `(deref R)` move semantics vertical slice: `(deref R)` on
+  non-Copy aggregate values (structs, enums, string-containing values and
+  array elements, including generic instantiations) now lowers to a move out
+  of the referenced place through mutable references (`with-borrow-mut`,
+  `with-slice-mut`/`with-index-mut`, formal `(ref-mut r T)` parameters and
+  `reborrow.mut` chains) while Copy pointees keep copy semantics. The checker
+  rejects moves out of shared/immutable references and shared payloads with
+  the existing `E_TYPE_INVALID` messages and direct non-Copy `(copy (deref
+  ...))` is a normal Copy-type error; the validator tracks moved deref places
+  so use-after-move, double deref-move and conflicting loans report stable
+  `E_INIT_READ`/`E_LOAN_CONFLICT` diagnostics, and borrowed source locals are
+  no longer auto-dropped. The interpreter preserves moved aggregate values and
+  the LLVM backend loads the aggregate and zero-initializes droppable move
+  sources. New `make deref-noncopy-test` (`tests/deref_noncopy_smoke.py`,
+  marker `DEREF_NONCOPY_OK`) covers positive/boundary/negative cases,
+  interpreter/native parity, ASan/LSan, sanitized IR/UBSan and sanitized
+  compiler checks; docs (`docs/ANL_FORMAT.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/LLVM_BACKEND.md`, `docs/AI_TOOLING.md`, `docs/DIAGNOSTICS.md`,
+  `docs/GENERICS.md`), Makefile, CI and `scripts/check_sync.py` are synced.
 - Native ABI v1 source imports for native modules: `anh --native`, `anlo`
   and `build --anl-shared` now accept `(import ...)` of pure AnLang stdlib
   modules (`std/string.anl`, `std/io.anl`) and ordinary `.anl` source modules

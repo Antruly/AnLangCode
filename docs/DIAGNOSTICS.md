@@ -106,7 +106,7 @@
 
 - **名称**: 不支持的语言特性 / unsupported
 - **阶段**: 前端、Core parser 与检查/验证（`TYPE` / `V3` / `FFI`）
-- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式、非 Copy 元素的 `deref`）。
+- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式）。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在进入解释器或后端前以 `E_UNSUPPORTED` 拒绝，不产生输出文件。
 - **示例模式**: check
 

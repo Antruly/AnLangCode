@@ -5983,11 +5983,6 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return false;
     }
     if (atom_is(head, "copy") && !type_is_copy(type)) {
-      if (is_list(items[1]) && items[1]->as.list.len == 2 &&
-          atom_is(items[1]->as.list.items[0], "deref")) {
-        return chk_fail(fc->checker, items[1], ANL_DIAG_UNSUPPORTED, "TYPE",
-                        "deref of non-Copy values is not supported");
-      }
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "copy requires a Copy type");
     }
@@ -11879,6 +11874,24 @@ static const anl_sexpr *gen_local_type_named(anl_gen_ctx *g,
 static const anl_sexpr *gen_place_type(anl_gen_ctx *g,
                                        const anl_sexpr *place);
 
+static const anl_sexpr *gen_pointee_type(const anl_sexpr *t) {
+  if (!is_list(t) || t->as.list.len == 0u || !is_atom(t->as.list.items[0])) {
+    return NULL;
+  }
+  const anl_sexpr *head = t->as.list.items[0];
+  if ((atom_is(head, "ref") || atom_is(head, "ref-mut") ||
+       atom_is(head, "slice") || atom_is(head, "slice-mut")) &&
+      t->as.list.len == 3u) {
+    return t->as.list.items[2];
+  }
+  if ((atom_is(head, "own") || atom_is(head, "shared") ||
+       atom_is(head, "ptr") || atom_is(head, "ptr-mut")) &&
+      t->as.list.len == 2u) {
+    return t->as.list.items[1];
+  }
+  return NULL;
+}
+
 static bool gen_concrete_type_is_copy(const anl_sexpr *t) {
   if (is_atom(t)) {
     if (atom_is(t, "unit") || atom_is(t, "bool") || atom_is(t, "string") ||
@@ -11922,6 +11935,20 @@ static const anl_sexpr *gen_place_type(anl_gen_ctx *g,
       place->as.atom.data[0] == '$') {
     return gen_local_type_named(g, place->as.atom.data + 1u,
                                 place->as.atom.len - 1u);
+  }
+  if (is_atom(place) && place->as.atom.len > 1u &&
+      place->as.atom.data[0] == '%') {
+    for (size_t i = g->temp_type_count; i > 0u; --i) {
+      if (atoms_equal(g->temp_types[i - 1u].name, place)) {
+        return g->temp_types[i - 1u].type;
+      }
+    }
+    return NULL;
+  }
+  if (is_form(place, "deref") && place->as.list.len == 2u) {
+    const anl_sexpr *base = gen_place_type(g, place->as.list.items[1]);
+    if (base == NULL) return NULL;
+    return gen_pointee_type(base);
   }
   if (is_form(place, "field") && place->as.list.len == 3u) {
     const anl_sexpr *base = gen_place_type(g, place->as.list.items[1]);
@@ -15966,6 +15993,16 @@ static bool gen_place_type_concrete(anl_gen_ctx *g, const anl_sexpr *place,
                                     const anl_sexpr **out) {
   if (is_atom(place)) {
     return gen_lookup_value_type_concrete(g, place, out);
+  }
+  if (is_form(place, "deref") && place->as.list.len == 2u) {
+    const anl_sexpr *base = NULL;
+    if (!gen_place_type_concrete(g, place->as.list.items[1], &base)) {
+      return false;
+    }
+    const anl_sexpr *inner = gen_pointee_type(base);
+    if (inner == NULL) return false;
+    *out = inner;
+    return true;
   }
   if (is_form(place, "field") && place->as.list.len == 3u &&
       is_atom(place->as.list.items[2])) {

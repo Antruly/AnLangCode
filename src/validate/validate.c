@@ -55,9 +55,12 @@ typedef struct anl_loan_info {
   const anl_sexpr *id;
   bool is_mut;
   bool is_buffer;
+  bool is_element;
   const anl_sexpr *region;
   const char *key;
   size_t key_len;
+  const char *elem_key;
+  size_t elem_key_len;
   size_t parent_loan;
 } anl_loan_info;
 
@@ -494,6 +497,39 @@ static bool place_contains_deref(const anl_sexpr *place) {
     return place_contains_deref(place->as.list.items[1]);
   }
   return false;
+}
+
+/* A direct `(deref OPERAND)` place whose operand is a reference atom. */
+static bool deref_place_operand(const anl_sexpr *place,
+                                const anl_sexpr **out_operand) {
+  if (out_operand != NULL) *out_operand = NULL;
+  if (!is_list(place) || place->as.list.len != 2 ||
+      !is_atom(place->as.list.items[0]) ||
+      !atom_is(place->as.list.items[0], "deref")) {
+    return false;
+  }
+  if (!is_atom(place->as.list.items[1])) {
+    return false;
+  }
+  if (out_operand != NULL) *out_operand = place->as.list.items[1];
+  return true;
+}
+
+static bool place_key_is_synthetic_move(const char *key, size_t len) {
+  static const char loan_prefix[] = "@loanmove:";
+  static const char op_prefix[] = "@derefop:";
+  static const char elem_prefix[] = "@elem:";
+  if (key == NULL) return false;
+  if (len >= sizeof(loan_prefix) - 1u &&
+      memcmp(key, loan_prefix, sizeof(loan_prefix) - 1u) == 0) {
+    return true;
+  }
+  if (len >= sizeof(op_prefix) - 1u &&
+      memcmp(key, op_prefix, sizeof(op_prefix) - 1u) == 0) {
+    return true;
+  }
+  return len >= sizeof(elem_prefix) - 1u &&
+         memcmp(key, elem_prefix, sizeof(elem_prefix) - 1u) == 0;
 }
 
 static bool place_access_requires_unsafe(anl_fn_val *fnv,
@@ -1015,6 +1051,15 @@ static bool build_place_infos(anl_fn_val *fnv) {
     }
   }
 
+  for (size_t i = 0; i < fnv->loan_count; ++i) {
+    const char *key = NULL;
+    size_t len = 0;
+    if (!key_copy_text(fnv, "@loanmove:", fnv->loans[i].id, &key, &len) ||
+        !register_place_node(fnv, key, len, &head, &count)) {
+      return false;
+    }
+  }
+
   const anl_fn_ctx *fc = fnv->fc;
   for (size_t oi = 0; oi < fc->order_count; ++oi) {
     const anl_sexpr *block = fc->blocks[fc->order[oi]].form;
@@ -1031,6 +1076,19 @@ static bool build_place_infos(anl_fn_val *fnv) {
       const anl_sexpr *head_atom = items[0];
       if ((atom_is(head_atom, "copy") || atom_is(head_atom, "move") ||
            atom_is(head_atom, "store")) && op_len >= 2) {
+        if ((atom_is(head_atom, "copy") || atom_is(head_atom, "move")) &&
+            op_len == 2) {
+          const anl_sexpr *deref_operand = NULL;
+          if (deref_place_operand(items[1], &deref_operand)) {
+            const char *key = NULL;
+            size_t key_len = 0;
+            if (!key_copy_text(fnv, "@derefop:", deref_operand, &key,
+                               &key_len) ||
+                !register_place_node(fnv, key, key_len, &head, &count)) {
+              return false;
+            }
+          }
+        }
         if (!collect_place_operand(fnv, items[1], &head, &count)) {
           return false;
         }
@@ -1376,6 +1434,236 @@ static bool check_handle_loan_conflict(anl_fn_val *fnv,
       }
       return false;
     }
+  }
+  return true;
+}
+
+/* Non-Copy `(move (deref REF))` validation.
+ *
+ * A reference temporary/local records the loan that created it (origin_loan).
+ * Moving out of the referenced place is a write to the borrowed place: for
+ * ordinary borrows the underlying place key is marked MOVED (so later use and
+ * a second move fail with E_INIT_READ), while element loans (index/bytes) use
+ * a synthetic per-loan key so dropping the container remains a legal partial
+ * move.  Formal reference parameters with no local loan use a synthetic key
+ * keyed by the reference atom itself. */
+typedef struct anl_deref_target {
+  size_t place_index;
+  size_t auth_loan;
+  const char *key;
+  size_t key_len;
+} anl_deref_target;
+
+static size_t local_info_index_for_atom(anl_fn_val *fnv,
+                                        const anl_sexpr *atom) {
+  if (!is_atom(atom) || atom->as.atom.len < 2 ||
+      atom->as.atom.data[0] != '$') {
+    return (size_t)-1;
+  }
+  const char *name = atom->as.atom.data + 1;
+  const size_t name_len = atom->as.atom.len - 1u;
+  for (size_t i = 0; i < fnv->local_count; ++i) {
+    const anl_sexpr *lname = fnv->locals[i].name;
+    if (is_atom(lname) && lname->as.atom.len == name_len &&
+        memcmp(lname->as.atom.data, name, name_len) == 0) {
+      return i;
+    }
+  }
+  return (size_t)-1;
+}
+
+static size_t deref_operand_origin_loan(anl_fn_val *fnv,
+                                        const anl_sexpr *operand) {
+  if (!is_atom(operand)) {
+    return (size_t)-1;
+  }
+  if (is_temp_atom(operand)) {
+    const size_t ti = find_temp_info(fnv, operand);
+    if (ti != (size_t)-1 && fnv->temps[ti].origin_loan < fnv->loan_count) {
+      return fnv->temps[ti].origin_loan;
+    }
+    return (size_t)-1;
+  }
+  const size_t li = local_info_index_for_atom(fnv, operand);
+  if (li != (size_t)-1 && fnv->local_origins != NULL) {
+    const size_t loan = fnv->local_origins[li];
+    if (loan != (size_t)-1 && loan != (size_t)-2 &&
+        loan < fnv->loan_count) {
+      return loan;
+    }
+  }
+  return (size_t)-1;
+}
+
+static size_t loan_root_index(const anl_fn_val *fnv, size_t idx) {
+  size_t guard = 0;
+  while (idx < fnv->loan_count && guard++ < 64u) {
+    const size_t parent = fnv->loans[idx].parent_loan;
+    if (parent == (size_t)-1 || parent >= fnv->loan_count || parent == idx) {
+      break;
+    }
+    idx = parent;
+  }
+  return idx;
+}
+
+static bool loan_chain_is_element(const anl_fn_val *fnv, size_t idx) {
+  size_t guard = 0;
+  while (idx < fnv->loan_count && guard++ < 64u) {
+    if (fnv->loans[idx].is_element) return true;
+    const size_t parent = fnv->loans[idx].parent_loan;
+    if (parent == (size_t)-1 || parent >= fnv->loan_count || parent == idx) {
+      break;
+    }
+    idx = parent;
+  }
+  return false;
+}
+
+static bool loan_is_ancestor_or_self(const anl_fn_val *fnv,
+                                     size_t candidate, size_t node) {
+  size_t guard = 0;
+  while (node < fnv->loan_count && guard++ < 64u) {
+    if (node == candidate) return true;
+    const size_t parent = fnv->loans[node].parent_loan;
+    if (parent == (size_t)-1 || parent >= fnv->loan_count || parent == node) {
+      break;
+    }
+    node = parent;
+  }
+  return false;
+}
+
+static bool resolve_deref_move_target(anl_fn_val *fnv,
+                                      const anl_sexpr *place,
+                                      anl_deref_target *out) {
+  memset(out, 0, sizeof(*out));
+  out->place_index = (size_t)-1;
+  out->auth_loan = (size_t)-1;
+  const anl_sexpr *operand = NULL;
+  if (!deref_place_operand(place, &operand)) {
+    return false;
+  }
+  const size_t loan = deref_operand_origin_loan(fnv, operand);
+  if (loan != (size_t)-1) {
+    out->auth_loan = loan;
+    if (!loan_chain_is_element(fnv, loan) &&
+        fnv->loans[loan].key != NULL && fnv->loans[loan].key_len > 0) {
+      const char *key = fnv->loans[loan].key;
+      const size_t key_len = fnv->loans[loan].key_len;
+      const size_t idx = find_place_index(fnv, key, key_len);
+      if (idx != (size_t)-1) {
+        out->key = key;
+        out->key_len = key_len;
+        out->place_index = idx;
+        return true;
+      }
+    }
+    const size_t root = loan_root_index(fnv, loan);
+    if (root < fnv->loan_count && fnv->loans[root].elem_key != NULL &&
+        fnv->loans[root].elem_key_len > 0) {
+      const size_t idx = find_place_index(fnv, fnv->loans[root].elem_key,
+                                          fnv->loans[root].elem_key_len);
+      if (idx != (size_t)-1) {
+        out->key = fnv->loans[root].elem_key;
+        out->key_len = fnv->loans[root].elem_key_len;
+        out->place_index = idx;
+        return true;
+      }
+    }
+    const char *key = NULL;
+    size_t key_len = 0;
+    if (root >= fnv->loan_count || fnv->loans[root].id == NULL ||
+        !key_copy_text(fnv, "@loanmove:", fnv->loans[root].id, &key,
+                       &key_len)) {
+      return false;
+    }
+    out->key = key;
+    out->key_len = key_len;
+    out->place_index = find_place_index(fnv, key, key_len);
+    return out->place_index != (size_t)-1;
+  }
+  const char *key = NULL;
+  size_t key_len = 0;
+  if (!key_copy_text(fnv, "@derefop:", operand, &key, &key_len)) {
+    return false;
+  }
+  out->key = key;
+  out->key_len = key_len;
+  out->place_index = find_place_index(fnv, key, key_len);
+  return out->place_index != (size_t)-1;
+}
+
+static bool check_deref_move_conflict(anl_fn_val *fnv,
+                                      const anl_val_state *state,
+                                      const anl_deref_target *target,
+                                      bool report, const anl_sexpr *at) {
+  if (target->key == NULL || target->key_len == 0) {
+    return true;
+  }
+  for (size_t i = 0; i < fnv->loan_count; ++i) {
+    if (!loan_is_live(state->loans[i])) {
+      continue;
+    }
+    if (target->auth_loan != (size_t)-1 &&
+        loan_is_ancestor_or_self(fnv, i, target->auth_loan)) {
+      continue;
+    }
+    if (fnv->loans[i].key == NULL || fnv->loans[i].key_len == 0) {
+      continue;
+    }
+    if (!keys_overlap(target->key, target->key_len, fnv->loans[i].key,
+                      fnv->loans[i].key_len)) {
+      continue;
+    }
+    if (report) {
+      val_fail(fnv->validator, at, ANL_DIAG_E_LOAN_CONFLICT, "V5",
+               "place conflicts with an active loan");
+    }
+    return false;
+  }
+  return true;
+}
+
+static bool check_deref_move(anl_fn_val *fnv, const anl_sexpr *place,
+                             anl_val_state *state, bool report,
+                             const anl_sexpr *at) {
+  anl_deref_target target;
+  if (!resolve_deref_move_target(fnv, place, &target)) {
+    if (report) {
+      val_fail(fnv->validator, at, ANL_DIAG_UNSUPPORTED, "V1",
+               "move through a reference is not validated yet");
+    }
+    return false;
+  }
+  if (!check_deref_move_conflict(fnv, state, &target, report, at)) {
+    return false;
+  }
+  if (!place_fully_initialized(fnv, state, target.place_index)) {
+    if (report) {
+      (void)require_place_initialized(fnv, place, state, target.place_index);
+    }
+    return false;
+  }
+  place_set_subtree(fnv, state, target.place_index, ANL_PLACE_MOVED);
+  return true;
+}
+
+static bool check_deref_copy_read(anl_fn_val *fnv, const anl_sexpr *place,
+                                  const anl_val_state *state, bool report) {
+  const anl_sexpr *operand = NULL;
+  if (!deref_place_operand(place, &operand)) {
+    return true;
+  }
+  anl_deref_target target;
+  if (!resolve_deref_move_target(fnv, place, &target)) {
+    return true;
+  }
+  if (!place_fully_initialized(fnv, state, target.place_index)) {
+    if (report) {
+      (void)require_place_initialized(fnv, place, state, target.place_index);
+    }
+    return false;
   }
   return true;
 }
@@ -2092,6 +2380,138 @@ static bool prepare_proof_info(anl_fn_val *fnv) {
     }
   }
   fnv->fact_words = (fnv->cmp_count + 63u) / 64u;
+  return true;
+}
+
+static bool temp_const_info(const anl_fn_val *fnv, size_t ti,
+                            bool *is_signed, int64_t *sval,
+                            uint64_t *uval);
+
+static bool ensure_place_key(anl_fn_val *fnv, const char *key, size_t len) {
+  if (find_place_index(fnv, key, len) != (size_t)-1) {
+    return true;
+  }
+  const size_t old_count = fnv->place_count;
+  anl_place_info *next = (anl_place_info *)val_alloc(
+      fnv->validator, old_count + 1u, sizeof(anl_place_info),
+      _Alignof(anl_place_info));
+  if (next == NULL) {
+    return false;
+  }
+  for (size_t i = 0; i < old_count; ++i) {
+    next[i] = fnv->places[i];
+  }
+  next[old_count].key = key;
+  next[old_count].len = len;
+  fnv->places = next;
+  fnv->place_count = old_count + 1u;
+  return true;
+}
+
+static bool index_source_base_key(anl_fn_val *fnv, const anl_sexpr *src,
+                                  const char **out, size_t *out_len) {
+  if (is_atom(src) && src->as.atom.len >= 2 && src->as.atom.data[0] == '$') {
+    const size_t li = local_info_index_for_atom(fnv, src);
+    if (li != (size_t)-1) {
+      const anl_sem_type *type = fnv->locals[li].type;
+      if (type != NULL &&
+          (type->kind == ANL_SEM_SLICE ||
+           type->kind == ANL_SEM_SLICE_MUT) &&
+          fnv->local_origins != NULL) {
+        const size_t slice_loan = fnv->local_origins[li];
+        if (slice_loan < fnv->loan_count &&
+            fnv->loans[slice_loan].key != NULL &&
+            fnv->loans[slice_loan].key_len > 0) {
+          *out = fnv->loans[slice_loan].key;
+          *out_len = fnv->loans[slice_loan].key_len;
+          return true;
+        }
+      }
+    }
+  }
+  return place_key_copy(fnv, src, out, out_len);
+}
+
+/* Register stable per-element keys for constant-indexed index loans so a
+ * second move of the same element through a later borrow is diagnosed while
+ * moving a different element stays legal. */
+static bool prepare_element_place_keys(anl_fn_val *fnv) {
+  const anl_fn_ctx *fc = fnv->fc;
+  for (size_t oi = 0; oi < fc->order_count; ++oi) {
+    const anl_sexpr *block = fc->blocks[fc->order[oi]].form;
+    const size_t len = block->as.list.len;
+    for (size_t j = 2; j + 1 < len; ++j) {
+      const anl_sexpr *instr = block->as.list.items[j];
+      const anl_sexpr *op = instruction_op_form(instr);
+      if (!is_list(op) || op->as.list.len != 5 ||
+          !is_atom(op->as.list.items[0])) {
+        continue;
+      }
+      const anl_sexpr **items = (const anl_sexpr **)op->as.list.items;
+      const anl_sexpr *head = items[0];
+      if (!atom_is(head, "index.checked.shared") &&
+          !atom_is(head, "index.checked.mut") &&
+          !atom_is(head, "index.proven.shared") &&
+          !atom_is(head, "index.proven.mut")) {
+        continue;
+      }
+      const size_t loan_idx = find_loan_index(fnv, items[2]);
+      if (loan_idx == (size_t)-1) {
+        continue;
+      }
+      const size_t index_ti = find_temp_info(fnv, items[4]);
+      bool is_signed = false;
+      int64_t sval = 0;
+      uint64_t uval = 0;
+      if (index_ti == (size_t)-1 ||
+          !temp_const_info(fnv, index_ti, &is_signed, &sval, &uval)) {
+        continue;
+      }
+      if (is_signed && sval < 0) {
+        continue;
+      }
+      const uint64_t idx_val =
+          is_signed ? (uint64_t)sval : uval;
+      const char *base = NULL;
+      size_t base_len = 0;
+      if (!index_source_base_key(fnv, items[3], &base, &base_len) ||
+          base == NULL || base_len == 0) {
+        continue;
+      }
+      anl_buf buf;
+      anl_buf_init(&buf);
+      bool ok = anl_buf_append(&buf, "@elem:", 6u) &&
+                anl_buf_append(&buf, base, base_len) &&
+                anl_buf_append_byte(&buf, (unsigned char)'#');
+      if (ok) {
+        char num[32];
+        int n = snprintf(num, sizeof(num), "%llu",
+                         (unsigned long long)idx_val);
+        ok = n > 0 && (size_t)n < sizeof(num) &&
+             anl_buf_append(&buf, num, (size_t)n);
+      }
+      if (!ok) {
+        anl_buf_free(&buf);
+        val_oom(fnv->validator);
+        return false;
+      }
+      char *key = (char *)anl_arena_alloc(fnv->validator->checker->arena,
+                                          buf.len == 0 ? 1 : buf.len, 1);
+      if (key == NULL) {
+        anl_buf_free(&buf);
+        val_oom(fnv->validator);
+        return false;
+      }
+      memcpy(key, buf.data, buf.len);
+      const size_t key_len = buf.len;
+      anl_buf_free(&buf);
+      if (!ensure_place_key(fnv, key, key_len)) {
+        return false;
+      }
+      fnv->loans[loan_idx].elem_key = key;
+      fnv->loans[loan_idx].elem_key_len = key_len;
+    }
+  }
   return true;
 }
 
@@ -3182,6 +3602,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     if (!check_access_conflict(fnv, state, items[1], false, report)) {
       return false;
     }
+    if (!check_deref_copy_read(fnv, items[1], state, report)) {
+      return false;
+    }
     const size_t index = place_key_index(fnv, items[1]);
     if (index == (size_t)-1) {
       set_result_temp_taint(fnv, form, false);
@@ -3203,6 +3626,15 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
 
   if (atom_is(head, "move")) {
     if (len != 2) {
+      return true;
+    }
+    const anl_sexpr *deref_operand = NULL;
+    if (deref_place_operand(items[1], &deref_operand)) {
+      (void)deref_operand;
+      if (!check_deref_move(fnv, items[1], state, report, op)) {
+        return false;
+      }
+      set_result_temp_taint(fnv, form, false);
       return true;
     }
     if (!check_access_conflict(fnv, state, items[1], true, report)) {
@@ -5050,6 +5482,10 @@ static bool state_join_into(anl_fn_val *const fnv, anl_val_state *destination,
       else if ((a == ANL_PLACE_UNINIT && b == ANL_PLACE_MOVED) ||
                (a == ANL_PLACE_MOVED && b == ANL_PLACE_UNINIT))
         joined[i] = (uint8_t)ANL_PLACE_MOVED;
+      else if (place_key_is_synthetic_move(fnv->places[i].key,
+                                           fnv->places[i].len) &&
+               (a == ANL_PLACE_MOVED || b == ANL_PLACE_MOVED))
+        joined[i] = (uint8_t)ANL_PLACE_MOVED;
       else joined[i] = (uint8_t)ANL_PLACE_CONFLICT;
     }
     for (size_t i = 0; i < fnv->place_count; ++i) {
@@ -5203,6 +5639,12 @@ static anl_val_state *initial_state(anl_fn_val *fnv) {
   if (fnv->place_count > 0) {
     memset(state->places, (int)ANL_PLACE_INHERIT,
            fnv->place_count * sizeof(anl_place_state));
+    for (size_t i = 0; i < fnv->place_count; ++i) {
+      if (place_key_is_synthetic_move(fnv->places[i].key,
+                                      fnv->places[i].len)) {
+        state->places[i] = (uint8_t)ANL_PLACE_INIT;
+      }
+    }
     for (size_t i = 0; i < fnv->local_count; ++i) {
       const size_t root = fnv->root_places[i];
       state->places[root] =
@@ -5395,6 +5837,12 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
         fnv->loans[loan_idx].is_mut = loan_is_mut_head(head);
         fnv->loans[loan_idx].region = region_atom;
         fnv->loans[loan_idx].is_buffer = false;
+        fnv->loans[loan_idx].is_element =
+            bytes_elem_op ||
+            atom_is(head, "index.checked.shared") ||
+            atom_is(head, "index.checked.mut") ||
+            atom_is(head, "index.proven.shared") ||
+            atom_is(head, "index.proven.mut");
         if (bytes_elem_op) {
           fnv->loans[loan_idx].is_buffer = true;
         } else {
@@ -5641,6 +6089,7 @@ static bool validate_ownership(anl_validator *val, anl_fn_ctx *fc) {
   memset(&fnv, 0, sizeof(fnv));
   if (!build_fn_infos(val, fc, &fnv) || !build_place_infos(&fnv) ||
       !prepare_loan_and_temp_info(&fnv) || !prepare_proof_info(&fnv) ||
+      !prepare_element_place_keys(&fnv) ||
       !compute_temp_liveness(&fnv)) {
     return false;
   }

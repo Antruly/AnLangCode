@@ -582,6 +582,41 @@ def test_runtime_traps():
              ir_needles=("bb_slice_trap", "slice bounds out of range"))
 
 
+def test_deref_noncopy_positive():
+    elem_src = '''(anl 1
+  (module smoke.slice_index_deref_noncopy)
+  (type struct S (field x u32) (field s string))
+  (fn main (params) (ret u32) (effects io)
+    (let arr (array S (make S (field x (const u32 7)) (field s "elem"))))
+    (let v (with-slice-mut arr 0 1 s
+      (with-index-mut s (const u64 0) r
+        (deref r)
+        (make S (field x (const u32 0)) (field s "fallback")))))
+    (println (get v x))
+    (println (get v s))
+    (drop v)
+    (drop arr)
+    (return (const u32 0))))
+'''
+    path = write_case("deref_noncopy_elem", ".anl", elem_src)
+    run_positive("deref_noncopy_elem", path, b"7\nelem\n",
+                 ir_needles=("define dso_local i32 @main",))
+
+    deref_src = '''(anl 1
+  (module smoke.slice_deref_noncopy)
+  (type struct S (field x u32))
+  (fn main (params) (ret u32) (effects io)
+    (let s (make S (field x (const u32 3))))
+    (let r (with-borrow-mut s b (deref b)))
+    (println (get r x))
+    (drop r)
+    (return (const u32 0))))
+'''
+    path = write_case("deref_noncopy_struct", ".anl", deref_src)
+    run_positive("deref_noncopy_struct", path, b"3\n",
+                 ir_needles=("define dso_local i32 @main",))
+
+
 def test_compile_time_rejections():
     expect_check_reject(
         "literal_start_oob",
@@ -628,32 +663,6 @@ def test_compile_time_rejections():
     (return (const u32 0))))
 ''',
         "E_TYPE_MISMATCH", ("slice bounds must be integers",))
-    expect_check_reject(
-        "slice_index_deref_noncopy",
-        """(anl 1
-  (module smoke.slice_bad_noncopy_elem)
-  (type struct S (field x u32))
-  (fn main (params) (ret u32) (effects)
-    (let arr (array S (make S (field x (const u32 1)))))
-    (let v (with-slice arr 0 1 s
-      (with-index s (const u64 0) r (deref r) (const u32 0))))
-    (drop arr)
-    (drop v)
-    (return (const u32 0))))
-""",
-        "E_UNSUPPORTED", ("deref of non-Copy values is not supported",))
-    expect_check_reject(
-        "deref_noncopy",
-        '''(anl 1
-  (module smoke.slice_bad_deref_noncopy)
-  (type struct S (field x u32))
-  (fn main (params) (ret u32) (effects)
-    (let s (make S (field x (const u32 3))))
-    (let r (with-borrow s b (deref b)))
-    (drop s)
-    (return (const u32 0))))
-''',
-        "E_UNSUPPORTED", ("deref of non-Copy values is not supported",))
 
 
 def test_tooling_sync():
@@ -697,6 +706,7 @@ def main():
         print("note: libasan not found; native LD_PRELOAD ASan/LSan checks skipped")
     test_positive_and_boundaries()
     test_runtime_traps()
+    test_deref_noncopy_positive()
     test_compile_time_rejections()
     test_tooling_sync()
     print(f"SLICE_BOUNDS_SMOKE_OK: {POSITIVE_COUNT} dual-backend positive cases, "
