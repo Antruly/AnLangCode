@@ -2563,6 +2563,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "index.proven.shared", "index.proven.mut",
       "bytes.borrow_elem.shared", "bytes.borrow_elem.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
+      "result.make-ok", "result.make-err",
       "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond",
       "extern.global.get", "extern.global.set",
       "ffi.make", "ffi.get", "export.fnptr",
@@ -3153,6 +3154,32 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                          "call.indirect operands must be %TEMP atoms");
       }
     }
+  }
+  if (atom_is(head, "result.make-ok")) {
+    if (form->as.list.len != 2 || !is_temp_atom(form->as.list.items[1])) {
+      return core_fail(p, form,
+                       "result.make-ok requires one %TEMP operand");
+    }
+    if (!bound_result) {
+      return core_fail(p, form,
+                       "result.make-ok must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "result.make-err")) {
+    if (form->as.list.len != 2 ||
+        !validate_type(p, form->as.list.items[1])) {
+      if (!p->failed) {
+        core_fail_type(p, form,
+                       "result.make-err requires a (result T) type");
+      }
+      return false;
+    }
+    if (!bound_result) {
+      return core_fail(p, form,
+                       "result.make-err must be bound with let");
+    }
+    return true;
   }
   {
     const anl_sexpr *type_slots[2] = {NULL, NULL};

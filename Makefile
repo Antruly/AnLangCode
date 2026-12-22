@@ -877,6 +877,10 @@ coro-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/coro_match_smoke.py
 
+coro-try-result-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/coro_try_result_smoke.py
+
 fs-list-test: all
 	python3 tests/fs_list_smoke.py
 

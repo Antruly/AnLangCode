@@ -9,7 +9,7 @@
 ```lisp
 (coro NAME
   (params (P1 T1) (P2 T2)...)
-  (ret T)
+  (ret T | (result T))
   (yield T)
   (effects EFFECT...)
   BODY...)
@@ -21,7 +21,8 @@
   - `NAME_next(h i64) -> T`：恢复执行到下一个 `yield` 或 `return`，返回 `T`；
   - `NAME_done(h i64) -> bool`：查询完成标记；
   - `NAME_free(h i64)`：释放句柄。
-- `ret` 与 `yield` 类型必须相同（同为 Copy 标量类型 `T`），`NAME_next` 即返回 `T`；不匹配（含 `f32`≠`f64`、`f32`≠`i32`）时报 `E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- `ret` 与 `yield` 类型必须相同（同为 Copy 标量类型 `T`），`NAME_next` 即返回 `T`；`ret` 也可声明为 `(result T)`（`yield` 仍为 `T`，`(result T)` 载荷 `T` 必须为 Copy 标量），此时 `NAME_next(h i64) -> (result T)`：每个 `yield` 返回 `(result.ok v)`，`return EXPR` 自动包装为 `(result.ok EXPR)`（直接返回 `(result T)` 值如 `(return (result.err (result T)))` 时原样返回）。不匹配（含 `f32`≠`f64`、`f32`≠`i32`、`(result u32)` 与 `yield u64`）时报 `E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
+- 错误传播：协程体内 `(result.ok EXPR)` 构造成功值、`(result.err (result T))` 构造错误值；`(try EXPR)` 要求 `EXPR` 为 `(result T)` 且协程为 `(ret (result T))`，求值后 `ok` 将载荷绑定为 `T` 标量槽位并继续，`err` 立即置完成标记（`coro.set_done`）、返回 `(return (result.err (result T)))` 并终止，后续 `NAME_next` 不再执行协程体且句柄可正常 `_done`/`_free`，不破坏 `std.sched` 任务状态；`try` 可嵌套于调用参数、checked 算术、`let`/`set`/`yield`/`return` 表达式并按依赖顺序提升为 `CORO_SK_TRY` 状态，result 载荷仅接受 Copy 标量。`(try ...)`、`(result.ok ...)`/`(result.err ...)` 与协程 `match` 的 result/enum/struct 模式（`coro_match_plan`/`CORO_SK_MATCH_PLAN`）可在同一协程体内共存。
 - 参数、返回、`yield` 与局部变量支持全部 Copy 标量宽度：`u8`、`u16`、`u32`、`u64`、`i8`、`i16`、`i32`、`i64`、`bool` 以及浮点标量 `f32`、`f64`。`string`、聚合/引用/指针等其他类型在展开期以稳定 `E_UNSUPPORTED` 拒绝。
 - 保留既有语义：`NAME_next` 从上次 `yield` 的续体恢复，所有局部变量/参数/循环变量/模式绑定通过类型化槽位跨 `yield` 保持；`yield` 与 `return` 值必须与声明类型一致，否则报 `E_TYPE_MISMATCH [TYPE]`。
 
@@ -82,8 +83,9 @@
 
 ## 4. 稳定诊断
 
-- `yield` 位于 `coro` 外：`E_UNSUPPORTED [TYPE] yield is only allowed inside a (coro ...) body`。
-- 嵌套 `coro`：`E_UNSUPPORTED [TYPE] unsupported nested coro declaration inside coro`。
+- `yield` 位于 `coro` 外：`E_UNSUPPORTED [TYPE] yield is only allowed inside a (coro ...) body`；`try` 位于 `coro` 外：`E_UNSUPPORTED [TYPE] try is only allowed inside a (coro ...) body`；`await` 位于协程外报 `E_UNSUPPORTED [TYPE] await is not supported in this version`，位于协程内报 `await is not supported inside coro`，位于 `try` 内报 `result propagation across await is not supported`。
+- 嵌套 `coro`：`E_UNSUPPORTED [TYPE] unsupported nested coro declaration inside coro`（`try` 内同样拒绝）。
+- `try` 诊断：形状错误 `E_TYPE_INVALID [TYPE] try requires one expression`；非 `(result T)` 操作数 `E_TYPE_MISMATCH [TYPE] try requires a (result T) value`；标量返回协程使用 `try` `E_TYPE_MISMATCH [TYPE] try requires a coroutine returning (result T)`；语句位置裸 `try` 报 `E_TYPE_INVALID [TYPE] try requires (try EXPR) in an expression position`；跨 `yield` 传播 `E_UNSUPPORTED [TYPE] result propagation across yield is not supported`；表达式位置 `yield` 报 `E_UNSUPPORTED [TYPE] yield is not supported as an expression inside coro`；`(result.ok ...)` 参数数量与 `(result.err ...)` 类型错误沿用前端 `E_TYPE_INVALID`/`E_TYPE_MISMATCH` 诊断。
 - `unsafe`：`E_UNSUPPORTED [TYPE] unsupported unsafe statement inside coro`。
 - 其他不支持的语句（如 `drop`）：`E_UNSUPPORTED [TYPE] unsupported statement inside coro`。
 - 不支持的参数/返回/`yield`/局部类型（`string`、聚合、引用/指针等）：`E_UNSUPPORTED [TYPE] coro <param|ret|yield|local> type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)`。
@@ -94,5 +96,5 @@
 
 ## 5. 限制与测试
 
-- 固定上限 512 状态 / 256 槽位 / 32 参数；槽位仅支持 Copy 标量（整数/bool/`f32`/`f64`，无 `string`、聚合、引用/指针槽位），因此协程 `match` 的 result/enum/struct 模式仅允许 Copy 标量载荷/字段绑定，顶层字符串 scrutinee 与嵌套可反驳 enum/result 载荷遵循普通 match 限制；不支持 `unsafe` 或嵌套 `coro` 声明；无 async/await 或原生栈协程。
-- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/`yield`/局部与 `set`、`if`/`while`/`loop`/`for`/`match` 分支局部跨 `yield` 保持、NaN/Inf/-0.0/次正规/最大有限值等 IEEE-754 位模式往返、描述符 `f`/`d` 与 `slot_type` 10/11/宽高对齐布局、typed get/set 与 legacy 位模式读写/类型不匹配/越界/无效描述符/伪造与已释放句柄、导入模块浮点协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与 `bitcast` lowering、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖整数/bool 宽度作为参数/返回/yield/局部、边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查与稳定负例；`make coro-match-test`（`tests/coro_match_smoke.py`）覆盖协程 `match` 的 result Ok/Err、enum 变体绑定、struct 字段模式、嵌套/绑定/通配、跨 `yield` 类型化槽位保持与布局描述符、导入模块/泛型实例调用、穷尽/重复/不可达/类型/效果/unsafe/不支持模式稳定负例以及解释器/原生/ASan/LSan 对拍；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。
+- 固定上限 512 状态 / 256 槽位 / 32 参数；槽位仅支持 Copy 标量（整数/bool/`f32`/`f64`，无 `string`、聚合、引用/指针槽位，因此 `(result T)` 载荷与 `try` 结果同样必须是 Copy 标量，result 值本身不能作为局部变量跨 `yield` 保存），因此协程 `match` 的 result/enum/struct 模式仅允许 Copy 标量载荷/字段绑定，顶层字符串 scrutinee 与嵌套可反驳 enum/result 载荷遵循普通 match 限制；不支持 `unsafe` 或嵌套 `coro` 声明；无 async/await 或原生栈协程。
+- 测试：`make coro-try-result-test`（`tests/coro_try_result_smoke.py`）覆盖 `(ret (result T))` 协程、`(result.ok ...)`/`(result.err ...)`、`(try ...)` 成功/错误路径跨 `yield` 与嵌套表达式、checked 算术与函数返回 result、整数/bool/f32/f64 载荷、导入模块协程、`std.sched` 任务错误终止与兄弟任务隔离、与协程 `match` 模式共存、稳定负例与解释器/原生/ASan/LSan 逐行对拍；`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/`yield`/局部与 `set`、`if`/`while`/`loop`/`for`/`match` 分支局部跨 `yield` 保持、NaN/Inf/-0.0/次正规/最大有限值等 IEEE-754 位模式往返、描述符 `f`/`d` 与 `slot_type` 10/11/宽高对齐布局、typed get/set 与 legacy 位模式读写/类型不匹配/越界/无效描述符/伪造与已释放句柄、导入模块浮点协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与 `bitcast` lowering、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖整数/bool 宽度作为参数/返回/yield/局部、边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查与稳定负例；`make coro-match-test`（`tests/coro_match_smoke.py`）覆盖协程 `match` 的 result Ok/Err、enum 变体绑定、struct 字段模式、嵌套/绑定/通配、跨 `yield` 类型化槽位保持与布局描述符、导入模块/泛型实例调用、穷尽/重复/不可达/类型/效果/unsafe/不支持模式稳定负例以及解释器/原生/ASan/LSan 对拍；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。

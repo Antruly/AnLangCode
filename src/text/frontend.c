@@ -8311,6 +8311,14 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
                      "yield is only supported as a statement inside a (coro ...) body");
   }
+  if (atom_is(head, "try")) {
+    return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "try is only allowed inside a (coro ...) body");
+  }
+  if (atom_is(head, "await")) {
+    return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "await is not supported in this version");
+  }
   if (atom_is(head, "inst")) {
     return fail_fmt(
         g->ctx, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -9059,6 +9067,56 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
       return false;
     }
     *out_type = rtype;
+    *out_temp = t;
+    return true;
+  }
+
+  if (atom_is(head, "result.ok")) {
+    if (len != 2) return fail(g->ctx, expr, "result.ok takes one expression");
+    const anl_sexpr *vt = NULL;
+    size_t vv = 0;
+    if (!lower_expr(g, items[1], &vt, &vv)) return false;
+    if (type_involves_rawptr(g->ctx, vt)) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "raw pointer types are not allowed in result");
+    }
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (result.make-ok %%%zu))", t, vv))
+      return false;
+    const anl_sexpr *rtype = make_result_type(g, vt);
+    if (rtype == NULL) return false;
+    *out_type = rtype;
+    *out_temp = t;
+    return true;
+  }
+  if (atom_is(head, "result.err")) {
+    if (len != 2) return fail(g->ctx, expr, "result.err takes one type");
+    if (!validate_type_expr(g->ctx, items[1]) ||
+        type_contains_fn_expr(items[1])) {
+      if (!g->ctx->failed) {
+        return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                         "result.err requires a (result T) type");
+      }
+      return false;
+    }
+    if (!type_is_result_expr(items[1])) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "result.err requires a (result T) type");
+    }
+    if (type_involves_rawptr(g->ctx, items[1])) {
+      return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                       "raw pointer types are not allowed in result");
+    }
+    const size_t t = g->temp_counter++;
+    anl_buf line;
+    anl_buf_init(&line);
+    bool ok = emitf(g->ctx, &line, "(let %%%zu (result.make-err ", t) &&
+               write_core_type(g->ctx, &line, items[1]) &&
+               emit_str(g->ctx, &line, "))") &&
+               emit_line_buf(g, &line);
+    if (!ok) { anl_buf_free(&line); return false; }
+    anl_buf_free(&line);
+    *out_type = items[1];
     *out_temp = t;
     return true;
   }

@@ -4246,6 +4246,29 @@ static bool check_result_op(anl_fn_ctx *fc, const anl_sexpr *form,
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "result operation takes one temporary");
   }
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "result.make-ok")) {
+    anl_sem_type *input = NULL;
+    if (!lookup_temp(fc, items[1], &input)) {
+      return false;
+    }
+    *result_type = type_wrapped(fc->checker, ANL_SEM_RESULT, input);
+    *produces = *result_type != NULL;
+    return *result_type != NULL;
+  }
+  if (atom_is(head, "result.make-err")) {
+    anl_sem_type *rt = NULL;
+    if (!resolve_inline_type(fc, items[1], &rt)) {
+      return false;
+    }
+    if (rt == NULL || rt->kind != ANL_SEM_RESULT) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "result.make-err requires a (result T) type");
+    }
+    *result_type = rt;
+    *produces = true;
+    return true;
+  }
   anl_sem_type *input = NULL;
   if (!lookup_temp(fc, items[1], &input)) {
     return false;
@@ -5364,7 +5387,8 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
   }
 
   if (atom_is(head, "result.is-ok") || atom_is(head, "result.take-ok") ||
-      atom_is(head, "result.take-err")) {
+      atom_is(head, "result.take-err") ||
+      atom_is(head, "result.make-ok") || atom_is(head, "result.make-err")) {
     return check_result_op(fc, form, NULL, result_type, produces);
   }
 

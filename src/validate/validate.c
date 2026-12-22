@@ -3597,6 +3597,15 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
     return consume_temp_operand(fnv, state, items[1], report);
   }
+  if (atom_is(head, "result.make-ok")) {
+    if (len != 2) {
+      return true;
+    }
+    return consume_temp_operand(fnv, state, items[1], report);
+  }
+  if (atom_is(head, "result.make-err")) {
+    return true;
+  }
 
   if (atom_is(head, "own.new") || atom_is(head, "shared.new")) {
     if (len != 2) {

@@ -2739,11 +2739,30 @@ static anl_eval_value *eval_result_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     ev_fail(ev, op, ANL_DIAG_TYPE_INVALID, "invalid result form");
     return NULL;
   }
+  const anl_sexpr *head = items[0];
+  if (atom_is(head, "result.make-ok")) {
+    anl_eval_value *v = frame_temp(ev, frame, items[1], items[1]);
+    if (v == NULL) {
+      return NULL;
+    }
+    return make_result(ev, v->type, true, v);
+  }
+  if (atom_is(head, "result.make-err")) {
+    anl_sem_type *rt = NULL;
+    if (!eval_resolve_type(ev, items[1], &rt)) {
+      return NULL;
+    }
+    if (rt == NULL || rt->kind != ANL_SEM_RESULT) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "result.make-err requires a (result T) type");
+      return NULL;
+    }
+    return make_result(ev, rt->inner, false, NULL);
+  }
   anl_eval_value *r = frame_temp(ev, frame, items[1], items[1]);
   if (r == NULL) {
     return NULL;
   }
-  const anl_sexpr *head = items[0];
   if (atom_is(head, "result.is-ok")) {
     return val_bool(ev, r->as.result.ok);
   }
@@ -6325,7 +6344,8 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     return eval_bytes_borrow_elem(ev, frame, form);
   }
   if (atom_is(head, "result.is-ok") || atom_is(head, "result.take-ok") ||
-      atom_is(head, "result.take-err")) {
+      atom_is(head, "result.take-err") ||
+      atom_is(head, "result.make-ok") || atom_is(head, "result.make-err")) {
     return eval_result_op(ev, frame, form);
   }
   if (atom_is(head, "call")) {

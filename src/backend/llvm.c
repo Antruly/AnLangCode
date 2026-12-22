@@ -3838,6 +3838,36 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     anl_buf_free(&args);
     *ot = rty; *ov = v; *oct = retp->as.list.items[1]; return true;
   }
+  if (atom_eq(head, "result.make-ok")) {
+    if (len != 2) return bfail(b, op, "invalid result.make-ok");
+    char *ty = NULL, *val = NULL;
+    const anl_sexpr *cty = NULL;
+    if (!resolve_operand(f, it[1], &ty, &val, &cty)) return false;
+    char *res_ty = afmt(b, "{ i1, %s }", ty);
+    if (!res_ty) return false;
+    const anl_sexpr *rty = b_wrap_type(b, "result", cty);
+    if (!rty) return false;
+    char *r1 = new_val(f), *r2 = new_val(f);
+    if (!r1 || !r2) return false;
+    em(f, "  %s = insertvalue %s undef, i1 true, 0", r1, res_ty);
+    em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
+    *ot = res_ty; *ov = r2; *oct = rty; *opay = cty;
+    return true;
+  }
+  if (atom_eq(head, "result.make-err")) {
+    if (len != 2) return bfail(b, op, "invalid result.make-err");
+    const anl_sexpr *rty = it[1];
+    if (!is_list(rty) || rty->as.list.len != 2 ||
+        !atom_eq(rty->as.list.items[0], "result"))
+      return bfail(b, it[1], "result.make-err requires a (result T) type");
+    char *res_ty = lltype(b, rty);
+    if (!res_ty) return false;
+    char *r = new_val(f);
+    if (!r) return false;
+    em(f, "  %s = insertvalue %s undef, i1 false, 0", r, res_ty);
+    *ot = res_ty; *ov = r; *oct = rty; *opay = rty->as.list.items[1];
+    return true;
+  }
   if (atom_eq(head, "result.is-ok")) {
     if (len != 2) return bfail(b, op, "invalid result.is-ok");
     char *ty = NULL, *val = NULL;

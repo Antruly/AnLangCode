@@ -1190,6 +1190,7 @@ typedef enum coro_skind {
   CORO_SK_FOR_INC,
   CORO_SK_MATCH_COND,
   CORO_SK_MATCH_PLAN,
+  CORO_SK_TRY,
   CORO_SK_FALLBACK
 } coro_skind;
 
@@ -1205,6 +1206,7 @@ typedef struct coro_state {
   size_t next;
   size_t tstate;
   size_t estate;
+  bool raw_result;
 } coro_state;
 
 typedef struct coro_builder {
@@ -1212,6 +1214,7 @@ typedef struct coro_builder {
   const anl_sexpr *effects;
   coro_type ret_type;
   coro_type yield_type;
+  bool result_mode;
   coro_binding *params[CORO_MAX_PARAMS];
   size_t param_count;
   coro_binding *locals[CORO_MAX_SLOTS];
@@ -1374,6 +1377,10 @@ static coro_mtype *coro_mtype_result(coro_builder *b, coro_mtype *inner) {
   coro_mtype *mt = coro_mtype_new(b, CORO_MT_RESULT);
   if (mt != NULL) mt->inner = inner;
   return mt;
+}
+
+static bool coro_mtype_is_scalar_type(const coro_mtype *mt, coro_type t) {
+  return mt != NULL && mt->kind == CORO_MT_SCALAR && mt->scalar == t;
 }
 
 static const anl_sexpr *coro_decl_type_params_inner(const anl_sexpr *decl) {
@@ -2037,6 +2044,28 @@ static coro_mtype *coro_infer_mtype(coro_builder *b, const anl_sexpr *e) {
     return coro_resolve_type_expr(b, b->rw, b->rw->mod, e->as.list.items[1],
                                   NULL, NULL, 0u, 0u);
   if (atom_is(head, "string") && len == 2u) return coro_mtype_string(b);
+  if (atom_is(head, "result.ok") && len == 2u) {
+    coro_mtype *inner = coro_infer_mtype(b, e->as.list.items[1]);
+    if (inner == NULL) return NULL;
+    return coro_mtype_result(b, inner);
+  }
+  if (atom_is(head, "result.err") && len == 2u) {
+    const anl_sexpr *ty = e->as.list.items[1];
+    if (is_list(ty) && ty->as.list.len == 2u &&
+        atom_is(ty->as.list.items[0], "result")) {
+      coro_mtype *rt = coro_resolve_type_expr(
+          b, b->rw, b->rw->mod, ty, NULL, NULL, 0u, 0u);
+      if (rt != NULL && rt->kind == CORO_MT_RESULT) return rt;
+    }
+    return coro_mtype_new(b, CORO_MT_UNSUPPORTED);
+  }
+  if (atom_is(head, "try") && len == 2u) {
+    coro_mtype *rt = coro_infer_mtype(b, e->as.list.items[1]);
+    if (rt == NULL) return NULL;
+    if (rt->kind == CORO_MT_RESULT && rt->inner != NULL)
+      return rt->inner;
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
   if (atom_is(head, "make") && len >= 2u)
     return coro_resolve_type_expr(b, b->rw, b->rw->mod, e->as.list.items[1],
                                   NULL, NULL, 0u, 0u);
@@ -2155,6 +2184,394 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
                               const coro_binding *decl_binding, size_t succ,
                               size_t brk, size_t cont, size_t *out_entry);
 
+typedef struct coro_try_hoist {
+  const coro_binding *binding;
+  const anl_sexpr *expr;
+  const anl_sexpr *at;
+} coro_try_hoist;
+
+typedef struct coro_hoist_list {
+  coro_try_hoist *items;
+  size_t count;
+  size_t cap;
+} coro_hoist_list;
+
+static anl_sexpr *coro_ast_atom(imp_ctx *ctx, const char *data, size_t len,
+                                anl_span span) {
+  anl_sexpr *a = (anl_sexpr *)anl_arena_alloc(
+      ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  if (a == NULL) { ctx->oom = true; return NULL; }
+  memset(a, 0, sizeof(*a));
+  a->kind = ANL_SEXPR_ATOM;
+  a->span = span;
+  char *copy = anl_arena_strndup(ctx->arena, data, len);
+  if (copy == NULL) { ctx->oom = true; return NULL; }
+  a->as.atom.data = copy;
+  a->as.atom.len = len;
+  return a;
+}
+
+static anl_sexpr *coro_ast_list(imp_ctx *ctx, anl_sexpr *const *items,
+                                size_t len, anl_span span) {
+  anl_sexpr *l = (anl_sexpr *)anl_arena_alloc(
+      ctx->arena, sizeof(anl_sexpr), _Alignof(anl_sexpr));
+  if (l == NULL) { ctx->oom = true; return NULL; }
+  memset(l, 0, sizeof(*l));
+  l->kind = ANL_SEXPR_LIST;
+  l->span = span;
+  anl_sexpr **copy = (anl_sexpr **)anl_arena_alloc(
+      ctx->arena, len * sizeof(*copy), _Alignof(anl_sexpr *));
+  if (copy == NULL) { ctx->oom = true; return NULL; }
+  if (len > 0u) memcpy(copy, items, len * sizeof(*copy));
+  l->as.list.items = copy;
+  l->as.list.len = len;
+  return l;
+}
+
+static bool coro_hoist_push(imp_ctx *ctx, coro_hoist_list *hs,
+                            const coro_binding *binding,
+                            const anl_sexpr *expr, const anl_sexpr *at) {
+  if (hs->count == hs->cap) {
+    size_t nc = hs->cap ? hs->cap * 2u : 4u;
+    coro_try_hoist *next = (coro_try_hoist *)realloc(
+        hs->items, nc * sizeof(*next));
+    if (next == NULL) { ctx->oom = true; return false; }
+    hs->items = next;
+    hs->cap = nc;
+  }
+  hs->items[hs->count].binding = binding;
+  hs->items[hs->count].expr = expr;
+  hs->items[hs->count].at = at;
+  hs->count += 1u;
+  return true;
+}
+
+static bool coro_try_operand_type(coro_builder *b, const anl_sexpr *inner,
+                                  coro_type *out_type) {
+  imp_ctx *ctx = b->rw->ctx;
+  coro_mtype *rt = coro_infer_mtype(b, inner);
+  if (rt == NULL) return false;
+  if (rt->kind != CORO_MT_RESULT || rt->inner == NULL ||
+      rt->inner->kind != CORO_MT_SCALAR ||
+      !coro_type_is_scalar(rt->inner->scalar)) {
+    return coro_fail_type_mismatch(ctx, inner,
+                                   "try requires a (result T) value");
+  }
+  if (out_type != NULL) *out_type = rt->inner->scalar;
+  return true;
+}
+
+static bool coro_rewrite_expr(coro_builder *b, const anl_sexpr *e,
+                              bool in_try, const anl_sexpr **out,
+                              coro_hoist_list *hs) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (e == NULL || is_atom(e) || e->kind == ANL_SEXPR_STRING ||
+      e->kind != ANL_SEXPR_LIST || e->as.list.len == 0u) {
+    *out = e;
+    return true;
+  }
+  const size_t len = e->as.list.len;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (is_atom(head)) {
+    if (atom_is(head, "await")) {
+      return coro_fail_unsupported(
+          ctx, e, in_try ? "result propagation across await is not supported"
+                         : "await is not supported inside coro");
+    }
+    if (atom_is(head, "yield")) {
+      return coro_fail_unsupported(
+          ctx, e, in_try ? "result propagation across yield is not supported"
+                         : "yield is not supported as an expression inside coro");
+    }
+    if (atom_is(head, "coro")) {
+      return coro_fail_unsupported(
+          ctx, e, "unsupported nested coro declaration inside coro");
+    }
+    if (atom_is(head, "try")) {
+      if (len != 2u)
+        return coro_fail_type(ctx, e, "try requires one expression");
+      if (!b->result_mode)
+        return coro_fail_type_mismatch(
+            ctx, e, "try requires a coroutine returning (result T)");
+      const anl_sexpr *rinner = NULL;
+      if (!coro_rewrite_expr(b, e->as.list.items[1], true, &rinner, hs))
+        return false;
+      coro_type inner_ty = CORO_TY_UNKNOWN;
+      if (!coro_try_operand_type(b, rinner, &inner_ty)) return false;
+      coro_binding *bind = coro_new_local(b, NULL, inner_ty, e);
+      if (bind == NULL) return false;
+      const anl_sexpr *syn = coro_ast_atom(ctx, bind->gen_name,
+                                           bind->gen_len, e->span);
+      if (syn == NULL) return false;
+      if (!coro_env_push(b, syn, bind)) return false;
+      if (!coro_hoist_push(ctx, hs, bind, rinner, e)) return false;
+      *out = syn;
+      return true;
+    }
+  }
+  size_t start = is_atom(head) ? 1u : 0u;
+  bool changed = false;
+  anl_sexpr **new_items = (anl_sexpr **)malloc(len * sizeof(*new_items));
+  if (new_items == NULL) { ctx->oom = true; return false; }
+  for (size_t i = 0; i < len; ++i) new_items[i] = (anl_sexpr *)e->as.list.items[i];
+  for (size_t i = start; i < len; ++i) {
+    const anl_sexpr *child = e->as.list.items[i];
+    const anl_sexpr *nchild = NULL;
+    if (!coro_rewrite_expr(b, child, in_try, &nchild, hs)) {
+      free(new_items);
+      return false;
+    }
+    if (nchild != child) {
+      new_items[i] = (anl_sexpr *)nchild;
+      changed = true;
+    }
+  }
+  if (!changed) {
+    free(new_items);
+    *out = e;
+    return true;
+  }
+  anl_sexpr *nl = coro_ast_list(ctx, new_items, len, e->span);
+  free(new_items);
+  if (nl == NULL) return false;
+  *out = nl;
+  return true;
+}
+
+static bool coro_replace_stmt_item(imp_ctx *ctx, const anl_sexpr *st,
+                                   size_t idx, const anl_sexpr *replacement,
+                                   const anl_sexpr **out) {
+  if (replacement == st->as.list.items[idx]) {
+    *out = st;
+    return true;
+  }
+  const size_t len = st->as.list.len;
+  anl_sexpr **items = (anl_sexpr **)malloc(len * sizeof(*items));
+  if (items == NULL) { ctx->oom = true; return false; }
+  for (size_t i = 0; i < len; ++i)
+    items[i] = (anl_sexpr *)st->as.list.items[i];
+  items[idx] = (anl_sexpr *)replacement;
+  anl_sexpr *nl = coro_ast_list(ctx, items, len, st->span);
+  free(items);
+  if (nl == NULL) return false;
+  *out = nl;
+  return true;
+}
+
+static bool coro_rewrite_stmt(coro_builder *b, const anl_sexpr *st,
+                              const anl_sexpr **out, coro_hoist_list *hs) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!is_list(st) || st->as.list.len == 0u) { *out = st; return true; }
+  const anl_sexpr *head = st->as.list.items[0];
+  if (!is_atom(head)) { *out = st; return true; }
+  const size_t len = st->as.list.len;
+  if (atom_is(head, "await")) {
+    return coro_fail_unsupported(ctx, st,
+                                 "await is not supported inside coro");
+  }
+  if (atom_is(head, "coro")) {
+    return coro_fail_unsupported(
+        ctx, st, "unsupported nested coro declaration inside coro");
+  }
+  if (atom_is(head, "try")) {
+    return coro_fail_type(
+        ctx, st, "try requires (try EXPR) in an expression position");
+  }
+  if (atom_is(head, "let") || atom_is(head, "set")) {
+    if (len != 3u) { *out = st; return true; }
+    const anl_sexpr *r = NULL;
+    if (!coro_rewrite_expr(b, st->as.list.items[2], false, &r, hs))
+      return false;
+    return coro_replace_stmt_item(ctx, st, 2u, r, out);
+  }
+  if (atom_is(head, "yield") || atom_is(head, "return")) {
+    if (len != 2u) { *out = st; return true; }
+    const anl_sexpr *r = NULL;
+    if (!coro_rewrite_expr(b, st->as.list.items[1], false, &r, hs))
+      return false;
+    return coro_replace_stmt_item(ctx, st, 1u, r, out);
+  }
+  if (atom_is(head, "if") || atom_is(head, "while")) {
+    if (len < 2u) { *out = st; return true; }
+    const anl_sexpr *r = NULL;
+    if (!coro_rewrite_expr(b, st->as.list.items[1], false, &r, hs))
+      return false;
+    return coro_replace_stmt_item(ctx, st, 1u, r, out);
+  }
+  if (atom_is(head, "for")) {
+    if (len != 5u) { *out = st; return true; }
+    const anl_sexpr *rs = NULL;
+    const anl_sexpr *re = NULL;
+    if (!coro_rewrite_expr(b, st->as.list.items[2], false, &rs, hs))
+      return false;
+    if (!coro_rewrite_expr(b, st->as.list.items[3], false, &re, hs))
+      return false;
+    const anl_sexpr *cur = st;
+    if (!coro_replace_stmt_item(ctx, cur, 2u, rs, &cur)) return false;
+    if (!coro_replace_stmt_item(ctx, cur, 3u, re, &cur)) return false;
+    *out = cur;
+    return true;
+  }
+  if (atom_is(head, "match")) {
+    if (len < 2u) { *out = st; return true; }
+    const anl_sexpr *r = NULL;
+    if (!coro_rewrite_expr(b, st->as.list.items[1], false, &r, hs))
+      return false;
+    return coro_replace_stmt_item(ctx, st, 1u, r, out);
+  }
+  if (atom_is(head, "call") || atom_is(head, "call.trait") ||
+      atom_is(head, "call.fn") || atom_is(head, "print") ||
+      atom_is(head, "println") || atom_is(head, "eprint") ||
+      atom_is(head, "eprintln")) {
+    return coro_rewrite_expr(b, st, false, out, hs);
+  }
+  *out = st;
+  return true;
+}
+
+static bool coro_validate_try_expr(coro_builder *b, const anl_sexpr *e,
+                                   bool in_try) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (e == NULL || is_atom(e) || e->kind != ANL_SEXPR_LIST ||
+      e->as.list.len == 0u)
+    return true;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (is_atom(head)) {
+    if (atom_is(head, "await"))
+      return coro_fail_unsupported(
+          ctx, e, in_try ? "result propagation across await is not supported"
+                         : "await is not supported inside coro");
+    if (atom_is(head, "yield"))
+      return coro_fail_unsupported(
+          ctx, e, in_try ? "result propagation across yield is not supported"
+                         : "yield is not supported as an expression inside coro");
+    if (atom_is(head, "coro"))
+      return coro_fail_unsupported(
+          ctx, e, "unsupported nested coro declaration inside coro");
+    if (atom_is(head, "result.ok")) {
+      if (e->as.list.len != 2u)
+        return coro_fail_type(ctx, e, "result.ok takes one expression");
+      return coro_validate_try_expr(b, e->as.list.items[1], in_try);
+    }
+    if (atom_is(head, "result.err")) {
+      if (e->as.list.len != 2u)
+        return coro_fail_type(ctx, e, "result.err takes one type");
+      const anl_sexpr *ty = e->as.list.items[1];
+      if (!is_list(ty) || ty->as.list.len != 2u ||
+          !atom_is(ty->as.list.items[0], "result"))
+        return coro_fail_type_mismatch(ctx, ty,
+                                       "result.err requires a (result T) type");
+      return true;
+    }
+    if (atom_is(head, "try")) {
+      if (e->as.list.len != 2u)
+        return coro_fail_type(ctx, e, "try requires one expression");
+      const anl_sexpr *inner = e->as.list.items[1];
+      if (!coro_validate_try_expr(b, inner, true)) return false;
+      if (!b->result_mode)
+        return coro_fail_type_mismatch(
+            ctx, e, "try requires a coroutine returning (result T)");
+      return coro_try_operand_type(b, inner, NULL);
+    }
+  }
+  size_t start = is_atom(head) ? 1u : 0u;
+  for (size_t i = start; i < e->as.list.len; ++i) {
+    if (!coro_validate_try_expr(b, e->as.list.items[i], in_try))
+      return false;
+  }
+  return true;
+}
+
+static bool coro_validate_try_stmt(coro_builder *b, const anl_sexpr *st) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!is_list(st) || st->as.list.len == 0u) return true;
+  const anl_sexpr *head = st->as.list.items[0];
+  if (!is_atom(head)) return coro_validate_try_expr(b, st, false);
+  const size_t len = st->as.list.len;
+  if (atom_is(head, "await"))
+    return coro_fail_unsupported(ctx, st,
+                                 "await is not supported inside coro");
+  if (atom_is(head, "coro"))
+    return coro_fail_unsupported(
+        ctx, st, "unsupported nested coro declaration inside coro");
+  if (atom_is(head, "try"))
+    return coro_fail_type(
+        ctx, st, "try requires (try EXPR) in an expression position");
+  if (atom_is(head, "let") || atom_is(head, "set")) {
+    return len == 3u ? coro_validate_try_expr(b, st->as.list.items[2], false)
+                     : true;
+  }
+  if (atom_is(head, "yield") || atom_is(head, "return")) {
+    return len == 2u ? coro_validate_try_expr(b, st->as.list.items[1], false)
+                     : true;
+  }
+  if (atom_is(head, "if") || atom_is(head, "while")) {
+    return len >= 2u ? coro_validate_try_expr(b, st->as.list.items[1], false)
+                     : true;
+  }
+  if (atom_is(head, "for")) {
+    if (len != 5u) return true;
+    return coro_validate_try_expr(b, st->as.list.items[2], false) &&
+           coro_validate_try_expr(b, st->as.list.items[3], false);
+  }
+  if (atom_is(head, "match")) {
+    return len >= 2u ? coro_validate_try_expr(b, st->as.list.items[1], false)
+                     : true;
+  }
+  if (atom_is(head, "call") || atom_is(head, "call.trait") ||
+      atom_is(head, "call.fn") || atom_is(head, "print") ||
+      atom_is(head, "println") || atom_is(head, "eprint") ||
+      atom_is(head, "eprintln")) {
+    return coro_validate_try_expr(b, st, false);
+  }
+  return true;
+}
+
+static bool coro_compile_stmt_hoisted(coro_builder *b, const anl_sexpr *st,
+                                      const coro_binding *decl_binding,
+                                      size_t succ, size_t brk, size_t cont,
+                                      size_t *out_entry) {
+  imp_ctx *ctx = b->rw->ctx;
+  const size_t saved_env = b->env_count;
+  coro_hoist_list hs;
+  memset(&hs, 0, sizeof(hs));
+  const anl_sexpr *rewritten = st;
+  if (!coro_rewrite_stmt(b, st, &rewritten, &hs)) {
+    free(hs.items);
+    b->env_count = saved_env;
+    return false;
+  }
+  size_t cur = succ;
+  if (!coro_compile_stmt(b, rewritten, decl_binding, cur, brk, cont, &cur)) {
+    free(hs.items);
+    b->env_count = saved_env;
+    return false;
+  }
+  for (size_t i = hs.count; i > 0; --i) {
+    const coro_try_hoist *h = &hs.items[i - 1u];
+    if (!coro_walk_expr(b, h->expr)) {
+      free(hs.items);
+      b->env_count = saved_env;
+      return false;
+    }
+    int id = coro_add_state(b, CORO_SK_TRY);
+    if (id < 0) {
+      coro_fail_unsupported(ctx, h->at, "too many coro states");
+      free(hs.items);
+      b->env_count = saved_env;
+      return false;
+    }
+    b->states[id].var = h->binding;
+    b->states[id].expr = h->expr;
+    b->states[id].next = cur;
+    cur = (size_t)id;
+  }
+  free(hs.items);
+  b->env_count = saved_env;
+  *out_entry = cur;
+  return true;
+}
+
 typedef struct coro_block_decl {
   size_t index;
   const coro_binding *binding;
@@ -2176,6 +2593,7 @@ static bool coro_compile_block(coro_builder *b,
   }
   for (size_t i = lo; i < hi; ++i) {
     const anl_sexpr *st = items[i];
+    if (!coro_validate_try_stmt(b, st)) goto done;
     if (form_is(st, "let") && st->as.list.len == 3u &&
         is_atom(st->as.list.items[1])) {
       const anl_sexpr *name = st->as.list.items[1];
@@ -2209,7 +2627,8 @@ static bool coro_compile_block(coro_builder *b,
       }
     }
     size_t entry = cur;
-    if (!coro_compile_stmt(b, items[idx], decl_binding, cur, brk, cont, &entry))
+    if (!coro_compile_stmt_hoisted(b, items[idx], decl_binding, cur, brk,
+                                   cont, &entry))
       goto done;
     cur = entry;
   }
@@ -3319,13 +3738,22 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
       return coro_fail_type(ctx, st, "return takes one expression");
     const anl_sexpr *value = st->as.list.items[1];
     coro_type ty = coro_infer_expr_type_full(b, value);
-    if (ty != CORO_TY_UNKNOWN && ty != b->ret_type)
+    coro_mtype *vm = coro_infer_mtype(b, value);
+    if (vm == NULL) return false;
+    bool direct_result = false;
+    if (vm->kind == CORO_MT_RESULT) {
+      if (!b->result_mode || !coro_mtype_is_scalar_type(vm->inner, b->ret_type))
+        return coro_fail_value_type(ctx, value, "return", b->ret_type);
+      direct_result = true;
+    } else if (ty != CORO_TY_UNKNOWN && ty != b->ret_type) {
       return coro_fail_value_type(ctx, value, "return", b->ret_type);
+    }
     if (!coro_walk_expr(b, value)) return false;
     int id = coro_add_state(b, CORO_SK_RETURN);
     if (id < 0) return coro_fail_unsupported(ctx, st, "too many coro states");
     b->states[id].expr = value;
     b->states[id].next = succ;
+    b->states[id].raw_result = direct_result;
     *out_entry = (size_t)id;
     return true;
   }
@@ -3489,6 +3917,12 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
   if (atom_is(head, "coro"))
     return coro_fail_unsupported(
         ctx, st, "unsupported nested coro declaration inside coro");
+  if (atom_is(head, "await"))
+    return coro_fail_unsupported(ctx, st,
+                                 "await is not supported inside coro");
+  if (atom_is(head, "try"))
+    return coro_fail_type(
+        ctx, st, "try requires (try EXPR) in an expression position");
   return coro_fail_unsupported(ctx, st, "unsupported statement inside coro");
 }
 
@@ -3519,16 +3953,35 @@ static bool coro_emit_store_slot(coro_builder *b, anl_buf *out,
   return append_s(ctx, out, ") (do) (do)) ");
 }
 
-static bool coro_emit_zero_return(imp_ctx *ctx, anl_buf *out, coro_type t) {
-  if (t == CORO_TY_BOOL)
-    return append_s(ctx, out, "(return (const bool false))");
-  if (coro_type_is_float(t))
-    return append_s(ctx, out, "(return (const ") &&
-           append_s(ctx, out, coro_type_name(t)) &&
-           append_s(ctx, out, " 0.0))");
-  return append_s(ctx, out, "(return (const ") &&
-         append_s(ctx, out, coro_type_name(t)) &&
-         append_s(ctx, out, " 0))");
+static bool coro_emit_return_expr(coro_builder *b, anl_buf *out,
+                                  const anl_sexpr *expr, bool raw_result) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (b->result_mode && !raw_result)
+    return append_s(ctx, out, "(return (result.ok ") &&
+           write_expr(b->rw, out, expr) && append_s(ctx, out, "))");
+  return append_s(ctx, out, "(return ") &&
+         write_expr(b->rw, out, expr) && append_s(ctx, out, ")");
+}
+
+static bool coro_emit_zero_return(coro_builder *b, anl_buf *out, coro_type t) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!append_s(ctx, out, b->result_mode ? "(return (result.ok "
+                                         : "(return "))
+    return false;
+  if (t == CORO_TY_BOOL) {
+    if (!append_s(ctx, out, "(const bool false)")) return false;
+  } else if (coro_type_is_float(t)) {
+    if (!append_s(ctx, out, "(const ") ||
+        !append_s(ctx, out, coro_type_name(t)) ||
+        !append_s(ctx, out, " 0.0)"))
+      return false;
+  } else {
+    if (!append_s(ctx, out, "(const ") ||
+        !append_s(ctx, out, coro_type_name(t)) ||
+        !append_s(ctx, out, " 0)"))
+      return false;
+  }
+  return append_s(ctx, out, b->result_mode ? "))" : ")");
 }
 
 static bool coro_params_prefix_clash(const anl_sexpr *params,
@@ -3575,12 +4028,22 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
         ctx, decl, "coro signature must be params/ret/yield/effects");
   if (ret->as.list.len != 2u || yield->as.list.len != 2u)
     return coro_fail_type(ctx, ret, "coro ret/yield must name a scalar type");
-  coro_type ret_ty = coro_type_from_atom(ret->as.list.items[1]);
-  coro_type yield_ty = coro_type_from_atom(yield->as.list.items[1]);
+  const anl_sexpr *ret_tx = ret->as.list.items[1];
+  const anl_sexpr *yield_tx = yield->as.list.items[1];
+  bool result_mode = false;
+  coro_type ret_ty = CORO_TY_UNKNOWN;
+  if (is_list(ret_tx) && ret_tx->as.list.len == 2u &&
+      atom_is(ret_tx->as.list.items[0], "result")) {
+    result_mode = true;
+    ret_ty = coro_type_from_atom(ret_tx->as.list.items[1]);
+  } else {
+    ret_ty = coro_type_from_atom(ret_tx);
+  }
+  coro_type yield_ty = coro_type_from_atom(yield_tx);
   if (!coro_type_is_scalar(ret_ty))
-    return coro_fail_scalar_type(ctx, ret->as.list.items[1], "ret");
+    return coro_fail_scalar_type(ctx, ret_tx, "ret");
   if (!coro_type_is_scalar(yield_ty))
-    return coro_fail_scalar_type(ctx, yield->as.list.items[1], "yield");
+    return coro_fail_scalar_type(ctx, yield_tx, "yield");
   if (ret_ty != yield_ty)
     return coro_fail_type_mismatch(
         ctx, yield, "coro ret and yield types must match");
@@ -3605,6 +4068,7 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
   b.param_count = param_count;
   b.ret_type = ret_ty;
   b.yield_type = yield_ty;
+  b.result_mode = result_mode;
   bool pfx_ok = false;
   char pfxbuf[24];
   for (size_t attempt = 0; attempt < 16u; ++attempt) {
@@ -3678,12 +4142,19 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
     goto done;
 
   /* Resume: NAME_next */
+  char ret_type_text[64];
+  int rtn = result_mode
+                ? snprintf(ret_type_text, sizeof ret_type_text,
+                           "(result %s)", coro_type_name(ret_ty))
+                : snprintf(ret_type_text, sizeof ret_type_text, "%s",
+                           coro_type_name(ret_ty));
+  if (rtn <= 0 || (size_t)rtn >= sizeof ret_type_text) goto done;
   if (!append_s(ctx, out, "    (fn ") ||
       !write_gen_name(rw, out, name, "_next") ||
       !append_s(ctx, out, "\n      (params (") ||
       !append_s(ctx, out, b.coro_hname) ||
       !append_s(ctx, out, " i64))\n      (ret ") ||
-      !append_s(ctx, out, coro_type_name(ret_ty)) || !append_s(ctx, out, ")\n      ") ||
+      !append_s(ctx, out, ret_type_text) || !append_s(ctx, out, ")\n      ") ||
       !write_expr(rw, out, effects) ||
       !append_s(ctx, out, "\n      (let ") ||
       !append_s(ctx, out, b.coro_stname) ||
@@ -3780,16 +4251,54 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
             !append_s(ctx, out, b.coro_hname) ||
             !append_s(ctx, out, " (const i64 ") ||
             !appendf(ctx, out, "%zu", st->next) ||
-            !append_s(ctx, out, ")) (return ") ||
-            !write_expr(rw, out, st->expr) || !append_s(ctx, out, ") "))
+            !append_s(ctx, out, ")) "))
+          goto done;
+        if (!coro_emit_return_expr(&b, out, st->expr, false) ||
+            !append_s(ctx, out, " "))
           goto done;
         break;
       }
       case CORO_SK_RETURN: {
         if (!append_s(ctx, out, "(coro.set_done ") ||
             !append_s(ctx, out, b.coro_hname) ||
-            !append_s(ctx, out, " (const bool true)) (return ") ||
-            !write_expr(rw, out, st->expr) || !append_s(ctx, out, ") "))
+            !append_s(ctx, out, " (const bool true)) "))
+          goto done;
+        if (!coro_emit_return_expr(&b, out, st->expr, st->raw_result) ||
+            !append_s(ctx, out, " "))
+          goto done;
+        break;
+      }
+      case CORO_SK_TRY: {
+        char rtmp[64], ktmp[64], ttmp[64];
+        int nr = snprintf(rtmp, sizeof rtmp, "%sr%zu", b.coro_pfx, si);
+        int nk = snprintf(ktmp, sizeof ktmp, "%sk%zu", b.coro_pfx, si);
+        int nt = snprintf(ttmp, sizeof ttmp, "%st%zu", b.coro_pfx, si);
+        if (nr <= 0 || (size_t)nr >= sizeof rtmp ||
+            nk <= 0 || (size_t)nk >= sizeof ktmp ||
+            nt <= 0 || (size_t)nt >= sizeof ttmp)
+          goto done;
+        if (!append_s(ctx, out, "(let ") || !append_s(ctx, out, rtmp) ||
+            !append_s(ctx, out, " ") || !write_expr(rw, out, st->expr) ||
+            !append_s(ctx, out, ") (let ") || !append_s(ctx, out, ktmp) ||
+            !append_s(ctx, out, " (match ") || !append_s(ctx, out, rtmp) ||
+            !append_s(ctx, out, " (ok ") || !append_s(ctx, out, ttmp) ||
+            !append_s(ctx, out, ") (do (set ") ||
+            !append(ctx, out, st->var->gen_name, st->var->gen_len) ||
+            !append_s(ctx, out, " ") || !append_s(ctx, out, ttmp) ||
+            !append_s(ctx, out, ") ") ||
+            !coro_emit_store_slot(&b, out, st->var) ||
+            !append_s(ctx, out, "(const bool true)) (err) (const bool false))) ") ||
+            !append_s(ctx, out, "(if ") || !append_s(ctx, out, ktmp) ||
+            !append_s(ctx, out, " (do (set ") ||
+            !append_s(ctx, out, b.coro_stname) ||
+            !append_s(ctx, out, " (const i64 ") ||
+            !appendf(ctx, out, "%zu", st->next) ||
+            !append_s(ctx, out, "))) (do (coro.set_done ") ||
+            !append_s(ctx, out, b.coro_hname) ||
+            !append_s(ctx, out,
+                      " (const bool true)) (return (result.err (result ") ||
+            !append_s(ctx, out, coro_type_name(b.ret_type)) ||
+            !append_s(ctx, out, "))))) "))
           goto done;
         break;
       }
@@ -3882,7 +4391,7 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
         if (!append_s(ctx, out, "(coro.set_done ") ||
             !append_s(ctx, out, b.coro_hname) ||
             !append_s(ctx, out, " (const bool true)) ") ||
-            !coro_emit_zero_return(ctx, out, b.ret_type) ||
+            !coro_emit_zero_return(&b, out, b.ret_type) ||
             !append_s(ctx, out, " "))
           goto done;
         break;
@@ -3899,10 +4408,10 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
       !append_s(ctx, out, "))) (do (coro.set_done ") ||
       !append_s(ctx, out, b.coro_hname) ||
       !append_s(ctx, out, " (const bool true)) ") ||
-      !coro_emit_zero_return(ctx, out, b.ret_type) ||
+      !coro_emit_zero_return(&b, out, b.ret_type) ||
       !append_s(ctx, out, ") (do)) ") ||
       !append_s(ctx, out, ")) ") ||
-      !coro_emit_zero_return(ctx, out, b.ret_type) ||
+      !coro_emit_zero_return(&b, out, b.ret_type) ||
       !append_s(ctx, out, ")\n"))
     goto done;
 

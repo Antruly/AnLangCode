@@ -31,6 +31,7 @@ make coro-float-test   # f32/f64 typed coroutine slots, IEEE-754 bit-pattern rou
 make top-level-const-test # 顶层常量门禁：`(const NAME TYPE EXPR)` 纯效果标量/字符串/bool 编译期求值与类型/效果检查、跨模块导入可见性、重名/类型不匹配/循环引用/前向引用/非纯调用/unsupported 类型稳定诊断、解释器与 LLVM 原生对拍及 ASan/LSan（`tests/top_level_const_smoke.py`）
 make anh-const-test # 顶层常量 .anh 接口门禁：可选 `(consts ...)` 导出求值常量（排序、private 排除、无 const 模块字节不变）、`anh --check`/build 常量名/类型/值 mismatch、传统/原生 `.anh` 常量导入与负例、解释器/原生双后端对拍（`tests/anh_const_smoke.py`）
 make coro-match-test   # coroutine match result/enum/struct patterns, nested bindings/wildcards, cross-yield typed slots, diagnostics/dual-backend + ASan/LSan (`tests/coro_match_smoke.py`)
+make coro-try-result-test # coroutine Result/(try ...) error propagation: `(ret (result T))`/`(yield T)`, `(result.ok ...)`/`(result.err ...)`, try ok/err termination across yields/nested expressions, match coexistence, imported modules, std.sched task isolation, stable negatives, dual-backend + ASan/LSan (`tests/coro_try_result_smoke.py`)
 make i128-test         # reject i128/u128 at .anl/Core parse/check with E_UNSUPPORTED; 64-bit boundary dual-backend + clang IR parity
 make traits-test     # trait/impl/bounds/where 静态单态化垂直切片正反例与双后端对拍
 make traits-default-test # trait 默认方法体正反例/impl 省略与覆盖/跨模块 .anh 契约/双后端与 ASan/LSan 对拍

@@ -11,6 +11,32 @@ conventional commit subjects.
 
 ### Added
 
+- Coroutine Result/`(try ...)` error-propagation vertical slice: coroutines
+  may declare `(ret (result T))` with `(yield T)`, expanding into
+  `NAME_next` returning `(result T)` while wrapping each yield and plain
+  `return` as `(result.ok ...)` and preserving direct result returns.
+  `(result.ok EXPR)` and `(result.err (result T))` surface constructors lower
+  to Core `result.make-ok`/`result.make-err` across frontend, parser, checker,
+  validator, reference interpreter and LLVM backend. `(try EXPR)` in a coroutine
+  body evaluates a `(result T)` value, binds the `ok` payload into a typed
+  scalar slot and continues, and on `err` marks the coroutine done and returns
+  `(result.err (result T))` without disturbing coroutine handle or scheduler
+  bookkeeping; try expressions can nest in calls/checked arithmetic and
+  `let`/`set`/`yield`/`return` expressions, across yields and imported module
+  coroutines, and coexist with coroutine `match` result/enum/struct patterns
+  (`coro_match_plan`, `coro_infer_expr_type_full`, `coro_sig_add_full`,
+  `coro_decl_ret_expr`). Stable diagnostics cover `try` outside `coro`,
+  non-result operands, malformed/statement-position `try`, scalar-returning
+  coroutine with `try`, propagation across `yield`/`await`, nested `coro`,
+  non-scalar result payloads and invalid constructors. New
+  `make coro-try-result-test` (`tests/coro_try_result_smoke.py`) covers positive,
+  boundary, negative, `std.sched` integration, interpreter/native parity and
+  ASan/LSan sanitized compiler/native checks with raw marker
+  `CORO_TRY_RESULT_OK`. Docs (`docs/COROUTINES.md`, `docs/CONCURRENCY.md`,
+  `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`, `docs/ANL_FORMAT.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI,
+  skills, `scripts/check_sync.py` and changelog are synced.
+
 - `std.os` unconnected IPv4 UDP vertical slice: new non-blocking
   `sendto_v4(fd, data, ip, port) -> i64`, `recvfrom_v4(fd, max_len) -> string`,
   zero-copy `recvfrom_v4_into(fd, h, off, len) -> i64`, and per-thread source
