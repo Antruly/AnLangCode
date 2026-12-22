@@ -365,6 +365,9 @@ traits-assoc-test: all
 traits-super-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/traits_super_smoke.py
+traits-const-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/traits_const_smoke.py
 docs-drift-test: all
 	python3 tests/docs_drift_smoke.py
 

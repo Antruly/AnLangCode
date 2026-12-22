@@ -32,6 +32,26 @@ conventional commit subjects.
   like the interpreter. IR policy checks reject noalias/nonnull/
   dereferenceable/TBAA/freeze/assume assumptions; docs, Makefile, CI,
   `scripts/check_sync.py`, skills and READMEs are synced.
+- BA-005 associated constants vertical slice: traits declare
+  `(assoc const NAME TYPE VALUE)` (integer scalar types, pure integer literal
+  or existing const expression forms, unique names) and impls bind
+  `(assoc const NAME VALUE)` uniquely for every declared constant. Access is
+  frozen as `(const.trait (TRAIT TYPE) NAME)`, lowered to Core
+  `(assoc-const TRAIT ITEM TYPE)` and resolved during monomorphization to
+  `(const TYPE LITERAL)` in trait default bodies, impl methods, generic impls
+  and bounded generic function projections; the trait declaration value is
+  checked and preserved in metadata while the impl binding is authoritative.
+  Missing/extra bindings report `E_TRAIT_METHOD`, duplicate bindings
+  `E_IMPL_CONFLICT`, invalid types/ranges `E_TYPE_INVALID`, duplicate
+  declarations `E_DUPLICATE_NAME`, unknown traits/constants `E_UNKNOWN_NAME`,
+  and missing impls/bounds `E_TRAIT_BOUND`. Full `.anl`/`.anlir`/import
+  expansion/`.anh` traits/impls serialization preserves declarations and
+  bindings while trait-free `.anh` output stays byte-identical; GAT generic
+  associated types and supertraits remain explicit `E_UNSUPPORTED`
+  rejections. `make traits-const-test` (`tests/traits_const_smoke.py`) covers
+  positive/negative/boundary cases, dual-backend parity, deterministic
+  trait-erased IR and ASan/LSan; docs, Makefile, CI and sync gates are
+  updated.
 - Agent-native deterministic execution journal vertical slice
   (`std.agent_journal`, pure AnLang, no compiler/runtime primitives or
   `unsafe`/`ptr.*`): numbered typed events (`model_call`/`tool_call`/`io`/
