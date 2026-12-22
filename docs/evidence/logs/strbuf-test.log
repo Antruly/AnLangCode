@@ -1,4 +1,5 @@
 $ make strbuf-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/strbuf_smoke.py
 strbuf smoke ok

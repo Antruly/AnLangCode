@@ -1,5 +1,6 @@
 $ make gvec-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/gvec_smoke.py
 type misuse diagnostic: E_TYPE_INVALID [ANL] at 7:1: call argument type mismatch
 fallback misuse diagnostic: E_TYPE_INVALID [ANL] at 6:1: call argument type mismatch

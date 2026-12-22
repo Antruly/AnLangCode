@@ -1,5 +1,6 @@
 $ make gdeque-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/gdeque_smoke.py
 gdeque.anl source check: no unsafe/ptr.* tokens
 interpreter stdout:

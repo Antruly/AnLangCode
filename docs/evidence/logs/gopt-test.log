@@ -1,5 +1,6 @@
 $ make gopt-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/gopt_smoke.py
 interpreter stdout:
 u8
@@ -87,9 +88,9 @@ true
 true
 gopt smoke ok
 native ASan/LSan: clean
-emit-llvm sha256 run1=27cdd5fdd7322705b97bc248571f73d8a907d0173ed0a23400e4900a54651857 run2=27cdd5fdd7322705b97bc248571f73d8a907d0173ed0a23400e4900a54651857 identical=yes
+emit-llvm sha256 run1=0c3616476f420791e4efb54d6daaa302aa5205e95bc3a9f9e0b37fa835600f3f run2=0c3616476f420791e4efb54d6daaa302aa5205e95bc3a9f9e0b37fa835600f3f identical=yes
 emit-llvm anl_mono symbols (31): anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fflatten__1_3_u64, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fflatten__1_4_Box2, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fnone__1_2_u8, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fnone__1_3_u32, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fnone__1_3_u64, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fnone__1_4_Box2, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fsome__1_2_u8, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fsome__1_3_u32, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fsome__1_3_u64, anl_mono_15_gopt_5Fsmoke_5Ftest__18_std_5F_5Fgopt_5F_5Fis_5Fsome__1_4_Box2
-cross-module .anh sha256=9320656f36c41a3931aa9a026eff03d33e951d9e5386e94dacf9d3908c2246ea
+cross-module .anh sha256=7c1cbb80dc342b5f1c2bb00dec4c9f6f43532da50e929d51cc4e19b005239f14
   anh templates contains: (templates
   anh templates contains: (type enum std__gopt__Option (type-params (T))
   anh templates contains: (variant none)

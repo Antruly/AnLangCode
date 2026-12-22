@@ -1,4 +1,5 @@
 $ make bit-ext-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/bit_ext_smoke.py
 bit ext smoke ok

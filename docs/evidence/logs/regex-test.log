@@ -1,4 +1,5 @@
 $ make regex-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/regex_smoke.py
 regex smoke ok

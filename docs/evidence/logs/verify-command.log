@@ -25,7 +25,7 @@ marker gdeque-test: gdeque smoke ok
 marker gvec-test: gvec smoke ok
 marker math-f64-test: math f64 smoke ok
 marker math-ceil-test: math ceil smoke ok
-marker math-comb-test: math comb smoke ok (390 cases, 1.50s)
+marker math-comb-test: math comb smoke ok (390 cases, 1.97s)
 marker string-escape-test: string escape smoke ok
 marker utf8-test: utf8 smoke ok
 marker sync-atomic-test: sync atomic smoke ok
@@ -36,7 +36,8 @@ marker dual-abi-dynamic-test: dual ABI dynamic smoke ok
 marker mstr-reclaim-test: mstr reclaim smoke ok
 marker fs-locking-test: fs locking smoke ok
 marker crypto-safe-test: crypto safe smoke ok
-stdlib evidence smoke ok: 63 modules, 35 fresh markers, 15 logged markers, docs byte-identical
+marker agent-native-test: agent native smoke ok: 66 checks (schema/args/policy/audit/replay) interpreter+native parity, deterministic serialization, ASan/LSan clean
+stdlib evidence smoke ok: 68 modules, 36 fresh markers, 15 logged markers, docs byte-identical
 test checked_math ... ok
 test arena ... ok
 test buf ... ok
@@ -63,7 +64,7 @@ test stdlib_coverage ... ok
 test advanced_demo ... ok
 anlangc tests: 24 run, 0 failed, version 0.1.0
 python3 scripts/check_sync.py
-sync check ok: 18 MCP tools, 7 resources, 63 stdlib modules
+sync check ok: 18 MCP tools, 7 resources, 68 stdlib modules
 python3 tests/consistency.py
 consistency ok: examples/hello/hello.anl
 consistency ok: examples/stdlib/demo.anl
@@ -72,3 +73,4 @@ consistency ok: examples/advanced/demo.anl
 consistency ok: tests/cases/fnvalues_apply.anl
 consistency ok: tests/cases/fnvalues_fold.anl
 consistency ok: tests/cases/dual_abi_parity.anl
+consistency ok: tests/cases/eval_add.anlir

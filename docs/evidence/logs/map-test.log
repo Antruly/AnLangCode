@@ -1,4 +1,5 @@
 $ make map-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/map_smoke.py
 map smoke ok

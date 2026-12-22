@@ -1,5 +1,6 @@
 $ make agent-native-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/agent_native_smoke.py
 agent.anl source check: no unsafe/ptr.* tokens
 agent native smoke ok: 66 checks (schema/args/policy/audit/replay) interpreter+native parity, deterministic serialization, ASan/LSan clean

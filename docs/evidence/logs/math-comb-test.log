@@ -1,4 +1,5 @@
 $ make math-comb-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/math_comb_smoke.py
-math comb smoke ok (390 cases, 1.71s)
+math comb smoke ok (390 cases, <time>s)

@@ -68,7 +68,7 @@ item done without the command output or CI run URL recorded in
 - [ ] **Reconcile historical module-count references in design docs** — some
   historical design notes still mention older counts (for example
   `docs/MUTABLE_STRING.md` says "当前标准库模块总数为 62" while the inventory is
-  63). Mark them explicitly historical or update the text; the executable tests
+  68). Mark them explicitly historical or update the text; the executable tests
   (`gmap`/`gpq`/`gset`) now derive the count dynamically.
 - [ ] **Fix CI docs-job link resolution** — existing CI run `50870413331` failed
   in the `docs` job with `broken link in docs/DUAL_ABI.md:

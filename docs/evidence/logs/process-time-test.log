@@ -1,4 +1,5 @@
 $ make process-time-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/process_time_smoke.py
 process time smoke ok

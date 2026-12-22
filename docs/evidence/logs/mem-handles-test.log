@@ -1,4 +1,5 @@
 $ make mem-handles-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/mem_handles_smoke.py
 mem handles smoke ok

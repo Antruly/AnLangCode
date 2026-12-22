@@ -1,4 +1,5 @@
 $ make math-f64-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/math_f64_smoke.py
 math f64 smoke ok

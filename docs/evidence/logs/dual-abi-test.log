@@ -1,4 +1,5 @@
 $ make dual-abi-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/dual_abi_smoke.py
 dual ABI smoke ok

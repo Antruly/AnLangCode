@@ -23,7 +23,7 @@ AnLangCode/AnLang 发布验收要求。
 | 组件 | 版本 | 事实来源 | 说明 |
 | --- | --- | --- | --- |
 | `anlangc` 编译器 | `0.1.0` | `include/anlangc/version.h`、`CHANGELOG.md` | 预发布版本；`build/anlangc --version` 输出一致 |
-| AnLang 标准库子模块 | `0.1.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（63 个模块） |
+| AnLang 标准库子模块 | `0.1.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（68 个模块） |
 | VS Code 扩展 | `0.1.6` | `editors/vscode/package.json` | 编辑器测试构建按 patch 递增；README 徽章与安装示例已同步，生成的 `.vsix` 不再入库 |
 | deb 包 | 由 `include/anlangc/version.h` 派生 | `scripts/package_deb.py` | `make deb` 生成 `dist/anlangc_<version>_<arch>.deb`；门禁还会在临时目录构建并解包运行解释器/原生探针 |
 | VSIX | 由 `editors/vscode/package.json` 派生 | `scripts/package_vsix.py` | 门禁在临时目录打包并校验 manifest/入口/版本 |
@@ -54,7 +54,7 @@ AnLangCode/AnLang 发布验收要求。
 | EVD-BENCH-001 | 证据文件 | 性能/二进制大小基线 JSON 与 `docs/BENCHMARKS.md` 一致完整 | passed | `tests/bench/baseline.json`, `tests/bench/size_baseline.json`, `docs/BENCHMARKS.md` | zhuweiye | - |
 | EVD-WIN-001 | 证据文件 | Windows 状态矩阵与原始 VM 测试日志文件存在且内容完整 | passed | `docs/WINDOWS.md`, `docs/WINDOWS_TEST_LOG.md` | zhuweiye | - |
 | WIN-VERIFY-001 | Windows | 当前 rebase 基线在 Windows 10 VM 复跑并归档原始输出 | unverified | `docs/WINDOWS.md`, `docs/WINDOWS_TEST_LOG.md` | zhuweiye | `BA-017` |
-| EVD-STDLIB-001 | 证据文件 | 标准库证据仪表盘与 `docs/evidence/logs` 日志引用一致 | passed | `docs/evidence/STDLIB_EVIDENCE.md`, `docs/evidence/logs` | zhuweiye | - |
+| EVD-STDLIB-001 | 证据文件 | 标准库证据仪表盘（68 模块，行数=实际=MCP 计数）与 `docs/evidence/logs` 日志引用一致，fresh/本轮未重跑状态如实标注 | passed | `docs/evidence/STDLIB_EVIDENCE.md`, `docs/evidence/logs` | zhuweiye | - |
 | DOC-SEC-001 | 文档/安全 | AnLangCode 与 AnLang 安全策略含支持版本/私下报告/安全边界 | passed | `SECURITY.md`, `anlang/SECURITY.md` | zhuweiye | - |
 | DOC-LEGAL-001 | 文档/安全 | 许可证、贡献/治理/行为准则、免责声明与第三方声明文件齐全 | passed | `LICENSE`, `DISCLAIMER.md`, `THIRD_PARTY_NOTICES.md`, `anlang/DISCLAIMER.md` | zhuweiye | - |
 | DOC-LIMITS-001 | 文档/安全 | 已知限制与当前状态（README 差距/状态、Windows 未验证标记） | passed | `README.md`, `README.zh-CN.md`, `docs/WINDOWS.md`, `docs/LANGUAGE_COMPLETION.md` | zhuweiye | - |
@@ -80,11 +80,14 @@ AnLangCode/AnLang 发布验收要求。
   校验（`BLD-002` passed），但这不等于 Windows 构建已验证。后续任务见 `BA-017`。
 - **证据文件**：基准 `tests/bench/baseline.json`、`tests/bench/size_baseline.json`
   与 `docs/BENCHMARKS.md` 一致；CI 证据树通过 `scripts/ci_evidence.py validate`
-  （拒绝本地模拟日志/篡改哈希）；标准库证据仪表盘与原始日志引用完整。
+  （拒绝本地模拟日志/篡改哈希）；标准库证据仪表盘与原始日志引用完整，68 个模块
+  在证据表各有一行、commit 列取自子模块真实最后提交，仅本轮实际重跑的 fresh 目标
+  标记 `本地 PASS (fresh: ...)`，未重跑目标标记“本轮未重跑”，且门禁拒绝临时目录
+  路径与 `--write` 非幂等漂移。
 - **文档与安全策略**：`SECURITY.md`、`anlang/SECURITY.md`、`DISCLAIMER.md`、
   `README.md`（Current status / Gaps）与 `docs/WINDOWS.md`（unverified 标记）等
   均已纳入门禁检查；`docs/STDLIB.md` 与子模块副本保持字节一致，MCP 标准库模块计数
-  为 63。
+  为 68。
 
 ## 验证命令
 

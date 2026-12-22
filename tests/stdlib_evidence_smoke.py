@@ -16,6 +16,18 @@ Default mode (`make stdlib-evidence-test`):
 `--write` regenerates the fresh raw logs and `docs/evidence/STDLIB_EVIDENCE.md`.
 `--capture-target <make-target>...` runs extra heavy targets once and stores
 their raw output under `docs/evidence/logs/` after checking their marker.
+
+Evidence honesty/idempotency guarantees enforced by this gate:
+  * evidence table module rows == `anlang/lib/std/*.anl` modules == MCP count;
+  * only targets actually re-run fresh this round are labelled
+    `本地 PASS (fresh: <target>)`; captured/other targets are labelled
+    `本轮未重跑` and never falsely reported as PASS;
+  * commit cells must equal the real last file commit in the `anlang`
+    submodule (`git -C anlang log -1 --format=%h -- lib/std/<m>.anl`);
+  * no scratch/temporary paths (`/tmp/...`, `mkdtemp`, etc.) may leak into the
+    dashboard or archived logs;
+  * `--write` is idempotent (volatile timings/temp paths in fresh raw logs are
+    normalized deterministically).
 """
 import re
 import subprocess
@@ -33,6 +45,17 @@ EVIDENCE_DOC = EVIDENCE_DIR / "STDLIB_EVIDENCE.md"
 BACKLOG = ROOT / "audit" / "backlog" / "STDLIB_EVIDENCE.md"
 
 FORBIDDEN = ["TBD", "TODO", "PLACEHOLDER", "待补", "待填", "占位", "N/A", "???"]
+SELF_TARGET = "stdlib-evidence-test"
+SCRATCH_PATTERNS = [
+    r"/tmp/",
+    r"/var/tmp/",
+    r"/var/folders/",
+    r"[A-Za-z]:\\[^\s'\"`]*_temp\\",
+    r"anl-stdlib-evidence-",
+    r"\bmkdtemp\b",
+    r"\btempfile\b",
+    r"\bscratch\b",
+]
 
 # Markers printed by the tests. Every fresh/logged target must contain its
 # marker in the captured output; `make stdlib-evidence-test` fails otherwise.
@@ -768,6 +791,9 @@ def validate_manifest(inventory):
     missing = sorted(set(inventory) - seen)
     if missing:
         raise SystemExit(f"modules missing from evidence manifest: {missing}")
+    if len(ROWS) != len(inventory):
+        raise SystemExit(
+            f"evidence manifest rows {len(ROWS)} != inventory modules {len(inventory)}")
 
 
 def marker_for(target):
@@ -793,10 +819,40 @@ def marker_line(output, marker):
     return None
 
 
+def normalize_log_output(text):
+    """Strip volatile values so repeated `--write` runs are byte-identical."""
+    text = re.sub(r"/(?:tmp|var/tmp|var/folders)/[^\s\"'`)\]]+", "<tmp>", text)
+    text = re.sub(r"(\b\d+ cases, )\d+(?:\.\d+)?s", r"\1<time>s", text)
+    text = re.sub(r"(\belapsed=)\d+(?:\.\d+)?(ns|µs|ms|s)\b", r"\1<time>\2", text)
+    text = re.sub(r"(\bwall )\d+(?:\.\d+)? s\b", r"\1<time> s", text)
+    text = re.sub(r"\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b",
+                  "<timestamp>", text)
+    return text
+
+
+def scratch_errors(text, label):
+    errors = []
+    for pattern in SCRATCH_PATTERNS:
+        m = re.search(pattern, text)
+        if m:
+            errors.append(
+                f"{label}: scratch/temporary path leaked: {m.group(0)!r} (pattern {pattern})")
+    return errors
+
+
 def write_log(target, output, rc):
     LOG_DIR.mkdir(parents=True, exist_ok=True)
+    body = normalize_log_output(output)
+    errors = scratch_errors(body, f"log {target}")
+    if errors:
+        print("FAIL: refusing to write log with scratch path:")
+        for e in errors:
+            print(" -", e)
+        raise SystemExit(1)
     log_path(target).write_text(
-        f"$ make {target}\n# exit_code={rc}\n{output}", encoding="utf-8")
+        f"$ make {target}\n# exit_code={rc}\n"
+        "# normalized: volatile timing/temp paths replaced for idempotent evidence\n"
+        f"{body}", encoding="utf-8")
 
 
 def capture_target(target, require_marker=True):
@@ -817,7 +873,21 @@ def capture_target(target, require_marker=True):
     print(f"captured {target}: {marker_for(target)}")
 
 
+def mcp_module_count():
+    mcp = (ROOT / "mcp" / "anlang_mcp.py").read_text(encoding="utf-8")
+    counts = re.findall(r"List\s+(\d+)\s+standard library modules", mcp)
+    if not counts:
+        raise SystemExit("mcp/anlang_mcp.py stdlib module count missing")
+    if len(set(counts)) != 1:
+        raise SystemExit(f"mcp/anlang_mcp.py has conflicting stdlib module counts: {counts}")
+    return int(counts[0])
+
+
 def check_docs_and_sync(inventory):
+    actual_files = sorted(p.name for p in ANLS.glob("*.anl"))
+    if len(actual_files) != len(inventory):
+        raise SystemExit(
+            f"anlang/lib/std has {len(actual_files)} .anl files but {len(inventory)} module declarations")
     root_doc = (ROOT / "docs" / "STDLIB.md").read_bytes()
     sub_doc = (ROOT / "anlang" / "docs" / "STDLIB.md").read_bytes()
     if root_doc != sub_doc:
@@ -827,8 +897,11 @@ def check_docs_and_sync(inventory):
         if module not in doc_text:
             raise SystemExit(f"module missing from docs/STDLIB.md: {module}")
     count = len(inventory)
-    mcp = (ROOT / "mcp" / "anlang_mcp.py").read_text(encoding="utf-8")
-    if f"List {count} standard library modules" not in mcp:
+    mcp_count = mcp_module_count()
+    if mcp_count != count:
+        raise SystemExit(
+            f"mcp/anlang_mcp.py stdlib module count {mcp_count} != {count} modules")
+    if f"List {count} standard library modules" not in (ROOT / "mcp" / "anlang_mcp.py").read_text(encoding="utf-8"):
         raise SystemExit(f"mcp/anlang_mcp.py stdlib module count is not {count}")
     for name in ["README.md", "README.zh-CN.md"]:
         text = (ROOT / name).read_text(encoding="utf-8")
@@ -853,14 +926,21 @@ def check_docs_and_sync(inventory):
 def ci_cell(targets):
     fresh = [t for t in targets if t in FRESH_TARGETS]
     logged = [t for t in targets if t in LOG_TARGETS]
+    other = [t for t in targets
+             if t not in FRESH_TARGETS and t not in LOG_TARGETS and t != SELF_TARGET]
     parts = []
     if fresh:
-        parts.append(f"本地 PASS（fresh: {', '.join(fresh)}）")
+        parts.append(f"本地 PASS (fresh: {', '.join(fresh)})")
     if logged:
-        parts.append(f"本地 PASS（log: {', '.join(logged)}）")
+        parts.append(f"本轮未重跑（历史 log marker 已校验: {', '.join(logged)}）")
+    if other:
+        parts.append(f"本轮未重跑（命令与测试脚本已校验: {', '.join(other)}）")
+    if SELF_TARGET in targets:
+        parts.append(f"当前验收门禁（{SELF_TARGET}）")
     if not parts:
-        parts.append("本地本轮未重跑（命令与测试脚本已校验）")
-    return "；".join(parts) + "；GitHub Actions 待运行（分支未推送）"
+        parts.append("本轮未重跑（命令与测试脚本已校验）")
+    parts.append("GitHub Actions 待运行（分支未推送）")
+    return "；".join(parts)
 
 
 def render_doc(inventory, commits=None):
@@ -871,7 +951,7 @@ def render_doc(inventory, commits=None):
     lines.append("")
     lines.append("本文件由 `tests/stdlib_evidence_smoke.py --write` 从仓库事实生成，禁止手工填写或留空。")
     lines.append("")
-    lines.append(f"- 标准库模块数：{len(inventory)}（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明）")
+    lines.append(f"- 标准库模块数：{len(inventory)}（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List {len(inventory)} standard library modules` 计数一致）")
     lines.append(f"- 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）")
     lines.append(f"- 证据基线提交（anlang 子模块）：`{sub_rev}`（{sub_date}）")
     lines.append("- 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`")
@@ -886,11 +966,11 @@ def render_doc(inventory, commits=None):
     lines.append("- **双后端标记**：由脚本扫描每个目标的 Makefile 命令与测试源码，确认同时包含解释器 `run` 与原生 `build` 路径；含 `LD_PRELOAD`/`libasan` 的目标标记 ASan/LSan。")
     lines.append("- **安全/负例测试**：列出该模块测试中实际存在的非法句柄、越界、畸形输入、fuzz/向量/中止等负例；不足部分写入未证明项与 audit backlog。")
     lines.append("- **性能数据**：仅登记仓库已有基准/测量输出；未建立性能门禁的模块明确写“无独立性能门禁”。")
-    lines.append("- **commit**：取 `anlang` 子模块中该 `lib/std/*.anl` 文件的最后一次提交哈希。")
-    lines.append("- **CI 结果**：区分本地实际运行（fresh 或已捕获 log）与尚未运行的 GitHub Actions；不伪造远端结果。")
+    lines.append("- **commit**：逐模块取 `anlang` 子模块中该 `lib/std/<module>.anl` 的真实最后一次提交（`git -C anlang log -1 --format=%h -- lib/std/<module>.anl`），不复用过期 SHA。")
+    lines.append("- **CI 结果**：仅本轮实际重跑并匹配 marker 的目标写 `本地 PASS (fresh: <target>)`；未重跑目标一律如实写“本轮未重跑”（历史 log marker 仅作校验，不冒充本轮 PASS）；GitHub Actions 尚未运行，不伪造远端结果。")
     lines.append("- **未证明项**：记录平台、性能、fuzz、协议/实现覆盖缺口；具体可执行任务见 `audit/backlog/STDLIB_EVIDENCE.md`。")
     lines.append("")
-    lines.append("关键 smoke 判定：`make stdlib-evidence-test` 每次重新运行 fresh 目标并比对原始 marker；logged 目标校验 `docs/evidence/logs/<target>.log` 中存在原始 marker。另在本脚本内实际执行 `std.io` 扩展输出、`std.bit` u32/u64 扩展函数、`std.testing` 正/负断言（含 abort 失败路径）的解释器与原生双后端测试。")
+    lines.append("关键 smoke 判定：`make stdlib-evidence-test` 每次重新运行 fresh 目标并比对原始 marker，刷新 `docs/evidence/logs/<target>.log`（对易变耗时/temp 路径做确定性规范化以保证 `--write` 幂等）；logged 目标不重跑，只校验 `docs/evidence/logs/<target>.log` 中的历史 marker，并在矩阵中明确标注“本轮未重跑”。另在本脚本内实际执行 `std.io` 扩展输出、`std.bit` u32/u64 扩展函数、`std.testing` 正/负断言（含 abort 失败路径）的解释器与原生双后端测试。")
     lines.append("")
     lines.append("## 2. 模块证据矩阵")
     lines.append("")
@@ -929,6 +1009,9 @@ def render_doc(inventory, commits=None):
     lines.append("3. **同步门禁增强**：`scripts/check_sync.py` 新增 `docs/STDLIB.md` 与子模块副本逐字节一致检查及 MCP 模块数一致检查；`docs/AI_TOOLING.md`、技能与 README 同步加入本目标。")
     lines.append("4. **缺失测试**：新增 `make stdlib-evidence-test` 内建双后端测试，直接覆盖 `std.testing` 全部断言的正例与失败 abort 负例、`std.io` `print_*/eprint*` 全标量路径、`std.bit` 缺失的 u64/u32 扩展边界。")
     lines.append("5. **证据落库**：本矩阵、fresh/logged 原始日志与 `audit/backlog/STDLIB_EVIDENCE.md` 一并入库，默认测试模式校验日志 marker 与矩阵完整性。")
+    lines.append("6. **68 模块刷新**：补入 `std.agent_journal` 缺失行，并按真实提交刷新 `std.agent_collab` 等 commit 列；证据表行数、`anlang/lib/std/*.anl` 实际模块数与 MCP 计数三方一致。")
+    lines.append("7. **诚实状态与安全路径**：CI 结果列仅对本轮 fresh 目标写 `本地 PASS (fresh: ...)`，未重跑目标写“本轮未重跑”；门禁拒绝“本轮未重跑”被误标 PASS、拒绝临时目录路径（如 `/tmp`）进入仪表盘与日志。")
+    lines.append("8. **生成幂等**：fresh 原始日志规范化易变计时/temp 路径，连续两次 `python3 tests/stdlib_evidence_smoke.py --write` 不产生差异。")
     lines.append("")
     lines.append("## 6. 未证明项摘要")
     lines.append("")
@@ -942,7 +1025,95 @@ def render_doc(inventory, commits=None):
     return "\n".join(lines) + "\n"
 
 
-def validate_doc_text(text, inventory):
+def parse_module_rows(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("| `std."):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not cells:
+            continue
+        m = re.match(r"^`([^`]+)`", cells[0])
+        if m:
+            rows.append((m.group(1), cells, line))
+    return rows
+
+
+def validate_evidence_counts(text, inventory, mcp_count):
+    errors = []
+    rows = parse_module_rows(text)
+    names = [name for name, _, _ in rows]
+    if len(rows) != len(inventory):
+        errors.append(
+            f"evidence table module rows {len(rows)} != actual modules {len(inventory)}")
+    if len(rows) != mcp_count:
+        errors.append(
+            f"evidence table module rows {len(rows)} != MCP module count {mcp_count}")
+    if len(names) != len(set(names)):
+        dupes = sorted({n for n in names if names.count(n) > 1})
+        errors.append(f"duplicate evidence module rows: {dupes}")
+    unknown = sorted(set(names) - set(inventory))
+    if unknown:
+        errors.append(f"unknown evidence module rows: {unknown}")
+    missing = sorted(set(inventory) - set(names))
+    if missing:
+        errors.append(f"missing evidence module rows: {missing}")
+    return errors
+
+
+def commit_cell_errors(text, inventory):
+    errors = []
+    rows = {name: cells for name, cells, _ in parse_module_rows(text)}
+    for module in sorted(inventory):
+        cells = rows.get(module)
+        if not cells or len(cells) < 9:
+            continue
+        real = module_commit(inventory[module])
+        claimed = cells[5].strip("`")
+        if claimed != real:
+            errors.append(
+                f"row for {module} stale commit cell {claimed!r} != real {real!r}")
+    return errors
+
+
+def validate_ci_cell(module, cell, targets):
+    errors = []
+    if "本地 PASS（" in cell:
+        errors.append(f"row for {module} uses legacy fullwidth PASS label")
+    if re.search(r"本地 PASS\s*\(log", cell):
+        errors.append(f"row for {module} mislabels historical log as PASS")
+    pass_groups = re.findall(r"本地 PASS \(fresh: ([^)]*)\)", cell)
+    pass_targets = []
+    for group in pass_groups:
+        pass_targets.extend(t for t in (x.strip() for x in group.split(",")) if t)
+    if "本地 PASS" in cell and not pass_groups:
+        errors.append(f"row for {module} claims PASS without fresh marker")
+    if cell.count("本地 PASS") != len(pass_groups):
+        errors.append(f"row for {module} contains unflagged PASS claim")
+    fresh_targets = [t for t in targets if t in FRESH_TARGETS]
+    for target in pass_targets:
+        if target not in FRESH_TARGETS:
+            errors.append(
+                f"row for {module} mislabels non-fresh target as PASS: {target}")
+        if target not in targets:
+            errors.append(
+                f"row for {module} PASS target not in row command: {target}")
+    if set(pass_targets) != set(fresh_targets):
+        errors.append(
+            f"row for {module} fresh PASS set {sorted(set(pass_targets))} "
+            f"!= expected {sorted(fresh_targets)}")
+    nonfresh = [t for t in targets if t not in FRESH_TARGETS and t != SELF_TARGET]
+    if nonfresh and "本轮未重跑" not in cell:
+        errors.append(f"row for {module} omits 本轮未重跑 for non-fresh targets")
+    if not fresh_targets and "本地 PASS" in cell:
+        errors.append(f"row for {module} non-fresh row mislabeled PASS")
+    if not cell or ("本地 PASS" not in cell and "本轮未重跑" not in cell
+                    and "当前验收门禁" not in cell):
+        errors.append(f"row for {module} malformed CI result cell")
+    return errors
+
+
+def validate_doc_text(text, inventory, mcp_count=None):
     errors = []
     required_headers = ["模块/能力", "测试命令", "双后端标记", "安全/负例测试",
                         "性能数据（如有）", "commit", "CI 结果", "未证明项"]
@@ -959,6 +1130,9 @@ def validate_doc_text(text, inventory):
     for token in FORBIDDEN:
         if token in text:
             errors.append(f"placeholder token found: {token}")
+    if mcp_count is not None:
+        errors.extend(validate_evidence_counts(text, inventory, mcp_count))
+    errors.extend(scratch_errors(text, "evidence dashboard"))
     for module in sorted(inventory):
         pattern = re.compile(r"^\|\s*`" + re.escape(module) + r"`(?:\s|\|)")
         hits = [ln for ln in lines if pattern.match(ln)]
@@ -970,18 +1144,19 @@ def validate_doc_text(text, inventory):
             errors.append(f"row for {module} has {len(cells)} cells, expected 9")
             continue
         cmd_cell = cells[1].strip("`")
+        row_targets = []
         if not cmd_cell.startswith("make "):
             errors.append(f"row for {module} test command malformed: {cmd_cell}")
         else:
-            for target in cmd_cell[5:].split():
+            row_targets = cmd_cell[5:].split()
+            for target in row_targets:
                 if target not in MAKEFILE_TARGETS:
                     errors.append(f"row for {module} references unknown target: {target}")
         if not cells[2] or "I+N" not in cells[2]:
             errors.append(f"row for {module} missing dual-backend marker")
         if not re.fullmatch(r"`[0-9a-f]{7,40}`", cells[5]):
             errors.append(f"row for {module} malformed commit cell: {cells[5]}")
-        if not cells[6] or ("本地 PASS" not in cells[6] and "未重跑" not in cells[6]):
-            errors.append(f"row for {module} malformed CI result cell")
+        errors.extend(validate_ci_cell(module, cells[6], row_targets))
     return errors
 
 
@@ -989,7 +1164,8 @@ def verify_evidence_doc(inventory):
     if not EVIDENCE_DOC.is_file():
         raise SystemExit(f"missing evidence dashboard: {EVIDENCE_DOC}")
     text = EVIDENCE_DOC.read_text(encoding="utf-8")
-    errors = validate_doc_text(text, inventory)
+    mcp_count = mcp_module_count()
+    errors = validate_doc_text(text, inventory, mcp_count=mcp_count)
     if errors:
         print("evidence dashboard validation failed:")
         for e in errors:
@@ -1001,6 +1177,12 @@ def verify_evidence_doc(inventory):
         commits = existing_commits_from_doc(text, inventory)
         expected = render_doc(inventory, commits=commits)
     else:
+        cerrs = commit_cell_errors(text, inventory)
+        if cerrs:
+            print("evidence dashboard commit validation failed:")
+            for e in cerrs:
+                print(" -", e)
+            raise SystemExit(1)
         expected = render_doc(inventory)
     if text != expected:
         print("evidence dashboard is stale; rerun: python3 tests/stdlib_evidence_smoke.py --write")
@@ -1029,12 +1211,30 @@ def check_logs_for_targets(targets, check_marker=True):
         if not path.is_file():
             raise SystemExit(f"missing raw evidence log: {path}")
         text = path.read_text(encoding="utf-8")
+        errors = scratch_errors(text, f"raw evidence log {path.name}")
+        if errors:
+            for e in errors:
+                print("FAIL:", e)
+            raise SystemExit(1)
         if check_marker:
             marker = marker_for(target)
             if marker not in text:
                 raise SystemExit(f"raw evidence log {path} lacks marker {marker!r}")
         if "exit_code=0" not in text:
             raise SystemExit(f"raw evidence log {path} did not record exit_code=0")
+
+
+def verify_all_logs_clean():
+    if not LOG_DIR.is_dir():
+        raise SystemExit(f"missing evidence log directory: {LOG_DIR}")
+    for path in sorted(LOG_DIR.glob("*.log")):
+        text = path.read_text(encoding="utf-8")
+        errors = scratch_errors(text, f"evidence log {path.name}")
+        if errors:
+            print("evidence logs validation failed:")
+            for e in errors:
+                print(" -", e)
+            raise SystemExit(1)
 
 
 def run_fresh_targets(write=False, print_markers=False):
@@ -1230,20 +1430,63 @@ def run_gap_tests():
                 raise SystemExit(f"negative gap test {name}: native abort boundary wrong: out={rn.stdout!r} err={rn.stderr!r}")
             if b"abort" not in ri.stderr.lower():
                 raise SystemExit(f"negative gap test {name}: interpreter missing abort diagnostic")
-        # Negative validator fixtures: missing module row, placeholder token and
-        # missing column must be rejected (guards against empty/placeholder docs).
+        # Negative validator fixtures: missing/duplicate module rows, placeholder
+        # token, missing column, MCP count mismatch, stale commit, non-fresh row
+        # falsely labelled PASS and scratch paths must all be rejected.
         inventory = module_inventory()
-        base = EVIDENCE_DOC.read_text(encoding="utf-8") if EVIDENCE_DOC.is_file() else render_doc(inventory)
+        base = EVIDENCE_DOC.read_text(encoding="utf-8")
+        count = len(inventory)
+        base_errors = validate_doc_text(base, inventory, mcp_count=count)
+        if base_errors:
+            raise SystemExit("positive evidence dashboard fixture rejected: " +
+                             "; ".join(base_errors))
+        def replace_ci(text, module, new_ci):
+            out = []
+            changed = False
+            for ln in text.splitlines():
+                if ln.startswith("| `" + module + "`"):
+                    cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                    cells[6] = new_ci
+                    out.append("| " + " | ".join(cells) + " |")
+                    changed = True
+                else:
+                    out.append(ln)
+            if not changed:
+                raise SystemExit(f"fixture mutation could not find row {module}")
+            return "\n".join(out) + "\n"
+        io_row = next(ln for ln in base.splitlines()
+                      if ln.startswith("| `std.io`"))
         mutations = [
             ("missing_module", "\n".join(ln for ln in base.splitlines()
                                          if not ln.startswith("| `std.io`")) + "\n"),
+            ("duplicate_module", base + io_row + "\n"),
             ("placeholder", base.replace("无已知未证明项", "TBD", 1)),
             ("missing_column", base.replace("| 未证明项 |", "|", 1)),
+            ("unrerun_mislabeled_pass",
+             replace_ci(base, "std.agent_memory",
+                        "本地 PASS (fresh: agent-memory-test)")),
+            ("legacy_log_pass",
+             replace_ci(base, "std.array", "本地 PASS（log: test, consistency-test）")),
+            ("scratch_path", base.replace("无已知未证明项",
+                                          "/tmp/anl-stdlib-evidence-scratch", 1)),
         ]
         for name, mutated in mutations:
-            errs = validate_doc_text(mutated, inventory)
+            errs = validate_doc_text(mutated, inventory, mcp_count=count)
             if not errs:
                 raise SystemExit(f"negative validator fixture {name} was not rejected")
+        # Count mismatch (MCP vs rows vs inventory) must be rejected.
+        if not validate_evidence_counts(base, inventory, count + 1):
+            raise SystemExit("negative count fixture MCP mismatch was not rejected")
+        # Corrupt the commit cell directly.
+        lines = []
+        for ln in base.splitlines():
+            if ln.startswith("| `std.io`"):
+                cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                cells[5] = "`deadbee`"
+                ln = "| " + " | ".join(cells) + " |"
+            lines.append(ln)
+        if not commit_cell_errors("\n".join(lines) + "\n", inventory):
+            raise SystemExit("negative fixture stale commit cell was not rejected")
     print("gap tests ok: std.io/std.bit/std.testing positive+negative dual-backend and evidence validator fixtures")
 
 
@@ -1251,9 +1494,13 @@ def write_evidence(inventory):
     verify_backlog()
     run_fresh_targets(write=True, print_markers=True)
     check_logs_for_targets(LOG_TARGETS)
+    verify_all_logs_clean()
     EVIDENCE_DIR.mkdir(parents=True, exist_ok=True)
     EVIDENCE_DOC.write_text(render_doc(inventory), encoding="utf-8")
-    errors = validate_doc_text(EVIDENCE_DOC.read_text(encoding="utf-8"), inventory)
+    text = EVIDENCE_DOC.read_text(encoding="utf-8")
+    errors = validate_doc_text(text, inventory, mcp_count=mcp_module_count())
+    if not submodule_is_shallow():
+        errors.extend(commit_cell_errors(text, inventory))
     if errors:
         print("generated evidence dashboard failed validation:")
         for e in errors:
@@ -1288,6 +1535,7 @@ def main(argv):
         raise SystemExit("usage: stdlib_evidence_smoke.py [--write|--capture-target T...|--list]")
     verify_evidence_doc(inventory)
     verify_backlog()
+    verify_all_logs_clean()
     run_gap_tests()
     check_logs_for_targets(FRESH_TARGETS + LOG_TARGETS)
     run_fresh_targets(write=False, print_markers=True)

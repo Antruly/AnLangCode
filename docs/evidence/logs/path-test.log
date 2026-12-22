@@ -1,4 +1,5 @@
 $ make path-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/path_normalize_smoke.py
 path normalize smoke ok

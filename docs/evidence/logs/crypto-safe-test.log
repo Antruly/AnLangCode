@@ -1,4 +1,5 @@
 $ make crypto-safe-test
 # exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
 python3 tests/crypto_safe_smoke.py
 crypto safe smoke ok
