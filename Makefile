@@ -1200,6 +1200,11 @@ ffi-test: all $(TEST_FFI_LIB)
 ffi-aggregate-test: all $(TEST_FFI_LIB)
 	python3 tests/ffi_aggregate_smoke.py
 
+ffi-union-varargs-test: all $(TEST_FFI_LIB)
+	python3 tests/ffi_union_varargs_smoke.py
+	python3 tests/ffi_aggregate_smoke.py
+	python3 tests/ffi_smoke.py
+
 ffi-multi-callback-test: all $(TEST_FFI_LIB)
 	python3 tests/ffi-multi-callback_smoke.py
 

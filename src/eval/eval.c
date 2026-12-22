@@ -4048,20 +4048,7 @@ static void eval_ffi_libs_close(anl_eval_ctx *ev) {
 
 static bool ffi_reject_aggregate(anl_eval_ctx *ev, const anl_sexpr *form,
                                  const anl_ffi_abi_type *abi, bool is_return) {
-  if (abi->has_union) {
-    return ev_fail(
-        ev, form, ANL_DIAG_UNSUPPORTED,
-        is_return
-            ? "reference interpreter does not support union FFI aggregate returns by value"
-            : "reference interpreter does not support union FFI aggregate arguments by value");
-  }
-  if (abi->has_nested) {
-    return ev_fail(
-        ev, form, ANL_DIAG_UNSUPPORTED,
-        is_return
-            ? "reference interpreter does not support nested FFI aggregate returns by value"
-            : "reference interpreter does not support nested FFI aggregate arguments by value");
-  }
+  (void)abi;
   return ev_fail(
       ev, form, ANL_DIAG_UNSUPPORTED,
       is_return
@@ -4202,6 +4189,165 @@ static void ffi_place_scalar_bits(anl_ffi_call_frame *cframe,
   }
 }
 
+static bool ffi_vararg_type_from_value(const anl_eval_value *arg,
+                                       anl_ffi_type *out) {
+  if (arg == NULL || arg->type == NULL || out == NULL) {
+    return false;
+  }
+  memset(out, 0, sizeof(*out));
+  switch (arg->type->kind) {
+    case ANL_SEM_BOOL:
+      out->kind = ANL_FFI_INT;
+      out->bits = 32u;
+      out->is_signed = true;
+      out->size = 4u;
+      out->align = 4u;
+      return true;
+    case ANL_SEM_INT: {
+      unsigned bits = arg->type->bits;
+      if (bits == 0u || bits > 64u) {
+        return false;
+      }
+      if (bits < 32u) {
+        bits = 32u;
+        out->is_signed = true;
+      } else {
+        out->is_signed = arg->type->is_signed;
+      }
+      out->kind = ANL_FFI_INT;
+      out->bits = bits;
+      out->size = bits / 8u;
+      out->align = out->size;
+      return true;
+    }
+    case ANL_SEM_FLOAT:
+      if (arg->type->bits != 32u && arg->type->bits != 64u) {
+        return false;
+      }
+      out->kind = ANL_FFI_FLOAT;
+      out->bits = 64u;
+      out->size = 8u;
+      out->align = 8u;
+      return true;
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      out->kind = ANL_FFI_POINTER;
+      out->bits = 64u;
+      out->size = 8u;
+      out->align = 8u;
+      return true;
+    case ANL_SEM_FFI_AGG: {
+      if (arg->type->ffi_desc == NULL) {
+        return false;
+      }
+      anl_ffi_type info;
+      if (!anl_ffi_type_desc_info(arg->type->ffi_desc, &info) ||
+          info.size == 0u) {
+        return false;
+      }
+      *out = info;
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+static bool ffi_vararg_scalar_bits(const anl_ffi_type *ft,
+                                   const anl_eval_value *arg,
+                                   uint64_t *out_bits) {
+  if (ft == NULL || arg == NULL || arg->type == NULL || out_bits == NULL) {
+    return false;
+  }
+  if (ft->kind == ANL_FFI_INT) {
+    uint64_t raw = 0u;
+    if (arg->type->kind == ANL_SEM_BOOL) {
+      raw = arg->as.boolean ? 1u : 0u;
+    } else if (arg->type->kind == ANL_SEM_INT) {
+      raw = arg->as.integer;
+      if (arg->type->bits < 32u) {
+        const uint64_t mask = int_mask(arg->type->bits);
+        raw &= mask;
+        if (arg->type->is_signed &&
+            (raw & (1u << (arg->type->bits - 1u))) != 0u) {
+          raw |= (~mask) & 0xffffffffu;
+        }
+      }
+    } else {
+      return false;
+    }
+    *out_bits = raw & int_mask(ft->bits);
+    return true;
+  }
+  if (ft->kind == ANL_FFI_FLOAT) {
+    if (arg->type->kind != ANL_SEM_FLOAT) {
+      return false;
+    }
+    if (ft->bits == 32u) {
+      const float f = (float)arg->as.floating;
+      uint32_t raw = 0u;
+      memcpy(&raw, &f, sizeof(raw));
+      *out_bits = (uint64_t)raw;
+    } else {
+      const double d = arg->as.floating;
+      memcpy(out_bits, &d, sizeof(double));
+    }
+    return true;
+  }
+  if (ft->kind == ANL_FFI_POINTER) {
+    if (arg->type->kind != ANL_SEM_PTR &&
+        arg->type->kind != ANL_SEM_PTR_MUT) {
+      return false;
+    }
+    *out_bits = arg->as.integer;
+    return true;
+  }
+  return false;
+}
+
+static bool ffi_place_aggregate_arg(anl_eval_ctx *ev, const anl_sexpr *form,
+                                    const anl_ffi_type *pt,
+                                    const anl_eval_value *arg,
+                                    const ffi_arg_plan *plan,
+                                    anl_ffi_call_frame *cframe,
+                                    uint8_t *stack_buf) {
+  if (pt->size == 0u) {
+    return ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                   "reference interpreter does not support this FFI aggregate "
+                   "argument by value");
+  }
+  uint8_t *tmp = (uint8_t *)ev_alloc(ev, pt->size, 1);
+  if (tmp == NULL) {
+    return false;
+  }
+  memset(tmp, 0, pt->size);
+  if (!ffi_encode_value(ev, pt, arg, tmp, 0, pt->size, 0)) {
+    return ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                   "FFI argument does not match binding");
+  }
+  if (plan->on_stack) {
+    memcpy(stack_buf + plan->stack_off, tmp, pt->size);
+  } else {
+    for (unsigned c = 0u; c < plan->eightbytes; ++c) {
+      const size_t off = (size_t)c * 8u;
+      size_t chunk = pt->size - off;
+      if (chunk > 8u) {
+        chunk = 8u;
+      }
+      uint64_t bits = 0u;
+      for (size_t j = 0; j < chunk; ++j) {
+        bits |= (uint64_t)tmp[off + j] << (8u * j);
+      }
+      if (plan->cls[c] == ANL_FFI_ABI_SSE) {
+        cframe->sse[plan->sse_slot[c]] = bits;
+      } else {
+        cframe->gp[plan->gp_slot[c]] = bits;
+      }
+    }
+  }
+  return true;
+}
+
 static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
                                        anl_eval_frame *frame,
                                        const anl_ffi_function *fn, void *func,
@@ -4209,14 +4355,16 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
                                        const anl_sexpr *form) {
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
-  if (func == NULL || len < arg_start || len - arg_start != fn->param_count) {
+  if (func == NULL || len < arg_start) {
     ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
             "reference interpreter does not support this FFI signature");
     return NULL;
   }
-  if (fn->variadic) {
+  const size_t argc = len - arg_start;
+  if ((!fn->variadic && argc != fn->param_count) ||
+      (fn->variadic && argc < fn->param_count)) {
     ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-            "reference interpreter does not support variadic FFI calls");
+            "reference interpreter does not support this FFI signature");
     return NULL;
   }
   if (!anl_ffi_sysv_call_supported()) {
@@ -4227,14 +4375,35 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   }
   ffi_cb_binding saved_bindings[FFI_MAX_CALLBACKS];
   memcpy(saved_bindings, g_cb_bindings, sizeof(saved_bindings));
+  anl_eval_value *result = NULL;
   ffi_arg_plan *plans = NULL;
-  if (fn->param_count > 0u) {
-    plans = (ffi_arg_plan *)ev_alloc(
-        ev, fn->param_count * sizeof(ffi_arg_plan), _Alignof(ffi_arg_plan));
-    if (plans == NULL) {
-      return NULL;
+  anl_ffi_type *extra_types = NULL;
+  anl_eval_value **arg_values = NULL;
+  if (argc > 0u) {
+    plans = (ffi_arg_plan *)ev_alloc(ev, argc * sizeof(ffi_arg_plan),
+                                     _Alignof(ffi_arg_plan));
+    arg_values = (anl_eval_value **)ev_alloc(
+        ev, argc * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (fn->variadic) {
+      extra_types = (anl_ffi_type *)ev_alloc(ev, argc * sizeof(anl_ffi_type),
+                                             _Alignof(anl_ffi_type));
     }
-    memset(plans, 0, fn->param_count * sizeof(ffi_arg_plan));
+    if (plans == NULL || arg_values == NULL ||
+        (fn->variadic && extra_types == NULL)) {
+      goto done;
+    }
+    memset(plans, 0, argc * sizeof(ffi_arg_plan));
+    memset(arg_values, 0, argc * sizeof(anl_eval_value *));
+    if (extra_types != NULL) {
+      memset(extra_types, 0, argc * sizeof(anl_ffi_type));
+    }
+    for (size_t i = 0; i < argc; ++i) {
+      arg_values[i] = frame_temp(ev, frame, items[arg_start + i],
+                                 items[arg_start + i]);
+      if (arg_values[i] == NULL) {
+        goto done;
+      }
+    }
   }
 
   bool ret_sret = false;
@@ -4249,42 +4418,55 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (!ffi_scalar_supported(&fn->ret)) {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
                 "reference interpreter does not support this FFI return type");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       break;
     case ANL_FFI_POINTER:
       if (fn->ret.sig != NULL || !ffi_scalar_supported(&fn->ret)) {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
                 "reference interpreter does not support this FFI return type");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       break;
     case ANL_FFI_AGGREGATE:
       if (!anl_ffi_classify_aggregate(&fn->ret, &ret_abi)) {
         ffi_reject_aggregate(ev, form, &ret_abi, true);
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       ret_sret = ret_abi.memory;
       break;
     default:
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
               "reference interpreter does not support this FFI return type");
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
+      goto done;
   }
 
   unsigned gp_used = ret_sret ? 1u : 0u;
   unsigned sse_used = 0u;
   size_t stack_used = 0u;
   size_t callback_count = 0u;
-  for (size_t i = 0; i < fn->param_count; ++i) {
-    if (!ffi_plan_param(ev, form, &fn->params[i], &plans[i], &gp_used,
-                        &sse_used, &stack_used, &callback_count)) {
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
+  for (size_t i = 0; i < argc; ++i) {
+    const anl_ffi_type *pt = NULL;
+    if (i < fn->param_count) {
+      pt = &fn->params[i];
+    } else {
+      if (arg_values[i]->type != NULL &&
+          arg_values[i]->type->kind == ANL_SEM_CALLBACK_FN) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                "reference interpreter does not support variadic callback "
+                "arguments");
+        goto done;
+      }
+      if (!ffi_vararg_type_from_value(arg_values[i], &extra_types[i])) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                "variadic FFI argument type is not supported");
+        goto done;
+      }
+      pt = &extra_types[i];
+    }
+    if (!ffi_plan_param(ev, form, pt, &plans[i], &gp_used, &sse_used,
+                        &stack_used, &callback_count)) {
+      goto done;
     }
   }
 
@@ -4294,8 +4476,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   if (stack_used > 0u) {
     stack_buf = (uint8_t *)ev_alloc(ev, stack_used, 1);
     if (stack_buf == NULL) {
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
+      goto done;
     }
     memset(stack_buf, 0, stack_used);
     cframe.stack = stack_buf;
@@ -4305,30 +4486,23 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   if (ret_sret) {
     sret_buf = (uint8_t *)ev_alloc(ev, fn->ret.size, 1);
     if (sret_buf == NULL) {
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
+      goto done;
     }
     memset(sret_buf, 0, fn->ret.size);
     cframe.gp[0] = (uint64_t)(uintptr_t)sret_buf;
   }
 
-  anl_eval_value *result = NULL;
-  for (size_t i = 0; i < fn->param_count; ++i) {
-    anl_eval_value *arg = frame_temp(ev, frame, items[arg_start + i],
-                                    items[arg_start + i]);
-    if (arg == NULL) {
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
-    }
-    const anl_ffi_type *pt = &fn->params[i];
+  for (size_t i = 0; i < argc; ++i) {
+    const anl_ffi_type *pt = i < fn->param_count ? &fn->params[i]
+                                                 : &extra_types[i];
     const ffi_arg_plan *plan = &plans[i];
+    anl_eval_value *arg = arg_values[i];
     if (plan->is_callback) {
       if (arg->type == NULL || arg->type->kind != ANL_SEM_CALLBACK_FN ||
           arg->as.callback_entry == NULL) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "callback argument requires an exported C function");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       plans[i].callback_entry = (const anl_fn_entry *)arg->as.callback_entry;
       ffi_place_scalar_bits(&cframe, plan, stack_buf, plan->callback_bits,
@@ -4336,45 +4510,21 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       continue;
     }
     if (pt->kind == ANL_FFI_AGGREGATE) {
-      if (pt->size == 0u) {
-        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                "reference interpreter does not support this FFI aggregate "
-                "argument by value");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+      if (!ffi_place_aggregate_arg(ev, form, pt, arg, plan, &cframe,
+                                   stack_buf)) {
+        goto done;
       }
-      uint8_t *tmp = (uint8_t *)ev_alloc(ev, pt->size, 1);
-      if (tmp == NULL) {
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
-      }
-      memset(tmp, 0, pt->size);
-      if (!ffi_encode_value(ev, pt, arg, tmp, 0, pt->size, 0)) {
+      continue;
+    }
+    if (i >= fn->param_count) {
+      uint64_t bits = 0u;
+      if (!ffi_vararg_scalar_bits(pt, arg, &bits)) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
-                "FFI argument does not match binding");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+                "variadic FFI argument type is not supported");
+        goto done;
       }
-      if (plan->on_stack) {
-        memcpy(stack_buf + plan->stack_off, tmp, pt->size);
-      } else {
-        for (unsigned c = 0u; c < plan->eightbytes; ++c) {
-          const size_t off = (size_t)c * 8u;
-          size_t chunk = pt->size - off;
-          if (chunk > 8u) {
-            chunk = 8u;
-          }
-          uint64_t bits = 0u;
-          for (size_t j = 0; j < chunk; ++j) {
-            bits |= (uint64_t)tmp[off + j] << (8u * j);
-          }
-          if (plan->cls[c] == ANL_FFI_ABI_SSE) {
-            cframe.sse[plan->sse_slot[c]] = bits;
-          } else {
-            cframe.gp[plan->gp_slot[c]] = bits;
-          }
-        }
-      }
+      ffi_place_scalar_bits(&cframe, plan, stack_buf, bits,
+                            pt->kind == ANL_FFI_FLOAT);
       continue;
     }
     uint64_t bits = 0u;
@@ -4383,8 +4533,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (arg->type == NULL || arg->type->kind != ANL_SEM_INT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       bits = arg->as.integer & int_mask(pt->bits);
       if (pt->size < 8u) {
@@ -4394,16 +4543,14 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (arg->type == NULL || arg->type->kind != ANL_SEM_BOOL) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       bits = arg->as.boolean ? 1u : 0u;
     } else if (pt->kind == ANL_FFI_FLOAT) {
       if (arg->type == NULL || arg->type->kind != ANL_SEM_FLOAT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       is_float = true;
       if (pt->bits == 32u) {
@@ -4421,25 +4568,24 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
            arg->type->kind != ANL_SEM_PTR_MUT)) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI pointer argument requires a raw pointer");
-        ffi_cb_bindings_restore(saved_bindings);
-        return NULL;
+        goto done;
       }
       bits = arg->as.integer;
     } else {
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
               "reference interpreter does not support this FFI argument type");
-      ffi_cb_bindings_restore(saved_bindings);
-      return NULL;
+      goto done;
     }
     ffi_place_scalar_bits(&cframe, plan, stack_buf, bits, is_float);
   }
 
-  for (size_t i = 0; i < fn->param_count; ++i) {
+  for (size_t i = 0; i < argc; ++i) {
     if (plans[i].is_callback) {
       g_cb_bindings[plans[i].callback_slot].eval = ev;
       g_cb_bindings[plans[i].callback_slot].entry = plans[i].callback_entry;
     }
   }
+  cframe.sse_count = fn->variadic ? (sse_used > 8u ? 8u : sse_used) : 0u;
   uint64_t gp_out[2] = {0u, 0u};
   uint64_t sse_out[2] = {0u, 0u};
   anl_ffi_sysv_call(func, &cframe, gp_out, sse_out);
@@ -4518,6 +4664,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
               "reference interpreter does not support this FFI return type");
       break;
   }
+done:
   ffi_cb_bindings_restore(saved_bindings);
   return result;
 }
@@ -4581,6 +4728,40 @@ static anl_eval_value *eval_ffi_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         return NULL;
       }
       fields[idx] = v;
+    }
+    if (anl_ffi_type_desc_is_union(desc)) {
+      uint8_t *tmp = (uint8_t *)ev_alloc(ev, desc_type.size, 1);
+      if (tmp == NULL) {
+        return NULL;
+      }
+      memset(tmp, 0, desc_type.size);
+      for (size_t i = 3; i < len; ++i) {
+        const anl_sexpr *field = items[i];
+        const anl_sexpr *name = field->as.list.items[1];
+        for (size_t j = 0; j < count; ++j) {
+          const anl_ffi_field_info *info =
+              anl_ffi_type_desc_field(desc, j);
+          if (info != NULL && info->name_len == name->as.atom.len &&
+              memcmp(info->name, name->as.atom.data, info->name_len) == 0) {
+            if (fields[j] == NULL ||
+                !ffi_encode_value(ev, &info->type, fields[j], tmp, 0,
+                                  desc_type.size, 0)) {
+              ev_fail(ev, field, ANL_DIAG_TYPE_MISMATCH,
+                      "FFI union field does not match binding");
+              return NULL;
+            }
+            break;
+          }
+        }
+      }
+      anl_eval_value *decoded = NULL;
+      if (!ffi_decode_value(ev, &desc_type, tmp, 0, desc_type.size, &decoded,
+                            0)) {
+        ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+                "reference interpreter cannot decode this FFI union");
+        return NULL;
+      }
+      return decoded;
     }
     anl_sem_type *type = rt_type_ffi_agg(ev, &desc_type);
     anl_eval_value *out = val_new(ev, type);

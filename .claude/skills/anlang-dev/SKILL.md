@@ -61,7 +61,8 @@ make unchecked-prims5-test # unchecked str/vec/bytes hot-path reads/writes/copie
 make prims6-test      # simd.sub_u8/add_u8, unchecked digit parsers, vec/bytes data_addr + ptr access, objdump evidence
 make c-abi-test       # anlangc build --shared/--static C ABI libraries + bytes <-> C bridge
 make ffi-test         # .anlbind parse/layout/effects/unsafe, ffi-check/ffi-run/ffi-emit-llvm interpreter vs clang parity, libc/libm, float/small aggregate returns, callbacks, globals, .anldep policy, explicit rejections and ASan/LSan
-make ffi-aggregate-test # FFI aggregate/float SysV call boundary: by-value aggregate args (eightbyte coercion/stack), small register and sret aggregate returns, mixed int/float and >6/>3 args, union/nested/variadic/over-limit-callback E_UNSUPPORTED rejections, ASan/LSan
+make ffi-aggregate-test # FFI aggregate/float SysV call boundary: by-value aggregate args (eightbyte coercion/stack), small register and sret aggregate returns, mixed int/float and >6/>3 args, over-limit/aggregate callback E_UNSUPPORTED rejections, ASan/LSan
+make ffi-union-varargs-test # FFI union/nested aggregate/variadic SysV ABI: by-value unions (SSE-only, merged INTEGER, >16-byte sret/byval, spills), nested aggregates, variadic promotions/aggregate varargs/%al SSE count, ABI IR assertions, negative diagnostics, interpreter vs clang parity, ASan/LSan, ffi-test/ffi-aggregate regressions (FFI_UNION_VARARGS_OK)
 make ffi-multi-callback-test # FFI multi-callback calls: multiple callback args (same/mixed signatures, stack passing, 16-callback boundary, nested/reentrant callbacks, lib.symbol), callback signature/over-limit rejections, interpreter vs clang parity, ASan/LSan
 make bytes-raw-test   # bytes.new_from_raw/append_raw/copy_to_raw dual-backend + unsafe checks
 make unicode-case-test # Unicode case/property/trim dual-backend vectors + lookup performance sanity

@@ -1402,11 +1402,9 @@ static bool ffi_abi_validate(const anl_ffi_type *ft, unsigned depth,
   if (ft->desc != NULL) {
     if (ft->desc->kind == FFI_NAMED_UNION) {
       out->has_union = true;
-      return false;
     }
     if (depth > 0u) {
       out->has_nested = true;
-      return false;
     }
     const size_t count = anl_ffi_type_desc_field_count(ft->desc);
     if (count == 0u) {
@@ -1540,6 +1538,8 @@ _Static_assert(offsetof(anl_ffi_call_frame, sse) == 48u, "sse offset");
 _Static_assert(offsetof(anl_ffi_call_frame, stack) == 112u, "stack offset");
 _Static_assert(offsetof(anl_ffi_call_frame, stack_bytes) == 120u,
                "stack_bytes offset");
+_Static_assert(offsetof(anl_ffi_call_frame, sse_count) == 128u,
+               "sse_count offset");
 __asm__(
     ".text\n"
     ".globl anl_ffi_sysv_call\n"
@@ -1581,6 +1581,7 @@ __asm__(
     "  movq 88(%r12), %xmm5\n"
     "  movq 96(%r12), %xmm6\n"
     "  movq 104(%r12), %xmm7\n"
+    "  movzbl 128(%r12), %eax\n"
     "  call *%r14\n"
     "  mov %rax, 0(%rbx)\n"
     "  mov %rdx, 8(%rbx)\n"

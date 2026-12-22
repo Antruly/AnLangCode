@@ -1,6 +1,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdarg.h>
 #include <string.h>
 
 int anl_test_apply_cb(int (*cb)(int, int), int a, int b) { return cb(a, b); }
@@ -317,7 +318,300 @@ int32_t anl_test_outer_sum(anl_test_outer v) {
 
 int32_t anl_test_union_sum(anl_test_uvalue v) { return v.i; }
 
-int32_t anl_test_variadic_sum(int32_t n, ...) { return n; }
+/* Union / nested aggregate / variadic helpers (ffi-union-varargs-test). */
+typedef union anl_test_fonly {
+  float a;
+  float b;
+} anl_test_fonly;
+
+typedef union anl_test_dvalue {
+  double d;
+  int64_t i;
+} anl_test_dvalue;
+
+typedef union anl_test_dvec {
+  anl_test_dpair pair;
+  double d[2];
+} anl_test_dvec;
+
+typedef union anl_test_ularge {
+  anl_test_large s;
+  int64_t arr[4];
+} anl_test_ularge;
+
+typedef struct anl_test_with_u {
+  anl_test_uvalue u;
+  int32_t k;
+} anl_test_with_u;
+
+typedef struct anl_test_nest_f {
+  anl_test_inner inner;
+  double d;
+} anl_test_nest_f;
+
+typedef struct anl_test_nest_big {
+  anl_test_inner inner;
+  int64_t a;
+  int64_t b;
+} anl_test_nest_big;
+
+typedef struct anl_test_nest_deep {
+  anl_test_with_u wu;
+  anl_test_inner in;
+} anl_test_nest_deep;
+
+anl_test_uvalue anl_test_make_uvalue_i(int32_t i) {
+  anl_test_uvalue r;
+  r.i = i;
+  return r;
+}
+
+anl_test_uvalue anl_test_add_uvalue(anl_test_uvalue a, anl_test_uvalue b) {
+  anl_test_uvalue r;
+  r.i = a.i + b.i;
+  return r;
+}
+
+int32_t anl_test_uvalue_i(anl_test_uvalue v) { return v.i; }
+float anl_test_uvalue_f(anl_test_uvalue v) { return v.f; }
+
+anl_test_fonly anl_test_make_fonly(float x) {
+  anl_test_fonly r;
+  r.a = x;
+  return r;
+}
+
+float anl_test_fonly_plus_f(anl_test_fonly v, float k) { return v.a + k; }
+double anl_test_fonly_plus_d(anl_test_fonly v, double d) {
+  return (double)v.a + d;
+}
+
+anl_test_dvalue anl_test_make_dvalue_d(double d) {
+  anl_test_dvalue r;
+  r.d = d;
+  return r;
+}
+
+anl_test_dvalue anl_test_make_dvalue_i(int64_t i) {
+  anl_test_dvalue r;
+  r.i = i;
+  return r;
+}
+
+int64_t anl_test_dvalue_bits(anl_test_dvalue v) { return v.i; }
+double anl_test_dvalue_mix(anl_test_dvalue v, double d) { return v.d + d; }
+
+anl_test_dvec anl_test_make_dvec(double a, double b) {
+  anl_test_dvec r;
+  r.pair.x = a;
+  r.pair.y = b;
+  return r;
+}
+
+double anl_test_dvec_plus(anl_test_dvec v, double d) {
+  return v.pair.x * 2.0 + v.pair.y + d;
+}
+
+anl_test_ularge anl_test_make_ularge(int64_t base) {
+  anl_test_ularge r;
+  memset(&r, 0, sizeof(r));
+  r.s.a = base;
+  r.s.b = base + 1;
+  r.s.c = base + 2;
+  return r;
+}
+
+int64_t anl_test_ularge_sum(anl_test_ularge v) {
+  return v.arr[0] + v.arr[1] + v.arr[2] + v.arr[3];
+}
+
+int32_t anl_test_with_u_sum(anl_test_with_u v) { return v.u.i + v.k; }
+
+typedef struct anl_test_with_dv {
+  int32_t k;
+  anl_test_dvalue u;
+} anl_test_with_dv;
+
+anl_test_with_dv anl_test_make_with_dv(int32_t k, double d) {
+  anl_test_with_dv r;
+  r.k = k;
+  r.u.d = d;
+  return r;
+}
+
+double anl_test_with_dv_sum(anl_test_with_dv v) {
+  return (double)v.k + v.u.d;
+}
+
+anl_test_with_u anl_test_make_with_u(int32_t i, int32_t k) {
+  anl_test_with_u r;
+  r.u.i = i;
+  r.k = k;
+  return r;
+}
+
+anl_test_inner anl_test_make_inner(int32_t x, int32_t y) {
+  anl_test_inner r = {x, y};
+  return r;
+}
+
+anl_test_outer anl_test_make_outer(int32_t x, int32_t y, int32_t z) {
+  anl_test_outer r = {{x, y}, z};
+  return r;
+}
+
+anl_test_nest_f anl_test_make_nest_f(int32_t x, int32_t y, double d) {
+  anl_test_nest_f r = {{x, y}, d};
+  return r;
+}
+
+double anl_test_nest_f_sum(anl_test_nest_f v) {
+  return (double)v.inner.x + (double)v.inner.y + v.d;
+}
+
+anl_test_nest_big anl_test_make_nest_big(int32_t x, int32_t y, int64_t a,
+                                         int64_t b) {
+  anl_test_nest_big r = {{x, y}, a, b};
+  return r;
+}
+
+int64_t anl_test_nest_big_sum(anl_test_nest_big v) {
+  return (int64_t)v.inner.x + (int64_t)v.inner.y + v.a + v.b;
+}
+
+anl_test_nest_deep anl_test_make_nest_deep(int32_t i, int32_t k, int32_t x,
+                                           int32_t y) {
+  anl_test_with_u wu;
+  wu.u.i = i;
+  wu.k = k;
+  anl_test_inner in = {x, y};
+  anl_test_nest_deep r = {wu, in};
+  return r;
+}
+
+int32_t anl_test_nest_deep_sum(anl_test_nest_deep v) {
+  return v.wu.u.i + v.wu.k + v.in.x + v.in.y;
+}
+
+int32_t anl_test_variadic_sum(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) s += va_arg(ap, int32_t);
+  va_end(ap);
+  return s;
+}
+
+double anl_test_variadic_dsum(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double s = 0.0;
+  for (int32_t i = 0; i < n; ++i) s += va_arg(ap, double);
+  va_end(ap);
+  return s;
+}
+
+double anl_test_variadic_mixed(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double s = 0.0;
+  for (int32_t i = 0; i < n; ++i) {
+    int32_t iv = va_arg(ap, int32_t);
+    double dv = va_arg(ap, double);
+    s += (double)iv * 10.0 + dv;
+  }
+  va_end(ap);
+  return s;
+}
+
+int32_t anl_test_variadic_point(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    anl_test_point p = va_arg(ap, anl_test_point);
+    s += p.x * 10 + p.y;
+  }
+  va_end(ap);
+  return s;
+}
+
+anl_test_point anl_test_variadic_make_point(int32_t x, ...) {
+  va_list ap;
+  va_start(ap, x);
+  int32_t y = va_arg(ap, int32_t);
+  va_end(ap);
+  anl_test_point r = {x, y};
+  return r;
+}
+
+anl_test_large anl_test_variadic_make_large(int32_t a, ...) {
+  va_list ap;
+  va_start(ap, a);
+  int32_t b = va_arg(ap, int32_t);
+  int32_t c = va_arg(ap, int32_t);
+  va_end(ap);
+  anl_test_large r = {(int64_t)a, (int64_t)b, (int64_t)c};
+  return r;
+}
+
+double anl_test_variadic_fixed_mix(double base, int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double s = base;
+  for (int32_t i = 0; i < n; ++i) s += va_arg(ap, double);
+  va_end(ap);
+  return s;
+}
+
+int64_t anl_test_variadic_large_sum(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int64_t s = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    anl_test_large v = va_arg(ap, anl_test_large);
+    s += v.a + v.b + v.c;
+  }
+  va_end(ap);
+  return s;
+}
+
+int32_t anl_test_variadic_cstrlen(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  int32_t s = 0;
+  for (int32_t i = 0; i < n; ++i) {
+    const char *p = va_arg(ap, const char *);
+    s += (int32_t)strlen(p);
+  }
+  va_end(ap);
+  return s;
+}
+
+double anl_test_variadic_fonly(int32_t n, ...) {
+  va_list ap;
+  va_start(ap, n);
+  double s = 0.0;
+  for (int32_t i = 0; i < n; ++i) {
+    anl_test_fonly v = va_arg(ap, anl_test_fonly);
+    s += (double)v.a;
+  }
+  va_end(ap);
+  return s;
+}
+
+int32_t anl_test_spill_nested(int32_t a, int32_t b, int32_t c, int32_t d,
+                              int32_t e, int32_t f, anl_test_nest_f v,
+                              double x) {
+  double dsum = (double)(a + b + c + d + e + f) + (double)v.inner.x * 10.0 +
+                (double)v.inner.y * 100.0 + v.d * 10.0 + x;
+  return (int32_t)dsum;
+}
+
+double anl_test_spill_dvec(double a, double b, double c, double d, double e,
+                           double f, double g, anl_test_dvec v, double x) {
+  return a + b + c + d + e + f + g + v.pair.x * 2.0 + v.pair.y * 3.0 + x;
+}
 
 int32_t anl_test_abort_aggregate(int32_t unused) {
   (void)unused;

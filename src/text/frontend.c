@@ -6247,12 +6247,14 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
                            const anl_sexpr *fn_atom, size_t arg_start,
                            bool fnptr, size_t fn_temp,
                            const anl_sexpr **out_type, size_t *out_temp) {
-  if (expr->as.list.len - arg_start != fn->param_count)
+  const size_t arg_count = expr->as.list.len - arg_start;
+  if ((!fn->variadic && arg_count != fn->param_count) ||
+      (fn->variadic && arg_count < fn->param_count))
     return fail(g->ctx, expr, "FFI argument count mismatch");
-  if (fn->param_count > 64u)
+  if (arg_count > 64u)
     return fail(g->ctx, expr, "too many FFI arguments");
   size_t atemps[64];
-  for (size_t i = 0; i < fn->param_count; ++i) {
+  for (size_t i = 0; i < arg_count; ++i) {
     const anl_sexpr *atype = NULL;
     if (!lower_expr(g, expr->as.list.items[arg_start + i], &atype, &atemps[i]))
       return false;
@@ -6274,7 +6276,7 @@ static bool lower_ffi_call(anl_fn_gen *g, const anl_sexpr *expr,
          write_sexpr(g->ctx, &line, binding_atom) && emit_str(g->ctx, &line, " ") &&
          write_sexpr(g->ctx, &line, fn_atom);
   }
-  for (size_t i = 0; ok && i < fn->param_count; ++i)
+  for (size_t i = 0; ok && i < arg_count; ++i)
     ok = emitf(g->ctx, &line, " %%%zu", atemps[i]);
   ok = ok && emit_str(g->ctx, &line, is_void ? "))" : ")))");
   if (!ok || !emit_line_buf(g, &line)) { anl_buf_free(&line); return false; }

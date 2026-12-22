@@ -62,6 +62,8 @@ typedef struct anl_ffi_call_frame {
   uint64_t sse[8];
   const uint8_t *stack;
   size_t stack_bytes;
+  /* Variadic calls pass the number of SSE registers used in %al. */
+  unsigned sse_count;
 } anl_ffi_call_frame;
 
 struct anl_ffi_sig {
@@ -182,9 +184,10 @@ bool anl_ffi_type_desc_is_union(const anl_ffi_type_desc *desc);
 
 /*
  * Classify a by-value FFI aggregate according to the x86-64 System V ABI
- * eightbyte rules used by the reference interpreter.  Unions and nested
- * aggregates are reported as unsupported; arrays of scalar fields are
- * classified element-wise and large (>16 byte) values are MEMORY.
+ * eightbyte rules used by the reference interpreter and LLVM backend.
+ * Structs, unions, nested aggregates and arrays of scalar fields are
+ * classified recursively; union members merge their eightbyte classes at
+ * offset zero, and large (>16 byte) values are MEMORY.
  */
 bool anl_ffi_classify_aggregate(const anl_ffi_type *ft,
                                 anl_ffi_abi_type *out);

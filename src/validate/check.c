@@ -4106,7 +4106,9 @@ static bool check_ffi_args(anl_fn_ctx *fc, const anl_sexpr *form,
                            anl_sem_type **result_type, bool *produces) {
   const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
   const size_t len = form->as.list.len;
-  if (len - arg_start != ffi_fn->param_count) {
+  const size_t arg_count = len - arg_start;
+  if ((!ffi_fn->variadic && arg_count != ffi_fn->param_count) ||
+      (ffi_fn->variadic && arg_count < ffi_fn->param_count)) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
                     "FFI argument count does not match binding");
   }
@@ -4144,6 +4146,39 @@ static bool check_ffi_args(anl_fn_ctx *fc, const anl_sexpr *form,
     }
     if (!expect_type(fc, items[arg_start + i], arg_type, expected)) {
       return false;
+    }
+  }
+  for (size_t i = ffi_fn->param_count; i < arg_count; ++i) {
+    anl_sem_type *arg_type = NULL;
+    if (!lookup_temp(fc, items[arg_start + i], &arg_type)) {
+      return false;
+    }
+    bool ok = false;
+    if (arg_type->kind == ANL_SEM_BOOL ||
+        (arg_type->kind == ANL_SEM_INT && arg_type->bits >= 8u &&
+         arg_type->bits <= 64u) ||
+        (arg_type->kind == ANL_SEM_FLOAT &&
+         (arg_type->bits == 32u || arg_type->bits == 64u)) ||
+        arg_type->kind == ANL_SEM_PTR || arg_type->kind == ANL_SEM_PTR_MUT) {
+      ok = true;
+    } else if (arg_type->kind == ANL_SEM_FFI_AGG &&
+               arg_type->ffi_desc != NULL) {
+      anl_ffi_type info;
+      anl_sem_type *expected = NULL;
+      ok = anl_ffi_type_desc_info(arg_type->ffi_desc, &info) &&
+           info.size != 0u &&
+           ffi_core_type(fc->checker, &info, &expected) &&
+           type_equal(arg_type, expected);
+    }
+    if (arg_type->kind == ANL_SEM_CALLBACK_FN) {
+      return chk_fail(fc->checker, items[arg_start + i],
+                      ANL_DIAG_UNSUPPORTED, "V16",
+                      "variadic callback arguments are not supported");
+    }
+    if (!ok) {
+      return chk_fail(fc->checker, items[arg_start + i],
+                      ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "variadic FFI argument type is not supported");
     }
   }
   if (ffi_fn->ret.kind == ANL_FFI_VOID) {
@@ -4518,7 +4553,16 @@ static bool check_aggregate_ffi_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return false;
     }
   }
-  if (len - 3 != field_count) {
+  if (anl_ffi_type_desc_is_union(desc)) {
+    if (len <= 3u) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ffi.make union requires at least one field");
+    }
+    if (len - 3u > field_count) {
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "ffi.make union has too many fields");
+    }
+  } else if (len - 3 != field_count) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
                     "ffi.make must supply every aggregate field");
   }

@@ -5,8 +5,10 @@ Covers by-value aggregate arguments (x86-64 System V eightbyte coercion and
 stack passing), small register aggregate returns, >16-byte sret returns,
 array-containing aggregate returns, mixed integer/floating-point argument
 lists beyond the old 6/3 limits, and explicit E_UNSUPPORTED rejections for
-union/nested/variadic/over-limit-callback forms without calling the C target.
-Interpreter output is compared line-for-line against clang native output.
+remaining over-limit callback and aggregate-callback forms without calling
+the C target. Union, nested-aggregate and variadic coverage lives in
+tests/ffi_union_varargs_smoke.py. Interpreter output is compared line-for-line
+against clang native output.
 """
 import os
 import re
@@ -504,107 +506,6 @@ def test_positive_dual_backend():
 
 
 def test_negative_boundaries():
-    # Union argument (C target aborts if called).
-    union_binding = make_binding(
-        "neg_union_arg",
-        "(type union uvalue (field i c-int) (field f c-float) "
-        "(layout-check (size 4) (align 4) (offset i 0) (offset f 0)))",
-        '(fn forbidden (symbol "anl_test_abort_aggregate") '
-        "(params (v uvalue)) (ret c-int) (effects pure) (unwind none))")
-    src = '''(anl 1 (module smoke.neg_union_arg)
-  (fn main (params) (ret i32) (effects io)
-    (let r (unsafe (call.extern example.neg forbidden
-      (ffi.make example.neg uvalue (field i (const i32 7)) (field f (const f32 1.0))))))
-    (println r)
-    (return (const i32 0))))
-'''
-    proj, path = write_case("neg_union_arg", {"main.anl": src})
-    run_ffi_check("union arg checker ok", union_binding, path)
-    check_ffi_run_reject("union arg interpreter rejected", union_binding, path,
-                         ["union FFI aggregate arguments"])
-
-    # Union return.
-    union_ret_binding = make_binding(
-        "neg_union_ret",
-        "(type union uvalue (field i c-int) (field f c-float) "
-        "(layout-check (size 4) (align 4) (offset i 0) (offset f 0)))",
-        '(fn forbidden (symbol "anl_test_abort_aggregate") '
-        "(params) (ret uvalue) (effects pure) (unwind none))")
-    src = '''(anl 1 (module smoke.neg_union_ret)
-  (fn main (params) (ret i32) (effects io)
-    (let r (unsafe (call.extern example.neg forbidden)))
-    (println (ffi.get r i))
-    (return (const i32 0))))
-'''
-    proj, path = write_case("neg_union_ret", {"main.anl": src})
-    run_ffi_check("union ret checker ok", union_ret_binding, path)
-    check_ffi_run_reject("union ret interpreter rejected", union_ret_binding,
-                         path, ["union FFI aggregate returns"])
-
-    # Nested aggregate argument.
-    nested_binding = make_binding(
-        "neg_nested_arg",
-        "(type struct inner (field x c-int) (field y c-int) "
-        "(layout-check (size 8) (align 4) (offset x 0) (offset y 4))) "
-        "(type struct outer (field inner inner) (field z c-int) "
-        "(layout-check (size 12) (align 4) (offset inner 0) (offset z 8)))",
-        '(fn forbidden (symbol "anl_test_abort_aggregate") '
-        "(params (v outer)) (ret c-int) (effects pure) (unwind none))")
-    src = '''(anl 1 (module smoke.neg_nested_arg)
-  (fn main (params) (ret i32) (effects io)
-    (let r (unsafe (call.extern example.neg forbidden
-      (ffi.make example.neg outer
-        (field inner (ffi.make example.neg inner
-          (field x (const i32 1)) (field y (const i32 2))))
-        (field z (const i32 3))))))
-    (println r)
-    (return (const i32 0))))
-'''
-    proj, path = write_case("neg_nested_arg", {"main.anl": src})
-    run_ffi_check("nested arg checker ok", nested_binding, path)
-    check_ffi_run_reject("nested arg interpreter rejected", nested_binding, path,
-                         ["nested FFI aggregate arguments"])
-
-    # Nested aggregate return.
-    nested_ret_binding = make_binding(
-        "neg_nested_ret",
-        "(type struct inner (field x c-int) (field y c-int) "
-        "(layout-check (size 8) (align 4) (offset x 0) (offset y 4))) "
-        "(type struct outer (field inner inner) (field z c-int) "
-        "(layout-check (size 12) (align 4) (offset inner 0) (offset z 8)))",
-        '(fn forbidden (symbol "anl_test_abort_aggregate") '
-        "(params) (ret outer) (effects pure) (unwind none))")
-    src = '''(anl 1 (module smoke.neg_nested_ret)
-  (fn main (params) (ret i32) (effects io)
-    (let r (unsafe (call.extern example.neg forbidden)))
-    (println (ffi.get r z))
-    (return (const i32 0))))
-'''
-    proj, path = write_case("neg_nested_ret", {"main.anl": src})
-    run_ffi_check("nested ret checker ok", nested_ret_binding, path)
-    check_ffi_run_reject("nested ret interpreter rejected",
-                         nested_ret_binding, path,
-                         ["nested FFI aggregate returns"])
-
-    # Variadic declarations (field form and ellipsis form).
-    for name, params in (("neg_varargs_field", "(params (n c-int))"),
-                         ("neg_varargs_ellipsis", "(params (n c-int) ...)")):
-        var_binding = make_binding(
-            name, "",
-            '(fn forbidden (symbol "anl_test_abort_aggregate") '
-            f"{params} (ret c-int) (effects pure) (unwind none) "
-            "(variadic true))")
-        src = '''(anl 1 (module smoke.neg_varargs)
-  (fn main (params) (ret i32) (effects io)
-    (let r (unsafe (call.extern example.neg forbidden (const i32 5))))
-    (println r)
-    (return (const i32 0))))
-'''
-        proj, path = write_case(name, {"main.anl": src})
-        run_ffi_check(f"{name} checker ok", var_binding, path)
-        check_ffi_run_reject(f"{name} interpreter rejected", var_binding, path,
-                             ["variadic FFI calls"])
-
     # Over-limit callback arguments (C target aborts if called).
     cb_params = " ".join(
         f"(cb{i} (fnptr (params c-int) (ret c-int)))" for i in range(17))
