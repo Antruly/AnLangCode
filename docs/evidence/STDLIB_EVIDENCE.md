@@ -4,7 +4,7 @@
 
 - 标准库模块数：68（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 68 standard library modules` 计数一致）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`f9160f8`（2026-12-22）
+- 证据基线提交（anlang 子模块）：`c147b5a`（2026-12-22）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -38,7 +38,7 @@
 | `std.anio_udp` anio UDP 适配层 | `make anio-revendor-test` | 解释器+原生（I+N） | 薄适配层 smoke 含非法参数/句柄路径校验 | 无独立性能门禁 | `fa75a81` | 本轮未重跑（命令与测试脚本已校验: anio-revendor-test）；GitHub Actions 待运行（分支未推送） | AnLang #19 | 仅宿主机 Linux 双后端 smoke；无独立负例矩阵与性能数据 |
 | `std.args` 命令行参数访问 | `make io-test` | 解释器+原生（I+N） | 越界 get 返回空串；原生/解释器参数注入对比 | 无独立性能门禁 | `6debe80` | 本地 PASS (fresh: io-test)；GitHub Actions 待运行（分支未推送） | AnLang #6 | Windows 原生参数路径仅由 win-suite-test 覆盖；无独立参数 fuzz |
 | `std.array` u32 切片求和/计数/排序/旋转等 | `make test consistency-test` | 解释器+原生（I+N）+ASan/LSan | examples/stdlib/coverage.anl 覆盖 sort/reverse/swap/copy/binary_search 等主路径 | docs/BENCHMARKS.md 主基准包含 sum_u32/copy_u32/fill_u32 | `6debe80` | 本轮未重跑（历史 log marker 已校验: test, consistency-test）；GitHub Actions 待运行（分支未推送） | AnLang #9/#16 | 无独立 array smoke 目标（当前经 make test + consistency-test 覆盖）；空切片/越界回退负面未独立证明 |
-| `std.async` epoll/io_uring/anio 事件循环与定时器 | `make async-test async-provider-test async-timer-test provider-conformance-test` | 解释器+原生（I+N）+ASan/LSan | 伪造/陈旧句柄、非法事件掩码、未知/保留 provider、超时边界 | provider_perf_smoke.py 确定性延迟报告（非严格 SLA） | `71abed8` | 本轮未重跑（命令与测试脚本已校验: async-test, async-provider-test, async-timer-test, provider-conformance-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15/#16；AnLang #11 | kqueue/IOCP provider 在 Linux 返回 ENOSYS；macOS/BSD/Windows 真实路径未验证 |
+| `std.async` epoll/io_uring/anio 事件循环与定时器 | `make async-test async-provider-test async-timer-test provider-conformance-test` | 解释器+原生（I+N）+ASan/LSan | 伪造/陈旧句柄、非法事件掩码、未知/保留 provider、超时边界 | provider_perf_smoke.py 确定性延迟报告（非严格 SLA） | `033928f` | 本轮未重跑（命令与测试脚本已校验: async-test, async-provider-test, async-timer-test, provider-conformance-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15/#16；AnLang #11 | kqueue/IOCP provider 在 Linux 返回 ENOSYS；macOS/BSD/Windows 真实路径未验证 |
 | `std.backend` provider 选择与配置观测 | `make backends-test provider-conformance-test` | 解释器+原生（I+N） | 未知 provider、畸形配置行、重复键 last-wins、环境覆盖配置 | 无独立性能门禁 | `6debe80` | 本轮未重跑（命令与测试脚本已校验: backends-test, provider-conformance-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #3/#15；AnLang #16 | Windows 平台配置路径未单独验证 |
 | `std.bit` 位运算与 u32/u64 位操作 | `make bit-ext-test bit-gray-test containers-test test stdlib-evidence-test` | 解释器+原生（I+N）+ASan/LSan | 0、1、u32/u64 最大值、非 2 的幂、两次位反转还原 | 无独立性能门禁 | `f59bc03` | 本地 PASS (fresh: bit-ext-test, containers-test)；本轮未重跑（历史 log marker 已校验: test）；本轮未重跑（命令与测试脚本已校验: bit-gray-test）；当前验收门禁（stdlib-evidence-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | 无已知未证明项 |
 | `std.bitset` 动态位集合 | `make containers-test` | 解释器+原生（I+N）+ASan/LSan | 零/非法句柄、容量边界、清空与首位/末位边界 | 无独立性能门禁 | `728a087` | 本地 PASS (fresh: containers-test)；GitHub Actions 待运行（分支未推送） | AnLang #2/#9 | 无独立 fuzz 与性能数据 |
