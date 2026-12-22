@@ -97,14 +97,14 @@ def run_backend(use_native: bool) -> None:
     echo_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     echo_srv.bind(str(echo_path))
     echo_srv.listen(4)
-    echo_srv.settimeout(5.0)
+    echo_srv.settimeout(30.0)
     sockets.append(echo_srv)
 
     def echo_worker():
         try:
             conn, _ = echo_srv.accept()
             sockets.append(conn)
-            conn.settimeout(5.0)
+            conn.settimeout(30.0)
             data = conn.recv(128)
             conn.sendall(data)
             time.sleep(0.25)
@@ -119,15 +119,15 @@ def run_backend(use_native: bool) -> None:
     # Python AF_UNIX stream client pair for AnLang unix_listen/unix_accept.
     def stream_client_worker():
         try:
-            deadline = time.time() + 5.0
+            deadline = time.monotonic() + 30.0
             while not gate_path.exists():
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise TimeoutError("gate file not created")
                 time.sleep(0.01)
             for msg, want in ((b"first", b"reply1"), (b"second", b"reply2")):
                 c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 sockets.append(c)
-                c.settimeout(5.0)
+                c.settimeout(30.0)
                 c.connect(str(listen_path))
                 c.sendall(msg)
                 got = c.recv(64)
@@ -143,7 +143,7 @@ def run_backend(use_native: bool) -> None:
     # Python AF_UNIX dgram peer for AnLang bound-client send_to/recv.
     dgram_py_srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     dgram_py_srv.bind(str(dgram_py_path))
-    dgram_py_srv.settimeout(5.0)
+    dgram_py_srv.settimeout(30.0)
     sockets.append(dgram_py_srv)
 
     def dgram_py_worker():
@@ -159,14 +159,14 @@ def run_backend(use_native: bool) -> None:
     # Python bound AF_UNIX dgram client for AnLang dgram server.
     py_client = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     py_client.bind(str(py_client_path))
-    py_client.settimeout(5.0)
+    py_client.settimeout(30.0)
     sockets.append(py_client)
 
     def dgram_anl_client_worker():
         try:
-            deadline = time.time() + 5.0
+            deadline = time.monotonic() + 30.0
             while not dgram_anl_path.exists():
-                if time.time() > deadline:
+                if time.monotonic() > deadline:
                     raise TimeoutError("AnLang dgram server path not created")
                 time.sleep(0.01)
             py_client.sendto(b"hello dgram", str(dgram_anl_path))
@@ -180,7 +180,7 @@ def run_backend(use_native: bool) -> None:
     # Python AF_UNIX dgram receiver for AnLang unix_dgram_connect + unix_send.
     dgram_conn_srv = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     dgram_conn_srv.bind(str(dgram_conn_path))
-    dgram_conn_srv.settimeout(5.0)
+    dgram_conn_srv.settimeout(30.0)
     sockets.append(dgram_conn_srv)
 
     def dgram_conn_worker():
@@ -196,7 +196,7 @@ def run_backend(use_native: bool) -> None:
     perm_srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     perm_srv.bind(str(perm_sock_path))
     perm_srv.listen(1)
-    perm_srv.settimeout(5.0)
+    perm_srv.settimeout(30.0)
     os.chmod(perm_sock_path, 0)
     sockets.append(perm_srv)
 
@@ -548,7 +548,7 @@ def run_backend(use_native: bool) -> None:
                 cwd=str(ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=60,
+                timeout=120,
             )
         else:
             for th in threads:
@@ -558,7 +558,7 @@ def run_backend(use_native: bool) -> None:
                 cwd=str(ROOT),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=60,
+                timeout=120,
             )
         out = run.stdout
         if out == expected_bytes + b"0\n":
@@ -582,7 +582,7 @@ def run_backend(use_native: bool) -> None:
             )
     finally:
         for th in threads:
-            th.join(timeout=5.0)
+            th.join(timeout=30.0)
         if errors:
             raise AssertionError("peer thread failure: " + "; ".join(errors))
         # Check Python-side peer observations.

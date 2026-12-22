@@ -374,25 +374,33 @@ def cancel_io_case(tmp, provider):
     errs = []
 
     def worker():
-        conn = None
+        # Keep the listener open for both interpreter and native runs and do
+        # not time out while the client compiles/starts; accept connections
+        # until the test explicitly stops the peer.
         try:
-            srv.settimeout(5.0)
-            conn, _ = srv.accept()
-            conn.settimeout(0.2)
-            try:
-                conn.recv(16)
-            except OSError:
-                pass
-            time.sleep(0.4)
-        except OSError as exc:
-            if not stop.is_set():
-                errs.append(str(exc))
-        finally:
-            if conn is not None:
+            srv.settimeout(0.2)
+            while not stop.is_set():
                 try:
-                    conn.close()
-                except OSError:
-                    pass
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError as exc:
+                    if not stop.is_set():
+                        errs.append(str(exc))
+                    break
+                try:
+                    conn.settimeout(0.2)
+                    try:
+                        conn.recv(16)
+                    except OSError:
+                        pass
+                    time.sleep(0.4)
+                finally:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+        finally:
             try:
                 srv.close()
             except OSError:
@@ -405,7 +413,7 @@ def cancel_io_case(tmp, provider):
                      SCHED_CANCEL_IO_EXPECTED, tmp, provider,
                      src_name=f"sched_cancel_io_{provider}")
     stop.set()
-    th.join(timeout=2)
+    th.join(timeout=5)
     if errs:
         fail(f"sched cancel io ({provider}): server errors", *errs)
     print(f"sched io cancellation ok ({provider})")

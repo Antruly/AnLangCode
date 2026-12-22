@@ -57,7 +57,7 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | `epoll` | timers: one-shot, repeating, timerfd re-report before `timer_read`, drain to 0 | `readiness epoll` | PASS |
 | `epoll` | timeouts: `wait(0)`, positive timeout bounds, `wait(-1)` blocks until timer | `readiness epoll`, `blocking net` | PASS |
 | `epoll` | multiple loops isolated; closing loop A leaves loop B working | `readiness epoll` | PASS |
-| `epoll` | cross-thread wakeup | not part of `std.async` API; see `std.anio` below | N/A (gap) |
+| `epoll` | cross-thread wakeup/stop | `std.async` wake/stop handles (`async.wake_new`/`wake`/`stop`/`stopped`/`wake_close`, eventfd); see `make async-wakeup-test` and `std.anio` below | PASS |
 | `io_uring` (Linux optional) | loop create/close, timer/poll integration | `provider_conformance_smoke.py` (`epoll providers` + env `ANLANG_ASYNC_BACKEND=io_uring`) | PASS (SKIP-IF-UNAVAILABLE; verified on host) |
 | `io_uring` | handle lifecycle (forged/stale/closed, generation reuse) | `lifecycle io_uring` | PASS (same skip rule) |
 | `io_uring` | level-triggered readiness (poll re-armed at wait time; drained descriptor returns 0) | `readiness io_uring` | PASS (same skip rule) |
@@ -136,12 +136,15 @@ measured without ASan preload to stay representative and stable.
   `make kqueue-compile-guard`. `std.async` providers `kqueue`/`iocp` are not
   wired in and return `ENOSYS` on Linux; no macOS/BSD/Windows runner is
   configured, so cells are marked UNVERIFIED rather than passed.
-- **`std.async` has no cross-thread wakeup/stop API.** Loops are single-thread
+- **`std.async` cross-thread wakeup/stop scope.** Loops remain single-thread
   objects with a bounded per-thread generation table (64 slots, handle
-  `(generation << 32) | (slot + 1)`, `0` invalid). Cross-thread wakeup is
-  supported and tested through `std.anio.loop_stop` (eventfd), not
-  `std.async`; `std.net` and timer handles also use thread-local liveness
-  lists and are not shareable across threads.
+  `(generation << 32) | (slot + 1)`, `0` invalid). Explicit cross-thread
+  wake/stop is available through process-wide bounded wake handles
+  (`std.async.wake_new`/`wake`/`stop`/`stopped`/`wake_close` backed by
+  eventfd; `anio` returns `ENOSYS`, covered by `make async-wakeup-test`);
+  callbacks are still not dispatched across threads, and `std.net`/timer
+  handles keep thread-local liveness lists and are not shareable. `std.anio`
+  retains its own `loop_stop` (eventfd) cross-thread wakeup path.
 - **Duplicate `async.add` differs by provider.** Registering the same handle
   twice on an `epoll` loop returns `false` with `EEXIST`; the `io_uring`
   provider replaces the previous registration. Portable code should `remove`

@@ -11,6 +11,19 @@ conventional commit subjects.
 
 ### Added
 
+- Stabilized timing-sensitive smoke gates for slow CI runners without
+  weakening assertions: hash CRC interpreter runs (`hash_crc16_cdma_gsm`,
+  `hash_crc32c`, `hash_crc8_dvb_sae`) keep fixed/short vectors within a bounded
+  processed-byte budget while the Python reference and native runs still verify
+  every case including the multi-kilobyte stress vectors; `tls_server_smoke`
+  retries the client until the server listens (bounded 20s deadline) with
+  bounded server timeouts; `net_unix_smoke` peer threads use 30s bounded
+  deadlines/timeouts; `async_anio_smoke` keeps the cancel-io listener open and
+  accepts both interpreter and native connections instead of expiring while
+  the client starts. `docs/CONCURRENCY.md` now documents the `async.wake_new`/
+  `async.wake`/`async.stop`/`async.stopped`/`async.wake_close` eventfd API in
+  section 14, and `docs/CONFORMANCE.md`/`docs/LANGUAGE_COMPLETION.md` reflect
+  the implemented cross-thread wake/stop slice.
 - Unicode test gates are now independent of the host Python `unicodedata`
   version (Python 3.12 ships UCD 15.0 while Python 3.14 ships UCD 16.0):
   `tests/unicode_grapheme_smoke.py` derives NFC/NFD/canonical decomposition

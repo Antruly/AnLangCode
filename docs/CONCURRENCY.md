@@ -449,3 +449,19 @@ E_UNSAFE_CONTEXT [UNSAFE] at 7:5: raw atomic operation requires unsafe context: 
 - 诊断与安全边界：`yield` 于 `coro` 外、`unsafe`/嵌套 `coro`/其他不支持语句、非支持模式（非 Copy 标量绑定、顶层字符串 scrutinee、嵌套可反驳载荷）报稳定 `E_UNSUPPORTED`；非 Copy 标量签名/局部类型报 `E_UNSUPPORTED`，`ret`/`yield` 类型不一致与 `yield`/`return`/`set` 值类型不匹配、非法 `for` 变量类型、非穷尽 `match` 报类型诊断；伪造/已释放协程句柄在运行时返回 `-1`/`true`/`0`/安全 `free` 空操作，不触发 use-after-free（`runtime/anl_coro_runtime.c` 线程局部存活表），类型化槽位 get/set 校验类型编码，不匹配返回 `0`/`false`。
 - 限制：固定 512 状态/256 槽位/32 参数；标量协程无字符串/结构体/引用/指针槽位（`(ret (result string))`+`(yield string)` 协程支持线性 owned `string` 槽位，仍无聚合/引用/指针槽位，因此协程 `match` 模式绑定仅限 Copy 标量）；不支持协程 `unsafe` 或嵌套 `coro`、async/await 或原生栈协程。
 - 测试：`make coro-string-test`（`tests/coro_string_slots_smoke.py`，owned string 槽位、`'s'`/类型 12/16 对齐 8、move 语义/清理、运行时与编译期负例、LLVM 字符串运行时调用、导入模块、解释器/原生/ASan/LSan）；`make coro-float-test`（`tests/coro_float_smoke.py`，f32/f64 参数/返回/yield/局部、分支局部跨 yield、IEEE-754 位模式往返 NaN/Inf/-0.0、描述符/类型编码/布局、导入模块、LLVM bitcast 与结构体、稳定负例与解释器/原生/ASan/LSan）；`make coro-typed-test`（`tests/coro_typed_smoke.py`，全部整数/bool Copy 标量宽度/边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查、伪造/已释放句柄、稳定负例与解释器/原生/ASan/LSan）；`make coro-entry-test`（`tests/coro_entry_smoke.py`，入口文件正例、`for`/`match`/调用语句、`yield` 值传递、分支作用域、伪造/已释放句柄、负例与解释器/原生/ASan）；`make coro-match-test`（`tests/coro_match_smoke.py`，协程 `match` result/enum/struct 模式、嵌套/绑定/通配、跨 `yield` 槽位、导入模块/泛型实例、稳定负例与解释器/原生/ASan/LSan）；`make coro-try-result-test`（`tests/coro_try_result_smoke.py`，协程 Result/`(try ...)` 传播、`(result.ok ...)`/`(result.err ...)`、跨 `yield` 错误终止、match 共存、`std.sched` 任务隔离、稳定负例与解释器/原生/ASan/LSan）；`make coro-test`、`make coro-yield-test`、`make coro-sched-test` 覆盖手工状态机、导入模块语法糖与 `std.sched` 调度。
+
+## 14. 异步循环跨线程唤醒/停止（`std.async` wake/stop）
+
+`std.async` 的 loop 句柄仍为每线程（解释器为每逻辑线程）有界世代表，不跨线程共享；为支持一个工作线程在 loop 线程阻塞于 `wait` 时安全地唤醒或停止它，v1.1 增加了进程级有界 256 槽世代唤醒句柄表与封闭内建原语 `async.wake_new` / `async.wake` / `async.stop` / `async.stopped` / `async.wake_close`，由 `lib/std/async.anl` 的 `wake_new` / `wake` / `stop` / `stopped` / `wake_close` 薄包装逐函数转发。
+
+| 内建 | 参数 | 返回 | 效果 | 语义 |
+| --- | --- | --- | --- | --- |
+| `(async.wake_new loop)` | `loop i64`（当前线程存活 loop） | `i64` wake 句柄（失败为 `0`，`errno=EBADF`/`ENOMEM`） | `io alloc task` | 创建绑定到该 loop 的跨线程 wake 句柄（Linux 由 `eventfd` 驱动）；同一 loop 可有多个 wake 句柄。 |
+| `(async.wake wh)` | 任意线程持有 `wh i64` | `bool` | `task` | 触发绑定 loop 的 `eventfd`，使阻塞中的 `wait` 返回 `0`；停止后调用仍返回 `true`；无效/已关闭句柄返回 `false` + `errno=EBADF`。 |
+| `(async.stop wh)` | 任意线程持有 `wh i64` | `bool` | `task` | 幂等设置 loop 的原子停止标志并唤醒 `wait`；重复 `stop` 返回 `true`；停止后 `wait` 立即返回 `0` 且后续 `stopped` 为 `true`。 |
+| `(async.stopped wh)` | 任意线程持有 `wh i64` | `bool` | `task` | 读取绑定 loop 的停止标志；无效/已关闭句柄返回 `false` + `errno=EBADF`。 |
+| `(async.wake_close wh)` | 任意线程持有 `wh i64` | `bool` | `io alloc task` | 关闭并失效 wake 句柄、释放其 `eventfd`；重复关闭或伪造句柄返回 `false` + `errno=EBADF`；loop `close` 会统一摘除并递增世代使绑定 wake 句柄全部失效。 |
+
+- **跨线程规则**：loop 句柄本身仍保持线程局部/逻辑线程作用域，工作线程直接对主线程 loop 调用 `add`/`remove`/`wait`/`wake_new` 返回失败（`wait=-1`/`wake_new=0`，`errno=EBADF`）；只有通过 `wake_new` 创建并返回的 wake 句柄允许从任意线程调用 `wake`/`stop`/`stopped`/`wake_close`，所有操作在内部互斥锁保护下完成，`stop` 标志为原子发布，`wake` 的 `eventfd` 在 `wait` 观察到唤醒事件时排空，预触发唤醒只消费一次。
+- **provider 行为**：`epoll`（默认）与 `io_uring` 支持上述唤醒/停止；`anio` provider 保持既有 loop/timer/ready 行为并对新包装层返回失败 `errno=ENOSYS`（不静默回退）；`kqueue`/`iocp` 仍未接入。
+- **测试与证据**：`make async-wakeup-test`（`tests/async_wakeup_smoke.py`，成功标记 `ASYNC_WAKEUP_OK`）覆盖跨线程有界唤醒、超时/双 `stop`/`stop` 后 `wake`、loop 关闭释放、foreign-thread `EBADF`、`anio` `ENOSYS`、负例诊断以及解释器/原生/ASan/UBSan/LSan 逐行一致性；`docs/ANL_FORMAT.md` §6.4.1 定义内建类型/效果与诊断契约。
