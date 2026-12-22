@@ -1025,7 +1025,7 @@ def delayed_server(delay, errs, label):
     def worker():
         conn = None
         try:
-            srv.settimeout(5.0)
+            srv.settimeout(60.0)
             conn, _ = srv.accept()
             conn.settimeout(2.0)
             data = b""
@@ -1114,8 +1114,15 @@ def cancel_case(tmp, provider, mode):
         def worker():
             conn = None
             try:
-                srv.settimeout(5.0)
-                conn, _ = srv.accept()
+                srv.settimeout(0.2)
+                while not stop.is_set():
+                    try:
+                        conn, _ = srv.accept()
+                        break
+                    except socket.timeout:
+                        continue
+                if conn is None:
+                    return
                 conn.settimeout(0.2)
                 try:
                     conn.recv(16)
@@ -1136,10 +1143,10 @@ def cancel_case(tmp, provider, mode):
                 except OSError:
                     pass
 
-        th = threading.Thread(target=worker, daemon=True)
-        th.start()
         src.write_text(CANCEL_SOURCE.format(mod=f"{name}_{run_mode}", port=port))
         build_native(name, src, exe)
+        th = threading.Thread(target=worker, daemon=True)
+        th.start()
         if run_mode == "interp":
             env = clean_env(env_extra)
             r = run([str(ANLANG), "run", str(src)], env=env)
