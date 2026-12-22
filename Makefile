@@ -1186,6 +1186,9 @@ ffi-test: all $(TEST_FFI_LIB)
 ffi-aggregate-test: all $(TEST_FFI_LIB)
 	python3 tests/ffi_aggregate_smoke.py
 
+ffi-multi-callback-test: all $(TEST_FFI_LIB)
+	python3 tests/ffi-multi-callback_smoke.py
+
 bytes-raw-test: all
 	python3 tests/bytes_raw_smoke.py
 

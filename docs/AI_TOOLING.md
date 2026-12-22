@@ -106,7 +106,8 @@ make unchecked-prims5-test # unchecked str/vec/bytes 热路径读写、copy/appe
 make prims6-test       # simd.sub_u8/add_u8、unchecked 数字解析、vec/bytes data_addr 与 ptr 读写、objdump 证据测试
 make c-abi-test        # anlangc build --shared/--static C ABI 库与 bytes ↔ C 缓冲桥接测试
 make ffi-test          # C FFI 全量门禁：.anlbind 解析/布局/effects/unsafe、ffi-check/ffi-run/ffi-emit-llvm 解释器与 clang 原生对拍、libc/libm、浮点/小型聚合返回、回调、全局、.anldep 策略、显式边界拒绝与 ASan/LSan
-make ffi-aggregate-test # C FFI 聚合/浮点调用边界门禁：按值聚合参数（x86-64 SysV 八字节 coercion/栈传递）、小型聚合寄存器返回、>16 字节与数组成员聚合 sret、整数/浮点混合与 >6/>3 参数、union/嵌套聚合/变参/多回调 E_UNSUPPORTED 拒绝及 ASan/LSan（tests/ffi_aggregate_smoke.py）
+make ffi-aggregate-test # C FFI 聚合/浮点调用边界门禁：按值聚合参数（x86-64 SysV 八字节 coercion/栈传递）、小型聚合寄存器返回、>16 字节与数组成员聚合 sret、整数/浮点混合与 >6/>3 参数、union/嵌套聚合/变参/超限回调 E_UNSUPPORTED 拒绝及 ASan/LSan（tests/ffi_aggregate_smoke.py）
+make ffi-multi-callback-test # C FFI 多回调门禁：单次 FFI 调用多个回调参数（同签名/混合签名/栈传递/16 回调上限/嵌套重入/动态 lib.symbol）、回调签名检查与超限 E_UNSUPPORTED 拒绝、解释器与 clang 原生对拍及 ASan/LSan（tests/ffi-multi-callback_smoke.py，输出 FFI_MULTI_CALLBACK_OK）
 make dual-abi-test     # 原生 AnLang ABI：.anh --native/.anlo 生成、静态链接消费、契约/ABI 校验与双后端/负例测试
 make dual-abi-dynamic-test # 原生 AnLang ABI 动态库：.anl.so 生成/伴随 .anh、DT_NEEDED 消费、加载时 ABI 守卫符号、元数据/契约校验、跨 .so runtime 状态与静态-动态互操作测试
 make native-module-test # 独立共享运行时 libanlangrt.so.1（SONAME/可复现/隐藏内部符号）与显式 .anl.so 类型化加载/卸载（lib.open/lib.symbol/lib.close、.anlmeta/守卫校验、stale/伪造句柄拒绝、解释器/原生一致、ASan/LSan；`tests/native_module_runtime_smoke.py`）

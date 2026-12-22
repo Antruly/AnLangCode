@@ -1055,10 +1055,7 @@ def test_interpreter_boundaries():
     (return (const i32 0))))
 '''
     proj, path = write_case("bound_two_cbs", {"main.anl": two_cbs})
-    run_ffi_check("two callbacks checker ok", TESTLIB_BINDING, path)
-    check_ffi_run_reject("two callbacks interpreter rejected", TESTLIB_BINDING,
-                         path, ["one callback argument per FFI call"])
-    native_run("two callbacks native", TESTLIB_BINDING, path, b"23\n")
+    check_ffi_pair("two callbacks parity", TESTLIB_BINDING, path, b"23\n")
 
     cb4d = '''(anl 1 (module smoke.cb4d)
   (fn cb4 (params (a f64) (b f64) (c f64) (d f64)) (ret f64) (effects) (export c)

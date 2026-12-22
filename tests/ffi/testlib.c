@@ -343,3 +343,49 @@ int32_t anl_test_spill_mixed(int32_t a, int32_t b, int32_t c, int32_t d,
                              int32_t e, int32_t f, anl_test_mixed m) {
   return a + b + c + d + e + f + (int32_t)m.a + (int32_t)m.b;
 }
+
+/* Multi-callback helpers (ffi-multi-callback-test). */
+int anl_test_apply_three_cb(int (*cb1)(int), int (*cb2)(int),
+                            int (*cb3)(int), int x) {
+  return cb1(x) + cb2(x) * 10 + cb3(x) * 100;
+}
+
+int anl_test_apply_four_cb(int (*cb1)(int), int (*cb2)(int),
+                           int (*cb3)(int), int (*cb4)(int), int x) {
+  return cb1(x) + cb2(x + 1) * 10 + cb3(x + 2) * 100 + cb4(x + 3) * 1000;
+}
+
+int anl_test_apply_two_cb_twice(int (*cb1)(int), int (*cb2)(int), int x) {
+  return cb1(x) + cb2(x) * 10 + cb1(x + 1) * 100 + cb2(x + 2) * 1000;
+}
+
+double anl_test_apply_mixed_cb(int (*ci)(int), double (*cd)(double),
+                               int32_t a, double b) {
+  return (double)ci(a) + cd(b);
+}
+
+int32_t anl_test_apply_cb_stack(int32_t a, int32_t b, int32_t c, int32_t d,
+                                int32_t e, int32_t f, int (*cb1)(int),
+                                int (*cb2)(int), int x) {
+  return a + b + c + d + e + f + cb1(x) * 10 + cb2(x) * 100;
+}
+
+typedef int (*anl_test_int_cb)(int);
+
+int64_t anl_test_apply_16_cb(anl_test_int_cb cb0, anl_test_int_cb cb1,
+                             anl_test_int_cb cb2, anl_test_int_cb cb3,
+                             anl_test_int_cb cb4, anl_test_int_cb cb5,
+                             anl_test_int_cb cb6, anl_test_int_cb cb7,
+                             anl_test_int_cb cb8, anl_test_int_cb cb9,
+                             anl_test_int_cb cb10, anl_test_int_cb cb11,
+                             anl_test_int_cb cb12, anl_test_int_cb cb13,
+                             anl_test_int_cb cb14, anl_test_int_cb cb15,
+                             int x) {
+  anl_test_int_cb cbs[16] = {cb0, cb1, cb2, cb3, cb4, cb5, cb6, cb7,
+                             cb8, cb9, cb10, cb11, cb12, cb13, cb14, cb15};
+  uint32_t h = 0u;
+  for (int i = 0; i < 16; ++i) {
+    h = h * 131u + (uint32_t)cbs[i](x);
+  }
+  return (int64_t)(uint64_t)h;
+}

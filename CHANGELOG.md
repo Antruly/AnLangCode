@@ -11,6 +11,23 @@ conventional commit subjects.
 
 ### Added
 
+- Reference interpreter FFI multi-callback support: a single FFI call now accepts
+  up to 16 callback arguments (previously one), assigning each callback argument
+  an independent trampoline slot so same-signature, mixed-signature, stack-passed,
+  repeated and duplicate exported callbacks dispatch to the right AnLang
+  functions. Callback slots are saved/restored across nested/reentrant FFI calls,
+  including dynamic `lib.open`/`lib.symbol`/`call.fnptr` paths; native LLVM output
+  remains parity-matched line-for-line. Calls with more than 16 callbacks or an
+  unsupported callback signature are rejected before touching the C target with
+  `E_UNSUPPORTED` (`reference interpreter ...`), and second-callback signature
+  mismatches are rejected by the checker with `E_TYPE_MISMATCH`. New
+  `make ffi-multi-callback-test` (`tests/ffi-multi-callback_smoke.py`, marker
+  `FFI_MULTI_CALLBACK_OK`) covers positive/negative/boundary cases,
+  interpreter-vs-clang parity, emit-llvm determinism and ASan/LSan; docs
+  (`docs/C_FFI.md`, `docs/LANGUAGE_COMPLETION.md`, `docs/AI_TOOLING.md`,
+  `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI,
+  skills, `scripts/check_sync.py` and existing FFI smoke expectations are synced.
+
 - BA-005 stage 7D GAT empty-parameter semantics and full acceptance:
   empty GAT parameter lists `(assoc type NAME (type-params ()))` are now
   rejected uniformly in `.anl`, `.anlir` and imported modules with the

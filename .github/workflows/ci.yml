@@ -264,6 +264,8 @@ jobs:
         run: make ffi-test
       - name: C FFI aggregate and float SysV ABI parity test
         run: make ffi-aggregate-test
+      - name: C FFI multi-callback interpreter and native parity test
+        run: make ffi-multi-callback-test
       - name: Memory leak smoke test
         run: make mem-test
       - name: Mutable string smoke test

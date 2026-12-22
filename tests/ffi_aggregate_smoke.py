@@ -5,7 +5,7 @@ Covers by-value aggregate arguments (x86-64 System V eightbyte coercion and
 stack passing), small register aggregate returns, >16-byte sret returns,
 array-containing aggregate returns, mixed integer/floating-point argument
 lists beyond the old 6/3 limits, and explicit E_UNSUPPORTED rejections for
-union/nested/variadic/multi-callback forms without calling the C target.
+union/nested/variadic/over-limit-callback forms without calling the C target.
 Interpreter output is compared line-for-line against clang native output.
 """
 import os
@@ -605,30 +605,30 @@ def test_negative_boundaries():
         check_ffi_run_reject(f"{name} interpreter rejected", var_binding, path,
                              ["variadic FFI calls"])
 
-    # Multiple callback arguments (C target aborts if called).
+    # Over-limit callback arguments (C target aborts if called).
+    cb_params = " ".join(
+        f"(cb{i} (fnptr (params c-int) (ret c-int)))" for i in range(17))
     cbbinding = make_binding(
-        "neg_two_cb",
+        "neg_17_cb",
         "",
         '(fn forbidden (symbol "anl_test_abort_aggregate") '
-        "(params (cb1 (fnptr (params c-int) (ret c-int))) "
-        "(cb2 (fnptr (params c-int) (ret c-int))) (x c-int)) "
+        f"(params {cb_params} (x c-int)) "
         "(ret c-int) (effects pure) (unwind none))")
-    src = '''(anl 1 (module smoke.neg_two_cb)
+    args17 = " ".join(["f"] * 17)
+    src = '''(anl 1 (module smoke.neg_17_cb)
   (fn cb1 (params (a i32)) (ret i32) (effects) (export c)
     (return (add a (const i32 1))))
-  (fn cb2 (params (a i32)) (ret i32) (effects) (export c)
-    (return (add a (const i32 2))))
   (fn main (params) (ret i32) (effects io)
-    (let f1 (unsafe (export.fnptr cb1)))
-    (let f2 (unsafe (export.fnptr cb2)))
-    (let r (unsafe (call.extern example.neg forbidden f1 f2 (const i32 10))))
+    (let f (unsafe (export.fnptr cb1)))
+    (let r (unsafe (call.extern example.neg forbidden
+      %s (const i32 10))))
     (println r)
     (return (const i32 0))))
-'''
-    proj, path = write_case("neg_two_cb", {"main.anl": src})
-    run_ffi_check("two callbacks checker ok", cbbinding, path)
-    check_ffi_run_reject("two callbacks interpreter rejected", cbbinding, path,
-                         ["one callback argument per FFI call"])
+''' % args17
+    proj, path = write_case("neg_17_cb", {"main.anl": src})
+    run_ffi_check("17 callbacks checker ok", cbbinding, path)
+    check_ffi_run_reject("17 callbacks interpreter rejected", cbbinding, path,
+                         ["at most 16 callback arguments per FFI call"])
 
     # Callback signature with aggregate parameter (C target aborts if called).
     cb_agg_binding = make_binding(

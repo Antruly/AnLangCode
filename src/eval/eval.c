@@ -3250,8 +3250,20 @@ static bool find_block_index(anl_fn_ctx *fc, const anl_sexpr *label,
 }
 
 
-static anl_eval_ctx *g_cb_eval = NULL;
-static const anl_fn_entry *g_cb_entry = NULL;
+#define FFI_MAX_CALLBACKS 16
+#define FFI_STR_IMPL(x) #x
+#define FFI_STR(x) FFI_STR_IMPL(x)
+
+typedef struct ffi_cb_binding {
+  anl_eval_ctx *eval;
+  const anl_fn_entry *entry;
+} ffi_cb_binding;
+
+static ffi_cb_binding g_cb_bindings[FFI_MAX_CALLBACKS];
+
+static void ffi_cb_bindings_restore(const ffi_cb_binding *saved) {
+  memcpy(g_cb_bindings, saved, sizeof(g_cb_bindings));
+}
 
 typedef struct ffi_cb_arg {
   uint64_t bits;
@@ -3274,6 +3286,8 @@ typedef struct ffi_arg_plan {
   anl_ffi_abi_class cls[2];
   unsigned gp_slot[2];
   unsigned sse_slot[2];
+  size_t callback_slot;
+  const anl_fn_entry *callback_entry;
   uint64_t callback_bits;
 } ffi_arg_plan;
 
@@ -3284,16 +3298,22 @@ typedef struct ffi_arg_plan {
 #define FFI_CAT_NUM_F32 1
 #define FFI_CAT_NUM_F64 2
 
-#define FFI_CAT3(X)                                                            \
-  X(0, I, I, I) X(1, I, I, F32) X(2, I, I, F64)                              \
-  X(3, I, F32, I) X(4, I, F32, F32) X(5, I, F32, F64)                        \
-  X(6, I, F64, I) X(7, I, F64, F32) X(8, I, F64, F64)                        \
-  X(9, F32, I, I) X(10, F32, I, F32) X(11, F32, I, F64)                      \
-  X(12, F32, F32, I) X(13, F32, F32, F32) X(14, F32, F32, F64)               \
-  X(15, F32, F64, I) X(16, F32, F64, F32) X(17, F32, F64, F64)               \
-  X(18, F64, I, I) X(19, F64, I, F32) X(20, F64, I, F64)                     \
-  X(21, F64, F32, I) X(22, F64, F32, F32) X(23, F64, F32, F64)               \
-  X(24, F64, F64, I) X(25, F64, F64, F32) X(26, F64, F64, F64)
+#define FFI_CAT3(SLOT, X)                                                      \
+  X(SLOT, 0, I, I, I) X(SLOT, 1, I, I, F32) X(SLOT, 2, I, I, F64)            \
+  X(SLOT, 3, I, F32, I) X(SLOT, 4, I, F32, F32) X(SLOT, 5, I, F32, F64)      \
+  X(SLOT, 6, I, F64, I) X(SLOT, 7, I, F64, F32) X(SLOT, 8, I, F64, F64)      \
+  X(SLOT, 9, F32, I, I) X(SLOT, 10, F32, I, F32) X(SLOT, 11, F32, I, F64)    \
+  X(SLOT, 12, F32, F32, I) X(SLOT, 13, F32, F32, F32)                        \
+  X(SLOT, 14, F32, F32, F64) X(SLOT, 15, F32, F64, I)                        \
+  X(SLOT, 16, F32, F64, F32) X(SLOT, 17, F32, F64, F64)                      \
+  X(SLOT, 18, F64, I, I) X(SLOT, 19, F64, I, F32) X(SLOT, 20, F64, I, F64)   \
+  X(SLOT, 21, F64, F32, I) X(SLOT, 22, F64, F32, F32)                        \
+  X(SLOT, 23, F64, F32, F64) X(SLOT, 24, F64, F64, I)                        \
+  X(SLOT, 25, F64, F64, F32) X(SLOT, 26, F64, F64, F64)
+
+#define FFI_SLOT_LIST(X)                                                       \
+  X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)                                    \
+  X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
 
 static anl_sem_type *rt_type_ffi_agg(anl_eval_ctx *ev,
                                     const anl_ffi_type *ffi) {
@@ -3645,13 +3665,16 @@ static bool ffi_encode_value(anl_eval_ctx *ev, const anl_ffi_type *ft,
   return true;
 }
 
-static ffi_cb_result callback_dispatch(const ffi_cb_arg *args) {
+static ffi_cb_result callback_dispatch(size_t slot, const ffi_cb_arg *args) {
   ffi_cb_result out = {0u, 0.0};
-  if (g_cb_eval == NULL || g_cb_entry == NULL) {
+  if (slot >= FFI_MAX_CALLBACKS) {
     return out;
   }
-  anl_eval_ctx *ev = g_cb_eval;
-  const anl_fn_entry *entry = g_cb_entry;
+  anl_eval_ctx *ev = g_cb_bindings[slot].eval;
+  const anl_fn_entry *entry = g_cb_bindings[slot].entry;
+  if (ev == NULL || entry == NULL) {
+    return out;
+  }
   const anl_sexpr *params = find_fn_field(entry->decl, "params");
   const anl_sexpr *ret = find_fn_field(entry->decl, "ret");
   if (params == NULL || ret == NULL || ret->as.list.len != 2 ||
@@ -3732,28 +3755,29 @@ static ffi_cb_result callback_dispatch(const ffi_cb_arg *args) {
   } while (0)
 #define FFI_CB_RETURN(TAG, r) FFI_CB_RETURN_##TAG(r)
 
-#define FFI_DEF_CB_ONE(RET, TAG, C0, C1, C2)                                  \
-  static RET ffi_cb_##TAG##_##C0##_##C1##_##C2(                               \
+#define FFI_DEF_CB_ONE(SLOT, RET, TAG, C0, C1, C2)                            \
+  static RET ffi_cb_##SLOT##_##TAG##_##C0##_##C1##_##C2(                      \
       FFI_CTY_##C0 v0, FFI_CTY_##C1 v1, FFI_CTY_##C2 v2) {                    \
     ffi_cb_arg a[3];                                                          \
     memset(a, 0, sizeof(a));                                                  \
     FFI_CB_PUT(C0, 0, v0);                                                    \
     FFI_CB_PUT(C1, 1, v1);                                                    \
     FFI_CB_PUT(C2, 2, v2);                                                    \
-    ffi_cb_result r = callback_dispatch(a);                                   \
+    ffi_cb_result r = callback_dispatch((size_t)(SLOT), a);                   \
     FFI_CB_RETURN(TAG, r);                                                    \
   }
 
-#define FFI_DEF_CB_IDX(IDX, C0, C1, C2)                                       \
-  FFI_DEF_CB_ONE(uint64_t, i, C0, C1, C2)                                     \
-  FFI_DEF_CB_ONE(float, f32, C0, C1, C2)                                      \
-  FFI_DEF_CB_ONE(double, f64, C0, C1, C2)                                     \
-  FFI_DEF_CB_ONE(void, v, C0, C1, C2)
-FFI_CAT3(FFI_DEF_CB_IDX)
+#define FFI_DEF_CB_IDX(SLOT, IDX, C0, C1, C2)                                 \
+  FFI_DEF_CB_ONE(SLOT, uint64_t, i, C0, C1, C2)                               \
+  FFI_DEF_CB_ONE(SLOT, float, f32, C0, C1, C2)                                \
+  FFI_DEF_CB_ONE(SLOT, double, f64, C0, C1, C2)                               \
+  FFI_DEF_CB_ONE(SLOT, void, v, C0, C1, C2)
+#define FFI_DEF_CB_SLOT(SLOT) FFI_CAT3(SLOT, FFI_DEF_CB_IDX)
+FFI_SLOT_LIST(FFI_DEF_CB_SLOT)
 
-#define FFI_DEF_CB6_ONE(RET, TAG)                                             \
-  static RET ffi_cb6_##TAG(uint64_t v0, uint64_t v1, uint64_t v2,             \
-                            uint64_t v3, uint64_t v4, uint64_t v5) {           \
+#define FFI_DEF_CB6_ONE(SLOT, RET, TAG)                                       \
+  static RET ffi_cb6_##SLOT##_##TAG(uint64_t v0, uint64_t v1, uint64_t v2,    \
+                                    uint64_t v3, uint64_t v4, uint64_t v5) {  \
     ffi_cb_arg a[6];                                                          \
     memset(a, 0, sizeof(a));                                                  \
     a[0].bits = v0;                                                           \
@@ -3762,67 +3786,73 @@ FFI_CAT3(FFI_DEF_CB_IDX)
     a[3].bits = v3;                                                           \
     a[4].bits = v4;                                                           \
     a[5].bits = v5;                                                           \
-    ffi_cb_result r = callback_dispatch(a);                                   \
+    ffi_cb_result r = callback_dispatch((size_t)(SLOT), a);                   \
     FFI_CB_RETURN(TAG, r);                                                    \
   }
-FFI_DEF_CB6_ONE(uint64_t, i)
-FFI_DEF_CB6_ONE(float, f32)
-FFI_DEF_CB6_ONE(double, f64)
-FFI_DEF_CB6_ONE(void, v)
+#define FFI_DEF_CB6_SLOT(SLOT)                                                \
+  FFI_DEF_CB6_ONE(SLOT, uint64_t, i)                                          \
+  FFI_DEF_CB6_ONE(SLOT, float, f32)                                           \
+  FFI_DEF_CB6_ONE(SLOT, double, f64)                                          \
+  FFI_DEF_CB6_ONE(SLOT, void, v)
+FFI_SLOT_LIST(FFI_DEF_CB6_SLOT)
 
 static bool g_ffi_cb_tables_ready = false;
-static uint64_t ffi_cb_table_i[3][3][3];
-static uint64_t ffi_cb_table_f32[3][3][3];
-static uint64_t ffi_cb_table_f64[3][3][3];
-static uint64_t ffi_cb_table_v[3][3][3];
-static uint64_t ffi_cb6_bits_i = 0;
-static uint64_t ffi_cb6_bits_f32 = 0;
-static uint64_t ffi_cb6_bits_f64 = 0;
-static uint64_t ffi_cb6_bits_v = 0;
+static uint64_t ffi_cb_table_i[FFI_MAX_CALLBACKS][3][3][3];
+static uint64_t ffi_cb_table_f32[FFI_MAX_CALLBACKS][3][3][3];
+static uint64_t ffi_cb_table_f64[FFI_MAX_CALLBACKS][3][3][3];
+static uint64_t ffi_cb_table_v[FFI_MAX_CALLBACKS][3][3][3];
+static uint64_t ffi_cb6_bits_i[FFI_MAX_CALLBACKS];
+static uint64_t ffi_cb6_bits_f32[FFI_MAX_CALLBACKS];
+static uint64_t ffi_cb6_bits_f64[FFI_MAX_CALLBACKS];
+static uint64_t ffi_cb6_bits_v[FFI_MAX_CALLBACKS];
 
 static void ffi_cb_tables_init(void) {
   if (g_ffi_cb_tables_ready) {
     return;
   }
   g_ffi_cb_tables_ready = true;
-#define FFI_CB_STORE_ONE(RET, TAG, C0, C1, C2)                                \
+#define FFI_CB_STORE_ONE(SLOT, RET, TAG, C0, C1, C2)                          \
   do {                                                                        \
     typedef RET (*ffi_cb_fp_t)(FFI_CTY_##C0, FFI_CTY_##C1, FFI_CTY_##C2);     \
-    ffi_cb_fp_t fp = ffi_cb_##TAG##_##C0##_##C1##_##C2;                       \
+    ffi_cb_fp_t fp = ffi_cb_##SLOT##_##TAG##_##C0##_##C1##_##C2;              \
     uint64_t ffi_bits_ = 0;                                                   \
     const size_t ffi_fp_n_ = sizeof(fp) < sizeof(ffi_bits_)                   \
                                  ? sizeof(fp)                                 \
                                  : sizeof(ffi_bits_);                         \
     memcpy(&ffi_bits_, &fp, ffi_fp_n_);                                       \
-    ffi_cb_table_##TAG[FFI_CAT_NUM_##C0][FFI_CAT_NUM_##C1]                    \
-                      [FFI_CAT_NUM_##C2] = ffi_bits_;                         \
+    ffi_cb_table_##TAG[SLOT][FFI_CAT_NUM_##C0][FFI_CAT_NUM_##C1]              \
+                            [FFI_CAT_NUM_##C2] = ffi_bits_;                   \
   } while (0)
-#define FFI_CB_STORE_EACH(IDX, C0, C1, C2)                                    \
-  FFI_CB_STORE_ONE(uint64_t, i, C0, C1, C2);                                  \
-  FFI_CB_STORE_ONE(float, f32, C0, C1, C2);                                   \
-  FFI_CB_STORE_ONE(double, f64, C0, C1, C2);                                  \
-  FFI_CB_STORE_ONE(void, v, C0, C1, C2);
-  FFI_CAT3(FFI_CB_STORE_EACH)
-#define FFI_CB_STORE6(RET, TAG, OUTVAR)                                       \
+#define FFI_CB_STORE_EACH(SLOT, IDX, C0, C1, C2)                             \
+  FFI_CB_STORE_ONE(SLOT, uint64_t, i, C0, C1, C2);                           \
+  FFI_CB_STORE_ONE(SLOT, float, f32, C0, C1, C2);                            \
+  FFI_CB_STORE_ONE(SLOT, double, f64, C0, C1, C2);                           \
+  FFI_CB_STORE_ONE(SLOT, void, v, C0, C1, C2);
+#define FFI_CB_STORE6(SLOT, RET, TAG, OUTVAR)                                \
   do {                                                                        \
     typedef RET (*ffi_cb6_fp_t)(uint64_t, uint64_t, uint64_t, uint64_t,       \
                                 uint64_t, uint64_t);                          \
-    ffi_cb6_fp_t fp = ffi_cb6_##TAG;                                          \
-    (OUTVAR) = 0;                                                             \
-    const size_t ffi_fp_n_ = sizeof(fp) < sizeof(OUTVAR)                      \
+    ffi_cb6_fp_t fp = ffi_cb6_##SLOT##_##TAG;                                 \
+    (OUTVAR)[SLOT] = 0;                                                       \
+    const size_t ffi_fp_n_ = sizeof(fp) < sizeof((OUTVAR)[SLOT])              \
                                  ? sizeof(fp)                                 \
-                                 : sizeof(OUTVAR);                            \
-    memcpy(&(OUTVAR), &fp, ffi_fp_n_);                                        \
+                                 : sizeof((OUTVAR)[SLOT]);                    \
+    memcpy(&(OUTVAR)[SLOT], &fp, ffi_fp_n_);                                  \
   } while (0)
-  FFI_CB_STORE6(uint64_t, i, ffi_cb6_bits_i);
-  FFI_CB_STORE6(float, f32, ffi_cb6_bits_f32);
-  FFI_CB_STORE6(double, f64, ffi_cb6_bits_f64);
-  FFI_CB_STORE6(void, v, ffi_cb6_bits_v);
+#define FFI_CB_INIT_SLOT(SLOT)                                                \
+  do {                                                                        \
+    FFI_CAT3(SLOT, FFI_CB_STORE_EACH)                                         \
+    FFI_CB_STORE6(SLOT, uint64_t, i, ffi_cb6_bits_i);                         \
+    FFI_CB_STORE6(SLOT, float, f32, ffi_cb6_bits_f32);                        \
+    FFI_CB_STORE6(SLOT, double, f64, ffi_cb6_bits_f64);                       \
+    FFI_CB_STORE6(SLOT, void, v, ffi_cb6_bits_v);                             \
+  } while (0);
+  FFI_SLOT_LIST(FFI_CB_INIT_SLOT)
 }
 
-static bool ffi_callback_trampoline_bits(const anl_ffi_sig *sig,
+static bool ffi_callback_trampoline_bits(const anl_ffi_sig *sig, size_t slot,
                                          uint64_t *out_bits) {
-  if (sig == NULL || out_bits == NULL) {
+  if (sig == NULL || out_bits == NULL || slot >= FFI_MAX_CALLBACKS) {
     return false;
   }
   ffi_cb_tables_init();
@@ -3883,16 +3913,16 @@ static bool ffi_callback_trampoline_bits(const anl_ffi_sig *sig,
   if (!any_float) {
     switch (ret_cat) {
       case 0u:
-        *out_bits = ffi_cb6_bits_i;
+        *out_bits = ffi_cb6_bits_i[slot];
         break;
       case 1u:
-        *out_bits = ffi_cb6_bits_f32;
+        *out_bits = ffi_cb6_bits_f32[slot];
         break;
       case 2u:
-        *out_bits = ffi_cb6_bits_f64;
+        *out_bits = ffi_cb6_bits_f64[slot];
         break;
       default:
-        *out_bits = ffi_cb6_bits_v;
+        *out_bits = ffi_cb6_bits_v[slot];
         break;
     }
     return true;
@@ -3905,16 +3935,16 @@ static bool ffi_callback_trampoline_bits(const anl_ffi_sig *sig,
   const unsigned c2 = sig->param_count > 2u ? cats[2] : 0u;
   switch (ret_cat) {
     case 0u:
-      *out_bits = ffi_cb_table_i[c0][c1][c2];
+      *out_bits = ffi_cb_table_i[slot][c0][c1][c2];
       break;
     case 1u:
-      *out_bits = ffi_cb_table_f32[c0][c1][c2];
+      *out_bits = ffi_cb_table_f32[slot][c0][c1][c2];
       break;
     case 2u:
-      *out_bits = ffi_cb_table_f64[c0][c1][c2];
+      *out_bits = ffi_cb_table_f64[slot][c0][c1][c2];
       break;
     default:
-      *out_bits = ffi_cb_table_v[c0][c1][c2];
+      *out_bits = ffi_cb_table_v[slot][c0][c1][c2];
       break;
   }
   return true;
@@ -4023,13 +4053,16 @@ static bool ffi_plan_param(anl_eval_ctx *ev, const anl_sexpr *form,
   const anl_ffi_type_kind kind = pt->kind;
   if (kind == ANL_FFI_POINTER && pt->sig != NULL) {
     plan->is_callback = true;
-    *callback_count += 1u;
-    if (*callback_count > 1u) {
-      return ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-                     "reference interpreter supports one callback argument per "
-                     "FFI call");
+    if (*callback_count >= FFI_MAX_CALLBACKS) {
+      return ev_fail(
+          ev, form, ANL_DIAG_UNSUPPORTED,
+          "reference interpreter supports at most " FFI_STR(FFI_MAX_CALLBACKS)
+          " callback arguments per FFI call");
     }
-    if (!ffi_callback_trampoline_bits(pt->sig, &plan->callback_bits)) {
+    plan->callback_slot = *callback_count;
+    *callback_count += 1u;
+    if (!ffi_callback_trampoline_bits(pt->sig, plan->callback_slot,
+                                      &plan->callback_bits)) {
       return ev_fail(
           ev, form, ANL_DIAG_UNSUPPORTED,
           "reference interpreter rejects unsupported callback signature in reference interpreter");
@@ -4164,8 +4197,8 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
             "convention");
     return NULL;
   }
-  anl_eval_ctx *saved_ev = g_cb_eval;
-  const anl_fn_entry *saved_entry = g_cb_entry;
+  ffi_cb_binding saved_bindings[FFI_MAX_CALLBACKS];
+  memcpy(saved_bindings, g_cb_bindings, sizeof(saved_bindings));
   ffi_arg_plan *plans = NULL;
   if (fn->param_count > 0u) {
     plans = (ffi_arg_plan *)ev_alloc(
@@ -4188,8 +4221,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (!ffi_scalar_supported(&fn->ret)) {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
                 "reference interpreter does not support this FFI return type");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       break;
@@ -4197,16 +4229,14 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (fn->ret.sig != NULL || !ffi_scalar_supported(&fn->ret)) {
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
                 "reference interpreter does not support this FFI return type");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       break;
     case ANL_FFI_AGGREGATE:
       if (!anl_ffi_classify_aggregate(&fn->ret, &ret_abi)) {
         ffi_reject_aggregate(ev, form, &ret_abi, true);
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       ret_sret = ret_abi.memory;
@@ -4214,8 +4244,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
     default:
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
               "reference interpreter does not support this FFI return type");
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
   }
 
@@ -4226,8 +4255,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   for (size_t i = 0; i < fn->param_count; ++i) {
     if (!ffi_plan_param(ev, form, &fn->params[i], &plans[i], &gp_used,
                         &sse_used, &stack_used, &callback_count)) {
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
     }
   }
@@ -4238,8 +4266,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   if (stack_used > 0u) {
     stack_buf = (uint8_t *)ev_alloc(ev, stack_used, 1);
     if (stack_buf == NULL) {
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
     }
     memset(stack_buf, 0, stack_used);
@@ -4250,8 +4277,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
   if (ret_sret) {
     sret_buf = (uint8_t *)ev_alloc(ev, fn->ret.size, 1);
     if (sret_buf == NULL) {
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
     }
     memset(sret_buf, 0, fn->ret.size);
@@ -4263,8 +4289,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
     anl_eval_value *arg = frame_temp(ev, frame, items[arg_start + i],
                                     items[arg_start + i]);
     if (arg == NULL) {
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
     }
     const anl_ffi_type *pt = &fn->params[i];
@@ -4274,12 +4299,10 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
           arg->as.callback_entry == NULL) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "callback argument requires an exported C function");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
-      g_cb_eval = ev;
-      g_cb_entry = (const anl_fn_entry *)arg->as.callback_entry;
+      plans[i].callback_entry = (const anl_fn_entry *)arg->as.callback_entry;
       ffi_place_scalar_bits(&cframe, plan, stack_buf, plan->callback_bits,
                             false);
       continue;
@@ -4289,22 +4312,19 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
         ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
                 "reference interpreter does not support this FFI aggregate "
                 "argument by value");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       uint8_t *tmp = (uint8_t *)ev_alloc(ev, pt->size, 1);
       if (tmp == NULL) {
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       memset(tmp, 0, pt->size);
       if (!ffi_encode_value(ev, pt, arg, tmp, 0, pt->size, 0)) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       if (plan->on_stack) {
@@ -4335,8 +4355,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (arg->type == NULL || arg->type->kind != ANL_SEM_INT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       bits = arg->as.integer & int_mask(pt->bits);
@@ -4347,8 +4366,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (arg->type == NULL || arg->type->kind != ANL_SEM_BOOL) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       bits = arg->as.boolean ? 1u : 0u;
@@ -4356,8 +4374,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
       if (arg->type == NULL || arg->type->kind != ANL_SEM_FLOAT) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI argument does not match binding");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       is_float = true;
@@ -4376,21 +4393,25 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
            arg->type->kind != ANL_SEM_PTR_MUT)) {
         ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
                 "FFI pointer argument requires a raw pointer");
-        g_cb_eval = saved_ev;
-        g_cb_entry = saved_entry;
+        ffi_cb_bindings_restore(saved_bindings);
         return NULL;
       }
       bits = arg->as.integer;
     } else {
       ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
               "reference interpreter does not support this FFI argument type");
-      g_cb_eval = saved_ev;
-      g_cb_entry = saved_entry;
+      ffi_cb_bindings_restore(saved_bindings);
       return NULL;
     }
     ffi_place_scalar_bits(&cframe, plan, stack_buf, bits, is_float);
   }
 
+  for (size_t i = 0; i < fn->param_count; ++i) {
+    if (plans[i].is_callback) {
+      g_cb_bindings[plans[i].callback_slot].eval = ev;
+      g_cb_bindings[plans[i].callback_slot].entry = plans[i].callback_entry;
+    }
+  }
   uint64_t gp_out[2] = {0u, 0u};
   uint64_t sse_out[2] = {0u, 0u};
   anl_ffi_sysv_call(func, &cframe, gp_out, sse_out);
@@ -4469,8 +4490,7 @@ static anl_eval_value *eval_ffi_invoke(anl_eval_ctx *ev,
               "reference interpreter does not support this FFI return type");
       break;
   }
-  g_cb_eval = saved_ev;
-  g_cb_entry = saved_entry;
+  ffi_cb_bindings_restore(saved_bindings);
   return result;
 }
 
