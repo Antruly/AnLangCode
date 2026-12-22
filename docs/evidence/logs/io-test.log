@@ -1,5 +1,8 @@
 $ make io-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
+cc -Iinclude -D_GNU_SOURCE -std=c23 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wvla -Wpointer-arith -O2 -g  -MMD -MP -c src/eval/eval.c -o build/obj/eval/eval.o
+ar rcs build/libanlangc.a build/obj/util/status.o build/obj/util/checked.o build/obj/util/arena.o build/obj/util/buf.o build/obj/util/sha256.o build/obj/diag/diag.o build/obj/text/sexpr.o build/obj/text/anl_manifest.o build/obj/text/parser.o build/obj/text/frontend.o build/obj/text/anl_imports.o build/obj/text/anl_module_graph.o build/obj/text/format.o build/obj/text/summary.o build/obj/layout.o build/obj/validate/check.o build/obj/validate/validate.o build/obj/ffi/ffi.o build/obj/ffi/anldep.o build/obj/abi/dual_abi.o build/obj/abi/anla_archive.o build/obj/repro_manifest.o build/obj/eval/eval.o build/obj/backend/llvm.o
+cc  -o build/anlangc build/obj/main.o build/libanlangc.a build/libanlangrt.a -ldl -lz -lm -lpthread
 python3 tests/io_smoke.py
 io smoke ok
