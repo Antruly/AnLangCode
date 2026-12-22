@@ -2,8 +2,8 @@
 #define ANLANGC_TRAP_H
 
 /*
- * Deterministic runtime traps for violated `proven` proof obligations and
- * checked slice bounds.
+ * Deterministic runtime traps for violated `proven` proof obligations,
+ * checked slice bounds, and failed `check.cond` contract checks.
  *
  * The reference interpreter and LLVM native code print the same canonical
  * message line to stderr and exit with ANL_TRAP_EXIT_CODE. Non-proven
@@ -26,5 +26,7 @@
   ANL_TRAP_PREFIX "E_ARITH_PROOF_MISSING: negation proof failed at runtime"
 #define ANL_TRAP_SLICE_BOUNDS_MESSAGE \
   ANL_TRAP_PREFIX "E_CONTROL_FLOW: slice bounds out of range"
+#define ANL_TRAP_CONTRACT_MESSAGE \
+  ANL_TRAP_PREFIX "E_CONTROL_FLOW: contract check failed"
 
 #endif

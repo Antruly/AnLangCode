@@ -21,6 +21,7 @@ make mem-test        # native ASan/LSAN leak smoke test
 make io-test         # file/stdin/args/env dual-backend smoke test
 make backend-test    # native backend own/shared/region/reborrow/check.cond
 make llvm-own-region-test # LLVM region/own/shared/reborrow lifecycle, dual-backend parity, negative checks and ASan/UBSan smoke
+make region-parity-test # full interpreter/native region/own/shared parity proofs: identical outputs, same diagnostic codes, runtime traps, ASan/LSan and sanitized builds
 make consistency-test # interpreter/native output consistency + leak checks
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
 make pattern-match-test # match expression vertical slice: enum payload/bool/int/string/wildcard/struct/result patterns, exhaustiveness/duplicate/unreachable diagnostics, binding types, dual-backend parity + ASan (`tests/pattern_match_smoke.py`)

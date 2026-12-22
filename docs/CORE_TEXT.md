@@ -250,7 +250,7 @@ place := $NAME
 | `(call.fnptr %fn %arg...)` | 函数指针签名的返回类型 | 通过 `lib.symbol` 得到的函数指针调用；只能在不安全上下文 |
 | `(extern.global.get BINDING GLOBAL)` | 绑定全局的 Core 标量类型 | 读取外部 C 全局；只能在不安全上下文，带 `io` 效果 |
 | `(extern.global.set BINDING GLOBAL %v)` | 无 | 写入可变外部 C 全局；只能在不安全上下文，带 `io` 效果 |
-| `(check.cond %cond)` | 无 | 运行期契约检查；失败路径带 `abort` 效果，不提供安全证明事实 |
+| `(check.cond %cond)` | 无 | 运行期契约检查；失败路径带 `abort` 效果并在双后端输出 `anl trap: E_CONTROL_FLOW: contract check failed`、以退出码 70 终止，不提供安全证明事实 |
 | `(lib.open D "NAME")` | 库句柄 | 打开运行时库并引入区域 `D`，带 `alloc`、`io` 和不安全标记 |
 | `(lib.symbol D %lib BINDING F)` | 绑定到区域 `D` 的函数指针 | 解析符号；函数签名和效果取自绑定摘要 |
 | `(lib.close %lib)` | 无 | 消费库句柄；要求没有存活函数指针和调用 |

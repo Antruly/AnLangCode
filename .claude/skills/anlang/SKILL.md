@@ -47,7 +47,7 @@ anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic nativ
 anlangc anla list libfoo.anla [--json]      # verify metadata/checksums and list members
 anlangc anla extract libfoo.anla -o dir [--json]
 anlangc --json check file.anl      # JSON diagnostics
-make test && make consistency-test && make llvm-own-region-test && make generics-syntax-test && make native-module-test && make mcp-test   # repo verification
+make test && make consistency-test && make llvm-own-region-test && make region-parity-test && make generics-syntax-test && make native-module-test && make mcp-test   # repo verification
 make pattern-match-test   # match expression syntax/semantics/parity gate
 make stdlib-evidence-test   # stdlib acceptance evidence dashboard + key smoke markers
 ```

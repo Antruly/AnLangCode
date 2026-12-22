@@ -12015,8 +12015,7 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     if (!cond->as.boolean) {
-      ev_fail(ev, form, ANL_DIAG_E_CONTROL_FLOW, "contract check failed");
-      return NULL;
+      return eval_proven_trap(ev, ANL_TRAP_CONTRACT_MESSAGE);
     }
     return val_unit(ev);
   }

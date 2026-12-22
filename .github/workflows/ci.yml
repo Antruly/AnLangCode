@@ -176,6 +176,8 @@ jobs:
         run: make backend-test
       - name: LLVM own/region lifecycle smoke test
         run: make llvm-own-region-test
+      - name: Interpreter/LLVM region/own/shared parity proof gate
+        run: make region-parity-test
       - name: Proven proof-failure runtime trap smoke test
         run: make proven-trap-test
       - name: Interpreter/native consistency test

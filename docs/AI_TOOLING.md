@@ -236,6 +236,7 @@ make generics-borrow-test    # std.gvec 借用元素访问器、regions/outlives
 make generics-borrow-alias-test # 缓冲贷款表与 i64 句柄来源/别名追踪、别名写入/释放拒绝双后端测试（阶段 12(f2b2)-4e-2）
 make backend-test      # 原生后端 own/shared/region/reborrow/check.cond
 make llvm-own-region-test # LLVM 后端 region/own/shared/reborrow 生命周期与不可变性双后端、负例、运行时 check.cond 与 ASan/UBSan 测试
+make region-parity-test # region/own/shared 双后端 parity 证明门禁：region alloc/borrow/reborrow、own move/drop 排序、shared 引用读取与跨函数返回、合法 region 返回/逃逸与嵌套 region 调用、边界用例、静态负例同诊断码（region escape/重复移动/移动后使用/借用冲突/shared 不可变/关闭活贷款）、运行时 trap 同码同 stderr/退出码 70（check.cond/slice 边界/proven 越界）、ASan/LSan、sanitized IR/UBSan 与 sanitized 编译器（`tests/region_parity_smoke.py`）
 make io-test           # 文件/stdin/args/env 双后端测试
 make win-suite-test    # Windows 平台无关标准库测试清单/驱动脚本门禁 + 宿主解释器/原生黄金输出校验
 make win-packaging-test # Windows 分发打包门禁（tests/win_packaging_smoke.py）：确定性 zip/manifest/SHA-256、版本/mbedTLS 一致性、脚本语法/正反例、跨目录/TMPDIR 可复现性与解包后宿主 hello/stdlib smoke

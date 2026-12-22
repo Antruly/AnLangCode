@@ -261,6 +261,10 @@ backend-test: all
 llvm-own-region-test: all
 	python3 tests/llvm_own_region_smoke.py
 
+region-parity-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/region_parity_smoke.py
+
 proven-trap-test: all
 	python3 tests/proven_trap_smoke.py
 

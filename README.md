@@ -323,7 +323,7 @@ make stdlib-evidence-test -> stdlib evidence smoke ok (66 modules; see docs/evid
 ```
 
 Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,
-`backend-test`, `llvm-own-region-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
+`backend-test`, `llvm-own-region-test`, `region-parity-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,

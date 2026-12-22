@@ -11,6 +11,27 @@ conventional commit subjects.
 
 ### Added
 
+- Interpreter/LLVM region/own/shared parity proof gate: new
+  `make region-parity-test` (`tests/region_parity_smoke.py`) proves identical
+  dual-backend output for region alloc/borrow/reborrow (shared and mutable),
+  `own` move/drop ordering (partial struct moves, nested handles), `shared`
+  reference reads with refcount drops and cross-function returns, legal
+  region return/escape through formal regions and dynamic-region functions,
+  nested region calls, and `.anl` borrow/slice/move lowering, plus empty-region,
+  last-handle refcount, zero-length/tail slice and `check.cond` success
+  boundaries. Static negatives (region escape, double move, use-after-move,
+  borrow conflict, shared immutability, close-live) require the interpreter,
+  `emit-llvm`, `build` and `native-run` to reject with the same diagnostic
+  code and no artifact; runtime negatives (`check.cond` false, slice bounds
+  violation, proven index bound violation) require the same canonical
+  `anl trap: <CODE>: <message>` line and exit code 70 on both backends,
+  ASan/LSan preload runs, clang `-fsanitize=address,undefined` IR builds and
+  the sanitized compiler. Fixed the LLVM lowering gap where failed
+  `check.cond` aborted with no stable diagnostic: native now cleans up and
+  emits `anl trap: E_CONTROL_FLOW: contract check failed` with exit code 70
+  like the interpreter. IR policy checks reject noalias/nonnull/
+  dereferenceable/TBAA/freeze/assume assumptions; docs, Makefile, CI,
+  `scripts/check_sync.py`, skills and READMEs are synced.
 - Agent-native deterministic execution journal vertical slice
   (`std.agent_journal`, pure AnLang, no compiler/runtime primitives or
   `unsafe`/`ptr.*`): numbered typed events (`model_call`/`tool_call`/`io`/

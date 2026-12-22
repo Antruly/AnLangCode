@@ -2105,10 +2105,11 @@ static char *add_cstring(bctx *b, const char *s, size_t len) {
   if (!b_append(b, &b->globals, "\\00\"\n")) return NULL;
   return name;
 }
-/* Emit the canonical deterministic trap for a violated `proven` proof
- * obligation: write the stable message line to stderr, clean up tracked
- * runtime allocations, then exit with ANL_TRAP_EXIT_CODE. Followed by
- * `unreachable`; control never continues past a trap site. */
+/* Emit the canonical deterministic runtime trap for a violated `proven`
+ * proof obligation, checked slice bound, or failed `check.cond` contract
+ * check: write the stable message line to stderr, clean up tracked runtime
+ * allocations, then exit with ANL_TRAP_EXIT_CODE. Followed by `unreachable`;
+ * control never continues past a trap site. */
 static bool emit_proven_trap(bfn *f, const char *message) {
   bctx *b = f->b;
   char line[512];
@@ -3162,9 +3163,7 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     size_t id = f->cc_label++;
     em(f, "  br i1 %s, label %%bb_check_ok_%zu, label %%bb_check_fail_%zu", v, id, id);
     em(f, "bb_check_fail_%zu:", id);
-    em(f, "  call void @anl_str_cleanup()");
-    em(f, "  call void @abort()");
-    em(f, "  unreachable");
+    if (!emit_proven_trap(f, ANL_TRAP_CONTRACT_MESSAGE)) return false;
     em(f, "bb_check_ok_%zu:", id);
     return true;
   }
