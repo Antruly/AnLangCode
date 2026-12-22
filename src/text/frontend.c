@@ -8929,14 +8929,20 @@ static const anl_sexpr *make_place_result_ok(anl_fn_gen *g,
 static bool emit_bind_from_place(anl_fn_gen *g, const anl_sexpr *name,
                                  const anl_sexpr *type,
                                  const anl_sexpr *place) {
-  if (!add_var(g, name, type)) {
-    return false;
-  }
+  const bool ref_like = is_list(type) && type->as.list.len == 3u &&
+                        is_atom(type->as.list.items[0]) &&
+                        (atom_is(type->as.list.items[0], "ref") ||
+                         atom_is(type->as.list.items[0], "ref-mut"));
   const anl_sexpr *core = NULL;
-  if (!add_local_decl_unique(g, name, type, &core)) {
-    return false;
+  if (!ref_like) {
+    if (!add_var(g, name, type)) {
+      return false;
+    }
+    if (!add_local_decl_unique(g, name, type, &core)) {
+      return false;
+    }
+    g->vars[g->var_count - 1u].core_name = core;
   }
-  g->vars[g->var_count - 1u].core_name = core;
   const bool copy = type_is_copy_expr(type);
   const size_t pt = g->temp_counter++;
   anl_buf line;
@@ -8951,6 +8957,9 @@ static bool emit_bind_from_place(anl_fn_gen *g, const anl_sexpr *name,
   }
   if (!emit_line_buf(g, &line)) {
     return false;
+  }
+  if (ref_like) {
+    return add_temp_var(g, name, type, pt);
   }
   return emit_block_line(g, "(store $%.*s %%%zu)",
                          (int)core->as.atom.len, core->as.atom.data, pt);
