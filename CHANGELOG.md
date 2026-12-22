@@ -72,6 +72,27 @@ conventional commit subjects.
   No `src/` compiler behavior is changed. Docs (`docs/STDLIB.md` and
   `anlang/docs/STDLIB.md` byte-identically), `docs/AI_TOOLING.md`, Makefile,
   CI, `scripts/check_sync.py` and changelog are synced.
+- Coroutine match pattern vertical slice: `(match ...)` statements inside
+  `(coro ...)` state machines now support result ok/err destructuring, user
+  enum variant payload bindings (including irrefutable nested struct payloads)
+  and struct field patterns (named/shorthand/positional/omitted fields,
+  integer/bool/string literal and `(const TYPE LIT)` field tests, nested
+  structs, explicit `(struct ...)` and empty patterns) with nested/binding/
+  wildcard patterns. Pattern bindings use Copy scalar typed slots (descriptor
+  chars/width/alignment consistent with existing coro typed/float layout) and
+  branch-local `let`/`set` plus bindings persist across `yield`; aggregate
+  scrutinees are evaluated once and consumed per ordinary match rules.
+  Exhaustiveness, duplicate enum/result branches, duplicate struct
+  fields/bindings, unreachable branches and type/effect/unsafe checks follow
+  the stable ordinary-match diagnostics; non-Copy scalar bindings and
+  top-level string scrutinees remain `E_UNSUPPORTED`. Also fixed the
+  monomorphizer converting frontend hidden match/if/index/vec result locals
+  from `move` to `copy` for Copy types, which previously left them initialized
+  across loop iterations in modules containing generic templates. New
+  `make coro-match-test` (`tests/coro_match_smoke.py`) covers positive/
+  boundary/negative cases (including imported modules and generic instantiation
+  call scrutinees), `CORO MATCH SMOKE OK`, interpreter/native line-by-line
+  parity and ASan/LSan; docs/Makefile/CI/check_sync/changelog are synced.
 - BA-005 stage 7 generic associated types (GAT) design specification:
   new `docs/TRAITS_GAT.md` defines the `(assoc type NAME (type-params
   (T ...)))` trait declaration syntax and constraints, impl GAT binding form

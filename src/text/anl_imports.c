@@ -39,10 +39,17 @@ typedef enum coro_type {
   CORO_TY_UNSUPPORTED
 } coro_type;
 
+typedef struct imp_type_decl {
+  char *name;
+  const anl_sexpr *decl;
+} imp_type_decl;
+
 typedef struct imp_fn_sig {
   const char *name;
   size_t name_len;
   coro_type ret;
+  const anl_sexpr *ret_expr;
+  const anl_sexpr *type_params_form;
 } imp_fn_sig;
 
 typedef struct imp_module {
@@ -63,6 +70,9 @@ typedef struct imp_module {
   imp_fn_sig *sigs;
   size_t sig_count;
   size_t sig_cap;
+  imp_type_decl *type_decls;
+  size_t type_decl_count;
+  size_t type_decl_cap;
   char cache_key[65];
   bool cache_key_ready;
 } imp_module;
@@ -185,12 +195,17 @@ static bool coro_type_is_scalar(coro_type t) {
   return coro_type_is_int(t) || t == CORO_TY_BOOL || coro_type_is_float(t);
 }
 
-static bool coro_sig_add(imp_ctx *ctx, imp_module *m, const char *name,
-                         size_t len, coro_type ret) {
+static bool coro_sig_add_full(imp_ctx *ctx, imp_module *m, const char *name,
+                              size_t len, coro_type ret,
+                              const anl_sexpr *ret_expr,
+                              const anl_sexpr *type_params_form) {
   for (size_t i = 0; i < m->sig_count; ++i) {
     if (m->sigs[i].name_len == len &&
         memcmp(m->sigs[i].name, name, len) == 0) {
       m->sigs[i].ret = ret;
+      if (ret_expr != NULL) m->sigs[i].ret_expr = ret_expr;
+      if (type_params_form != NULL)
+        m->sigs[i].type_params_form = type_params_form;
       return true;
     }
   }
@@ -212,7 +227,42 @@ static bool coro_sig_add(imp_ctx *ctx, imp_module *m, const char *name,
   m->sigs[m->sig_count].name = copy;
   m->sigs[m->sig_count].name_len = len;
   m->sigs[m->sig_count].ret = ret;
+  m->sigs[m->sig_count].ret_expr = ret_expr;
+  m->sigs[m->sig_count].type_params_form = type_params_form;
   m->sig_count += 1u;
+  return true;
+}
+
+static bool coro_type_decl_add(imp_ctx *ctx, imp_module *m,
+                               const anl_sexpr *name,
+                               const anl_sexpr *decl) {
+  if (!is_atom(name)) return true;
+  for (size_t i = 0; i < m->type_decl_count; ++i) {
+    imp_type_decl *e = &m->type_decls[i];
+    if (strlen(e->name) == name->as.atom.len &&
+        memcmp(e->name, name->as.atom.data, name->as.atom.len) == 0) {
+      e->decl = decl;
+      return true;
+    }
+  }
+  if (m->type_decl_count >= IMP_MAX_SYMS) return true;
+  if (m->type_decl_count == m->type_decl_cap) {
+    size_t nc = m->type_decl_cap ? m->type_decl_cap * 2u : 8u;
+    if (nc > IMP_MAX_SYMS) nc = IMP_MAX_SYMS;
+    if (nc <= m->type_decl_count) return true;
+    imp_type_decl *ns = (imp_type_decl *)anl_arena_alloc(
+        ctx->arena, nc * sizeof(*ns), _Alignof(imp_type_decl));
+    if (ns == NULL) { ctx->oom = true; return false; }
+    if (m->type_decl_count > 0)
+      memcpy(ns, m->type_decls, m->type_decl_count * sizeof(*ns));
+    m->type_decls = ns;
+    m->type_decl_cap = nc;
+  }
+  char *copy = dup_str(ctx, name->as.atom.data, name->as.atom.len);
+  if (copy == NULL) return false;
+  m->type_decls[m->type_decl_count].name = copy;
+  m->type_decls[m->type_decl_count].decl = decl;
+  m->type_decl_count += 1u;
   return true;
 }
 
@@ -227,14 +277,28 @@ static coro_type coro_sig_lookup(const imp_module *m, const char *name,
   return CORO_TY_UNKNOWN;
 }
 
-static coro_type coro_decl_ret_type(const anl_sexpr *decl) {
-  if (!is_list(decl)) return CORO_TY_UNKNOWN;
+static const anl_sexpr *coro_decl_ret_expr(const anl_sexpr *decl) {
+  if (!is_list(decl)) return NULL;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *part = decl->as.list.items[i];
     if (form_is(part, "ret") && part->as.list.len == 2u)
-      return coro_type_from_atom(part->as.list.items[1]);
+      return part->as.list.items[1];
   }
-  return CORO_TY_UNKNOWN;
+  return NULL;
+}
+
+static const anl_sexpr *coro_decl_type_params_form(const anl_sexpr *decl) {
+  if (!is_list(decl)) return NULL;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    const anl_sexpr *part = decl->as.list.items[i];
+    if (form_is(part, "type-params")) return part;
+  }
+  return NULL;
+}
+
+static coro_type coro_decl_ret_type(const anl_sexpr *decl) {
+  const anl_sexpr *ret = coro_decl_ret_expr(decl);
+  return ret != NULL ? coro_type_from_atom(ret) : CORO_TY_UNKNOWN;
 }
 
 static bool coro_record_coro_sigs(imp_ctx *ctx, imp_module *m,
@@ -244,13 +308,15 @@ static bool coro_record_coro_sigs(imp_ctx *ctx, imp_module *m,
   if (!is_atom(nm)) return true;
   const char *suffixes[4] = {"_new", "_next", "_done", "_free"};
   const coro_type rets[4] = {CORO_TY_I64, ret, CORO_TY_BOOL, CORO_TY_UNKNOWN};
+  const anl_sexpr *ret_expr = coro_decl_ret_expr(decl);
   for (size_t si = 0; si < 4u; ++si) {
     anl_buf b;
     anl_buf_init(&b);
     bool ok = anl_buf_append(&b, nm->as.atom.data, nm->as.atom.len) &&
               anl_buf_append(&b, suffixes[si], strlen(suffixes[si]));
     if (!ok) { anl_buf_free(&b); ctx->oom = true; return false; }
-    ok = coro_sig_add(ctx, m, (const char *)b.data, b.len, rets[si]);
+    ok = coro_sig_add_full(ctx, m, (const char *)b.data, b.len, rets[si],
+                           si == 1u ? ret_expr : NULL, NULL);
     anl_buf_free(&b);
     if (!ok) return false;
   }
@@ -1123,8 +1189,11 @@ typedef enum coro_skind {
   CORO_SK_FOR_HEAD,
   CORO_SK_FOR_INC,
   CORO_SK_MATCH_COND,
+  CORO_SK_MATCH_PLAN,
   CORO_SK_FALLBACK
 } coro_skind;
+
+struct coro_match_plan;
 
 typedef struct coro_state {
   coro_skind kind;
@@ -1132,6 +1201,7 @@ typedef struct coro_state {
   const anl_sexpr *lit;
   const coro_binding *var;
   const coro_binding *aux;
+  const struct coro_match_plan *plan;
   size_t next;
   size_t tstate;
   size_t estate;
@@ -1257,6 +1327,289 @@ static bool coro_fail_scalar_type(imp_ctx *ctx, const anl_sexpr *at,
   char *msg = dup_str(ctx, buf, (size_t)n);
   if (msg == NULL) return false;
   return coro_fail_unsupported(ctx, at, msg);
+}
+
+typedef enum coro_mt_kind {
+  CORO_MT_UNKNOWN = 0,
+  CORO_MT_SCALAR,
+  CORO_MT_STRING,
+  CORO_MT_RESULT,
+  CORO_MT_STRUCT,
+  CORO_MT_ENUM,
+  CORO_MT_UNSUPPORTED
+} coro_mt_kind;
+
+typedef struct coro_mtype {
+  coro_mt_kind kind;
+  coro_type scalar;
+  const anl_sexpr *type_expr;
+  const anl_sexpr *decl;
+  imp_module *decl_mod;
+  struct coro_mtype **args;
+  size_t arg_count;
+  struct coro_mtype *inner;
+} coro_mtype;
+
+static coro_mtype *coro_mtype_new(coro_builder *b, coro_mt_kind kind) {
+  imp_ctx *ctx = b->rw->ctx;
+  coro_mtype *mt = (coro_mtype *)anl_arena_alloc(
+      ctx->arena, sizeof(coro_mtype), _Alignof(coro_mtype));
+  if (mt == NULL) { ctx->oom = true; return NULL; }
+  memset(mt, 0, sizeof(*mt));
+  mt->kind = kind;
+  return mt;
+}
+
+static coro_mtype *coro_mtype_scalar(coro_builder *b, coro_type t) {
+  coro_mtype *mt = coro_mtype_new(b, CORO_MT_SCALAR);
+  if (mt != NULL) mt->scalar = t;
+  return mt;
+}
+
+static coro_mtype *coro_mtype_string(coro_builder *b) {
+  return coro_mtype_new(b, CORO_MT_STRING);
+}
+
+static coro_mtype *coro_mtype_result(coro_builder *b, coro_mtype *inner) {
+  coro_mtype *mt = coro_mtype_new(b, CORO_MT_RESULT);
+  if (mt != NULL) mt->inner = inner;
+  return mt;
+}
+
+static const anl_sexpr *coro_decl_type_params_inner(const anl_sexpr *decl) {
+  if (!is_list(decl)) return NULL;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    const anl_sexpr *part = decl->as.list.items[i];
+    if (form_is(part, "type-params") && part->as.list.len == 2u &&
+        is_list(part->as.list.items[1]))
+      return part->as.list.items[1];
+  }
+  return NULL;
+}
+
+static const anl_sexpr *coro_form_type_params_inner(const anl_sexpr *form) {
+  if (!form_is(form, "type-params") || form->as.list.len != 2u ||
+      !is_list(form->as.list.items[1]))
+    return NULL;
+  return form->as.list.items[1];
+}
+
+static const anl_sexpr *coro_module_type_decl(imp_module *m, const char *s,
+                                              size_t sl) {
+  if (m == NULL) return NULL;
+  for (size_t i = 0; i < m->type_decl_count; ++i) {
+    const char *nm = m->type_decls[i].name;
+    if (strlen(nm) == sl && memcmp(nm, s, sl) == 0)
+      return m->type_decls[i].decl;
+  }
+  return NULL;
+}
+
+static bool coro_lookup_type_decl(imp_rew *rw, imp_module *ctx_mod,
+                                  const anl_sexpr *name_atom,
+                                  const anl_sexpr **out_decl,
+                                  imp_module **out_mod) {
+  if (!is_atom(name_atom)) return false;
+  const char *s = name_atom->as.atom.data;
+  size_t sl = name_atom->as.atom.len;
+  const anl_sexpr *own = coro_module_type_decl(ctx_mod, s, sl);
+  if (own != NULL) {
+    *out_decl = own;
+    *out_mod = ctx_mod;
+    return true;
+  }
+  if (rw == NULL) return false;
+  for (size_t i = 0; i < rw->import_count; ++i) {
+    imp_import *im = &rw->imports[i];
+    imp_module *t = im->target;
+    if (t == NULL) continue;
+    size_t idl = strlen(t->id);
+    if (sl > idl + 1u && memcmp(s, t->id, idl) == 0 && s[idl] == '.') {
+      const char *rest = s + idl + 1u;
+      size_t rl = sl - idl - 1u;
+      if (!export_has(t, rest, rl, true)) continue;
+      const anl_sexpr *decl = coro_module_type_decl(t, rest, rl);
+      if (decl != NULL) {
+        *out_decl = decl;
+        *out_mod = t;
+        return true;
+      }
+    }
+    if (!im->selective) continue;
+    for (size_t j = 0; j < im->count; ++j) {
+      size_t al = strlen(im->alias[j]);
+      if (al != sl || memcmp(im->alias[j], s, sl) != 0) continue;
+      const char *orig = im->orig[j];
+      size_t ol = strlen(orig);
+      if (!export_has(t, orig, ol, true)) continue;
+      const anl_sexpr *decl = coro_module_type_decl(t, orig, ol);
+      if (decl != NULL) {
+        *out_decl = decl;
+        *out_mod = t;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static coro_mtype *coro_resolve_type_expr(coro_builder *b, imp_rew *rw,
+                                          imp_module *ctx_mod,
+                                          const anl_sexpr *t,
+                                          const anl_sexpr *tparams_inner,
+                                          coro_mtype **targs,
+                                          size_t targ_count, size_t depth) {
+  if (t == NULL || depth > 32u) return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  if (is_atom(t)) {
+    if (tparams_inner != NULL && is_list(tparams_inner)) {
+      for (size_t i = 0; i < tparams_inner->as.list.len; ++i) {
+        if (coro_atom_same(tparams_inner->as.list.items[i], t)) {
+          if (i < targ_count && targs != NULL && targs[i] != NULL)
+            return targs[i];
+          return coro_mtype_new(b, CORO_MT_UNKNOWN);
+        }
+      }
+    }
+    coro_type ct = coro_type_from_atom(t);
+    if (ct == CORO_TY_STRING) return coro_mtype_string(b);
+    if (ct != CORO_TY_UNKNOWN && ct != CORO_TY_UNSUPPORTED && ct != CORO_TY_F32 && ct != CORO_TY_F64)
+      return coro_mtype_scalar(b, ct);
+    if (ct == CORO_TY_F32 || ct == CORO_TY_F64)
+      return coro_mtype_scalar(b, ct);
+    const anl_sexpr *decl = NULL;
+    imp_module *owner = NULL;
+    if (coro_lookup_type_decl(rw, ctx_mod, t, &decl, &owner)) {
+      if (is_list(decl) && decl->as.list.len >= 3u &&
+          is_atom(decl->as.list.items[1])) {
+        if (atom_is(decl->as.list.items[1], "struct")) {
+          coro_mtype *mt = coro_mtype_new(b, CORO_MT_STRUCT);
+          if (mt == NULL) return NULL;
+          mt->type_expr = t;
+          mt->decl = decl;
+          mt->decl_mod = owner;
+          return mt;
+        }
+        if (atom_is(decl->as.list.items[1], "enum")) {
+          coro_mtype *mt = coro_mtype_new(b, CORO_MT_ENUM);
+          if (mt == NULL) return NULL;
+          mt->type_expr = t;
+          mt->decl = decl;
+          mt->decl_mod = owner;
+          return mt;
+        }
+      }
+    }
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
+  if (!is_list(t) || t->as.list.len == 0u || !is_atom(t->as.list.items[0]))
+    return coro_mtype_new(b, CORO_MT_UNSUPPORTED);
+  const anl_sexpr *head = t->as.list.items[0];
+  if (atom_is(head, "result") && t->as.list.len == 2u) {
+    coro_mtype *inner = coro_resolve_type_expr(
+        b, rw, ctx_mod, t->as.list.items[1], tparams_inner, targs, targ_count,
+        depth + 1u);
+    if (inner == NULL) return NULL;
+    return coro_mtype_result(b, inner);
+  }
+  if (is_atom(head)) {
+    const anl_sexpr *decl = NULL;
+    imp_module *owner = NULL;
+    if (coro_lookup_type_decl(rw, ctx_mod, head, &decl, &owner) &&
+        is_list(decl) && decl->as.list.len >= 3u &&
+        is_atom(decl->as.list.items[1])) {
+      coro_mt_kind kind = CORO_MT_UNKNOWN;
+      if (atom_is(decl->as.list.items[1], "struct")) kind = CORO_MT_STRUCT;
+      else if (atom_is(decl->as.list.items[1], "enum")) kind = CORO_MT_ENUM;
+      if (kind != CORO_MT_UNKNOWN) {
+        coro_mtype *mt = coro_mtype_new(b, kind);
+        if (mt == NULL) return NULL;
+        mt->type_expr = t;
+        mt->decl = decl;
+        mt->decl_mod = owner;
+        size_t nargs = t->as.list.len - 1u;
+        if (nargs > 0u) {
+          coro_mtype **args = (coro_mtype **)anl_arena_alloc(
+              b->rw->ctx->arena, nargs * sizeof(coro_mtype *),
+              _Alignof(coro_mtype *));
+          if (args == NULL) { b->rw->ctx->oom = true; return NULL; }
+          for (size_t i = 0; i < nargs; ++i) {
+            args[i] = coro_resolve_type_expr(
+                b, rw, ctx_mod, t->as.list.items[1u + i], tparams_inner,
+                targs, targ_count, depth + 1u);
+            if (args[i] == NULL) return NULL;
+          }
+          mt->args = args;
+          mt->arg_count = nargs;
+        }
+        return mt;
+      }
+    }
+  }
+  return coro_mtype_new(b, CORO_MT_UNSUPPORTED);
+}
+
+static coro_mtype *coro_resolve_field_type(coro_builder *b,
+                                           const coro_mtype *owner,
+                                           const anl_sexpr *ft) {
+  imp_rew *rw = (owner->decl_mod == b->rw->mod) ? b->rw : NULL;
+  const anl_sexpr *tparams = coro_decl_type_params_inner(owner->decl);
+  return coro_resolve_type_expr(b, rw, owner->decl_mod, ft, tparams,
+                                owner->args, owner->arg_count, 0u);
+}
+
+static const imp_fn_sig *coro_module_sig(imp_module *m, const char *s,
+                                         size_t sl) {
+  if (m == NULL) return NULL;
+  for (size_t i = 0; i < m->sig_count; ++i) {
+    if (m->sigs[i].name_len == sl &&
+        memcmp(m->sigs[i].name, s, sl) == 0)
+      return &m->sigs[i];
+  }
+  return NULL;
+}
+
+static const imp_fn_sig *coro_find_sig(coro_builder *b,
+                                       const anl_sexpr *callee,
+                                       imp_module **out_owner) {
+  if (callee == NULL) return NULL;
+  if (is_list(callee) && form_is(callee, "inst") &&
+      callee->as.list.len >= 2u && is_atom(callee->as.list.items[1]))
+    callee = callee->as.list.items[1];
+  if (!is_atom(callee)) return NULL;
+  const char *name = callee->as.atom.data;
+  size_t nl = callee->as.atom.len;
+  const imp_fn_sig *sig = coro_module_sig(b->rw->mod, name, nl);
+  if (sig != NULL) {
+    if (out_owner != NULL) *out_owner = b->rw->mod;
+    return sig;
+  }
+  for (size_t i = 0; i < b->rw->import_count; ++i) {
+    imp_import *im = &b->rw->imports[i];
+    imp_module *target = im->target;
+    if (target == NULL) continue;
+    size_t idl = strlen(target->id);
+    if (nl > idl + 1u && memcmp(name, target->id, idl) == 0 &&
+        name[idl] == '.') {
+      sig = coro_module_sig(target, name + idl + 1u, nl - idl - 1u);
+      if (sig != NULL) {
+        if (out_owner != NULL) *out_owner = target;
+        return sig;
+      }
+    }
+    if (im->selective) {
+      for (size_t j = 0; j < im->count; ++j) {
+        size_t al = strlen(im->alias[j]);
+        if (al != nl || memcmp(im->alias[j], name, nl) != 0) continue;
+        const char *orig = im->orig[j];
+        sig = coro_module_sig(target, orig, strlen(orig));
+        if (sig != NULL) {
+          if (out_owner != NULL) *out_owner = target;
+          return sig;
+        }
+      }
+    }
+  }
+  return NULL;
 }
 
 static const coro_binding *coro_env_lookup(coro_builder *b,
@@ -1665,6 +2018,134 @@ static coro_type coro_infer_expr_type(coro_builder *b, const anl_sexpr *e) {
   return CORO_TY_UNKNOWN;
 }
 
+static coro_mtype *coro_infer_mtype(coro_builder *b, const anl_sexpr *e) {
+  if (e == NULL) return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  if (is_atom(e)) {
+    if (atom_is(e, "true") || atom_is(e, "false"))
+      return coro_mtype_scalar(b, CORO_TY_BOOL);
+    const coro_binding *bind = coro_env_lookup(b, e);
+    if (bind != NULL) return coro_mtype_scalar(b, bind->type);
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
+  if (e->kind == ANL_SEXPR_STRING) return coro_mtype_string(b);
+  if (e->kind != ANL_SEXPR_LIST || e->as.list.len == 0u)
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  const size_t len = e->as.list.len;
+  const anl_sexpr *head = e->as.list.items[0];
+  if (!is_atom(head)) return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  if (atom_is(head, "const") && len >= 2u)
+    return coro_resolve_type_expr(b, b->rw, b->rw->mod, e->as.list.items[1],
+                                  NULL, NULL, 0u, 0u);
+  if (atom_is(head, "string") && len == 2u) return coro_mtype_string(b);
+  if (atom_is(head, "make") && len >= 2u)
+    return coro_resolve_type_expr(b, b->rw, b->rw->mod, e->as.list.items[1],
+                                  NULL, NULL, 0u, 0u);
+  if (atom_is(head, "cast") && len == 4u) {
+    if (atom_is(e->as.list.items[1], "checked")) {
+      coro_mtype *to = coro_resolve_type_expr(
+          b, b->rw, b->rw->mod, e->as.list.items[2], NULL, NULL, 0u, 0u);
+      if (to == NULL) return NULL;
+      return coro_mtype_result(b, to);
+    }
+    return coro_resolve_type_expr(b, b->rw, b->rw->mod, e->as.list.items[2],
+                                  NULL, NULL, 0u, 0u);
+  }
+  if ((atom_is(head, "add.checked") || atom_is(head, "sub.checked") ||
+       atom_is(head, "mul.checked") || atom_is(head, "div.checked") ||
+       atom_is(head, "rem.checked") || atom_is(head, "div") ||
+       atom_is(head, "rem")) && len == 3u) {
+    coro_mtype *op = coro_infer_mtype(b, e->as.list.items[1]);
+    if (op == NULL) return NULL;
+    if (op->kind == CORO_MT_UNKNOWN) {
+      op = coro_infer_mtype(b, e->as.list.items[2]);
+      if (op == NULL) return NULL;
+    }
+    if (op->kind == CORO_MT_SCALAR) return coro_mtype_result(b, op);
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
+  if (atom_is(head, "call") && len >= 2u) {
+    const anl_sexpr *callee = e->as.list.items[1];
+    imp_module *owner = NULL;
+    const imp_fn_sig *sig = coro_find_sig(b, callee, &owner);
+    if (sig != NULL) {
+      const anl_sexpr *tparams_form = sig->type_params_form;
+      const anl_sexpr *tparams_inner =
+          coro_form_type_params_inner(tparams_form);
+      coro_mtype **targs = NULL;
+      size_t targ_count = 0u;
+      if (is_list(callee) && form_is(callee, "inst") &&
+          callee->as.list.len > 2u) {
+        targ_count = callee->as.list.len - 2u;
+        targs = (coro_mtype **)anl_arena_alloc(
+            b->rw->ctx->arena, targ_count * sizeof(coro_mtype *),
+            _Alignof(coro_mtype *));
+        if (targs == NULL) { b->rw->ctx->oom = true; return NULL; }
+        for (size_t i = 0; i < targ_count; ++i) {
+          targs[i] = coro_resolve_type_expr(
+              b, b->rw, b->rw->mod, callee->as.list.items[2u + i], NULL, NULL,
+              0u, 0u);
+          if (targs[i] == NULL) return NULL;
+        }
+      }
+      if (sig->ret_expr != NULL) {
+        imp_rew *owner_rw = (owner == b->rw->mod) ? b->rw : NULL;
+        coro_mtype *rt = coro_resolve_type_expr(
+            b, owner_rw, owner, sig->ret_expr, tparams_inner, targs,
+            targ_count, 0u);
+        if (rt == NULL) return NULL;
+        if (rt->kind != CORO_MT_UNKNOWN && rt->kind != CORO_MT_UNSUPPORTED)
+          return rt;
+      }
+      if (sig->ret != CORO_TY_UNKNOWN && sig->ret != CORO_TY_UNSUPPORTED) {
+        if (sig->ret == CORO_TY_STRING) return coro_mtype_string(b);
+        return coro_mtype_scalar(b, sig->ret);
+      }
+    }
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
+  if (atom_is(head, "if") && len == 4u) {
+    coro_mtype *t = coro_infer_mtype(b, e->as.list.items[2]);
+    if (t == NULL) return NULL;
+    if (t->kind == CORO_MT_UNKNOWN)
+      return coro_infer_mtype(b, e->as.list.items[3]);
+    return t;
+  }
+  if (atom_is(head, "match") && len >= 4u) {
+    for (size_t i = 3u; i < len; i += 2u) {
+      coro_mtype *t = coro_infer_mtype(b, e->as.list.items[i]);
+      if (t == NULL) return NULL;
+      if (t->kind != CORO_MT_UNKNOWN && t->kind != CORO_MT_UNSUPPORTED)
+        return t;
+    }
+    return coro_mtype_new(b, CORO_MT_UNKNOWN);
+  }
+  if (atom_is(head, "do") && len >= 2u)
+    return coro_infer_mtype(b, e->as.list.items[len - 1u]);
+  if (atom_is(head, "unsafe") && len == 2u)
+    return coro_infer_mtype(b, e->as.list.items[1]);
+  if (atom_is(head, "select") && len >= 3u)
+    return coro_infer_mtype(b, e->as.list.items[2]);
+  coro_type st = coro_infer_expr_type(b, e);
+  if (st == CORO_TY_STRING) return coro_mtype_string(b);
+  if (st == CORO_TY_UNSUPPORTED) return coro_mtype_new(b, CORO_MT_UNSUPPORTED);
+  if (st != CORO_TY_UNKNOWN) return coro_mtype_scalar(b, st);
+  return coro_mtype_new(b, CORO_MT_UNKNOWN);
+}
+
+static coro_type coro_infer_expr_type_full(coro_builder *b,
+                                          const anl_sexpr *e) {
+  coro_type t = coro_infer_expr_type(b, e);
+  if (t != CORO_TY_UNKNOWN) return t;
+  coro_mtype *mt = coro_infer_mtype(b, e);
+  if (mt == NULL) return CORO_TY_UNKNOWN;
+  if (mt->kind == CORO_MT_SCALAR) return mt->scalar;
+  if (mt->kind == CORO_MT_STRING) return CORO_TY_STRING;
+  if (mt->kind == CORO_MT_RESULT || mt->kind == CORO_MT_STRUCT ||
+      mt->kind == CORO_MT_ENUM || mt->kind == CORO_MT_UNSUPPORTED)
+    return CORO_TY_UNSUPPORTED;
+  return CORO_TY_UNKNOWN;
+}
+
 static bool coro_compile_block(coro_builder *b,
                                const anl_sexpr *const *items, size_t lo,
                                size_t hi, size_t succ, size_t brk, size_t cont,
@@ -1699,7 +2180,7 @@ static bool coro_compile_block(coro_builder *b,
         is_atom(st->as.list.items[1])) {
       const anl_sexpr *name = st->as.list.items[1];
       const anl_sexpr *rhs = st->as.list.items[2];
-      coro_type ty = coro_infer_expr_type(b, rhs);
+      coro_type ty = coro_infer_expr_type_full(b, rhs);
       if (ty == CORO_TY_UNKNOWN) ty = CORO_TY_I64;
       if (!coro_type_is_scalar(ty)) {
         coro_fail_scalar_type(ctx, rhs, "local");
@@ -1750,6 +2231,792 @@ static bool coro_compile_match_body(coro_builder *b, const anl_sexpr *body,
   }
   const anl_sexpr *one = body;
   return coro_compile_block(b, &one, 0u, 1u, succ, brk, cont, out_entry);
+}
+
+#define CORO_MATCH_AGG_PATTERN_MSG \
+  "coro match currently supports wildcard, binding, bool, integer, result, enum, and struct patterns"
+
+static bool coro_emit_store_slot(coro_builder *b, anl_buf *out,
+                                 const coro_binding *bind);
+
+typedef enum coro_apat_kind {
+  CORO_APAT_WILD,
+  CORO_APAT_BIND,
+  CORO_APAT_BOOL,
+  CORO_APAT_INT,
+  CORO_APAT_STRING,
+  CORO_APAT_ENUM,
+  CORO_APAT_RESULT_OK,
+  CORO_APAT_RESULT_ERR,
+  CORO_APAT_STRUCT
+} coro_apat_kind;
+
+typedef struct coro_apat {
+  coro_apat_kind kind;
+  const anl_sexpr *at;
+  const anl_sexpr *lit;
+  const anl_sexpr *bind_name;
+  const anl_sexpr *variant_name;
+  size_t variant_idx;
+  bool irrefutable;
+  coro_binding *binding;
+  char *pat_var;
+  size_t pat_var_len;
+  struct coro_apat **subs;
+  const anl_sexpr **field_names;
+  size_t sub_count;
+} coro_apat;
+
+typedef struct coro_match_plan_branch {
+  coro_apat *pattern;
+  const anl_sexpr *body;
+  size_t entry;
+} coro_match_plan_branch;
+
+struct coro_match_plan {
+  const anl_sexpr *stmt;
+  const anl_sexpr *scrut;
+  coro_match_plan_branch *branches;
+  size_t branch_count;
+};
+
+static bool coro_decl_find_field(const anl_sexpr *decl, const anl_sexpr *name,
+                                 const anl_sexpr **out_type) {
+  if (!is_list(decl) || !is_atom(name)) return false;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *f = decl->as.list.items[i];
+    if (form_is(f, "field") && f->as.list.len == 3u &&
+        is_atom(f->as.list.items[1]) &&
+        coro_atom_same(f->as.list.items[1], name)) {
+      *out_type = f->as.list.items[2];
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool coro_decl_field_at(const anl_sexpr *decl, size_t want,
+                               const anl_sexpr **out_name,
+                               const anl_sexpr **out_type) {
+  if (!is_list(decl)) return false;
+  size_t index = 0u;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *f = decl->as.list.items[i];
+    if (!form_is(f, "field") || f->as.list.len != 3u ||
+        !is_atom(f->as.list.items[1]))
+      continue;
+    if (index == want) {
+      *out_name = f->as.list.items[1];
+      *out_type = f->as.list.items[2];
+      return true;
+    }
+    index += 1u;
+  }
+  return false;
+}
+
+static size_t coro_decl_field_count(const anl_sexpr *decl) {
+  if (!is_list(decl)) return 0u;
+  size_t count = 0u;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *f = decl->as.list.items[i];
+    if (form_is(f, "field") && f->as.list.len == 3u &&
+        is_atom(f->as.list.items[1]))
+      count += 1u;
+  }
+  return count;
+}
+
+static bool coro_enum_find_variant(const anl_sexpr *decl,
+                                   const anl_sexpr *name,
+                                   const anl_sexpr **out_variant,
+                                   size_t *out_idx) {
+  if (!is_list(decl) || !is_atom(name)) return false;
+  size_t idx = 0u;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *v = decl->as.list.items[i];
+    if (!form_is(v, "variant") || v->as.list.len < 2u ||
+        !is_atom(v->as.list.items[1]))
+      continue;
+    if (coro_atom_same(v->as.list.items[1], name)) {
+      *out_variant = v;
+      if (out_idx != NULL) *out_idx = idx;
+      return true;
+    }
+    idx += 1u;
+  }
+  return false;
+}
+
+static size_t coro_enum_variant_count(const anl_sexpr *decl) {
+  size_t count = 0u;
+  if (!is_list(decl)) return 0u;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *v = decl->as.list.items[i];
+    if (form_is(v, "variant") && v->as.list.len >= 2u &&
+        is_atom(v->as.list.items[1]))
+      count += 1u;
+  }
+  return count;
+}
+
+static coro_apat *coro_apat_new(coro_builder *b, const anl_sexpr *at,
+                                coro_apat_kind kind) {
+  imp_ctx *ctx = b->rw->ctx;
+  coro_apat *p = (coro_apat *)anl_arena_alloc(
+      ctx->arena, sizeof(coro_apat), _Alignof(coro_apat));
+  if (p == NULL) { ctx->oom = true; return NULL; }
+  memset(p, 0, sizeof(*p));
+  p->kind = kind;
+  p->at = at;
+  return p;
+}
+
+static bool coro_mtype_is_bool(const coro_mtype *mt) {
+  return mt != NULL && mt->kind == CORO_MT_SCALAR &&
+         mt->scalar == CORO_TY_BOOL;
+}
+
+static bool coro_mtype_is_int(const coro_mtype *mt) {
+  return mt != NULL && mt->kind == CORO_MT_SCALAR &&
+         coro_type_is_int(mt->scalar);
+}
+
+static bool coro_type_expr_matches_decl(coro_builder *b,
+                                        const coro_mtype *mt,
+                                        const anl_sexpr *te) {
+  if (mt == NULL || mt->decl == NULL || te == NULL) return false;
+  const anl_sexpr *name = te;
+  if (is_list(te)) {
+    if (te->as.list.len < 1u || !is_atom(te->as.list.items[0])) return false;
+    name = te->as.list.items[0];
+  }
+  if (!is_atom(name)) return false;
+  const anl_sexpr *decl = NULL;
+  imp_module *owner = NULL;
+  if (!coro_lookup_type_decl(b->rw, b->rw->mod, name, &decl, &owner))
+    return false;
+  return decl == mt->decl && owner == mt->decl_mod;
+}
+
+static coro_apat *coro_build_apat(coro_builder *b, const anl_sexpr *node,
+                                  const coro_mtype *mt, size_t depth) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (depth > 32u) {
+    coro_fail_anl(ctx, node, "match pattern is too deeply nested");
+    return NULL;
+  }
+  if (node == NULL) {
+    coro_fail_anl(ctx, node, "invalid match pattern");
+    return NULL;
+  }
+  if (is_atom(node)) {
+    if (atom_is(node, "_")) {
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_WILD);
+      if (p != NULL) p->irrefutable = true;
+      return p;
+    }
+    if (atom_is(node, "true") || atom_is(node, "false")) {
+      if (!coro_mtype_is_bool(mt)) {
+        coro_fail_type_mismatch(ctx, node,
+                                "bool pattern requires a bool scrutinee");
+        return NULL;
+      }
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_BOOL);
+      if (p != NULL) p->lit = node;
+      return p;
+    }
+    if (coro_atom_int_candidate(node)) {
+      if (!coro_mtype_is_int(mt)) {
+        coro_fail_type_mismatch(
+            ctx, node, "integer pattern requires an integer scrutinee");
+        return NULL;
+      }
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_INT);
+      if (p != NULL) p->lit = node;
+      return p;
+    }
+    if (coro_is_ident_atom(node)) {
+      if (mt == NULL || mt->kind != CORO_MT_SCALAR) {
+        coro_fail_scalar_type(ctx, node, "match binding");
+        return NULL;
+      }
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_BIND);
+      if (p == NULL) return NULL;
+      coro_binding *bind = coro_new_local(b, node, mt->scalar, node);
+      if (bind == NULL) return NULL;
+      char namebuf[64];
+      int n = snprintf(namebuf, sizeof namebuf, "%sp%zu", b->coro_pfx,
+                       bind->slot);
+      if (n <= 0 || (size_t)n >= sizeof namebuf) {
+        ctx->oom = true;
+        return NULL;
+      }
+      p->pat_var = (char *)anl_arena_alloc(ctx->arena, (size_t)n + 1u, 1u);
+      if (p->pat_var == NULL) { ctx->oom = true; return NULL; }
+      memcpy(p->pat_var, namebuf, (size_t)n);
+      p->pat_var[n] = '\0';
+      p->pat_var_len = (size_t)n;
+      p->binding = bind;
+      p->bind_name = node;
+      p->irrefutable = true;
+      return p;
+    }
+    coro_fail_anl(ctx, node, "invalid match pattern");
+    return NULL;
+  }
+  if (node->kind == ANL_SEXPR_STRING) {
+    if (mt == NULL || mt->kind != CORO_MT_STRING) {
+      coro_fail_type_mismatch(
+          ctx, node, "string pattern requires a string scrutinee");
+      return NULL;
+    }
+    coro_apat *p = coro_apat_new(b, node, CORO_APAT_STRING);
+    if (p != NULL) p->lit = node;
+    return p;
+  }
+  if (!is_list(node) || node->as.list.len == 0u ||
+      !is_atom(node->as.list.items[0])) {
+    coro_fail_anl(ctx, node, "invalid match pattern");
+    return NULL;
+  }
+  const anl_sexpr **items = (const anl_sexpr **)node->as.list.items;
+  const size_t nlen = node->as.list.len;
+  const anl_sexpr *head = items[0];
+
+  if (atom_is(head, "const")) {
+    if (nlen != 3u || !is_atom(items[1])) {
+      coro_fail_anl(ctx, node, "const pattern must be (const TYPE LITERAL)");
+      return NULL;
+    }
+    if (!(coro_mtype_is_bool(mt) || coro_mtype_is_int(mt))) {
+      coro_fail_type_mismatch(
+          ctx, node, "const pattern requires a bool or integer scrutinee");
+      return NULL;
+    }
+    coro_type pt = coro_type_from_atom(items[1]);
+    if (pt != CORO_TY_UNKNOWN && pt != CORO_TY_UNSUPPORTED &&
+        (mt == NULL || mt->kind != CORO_MT_SCALAR || pt != mt->scalar)) {
+      coro_fail_type_mismatch(
+          ctx, items[1],
+          "const pattern type does not match scrutinee type");
+      return NULL;
+    }
+    if (coro_mtype_is_bool(mt)) {
+      if (!atom_is(items[2], "true") && !atom_is(items[2], "false")) {
+        coro_fail_anl(ctx, items[2],
+                      "boolean pattern must be true or false");
+        return NULL;
+      }
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_BOOL);
+      if (p != NULL) p->lit = items[2];
+      return p;
+    }
+    if (!coro_atom_int_candidate(items[2])) {
+      coro_fail_anl(ctx, items[2],
+                    "invalid integer literal in match pattern");
+      return NULL;
+    }
+    coro_apat *p = coro_apat_new(b, node, CORO_APAT_INT);
+    if (p != NULL) p->lit = items[2];
+    return p;
+  }
+  if (atom_is(head, "string")) {
+    if (mt == NULL || mt->kind != CORO_MT_STRING) {
+      coro_fail_type_mismatch(
+          ctx, node, "string pattern requires a string scrutinee");
+      return NULL;
+    }
+    if (nlen != 2u || items[1]->kind != ANL_SEXPR_STRING) {
+      coro_fail_anl(ctx, node, "string pattern must be (string \"...\")");
+      return NULL;
+    }
+    coro_apat *p = coro_apat_new(b, node, CORO_APAT_STRING);
+    if (p != NULL) p->lit = items[1];
+    return p;
+  }
+  if (mt != NULL && mt->kind == CORO_MT_RESULT) {
+    if (atom_is(head, "ok")) {
+      if (nlen != 2u) {
+        coro_fail_anl(ctx, node,
+                      "result ok pattern takes one subpattern");
+        return NULL;
+      }
+      coro_apat *sub =
+          coro_build_apat(b, items[1], mt->inner, depth + 1u);
+      if (sub == NULL) return NULL;
+      if (sub->kind != CORO_APAT_WILD && sub->kind != CORO_APAT_BIND) {
+        coro_fail_anl(ctx, items[1],
+                      "result ok pattern must be a binding or _");
+        return NULL;
+      }
+      coro_apat *p = coro_apat_new(b, node, CORO_APAT_RESULT_OK);
+      if (p == NULL) return NULL;
+      p->subs = (coro_apat **)anl_arena_alloc(
+          ctx->arena, sizeof(coro_apat *), _Alignof(coro_apat *));
+      if (p->subs == NULL) { ctx->oom = true; return NULL; }
+      p->subs[0] = sub;
+      p->sub_count = 1u;
+      return p;
+    }
+    if (atom_is(head, "err")) {
+      if (nlen != 1u && !(nlen == 2u && atom_is(items[1], "_"))) {
+        coro_fail_anl(ctx, node,
+                      "result err pattern takes no binding");
+        return NULL;
+      }
+      return coro_apat_new(b, node, CORO_APAT_RESULT_ERR);
+    }
+    coro_fail_type_mismatch(
+        ctx, node, "result pattern must be (ok PATTERN) or (err)");
+    return NULL;
+  }
+  if (mt != NULL && mt->kind == CORO_MT_ENUM) {
+    const anl_sexpr *variant = NULL;
+    size_t vidx = 0u;
+    if (!coro_enum_find_variant(mt->decl, head, &variant, &vidx)) {
+      coro_fail_anl(ctx, head, "unknown enum variant in pattern");
+      return NULL;
+    }
+    const size_t fields = variant->as.list.len - 2u;
+    if (nlen - 1u != fields) {
+      coro_fail_anl(ctx, node,
+                    "pattern binding count does not match variant fields");
+      return NULL;
+    }
+    coro_apat *p = coro_apat_new(b, node, CORO_APAT_ENUM);
+    if (p == NULL) return NULL;
+    p->variant_name = head;
+    p->variant_idx = vidx;
+    p->sub_count = fields;
+    if (fields > 0u) {
+      p->subs = (coro_apat **)anl_arena_alloc(
+          ctx->arena, fields * sizeof(coro_apat *),
+          _Alignof(coro_apat *));
+      p->field_names = (const anl_sexpr **)anl_arena_alloc(
+          ctx->arena, fields * sizeof(anl_sexpr *),
+          _Alignof(anl_sexpr *));
+      if (p->subs == NULL || p->field_names == NULL) {
+        ctx->oom = true;
+        return NULL;
+      }
+    }
+    for (size_t k = 0; k < fields; ++k) {
+      const anl_sexpr *fld = variant->as.list.items[2u + k];
+      if (!is_list(fld) || fld->as.list.len != 3u ||
+          !is_atom(fld->as.list.items[1])) {
+        coro_fail_anl(ctx, variant, "invalid enum field declaration");
+        return NULL;
+      }
+      coro_mtype *ftype =
+          coro_resolve_field_type(b, mt, fld->as.list.items[2]);
+      if (ftype == NULL) return NULL;
+      p->field_names[k] = fld->as.list.items[1];
+      coro_apat *sub =
+          coro_build_apat(b, items[1u + k], ftype, depth + 1u);
+      if (sub == NULL) return NULL;
+      if (!sub->irrefutable) {
+        coro_fail_anl(ctx, items[1u + k],
+                      "enum pattern field must be an irrefutable binding, "
+                      "wildcard, or struct pattern");
+        return NULL;
+      }
+      p->subs[k] = sub;
+    }
+    p->irrefutable = false;
+    return p;
+  }
+  if (mt != NULL && mt->kind == CORO_MT_STRUCT) {
+    size_t spec_start = 1u;
+    if (atom_is(head, "struct")) {
+      if (nlen == 1u) {
+        spec_start = 1u;
+      } else if (is_list(items[1])) {
+        if (coro_type_expr_matches_decl(b, mt, items[1])) spec_start = 2u;
+        else spec_start = 1u;
+      } else if (coro_type_expr_matches_decl(b, mt, items[1])) {
+        spec_start = 2u;
+      } else {
+        coro_fail_type_mismatch(
+            ctx, items[1],
+            "struct pattern type does not match scrutinee type");
+        return NULL;
+      }
+    } else {
+      if (!coro_type_expr_matches_decl(b, mt, head)) {
+        coro_fail_type_mismatch(
+            ctx, head, "struct pattern type does not match scrutinee type");
+        return NULL;
+      }
+    }
+    const size_t spec_count = nlen - spec_start;
+    coro_apat *p = coro_apat_new(b, node, CORO_APAT_STRUCT);
+    if (p == NULL) return NULL;
+    if (spec_count == 0u) {
+      p->irrefutable = true;
+      return p;
+    }
+    bool named = false;
+    for (size_t k = 0; k < spec_count; ++k) {
+      if (form_is(items[spec_start + k], "field")) {
+        named = true;
+        break;
+      }
+    }
+    if (!named) {
+      bool shorthand = true;
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *spec = items[spec_start + k];
+        if (!is_list(spec) || spec->as.list.len != 2u ||
+            !is_atom(spec->as.list.items[0])) {
+          shorthand = false;
+          break;
+        }
+        const anl_sexpr *ftype = NULL;
+        if (!coro_decl_find_field(mt->decl, spec->as.list.items[0],
+                                  &ftype)) {
+          shorthand = false;
+          break;
+        }
+      }
+      if (shorthand) named = true;
+    }
+    p->sub_count = spec_count;
+    p->subs = (coro_apat **)anl_arena_alloc(
+        ctx->arena, spec_count * sizeof(coro_apat *),
+        _Alignof(coro_apat *));
+    p->field_names = (const anl_sexpr **)anl_arena_alloc(
+        ctx->arena, spec_count * sizeof(anl_sexpr *),
+        _Alignof(anl_sexpr *));
+    if (p->subs == NULL || p->field_names == NULL) {
+      ctx->oom = true;
+      return NULL;
+    }
+    if (named) {
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *spec = items[spec_start + k];
+        const anl_sexpr *fname = NULL;
+        const anl_sexpr *fpat = NULL;
+        if (form_is(spec, "field") && spec->as.list.len == 3u &&
+            is_atom(spec->as.list.items[1])) {
+          fname = spec->as.list.items[1];
+          fpat = spec->as.list.items[2];
+        } else if (is_list(spec) && spec->as.list.len == 2u &&
+                   is_atom(spec->as.list.items[0])) {
+          fname = spec->as.list.items[0];
+          fpat = spec->as.list.items[1];
+        } else {
+          coro_fail_anl(ctx, spec,
+                        "named struct pattern fields must be "
+                        "(field NAME PATTERN)");
+          return NULL;
+        }
+        for (size_t j = 0; j < k; ++j) {
+          if (coro_atom_same(p->field_names[j], fname)) {
+            coro_fail_anl(ctx, fname, "duplicate struct field in pattern");
+            return NULL;
+          }
+        }
+        const anl_sexpr *ftype = NULL;
+        if (!coro_decl_find_field(mt->decl, fname, &ftype)) {
+          coro_fail_anl(ctx, fname, "unknown struct field in pattern");
+          return NULL;
+        }
+        coro_mtype *fm = coro_resolve_field_type(b, mt, ftype);
+        if (fm == NULL) return NULL;
+        p->field_names[k] = fname;
+        coro_apat *sub = coro_build_apat(b, fpat, fm, depth + 1u);
+        if (sub == NULL) return NULL;
+        p->subs[k] = sub;
+      }
+    } else {
+      const size_t dfcount = coro_decl_field_count(mt->decl);
+      if (spec_count != dfcount) {
+        coro_fail_anl(ctx, node,
+                      "struct pattern field count does not match struct fields");
+        return NULL;
+      }
+      for (size_t k = 0; k < spec_count; ++k) {
+        const anl_sexpr *fname = NULL;
+        const anl_sexpr *ftype = NULL;
+        if (!coro_decl_field_at(mt->decl, k, &fname, &ftype)) {
+          coro_fail_anl(ctx, node,
+                        "struct pattern field count does not match struct fields");
+          return NULL;
+        }
+        coro_mtype *fm = coro_resolve_field_type(b, mt, ftype);
+        if (fm == NULL) return NULL;
+        p->field_names[k] = fname;
+        coro_apat *sub = coro_build_apat(b, items[spec_start + k], fm,
+                                         depth + 1u);
+        if (sub == NULL) return NULL;
+        p->subs[k] = sub;
+      }
+    }
+    bool irref = true;
+    for (size_t k = 0; k < spec_count; ++k) {
+      if (!p->subs[k]->irrefutable) {
+        irref = false;
+        break;
+      }
+    }
+    p->irrefutable = irref;
+    return p;
+  }
+  if (mt != NULL && mt->kind == CORO_MT_SCALAR) {
+    coro_fail_type_mismatch(ctx, node, "pattern does not match scrutinee type");
+    return NULL;
+  }
+  if (mt != NULL && mt->kind == CORO_MT_RESULT)
+    coro_fail_type_mismatch(ctx, node,
+                            "result pattern must be (ok PATTERN) or (err)");
+  else
+    coro_fail_unsupported(ctx, node, CORO_MATCH_AGG_PATTERN_MSG);
+  return NULL;
+}
+
+static bool coro_collect_apat_bindings(coro_builder *b, const coro_apat *p,
+                                       const anl_sexpr **names,
+                                       size_t *count) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (p == NULL) return true;
+  if (p->kind == CORO_APAT_BIND) {
+    for (size_t i = 0; i < *count; ++i) {
+      if (coro_atom_same(names[i], p->bind_name)) {
+        return coro_fail_at(ctx, ANL_DIAG_DUPLICATE_NAME, "NAME", p->bind_name,
+                            "duplicate pattern binding");
+      }
+    }
+    if (*count >= 64u)
+      return coro_fail_anl(ctx, p->bind_name, "too many pattern bindings");
+    names[(*count)++] = p->bind_name;
+    return true;
+  }
+  if (p->kind == CORO_APAT_ENUM || p->kind == CORO_APAT_STRUCT) {
+    for (size_t i = 0; i < p->sub_count; ++i)
+      if (!coro_collect_apat_bindings(b, p->subs[i], names, count))
+        return false;
+    return true;
+  }
+  if (p->kind == CORO_APAT_RESULT_OK && p->sub_count > 0u)
+    return coro_collect_apat_bindings(b, p->subs[0], names, count);
+  return true;
+}
+
+static bool coro_apat_push_bindings(coro_builder *b, const coro_apat *p) {
+  if (p == NULL) return true;
+  if (p->kind == CORO_APAT_BIND)
+    return coro_env_push(b, p->bind_name, p->binding);
+  if (p->kind == CORO_APAT_ENUM || p->kind == CORO_APAT_STRUCT) {
+    for (size_t i = 0; i < p->sub_count; ++i)
+      if (!coro_apat_push_bindings(b, p->subs[i])) return false;
+    return true;
+  }
+  if (p->kind == CORO_APAT_RESULT_OK && p->sub_count > 0u)
+    return coro_apat_push_bindings(b, p->subs[0]);
+  return true;
+}
+
+static bool coro_emit_apat_atom(imp_ctx *ctx, anl_buf *out,
+                                const anl_sexpr *atom) {
+  if (!is_atom(atom)) return true;
+  return append(ctx, out, atom->as.atom.data, atom->as.atom.len);
+}
+
+static bool coro_emit_apat(coro_builder *b, anl_buf *out, const coro_apat *p) {
+  imp_ctx *ctx = b->rw->ctx;
+  switch (p->kind) {
+    case CORO_APAT_WILD:
+      return append_s(ctx, out, "_");
+    case CORO_APAT_BIND:
+      return append(ctx, out, p->pat_var, p->pat_var_len);
+    case CORO_APAT_BOOL:
+    case CORO_APAT_INT:
+      return coro_emit_apat_atom(ctx, out, p->lit);
+    case CORO_APAT_STRING:
+      return write_atom_raw(ctx, out, p->lit);
+    case CORO_APAT_RESULT_ERR:
+      return append_s(ctx, out, "(err)");
+    case CORO_APAT_RESULT_OK:
+      if (!append_s(ctx, out, "(ok ")) return false;
+      if (p->sub_count > 0u && !coro_emit_apat(b, out, p->subs[0]))
+        return false;
+      return append_s(ctx, out, ")");
+    case CORO_APAT_ENUM:
+      if (!append_s(ctx, out, "(")) return false;
+      if (!coro_emit_apat_atom(ctx, out, p->variant_name)) return false;
+      for (size_t i = 0; i < p->sub_count; ++i) {
+        if (!append_s(ctx, out, " ")) return false;
+        if (!coro_emit_apat(b, out, p->subs[i])) return false;
+      }
+      return append_s(ctx, out, ")");
+    case CORO_APAT_STRUCT:
+      if (!append_s(ctx, out, "(struct")) return false;
+      for (size_t i = 0; i < p->sub_count; ++i) {
+        if (!append_s(ctx, out, " (field ")) return false;
+        if (!coro_emit_apat_atom(ctx, out, p->field_names[i])) return false;
+        if (!append_s(ctx, out, " ")) return false;
+        if (!coro_emit_apat(b, out, p->subs[i])) return false;
+        if (!append_s(ctx, out, ")")) return false;
+      }
+      return append_s(ctx, out, ")");
+  }
+  return append_s(ctx, out, "_");
+}
+
+static bool coro_emit_apat_stores(coro_builder *b, anl_buf *out,
+                                  const coro_apat *p) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (p == NULL) return true;
+  if (p->kind == CORO_APAT_BIND) {
+    if (!append_s(ctx, out, "(set ") ||
+        !append(ctx, out, p->binding->gen_name, p->binding->gen_len) ||
+        !append_s(ctx, out, " ") ||
+        !append(ctx, out, p->pat_var, p->pat_var_len) ||
+        !append_s(ctx, out, ") "))
+      return false;
+    return coro_emit_store_slot(b, out, p->binding);
+  }
+  if (p->kind == CORO_APAT_ENUM || p->kind == CORO_APAT_STRUCT) {
+    for (size_t i = 0; i < p->sub_count; ++i)
+      if (!coro_emit_apat_stores(b, out, p->subs[i])) return false;
+    return true;
+  }
+  if (p->kind == CORO_APAT_RESULT_OK && p->sub_count > 0u)
+    return coro_emit_apat_stores(b, out, p->subs[0]);
+  return true;
+}
+
+static bool coro_compile_match_aggregate(coro_builder *b, const anl_sexpr *st,
+                                         const anl_sexpr *scrut,
+                                         const coro_mtype *stm,
+                                         size_t branch_count, size_t succ,
+                                         size_t brk, size_t cont,
+                                         size_t *out_entry) {
+  imp_ctx *ctx = b->rw->ctx;
+  if (!coro_walk_expr(b, scrut)) return false;
+  struct coro_match_plan *plan =
+      (struct coro_match_plan *)anl_arena_alloc(
+          ctx->arena, sizeof(struct coro_match_plan),
+          _Alignof(struct coro_match_plan));
+  if (plan == NULL) { ctx->oom = true; return false; }
+  memset(plan, 0, sizeof(*plan));
+  plan->stmt = st;
+  plan->scrut = scrut;
+  plan->branch_count = branch_count;
+  plan->branches = (coro_match_plan_branch *)anl_arena_alloc(
+      ctx->arena, branch_count * sizeof(coro_match_plan_branch),
+      _Alignof(coro_match_plan_branch));
+  if (plan->branches == NULL) { ctx->oom = true; return false; }
+  memset(plan->branches, 0, branch_count * sizeof(coro_match_plan_branch));
+  const anl_sexpr **items = (const anl_sexpr **)st->as.list.items;
+  for (size_t i = 0; i < branch_count; ++i) {
+    const anl_sexpr *pat = items[2u + i * 2u];
+    const anl_sexpr *body = items[3u + i * 2u];
+    coro_apat *tree = coro_build_apat(b, pat, stm, 0u);
+    if (tree == NULL) return false;
+    const anl_sexpr *bind_names[64];
+    size_t bind_count = 0u;
+    if (!coro_collect_apat_bindings(b, tree, bind_names, &bind_count))
+      return false;
+    plan->branches[i].pattern = tree;
+    plan->branches[i].body = body;
+  }
+  bool catchall = false;
+  bool seen_ok = false;
+  bool seen_err = false;
+  bool irref_covered = false;
+  bool variant_seen[64];
+  memset(variant_seen, 0, sizeof(variant_seen));
+  size_t covered_variants = 0u;
+  size_t variant_count =
+      stm->kind == CORO_MT_ENUM ? coro_enum_variant_count(stm->decl) : 0u;
+  for (size_t i = 0; i < branch_count; ++i) {
+    const coro_apat *pt = plan->branches[i].pattern;
+    if (catchall)
+      return coro_fail_anl(ctx, pt->at, "unreachable match branch");
+    if (stm->kind == CORO_MT_ENUM) {
+      if (pt->kind == CORO_APAT_WILD || pt->kind == CORO_APAT_BIND) {
+        if (covered_variants == variant_count)
+          return coro_fail_anl(ctx, pt->at, "unreachable match branch");
+        catchall = true;
+        continue;
+      }
+      if (pt->kind != CORO_APAT_ENUM)
+        return coro_fail_type_mismatch(
+            ctx, pt->at,
+            "enum match pattern must be an enum variant pattern");
+      if (pt->variant_idx >= 64u || variant_seen[pt->variant_idx])
+        return coro_fail_anl(ctx, pt->at, "duplicate enum branch");
+      variant_seen[pt->variant_idx] = true;
+      covered_variants += 1u;
+    } else if (stm->kind == CORO_MT_RESULT) {
+      if (pt->kind == CORO_APAT_WILD || pt->kind == CORO_APAT_BIND) {
+        if (seen_ok && seen_err)
+          return coro_fail_anl(ctx, pt->at, "unreachable match branch");
+        catchall = true;
+        continue;
+      }
+      if (pt->kind == CORO_APAT_RESULT_OK) {
+        if (seen_ok) return coro_fail_anl(ctx, pt->at, "duplicate match branch");
+        seen_ok = true;
+      } else if (pt->kind == CORO_APAT_RESULT_ERR) {
+        if (seen_err)
+          return coro_fail_anl(ctx, pt->at, "duplicate match branch");
+        seen_err = true;
+      } else {
+        return coro_fail_type_mismatch(
+            ctx, pt->at,
+            "result match pattern must be (ok PATTERN) or (err)");
+      }
+    } else if (stm->kind == CORO_MT_STRUCT) {
+      if (pt->kind == CORO_APAT_WILD || pt->kind == CORO_APAT_BIND) {
+        catchall = true;
+        continue;
+      }
+      if (pt->irrefutable) {
+        if (irref_covered)
+          return coro_fail_anl(ctx, pt->at, "unreachable match branch");
+        irref_covered = true;
+      }
+    }
+  }
+  if (stm->kind == CORO_MT_ENUM) {
+    if (!catchall && covered_variants < variant_count)
+      return coro_fail_anl(
+          ctx, st,
+          "enum match must cover every variant: missing enum branch");
+  } else if (stm->kind == CORO_MT_RESULT) {
+    if (!catchall && !(seen_ok && seen_err))
+      return coro_fail_anl(ctx, st, "result match must cover ok and err");
+  } else if (stm->kind == CORO_MT_STRUCT) {
+    if (!catchall && !irref_covered)
+      return coro_fail_anl(ctx, st, "struct match requires a wildcard branch");
+  }
+  for (size_t i = 0; i < branch_count; ++i) {
+    coro_apat *tree = plan->branches[i].pattern;
+    size_t saved_env = b->env_count;
+    if (!coro_apat_push_bindings(b, tree)) {
+      b->env_count = saved_env;
+      return false;
+    }
+    size_t body_entry = succ;
+    if (!coro_compile_match_body(b, plan->branches[i].body, succ, brk, cont,
+                                 &body_entry)) {
+      b->env_count = saved_env;
+      return false;
+    }
+    b->env_count = saved_env;
+    plan->branches[i].entry = body_entry;
+  }
+  int sid = coro_add_state(b, CORO_SK_MATCH_PLAN);
+  if (sid < 0) {
+    coro_fail_unsupported(ctx, st, "too many coro states");
+    return false;
+  }
+  b->states[sid].plan = plan;
+  *out_entry = (size_t)sid;
+  return true;
 }
 
 typedef enum coro_pat_kind {
@@ -1809,7 +3076,7 @@ static bool coro_parse_pattern(coro_builder *b, const anl_sexpr *pat,
   if (pat->kind == ANL_SEXPR_STRING) {
     return coro_fail_unsupported(
         ctx, pat,
-        "coro match currently supports wildcard, binding, bool, and integer patterns");
+        CORO_MATCH_AGG_PATTERN_MSG);
   }
   if (is_list(pat) && pat->as.list.len >= 1u &&
       is_atom(pat->as.list.items[0]) &&
@@ -1852,7 +3119,7 @@ static bool coro_parse_pattern(coro_builder *b, const anl_sexpr *pat,
     return coro_fail_type(ctx, pat, "invalid match pattern");
   return coro_fail_unsupported(
       ctx, pat,
-      "coro match currently supports wildcard, binding, bool, and integer patterns");
+      CORO_MATCH_AGG_PATTERN_MSG);
 }
 
 static bool coro_compile_match(coro_builder *b, const anl_sexpr *st,
@@ -1869,7 +3136,14 @@ static bool coro_compile_match(coro_builder *b, const anl_sexpr *st,
   if (branch_count > CORO_MAX_MATCH_BRANCHES)
     return coro_fail_type(ctx, st, "too many match branches");
   const anl_sexpr *scrut = items[1];
-  coro_type stype = coro_infer_expr_type(b, scrut);
+  coro_mtype *stm = coro_infer_mtype(b, scrut);
+  if (stm == NULL) return false;
+  if (stm->kind == CORO_MT_RESULT || stm->kind == CORO_MT_STRUCT ||
+      stm->kind == CORO_MT_ENUM) {
+    return coro_compile_match_aggregate(b, st, scrut, stm, branch_count, succ,
+                                        brk, cont, out_entry);
+  }
+  coro_type stype = coro_infer_expr_type_full(b, scrut);
   if (stype == CORO_TY_UNKNOWN) stype = CORO_TY_I64;
   if (!(stype == CORO_TY_BOOL || coro_type_is_int(stype)))
     return coro_fail_unsupported(
@@ -2014,7 +3288,7 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
       return coro_fail_name(ctx, st->as.list.items[1],
                             "coro local must be declared with let");
     const anl_sexpr *rhs = st->as.list.items[2];
-    coro_type rty = coro_infer_expr_type(b, rhs);
+    coro_type rty = coro_infer_expr_type_full(b, rhs);
     if (rty != CORO_TY_UNKNOWN && rty != bind->type)
       return coro_fail_value_type(ctx, rhs, "set", bind->type);
     if (!coro_walk_expr(b, rhs)) return false;
@@ -2029,7 +3303,7 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
   if (atom_is(head, "yield")) {
     if (len != 2u) return coro_fail_type(ctx, st, "yield takes one expression");
     const anl_sexpr *value = st->as.list.items[1];
-    coro_type ty = coro_infer_expr_type(b, value);
+    coro_type ty = coro_infer_expr_type_full(b, value);
     if (ty != CORO_TY_UNKNOWN && ty != b->yield_type)
       return coro_fail_value_type(ctx, value, "yield", b->yield_type);
     if (!coro_walk_expr(b, value)) return false;
@@ -2044,7 +3318,7 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
     if (len != 2u)
       return coro_fail_type(ctx, st, "return takes one expression");
     const anl_sexpr *value = st->as.list.items[1];
-    coro_type ty = coro_infer_expr_type(b, value);
+    coro_type ty = coro_infer_expr_type_full(b, value);
     if (ty != CORO_TY_UNKNOWN && ty != b->ret_type)
       return coro_fail_value_type(ctx, value, "return", b->ret_type);
     if (!coro_walk_expr(b, value)) return false;
@@ -2117,12 +3391,12 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
     const anl_sexpr *var = st->as.list.items[1];
     const anl_sexpr *start = st->as.list.items[2];
     const anl_sexpr *end = st->as.list.items[3];
-    coro_type ty = coro_infer_expr_type(b, start);
-    if (ty == CORO_TY_UNKNOWN) ty = coro_infer_expr_type(b, end);
+    coro_type ty = coro_infer_expr_type_full(b, start);
+    if (ty == CORO_TY_UNKNOWN) ty = coro_infer_expr_type_full(b, end);
     if (ty != CORO_TY_U32 && ty != CORO_TY_U64)
       return coro_fail_type(ctx, start,
                             "for loop variable must be u32 or u64");
-    coro_type end_ty = coro_infer_expr_type(b, end);
+    coro_type end_ty = coro_infer_expr_type_full(b, end);
     if (end_ty != CORO_TY_UNKNOWN && end_ty != ty)
       return coro_fail_type_mismatch(ctx, end, "for end type mismatch");
     if (!coro_walk_expr(b, start) || !coro_walk_expr(b, end)) return false;
@@ -2579,6 +3853,28 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
             !appendf(ctx, out, "%zu", st->estate) ||
             !append_s(ctx, out, ")))) "))
           goto done;
+        break;
+      }
+      case CORO_SK_MATCH_PLAN: {
+        const struct coro_match_plan *plan = st->plan;
+        if (plan == NULL) goto done;
+        if (!append_s(ctx, out, "(set ") ||
+            !append_s(ctx, out, b.coro_stname) ||
+            !append_s(ctx, out, " (match ") ||
+            !write_expr(rw, out, plan->scrut))
+          goto done;
+        for (size_t bi = 0; bi < plan->branch_count; ++bi) {
+          if (!append_s(ctx, out, " ") ||
+              !coro_emit_apat(&b, out, plan->branches[bi].pattern) ||
+              !append_s(ctx, out, " (do ") ||
+              !coro_emit_apat_stores(&b, out,
+                                     plan->branches[bi].pattern) ||
+              !append_s(ctx, out, "(const i64 ") ||
+              !appendf(ctx, out, "%zu", plan->branches[bi].entry) ||
+              !append_s(ctx, out, "))"))
+            goto done;
+        }
+        if (!append_s(ctx, out, ")) ")) goto done;
         break;
       }
       case CORO_SK_FALLBACK:
@@ -3527,9 +4823,11 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (form_is(item, "type") && item->as.list.len >= 3 && is_atom(item->as.list.items[2])) {
+      const anl_sexpr *nm = item->as.list.items[2];
+      if (!coro_type_decl_add(ctx, m, nm, item))
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       if (item_is_private(item)) continue;
       if (m->type_count >= IMP_MAX_SYMS) { fail(ctx, "too many type exports"); return ANL_ERR_CHECK; }
-      const anl_sexpr *nm = item->as.list.items[2];
       m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
     } else if (form_is(item, "trait") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       if (item_is_private(item)) continue;
@@ -3538,8 +4836,10 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       m->traits[m->trait_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
     } else if (form_is(item, "fn") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       const anl_sexpr *nm = item->as.list.items[1];
-      if (!coro_sig_add(ctx, m, nm->as.atom.data, nm->as.atom.len,
-                        coro_decl_ret_type(item)))
+      if (!coro_sig_add_full(ctx, m, nm->as.atom.data, nm->as.atom.len,
+                             coro_decl_ret_type(item),
+                             coro_decl_ret_expr(item),
+                             coro_decl_type_params_form(item)))
         return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       if (item_is_private(item)) continue;
       if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
@@ -4486,6 +5786,10 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
   for (size_t i = 1; i < iface.types->as.list.len; ++i) {
     const anl_sexpr *t = iface.types->as.list.items[i];
     const anl_sexpr *nm = t->as.list.items[2];
+    if (!coro_type_decl_add(ctx, m, nm, t)) {
+      m->in_progress = false;
+      return ANL_ERR_OOM;
+    }
     if (m->type_count >= IMP_MAX_SYMS) {
       m->in_progress = false;
       fail(ctx, "too many type exports");
@@ -4500,8 +5804,10 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
   for (size_t i = 1; i < iface.functions->as.list.len; ++i) {
     const anl_sexpr *fn = iface.functions->as.list.items[i];
     const anl_sexpr *nm = fn->as.list.items[1];
-    if (!coro_sig_add(ctx, m, nm->as.atom.data, nm->as.atom.len,
-                      coro_decl_ret_type(fn))) {
+    if (!coro_sig_add_full(ctx, m, nm->as.atom.data, nm->as.atom.len,
+                           coro_decl_ret_type(fn),
+                           coro_decl_ret_expr(fn),
+                           coro_decl_type_params_form(fn))) {
       m->in_progress = false;
       return ANL_ERR_OOM;
     }

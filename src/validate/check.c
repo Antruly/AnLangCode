@@ -14258,6 +14258,21 @@ static bool gen_rewrite_instruction_slots(anl_gen_ctx *g,
   return *out != NULL;
 }
 
+static bool gen_is_hidden_local_move_keep(const anl_sexpr *e) {
+  if (!is_atom(e) || e->as.atom.len < 2u || e->as.atom.data[0] != '$') {
+    return false;
+  }
+  static const char *const prefixes[] = {"match_tmp", "if_tmp", "idx_tmp",
+                                         "vec_tmp"};
+  const char *s = e->as.atom.data + 1u;
+  size_t n = e->as.atom.len - 1u;
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+    size_t pl = strlen(prefixes[i]);
+    if (n >= pl && memcmp(s, prefixes[i], pl) == 0) return true;
+  }
+  return false;
+}
+
 static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
                            const anl_gen_subst *subst,
                            anl_gen_instance *requester,
@@ -14544,6 +14559,14 @@ static bool gen_rewrite_op(anl_gen_ctx *g, const anl_sexpr *form,
     return true;
   }
   if ((atom_is(head, "move") || atom_is(head, "copy")) && len == 2u) {
+    /* Frontend hidden result locals (match_tmp/if_tmp/idx_tmp/vec_tmp) are
+       moved at their join point so a loop can store the same local again on
+       the next iteration.  Keep the move when the concrete type is Copy so
+       the source place stays MOVED instead of leaking INITIALIZED state. */
+    if (atom_is(head, "move") && gen_is_hidden_local_move_keep(items[1])) {
+      *out = form;
+      return true;
+    }
     const anl_sexpr *ptype = gen_place_type(g, items[1]);
     if (ptype != NULL) {
       const bool is_copy = gen_concrete_type_is_copy(ptype);

@@ -76,9 +76,9 @@
 - `let`、`set`、`yield`、`return`、`break`/`continue`；
 - `if`/`while`、`for`（循环变量必须为 `u32` 或 `u64`，起止类型一致）、`loop`（`(loop (do ...))` 无限循环，支持嵌套、`break`/`continue` 与内部 `yield`）；
 - 独立调用语句 `(call ...)`/`(call.trait ...)`/`(call.fn ...)` 与 `print`/`println`/`eprint`/`eprintln`；
-- `match` 语句（bool/整数/通配/绑定/const 字面量模式，分支体可为 `(do ...)` 或单条语句，要求整数匹配有通配/绑定分支、bool 覆盖 true/false 或有通配/绑定分支，并检查重复/不可达分支）。
+- `match` 语句：支持与普通函数一致的 bool/整数/通配/绑定/const 字面量模式以及 result ok/err、enum 变体（标量载荷绑定、不可反驳嵌套 struct 载荷）与 struct 字段模式（命名/shorthand/位置/省略字段/整数、bool 与字符串字面量字段测试/`(const TYPE LIT)`/嵌套 struct/显式 `(struct ...)`/空模式）；分支体可为 `(do ...)` 或单条语句；穷尽性、重复枚举/result 分支、重复字段/重复绑定、不可达分支与类型检查与普通函数一致；模式绑定按 Copy 标量类型分配类型化槽位（描述符与既有 coro typed/float 一致），分支局部 `let`/`set` 与绑定跨 `yield` 保持；非 Copy 标量绑定类型与顶层字符串 scrutinee/模式保持 `E_UNSUPPORTED`。
 
-`if`/`while`/`for`/`loop`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域，同名局部变量在不同分支展开为唯一槽位；`yield` 后所有局部变量（含 `f32`/`f64`）通过 typed slot get/set 跨状态保持；`match` scrutinee 只求值一次。局部变量类型由表达式推断（常量、`f32`/`f64` 浮点算术与 `fadd`/`fsub`/`fmul`/`fdiv`、整数算术/比较、`cast`、已知函数调用的返回类型、`match` 分支值等），未知表达式回退 `i64`；`string`、聚合、指针或引用等非 Copy 标量结果报 `E_UNSUPPORTED`。
+`if`/`while`/`for`/`loop`/`match` 的 `(do ...)` 块与模式绑定各自独立作用域，同名局部变量在不同分支展开为唯一槽位；`yield` 后所有局部变量（含 `f32`/`f64`）与 result/enum/struct 模式标量绑定通过 typed slot get/set 跨状态保持；`match` scrutinee 只求值一次，聚合 scrutinee 在分派状态内求值并按普通 match 规则消费（不占用用户槽位），模式绑定才写入类型化槽位。局部变量类型由表达式推断（常量、`f32`/`f64` 浮点算术与 `fadd`/`fsub`/`fmul`/`fdiv`、整数算术/比较、`cast`、已知函数调用的返回类型、`match` 分支值等），未知表达式回退 `i64`；`string`、聚合、指针或引用等非 Copy 标量结果报 `E_UNSUPPORTED`。
 
 ## 4. 稳定诊断
 
@@ -90,9 +90,9 @@
 - `ret` 与 `yield` 类型不同（含 `f32`≠`f64`、`f32`≠`i32`）：`E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
 - `yield`/`return`/`set` 表达式类型不匹配：`E_TYPE_MISMATCH [TYPE] coro <yield|return|set> value must have type <T>`。
 - 非法 `loop` 形式：`E_TYPE_INVALID [TYPE] loop must be (loop (do ...))`；非法 `for` 变量与非穷尽 `match` 保持既有类型诊断。
-- 不支持的模式/槽位类型（result/enum/struct 模式、字符串/结构体槽位）保持稳定 `E_UNSUPPORTED`。
+- 不支持的模式/槽位类型保持稳定 `E_UNSUPPORTED`：非 Copy 标量模式绑定（字符串/聚合/引用/指针等）报 `coro match binding type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)`；顶层字符串 scrutinee 保持 `coro match currently supports bool and integer scrutinees`；嵌套可反驳 enum/result 载荷、重复字段、未知变体/字段、非穷尽与重复/不可达分支沿用普通 `match` 的 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`/`E_DUPLICATE_NAME` 消息；效果与 unsafe 规则沿用普通函数检查（协程体内 `unsafe` 语句仍报 `E_UNSUPPORTED`）。
 
 ## 5. 限制与测试
 
-- 固定上限 512 状态 / 256 槽位 / 32 参数；仅支持 Copy 标量（整数/bool/`f32`/`f64`，无 `string`、聚合、引用/指针槽位）；不支持 `unsafe` 或嵌套 `coro` 声明；协程 `match` 不含 result/enum/struct 模式且 scrutinee 仅支持 bool/整数；无 async/await 或原生栈协程。
-- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/`yield`/局部与 `set`、`if`/`while`/`loop`/`for`/`match` 分支局部跨 `yield` 保持、NaN/Inf/-0.0/次正规/最大有限值等 IEEE-754 位模式往返、描述符 `f`/`d` 与 `slot_type` 10/11/宽高对齐布局、typed get/set 与 legacy 位模式读写/类型不匹配/越界/无效描述符/伪造与已释放句柄、导入模块浮点协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与 `bitcast` lowering、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖整数/bool 宽度作为参数/返回/yield/局部、边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查与稳定负例；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。
+- 固定上限 512 状态 / 256 槽位 / 32 参数；槽位仅支持 Copy 标量（整数/bool/`f32`/`f64`，无 `string`、聚合、引用/指针槽位），因此协程 `match` 的 result/enum/struct 模式仅允许 Copy 标量载荷/字段绑定，顶层字符串 scrutinee 与嵌套可反驳 enum/result 载荷遵循普通 match 限制；不支持 `unsafe` 或嵌套 `coro` 声明；无 async/await 或原生栈协程。
+- 测试：`make coro-float-test`（`tests/coro_float_smoke.py`）覆盖 `f32`/`f64` 参数/返回/`yield`/局部与 `set`、`if`/`while`/`loop`/`for`/`match` 分支局部跨 `yield` 保持、NaN/Inf/-0.0/次正规/最大有限值等 IEEE-754 位模式往返、描述符 `f`/`d` 与 `slot_type` 10/11/宽高对齐布局、typed get/set 与 legacy 位模式读写/类型不匹配/越界/无效描述符/伪造与已释放句柄、导入模块浮点协程、LLVM `%anl.coro.state`/`%anl.coro.slot` 与 `bitcast` lowering、稳定负例诊断、解释器/原生/ASan/LSan 双后端对拍；`make coro-typed-test`（`tests/coro_typed_smoke.py`）覆盖整数/bool 宽度作为参数/返回/yield/局部、边界值、类型化槽位布局、`loop`、导入模块、LLVM 结构体/签名检查与稳定负例；`make coro-match-test`（`tests/coro_match_smoke.py`）覆盖协程 `match` 的 result Ok/Err、enum 变体绑定、struct 字段模式、嵌套/绑定/通配、跨 `yield` 类型化槽位保持与布局描述符、导入模块/泛型实例调用、穷尽/重复/不可达/类型/效果/unsafe/不支持模式稳定负例以及解释器/原生/ASan/LSan 对拍；既有 `make coro-test`、`make coro-yield-test`、`make coro-sched-test`、`make coro-entry-test`、`make async-anio-test` 保持通过。
