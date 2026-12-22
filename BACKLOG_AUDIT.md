@@ -113,7 +113,9 @@
 
 ## 仍缺证据项（2026-12-22 证据刷新，如实标记「未验证/进行中」）
 
-- **BA-005 trait objects 阶段 8B–8E（进行中/未验证）**：8B 对象安全/vtable 布局/静态构造、8C 动态分派解释器与 LLVM 双后端、8D 方法值、8E `.anh` 契约/ABI 版本/全量升级均未实现；当前仅 8A 语法/类型/诊断码由 `make traits-object-syntax-test` 固定，`(dyn Trait)`/`dyn.make`/`call.dyn`/方法值执行路径仍按既有诊断拒绝。
+- **BA-005 已完成 GAT 阶段 7C（已完成/已验证）**：泛型 impl 本地 GAT 参数替换与 bounds 传递、supertrait 父 GAT 投影与传递闭包、coherence/孤儿规则保持、`.anh` `(traits ...)`/`(impls ...)` GAT 序列化与变更检测及无 trait/非 GAT 字节兼容已实现；门禁 `make traits-gat-generic-test`（输出 `TRAITS_GAT_GENERIC_OK`）与 `make traits-gat-contract-test`（输出 `TRAITS_GAT_CONTRACT_OK`）覆盖正反例/边界、双后端与 ASan/LSan，原始日志见 `docs/evidence/logs/`。空 GAT 参数列表在阶段 7D 已统一以 `E_TYPE_INVALID [TYPE] associated type type-params must not be empty` 拒绝，遗留 `(super ...)` 仍为 `E_UNSUPPORTED`。
+- **BA-005 已完成 GAT 阶段 7D（已完成/已验证）**：空 `(type-params ())` GAT 参数列表已统一以 `E_TYPE_INVALID [TYPE] associated type type-params must not be empty` 稳定拒绝，既有 GAT `E_UNSUPPORTED` 负例升级为语义断言/正例/边界并保持断言数量不减，遗留 `(super ...)` 维持 `E_UNSUPPORTED`；门禁 `make traits-gat-7d-test`（输出 `TRAITS_GAT_7D_OK`），原始日志见 `docs/evidence/logs/`。
+- **BA-005 trait objects 阶段 8B–8E（8B/8C 已验证，8D–8E 进行中/未验证）**：8B 对象安全、`(dyn Trait)` 两指针胖指针、`(dyn.make ...)` 静态只读 vtable/thunk/drop 槽与 `(drop ...)` 恰好一次释放，以及 8C `(call.dyn ...)` 动态分派（vtable 槽查表与间接调用、借用/可变借用/owned 接收者、效果合并、unsafe 上下文与区域逃逸诊断）已实现并有门禁证据（`make traits-object-safety-test`/`TRAITS_OBJECT_SAFETY_OK`、`make traits-object-dyn-test`/`TRAITS_OBJECT_DYN_OK`）；阶段 8D 方法值、阶段 8E `.anh` 契约/ABI 版本/全量升级仍为进行中/未验证，`(method ...)` 保持既有 `E_TYPE_INVALID [ANL] unknown expression form` 拒绝文本。
 - **Windows VM 与当前基线 MinGW 交叉构建（未验证）**：宿主缺 MinGW gcc 与 `build-win/libanlangrt.a`，`make win-native-test` 输出 `skip: real Windows cross link/VM not verified on this host`；当前基线未在 Windows 10 VM 复跑（BA-007/BA-017，`WIN-VERIFY-001` 仍为 unverified）。
 - **kqueue / macOS / BSD 真实路径（未验证）**：Linux 仅有 ENOSYS 桩与 `make kqueue-stub-test`/`kqueue-compile-guard`；`std.async` kqueue/IOCP provider 集成未接入，无 macOS/BSD runner 实跑证据（BA-006）。
 - **GitHub Actions 远端证据（未验证）**：分支未推送，`make stdlib-evidence-test` 在 CI gates shard 的运行结果仍待真实 GitHub Actions run URL/结论补充。

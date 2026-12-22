@@ -1,9 +1,9 @@
 $ make traits-object-syntax-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
-make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
 make[1]: “build-san/anlangc”已是最新。
-make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
 python3 tests/traits_object_syntax_smoke.py
-TRAITS_OBJECT_SYNTAX_OK: 15 roundtrip/import/IR checks, 41 structural negative checks, 10 post-structural gate checks, 2 dual-backend positive checks, 77 command/JSON checks, 5 sanitized compiler checks, ASan/LSan preload
+TRAITS_OBJECT_SYNTAX_OK: 15 roundtrip/import/IR checks, 41 structural negative checks, 10 post-structural gate checks, 2 dual-backend positive checks, 79 command/JSON checks, 5 sanitized compiler checks, ASan/LSan preload
 traits object syntax smoke ok

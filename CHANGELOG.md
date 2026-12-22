@@ -35,6 +35,22 @@ conventional commit subjects.
   `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically),
   Makefile, CI, skills, `scripts/check_sync.py` and this changelog are
   synced.
+- Standard-library and language evidence refresh (stdlib-evidence-refresh-4):
+  regenerated `docs/evidence/STDLIB_EVIDENCE.md` and raw logs after GAT stage
+  7C generic impl/supertrait/`.anh` contract gates and trait-object stages 8B
+  (object safety/vtable/static construction) and 8C (`call.dyn` dynamic
+  dispatch) landed; added `traits-gat-generic-test`,
+  `traits-gat-contract-test`, `traits-object-safety-test` and
+  `traits-object-dyn-test` slice rows, markers and fresh raw logs, moved
+  stages 7C/8B/8C from in-progress/unverified to implemented with gate
+  evidence while keeping stages 7D/8D/8E, Windows VM/MinGW and kqueue/macOS
+  truthful as in-progress/unverified; kept `docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identical for 68 modules; added
+  `tests/stdlib_evidence_refresh_4_smoke.py` wired into
+  `make stdlib-evidence-test`, CI, `docs/AI_TOOLING.md` and
+  `scripts/check_sync.py` with dual-backend positive/boundary/negative checks
+  and preserved existing assertions/expectations. No compiler feature or
+  existing test expectation change.
 
 - Trait objects stage 8C dynamic dispatch `call.dyn`:
   `(call.dyn TRAIT METHOD RECEIVER ARG...)` now resolves to an internal

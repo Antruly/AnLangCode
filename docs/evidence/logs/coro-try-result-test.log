@@ -1,8 +1,8 @@
 $ make coro-try-result-test
 # exit_code=0
 # normalized: volatile timing/temp paths replaced for idempotent evidence
-make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
 make[1]: “build-san/anlangc”已是最新。
-make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-3”
+make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
 python3 tests/coro_try_result_smoke.py
 CORO_TRY_RESULT_OK: 6 positive, 1 boundary, 19 negative, 25 sanitized checks

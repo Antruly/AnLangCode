@@ -623,6 +623,32 @@ for needle in ("仍缺证据项（2026-12-22 证据刷新",
         errors.append(f"BACKLOG_AUDIT.md missing refresh status {needle!r}")
 if "stdlib-evidence-refresh-3" not in (ROOT / "CHANGELOG.md").read_text():
     errors.append("CHANGELOG.md missing stdlib-evidence-refresh-3 entry")
+refresh4_script = ROOT / "tests" / "stdlib_evidence_refresh_4_smoke.py"
+if not refresh4_script.is_file():
+    errors.append("tests/stdlib_evidence_refresh_4_smoke.py missing")
+if "stdlib_evidence_refresh_4_smoke.py" not in makefile:
+    errors.append("Makefile stdlib-evidence-test missing refresh 4 smoke script")
+if "stdlib_evidence_refresh_4_smoke.py" not in ci_text:
+    errors.append("CI workflow missing stdlib_evidence_refresh_4_smoke.py step")
+for needle in ("tests/stdlib_evidence_refresh_4_smoke.py",
+               "STDLIB EVIDENCE REFRESH 4 OK",
+               "docs/evidence/STDLIB_EVIDENCE.md"):
+    if needle not in ai_doc:
+        errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+for needle in ("阶段 7C", "阶段 7D", "阶段 8B", "阶段 8C",
+               "阶段 8D", "阶段 8E", "进行中（未验证）",
+               "traits-gat-generic-test", "traits-gat-contract-test",
+               "traits-object-safety-test", "traits-object-dyn-test"):
+    if needle not in completion_doc:
+        errors.append(f"docs/LANGUAGE_COMPLETION.md missing refresh 4 status {needle!r}")
+for needle in ("GAT 阶段 7C（已完成/已验证）",
+               "GAT 阶段 7D（进行中/未验证）",
+               "trait objects 阶段 8B–8E（8B/8C 已验证，8D–8E 进行中/未验证）",
+               "Windows VM", "kqueue / macOS / BSD"):
+    if needle not in backlog_text:
+        errors.append(f"BACKLOG_AUDIT.md missing refresh 4 status {needle!r}")
+if "stdlib-evidence-refresh-4" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing stdlib-evidence-refresh-4 entry")
 if errors:
     print("sync check failed:")
     for e in errors:

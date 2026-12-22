@@ -1,0 +1,9 @@
+$ make traits-gat-7d-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: “build-san/anlangc”已是最新。
+make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+python3 tests/traits_gat_7d_smoke.py
+TRAITS_GAT_7D_OK: 3 dual-backend positive checks, 3 boundary checks, 12 negative diagnostic checks, 18 command/JSON consistency checks, 5 .anh contract checks, 3 SHA-256 deterministic IR checks, 4 sanitized compiler checks, 12 doc checks, 1 sync checks, ASan/LSan preload
+traits gat 7d smoke ok

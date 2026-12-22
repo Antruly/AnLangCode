@@ -478,7 +478,7 @@ def check_language_statuses():
         "## 仍缺证据项（2026-12-22 证据刷新",
         "已完成 GAT 阶段 7C",
         "已完成 GAT 阶段 7D",
-        "trait objects 阶段 8B–8E（进行中/未验证）",
+        "trait objects 阶段 8B–8E（8B/8C 已验证，8D–8E 进行中/未验证）",
         "Windows VM 与当前基线 MinGW 交叉构建（未验证）",
         "kqueue / macOS / BSD 真实路径（未验证）",
     ):

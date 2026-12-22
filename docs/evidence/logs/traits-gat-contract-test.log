@@ -1,0 +1,9 @@
+$ make traits-gat-contract-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+make[1]: 进入目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+make[1]: “build-san/anlangc”已是最新。
+make[1]: 离开目录“/home/zwy/AnLangCode-wt/stdlib-evidence-refresh-4”
+python3 tests/traits_gat_contract_smoke.py
+TRAITS_GAT_CONTRACT_OK: 1 GAT .anh contract checks, 4 GAT change-detection checks, 3 byte-compat boundary checks, 3 malformed interface negative checks, 3 dual-backend parity/IR SHA-256 checks, 4 sanitized compiler checks, ASan/LSan preload
+traits gat contract smoke ok

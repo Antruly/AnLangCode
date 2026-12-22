@@ -119,7 +119,12 @@ MARKERS = {
     "agent-journal-test": "agent journal smoke ok:",
     "agent-collab-test": "agent collab smoke ok:",
     "traits-gat-test": "traits gat smoke ok",
+    "traits-gat-generic-test": "TRAITS_GAT_GENERIC_OK",
+    "traits-gat-contract-test": "TRAITS_GAT_CONTRACT_OK",
+    "traits-gat-7d-test": "TRAITS_GAT_7D_OK",
     "traits-object-syntax-test": "traits object syntax smoke ok",
+    "traits-object-safety-test": "TRAITS_OBJECT_SAFETY_OK",
+    "traits-object-dyn-test": "TRAITS_OBJECT_DYN_OK",
     "coro-match-test": "CORO MATCH SMOKE OK:",
     "coro-try-result-test": "CORO_TRY_RESULT_OK:",
     "os-udp-sendto-test": "OS_UDP_SENDTO_OK",
@@ -166,7 +171,12 @@ FRESH_TARGETS = [
     "crypto-safe-test",
     "agent-native-test",
     "traits-gat-test",
+    "traits-gat-generic-test",
+    "traits-gat-contract-test",
+    "traits-gat-7d-test",
     "traits-object-syntax-test",
+    "traits-object-safety-test",
+    "traits-object-dyn-test",
     "coro-match-test",
     "coro-try-result-test",
     "os-udp-sendto-test",
@@ -637,14 +647,25 @@ ROWS = [
      "无压缩吞吐基准"),
 ]
 
-# Language/stdlib slice evidence refreshed in this round. The slice rows are
+# Language/stdlib slice evidence refreshed in these rounds. The slice rows are
 # rendered into the dashboard and validated by
-# tests/stdlib_evidence_refresh_3_smoke.py.
+# tests/stdlib_evidence_refresh_3_smoke.py and
+# tests/stdlib_evidence_refresh_4_smoke.py.
 SLICE_EVIDENCE = [
     ("BA-005 GAT 阶段 7B 具体 impl/默认体/泛型函数投影", "traits-gat-test",
      "LANGUAGE_COMPLETION generics", "双后端解释器/原生 + ASan/LSan + sanitized compiler"),
+    ("BA-005 GAT 阶段 7C 泛型 impl/supertrait 父 GAT 投影", "traits-gat-generic-test",
+     "LANGUAGE_COMPLETION generics", "泛型 impl 本地 GAT 参数/bounds 传递、supertrait 投影闭包与双后端/ASan"),
+    ("BA-005 GAT 阶段 7C `.anh` 契约与无 trait 字节兼容", "traits-gat-contract-test",
+     "LANGUAGE_COMPLETION generics", "GAT `.anh` 序列化/变更检测/畸形拒绝与双后端/确定性"),
+    ("BA-005 GAT 阶段 7D 空参数语义与负例升级", "traits-gat-7d-test",
+     "LANGUAGE_COMPLETION generics", "空参数统一 E_TYPE_INVALID、负例升级为正反例与双后端/确定性"),
     ("BA-005 阶段 8A trait 对象/方法值语法、类型与诊断码", "traits-object-syntax-test",
      "LANGUAGE_COMPLETION generics", "结构化往返/诊断码/静态分派回归双后端"),
+    ("BA-005 trait objects 阶段 8B 对象安全/vtable/静态构造", "traits-object-safety-test",
+     "LANGUAGE_COMPLETION generics", "对象安全矩阵、vtable/thunk/drop 槽、drop 消费与 FFI 拒绝双后端"),
+    ("BA-005 trait objects 阶段 8C 动态分派 call.dyn", "traits-object-dyn-test",
+     "LANGUAGE_COMPLETION generics", "vtable 槽查表与间接调用、借用/所有权/效果/区域诊断与双后端"),
     ("协程 match 模式", "coro-match-test",
      "std.coro", "result/enum/struct 模式、槽位保持与双后端 parity"),
     ("协程 Result/(try ...) 错误传播", "coro-try-result-test",
@@ -658,15 +679,9 @@ SLICE_EVIDENCE = [
 ]
 
 UNVERIFIED_ITEMS = [
-    ("trait objects 阶段 8B（对象安全、vtable 布局与静态构造）",
-     "进行中（未验证）",
-     "`dyn.make` 构造/vtable/thunk/对象安全执行语义未实现，当前由结构后检查拒绝"),
-    ("trait objects 阶段 8C（动态分派解释器与 LLVM 双后端）",
-     "进行中（未验证）",
-     "`call.dyn` 间接分派、方法 thunk 借用/所有权与双后端 parity 未实现"),
     ("trait objects 阶段 8D（方法值）",
      "进行中（未验证）",
-     "方法值接收者绑定/借用/线性消费与 `call.fn` 调用未实现，保持既有拒绝文本"),
+     "方法值接收者绑定/借用/线性消费与 `call.fn` 调用未实现，保持 `E_TYPE_INVALID [ANL] unknown expression form` 拒绝文本"),
     ("trait objects 阶段 8E（`.anh` 契约、ABI 版本与全量升级）",
      "进行中（未验证）",
      "`(trait-objects ...)` 可选契约段、ABI 版本检查与缓存失效未实现，见 `docs/TRAITS_OBJECTS.md`"),
@@ -1070,6 +1085,7 @@ def render_doc(inventory, commits=None):
     lines.append("7. **诚实状态与安全路径**：CI 结果列仅对本轮 fresh 目标写 `本地 PASS (fresh: ...)`，未重跑目标写“本轮未重跑”；门禁拒绝“本轮未重跑”被误标 PASS、拒绝临时目录路径（如 `/tmp`）进入仪表盘与日志。")
     lines.append("8. **生成幂等**：fresh 原始日志规范化易变计时/temp 路径，连续两次 `python3 tests/stdlib_evidence_smoke.py --write` 不产生差异。")
     lines.append("9. **本轮切片刷新（2026-12-22）**：在 GAT 7B、coro match/result-try、stage 8A trait object syntax、os 未连接 UDP/multicast、gmap/gset each/fold 合入后刷新模块 commit 列与证据日志，新增 `traits-gat-test`、`traits-object-syntax-test`、`coro-match-test`、`coro-try-result-test`、`os-udp-sendto-test`、`os-udp-multicast-test`、`gmap-each-test` 的 marker、模块矩阵映射与 fresh 证据；新增 `tests/stdlib_evidence_refresh_3_smoke.py` 与 `make stdlib-evidence-test` 串联刷新门禁。")
+    lines.append("10. **第 4 轮切片刷新（2026-12-22）**：在 GAT 7C（泛型 impl/supertrait 父 GAT 投影与 `.anh` 契约）、trait objects 8B（对象安全/vtable/静态构造）与 8C（`call.dyn` 动态分派）合入后刷新模块 commit 列与证据日志，新增 `traits-gat-generic-test`、`traits-gat-contract-test`、`traits-object-safety-test`、`traits-object-dyn-test` 的 marker、模块矩阵映射与 fresh 证据，并将 7C/8B/8C 从“进行中/未验证”更新为已实现并有门禁证据；新增 `tests/stdlib_evidence_refresh_4_smoke.py` 与 `make stdlib-evidence-test` 串联刷新门禁。")
     lines.append("")
     lines.append("## 6. 语言/标准库切片证据（本轮刷新）")
     lines.append("")
