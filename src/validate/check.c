@@ -10282,6 +10282,11 @@ static bool gen_rewrite_fn(anl_gen_ctx *g, const anl_sexpr *decl,
                            anl_gen_instance *requester,
                            const anl_sexpr *new_name, bool include_body,
                            const anl_sexpr **out);
+static bool gen_resolve_impl(anl_gen_ctx *g, const anl_sexpr *trait_name,
+                             const anl_sexpr *concrete_type,
+                             const anl_sexpr *at,
+                             anl_gen_instance *requester,
+                             const anl_gen_impl **out_impl);
 
 static void *gen_alloc(anl_gen_ctx *g, size_t bytes, size_t align) {
   if (bytes == 0u) bytes = 1u;
@@ -11140,6 +11145,181 @@ static const anl_sexpr *gen_find_trait_decl(anl_gen_ctx *g,
   return NULL;
 }
 
+static bool gen_trait_super_clause_item(const anl_sexpr *item) {
+  return is_form(item, "supertrait") || is_form(item, "supertraits");
+}
+
+static bool gen_trait_append_direct_supertraits(anl_gen_ctx *g,
+                                                const anl_sexpr *decl,
+                                                const anl_sexpr **queue,
+                                                size_t *tail, size_t cap) {
+  if (!is_list(decl)) return true;
+  for (size_t i = 2; i < decl->as.list.len; ++i) {
+    const anl_sexpr *item = decl->as.list.items[i];
+    if (!gen_trait_super_clause_item(item)) continue;
+    for (size_t j = 1; j < item->as.list.len; ++j) {
+      const anl_sexpr *sup = item->as.list.items[j];
+      if (!is_atom(sup)) continue;
+      if (*tail >= cap) {
+        return gen_fail(g, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "too many supertraits");
+      }
+      queue[(*tail)++] = sup;
+    }
+  }
+  return true;
+}
+
+static bool gen_trait_collect_supertraits(anl_gen_ctx *g,
+                                          const anl_sexpr *trait,
+                                          const anl_sexpr **out, size_t cap,
+                                          size_t *out_count) {
+  size_t count = 0;
+  if (!is_list(trait)) {
+    *out_count = 0;
+    return true;
+  }
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (!gen_trait_super_clause_item(item)) continue;
+    if (item->as.list.len < 2u) {
+      return gen_fail(g, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "supertrait clause must list trait names");
+    }
+    for (size_t j = 1; j < item->as.list.len; ++j) {
+      const anl_sexpr *sup = item->as.list.items[j];
+      if (!is_atom(sup)) {
+        return gen_fail(g, sup, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "supertrait clause must list trait names");
+      }
+      if (count >= cap) {
+        return gen_fail(g, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "too many supertraits");
+      }
+      out[count++] = sup;
+    }
+  }
+  *out_count = count;
+  return true;
+}
+
+static bool gen_trait_supertrait_reaches(anl_gen_ctx *g,
+                                         const anl_sexpr *current,
+                                         const anl_sexpr *target,
+                                         const anl_sexpr **visited,
+                                         size_t *visited_count) {
+  if (!is_atom(current) || !is_atom(target)) return false;
+  if (atoms_equal(current, target)) return true;
+  for (size_t i = 0; i < *visited_count; ++i) {
+    if (atoms_equal(visited[i], current)) return false;
+  }
+  if (*visited_count >= 256u) return false;
+  const anl_sexpr *trait = gen_find_trait_decl(g, current);
+  if (trait == NULL) return false;
+  visited[(*visited_count)++] = current;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (!gen_trait_super_clause_item(item)) continue;
+    for (size_t j = 1; j < item->as.list.len; ++j) {
+      const anl_sexpr *sup = item->as.list.items[j];
+      if (!is_atom(sup)) continue;
+      if (gen_trait_supertrait_reaches(g, sup, target, visited,
+                                       visited_count)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+static bool gen_trait_extends_or_equals(anl_gen_ctx *g,
+                                        const anl_sexpr *from,
+                                        const anl_sexpr *to) {
+  if (!is_atom(from) || !is_atom(to)) return false;
+  if (atoms_equal(from, to)) return true;
+  const anl_sexpr *visited[256];
+  size_t visited_count = 0;
+  return gen_trait_supertrait_reaches(g, from, to, visited, &visited_count);
+}
+
+static bool gen_trait_collect_transitive_supertraits(
+    anl_gen_ctx *g, const anl_sexpr *trait_name, const anl_sexpr **out,
+    size_t cap, size_t *out_count) {
+  *out_count = 0;
+  const anl_sexpr *decl = gen_find_trait_decl(g, trait_name);
+  if (decl == NULL) return true;
+  const anl_sexpr *queue[1024];
+  size_t head = 0;
+  size_t tail = 0;
+  const anl_sexpr *seen[256];
+  size_t seen_count = 0;
+  if (!gen_trait_append_direct_supertraits(g, decl, queue, &tail, 1024u)) {
+    return false;
+  }
+  while (head < tail) {
+    const anl_sexpr *cur = queue[head++];
+    bool already = false;
+    for (size_t i = 0; i < seen_count; ++i) {
+      if (atoms_equal(seen[i], cur)) {
+        already = true;
+        break;
+      }
+    }
+    if (already) continue;
+    if (seen_count >= cap) {
+      return gen_fail(g, decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "too many supertraits");
+    }
+    out[seen_count] = cur;
+    seen[seen_count++] = cur;
+    const anl_sexpr *sub = gen_find_trait_decl(g, cur);
+    if (sub == NULL) continue;
+    if (!gen_trait_append_direct_supertraits(g, sub, queue, &tail, 1024u)) {
+      return false;
+    }
+  }
+  *out_count = seen_count;
+  return true;
+}
+
+static bool gen_validate_traits(anl_gen_ctx *g) {
+  for (size_t i = 0; i < g->trait_decl_count; ++i) {
+    const anl_sexpr *decl = g->trait_decls[i];
+    const anl_sexpr *name = decl->as.list.items[1];
+    const anl_sexpr *supers[64];
+    size_t super_count = 0;
+    if (!gen_trait_collect_supertraits(g, decl, supers, 64u, &super_count)) {
+      return false;
+    }
+    for (size_t k = 0; k < super_count; ++k) {
+      const anl_sexpr *sup = supers[k];
+      if (gen_find_trait_decl(g, sup) == NULL) {
+        return gen_fail_fmt(g, sup, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                            "unknown trait %.*s",
+                            (int)sup->as.atom.len, sup->as.atom.data);
+      }
+      for (size_t q = 0; q < k; ++q) {
+        if (atoms_equal(supers[q], sup)) {
+          return gen_fail_fmt(g, sup, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                              "duplicate supertrait %.*s",
+                              (int)sup->as.atom.len, sup->as.atom.data);
+        }
+      }
+    }
+    for (size_t k = 0; k < super_count; ++k) {
+      const anl_sexpr *visited[256];
+      size_t visited_count = 0;
+      if (gen_trait_supertrait_reaches(g, supers[k], name, visited,
+                                       &visited_count)) {
+        return gen_fail_fmt(g, decl, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                            "cyclic supertrait relationship involving trait %.*s",
+                            (int)name->as.atom.len, name->as.atom.data);
+      }
+    }
+  }
+  return true;
+}
+
 static bool gen_impl_region_index(const anl_sexpr *regions,
                                   const anl_sexpr *name, size_t *out) {
   if (regions == NULL || !is_atom(name)) return false;
@@ -11951,6 +12131,7 @@ static bool gen_collect_traits_impls(anl_gen_ctx *g) {
       g->has_traits = true;
     }
   }
+  if (!gen_validate_traits(g)) return false;
   if (g->module->impls != NULL) {
     const anl_sexpr *section = g->module->impls;
     for (size_t i = 1; i < section->as.list.len; ++i) {
@@ -12311,6 +12492,143 @@ static const anl_gen_impl_method *gen_impl_find_method(
   return NULL;
 }
 
+static bool gen_bounds_imply_obligation(anl_gen_ctx *g,
+                                        const anl_sexpr *bounds_form,
+                                        const anl_sexpr *trait_name,
+                                        const anl_sexpr *type,
+                                        bool *implied) {
+  *implied = false;
+  if (bounds_form == NULL || !is_list(bounds_form)) return true;
+  for (size_t i = 1; i < bounds_form->as.list.len; ++i) {
+    const anl_sexpr *ob = bounds_form->as.list.items[i];
+    if (!is_list(ob) || ob->as.list.len != 2u ||
+        !is_atom(ob->as.list.items[0])) {
+      continue;
+    }
+    bool eq = false;
+    if (!gen_type_keys_equal(g, ob->as.list.items[1], type, &eq)) {
+      return false;
+    }
+    if (!eq) continue;
+    if (gen_trait_extends_or_equals(g, ob->as.list.items[0], trait_name)) {
+      *implied = true;
+      return true;
+    }
+  }
+  return true;
+}
+
+static bool gen_obligation_try_cover(anl_gen_ctx *g,
+                                     const anl_sexpr *bounds_form,
+                                     const anl_sexpr *trait_name,
+                                     const anl_sexpr *type_expr,
+                                     int depth, bool *covered) {
+  *covered = false;
+  if (depth > 64) return true;
+  bool implied = false;
+  if (!gen_bounds_imply_obligation(g, bounds_form, trait_name, type_expr,
+                                   &implied)) {
+    return false;
+  }
+  if (implied) {
+    *covered = true;
+    return true;
+  }
+  char *key = NULL;
+  size_t key_len = 0;
+  if (!gen_canonical_type_key(g, type_expr, &key, &key_len)) return false;
+  if (gen_find_impl_by_key(g, trait_name, key, key_len) != NULL) {
+    *covered = true;
+    return true;
+  }
+  const size_t impl_count = g->impl_count;
+  for (size_t i = 0; i < impl_count; ++i) {
+    const anl_gen_impl *impl = &g->impls[i];
+    if (!impl->is_template) continue;
+    if (!atoms_equal(impl->trait_name, trait_name)) continue;
+    const anl_sexpr **args = NULL;
+    size_t arg_count = 0u;
+    bool matched = false;
+    if (!gen_impl_pattern_matches(g, impl, type_expr, &args, &arg_count,
+                                  &matched)) {
+      return false;
+    }
+    if (!matched) continue;
+    bool all = true;
+    if (impl->bounds_form != NULL) {
+      for (size_t k = 1; k < impl->bounds_form->as.list.len; ++k) {
+        const anl_sexpr *ob = impl->bounds_form->as.list.items[k];
+        if (!is_list(ob) || ob->as.list.len != 2u ||
+            !is_atom(ob->as.list.items[0])) {
+          all = false;
+          break;
+        }
+        const anl_sexpr *sub = gen_subst_params_expr(
+            g, ob->as.list.items[1], impl->type_params_inner, args,
+            arg_count);
+        if (sub == NULL) return false;
+        bool sub_covered = false;
+        if (!gen_obligation_try_cover(g, bounds_form, ob->as.list.items[0],
+                                      sub, depth + 1, &sub_covered)) {
+          return false;
+        }
+        if (!sub_covered) {
+          all = false;
+          break;
+        }
+      }
+    }
+    if (all) {
+      *covered = true;
+      return true;
+    }
+  }
+  return true;
+}
+
+static bool gen_validate_impl_supertraits(anl_gen_ctx *g) {
+  const size_t count = g->impl_count;
+  for (size_t i = 0; i < count; ++i) {
+    const anl_sexpr *decl = g->impls[i].decl;
+    const anl_sexpr *trait_name = g->impls[i].trait_name;
+    const anl_sexpr *target = g->impls[i].target;
+    const anl_sexpr *bounds_form = g->impls[i].bounds_form;
+    const bool is_template = g->impls[i].is_template;
+    const anl_sexpr *supers[256];
+    size_t sup_count = 0;
+    if (!gen_trait_collect_transitive_supertraits(g, trait_name, supers, 256u,
+                                                  &sup_count)) {
+      return false;
+    }
+    for (size_t k = 0; k < sup_count; ++k) {
+      const anl_sexpr *sup = supers[k];
+      if (!is_template) {
+        const anl_gen_impl *found = NULL;
+        if (!gen_resolve_impl(g, sup, target, decl, NULL, &found)) {
+          return false;
+        }
+      } else {
+        bool covered = false;
+        if (!gen_obligation_try_cover(g, bounds_form, sup, target, 0,
+                                      &covered)) {
+          return false;
+        }
+        if (!covered) {
+          char *key = NULL;
+          size_t key_len = 0;
+          if (!gen_canonical_type_key(g, target, &key, &key_len)) {
+            return false;
+          }
+          return gen_fail_fmt(g, decl, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                              "no impl of trait %.*s for type %s",
+                              (int)sup->as.atom.len, sup->as.atom.data, key);
+        }
+      }
+    }
+  }
+  return true;
+}
+
 static bool gen_resolve_impl(anl_gen_ctx *g, const anl_sexpr *trait_name,
                              const anl_sexpr *concrete_type,
                              const anl_sexpr *at,
@@ -12406,6 +12724,21 @@ static bool gen_resolve_impl(anl_gen_ctx *g, const anl_sexpr *trait_name,
                             &bound_impl)) {
         ok = false;
         break;
+      }
+    }
+  }
+  if (ok) {
+    const anl_sexpr *supers[256];
+    size_t sup_count = 0;
+    if (!gen_trait_collect_transitive_supertraits(g, trait_name, supers, 256u,
+                                                  &sup_count)) {
+      ok = false;
+    }
+    for (size_t si = 0; ok && si < sup_count; ++si) {
+      const anl_gen_impl *sup_impl = NULL;
+      if (!gen_resolve_impl(g, supers[si], concrete_type, at, requester,
+                            &sup_impl)) {
+        ok = false;
       }
     }
   }
@@ -14656,6 +14989,11 @@ static bool gen_monomorphize_module(anl_type_checker *chk,
     return false;
   }
   if (!gen_collect_traits_impls(&g)) {
+    if (g.oom) chk->oom = true;
+    chk->failed = true;
+    return false;
+  }
+  if (!gen_validate_impl_supertraits(&g)) {
     if (g.oom) chk->oom = true;
     chk->failed = true;
     return false;

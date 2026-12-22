@@ -2755,6 +2755,30 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
       ok = append_s(ctx, out, "      (assoc type ") &&
            write_atom_raw(ctx, out, item->as.list.items[2]) &&
            append_s(ctx, out, ")");
+    } else if (form_is(item, "supertrait") ||
+               form_is(item, "supertraits")) {
+      if (item->as.list.len < 2u) {
+        ok = fail(ctx, "supertrait clause must list trait names");
+        break;
+      }
+      ok = append_s(ctx, out, "      (") &&
+           write_atom_raw(ctx, out, item->as.list.items[0]);
+      for (size_t j = 1; ok && j < item->as.list.len; ++j) {
+        const anl_sexpr *sup = item->as.list.items[j];
+        if (!is_atom(sup)) {
+          ok = fail(ctx, "supertrait clause must list trait names");
+          break;
+        }
+        size_t sl = 0;
+        const char *sn = resolve_trait_name(rw, sup->as.atom.data,
+                                            sup->as.atom.len, &sl);
+        if (sn == NULL) {
+          ok = false;
+          break;
+        }
+        ok = append_s(ctx, out, " ") && append(ctx, out, sn, sl);
+      }
+      if (ok) ok = append_s(ctx, out, ")");
     } else if (form_is(item, "fn")) {
       ok = write_trait_or_impl_method(rw, out, item, true);
     } else {

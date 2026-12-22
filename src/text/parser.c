@@ -26,6 +26,8 @@ typedef struct anl_core_parser {
   size_t impl_decl_count;
 } anl_core_parser;
 
+static bool core_trait_super_clause_item(const anl_sexpr *item);
+
 static bool core_fail_code(anl_core_parser *p, anl_span span,
                            anl_diag_code code, const char *rule,
                            const char *message) {
@@ -811,6 +813,12 @@ static bool validate_type_body(anl_core_parser *p, const anl_sexpr *decl) {
   if (len > 3u && is_form(items[3], "type-params")) {
     type_params_form = items[3];
   }
+  for (size_t i = 3; i < len; ++i) {
+    if (core_trait_super_clause_item(items[i])) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
+    }
+  }
   const anl_sexpr *params_inner = NULL;
   if (type_params_form != NULL) {
     params_inner = validate_core_type_params_form(p, type_params_form);
@@ -953,6 +961,10 @@ static bool validate_types_section(anl_core_parser *p, const anl_sexpr *section)
     const anl_sexpr *decl = items[i];
     if (is_form(decl, "trait") || is_form(decl, "impl")) {
       continue;
+    }
+    if (core_trait_super_clause_item(decl)) {
+      return core_fail_at_code(p, decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
     }
     if (!is_list(decl) || decl->as.list.len < 3 ||
         !atom_is(decl->as.list.items[0], "type")) {
@@ -1169,6 +1181,39 @@ static const anl_sexpr *trait_find_method_core(const anl_sexpr *trait,
   return NULL;
 }
 
+static bool core_trait_super_clause_item(const anl_sexpr *item) {
+  return is_form(item, "supertrait") || is_form(item, "supertraits");
+}
+
+static bool core_trait_supertrait_reaches(anl_core_parser *p,
+                                          const anl_sexpr *current,
+                                          const anl_sexpr *target,
+                                          const anl_sexpr **visited,
+                                          size_t *visited_count) {
+  if (!is_atom(current) || !is_atom(target)) return false;
+  if (atoms_equal(current, target)) return true;
+  for (size_t i = 0; i < *visited_count; ++i) {
+    if (atoms_equal(visited[i], current)) return false;
+  }
+  if (*visited_count >= 256u) return false;
+  const anl_sexpr *trait = core_find_trait_decl(p, current);
+  if (trait == NULL) return false;
+  visited[(*visited_count)++] = current;
+  for (size_t i = 2; i < trait->as.list.len; ++i) {
+    const anl_sexpr *item = trait->as.list.items[i];
+    if (!core_trait_super_clause_item(item)) continue;
+    for (size_t j = 1; j < item->as.list.len; ++j) {
+      const anl_sexpr *sup = item->as.list.items[j];
+      if (!is_atom(sup)) continue;
+      if (core_trait_supertrait_reaches(p, sup, target, visited,
+                                        visited_count)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 static const anl_sexpr *trait_find_assoc_decl_core(const anl_sexpr *trait,
                                                     const anl_sexpr *name) {
   if (!is_list(trait) || !is_atom(name)) return NULL;
@@ -1214,6 +1259,10 @@ static bool validate_trait_method_core(anl_core_parser *p,
     if (is_form(part, "bounds") || is_form(part, "where")) {
       return core_fail_at_code(p, part, ANL_DIAG_UNSUPPORTED, "TYPE",
                                "trait method bounds are not supported in this version");
+    }
+    if (core_trait_super_clause_item(part)) {
+      return core_fail_at_code(p, part, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
     }
     if (is_form(part, "export")) {
       return core_fail_fmt(p, part, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -1354,15 +1403,48 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
   }
   const anl_sexpr *assoc_names[64];
   size_t assoc_count = 0;
+  const anl_sexpr *super_names[64];
+  size_t super_count = 0;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *item = decl->as.list.items[i];
     if (is_form(item, "type-params")) {
       return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                                "generic traits are not supported in this version");
     }
-    if (is_form(item, "super") || is_form(item, "supertrait")) {
+    if (is_form(item, "super")) {
       return core_fail_at_code(p, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                                "supertraits are not supported in this version");
+    }
+    if (core_trait_super_clause_item(item)) {
+      if (item->as.list.len < 2u) {
+        return core_fail_at_code(p, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "supertrait clause must list trait names");
+      }
+      for (size_t j = 1; j < item->as.list.len; ++j) {
+        const anl_sexpr *sup = item->as.list.items[j];
+        if (!is_atom(sup) || !is_type_name_atom_core(sup)) {
+          return core_fail_at_code(p, sup, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                   "supertrait clause must list trait names");
+        }
+        if (name_has_reserved_prefix_core(sup)) {
+          return core_fail_fmt(p, sup, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                               "name %.*s uses reserved prefix %s",
+                               (int)sup->as.atom.len, sup->as.atom.data,
+                               reserved_prefix_name_core(sup));
+        }
+        for (size_t k = 0; k < super_count; ++k) {
+          if (atoms_equal(super_names[k], sup)) {
+            return core_fail_fmt(p, sup, ANL_DIAG_DUPLICATE_NAME, "NAME",
+                                 "duplicate supertrait %.*s",
+                                 (int)sup->as.atom.len, sup->as.atom.data);
+          }
+        }
+        if (super_count >= 64u) {
+          return core_fail(p, item, "too many supertraits");
+        }
+        super_names[super_count++] = sup;
+      }
+      continue;
     }
     if (is_form(item, "assoc")) {
       if (item->as.list.len < 2u || !is_atom(item->as.list.items[1])) {
@@ -1455,6 +1537,44 @@ static bool validate_trait_decl(anl_core_parser *p, const anl_sexpr *decl) {
     p->assoc_names[k] = saved_assoc[k];
   }
   return ok;
+}
+
+static bool validate_trait_supertraits(anl_core_parser *p) {
+  for (size_t i = 0; i < p->trait_decl_count; ++i) {
+    const anl_sexpr *decl = p->trait_decls[i];
+    if (!is_list(decl) || decl->as.list.len < 3u ||
+        !is_atom(decl->as.list.items[1])) {
+      continue;
+    }
+    const anl_sexpr *name = decl->as.list.items[1];
+    const anl_sexpr *supers[64];
+    size_t super_count = 0;
+    for (size_t j = 2; j < decl->as.list.len; ++j) {
+      const anl_sexpr *item = decl->as.list.items[j];
+      if (!core_trait_super_clause_item(item)) continue;
+      for (size_t k = 1; k < item->as.list.len; ++k) {
+        const anl_sexpr *sup = item->as.list.items[k];
+        if (!is_atom(sup)) continue;
+        if (core_find_trait_decl(p, sup) == NULL) {
+          return core_fail_fmt(p, sup, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                               "unknown trait %.*s",
+                               (int)sup->as.atom.len, sup->as.atom.data);
+        }
+        if (super_count < 64u) supers[super_count++] = sup;
+      }
+    }
+    for (size_t k = 0; k < super_count; ++k) {
+      const anl_sexpr *visited[256];
+      size_t visited_count = 0;
+      if (core_trait_supertrait_reaches(p, supers[k], name, visited,
+                                        &visited_count)) {
+        return core_fail_fmt(p, decl, ANL_DIAG_E_TRAIT_BOUND, "TYPE",
+                             "cyclic supertrait relationship involving trait %.*s",
+                             (int)name->as.atom.len, name->as.atom.data);
+      }
+    }
+  }
+  return true;
 }
 
 static bool core_impl_target_allowed_named(anl_core_parser *p,
@@ -1675,6 +1795,10 @@ static bool validate_impl_block_inner(anl_core_parser *p,
   for (size_t i = method_start; i < len; ++i) {
     const anl_sexpr *method = items[i];
     if (is_form(method, "assoc")) continue;
+    if (core_trait_super_clause_item(method)) {
+      return core_fail_at_code(p, method, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
+    }
     if (!is_form(method, "fn") || method->as.list.len < 2u ||
         !is_ident_atom(method->as.list.items[1])) {
       return core_fail_at_code(p, method, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -2642,6 +2766,12 @@ static bool validate_function(anl_core_parser *p, const anl_sexpr *fn,
                               bool is_import) {
   const anl_sexpr **items = (const anl_sexpr **)fn->as.list.items;
   const size_t len = fn->as.list.len;
+  for (size_t i = 2; i < len; ++i) {
+    if (core_trait_super_clause_item(items[i])) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
+    }
+  }
   size_t pos = 2;
   const anl_sexpr *type_params_form = NULL;
   const anl_sexpr *params_inner = NULL;
@@ -2933,6 +3063,10 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
       return core_fail_at_code(p, items[i], ANL_DIAG_UNSUPPORTED, "TYPE",
                                "where clauses are not supported in this version");
     }
+    if (core_trait_super_clause_item(items[i])) {
+      return core_fail_at_code(p, items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "supertrait clause is only allowed in trait declarations");
+    }
     if (is_form(items[i], "trait")) {
       if (!validate_trait_decl(p, items[i])) return false;
     } else if (is_form(items[i], "types")) {
@@ -2948,6 +3082,7 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
       }
     }
   }
+  if (!validate_trait_supertraits(p)) return false;
   for (size_t i = 2; i < len; ++i) {
     if (is_form(items[i], "impl")) {
       if (!validate_impl_block(p, items[i])) return false;

@@ -216,6 +216,8 @@ jobs:
         run: make traits-generic-test
       - name: Associated type dual-backend and ASan smoke test
         run: make traits-assoc-test
+      - name: Supertrait dual-backend and ASan smoke test
+        run: make traits-super-test
       - name: Documentation drift, links and docs contract test
         run: make docs-drift-test
       - name: Negative fixture discovery and rejection gate

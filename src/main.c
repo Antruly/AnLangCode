@@ -4305,12 +4305,22 @@ static bool anh_valid_assoc_binding(const anl_sexpr *e) {
   return true;
 }
 
+static bool anh_valid_trait_supertrait(const anl_sexpr *e) {
+  if (!anh_form(e, "supertrait") && !anh_form(e, "supertraits")) return false;
+  if (e->as.list.len < 2u) return false;
+  for (size_t i = 1; i < e->as.list.len; ++i) {
+    if (!anh_valid_name_atom(e->as.list.items[i])) return false;
+  }
+  return true;
+}
+
 static bool anh_validate_trait(const anl_sexpr *t) {
   if (!anh_form(t, "trait") || t->as.list.len < 3u ||
       !anh_valid_name_atom(t->as.list.items[1])) return false;
   for (size_t i = 2; i < t->as.list.len; ++i) {
     if (!anh_valid_trait_method(t->as.list.items[i]) &&
-        !anh_valid_assoc_decl(t->as.list.items[i])) return false;
+        !anh_valid_assoc_decl(t->as.list.items[i]) &&
+        !anh_valid_trait_supertrait(t->as.list.items[i])) return false;
   }
   return true;
 }
@@ -4442,6 +4452,20 @@ static bool anh_emit_trait_decl_canonical(anl_buf *o, const anl_sexpr *t,
     const anl_sexpr *child = t->as.list.items[i];
     if (anh_form(child, "assoc")) {
       if (!anh_emit_assoc_canonical(o, child, false)) return false;
+    } else if (anh_form(child, "supertrait") ||
+               anh_form(child, "supertraits")) {
+      if (anh_valid_trait_supertrait(child) == false) return false;
+      if (!anl_buf_append_byte(o, (unsigned char)'(')) return false;
+      if (!anl_buf_append(o, child->as.list.items[0]->as.atom.data,
+                          child->as.list.items[0]->as.atom.len)) return false;
+      for (size_t j = 1; j < child->as.list.len; ++j) {
+        const anl_sexpr *sup = child->as.list.items[j];
+        if (!anh_puts(o, " ") ||
+            !anl_buf_append(o, sup->as.atom.data, sup->as.atom.len)) {
+          return false;
+        }
+      }
+      if (!anl_buf_append_byte(o, (unsigned char)')')) return false;
     } else {
       bool emitted = false;
       if (!anh_emit_trait_method_canonical(o, child, true, &emitted) ||
