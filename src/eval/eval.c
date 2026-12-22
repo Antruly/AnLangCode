@@ -11552,7 +11552,15 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     char buf[16];
     long n = anl_os_recvfrom_v4_peer_ip(buf, (long)sizeof buf);
     if (n < 0) n = 0;
-    return val_string_keep_errno(ev, buf, (size_t)n);
+    int saved_errno = errno;
+    char *copy = (char *)ev_alloc(ev, (size_t)n > 0u ? (size_t)n : 1u, 1);
+    if (copy == NULL) {
+      ev_fail(ev, form, ANL_DIAG_OUT_OF_MEMORY, "out of memory");
+      return NULL;
+    }
+    if (n > 0) memcpy(copy, buf, (size_t)n);
+    errno = saved_errno;
+    return val_string_keep_errno(ev, copy, (size_t)n);
   }
   if (atom_is(head, "os.recvfrom_v4_peer_port")) {
     if (len != 1) {
