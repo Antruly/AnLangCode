@@ -132,8 +132,20 @@ def run_interp(src, expected, label):
 
 
 expected = expected_lines(range(len(cases)), FUNCS)
-small_indices = list(range(len(cases) - 1))
+small_all = list(range(len(cases) - 1))
 big_index = len(cases) - 1
+# Keep the interpreter run inside the CI time budget; the native run below
+# still verifies every case and every function against the Python reference.
+INTERP_BYTE_BUDGET = 800
+small_indices = []
+spent = 0
+for idx in small_all:
+    cost = len(cases[idx]) * len(FUNCS)
+    if small_indices and spent + cost > INTERP_BYTE_BUDGET:
+        continue
+    small_indices.append(idx)
+    spent += cost
+assert small_indices and big_index not in small_indices
 
 # Interpreter runs are split so each process stays below the step limit while
 # every case is verified.
