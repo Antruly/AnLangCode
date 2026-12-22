@@ -11,6 +11,25 @@ conventional commit subjects.
 
 ### Added
 
+- Nested pattern matching vertical slice: `match` now supports arbitrary
+  nested refutable patterns inside enum payloads, `result` ok payloads and
+  struct fields (`(some (some v))`, `(ok (some x))`, nested literals,
+  result-of-result, enum/result/struct combinations) with structural
+  exhaustiveness and duplicate/unreachable diagnostics via a pattern-matrix
+  analysis. Lowering dispatches nested tests through branch-guarded blocks so
+  inactive variant/err payload projections are never evaluated, and adds a
+  Core `(result.ok-place PLACE)` place projection across parser/checker/
+  validator/interpreter/LLVM backends (plus `result.is-ok` place operands).
+  Existing `tests/pattern_match_smoke.py` negative expectations that asserted
+  nested patterns were rejected are upgraded to malformed/type-mismatch
+  contracts; new `make pattern-match-nested-test`
+  (`tests/pattern_match_nested_smoke.py`, marker `PATTERN_MATCH_NESTED_OK`)
+  covers positive/negative/boundary cases, dual-backend parity, non-Copy
+  payloads, lowered binding types, ASan/LSan, docs/Makefile/CI/check_sync and
+  STDLIB dual-copy sync. Docs (`docs/ANL_FORMAT.md`, `docs/COROUTINES.md`,
+  `docs/CORE_IR.md`, `docs/LLVM_BACKEND.md`, `docs/LANGUAGE_COMPLETION.md`,
+  `docs/AI_TOOLING.md`) updated; coroutine `match` keeps its existing
+  irrefutable nested payload restriction with stable diagnostics.
 - Owned coroutine string slots: `(coro ...)` with `(ret (result string))`
   and `(yield string)` now supports `string` parameters, locals, `let`/`set`,
   `yield`, `return`, `(result.ok ...)`/`(result.err (result string))` and

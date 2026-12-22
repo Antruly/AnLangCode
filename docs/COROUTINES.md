@@ -100,7 +100,7 @@
 - `ret` 与 `yield` 类型不同（含 `f32`≠`f64`、`f32`≠`i32`）：`E_TYPE_MISMATCH [TYPE] coro ret and yield types must match`。
 - `yield`/`return`/`set` 表达式类型不匹配：`E_TYPE_MISMATCH [TYPE] coro <yield|return|set> value must have type <T>`。
 - 非法 `loop` 形式：`E_TYPE_INVALID [TYPE] loop must be (loop (do ...))`；非法 `for` 变量与非穷尽 `match` 保持既有类型诊断。
-- 不支持的模式/槽位类型保持稳定 `E_UNSUPPORTED`：非 Copy 标量模式绑定（字符串/聚合/引用/指针等）报 `coro match binding type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)`；顶层字符串 scrutinee 保持 `coro match currently supports bool and integer scrutinees`；嵌套可反驳 enum/result 载荷、重复字段、未知变体/字段、非穷尽与重复/不可达分支沿用普通 `match` 的 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`/`E_DUPLICATE_NAME` 消息；效果与 unsafe 规则沿用普通函数检查（协程体内 `unsafe` 语句仍报 `E_UNSUPPORTED`）。
+- 不支持的模式/槽位类型保持稳定 `E_UNSUPPORTED`：非 Copy 标量模式绑定（字符串/聚合/引用/指针等）报 `coro match binding type must be a Copy scalar (i8/i16/i32/i64/u8/u16/u32/u64/bool/f32/f64)`；顶层字符串 scrutinee 保持 `coro match currently supports bool and integer scrutinees`；嵌套可反驳 enum/result 载荷保持 `E_TYPE_INVALID` 拒绝（普通函数 `match` 已支持完整嵌套可反驳模式），重复字段、未知变体/字段、非穷尽与重复/不可达分支沿用普通 `match` 的 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`/`E_DUPLICATE_NAME` 消息；效果与 unsafe 规则沿用普通函数检查（协程体内 `unsafe` 语句仍报 `E_UNSUPPORTED`）。
 
 ## 5. 限制与测试
 

@@ -1916,6 +1916,25 @@ static bool resolve_place(anl_eval_ctx *ev, anl_eval_frame *frame,
     *out_slot = &value->as.enum_value.items[field_index];
     return true;
   }
+  if (atom_is(head, "result.ok-place") && len == 2) {
+    anl_eval_value **base = NULL;
+    if (!resolve_place(ev, frame, items[1], &base) || *base == NULL) {
+      return ev->failed ? false
+                        : ev_fail(ev, expr, ANL_DIAG_PLACE_INVALID,
+                                  "uninitialized result place");
+    }
+    anl_eval_value *value = *base;
+    if (value->type == NULL || value->type->kind != ANL_SEM_RESULT) {
+      return ev_fail(ev, expr, ANL_DIAG_PLACE_INVALID,
+                     "result payload projection requires a result");
+    }
+    if (!value->as.result.ok || value->as.result.payload == NULL) {
+      return ev_fail(ev, expr, ANL_DIAG_E_CONTROL_FLOW,
+                     "result is not ok in place projection");
+    }
+    *out_slot = &value->as.result.payload;
+    return true;
+  }
   return ev_fail(ev, expr, ANL_DIAG_PLACE_INVALID,
                  "unknown place form");
 }
@@ -2985,12 +3004,21 @@ static anl_eval_value *eval_result_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     }
     return make_result(ev, rt->inner, false, NULL);
   }
+  if (atom_is(head, "result.is-ok")) {
+    anl_eval_value *r = eval_operand(ev, frame, items[1]);
+    if (r == NULL) {
+      return NULL;
+    }
+    if (r->type == NULL || r->type->kind != ANL_SEM_RESULT) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_MISMATCH,
+              "result operation requires a result value");
+      return NULL;
+    }
+    return val_bool(ev, r->as.result.ok);
+  }
   anl_eval_value *r = frame_temp(ev, frame, items[1], items[1]);
   if (r == NULL) {
     return NULL;
-  }
-  if (atom_is(head, "result.is-ok")) {
-    return val_bool(ev, r->as.result.ok);
   }
   if (atom_is(head, "result.take-ok")) {
     if (!r->as.result.ok || r->as.result.payload == NULL) {

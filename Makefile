@@ -337,6 +337,10 @@ pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py
 
+pattern-match-nested-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/pattern_match_nested_smoke.py
+
 defer-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/defer_smoke.py

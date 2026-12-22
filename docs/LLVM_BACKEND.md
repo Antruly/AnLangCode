@@ -36,8 +36,8 @@
 - 常量、`copy`/`move`、`store`、`drop`（对 `own`/`shared`/结构体/固定数组/枚举/`result` 递归释放，`move` 后清零被移出的可释放位置，见第 3.3 节）；
 - `arith`（`wrap`、`checked`、`sat` 的常见整数运算与 `proven` 的确定性 overflow/除零守卫；`mul.sat`、`div.checked`/`rem.checked`、checked cast 溢出/NaN 与移位计数边界按定义饱和、返回错误结果或安全降级，避免发射 LLVM poison）、`shift`（`proven` 发射范围守卫）、`bit`、`unary neg`（`proven` 发射 `MIN` 守卫）/`bitnot`/`fneg`、`float`；
 - `cmp`、`select`、`cast`（整数/浮点宽度和符号转换，`checked` 返回结果结构）；
-- `make.struct`、字段位置 `(field ...)`、`make.array`、位置 `(index ...)`、`(deref ...)`；
-- `call` 本地函数与单态实例、`(fnref F)`/`(fnref (inst ...))` 取函数地址与 `call.indirect` 间接调用（被取地址函数抑制 `alwaysinline`，`(fn ...)` 映射为 `ptr`）；`result.is-ok`/`take-ok`/`take-err`；
+- `make.struct`、字段位置 `(field ...)`、`make.array`、位置 `(index ...)`、`(deref ...)`、枚举变体位置 `(variant ...)` 与 `(result.ok-place ...)`；
+- `call` 本地函数与单态实例、`(fnref F)`/`(fnref (inst ...))` 取函数地址与 `call.indirect` 间接调用（被取地址函数抑制 `alwaysinline`，`(fn ...)` 映射为 `ptr`）；`result.is-ok`/`take-ok`/`take-err`（`result.is-ok` 接受临时值或位置操作数）；
 - `borrow.shared`/`borrow.mut`、`reborrow.shared`/`mut`、`loan.end`、`slice.from.shared`/`mut`、`slice.len`、`index.checked`/`proven`；`slice.from.*` 的 `START`/`LEN` 可为十进制字面量或整数临时值：动态/临时边界在发射 `getelementptr inbounds` 前先按无符号 `u64` 检查 `START <= N` 与 `LEN <= N - START`（减法避免 `START + LEN` 溢出），有符号值额外发射 `>= 0` 检查；失败进入确定性 trap，向 stderr 输出规范行 `anl trap: E_CONTROL_FLOW: slice bounds out of range`（`exit(70)` 并清理跟踪分配），通过检查后才形成切片指针，`LEN == 0` 且 `START == N` 合法；`index.checked.*` 的结果指针在越界分支不会被解引用，因此发射非 `inbounds` GEP 以避免 poison/UB（`index.proven.*` 的 `inbounds` GEP 在守卫通过之后发射）；
 - `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（对齐对象分配、原子引用计数与递归载荷释放，见第 3.3 节）；
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径清理跟踪分配后输出规范行 `anl trap: E_CONTROL_FLOW: contract check failed` 并以退出码 70 终止，与解释器一致；区域令牌生命周期检查与关闭时递归释放载荷见第 3.3 节）；

@@ -208,6 +208,8 @@ jobs:
         run: make coro-string-test
       - name: Pattern matching language slice dual-backend and ASan smoke
         run: make pattern-match-test
+      - name: Nested pattern matching dual-backend and ASan smoke
+        run: make pattern-match-nested-test
       - name: Defer scope-exit cleanup dual-backend and ASan smoke
         run: make defer-test
       - name: Runtime slice bounds and with-index smoke test

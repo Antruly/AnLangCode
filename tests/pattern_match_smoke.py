@@ -704,20 +704,20 @@ def test_negative_cases():
       "x" (const u32 1)
       _ (const u32 2)))))''',
         "E_TYPE_MISMATCH", "string pattern requires a string scrutinee")
-    expect_reject("result_refutable_payload", '''(anl 1 (module smoke.n20)
+    expect_reject("result_ok_pattern_arity", '''(anl 1 (module smoke.n20)
   (fn main (params) (ret u32) (effects)
     (return (match (add.checked (const u32 1) (const u32 2))
-      (ok 5) (const u32 1)
+      (ok 5 6) (const u32 1)
       (err) (const u32 0)))))''',
-        "E_TYPE_INVALID", "result ok pattern must be a binding or _")
-    expect_reject("enum_refutable_payload", '''(anl 1 (module smoke.n21)
+        "E_TYPE_INVALID", "result ok pattern takes one subpattern")
+    expect_reject("enum_nested_pattern_type_mismatch", '''(anl 1 (module smoke.n21)
   (type enum e (variant a (field x u32)) (variant b))
   (fn main (params) (ret u32) (effects)
     (let v (make e a (field x (const u32 1))))
     (return (match v
-      (a 1) (const u32 1)
+      (a (const u64 1)) (const u32 1)
       (b) (const u32 2)))))''',
-        "E_TYPE_INVALID", "enum pattern field must be an irrefutable")
+        "E_TYPE_MISMATCH", "const pattern type does not match scrutinee type")
     expect_reject("struct_wrong_type", '''(anl 1 (module smoke.n22)
   (type struct a (field x u32))
   (type struct b (field x u32))

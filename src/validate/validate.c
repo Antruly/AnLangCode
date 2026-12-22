@@ -476,7 +476,7 @@ static bool place_is_projection(const anl_sexpr *place) {
   }
   const anl_sexpr *head = place->as.list.items[0];
   return atom_is(head, "field") || atom_is(head, "index") ||
-         atom_is(head, "variant");
+         atom_is(head, "variant") || atom_is(head, "result.ok-place");
 }
 
 static bool place_contains_deref(const anl_sexpr *place) {
@@ -489,7 +489,7 @@ static bool place_contains_deref(const anl_sexpr *place) {
     return true;
   }
   if ((atom_is(head, "field") || atom_is(head, "index") ||
-       atom_is(head, "variant")) &&
+       atom_is(head, "variant") || atom_is(head, "result.ok-place")) &&
       place->as.list.len >= 2) {
     return place_contains_deref(place->as.list.items[1]);
   }
@@ -765,6 +765,12 @@ static bool build_place_key(anl_fn_val *fnv, const anl_sexpr *expr,
            key_append_atom(fnv, buf, items[2]) &&
            anl_buf_append_byte(buf, (unsigned char)'.') &&
            key_append_atom(fnv, buf, items[3]);
+  }
+  if (atom_is(items[0], "result.ok-place") && len == 2) {
+    if (!build_place_key(fnv, items[1], buf)) {
+      return false;
+    }
+    return anl_buf_append(buf, "?result-ok", 10);
   }
   if (atom_is(items[0], "deref") && len == 2) {
     const anl_sexpr *operand = items[1];

@@ -250,20 +250,20 @@
 | `true`、`false` | bool 字面量；也接受 `(const bool true)` / `(const bool false)` |
 | `42`、`-7` | 整数字面量；负数仅允许用于有符号 scrutinee，字面量必须落在对照类型的取值范围（如 `u8` 的 `0..255`、`i8` 的 `-128..127`）；也接受 `(const u32 42)` 形式且类型必须与 scrutinee 一致 |
 | `"text"` | 字符串字面量（支持 `\"`/`\\`/`\n`/`\r`/`\t`/`\u{HEX}` 转义）；也接受 `(string "text")` |
-| `(ok PATTERN)`、`(err)`、`(err _)` | 内建 `(result T)` 解构；`ok` 载荷模式必须是绑定或 `_`，`err` 无载荷；`(err _)` 等价于 `(err)` |
-| `(Variant PATTERN...)` | 枚举变体模式（含用户自定义 `ok`/`err` 枚举，如 `std.fs` 的 `i64_result`）；分支内按声明顺序绑定载荷字段，字段数必须与变体一致，字段模式可为绑定、`_` 或不可反驳 struct 模式 |
-| `(StructType (field NAME PATTERN)...)`、`(StructType (NAME PATTERN)...)` | struct/字段绑定模式；可按名字绑定部分字段（`(field NAME PATTERN)` 及其简写 `(NAME PATTERN)`），未列出的字段忽略但仍随 scrutinee 消费；字段模式可嵌套 struct 或对 Copy 字段使用字面量比较 |
+| `(ok PATTERN)`、`(err)`、`(err _)` | 内建 `(result T)` 解构；`ok` 载荷 `PATTERN` 可为任意模式（含字面量、嵌套枚举/result/struct/`_`/绑定），`err` 无载荷；`(err _)` 等价于 `(err)` |
+| `(Variant PATTERN...)` | 枚举变体模式（含用户自定义 `ok`/`err` 枚举，如 `std.fs` 的 `i64_result`）；分支内按声明顺序绑定载荷字段，字段数必须与变体一致，字段模式可为任意模式（绑定、`_`、字面量、嵌套 enum/result/struct 等，支持任意层级嵌套） |
+| `(StructType (field NAME PATTERN)...)`、`(StructType (NAME PATTERN)...)` | struct/字段绑定模式；可按名字绑定部分字段（`(field NAME PATTERN)` 及其简写 `(NAME PATTERN)`），未列出的字段忽略但仍随 scrutinee 消费；字段模式可嵌套 enum/result/struct 或对 Copy 字段使用字面量比较 |
 | `(struct StructType (field NAME PATTERN)...)`、`(struct (field NAME PATTERN)...)` | 显式 struct 模式；省略类型时使用 scrutinee 的 struct 类型（字段可写 `(field NAME PATTERN)` 或 `(NAME PATTERN)`），空模式 `(StructType)` / `(struct)` 匹配该类型任意值 |
-| `(StructType PATTERN...)` | 位置式 struct 字段模式；模式元数必须等于结构体字段总数（按声明顺序绑定） |
+| `(StructType PATTERN...)` | 位置式 struct 字段模式；模式元数必须等于结构体字段总数（按声明顺序绑定），字段模式可为任意嵌套模式 |
 
 #### 语义
 
-- **类型检查与绑定类型**：scrutinee 必须是 `bool`、整数标量（`i8`..`i64`/`u8`..`u64`）、`string`、`(result T)`、已声明枚举或已声明结构体。每个绑定变量的编译期类型精确来自其位置：枚举载荷字段类型（含泛型代入）、struct 字段类型（含泛型代入）、`result` 内层类型 `T` 或整个 scrutinee 类型；`_` 不绑定。字面量模式必须与 scrutinee 类型匹配（`bool`/整数/字符串），否则报 `E_TYPE_MISMATCH [TYPE]`。
-- **所有权与消费**：`match` 恰好消费 scrutinee 一次。分支内绑定非 Copy 字段时生成移动、Copy 字段（标量/字符串/引用等）生成复制；分支结束自动释放分支绑定并丢弃/清理剩余聚合值（部分 move 后的 struct/enum 仍可安全 drop），随后将分支结果写入隐藏结果槽。绑定变量只在所属分支内可见，分支外使用报未知变量；非 Copy 绑定重复移动由验证器以 `E_INIT_READ` 拒绝；同一模式内重复绑定变量报 `E_DUPLICATE_NAME`。
-- **穷尽性（exhaustiveness）**：枚举匹配必须覆盖每个变体，或提供通配/绑定分支，缺失时报 `E_TYPE_INVALID [ANL]`（消息 `enum match must cover every variant: missing enum branch`）；`result` 必须覆盖 `ok` 和 `err` 或提供通配/绑定分支（`result match must cover ok and err`）；`bool` 必须覆盖 `true` 和 `false` 或提供通配/绑定分支；整数/字符串匹配必须有通配/绑定分支；struct 匹配若包含可反驳字段字面量则必须有通配/绑定分支，否则至少需要一个不可反驳 struct 模式。`(ok v)`/`(err)` 与通配 `_` 均作为可覆盖分支参与检查。
-- **重复与不可达分支诊断**：重复枚举变体报 `duplicate enum branch`；重复的 bool/整数值/字符串/`result` `ok`/`err` 分支报 `duplicate match branch`（整数字面量按数值判重，例如 `1` 与 `01` 视为重复）；通配/绑定分支之后的所有分支、已覆盖全部取值之后的分支以及不可反驳 struct 模式之后的分支报 `unreachable match branch`；struct 模式下重复字段名报 `duplicate struct field in pattern`；未知枚举变体/struct 字段报 `E_TYPE_INVALID [ANL]`。
-- **降级与双后端一致性**：enum 匹配降级为 `tag` + `switch` + `variant` 投影；`result` 降级为 `result.is-ok` + `switch` + `result.take-ok`/`result.take-err`；bool/整数使用 `switch` 或 `cmp eq`；字符串使用 `str.eq`；struct 字段字面量比较组合为布尔条件后再分支；分支结果经隐藏局部槽在 join 块合并。所有生成指令经同一 Core 检查/验证器后由解释器与 LLVM 后端执行，输出逐行一致。
-- **当前限制**：enum 载荷与 `result` ok 载荷中的模式必须是不可反驳的（绑定、`_` 或不可反驳 struct），可反驳的嵌套 enum/result 模式请改写为嵌套 `match`；单次 `match` 最多 64 个分支、枚举最多 64 个变体；分支绑定变量名在函数内保持唯一（沿用现有不做同名遮蔽的规则）。
+- **类型检查与绑定类型**：scrutinee 必须是 `bool`、整数标量（`i8`..`i64`/`u8`..`u64`）、`string`、`(result T)`、已声明枚举或已声明结构体。嵌套模式按每层构造函数/字段类型递归检查。每个绑定变量的编译期类型精确来自其位置：枚举载荷字段类型（含泛型代入）、struct 字段类型（含泛型代入）、`result` 内层类型 `T` 或整个 scrutinee 类型；`_` 不绑定。字面量模式必须与所在位置的类型匹配（`bool`/整数/字符串），否则报 `E_TYPE_MISMATCH [TYPE]`。
+- **所有权与消费**：`match` 恰好消费 scrutinee 一次。分支内绑定非 Copy 字段时生成移动、Copy 字段（标量/字符串/引用等）生成复制；分支结束自动释放分支绑定并丢弃/清理剩余聚合值（部分 move 后的 struct/enum/result 仍可安全 drop），随后将分支结果写入隐藏结果槽。绑定变量只在所属分支内可见，分支外使用报未知变量；非 Copy 绑定重复移动由验证器以 `E_INIT_READ` 拒绝；同一模式（含嵌套）内重复绑定变量报 `E_DUPLICATE_NAME`。嵌套分支匹配测试只读取/比较投影字段，绑定移动仅在该分支所有条件成立后执行，因此失败分支不会消费 scrutinee。
+- **穷尽性（exhaustiveness）**：按模式矩阵递归检查嵌套结构的完整覆盖：枚举匹配必须覆盖每个变体的所有子模式取值，或提供通配/绑定分支，缺失时报 `E_TYPE_INVALID [ANL]`（顶层枚举消息 `enum match must cover every variant: missing enum branch`）；`result` 必须覆盖 `ok`（含其载荷子模式）和 `err` 或提供通配/绑定分支（`result match must cover ok and err`）；`bool` 必须覆盖 `true` 和 `false` 或提供通配/绑定分支；整数/字符串匹配必须在对应位置有通配/绑定分支；struct/嵌套字段与构造参数按乘积/和类型递归判断。`(ok ...)`/`(err)` 与通配 `_` 均参与结构覆盖检查。
+- **重复与不可达分支诊断**：结构相同（忽略绑定名，整数字面量按数值比较如 `1` 与 `01`）的重复枚举分支报 `duplicate enum branch`，重复的 bool/整数值/字符串/`result` `ok`/`err` 分支报 `duplicate match branch`；被前序分支覆盖的分支、通配/绑定分支之后的所有分支以及全部取值已被覆盖之后的分支报 `unreachable match branch`；struct 模式下重复字段名报 `duplicate struct field in pattern`；未知枚举变体/struct 字段报 `E_TYPE_INVALID [ANL]`。
+- **降级与双后端一致性**：顶层 enum/result/struct 分支按顺序生成受控条件分派（`tag` 比较、`result.is-ok` 与字段字面量 `cmp`/`str.eq`），嵌套 enum/result 子模式仅在父构造匹配的块内检查，保证不会对非活动变体/err 载荷做投影；成功路径使用 `variant` 与 `result.ok-place` 位置投影移动/复制绑定。bool/整数使用 `switch` 或 `cmp eq`；字符串使用 `str.eq`；分支结果经隐藏局部槽在 join 块合并。所有生成指令经同一 Core 检查/验证器后由解释器与 LLVM 后端执行，输出逐行一致。
+- **当前限制**：模式嵌套深度上限 32；单次 `match` 最多 64 个分支、枚举最多 64 个变体；分支绑定变量名在函数内保持唯一（沿用现有不做同名遮蔽的规则）；协程 `(coro ...)` 内 `match` 语句仍只支持不可反驳的嵌套 enum/result 载荷（普通函数 `match` 已支持完整嵌套可反驳模式）。
 
 ### 3.2 协程声明（`coro` / `yield`）
 
@@ -328,7 +328,7 @@
 - `if` 生成 `switch` 和三个块：then、else、join；结果经隐藏局部槽传递。
 - `(defer STMT)` 降级为声明点的操作数捕获指令与各作用域退出点（block 末尾、`return`、`break`/`continue`、循环体每轮结束）按 LIFO 顺序发出的 Core `(defer INSTR...)` 清理块组；`return` 路径先求值返回值，再执行所有活动作用域的 defer，最后执行其余自动 `drop` 并返回。
 - `call` 生成 Core `call`；`make` 生成 `make.struct`；`get` 生成字段投影的 `copy`/`move`。
-- `match` 生成 `switch`/`cmp`/`str.eq`/`select`/`tag`/`variant`/`result.is-ok`/`result.take-ok`/`result.take-err` 与隐藏结果局部槽；分支绑定生成唯一 Core 局部并在分支结束释放。
+- `match` 生成受控嵌套条件分派（`switch`/`cmp`/`str.eq`/`select`/`tag`/`variant`/`result.is-ok`/`result.ok-place`）与隐藏结果局部槽；嵌套子模式只在父模式匹配块内投影，分支绑定生成唯一 Core 局部并在分支结束释放；`result.ok-place` 为 Core 位置投影 `(result.ok-place PLACE)`，与 `variant`/`field` 一样支持 `copy`/`move`/`tag`/`result.is-ok`/嵌套投影。
 - `(fnref NAME)` 降级为 `(let %t (fnref RESOLVED_NAME))`，`(fnref (inst NAME TYPE...))` 降级为 `(let %t (fnref (inst RESOLVED_NAME TYPE...)))`（类型实参按当前模板参数解析），名字解析与 `(call ...)` 相同（包括导入展开和选择性导入别名）；前端/单态化阶段会将其重写为具体实例符号（`anl_mono_...`），目标带 `(regions ...)` 或 `(safety unsafe)` 报 `E_UNSUPPORTED`。
 - `(simd.sub_u8_16/32 ...)`/`(simd.add_u8_16/32 ...)` 降级为 Core `(simd.sub_u8 ...)`/`(simd.add_u8 ...)`；`str.count_digits8_unchecked`/`str.parse_digits8_unchecked`、`vec.data_addr_u32`/`bytes.data_addr`、`bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 降级为同名 Core 指令；安全函数中的 `bytes.new_from_raw`/`bytes.append_raw`/`bytes.copy_to_raw` 仅在 `(unsafe ...)` 包装内降级，否则验证器报 `E_UNSAFE_CONTEXT`。
 - `os.setsockopt_ip_mreq(fd i64, option u32, group_ip string, iface_ip string)`、`os.setsockopt_ip_u8(fd i64, option u32, value u32)` 与 `os.getsockopt_ip_u8(fd i64, option u32)` 降级为同名 Core 指令并要求 `io` 效果，操作数消费与 `os.setsockopt` 相同；常量内建 `os.ipproto_ip`、`os.ip_add_membership`、`os.ip_drop_membership`、`os.ip_multicast_ttl`、`os.ip_multicast_loop` 为零操作数 `u32` 指令且无效果。参数个数错误报 `E_TYPE_INVALID`，类型不匹配报 `E_TYPE_MISMATCH`，缺少 `io` 效果报 `E_EFFECT_MISMATCH`；运行时语义与平台桩见 [OS_BACKENDS.md](OS_BACKENDS.md)，`std.os` 薄包装与常量见 [STDLIB.md](STDLIB.md)。
@@ -544,6 +544,6 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 - 无 `anlang.toml` 时导入路径沿用相对导入文件目录 + `ANLANG_INCLUDE_PATH` 的遗留规则；入口 `.anl` 向上找到 `anlang.toml` 后进入清单模式：按绝对路径（0a）、显式 `./`/`../`（0b）、包根、`include` 数组顺序、依赖名 ASCII 序、导入文件目录（4）解析，忽略 `ANLANG_INCLUDE_PATH`，`std/` 仅允许显式/include/依赖路径，越出声明根或符号链接逃逸报 `E_TYPE_INVALID [MANIFEST]`，全部未命中报 `IO [IMPORT]`；导入目标若声明 `std.*` 模块 ID 则只能经 `std/` 路径导入。详见 [MODULES.md](MODULES.md) 第 3 节。
 - 每个模块的顶层类型和函数在合并后的 Core 中按模块名加前缀隔离，模块内部引用自动改写；循环导入会报告错误；
 - `.anl` 中的非 Copy 变量读取自动移动，跨分支的可变所有权仍需通过 `set` 和验证器检查；
-- `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；`match` 的 enum 载荷与 `result` ok 载荷不支持可反驳嵌套模式（使用嵌套 `match`），详见 §3.1；
+- `if`/`match` 的分支绑定变量名在函数内保持唯一，不支持同名遮蔽；普通函数 `match` 支持任意层级的 enum/result/struct 嵌套可反驳模式（详见 §3.1），协程 `match` 语句的 enum/result 载荷仍限不可反驳嵌套模式；
 - 函数值没有闭包，也不捕获环境或局部变量；只支持无捕获的静态 `(fnref NAME)`，不支持部分应用或与 C 函数指针互转；阶段 8A 起 `(method ...)` 方法值语法已结构化解析并保留但执行语义尚未实现（阶段 8D，当前由结构后检查拒绝）；
 - 函数值不能跨越 C ABI：不能出现在 `(export c)` 签名或 extern 绑定中，也不能传给 `(call.fnptr ...)`；需要 C 回调时仍使用 `(export c)` 包装函数并配合 `(export.fnptr ...)` / `(call.fnptr ...)`（见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)）。

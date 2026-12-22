@@ -1006,7 +1006,8 @@ static bool ssa_scalar_type(const anl_sexpr *t) {
 }
 static bool ssa_place_head(const anl_sexpr *head) {
   return atom_eq(head, "field") || atom_eq(head, "index") ||
-         atom_eq(head, "variant") || atom_eq(head, "ptr.addr") ||
+         atom_eq(head, "variant") || atom_eq(head, "result.ok-place") ||
+         atom_eq(head, "ptr.addr") ||
          atom_eq(head, "borrow.shared") ||
          atom_eq(head, "borrow.mut") || atom_eq(head, "reborrow.shared") ||
          atom_eq(head, "reborrow.mut") || atom_eq(head, "slice.from.shared") ||
@@ -1471,6 +1472,38 @@ static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
         *out_align = base_align < fa ? base_align : fa;
       else
         *out_align = fa;
+    }
+    return true;
+  }
+  if (atom_eq(h, "result.ok-place") && e->as.list.len == 2) {
+    const anl_sexpr *bty = NULL;
+    char *base = NULL;
+    size_t base_align = 0;
+    if (!place_ptr_ex(f, e->as.list.items[1], &bty, &base, &base_align)) {
+      return false;
+    }
+    if (!is_list(bty) || bty->as.list.len != 2 ||
+        !atom_eq(bty->as.list.items[0], "result")) {
+      return bfail(f->b, e, "result projection requires a result place");
+    }
+    const anl_sexpr *inner = bty->as.list.items[1];
+    char *rty = lltype(f->b, bty);
+    char *ity = lltype(f->b, inner);
+    if (!rty || !ity) {
+      return bfail(f->b, e, "cannot lower result place type in LLVM backend");
+    }
+    char *v = new_val(f);
+    if (!v) return false;
+    em(f, "  %s = getelementptr inbounds %s, ptr %s, i32 0, i32 1",
+       v, rty, base);
+    *out_cty = inner;
+    *out_ptr = v;
+    if (out_align) {
+      size_t ia = natural_align_of(f->b, inner);
+      if (base_align > 0 && ia > 0)
+        *out_align = base_align < ia ? base_align : ia;
+      else
+        *out_align = ia;
     }
     return true;
   }
@@ -4390,7 +4423,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       char *r1 = new_val(f), *r2 = new_val(f);
       em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
       em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
-      *ot = res_ty; *ov = r2; *opay = t;
+      const anl_sexpr *rty = b_wrap_type(b, "result", t);
+      if (!rty) return false;
+      *ot = res_ty; *ov = r2; *opay = t; *oct = rty;
       return true;
     }
     if (atom_eq(mode, "sat") && !is_float && bits > 0 &&
@@ -4500,7 +4535,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         char *r1 = new_val(f), *r2 = new_val(f);
         em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, okv);
         em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, v);
-        *ot = res_ty; *ov = r2; *opay = t; return true;
+        const anl_sexpr *rty = b_wrap_type(b, "result", t);
+        if (!rty) return false;
+        *ot = res_ty; *ov = r2; *opay = t; *oct = rty; return true;
       }
       if (atom_eq(mode, "proven")) {
         char *okv = new_val(f);
@@ -4525,7 +4562,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       char *r1 = new_val(f), *r2 = new_val(f);
       em(f, "  %s = insertvalue %s undef, i1 true, 0", r1, res_ty);
       em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, v);
-      *ot = res_ty; *ov = r2; *opay = t; return true;
+      const anl_sexpr *rty = b_wrap_type(b, "result", t);
+      if (!rty) return false;
+      *ot = res_ty; *ov = r2; *opay = t; *oct = rty; return true;
     }
     *ot = ty; *ov = v; *oct = t; return true;
   }
@@ -4582,7 +4621,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
         char *r1 = new_val(f), *r2 = new_val(f);
         em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
         em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, ty, val);
-        *ot = res_ty; *ov = r2; *opay = t; return true;
+        const anl_sexpr *rty = b_wrap_type(b, "result", t);
+        if (!rty) return false;
+        *ot = res_ty; *ov = r2; *opay = t; *oct = rty; return true;
       }
       if (atom_eq(mode, "proven")) {
         unsigned bits = 0; bool sgn = false; int_bits(t, &bits, &sgn);
@@ -4725,7 +4766,9 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       char *r1 = new_val(f), *r2 = new_val(f);
       em(f, "  %s = insertvalue %s undef, i1 %s, 0", r1, res_ty, ok);
       em(f, "  %s = insertvalue %s %s, %s %s, 1", r2, res_ty, r1, tty, val);
-      *ot = res_ty; *ov = r2; *opay = to; return true;
+      const anl_sexpr *rty = b_wrap_type(b, "result", to);
+      if (!rty) return false;
+      *ot = res_ty; *ov = r2; *opay = to; *oct = rty; return true;
     }
     *ot = tty; *ov = val; *oct = to; return true;
   }

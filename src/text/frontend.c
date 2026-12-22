@@ -7891,13 +7891,22 @@ static bool build_match_pattern(anl_fn_gen *g, const anl_sexpr *node,
       if (!build_match_pattern(g, items[1u + k], ftype, &sub, depth + 1u)) {
         return false;
       }
-      if (!sub->irrefutable) {
-        return fail(g->ctx, items[1u + k],
-                    "enum pattern field must be an irrefutable binding, wildcard, or struct pattern");
-      }
       p->subs[k] = sub;
     }
-    p->irrefutable = false;
+    bool irref = true;
+    for (size_t k = 0; k < fields; ++k) {
+      if (!p->subs[k]->irrefutable) {
+        irref = false;
+        break;
+      }
+    }
+    size_t variant_count = 0u;
+    for (size_t i = 3u; i < edecl->as.list.len; ++i) {
+      if (is_form(edecl->as.list.items[i], "variant")) {
+        variant_count++;
+      }
+    }
+    p->irrefutable = variant_count == 1u && irref;
     *out = p;
     return true;
   }
@@ -7912,10 +7921,6 @@ static bool build_match_pattern(anl_fn_gen *g, const anl_sexpr *node,
       if (!build_match_pattern(g, items[1], inner, &sub, depth + 1u)) {
         return false;
       }
-      if (sub->kind != ANL_PAT_WILD && sub->kind != ANL_PAT_BIND) {
-        return fail(g->ctx, items[1],
-                    "result ok pattern must be a binding or _");
-      }
       p->kind = ANL_PAT_RESULT_OK;
       p->sub_count = 1u;
       p->subs = (anl_pattern **)anl_arena_alloc(
@@ -7926,6 +7931,7 @@ static bool build_match_pattern(anl_fn_gen *g, const anl_sexpr *node,
         return false;
       }
       p->subs[0] = sub;
+      p->irrefutable = false;
       *out = p;
       return true;
     }
@@ -8131,6 +8137,708 @@ static bool collect_pattern_bindings(anl_fn_gen *g, const anl_pattern *p,
   return true;
 }
 
+static const anl_pattern *pat_norm(const anl_pattern *p) {
+  if (p == NULL) return NULL;
+  if (p->kind == ANL_PAT_WILD || p->kind == ANL_PAT_BIND) return NULL;
+  return p;
+}
+
+static bool pat_same_loose(const anl_pattern *a, const anl_pattern *b) {
+  const bool aw = a == NULL || a->kind == ANL_PAT_WILD ||
+                  a->kind == ANL_PAT_BIND;
+  const bool bw = b == NULL || b->kind == ANL_PAT_WILD ||
+                  b->kind == ANL_PAT_BIND;
+  if (aw || bw) return aw && bw;
+  if (a->kind != b->kind) return false;
+  switch (a->kind) {
+    case ANL_PAT_WILD:
+    case ANL_PAT_BIND:
+    case ANL_PAT_RESULT_ERR:
+      return true;
+    case ANL_PAT_BOOL:
+      return atoms_equal(a->lit, b->lit);
+    case ANL_PAT_INT:
+      return a->int_value == b->int_value;
+    case ANL_PAT_STRING:
+      return sexpr_equal(a->lit, b->lit);
+    case ANL_PAT_ENUM:
+      if (a->variant_idx != b->variant_idx ||
+          a->sub_count != b->sub_count) {
+        return false;
+      }
+      for (size_t k = 0; k < a->sub_count; ++k) {
+        if (!pat_same_loose(a->subs[k], b->subs[k])) return false;
+      }
+      return true;
+    case ANL_PAT_RESULT_OK:
+      if (a->sub_count != b->sub_count) return false;
+      for (size_t k = 0; k < a->sub_count; ++k) {
+        if (!pat_same_loose(a->subs[k], b->subs[k])) return false;
+      }
+      return true;
+    case ANL_PAT_STRUCT:
+      if (a->sub_count != b->sub_count) return false;
+      for (size_t k = 0; k < a->sub_count; ++k) {
+        size_t match = (size_t)-1;
+        for (size_t j = 0; j < b->sub_count; ++j) {
+          if (atoms_equal(a->field_names[k], b->field_names[j])) {
+            match = j;
+            break;
+          }
+        }
+        if (match == (size_t)-1 ||
+            !pat_same_loose(a->subs[k], b->subs[match])) {
+          return false;
+        }
+      }
+      return true;
+  }
+  return false;
+}
+
+typedef enum anl_pat_ctor_kind {
+  ANL_PAT_CTOR_ENUM,
+  ANL_PAT_CTOR_RESULT_OK,
+  ANL_PAT_CTOR_RESULT_ERR,
+  ANL_PAT_CTOR_BOOL,
+  ANL_PAT_CTOR_INT,
+  ANL_PAT_CTOR_STRING,
+  ANL_PAT_CTOR_STRUCT
+} anl_pat_ctor_kind;
+
+typedef struct anl_pat_ctor {
+  anl_pat_ctor_kind kind;
+  size_t variant_idx;
+  bool bool_value;
+  uint64_t int_value;
+  const anl_sexpr *str_lit;
+  size_t arity;
+  const anl_sexpr **field_names;
+  const anl_sexpr **child_types;
+} anl_pat_ctor;
+
+static bool pat_arena_ptr_array(anl_fn_gen *g, size_t count, void **out) {
+  *out = NULL;
+  if (count == 0u) return true;
+  if (count > ((size_t)-1) / sizeof(void *)) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  void *mem = anl_arena_alloc(g->ctx->arena, count * sizeof(void *),
+                              _Alignof(void *));
+  if (mem == NULL) {
+    g->ctx->oom = true;
+    g->ctx->failed = true;
+    return false;
+  }
+  *out = mem;
+  return true;
+}
+
+static bool pat_ctor_alloc(anl_fn_gen *g, anl_pat_ctor *c, size_t arity) {
+  c->arity = arity;
+  c->field_names = NULL;
+  c->child_types = NULL;
+  if (arity == 0u) return true;
+  void *names = NULL;
+  void *types = NULL;
+  if (!pat_arena_ptr_array(g, arity, &names) ||
+      !pat_arena_ptr_array(g, arity, &types)) {
+    return false;
+  }
+  c->field_names = (const anl_sexpr **)names;
+  c->child_types = (const anl_sexpr **)types;
+  for (size_t k = 0; k < arity; ++k) {
+    c->field_names[k] = NULL;
+    c->child_types[k] = NULL;
+  }
+  return true;
+}
+
+static bool pat_make_enum_ctor(anl_fn_gen *g, const anl_sexpr *decl,
+                               const anl_sexpr *inst_type, size_t vidx,
+                               anl_pat_ctor *c) {
+  const anl_sexpr *variant = NULL;
+  size_t k = 0;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *cand = decl->as.list.items[i];
+    if (!is_form(cand, "variant") || cand->as.list.len < 2u) continue;
+    if (k == vidx) {
+      variant = cand;
+      break;
+    }
+    k++;
+  }
+  if (variant == NULL) {
+    return fail(g->ctx, decl, "match coverage enum variant missing");
+  }
+  memset(c, 0, sizeof(*c));
+  c->kind = ANL_PAT_CTOR_ENUM;
+  c->variant_idx = vidx;
+  const size_t fields = variant->as.list.len - 2u;
+  if (!pat_ctor_alloc(g, c, fields)) return false;
+  for (size_t f = 0; f < fields; ++f) {
+    const anl_sexpr *fld = variant->as.list.items[2u + f];
+    if (!is_list(fld) || fld->as.list.len != 3u ||
+        !is_atom(fld->as.list.items[1])) {
+      return fail(g->ctx, variant, "invalid enum field declaration");
+    }
+    c->field_names[f] = fld->as.list.items[1];
+    const anl_sexpr *ftype = subst_type_for_decl(
+        g->ctx, decl, inst_type, fld->as.list.items[2]);
+    if (ftype == NULL) return false;
+    c->child_types[f] = ftype;
+  }
+  return true;
+}
+
+static bool pat_make_struct_ctor(anl_fn_gen *g, const anl_sexpr *decl,
+                                 const anl_sexpr *inst_type,
+                                 anl_pat_ctor *c) {
+  size_t count = 0;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    if (is_form(decl->as.list.items[i], "field")) count++;
+  }
+  memset(c, 0, sizeof(*c));
+  c->kind = ANL_PAT_CTOR_STRUCT;
+  if (!pat_ctor_alloc(g, c, count)) return false;
+  size_t f = 0;
+  for (size_t i = 3u; i < decl->as.list.len; ++i) {
+    const anl_sexpr *fld = decl->as.list.items[i];
+    if (!is_form(fld, "field")) continue;
+    if (fld->as.list.len != 3u || !is_atom(fld->as.list.items[1])) {
+      return fail(g->ctx, fld, "invalid struct field declaration");
+    }
+    c->field_names[f] = fld->as.list.items[1];
+    const anl_sexpr *ftype = subst_type_for_decl(
+        g->ctx, decl, inst_type, fld->as.list.items[2]);
+    if (ftype == NULL) return false;
+    c->child_types[f] = ftype;
+    f++;
+  }
+  return true;
+}
+
+static bool pat_expand_ctor_cell(const anl_pattern *q_in,
+                                 const anl_pat_ctor *c,
+                                 const anl_pattern **out) {
+  const anl_pattern *q = pat_norm(q_in);
+  if (q == NULL) {
+    for (size_t k = 0; k < c->arity; ++k) out[k] = NULL;
+    return true;
+  }
+  switch (c->kind) {
+    case ANL_PAT_CTOR_ENUM:
+      if (q->kind != ANL_PAT_ENUM || q->variant_idx != c->variant_idx ||
+          q->sub_count != c->arity) {
+        return false;
+      }
+      for (size_t k = 0; k < c->arity; ++k) out[k] = q->subs[k];
+      return true;
+    case ANL_PAT_CTOR_RESULT_OK:
+      if (q->kind != ANL_PAT_RESULT_OK || q->sub_count != 1u ||
+          c->arity != 1u) {
+        return false;
+      }
+      out[0] = q->subs[0];
+      return true;
+    case ANL_PAT_CTOR_RESULT_ERR:
+      return q->kind == ANL_PAT_RESULT_ERR;
+    case ANL_PAT_CTOR_BOOL:
+      return q->kind == ANL_PAT_BOOL &&
+             atom_is(q->lit, c->bool_value ? "true" : "false");
+    case ANL_PAT_CTOR_INT:
+      return q->kind == ANL_PAT_INT && q->int_value == c->int_value;
+    case ANL_PAT_CTOR_STRING:
+      return q->kind == ANL_PAT_STRING &&
+             sexpr_equal(q->lit, c->str_lit);
+    case ANL_PAT_CTOR_STRUCT:
+      if (q->kind != ANL_PAT_STRUCT) return false;
+      for (size_t k = 0; k < c->arity; ++k) {
+        out[k] = NULL;
+        for (size_t j = 0; j < q->sub_count; ++j) {
+          if (atoms_equal(q->field_names[j], c->field_names[k])) {
+            out[k] = q->subs[j];
+            break;
+          }
+        }
+      }
+      return true;
+  }
+  return false;
+}
+
+static bool pat_matrix_useful(anl_fn_gen *g, const anl_sexpr **types,
+                              const anl_pattern **cells, size_t nrows,
+                              size_t ncols, const anl_pattern **vec,
+                              bool *out) {
+  if (ncols == 0u) {
+    *out = nrows == 0u;
+    return true;
+  }
+  if (nrows == 0u) {
+    *out = true;
+    return true;
+  }
+  for (size_t r = 0; r < nrows; ++r) {
+    bool all_wild = true;
+    for (size_t c = 0; c < ncols; ++c) {
+      if (pat_norm(cells[r * ncols + c]) != NULL) {
+        all_wild = false;
+        break;
+      }
+    }
+    if (all_wild) {
+      *out = false;
+      return true;
+    }
+  }
+
+  const anl_sexpr *col_type = types[0];
+  const anl_pattern *head = pat_norm(vec[0]);
+  const size_t new_width = ncols - 1u;
+
+  if (type_is_result_expr(col_type)) {
+    const anl_sexpr *inner = col_type->as.list.items[1];
+    if (head == NULL) {
+      anl_pat_ctor okc;
+      memset(&okc, 0, sizeof(okc));
+      okc.kind = ANL_PAT_CTOR_RESULT_OK;
+      if (!pat_ctor_alloc(g, &okc, 1u)) return false;
+      okc.child_types[0] = inner;
+      size_t width = 1u + new_width;
+      const anl_pattern **new_cells = NULL;
+      const anl_sexpr **new_types = NULL;
+      const anl_pattern **new_vec = NULL;
+      if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+        return false;
+      }
+      const anl_pattern *rowbuf[1] = {NULL};
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (!pat_expand_ctor_cell(cells[r * ncols], &okc, rowbuf)) continue;
+        new_cells[nr * width] = rowbuf[0];
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * width + c] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      new_vec[0] = NULL;
+      for (size_t c = 1u; c < ncols; ++c) new_vec[c] = vec[c];
+      new_types[0] = inner;
+      for (size_t c = 1u; c < ncols; ++c) new_types[c] = types[c];
+      bool ok = false;
+      if (!pat_matrix_useful(g, new_types, new_cells, nr, width, new_vec,
+                             &ok)) {
+        return false;
+      }
+      if (ok) {
+        *out = true;
+        return true;
+      }
+      anl_pat_ctor errc;
+      memset(&errc, 0, sizeof(errc));
+      errc.kind = ANL_PAT_CTOR_RESULT_ERR;
+      width = new_width;
+      new_cells = NULL;
+      new_types = NULL;
+      new_vec = NULL;
+      if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+        return false;
+      }
+      nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (!pat_expand_ctor_cell(cells[r * ncols], &errc, NULL)) continue;
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * width + (c - 1u)] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      for (size_t c = 1u; c < ncols; ++c) {
+        new_vec[c - 1u] = vec[c];
+        new_types[c - 1u] = types[c];
+      }
+      return pat_matrix_useful(g, new_types, new_cells, nr, width, new_vec,
+                               out);
+    }
+    anl_pat_ctor ctor;
+    memset(&ctor, 0, sizeof(ctor));
+    if (head->kind == ANL_PAT_RESULT_OK) {
+      ctor.kind = ANL_PAT_CTOR_RESULT_OK;
+      if (!pat_ctor_alloc(g, &ctor, 1u)) return false;
+      ctor.child_types[0] = inner;
+    } else if (head->kind == ANL_PAT_RESULT_ERR) {
+      ctor.kind = ANL_PAT_CTOR_RESULT_ERR;
+    } else {
+      *out = false;
+      return true;
+    }
+    const size_t width = ctor.arity + new_width;
+    const anl_pattern **new_cells = NULL;
+    const anl_sexpr **new_types = NULL;
+    const anl_pattern **new_vec = NULL;
+    if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+        !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+        !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+      return false;
+    }
+    const anl_pattern *rowbuf[1] = {NULL};
+    if (ctor.arity > 0u &&
+        !pat_expand_ctor_cell(vec[0], &ctor, rowbuf)) {
+      *out = false;
+      return true;
+    }
+    size_t nr = 0;
+    for (size_t r = 0; r < nrows; ++r) {
+      if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, rowbuf)) continue;
+      for (size_t k = 0; k < ctor.arity; ++k) {
+        new_cells[nr * width + k] = rowbuf[k];
+      }
+      for (size_t c = 1u; c < ncols; ++c) {
+        new_cells[nr * width + ctor.arity + (c - 1u)] = cells[r * ncols + c];
+      }
+      nr++;
+    }
+    if (ctor.arity > 0u) {
+      new_vec[0] = head->kind == ANL_PAT_RESULT_OK ? head->subs[0] : NULL;
+    }
+    for (size_t k = 0; k < ctor.arity; ++k) {
+      new_types[k] = ctor.child_types[k];
+    }
+    for (size_t c = 1u; c < ncols; ++c) {
+      new_vec[ctor.arity + (c - 1u)] = vec[c];
+      new_types[ctor.arity + (c - 1u)] = types[c];
+    }
+    return pat_matrix_useful(g, new_types, new_cells, nr, width, new_vec,
+                             out);
+  }
+
+  anl_type_app vapp;
+  const bool has_app = type_expr_app_info(col_type, &vapp);
+  if (has_app && atom_is(col_type, "bool")) {
+    const bool values[2] = {false, true};
+    if (head != NULL) {
+      if (head->kind != ANL_PAT_BOOL) {
+        *out = false;
+        return true;
+      }
+      const bool want = atom_is(head->lit, "true");
+      anl_pat_ctor ctor;
+      memset(&ctor, 0, sizeof(ctor));
+      ctor.kind = ANL_PAT_CTOR_BOOL;
+      ctor.bool_value = want;
+      if (!pat_expand_ctor_cell(vec[0], &ctor, NULL)) {
+        *out = false;
+        return true;
+      }
+      const anl_pattern **new_cells = NULL;
+      if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+        return false;
+      }
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, NULL)) continue;
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      return pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                               vec + 1u, out);
+    }
+    for (size_t v = 0; v < 2u; ++v) {
+      anl_pat_ctor ctor;
+      memset(&ctor, 0, sizeof(ctor));
+      ctor.kind = ANL_PAT_CTOR_BOOL;
+      ctor.bool_value = values[v];
+      const anl_pattern **new_cells = NULL;
+      if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+        return false;
+      }
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, NULL)) continue;
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      bool ok = false;
+      if (!pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                             vec + 1u, &ok)) {
+        return false;
+      }
+      if (ok) {
+        *out = true;
+        return true;
+      }
+    }
+    *out = false;
+    return true;
+  }
+
+  if (atom_is(col_type, "string")) {
+    if (head == NULL) {
+      const anl_pattern **new_cells = NULL;
+      if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+        return false;
+      }
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (pat_norm(cells[r * ncols]) != NULL) continue;
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      return pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                               vec + 1u, out);
+    }
+    if (head->kind != ANL_PAT_STRING) {
+      *out = false;
+      return true;
+    }
+    anl_pat_ctor ctor;
+    memset(&ctor, 0, sizeof(ctor));
+    ctor.kind = ANL_PAT_CTOR_STRING;
+    ctor.str_lit = head->lit;
+    const anl_pattern **new_cells = NULL;
+    if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+      return false;
+    }
+    size_t nr = 0;
+    for (size_t r = 0; r < nrows; ++r) {
+      if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, NULL)) continue;
+      for (size_t c = 1u; c < ncols; ++c) {
+        new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+      }
+      nr++;
+    }
+    return pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                             vec + 1u, out);
+  }
+
+  bool is_signed = false;
+  unsigned bits = 0;
+  if (pat_int_type_info(col_type, &is_signed, &bits)) {
+    (void)is_signed;
+    (void)bits;
+    if (head == NULL) {
+      const anl_pattern **new_cells = NULL;
+      if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+        return false;
+      }
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (pat_norm(cells[r * ncols]) != NULL) continue;
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+        }
+        nr++;
+      }
+      return pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                               vec + 1u, out);
+    }
+    if (head->kind != ANL_PAT_INT) {
+      *out = false;
+      return true;
+    }
+    anl_pat_ctor ctor;
+    memset(&ctor, 0, sizeof(ctor));
+    ctor.kind = ANL_PAT_CTOR_INT;
+    ctor.int_value = head->int_value;
+    const anl_pattern **new_cells = NULL;
+    if (!pat_arena_ptr_array(g, nrows * new_width, (void **)&new_cells)) {
+      return false;
+    }
+    size_t nr = 0;
+    for (size_t r = 0; r < nrows; ++r) {
+      if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, NULL)) continue;
+      for (size_t c = 1u; c < ncols; ++c) {
+        new_cells[nr * new_width + (c - 1u)] = cells[r * ncols + c];
+      }
+      nr++;
+    }
+    return pat_matrix_useful(g, types + 1u, new_cells, nr, new_width,
+                             vec + 1u, out);
+  }
+
+  if (has_app) {
+    const anl_sexpr *edecl = find_enum_decl(g->ctx, vapp.name);
+    if (edecl != NULL) {
+      if (head != NULL) {
+        if (head->kind != ANL_PAT_ENUM) {
+          *out = false;
+          return true;
+        }
+        anl_pat_ctor ctor;
+        if (!pat_make_enum_ctor(g, edecl, col_type, head->variant_idx,
+                                &ctor)) {
+          return false;
+        }
+        const size_t width = ctor.arity + new_width;
+        const anl_pattern **new_cells = NULL;
+        const anl_sexpr **new_types = NULL;
+        const anl_pattern **new_vec = NULL;
+        if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+            !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+            !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+          return false;
+        }
+        const anl_sexpr **rowtypes = ctor.child_types;
+        void *rowbuf_mem = NULL;
+        if (!pat_arena_ptr_array(g, ctor.arity, &rowbuf_mem)) return false;
+        const anl_pattern **rowbuf = (const anl_pattern **)rowbuf_mem;
+        if (!pat_expand_ctor_cell(vec[0], &ctor, rowbuf)) {
+          *out = false;
+          return true;
+        }
+        size_t nr = 0;
+        for (size_t r = 0; r < nrows; ++r) {
+          if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, rowbuf)) continue;
+          for (size_t k = 0; k < ctor.arity; ++k) {
+            new_cells[nr * width + k] = rowbuf[k];
+          }
+          for (size_t c = 1u; c < ncols; ++c) {
+            new_cells[nr * width + ctor.arity + (c - 1u)] =
+                cells[r * ncols + c];
+          }
+          nr++;
+        }
+        for (size_t k = 0; k < ctor.arity; ++k) {
+          new_vec[k] = head->subs[k];
+          new_types[k] = rowtypes[k];
+        }
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_vec[ctor.arity + (c - 1u)] = vec[c];
+          new_types[ctor.arity + (c - 1u)] = types[c];
+        }
+        return pat_matrix_useful(g, new_types, new_cells, nr, width,
+                                 new_vec, out);
+      }
+      size_t variant_count = 0;
+      for (size_t i = 3u; i < edecl->as.list.len; ++i) {
+        if (is_form(edecl->as.list.items[i], "variant")) variant_count++;
+      }
+      for (size_t vidx = 0; vidx < variant_count; ++vidx) {
+        anl_pat_ctor ctor;
+        if (!pat_make_enum_ctor(g, edecl, col_type, vidx, &ctor)) {
+          return false;
+        }
+        const size_t width = ctor.arity + new_width;
+        const anl_pattern **new_cells = NULL;
+        const anl_sexpr **new_types = NULL;
+        const anl_pattern **new_vec = NULL;
+        if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+            !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+            !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+          return false;
+        }
+        void *rowbuf_mem = NULL;
+        if (!pat_arena_ptr_array(g, ctor.arity, &rowbuf_mem)) return false;
+        const anl_pattern **rowbuf = (const anl_pattern **)rowbuf_mem;
+        size_t nr = 0;
+        for (size_t r = 0; r < nrows; ++r) {
+          if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, rowbuf)) continue;
+          for (size_t k = 0; k < ctor.arity; ++k) {
+            new_cells[nr * width + k] = rowbuf[k];
+          }
+          for (size_t c = 1u; c < ncols; ++c) {
+            new_cells[nr * width + ctor.arity + (c - 1u)] =
+                cells[r * ncols + c];
+          }
+          nr++;
+        }
+        for (size_t k = 0; k < ctor.arity; ++k) {
+          new_vec[k] = NULL;
+          new_types[k] = ctor.child_types[k];
+        }
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_vec[ctor.arity + (c - 1u)] = vec[c];
+          new_types[ctor.arity + (c - 1u)] = types[c];
+        }
+        bool ok = false;
+        if (!pat_matrix_useful(g, new_types, new_cells, nr, width, new_vec,
+                               &ok)) {
+          return false;
+        }
+        if (ok) {
+          *out = true;
+          return true;
+        }
+      }
+      *out = false;
+      return true;
+    }
+    const anl_sexpr *sdecl = find_type_decl(g->ctx, vapp.name);
+    if (sdecl != NULL) {
+      if (head != NULL && head->kind != ANL_PAT_STRUCT) {
+        *out = false;
+        return true;
+      }
+      anl_pat_ctor ctor;
+      if (!pat_make_struct_ctor(g, sdecl, col_type, &ctor)) return false;
+      const size_t width = ctor.arity + new_width;
+      const anl_pattern **new_cells = NULL;
+      const anl_sexpr **new_types = NULL;
+      const anl_pattern **new_vec = NULL;
+      if (!pat_arena_ptr_array(g, nrows * width, (void **)&new_cells) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_types) ||
+          !pat_arena_ptr_array(g, width, (void **)&new_vec)) {
+        return false;
+      }
+      void *rowbuf_mem = NULL;
+      if (!pat_arena_ptr_array(g, ctor.arity, &rowbuf_mem)) return false;
+      const anl_pattern **rowbuf = (const anl_pattern **)rowbuf_mem;
+      if (head != NULL &&
+          !pat_expand_ctor_cell(vec[0], &ctor, rowbuf)) {
+        *out = false;
+        return true;
+      }
+      size_t nr = 0;
+      for (size_t r = 0; r < nrows; ++r) {
+        if (!pat_expand_ctor_cell(cells[r * ncols], &ctor, rowbuf)) continue;
+        for (size_t k = 0; k < ctor.arity; ++k) {
+          new_cells[nr * width + k] = rowbuf[k];
+        }
+        for (size_t c = 1u; c < ncols; ++c) {
+          new_cells[nr * width + ctor.arity + (c - 1u)] =
+              cells[r * ncols + c];
+        }
+        nr++;
+      }
+      for (size_t k = 0; k < ctor.arity; ++k) {
+        if (head != NULL) {
+          new_vec[k] = NULL;
+          for (size_t j = 0; j < head->sub_count; ++j) {
+            if (atoms_equal(head->field_names[j], ctor.field_names[k])) {
+              new_vec[k] = head->subs[j];
+              break;
+            }
+          }
+        } else {
+          new_vec[k] = NULL;
+        }
+        new_types[k] = ctor.child_types[k];
+      }
+      for (size_t c = 1u; c < ncols; ++c) {
+        new_vec[ctor.arity + (c - 1u)] = vec[c];
+        new_types[ctor.arity + (c - 1u)] = types[c];
+      }
+      return pat_matrix_useful(g, new_types, new_cells, nr, width, new_vec,
+                               out);
+    }
+  }
+
+  *out = false;
+  return true;
+}
+
 static const anl_sexpr *make_unique_anon_atom(anl_fn_gen *g,
                                               const char *prefix, size_t id) {
   for (size_t attempt = 0; attempt < 256u; ++attempt) {
@@ -8203,6 +8911,16 @@ static const anl_sexpr *make_place_variant(anl_fn_gen *g,
   return make_list_copy(g, 4u, parts);
 }
 
+static const anl_sexpr *make_place_result_ok(anl_fn_gen *g,
+                                             const anl_sexpr *base) {
+  const anl_sexpr *head = make_atom_copy(g, "result.ok-place", 15u);
+  if (head == NULL) {
+    return NULL;
+  }
+  const anl_sexpr *parts[2] = {head, base};
+  return make_list_copy(g, 2u, parts);
+}
+
 static bool emit_bind_from_place(anl_fn_gen *g, const anl_sexpr *name,
                                  const anl_sexpr *type,
                                  const anl_sexpr *place) {
@@ -8231,20 +8949,6 @@ static bool emit_bind_from_place(anl_fn_gen *g, const anl_sexpr *name,
   }
   return emit_block_line(g, "(store $%.*s %%%zu)",
                          (int)core->as.atom.len, core->as.atom.data, pt);
-}
-
-static bool emit_bind_from_temp(anl_fn_gen *g, const anl_sexpr *name,
-                                const anl_sexpr *type, size_t temp_id) {
-  if (!add_var(g, name, type)) {
-    return false;
-  }
-  const anl_sexpr *core = NULL;
-  if (!add_local_decl_unique(g, name, type, &core)) {
-    return false;
-  }
-  g->vars[g->var_count - 1u].core_name = core;
-  return emit_block_line(g, "(store $%.*s %%%zu)",
-                         (int)core->as.atom.len, core->as.atom.data, temp_id);
 }
 
 static bool emit_pattern_bindings(anl_fn_gen *g, const anl_pattern *pat,
@@ -8286,7 +8990,11 @@ static bool emit_pattern_bindings(anl_fn_gen *g, const anl_pattern *pat,
     }
     case ANL_PAT_RESULT_OK:
       if (pat->sub_count > 0u) {
-        return emit_pattern_bindings(g, pat->subs[0], place);
+        const anl_sexpr *child = make_place_result_ok(g, place);
+        if (child == NULL) {
+          return false;
+        }
+        return emit_pattern_bindings(g, pat->subs[0], child);
       }
       return true;
   }
@@ -8610,25 +9318,208 @@ static bool emit_literal_eq_temp(anl_fn_gen *g, const anl_pattern *pat,
   return true;
 }
 
-static bool emit_struct_conditions(anl_fn_gen *g, const anl_pattern *pat,
-                                   const anl_sexpr *place, bool *have_acc,
-                                   size_t *acc_temp) {
-  if (pat->kind == ANL_PAT_WILD || pat->kind == ANL_PAT_BIND) {
-    return true;
+static bool emit_result_is_ok_place(anl_fn_gen *g, const anl_sexpr *place,
+                                    size_t *out_temp) {
+  const size_t t = g->temp_counter++;
+  anl_buf line;
+  anl_buf_init(&line);
+  bool ok = emitf(g->ctx, &line, "(let %%%zu (result.is-ok ", t) &&
+             write_sexpr(g->ctx, &line, place) &&
+             emit_str(g->ctx, &line, "))");
+  if (!ok) {
+    anl_buf_free(&line);
+    return false;
   }
-  if (pat->kind == ANL_PAT_STRUCT) {
-    for (size_t k = 0; k < pat->sub_count; ++k) {
-      const anl_sexpr *child =
-          make_place_field(g, place, pat->field_names[k]);
-      if (child == NULL) {
-        return false;
+  if (!emit_line_buf(g, &line)) {
+    return false;
+  }
+  *out_temp = t;
+  return true;
+}
+
+static bool emit_pattern_dispatch(anl_fn_gen *g, const anl_pattern *pat,
+                                  const anl_sexpr *place,
+                                  const char *success, const char *fail_label,
+                                  size_t id, size_t *seq);
+
+static bool pat_needs_dispatch_test(const anl_pattern *pat) {
+  if (pat == NULL) return false;
+  switch (pat->kind) {
+    case ANL_PAT_WILD:
+    case ANL_PAT_BIND:
+      return false;
+    case ANL_PAT_STRUCT:
+      for (size_t k = 0; k < pat->sub_count; ++k) {
+        if (pat_needs_dispatch_test(pat->subs[k])) return true;
       }
-      if (!emit_struct_conditions(g, pat->subs[k], child, have_acc,
-                                  acc_temp)) {
+      return false;
+    case ANL_PAT_BOOL:
+    case ANL_PAT_INT:
+    case ANL_PAT_STRING:
+    case ANL_PAT_ENUM:
+    case ANL_PAT_RESULT_OK:
+    case ANL_PAT_RESULT_ERR:
+      return true;
+  }
+  return true;
+}
+
+static bool emit_pattern_children_dispatch(
+    anl_fn_gen *g, const anl_pattern *pat, const anl_sexpr *place,
+    bool is_variant, const char *success, const char *fail_label, size_t id,
+    size_t *seq) {
+  bool any_test = false;
+  for (size_t k = 0; k < pat->sub_count; ++k) {
+    if (pat_needs_dispatch_test(pat->subs[k])) {
+      any_test = true;
+      break;
+    }
+  }
+  if (!any_test) {
+    return emit_block_line(g, "(br @%s)", success);
+  }
+  for (size_t k = 0; k < pat->sub_count; ++k) {
+    if (!pat_needs_dispatch_test(pat->subs[k])) continue;
+    const anl_sexpr *child = is_variant
+        ? make_place_variant(g, place, pat->variant_name, pat->field_names[k])
+        : make_place_field(g, place, pat->field_names[k]);
+    if (child == NULL) {
+      return false;
+    }
+    bool last = true;
+    for (size_t j = k + 1u; j < pat->sub_count; ++j) {
+      if (pat_needs_dispatch_test(pat->subs[j])) {
+        last = false;
+        break;
+      }
+    }
+    char next_label[32];
+    const char *succ = success;
+    if (!last) {
+      int n = snprintf(next_label, sizeof(next_label), "pt%zu_%zu", id,
+                       (*seq)++);
+      if (n <= 0 || (size_t)n >= sizeof(next_label)) {
+        return fail(g->ctx, pat->at, "match pattern label too long");
+      }
+      succ = next_label;
+    }
+    if (!emit_pattern_dispatch(g, pat->subs[k], child, succ, fail_label, id, seq)) {
+      return false;
+    }
+    if (!last) {
+      if (!start_block(g, "%s", next_label)) {
         return false;
       }
     }
-    return true;
+  }
+  return true;
+}
+
+static bool emit_pattern_dispatch(anl_fn_gen *g, const anl_pattern *pat,
+                                  const anl_sexpr *place,
+                                  const char *success, const char *fail_label,
+                                  size_t id, size_t *seq) {
+  if (pat->kind == ANL_PAT_WILD || pat->kind == ANL_PAT_BIND) {
+    return emit_block_line(g, "(br @%s)", success);
+  }
+  if (pat->kind == ANL_PAT_STRUCT) {
+    return emit_pattern_children_dispatch(g, pat, place, false, success, fail_label,
+                                          id, seq);
+  }
+  if (pat->kind == ANL_PAT_ENUM) {
+    const size_t tag_temp = g->temp_counter++;
+    anl_buf tline;
+    anl_buf_init(&tline);
+    bool tok = emitf(g->ctx, &tline, "(let %%%zu (tag ", tag_temp) &&
+               write_core_type(g->ctx, &tline, pat->type) &&
+               emit_str(g->ctx, &tline, " ") &&
+               write_sexpr(g->ctx, &tline, place) &&
+               emit_str(g->ctx, &tline, "))");
+    if (!tok) {
+      anl_buf_free(&tline);
+      return false;
+    }
+    if (!emit_line_buf(g, &tline)) {
+      return false;
+    }
+    const size_t idx_temp = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (const u32 %zu))", idx_temp,
+                         pat->variant_idx)) {
+      return false;
+    }
+    const size_t eq_temp = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (cmp eq u32 %%%zu %%%zu))", eq_temp,
+                         tag_temp, idx_temp)) {
+      return false;
+    }
+    bool child_test = false;
+    for (size_t k = 0; k < pat->sub_count; ++k) {
+      if (pat_needs_dispatch_test(pat->subs[k])) {
+        child_test = true;
+        break;
+      }
+    }
+    if (!child_test) {
+      return emit_block_line(g,
+                             "(switch %%%zu (case true @%s) (case false @%s))",
+                             eq_temp, success, fail_label);
+    }
+    char ok_label[32];
+    int n = snprintf(ok_label, sizeof(ok_label), "pt%zu_%zu", id, (*seq)++);
+    if (n <= 0 || (size_t)n >= sizeof(ok_label)) {
+      return fail(g->ctx, pat->at, "match pattern label too long");
+    }
+    if (!emit_block_line(g,
+                         "(switch %%%zu (case true @%s) (case false @%s))",
+                         eq_temp, ok_label, fail_label)) {
+      return false;
+    }
+    if (!start_block(g, "%s", ok_label)) {
+      return false;
+    }
+    return emit_pattern_children_dispatch(g, pat, place, true, success,
+                                          fail_label, id, seq);
+  }
+  if (pat->kind == ANL_PAT_RESULT_OK) {
+    size_t is_ok_temp = 0;
+    if (!emit_result_is_ok_place(g, place, &is_ok_temp)) {
+      return false;
+    }
+    bool child_test = pat->sub_count > 0u &&
+                      pat_needs_dispatch_test(pat->subs[0]);
+    if (!child_test) {
+      return emit_block_line(g,
+                             "(switch %%%zu (case true @%s) (case false @%s))",
+                             is_ok_temp, success, fail_label);
+    }
+    char ok_label[32];
+    int n = snprintf(ok_label, sizeof(ok_label), "pt%zu_%zu", id, (*seq)++);
+    if (n <= 0 || (size_t)n >= sizeof(ok_label)) {
+      return fail(g->ctx, pat->at, "match pattern label too long");
+    }
+    if (!emit_block_line(g,
+                         "(switch %%%zu (case true @%s) (case false @%s))",
+                         is_ok_temp, ok_label, fail_label)) {
+      return false;
+    }
+    if (!start_block(g, "%s", ok_label)) {
+      return false;
+    }
+    const anl_sexpr *child = make_place_result_ok(g, place);
+    if (child == NULL) {
+      return false;
+    }
+    return emit_pattern_dispatch(g, pat->subs[0], child, success, fail_label, id,
+                                 seq);
+  }
+  if (pat->kind == ANL_PAT_RESULT_ERR) {
+    size_t is_ok_temp = 0;
+    if (!emit_result_is_ok_place(g, place, &is_ok_temp)) {
+      return false;
+    }
+    return emit_block_line(g,
+                           "(switch %%%zu (case true @%s) (case false @%s))",
+                           is_ok_temp, fail_label, success);
   }
   if (pat->kind == ANL_PAT_BOOL || pat->kind == ANL_PAT_INT ||
       pat->kind == ANL_PAT_STRING) {
@@ -8644,25 +9535,11 @@ static bool emit_struct_conditions(anl_fn_gen *g, const anl_pattern *pat,
         !emit_literal_eq_temp(g, pat, value_temp, lit_temp, &cmp_temp)) {
       return false;
     }
-    if (!*have_acc) {
-      *have_acc = true;
-      *acc_temp = cmp_temp;
-    } else {
-      size_t false_temp = 0;
-      if (!emit_bool_const(g, false, &false_temp)) {
-        return false;
-      }
-      const size_t and_temp = g->temp_counter++;
-      if (!emit_block_line(g, "(let %%%zu (select bool %%%zu %%%zu %%%zu))",
-                           and_temp, *acc_temp, cmp_temp, false_temp)) {
-        return false;
-      }
-      *acc_temp = and_temp;
-    }
-    return true;
+    return emit_block_line(g,
+                           "(switch %%%zu (case true @%s) (case false @%s))",
+                           cmp_temp, success, fail_label);
   }
-  return fail(g->ctx, pat->at,
-              "nested refutable pattern is not supported inside a struct field");
+  return fail(g->ctx, pat->at, "invalid match pattern in condition lowering");
 }
 
 static bool match_emit_branch_tail(anl_fn_gen *g,
@@ -8714,6 +9591,53 @@ static bool match_emit_branch_tail(anl_fn_gen *g,
     }
   }
   return emit_block_line(g, "(br @mj%zu)", join_id);
+}
+
+static bool emit_sequential_match_branches(
+    anl_fn_gen *g, const anl_sexpr **items, size_t branch_count,
+    anl_pattern **pats, const anl_sexpr *slot_decl,
+    const anl_sexpr *slot_place, const anl_sexpr *hidden_atom,
+    bool *hidden_added, const anl_sexpr **result_type, const char *type_err,
+    size_t id) {
+  size_t test_seq = 0;
+  for (size_t i = 0; i < branch_count; ++i) {
+    const anl_pattern *pt = pats[i];
+    const bool last = i + 1u == branch_count;
+    if (!last) {
+      char mb_label[32];
+      char mn_label[32];
+      int nmb = snprintf(mb_label, sizeof(mb_label), "mb%zu_%zu", id, i);
+      int nmn = snprintf(mn_label, sizeof(mn_label), "mn%zu_%zu", id, i);
+      if (nmb <= 0 || (size_t)nmb >= sizeof(mb_label) ||
+          nmn <= 0 || (size_t)nmn >= sizeof(mn_label)) {
+        return fail(g->ctx, pt->at, "match pattern label too long");
+      }
+      if (!emit_pattern_dispatch(g, pt, slot_place, mb_label, mn_label, id,
+                                 &test_seq)) {
+        return false;
+      }
+      if (!start_block(g, "mb%zu_%zu", id, i)) {
+        return false;
+      }
+    }
+    const size_t saved_vars = g->var_count;
+    if (!emit_pattern_bindings(g, pt, slot_place)) {
+      return false;
+    }
+    const bool moved =
+        pt->kind == ANL_PAT_BIND && !type_is_copy_expr(pt->type);
+    if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
+                                hidden_added, result_type, type_err,
+                                saved_vars, !moved, slot_decl, id)) {
+      return false;
+    }
+    if (!last) {
+      if (!start_block(g, "mn%zu_%zu", id, i)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
@@ -8778,163 +9702,76 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
     }
   }
 
+  const anl_sexpr *type_vec[1] = {scrut_type};
   bool catchall_seen = false;
   size_t catch_idx = 0;
-  bool seen_true = false;
-  bool seen_false = false;
-  bool seen_ok = false;
-  bool seen_err = false;
-  size_t ok_idx = 0;
-  size_t err_idx = 0;
-  bool variant_seen[64];
-  memset(variant_seen, 0, sizeof(variant_seen));
-  size_t covered_variants = 0;
-  uint64_t int_values[64];
-  size_t int_value_count = 0;
-  const anl_sexpr *string_lits[64];
-  size_t string_lit_count = 0;
-  bool irref_covered = false;
-  (void)irref_covered;
-
   for (size_t i = 0; i < branch_count; ++i) {
-    const anl_pattern *pt = pats[i];
-    if (catchall_seen) {
-      return fail(g->ctx, pt->at, "unreachable match branch");
+    bool useful = true;
+    if (i > 0u) {
+      const anl_pattern **cells = NULL;
+      if (!pat_arena_ptr_array(g, i, (void **)&cells)) return false;
+      for (size_t j = 0; j < i; ++j) cells[j] = pats[j];
+      const anl_pattern *vec[1] = {pats[i]};
+      if (!pat_matrix_useful(g, type_vec, cells, i, 1u, vec, &useful)) {
+        return false;
+      }
     }
-    if (edecl != NULL) {
-      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
-        if (covered_variants == variant_count) {
-          return fail(g->ctx, pt->at, "unreachable match branch");
+    if (!useful) {
+      bool duplicate = false;
+      const anl_pattern *pt = pats[i];
+      const bool dup_kind =
+          (edecl != NULL && pt->kind == ANL_PAT_ENUM) ||
+          (is_result && (pt->kind == ANL_PAT_RESULT_OK ||
+                         pt->kind == ANL_PAT_RESULT_ERR)) ||
+          ((is_bool || is_int || is_string) &&
+           pt->kind != ANL_PAT_WILD && pt->kind != ANL_PAT_BIND);
+      if (dup_kind) {
+        for (size_t j = 0; j < i; ++j) {
+          if (pat_same_loose(pt, pats[j])) {
+            duplicate = true;
+            break;
+          }
         }
-        catchall_seen = true;
-        catch_idx = i;
-        continue;
       }
-      if (pt->kind != ANL_PAT_ENUM) {
-        return fail_code(g->ctx, pt->at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
-                         "enum match pattern must be an enum variant pattern");
-      }
-      if (pt->variant_idx >= 64u || variant_seen[pt->variant_idx]) {
-        return fail(g->ctx, pt->at, "duplicate enum branch");
-      }
-      variant_seen[pt->variant_idx] = true;
-      covered_variants++;
-      continue;
+      const char *msg = duplicate
+          ? (edecl != NULL ? "duplicate enum branch"
+                           : "duplicate match branch")
+          : "unreachable match branch";
+      return fail(g->ctx, pt->at, msg);
     }
-    if (is_result) {
-      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
-        if (seen_ok && seen_err) {
-          return fail(g->ctx, pt->at, "unreachable match branch");
-        }
-        catchall_seen = true;
-        catch_idx = i;
-        continue;
-      }
-      if (pt->kind == ANL_PAT_RESULT_OK) {
-        if (seen_ok) {
-          return fail(g->ctx, pt->at, "duplicate match branch");
-        }
-        seen_ok = true;
-        ok_idx = i;
-        continue;
-      }
-      if (pt->kind == ANL_PAT_RESULT_ERR) {
-        if (seen_err) {
-          return fail(g->ctx, pt->at, "duplicate match branch");
-        }
-        seen_err = true;
-        err_idx = i;
-        continue;
-      }
-      return fail_code(g->ctx, pt->at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
-                       "result match pattern must be (ok PATTERN) or (err)");
-    }
-    if (is_bool) {
-      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
-        if (seen_true && seen_false) {
-          return fail(g->ctx, pt->at, "unreachable match branch");
-        }
-        catchall_seen = true;
-        catch_idx = i;
-        continue;
-      }
-      const bool value = atom_is(pt->lit, "true");
-      if (value ? seen_true : seen_false) {
-        return fail(g->ctx, pt->at, "duplicate match branch");
-      }
-      if (value) {
-        seen_true = true;
-      } else {
-        seen_false = true;
-      }
-      continue;
-    }
-    if (is_int) {
-      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
-        catchall_seen = true;
-        catch_idx = i;
-        continue;
-      }
-      for (size_t k = 0; k < int_value_count; ++k) {
-        if (int_values[k] == pt->int_value) {
-          return fail(g->ctx, pt->at, "duplicate match branch");
-        }
-      }
-      int_values[int_value_count++] = pt->int_value;
-      continue;
-    }
-    if (is_string) {
-      if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
-        catchall_seen = true;
-        catch_idx = i;
-        continue;
-      }
-      for (size_t k = 0; k < string_lit_count; ++k) {
-        if (sexpr_equal(string_lits[k], pt->lit)) {
-          return fail(g->ctx, pt->at, "duplicate match branch");
-        }
-      }
-      string_lits[string_lit_count++] = pt->lit;
-      continue;
-    }
-    if (pt->kind == ANL_PAT_WILD || pt->kind == ANL_PAT_BIND) {
+    if (pats[i]->kind == ANL_PAT_WILD || pats[i]->kind == ANL_PAT_BIND) {
       catchall_seen = true;
       catch_idx = i;
-      continue;
-    }
-    if (pt->irrefutable) {
-      if (irref_covered) {
-        return fail(g->ctx, pt->at, "unreachable match branch");
-      }
-      irref_covered = true;
-      continue;
     }
   }
 
-  if (edecl != NULL) {
-    if (!catchall_seen && covered_variants < variant_count) {
-      return fail(g->ctx, expr,
-                  "enum match must cover every variant: missing enum branch");
+  {
+    const anl_pattern **cells = NULL;
+    if (!pat_arena_ptr_array(g, branch_count, (void **)&cells)) return false;
+    for (size_t i = 0; i < branch_count; ++i) cells[i] = pats[i];
+    const anl_pattern *wildvec[1] = {NULL};
+    bool missing = false;
+    if (!pat_matrix_useful(g, type_vec, cells, branch_count, 1u, wildvec,
+                           &missing)) {
+      return false;
     }
-  } else if (is_result) {
-    if (!catchall_seen && !(seen_ok && seen_err)) {
-      return fail(g->ctx, expr, "result match must cover ok and err");
+    if (missing) {
+      if (edecl != NULL) {
+        return fail(g->ctx, expr,
+                    "enum match must cover every variant: missing enum branch");
+      } else if (is_result) {
+        return fail(g->ctx, expr, "result match must cover ok and err");
+      } else if (is_bool) {
+        return fail(g->ctx, expr,
+                    "bool match must cover true and false or have a wildcard branch");
+      } else if (is_int) {
+        return fail(g->ctx, expr, "integer match requires a wildcard branch");
+      } else if (is_string) {
+        return fail(g->ctx, expr, "string match requires a wildcard branch");
+      } else {
+        return fail(g->ctx, expr, "struct match requires a wildcard branch");
+      }
     }
-  } else if (is_bool) {
-    if (!catchall_seen && !(seen_true && seen_false)) {
-      return fail(g->ctx, expr,
-                  "bool match must cover true and false or have a wildcard branch");
-    }
-  } else if (is_int) {
-    if (!catchall_seen) {
-      return fail(g->ctx, expr, "integer match requires a wildcard branch");
-    }
-  } else if (is_string) {
-    if (!catchall_seen) {
-      return fail(g->ctx, expr, "string match requires a wildcard branch");
-    }
-  } else if (!catchall_seen && !irref_covered) {
-    return fail(g->ctx, expr, "struct match requires a wildcard branch");
   }
 
   const size_t id = g->match_counter++;
@@ -8949,84 +9786,7 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
       edecl != NULL ? "enum match branches have different types"
                     : "match branches have different types";
 
-  if (is_result) {
-    if (!seen_ok && !seen_err) {
-      if (branch_count != 1u || catch_idx != 0u) {
-        return fail(g->ctx, expr, "internal result match plan error");
-      }
-      const anl_pattern *pt = pats[0];
-      const size_t saved_vars = g->var_count;
-      if (pt->kind == ANL_PAT_BIND) {
-        if (!emit_bind_from_temp(g, pt->name, pt->type, scrut_temp)) {
-          return false;
-        }
-      } else if (type_is_droppable_expr(scrut_type)) {
-        if (!emit_block_line(g, "(drop %%%zu)", scrut_temp)) {
-          return false;
-        }
-      }
-      if (!match_emit_branch_tail(g, items[3], hidden_atom, &hidden_added,
-                                  &result_type, type_err, saved_vars, false,
-                                  NULL, id)) {
-        return false;
-      }
-    } else {
-      const size_t is_ok_temp = g->temp_counter++;
-      if (!emit_block_line(g, "(let %%%zu (result.is-ok %%%zu))", is_ok_temp,
-                           scrut_temp)) {
-        return false;
-      }
-      const size_t true_target = seen_ok ? ok_idx : catch_idx;
-      const size_t false_target = seen_err ? err_idx : catch_idx;
-      if (!emit_block_line(g,
-                           "(switch %%%zu (case true @mb%zu_%zu) "
-                           "(case false @mb%zu_%zu))",
-                           is_ok_temp, id, true_target, id, false_target)) {
-        return false;
-      }
-      for (size_t i = 0; i < branch_count; ++i) {
-        if (!start_block(g, "mb%zu_%zu", id, i)) {
-          return false;
-        }
-        const anl_pattern *pt = pats[i];
-        const size_t saved_vars = g->var_count;
-        if (pt->kind == ANL_PAT_RESULT_OK) {
-          const size_t okv = g->temp_counter++;
-          if (!emit_block_line(g, "(let %%%zu (result.take-ok %%%zu))", okv,
-                               scrut_temp)) {
-            return false;
-          }
-          const anl_pattern *sub = pt->subs[0];
-          if (sub->kind == ANL_PAT_BIND) {
-            if (!emit_bind_from_temp(g, sub->name, sub->type, okv)) {
-              return false;
-            }
-          } else if (type_is_droppable_expr(sub->type)) {
-            if (!emit_block_line(g, "(drop %%%zu)", okv)) {
-              return false;
-            }
-          }
-        } else if (pt->kind == ANL_PAT_RESULT_ERR) {
-          if (!emit_block_line(g, "(result.take-err %%%zu)", scrut_temp)) {
-            return false;
-          }
-        } else if (pt->kind == ANL_PAT_BIND) {
-          if (!emit_bind_from_temp(g, pt->name, pt->type, scrut_temp)) {
-            return false;
-          }
-        } else if (type_is_droppable_expr(scrut_type)) {
-          if (!emit_block_line(g, "(drop %%%zu)", scrut_temp)) {
-            return false;
-          }
-        }
-        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
-                                    &hidden_added, &result_type, type_err,
-                                    saved_vars, false, NULL, id)) {
-          return false;
-        }
-      }
-    }
-  } else {
+  {
     const anl_sexpr *slot_decl =
         make_unique_anon_atom(g, "match_scrut", id);
     if (slot_decl == NULL) {
@@ -9043,58 +9803,12 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
       return false;
     }
 
-    if (edecl != NULL) {
-      const size_t tag_temp = g->temp_counter++;
-      anl_buf tline;
-      anl_buf_init(&tline);
-      const bool tok = emitf(g->ctx, &tline, "(let %%%zu (tag ", tag_temp) &&
-                       write_core_type(g->ctx, &tline, scrut_type) &&
-                       emitf(g->ctx, &tline, " $%.*s))",
-                             (int)slot_decl->as.atom.len,
-                             slot_decl->as.atom.data);
-      if (!tok) {
-        anl_buf_free(&tline);
+    if (edecl != NULL || is_result || sdecl != NULL) {
+      if (!emit_sequential_match_branches(g, items, branch_count, pats,
+                                          slot_decl, slot_place, hidden_atom,
+                                          &hidden_added, &result_type,
+                                          type_err, id)) {
         return false;
-      }
-      if (!emit_line_buf(g, &tline)) {
-        return false;
-      }
-      anl_buf sw;
-      anl_buf_init(&sw);
-      bool sok = emitf(g->ctx, &sw, "(switch %%%zu", tag_temp);
-      for (size_t i = 0; sok && i < branch_count; ++i) {
-        if (pats[i]->kind == ANL_PAT_ENUM) {
-          sok = emitf(g->ctx, &sw, " (case %zu @mb%zu_%zu)",
-                      pats[i]->variant_idx, id, i);
-        }
-      }
-      if (sok && catchall_seen) {
-        sok = emitf(g->ctx, &sw, " (default @mb%zu_%zu)", id, catch_idx);
-      }
-      sok = sok && emit_str(g->ctx, &sw, ")");
-      if (!sok) {
-        anl_buf_free(&sw);
-        return false;
-      }
-      if (!emit_line_buf(g, &sw)) {
-        return false;
-      }
-      for (size_t i = 0; i < branch_count; ++i) {
-        if (!start_block(g, "mb%zu_%zu", id, i)) {
-          return false;
-        }
-        const size_t saved_vars = g->var_count;
-        if (!emit_pattern_bindings(g, pats[i], slot_place)) {
-          return false;
-        }
-        const bool moved =
-            pats[i]->kind == ANL_PAT_BIND &&
-            !type_is_copy_expr(pats[i]->type);
-        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
-                                    &hidden_added, &result_type, type_err,
-                                    saved_vars, !moved, slot_decl, id)) {
-          return false;
-        }
       }
     } else if (is_bool || is_int) {
       const size_t sv = g->temp_counter++;
@@ -9186,57 +9900,6 @@ static bool lower_match_expr(anl_fn_gen *g, const anl_sexpr *expr,
       }
       if (!finished) {
         return fail(g->ctx, expr, "string match requires a wildcard branch");
-      }
-    } else {
-      bool finished = false;
-      for (size_t i = 0; i < branch_count; ++i) {
-        const anl_pattern *pt = pats[i];
-        if (pt->irrefutable) {
-          const size_t saved_vars = g->var_count;
-          if (!emit_pattern_bindings(g, pt, slot_place)) {
-            return false;
-          }
-          const bool moved =
-              pt->kind == ANL_PAT_BIND && !type_is_copy_expr(pt->type);
-          if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
-                                      &hidden_added, &result_type, type_err,
-                                      saved_vars, !moved, slot_decl, id)) {
-            return false;
-          }
-          finished = true;
-          break;
-        }
-        bool have_acc = false;
-        size_t acc = 0;
-        if (!emit_struct_conditions(g, pt, slot_place, &have_acc, &acc) ||
-            !have_acc) {
-          return fail(g->ctx, pt->at,
-                      "struct match pattern requires at least one test");
-        }
-        if (!emit_block_line(g,
-                             "(switch %%%zu (case true @mb%zu_%zu) "
-                             "(case false @mn%zu_%zu))",
-                             acc, id, i, id, i)) {
-          return false;
-        }
-        if (!start_block(g, "mb%zu_%zu", id, i)) {
-          return false;
-        }
-        const size_t saved_vars = g->var_count;
-        if (!emit_pattern_bindings(g, pt, slot_place)) {
-          return false;
-        }
-        if (!match_emit_branch_tail(g, items[3u + i * 2u], hidden_atom,
-                                    &hidden_added, &result_type, type_err,
-                                    saved_vars, true, slot_decl, id)) {
-          return false;
-        }
-        if (!start_block(g, "mn%zu_%zu", id, i)) {
-          return false;
-        }
-      }
-      if (!finished) {
-        return fail(g->ctx, expr, "struct match requires a wildcard branch");
       }
     }
   }

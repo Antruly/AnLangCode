@@ -93,6 +93,26 @@ static bool is_ident_atom(const anl_sexpr *expr) {
   return is_atom(expr) && is_ident_n(expr->as.atom.data, expr->as.atom.len);
 }
 
+static bool is_type_symbol_atom(const anl_sexpr *expr) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) {
+    return false;
+  }
+  const char *text = expr->as.atom.data;
+  const size_t len = expr->as.atom.len;
+  unsigned char first = (unsigned char)text[0];
+  if (!(is_lower(first) || (first >= 'A' && first <= 'Z') || first == '_')) {
+    return false;
+  }
+  for (size_t i = 1; i < len; ++i) {
+    unsigned char c = (unsigned char)text[i];
+    if (!(is_lower(c) || (c >= 'A' && c <= 'Z') || is_digit(c) ||
+          c == '_' || c == '.')) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /* Compiler-generated monomorphization symbols live in the reserved
  * anl_mono_ namespace and may contain escaped uppercase hex digits. */
 static bool is_generated_symbol_atom(const anl_sexpr *expr) {
@@ -3046,6 +3066,23 @@ static bool resolve_place(anl_fn_ctx *fc, const anl_sexpr *expr,
     return resolve_named_field_type(fc->checker, field, out);
   }
 
+  if (atom_is(head, "result.ok-place")) {
+    if (len != 2) {
+      return chk_fail(fc->checker, expr, ANL_DIAG_PLACE_INVALID, "TYPE",
+                      "result place must be (result.ok-place PLACE)");
+    }
+    anl_sem_type *base = NULL;
+    if (!resolve_place(fc, items[1], &base)) {
+      return false;
+    }
+    if (base->kind != ANL_SEM_RESULT) {
+      return chk_fail(fc->checker, items[1], ANL_DIAG_PLACE_INVALID, "TYPE",
+                      "result payload projection requires a result place");
+    }
+    *out = base->inner;
+    return true;
+  }
+
   return chk_fail(fc->checker, expr, ANL_DIAG_PLACE_INVALID, "TYPE",
                   "unknown place form");
 }
@@ -3079,7 +3116,8 @@ static anl_place_mut_kind place_mut_kind(anl_fn_ctx *fc,
          is_atom(cur->as.list.items[0])) {
     const anl_sexpr *h = cur->as.list.items[0];
     if (atom_is(h, "field") || atom_is(h, "index") ||
-        atom_is(h, "variant")) {
+        atom_is(h, "variant") ||
+        (atom_is(h, "result.ok-place") && cur->as.list.len == 2)) {
       cur = cur->as.list.items[1];
       continue;
     }
@@ -3139,7 +3177,8 @@ static anl_place_life_kind place_lifetime_region(anl_fn_ctx *fc,
          is_atom(cur->as.list.items[0])) {
     const anl_sexpr *h = cur->as.list.items[0];
     if (atom_is(h, "field") || atom_is(h, "index") ||
-        atom_is(h, "variant")) {
+        atom_is(h, "variant") ||
+        (atom_is(h, "result.ok-place") && cur->as.list.len == 2)) {
       cur = cur->as.list.items[1];
       continue;
     }
@@ -4653,7 +4692,11 @@ static bool check_result_op(anl_fn_ctx *fc, const anl_sexpr *form,
     return true;
   }
   anl_sem_type *input = NULL;
-  if (!lookup_temp(fc, items[1], &input)) {
+  if (atom_is(head, "result.is-ok")) {
+    if (!resolve_operand_value(fc, items[1], &input)) {
+      return false;
+    }
+  } else if (!lookup_temp(fc, items[1], &input)) {
     return false;
   }
   if (input->kind != ANL_SEM_RESULT) {
@@ -10555,7 +10598,8 @@ static bool check_aggregate_ctor(anl_fn_ctx *fc, const anl_sexpr *form,
   }
 
   if (len != 3 ||
-      (!is_ident_atom(items[1]) && !is_generated_symbol_atom(items[1]))) {
+      (!is_type_symbol_atom(items[1]) &&
+       !is_generated_symbol_atom(items[1]))) {
     return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "tag must be (tag ENUM-TYPE OPERAND)");
   }
@@ -11839,6 +11883,15 @@ static const anl_sexpr *gen_place_type(anl_gen_ctx *g,
     if (base == NULL) return NULL;
     return gen_find_enum_field_type(g, base, place->as.list.items[2],
                                     place->as.list.items[3]);
+  }
+  if (is_form(place, "result.ok-place") && place->as.list.len == 2u) {
+    const anl_sexpr *base = gen_place_type(g, place->as.list.items[1]);
+    if (base == NULL) return NULL;
+    if (is_list(base) && base->as.list.len == 2u &&
+        atom_is(base->as.list.items[0], "result")) {
+      return base->as.list.items[1];
+    }
+    return NULL;
   }
   return NULL;
 }
@@ -16156,6 +16209,7 @@ static bool gen_rewrite_instruction_slots(anl_gen_ctx *g,
       atom_is(head, "make.struct") || atom_is(head, "make.enum") ||
       atom_is(head, "make.array") || atom_is(head, "tag") ||
       atom_is(head, "ptr.from_u64") || atom_is(head, "ptr.null") ||
+      atom_is(head, "result.make-err") ||
       atom_is(head, "bytes.borrow_elem.shared") ||
       atom_is(head, "bytes.borrow_elem.mut")) {
     if (len > 1u) slots[slot_count++] = 1u;

@@ -216,6 +216,7 @@ make agent-journal-test # std.agent_journal 确定性执行与重放垂直切片
 make agent-collab-test # std.agent_collab 多 Agent 协作垂直切片：命名频道、string/u64/bool typed 消息与 FIFO 接收、受控 handoff、带 owner/状态/优先级的共享任务队列、确定性排序、有界容量/背压稳定错误码、规范序列化 `anlang.collab/1`、按序号可查历史与统计，跨模块/解释器/原生双后端逐行对拍与 ASan/LSan（`tests/agent_collab_smoke.py`，见 `docs/AGENT_NATIVE.md`）
 make language-completion-test # 语言完成度审计：校验 docs/LANGUAGE_COMPLETION.md 能力矩阵引用、同步契约与关键正反例双后端 smoke（含算术/区域/协程/并发/ABI/Windows 目标与已记录缺口探针）
 make pattern-match-test # 模式匹配垂直切片门禁：enum 载荷/bool/整数/字符串字面量/通配 `_`/struct 字段绑定/result ok-err 解构、穷尽性与重复/不可达分支诊断、绑定变量类型校验、解释器/原生逐行对拍与 ASan（`tests/pattern_match_smoke.py`）
+make pattern-match-nested-test # 嵌套模式匹配垂直切片门禁：enum/result/struct 任意层级嵌套可反驳模式（字面量、嵌套变体、result ok/err、非活动分支安全投影、结构穷尽/重复/不可达诊断）、`result.ok-place` Core 位置投影、非 Copy 载荷移动释放、解释器/原生逐行对拍与 ASan/LSan（`tests/pattern_match_nested_smoke.py`，输出 `PATTERN_MATCH_NESTED_OK`）
 make defer-test        # defer 作用域退出清理垂直切片门禁：`(defer STMT)` 后进先出执行（正常/return/break/continue、函数入口返回值求值后、嵌套 block 与循环每轮）、声明点消费句柄 E_INIT_READ、重复 defer、非 unit/不支持语句/效果合并/unsafe 上下文稳定诊断、Core 清理块、解释器/原生逐行对拍与 ASan/LSan（`tests/defer_smoke.py`）
 make i128-test         # 128 位整数决策门禁：i128/u128 在 .anl/Core parser/check 统一 E_UNSUPPORTED 拒绝（正反例/边界/FFI/export c/全命令一致）+ 64 位整数边界解释器与 clang 原生对拍
 make traits-spec-test  # trait/impl/where/bounds 契约门禁：docs/TRAITS.md 必需章节/错误码表与 LANGUAGE_COMPLETION 引用、升级后的语义负例（22 项，.anl/.anlir/导入展开/全命令/--json）、generics/fnvalues 正例双后端回归（`tests/traits_spec_smoke.py`）
