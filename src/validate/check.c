@@ -8441,8 +8441,55 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
     *produces = true; return true;
   }
+  if (atom_is(head, "os.setsockopt_ip_mreq")) {
+    if (len != 5)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.setsockopt_ip_mreq takes fd, option, group_ip, iface_ip");
+    anl_sem_type *f = NULL, *o = NULL, *g = NULL, *i = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &g) || !lookup_temp(fc, items[4], &i) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed ||
+        g->kind != ANL_SEM_STRING || i->kind != ANL_SEM_STRING)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.setsockopt_ip_mreq requires i64 fd, u32 option, string group_ip, string iface_ip");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.setsockopt_ip_u8")) {
+    if (len != 4)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.setsockopt_ip_u8 takes fd, option, value");
+    anl_sem_type *f = NULL, *o = NULL, *v = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        !lookup_temp(fc, items[3], &v) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed ||
+        v->kind != ANL_SEM_INT || v->bits != 32 || v->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.setsockopt_ip_u8 requires i64 fd, u32 option, u32 value");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
+  if (atom_is(head, "os.getsockopt_ip_u8")) {
+    if (len != 3)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "os.getsockopt_ip_u8 takes fd and option");
+    anl_sem_type *f = NULL, *o = NULL;
+    if (!lookup_temp(fc, items[1], &f) || !lookup_temp(fc, items[2], &o) ||
+        f->kind != ANL_SEM_INT || f->bits != 64 || !f->is_signed ||
+        o->kind != ANL_SEM_INT || o->bits != 32 || o->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                      "os.getsockopt_ip_u8 requires i64 fd and u32 option");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
-      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive") ||
+      atom_is(head, "os.ipproto_ip") || atom_is(head, "os.ip_add_membership") ||
+      atom_is(head, "os.ip_drop_membership") ||
+      atom_is(head, "os.ip_multicast_ttl") ||
+      atom_is(head, "os.ip_multicast_loop")) {
     if (len != 1)
       return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "os socket constant op takes no operands");

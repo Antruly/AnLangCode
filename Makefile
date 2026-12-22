@@ -925,6 +925,9 @@ reuseport-test: all
 os-udp-sendto-test: all
 	python3 tests/os_udp_sendto_smoke.py
 
+os-udp-multicast-test: all
+	python3 tests/os_udp_multicast_smoke.py
+
 os-fd-test: all
 	python3 tests/os_fd_smoke.py
 

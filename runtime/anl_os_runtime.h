@@ -59,6 +59,11 @@ int64_t anl_os_local_port(int64_t fd);
 int anl_os_set_reuseaddr(int64_t fd);
 int64_t anl_os_setsockopt(int64_t fd, uint32_t level, uint32_t optname,
                           uint32_t optval);
+int64_t anl_os_setsockopt_ip_mreq(int64_t fd, uint32_t option,
+                                  const char *group_ip, int64_t group_len,
+                                  const char *iface_ip, int64_t iface_len);
+int64_t anl_os_setsockopt_ip_u8(int64_t fd, uint32_t option, uint32_t value);
+int64_t anl_os_getsockopt_ip_u8(int64_t fd, uint32_t option);
 int64_t anl_os_socket_error(int64_t fd);
 int anl_os_shutdown(int64_t fd, uint32_t how);
 int64_t anl_os_pipe(void);

@@ -2436,6 +2436,9 @@ static bool ensure_os_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_os_local_port", "declare i64 @anl_os_local_port(i64)") &&
          ensure_plain_decl(b, "R:anl_os_set_reuseaddr", "declare i32 @anl_os_set_reuseaddr(i64)") &&
          ensure_plain_decl(b, "R:anl_os_setsockopt", "declare i64 @anl_os_setsockopt(i64, i32, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_setsockopt_ip_mreq", "declare i64 @anl_os_setsockopt_ip_mreq(i64, i32, ptr, i64, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_os_setsockopt_ip_u8", "declare i64 @anl_os_setsockopt_ip_u8(i64, i32, i32)") &&
+         ensure_plain_decl(b, "R:anl_os_getsockopt_ip_u8", "declare i64 @anl_os_getsockopt_ip_u8(i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_socket_error", "declare i64 @anl_os_socket_error(i64)") &&
          ensure_plain_decl(b, "R:anl_os_shutdown", "declare i32 @anl_os_shutdown(i64, i32)") &&
          ensure_plain_decl(b, "R:anl_os_pipe", "declare i64 @anl_os_pipe()") &&
@@ -8203,12 +8206,65 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
        r, v1, v2, v3, v4);
     *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
+  if (atom_eq(head, "os.setsockopt_ip_mreq")) {
+    if (len != 5)
+      return bfail(b, op,
+                   "os.setsockopt_ip_mreq takes fd, option, group_ip, iface_ip");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL,*t4=NULL,*v4=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL) ||
+        !resolve_operand(f,it[4],&t4,&v4,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *gp=new_val(f),*gl=new_val(f),*ip=new_val(f),*il=new_val(f),*r=new_val(f);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", gp, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", gl, v3);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", ip, v4);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", il, v4);
+    em(f, "  %s = call i64 @anl_os_setsockopt_ip_mreq(i64 %s, i32 %s, ptr %s, i64 %s, ptr %s, i64 %s)",
+       r, v1, v2, gp, gl, ip, il);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.setsockopt_ip_u8")) {
+    if (len != 4)
+      return bfail(b, op, "os.setsockopt_ip_u8 takes fd, option, value");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_setsockopt_ip_u8(i64 %s, i32 %s, i32 %s)",
+       r, v1, v2, v3);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
+  if (atom_eq(head, "os.getsockopt_ip_u8")) {
+    if (len != 3)
+      return bfail(b, op, "os.getsockopt_ip_u8 takes fd and option");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL)) return false;
+    if (!ensure_os_decls(b)) return false;
+    char *r = new_val(f);
+    em(f, "  %s = call i64 @anl_os_getsockopt_ip_u8(i64 %s, i32 %s)",
+       r, v1, v2);
+    *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
+  }
   if (atom_eq(head, "os.sol_socket") || atom_eq(head, "os.so_reuseaddr") ||
-      atom_eq(head, "os.so_reuseport") || atom_eq(head, "os.so_keepalive")) {
+      atom_eq(head, "os.so_reuseport") || atom_eq(head, "os.so_keepalive") ||
+      atom_eq(head, "os.ipproto_ip") || atom_eq(head, "os.ip_add_membership") ||
+      atom_eq(head, "os.ip_drop_membership") ||
+      atom_eq(head, "os.ip_multicast_ttl") ||
+      atom_eq(head, "os.ip_multicast_loop")) {
     if (len != 1) return bfail(b, op, "os socket constant op takes no operands");
     unsigned value = atom_eq(head, "os.sol_socket") ? 1u :
                      atom_eq(head, "os.so_reuseaddr") ? 2u :
-                     atom_eq(head, "os.so_reuseport") ? 15u : 9u;
+                     atom_eq(head, "os.so_reuseport") ? 15u :
+                     atom_eq(head, "os.so_keepalive") ? 9u :
+                     atom_eq(head, "os.ipproto_ip") ? 0u :
+                     atom_eq(head, "os.ip_add_membership") ? 35u :
+                     atom_eq(head, "os.ip_drop_membership") ? 36u :
+                     atom_eq(head, "os.ip_multicast_ttl") ? 33u : 34u;
     char *r = new_val(f);
     em(f, "  %s = add i32 0, %u", r, value);
     *ot="i32"; *ov=r; *oct=btype_atom("u32"); return true;

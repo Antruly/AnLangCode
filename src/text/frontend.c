@@ -13395,13 +13395,75 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                          t, fv, lv, ov, vv)) return false;
     *out_type = make_type_atom("i64"); *out_temp = t; return true;
   }
+  if (atom_is(head, "os.setsockopt_ip_mreq")) {
+    if (len != 5)
+      return fail(g->ctx, expr,
+                  "os.setsockopt_ip_mreq takes fd, option, group_ip, iface_ip");
+    const anl_sexpr *ft = NULL, *ot = NULL, *gt = NULL, *it = NULL;
+    size_t fv = 0, ov = 0, gv = 0, iv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &gt, &gv) ||
+        !lower_expr(g, items[4], &it, &iv))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(ot, "u32") ||
+        !atom_is(gt, "string") || !atom_is(it, "string"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.setsockopt_ip_mreq requires i64 fd, u32 option, string group_ip, string iface_ip");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.setsockopt_ip_mreq %%%zu %%%zu %%%zu %%%zu))",
+                         t, fv, ov, gv, iv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.setsockopt_ip_u8")) {
+    if (len != 4)
+      return fail(g->ctx, expr, "os.setsockopt_ip_u8 takes fd, option, value");
+    const anl_sexpr *ft = NULL, *ot = NULL, *vt = NULL;
+    size_t fv = 0, ov = 0, vv = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &ot, &ov) ||
+        !lower_expr(g, items[3], &vt, &vv))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(ot, "u32") || !atom_is(vt, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.setsockopt_ip_u8 requires i64 fd, u32 option, u32 value");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.setsockopt_ip_u8 %%%zu %%%zu %%%zu))",
+                         t, fv, ov, vv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
+  if (atom_is(head, "os.getsockopt_ip_u8")) {
+    if (len != 3)
+      return fail(g->ctx, expr, "os.getsockopt_ip_u8 takes fd and option");
+    const anl_sexpr *ft = NULL, *ot = NULL;
+    size_t fv = 0, ov = 0;
+    if (!lower_expr(g, items[1], &ft, &fv) ||
+        !lower_expr(g, items[2], &ot, &ov))
+      return false;
+    if (!atom_is(ft, "i64") || !atom_is(ot, "u32"))
+      return fail_code(g->ctx, expr, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                       "os.getsockopt_ip_u8 requires i64 fd and u32 option");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (os.getsockopt_ip_u8 %%%zu %%%zu))",
+                         t, fv, ov)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
-      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive") ||
+      atom_is(head, "os.ipproto_ip") || atom_is(head, "os.ip_add_membership") ||
+      atom_is(head, "os.ip_drop_membership") ||
+      atom_is(head, "os.ip_multicast_ttl") ||
+      atom_is(head, "os.ip_multicast_loop")) {
     if (len != 1) return fail(g->ctx, expr, "os socket constant op takes no operands");
     const char *op = atom_is(head, "os.sol_socket") ? "os.sol_socket" :
                      atom_is(head, "os.so_reuseaddr") ? "os.so_reuseaddr" :
                      atom_is(head, "os.so_reuseport") ? "os.so_reuseport" :
-                                                        "os.so_keepalive";
+                     atom_is(head, "os.so_keepalive") ? "os.so_keepalive" :
+                     atom_is(head, "os.ipproto_ip") ? "os.ipproto_ip" :
+                     atom_is(head, "os.ip_add_membership") ? "os.ip_add_membership" :
+                     atom_is(head, "os.ip_drop_membership") ? "os.ip_drop_membership" :
+                     atom_is(head, "os.ip_multicast_ttl") ? "os.ip_multicast_ttl" :
+                                                           "os.ip_multicast_loop";
     const size_t t = g->temp_counter++;
     if (!emit_block_line(g, "(let %%%zu (%s))", t, op)) return false;
     *out_type = make_type_atom("u32"); *out_temp = t; return true;

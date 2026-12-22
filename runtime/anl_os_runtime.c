@@ -3436,6 +3436,100 @@ int64_t anl_os_setsockopt(int64_t fd, uint32_t level, uint32_t optname,
 #endif
 }
 
+int64_t anl_os_setsockopt_ip_mreq(int64_t fd, uint32_t option,
+                                  const char *group_ip, int64_t group_len,
+                                  const char *iface_ip, int64_t iface_len) {
+#ifdef __linux__
+  if (fd < 0 || fd > (int64_t)INT_MAX) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (option != (uint32_t)IP_ADD_MEMBERSHIP &&
+      option != (uint32_t)IP_DROP_MEMBERSHIP) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  struct sockaddr_in group;
+  struct sockaddr_in iface;
+  if (!os_parse_v4(group_ip, group_len, 0u, &group)) return -1;
+  if (!os_parse_v4(iface_ip, iface_len, 0u, &iface)) return -1;
+  struct ip_mreq req;
+  memset(&req, 0, sizeof(req));
+  req.imr_multiaddr = group.sin_addr;
+  req.imr_interface = iface.sin_addr;
+  return setsockopt((int)fd, IPPROTO_IP, (int)option, &req,
+                    (socklen_t)sizeof(req)) == 0
+             ? 0
+             : -1;
+#else
+  (void)fd;
+  (void)option;
+  (void)group_ip;
+  (void)group_len;
+  (void)iface_ip;
+  (void)iface_len;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_setsockopt_ip_u8(int64_t fd, uint32_t option, uint32_t value) {
+#ifdef __linux__
+  if (fd < 0 || fd > (int64_t)INT_MAX) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (option != (uint32_t)IP_MULTICAST_TTL &&
+      option != (uint32_t)IP_MULTICAST_LOOP) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  if (value > 255u) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  unsigned char optval = (unsigned char)value;
+  return setsockopt((int)fd, IPPROTO_IP, (int)option, &optval,
+                    (socklen_t)sizeof(optval)) == 0
+             ? 0
+             : -1;
+#else
+  (void)fd;
+  (void)option;
+  (void)value;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
+int64_t anl_os_getsockopt_ip_u8(int64_t fd, uint32_t option) {
+#ifdef __linux__
+  if (fd < 0 || fd > (int64_t)INT_MAX) {
+    errno = ANL_EBADF;
+    return -1;
+  }
+  if (option != (uint32_t)IP_MULTICAST_TTL &&
+      option != (uint32_t)IP_MULTICAST_LOOP) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  unsigned char optval = 0;
+  socklen_t optlen = (socklen_t)sizeof(optval);
+  if (getsockopt((int)fd, IPPROTO_IP, (int)option, &optval, &optlen) != 0)
+    return -1;
+  if (optlen != (socklen_t)sizeof(optval)) {
+    errno = ANL_EINVAL;
+    return -1;
+  }
+  return (int64_t)optval;
+#else
+  (void)fd;
+  (void)option;
+  errno = OS_ENOSYS;
+  return -1;
+#endif
+}
+
 int64_t anl_os_socket_error(int64_t fd) {
 #ifdef _WIN32
   if (fd < 0) {

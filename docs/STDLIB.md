@@ -1318,7 +1318,7 @@ io alloc）：`socket_v4() -> i64`、`bind_v4(fd i64, ip string, port u32) -> bo
 - `fd_set_nonblock(fd i64) -> bool`：`fcntl` 读取 `F_GETFL` 后设置 `O_NONBLOCK`；失败返回 `false`；
 - `errno() -> i64`：返回当前线程 `errno` 值；
 - `set_errno(value i64) -> i64`：设置当前线程 `errno` 并返回旧值（供 provider 适配层保持与运行时一致的 `EINVAL`/`EBADF` 等错误码语义）；
-- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）、`sol_socket() -> u32`（1）、`so_reuseaddr() -> u32`（2）、`so_reuseport() -> u32`（15）、`so_keepalive() -> u32`（9）。
+- 常量函数：`read_event() -> u32`（1）、`write_event() -> u32`（2）、`error_event() -> u32`（4）、`af_unix() -> u32`（1）、`af_inet() -> u32`（2）、`af_inet6() -> u32`（10）、`shut_read() -> u32`（0）、`shut_write() -> u32`（1）、`shut_both() -> u32`（2）、`sol_socket() -> u32`（1）、`so_reuseaddr() -> u32`（2）、`so_reuseport() -> u32`（15）、`so_keepalive() -> u32`（9）、`ipproto_ip() -> u32`（0）、`ip_add_membership() -> u32`（35）、`ip_drop_membership() -> u32`（36）、`ip_multicast_ttl() -> u32`（33）、`ip_multicast_loop() -> u32`（34）。
 
 fd 与管道原语（均需要 `io` 效果；Linux 使用 POSIX fd/pipe2/fcntl，Windows 使用 Win32 句柄表与 `CreatePipe`/`DuplicateHandle` 并模拟 `F_GETFD`/`F_SETFD`/`F_GETFL`/`F_SETFL`/`F_DUPFD_CLOEXEC`，其他平台返回 `-1`/`false` 并设置 `ENOSYS`，`pipe_write` 不修改 `errno`）：
 
@@ -1452,6 +1452,9 @@ stat 元数据与路径原语（均需要 `io` 效果；Linux 使用 POSIX stat/
 - `set_reuseaddr(fd i64) -> bool`：设置 `SO_REUSEADDR=1`；
 - `setsockopt(fd i64, level u32, optname u32, optval u32) -> i64`：调用 `setsockopt(2)` 设置套接字选项（`level=sol_socket()`，`optname` 支持 `so_reuseaddr()`/`so_reuseport()`/`so_keepalive()`，`optval` 仅允许 0/1）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0` 或已关闭返回 `EBADF`，非法 level/optname/optval 返回 `EINVAL`，非 Linux 平台返回 `-1`/`ENOSYS`）；
 - `socket_error(fd i64) -> i64`：`getsockopt(SO_ERROR)`，返回待处理错误号（`0` 表示已连接），`getsockopt` 失败返回 `-1`；
+- `setsockopt_ip_mreq(fd i64, option u32, group_ip string, iface_ip string) -> i64`：设置 `IPPROTO_IP` IPv4 组播组成员关系（`option` 仅允许 `ip_add_membership()`/`ip_drop_membership()`），复用既有 `inet_pton` 点分十进制解析构造 `struct ip_mreq`（`group_ip` 为组地址，`iface_ip` 为接口地址，`0.0.0.0` 表示 `INADDR_ANY`）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0` 或已关闭返回 `EBADF`，非法 option 或非法/内嵌 NUL/超长地址返回 `EINVAL`，内核错误如重复加入 `EADDRINUSE`、未加入即离开 `EADDRNOTAVAIL`、接口不存在 `ENODEV` 原样保留；非 Linux 平台返回 `-1`/`ENOSYS`）；
+- `setsockopt_ip_u8(fd i64, option u32, value u32) -> i64`：设置 `IPPROTO_IP` 单字节组播选项（`option` 仅允许 `ip_multicast_ttl()`/`ip_multicast_loop()`，`value` 必须在 `0..255`）；成功返回 `0`，失败返回 `-1` 并保留 `errno`（`fd < 0` 或已关闭返回 `EBADF`，非法 option 或 `value > 255` 返回 `EINVAL`；非 Linux 平台返回 `-1`/`ENOSYS`）；
+- `getsockopt_ip_u8(fd i64, option u32) -> i64`：读取 `IPPROTO_IP` 单字节组播选项（`ip_multicast_ttl()`/`ip_multicast_loop()`）并返回 `0..255`；失败返回 `-1` 并保留 `errno`（`fd < 0` 或已关闭返回 `EBADF`，非法 option 返回 `EINVAL`；非 Linux 平台返回 `-1`/`ENOSYS`）；Linux 内核对非零 `IP_MULTICAST_LOOP` 读回归一化为 `1`；
 - `shutdown(fd i64, how u32) -> bool`：`shutdown`（`0`=读、`1`=写、`2`=双向），失败返回 `false`。
 
 事件掩码语义（始终为水平触发 level-triggered）：

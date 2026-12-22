@@ -10661,8 +10661,63 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     uint32_t optval = (uint32_t)(d->as.integer & 0xffffffffu);
     return val_i64_keep_errno(ev, anl_os_setsockopt(fd, level, optname, optval));
   }
+  if (atom_is(head, "os.setsockopt_ip_mreq")) {
+    if (len != 5) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.setsockopt_ip_mreq"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    anl_eval_value *d = frame_temp(ev, frame, items[4], items[4]);
+    if (a == NULL || b == NULL || c == NULL || d == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_STRING || d->type->kind != ANL_SEM_STRING) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.setsockopt_ip_mreq requires i64 fd, u32 option, string group_ip, string iface_ip");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t option = (uint32_t)(b->as.integer & 0xffffffffu);
+    long r = anl_os_setsockopt_ip_mreq(
+        fd, option, c->as.string_value.data, (long)c->as.string_value.len,
+        d->as.string_value.data, (long)d->as.string_value.len);
+    return val_i64_keep_errno(ev, (int64_t)r);
+  }
+  if (atom_is(head, "os.setsockopt_ip_u8")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.setsockopt_ip_u8"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *c = frame_temp(ev, frame, items[3], items[3]);
+    if (a == NULL || b == NULL || c == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT ||
+        c->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.setsockopt_ip_u8 requires i64 fd, u32 option, u32 value");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t option = (uint32_t)(b->as.integer & 0xffffffffu);
+    uint32_t value = (uint32_t)(c->as.integer & 0xffffffffu);
+    return val_i64_keep_errno(ev, anl_os_setsockopt_ip_u8(fd, option, value));
+  }
+  if (atom_is(head, "os.getsockopt_ip_u8")) {
+    if (len != 3) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os.getsockopt_ip_u8"); return NULL; }
+    anl_eval_value *a = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *b = frame_temp(ev, frame, items[2], items[2]);
+    if (a == NULL || b == NULL ||
+        a->type->kind != ANL_SEM_INT || b->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "os.getsockopt_ip_u8 requires i64 fd and u32 option");
+      return NULL;
+    }
+    long fd = (long)raw_signed(a->as.integer, 64);
+    uint32_t option = (uint32_t)(b->as.integer & 0xffffffffu);
+    return val_i64_keep_errno(ev, anl_os_getsockopt_ip_u8(fd, option));
+  }
   if (atom_is(head, "os.sol_socket") || atom_is(head, "os.so_reuseaddr") ||
-      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive")) {
+      atom_is(head, "os.so_reuseport") || atom_is(head, "os.so_keepalive") ||
+      atom_is(head, "os.ipproto_ip") || atom_is(head, "os.ip_add_membership") ||
+      atom_is(head, "os.ip_drop_membership") ||
+      atom_is(head, "os.ip_multicast_ttl") ||
+      atom_is(head, "os.ip_multicast_loop")) {
     if (len != 1) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "os socket constant op takes no operands");
       return NULL;
@@ -10670,7 +10725,12 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (atom_is(head, "os.sol_socket")) return val_u32(ev, 1u);
     if (atom_is(head, "os.so_reuseaddr")) return val_u32(ev, 2u);
     if (atom_is(head, "os.so_reuseport")) return val_u32(ev, 15u);
-    return val_u32(ev, 9u);
+    if (atom_is(head, "os.so_keepalive")) return val_u32(ev, 9u);
+    if (atom_is(head, "os.ipproto_ip")) return val_u32(ev, 0u);
+    if (atom_is(head, "os.ip_add_membership")) return val_u32(ev, 35u);
+    if (atom_is(head, "os.ip_drop_membership")) return val_u32(ev, 36u);
+    if (atom_is(head, "os.ip_multicast_ttl")) return val_u32(ev, 33u);
+    return val_u32(ev, 34u);
   }
   if (atom_is(head, "os.pipe") || atom_is(head, "os.pipe_write")) {
     if (len != 1) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid os pipe op"); return NULL; }

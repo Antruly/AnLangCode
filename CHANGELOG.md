@@ -37,6 +37,29 @@ conventional commit subjects.
   `docs/STDLIB.md` and `anlang/docs/STDLIB.md` byte-identically), Makefile, CI,
   skills, `scripts/check_sync.py` and changelog are synced.
 
+- `std.os` IPv4 multicast socket-option vertical slice: new
+  `setsockopt_ip_mreq(fd, option, group_ip, iface_ip) -> i64` (IPPROTO_IP
+  `IP_ADD_MEMBERSHIP`/`IP_DROP_MEMBERSHIP` via `struct ip_mreq`, reusing
+  existing dotted-quad parsing), `setsockopt_ip_u8(fd, option, value) -> i64`
+  (`IP_MULTICAST_TTL`/`IP_MULTICAST_LOOP`, value `0..255`), companion
+  `getsockopt_ip_u8(fd, option) -> i64` readback, and constant functions
+  `ipproto_ip()`/`ip_add_membership()`/`ip_drop_membership()`/
+  `ip_multicast_ttl()`/`ip_multicast_loop()`, lowered across the S-expression
+  frontend, checker, validator, reference interpreter, LLVM backend and
+  `runtime/anl_os_runtime.c`. On Linux these perform real `setsockopt(2)`/
+  `getsockopt(2)` calls with stable `EINVAL` for invalid addresses/options/
+  out-of-range values, `EBADF` for negative or closed descriptors, and
+  preserved kernel errno such as `EADDRINUSE`/`EADDRNOTAVAIL`/`ENODEV`;
+  non-Linux builds compile `ENOSYS` stubs. The thin `std.os` wrappers contain
+  no `unsafe`/`ptr.*` escapes. New `make os-udp-multicast-test`
+  (`tests/os_udp_multicast_smoke.py`, marker `OS_UDP_MULTICAST_OK`) covers
+  constants, real local multicast join/leave with send/receive, TTL/LOOP
+  set/readback, invalid parameter/closed-fd/duplicate-join negatives, static
+  effect/type/arity diagnostics, interpreter/native/ASan line-by-line parity
+  and `/proc/self/fd` leak checks. Docs (`docs/STDLIB.md` and
+  `anlang/docs/STDLIB.md` byte-identically), `docs/OS_BACKENDS.md`,
+  `docs/ANL_FORMAT.md`, `docs/AI_TOOLING.md`, Makefile, CI,
+  `scripts/check_sync.py` and changelog are synced.
 - `std.os` unconnected IPv4 UDP vertical slice: new non-blocking
   `sendto_v4(fd, data, ip, port) -> i64`, `recvfrom_v4(fd, max_len) -> string`,
   zero-copy `recvfrom_v4_into(fd, h, off, len) -> i64`, and per-thread source
