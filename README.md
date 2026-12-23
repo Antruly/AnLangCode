@@ -20,7 +20,7 @@
 [![VS Code extension](https://img.shields.io/badge/VS%20Code-0.1.6-007acc?style=flat-square)](editors/vscode)
 [![Status](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#current-status)
 
-[Quick start](#quick-start) · [How AnLangCode works](#how-anlangcode-works) · [What it can do](#what-anlangcode-can-do) · [Debugging](#debugging-in-vs-code) · [Benchmarks](#benchmarks) · [Current status](#current-status) · [Documentation](#documentation)
+[Quick start](#quick-start) · [How AnLangCode works](#how-anlangcode-works) · [What it can do](#what-anlangcode-can-do) · [Debugging](#debugging-in-vs-code) · [Benchmarks](#benchmarks) · [Requirements](#performance-requirements--capability-comparison) · [Current status](#current-status) · [Documentation](#documentation)
 
 <code>make && ./build/anlangc build examples/hello/hello.anl -o hello && ./hello</code>
 
@@ -281,6 +281,61 @@ bound yyjson C backend was removed after parity and benchmark sign-off
 (`tests/json_native_parity.py` compares the compiled native DOM against the
 reference interpreter; see `docs/BENCHMARKS.md` for cross-backend history).
 
+### Performance requirements & capability comparison
+
+The single data source is [`website/data/compiler-benchmarks.json`](website/data/compiler-benchmarks.json);
+field definitions and the update workflow are in
+[`docs/COMPILER_BENCHMARK_DATA.md`](docs/COMPILER_BENCHMARK_DATA.md), and the matching website section is
+[Requirements](https://antruly.github.io/AnLangCode/#requirements). The numbers below follow the README
+cross-language table (noted in this English README as a second run of the same workload, recorded to show
+variance) and [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md). `tests/bench/baseline.json` records a different
+gate-baseline run, so absolute times differ; the regression gate still uses the baseline file.
+
+**Performance requirements (gates)**
+
+| Requirement | Measured | Target | Status |
+|---|---|---|---|
+| Native runtime (compute) | AnLang 4.12 ms vs C/clang 3.27 ms = 1.26× C | ≤1.30× C | Over target |
+| Startup time | 0.40 ms vs C/clang 0.43 ms = 0.93× C | ≤1.0× C | Over target |
+| Native binary size | 16.0 KB vs C/clang 15.7 KB = 1.02× C (vs C++ 16.5 KB = 0.97×) | ≤1.10× C | Over target |
+| Compile speed | 84.6 ms vs C++/clang++ 181.9 ms = 2.15× faster (vs Rust/rustc 271.3 ms = 3.21× faster) | ≥1.50× faster than C++ | Over target |
+| 34 KB JSON DOM parse (vs C yyjson) | Roughly parity (~1.00×; 3-round median vs C -0.1%..+6.3%) | ≤0.769× (30% faster / ≤19.0 µs) | Unmet |
+| 5 MB JSON DOM parse (vs C yyjson) | ~0.31× C (68.8% faster; 68.6%..69.4% across 3 rounds) | ≤0.769× (≥30% faster) | Over target |
+
+- **Honest caveats**: compile speed beats C++/Rust, but Go (26.7 ms) and Python (10.6 ms) still have much
+  faster compile/startup overhead, and gcc/g++ also compile faster than AnLang. The 34 KB JSON DOM parse
+  misses its target: time goes to per-token string/key scanning, parent-frame state transitions and 4×u32
+  node writes; the stable iterative state machine is kept and the gap is reported honestly, with no
+  optimization task currently in progress. The 5 MB DOM parse meets the same ≥30% target.
+
+**Capability comparison (feature coverage ≠ ecosystem maturity)**
+
+| Capability | AnLang | C | C++ | Rust | Go | Python |
+|---|---|---|---|---|---|---|
+| Native compilation / no GC | Yes | Yes | Yes | Yes | Partial | No |
+| Memory safety by default | Yes | No | Partial | Yes | Yes | Yes |
+| Type / effect / ownership validation | Yes | Partial | Partial | Partial | Partial | No |
+| Built-in stdlib protocol coverage (JSON/HTTP1-3/gRPC/anio) | Yes | No | No | No | Partial | Partial |
+| Debugger / DAP | Yes | Third-party | Third-party | Third-party | Third-party | Partial |
+| MCP / AI tooling | Yes | Third-party | Third-party | Third-party | Third-party | Third-party |
+| C FFI | Yes | Yes | Yes | Yes | Partial | Yes |
+| Cross-platform | Partial | Yes | Yes | Yes | Yes | Yes |
+| Package management / ecosystem maturity | Limited | Mature | Mature | Mature | Mature | Mature |
+
+Feature coverage and tooling experience are not the same as ecosystem maturity or performance rankings;
+performance numbers describe one machine and one workload, not a universal guarantee. Protocol-library
+performance data lives on the [AnLang language site](https://antruly.github.io/AnLang/); this page does not
+repeat it. Full bilingual cell notes are in
+[`docs/COMPILER_BENCHMARK_DATA.md`](docs/COMPILER_BENCHMARK_DATA.md) and
+[`website/data/compiler-benchmarks.json`](website/data/compiler-benchmarks.json).
+
+**Known AnLang gaps**: primary verified platform is Linux x86_64 (Windows has a cross-build distribution
+path; macOS/BSD are not yet fully verified); closures are not implemented (see
+[`docs/CLOSURES.md`](docs/CLOSURES.md)); mutable globals are unsupported; import expansion is capped at
+64 modules / 32 imports per module / 1024 exported symbols; `i128`/`u128` are unsupported (`E_UNSUPPORTED`);
+there is no package manager; the ecosystem is far smaller than C/C++/Rust/Go/Python. Agent-Native language
+primitives are still planned ([Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18)).
+
 ### Gaps vs other languages (honest view)
 
 - **vs C/C++**: comparable runtime/binary; missing mature toolchains, ABI/ecosystem,
@@ -305,7 +360,7 @@ native LLVM backend, runtime providers, standard library sync and VS Code
 debugger are usable and covered by tests; platform coverage is currently Linux
 x86_64, and the standard library is still growing. Track work in the
 [issues](https://github.com/Antruly/AnLangCode/issues) and the
-[25 standard-library design docs](https://github.com/Antruly/AnLang/tree/main/docs).
+[standard-library design docs](https://github.com/Antruly/AnLang/tree/main/docs).
 
 The test suite covers compiler, validator, interpreter, native LLVM backend,
 stdlib and provider conformance:

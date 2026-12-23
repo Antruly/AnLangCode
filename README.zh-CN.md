@@ -20,7 +20,7 @@
 [![VS Code 扩展](https://img.shields.io/badge/VS%20Code-0.1.6-007acc?style=flat-square)](editors/vscode)
 [![状态](https://img.shields.io/badge/status-pre--1.0%20%C2%B7%20in%20development-orange?style=flat-square)](#当前状态)
 
-[快速开始](#快速开始) · [AnLangCode 如何工作](#anlangcode-如何工作) · [能做什么](#anlangcode-能做什么) · [调试](#vs-code-调试) · [性能基准](#性能基准) · [当前状态](#当前状态) · [文档](#文档)
+[快速开始](#快速开始) · [AnLangCode 如何工作](#anlangcode-如何工作) · [能做什么](#anlangcode-能做什么) · [调试](#vs-code-调试) · [性能基准](#性能基准) · [性能要求](#性能要求与功能对比) · [当前状态](#当前状态) · [文档](#文档)
 
 <code>make && ./build/anlangc build examples/hello/hello.anl -o hello && ./hello</code>
 
@@ -253,6 +253,55 @@ Go/Python/Java/C# 生态与运行时更成熟。
 `std.json` 现已默认使用纯 AnLang SIMD DOM 与校验器；早期内置的 yyjson C 后端在完成
 语义对齐与基准验收后已移除（`tests/json_native_parity.py` 比较原生二进制与参考解释器；
 历史对照数据见 `docs/BENCHMARKS.md`）。
+
+### 性能要求与功能对比
+
+数据入口为 [`website/data/compiler-benchmarks.json`](website/data/compiler-benchmarks.json)（唯一数据源），字段与更新流程见
+[`docs/COMPILER_BENCHMARK_DATA.md`](docs/COMPILER_BENCHMARK_DATA.md)，官网对应区块见[性能要求](https://antruly.github.io/AnLangCode/#requirements)。
+性能数字沿用上述 README 跨语言性能表（英文 README 注明为同一负载第二次实测，用于展示波动）与
+[`docs/BENCHMARKS.md`](docs/BENCHMARKS.md)；`tests/bench/baseline.json` 是另一次门禁基线运行，
+绝对耗时不同，回归门禁仍以基线文件为准。
+
+**性能要求（门禁）**
+
+| 要求 | 当前实测 | 目标线 | 状态 |
+|---|---|---|---|
+| 原生运行时间（compute） | AnLang 4.12 ms vs C/clang 3.27 ms = 1.26× C | ≤1.30× C | 过线 |
+| 启动时间 | 0.40 ms vs C/clang 0.43 ms = 0.93× C | ≤1.0× C | 过线 |
+| 原生二进制大小 | 16.0 KB vs C/clang 15.7 KB = 1.02× C（vs C++ 16.5 KB = 0.97×） | ≤1.10× C | 过线 |
+| 编译速度 | 84.6 ms vs C++/clang++ 181.9 ms = 2.15× faster（vs Rust/rustc 271.3 ms = 3.21× faster） | ≥1.50× faster than C++ | 过线 |
+| 34 KB JSON DOM 解析（vs C yyjson） | 基本持平（约 1.00×；3 轮中位相对 C -0.1%～+6.3%） | ≤0.769×（领先 30% / ≤19.0 µs） | 未达 |
+| 5 MB JSON DOM 解析（vs C yyjson） | 约 0.31× C（领先 68.8%；3 轮 68.6%～69.4%） | ≤0.769×（领先 ≥30%） | 过线 |
+
+- **诚实说明**：编译速度虽对 C++/Rust 达标，但 Go（26.7 ms）与 Python（10.6 ms）编译/启动开销仍更快，
+  gcc/g++ 编译也快于 AnLang。34 KB JSON DOM 解析未达目标：耗时集中在逐 token 字符串/键扫描、
+  父帧状态转移与 4×u32 节点写入；目前保留稳定的迭代状态机实现并如实报告差距，没有进行中的优化任务。
+  5 MB DOM 解析按同一领先 ≥30% 口径达标。
+
+**能力对比（功能覆盖 ≠ 生态成熟度）**
+
+| 能力 | AnLang | C | C++ | Rust | Go | Python |
+|---|---|---|---|---|---|---|
+| 原生编译 / 无 GC | 是 | 是 | 是 | 是 | 部分 | 否 |
+| 默认内存安全 | 是 | 否 | 部分 | 是 | 是 | 是 |
+| 类型 / effect / 所有权验证 | 是 | 部分 | 部分 | 部分 | 部分 | 否 |
+| 内置标准库协议覆盖（JSON/HTTP1-3/gRPC/anio） | 是 | 否 | 否 | 否 | 部分 | 部分 |
+| 调试器 / DAP | 是 | 第三方 | 第三方 | 第三方 | 第三方 | 部分 |
+| MCP / AI 工具链 | 是 | 第三方 | 第三方 | 第三方 | 第三方 | 第三方 |
+| C FFI | 是 | 是 | 是 | 是 | 部分 | 是 |
+| 跨平台 | 部分 | 是 | 是 | 是 | 是 | 是 |
+| 包管理 / 生态成熟度 | 有限 | 成熟 | 成熟 | 成熟 | 成熟 | 成熟 |
+
+功能覆盖与工具体验不等于生态成熟度或性能排名；性能数字是本机同一负载测量，不是跨机器普适保证。
+标准库协议库的性能数据见 [AnLang 语言官网](https://antruly.github.io/AnLang/)，本页不重复列出。
+完整单元格中英文说明见 [`docs/COMPILER_BENCHMARK_DATA.md`](docs/COMPILER_BENCHMARK_DATA.md) 与
+[`website/data/compiler-benchmarks.json`](website/data/compiler-benchmarks.json)。
+
+**AnLang 已知缺口**：主要验证平台为 Linux x86_64（Windows 有交叉编译分发路径，macOS/BSD 等尚未充分验证）；
+闭包未实现（见 [`docs/CLOSURES.md`](docs/CLOSURES.md)）；不支持可变全局变量；导入展开上限为
+64 个模块 / 每模块 32 个导入 / 1024 个导出符号；`i128`/`u128` 不支持（`E_UNSUPPORTED`）；无包管理；
+生态远小于 C/C++/Rust/Go/Python。Agent-Native 语言原语仍在计划中
+（[Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18)）。
 
 ### 与其他语言的差距（诚实视角）
 
