@@ -1272,6 +1272,12 @@ static bool place_ptr_ex(bfn *f, const anl_sexpr *e, const anl_sexpr **out_cty,
                          char **out_ptr, size_t *out_align);
 static bool type_needs_drop(bctx *b, const anl_sexpr *t);
 static const char *drop_helper(bctx *b, const anl_sexpr *t);
+static const anl_sexpr *b_capture_list_of(const anl_sexpr *t);
+static bool b_capture_env_layout(bctx *b, const anl_sexpr *capture_list,
+                                 const anl_sexpr *at,
+                                 const anl_sexpr **types,
+                                 size_t *offsets, size_t *out_count,
+                                 size_t *out_total, size_t *out_align);
 static bool emit_drop_mem(bfn *f, const anl_sexpr *t, char *ptr);
 static bool emit_drop_value(bfn *f, const anl_sexpr *t, const char *llty,
                             const char *val);
@@ -1821,9 +1827,45 @@ static const char *drop_helper(bctx *b, const anl_sexpr *t) {
           "define internal dso_local void @%s(ptr %%p) nounwind {\n"
           "entry:\n"
           "  %%v = load ptr, ptr %%p, align 8\n"
-          "  call void @anl_obj_free(ptr %%v)\n"
-          "  ret void\n"
-          "}\n\n", name);
+          "  %%isnull = icmp eq ptr %%v, null\n"
+          "  br i1 %%isnull, label %%done, label %%body\n"
+          "body:\n", name);
+      const anl_sexpr *caps = b_capture_list_of(t);
+      if (ok && caps != NULL && caps->as.list.len >= 2u) {
+        const anl_sexpr *types[64];
+        size_t offsets[64];
+        size_t got = 0, total = 0, align = 0;
+        if (!b_capture_env_layout(b, caps, t, types, offsets, &got, &total,
+                                  &align)) {
+          ok = false;
+        }
+        (void)got;
+        (void)total;
+        (void)align;
+        for (size_t i = caps->as.list.len - 1u; ok && i >= 1u; --i) {
+          const anl_sexpr *cap_form = caps->as.list.items[i];
+          if (!form_is(cap_form, "move")) continue;
+          const anl_sexpr *cap_ty = types[i - 1u];
+          if (!type_needs_drop(b, cap_ty)) continue;
+          const char *cap_fn = drop_helper(b, cap_ty);
+          if (cap_fn == NULL) {
+            ok = false;
+            break;
+          }
+          ok = b_append(b, &def,
+              "  %%cdp%zu = getelementptr i8, ptr %%v, i64 %zu\n"
+              "  call void @%s(ptr %%cdp%zu)\n",
+              i, offsets[i - 1u], cap_fn, i);
+        }
+      }
+      if (ok) {
+        ok = b_append(b, &def,
+            "  call void @anl_obj_free(ptr %%v)\n"
+            "  br label %%done\n"
+            "done:\n"
+            "  ret void\n"
+            "}\n\n");
+      }
     } else if (atom_eq(h, "array") && t->as.list.len == 3) {
       const anl_sexpr *elem = t->as.list.items[1];
       const anl_sexpr *len_atom = t->as.list.items[2];
@@ -3955,9 +3997,10 @@ static bool b_capture_env_layout(bctx *b, const anl_sexpr *capture_list,
   size_t max_align = 8u;
   for (size_t i = 0; i < count; ++i) {
     const anl_sexpr *cap = capture_list->as.list.items[i + 1u];
-    if (!form_is(cap, "copy") || cap->as.list.len != 2u) {
-      if (form_is(cap, "move") || form_is(cap, "borrow") ||
-          form_is(cap, "borrow-mut")) {
+    const bool is_copy = form_is(cap, "copy");
+    const bool is_move = form_is(cap, "move");
+    if ((!is_copy && !is_move) || cap->as.list.len != 2u) {
+      if (form_is(cap, "borrow") || form_is(cap, "borrow-mut")) {
         return bfail(b, cap,
                      "closure capture mode is not supported in this version");
       }
@@ -4195,9 +4238,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     if (env_ty->as.list.items[0] == NULL) return false;
     for (size_t i = 0; i < count; ++i) {
       const anl_sexpr *cap = it[i + 1u];
-      if (!form_is(cap, "copy") || cap->as.list.len != 2u) {
-        if (form_is(cap, "move") || form_is(cap, "borrow") ||
-            form_is(cap, "borrow-mut")) {
+      const bool is_copy = form_is(cap, "copy");
+      const bool is_move = form_is(cap, "move");
+      if ((!is_copy && !is_move) || cap->as.list.len != 2u) {
+        if (form_is(cap, "borrow") || form_is(cap, "borrow-mut")) {
           return bfail(b, cap,
                        "closure capture mode is not supported in this version");
         }
@@ -4214,7 +4258,8 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       }
       anl_sexpr *item = b_sexpr_list(b, 2u);
       if (item == NULL) return false;
-      item->as.list.items[0] = b_sexpr_atom(b, "copy", 4);
+      item->as.list.items[0] =
+          is_move ? b_sexpr_atom(b, "move", 4) : b_sexpr_atom(b, "copy", 4);
       item->as.list.items[1] = (anl_sexpr *)cty;
       if (item->as.list.items[0] == NULL) return false;
       env_ty->as.list.items[i + 1u] = item;
@@ -4293,17 +4338,83 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     char *p = new_val(f);
     char *v = new_val(f);
     if (p == NULL || v == NULL) return false;
+    const size_t slot_align =
+        natural_align_of(b, ty) ? natural_align_of(b, ty) : 1;
     em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", p, eval, offsets[index]);
-    em(f, "  %s = load %s, ptr %s, align %zu", v, llty, p,
-       natural_align_of(b, ty) ? natural_align_of(b, ty) : 1);
+    em(f, "  %s = load %s, ptr %s, align %zu", v, llty, p, slot_align);
+    const anl_sexpr *cap_form = caps->as.list.items[index + 1u];
+    if (form_is(cap_form, "move")) {
+      em(f, "  store %s zeroinitializer, ptr %s, align %zu", llty, p,
+         slot_align);
+    }
     *ot = llty;
     *ov = v;
     *oct = ty;
     return true;
   }
   if (atom_eq(it[0], "capture.set")) {
-    return bfail(b, op,
-                 "mutable closure captures are not supported in this version");
+    if (len != 4u || !is_atom(it[2])) {
+      return bfail(b, op,
+                   "capture.set requires environment, slot index and value");
+    }
+    char *ety = NULL;
+    char *eval = NULL;
+    const anl_sexpr *ecty = NULL;
+    if (!resolve_operand(f, it[1], &ety, &eval, &ecty)) return false;
+    (void)ety;
+    const anl_sexpr *caps = b_capture_list_of(ecty);
+    if (caps == NULL || !is_list(ecty) || ecty->as.list.len == 0 ||
+        !is_atom(ecty->as.list.items[0]) ||
+        !atom_eq(ecty->as.list.items[0], "capture-env")) {
+      return bfail(b, it[1], "capture.set requires a capture environment");
+    }
+    size_t index = 0;
+    for (size_t i = 0; i < it[2]->as.atom.len; ++i) {
+      char c = it[2]->as.atom.data[i];
+      if (c < '0' || c > '9') {
+        return bfail(b, it[2], "malformed capture slot index");
+      }
+      index = index * 10u + (size_t)(c - '0');
+    }
+    if (caps->as.list.len < 2u || index >= caps->as.list.len - 1u) {
+      return bfail(b, it[2], "capture slot index is out of range");
+    }
+    const anl_sexpr *cap_form = caps->as.list.items[index + 1u];
+    if (!form_is(cap_form, "move")) {
+      return bfail(b, op, form_is(cap_form, "copy")
+                              ? "cannot mutate copy capture"
+                              : "closure capture mode is not supported in "
+                                "this version");
+    }
+    const anl_sexpr *types[64];
+    size_t offsets[64];
+    size_t got = 0, total = 0, align = 0;
+    if (!b_capture_env_layout(b, caps, op, types, offsets, &got, &total,
+                              &align)) {
+      return false;
+    }
+    (void)got;
+    (void)total;
+    (void)align;
+    const anl_sexpr *slot_ty = types[index];
+    char *slot_llty = lltype(b, slot_ty);
+    if (slot_llty == NULL) return false;
+    char *vty = NULL;
+    char *val = NULL;
+    const anl_sexpr *vcty = NULL;
+    if (!resolve_operand(f, it[3], &vty, &val, &vcty)) return false;
+    (void)vcty;
+    const size_t slot_align =
+        natural_align_of(b, slot_ty) ? natural_align_of(b, slot_ty) : 1;
+    char *p = new_val(f);
+    if (p == NULL) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", p, eval,
+       offsets[index]);
+    if (type_needs_drop(b, slot_ty)) {
+      if (!emit_drop_mem(f, slot_ty, p)) return false;
+    }
+    em(f, "  store %s %s, ptr %s, align %zu", slot_llty, val, p, slot_align);
+    return true;
   }
   if (atom_eq(it[0], "closure.make")) {
     if (len != 3u || !is_atom(it[2])) {
@@ -4410,8 +4521,33 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     }
     char *vty = NULL;
     char *val = NULL;
-    if (!resolve_operand(f, it[1], &vty, &val, NULL)) return false;
+    const anl_sexpr *vcty = NULL;
+    if (!resolve_operand(f, it[1], &vty, &val, &vcty)) return false;
     (void)vty;
+    const anl_sexpr *caps = b_capture_list_of(vcty);
+    if (caps != NULL && caps->as.list.len >= 2u) {
+      const anl_sexpr *types[64];
+      size_t offsets[64];
+      size_t got = 0, total = 0, align = 0;
+      if (!b_capture_env_layout(b, caps, op, types, offsets, &got, &total,
+                                &align)) {
+        return false;
+      }
+      (void)got;
+      (void)total;
+      (void)align;
+      for (size_t i = caps->as.list.len - 1u; i >= 1u; --i) {
+        const anl_sexpr *cap_form = caps->as.list.items[i];
+        if (!form_is(cap_form, "move")) continue;
+        const anl_sexpr *cap_ty = types[i - 1u];
+        if (!type_needs_drop(b, cap_ty)) continue;
+        char *dp = new_val(f);
+        if (dp == NULL) return false;
+        em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", dp, val,
+           offsets[i - 1u]);
+        if (!emit_drop_mem(f, cap_ty, dp)) return false;
+      }
+    }
     em(f, "  call void @anl_obj_free(ptr %s)", val);
     return true;
   }
