@@ -32,6 +32,7 @@
         <a href="#why"><span data-en="Why">为什么</span></a>
         <a href="#pipeline"><span data-en="Pipeline">管线</span></a>
         <a href="#bench"><span data-en="Benchmarks">跑分</span></a>
+        <a href="#requirements"><span data-en="Requirements">要求</span></a>
         <a href="#debug"><span data-en="Debugger">调试</span></a>
         <a href="#ai"><span data-en="AI tooling">AI 工具链</span></a>
         <a href="https://antruly.github.io/AnLang/"><span data-en="AnLang language">AnLang 语言</span></a>
@@ -80,9 +81,9 @@
           </a>
         </div>
         <div class="hero-proof reveal reveal--delay-4">
-          <span><strong>4.8</strong> ms <small data-en="compute">综合计算</small></span>
-          <span><strong>82.9</strong> ms <small data-en="compile">编译耗时</small></span>
-          <span><strong>15.9</strong> KB <small data-en="binary">原生二进制</small></span>
+          <span><strong>4.12</strong> ms <small data-en="compute">综合计算</small></span>
+          <span><strong>84.6</strong> ms <small data-en="compile">编译耗时</small></span>
+          <span><strong>16.0</strong> KB <small data-en="binary">原生二进制</small></span>
           <span><strong>2.6</strong> MB <small data-en="peak RSS">峰值内存</small></span>
         </div>
         <p class="hero-eyebrow-note reveal" data-en="Same machine (i7-14700K, Linux x86_64), same workload; medians of repeated runs — see benchmarks below.">
@@ -148,7 +149,7 @@
 <span class="ln">8</span><span class="kw">$</span> anlangc anh src/util.anl -o src/util.anh
 <span class="ln">9</span><span class="kw">$</span> anlangc fmt --write src/main.anl
 <span class="ln">10</span>formatted src/main.anl</code></pre>
-                <div class="terminal-footer"><span class="terminal-status"><i></i> incremental cache · .anh interfaces</span><span class="terminal-doc">18 MCP tools · 31 stdlib modules</span></div>
+                <div class="terminal-footer"><span class="terminal-status"><i></i> incremental cache · .anh interfaces</span><span class="terminal-doc">18 MCP tools · 69 stdlib modules</span></div>
               </div>
             </article>
             <article class="code-slide" data-label="MCP · AI driven">
@@ -201,9 +202,9 @@
 
     <section class="stats-strip section-shell" aria-label="AnLangCode 概览">
       <div class="stat reveal"><strong data-count="24" data-suffix="">24</strong><span data-en="functional test groups<br><small>every gate green on Linux x86_64</small>">功能测试组<br><small>Linux x86_64 全部门禁通过</small></span></div>
-      <div class="stat reveal reveal--delay-1"><strong data-count="31" data-suffix="">31</strong><span data-en="stdlib modules<br><small>providers replaceable</small>">标准库模块<br><small>provider 可替换</small></span></div>
+      <div class="stat reveal reveal--delay-1"><strong data-count="69" data-suffix="">69</strong><span data-en="stdlib modules<br><small>providers replaceable</small>">标准库模块<br><small>provider 可替换</small></span></div>
       <div class="stat reveal reveal--delay-2"><strong data-count="18" data-suffix="">18</strong><span data-en="MCP tools<br><small>7 resources · sync gated</small>">MCP 工具<br><small>7 个资源 · 同步门禁</small></span></div>
-      <div class="stat reveal reveal--delay-3"><strong data-count="4.8" data-suffix="ms">4.8ms</strong><span data-en="compute workload<br><small>same league as C / C++</small>">综合计算负载<br><small>与 C / C++ 同一量级</small></span></div>
+      <div class="stat reveal reveal--delay-3"><strong data-count="4.12" data-suffix="ms">4.12ms</strong><span data-en="compute workload<br><small>same league as C / C++</small>">综合计算负载<br><small>与 C / C++ 同一量级</small></span></div>
     </section>
 
     <section class="section-shell section" id="why" aria-labelledby="why-title">
@@ -310,7 +311,7 @@
           <div class="bar-row"><span class="name">Rust / rustc</span><div class="bar-track"><i class="bar-fill" style="--w:100%; --d:180ms"></i></div><span class="value">271.3 ms</span></div>
           <div class="bar-row"><span class="name">Go / go</span><div class="bar-track"><i class="bar-fill" style="--w:10%; --d:240ms"></i></div><span class="value">26.7 ms</span></div>
           <div class="bar-row"><span class="name">Python</span><div class="bar-track"><i class="bar-fill" style="--w:4%; --d:300ms"></i></div><span class="value">10.6 ms</span></div>
-          <p class="chart-foot" data-en="AnLang compiles ~2.3× faster than C++ and ~3.4× faster than Rust in this run; Go and Python still start faster.">本轮实测 AnLang 编译比 C++ 快约 2.3×、比 Rust 快约 3.4×；Go/Python 启动编译仍更快。</p>
+          <p class="chart-foot" data-en="AnLang compiles ~2.15× faster than C++ and ~3.21× faster than Rust in this run; Go and Python still start faster.">本轮实测 AnLang 编译比 C++ 快约 2.15×、比 Rust 快约 3.21×；Go/Python 启动编译仍更快。</p>
         </article>
         <article class="chart-card reveal reveal--delay-2">
           <div class="chart-head"><h3 data-en="Native binary size">原生二进制大小</h3><span>KB · log scale</span></div>
@@ -359,8 +360,22 @@
       <div class="test-grid">
         <div class="test-card reveal"><strong>24 / 24</strong><span data-en="functional test groups pass<br>make test">功能测试组通过<br><code>make test</code></span></div>
         <div class="test-card reveal reveal--delay-1"><strong>24 / 24</strong><span data-en="ASan + UBSan clean<br>make sanitize · C17 fallback">ASan + UBSan 无告警<br><code>make sanitize</code> · C17 回退</span></div>
-        <div class="test-card reveal reveal--delay-2"><strong>31</strong><span data-en="stdlib modules synced<br>make sync-test · provider-test">标准库模块同步通过<br><code>make sync-test</code> · <code>make provider-test</code></span></div>
+        <div class="test-card reveal reveal--delay-2"><strong>69</strong><span data-en="stdlib modules synced<br>make sync-test · provider-test">标准库模块同步通过<br><code>make sync-test</code> · <code>make provider-test</code></span></div>
         <div class="test-card reveal reveal--delay-3"><strong>0</strong><span data-en="failed gates in CI<br>functional · sanitizer · debug · bench · extension">CI 门禁失败数<br>功能 · sanitizer · 调试 · 基准 · 扩展</span></div>
+      </div>
+    </section>
+
+    <section class="section-shell section requirements-section" id="requirements" aria-labelledby="requirements-title">
+      <div class="section-heading reveal">
+        <p class="eyebrow">Requirements · published targets</p>
+        <h2 id="requirements-title" data-en="Targets we publish,<br><span class='gradient-text'>including the one we miss.</span>">我们公开目标线，<br><span class="gradient-text">也包括没达到的那一项。</span></h2>
+        <p data-en="Performance requirements are read live from website/data/compiler-benchmarks.json: measured value, target line and status. Values describe this machine and workload (Intel Core i7-14700K, Linux x86_64, -O2), not a universal guarantee.">
+          性能要求从 <code>website/data/compiler-benchmarks.json</code> 实时读取：当前实测、目标线与状态。
+          数值描述本机与本负载（Intel Core i7-14700K，Linux x86_64，-O2），不是跨机器普适保证。
+        </p>
+      </div>
+      <div class="requirements-app" id="requirements-app" data-src="data/compiler-benchmarks.json" aria-live="polite">
+        <p class="req-loading" data-en="Loading requirements…">正在加载性能要求…</p>
       </div>
     </section>
 
@@ -491,7 +506,7 @@
         <a class="doc-card reveal reveal--delay-1" href="https://github.com/Antruly/AnLangCode/blob/main/docs/VALIDATOR.md" target="_blank" rel="noopener"><span>docs/VALIDATOR.md</span><h3 data-en="Validator">验证器</h3><p data-en="Ownership, borrows, regions, effects and unsafe boundaries.">所有权、借用、region、effect 与 unsafe 边界。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
         <a class="doc-card reveal reveal--delay-2" href="https://github.com/Antruly/AnLangCode/blob/main/docs/AI_TOOLING.md" target="_blank" rel="noopener"><span>docs/AI_TOOLING.md</span><h3 data-en="AI tooling">AI 工具链</h3><p data-en="MCP tools, resources, agent skills and the sync gate.">MCP 工具、资源、Agent 技能与同步门禁。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
         <a class="doc-card reveal" href="https://github.com/Antruly/AnLangCode/blob/main/docs/C_FFI.md" target="_blank" rel="noopener"><span>docs/C_FFI.md</span><h3 data-en="C FFI">C 库互操作</h3><p data-en="Calling C libraries through explicit unsafe wrappers.">通过显式 unsafe 封装调用 C 库。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
-        <a class="doc-card reveal reveal--delay-1" href="https://github.com/Antruly/AnLangCode/blob/main/docs/STDLIB.md" target="_blank" rel="noopener"><span>docs/STDLIB.md</span><h3 data-en="Standard library">标准库 API</h3><p data-en="31 modules across core, systems, data, crypto and concurrency.">覆盖核心、系统、数据、加密与并发的 31 个模块。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
+        <a class="doc-card reveal reveal--delay-1" href="https://github.com/Antruly/AnLangCode/blob/main/docs/STDLIB.md" target="_blank" rel="noopener"><span>docs/STDLIB.md</span><h3 data-en="Standard library">标准库 API</h3><p data-en="69 modules across core, systems, data, crypto and concurrency.">覆盖核心、系统、数据、加密与并发的 69 个模块。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
         <a class="doc-card reveal reveal--delay-2" href="https://github.com/Antruly/AnLangCode/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener"><span>CONTRIBUTING.md</span><h3 data-en="Contributing">参与贡献</h3><p data-en="Scope, conventional commits, evidence and human-owner readiness.">范围、Conventional Commits、证据要求与人工负责人 readiness。</p><span class="more" data-en="Open doc →">打开文档 →</span></a>
       </div>
     </section>

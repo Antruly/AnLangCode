@@ -25,16 +25,19 @@
 
   /* ---------- bilingual toggle (zh-CN default, data-en holds English HTML) ---------- */
   const langButton = document.querySelector('#lang-toggle');
-  const i18nNodes = Array.from(document.querySelectorAll('[data-en]'));
-  i18nNodes.forEach((el) => { el.dataset.zh = el.innerHTML; });
   const applyLang = (lang) => {
     root.lang = lang === 'en' ? 'en' : 'zh-CN';
     document.querySelectorAll('[data-en]').forEach((el) => {
+      if (el.dataset.zh === undefined) el.dataset.zh = el.innerHTML;
       el.innerHTML = lang === 'en' ? el.dataset.en : el.dataset.zh;
     });
     document.querySelectorAll('[data-en-label]').forEach((el) => {
-      const zh = el.dataset.zhLabel || (el.dataset.zhLabel = el.getAttribute('aria-label') || '');
-      el.setAttribute('aria-label', lang === 'en' ? el.dataset.enLabel : zh);
+      if (el.dataset.zhLabel === undefined) el.dataset.zhLabel = el.getAttribute('aria-label') || '';
+      el.setAttribute('aria-label', lang === 'en' ? el.dataset.enLabel : el.dataset.zhLabel);
+    });
+    document.querySelectorAll('[data-en-title]').forEach((el) => {
+      if (el.dataset.zhTitle === undefined) el.dataset.zhTitle = el.getAttribute('title') || '';
+      el.setAttribute('title', lang === 'en' ? el.dataset.enTitle : el.dataset.zhTitle);
     });
     if (langButton) {
       langButton.textContent = lang === 'en' ? '中文' : 'EN';
@@ -387,6 +390,192 @@
       };
       requestAnimationFrame(loop);
     }
+  }
+
+  /* ---------- published performance requirements & capability matrix ---------- */
+  const requirementsApp = document.getElementById('requirements-app');
+  if (requirementsApp) {
+    const escapeHtml = (value) => String(value == null ? '' : value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+    const attr = escapeHtml;
+    const stateMeta = {
+      pass: { cls: 'pass', icon: '✓', zh: '过线', en: 'Over target' },
+      fail: { cls: 'fail', icon: '✕', zh: '未达', en: 'Unmet' },
+      partial: { cls: 'partial', icon: '◐', zh: '部分', en: 'Partial' },
+    };
+    const formatNumber = (value) => {
+      const number = Number(value);
+      return Number.isFinite(number) ? String(number) : escapeHtml(value);
+    };
+    const renderRequirements = (data) => {
+      const requirements = Array.isArray(data.requirements) ? data.requirements : [];
+      const toolchains = Array.isArray(data.toolchains) ? data.toolchains : [];
+      const byName = new Map(toolchains.map((item) => [item.name, item]));
+      const anlang = byName.get('AnLang / clang');
+      const cClang = byName.get('C / clang');
+      const cppClang = byName.get('C++ / clang++');
+      const rust = byName.get('Rust / rustc');
+
+      const reqCards = requirements.map((req) => {
+        const state = stateMeta[req.state] || stateMeta.partial;
+        const current = Number(req.current) || 0;
+        const target = Number(req.target) || 0;
+        const scale = Math.max(Math.abs(current), Math.abs(target), 1e-9) * 1.15;
+        const pct = Math.max(0, Math.min(100, (current / scale) * 100));
+        const targetPct = Math.max(0, Math.min(100, (target / scale) * 100));
+        return `
+          <article class="req-card req-card--${state.cls} reveal" data-req-id="${attr(req.id)}">
+            <div class="req-head">
+              <div>
+                <span class="req-id">${escapeHtml(req.id)}</span>
+                <h3 data-en="${attr(req.label_en)}">${escapeHtml(req.label_zh)}</h3>
+              </div>
+              <span class="req-badge req-badge--${state.cls}">
+                <span class="req-badge-icon" aria-hidden="true">${state.icon}</span>
+                <span data-en="${attr(state.en)}">${escapeHtml(state.zh)}</span>
+              </span>
+            </div>
+            <div class="req-metrics">
+              <div class="req-metric">
+                <small data-en="Current">当前实测</small>
+                <strong>${escapeHtml(formatNumber(current))}</strong>
+                <em>${escapeHtml(req.unit || '')}</em>
+              </div>
+              <div class="req-metric">
+                <small data-en="Target">目标线</small>
+                <strong>${escapeHtml(formatNumber(target))}</strong>
+                <em>${escapeHtml(req.unit || '')}</em>
+              </div>
+            </div>
+            <div class="req-bar-wrap">
+              <div class="req-bar-track" role="img" aria-label="${attr(req.label_zh)}: ${attr(formatNumber(current))} ${attr(req.unit || '')}" data-en-label="${attr(req.label_en)}: ${attr(formatNumber(current))} ${attr(req.unit || '')}">
+                <i class="req-bar-fill" style="--pct:${pct.toFixed(1)}%"></i>
+                <span class="req-target-line" style="--target-pct:${targetPct.toFixed(1)}%"></span>
+              </div>
+              <span class="req-bar-caption">
+                <span class="req-target-swatch" aria-hidden="true"></span>
+                <span data-en="Target line">目标线</span>
+              </span>
+            </div>
+            <p class="req-display" data-en="${attr(req.display_en)}">${escapeHtml(req.display_zh)}</p>
+            <p class="req-note" data-en="${attr(req.note_en)}">${escapeHtml(req.note_zh)}</p>
+          </article>`;
+      }).join('');
+
+      const snapshotItems = anlang ? [
+        {
+          zh: '综合计算', en: 'Compute',
+          value: `${formatNumber(anlang.compute_ms)} ms`,
+          ref: cClang && cppClang ? `C ${formatNumber(cClang.compute_ms)} ms · C++ ${formatNumber(cppClang.compute_ms)} ms` : '',
+        },
+        {
+          zh: '编译耗时', en: 'Compile',
+          value: `${formatNumber(anlang.compile_ms)} ms`,
+          ref: cppClang && rust ? `C++ ${formatNumber(cppClang.compile_ms)} ms · Rust ${formatNumber(rust.compile_ms)} ms` : '',
+        },
+        {
+          zh: '原生二进制', en: 'Binary',
+          value: `${formatNumber(anlang.artifact_kb)} KB`,
+          ref: cClang && cppClang ? `C ${formatNumber(cClang.artifact_kb)} KB · C++ ${formatNumber(cppClang.artifact_kb)} KB` : '',
+        },
+        {
+          zh: '启动时间', en: 'Startup',
+          value: `${formatNumber(anlang.startup_ms)} ms`,
+          ref: cClang ? `C ${formatNumber(cClang.startup_ms)} ms` : '',
+        },
+      ].map((item) => `
+        <div class="tool-snap">
+          <span data-en="${attr(item.en)}">${escapeHtml(item.zh)}</span>
+          <strong>${escapeHtml(item.value)}</strong>
+          <small>${escapeHtml(item.ref)}</small>
+        </div>`).join('') : '';
+      const snapshotHtml = snapshotItems ? `<div class="tool-snapshot reveal">${snapshotItems}</div>` : '';
+
+      const matrix = data.feature_matrix || {};
+      const languages = Array.isArray(matrix.languages) ? matrix.languages : [];
+      const rows = Array.isArray(matrix.rows) ? matrix.rows : [];
+      const matrixHead = `<tr><th data-en="Capability">能力</th>${languages.map((lang) => `<th>${escapeHtml(lang.label)}</th>`).join('')}</tr>`;
+      const matrixBody = rows.map((row) => {
+        const cells = row.cells || {};
+        const tds = languages.map((lang) => {
+          const cell = cells[lang.id] || {};
+          const value = cell.value || 'no';
+          const titleZh = cell.note_zh || '';
+          const titleEn = cell.note_en || '';
+          return `<td title="${attr(titleZh)}" data-en-title="${attr(titleEn)}" data-zh-title="${attr(titleZh)}"><span class="cap-pill cap-pill--${attr(value)}"><span data-en="${attr(cell.value_en || '')}">${escapeHtml(cell.value_zh || '')}</span></span></td>`;
+        }).join('');
+        return `<tr><th data-en="${attr(row.label_en)}">${escapeHtml(row.label_zh)}</th>${tds}</tr>`;
+      }).join('');
+      const legendValues = [
+        ['yes', '是', 'Yes'], ['partial', '部分', 'Partial'], ['third_party', '第三方', 'Third-party'],
+        ['no', '否', 'No'], ['mature', '成熟', 'Mature'], ['limited', '有限', 'Limited'],
+      ];
+      const legendHtml = legendValues.map(([value, zh, en]) => `
+        <span class="cap-pill cap-pill--${value}"><span data-en="${attr(en)}">${escapeHtml(zh)}</span></span>`).join('');
+      const comparison = data.language_comparison_note || {};
+      const matrixHtml = rows.length ? `
+        <div class="matrix-block">
+          <div class="matrix-head reveal">
+            <h3 data-en="${attr(matrix.title_en || 'Capability matrix')}">${escapeHtml(matrix.title_zh || '能力对比矩阵')}</h3>
+            <p data-en="${attr(matrix.subtitle_en || '6 languages × 9 capabilities · hover a cell for notes')}">${escapeHtml(matrix.subtitle_zh || '6 种语言 × 9 项能力 · 悬停单元格查看说明')}</p>
+          </div>
+          <div class="matrix-scroll reveal" role="region" aria-label="能力对比矩阵" data-en-label="Capability comparison matrix" tabindex="0">
+            <table class="cap-matrix">
+              <thead>${matrixHead}</thead>
+              <tbody>${matrixBody}</tbody>
+            </table>
+          </div>
+          <div class="matrix-legend reveal">${legendHtml}</div>
+          <p class="matrix-note reveal" data-en="${attr(comparison.en || '')}">${escapeHtml(comparison.zh || '')}</p>
+        </div>` : '';
+
+      const limitations = Array.isArray(data.limitations) ? data.limitations : [];
+      const limitationsHtml = limitations.length ? `
+        <div class="limitations-block reveal">
+          <h3 data-en="Known AnLang gaps (honest view)">AnLang 已知缺口（诚实视角）</h3>
+          <ul class="limitation-list">
+            ${limitations.map((item) => `<li data-en="${attr(item.en)}">${escapeHtml(item.zh)}</li>`).join('')}
+          </ul>
+        </div>` : '';
+
+      const source = data.source_note || {};
+      const metaHtml = `
+        <p class="req-meta reveal">
+          <span data-en="${attr(source.en || '')}">${escapeHtml(source.zh || '')}</span>
+          · <a href="https://github.com/Antruly/AnLangCode/blob/main/docs/COMPILER_BENCHMARK_DATA.md" target="_blank" rel="noopener"><span data-en="Data schema &amp; update workflow">数据说明与更新流程</span></a>
+          · <a href="https://github.com/Antruly/AnLangCode/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener">docs/BENCHMARKS.md</a>
+        </p>`;
+
+      requirementsApp.innerHTML = `
+        ${snapshotHtml}
+        <div class="req-grid">${reqCards}</div>
+        ${matrixHtml}
+        ${limitationsHtml}
+        ${metaHtml}`;
+      applyLang(root.lang);
+      observeReveals();
+    };
+
+    const sourceUrl = requirementsApp.dataset.src || 'data/compiler-benchmarks.json';
+    fetch(sourceUrl, { cache: 'no-store' })
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .then((data) => renderRequirements(data))
+      .catch((error) => {
+        const detail = escapeHtml(error && error.message ? error.message : 'network error');
+        requirementsApp.innerHTML = `
+          <div class="req-error">
+            <span data-en="Could not load website/data/compiler-benchmarks.json (${attr(error && error.message ? error.message : 'network error')}). Serve the site over HTTP and see ">无法加载 website/data/compiler-benchmarks.json（${detail}）。请通过本地 HTTP 服务器访问，并查看 </span>
+            <a href="https://github.com/Antruly/AnLangCode/blob/main/docs/BENCHMARKS.md" target="_blank" rel="noopener">docs/BENCHMARKS.md</a>。
+          </div>`;
+        applyLang(root.lang);
+      });
   }
 
 })();
