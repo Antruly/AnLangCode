@@ -13,12 +13,12 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305, plus bundled RFC 8032 Ed25519 / RFC 7748 X25519 on vendored SHA-512) | community providers |
 | regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
 | zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
-| tls | `ANLANG_TLS_BACKEND` | `openssl` | reserved | `openssl` / `mbedtls` (next) |
+| tls | `ANLANG_TLS_BACKEND` | `openssl` | `openssl` (Linux runtime dlopen; Windows returns `ENOSYS`); `mbedtls` is a reserved name and fails closed (`ENOSYS` + `tls.last_error()==2`), unknown names fail with `EINVAL`, never a silent OpenSSL fallback (`make tls-test`, `make provider-conformance-test`) | `mbedtls` TLS (post-1.0) |
 | map | `ANLANG_MAP_BACKEND` | `native` | `native` (`std.map`, open-addressing hash table) | third-party |
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
 | vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
 | net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll fallback), `anio` (`std.net` TCP delegated to `std.anio_tcp`/`std.anio_op_tcp` when `net=anio` or `async=anio`; `make net-anio-test`); unknown providers fail explicitly with `EINVAL` | future async/community |
-| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux; optional `anio` provider backed by the vendored pure-AnLang `std.anio` epoll loop/op model (loop/ready/timer registration via `std.net.fd` and `std.async.timer_fd`, `std.sched` op tokens/deadlines; `make async-anio-test`); `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives behind compile guards, Linux stub-verified with real-platform paths unverified ([design](OS_BACKENDS.md)) | `kqueue` / IOCP `std.async` providers (still return `ENOSYS` when unavailable) |
+| async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux; optional `anio` provider backed by the vendored pure-AnLang `std.anio` epoll loop/op model (loop/ready/timer registration via `std.net.fd` and `std.async.timer_fd`, `std.sched` op tokens/deadlines; `make async-anio-test`); `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives behind compile guards, Linux stub-verified with real-platform paths unverified ([design](OS_BACKENDS.md)); duplicate `add` of an active handle returns `false` + `EEXIST` consistently on `epoll`/`io_uring`/`anio` | `kqueue` / IOCP `std.async` providers (still return `ENOSYS` when unavailable) |
 | coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
 
 The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application
@@ -51,7 +51,7 @@ single implementation.
 Concrete engines sit below that abstraction as replaceable provider adapters:
 
 - JSON: pure AnLang SIMD DOM/iterate validator (`native`)
-- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset (TLS/X.509 remains OpenSSL-only)
+- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset for crypto; TLS/X.509 is OpenSSL-only and fails closed with `ENOSYS`/`EINVAL` for other configured names
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`
 - network: POSIX sockets (`posix` default blocking/poll fallback; `anio` delegates `std.net` TCP to the vendored `std.anio_tcp`/`std.anio_op_tcp` op model with stable op tokens/deadlines, keeping UDP/Unix on the runtime path)

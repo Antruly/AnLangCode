@@ -11,8 +11,12 @@ boundaries). It covers the asynchronous, networking and OS provider surfaces:
   primitives, plus `kqueue`/IOCP stubs on Linux,
 - `std.anio` loop/timer/wakeup adapter (vendored from Antruly/anio) and the
   `std.async`/`std.sched` `anio` provider (`make async-anio-test`),
+- `std.tls` provider selection fail-closed contract (`ANLANG_TLS_BACKEND`;
+  reserved `mbedtls`/unknown names reject with `ENOSYS`/`EINVAL` and
+  `tls.last_error()==2`, never a silent OpenSSL fallback),
 - provider selection (`ANLANG_ASYNC_BACKEND`, `ANLANG_NET_BACKEND`,
-  `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`, `std.backend`).
+  `ANLANG_TLS_BACKEND`, `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`,
+  `std.backend`).
 
 Run the gate with:
 
@@ -25,7 +29,7 @@ The target runs three focused suites and prints
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Conformance | `python3 tests/provider_conformance_smoke.py` | provider selection/fallback, handle lifecycle, level-triggered readiness, EAGAIN/short IO/partial writes, timeouts, multiple loops, blocking fallback, cross-thread wakeup |
+| Conformance | `python3 tests/provider_conformance_smoke.py` | provider selection/fallback (including TLS backend fail-closed), handle lifecycle and duplicate-add contract, level-triggered readiness, EAGAIN/short IO/partial writes, timeouts, multiple loops, blocking fallback, cross-thread wakeup |
 | Security/fuzz | `python3 tests/provider_security_smoke.py` | malformed handles/indices/lengths/buffers, path/stat/error handling, integer bounds, no-OOB negative tests, fixed-seed fuzz-lite and epoll/io_uring differential |
 | Performance sanity | `python3 tests/provider_perf_smoke.py` | deterministic micro-workloads with generous pathological-regression thresholds (report-only timings) |
 
@@ -106,6 +110,8 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | synchronous `std.net` blocking path unaffected by `epoll`/`io_uring` async selection | `blocking net fallback` with `ANLANG_ASYNC_BACKEND=epoll`, `ANLANG_NET_BACKEND=posix` | PASS |
 | invalid `net`/`async` provider fails `std.net` TCP explicitly (`EINVAL`; reserved `kqueue`/`iocp` `ENOSYS`), no silent fallback | `tests/net_anio_smoke.py` provider matrix | PASS |
 | epoll vs io_uring deterministic differential over loopback + timers (fixed seed) | `provider_security_smoke.py` (`provider differential epoll/io_uring`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
+| duplicate `std.async.add` of an active handle returns `false` + `EEXIST` and preserves the original registration/mask (`epoll`, `io_uring`, `anio`) | `provider_conformance_smoke.py` (`lifecycle epoll` / `lifecycle io_uring`), `tests/async_anio_smoke.py` (`make async-anio-test`), `tests/async_smoke.py` (`make async-test`) | PASS |
+| TLS backend selection: `ANLANG_TLS_BACKEND=mbedtls` fails closed (`errno=ENOSYS`, `last_error()==2`), unknown name fails `errno=EINVAL` with `last_error()==2`, env overrides config, no silent OpenSSL fallback | `provider_conformance_smoke.py` (`tls backend mbedtls` / `tls backend unknown` / config precedence), `tests/tls_smoke.py` (`make tls-test`, interpreter + native) | PASS |
 | fixed-seed fuzz-lite interpreter/native differential (parsers, handles, bounds, paths) | `provider_security_smoke.py` (`fuzz-lite differential`, seed `0x5eed1234`) | PASS |
 
 ## 2. Performance sanity gate
@@ -145,10 +151,13 @@ measured without ASan preload to stay representative and stable.
   callbacks are still not dispatched across threads, and `std.net`/timer
   handles keep thread-local liveness lists and are not shareable. `std.anio`
   retains its own `loop_stop` (eventfd) cross-thread wakeup path.
-- **Duplicate `async.add` differs by provider.** Registering the same handle
-  twice on an `epoll` loop returns `false` with `EEXIST`; the `io_uring`
-  provider replaces the previous registration. Portable code should `remove`
-  first. This is documented as a gap rather than silently normalized.
+- **1.0 explicit rejections / post-1.0.** `async/await`, preemptive
+  cancellation, cross-thread I/O handles, mbedTLS TLS, TLS-over-loop,
+  OCSP/CRL/CT, `kqueue`/IOCP `std.async` providers, io_uring async file,
+  zero-copy async spans/iov, async DNS/UDP/Unix providerization and
+  per-instance provider injection are rejected or deferred (see
+  [OS_BACKENDS.md](OS_BACKENDS.md) §7.1). Duplicate `async.add` is frozen as
+  `false` + `EEXIST` across `epoll`/`io_uring`/`anio`.
 - **`std.net` TCP provider selection and scope.** `net=anio` or `async=anio`
   selects the anio TCP bridge (`std.anio_tcp`/`std.anio_op_tcp`); `posix` with
   `async=epoll`/`io_uring` keeps the blocking/poll fallback; unknown `net` or
