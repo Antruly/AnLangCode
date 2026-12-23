@@ -901,9 +901,9 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
     }
     for (size_t i = 1; i < len; ++i) {
       const anl_sexpr *cap = items[i];
-      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
-        if (is_form(cap, "move") || is_form(cap, "borrow") ||
-            is_form(cap, "borrow-mut")) {
+      if ((!is_form(cap, "copy") && !is_form(cap, "move")) ||
+          cap->as.list.len != 2u) {
+        if (is_form(cap, "borrow") || is_form(cap, "borrow-mut")) {
           return core_fail_at_code(p, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
                                    "closure capture mode is not supported in "
                                    "this version");
@@ -914,6 +914,11 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       if (!validate_type_flags(p, cap->as.list.items[1], type_params,
                                inst_arg, in_type_app)) {
         return false;
+      }
+      if (type_form_contains_rawptr_core(cap->as.list.items[1])) {
+        return core_fail_at_code(
+            p, cap->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+            "raw pointer types are not allowed in closure types");
       }
     }
     return true;

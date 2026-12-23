@@ -226,6 +226,10 @@ bool anl_check_resolve_unscoped_type(anl_type_checker *chk,
 bool anl_check_capture_env_type(anl_type_checker *chk,
                                 anl_sem_type *const *types, size_t count,
                                 anl_sem_type **out);
+bool anl_check_capture_env_type_kinds(anl_type_checker *chk,
+                                      const anl_capture_kind *kinds,
+                                      anl_sem_type *const *types, size_t count,
+                                      anl_sem_type **out);
 bool anl_check_closure_make_type(anl_type_checker *chk,
                                  const anl_sem_type *env_type,
                                  const anl_sexpr *symbol,

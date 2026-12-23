@@ -262,6 +262,27 @@ static bool is_temp_atom(const anl_sexpr *expr) {
   return true;
 }
 
+static bool parse_nonneg_decimal_atom(const anl_sexpr *expr, size_t *out) {
+  if (!is_atom(expr) || expr->as.atom.len == 0) return false;
+  size_t value = 0;
+  for (size_t i = 0; i < expr->as.atom.len; ++i) {
+    char c = expr->as.atom.data[i];
+    if (c < '0' || c > '9') return false;
+    if (value > ((size_t)-1 - (size_t)(c - '0')) / 10u) return false;
+    value = value * 10u + (size_t)(c - '0');
+  }
+  *out = value;
+  return true;
+}
+
+static bool closure_has_move_captures(const anl_sem_type *type) {
+  if (type == NULL || type->kind != ANL_SEM_CLOSURE) return false;
+  for (size_t i = 0; i < type->capture_count; ++i) {
+    if (type->captures[i].kind == ANL_CAPTURE_MOVE) return true;
+  }
+  return false;
+}
+
 static const anl_sexpr *find_fn_field(const anl_sexpr *fn, const char *name) {
   if (!is_list(fn)) {
     return NULL;
@@ -1184,6 +1205,8 @@ static bool check_access_conflict(anl_fn_val *fnv, const anl_val_state *state,
 static bool check_region_usable(anl_fn_val *fnv, const anl_val_state *state,
                                 const anl_sexpr *region, bool report,
                                 const anl_sexpr *at);
+static const anl_sem_type *fn_ctx_operand_type(const anl_fn_ctx *fc,
+                                              const anl_sexpr *name);
 
 static bool loan_region_matches(const anl_fn_val *fnv, size_t loan_index,
                                 const anl_sexpr *region) {
@@ -3573,7 +3596,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "capture.env")) {
     for (size_t i = 1; i < len; ++i) {
       const anl_sexpr *cap = items[i];
-      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+      const bool is_copy = is_form(cap, "copy");
+      const bool is_move = is_form(cap, "move");
+      if ((!is_copy && !is_move) || cap->as.list.len != 2u) {
         if (report) {
           val_fail(fnv->validator, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
                    "closure capture mode is not supported in this version");
@@ -3581,7 +3606,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         return false;
       }
       const anl_sexpr *place = cap->as.list.items[1];
-      if (!check_access_conflict(fnv, state, place, false, report)) {
+      if (!check_access_conflict(fnv, state, place, is_move, report)) {
         return false;
       }
       const size_t index = place_key_index(fnv, place);
@@ -3590,6 +3615,9 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
           (void)require_place_initialized(fnv, place, state, index);
         }
         return false;
+      }
+      if (is_move && index != (size_t)-1) {
+        place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
       }
     }
     return true;
@@ -3615,11 +3643,47 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   }
 
   if (atom_is(head, "capture.set")) {
-    if (report) {
-      val_fail(fnv->validator, op, ANL_DIAG_UNSUPPORTED, "TYPE",
-               "mutable closure captures are not supported in this version");
+    if (len != 4u) return true;
+    const anl_sexpr *env = items[1];
+    if (!is_temp_atom(env)) {
+      if (!check_access_conflict(fnv, state, env, false, report)) {
+        return false;
+      }
+      const size_t index = place_key_index(fnv, env);
+      if (index != (size_t)-1 &&
+          !place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, env, state, index);
+        }
+        return false;
+      }
     }
-    return false;
+    const anl_sem_type *env_type = fn_ctx_operand_type(fnv->fc, env);
+    size_t slot = 0;
+    if (env_type != NULL &&
+        (env_type->kind != ANL_SEM_CAPTURE_ENV ||
+         !parse_nonneg_decimal_atom(items[2], &slot) ||
+         slot >= env_type->capture_count)) {
+      if (report) {
+        val_fail(fnv->validator, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                 "capture.set requires a valid capture slot");
+      }
+      return false;
+    }
+    if (env_type != NULL &&
+        env_type->captures[slot].kind != ANL_CAPTURE_MOVE) {
+      if (report) {
+        val_fail(fnv->validator, op, ANL_DIAG_TYPE_INVALID, "TYPE",
+                 env_type->captures[slot].kind == ANL_CAPTURE_COPY
+                     ? "cannot mutate copy capture"
+                     : "closure capture mode is not supported in this version");
+      }
+      return false;
+    }
+    if (!consume_temp_operand(fnv, state, items[3], report)) {
+      return false;
+    }
+    return true;
   }
 
   if (atom_is(head, "closure.make")) {
@@ -3646,7 +3710,12 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     if (len < 2u) return true;
     const anl_sexpr *closure = items[1];
     if (!is_temp_atom(closure)) {
-      if (!check_access_conflict(fnv, state, closure, false, report)) {
+      bool mutating = false;
+      anl_sem_type *closure_type = NULL;
+      if (anl_check_resolve_place(fnv->fc, closure, &closure_type)) {
+        mutating = closure_has_move_captures(closure_type);
+      }
+      if (!check_access_conflict(fnv, state, closure, mutating, report)) {
         return false;
       }
       const size_t index = place_key_index(fnv, closure);
