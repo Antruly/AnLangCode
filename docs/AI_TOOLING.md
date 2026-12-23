@@ -55,7 +55,7 @@ make stdlib-evidence-test # 运行标准库验收证据仪表盘 gate：tests/st
 make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词法/语法、JSON、path、UTF-8 纯函数双后端 + ASan/LSan + 资源有界，see docs/SECURITY_TESTING.md）
-make ir-fuzz-test      # 固定种子 Core IR/.anl 变异 fuzz 门禁（tests/ir_fuzz_smoke.py）：解析/验证/解释器/LLVM 后端不崩溃，坏输入稳定错误码，正例双后端对拍 + ASan/UBSan 二轮，支持 FUZZ_SEED/FUZZ_ITERS
+make ir-fuzz-test      # 固定种子 Core IR/.anl 变异 fuzz 门禁（tests/ir_fuzz_smoke.py）：含 own/shared/region/reborrow/check.cond 种子与结构化变异；接受用例 emit-llvm/clang 编译运行、解释器对拍、IR banned-token 扫描，release 与 ASan/UBSan 二轮，支持 FUZZ_SEED/FUZZ_ITERS/IR_FUZZ_REPORT
 make ir-fuzz-bench-test # ir-fuzz 与 bench-size 门禁正反例 smoke（注入坏输入拒绝、基线篡改触发失败）
 make visibility-test   # ANL 函数 pub/private 可见性测试
 make diag-test         # JSON 诊断 suggestion 字段测试
