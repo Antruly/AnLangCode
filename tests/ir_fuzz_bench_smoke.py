@@ -5,6 +5,8 @@ Covers positive and negative paths:
   * normal fixed-seed Core IR / .anl corpus passes reproducibly;
   * injected unparseable and type-error inputs are rejected with stable
     diagnostic codes on both release and ASan+UBSan compilers;
+  * accepted fuzz cases carry native compile/run parity and IR policy fields,
+    and the fixed own/shared/region/reborrow/check.cond/vec seeds are present;
   * tampering with tests/bench/size_baseline.json makes the gate exit
     non-zero while still printing raw measured and baseline values.
 """
@@ -112,6 +114,33 @@ def check_ir_fuzz(tmp):
         pos = cases.get("pos_anl")
         if not pos or not pos["accepted"]:
             fail(f"positive control not accepted on {round_name}")
+        for fixed in ("pos_own", "pos_shared", "pos_region",
+                      "pos_reborrow", "pos_check_cond", "pos_vec_helper"):
+            c = cases.get(fixed)
+            if not c or not c["accepted"]:
+                fail(f"fixed ownership/helper seed missing on {round_name}",
+                     fixed)
+        for cid, case in cases.items():
+            if not isinstance(case.get("diagnostic_codes_consistent"), bool):
+                fail(f"diagnostic_codes_consistent missing on {round_name}", cid)
+            if case["accepted"]:
+                for key in ("ir_policy_ok", "ir_policy_violations",
+                            "native_compile_rc", "native_run_rc",
+                            "native_output_match"):
+                    if key not in case:
+                        fail(f"accepted case missing {key} on {round_name}",
+                             cid)
+                if case["native_compile_rc"] != 0:
+                    fail(f"accepted case native compile failed on {round_name}",
+                         f"{cid}: {case['native_compile_rc']}")
+                if case["native_output_match"] is not True:
+                    fail(f"accepted case native output mismatch on "
+                         f"{round_name}", cid)
+                if not isinstance(case["ir_policy_ok"], bool):
+                    fail(f"accepted case ir_policy_ok not boolean on "
+                         f"{round_name}", cid)
+    if not isinstance(report1.get("policy_violations"), list):
+        fail("ir fuzz report missing policy_violations list")
     return report1["corpus_cases"], report1["corpus_sha256"]
 
 

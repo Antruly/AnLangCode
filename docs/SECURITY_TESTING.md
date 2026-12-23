@@ -169,6 +169,29 @@ with native build ~13.2 s, interpreter chunks ~28.5 s, and native run ~0.02 s.
 The headroom to the 90 s/180 s subprocess timeouts and 20 s per-process budget
 is intentional for slower CI runners.
 
+## IR fuzz and dual-backend LLVM gate
+
+`make ir-fuzz-test` (`tests/ir_fuzz_smoke.py`) is a deterministic fixed-seed
+gate over `.anl`/`.anlir` seeds plus structured ownership mutations (own,
+shared, region, reborrow, check.cond). Every rejected input must produce a
+stable diagnostic code; every accepted input (fixed controls and mutations)
+is lowered with `emit-llvm`, scanned for banned alias/TBAA/freeze/assume
+tokens (`noalias`, `nonnull`, `dereferenceable`, `!tbaa`, `!noalias`,
+`getelementptr inbounds i8`, `llvm.assume`, `freeze`), compiled with
+`clang -O2 -x ir`, and run against normalized `anlangc run` stdout and
+diagnostics. The corpus runs on both `build/anlangc` and the sanitized
+compiler; the JSON report records `corpus_sha256`, `ir_sha256`,
+`ir_policy_ok`, `native_compile_rc`, `native_output_match`, and
+`diagnostic_codes_consistent` per case. `make ir-fuzz-bench-test` reuses this
+gate and the `bench-size` baseline check.
+
+Known blocker: the fixed `pos_vec_helper` control shows that the internal
+vec/str/bytes helper blobs still emit `!tbaa` attachments
+(`!900004..!900013`), contradicting the section 3.1 alias policy in
+`docs/LLVM_BACKEND.md`. The gate fails on this policy violation by design;
+the fix/whitelist decision (issue #1 direction C) must not be worked around
+by relaxing the scan.
+
 ## Limitations
 
 - This is a deterministic mutation/differential gate, not a coverage-guided
