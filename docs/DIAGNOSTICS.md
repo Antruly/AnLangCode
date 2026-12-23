@@ -75,7 +75,7 @@
 
 - **名称**: 非法类型或类型形式 / invalid type
 - **阶段**: 前端、Core parser 与类型检查（`ANL` / `TYPE`）
-- **触发条件**: 类型位置语法非法、空/错位泛型参数、在 C ABI 位置使用函数类型等非法类型形式。
+- **触发条件**: 类型位置语法非法、空/错位泛型参数、在 C ABI 位置使用函数类型、S1 闭包畸形形态（缺/未知/重复捕获、非 Copy 裸捕获、修改或 drop Copy 捕获、闭包类型出现在 `(export c)`/C ABI 等）等非法类型形式；稳定消息包括 `malformed closure ...`、`non-Copy capture requires explicit (move NAME), (borrow NAME) or (borrow-mut NAME)`、`cannot mutate copy capture NAME`、`closure type is not allowed in C ABI signatures`。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在解析/类型检查阶段以 `E_TYPE_INVALID` 拒绝，不进入解释器或 LLVM 后端。
 - **示例模式**: check
 
@@ -106,7 +106,7 @@
 
 - **名称**: 不支持的语言特性 / unsupported
 - **阶段**: 前端、Core parser 与检查/验证（`TYPE` / `V3` / `FFI`）
-- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式）。
+- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式）；S1 未实现的闭包捕获模式 `(move/borrow/borrow-mut)`、`(safety unsafe)`、区域/泛型/可变捕获 `capture.set`，以及 trait 签名/协程槽位/协程体/公开 `.anh` 接口中的闭包形态也返回 `E_UNSUPPORTED`（消息包含 `... not supported in this version`、`closure types are not allowed in trait signatures in this version`、`closure values are not supported in coroutine slots in this version`、`closure is not supported inside coro`、`closure types are not allowed in module interfaces in this version`）。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在进入解释器或后端前以 `E_UNSUPPORTED` 拒绝，不产生输出文件。
 - **示例模式**: check
 
@@ -305,7 +305,7 @@
 ## `E_EFFECT_MISMATCH`
 
 - **名称**: 效果不匹配 / effect mismatch
-- **阶段**: 效果验证器（`V11`）
+- **阶段**: 效果验证器（`V11`）；S1 闭包构造缺 `alloc` 报 `closure construction requires alloc`，闭包调用点缺声明效果报 `indirect call requires effect <effect>`
 - **触发条件**: 函数调用、内建操作或终止符所需效果不在调用者声明的效果集合内。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在同一验证阶段以 `E_EFFECT_MISMATCH` 拒绝，不进入解释器或 LLVM 后端。
 - **示例模式**: check

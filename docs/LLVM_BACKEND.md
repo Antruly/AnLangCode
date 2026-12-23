@@ -28,6 +28,7 @@
 | `u8x16` | `<16 x i8>` |
 | `u8x32` | `<32 x i8>`（`--cpu x86-64-v3|native` 下使用 `ymm`） |
 | `(fn ...)` | `ptr`（函数值，见 [FUNCTION_VALUES.md](FUNCTION_VALUES.md)） |
+| `(closure ...)`、`(capture-env ...)` | `ptr`（捕获闭包为堆环境对象指针；无捕获闭包规范化为 `(fn ...)`；内部环境参数同为 `ptr`） |
 
 参数和 Core 局部变量默认在入口块分配 `alloca` 槽；对于**未取地址的标量局部变量**，后端直接在 SSA 中维护当前值并在多前驱基本块开头发射 `phi`，不再生成 alloca/load/store。被借用、切片、字段/索引/变体投影引用的局部仍保留内存槽。Core 临时值映射为 LLVM SSA 值（常量临时值直接内联）。
 
@@ -38,6 +39,7 @@
 - `cmp`、`select`、`cast`（整数/浮点宽度和符号转换，`checked` 返回结果结构）；
 - `make.struct`、字段位置 `(field ...)`、`make.array`、位置 `(index ...)`、`(deref ...)`、枚举变体位置 `(variant ...)` 与 `(result.ok-place ...)`；
 - `call` 本地函数与单态实例、`(fnref F)`/`(fnref (inst ...))` 取函数地址与 `call.indirect` 间接调用（被取地址函数抑制 `alwaysinline`，`(fn ...)` 映射为 `ptr`）；`result.is-ok`/`take-ok`/`take-err`（`result.is-ok` 接受临时值或位置操作数）；
+- S1 闭包指令：`capture.env` 用 `@anl_obj_alloc_align(size, align)` 分配确定性环境（8 字节代码指针头 + 按捕获声明顺序自然对齐的 Copy 槽）并按序 `store` 捕获值；`capture.get` 从环境 `getelementptr i8` 后 `load` 槽类型；`closure.make` 把 lift 函数地址写入环境头并返回环境 `ptr`；`call.closure` 从环境头加载代码指针，以环境 `ptr` 作为隐藏首参并附带显式实参发射精确签名调用（返回 `unit` 沿用 `i8`）；`closure.drop` 调用 `@anl_obj_free` 释放环境；闭包类型 drop helper 解引用存储槽后释放环境，支持结构体/数组等聚合递归 drop。lift 函数以 `anl_closure_*` 内部符号发射普通隐藏环境首参函数；环境/闭合值不附加缺少证明的 `noalias`/`nonnull`/`dereferenceable` 属性，两次 `emit-llvm` 输出逐字节确定；`capture.set` 在 S1 以 `E_UNSUPPORTED` 拒绝；
 - `borrow.shared`/`borrow.mut`、`reborrow.shared`/`mut`、`loan.end`、`slice.from.shared`/`mut`、`slice.len`、`index.checked`/`proven`；`slice.from.*` 的 `START`/`LEN` 可为十进制字面量或整数临时值：动态/临时边界在发射 `getelementptr inbounds` 前先按无符号 `u64` 检查 `START <= N` 与 `LEN <= N - START`（减法避免 `START + LEN` 溢出），有符号值额外发射 `>= 0` 检查；失败进入确定性 trap，向 stderr 输出规范行 `anl trap: E_CONTROL_FLOW: slice bounds out of range`（`exit(70)` 并清理跟踪分配），通过检查后才形成切片指针，`LEN == 0` 且 `START == N` 合法；`index.checked.*` 的结果指针在越界分支不会被解引用，因此发射非 `inbounds` GEP 以避免 poison/UB（`index.proven.*` 的 `inbounds` GEP 在守卫通过之后发射）；
 - `own.new`/`own.take`/`own.drop`、`shared.new`/`shared.clone`/`shared.drop`/`shared.borrow`（对齐对象分配、原子引用计数与递归载荷释放，见第 3.3 节）；
 - `region.open`/`region.alloc`/`region.close`、`check.cond`（失败路径清理跟踪分配后输出规范行 `anl trap: E_CONTROL_FLOW: contract check failed` 并以退出码 70 终止，与解释器一致；区域令牌生命周期检查与关闭时递归释放载荷见第 3.3 节）；
