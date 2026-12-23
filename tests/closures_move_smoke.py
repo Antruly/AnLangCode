@@ -226,6 +226,20 @@ def test_positive_moves():
     (return (add a b))))
 ''', expected_ret=30)
 
+    # Early return restores the current capture state for later calls.
+    check_positive_dual("early_return_restore", '''(anl 1
+  (module smoke.move_early)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params (b bool)) (ret u32) (effects) (captures (move x))
+              (if b (do (return x)) (do (set x (const u32 9))))
+              (return x)))
+    (let a (call.fn f (const bool false)))
+    (let c (call.fn f (const bool false)))
+    (drop f)
+    (return (add a c))))
+''', expected_ret=18)
+
     # Borrow read of a non-Copy move capture inside its body.
     check_positive_dual("borrow_read_capture", '''(anl 1
   (module smoke.move_borrow_read)
@@ -478,6 +492,34 @@ def test_positive_core():
           (let %2 (own.new %1))
           (capture.set $env 0 %2)
           (return))))))
+''', expected_ret=0, filename="main.anlir")
+
+    # Core capture.set replaces an initialized owned slot: the old value is
+    # dropped at capture.set and the new value at closure.drop (both once).
+    check_positive_dual("core_set_replace_old", '''(anlir 1
+  (module smoke.move_core_replace)
+  (functions
+    (fn main
+      (params) (ret u32) (effects alloc)
+      (locals (o (own u32)))
+      (blocks
+        (block @entry
+          (let %0 (const u32 1))
+          (let %1 (own.new %0))
+          (store $o %1)
+          (let %2 (capture.env (move $o)))
+          (let %3 (const u32 2))
+          (let %4 (own.new %3))
+          (capture.set %2 0 %4)
+          (let %5 (closure.make %2 anl_closure_smoke_2emove_5fcore_5frepl__0))
+          (call.closure %5)
+          (closure.drop %5)
+          (let %6 (const u32 0))
+          (return %6))))
+    (fn anl_closure_smoke_2emove_5fcore_5frepl__0
+      (params (env (capture-env (move (own u32)))))
+      (ret unit) (effects)
+      (blocks (block @entry (return))))))
 ''', expected_ret=0, filename="main.anlir")
 
     # Reverse capture drop order: second capture (Pair) dropped before first
@@ -777,6 +819,17 @@ def test_negative_moves():
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
        "closure region parameters are not supported in this version")
+
+    expect_reject("generic_closure_move", '''(anl 1
+  (module smoke.move_neg_generic)
+  (fn use (type-params (T))
+    (params (f (closure (params u32) (ret u32) (effects)
+                        (captures (move T)))))
+    (ret u32) (effects)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "generic closures are not supported in this version")
 
     expect_reject("trait_signature_move", '''(anl 1
   (module smoke.move_neg_trait)
