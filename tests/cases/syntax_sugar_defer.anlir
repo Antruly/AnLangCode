@@ -1,0 +1,63 @@
+(anlir 1
+  (module syntax.defer)
+  (functions
+    (fn note
+      (params (n u32))
+      (ret unit)
+      (effects io)
+      (blocks
+        (block @entry
+          (let %0 (copy $n))
+          (print %0)
+          (print "\n")
+          (let %1 (const unit))
+          (drop $n)
+          (return)
+        )
+      ))
+    (fn main
+      (params)
+      (ret u32)
+      (effects io)
+      (locals
+        (x u32)
+        (b bool)
+      )
+      (blocks
+        (block @entry
+          (let %0 (const u32 1))
+          (store $x %0)
+          (let %1 (copy $x))
+          (let %2 (const u32 2))
+          (let %3 (const bool false))
+          (let %4 (const bool true))
+          (let %6 (const bool true))
+          (let %5 (select bool %3 %6 %4))
+          (store $b %5)
+          (let %7 (copy $b))
+          (switch %7 (case true @sif_then0) (case false @sif_else0))
+        )
+        (block @sif_then0
+          (let %8 (const u32 3))
+          (let %9 (const u32 4))
+          (call note %9)
+          (defer (call note %8))
+          (br @sif_join0)
+        )
+        (block @sif_else0
+          (br @sif_join0)
+        )
+        (block @sif_join0
+          (let %10 (copy $b))
+          (print %10)
+          (print "\n")
+          (let %11 (const unit))
+          (let %12 (const u32 0))
+          (defer (call note %2))
+          (defer (call note %1))
+          (drop $b)
+          (drop $x)
+          (return %12)
+        )
+      ))
+  ))

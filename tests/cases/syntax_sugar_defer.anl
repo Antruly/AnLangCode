@@ -1,0 +1,16 @@
+(anl 1 (module syntax.defer)
+  (fn note (params (n u32)) (ret unit) (effects io)
+    (println n)
+    (return))
+  (fn main (params) (ret u32) (effects io)
+    (let x (const u32 1))
+    (defer (call note x))
+    (defer (call note (const u32 2)))
+    (let b (or (const bool false) (const bool true)))
+    (if b
+      (do
+        (defer (call note (const u32 3)))
+        (call note (const u32 4)))
+      (do))
+    (println b)
+    (return (const u32 0))))

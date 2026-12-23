@@ -196,6 +196,8 @@ jobs:
         run: make agent-collab-test
       - name: Language completion matrix and dual-backend smoke
         run: make language-completion-test
+      - name: Syntax sugar contract golden and positive/negative gate
+        run: make syntax-sugar-contract-test
       - name: Closure and capture design spec and current-rejection contract gate
         run: make closures-spec-test
       - name: Copy-capture closure vertical slice dual-backend and ASan/LSan gate
