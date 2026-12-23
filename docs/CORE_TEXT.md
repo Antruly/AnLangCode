@@ -16,7 +16,7 @@ v1 覆盖单线程安全核心、共享不可变值、动态区域、结果值�
 - 用户名字（类型、字段、函数、局部、区域、块）使用 `[a-z][a-z0-9_]*`；模块 ID 使用点分隔的同类名字，例如 `example.regions`。
 - 带前缀的原子表示不同实体：局部 `$name`，临时值 `%` 后跟十进制数，贷款 `!name`，基本块标签 `@name`。
 - 保留区域名是 `frame`（当前调用帧）和 `static`（静态数据），不能用作区域参数或动态区域名。
-- 整数是十进制，可以带前导负号；浮点是带小数点或指数的十进制数；布尔是 `true` 或 `false`。仅 `lib.open` 使用双引号字符串。
+- 整数是十进制，可以带前导负号；浮点是带小数点或指数的十进制数；布尔是 `true` 或 `false`。字符串字面量用于 `lib.open` 路径与 `coro.new_typed` 槽位类型描述符（`coro.*` 见 §4.14）。
 - 结构体和枚举是名义类型。字段、变体、参数、局部、临时值、贷款和块标签在各自命名空间内不得重复。
 - 规范化编码去除多余空白，保留声明、块和指令顺序，使用带域分隔的 SHA-256（域为 `anlang-core-text-v1`）。空白不同的同一文件哈希相同；改变控制流或声明顺序会改变哈希。
 
@@ -57,7 +57,7 @@ named-type
 
 - `REGION` 是函数区域参数、保留名 `frame`/`static`，或由 `region.open` 引入的动态区域名。
 - `i128`/`u128` 是保留的 128 位整数类型名，当前未实现：Core parser 与 checker 在任意类型位置（包括 `(own T)`、数组、字段、参数/返回、`cast`、`arith`、`sizeof` 等）统一报 `E_UNSUPPORTED [TYPE]`（消息 `128-bit integer types (i128/u128) are not supported`）；`.anl` 前端同样在类型位置拒绝，解释器与 LLVM 后端不会接收这些类型。
-- `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err(error)` 两个变体，不可复制，必须通过结果指令消费一次。
+- `(result T)` 是检查形式操作和 `index.checked` 的内建结果类型。它有 `ok(T)` 和 `err` 两个变体；当前 `err` 无载荷（没有定义错误种类/`error` 类型，错误载荷与错误码模型待 1.0 决策），不可复制，必须通过结果指令消费一次。
 - `u8x16` 是 16 字节向量值类型（LLVM `<16 x i8>`），`u8x32` 是 32 字节向量值类型（LLVM `<32 x i8>`），都属于 Copy/Droppable 标量值，只允许被 `simd.*` 指令消费或产出；不能参与普通算术、比较、打印、`const` 或 `cast`，也不能作为结构体/枚举字段类型（检查期报 `E_TYPE_INVALID`/`E_TYPE_MISMATCH`）。
 - 函数值类型写作 `(fn (params TYPE...) (ret TYPE) (effects EFFECT...))`：`(params)` 和 `(effects)` 可以为空，效果名不得重复；它是 Copy 类型，不参与 Droppable/Linear 分类，不能用于 `const`/`cast`/`cmp`/`print`/`drop`，也不能作为 `(ffi BINDING TYPE)` 或 `export c` 签名的一部分。函数值类型不含区域。泛型模板中的 `(fn ...)` 可引用外层 `(type-params ...)` 绑定的类型参数；函数类型自身不得声明 `(type-params ...)`（报 `E_TYPE_INVALID`，消息 `function types cannot declare type parameters`）；原始指针类型仍不得出现在函数类型参数/返回中。
 - 原始指针类型 `(ptr T)`（只读目标）与 `(ptr-mut T)`（可写目标）是 Copy、可空、无所有权、无释放义务的值，可空性由整数 0（LLVM `null`）表示；`(ptr-mut T)` 可在赋值、初始化、实参等位置单向弱化为 `(ptr T)`，反向不允许。Core 文本拒绝 `(ptr-const T)`（仅 `.anlbind` 绑定使用）；目标 `T` 限于标量（`i8`/`i16`/`i32`/`i64`、`u8`/`u16`/`u32`/`u64`、`bool`、`f32`/`f64`；不含已拒绝的 `i128`/`u128`）、原始指针、固定数组、`(repr c)`/`(repr c packed)` 结构体和命名不透明类型（`E_TYPE_INVALID`）。原始指针不得出现在安全函数签名、普通结构体字段、枚举载荷、`(shared T)` 或引用/切片元素中，只允许 `(repr c)` 字段、不安全接口和 `own` 私有载荷。详见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 2、5 节。
@@ -233,9 +233,12 @@ place := $NAME
 |---|---|---|
 | `(result.is-ok %r)` | `bool` | 读取结果标签，不消费 `%r` |
 | `(result.take-ok %r)` | `T` | 仅在支配分支已证明标签为 `ok` 时合法；消费 `%r` |
-| `(result.take-err %r)` | 无 | 仅在标签为 `err` 时合法；消费并丢弃错误负载 |
+| `(result.take-err %r)` | 无 | 仅在标签为 `err` 时合法；消费并丢弃 `err`（当前无载荷） |
+| `(result.make-ok %v)` | `(result T)` | 由标量/Copy 临时值构造 `ok(T)`；消费拥有值操作数，必须绑定 `let` |
+| `(result.make-err (result T))` | `(result T)` | 构造无载荷 `err`；参数是结果类型 `(result T)` 而非操作数，必须绑定 `let` |
+| `(result.ok-place PLACE)` | 位置投影 | `ok` 载荷位置投影；仅在已由 `result.is-ok` 支配分支证明标签为 `ok` 时合法，可作为 `copy`/`move`/`field`/`index` 等位置基 |
 
-`result.is-ok` 与 `result.take-ok`、`result.take-err` 通过分支事实连接。没有先读取标签的结果必须消费一次；结果被复制或未消费都是验证错误。
+`result.is-ok` 与 `result.take-ok`、`result.take-err`、`result.ok-place` 通过分支事实连接。没有先读取标签的结果必须消费一次；结果被复制或未消费都是验证错误。`result.make-err` 不接受错误载荷值：`(result.err v)` 在 `.anl` 前端按 `E_TYPE_MISMATCH`（`result.err requires a (result T) type`）拒绝；带载荷 `err` 是 1.0 待决策项。
 
 ### 4.7 调用、契约和不安全块
 
@@ -410,6 +413,29 @@ place := $NAME
 - Ordering 的静态常量必须在 `0..4`：当 `%ord` 定义为 `(let %ord (const u32 N))` 且 `N > 4` 时报 `E_TYPE_INVALID`；非常量值由检查器接受、运行时按越界失败处理。
 - `thread.spawn` 的 `%f` 必须是函数值类型 `(fn (params u64) (ret u64) (effects E...))` 且 `task ∈ E`；参数个数、参数/返回类型不匹配或缺少 `task` 报 `E_TYPE_MISMATCH`。`%arg` 必须为 `u64`，否则报 `E_TYPE_MISMATCH`。调用者声明的效果集合必须覆盖 `{task, alloc} ∪ E`，否则验证器按 V11 报 `E_EFFECT_MISMATCH`。`thread.join` 的 `%h` 必须为 `i64`，否则报 `E_TYPE_MISMATCH`。
 - 所有操作数均为 Copy 值，按普通 `copy`/临时值规则使用，`%f` 不消费；结果均为普通标量（`i64`/`u64`/`u32`/`bool`），没有新的所有权分类、贷款或区域行为。同步句柄的 `0`/无效/已释放运行时语义与返回失败值见 [CONCURRENCY.md](CONCURRENCY.md) 第 8 节。
+
+
+### 4.14 `coro.*` 状态机运行原语（附录）
+
+`coro.*` 是 `(coro ...)` 展开（生成 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free`）与 `std.coro` 使用的状态机运行原语，解析器、检查器、验证器、解释器与 LLVM 后端均支持；它们是线性状态机 ABI 的编译器内部契约，是否作为稳定公共 Core 内建冻结到 1.0 仍待决策（见 [`COROUTINES.md`](COROUTINES.md) §6）。所有 `coro.*` 指令固定需要 `alloc` 效果，操作数为 `%TEMP`（句柄 `%h` 为 `i64`、槽位索引 `%idx` 为 `u32`、状态 `%state` 为 `i64`、槽位数 `%slots` 为 `u32`）：
+
+| 形式 | 结果类型 | 说明 |
+|---|---|---|
+| `(coro.new %state %slots)` | `i64` | 旧式全 `i64` 槽位状态句柄，失败返回 `0` |
+| `(coro.new_typed %state %slots "desc")` | `i64` | 类型化状态句柄；描述符逐槽为 `c`/`B`/`b`/`h`/`H`/`i`/`I`/`l`/`L`/`f`/`d`/`s`（字符串槽 `s` 为 16/8 owned `{ptr,len}`），非法字符或长度不符返回 `0` |
+| `(coro.free %h)` | 无 | 释放句柄；重复/伪造/已释放句柄为安全空操作 |
+| `(coro.state %h)` | `i64` | 读取状态；无效句柄返回 `-1` |
+| `(coro.set_state %h %state)` | 无 | 写入状态 |
+| `(coro.done %h)` | `bool` | 查询完成标记；无效句柄返回 `true` |
+| `(coro.set_done %h %b)` | 无 | 设置完成标记；`true` 时清理槽位拥有缓冲 |
+| `(coro.slot_get %h %idx)` | `i64` | 旧式低宽度/位模式读取；无效/不匹配返回 `0` |
+| `(coro.slot_set %h %idx %v)` | `bool` | 旧式写入；无效/不匹配返回 `false` |
+| `(coro.slot_get_typed %h %idx TYPE)` | `TYPE` | 按类型精确宽度读取 `TYPE`（Copy 标量或 `string`）；不匹配返回 `0`/`false`/空串 |
+| `(coro.slot_set_typed %h %idx TYPE %v)` | `bool` | 按类型写入；`TYPE string` 复制并替换/释放旧拥有缓冲并线性消费 `%v` |
+| `(coro.slot_type %h %idx)` / `slot_width` / `slot_align` | `u32` | 读取槽位类型编码（1..12）/字节宽度/对齐；无效句柄/索引返回 `0` |
+| `(coro.slot_offset %h %idx)` / `(coro.data_offset %h)` / `(coro.data_size %h)` | `u64` | 读取槽位数据区相对偏移/数据区起始偏移/数据区大小；无效句柄返回安全哨兵 |
+
+布局由 `runtime/anl_coro_runtime.c` 冻结并与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致（详见 [`COROUTINES.md`](COROUTINES.md) §2）；运行时严格校验存活句柄、槽位索引与类型编码，伪造/已释放句柄不触发 UB/double free。解释器与 LLVM 后端共享同一语义，门禁见 `make syntax-sugar-contract-test` 与 `make coro-*test`。
 
 ## 5. 完整示例
 

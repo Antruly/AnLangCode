@@ -11,6 +11,22 @@ conventional commit subjects.
 
 ### Added
 
+- Syntax sugar 1.0 contract lock and golden/positive-negative gate
+  (`docs/ANL_FORMAT.md`, `docs/CORE_TEXT.md` §4.6/§4.14, `docs/CORE_IR.md`,
+  `docs/COROUTINES.md` §6, `docs/CONCURRENCY.md` §13,
+  `make syntax-sugar-contract-test` / `tests/syntax_sugar_contract_smoke.py`,
+  marker `SYNTAX_SUGAR_CONTRACT_OK`): locks the `match` (function full form),
+  `defer` (normal functions), `(coro ...)`/`yield` Copy scalar + `(ret
+  (result T))` subset, coroutine `try`, eager `and`/`or` and literal rules;
+  documents `result.make-ok`/`result.make-err`/`result.ok-place` and the
+  `coro.*` internal ABI appendix; fixes the stale first-class string and
+  i128 limitation wording; records the 1.0 open decisions (`result.err`
+  payload/error model, owned string coroutines, `defer` inside `coro`,
+  coroutine match statement/expression unification, public `coro.*`
+  builtins). Golden `.anlir` fixtures (`tests/cases/syntax_sugar_*.anlir`)
+  are checked for deterministic lowering, validator consumption and
+  interpreter/native parity; positive and stable-rejection cases run across
+  both backends plus the sanitized compiler.
 - Copy-capture closure S1 vertical slice (`docs/CLOSURES.md`, `make
   closures-copy-test` / `tests/closures_copy_smoke.py`, marker
   `CLOSURES_COPY_OK`): `(closure ...)` expressions with explicit

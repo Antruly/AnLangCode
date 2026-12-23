@@ -1,0 +1,20 @@
+(anl 1 (module syntax.coro)
+  (coro counter
+    (params (start u32) (limit u32))
+    (ret (result u32))
+    (yield u32)
+    (effects io alloc)
+    (let i start)
+    (while (lt i limit)
+      (do
+        (yield i)
+        (set i (try (add.checked i (const u32 1))))))
+    (return (try (add.checked i (const u32 10)))))
+  (fn main (params) (ret u32) (effects io alloc)
+    (let h (call counter_new (const u32 1) (const u32 3)))
+    (while (not (call counter_done h))
+      (do
+        (let r (call counter_next h))
+        (println (match r (ok v) v (err) (const u32 999)))))
+    (call counter_free h)
+    (return (const u32 0))))

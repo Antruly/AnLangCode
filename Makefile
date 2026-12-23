@@ -335,6 +335,10 @@ agent-collab-test: all
 language-completion-test: all
 	python3 tests/language_completion_smoke.py
 
+syntax-sugar-contract-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/syntax_sugar_contract_smoke.py
+
 closures-spec-test: all
 	python3 tests/closures_spec_smoke.py
 

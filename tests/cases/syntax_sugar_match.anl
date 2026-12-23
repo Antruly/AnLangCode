@@ -1,0 +1,20 @@
+(anl 1 (module syntax.match)
+  (type enum opt (variant none) (variant some (field value u32)))
+  (type struct pair (field a u32) (field b bool))
+  (fn main (params) (ret u32) (effects io)
+    (let r (add.checked (const u32 2) (const u32 3)))
+    (let n (match r
+      (ok v) v
+      (err) (const u32 0)))
+    (let m (match (make pair (field a n) (field b (const bool true)))
+      (pair (field a pa) (field b true)) pa
+      (pair (field a pa2) (field b false)) (const u32 9)))
+    (let x (match (make opt some (field value m))
+      (some v) v
+      (none) (const u32 0)))
+    (let okr (result.ok x))
+    (let y (match okr (ok v) v (err) (const u32 0)))
+    (let bad (result.err (result u32)))
+    (let z (match bad (ok v) v (err) (const u32 1)))
+    (println (add y z))
+    (return (const u32 0))))
