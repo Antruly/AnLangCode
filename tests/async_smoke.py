@@ -23,6 +23,7 @@ def source(port):
   (import "{ROOT}/lib/std/net.anl" (only tcp_connect send recv_or (close net_close)))
   (import "{ROOT}/lib/std/async.anl" (only new add remove wait ready_handle ready_events read_event (close async_close)))
   (import "{ROOT}/lib/std/io.anl" (only println_bool println_i64))
+  (import "{ROOT}/lib/std/os.anl" (only errno))
   (import "{ROOT}/lib/std/string.anl" (only println_string))
   (fn main (params) (ret u32) (effects io alloc)
     (let h (call tcp_connect "127.0.0.1" (const u32 {port}) (const i64 1000)))
@@ -31,6 +32,8 @@ def source(port):
     (call println_bool (gt lp (const i64 0)))
     (let ev (call read_event))
     (call println_bool (call add lp h ev))
+    (call println_bool (not (call add lp h ev)))
+    (call println_i64 (call errno))
     (call println_i64 (call wait lp (const i64 2000)))
     (call println_bool (eq (call ready_handle lp (const i64 0)) h))
     (call println_bool (ne (band (call ready_events lp (const i64 0)) (const u32 1)) (const u32 0)))
@@ -41,7 +44,7 @@ def source(port):
     (call net_close h)
     (return (const u32 0))))
 '''
-expected = b"4\ntrue\ntrue\n1\ntrue\ntrue\nping\ntrue\n0\n"
+expected = b"4\ntrue\ntrue\ntrue\n17\n1\ntrue\ntrue\nping\ntrue\n0\n"
 for use_native in [False, True]:
     port, th = echo_server()
     src = tmp / ("async_n.anl" if use_native else "async_i.anl"); src.write_text(source(port))
