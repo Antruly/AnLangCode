@@ -631,8 +631,12 @@ static int64_t async_uring_add(anl_async_loop *l, void *net, int fd, int64_t eve
     errno = EINVAL;
     return 0;
   }
-  int old = async_uring_find_net(l, net);
-  if (old >= 0) async_uring_deactivate(l, old);
+  /* Match epoll_ctl(EPOLL_CTL_ADD): re-registering an active handle fails
+     with EEXIST and leaves the existing registration/mask untouched. */
+  if (async_uring_find_net(l, net) >= 0) {
+    errno = EEXIST;
+    return 0;
+  }
   int idx = async_uring_free_slot(l);
   if (idx < 0) {
     errno = EAGAIN;

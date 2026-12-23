@@ -201,7 +201,7 @@ ASYNC_SOURCE = f'''(anl 1 (module async_anio_loop)
     (only tcp_connect send recv_or fd (close net_close)))
   (import "{ROOT}/lib/std/async.anl"
     (only new add remove wait ready_handle ready_events timer_new timer_read
-          timer_close timer_fd read_event (close async_close)))
+          timer_close timer_fd read_event write_event (close async_close)))
   (import "{ROOT}/lib/std/os.anl" (only errno))
   (import "{ROOT}/lib/std/io.anl" (only println_bool println_i64))
   (import "{ROOT}/lib/std/string.anl" (only println_string))
@@ -232,6 +232,10 @@ ASYNC_SOURCE = f'''(anl 1 (module async_anio_loop)
     ;; socket readiness through anio add_fd/ready_token/ready_events
     (call println_i64 (call send h "ping" (const i64 1000)))
     (call println_bool (call add lp h (call read_event)))
+    (call println_bool (not (call add lp h (call write_event))))
+    (call println_i64 (call errno))
+    (call println_bool (not (call add lp h (call read_event))))
+    (call println_i64 (call errno))
     (call println_i64 (call wait lp (const i64 2000)))
     (call println_bool (eq (call ready_handle lp (const i64 0)) h))
     (call println_bool (ne (band (call ready_events lp (const i64 0)) (const u32 1)) (const u32 0)))
@@ -276,10 +280,10 @@ def async_probe(tmp, provider):
     expected = [
         "true", "true", "9", "-1", "9", "true", "9", "true",
         "true", "true", "9", "true", "22", "true", "22", "true",
-        "22", "4", "true", "1", "true", "true", "0", "true",
-        "1", "ping", "true", "0", "true", "true", "true", "22",
-        "true", "1", "true", "true", "true", "0", "true", "9",
-        "true", "9", "true", "9", "-1", "9",
+        "22", "4", "true", "true", "17", "true", "17", "1", "true",
+        "true", "0", "true", "1", "ping", "true", "0", "true",
+        "true", "true", "22", "true", "1", "true", "true", "true",
+        "0", "true", "9", "true", "9", "true", "9", "-1", "9",
     ]
     run_program_pair(f"async anio probe ({provider})", src, expected, tmp,
                      provider, src_name=f"async_probe_{provider}")
