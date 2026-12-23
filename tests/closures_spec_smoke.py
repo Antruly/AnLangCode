@@ -567,7 +567,8 @@ def test_rejections():
               (captures (move x))
               (return (add x y))))
     (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_UNSUPPORTED", "TYPE",
+             "closure capture mode is not supported in this version"),
         ("lambda_expr", "main.anl", '''(anl 1
   (module smoke.clos_neg_lambda)
   (fn main (params) (ret u32) (effects)
@@ -593,7 +594,8 @@ def test_rejections():
     (let f (closure (safety unsafe) (params) (ret u32) (effects) (captures)
               (return (const u32 0))))
     (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_UNSUPPORTED", "TYPE",
+             "unsafe closures are not supported in this version"),
         ("closure_capture_field", "main.anl", '''(anl 1
   (module smoke.clos_neg_capture_field)
   (type struct S (field x u32))
@@ -603,7 +605,7 @@ def test_rejections():
               (captures (move (get s x)))
               (return (const u32 0))))
     (return (const u32 0))))
-''', "E_TYPE_INVALID", "ANL", "unknown expression form"),
+''', "E_TYPE_INVALID", "ANL", "malformed closure capture"),
         ("closure_type_param", "main.anl", '''(anl 1
   (module smoke.clos_neg_type_param)
   (fn apply (params (f (closure (regions r)
@@ -612,7 +614,8 @@ def test_rejections():
     (ret u32) (effects)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type closure"),
+''', "E_UNSUPPORTED", "TYPE",
+             "closure region captures are not supported in this version"),
         ("closure_type_return", "main.anl", '''(anl 1
   (module smoke.clos_neg_type_return)
   (fn make (params) (ret (closure (params u32) (ret u32) (effects)
@@ -621,20 +624,22 @@ def test_rejections():
     (return (closure (params (x u32)) (ret u32) (effects) (captures)
               (return x))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type closure"),
+''', "E_TYPE_MISMATCH", "ANL", "return type mismatch"),
         ("closure_type_field", "main.anl", '''(anl 1
   (module smoke.clos_neg_type_field)
   (type struct Holder
     (field f (closure (params u32) (ret u32) (effects))))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type closure"),
+''', "E_TYPE_INVALID", "TYPE", "malformed closure type"),
         ("closure_type_export", "main.anl", '''(anl 1
   (module smoke.clos_neg_type_export)
-  (fn cb (params (f (closure (params u32) (ret u32) (effects))))
+  (fn cb (params (f (closure (params u32) (ret u32) (effects)
+                                (captures (copy u32)))))
     (ret u32) (effects) (export c)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNKNOWN_NAME", "NAME", "unknown type closure"),
+''', "E_TYPE_INVALID", "TYPE",
+             "closure type is not allowed in C ABI signatures"),
         ("fnref_captures", "main.anl", '''(anl 1
   (module smoke.clos_neg_fnref)
   (fn add1 (params (x u32)) (ret u32) (effects)
@@ -653,7 +658,7 @@ def test_rejections():
       (blocks (block @entry
         (let %0 (const u32 0))
         (return %0))))))
-''', "FORMAT", "SYNTAX", "unknown type form"),
+''', "E_TYPE_INVALID", "TYPE", "malformed closure type"),
         ("core_closure_expr", "main.anlir", '''(anlir 1 (module smoke.clos_neg_core_expr)
   (functions
     (fn main (params) (ret u32) (effects)
@@ -685,10 +690,10 @@ def test_rejections():
   (import "lib.anl" (only helper))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', encoding="utf-8")
-    paths.append(("imported_closure_type", imp_main, "E_UNKNOWN_NAME", "NAME",
-                  "unknown type closure"))
-    expect_rejection("imported_closure_type", imp_main, "E_UNKNOWN_NAME",
-                     "NAME", "unknown type closure")
+    paths.append(("imported_closure_type", imp_main, "E_TYPE_INVALID", "TYPE",
+                  "malformed closure type"))
+    expect_rejection("imported_closure_type", imp_main, "E_TYPE_INVALID",
+                     "TYPE", "malformed closure type")
 
     lang_cases = [entry for entry in paths if entry[2].startswith("E_")]
     for label, path, code, rule, message in lang_cases:
@@ -862,9 +867,36 @@ def test_positive_baselines():
             fail(f"baseline emit-llvm unexpectedly contains {forbidden!r}")
 
 
+def test_implemented_closures():
+    """Implemented S1 closure rejections converted to positives."""
+    src = '''(anl 1
+  (module smoke.closures_impl_positive)
+  (type struct Holder
+    (field f (closure (params u32) (ret u32) (effects)
+                      (captures (copy u32)))))
+  (fn main
+    (params)
+    (ret u32)
+    (effects alloc)
+    (let x (const u32 5))
+    (let f (closure (params (y u32)) (ret u32) (effects) (captures x)
+              (return (add x y))))
+    (let h (make Holder (field f f)))
+    (let r (call.fn (get h f) (const u32 7)))
+    (drop h)
+    (return r)))
+'''
+    p = write_case("closure_impl_positive", "main.anl", src)
+    check_positive_dual("closure_impl_positive", p, b"", 12)
+    r = run([ANLANG, "check", p])
+    if r.returncode != 0 or b"check ok:" not in r.stdout:
+        fail("closure impl positive check failed", r.stdout, r.stderr)
+
+
 def main():
     test_docs_and_sync()
     test_rejections()
+    test_implemented_closures()
     test_positive_baselines()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"CLOSURES_SPEC_OK: {DOC_CHECKS} doc contract checks, "

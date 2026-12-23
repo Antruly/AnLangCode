@@ -195,6 +195,8 @@ static char g_verified_interface_key[4096];
 
 static int build_verify_interfaces(const char *input);
 static int verify_interfaces_once(const char *input);
+static bool anh_check_public_closure_interface(anl_diag_list *diags,
+                                               const anl_core_module *m);
 
 static size_t line_of_offset(const char *text, size_t len, size_t off) {
   size_t line = 1;
@@ -3396,6 +3398,8 @@ static int anhi_file(const char *path, const char *out_path) {
   if (status == ANL_OK)
     status = anl_core_check_program(&arena, &module, &diags, &program);
   if (status == ANL_OK) status = anl_core_validate(program, &diags);
+  if (status == ANL_OK && !anh_check_public_closure_interface(&diags, &module))
+    status = ANL_ERR_CHECK;
   anl_buf summary; anl_buf_init(&summary);
   if (status == ANL_OK)
     status = anl_core_summary_json(&arena, &module, NULL, &summary, &diags);
@@ -3572,6 +3576,7 @@ typedef struct native_source_info {
   bool public_generic;
   bool public_trait;
   bool public_trait_object;
+  bool public_closure;
   char generic_kind[16];
   char generic_name[128];
   char trait_name[128];
@@ -3626,6 +3631,21 @@ static bool native_type_contains_dyn(const anl_sexpr *e) {
   }
   for (size_t i = 0; i < e->as.list.len; ++i) {
     if (native_type_contains_dyn(e->as.list.items[i])) return true;
+  }
+  return false;
+}
+
+static bool native_type_contains_closure(const anl_sexpr *e) {
+  if (e == NULL || e->kind != ANL_SEXPR_LIST || e->as.list.len == 0) {
+    return false;
+  }
+  if (e->as.list.items[0]->kind == ANL_SEXPR_ATOM &&
+      (anh_atom_eq(e->as.list.items[0], "closure") ||
+       anh_atom_eq(e->as.list.items[0], "capture-env"))) {
+    return true;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (native_type_contains_closure(e->as.list.items[i])) return true;
   }
   return false;
 }
@@ -3798,6 +3818,13 @@ static bool native_scan_source_rec(anl_arena *arena, const char *path,
           return false;
         }
         info->type_exports[info->type_export_count++] = copy;
+        for (size_t j = 3u; j < item->as.list.len; ++j) {
+          const anl_sexpr *part = item->as.list.items[j];
+          if ((anh_form(part, "field") || anh_form(part, "variant")) &&
+              native_type_contains_closure(part)) {
+            info->public_closure = true;
+          }
+        }
       }
       continue;
     }
@@ -3824,6 +3851,10 @@ static bool native_scan_source_rec(anl_arena *arena, const char *path,
           if ((anh_form(part, "params") || anh_form(part, "ret")) &&
               native_type_contains_dyn(part)) {
             info->public_trait_object = true;
+          }
+          if ((anh_form(part, "params") || anh_form(part, "ret")) &&
+              native_type_contains_closure(part)) {
+            info->public_closure = true;
           }
         }
         if (info->export_count >= 512u) {
@@ -3870,6 +3901,13 @@ static bool native_source_check_supported(const native_source_info *info,
     snprintf(err, errcap,
              "native module %s: trait-object type is not allowed in C ABI "
              "signatures",
+             path);
+    return false;
+  }
+  if (info->public_closure) {
+    snprintf(err, errcap,
+             "native module %s: closure types are not allowed in module "
+             "interfaces in this version",
              path);
     return false;
   }
@@ -4326,8 +4364,16 @@ static bool anh_source_type_ok(const anl_sexpr *t) {
 }
 
 static bool anh_source_fn_ok(const anl_sexpr *fn) {
-  return anh_form(fn, "fn") && fn->as.list.len >= 2 &&
-         fn->as.list.items[1]->kind == ANL_SEXPR_ATOM;
+  if (!anh_form(fn, "fn") || fn->as.list.len < 2 ||
+      fn->as.list.items[1]->kind != ANL_SEXPR_ATOM) {
+    return false;
+  }
+  const anl_sexpr *name = fn->as.list.items[1];
+  if (name->as.atom.len >= 12u &&
+      memcmp(name->as.atom.data, "anl_closure_", 12u) == 0) {
+    return false;
+  }
+  return true;
 }
 
 static bool anh_emit_type_canonical(anl_buf *o, const anl_sexpr *t,
@@ -6648,6 +6694,81 @@ static anl_status anh_generate(const anl_core_module *m,
   return anh_generate_ex(m, priv, NULL, consts, out, NULL, NULL);
 }
 
+static bool anh_type_contains_closure(const anl_sexpr *e) {
+  if (!e || e->kind != ANL_SEXPR_LIST || e->as.list.len == 0) return false;
+  if (e->as.list.items[0]->kind == ANL_SEXPR_ATOM &&
+      (anh_atom_eq(e->as.list.items[0], "closure") ||
+       anh_atom_eq(e->as.list.items[0], "capture-env"))) {
+    return true;
+  }
+  for (size_t i = 0; i < e->as.list.len; ++i) {
+    if (anh_type_contains_closure(e->as.list.items[i])) return true;
+  }
+  return false;
+}
+
+static bool anh_check_public_closure_interface(anl_diag_list *diags,
+                                               const anl_core_module *m) {
+  const anl_sexpr *bad = NULL;
+  if (m->types && m->types->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < m->types->as.list.len && bad == NULL; ++i) {
+      const anl_sexpr *t = m->types->as.list.items[i];
+      if (!anh_form(t, "type")) continue;
+      for (size_t j = 3; j < t->as.list.len && bad == NULL; ++j) {
+        const anl_sexpr *part = t->as.list.items[j];
+        if (anh_form(part, "field") && part->as.list.len == 3u &&
+            anh_type_contains_closure(part->as.list.items[2])) {
+          bad = part->as.list.items[2];
+        } else if (anh_form(part, "variant")) {
+          for (size_t k = 2; k < part->as.list.len; ++k) {
+            const anl_sexpr *f = part->as.list.items[k];
+            if (anh_form(f, "field") && f->as.list.len == 3u &&
+                anh_type_contains_closure(f->as.list.items[2])) {
+              bad = f->as.list.items[2];
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+  if (m->functions && m->functions->kind == ANL_SEXPR_LIST) {
+    for (size_t i = 1; i < m->functions->as.list.len && bad == NULL; ++i) {
+      const anl_sexpr *fn = m->functions->as.list.items[i];
+      if (!anh_source_fn_ok(fn)) continue;
+      for (size_t j = 2; j < fn->as.list.len && bad == NULL; ++j) {
+        const anl_sexpr *part = fn->as.list.items[j];
+        if (anh_form(part, "params")) {
+          for (size_t k = 1; k < part->as.list.len; ++k) {
+            const anl_sexpr *p = part->as.list.items[k];
+            if (p != NULL && p->kind == ANL_SEXPR_LIST &&
+                p->as.list.len == 2u &&
+                anh_type_contains_closure(p->as.list.items[1])) {
+              bad = p->as.list.items[1];
+              break;
+            }
+          }
+        } else if (anh_form(part, "ret") && part->as.list.len == 2u &&
+                   anh_type_contains_closure(part->as.list.items[1])) {
+          bad = part->as.list.items[1];
+        }
+      }
+    }
+  }
+  if (bad == NULL) return true;
+  if (diags != NULL) {
+    anl_diag d = {.code = ANL_DIAG_UNSUPPORTED,
+                  .rule = "INTERFACE",
+                  .node = (size_t)-1,
+                  .span = bad->span,
+                  .message =
+                      "closure types are not allowed in module interfaces in "
+                      "this version"};
+    if (!anl_diag_list_push(diags, d)) return false;
+  }
+  return false;
+}
+
 static anl_status anh_load_source(const char *path, anl_arena *arena,
                                   anl_diag_list *diags, anl_core_module *module,
                                   const char **diag_text, size_t *diag_len,
@@ -6671,6 +6792,8 @@ static anl_status anh_load_source(const char *path, anl_arena *arena,
   if (status == ANL_OK)
     status = anl_core_check_program(arena, module, diags, &program);
   if (status == ANL_OK) status = anl_core_validate(program, diags);
+  if (status == ANL_OK && !anh_check_public_closure_interface(diags, module))
+    status = ANL_ERR_CHECK;
   if (status == ANL_OK && path_has_suffix(path, ".anl") && priv != NULL) {
     priv->diags = diags;
     priv->status = ANL_OK;

@@ -386,6 +386,15 @@ static bool val_type_contains_rawptr_rec(anl_validator *val,
     case ANL_SEM_ARRAY:
       return val_type_contains_rawptr_rec(val, type->element, visited,
                                           depth + 1);
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (val_type_contains_rawptr_rec(val, type->captures[i].type,
+                                         visited, depth + 1)) {
+          return true;
+        }
+      }
+      return false;
     case ANL_SEM_NAMED: {
       const anl_named_type *named = type->named;
       if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
@@ -655,6 +664,9 @@ static bool type_is_owned_temp(const anl_sem_type *type) {
       return type->named->kind != ANL_NAMED_OPAQUE;
     case ANL_SEM_FN:
       return type->fn_linear;
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      return true;
     default:
       return false;
   }
@@ -1109,6 +1121,11 @@ static bool build_place_infos(anl_fn_val *fnv) {
           return false;
         }
       } else if (atom_is(head_atom, "ptr.addr") && op_len >= 2) {
+        if (!collect_place_operand(fnv, items[1], &head, &count)) {
+          return false;
+        }
+      } else if (atom_is(head_atom, "call.closure") && op_len >= 2 &&
+                 !is_temp_atom(items[1])) {
         if (!collect_place_operand(fnv, items[1], &head, &count)) {
           return false;
         }
@@ -2561,6 +2578,9 @@ static bool type_escapes_rec(anl_fn_val *fnv, const anl_sem_type *type,
         return true;
       }
       return false;
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      return false;
     case ANL_SEM_ARRAY:
       return type_escapes_rec(fnv, type->element, visited, depth + 1);
     case ANL_SEM_NAMED: {
@@ -3548,6 +3568,148 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     if (!check_temp_uses(fnv, state, op, report)) {
       return false;
     }
+  }
+
+  if (atom_is(head, "capture.env")) {
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *cap = items[i];
+      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+        if (report) {
+          val_fail(fnv->validator, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                   "closure capture mode is not supported in this version");
+        }
+        return false;
+      }
+      const anl_sexpr *place = cap->as.list.items[1];
+      if (!check_access_conflict(fnv, state, place, false, report)) {
+        return false;
+      }
+      const size_t index = place_key_index(fnv, place);
+      if (index != (size_t)-1 && !place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, place, state, index);
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (atom_is(head, "capture.get")) {
+    if (len != 3u) return true;
+    const anl_sexpr *env = items[1];
+    if (!is_temp_atom(env)) {
+      if (!check_access_conflict(fnv, state, env, false, report)) {
+        return false;
+      }
+      const size_t index = place_key_index(fnv, env);
+      if (index != (size_t)-1 &&
+          !place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, env, state, index);
+        }
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (atom_is(head, "capture.set")) {
+    if (report) {
+      val_fail(fnv->validator, op, ANL_DIAG_UNSUPPORTED, "TYPE",
+               "mutable closure captures are not supported in this version");
+    }
+    return false;
+  }
+
+  if (atom_is(head, "closure.make")) {
+    if (len != 3u) return true;
+    const anl_sexpr *env = items[1];
+    if (is_temp_atom(env)) {
+      return consume_temp_operand(fnv, state, env, report);
+    }
+    if (!check_access_conflict(fnv, state, env, true, report)) return false;
+    const size_t index = place_key_index(fnv, env);
+    if (index != (size_t)-1) {
+      if (!place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, env, state, index);
+        }
+        return false;
+      }
+      place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
+    }
+    return true;
+  }
+
+  if (atom_is(head, "call.closure")) {
+    if (len < 2u) return true;
+    const anl_sexpr *closure = items[1];
+    if (!is_temp_atom(closure)) {
+      if (!check_access_conflict(fnv, state, closure, false, report)) {
+        return false;
+      }
+      const size_t index = place_key_index(fnv, closure);
+      if (index == (size_t)-1) {
+        if (report) {
+          val_fail(fnv->validator, closure, ANL_DIAG_UNSUPPORTED, "V1",
+                   "closure call through an unsupported place is not validated");
+        }
+        return false;
+      }
+      if (!place_fully_initialized(fnv, state, index)) {
+        if (report) {
+          (void)require_place_initialized(fnv, closure, state, index);
+        }
+        return false;
+      }
+    }
+    for (size_t i = 2u; i < len; ++i) {
+      if (!consume_temp_operand(fnv, state, items[i], report)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  if (atom_is(head, "closure.drop")) {
+    if (len != 2u) return true;
+    const anl_sexpr *operand = items[1];
+    if (is_temp_atom(operand)) {
+      anl_sem_type *type = NULL;
+      if (!anl_check_lookup_temp(fnv->fc, operand, &type)) {
+        if (report) fnv->validator->failed = true;
+        return false;
+      }
+      if (report && !drop_type_ok(fnv, operand, type)) return false;
+      return consume_temp_operand(fnv, state, operand, report);
+    }
+    if (!check_access_conflict(fnv, state, operand, true, report)) {
+      return false;
+    }
+    const size_t index = place_key_index(fnv, operand);
+    if (index == (size_t)-1) {
+      if (report) {
+        val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "V4",
+                 "closure drop through an unsupported place is not validated");
+      }
+      return false;
+    }
+    if (!place_fully_initialized(fnv, state, index)) {
+      if (report) {
+        (void)require_place_initialized(fnv, operand, state, index);
+      }
+      return false;
+    }
+    if (report) {
+      anl_sem_type *type = NULL;
+      if (!anl_check_resolve_place(fnv->fc, operand, &type) ||
+          !drop_type_ok(fnv, operand, type)) {
+        return false;
+      }
+    }
+    place_set_subtree(fnv, state, index, ANL_PLACE_MOVED);
+    return true;
   }
 
   if (atom_is(head, "ptr.addr")) {
@@ -6227,6 +6389,24 @@ static const anl_sem_type *fn_ctx_temp_type(const anl_fn_ctx *fc,
   return NULL;
 }
 
+static const anl_sem_type *fn_ctx_operand_type(const anl_fn_ctx *fc,
+                                              const anl_sexpr *name) {
+  if (is_temp_atom(name)) return fn_ctx_temp_type(fc, name);
+  if (!is_atom(name) || name->as.atom.len < 2 ||
+      name->as.atom.data[0] != '$') {
+    return NULL;
+  }
+  const char *local = name->as.atom.data + 1;
+  const size_t local_len = name->as.atom.len - 1u;
+  for (const anl_local_binding *l = fc->locals; l != NULL; l = l->next) {
+    if (is_atom(l->name) && l->name->as.atom.len == local_len &&
+        memcmp(l->name->as.atom.data, local, local_len) == 0) {
+      return l->type;
+    }
+  }
+  return NULL;
+}
+
 static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
                                  unsigned declared, const anl_sexpr *form) {
   const anl_sexpr *op = instruction_op_form(form);
@@ -6239,6 +6419,34 @@ static bool validate_effect_form(anl_validator *val, anl_fn_ctx *fc,
     for (size_t i = 1; i < op->as.list.len; ++i) {
       if (!validate_effect_form(val, fc, declared, op->as.list.items[i])) {
         return false;
+      }
+    }
+    return true;
+  }
+  if (atom_is(head, "capture.env") || atom_is(head, "closure.make")) {
+    if ((declared & 2u) == 0u) {
+      return val_fail(val, op, ANL_DIAG_E_EFFECT_MISMATCH, "V11",
+                      "closure construction requires alloc");
+    }
+    return true;
+  }
+  if (atom_is(head, "call.closure") && op->as.list.len >= 2u) {
+    const anl_sem_type *closure =
+        fn_ctx_operand_type(fc, op->as.list.items[1]);
+    if (closure != NULL && closure->kind == ANL_SEM_CLOSURE) {
+      const unsigned missing = closure->fn_effects & ~declared;
+      if (missing != 0u) {
+        const char *msg = "indirect call requires effect io";
+        if ((missing & 1u) != 0u) {
+          msg = "indirect call requires effect io";
+        } else if ((missing & 2u) != 0u) {
+          msg = "indirect call requires effect alloc";
+        } else if ((missing & 4u) != 0u) {
+          msg = "indirect call requires effect abort";
+        } else if ((missing & 8u) != 0u) {
+          msg = "indirect call requires effect task";
+        }
+        return val_fail(val, op, ANL_DIAG_E_EFFECT_MISMATCH, "V11", msg);
       }
     }
     return true;

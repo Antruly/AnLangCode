@@ -9,6 +9,29 @@ conventional commit subjects.
 
 ## [Unreleased]
 
+### Added
+
+- Copy-capture closure S1 vertical slice (`docs/CLOSURES.md`, `make
+  closures-copy-test` / `tests/closures_copy_smoke.py`, marker
+  `CLOSURES_COPY_OK`): `(closure ...)` expressions with explicit
+  `(captures ...)`, safe Copy-by-value captures and zero-capture closures
+  normalized to Copy `(fn ...)` values interoperable with `(fnref ...)`;
+  independent `ANL_SEM_CLOSURE` and Core `(closure ...)` type, internal
+  `(capture-env (copy T)...)` lift environment, and Core instructions
+  `capture.env`, `capture.get`, `capture.set` (diagnosed `E_UNSUPPORTED` in
+  S1), `closure.make`, `call.closure` (borrowed/repeatable) and
+  `closure.drop` across frontend lifting, import rewriting, parser, checker,
+  validator, reference interpreter and LLVM backend with deterministic
+  `anl_closure_<module>__<id>` lift symbols, `alloc` construction effect,
+  call-site effect propagation, aggregate/control-flow/pass/return escape,
+  explicit drop and no-closure IR/`.anh` byte stability. Unimplemented S2-S4
+  forms (`move`/`borrow`/`borrow-mut` captures, mutable capture/`capture.set`,
+  `(safety unsafe)`, regions, generic closures, trait/coroutine/FFI/export C
+  and public `.anh` closure types) are rejected with stable `E_UNSUPPORTED` /
+  `E_TYPE_INVALID` / `E_TYPE_MISMATCH` diagnostics; `.anh`/`anhi` exclude
+  internal lift symbols and duplicate dual-backend/ASan/LSan checks run in
+  CI.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added

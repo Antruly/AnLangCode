@@ -130,6 +130,11 @@ struct anl_eval_value {
       anl_eval_value *recv;
       anl_eval_value **cell;
     } method;
+    struct {
+      size_t fn_index;
+      anl_eval_value *env;
+      bool consumed;
+    } closure;
   } as;
 };
 
@@ -800,6 +805,8 @@ static bool eval_type_size_align(anl_eval_ctx *ev, const anl_sem_type *type,
     case ANL_SEM_FN:
     case ANL_SEM_CALLBACK_FN:
     case ANL_SEM_REGION_TOKEN:
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
       *size = 8;
       *align = 8;
       return true;
@@ -6455,6 +6462,19 @@ static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value) {
     return;
   }
   switch (value->type->kind) {
+    case ANL_SEM_CLOSURE:
+      if (value->as.closure.consumed) return;
+      value->as.closure.consumed = true;
+      if (value->as.closure.env != NULL) {
+        anl_eval_value *env = value->as.closure.env;
+        for (size_t i = 0; i < env->as.aggregate.count; ++i) {
+          eval_drop_value_tree(ev, env->as.aggregate.items[i]);
+        }
+        env->as.aggregate.items = NULL;
+        env->as.aggregate.count = 0;
+        value->as.closure.env = NULL;
+      }
+      return;
     case ANL_SEM_DYN:
       if (value->as.dyn.data != NULL) {
         eval_drop_value_tree(ev, value->as.dyn.data);
@@ -6903,6 +6923,195 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     return result;
+  }
+  if (atom_is(head, "capture.env")) {
+    if (len < 2u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "capture.env requires at least one capture");
+      return NULL;
+    }
+    const size_t count = len - 1u;
+    anl_sem_type **capture_types = (anl_sem_type **)ev_alloc(
+        ev, count * sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
+    anl_eval_value **capture_values = (anl_eval_value **)ev_alloc(
+        ev, count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
+    if (capture_types == NULL || capture_values == NULL) return NULL;
+    for (size_t i = 0; i < count; ++i) {
+      const anl_sexpr *cap = items[i + 1u];
+      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+        ev_fail(ev, cap, ANL_DIAG_UNSUPPORTED,
+                "closure capture mode is not supported in this version");
+        return NULL;
+      }
+      const anl_sexpr *place = cap->as.list.items[1];
+      if (!anl_check_resolve_place(frame->fc, place, &capture_types[i]) ||
+          capture_types[i] == NULL) {
+        ev_fail(ev, place, ANL_DIAG_TYPE_INVALID,
+                "cannot resolve closure capture type");
+        return NULL;
+      }
+      capture_values[i] = eval_operand(ev, frame, place);
+      if (capture_values[i] == NULL) return NULL;
+    }
+    anl_sem_type *env_type = NULL;
+    if (!anl_check_capture_env_type(ev->chk, capture_types, count,
+                                    &env_type) ||
+        env_type == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "cannot construct closure capture environment");
+      return NULL;
+    }
+    anl_eval_value *env = val_new(ev, env_type);
+    if (env == NULL) return NULL;
+    env->as.aggregate.items = capture_values;
+    env->as.aggregate.count = count;
+    return env;
+  }
+  if (atom_is(head, "capture.get")) {
+    if (len != 3u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "capture.get requires environment and slot index");
+      return NULL;
+    }
+    anl_eval_value *env = eval_operand(ev, frame, items[1]);
+    if (env == NULL) return NULL;
+    if (env->type == NULL || env->type->kind != ANL_SEM_CAPTURE_ENV) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "capture.get requires a capture environment");
+      return NULL;
+    }
+    size_t index = 0;
+    if (!eval_parse_slot_atom(items[2], &index) ||
+        index >= env->as.aggregate.count ||
+        env->as.aggregate.items == NULL) {
+      ev_fail(ev, items[2], ANL_DIAG_TYPE_INVALID,
+              "capture slot index is out of range");
+      return NULL;
+    }
+    if (env->as.aggregate.items[index] == NULL) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "closure capture slot is uninitialized");
+      return NULL;
+    }
+    return env->as.aggregate.items[index];
+  }
+  if (atom_is(head, "capture.set")) {
+    ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
+            "mutable closure captures are not supported in this version");
+    return NULL;
+  }
+  if (atom_is(head, "closure.make")) {
+    if (len != 3u || !is_atom(items[2])) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "closure.make requires environment and lift symbol");
+      return NULL;
+    }
+    anl_eval_value *env = eval_operand(ev, frame, items[1]);
+    if (env == NULL) return NULL;
+    if (env->type == NULL || env->type->kind != ANL_SEM_CAPTURE_ENV) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "closure.make requires a capture environment");
+      return NULL;
+    }
+    anl_sem_type *closure_type = NULL;
+    if (!anl_check_closure_make_type(ev->chk, env->type, items[2],
+                                     &closure_type) ||
+        closure_type == NULL) {
+      ev_fail(ev, items[2], ANL_DIAG_TYPE_INVALID,
+              "cannot resolve closure lift function");
+      return NULL;
+    }
+    if (!eval_build_fn_table(ev)) return NULL;
+    size_t index = 0;
+    if (!eval_fn_table_find(ev, items[2], &index)) {
+      ev_fail(ev, items[2], ANL_DIAG_UNKNOWN_NAME,
+              "unknown closure lift function");
+      return NULL;
+    }
+    anl_eval_value *value = val_new(ev, closure_type);
+    if (value == NULL) return NULL;
+    value->as.closure.fn_index = index;
+    value->as.closure.env = env;
+    value->as.closure.consumed = false;
+    return value;
+  }
+  if (atom_is(head, "call.closure")) {
+    if (len < 2u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "call.closure requires a closure value");
+      return NULL;
+    }
+    anl_eval_value *fv = eval_operand(ev, frame, items[1]);
+    if (fv == NULL) return NULL;
+    if (fv->type == NULL || fv->type->kind != ANL_SEM_CLOSURE) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "call.closure requires a closure value");
+      return NULL;
+    }
+    if (fv->as.closure.consumed || fv->as.closure.env == NULL) {
+      ev_fail(ev, items[1], ANL_DIAG_E_INIT_READ,
+              "use of consumed closure");
+      return NULL;
+    }
+    const size_t arg_count = len - 2u;
+    if (fv->type->fn_param_count != arg_count) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+              "call.fn argument count does not match closure signature");
+      return NULL;
+    }
+    anl_eval_value **full = (anl_eval_value **)ev_alloc(
+        ev, (arg_count + 1u) * sizeof(anl_eval_value *),
+        _Alignof(anl_eval_value *));
+    if (full == NULL) return NULL;
+    full[0] = fv->as.closure.env;
+    for (size_t i = 0; i < arg_count; ++i) {
+      anl_eval_value *arg = frame_temp(ev, frame, items[i + 2u],
+                                       items[i + 2u]);
+      if (arg == NULL) return NULL;
+      if (fv->type->fn_params != NULL &&
+          !anl_sem_type_equal(arg->type, fv->type->fn_params[i])) {
+        ev_fail(ev, form, ANL_DIAG_TYPE_MISMATCH,
+                "call.fn argument type mismatch");
+        return NULL;
+      }
+      full[i + 1u] = arg;
+    }
+    if (!eval_build_fn_table(ev)) return NULL;
+    const size_t index = fv->as.closure.fn_index;
+    if (index >= ev->fn_count) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "closure lift function index out of range");
+      return NULL;
+    }
+    const anl_fn_entry *entry = ev->fn_table[index];
+    if (entry == NULL || entry->name == NULL || !is_atom(entry->name)) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "invalid closure lift function entry");
+      return NULL;
+    }
+    anl_eval_value *result = NULL;
+    if (!eval_function(ev, entry->name->as.atom.data,
+                       entry->name->as.atom.len, full, arg_count + 1u,
+                       &result)) {
+      return NULL;
+    }
+    return result;
+  }
+  if (atom_is(head, "closure.drop")) {
+    if (len != 2u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "closure.drop takes one closure operand");
+      return NULL;
+    }
+    anl_eval_value *value = eval_operand(ev, frame, items[1]);
+    if (value == NULL) return NULL;
+    if (value->type == NULL || value->type->kind != ANL_SEM_CLOSURE) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "closure.drop requires a closure value");
+      return NULL;
+    }
+    eval_drop_value_tree(ev, value);
+    return val_unit(ev);
   }
   if (atom_is(head, "copy") || atom_is(head, "move")) {
     if (len != 2) {

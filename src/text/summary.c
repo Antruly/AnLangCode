@@ -101,6 +101,9 @@ anl_status anl_core_summary_json(anl_arena *arena, const anl_core_module *module
     for (size_t i = 1; i < module->functions->as.list.len; ++i) {
       const anl_sexpr *fn = module->functions->as.list.items[i];
       if (!form(fn, "fn") || fn->as.list.len < 2 || fn->as.list.items[1]->kind != ANL_SEXPR_ATOM) continue;
+      if (fn->as.list.items[1]->as.atom.len >= 12u &&
+          memcmp(fn->as.list.items[1]->as.atom.data, "anl_closure_", 12u) == 0)
+        continue;
       if (!filter_ok(filter, fn->as.list.items[1])) continue;
       if (any_fn && !anl_buf_append_byte(out, ',')) return ANL_ERR_OOM;
       any_fn = true;

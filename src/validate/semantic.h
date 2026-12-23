@@ -37,8 +37,23 @@ typedef enum anl_sem_kind {
   ANL_SEM_CALLBACK_FN,
   ANL_SEM_VECTOR,
   ANL_SEM_FN,
-  ANL_SEM_DYN
+  ANL_SEM_DYN,
+  ANL_SEM_CLOSURE,
+  ANL_SEM_CAPTURE_ENV
 } anl_sem_kind;
+
+typedef enum anl_capture_kind {
+  ANL_CAPTURE_COPY = 0,
+  ANL_CAPTURE_MOVE,
+  ANL_CAPTURE_BORROW,
+  ANL_CAPTURE_BORROW_MUT
+} anl_capture_kind;
+
+typedef struct anl_sem_capture {
+  anl_capture_kind kind;
+  struct anl_sem_type *type;
+  const anl_sexpr *region;
+} anl_sem_capture;
 
 typedef enum anl_effect_bits {
   ANL_EFFECT_IO = 1u << 0,
@@ -96,7 +111,12 @@ struct anl_sem_type {
      remain compatible with ordinary (fn ...) signatures. */
   bool fn_method;
   bool fn_linear;
+  bool fn_unsafe;
   const anl_sexpr *fn_method_region;
+  /* Closure/capture environment descriptors (ANL_SEM_CLOSURE and
+     ANL_SEM_CAPTURE_ENV). */
+  anl_sem_capture *captures;
+  size_t capture_count;
   /* Trait name for (dyn Trait) values (ANL_SEM_DYN). */
   const anl_sexpr *dyn_trait;
 };
@@ -201,6 +221,15 @@ bool anl_check_region_known(const anl_fn_ctx *fc, const anl_sexpr *name);
 bool anl_check_resolve_unscoped_type(anl_type_checker *chk,
                                     const anl_sexpr *expr,
                                     anl_sem_type **out);
+/* Build internal closure/capture environment types for evaluator and
+   backend diagnostics. */
+bool anl_check_capture_env_type(anl_type_checker *chk,
+                                anl_sem_type *const *types, size_t count,
+                                anl_sem_type **out);
+bool anl_check_closure_make_type(anl_type_checker *chk,
+                                 const anl_sem_type *env_type,
+                                 const anl_sexpr *symbol,
+                                 anl_sem_type **out);
 /* Build the function-value signature type for a declared function name. */
 bool anl_check_resolve_fn_signature(anl_type_checker *chk,
                                     const anl_sexpr *name,

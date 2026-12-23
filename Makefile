@@ -338,6 +338,9 @@ language-completion-test: all
 closures-spec-test: all
 	python3 tests/closures_spec_smoke.py
 
+closures-copy-test: all
+	python3 tests/closures_copy_smoke.py
+
 pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py

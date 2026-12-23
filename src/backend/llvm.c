@@ -748,6 +748,9 @@ static bool type_size_align(bctx *b, const anl_sexpr *t, size_t *sz, size_t *al)
   if (is_list(t) && t->as.list.len >= 1) {
     const anl_sexpr *h = t->as.list.items[0];
     if (atom_eq(h, "fn")) { *sz = 8; *al = 8; return true; }
+    if (atom_eq(h, "closure") || atom_eq(h, "capture-env")) {
+      *sz = 8; *al = 8; return true;
+    }
     if (atom_eq(h, "dyn") && t->as.list.len == 2) {
       *sz = 16; *al = 8; return true;
     }
@@ -936,6 +939,8 @@ static bool tput(bctx *b, const anl_sexpr *t, anl_buf *o) {
     return anl_buf_append_byte(o, ']');
   }
   if (atom_eq(h, "fn") && (t->as.list.len == 4 || t->as.list.len == 5))
+    return anl_buf_append(o, "ptr", 3);
+  if (atom_eq(h, "closure") || atom_eq(h, "capture-env"))
     return anl_buf_append(o, "ptr", 3);
   if (atom_eq(h, "dyn") && t->as.list.len == 2)
     return anl_buf_append(o, "{ ptr, ptr }", 12);
@@ -1656,6 +1661,7 @@ static bool type_needs_drop_rec(bctx *b, const anl_sexpr *t,
   const anl_sexpr *h = t->as.list.items[0];
   if (atom_eq(h, "own") || atom_eq(h, "shared")) return true;
   if (atom_eq(h, "fn") && t->as.list.len == 5) return true;
+  if (atom_eq(h, "closure")) return true;
   if (atom_eq(h, "dyn") && t->as.list.len == 2) return true;
   if (atom_eq(h, "result") && t->as.list.len == 2)
     return type_needs_drop_rec(b, t->as.list.items[1], visited, depth);
@@ -1808,6 +1814,14 @@ static const char *drop_helper(bctx *b, const anl_sexpr *t) {
           "  call void %%dropfn(ptr %%desc)\n"
           "  br label %%done\n"
           "done:\n"
+          "  ret void\n"
+          "}\n\n", name);
+    } else if (atom_eq(h, "closure")) {
+      ok = b_append(b, &def,
+          "define internal dso_local void @%s(ptr %%p) nounwind {\n"
+          "entry:\n"
+          "  %%v = load ptr, ptr %%p, align 8\n"
+          "  call void @anl_obj_free(ptr %%v)\n"
           "  ret void\n"
           "}\n\n", name);
     } else if (atom_eq(h, "array") && t->as.list.len == 3) {
@@ -3896,6 +3910,120 @@ static bool b_lower_method_make_dyn(bfn *f, const anl_sexpr *op, char **ot,
   return true;
 }
 
+static const anl_sexpr *b_capture_list_of(const anl_sexpr *t) {
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0]))
+    return NULL;
+  if (atom_eq(t->as.list.items[0], "capture-env")) return t;
+  if (!atom_eq(t->as.list.items[0], "closure")) return NULL;
+  for (size_t i = 1; i < t->as.list.len; ++i) {
+    if (form_is(t->as.list.items[i], "captures")) return t->as.list.items[i];
+  }
+  return NULL;
+}
+
+static bool b_closure_type_parts(const anl_sexpr *t, const anl_sexpr **params,
+                                 const anl_sexpr **ret,
+                                 const anl_sexpr **effects) {
+  *params = NULL;
+  *ret = NULL;
+  *effects = NULL;
+  if (!is_list(t) || t->as.list.len == 0 || !is_atom(t->as.list.items[0]) ||
+      !atom_eq(t->as.list.items[0], "closure")) {
+    return false;
+  }
+  for (size_t i = 1; i < t->as.list.len; ++i) {
+    const anl_sexpr *it = t->as.list.items[i];
+    if (form_is(it, "params")) *params = it;
+    else if (form_is(it, "ret")) *ret = it;
+    else if (form_is(it, "effects")) *effects = it;
+  }
+  return *params != NULL && *ret != NULL &&
+         (*ret)->as.list.len == 2 && *effects != NULL;
+}
+
+static bool b_capture_env_layout(bctx *b, const anl_sexpr *capture_list,
+                                 const anl_sexpr *at,
+                                 const anl_sexpr **types,
+                                 size_t *offsets, size_t *out_count,
+                                 size_t *out_total, size_t *out_align) {
+  if (!is_list(capture_list) || capture_list->as.list.len < 2u) {
+    return bfail(b, at, "capture environment has no captures");
+  }
+  const size_t count = capture_list->as.list.len - 1u;
+  if (count > 64u) return bfail(b, at, "too many closure captures");
+  size_t off = 8u;
+  size_t max_align = 8u;
+  for (size_t i = 0; i < count; ++i) {
+    const anl_sexpr *cap = capture_list->as.list.items[i + 1u];
+    if (!form_is(cap, "copy") || cap->as.list.len != 2u) {
+      if (form_is(cap, "move") || form_is(cap, "borrow") ||
+          form_is(cap, "borrow-mut")) {
+        return bfail(b, cap,
+                     "closure capture mode is not supported in this version");
+      }
+      return bfail(b, cap, "malformed closure capture");
+    }
+    const anl_sexpr *ty = cap->as.list.items[1];
+    size_t sz = 0, al = 1;
+    if (!type_size_align(b, ty, &sz, &al)) {
+      return bfail(b, ty, "closure capture type has no storage layout");
+    }
+    if (al == 0) al = 1;
+    off = align_up_sz(off, al);
+    types[i] = ty;
+    offsets[i] = off;
+    if (sz > (size_t)-1 - off) return bfail(b, at, "closure capture layout overflow");
+    off += sz;
+    if (al > max_align) max_align = al;
+  }
+  *out_count = count;
+  *out_total = align_up_sz(off, max_align);
+  *out_align = max_align;
+  return true;
+}
+
+static const anl_sexpr *b_closure_type_from_lift(bctx *b,
+                                                 const anl_sexpr *lift_decl,
+                                                 const anl_sexpr *env_ctype) {
+  const anl_sexpr *params = fn_part(lift_decl, "params");
+  const anl_sexpr *ret = fn_part(lift_decl, "ret");
+  const anl_sexpr *effects = fn_part(lift_decl, "effects");
+  const anl_sexpr *capture_env = b_capture_list_of(env_ctype);
+  if (!is_list(params) || params->as.list.len < 2u || !is_list(ret) ||
+      ret->as.list.len != 2 || !is_list(effects) || !is_list(capture_env) ||
+      capture_env->as.list.len < 2u) {
+    bfail(b, lift_decl, "malformed closure lift function signature");
+    return NULL;
+  }
+  const size_t explicit_count = params->as.list.len - 2u;
+  anl_sexpr *params_ty = b_sexpr_list(b, explicit_count + 1u);
+  anl_sexpr *captures = b_sexpr_list(b, capture_env->as.list.len);
+  anl_sexpr *cl = b_sexpr_list(b, 5u);
+  if (params_ty == NULL || captures == NULL || cl == NULL) return NULL;
+  params_ty->as.list.items[0] = b_sexpr_atom(b, "params", 6);
+  if (params_ty->as.list.items[0] == NULL) return NULL;
+  for (size_t i = 0; i < explicit_count; ++i) {
+    const anl_sexpr *p = params->as.list.items[i + 2u];
+    if (!is_list(p) || p->as.list.len != 2u) {
+      bfail(b, p, "malformed closure lift parameter");
+      return NULL;
+    }
+    params_ty->as.list.items[i + 1u] = (anl_sexpr *)p->as.list.items[1];
+  }
+  captures->as.list.items[0] = b_sexpr_atom(b, "captures", 8);
+  if (captures->as.list.items[0] == NULL) return NULL;
+  for (size_t i = 1; i < capture_env->as.list.len; ++i) {
+    captures->as.list.items[i] = capture_env->as.list.items[i];
+  }
+  cl->as.list.items[0] = b_sexpr_atom(b, "closure", 7);
+  cl->as.list.items[1] = params_ty;
+  cl->as.list.items[2] = (anl_sexpr *)ret;
+  cl->as.list.items[3] = (anl_sexpr *)effects;
+  cl->as.list.items[4] = captures;
+  if (cl->as.list.items[0] == NULL) return NULL;
+  return cl;
+}
+
 static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                      const anl_sexpr **oct, const anl_sexpr **oderef,
                      const anl_sexpr **opay, const anl_sexpr **opayd,
@@ -4052,6 +4180,239 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     *ot = rty;
     *ov = rv;
     *oct = it[9];
+    return true;
+  }
+  if (atom_eq(it[0], "capture.env")) {
+    if (len < 2u || len - 1u > 64u) {
+      return bfail(b, op, "capture.env requires at least one capture");
+    }
+    const size_t count = len - 1u;
+    const anl_sexpr *ctypes[64];
+    char *cvals[64];
+    anl_sexpr *env_ty = b_sexpr_list(b, count + 1u);
+    if (env_ty == NULL) return false;
+    env_ty->as.list.items[0] = b_sexpr_atom(b, "capture-env", 11);
+    if (env_ty->as.list.items[0] == NULL) return false;
+    for (size_t i = 0; i < count; ++i) {
+      const anl_sexpr *cap = it[i + 1u];
+      if (!form_is(cap, "copy") || cap->as.list.len != 2u) {
+        if (form_is(cap, "move") || form_is(cap, "borrow") ||
+            form_is(cap, "borrow-mut")) {
+          return bfail(b, cap,
+                       "closure capture mode is not supported in this version");
+        }
+        return bfail(b, cap, "malformed capture.env operand");
+      }
+      const anl_sexpr *place = cap->as.list.items[1];
+      char *vty = NULL;
+      char *val = NULL;
+      const anl_sexpr *cty = NULL;
+      if (!resolve_operand(f, place, &vty, &val, &cty)) return false;
+      (void)vty;
+      if (cty == NULL) {
+        return bfail(b, place, "closure capture has no known type");
+      }
+      anl_sexpr *item = b_sexpr_list(b, 2u);
+      if (item == NULL) return false;
+      item->as.list.items[0] = b_sexpr_atom(b, "copy", 4);
+      item->as.list.items[1] = (anl_sexpr *)cty;
+      if (item->as.list.items[0] == NULL) return false;
+      env_ty->as.list.items[i + 1u] = item;
+      ctypes[i] = cty;
+      cvals[i] = val;
+    }
+    const anl_sexpr *tail_types[64];
+    size_t offsets[64];
+    size_t got = 0, total = 0, align = 0;
+    if (!b_capture_env_layout(b, env_ty, op, tail_types, offsets, &got,
+                              &total, &align)) {
+      return false;
+    }
+    (void)got;
+    char *env = new_val(f);
+    if (env == NULL) return false;
+    em(f, "  %s = call ptr @anl_obj_alloc_align(i64 %zu, i64 %zu)", env,
+       total, align);
+    for (size_t i = 0; i < count; ++i) {
+      char *ty = lltype(b, ctypes[i]);
+      if (ty == NULL) return false;
+      char *p = new_val(f);
+      if (p == NULL) return false;
+      em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", p, env, offsets[i]);
+      em(f, "  store %s %s, ptr %s, align %zu", ty, cvals[i], p,
+         natural_align_of(b, ctypes[i]) ? natural_align_of(b, ctypes[i]) : 1);
+    }
+    *ot = "ptr";
+    *ov = env;
+    *oct = env_ty;
+    return true;
+  }
+  if (atom_eq(it[0], "capture.get")) {
+    if (len != 3u) {
+      return bfail(b, op,
+                   "capture.get requires environment place and slot index");
+    }
+    char *ety = NULL;
+    char *eval = NULL;
+    const anl_sexpr *ecty = NULL;
+    if (!resolve_operand(f, it[1], &ety, &eval, &ecty)) return false;
+    (void)ety;
+    const anl_sexpr *caps = b_capture_list_of(ecty);
+    if (caps == NULL || !is_list(ecty) ||
+        ecty->as.list.len == 0 || !is_atom(ecty->as.list.items[0]) ||
+        !atom_eq(ecty->as.list.items[0], "capture-env")) {
+      return bfail(b, it[1], "capture.get requires a capture environment");
+    }
+    size_t index = 0;
+    if (!is_atom(it[2]) || it[2]->as.atom.len == 0) {
+      return bfail(b, it[2], "malformed capture slot index");
+    }
+    for (size_t i = 0; i < it[2]->as.atom.len; ++i) {
+      char c = it[2]->as.atom.data[i];
+      if (c < '0' || c > '9') {
+        return bfail(b, it[2], "malformed capture slot index");
+      }
+      index = index * 10u + (size_t)(c - '0');
+    }
+    if (caps->as.list.len < 2u || index >= caps->as.list.len - 1u) {
+      return bfail(b, it[2], "capture slot index is out of range");
+    }
+    const anl_sexpr *types[64];
+    size_t offsets[64];
+    size_t got = 0, total = 0, align = 0;
+    if (!b_capture_env_layout(b, caps, op, types, offsets, &got, &total,
+                              &align)) {
+      return false;
+    }
+    (void)got;
+    (void)total;
+    (void)align;
+    const anl_sexpr *ty = types[index];
+    char *llty = lltype(b, ty);
+    if (llty == NULL) return false;
+    char *p = new_val(f);
+    char *v = new_val(f);
+    if (p == NULL || v == NULL) return false;
+    em(f, "  %s = getelementptr i8, ptr %s, i64 %zu", p, eval, offsets[index]);
+    em(f, "  %s = load %s, ptr %s, align %zu", v, llty, p,
+       natural_align_of(b, ty) ? natural_align_of(b, ty) : 1);
+    *ot = llty;
+    *ov = v;
+    *oct = ty;
+    return true;
+  }
+  if (atom_eq(it[0], "capture.set")) {
+    return bfail(b, op,
+                 "mutable closure captures are not supported in this version");
+  }
+  if (atom_eq(it[0], "closure.make")) {
+    if (len != 3u || !is_atom(it[2])) {
+      return bfail(b, op,
+                   "closure.make requires environment and lift symbol");
+    }
+    char *ety = NULL;
+    char *eval = NULL;
+    const anl_sexpr *ecty = NULL;
+    if (!resolve_operand(f, it[1], &ety, &eval, &ecty)) return false;
+    (void)ety;
+    if (b_capture_list_of(ecty) == NULL || !is_list(ecty) ||
+        ecty->as.list.len == 0 || !is_atom(ecty->as.list.items[0]) ||
+        !atom_eq(ecty->as.list.items[0], "capture-env")) {
+      return bfail(b, it[1], "closure.make requires a capture environment");
+    }
+    const anl_sexpr *lift = find_fn_decl(b, it[2], NULL);
+    if (lift == NULL) {
+      return bfail(b, it[2], "unknown closure lift function");
+    }
+    const anl_sexpr *closure_ty = b_closure_type_from_lift(b, lift, ecty);
+    if (closure_ty == NULL) return false;
+    em(f, "  store ptr @%.*s, ptr %s, align 8",
+       (int)it[2]->as.atom.len, it[2]->as.atom.data, eval);
+    *ot = "ptr";
+    *ov = eval;
+    *oct = closure_ty;
+    return true;
+  }
+  if (atom_eq(it[0], "call.closure")) {
+    if (len < 2u) {
+      return bfail(b, op, "call.closure requires a closure value");
+    }
+    char *fety = NULL;
+    char *fval = NULL;
+    const anl_sexpr *fcty = NULL;
+    if (!resolve_operand(f, it[1], &fety, &fval, &fcty)) return false;
+    (void)fety;
+    const anl_sexpr *fparams = NULL, *fret = NULL, *feffects = NULL;
+    if (!b_closure_type_parts(fcty, &fparams, &fret, &feffects)) {
+      return bfail(b, it[1], "call.closure requires a closure value");
+    }
+    (void)feffects;
+    const size_t arg_count = len - 2u;
+    if (fparams->as.list.len - 1u != arg_count) {
+      return bfail(b, op,
+                   "call.closure argument count does not match closure signature");
+    }
+    char *fnp = new_val(f);
+    if (fnp == NULL) return false;
+    em(f, "  %s = load ptr, ptr %s, align 8", fnp, fval);
+    anl_buf args;
+    anl_buf_init(&args);
+    bool ok = b_append(b, &args, "ptr %s", fval);
+    for (size_t i = 0; ok && i < arg_count; ++i) {
+      char *pty = lltype(b, fparams->as.list.items[i + 1u]);
+      if (pty == NULL) {
+        ok = false;
+        break;
+      }
+      char *aty = NULL;
+      char *av = NULL;
+      if (!resolve_operand(f, it[i + 2u], &aty, &av, NULL)) {
+        ok = false;
+        break;
+      }
+      (void)aty;
+      ok = b_append(b, &args, ", %s %s", pty, av);
+    }
+    if (!ok) {
+      anl_buf_free(&args);
+      return false;
+    }
+    const anl_sexpr *ret_type = fret->as.list.items[1];
+    char *rty = lltype(b, ret_type);
+    if (rty == NULL) {
+      anl_buf_free(&args);
+      return false;
+    }
+    const char *argtext = args.data != NULL ? (char *)args.data : "";
+    if (atom_eq(ret_type, "unit")) {
+      em(f, "  call i8 %s(%.*s)", fnp, (int)args.len, argtext);
+      anl_buf_free(&args);
+      *ot = rty;
+      *ov = NULL;
+      *oct = ret_type;
+      return true;
+    }
+    char *rv = new_val(f);
+    if (rv == NULL) {
+      anl_buf_free(&args);
+      return false;
+    }
+    em(f, "  %s = call %s %s(%.*s)", rv, rty, fnp, (int)args.len, argtext);
+    anl_buf_free(&args);
+    *ot = rty;
+    *ov = rv;
+    *oct = ret_type;
+    return true;
+  }
+  if (atom_eq(it[0], "closure.drop")) {
+    if (len != 2u) {
+      return bfail(b, op, "closure.drop takes one closure operand");
+    }
+    char *vty = NULL;
+    char *val = NULL;
+    if (!resolve_operand(f, it[1], &vty, &val, NULL)) return false;
+    (void)vty;
+    em(f, "  call void @anl_obj_free(ptr %s)", val);
     return true;
   }
   const anl_sexpr *head = it[0];

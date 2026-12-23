@@ -198,6 +198,8 @@ jobs:
         run: make language-completion-test
       - name: Closure and capture design spec and current-rejection contract gate
         run: make closures-spec-test
+      - name: Copy-capture closure vertical slice dual-backend and ASan/LSan gate
+        run: make closures-copy-test
       - name: Coroutine entry module, for/match/call and branch scope slice
         run: make coro-entry-test
       - name: Typed coroutine scalar types, typed slots, loop and ASan smoke

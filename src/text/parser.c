@@ -802,6 +802,123 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
     return true;
   }
 
+  if (atom_is(head, "closure") || atom_is(head, "capture-env")) {
+    if (atom_is(head, "closure")) {
+      size_t pos = 1u;
+      if (pos < len && is_form(items[pos], "safety")) {
+        if (items[pos]->as.list.len != 2u ||
+            !is_atom(items[pos]->as.list.items[1]) ||
+            !atom_is(items[pos]->as.list.items[1], "unsafe")) {
+          return core_fail_at_code(p, items[pos], ANL_DIAG_TYPE_INVALID,
+                                   "TYPE", "malformed closure type");
+        }
+        pos += 1u;
+      }
+      if (pos < len && is_form(items[pos], "type-params")) {
+        return core_fail_at_code(p, items[pos], ANL_DIAG_TYPE_INVALID,
+                                 "TYPE",
+                                 "closure types cannot declare type parameters");
+      }
+      if (pos < len && is_form(items[pos], "regions")) {
+        for (size_t i = 1; i < items[pos]->as.list.len; ++i) {
+          if (!is_ident_atom(items[pos]->as.list.items[i])) {
+            return core_fail_at_code(p, items[pos], ANL_DIAG_TYPE_INVALID,
+                                     "TYPE", "invalid region name");
+          }
+        }
+        pos += 1u;
+      }
+      if (len - pos != 4u || !is_form(items[pos], "params") ||
+          !is_form(items[pos + 1u], "ret") ||
+          items[pos + 1u]->as.list.len != 2u ||
+          !is_form(items[pos + 2u], "effects") ||
+          !is_form(items[pos + 3u], "captures")) {
+        return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "malformed closure type");
+      }
+      const anl_sexpr *params = items[pos];
+      const anl_sexpr *ret_form = items[pos + 1u];
+      const anl_sexpr *effects_form = items[pos + 2u];
+      const anl_sexpr *caps = items[pos + 3u];
+      if (caps->as.list.len < 2u) {
+        return core_fail_at_code(p, caps, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "closure type captures must not be empty");
+      }
+      for (size_t i = 1; i < params->as.list.len; ++i) {
+        if (!validate_type_flags(p, params->as.list.items[i], type_params,
+                                 inst_arg, in_type_app)) {
+          return false;
+        }
+        if (type_form_contains_rawptr_core(params->as.list.items[i])) {
+          return core_fail_at_code(
+              p, params->as.list.items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
+              "raw pointer types are not allowed in closure types");
+        }
+      }
+      if (!validate_type_flags(p, ret_form->as.list.items[1], type_params,
+                               inst_arg, in_type_app)) {
+        return false;
+      }
+      if (type_form_contains_rawptr_core(ret_form->as.list.items[1])) {
+        return core_fail_at_code(
+            p, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+            "raw pointer types are not allowed in closure types");
+      }
+      if (!validate_effects_field(p, effects_form)) return false;
+      for (size_t i = 1; i < caps->as.list.len; ++i) {
+        const anl_sexpr *cap = caps->as.list.items[i];
+        if (!is_form(cap, "copy") && !is_form(cap, "move") &&
+            !is_form(cap, "borrow") && !is_form(cap, "borrow-mut")) {
+          return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                   "malformed closure capture");
+        }
+        const size_t want = (is_form(cap, "copy") || is_form(cap, "move"))
+                                ? 2u : 3u;
+        if (cap->as.list.len != want) {
+          return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                   "malformed closure capture");
+        }
+        if (want == 3u && !is_ident_atom(cap->as.list.items[1])) {
+          return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                   "invalid closure capture region");
+        }
+        if (!validate_type_flags(p, cap->as.list.items[want - 1u],
+                                 type_params, inst_arg, in_type_app)) {
+          return false;
+        }
+        if (type_form_contains_rawptr_core(
+                cap->as.list.items[want - 1u])) {
+          return core_fail_at_code(
+              p, cap->as.list.items[want - 1u], ANL_DIAG_TYPE_INVALID,
+              "TYPE", "raw pointer types are not allowed in closure types");
+        }
+      }
+      return true;
+    }
+    if (len < 2u) {
+      return core_fail_at_code(p, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                               "malformed capture environment type");
+    }
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *cap = items[i];
+      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+        if (is_form(cap, "move") || is_form(cap, "borrow") ||
+            is_form(cap, "borrow-mut")) {
+          return core_fail_at_code(p, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                                   "closure capture mode is not supported in "
+                                   "this version");
+        }
+        return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "malformed capture environment type");
+      }
+      if (!validate_type_flags(p, cap->as.list.items[1], type_params,
+                               inst_arg, in_type_app)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (atom_is(head, "fn")) {
     if (len >= 2 && is_form(items[1], "type-params")) {
       return core_fail_at_code(
@@ -2844,7 +2961,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "index.proven.shared", "index.proven.mut",
       "bytes.borrow_elem.shared", "bytes.borrow_elem.mut",
       "result.is-ok", "result.take-ok", "result.take-err",
-      "result.make-ok", "result.make-err", "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "check.cond", "dyn.make", "call.dyn", "method",
+      "result.make-ok", "result.make-err", "call", "call.trait", "assoc-const", "call.extern", "call.fnptr", "fnref", "call.indirect", "capture.env", "capture.get", "capture.set", "closure.make", "call.closure", "closure.drop", "check.cond", "dyn.make", "call.dyn", "method",
       "extern.global.get", "extern.global.set",
       "ffi.make", "ffi.get", "export.fnptr",
       "slice.from.shared", "slice.from.mut", "slice.len",
@@ -3593,6 +3710,107 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
                          "call.indirect operands must be %TEMP atoms");
       }
     }
+  }
+  if (atom_is(head, "capture.env")) {
+    if (form->as.list.len < 2u) {
+      return core_fail(p, form,
+                       "capture.env requires at least one capture operand");
+    }
+    if (!bound_result) {
+      return core_fail(p, form, "capture.env must be bound with let");
+    }
+    for (size_t i = 1; i < form->as.list.len; ++i) {
+      const anl_sexpr *cap = form->as.list.items[i];
+      if (!is_list(cap) || cap->as.list.len < 2u ||
+          !is_atom(cap->as.list.items[0]) ||
+          !(atom_is(cap->as.list.items[0], "copy") ||
+            atom_is(cap->as.list.items[0], "move") ||
+            atom_is(cap->as.list.items[0], "borrow") ||
+            atom_is(cap->as.list.items[0], "borrow-mut"))) {
+        return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "malformed capture.env operand");
+      }
+      const size_t want = (atom_is(cap->as.list.items[0], "copy") ||
+                           atom_is(cap->as.list.items[0], "move"))
+                              ? 2u : 3u;
+      if (cap->as.list.len != want) {
+        return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "malformed capture.env operand");
+      }
+      const anl_sexpr *place = cap->as.list.items[want - 1u];
+      if (!is_place_local_atom(place)) {
+        return core_fail_at_code(p, place, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "capture.env requires a local place operand");
+      }
+    }
+    return true;
+  }
+  if (atom_is(head, "capture.get")) {
+    if (form->as.list.len != 3u ||
+        !(is_temp_atom(form->as.list.items[1]) ||
+          is_place_local_atom(form->as.list.items[1])) ||
+        !is_nonneg_index_atom(form->as.list.items[2])) {
+      return core_fail(p, form,
+                       "capture.get requires environment place and slot index");
+    }
+    if (!bound_result) {
+      return core_fail(p, form, "capture.get must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "capture.set")) {
+    if (form->as.list.len != 4u ||
+        !(is_temp_atom(form->as.list.items[1]) ||
+          is_place_local_atom(form->as.list.items[1])) ||
+        !is_nonneg_index_atom(form->as.list.items[2]) ||
+        !is_temp_atom(form->as.list.items[3])) {
+      return core_fail(p, form,
+                       "capture.set requires environment, slot index and %TEMP");
+    }
+    if (bound_result) {
+      return core_fail(p, form, "capture.set cannot be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "closure.make")) {
+    if (form->as.list.len != 3u ||
+        !(is_temp_atom(form->as.list.items[1]) ||
+          is_place_local_atom(form->as.list.items[1])) ||
+        !is_atom(form->as.list.items[2])) {
+      return core_fail(p, form,
+                       "closure.make requires environment and lift symbol");
+    }
+    if (!bound_result) {
+      return core_fail(p, form, "closure.make must be bound with let");
+    }
+    return true;
+  }
+  if (atom_is(head, "call.closure")) {
+    if (form->as.list.len < 2u ||
+        !(is_temp_atom(form->as.list.items[1]) ||
+          is_place_local_atom(form->as.list.items[1]) ||
+          is_list(form->as.list.items[1]))) {
+      return core_fail(p, form,
+                       "call.closure requires a closure operand");
+    }
+    for (size_t i = 2; i < form->as.list.len; ++i) {
+      if (!is_temp_atom(form->as.list.items[i])) {
+        return core_fail(p, form->as.list.items[i],
+                         "call.closure operands must be %TEMP atoms");
+      }
+    }
+    return true;
+  }
+  if (atom_is(head, "closure.drop")) {
+    if (form->as.list.len != 2u ||
+        !(is_temp_atom(form->as.list.items[1]) ||
+          is_place_local_atom(form->as.list.items[1]))) {
+      return core_fail(p, form, "closure.drop requires one closure operand");
+    }
+    if (bound_result) {
+      return core_fail(p, form, "closure.drop cannot be bound with let");
+    }
+    return true;
   }
   if (atom_is(head, "result.make-ok")) {
     if (form->as.list.len != 2 || !is_temp_atom(form->as.list.items[1])) {

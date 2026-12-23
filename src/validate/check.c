@@ -382,6 +382,44 @@ static anl_sem_type *type_fn(anl_type_checker *chk, anl_sem_type **params,
   return type;
 }
 
+static bool type_equal(const anl_sem_type *a, const anl_sem_type *b);
+
+static anl_sem_type *type_closure(anl_type_checker *chk,
+                                  anl_sem_type **params, size_t param_count,
+                                  anl_sem_type *ret, unsigned effects,
+                                  anl_sem_capture *captures,
+                                  size_t capture_count) {
+  anl_sem_type *type = type_new(chk, ANL_SEM_CLOSURE);
+  if (type != NULL) {
+    type->fn_params = params;
+    type->fn_param_count = param_count;
+    type->fn_ret = ret;
+    type->fn_effects = effects;
+    type->captures = captures;
+    type->capture_count = capture_count;
+  }
+  return type;
+}
+
+static anl_sem_type *type_capture_env(anl_type_checker *chk,
+                                      anl_sem_capture *captures,
+                                      size_t capture_count) {
+  anl_sem_type *type = type_new(chk, ANL_SEM_CAPTURE_ENV);
+  if (type != NULL) {
+    type->captures = captures;
+    type->capture_count = capture_count;
+  }
+  return type;
+}
+
+static bool capture_equal(const anl_sem_capture *a, const anl_sem_capture *b) {
+  if (a->kind != b->kind || !type_equal(a->type, b->type)) return false;
+  if (a->region == NULL || b->region == NULL) {
+    return a->region == NULL && b->region == NULL;
+  }
+  return atoms_equal(a->region, b->region);
+}
+
 static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
   if (a == b) {
     return true;
@@ -444,6 +482,32 @@ static bool type_equal(const anl_sem_type *a, const anl_sem_type *b) {
       }
       return true;
     }
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV: {
+      if (a->kind == ANL_SEM_CLOSURE &&
+          (a->fn_param_count != b->fn_param_count ||
+           a->fn_effects != b->fn_effects ||
+           a->fn_unsafe != b->fn_unsafe ||
+           !type_equal(a->fn_ret, b->fn_ret))) {
+        return false;
+      }
+      if (a->kind == ANL_SEM_CLOSURE) {
+        for (size_t i = 0; i < a->fn_param_count; ++i) {
+          if (!type_equal(a->fn_params[i], b->fn_params[i])) {
+            return false;
+          }
+        }
+      }
+      if (a->capture_count != b->capture_count) {
+        return false;
+      }
+      for (size_t i = 0; i < a->capture_count; ++i) {
+        if (!capture_equal(&a->captures[i], &b->captures[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
   }
   return false;
 }
@@ -482,6 +546,9 @@ static bool type_is_copy(const anl_sem_type *type) {
       return true;
     case ANL_SEM_FN:
       return !type->fn_linear;
+    case ANL_SEM_CAPTURE_ENV:
+      return true;
+    case ANL_SEM_CLOSURE:
     default:
       return false;
   }
@@ -894,6 +961,9 @@ static bool type_is_shareable_rec(anl_type_checker *chk,
       return type_is_shareable_rec(chk, type->inner, visited, depth + 1);
     case ANL_SEM_ARRAY:
       return type_is_shareable_rec(chk, type->element, visited, depth + 1);
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      return false;
     case ANL_SEM_NAMED: {
       const anl_named_type *named = type->named;
       if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
@@ -1020,6 +1090,25 @@ static bool sem_type_contains_rawptr_rec(anl_type_checker *chk,
     case ANL_SEM_ARRAY:
       return sem_type_contains_rawptr_rec(chk, type->element, visited,
                                           depth + 1);
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (sem_type_contains_rawptr_rec(chk, type->captures[i].type,
+                                         visited, depth + 1)) {
+          return true;
+        }
+      }
+      if (type->kind == ANL_SEM_CLOSURE) {
+        for (size_t i = 0; i < type->fn_param_count; ++i) {
+          if (sem_type_contains_rawptr_rec(chk, type->fn_params[i], visited,
+                                           depth + 1)) {
+            return true;
+          }
+        }
+        return sem_type_contains_rawptr_rec(chk, type->fn_ret, visited,
+                                            depth + 1);
+      }
+      return false;
     case ANL_SEM_NAMED: {
       const anl_named_type *named = type->named;
       if (named == NULL || named->kind == ANL_NAMED_OPAQUE) {
@@ -1108,6 +1197,25 @@ static bool sem_type_contains_dyn_rec(anl_type_checker *chk,
     case ANL_SEM_ARRAY:
       return sem_type_contains_dyn_rec(chk, type->element, visited,
                                        depth + 1);
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (sem_type_contains_dyn_rec(chk, type->captures[i].type, visited,
+                                      depth + 1)) {
+          return true;
+        }
+      }
+      if (type->kind == ANL_SEM_CLOSURE) {
+        for (size_t i = 0; i < type->fn_param_count; ++i) {
+          if (sem_type_contains_dyn_rec(chk, type->fn_params[i], visited,
+                                        depth + 1)) {
+            return true;
+          }
+        }
+        return sem_type_contains_dyn_rec(chk, type->fn_ret, visited,
+                                         depth + 1);
+      }
+      return false;
     case ANL_SEM_NAMED: {
       const anl_named_type *named = type->named;
       if (named == NULL || named->kind == ANL_NAMED_OPAQUE) return false;
@@ -1156,6 +1264,84 @@ static bool sem_type_contains_dyn(anl_type_checker *chk,
                                   const anl_sem_type *type) {
   const anl_named_type *visited[16] = {NULL};
   return sem_type_contains_dyn_rec(chk, type, visited, 0);
+}
+
+static bool sem_type_contains_closure_rec(anl_type_checker *chk,
+                                          const anl_sem_type *type,
+                                          const anl_named_type **visited,
+                                          size_t depth) {
+  if (type == NULL || depth > 16) return false;
+  switch (type->kind) {
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      return true;
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+      return sem_type_contains_closure_rec(chk, type->inner, visited,
+                                           depth + 1);
+    case ANL_SEM_ARRAY:
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return sem_type_contains_closure_rec(chk, type->element != NULL
+                                                    ? type->element
+                                                    : type->inner,
+                                           visited, depth + 1);
+    case ANL_SEM_NAMED: {
+      const anl_named_type *named = type->named;
+      if (named == NULL || named->kind == ANL_NAMED_OPAQUE) return false;
+      for (size_t i = 0; i < depth && i < 16; ++i) {
+        if (visited[i] == named) return false;
+      }
+      if (depth >= 16) return false;
+      const anl_named_type *next[16];
+      for (size_t i = 0; i < depth; ++i) next[i] = visited[i];
+      next[depth] = named;
+      const anl_sexpr *decl = named->decl;
+      if (named->kind == ANL_NAMED_STRUCT) {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *field = decl->as.list.items[i];
+          if (!is_form(field, "field") || field->as.list.len != 3) continue;
+          anl_sem_type *ft = NULL;
+          if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+            return false;
+          }
+          if (sem_type_contains_closure_rec(chk, ft, next, depth + 1)) {
+            return true;
+          }
+        }
+      } else {
+        for (size_t i = 3; i < decl->as.list.len; ++i) {
+          const anl_sexpr *variant = decl->as.list.items[i];
+          if (!is_form(variant, "variant")) continue;
+          for (size_t j = 2; j < variant->as.list.len; ++j) {
+            const anl_sexpr *field = variant->as.list.items[j];
+            if (!is_form(field, "field") || field->as.list.len != 3) continue;
+            anl_sem_type *ft = NULL;
+            if (!resolve_type(chk, field->as.list.items[2], NULL, &ft)) {
+              return false;
+            }
+            if (sem_type_contains_closure_rec(chk, ft, next, depth + 1)) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+static bool sem_type_contains_closure(anl_type_checker *chk,
+                                      const anl_sem_type *type) {
+  const anl_named_type *visited[16] = {NULL};
+  return sem_type_contains_closure_rec(chk, type, visited, 0);
 }
 
 static bool sem_type_is_repr_field(const anl_sem_type *type) {
@@ -1515,6 +1701,15 @@ static bool check_template_type(anl_type_checker *chk, const anl_sexpr *t,
   if (atom_is(head, "ptr-const")) {
     return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                     "ptr-const is only allowed in .anlbind bindings");
+  }
+  if (atom_is(head, "closure")) {
+    return chk_fail(chk, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "generic closures are not supported in this version");
+  }
+  if (atom_is(head, "capture-env")) {
+    return chk_fail(chk, t, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "closure capture environments are not supported in "
+                    "generic templates in this version");
   }
   if (atom_is(head, "inst")) {
     return chk_fail(chk, t, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -2314,6 +2509,186 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
     type->fn_method = method_marker;
     type->fn_linear = method_linear;
     type->fn_method_region = method_region;
+    *out = type;
+    return true;
+  }
+
+  if (atom_is(head, "closure") || atom_is(head, "capture-env")) {
+    const bool is_closure = atom_is(head, "closure");
+    if (is_closure) {
+      size_t pos = 1u;
+      bool unsafe = false;
+      if (pos < len && is_form(items[pos], "safety")) {
+        const anl_sexpr *s = items[pos];
+        if (s->as.list.len != 2u || !is_atom(s->as.list.items[1]) ||
+            !atom_is(s->as.list.items[1], "unsafe")) {
+          return chk_fail(chk, s, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "malformed closure type");
+        }
+        unsafe = true;
+        pos += 1u;
+      }
+      if (pos < len && is_form(items[pos], "type-params")) {
+        return chk_fail(chk, items[pos], ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "generic closures are not supported in this version");
+      }
+      if (pos < len && is_form(items[pos], "regions")) {
+        if (items[pos]->as.list.len > 1u) {
+          return chk_fail(chk, items[pos], ANL_DIAG_UNSUPPORTED, "TYPE",
+                          "closure region captures are not supported in this "
+                          "version");
+        }
+        pos += 1u;
+      }
+      if (len - pos != 4u || !is_form(items[pos], "params") ||
+          !is_form(items[pos + 1u], "ret") ||
+          !is_form(items[pos + 2u], "effects") ||
+          !is_form(items[pos + 3u], "captures")) {
+        return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "malformed closure type");
+      }
+      if (unsafe) {
+        return chk_fail(chk, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "unsafe closures are not supported in this version");
+      }
+      const anl_sexpr *params = items[pos];
+      const anl_sexpr *ret_form = items[pos + 1u];
+      const anl_sexpr *effects_form = items[pos + 2u];
+      const anl_sexpr *caps_form = items[pos + 3u];
+      if (ret_form->as.list.len != 2u) {
+        return chk_fail(chk, ret_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "malformed closure type");
+      }
+      if (caps_form->as.list.len < 2u) {
+        return chk_fail(chk, caps_form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "closure type captures must not be empty");
+      }
+      unsigned effects = 0;
+      if (!parse_effects_mask(chk, effects_form, &effects)) return false;
+      const size_t param_count = params->as.list.len - 1u;
+      anl_sem_type **fn_params = NULL;
+      if (param_count > 0u) {
+        fn_params = (anl_sem_type **)chk_alloc(chk, param_count,
+                                               sizeof(anl_sem_type *),
+                                               _Alignof(anl_sem_type *));
+        if (fn_params == NULL) return false;
+      }
+      for (size_t i = 0; i < param_count; ++i) {
+        if (!resolve_type(chk, params->as.list.items[i + 1u], scope,
+                          &fn_params[i])) {
+          return false;
+        }
+        if (sem_type_contains_rawptr(chk, fn_params[i])) {
+          return chk_fail(chk, params->as.list.items[i + 1u],
+                          ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "raw pointer types are not allowed in closure types");
+        }
+      }
+      anl_sem_type *ret_type = NULL;
+      if (!resolve_type(chk, ret_form->as.list.items[1], scope, &ret_type)) {
+        return false;
+      }
+      if (sem_type_contains_rawptr(chk, ret_type)) {
+        return chk_fail(chk, ret_form->as.list.items[1],
+                        ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "raw pointer types are not allowed in closure types");
+      }
+      const size_t capture_count = caps_form->as.list.len - 1u;
+      anl_sem_capture *captures = (anl_sem_capture *)chk_alloc(
+          chk, capture_count, sizeof(anl_sem_capture),
+          _Alignof(anl_sem_capture));
+      if (captures == NULL) return false;
+      memset(captures, 0, capture_count * sizeof(anl_sem_capture));
+      for (size_t i = 0; i < capture_count; ++i) {
+        const anl_sexpr *cap = caps_form->as.list.items[i + 1u];
+        if (!is_form(cap, "copy") && !is_form(cap, "move") &&
+            !is_form(cap, "borrow") && !is_form(cap, "borrow-mut")) {
+          return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "malformed closure capture");
+        }
+        const bool is_copy = is_form(cap, "copy");
+        const bool is_move = is_form(cap, "move");
+        const bool is_borrow = is_form(cap, "borrow");
+        const bool is_borrow_mut = is_form(cap, "borrow-mut");
+        const size_t want = is_copy || is_move ? 2u : 3u;
+        if (cap->as.list.len != want) {
+          return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "malformed closure capture");
+        }
+        const anl_sexpr *ty_expr = cap->as.list.items[want - 1u];
+        anl_sem_type *cap_type = NULL;
+        if (!resolve_type(chk, ty_expr, scope, &cap_type)) return false;
+        if (sem_type_contains_rawptr(chk, cap_type)) {
+          return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "raw pointer types are not allowed in closure types");
+        }
+        if (is_copy) {
+          if (!type_is_copy(cap_type)) {
+            return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "closure copy capture requires a Copy type");
+          }
+          captures[i].kind = ANL_CAPTURE_COPY;
+        } else if (is_move) {
+          return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                          "closure move captures are not supported in this "
+                          "version");
+        } else {
+          if (!is_ident_atom(cap->as.list.items[1])) {
+            return chk_fail(chk, cap->as.list.items[1],
+                            ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "malformed closure capture");
+          }
+          if (is_borrow_mut) {
+            return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                            "closure borrow captures are not supported in this "
+                            "version");
+          }
+          (void)is_borrow;
+          captures[i].kind = ANL_CAPTURE_BORROW;
+          captures[i].region = cap->as.list.items[1];
+        }
+        captures[i].type = cap_type;
+      }
+      anl_sem_type *type = type_closure(chk, fn_params, param_count, ret_type,
+                                        effects, captures, capture_count);
+      if (type == NULL) return false;
+      *out = type;
+      return true;
+    }
+    if (len < 2u) {
+      return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed capture environment type");
+    }
+    const size_t capture_count = len - 1u;
+    anl_sem_capture *captures = (anl_sem_capture *)chk_alloc(
+        chk, capture_count, sizeof(anl_sem_capture), _Alignof(anl_sem_capture));
+    if (captures == NULL) return false;
+    memset(captures, 0, capture_count * sizeof(anl_sem_capture));
+    for (size_t i = 0; i < capture_count; ++i) {
+      const anl_sexpr *cap = items[i + 1u];
+      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+        if (is_form(cap, "move") || is_form(cap, "borrow") ||
+            is_form(cap, "borrow-mut")) {
+          return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                          "closure capture mode is not supported in this "
+                          "version");
+        }
+        return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "malformed capture environment type");
+      }
+      anl_sem_type *cap_type = NULL;
+      if (!resolve_type(chk, cap->as.list.items[1], scope, &cap_type)) {
+        return false;
+      }
+      if (!type_is_copy(cap_type)) {
+        return chk_fail(chk, cap->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                        "TYPE", "closure copy capture requires a Copy type");
+      }
+      captures[i].kind = ANL_CAPTURE_COPY;
+      captures[i].type = cap_type;
+    }
+    anl_sem_type *type = type_capture_env(chk, captures, capture_count);
+    if (type == NULL) return false;
     *out = type;
     return true;
   }
@@ -3505,6 +3880,13 @@ static bool type_match_regions(anl_fn_ctx *fc, const anl_sexpr *regions_form,
                         "function type does not match");
       }
       return true;
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      if (!type_equal(formal, actual)) {
+        return chk_fail(fc->checker, at, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "closure type does not match");
+      }
+      return true;
     case ANL_SEM_REF:
     case ANL_SEM_REF_MUT:
     case ANL_SEM_SLICE:
@@ -3550,6 +3932,8 @@ static bool type_substitute_regions(anl_type_checker *chk,
     case ANL_SEM_VECTOR:
     case ANL_SEM_FN:
     case ANL_SEM_DYN:
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
       *out = (anl_sem_type *)type;
       return true;
     case ANL_SEM_ARRAY: {
@@ -5857,6 +6241,174 @@ static bool check_method_op(anl_fn_ctx *fc, const anl_sexpr *form) {
                   "unknown expression form");
 }
 
+static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                anl_sem_type **result_type, bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 2u || len - 1u > 64u) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "capture.env requires at least one capture");
+  }
+  const size_t count = len - 1u;
+  anl_sem_capture *captures = (anl_sem_capture *)chk_alloc(
+      chk, count, sizeof(anl_sem_capture), _Alignof(anl_sem_capture));
+  if (captures == NULL) return false;
+  memset(captures, 0, count * sizeof(anl_sem_capture));
+  for (size_t i = 0; i < count; ++i) {
+    const anl_sexpr *cap = items[i + 1u];
+    if (is_list(cap) && cap->as.list.len >= 1u &&
+        is_atom(cap->as.list.items[0]) &&
+        (atom_is(cap->as.list.items[0], "move") ||
+         atom_is(cap->as.list.items[0], "borrow") ||
+         atom_is(cap->as.list.items[0], "borrow-mut"))) {
+      return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                      "closure capture mode is not supported in this version");
+    }
+    if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+      return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed capture.env operand");
+    }
+    anl_sem_type *place_type = NULL;
+    if (!resolve_place(fc, cap->as.list.items[1], &place_type)) return false;
+    if (!type_is_copy(place_type)) {
+      return chk_fail(chk, cap->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                      "TYPE", "closure copy capture requires a Copy type");
+    }
+    if (sem_type_contains_rawptr(chk, place_type)) {
+      return chk_fail(chk, cap->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                      "TYPE",
+                      "raw pointer types are not allowed in closure types");
+    }
+    captures[i].kind = ANL_CAPTURE_COPY;
+    captures[i].type = place_type;
+  }
+  anl_sem_type *env = type_capture_env(chk, captures, count);
+  if (env == NULL) return false;
+  *result_type = env;
+  *produces = true;
+  return true;
+}
+
+static bool check_capture_get_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                 anl_sem_type **result_type, bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  if (form->as.list.len != 3u) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "capture.get requires environment and slot index");
+  }
+  anl_sem_type *env_type = NULL;
+  if (!resolve_operand_value(fc, items[1], &env_type)) return false;
+  if (env_type->kind != ANL_SEM_CAPTURE_ENV) {
+    return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "capture.get requires a capture environment");
+  }
+  size_t index = 0;
+  if (!parse_unsigned_atom(items[2], &index) ||
+      index >= env_type->capture_count) {
+    return chk_fail(chk, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "capture slot index is out of range");
+  }
+  if (env_type->captures[index].kind != ANL_CAPTURE_COPY) {
+    return chk_fail(chk, form, ANL_DIAG_UNSUPPORTED, "TYPE",
+                    "closure capture mode is not supported in this version");
+  }
+  *result_type = env_type->captures[index].type;
+  *produces = true;
+  return true;
+}
+
+static bool check_capture_set_op(anl_fn_ctx *fc, const anl_sexpr *form) {
+  anl_type_checker *chk = fc->checker;
+  if (form->as.list.len != 4u) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "capture.set requires environment, slot index and value");
+  }
+  return chk_fail(chk, form, ANL_DIAG_UNSUPPORTED, "TYPE",
+                  "mutable closure captures are not supported in this version");
+}
+
+static bool check_closure_make_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                  anl_sem_type **result_type, bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  if (form->as.list.len != 3u || !is_atom(items[2])) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "closure.make requires environment and lift symbol");
+  }
+  anl_sem_type *env_type = NULL;
+  if (!resolve_operand_value(fc, items[1], &env_type)) return false;
+  if (env_type->kind != ANL_SEM_CAPTURE_ENV) {
+    return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "closure.make requires a capture environment");
+  }
+  if (items[2]->as.atom.len < 12u ||
+      memcmp(items[2]->as.atom.data, "anl_closure_", 12u) != 0) {
+    return chk_fail(chk, items[2], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "closure.make requires an internal closure lift symbol");
+  }
+  anl_sem_type *closure = NULL;
+  if (!anl_check_closure_make_type(chk, env_type, items[2], &closure)) {
+    return false;
+  }
+  *result_type = closure;
+  *produces = true;
+  return true;
+}
+
+static bool check_call_closure_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                  anl_sem_type **result_type,
+                                  bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  const size_t len = form->as.list.len;
+  if (len < 2u) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.closure requires a closure value");
+  }
+  anl_sem_type *closure = NULL;
+  if (!resolve_operand_value(fc, items[1], &closure)) return false;
+  if (closure->kind != ANL_SEM_CLOSURE) {
+    return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "call.closure requires a closure value");
+  }
+  if (len - 2u != closure->fn_param_count) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "call.fn argument count does not match closure signature");
+  }
+  for (size_t i = 0; i < closure->fn_param_count; ++i) {
+    anl_sem_type *actual = NULL;
+    if (!lookup_temp(fc, items[i + 2u], &actual) ||
+        !expect_type(fc, items[i + 2u], actual, closure->fn_params[i])) {
+      return false;
+    }
+  }
+  *result_type = closure->fn_ret;
+  *produces = closure->fn_ret->kind != ANL_SEM_UNIT;
+  return true;
+}
+
+static bool check_closure_drop_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                  anl_sem_type **result_type,
+                                  bool *produces) {
+  anl_type_checker *chk = fc->checker;
+  const anl_sexpr **items = (const anl_sexpr **)form->as.list.items;
+  if (form->as.list.len != 2u) {
+    return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "closure.drop takes one closure operand");
+  }
+  anl_sem_type *closure = NULL;
+  if (!resolve_operand_value(fc, items[1], &closure)) return false;
+  if (closure->kind != ANL_SEM_CLOSURE) {
+    return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "closure.drop requires a closure value");
+  }
+  (void)result_type;
+  *produces = false;
+  return true;
+}
+
 static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
                      anl_sem_type **result_type, bool *produces) {
   *result_type = NULL;
@@ -5890,6 +6442,24 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
   }
   if (atom_is(head, "method")) {
     return check_method_op(fc, form);
+  }
+  if (atom_is(head, "capture.env")) {
+    return check_capture_env_op(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "capture.get")) {
+    return check_capture_get_op(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "capture.set")) {
+    return check_capture_set_op(fc, form);
+  }
+  if (atom_is(head, "closure.make")) {
+    return check_closure_make_op(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "call.closure")) {
+    return check_call_closure_op(fc, form, result_type, produces);
+  }
+  if (atom_is(head, "closure.drop")) {
+    return check_closure_drop_op(fc, form, result_type, produces);
   }
 
   if (atom_is(head, "unsafe")) {
@@ -5983,6 +6553,10 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
       return false;
     }
     if (atom_is(head, "copy") && !type_is_copy(type)) {
+      if (type != NULL && type->kind == ANL_SEM_CLOSURE) {
+        return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                        "closure value is not Copy");
+      }
       return chk_fail(fc->checker, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "copy requires a Copy type");
     }
@@ -11138,6 +11712,12 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
                     "TYPE",
                     "trait-object type is not allowed in C ABI signatures");
   }
+  if (fc.is_exported_c && sem_type_contains_closure(chk, fc.return_type)) {
+    if (chk->failed) return false;
+    return chk_fail(chk, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                    "TYPE",
+                    "closure type is not allowed in C ABI signatures");
+  }
   if (fc.is_exported_c && fc.regions_form != NULL &&
       fc.regions_form->as.list.len > 1) {
     return chk_fail(chk, fn, ANL_DIAG_TYPE_INVALID, "V16",
@@ -11170,6 +11750,12 @@ static bool check_function(anl_type_checker *chk, const anl_sexpr *fn,
       return chk_fail(chk, param->as.list.items[1], ANL_DIAG_TYPE_INVALID,
                       "TYPE",
                       "trait-object type is not allowed in C ABI signatures");
+    }
+    if (fc.is_exported_c && sem_type_contains_closure(chk, param_type)) {
+      if (chk->failed) return false;
+      return chk_fail(chk, param->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                      "TYPE",
+                      "closure type is not allowed in C ABI signatures");
     }
     if ((fc.is_exported_c && !abi_compatible_core_type(param_type)) ||
         !add_local(&fc, param->as.list.items[0], param_type, true)) {
@@ -15639,6 +16225,86 @@ static bool gen_rewrite_type(anl_gen_ctx *g, const anl_sexpr *t,
     *out = t;
     return true;
   }
+  if (atom_is(head, "closure") || atom_is(head, "capture-env")) {
+    const bool is_closure = atom_is(head, "closure");
+    const anl_sexpr **new_items = (const anl_sexpr **)gen_alloc(
+        g, len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+    if (new_items == NULL) return false;
+    for (size_t i = 0; i < len; ++i) new_items[i] = items[i];
+    for (size_t i = 1; i < len; ++i) {
+      const anl_sexpr *it = items[i];
+      if (!is_closure) {
+        if (!is_list(it) || it->as.list.len < 2u) continue;
+        const anl_sexpr *cty = NULL;
+        if (!gen_rewrite_type(g, it->as.list.items[it->as.list.len - 1u],
+                              subst, false, requester, &cty)) {
+          return false;
+        }
+        const anl_sexpr **cparts = (const anl_sexpr **)gen_alloc(
+            g, it->as.list.len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+        if (cparts == NULL) return false;
+        for (size_t j = 0; j < it->as.list.len; ++j) {
+          cparts[j] = j + 1u == it->as.list.len ? cty : it->as.list.items[j];
+        }
+        new_items[i] = gen_new_list(g, cparts, it->as.list.len, it->span);
+        if (new_items[i] == NULL) return false;
+        continue;
+      }
+      if (is_form(it, "params")) {
+        const anl_sexpr **pparts = (const anl_sexpr **)gen_alloc(
+            g, it->as.list.len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+        if (pparts == NULL) return false;
+        pparts[0] = it->as.list.items[0];
+        for (size_t j = 1; j < it->as.list.len; ++j) {
+          if (!gen_rewrite_type(g, it->as.list.items[j], subst, false,
+                                requester, &pparts[j])) {
+            return false;
+          }
+        }
+        new_items[i] = gen_new_list(g, pparts, it->as.list.len, it->span);
+        if (new_items[i] == NULL) return false;
+      } else if (is_form(it, "ret") && it->as.list.len == 2u) {
+        const anl_sexpr *rtype = NULL;
+        if (!gen_rewrite_type(g, it->as.list.items[1], subst, false,
+                              requester, &rtype)) {
+          return false;
+        }
+        const anl_sexpr *rparts[2] = {it->as.list.items[0], rtype};
+        new_items[i] = gen_new_list(g, rparts, 2u, it->span);
+        if (new_items[i] == NULL) return false;
+      } else if (is_form(it, "captures")) {
+        const anl_sexpr **cap_parts = (const anl_sexpr **)gen_alloc(
+            g, it->as.list.len * sizeof(anl_sexpr *), _Alignof(anl_sexpr *));
+        if (cap_parts == NULL) return false;
+        cap_parts[0] = it->as.list.items[0];
+        for (size_t j = 1; j < it->as.list.len; ++j) {
+          const anl_sexpr *cap = it->as.list.items[j];
+          if (!is_list(cap) || cap->as.list.len < 2u) {
+            cap_parts[j] = cap;
+            continue;
+          }
+          const anl_sexpr *cty = NULL;
+          if (!gen_rewrite_type(g, cap->as.list.items[cap->as.list.len - 1u],
+                                subst, false, requester, &cty)) {
+            return false;
+          }
+          const anl_sexpr **cp = (const anl_sexpr **)gen_alloc(
+              g, cap->as.list.len * sizeof(anl_sexpr *),
+              _Alignof(anl_sexpr *));
+          if (cp == NULL) return false;
+          for (size_t k = 0; k < cap->as.list.len; ++k) {
+            cp[k] = k + 1u == cap->as.list.len ? cty : cap->as.list.items[k];
+          }
+          cap_parts[j] = gen_new_list(g, cp, cap->as.list.len, cap->span);
+          if (cap_parts[j] == NULL) return false;
+        }
+        new_items[i] = gen_new_list(g, cap_parts, it->as.list.len, it->span);
+        if (new_items[i] == NULL) return false;
+      }
+    }
+    *out = gen_new_list(g, new_items, len, t->span);
+    return *out != NULL;
+  }
   if (atom_is(head, "fn")) {
     if (len != 4u && len != 5u) {
       return gen_fail(g, t, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -18795,6 +19461,8 @@ bool anl_sem_type_droppable(const anl_sem_type *type) {
       return true;
     case ANL_SEM_FN:
       return type->fn_method;
+    case ANL_SEM_CLOSURE:
+      return true;
     case ANL_SEM_NAMED:
       return type->named->kind != ANL_NAMED_OPAQUE;
     default:
@@ -18840,4 +19508,115 @@ bool anl_check_resolve_unscoped_type(anl_type_checker *chk,
                                     const anl_sexpr *expr,
                                     anl_sem_type **out) {
   return resolve_type(chk, expr, NULL, out);
+}
+
+bool anl_check_capture_env_type(anl_type_checker *chk,
+                                anl_sem_type *const *types, size_t count,
+                                anl_sem_type **out) {
+  if (out != NULL) *out = NULL;
+  if (chk == NULL || out == NULL || count == 0u) return false;
+  anl_sem_capture *captures = (anl_sem_capture *)chk_alloc(
+      chk, count, sizeof(anl_sem_capture), _Alignof(anl_sem_capture));
+  if (captures == NULL) return false;
+  memset(captures, 0, count * sizeof(anl_sem_capture));
+  for (size_t i = 0; i < count; ++i) {
+    if (types[i] == NULL || !type_is_copy(types[i])) {
+      chk_fail(chk, NULL, ANL_DIAG_TYPE_INVALID, "TYPE",
+               "closure capture requires a Copy type");
+      return false;
+    }
+    captures[i].kind = ANL_CAPTURE_COPY;
+    captures[i].type = types[i];
+  }
+  anl_sem_type *env = type_capture_env(chk, captures, count);
+  if (env == NULL) return false;
+  *out = env;
+  return true;
+}
+
+bool anl_check_closure_make_type(anl_type_checker *chk,
+                                 const anl_sem_type *env_type,
+                                 const anl_sexpr *symbol,
+                                 anl_sem_type **out) {
+  if (out != NULL) *out = NULL;
+  if (chk == NULL || env_type == NULL || out == NULL ||
+      env_type->kind != ANL_SEM_CAPTURE_ENV || !is_atom(symbol)) {
+    return false;
+  }
+  anl_fn_entry *entry = find_function(chk, symbol);
+  if (entry == NULL) {
+    return chk_fail_fmt(chk, symbol, ANL_DIAG_UNKNOWN_NAME, "NAME",
+                        "unknown closure lift function %.*s",
+                        (int)symbol->as.atom.len, symbol->as.atom.data);
+  }
+  const anl_sexpr *params = find_fn_field(entry->decl, "params");
+  const anl_sexpr *ret_form = find_fn_field(entry->decl, "ret");
+  const anl_sexpr *effects_form = find_fn_field(entry->decl, "effects");
+  if (params == NULL || params->as.list.len < 2u ||
+      ret_form == NULL || ret_form->as.list.len != 2u ||
+      effects_form == NULL) {
+    return chk_fail(chk, entry->decl, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed closure lift function signature");
+  }
+  const anl_sexpr *env_param = params->as.list.items[1];
+  if (!is_list(env_param) || env_param->as.list.len != 2u) {
+    return chk_fail(chk, env_param, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "malformed closure lift environment parameter");
+  }
+  anl_sem_type *lift_env = NULL;
+  if (!resolve_type(chk, env_param->as.list.items[1], NULL, &lift_env)) {
+    return false;
+  }
+  if (!type_equal(lift_env, env_type)) {
+    return chk_fail(chk, env_param, ANL_DIAG_TYPE_MISMATCH, "TYPE",
+                    "closure lift environment type does not match");
+  }
+  unsigned effects = 0;
+  if (!parse_effects_mask(chk, effects_form, &effects)) return false;
+  anl_sem_type *ret_type = NULL;
+  if (!resolve_type(chk, ret_form->as.list.items[1], NULL, &ret_type)) {
+    return false;
+  }
+  if (sem_type_contains_rawptr(chk, ret_type)) {
+    return chk_fail(chk, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
+                    "TYPE",
+                    "raw pointer types are not allowed in closure types");
+  }
+  const size_t param_count = params->as.list.len - 2u;
+  anl_sem_type **fn_params = NULL;
+  if (param_count > 0u) {
+    fn_params = (anl_sem_type **)chk_alloc(chk, param_count,
+                                           sizeof(anl_sem_type *),
+                                           _Alignof(anl_sem_type *));
+    if (fn_params == NULL) return false;
+  }
+  for (size_t i = 0; i < param_count; ++i) {
+    const anl_sexpr *p = params->as.list.items[i + 2u];
+    if (!is_list(p) || p->as.list.len != 2u) {
+      return chk_fail(chk, p, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "malformed closure lift parameter");
+    }
+    if (!resolve_type(chk, p->as.list.items[1], NULL, &fn_params[i])) {
+      return false;
+    }
+    if (sem_type_contains_rawptr(chk, fn_params[i])) {
+      return chk_fail(chk, p->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "raw pointer types are not allowed in closure types");
+    }
+  }
+  anl_sem_capture *captures = NULL;
+  if (env_type->capture_count > 0u) {
+    captures = (anl_sem_capture *)chk_alloc(
+        chk, env_type->capture_count, sizeof(anl_sem_capture),
+        _Alignof(anl_sem_capture));
+    if (captures == NULL) return false;
+    memcpy(captures, env_type->captures,
+           env_type->capture_count * sizeof(anl_sem_capture));
+  }
+  anl_sem_type *type = type_closure(chk, fn_params, param_count, ret_type,
+                                    effects, captures,
+                                    env_type->capture_count);
+  if (type == NULL) return false;
+  *out = type;
+  return true;
 }
