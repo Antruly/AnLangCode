@@ -683,4 +683,32 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-dyn-") as td_raw:
     ok(["native-run", mix_app], "mix native-run",
        stdout_contains=b"[hi world]\n6\n42\n3\n")
 
+    # Native .anl.so rejects public closure signatures without ABI extension.
+    clos_dir = tmp / "clos_dyn"
+    clos_dir.mkdir()
+    clos_src = clos_dir / "clos.anl"
+    clos_src.write_text('''(anl 1
+  (module demo.closdyn)
+  (fn make
+    (params (k u32))
+    (ret (closure (params u32) (ret u32) (effects) (captures (copy u32))))
+    (effects alloc)
+    (return (closure (params (y u32)) (ret u32) (effects) (captures k)
+              (return (add k y)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let f (call make (const u32 1)))
+    (let r (call.fn f (const u32 2)))
+    (drop f)
+    (return r)))
+''')
+    clos_so = clos_dir / "libclos.anl.so"
+    clos_anh = clos_dir / "clos.anh"
+    bad(["build", "--anl-shared", clos_src, "-o", clos_so, "--anh", clos_anh],
+        "anl-shared closure rejection",
+        ["closure types are not allowed in module interfaces in this version"])
+    for artifact in (clos_so, clos_anh):
+        if artifact.exists():
+            fail("anl-shared closure rejection wrote artifact",
+                 extra=str(artifact))
+
 print("dual ABI dynamic smoke ok")

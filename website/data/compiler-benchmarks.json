@@ -362,8 +362,8 @@
     },
     {
       "id": "closures",
-      "zh": "闭包尚未实现（目前只有设计与阶段 0 拒绝契约，见 docs/CLOSURES.md）。",
-      "en": "Closures are not implemented yet (design and stage-0 rejection contract only; see docs/CLOSURES.md)."
+      "zh": "闭包仅部分实现（S1 安全 Copy 捕获垂直切片已落地；move/borrow/可变/unsafe/区域/泛型/互操作与公开 .anh 闭包类型尚未实现，见 docs/CLOSURES.md）。",
+      "en": "Closures are only partially implemented (S1 safe Copy-capture slice; move/borrow/mutable/unsafe/region/generic/interop forms and public .anh closure types remain unimplemented; see docs/CLOSURES.md)."
     },
     {
       "id": "mutable_globals",

@@ -182,8 +182,12 @@ def check_positive_dual(label, source, expected_stdout=b"", expected_ret=0,
     if (ll1.returncode != 0 or ll2.returncode != 0 or ll1.stderr or ll2.stderr or
             not ll1.stdout or ll1.stdout != ll2.stdout):
         fail(f"{label}: emit-llvm determinism failed", ll1.stderr, ll2.stderr)
+    h1 = hashlib.sha256(ll1.stdout).hexdigest()
+    h2 = hashlib.sha256(ll2.stdout).hexdigest()
+    if len(h1) != 64 or h1 != h2:
+        fail(f"{label}: emit-llvm SHA-256 mismatch", h1, h2)
     POS += 1
-    return p, hashlib.sha256(ll1.stdout).hexdigest()
+    return p, h1
 
 
 def test_positive_closures():
@@ -221,6 +225,13 @@ def test_positive_closures():
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if rn.returncode != 13 or rn.stdout != b"" or b"Sanitizer" in rn.stderr:
         fail("zero closure native mismatch", rn.stdout, rn.stderr)
+    zl1 = run([ANLANG, "emit-llvm", p0])
+    zl2 = run([ANLANG, "emit-llvm", p0])
+    if (zl1.returncode != 0 or zl2.returncode != 0 or zl1.stderr or zl2.stderr or
+            not zl1.stdout or zl1.stdout != zl2.stdout or
+            hashlib.sha256(zl1.stdout).hexdigest() !=
+            hashlib.sha256(zl2.stdout).hexdigest()):
+        fail("zero closure emit-llvm determinism failed", zl1.stderr, zl2.stderr)
     POS += 1
 
     # 1 copy capture + repeated calls + snapshot + drop

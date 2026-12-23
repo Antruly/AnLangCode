@@ -596,4 +596,31 @@ with tempfile.TemporaryDirectory(prefix="anl-dualabi-") as td_raw:
     if compile_and_run([str(gone_app)], "source-less run", env=asan_env) != app_expected:
         fail("source-less consumer output mismatch")
 
+    # 16. Native ABI v1 rejects public closure signatures without extending
+    #     the .anh/.anlo metadata format.
+    clos_src = tmp / "clos_src.anl"
+    clos_src.write_text('''(anl 1
+  (module demo.closabi)
+  (fn make
+    (params (k u32))
+    (ret (closure (params u32) (ret u32) (effects) (captures (copy u32))))
+    (effects alloc)
+    (return (closure (params (y u32)) (ret u32) (effects) (captures k)
+              (return (add k y)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let f (call make (const u32 1)))
+    (let r (call.fn f (const u32 2)))
+    (drop f)
+    (return r)))
+''')
+    clos_needle = "closure types are not allowed in module interfaces in this version"
+    p = bad(["anh", "--native", clos_src], "native closure anh", [clos_needle])
+    if p.stdout:
+        fail("native closure anh wrote output", p)
+    clos_anlo = tmp / "clos.anlo"
+    bad(["anlo", clos_src, "-o", clos_anlo], "native closure anlo",
+        [clos_needle])
+    if clos_anlo.exists():
+        fail("native closure anlo wrote artifact")
+
 print("dual ABI smoke ok")
