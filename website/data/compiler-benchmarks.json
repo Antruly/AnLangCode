@@ -1,0 +1,403 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-23",
+  "source_note": {
+    "zh": "数据来源：本仓库 README.md / README.zh-CN.md 的跨语言性能表（英文 README 注明为同一负载的第二次实测，用于展示运行波动）、docs/BENCHMARKS.md 与 tests/bench/baseline.json；测量环境为 Intel Core i7-14700K、Linux x86_64、-O2，编译/运行/启动取重复运行中位数。注意：tests/bench/baseline.json 记录的是另一次门禁基线运行（例如 AnLang/clang compile_ms 170.527、compute_ms 4.736、startup_ms 0.414，C/clang compute_ms 4.329、startup_ms 0.375），与 README 性能表不一致；本页 toolchains[] 与 requirements[] 沿用 README/官网 #bench 的性能表口径，基线门禁仍以 tests/bench/baseline.json 为准。数据只描述本机与本负载，不是跨机器普适保证。",
+    "en": "Sources: the cross-language tables in README.md / README.zh-CN.md (the English README notes this is a second run of the same workload, recorded to show variance), docs/BENCHMARKS.md and tests/bench/baseline.json. Environment: Intel Core i7-14700K, Linux x86_64, -O2; compile/run/startup values are medians of repeated runs. Note: tests/bench/baseline.json records a different gate-baseline run (for example AnLang/clang compile_ms 170.527, compute_ms 4.736, startup_ms 0.414; C/clang compute_ms 4.329, startup_ms 0.375), so it differs from the README table. toolchains[] and requirements[] here follow the README/website #bench table; the regression gate still uses tests/bench/baseline.json. These numbers describe this machine and workload, not a universal guarantee."
+  },
+  "toolchains": [
+    {
+      "name": "AnLang / clang",
+      "loc": 86,
+      "compile_ms": 84.6,
+      "startup_ms": 0.40,
+      "run_ms": 4.52,
+      "compute_ms": 4.12,
+      "cpu_pct": 98.4,
+      "rss_kb": 2592,
+      "artifact_kb": 16.0,
+      "is_anlang": true
+    },
+    {
+      "name": "C / clang",
+      "loc": 69,
+      "compile_ms": 51.4,
+      "startup_ms": 0.43,
+      "run_ms": 3.69,
+      "compute_ms": 3.27,
+      "cpu_pct": 98.6,
+      "rss_kb": 1764,
+      "artifact_kb": 15.7,
+      "is_anlang": false
+    },
+    {
+      "name": "C / gcc",
+      "loc": 69,
+      "compile_ms": 52.5,
+      "startup_ms": 0.39,
+      "run_ms": 3.66,
+      "compute_ms": 3.27,
+      "cpu_pct": 98.0,
+      "rss_kb": 1700,
+      "artifact_kb": 15.7,
+      "is_anlang": false
+    },
+    {
+      "name": "C++ / clang++",
+      "loc": 63,
+      "compile_ms": 181.9,
+      "startup_ms": 0.86,
+      "run_ms": 6.03,
+      "compute_ms": 5.17,
+      "cpu_pct": 97.8,
+      "rss_kb": 3980,
+      "artifact_kb": 16.5,
+      "is_anlang": false
+    },
+    {
+      "name": "C++ / g++",
+      "loc": 63,
+      "compile_ms": 167.6,
+      "startup_ms": 0.59,
+      "run_ms": 4.14,
+      "compute_ms": 3.55,
+      "cpu_pct": 97.6,
+      "rss_kb": 4380,
+      "artifact_kb": 16.5,
+      "is_anlang": false
+    },
+    {
+      "name": "Rust / rustc",
+      "loc": 50,
+      "compile_ms": 271.3,
+      "startup_ms": 0.56,
+      "run_ms": 8.46,
+      "compute_ms": 7.91,
+      "cpu_pct": 97.7,
+      "rss_kb": 2196,
+      "artifact_kb": 9860.7,
+      "is_anlang": false
+    },
+    {
+      "name": "Go / go",
+      "loc": 75,
+      "compile_ms": 26.7,
+      "startup_ms": 1.04,
+      "run_ms": 13.17,
+      "compute_ms": 12.13,
+      "cpu_pct": 100.0,
+      "rss_kb": 2880,
+      "artifact_kb": 2324.4,
+      "is_anlang": false
+    },
+    {
+      "name": "Python / python3",
+      "loc": 49,
+      "compile_ms": 10.6,
+      "startup_ms": 8.33,
+      "run_ms": 448.6,
+      "compute_ms": 440.3,
+      "cpu_pct": 100.0,
+      "rss_kb": 9848,
+      "artifact_kb": 1.1,
+      "is_anlang": false
+    },
+    {
+      "name": "C# / mono",
+      "loc": 45,
+      "compile_ms": 240.3,
+      "startup_ms": 15.3,
+      "run_ms": 89.5,
+      "compute_ms": 74.1,
+      "cpu_pct": 99.8,
+      "rss_kb": 18056,
+      "artifact_kb": 5.5,
+      "is_anlang": false
+    },
+    {
+      "name": "Java / javac",
+      "loc": 43,
+      "compile_ms": 251.0,
+      "startup_ms": 14.4,
+      "run_ms": 47.7,
+      "compute_ms": 33.3,
+      "cpu_pct": 191.0,
+      "rss_kb": 48532,
+      "artifact_kb": 1.7,
+      "is_anlang": false
+    }
+  ],
+  "requirements": [
+    {
+      "id": "runtime_vs_c",
+      "label_zh": "原生运行时间（compute）",
+      "label_en": "Native runtime (compute)",
+      "current": 1.26,
+      "target": 1.30,
+      "unit": "× C",
+      "direction": "lower",
+      "display_zh": "AnLang 4.12 ms vs C/clang 3.27 ms = 1.26× C",
+      "display_en": "AnLang 4.12 ms vs C/clang 3.27 ms = 1.26× C",
+      "state": "pass",
+      "over_target": true,
+      "in_progress": false,
+      "note_zh": "原生计算时间（compute_ms）与 C/clang 同一量级，目标为与 C 相差约 30% 以内；当前达标并过线，但仍慢于 C。",
+      "note_en": "Native compute time (compute_ms) is in the same tier as C/clang; the target allows up to 30% of C's time. This passes and is over target, although C is still faster."
+    },
+    {
+      "id": "startup_vs_c",
+      "label_zh": "启动时间",
+      "label_en": "Startup time",
+      "current": 0.93,
+      "target": 1.0,
+      "unit": "× C",
+      "direction": "lower",
+      "display_zh": "0.40 ms vs C/clang 0.43 ms = 0.93× C",
+      "display_en": "0.40 ms vs C/clang 0.43 ms = 0.93× C",
+      "state": "pass",
+      "over_target": true,
+      "in_progress": false,
+      "note_zh": "本轮实测启动时间略优于 C/clang；启动耗时易受系统噪声影响，门禁基线的另一轮结论可能不同。",
+      "note_en": "In this run startup is slightly faster than C/clang; startup timing is sensitive to system noise, so the gate-baseline run can differ."
+    },
+    {
+      "id": "binary_size_vs_c",
+      "label_zh": "原生二进制大小",
+      "label_en": "Native binary size",
+      "current": 1.02,
+      "target": 1.10,
+      "unit": "× C",
+      "direction": "lower",
+      "display_zh": "16.0 KB vs C/clang 15.7 KB = 1.02× C（vs C++ 16.5 KB = 0.97×）",
+      "display_en": "16.0 KB vs C/clang 15.7 KB = 1.02× C (vs C++ 16.5 KB = 0.97×)",
+      "state": "pass",
+      "over_target": true,
+      "in_progress": false,
+      "note_zh": "原生可执行文件大小接近 C/C++，目标 ≤1.10× C；当前略大于 C、略小于 C++。",
+      "note_en": "Native executable size is close to C/C++, with a ≤1.10× C target; it is slightly larger than C and slightly smaller than C++."
+    },
+    {
+      "id": "compile_vs_cpp",
+      "label_zh": "编译速度（vs C++）",
+      "label_en": "Compile speed (vs C++)",
+      "current": 2.15,
+      "target": 1.50,
+      "unit": "× faster than C++",
+      "direction": "higher",
+      "display_zh": "84.6 ms vs C++/clang++ 181.9 ms = 2.15× faster（vs Rust 271.3 ms = 3.21× faster）",
+      "display_en": "84.6 ms vs C++/clang++ 181.9 ms = 2.15× faster (vs Rust 271.3 ms = 3.21× faster)",
+      "state": "pass",
+      "over_target": true,
+      "in_progress": false,
+      "note_zh": "达到 ≥1.50× faster than C++ 目标并过线；但仍需诚实说明：Go（26.7 ms）与 Python（10.6 ms）编译/启动开销更快，gcc/g++ 编译也快于 AnLang。",
+      "note_en": "Meets the ≥1.50× faster than C++ target; honest caveat: Go (26.7 ms) and Python (10.6 ms) still compile/start faster, and gcc/g++ also compile faster than AnLang."
+    },
+    {
+      "id": "json_dom_34k_vs_yyjson",
+      "label_zh": "34 KB JSON DOM 解析（vs C yyjson）",
+      "label_en": "34 KB JSON DOM parse (vs C yyjson)",
+      "current": 1.0,
+      "target": 0.769,
+      "unit": "× C yyjson",
+      "direction": "lower",
+      "display_zh": "AnLang ≈ C yyjson（约 1.00×；3 轮中位相对 C -0.1%～+6.3%）；目标 ≤0.769×（领先 30% / ≤19.0 µs）",
+      "display_en": "AnLang ≈ C yyjson (~1.00×; 3-round median vs C -0.1%..+6.3%); target ≤0.769× (30% faster / ≤19.0 µs)",
+      "state": "fail",
+      "over_target": false,
+      "in_progress": false,
+      "note_zh": "未达目标：34 KB 高密度小 token 文档的耗时集中在逐 token 字符串/键扫描、父帧状态转移与 4×u32 节点写入；尝试的扫描顺序、局部变量收缩与状态打包变体未能同时降低指令数与实际耗时，因此保留稳定的迭代状态机实现并如实报告差距。当前没有进行中的优化任务。",
+      "note_en": "Unmet: for this 34 KB dense small-token document, time goes to per-token string/key scanning, parent-frame state transitions and 4×u32 node writes. Tried scan-order, local-variable and state-packing variants did not reduce both instruction count and wall time together, so the stable iterative state machine is kept and the gap is reported honestly. No optimization task is currently in progress."
+    },
+    {
+      "id": "json_5m_dom",
+      "label_zh": "5 MB JSON DOM 解析（vs C yyjson）",
+      "label_en": "5 MB JSON DOM parse (vs C yyjson)",
+      "current": 0.31,
+      "target": 0.769,
+      "unit": "× C yyjson",
+      "direction": "lower",
+      "display_zh": "AnLang ≈0.31× C yyjson（领先 68.8%；3 轮 68.6%～69.4%）",
+      "display_en": "AnLang ≈0.31× C yyjson (68.8% faster; 68.6%..69.4% across 3 rounds)",
+      "state": "pass",
+      "over_target": true,
+      "in_progress": false,
+      "note_zh": "docs/BENCHMARKS.md 记录 5 MB DOM 解析在 3 轮中位数上领先 C yyjson 68.6%～69.4%，按同一领先 ≥30% 的口径达标。",
+      "note_en": "docs/BENCHMARKS.md records 5 MB DOM parsing leading C yyjson by 68.6%..69.4% on 3-round medians, meeting the same ≥30% target."
+    }
+  ],
+  "feature_matrix": {
+    "languages": [
+      { "id": "anlang", "label": "AnLang" },
+      { "id": "c", "label": "C" },
+      { "id": "cpp", "label": "C++" },
+      { "id": "rust", "label": "Rust" },
+      { "id": "go", "label": "Go" },
+      { "id": "python", "label": "Python" }
+    ],
+    "rows": [
+      {
+        "id": "native_compile_no_gc",
+        "label_zh": "原生编译 / 无 GC",
+        "label_en": "Native compilation / no GC",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "经 LLVM/clang 生成原生二进制，无 GC，仅带小型运行时。", "note_en": "Native binaries via LLVM/clang; no GC and only a small runtime." },
+          "c": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "原生编译，无 GC，手动管理内存。", "note_en": "Native compilation, no GC, manual memory management." },
+          "cpp": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "原生编译，无 GC；常用 RAII/智能指针。", "note_en": "Native compilation, no GC; RAII and smart pointers are idiomatic." },
+          "rust": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "原生编译，无 GC；所有权 + 可选引用计数。", "note_en": "Native compilation, no GC; ownership plus optional reference counting." },
+          "go": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "原生编译，但带 GC 与运行时。", "note_en": "Native compilation, but it ships a GC and runtime." },
+          "python": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "默认解释执行并带 GC；原生打包依赖第三方工具。", "note_en": "Interpreted by default with GC; native packaging relies on third-party tools." }
+        }
+      },
+      {
+        "id": "default_memory_safety",
+        "label_zh": "默认内存安全",
+        "label_en": "Memory safety by default",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "默认通过所有权、借用/region 与边界检查保证内存安全，unsafe 必须显式。", "note_en": "Memory safety by ownership, borrow/region and bounds checks; unsafe is explicit." },
+          "c": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "手动内存管理，默认不做边界或生命周期检查。", "note_en": "Manual memory management; no default bounds or lifetime checks." },
+          "cpp": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "RAII/智能指针可安全，但非强制默认，仍可能触发 UB。", "note_en": "RAII and smart pointers help, but safety is not enforced by default and UB remains possible." },
+          "rust": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "所有权/借用检查器默认强制，unsafe 显式。", "note_en": "Ownership/borrow checker enforces safety by default; unsafe is explicit." },
+          "go": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "GC 与边界检查保证内存安全；unsafe 需显式使用。", "note_en": "GC and bounds checks provide memory safety; unsafe requires explicit use." },
+          "python": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "解释器/GC 保证内存安全；扩展模块可绕过。", "note_en": "The interpreter/GC provide memory safety; extensions can bypass it." }
+        }
+      },
+      {
+        "id": "type_effect_ownership_validation",
+        "label_zh": "类型 / effect / 所有权验证",
+        "label_en": "Type / effect / ownership validation",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "静态类型、effect、所有权/借用/region 与 unsafe 边界在执行前验证。", "note_en": "Static types, effects, ownership/borrow/region rules and unsafe boundaries are validated before execution." },
+          "c": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "有静态类型但转换较宽松；无 effect 或所有权验证。", "note_en": "Static typing with weak conversions; no effect or ownership validation." },
+          "cpp": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "静态类型与 RAII，但无内建 effect 系统或完整所有权静态验证。", "note_en": "Static typing and RAII, but no built-in effect system or full static ownership validation." },
+          "rust": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "静态类型、所有权与借用检查完整；未内建 effect 标注系统。", "note_en": "Static types, ownership and borrow checking are strong; no built-in effect annotation system." },
+          "go": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "静态类型，但无所有权/借用或 effect 验证。", "note_en": "Statically typed, but no ownership/borrow or effect validation." },
+          "python": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "动态类型；类型标注与检查依赖第三方工具。", "note_en": "Dynamic typing; annotations and checks depend on third-party tooling." }
+        }
+      },
+      {
+        "id": "builtin_protocol_stdlib",
+        "label_zh": "内置标准库协议覆盖（JSON/HTTP1-3/gRPC/anio）",
+        "label_en": "Built-in stdlib protocol coverage (JSON/HTTP1-3/gRPC/anio)",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "官方标准库 69 个模块，含 std.json、std.http1/2/3、std.grpc、std.anio 等（vendored 协议库之上的适配层）。", "note_en": "Official stdlib has 69 modules including std.json, std.http1/2/3, std.grpc and std.anio (adapters over vendored protocol libraries)." },
+          "c": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "标准库不含 JSON/HTTP/gRPC；依赖第三方库。", "note_en": "The C standard library has no JSON/HTTP/gRPC; third-party libraries are required." },
+          "cpp": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "标准库不含上述协议；依赖第三方库。", "note_en": "The C++ standard library has none of these protocols; third-party libraries are required." },
+          "rust": { "value": "no", "value_zh": "否", "value_en": "No", "note_zh": "std 不含 JSON/HTTP/gRPC；由 crates 生态提供。", "note_en": "Rust std has no JSON/HTTP/gRPC; the crates ecosystem provides them." },
+          "go": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "stdlib 含 encoding/json 与 net/http（含 HTTP/2）；HTTP/3、gRPC 与 anio 需第三方。", "note_en": "Stdlib has encoding/json and net/http (including HTTP/2); HTTP/3, gRPC and anio require third-party packages." },
+          "python": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "stdlib 含 json 与 HTTP/1.1 服务器；HTTP/2/3、gRPC 与 anio 需第三方。", "note_en": "Stdlib has json and an HTTP/1.1 server; HTTP/2/3, gRPC and anio require third-party packages." }
+        }
+      },
+      {
+        "id": "debugger_dap",
+        "label_zh": "调试器 / DAP",
+        "label_en": "Debugger / DAP",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "自带 gdb/MI DAP 适配器与 VS Code 扩展；Debug 构建带 DWARF，Release 拒绝调试。", "note_en": "Ships a gdb/MI DAP adapter and VS Code extension; debug builds carry DWARF and release builds are refused for debugging." },
+          "c": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "依赖 gdb/lldb 与编辑器第三方调试扩展，工具成熟。", "note_en": "Relies on gdb/lldb and third-party editor debug extensions; mature tooling." },
+          "cpp": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "依赖 gdb/lldb 与第三方 IDE 调试扩展，工具成熟。", "note_en": "Relies on gdb/lldb and third-party IDE debug extensions; mature tooling." },
+          "rust": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "rustc 生成 DWARF，通过 rust-gdb/rust-lldb 或第三方 CodeLLDB 调试。", "note_en": "rustc emits DWARF; debugging uses rust-gdb/rust-lldb or third-party CodeLLDB." },
+          "go": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "通过 Delve 与第三方编辑器集成调试。", "note_en": "Debugging uses Delve and third-party editor integrations." },
+          "python": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "标准库含 pdb；DAP/IDE 调试依赖第三方 debugpy 等。", "note_en": "The stdlib includes pdb; DAP/IDE debugging relies on third-party debugpy and similar tools." }
+        }
+      },
+      {
+        "id": "mcp_ai_tooling",
+        "label_zh": "MCP / AI 工具链",
+        "label_en": "MCP / AI tooling",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "本仓库内置 stdio MCP 服务器（18 工具/7 资源）、Agent 技能、check --json 与同步门禁。", "note_en": "This repository ships a stdio MCP server (18 tools / 7 resources), Agent skills, check --json and a sync gate." },
+          "c": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "通用第三方 MCP/LSP/编辑器 AI 集成；无语言专属官方 MCP。", "note_en": "General-purpose third-party MCP/LSP/editor AI integrations; no language-specific official MCP." },
+          "cpp": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "clangd 等第三方工具与编辑器 AI 集成；无官方 MCP。", "note_en": "Third-party tools such as clangd and editor AI integrations; no official MCP." },
+          "rust": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "rust-analyzer 等第三方工具与编辑器 AI 集成；无官方 MCP。", "note_en": "Third-party tools such as rust-analyzer and editor AI integrations; no official MCP." },
+          "go": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "gopls 等第三方工具与编辑器 AI 集成；无官方 MCP。", "note_en": "Third-party tools such as gopls and editor AI integrations; no official MCP." },
+          "python": { "value": "third_party", "value_zh": "第三方", "value_en": "Third-party", "note_zh": "AI 生态与第三方 MCP SDK/工具丰富；无官方编译器 MCP。", "note_en": "Rich AI ecosystem and third-party MCP SDKs/tools; no official compiler MCP." }
+        }
+      },
+      {
+        "id": "c_ffi",
+        "label_zh": "C FFI",
+        "label_en": "C FFI",
+        "cells": {
+          "anlang": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "显式 unsafe 边界调用 C 库，支持 --shared/--static C ABI 导出与原生 ABI .anl.so。", "note_en": "Explicit unsafe boundary for C libraries, plus --shared/--static C ABI exports and native ABI .anl.so." },
+          "c": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "原生语言，直接链接与调用 C ABI。", "note_en": "Native language; links and calls the C ABI directly." },
+          "cpp": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "支持 extern \"C\" 与 C ABI 互操作。", "note_en": "Supports extern \"C\" and C ABI interop." },
+          "rust": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "支持 extern \"C\" 与 FFI，需在 unsafe 边界内。", "note_en": "Supports extern \"C\" and FFI inside explicit unsafe boundaries." },
+          "go": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "通过 cgo 调用 C；受运行时与交叉编译约束。", "note_en": "Calls C through cgo, with runtime and cross-compilation constraints." },
+          "python": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "ctypes/cffi 与 C 扩展可调用 C 库。", "note_en": "ctypes/cffi and C extensions can call C libraries." }
+        }
+      },
+      {
+        "id": "cross_platform",
+        "label_zh": "跨平台",
+        "label_en": "Cross-platform",
+        "cells": {
+          "anlang": { "value": "partial", "value_zh": "部分", "value_en": "Partial", "note_zh": "主要验证平台为 Linux x86_64；提供 Windows 交叉编译分发包与文档，但 macOS/BSD 等路径未充分验证。", "note_en": "Primary verified platform is Linux x86_64; Windows cross-build distribution and docs exist, but macOS/BSD paths are not fully verified." },
+          "c": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "多平台编译器与 ABI 生态成熟。", "note_en": "Mature multi-platform compilers and ABI ecosystem." },
+          "cpp": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "多平台编译器与工具链成熟。", "note_en": "Mature multi-platform compilers and toolchains." },
+          "rust": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "通过 rustup 支持多平台目标。", "note_en": "Multi-platform targets supported through rustup." },
+          "go": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "交叉编译与多平台支持成熟。", "note_en": "Mature cross-compilation and multi-platform support." },
+          "python": { "value": "yes", "value_zh": "是", "value_en": "Yes", "note_zh": "跨平台解释器与包生态成熟。", "note_en": "Mature cross-platform interpreter and package ecosystem." }
+        }
+      },
+      {
+        "id": "package_management_ecosystem",
+        "label_zh": "包管理 / 生态成熟度",
+        "label_en": "Package management / ecosystem maturity",
+        "cells": {
+          "anlang": { "value": "limited", "value_zh": "有限", "value_en": "Limited", "note_zh": "无包管理；标准库位于独立仓库；生态远小于 C/C++/Rust/Go/Python。", "note_en": "No package manager; stdlib lives in a separate repository; ecosystem is far smaller than C/C++/Rust/Go/Python." },
+          "c": { "value": "mature", "value_zh": "成熟", "value_en": "Mature", "note_zh": "无官方语言包管理，但系统包管理、构建工具与 ABI 生态极成熟。", "note_en": "No official language package manager, but system package managers, build tooling and the ABI ecosystem are very mature." },
+          "cpp": { "value": "mature", "value_zh": "成熟", "value_en": "Mature", "note_zh": "vcpkg/conan 等第三方包管理；生态成熟。", "note_en": "Third-party package managers such as vcpkg/conan; mature ecosystem." },
+          "rust": { "value": "mature", "value_zh": "成熟", "value_en": "Mature", "note_zh": "Cargo/crates.io 一体化；生态成熟。", "note_en": "Integrated Cargo/crates.io; mature ecosystem." },
+          "go": { "value": "mature", "value_zh": "成熟", "value_en": "Mature", "note_zh": "go modules；生态与工具链成熟。", "note_en": "Go modules; mature ecosystem and tooling." },
+          "python": { "value": "mature", "value_zh": "成熟", "value_en": "Mature", "note_zh": "pip/PyPI；生态成熟。", "note_en": "pip/PyPI; mature ecosystem." }
+        }
+      }
+    ]
+  },
+  "limitations": [
+    {
+      "id": "platform",
+      "zh": "主要验证平台为 Linux x86_64；Windows 有交叉编译分发路径，macOS/BSD 等尚未充分验证。",
+      "en": "Primary verified platform is Linux x86_64; Windows has a cross-build distribution path, while macOS/BSD are not yet fully verified."
+    },
+    {
+      "id": "closures",
+      "zh": "闭包尚未实现（目前只有设计与阶段 0 拒绝契约，见 docs/CLOSURES.md）。",
+      "en": "Closures are not implemented yet (design and stage-0 rejection contract only; see docs/CLOSURES.md)."
+    },
+    {
+      "id": "mutable_globals",
+      "zh": "不支持可变全局变量（顶层仅允许类型、函数、只读常量与协程声明）。",
+      "en": "Mutable globals are not supported (the top level allows types, functions, read-only constants and coroutines only)."
+    },
+    {
+      "id": "module_limits",
+      "zh": "导入展开存在固定上限：最多 64 个模块、每模块 32 个导入、1024 个导出符号。",
+      "en": "Import expansion has fixed limits: up to 64 modules, 32 imports per module and 1024 exported symbols."
+    },
+    {
+      "id": "i128_u128",
+      "zh": "i128/u128 保留但未实现，在类型位置以 E_UNSUPPORTED 拒绝。",
+      "en": "i128/u128 are reserved but unsupported and rejected with E_UNSUPPORTED in type positions."
+    },
+    {
+      "id": "package_manager",
+      "zh": "没有包管理器；标准库与 vendored 协议库通过独立仓库/submodule 同步。",
+      "en": "No package manager; the stdlib and vendored protocol libraries are synchronized through a separate repository/submodule."
+    },
+    {
+      "id": "ecosystem",
+      "zh": "生态与工具链成熟度远小于 C/C++/Rust/Go/Python，标准库仍在持续补齐。",
+      "en": "Ecosystem and tooling maturity are far behind C/C++/Rust/Go/Python, and the standard library is still growing."
+    },
+    {
+      "id": "agent_native_primitives",
+      "zh": "Agent-Native 语言原语（类型化工具/能力、权限策略、记忆、协作、确定性重放、模型 provider 抽象）仍在计划中。",
+      "en": "Agent-Native language primitives (typed tools/capabilities, permission policies, memory, collaboration, deterministic replay, model provider abstraction) are still planned."
+    }
+  ],
+  "language_comparison_note": {
+    "zh": "功能覆盖与工具体验不等于生态成熟度或性能排名：AnLang 在静态验证、协议标准库、调试器/DAP 与 MCP/AI 工具链上有明确覆盖，但生态、包管理、多平台验证与语言特性仍有明显缺口；性能数字来自本机同一负载测量，不能外推为跨机器或跨负载普适结论。标准库协议库的性能数据见 AnLang 语言官网（https://antruly.github.io/AnLang/），本页只关注编译器/语言工具链对比。",
+    "en": "Feature coverage and tooling experience are not the same as ecosystem maturity or performance rankings: AnLang has clear coverage in static validation, protocol stdlibs, debugger/DAP and MCP/AI tooling, while its ecosystem, package management, multi-platform verification and language features still have notable gaps. Performance numbers come from one machine and workload and do not generalize across machines or workloads. Protocol-library performance data lives on the AnLang language site (https://antruly.github.io/AnLang/); this page covers compiler/language toolchain comparison only."
+  }
+}
