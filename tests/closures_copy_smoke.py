@@ -7,7 +7,7 @@ Covers:
   passing/returning/aggregate/control-flow escape inside the module, explicit drop,
   effect propagation (alloc on construction, closure body effects at call sites);
 - negatives: malformed/lacking captures, unknown/duplicate captures, non-Copy bare
-  capture, unsupported move/borrow/borrow-mut, unsafe/regional/generic/trait/coro/
+  capture, unsupported borrow/borrow-mut, unsafe/regional/generic/trait/coro/
   export C/public interface closure forms, missing alloc, unconsumed closure,
   linear drop of no-capture closure, Copy violation, capture mutation/drop, call
   effect/type errors, malformed Core closure types/instructions and capture.set;
@@ -421,7 +421,7 @@ def test_negative_closures():
        "non-Copy capture requires explicit (move NAME), (borrow NAME) or "
        "(borrow-mut NAME)")
 
-    for label, mode in (("move", "(move x)"), ("borrow", "(borrow x)"),
+    for label, mode in (("borrow", "(borrow x)"),
                         ("borrow_mut", "(borrow-mut x)")):
         expect_reject("capture_" + label, f'''(anl 1
   (module smoke.copy_neg_{label})
@@ -675,12 +675,12 @@ def test_negative_closures():
           (let %1 (capture.env (copy $x)))
           (capture.set %1 0 %0)
           (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "mutable closure captures are not supported in this version",
+''', "E_TYPE_INVALID", "TYPE",
+       "cannot mutate copy capture",
        filename="main.anlir", core=True)
 
-    expect_reject("core_capture_move", '''(anlir 1
-  (module smoke.copy_neg_core_move)
+    expect_reject("core_capture_borrow", '''(anlir 1
+  (module smoke.copy_neg_core_borrow)
   (functions
     (fn main
       (params)
@@ -689,7 +689,7 @@ def test_negative_closures():
       (blocks
         (block @entry
           (let %0 (const u32 1))
-          (let %1 (capture.env (move $x)))
+          (let %1 (capture.env (borrow !l $x)))
           (return %0))))))
 ''', "E_UNSUPPORTED", "TYPE",
        "closure capture mode is not supported in this version",

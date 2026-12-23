@@ -96,8 +96,8 @@ Core 的类型是名义类型，没有隐式转换。类型的布局可以依赖
 | `region_token` | 动态区域的关闭凭据 | View，恰好关闭一次 |
 | `(result T)` | 可失败操作的检查结果 | 内建标签联合，包含 `ok(T)` 和 `err(error)`；不可复制，必须消费一次 |
 | `(fn ...)` | 函数值 | 签名包含区域、效果和不安全分类；无捕获闭包规范化为 `(fn ...)` |
-| `(closure ... (params TYPE...) (ret TYPE) (effects ...) (captures (copy T)...))` | 捕获力非空的闭包值 | S1 独立 `ANL_SEM_CLOSURE`，线性非 Copy，恰好消费一次；仅实施 Copy 值捕获，未实现安全/区域/其他捕获模式按 `E_UNSUPPORTED` 拒绝 |
-| `(capture-env (copy T)...)` | 闭包 lift 隐藏环境 | 内部类型，仅用于 lift 函数首参与 `capture.env`/`capture.get`，`.anl` 类型位置拒绝 |
+| `(closure ... (params TYPE...) (ret TYPE) (effects ...) (captures (copy T)/(move T)...))` | 捕获力非空的闭包值 | S1/S2 独立 `ANL_SEM_CLOSURE`，线性非 Copy，恰好消费一次；支持 Copy 值捕获与 S2 拥有 `(move T)` 捕获（含非 Copy/`own`/嵌套闭包），未实现安全/区域/borrow 捕获按 `E_UNSUPPORTED` 拒绝 |
+| `(capture-env (copy T)/(move T)...)` | 闭包 lift 隐藏环境 | 内部类型，仅用于 lift 函数首参与 `capture.env`/`capture.get`/`capture.set`，`.anl` 类型位置拒绝；`(move T)` 槽为拥有槽 |
 | `(extern_fn r sig)` | C ABI 外部函数指针 | 绑定到库区域 `r`，只能在不安全上下文调用；语义见 [C 互操作与动态库](C_FFI.md) |
 | `(ptr T)`、`(ptr_mut T)` | 原始指针 | 仅不安全上下文可用 |
 
@@ -167,12 +167,12 @@ x.*                  堆句柄、共享句柄或引用的解引用位置
 | `make.struct`、`make.enum`、`make.array` | 构造聚合值 | 按字段顺序消费输入；拥有类型输入转移所有权，Copy 输入被复制 |
 | `destructure` | 消费聚合值并按字段或元素产生值 | 只能对已初始化聚合整体使用，或由 HIR 降为逐字段移动 |
 | `tag E` | 读取枚举判别标签 | 返回标签值，不移动载荷 |
-| `capture.env (copy P)...` | 在闭包构造点按声明顺序复制 Copy 捕获到环境 | S1 要求操作数均为已初始化 Copy 局部位置；带 `alloc` 效果（缺失报 `E_EFFECT_MISMATCH` `closure construction requires alloc`）；其他捕获模式返回 `E_UNSUPPORTED` |
-| `capture.get ENV INDEX` | 读取 lift 环境捕获槽 | `ENV` 为 `(capture-env ...)` 位置/临时值，`INDEX` 在范围内，结果类型为该槽 Copy 类型；S1 只读 Copy 槽 |
-| `capture.set ENV INDEX %v` | 写回捕获槽（后续阶段） | S1 parser 识别结构但 checker/validator 以 `E_UNSUPPORTED` 拒绝可变捕获 |
+| `capture.env (copy P)/(move P)...` | 在闭包构造点按声明顺序复制 Copy 捕获或移动拥有捕获到环境 | Copy 操作数须为已初始化 Copy 局部位置；`(move P)` 要求已初始化局部位置并将其标记 moved（移动后使用报 `E_INIT_READ` `use of moved local`）；带 `alloc` 效果（缺失报 `E_EFFECT_MISMATCH` `closure construction requires alloc`）；borrow/borrow-mut 返回 `E_UNSUPPORTED` |
+| `capture.get ENV INDEX` | 读取 lift 环境捕获槽 | `ENV` 为 `(capture-env ...)` 位置/临时值，`INDEX` 在范围内，结果类型为该槽类型；Copy 槽按值读取，`(move T)` 槽移出值并清空槽（重复读取报 `E_INIT_READ`，lift 在返回点用 `capture.set` 写回） |
+| `capture.set ENV INDEX %v` | 写回拥有捕获槽 | 仅允许 `(move T)` 槽；先按类型释放槽内旧值再写入 `%v` 并消费 `%v`；Copy 槽报 `E_TYPE_INVALID` `cannot mutate copy capture`，越界报 `capture slot index is out of range` |
 | `closure.make %env SYMBOL` | 绑定内部 `anl_closure_*` lift 函数与环境生成线性闭包值 | 要求环境类型匹配 lift 首参 `(capture-env ...)`，符号必须为内部 lift 且带 `alloc` 效果；结果类型由 lift 显式参数/返回/效果与捕获列表推导 |
 | `call.closure CLOSURE ARG...` | 借用闭包并调用，隐藏环境作为 lift 首参传入 | 不消费闭包值（可重复调用）；实参/返回/效果静态匹配；效果并入调用者，缺失报 `E_EFFECT_MISMATCH` `indirect call requires effect ...`；`CLOSURE` 可为 `%TEMP` 或闭包位置 |
-| `closure.drop CLOSURE` | 恰好一次消费闭包并释放环境 | 消费 `%TEMP` 或闭包位置；重复使用报 `E_INIT_READ`，作用域内未消费报 `E_UNCONSUMED_VALUE`；无捕获 `(fn ...)` 值仍用 `drop` 并按 `E_LINEAR_DROP` 拒绝 |
+| `closure.drop CLOSURE` | 恰好一次消费闭包，按捕获声明逆序释放拥有槽后释放环境 | 消费 `%TEMP` 或闭包位置；重复使用报 `E_INIT_READ`，作用域内未消费报 `E_UNCONSUMED_VALUE`；无捕获 `(fn ...)` 值仍用 `drop` 并按 `E_LINEAR_DROP` 拒绝 |
 | `drop P` / `drop %v`（闭包字段或聚合） | 递归释放聚合中的闭包环境 | 通过类型 drop helper 释放；单个闭包值由 `closure.drop` 消费 |
 
 聚合字段的移动允许留下部分初始化状态。只有被移动的子位置失效，同层其他字段仍可使用；但包含失效子位置的整体不能再被整体使用或释放。具体状态规则见第 5 节。

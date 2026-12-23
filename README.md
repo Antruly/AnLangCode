@@ -331,8 +331,9 @@ repeat it. Full bilingual cell notes are in
 
 **Known AnLang gaps**: primary verified platform is Linux x86_64 (Windows has a cross-build distribution
 path; macOS/BSD are not yet fully verified); closures are only partially implemented (S1 safe
-Copy-capture closures; move/borrow/mutable/unsafe/region/generic/interop forms and public `.anh`
-closure types remain unimplemented — see [`docs/CLOSURES.md`](docs/CLOSURES.md)); mutable globals
+Copy-capture closures plus S2 `(move ...)` owned captures, mutable capture slots and reverse drop;
+borrow/unsafe/region/generic/interop forms and public `.anh` closure types remain unimplemented —
+see [`docs/CLOSURES.md`](docs/CLOSURES.md)); mutable globals
 are unsupported; import expansion is capped at
 64 modules / 32 imports per module / 1024 exported symbols; `i128`/`u128` are unsupported (`E_UNSUPPORTED`);
 there is no package manager; the ecosystem is far smaller than C/C++/Rust/Go/Python. Agent-Native language

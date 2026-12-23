@@ -298,7 +298,7 @@ Go/Python/Java/C# 生态与运行时更成熟。
 [`website/data/compiler-benchmarks.json`](website/data/compiler-benchmarks.json)。
 
 **AnLang 已知缺口**：主要验证平台为 Linux x86_64（Windows 有交叉编译分发路径，macOS/BSD 等尚未充分验证）；
-闭包仅部分实现（S1 安全 Copy 捕获；move/borrow/可变/unsafe/区域/泛型/互操作形态与公开 `.anh` 闭包类型尚未实现，见 [`docs/CLOSURES.md`](docs/CLOSURES.md)）；不支持可变全局变量；导入展开上限为
+闭包仅部分实现（S1 安全 Copy 捕获、S2 `(move ...)` 拥有捕获/可变捕获槽与逆序 drop；borrow/unsafe/区域/泛型/互操作形态与公开 `.anh` 闭包类型尚未实现，见 [`docs/CLOSURES.md`](docs/CLOSURES.md)）；不支持可变全局变量；导入展开上限为
 64 个模块 / 每模块 32 个导入 / 1024 个导出符号；`i128`/`u128` 不支持（`E_UNSUPPORTED`）；无包管理；
 生态远小于 C/C++/Rust/Go/Python。Agent-Native 语言原语仍在计划中
 （[Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18)）。

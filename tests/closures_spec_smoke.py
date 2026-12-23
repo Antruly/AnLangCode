@@ -564,7 +564,7 @@ def test_rejections():
   (fn main (params) (ret u32) (effects)
     (let x (const u32 5))
     (let f (closure (params (y u32)) (ret u32) (effects)
-              (captures (move x))
+              (captures (borrow x))
               (return (add x y))))
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",

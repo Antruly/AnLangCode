@@ -1,12 +1,13 @@
 # 一等闭包与捕获设计 v0.1
 
-- 状态：规格设计与 S1 实现注记（2026-12-24，分支 `feat/closures-copy`）；阶段 0 门禁与 S1 Copy 捕获垂直切片已落地，S2–S4 尚未实现
+- 状态：规格设计与 S1/S2 实现注记（2026-12-24）；阶段 0 门禁、S1 Copy 捕获与 S2 拥有捕获/可变状态切片已落地，S3–S4 尚未实现
 - 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
 - 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
-- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）与 S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）
+- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）与 S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）
 - 阶段 0 历史约束：只新增规格、测试与同步文档，**不修改 `src/`**、不实现闭包语法或执行语义；S1 起按第 11 节实现 `src/`，实现注记见下。
 - S1 实现入口：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/text/summary.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/validate/semantic.h`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`。
+- S2 实现入口：`src/text/frontend.c`（`(move NAME)` 捕获、lift 本地恢复、移出/可变规则）、`src/text/parser.c`、`src/validate/semantic.h`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
 
 本文使用以下术语：
 
@@ -264,7 +265,7 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 ### 8.1 Core 类型与指令（S1 已实现子集）
 
 - Core 类型新增独立 `(closure [(safety unsafe)] [(regions ...)] (params TYPE...) (ret TYPE) (effects EFFECT...) (captures CAPTYPE...))`，检查器使用独立语义类别 `ANL_SEM_CLOSURE`（不复用 `ANL_SEM_FN`，也不与方法值 `(method ...)` 标记互转），携带参数/返回/效果/安全/捕获描述；`type_is_copy` 对捕获力非空闭包为 false、对无捕获规范化函数类型为 true。内部隐藏环境参数使用独立 Core 类型 `(capture-env (copy T)...)`（`ANL_SEM_CAPTURE_ENV`，只出现在 lift 函数首参与内部指令中，`.anl` 类型位置拒绝）。
-- S1 仅接受安全闭包、Copy 类型按值捕获与无捕获闭包；`(move/borrow/borrow-mut ...)` 捕获、`(safety unsafe)`、区域捕获、可变捕获/`capture.set`、泛型/trait/协程/FFI/`(export c)`/公开 `.anh` 等未实现或非法位置按第 10、11 节返回 `E_UNSUPPORTED`/`E_TYPE_INVALID`/`E_TYPE_MISMATCH`。
+- S1 仅接受安全闭包、Copy 类型按值捕获与无捕获闭包；S2 在此基础上接受 `(move NAME)` 拥有捕获（含 Copy/非 Copy/`own`/嵌套闭包）、`(move T)` 闭包/环境捕获类型、lift 捕获槽的 `capture.get` 移出与 `capture.set` 写回（旧值释放、`Copy` 槽拒绝 `E_TYPE_INVALID`）以及 `closure.drop` 按声明逆序释放拥有捕获后释放环境；`(borrow/borrow-mut ...)`、`(safety unsafe)`、区域捕获、泛型/trait/协程/FFI/`(export c)`/公开 `.anh` 等未实现或非法位置按第 10、11 节返回 `E_UNSUPPORTED`/`E_TYPE_INVALID`/`E_TYPE_MISMATCH`。
 - 前端将闭包表达式降级为确定性的内部顶层声明与指令：
   ```text
   ; 捕获力非空时的降级示意
@@ -304,9 +305,9 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 
 ## 10. 错误码表与负例矩阵
 
-### 10.1 实跑拒绝契约（阶段 0 历史表 + S1 当前行为）
+### 10.1 实跑拒绝契约（阶段 0 历史表 + S1/S2 当前行为）
 
-S1 当前行为要点（完整断言见 `tests/closures_copy_smoke.py`）：
+S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `tests/closures_move_smoke.py`）：
 
 | S1 情形 | 错误码 / 规则 | 稳定消息 |
 |---|---|---|
@@ -314,7 +315,11 @@ S1 当前行为要点（完整断言见 `tests/closures_copy_smoke.py`）：
 | 缺少 `(captures ...)` 或闭包类型缺少 captures | `E_TYPE_INVALID` / `ANL` 或 `TYPE` | `malformed closure: expected params, ret, effects and captures` / `malformed closure type` |
 | 未知/重复捕获名 | `E_UNKNOWN_NAME`/`E_DUPLICATE_NAME`，规则 `NAME` | `unknown closure capture NAME` / `duplicate closure capture NAME` |
 | 非 Copy 裸捕获 | `E_TYPE_INVALID` / `ANL` | `non-Copy capture requires explicit (move NAME), (borrow NAME) or (borrow-mut NAME)` |
-| `(move NAME)`/`(borrow NAME)`/`(borrow-mut NAME)`、`(safety unsafe)`、泛型闭包类型/表达式、`capture.set` | `E_UNSUPPORTED` / `TYPE` | 明确的 `... not supported in this version` 消息 |
+| `(move NAME)` 拥有捕获、非 Copy 移动捕获、`capture.set` 可变捕获槽（仅模块内部） | 接受（解释器/原生执行） | 无 |
+| `(borrow NAME)`/`(borrow-mut NAME)`、`(safety unsafe)`、泛型闭包类型/表达式 | `E_UNSUPPORTED` / `TYPE` | 明确的 `... not supported in this version` 消息 |
+| 移动源后再用/释放、重复 drop、调用已消费闭包 | `E_INIT_READ` / `V1` | `use of moved local` |
+| 移出/释放拥有捕获、非 Copy 字段移出、修改 Copy 捕获槽 | `E_TYPE_INVALID` / `ANL` 或 `TYPE` | `cannot move out of owned closure capture; use set or return a copied value` / `cannot mutate copy capture` |
+| Core `capture.set` Copy 槽或越界槽 | `E_TYPE_INVALID` / `TYPE` | `cannot mutate copy capture` / `capture slot index is out of range` |
 | 缺 `alloc` 构造捕获闭包 | `E_EFFECT_MISMATCH` / `V11` | `closure construction requires alloc` |
 | 闭包体未声明效果、调用点缺闭包效果 | `E_EFFECT_MISMATCH` / `V11` | `operation effect is not allowed by function declaration` / `indirect call requires effect <effect>` |
 | 未消费闭包、drop 无捕获闭包、拷贝闭包 | `E_UNCONSUMED_VALUE`/`E_LINEAR_DROP`/`E_TYPE_MISMATCH` | `owned local is not consumed before return` / `value cannot be dropped` / `closure value is not Copy` |
@@ -388,7 +393,9 @@ S1 当前行为要点（完整断言见 `tests/closures_copy_smoke.py`）：
 
 以下阶段按依赖顺序拆分；每个阶段必须同时提交实现、解释器与原生双后端测试（逐步启用，不再以 `E_UNSUPPORTED` 代替真实语义）、文档更新与同步检查。门禁命令中带 `make closures-*-test` 的目标在对应实现阶段随实现新增并接入 Makefile/CI/`scripts/check_sync.py`/`docs/AI_TOOLING.md`；阶段 0 只新增并运行 `closures-spec-test`。
 
-**S1 实现注记（2026-12-24）**：首个 Copy 捕获垂直切片已落地，覆盖第 11 节阶段 1–4 的 Copy/无捕获子集：`.anl` 前端 lift 与类型检查、Core `(closure ...)`/`(capture-env ...)` 类型与 `capture.env`/`capture.get`/`capture.set`/`closure.make`/`call.closure`/`closure.drop` 指令、checker/validator 线性与效果、解释器与 LLVM 原生后端、`anl_imports` 闭包体调用/类型重写、公开接口与原生 ABI 拒绝。S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，输出 `CLOSURES_COPY_OK`）覆盖 0/1/N Copy 捕获、重复借用调用、传参/返回/聚合/`if` 逃逸、drop/未消费/拷贝/缺 `alloc`/效果传播/参数返回类型/未实现形态拒绝、`.anlir` 正反例、导入重写、双后端逐行对拍、ASan/LSan、两次 `emit-llvm` SHA-256 一致与无闭包模块 IR/`.anh` 字节不变。S1 不新增 `closures_codegen` 字段（现有源码/模板哈希已使含闭包模块自然失效缓存，无闭包字节不变）；`(move/borrow/borrow-mut)`、可变捕获/`capture.set`、非 Copy 后续语义、`(safety unsafe)`、泛型闭包、trait/协程/FFI/公开 `.anh` 闭包形态明确拒绝，后续 S2–S4 再替换为真实语义。
+**S1 实现注记（2026-12-24）**：首个 Copy 捕获垂直切片已落地，覆盖第 11 节阶段 1–4 的 Copy/无捕获子集：`.anl` 前端 lift 与类型检查、Core `(closure ...)`/`(capture-env ...)` 类型与 `capture.env`/`capture.get`/`capture.set`/`closure.make`/`call.closure`/`closure.drop` 指令、checker/validator 线性与效果、解释器与 LLVM 原生后端、`anl_imports` 闭包体调用/类型重写、公开接口与原生 ABI 拒绝。S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，输出 `CLOSURES_COPY_OK`）覆盖 0/1/N Copy 捕获、重复借用调用、传参/返回/聚合/`if` 逃逸、drop/未消费/拷贝/缺 `alloc`/效果传播/参数返回类型/未实现形态拒绝、`.anlir` 正反例、导入重写、双后端逐行对拍、ASan/LSan、两次 `emit-llvm` SHA-256 一致与无闭包模块 IR/`.anh` 字节不变。S1 不新增 `closures_codegen` 字段（现有源码/模板哈希已使含闭包模块自然失效缓存，无闭包字节不变）；`(move/borrow/borrow-mut)`、可变捕获/`capture.set`、非 Copy 后续语义、`(safety unsafe)`、泛型闭包、trait/协程/FFI/公开 `.anh` 闭包形态在 S1 时明确拒绝；S2 已把 `(move ...)` 与 `capture.set` 替换为真实语义（见 S2 注记），其余留给 S3/S4。
+
+**S2 实现注记（2026-12-24）**：拥有捕获与可变状态切片已落地：`.anl` 前端支持 `(move NAME)`（Copy/非 Copy/`own`/嵌套闭包）捕获、源变量移动标记、lift 内 move 捕获本地绑定与返回点 `capture.set` 恢复、`set NAME` 重初始化拥有捕获槽（先释放旧值）、Copy 字段投影与 `with-borrow` 读取、移出拥有捕获（返回、传值、非 Copy 字段、`drop`、嵌套闭包再 move）与修改 Copy 捕获的稳定 `E_TYPE_INVALID` 拒绝；Core parser/checker/validator 支持 `(capture-env (move T)...)`、`capture.get` 对 move 槽的移出语义、`capture.set` 槽写入（仅 move 槽，消费值临时量）及拥有捕获线性状态；解释器移出/写回槽位、逆序释放拥有捕获并检测重复 drop/已消费闭包；LLVM 后端按声明顺序布局 Copy/move 槽、`capture.get` 移出后清零槽、`capture.set` 先 drop 旧槽再写新值、`closure.drop`/闭包 drop helper 按逆序释放拥有捕获并处理空槽/递归释放环境。S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，输出 `CLOSURES_MOVE_OK`）覆盖可变 Copy 计数、非 Copy 结构体字段/整体 set、借用读取、混合捕获顺序、嵌套闭包、聚合自动 drop、分支/循环构造与释放、效果传播、返回/传参签名、导入重写、Core `.anlir` 正例与 `own` 捕获/替换一次释放、逆序 drop IR 顺序断言、移动后使用/重复 drop/未消费/移出捕获/缺 `alloc`/效果/不支持形态/公开接口拒绝、双后端逐行对拍、ASan/LSan、两次 `emit-llvm` SHA-256 一致与无闭包模块 IR/`.anh` 字节不变；`(borrow ...)`/`(borrow-mut ...)`、`(safety unsafe)`、区域/贷款、泛型/trait/协程/FFI/公开 `.anh` 闭包形态继续明确拒绝，留给 S3/S4。
 
 ### 阶段 0：规格与拒绝契约（已完成）
 

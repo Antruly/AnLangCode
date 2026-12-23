@@ -459,7 +459,7 @@ C 回调仍完全走现有 FFI 路径：
 ; 选定的函数值调用 (call.fn ...)；函数值本身不进入 C ABI。
 ```
 
-- 因为闭包类型不允许进入 C ABI 签名与公开 `.anh`（S1 仅有模块内部 Copy 捕获闭包），包装层不能把捕获环境装进 C 回调；需要上下文时由包装层用自己的显式状态表/句柄管理，并通过普通 C ABI 参数传递句柄。
+- 因为闭包类型不允许进入 C ABI 签名与公开 `.anh`（S1/S2 仅有模块内部 Copy/`(move ...)` 捕获闭包），包装层不能把捕获环境装进 C 回调；需要上下文时由包装层用自己的显式状态表/句柄管理，并通过普通 C ABI 参数传递句柄。
 - `(call.fn ...)` 不需要 `unsafe`，即使它调用的函数内部有 `io` 效果；效果由调用者的 `(effects ...)` 静态约束。`(call.fnptr ...)` 始终需要 `unsafe`。
 - 语言函数值与 `(export.fnptr F)` 可能指向同一个函数实现，但类型、来源和调用约定不同；都产生非空的 `ptr`。不允许互相转换，也不允许把函数值当作 C 回调传入 `(call.fnptr)`。
 
@@ -615,4 +615,4 @@ make consistency-test
 
 ## S1 闭包注记
 
-自 S1 Copy 捕获垂直切片起，静态函数值之外新增独立闭包值类型：无捕获闭包规范化并与本文 `(fnref ...)`/`call.fn` 的 `(fn ...)` 类型与调用语义互操作；Copy 捕获闭包为独立线性非 Copy 类型，可显式 drop，详见 [CLOSURES.md](CLOSURES.md) 与 `make closures-copy-test`。本文关于静态函数值签名、效果与区域约束、C ABI 拒绝的规则保持不变。
+自 S1 Copy 捕获垂直切片与 S2 拥有捕获/可变状态切片起，静态函数值之外新增独立闭包值类型：无捕获闭包规范化并与本文 `(fnref ...)`/`call.fn` 的 `(fn ...)` 类型与调用语义互操作；Copy/`(move ...)` 捕获闭包为独立线性非 Copy 类型，可显式 drop，`(move ...)` 捕获支持非 Copy 值与 `set` 可变槽，详见 [CLOSURES.md](CLOSURES.md) 与 `make closures-copy-test`/`make closures-move-test`。本文关于静态函数值签名、效果与区域约束、C ABI 拒绝的规则保持不变。

@@ -341,6 +341,9 @@ closures-spec-test: all
 closures-copy-test: all
 	python3 tests/closures_copy_smoke.py
 
+closures-move-test: all
+	python3 tests/closures_move_smoke.py
+
 pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py

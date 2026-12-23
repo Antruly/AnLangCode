@@ -25,12 +25,26 @@ conventional commit subjects.
   `anl_closure_<module>__<id>` lift symbols, `alloc` construction effect,
   call-site effect propagation, aggregate/control-flow/pass/return escape,
   explicit drop and no-closure IR/`.anh` byte stability. Unimplemented S2-S4
-  forms (`move`/`borrow`/`borrow-mut` captures, mutable capture/`capture.set`,
-  `(safety unsafe)`, regions, generic closures, trait/coroutine/FFI/export C
-  and public `.anh` closure types) are rejected with stable `E_UNSUPPORTED` /
-  `E_TYPE_INVALID` / `E_TYPE_MISMATCH` diagnostics; `.anh`/`anhi` exclude
-  internal lift symbols and duplicate dual-backend/ASan/LSan checks run in
-  CI.
+  forms in S1 (`move`/`borrow`/`borrow-mut` captures, mutable
+  capture/`capture.set`, `(safety unsafe)`, regions, generic closures,
+  trait/coroutine/FFI/export C and public `.anh` closure types) were rejected
+  with stable `E_UNSUPPORTED` / `E_TYPE_INVALID` / `E_TYPE_MISMATCH`
+  diagnostics; `.anh`/`anhi` exclude internal lift symbols and duplicate
+  dual-backend/ASan/LSan checks run in CI.
+- Owned-capture and mutable-state closure S2 slice (`docs/CLOSURES.md`, `make
+  closures-move-test` / `tests/closures_move_smoke.py`, marker
+  `CLOSURES_MOVE_OK`): `(move NAME)` captures of Copy, non-Copy, `own` and
+  nested closure values across frontend lifting, import rewriting, Core
+  `(capture-env ... (move T)...)` parsing/checking/validation, reference
+  interpreter and LLVM backend; `(set NAME EXPR)` reinitializes owned capture
+  slots with old-value drop and `capture.set`/`capture.get` move-out/restore
+  semantics; reverse-order capture drop and env free (including nested/array
+  `own` release once), explicit rejects for post-move use/drop, repeated
+  drop, unconsumed closures, moving/dropping owned captures out of bodies,
+  copy-capture mutation and slice-still-unsupported borrow/borrow-mut, unsafe,
+  region, generic, trait, coroutine, FFI, export C and public `.anh` forms;
+  dual-backend/ASan/LSan parity, deterministic IR, reverse-drop IR assertion
+  and no-closure IR/`.anh` byte stability.
 
 ## [0.2.0] - 2026-12-23
 
