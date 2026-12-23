@@ -516,6 +516,27 @@
         }).join('');
         return `<tr><th data-en="${attr(row.label_en)}">${escapeHtml(row.label_zh)}</th>${tds}</tr>`;
       }).join('');
+      const matrixCards = rows.map((row) => {
+        const cells = row.cells || {};
+        const languageRows = languages.map((lang) => {
+          const cell = cells[lang.id] || {};
+          const value = cell.value || 'no';
+          const noteZh = cell.note_zh || '';
+          const noteEn = cell.note_en || '';
+          const note = (noteZh || noteEn)
+            ? `<p class="cap-card-note" data-en="${attr(noteEn)}">${escapeHtml(noteZh)}</p>`
+            : '';
+          return `<li class="cap-card-lang">
+            <span class="cap-card-lang-name">${escapeHtml(lang.label)}</span>
+            <span class="cap-pill cap-pill--${attr(value)}"><span data-en="${attr(cell.value_en || '')}">${escapeHtml(cell.value_zh || '')}</span></span>
+            ${note}
+          </li>`;
+        }).join('');
+        return `<article class="cap-card reveal" data-cap-id="${attr(row.id || '')}">
+          <h4 data-en="${attr(row.label_en)}">${escapeHtml(row.label_zh)}</h4>
+          <ul class="cap-card-langs">${languageRows}</ul>
+        </article>`;
+      }).join('');
       const legendValues = [
         ['yes', '是', 'Yes'], ['partial', '部分', 'Partial'], ['third_party', '第三方', 'Third-party'],
         ['no', '否', 'No'], ['mature', '成熟', 'Mature'], ['limited', '有限', 'Limited'],
@@ -529,12 +550,14 @@
             <h3 data-en="${attr(matrix.title_en || 'Capability matrix')}">${escapeHtml(matrix.title_zh || '能力对比矩阵')}</h3>
             <p data-en="${attr(matrix.subtitle_en || '6 languages × 9 capabilities · hover a cell for notes')}">${escapeHtml(matrix.subtitle_zh || '6 种语言 × 9 项能力 · 悬停单元格查看说明')}</p>
           </div>
+          <p class="matrix-mobile-hint reveal" data-en="Each card below lists all 6 language badges with per-language notes.">每张卡片列出 6 种语言徽标与各语言说明。</p>
           <div class="matrix-scroll reveal" role="region" aria-label="能力对比矩阵" data-en-label="Capability comparison matrix" tabindex="0">
             <table class="cap-matrix">
               <thead>${matrixHead}</thead>
               <tbody>${matrixBody}</tbody>
             </table>
           </div>
+          <div class="matrix-cards" aria-label="能力对比矩阵卡片" data-en-label="Capability comparison cards">${matrixCards}</div>
           <div class="matrix-legend reveal">${legendHtml}</div>
           <p class="matrix-note reveal" data-en="${attr(comparison.en || '')}">${escapeHtml(comparison.zh || '')}</p>
         </div>` : '';
