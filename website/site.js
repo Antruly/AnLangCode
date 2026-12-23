@@ -411,6 +411,7 @@
       const number = Number(value);
       return Number.isFinite(number) ? String(number) : escapeHtml(value);
     };
+    const TARGET_PCT = 65;
     const renderRequirements = (data) => {
       const requirements = Array.isArray(data.requirements) ? data.requirements : [];
       const toolchains = Array.isArray(data.toolchains) ? data.toolchains : [];
@@ -424,9 +425,14 @@
         const state = stateMeta[req.state] || stateMeta.partial;
         const current = Number(req.current) || 0;
         const target = Number(req.target) || 0;
-        const scale = Math.max(Math.abs(current), Math.abs(target), 1e-9) * 1.15;
-        const pct = Math.max(0, Math.min(100, (current / scale) * 100));
-        const targetPct = Math.max(0, Math.min(100, (target / scale) * 100));
+        const isLowerBetter = req.direction === 'lower';
+        const achievement = isLowerBetter
+          ? target / Math.max(current, 1e-9)
+          : current / Math.max(target, 1e-9);
+        const pct = Math.max(0, Math.min(100,
+          Math.min(achievement, 1) * TARGET_PCT
+          + (achievement > 1 ? Math.min(35, (achievement - 1) * 20) : 0)));
+        const targetPct = TARGET_PCT;
         return `
           <article class="req-card req-card--${state.cls} reveal" data-req-id="${attr(req.id)}">
             <div class="req-head">
