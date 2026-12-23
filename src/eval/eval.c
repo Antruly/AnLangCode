@@ -6467,8 +6467,11 @@ static void eval_drop_value_tree(anl_eval_ctx *ev, anl_eval_value *value) {
       value->as.closure.consumed = true;
       if (value->as.closure.env != NULL) {
         anl_eval_value *env = value->as.closure.env;
-        for (size_t i = 0; i < env->as.aggregate.count; ++i) {
-          eval_drop_value_tree(ev, env->as.aggregate.items[i]);
+        for (size_t i = env->as.aggregate.count; i > 0; --i) {
+          if (env->as.aggregate.items != NULL) {
+            eval_drop_value_tree(ev, env->as.aggregate.items[i - 1u]);
+            env->as.aggregate.items[i - 1u] = NULL;
+          }
         }
         env->as.aggregate.items = NULL;
         env->as.aggregate.count = 0;
@@ -6933,17 +6936,43 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     const size_t count = len - 1u;
     anl_sem_type **capture_types = (anl_sem_type **)ev_alloc(
         ev, count * sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
+    anl_capture_kind *capture_kinds = (anl_capture_kind *)ev_alloc(
+        ev, count * sizeof(anl_capture_kind), _Alignof(anl_capture_kind));
     anl_eval_value **capture_values = (anl_eval_value **)ev_alloc(
         ev, count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
-    if (capture_types == NULL || capture_values == NULL) return NULL;
+    if (capture_types == NULL || capture_kinds == NULL ||
+        capture_values == NULL) {
+      return NULL;
+    }
     for (size_t i = 0; i < count; ++i) {
       const anl_sexpr *cap = items[i + 1u];
-      if (!is_form(cap, "copy") || cap->as.list.len != 2u) {
+      const bool is_copy = is_form(cap, "copy");
+      const bool is_move = is_form(cap, "move");
+      if ((!is_copy && !is_move) || cap->as.list.len != 2u) {
         ev_fail(ev, cap, ANL_DIAG_UNSUPPORTED,
                 "closure capture mode is not supported in this version");
         return NULL;
       }
       const anl_sexpr *place = cap->as.list.items[1];
+      if (is_move) {
+        anl_eval_value **slot = NULL;
+        if (!resolve_place(ev, frame, place, &slot)) return NULL;
+        if (slot == NULL || *slot == NULL) {
+          ev_fail(ev, place, ANL_DIAG_E_INIT_READ,
+                  "closure capture place is uninitialized");
+          return NULL;
+        }
+        capture_values[i] = *slot;
+        *slot = NULL;
+        capture_types[i] = capture_values[i]->type;
+        if (capture_types[i] == NULL) {
+          ev_fail(ev, place, ANL_DIAG_TYPE_INVALID,
+                  "cannot resolve closure capture type");
+          return NULL;
+        }
+        capture_kinds[i] = ANL_CAPTURE_MOVE;
+        continue;
+      }
       if (!anl_check_resolve_place(frame->fc, place, &capture_types[i]) ||
           capture_types[i] == NULL) {
         ev_fail(ev, place, ANL_DIAG_TYPE_INVALID,
@@ -6952,10 +6981,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       }
       capture_values[i] = eval_operand(ev, frame, place);
       if (capture_values[i] == NULL) return NULL;
+      capture_kinds[i] = ANL_CAPTURE_COPY;
     }
     anl_sem_type *env_type = NULL;
-    if (!anl_check_capture_env_type(ev->chk, capture_types, count,
-                                    &env_type) ||
+    if (!anl_check_capture_env_type_kinds(ev->chk, capture_kinds,
+                                          capture_types, count, &env_type) ||
         env_type == NULL) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
               "cannot construct closure capture environment");
@@ -6989,16 +7019,62 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       return NULL;
     }
     if (env->as.aggregate.items[index] == NULL) {
-      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+      ev_fail(ev, form, ANL_DIAG_E_INIT_READ,
               "closure capture slot is uninitialized");
       return NULL;
     }
-    return env->as.aggregate.items[index];
+    anl_eval_value *slot_value = env->as.aggregate.items[index];
+    if (env->type->captures != NULL &&
+        env->type->captures[index].kind == ANL_CAPTURE_MOVE) {
+      env->as.aggregate.items[index] = NULL;
+    }
+    return slot_value;
   }
   if (atom_is(head, "capture.set")) {
-    ev_fail(ev, form, ANL_DIAG_UNSUPPORTED,
-            "mutable closure captures are not supported in this version");
-    return NULL;
+    if (len != 4u) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              "capture.set requires environment, slot index and value");
+      return NULL;
+    }
+    anl_eval_value *env = eval_operand(ev, frame, items[1]);
+    if (env == NULL) return NULL;
+    if (env->type == NULL || env->type->kind != ANL_SEM_CAPTURE_ENV) {
+      ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
+              "capture.set requires a capture environment");
+      return NULL;
+    }
+    size_t index = 0;
+    if (!eval_parse_slot_atom(items[2], &index) ||
+        index >= env->as.aggregate.count ||
+        env->as.aggregate.items == NULL) {
+      ev_fail(ev, items[2], ANL_DIAG_TYPE_INVALID,
+              "capture slot index is out of range");
+      return NULL;
+    }
+    const anl_capture_kind kind =
+        env->type->captures != NULL ? env->type->captures[index].kind
+                                    : ANL_CAPTURE_COPY;
+    if (kind != ANL_CAPTURE_MOVE) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
+              kind == ANL_CAPTURE_COPY
+                  ? "cannot mutate copy capture"
+                  : "closure capture mode is not supported in this version");
+      return NULL;
+    }
+    anl_eval_value *value = frame_temp(ev, frame, items[3], items[3]);
+    if (value == NULL) return NULL;
+    if (env->type->captures != NULL &&
+        !anl_sem_type_equal(value->type, env->type->captures[index].type)) {
+      ev_fail(ev, items[3], ANL_DIAG_TYPE_MISMATCH,
+              "capture.set value type mismatch");
+      return NULL;
+    }
+    anl_eval_value *old = env->as.aggregate.items[index];
+    if (old != NULL) {
+      eval_drop_value_tree(ev, old);
+    }
+    env->as.aggregate.items[index] = value;
+    return val_unit(ev);
   }
   if (atom_is(head, "closure.make")) {
     if (len != 3u || !is_atom(items[2])) {
@@ -7108,6 +7184,11 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     if (value->type == NULL || value->type->kind != ANL_SEM_CLOSURE) {
       ev_fail(ev, items[1], ANL_DIAG_TYPE_INVALID,
               "closure.drop requires a closure value");
+      return NULL;
+    }
+    if (value->as.closure.consumed) {
+      ev_fail(ev, items[1], ANL_DIAG_E_INIT_READ,
+              "use of consumed closure");
       return NULL;
     }
     eval_drop_value_tree(ev, value);
