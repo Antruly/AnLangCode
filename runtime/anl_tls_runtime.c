@@ -2,10 +2,16 @@
 #include <stdlib.h>
 #include "anl_win32.h"
 #include "anl_tls_runtime.h"
+#include "anl_backends.h"
 
 /* TLS and X.509 code dynamically loads OpenSSL and passes its int fd handle
    to SSL_set_fd; the Windows socket handle type and OpenSSL DLL layout are
-   not adapted in this slice, so report unsupported explicitly. */
+   not adapted in this slice, so report unsupported explicitly. Unknown
+   provider names keep the EINVAL contract instead of reporting ENOSYS. */
+static int tls_win_backend_errno(void) {
+  return (anl_backend_is("tls", 3, "openssl", 7) ||
+          anl_backend_is("tls", 3, "mbedtls", 7)) ? ANL_ENOSYS : ANL_EINVAL;
+}
 static _Thread_local int64_t g_win_last_error = 2;
 
 void *anl_tls_connect(const char *host, int64_t hlen, int64_t port, int64_t timeout_ms,
@@ -13,7 +19,7 @@ void *anl_tls_connect(const char *host, int64_t hlen, int64_t port, int64_t time
   (void)host; (void)hlen; (void)port; (void)timeout_ms;
   (void)ca_file; (void)calen; (void)verify;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 void *anl_tls_connect_alpn(const char *host, int64_t hlen, int64_t port, int64_t timeout_ms,
@@ -33,13 +39,13 @@ void *anl_tls_connect_session(const char *host, int64_t hlen, int64_t port, int6
 int64_t anl_tls_send(void *handle, const unsigned char *data, int64_t len, int64_t timeout_ms) {
   (void)handle; (void)data; (void)len; (void)timeout_ms;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return -1;
 }
 int64_t anl_tls_recv(void *handle, unsigned char *buf, int64_t maxlen, int64_t timeout_ms) {
   (void)handle; (void)buf; (void)maxlen; (void)timeout_ms;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return -1;
 }
 void *anl_tls_listen(const char *host, int64_t hlen, int64_t port, int64_t backlog,
@@ -47,7 +53,7 @@ void *anl_tls_listen(const char *host, int64_t hlen, int64_t port, int64_t backl
   (void)host; (void)hlen; (void)port; (void)backlog;
   (void)cert; (void)certlen; (void)key; (void)keylen;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 void *anl_tls_listen_alpn(const char *host, int64_t hlen, int64_t port, int64_t backlog,
@@ -59,7 +65,7 @@ void *anl_tls_listen_alpn(const char *host, int64_t hlen, int64_t port, int64_t 
 void *anl_tls_accept(void *listener, int64_t timeout_ms) {
   (void)listener; (void)timeout_ms;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 int64_t anl_tls_listen_add_sni(void *listener, const char *host, int64_t hlen,
@@ -68,14 +74,14 @@ int64_t anl_tls_listen_add_sni(void *listener, const char *host, int64_t hlen,
   (void)listener; (void)host; (void)hlen; (void)cert; (void)certlen;
   (void)key; (void)keylen;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return 0;
 }
 int64_t anl_tls_listen_set_client_ca(void *listener, const char *ca, int64_t calen,
                                      int64_t require) {
   (void)listener; (void)ca; (void)calen; (void)require;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return 0;
 }
 void anl_tls_close(void *handle) { (void)handle; }
@@ -93,7 +99,7 @@ int64_t anl_tls_last_error(void) { return g_win_last_error; }
 void *anl_tls_x509_parse(const unsigned char *data, int64_t len, int64_t format) {
   (void)data; (void)len; (void)format;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 void anl_tls_x509_free(void *handle) { (void)handle; }
@@ -103,7 +109,7 @@ int64_t anl_tls_x509_verify(const unsigned char *leaf, int64_t leaflen, int64_t 
   (void)leaf; (void)leaflen; (void)leaffmt; (void)ca; (void)calen; (void)cafmt;
   (void)host; (void)hostlen; (void)unix_time;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return 8;
 }
 void *anl_tls_mem_client_new(const char *host, int64_t hlen,
@@ -112,7 +118,7 @@ void *anl_tls_mem_client_new(const char *host, int64_t hlen,
   (void)host; (void)hlen; (void)ca_file; (void)calen; (void)verify;
   (void)alpn; (void)alen;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 void *anl_tls_mem_server_ctx_new(const char *cert, int64_t certlen,
@@ -120,7 +126,7 @@ void *anl_tls_mem_server_ctx_new(const char *cert, int64_t certlen,
                                  const char *alpn, int64_t alen) {
   (void)cert; (void)certlen; (void)key; (void)keylen; (void)alpn; (void)alen;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 void anl_tls_mem_server_ctx_free(void *ctx_handle) { (void)ctx_handle; }
@@ -130,20 +136,20 @@ int64_t anl_tls_mem_server_ctx_add_sni(void *ctx_handle, const char *host, int64
   (void)ctx_handle; (void)host; (void)hlen; (void)cert; (void)certlen;
   (void)key; (void)keylen;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return 0;
 }
 int64_t anl_tls_mem_server_ctx_set_client_ca(void *ctx_handle, const char *ca,
                                              int64_t calen, int64_t require) {
   (void)ctx_handle; (void)ca; (void)calen; (void)require;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return 0;
 }
 void *anl_tls_mem_server_new(void *ctx_handle) {
   (void)ctx_handle;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 unsigned char *anl_tls_mem_step(void *handle, const unsigned char *in, int64_t inlen,
@@ -151,7 +157,7 @@ unsigned char *anl_tls_mem_step(void *handle, const unsigned char *in, int64_t i
   (void)handle; (void)in; (void)inlen;
   if (outlen) *outlen = 0;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 unsigned char *anl_tls_mem_read_step(void *handle, const unsigned char *in,
@@ -159,7 +165,7 @@ unsigned char *anl_tls_mem_read_step(void *handle, const unsigned char *in,
   (void)handle; (void)in; (void)inlen;
   if (outlen) *outlen = 0;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 unsigned char *anl_tls_mem_write_step(void *handle, const unsigned char *in,
@@ -167,14 +173,14 @@ unsigned char *anl_tls_mem_write_step(void *handle, const unsigned char *in,
   (void)handle; (void)in; (void)inlen;
   if (outlen) *outlen = 0;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 unsigned char *anl_tls_mem_take_out(void *handle, int64_t *outlen) {
   (void)handle;
   if (outlen) *outlen = 0;
   g_win_last_error = 2;
-  errno = ANL_ENOSYS;
+  errno = tls_win_backend_errno();
   return NULL;
 }
 int64_t anl_tls_mem_handshake_done(void *handle) {
@@ -223,6 +229,16 @@ void anl_tls_free_buf(void *p, int64_t len) {
 #include "anl_tls_runtime.h"
 #include "anl_net_runtime.h"
 #include "anl_crypto_runtime.h"
+#include "anl_backends.h"
+
+/* TLS/X.509 is implemented only by the OpenSSL provider on this platform.
+   Reject other configured providers instead of silently loading OpenSSL:
+   reserved mbedtls and unknown names both fail closed (ENOSYS / EINVAL). */
+static int tls_backend_available(void) {
+  if (anl_backend_is("tls", 3, "openssl", 7)) return 1;
+  errno = anl_backend_is("tls", 3, "mbedtls", 7) ? ENOSYS : EINVAL;
+  return 0;
+}
 
 #define ANL_TLS_MAGIC 0x55544c53u
 #define ANL_TLS_LISTEN_MAGIC 0x55544c52u
@@ -480,6 +496,7 @@ static void tls_load_impl(void) {
 }
 
 static int tls_load(void) {
+  if (!tls_backend_available()) return 0;
   (void)pthread_once(&g_tls_once, tls_load_impl);
   return g_tls.available;
 }
@@ -634,6 +651,7 @@ static void x509_load_impl(void) {
 }
 
 static int x509_load(void) {
+  if (!tls_backend_available()) return 0;
   (void)pthread_once(&g_x509_once, x509_load_impl);
   return g_x509.available;
 }
