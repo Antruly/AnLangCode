@@ -22,7 +22,7 @@ LIFECYCLE_SOURCE = '''
           (close async_close)))
   (import "ROOT/lib/std/net.anl" (only tcp_listen (close net_close)))
   (import "ROOT/lib/std/os.anl" (only errno))
-  (import "ROOT/lib/std/errno.anl" (only ebadf einval))
+  (import "ROOT/lib/std/errno.anl" (only ebadf einval eexist))
   (import "ROOT/lib/std/testing.anl"
     (only assert_true assert_false assert_eq_i64 assert_eq_u32))
   (import "ROOT/lib/std/string.anl" (only println_string))
@@ -83,6 +83,10 @@ LIFECYCLE_SOURCE = '''
     (call assert_true (call add lp l (const u32 3)))
     (call assert_true (call remove lp l))
     (call assert_true (call add lp l (call read_event)))
+    (call assert_false (call add lp l (call write_event)))
+    (call assert_eq_i64 (call errno) (call eexist))
+    (call assert_false (call add lp l (const u32 3)))
+    (call assert_eq_i64 (call errno) (call eexist))
     (call assert_true (call remove lp l))
     (call net_close l)
     (call assert_false (call add lp l (call read_event)))
@@ -95,6 +99,11 @@ LIFECYCLE_SOURCE = '''
     (call assert_true (gt tm (const i64 0)))
     (call assert_eq_i64 (call timer_read tm) (const i64 0))
     (call assert_true (call add lp tm (call read_event)))
+    (call assert_false (call add lp tm (call write_event)))
+    (call assert_eq_i64 (call errno) (call eexist))
+    (call assert_eq_i64 (call wait lp (const i64 100)) (const i64 1))
+    (call assert_eq_i64 (call ready_handle lp (const i64 0)) tm)
+    (call assert_eq_u32 (band (call ready_events lp (const i64 0)) (call write_event)) (const u32 0))
     (call timer_close tm)
     (call assert_eq_i64 (call timer_read tm) (const i64 -1))
     (call assert_false (call remove lp tm))
@@ -601,6 +610,23 @@ BACKEND_SOURCE = '''
 '''
 
 
+TLS_BACKEND_SOURCE = '''
+(anl 1 (module provconf_tlsbackend)
+  (import "ROOT/lib/std/backend.anl" (only selected))
+  (import "ROOT/lib/std/tls.anl" (only connect last_error))
+  (import "ROOT/lib/std/os.anl" (only errno))
+  (import "ROOT/lib/std/io.anl" (only println_bool println_i64))
+  (import "ROOT/lib/std/string.anl" (only println_string))
+  (fn main (params) (ret u32) (effects io alloc)
+    (call println_string (call selected "tls"))
+    (let h (call connect "localhost" (const u32 1) (const i64 100)))
+    (call println_bool (gt h (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
+    (return (const u32 0))))
+'''
+
+
 NET_BACKEND_SOURCE = '''
 (anl 1 (module provconf_netbackend)
   (import "ROOT/lib/std/backend.anl" (only selected is))
@@ -715,6 +741,31 @@ def main():
         T.run_pair("net backend selected env", net_backend_src,
                    b"custom\nfalse\n",
                    env_extra={"ANLANG_NET_BACKEND": "custom"}, tmp=tmp)
+
+        # 2b. TLS provider selection fails closed (no silent OpenSSL fallback).
+        tls_backend_src = T.write_source(tmp, "tls_backend.anl",
+                                         TLS_BACKEND_SOURCE)
+        def tls_expected(sel, err):
+            return f"{sel}\nfalse\n2\n{err}\n".encode()
+        T.run_pair("tls backend mbedtls", tls_backend_src,
+                   tls_expected("mbedtls", 38),
+                   env_extra={"ANLANG_TLS_BACKEND": "mbedtls"},
+                   tmp=tmp, exe_name="bin_tls_backend")
+        T.run_pair("tls backend unknown", tls_backend_src,
+                   tls_expected("foo", 22),
+                   env_extra={"ANLANG_TLS_BACKEND": "foo"},
+                   tmp=tmp, exe_name="bin_tls_backend")
+        cfg_tls = tmp / "tls_mbedtls.conf"
+        cfg_tls.write_text("tls=mbedtls\n", encoding="utf-8")
+        T.run_pair("tls backend config mbedtls", tls_backend_src,
+                   tls_expected("mbedtls", 38),
+                   env_extra={"ANLANG_BACKENDS_FILE": str(cfg_tls)},
+                   tmp=tmp, exe_name="bin_tls_backend")
+        T.run_pair("tls backend env overrides config", tls_backend_src,
+                   tls_expected("foo", 22),
+                   env_extra={"ANLANG_BACKENDS_FILE": str(cfg_tls),
+                              "ANLANG_TLS_BACKEND": "foo"},
+                   tmp=tmp, exe_name="bin_tls_backend")
 
         # 3. Async loop/timer handle lifecycle (both providers).
         lifecycle_src = T.write_source(tmp, "lifecycle.anl", LIFECYCLE_SOURCE)
