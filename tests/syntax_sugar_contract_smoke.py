@@ -463,6 +463,43 @@ CORO_MATCH_SOURCE = '''(anl 1 (module smoke.sscoromatch)
 '''
 
 
+CORO_NAME_ESCAPE_SOURCE = '''(anl 1 (module smoke.sscoroesc)
+  (const coro_h u32 41)
+  (coro c (params (coro_v0 u32)) (ret u32) (yield u32) (effects alloc)
+    (let x (add coro_v0 coro_h))
+    (yield x)
+    (return x))
+  (fn main (params) (ret u32) (effects io alloc)
+    (let h (call c_new (const u32 1)))
+    (let a (call c_next h))
+    (let b (call c_next h))
+    (call c_free h)
+    (println a)
+    (println b)
+    (return (const u32 0))))
+'''
+
+DEFER_CORO_BOUNDARY_SOURCE = '''(anl 1 (module smoke.ssdefcorob)
+  (fn mark (params (n u32)) (ret unit) (effects io)
+    (println n)
+    (return))
+  (fn f (params) (ret u32) (effects io)
+    (defer (call mark (const u32 9)))
+    (return (const u32 3)))
+  (coro c (params) (ret u32) (yield u32) (effects io alloc)
+    (yield (add (call f) (const u32 1)))
+    (return (const u32 4)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (let h (call c_new))
+    (let a (call c_next h))
+    (let b (call c_next h))
+    (call c_free h)
+    (println a)
+    (println b)
+    (return (const u32 0))))
+'''
+
+
 def test_positive_cases():
     run_pair("eager_and_or", EAGER_SOURCE,
              b"L\nR\nfalse\nL\nR\ntrue\nR\nL\nfalse\nR\nL\ntrue\n")
@@ -481,6 +518,10 @@ def test_positive_cases():
              boundary=True)
     run_pair("coro_match_expr_stmt", CORO_MATCH_SOURCE,
              b"100\n22\n101\n5\n0\n22\n1\n5\n0\n22\n1\n5\n")
+    run_pair("coro_name_escape_ok", CORO_NAME_ESCAPE_SOURCE,
+             b"42\n42\n")
+    run_pair("defer_coro_boundary_ok", DEFER_CORO_BOUNDARY_SOURCE,
+             b"9\n4\n4\n")
 
 
 def test_negative_cases():
@@ -491,7 +532,23 @@ def test_negative_cases():
     (defer (println "d"))
     (yield (const u32 1))
     (return (const u32 2))))
-''', "E_UNSUPPORTED", "unsupported statement inside coro",
+''', "E_UNSUPPORTED", "defer is not supported inside coro",
+        all_commands=True)
+    expect_reject("defer_in_coro_nested", '''(anl 1 (module smoke.negdefcoron)
+  (coro c (params) (ret u32) (yield u32) (effects io alloc)
+    (if (const bool true) (do (defer (println "d"))) (do))
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects io alloc) (return (const u32 0))))
+''', "E_UNSUPPORTED", "defer is not supported inside coro",
+        all_commands=True)
+    expect_reject("defer_in_string_coro", '''(anl 1 (module smoke.negdefcoros)
+  (coro c (params) (ret (result string)) (yield string) (effects io alloc)
+    (defer (println "d"))
+    (yield "a")
+    (return "b"))
+  (fn main (params) (ret u32) (effects io alloc) (return (const u32 0))))
+''', "E_UNSUPPORTED", "defer is not supported inside coro",
         all_commands=True)
 
     lines = ["(anl 1 (module smoke.negdeflim)",
@@ -728,6 +785,102 @@ def test_negative_cases():
   (fn main (params) (ret u32) (effects io alloc)
     (return (const u32 0))))
 ''', "FORMAT", "duplicate function name", all_commands=True)
+    for suffix in ("_next", "_done", "_free"):
+        expect_reject(f"coro_name_collision{suffix}", f'''(anl 1 (module smoke.negcoll{suffix[1:]})
+  (fn c{suffix} (params) (ret i64) (effects alloc)
+    (return (const i64 0)))
+  (coro c (params) (ret u32) (yield u32) (effects io alloc)
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (return (const u32 0))))
+''', "FORMAT", "duplicate function name", all_commands=True)
+    expect_reject("coro_name_collision_after", '''(anl 1 (module smoke.negcollafter)
+  (coro c (params) (ret u32) (yield u32) (effects io alloc)
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn c_new (params) (ret i64) (effects alloc)
+    (return (const i64 0)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (return (const u32 0))))
+''', "FORMAT", "duplicate function name", all_commands=True)
+    expect_reject("coro_duplicate_decl", '''(anl 1 (module smoke.negcdupt)
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 1)))
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 2)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "FORMAT", "duplicate function name", all_commands=True)
+    expect_reject("coro_const_name_collision", '''(anl 1 (module smoke.negcconst)
+  (const c_new i64 5)
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 1)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_DUPLICATE_NAME",
+        "top-level const name c_new duplicates a function name")
+    expect_reject("coro_duplicate_param", '''(anl 1 (module smoke.negcparticip)
+  (coro c (params (x u32) (x u32)) (ret u32) (yield u32) (effects alloc)
+    (yield x)
+    (return x))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_TYPE_INVALID", "duplicate variable")
+    expect_reject("coro_param_const_collision", '''(anl 1 (module smoke.negcparconst)
+  (const x u32 9)
+  (coro c (params (x u32)) (ret u32) (yield u32) (effects alloc)
+    (yield x)
+    (return x))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_DUPLICATE_NAME", "local name x collides with top-level const")
+    expect_reject("coro_local_const_collision", '''(anl 1 (module smoke.negclocconst)
+  (const x u32 9)
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+    (let x (const u32 3))
+    (yield x)
+    (return x))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_DUPLICATE_NAME", "local name x collides with top-level const")
+    params16 = " ".join(
+        f"(coro{'%d_' % i if i else '_'}x u32)" for i in range(16))
+    expect_reject("coro_internal_name_clash", f'''(anl 1 (module smoke.negcclash)
+  (coro c (params {params16}) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "too many coro internal name clashes")
+    consts16 = "\n".join(
+        f"  (const coro{'%d_' % i if i else '_'}h u32 1)" for i in range(16))
+    expect_reject("coro_internal_const_clash", f'''(anl 1 (module smoke.negccclash)
+{consts16}
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "too many coro internal name clashes")
+    params33 = " ".join(f"(p{i} u32)" for i in range(33))
+    expect_reject("coro_limit_params", f'''(anl 1 (module smoke.negclimparam)
+  (coro c (params {params33}) (ret u32) (yield u32) (effects alloc)
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "too many coro params")
+    params32 = " ".join(f"(p{i} u32)" for i in range(32))
+    lets225 = "\n".join(
+        f"    (let v{i} (const u32 {i}))" for i in range(225))
+    expect_reject("coro_limit_slots", f'''(anl 1 (module smoke.negclimslots)
+  (coro c (params {params32}) (ret u32) (yield u32) (effects alloc)
+{lets225}
+    (yield (const u32 1))
+    (return (const u32 2)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "too many coro slots")
+    yields512 = "\n".join(
+        f"    (yield (const u32 {i}))" for i in range(512))
+    expect_reject("coro_limit_states", f'''(anl 1 (module smoke.negclimstates)
+  (coro c (params) (ret u32) (yield u32) (effects alloc)
+{yields512}
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "too many coro states")
 
     expect_reject("int_hex_literal", '''(anl 1 (module smoke.neghex)
   (fn main (params) (ret u32) (effects)
@@ -772,6 +925,9 @@ def test_docs_sync():
         ("ANL_FORMAT", ANL_FORMAT, "or-pattern"),
         ("ANL_FORMAT", ANL_FORMAT, "**语句**为受限子集"),
         ("ANL_FORMAT", ANL_FORMAT, "syntax-sugar-contract-test"),
+        ("ANL_FORMAT", ANL_FORMAT, "defer is not supported inside coro"),
+        ("ANL_FORMAT", ANL_FORMAT, "too many coro internal name clashes"),
+        ("ANL_FORMAT", ANL_FORMAT, "512 状态/256 槽位/32 参数"),
         ("CORE_TEXT", CORE_TEXT, "result.make-ok"),
         ("CORE_TEXT", CORE_TEXT, "result.make-err"),
         ("CORE_TEXT", CORE_TEXT, "result.ok-place"),
@@ -780,6 +936,9 @@ def test_docs_sync():
         ("CORE_TEXT", CORE_TEXT, "coro.set_done"),
         ("CORE_TEXT", CORE_TEXT, "### 4.14"),
         ("CORE_TEXT", CORE_TEXT, "当前 `err` 无载荷"),
+        ("CORE_TEXT", CORE_TEXT, "defer is not supported inside coro"),
+        ("CORE_TEXT", CORE_TEXT, "CORO_MAX_STATES"),
+        ("CORE_TEXT", CORE_TEXT, "too many coro internal name clashes"),
         ("CORE_IR", CORE_IR, "无载荷 `err`"),
         ("CORE_IR", CORE_IR, "待 1.0 决策"),
         ("COROUTINES", COROUTINES, "## 6. 1.0 契约状态与待决策项"),
@@ -789,7 +948,18 @@ def test_docs_sync():
         ("COROUTINES", COROUTINES, "match"),
         ("COROUTINES", COROUTINES, "coro.*"),
         ("COROUTINES", COROUTINES, "syntax-sugar-contract-test"),
+        ("COROUTINES", COROUTINES, "defer is not supported inside coro"),
+        ("COROUTINES", COROUTINES, "too many coro internal name clashes"),
+        ("COROUTINES", COROUTINES, "CORO_MAX_STATES"),
+        ("COROUTINES", COROUTINES, "512 状态"),
+        ("COROUTINES", COROUTINES, "256 槽位"),
+        ("COROUTINES", COROUTINES, "32 参数"),
+        ("COROUTINES", COROUTINES, "post-1.0"),
         ("CONCURRENCY", CONCURRENCY, "syntax-sugar-contract-test"),
+        ("CONCURRENCY", CONCURRENCY, "defer is not supported inside coro"),
+        ("CONCURRENCY", CONCURRENCY, "too many coro internal name clashes"),
+        ("CONCURRENCY", CONCURRENCY, "512 状态/256 槽位/32 参数"),
+        ("CONCURRENCY", CONCURRENCY, "CORO_MAX_STATES"),
         ("CONCURRENCY", CONCURRENCY, "COROUTINES.md"),
         ("CONCURRENCY", CONCURRENCY, "§6"),
     ]
@@ -799,6 +969,9 @@ def test_docs_sync():
     stale = [
         (ANL_FORMAT, "字符串字面量作为值仍不是一等类型"),
         (ANL_FORMAT, "仅能被解析/检查接受"),
+        (ANL_FORMAT, "专用 `defer is not supported inside coro` 诊断待后续边界硬化"),
+        (ANL_FORMAT, "当前以 `E_UNSUPPORTED [TYPE] unsupported statement inside coro` 拒绝"),
+        (COROUTINES, "专用 `defer is not supported inside coro` 诊断待后续边界硬化"),
         (CORE_TEXT, "err(error)"),
         (CORE_IR, "err(error)"),
     ]

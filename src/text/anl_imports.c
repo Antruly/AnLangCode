@@ -51,6 +51,7 @@ typedef struct imp_fn_sig {
   coro_type ret;
   const anl_sexpr *ret_expr;
   const anl_sexpr *type_params_form;
+  bool generated;
 } imp_fn_sig;
 
 typedef struct imp_module {
@@ -196,13 +197,21 @@ static bool coro_type_is_scalar(coro_type t) {
   return coro_type_is_int(t) || t == CORO_TY_BOOL || coro_type_is_float(t);
 }
 
+static bool coro_fail_at(imp_ctx *ctx, anl_diag_code code, const char *rule,
+                         const anl_sexpr *at, const char *msg);
+
 static bool coro_sig_add_full(imp_ctx *ctx, imp_module *m, const char *name,
                               size_t len, coro_type ret,
                               const anl_sexpr *ret_expr,
-                              const anl_sexpr *type_params_form) {
+                              const anl_sexpr *type_params_form,
+                              bool generated, const anl_sexpr *at) {
   for (size_t i = 0; i < m->sig_count; ++i) {
     if (m->sigs[i].name_len == len &&
         memcmp(m->sigs[i].name, name, len) == 0) {
+      if (generated || m->sigs[i].generated) {
+        return coro_fail_at(ctx, ANL_DIAG_FORMAT, "SYNTAX", at,
+                            "duplicate function name");
+      }
       m->sigs[i].ret = ret;
       if (ret_expr != NULL) m->sigs[i].ret_expr = ret_expr;
       if (type_params_form != NULL)
@@ -230,6 +239,7 @@ static bool coro_sig_add_full(imp_ctx *ctx, imp_module *m, const char *name,
   m->sigs[m->sig_count].ret = ret;
   m->sigs[m->sig_count].ret_expr = ret_expr;
   m->sigs[m->sig_count].type_params_form = type_params_form;
+  m->sigs[m->sig_count].generated = generated;
   m->sig_count += 1u;
   return true;
 }
@@ -317,7 +327,7 @@ static bool coro_record_coro_sigs(imp_ctx *ctx, imp_module *m,
               anl_buf_append(&b, suffixes[si], strlen(suffixes[si]));
     if (!ok) { anl_buf_free(&b); ctx->oom = true; return false; }
     ok = coro_sig_add_full(ctx, m, (const char *)b.data, b.len, rets[si],
-                           si == 1u ? ret_expr : NULL, NULL);
+                           si == 1u ? ret_expr : NULL, NULL, true, nm);
     anl_buf_free(&b);
     if (!ok) return false;
   }
@@ -1490,6 +1500,39 @@ static bool coro_fail_name(imp_ctx *ctx, const anl_sexpr *at, const char *msg) {
   return coro_fail_at(ctx, ANL_DIAG_UNKNOWN_NAME, "NAME", at, msg);
 }
 
+static bool coro_module_const_named(const imp_module *m, const char *name,
+                                    size_t len) {
+  if (m == NULL) return false;
+  for (size_t i = 0; i < m->decl_const_count; ++i) {
+    const char *c = m->decl_consts[i];
+    if (c != NULL && strlen(c) == len && memcmp(c, name, len) == 0)
+      return true;
+  }
+  return false;
+}
+
+static bool coro_fail_local_const_collision(imp_ctx *ctx,
+                                            const anl_sexpr *at) {
+  char buf[160];
+  int n = snprintf(buf, sizeof buf,
+                   "local name %.*s collides with top-level const",
+                   (int)at->as.atom.len, at->as.atom.data);
+  if (n <= 0 || (size_t)n >= sizeof buf)
+    return coro_fail_at(ctx, ANL_DIAG_DUPLICATE_NAME, "NAME", at,
+                        "local name collides with top-level const");
+  char *msg = dup_str(ctx, buf, (size_t)n);
+  if (msg == NULL) return false;
+  return coro_fail_at(ctx, ANL_DIAG_DUPLICATE_NAME, "NAME", at, msg);
+}
+
+static bool coro_check_binding_name(imp_ctx *ctx, const imp_module *m,
+                                    const anl_sexpr *name) {
+  if (!is_atom(name)) return true;
+  if (coro_module_const_named(m, name->as.atom.data, name->as.atom.len))
+    return coro_fail_local_const_collision(ctx, name);
+  return true;
+}
+
 static const char *coro_type_name(coro_type t) {
   switch (t) {
     case CORO_TY_I8: return "i8";
@@ -1891,6 +1934,9 @@ static coro_binding *coro_new_param(coro_builder *b, const anl_sexpr *name,
 static coro_binding *coro_new_local(coro_builder *b, const anl_sexpr *source,
                                     coro_type type, const anl_sexpr *at) {
   imp_ctx *ctx = b->rw->ctx;
+  if (source != NULL &&
+      !coro_check_binding_name(ctx, b->rw->mod, source))
+    return NULL;
   if (b->param_count + b->local_count >= CORO_MAX_SLOTS) {
     coro_fail_unsupported(ctx, at, "too many coro slots");
     return NULL;
@@ -4154,6 +4200,9 @@ static bool coro_compile_stmt(coro_builder *b, const anl_sexpr *st,
     *out_entry = (size_t)hid;
     return true;
   }
+  if (atom_is(head, "defer"))
+    return coro_fail_unsupported(ctx, st,
+                                 "defer is not supported inside coro");
   if (atom_is(head, "unsafe"))
     return coro_fail_unsupported(ctx, st,
                                  "unsupported unsafe statement inside coro");
@@ -4244,9 +4293,17 @@ static bool coro_emit_zero_return(coro_builder *b, anl_buf *out, coro_type t) {
   return append_s(ctx, out, b->result_mode ? "))" : ")");
 }
 
-static bool coro_params_prefix_clash(const anl_sexpr *params,
+static bool coro_params_prefix_clash(const imp_module *mod,
+                                     const anl_sexpr *params,
                                      const char *pfx) {
   size_t pl = strlen(pfx);
+  if (mod != NULL) {
+    for (size_t i = 0; i < mod->decl_const_count; ++i) {
+      const char *c = mod->decl_consts[i];
+      if (c != NULL && strlen(c) >= pl && memcmp(c, pfx, pl) == 0)
+        return true;
+    }
+  }
   for (size_t i = 1; i < params->as.list.len; ++i) {
     const anl_sexpr *p = params->as.list.items[i];
     if (!is_list(p) || p->as.list.len < 1u || !is_atom(p->as.list.items[0]))
@@ -4468,6 +4525,9 @@ static bool coro_lin_stmt(coro_builder *b, coro_lin_state *st,
   const anl_sexpr *head = stm->as.list.items[0];
   if (!is_atom(head)) return coro_lin_expr(b, st, stm, true, stm);
   const size_t len = stm->as.list.len;
+  if (atom_is(head, "defer"))
+    return coro_fail_unsupported(b->rw->ctx, stm,
+                                 "defer is not supported inside coro");
   if (atom_is(head, "let")) {
     if (len != 3u || !is_atom(stm->as.list.items[1])) return true;
     const anl_sexpr *rhs = stm->as.list.items[2];
@@ -4702,6 +4762,15 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
     if (!is_list(p) || p->as.list.len != 2u ||
         !is_atom(p->as.list.items[0]) || !is_atom(p->as.list.items[1]))
       return coro_fail_type(ctx, p, "coro param must be (NAME TYPE)");
+    const anl_sexpr *pname = p->as.list.items[0];
+    for (size_t j = 1; j < i; ++j) {
+      const anl_sexpr *prev = params->as.list.items[j];
+      if (is_list(prev) && prev->as.list.len == 2u &&
+          coro_atom_same(prev->as.list.items[0], pname))
+        return coro_fail_at(ctx, ANL_DIAG_TYPE_INVALID, "ANL", pname,
+                            "duplicate variable");
+    }
+    if (!coro_check_binding_name(ctx, rw->mod, pname)) return false;
     coro_type pty = coro_type_from_atom(p->as.list.items[1]);
     if (!coro_type_is_scalar(pty) &&
         !(pty == CORO_TY_STRING && string_mode))
@@ -4724,10 +4793,14 @@ static bool write_coro_decl(imp_rew *rw, const anl_sexpr *decl) {
                  ? snprintf(pfxbuf, sizeof pfxbuf, "coro_")
                  : snprintf(pfxbuf, sizeof pfxbuf, "coro%zu_", attempt);
     if (pn <= 0 || (size_t)pn >= sizeof pfxbuf) break;
-    if (!coro_params_prefix_clash(params, pfxbuf)) { pfx_ok = true; break; }
+    if (!coro_params_prefix_clash(rw->mod, params, pfxbuf)) {
+      pfx_ok = true;
+      break;
+    }
   }
   if (!pfx_ok)
-    return coro_fail_unsupported(ctx, params, "too many coro parameter name clashes");
+    return coro_fail_unsupported(ctx, params,
+                                 "too many coro internal name clashes");
   snprintf(b.coro_pfx, sizeof b.coro_pfx, "%s", pfxbuf);
   b.coro_pfx_len = strlen(b.coro_pfx);
   snprintf(b.coro_hname, sizeof b.coro_hname, "%sh", b.coro_pfx);
@@ -6257,7 +6330,7 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       if (!coro_sig_add_full(ctx, m, nm->as.atom.data, nm->as.atom.len,
                              coro_decl_ret_type(item),
                              coro_decl_ret_expr(item),
-                             coro_decl_type_params_form(item)))
+                             coro_decl_type_params_form(item), false, nm))
         return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       if (item_is_private(item)) continue;
       if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
@@ -7262,7 +7335,7 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
     if (!coro_sig_add_full(ctx, m, nm->as.atom.data, nm->as.atom.len,
                            coro_decl_ret_type(fn),
                            coro_decl_ret_expr(fn),
-                           coro_decl_type_params_form(fn))) {
+                           coro_decl_type_params_form(fn), false, nm)) {
       m->in_progress = false;
       return ANL_ERR_OOM;
     }

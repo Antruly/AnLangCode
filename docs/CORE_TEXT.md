@@ -436,6 +436,7 @@ place := $NAME
 | `(coro.slot_offset %h %idx)` / `(coro.data_offset %h)` / `(coro.data_size %h)` | `u64` | 读取槽位数据区相对偏移/数据区起始偏移/数据区大小；无效句柄返回安全哨兵 |
 
 布局由 `runtime/anl_coro_runtime.c` 冻结并与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致（详见 [`COROUTINES.md`](COROUTINES.md) §2）；运行时严格校验存活句柄、槽位索引与类型编码，伪造/已释放句柄不触发 UB/double free。解释器与 LLVM 后端共享同一语义，门禁见 `make syntax-sugar-contract-test` 与 `make coro-*test`。
+- 1.0 边界与命名规则：生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 与用户函数/另一协程冲突在展开/签名阶段以 `FORMAT [SYNTAX] duplicate function name` 拒绝（不静默覆盖签名表），内部生成名/捕获槽冲突使用稳定 `E_DUPLICATE_NAME`/`E_TYPE_INVALID`/`E_UNSUPPORTED [TYPE] too many coro internal name clashes`；协程内 `defer` 以 `E_UNSUPPORTED [TYPE] defer is not supported inside coro` 明确拒绝（post-1.0 再评估清理语义）。实现上限（源码 `src/text/anl_imports.c`）：512 状态（`CORO_MAX_STATES`）/256 槽位（`CORO_MAX_SLOTS`，参数+局部）/32 参数（`CORO_MAX_PARAMS`）/1024 环境项（`CORO_MAX_ENV`）/64 match 分支（`CORO_MAX_MATCH_BRANCHES`），超限稳定拒绝；测试证据见 `make syntax-sugar-contract-test`（`tests/syntax_sugar_contract_smoke.py`）。`coro.*` 仍为内部契约，公开冻结或维持内部属 1.0 待决策。
 
 ## 5. 完整示例
 

@@ -62,6 +62,26 @@ conventional commit subjects.
   dual-backend/ASan/LSan parity, deterministic IR, reverse-drop IR assertion
   and no-closure IR/`.anh` byte stability.
 
+### Changed
+
+- Coroutine boundary hardening (`docs/COROUTINES.md` §1/§4-§6,
+  `docs/ANL_FORMAT.md` §3.2, `docs/CORE_TEXT.md` §4.14,
+  `docs/CONCURRENCY.md` §13, `make syntax-sugar-contract-test`):
+  `defer` inside a coroutine is explicitly rejected with
+  `E_UNSUPPORTED [TYPE] defer is not supported inside coro` (check/run/
+  emit-llvm/build/native-run agree, no IR/artifact; cleanup semantics remain
+  post-1.0); generated `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free`
+  conflicts with user functions or another coroutine are rejected during
+  expansion as `FORMAT [SYNTAX] duplicate function name` and the module
+  signature table is no longer silently overwritten; capture-slot/internal
+  naming conflicts reject duplicate parameters, parameters/locals/loop
+  variables/pattern bindings colliding with top-level constants, and
+  exhausted internal-name prefixes (`coro_`/`coro1_`..`coro15_`) with stable
+  diagnostics; coroutine implementation limits (512 states/256 slots/32
+  params plus 1024 env entries/64 match branches/320 linear vars/64 pattern
+  bindings, source `CORO_MAX_*`) are documented with source/test evidence and
+  1.0 explicit rejections vs post-1.0 items are separated.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
