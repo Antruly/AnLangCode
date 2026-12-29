@@ -29,7 +29,7 @@ The target runs three focused suites and prints
 
 | Suite | Command | What it covers |
 |---|---|---|
-| Conformance | `python3 tests/provider_conformance_smoke.py` | provider selection/fallback (including TLS backend fail-closed), handle lifecycle and duplicate-add contract, level-triggered readiness, EAGAIN/short IO/partial writes, timeouts, multiple loops, blocking fallback, cross-thread wakeup |
+| Conformance | `python3 tests/provider_conformance_smoke.py` | provider selection/fallback (including TLS backend fail-closed), handle lifecycle/close/duplicate/stale-handle and duplicate-add contract, cancellation/deadline-timeout matrix across `epoll`/`io_uring`/`anio`, level-triggered readiness, EAGAIN/short IO/partial writes, timeouts, multiple loops, blocking fallback, cross-thread wakeup |
 | Security/fuzz | `python3 tests/provider_security_smoke.py` | malformed handles/indices/lengths/buffers, path/stat/error handling, integer bounds, no-OOB negative tests, fixed-seed fuzz-lite and epoll/io_uring differential |
 | Performance sanity | `python3 tests/provider_perf_smoke.py` | deterministic micro-workloads with generous pathological-regression thresholds (report-only timings) |
 
@@ -69,6 +69,8 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | `kqueue` / `iocp` | selection observed, create fails explicitly with `ENOSYS`, no silent fallback to epoll | `provider_conformance_smoke.py` (`reserved provider`), `provider_security_smoke.py` stubs | EXPECTED ENOSYS (Linux); target real path UNVERIFIED |
 | all async | block-handle leak check for repeated loop create/close (io_uring) | existing `tests/async_provider_smoke.py` (`make async-provider-test`), ASan/LSan | PASS |
 | `anio` (AnLang provider) | provider selection via env/config, explicit failure of unknown/reserved values, loop/ready/fd/timer operations via vendored `std.anio`, `std.net.fd`/`std.async.timer_fd` capabilities, `EINVAL`/`EBADF` validation, `std.sched` op-token deadlines (`err_timeout()==110`), timer/io cancellation, echo server, epoll fallback parity | `tests/async_anio_smoke.py` (`make async-anio-test`), interpreter + native ASan/LSan | PASS |
+| `epoll` / `io_uring` / `anio` | close/duplicate/stale-handle edges: unregistered and repeated `remove` -> `false` + `ENOENT`; duplicate `add` preserves original mask; closing a registered net/timer handle drops it on the next `wait` and later handle operations return `EBADF`; a fresh timer adds/fires after a closed registered timer (io_uring stale poll slot pruned); closing a loop with a registration leaves the live handle addable to a new loop; double timer close; negative delay/interval clamp | `provider_conformance_smoke.py` (`lifecycle edge epoll` / `lifecycle edge io_uring` / `lifecycle edge anio`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
+| `epoll` / `io_uring` / `anio` | cancellation and deadline timeout through `std.sched`: cancel a timer-waiting task, repeated cancel/release return `false`, task state `cancelled`, deadline expiry completes within bounded elapsed time with `err_timeout()==110`, stale scheduler handle after `free` rejects repeated free/cancel | `provider_conformance_smoke.py` (`cancel timeout epoll` / `cancel timeout io_uring` / `cancel timeout anio`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
 
 ### 1.2 Networking and blocking fallback
 
@@ -110,7 +112,9 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | synchronous `std.net` blocking path unaffected by `epoll`/`io_uring` async selection | `blocking net fallback` with `ANLANG_ASYNC_BACKEND=epoll`, `ANLANG_NET_BACKEND=posix` | PASS |
 | invalid `net`/`async` provider fails `std.net` TCP explicitly (`EINVAL`; reserved `kqueue`/`iocp` `ENOSYS`), no silent fallback | `tests/net_anio_smoke.py` provider matrix | PASS |
 | epoll vs io_uring deterministic differential over loopback + timers (fixed seed) | `provider_security_smoke.py` (`provider differential epoll/io_uring`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
-| duplicate `std.async.add` of an active handle returns `false` + `EEXIST` and preserves the original registration/mask (`epoll`, `io_uring`, `anio`) | `provider_conformance_smoke.py` (`lifecycle epoll` / `lifecycle io_uring`), `tests/async_anio_smoke.py` (`make async-anio-test`), `tests/async_smoke.py` (`make async-test`) | PASS |
+| duplicate `std.async.add` of an active handle returns `false` + `EEXIST` and preserves the original registration/mask (`epoll`, `io_uring`, `anio`) | `provider_conformance_smoke.py` (`lifecycle epoll` / `lifecycle io_uring` / `lifecycle edge epoll` / `lifecycle edge io_uring` / `lifecycle edge anio`), `tests/async_anio_smoke.py` (`make async-anio-test`), `tests/async_smoke.py` (`make async-test`) | PASS |
+| `std.async` lifecycle edges across `epoll`/`io_uring`/`anio`: unregistered/repeated `remove` `false`+`ENOENT`, duplicate `add` preserves mask, closed registered handle dropped on next `wait` (io_uring stale poll slot pruned, fresh timer add succeeds), loop close invalidates only that loop, double timer close, negative timer delay clamp | `provider_conformance_smoke.py` (`lifecycle edge epoll` / `lifecycle edge io_uring` / `lifecycle edge anio`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
+| `std.sched` cancel/deadline timeout across `epoll`/`io_uring`/`anio`: waiting timer cancel + double cancel/release `false`, deadline expiry `err_timeout()==110`, stale scheduler handle after `free` | `provider_conformance_smoke.py` (`cancel timeout epoll` / `cancel timeout io_uring` / `cancel timeout anio`), `tests/async_anio_smoke.py` | PASS (io_uring SKIP-IF-UNAVAILABLE) |
 | TLS backend selection: `ANLANG_TLS_BACKEND=mbedtls` fails closed (`errno=ENOSYS`, `last_error()==2`), unknown name fails `errno=EINVAL` with `last_error()==2`, env overrides config, no silent OpenSSL fallback | `provider_conformance_smoke.py` (`tls backend mbedtls` / `tls backend unknown` / config precedence), `tests/tls_smoke.py` (`make tls-test`, interpreter + native) | PASS |
 | fixed-seed fuzz-lite interpreter/native differential (parsers, handles, bounds, paths) | `provider_security_smoke.py` (`fuzz-lite differential`, seed `0x5eed1234`) | PASS |
 
@@ -198,7 +202,10 @@ measured without ASan preload to stay representative and stable.
   tombstone checks before calling `std.anio`, and maps handles through the
   liveness-checked `std.net.fd` / `std.async.timer_fd` capabilities.
   `std.net` and timer handles use thread-local live lists checked before
-  dereference. `std.os` io_uring rings and kqueue/IOCP tables use bounded
+  dereference. Closed registered handles are pruned from the `io_uring`
+  provider's registry before each `add`/`wait`, so pending polls for closed
+  handles are dropped and cannot block a fresh handle with `EEXIST` or deliver
+  stale readiness. `std.os` io_uring rings and kqueue/IOCP tables use bounded
   64-slot generation tables; `0`/negative handles never access memory.
 - **Ranges and overflow.** Path/stat APIs copy into a bounded 4096-byte buffer
   and reject embedded NUL (`EINVAL`) and overlong paths (`ENAMETOOLONG`).

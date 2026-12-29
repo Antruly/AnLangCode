@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Provider conformance gate: async providers (epoll / io_uring / blocking
 fallback), handle lifecycle, level-triggered readiness, EAGAIN/short IO/partial
-writes, timeouts, multiple loops, cross-thread wakeup and provider selection.
+writes, timeouts, multiple loops, cancellation/timeout scheduling,
+close/duplicate/stale-handle edges across epoll/io_uring/anio, cross-thread wakeup
+and provider selection.
 
 Runs deterministic interpreter + native pairs with ASan/LSan preloaded where
 applicable. Prints `provider conformance smoke ok` on success.
@@ -146,6 +148,183 @@ LIFECYCLE_SOURCE = '''
     (call assert_eq_i64 (call errno) (call ebadf))
 
     (call println_string "lifecycle ok")
+    (return (const u32 0))))
+'''
+
+
+LIFECYCLE_EDGE_SOURCE = '''
+(anl 1 (module provconf_contract)
+  (import "ROOT/lib/std/async.anl"
+    (only new add remove wait ready_handle ready_events
+          timer_new timer_read timer_close read_event write_event
+          (close async_close)))
+  (import "ROOT/lib/std/net.anl" (only tcp_listen (close net_close)))
+  (import "ROOT/lib/std/os.anl" (only errno))
+  (import "ROOT/lib/std/errno.anl" (only ebadf eexist enoent))
+  (import "ROOT/lib/std/testing.anl"
+    (only assert_true assert_false assert_eq_i64 assert_eq_u32))
+  (import "ROOT/lib/std/string.anl" (only println_string))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc abort)
+    (let lp (call new))
+    (call assert_true (gt lp (const i64 0)))
+
+    ;; Removing a live but unregistered handle reports ENOENT; repeating the
+    ;; remove keeps that failure without disturbing the handle.
+    (let l (call tcp_listen "127.0.0.1" (const u32 0) (const u32 4)))
+    (call assert_true (gt l (const i64 0)))
+    (call assert_false (call remove lp l))
+    (call assert_eq_i64 (call errno) (call enoent))
+    (call assert_true (call add lp l (call read_event)))
+    (call assert_true (call remove lp l))
+    (call assert_false (call remove lp l))
+    (call assert_eq_i64 (call errno) (call enoent))
+
+    ;; Duplicate add (EEXIST) keeps the original mask; closing a registered
+    ;; net handle drops it from the loop and leaves later operations EBADF.
+    (call assert_true (call add lp l (call read_event)))
+    (call assert_false (call add lp l (call write_event)))
+    (call assert_eq_i64 (call errno) (call eexist))
+    (call net_close l)
+    (call assert_eq_i64 (call wait lp (const i64 0)) (const i64 0))
+    (call assert_false (call remove lp l))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (call net_close l)
+
+    ;; Closed registered timer: dropped on the next wait; a fresh timer
+    ;; reuses resources without spurious EEXIST and negative delays clamp.
+    (let stale (call timer_new (const i64 5000) (const i64 0)))
+    (call assert_true (gt stale (const i64 0)))
+    (call assert_true (call add lp stale (call read_event)))
+    (call timer_close stale)
+    (call assert_eq_i64 (call wait lp (const i64 0)) (const i64 0))
+    (call assert_false (call remove lp stale))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (let fresh (call timer_new (const i64 -5) (const i64 -7)))
+    (call assert_true (gt fresh (const i64 0)))
+    (call assert_true (call add lp fresh (call read_event)))
+    (call assert_false (call add lp fresh (call write_event)))
+    (call assert_eq_i64 (call errno) (call eexist))
+    (call assert_eq_i64 (call wait lp (const i64 1000)) (const i64 1))
+    (call assert_eq_i64 (call ready_handle lp (const i64 0)) fresh)
+    ;; The failed duplicate add left the original read-only mask intact.
+    (call assert_eq_u32 (call ready_events lp (const i64 0)) (call read_event))
+    (call assert_true (gt (call timer_read fresh) (const i64 0)))
+    (call assert_true (call remove lp fresh))
+    (call timer_close fresh)
+    (call timer_close fresh)
+    (call assert_eq_i64 (call timer_read fresh) (const i64 -1))
+
+    ;; Closing a loop with a registered handle invalidates only that loop;
+    ;; a new loop accepts the still-live handle.
+    (let hold (call timer_new (const i64 5000) (const i64 0)))
+    (call assert_true (gt hold (const i64 0)))
+    (call assert_true (call add lp hold (call read_event)))
+    (call async_close lp)
+    (call assert_eq_i64 (call wait lp (const i64 0)) (const i64 -1))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (call assert_false (call add lp hold (call read_event)))
+    (call assert_eq_i64 (call errno) (call ebadf))
+    (let lp2 (call new))
+    (call assert_true (gt lp2 (const i64 0)))
+    (call assert_true (call add lp2 hold (call read_event)))
+    (call assert_true (call remove lp2 hold))
+    (call timer_close hold)
+    (call async_close lp2)
+    (call println_string "contract ok")
+    (return (const u32 0))))
+'''
+
+
+CANCEL_TIMEOUT_SOURCE = '''
+(anl 1 (module provconf_cancel_timeout)
+  (import "ROOT/lib/std/sched.anl"
+    (only (new sch_new) (free sch_free) add task_state task_coro task_result
+          task_timed_out wait_timer cancel complete release run_once run_until_idle
+          (state_waiting_timer s_wait_timer) (state_done s_done)
+          (state_cancelled s_cancelled) err_timeout))
+  (import "ROOT/lib/std/coro.anl"
+    (only (new c_new) (state c_state) (set_state c_set_state)
+          (slot_get c_slot_get) (slot_set c_slot_set)))
+  (import "ROOT/lib/std/time.anl" (only monotonic_ms))
+  (import "ROOT/lib/std/io.anl" (only println_i64))
+  (import "ROOT/lib/std/string.anl" (only println_string))
+  (import "ROOT/lib/std/testing.anl"
+    (only assert_true assert_false assert_eq_i64 assert_eq_u32))
+
+  (fn step
+    (params (s i64) (task i64))
+    (ret unit)
+    (effects io alloc)
+    (let c0 (call task_coro s task))
+    (if (eq c0 (const i64 0)) (do (return (const unit))) (do))
+    (let mode0 (call c_slot_get c0 (const u32 0)))
+    (if (eq mode0 (const i64 4))
+      (do
+        (let tst (call c_state c0))
+        (if (eq tst (const i64 0))
+          (do
+            (call c_set_state c0 (const i64 1))
+            (let tdelay (call c_slot_get c0 (const u32 1)))
+            (let twok (call wait_timer s task (cast wrap u64 tdelay)))
+            (call c_slot_set c0 (const u32 5)
+              (select twok (const i64 1) (const i64 0))))
+          (do
+            (let tto (call task_timed_out s task))
+            (let tres (select tto (call err_timeout) (const i64 0)))
+            (let tcok (call complete s task tres))
+            (drop tcok))))
+      (do))
+    (return (const unit)))
+
+  (fn main
+    (params)
+    (ret u32)
+    (effects io alloc abort)
+    (let s (call sch_new))
+    (call assert_true (gt s (const i64 0)))
+
+    ;; Cancel a task waiting on a timer; repeated cancel/release fail.
+    (let c1 (call c_new (const i64 0) (const u32 6)))
+    (call c_slot_set c1 (const u32 0) (const i64 4))
+    (call c_slot_set c1 (const u32 1) (const i64 5000))
+    (let t1 (call add s c1))
+    (call assert_true (gt t1 (const i64 0)))
+    (call assert_eq_i64 (call run_until_idle s (fnref step)) (const i64 1))
+    (call assert_eq_u32 (call task_state s t1) (call s_wait_timer))
+    (call assert_true (call cancel s t1))
+    (call assert_false (call cancel s t1))
+    (call assert_eq_u32 (call task_state s t1) (call s_cancelled))
+    (call assert_true (call release s t1))
+    (call assert_false (call release s t1))
+
+    ;; Deadline expiry completes the task with the stable timeout code 110.
+    (let c2 (call c_new (const i64 0) (const u32 6)))
+    (call c_slot_set c2 (const u32 0) (const i64 4))
+    (call c_slot_set c2 (const u32 1) (const i64 15))
+    (let t2 (call add s c2))
+    (call assert_true (gt t2 (const i64 0)))
+    (call assert_eq_i64 (call run_until_idle s (fnref step)) (const i64 1))
+    (call assert_eq_u32 (call task_state s t2) (call s_wait_timer))
+    (let m0 (call monotonic_ms))
+    (call assert_eq_i64 (call run_once s (const i64 1000) (fnref step))
+      (const i64 1))
+    (let m1 (call monotonic_ms))
+    (call assert_true (ge (sub m1 m0) (const u64 5)))
+    (call assert_true (lt (sub m1 m0) (const u64 5000)))
+    (call assert_eq_u32 (call task_state s t2) (call s_done))
+    (call assert_eq_i64 (call task_result s t2) (call err_timeout))
+    (call assert_true (call release s t2))
+
+    ;; After free the scheduler handle is stale: repeated free and cancel fail.
+    (call assert_true (call sch_free s))
+    (call assert_false (call sch_free s))
+    (call assert_false (call cancel s t2))
+    (call assert_eq_u32 (call task_state s t2) (const u32 0))
+    (call println_string "cancel timeout ok")
     (return (const u32 0))))
 '''
 
@@ -772,6 +951,8 @@ def main():
         providers = [("epoll", {})]
         if uring_ok:
             providers.append(("io_uring", {"ANLANG_ASYNC_BACKEND": "io_uring"}))
+        if linux:
+            providers.append(("anio", {"ANLANG_ASYNC_BACKEND": "anio"}))
         for name, env in providers:
             T.run_pair(f"lifecycle {name}", lifecycle_src, b"lifecycle ok\n",
                        env_extra=env, tmp=tmp, exe_name=f"bin_lifecycle_{name}")
@@ -781,6 +962,22 @@ def main():
         for name, env in providers:
             T.run_pair(f"readiness {name}", readiness_src, b"readiness ok\n",
                        env_extra=env, tmp=tmp, exe_name=f"bin_readiness_{name}")
+
+        # 4b. Close/duplicate/remove/stale-handle lifecycle edges.
+        contract_src = T.write_source(tmp, "contract.anl",
+                                      LIFECYCLE_EDGE_SOURCE)
+        for name, env in providers:
+            T.run_pair(f"lifecycle edge {name}", contract_src,
+                       b"contract ok\n", env_extra=env, tmp=tmp,
+                       exe_name=f"bin_contract_{name}")
+
+        # 4c. Scheduler cancellation and deadline timeout per provider.
+        cancel_src = T.write_source(tmp, "cancel_timeout.anl",
+                                    CANCEL_TIMEOUT_SOURCE)
+        for name, env in providers:
+            T.run_pair(f"cancel timeout {name}", cancel_src,
+                       b"cancel timeout ok\n", env_extra=env, tmp=tmp,
+                       exe_name=f"bin_cancel_{name}")
 
         # 5. EAGAIN / short IO / partial writes (OS + zero-copy surface).
         eagain_src = T.write_source(tmp, "eagain.anl", EAGAIN_SOURCE)

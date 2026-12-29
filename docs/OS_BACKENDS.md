@@ -249,7 +249,7 @@ async = epoll
 | `tls` | Linux `openssl` 阻塞与 caller-driven memory-BIO 逐步子集（X.509 解析/校验、SNI/ALPN/mTLS/session） | `mbedtls` 为保留名：TLS/X.509 显式失败 `errno=ENOSYS`、`tls.last_error()==2`（`runtime_unavailable`）；未知名字 `errno=EINVAL` 且 `last_error()==2`；不得回退 OpenSSL；Windows 全部 TLS/X.509 `ENOSYS` | mbedTLS TLS、TLS-over-loop 自动驱动、OCSP/CRL/CT、跨线程 TLS 句柄 | `make tls-test`、`make tls-next-test`、`make tls-server-suite-test`、`make provider-conformance-test` |
 | `map`/`set`/`vec` | `native` 开放寻址容器 | 越界/伪造句柄按 API 哨兵失败 | 第三方容器 provider | `make map-test`、`make set-test`、`make vec-test` |
 | `net` | `posix` TCP/UDP/Unix 阻塞与 `anio` TCP 委托（`anio_tcp`/`anio_op_tcp`，IPv4） | 未知 `net`/`async` 使 TCP 显式失败（`EINVAL`，保留名 `ENOSYS`）；UDP/Unix 仅 `posix` | async UDP/Unix、async DNS、全 provider 化 | `make provider-test`、`make net-anio-test`、`make provider-conformance-test` |
-| `async` | Linux `epoll`（默认）、Linux `io_uring`（显式选择，内核不可用显式 skip/`ENOSYS`）、`anio` 纯 AnLang epoll loop；单线程 loop、水平触发、事件位 `1=read`/`2=write`、跨线程仅 `wake`/`stop` 句柄 | `kqueue`/`iocp` 保留名返回 `ENOSYS`；未知名字 `EINVAL`；无静默回退；同一存活句柄重复 `add` 在 `epoll`/`io_uring`/`anio` 统一 `false`+`errno=EEXIST` 且保留原注册 | `kqueue`/IOCP `std.async` provider、跨线程 I/O 与 loop 共享、抢占取消、`async/await`、io_uring async file、zero-copy async span/iov | `make provider-conformance-test`、`make async-provider-test`、`make async-anio-test` |
+| `async` | Linux `epoll`（默认）、Linux `io_uring`（显式选择，内核不可用显式 skip/`ENOSYS`）、`anio` 纯 AnLang epoll loop；单线程 loop、水平触发、事件位 `1=read`/`2=write`、跨线程仅 `wake`/`stop` 句柄 | `kqueue`/`iocp` 保留名返回 `ENOSYS`；未知名字 `EINVAL`；无静默回退；同一存活句柄重复 `add` 在 `epoll`/`io_uring`/`anio` 统一 `false`+`errno=EEXIST` 且保留原注册；未注册/重复 `remove` 返回 `false`+`ENOENT`；关闭已注册句柄在下一次 loop `add`/`wait` 时丢弃其注册（`io_uring` 不残留陈旧 poll 或误报 `EEXIST`） | `kqueue`/IOCP `std.async` provider、跨线程 I/O 与 loop 共享、抢占取消、`async/await`、io_uring async file、zero-copy async span/iov | `make provider-conformance-test`、`make async-provider-test`、`make async-anio-test` |
 | `coro` | `native` 无栈状态机与编译期协程 lower | 非 Copy 标量/不支持模式稳定 `E_UNSUPPORTED` | 编译器 lowering 替代 provider、`async/await`、跨线程 resume | `make coro-test`、`make coro-typed-test`、`make coro-sched-test` |
 
 **1.0 明确拒绝 / post-1.0 清单**：`async/await`、跨线程 coroutine resume、聚合/指针槽位、抢占取消运行中的阻塞 syscall、跨线程共享 I/O 句柄、`std.tls` 的 mbedTLS/自动事件循环驱动/OCSP/CRL/CT、`kqueue`/IOCP `std.async` provider 与非 Linux 真实平台路径、`io_uring` async file、zero-copy async span/iov、async DNS/UDP/Unix 全 provider 化、per-instance provider 注入。
@@ -291,7 +291,7 @@ async = epoll
 | 接口返回类型 | 成功 | 失败 | 失败时 `errno`/错误值 |
 |---|---|---|---|
 | 句柄/loop/ring 创建（`new`、`io_uring_init`、`kqueue_create`、`iocp_create`） | 正 `i64` 句柄 | `0`（`std.async.new`）或 `-1`（原始创建内建） | 底层系统错误；不支持为 `ENOSYS`，非法配置为 `EINVAL` |
-| 资源释放/注册/注销（`close`、`add`、`remove`、`destroy`） | `true` | `false` | 无效/陈旧句柄 `EBADF`，重复注册同一存活句柄 `EEXIST`，重复释放不改成功语义 |
+| 资源释放/注册/注销（`close`、`add`、`remove`、`destroy`） | `true` | `false` | 无效/陈旧句柄 `EBADF`，重复注册同一存活句柄 `EEXIST`，未注册/重复注销（`std.async.remove`）`ENOENT`，重复释放不改成功语义；关闭已注册 net/timer 句柄后下一次 loop `add`/`wait` 丢弃其注册 |
 | 计数/字节数接口（`wait`、`read`、`write`、`submit`） | `>= 0` | `-1` | 对应内核/映射错误；超时返回 `0` |
 | 查询接口（`ready_handle`、`event_*`、`errno`） | 有效值 | 约定默认值（`0`） | 越界索引返回 `0`，不修改 `errno` |
 | 字符串接口（`read` 的字符串形式、`recv`） | 非空或空串（EOF） | `""` | 保留 `errno`，调用者用 `errno()` 区分 EOF 与错误 |
