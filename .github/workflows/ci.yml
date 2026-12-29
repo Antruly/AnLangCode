@@ -204,6 +204,8 @@ jobs:
         run: make closures-copy-test
       - name: Owned-capture and mutable-state closure dual-backend and ASan/LSan gate
         run: make closures-move-test
+      - name: Shared-borrow capture closure dual-backend and ASan/LSan gate
+        run: make closures-borrow-test
       - name: Coroutine entry module, for/match/call and branch scope slice
         run: make coro-entry-test
       - name: Typed coroutine scalar types, typed slots, loop and ASan smoke

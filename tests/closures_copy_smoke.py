@@ -421,8 +421,11 @@ def test_negative_closures():
        "non-Copy capture requires explicit (move NAME), (borrow NAME) or "
        "(borrow-mut NAME)")
 
-    for label, mode in (("borrow", "(borrow x)"),
-                        ("borrow_mut", "(borrow-mut x)")):
+    for label, mode, code, rule, msg in (
+            ("borrow_mut", "(borrow-mut x)", "E_UNSUPPORTED", "TYPE",
+             "closure capture mode is not supported in this version"),
+            ("borrow_malformed", "(borrow)", "E_TYPE_INVALID", "ANL",
+             "malformed closure capture")):
         expect_reject("capture_" + label, f'''(anl 1
   (module smoke.copy_neg_{label})
   (fn main (params) (ret u32) (effects alloc)
@@ -431,8 +434,7 @@ def test_negative_closures():
               (return x)))
     (drop f)
     (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-           "closure capture mode is not supported in this version")
+''', code, rule, msg)
 
     expect_reject("unsafe_closure", '''(anl 1
   (module smoke.copy_neg_unsafe)
@@ -689,7 +691,7 @@ def test_negative_closures():
       (blocks
         (block @entry
           (let %0 (const u32 1))
-          (let %1 (capture.env (borrow !l $x)))
+          (let %1 (capture.env (borrow-mut r $x)))
           (return %0))))))
 ''', "E_UNSUPPORTED", "TYPE",
        "closure capture mode is not supported in this version",

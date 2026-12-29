@@ -6938,22 +6938,58 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
         ev, count * sizeof(anl_sem_type *), _Alignof(anl_sem_type *));
     anl_capture_kind *capture_kinds = (anl_capture_kind *)ev_alloc(
         ev, count * sizeof(anl_capture_kind), _Alignof(anl_capture_kind));
+    const anl_sexpr **capture_regions = (const anl_sexpr **)ev_alloc(
+        ev, count * sizeof(const anl_sexpr *), _Alignof(const anl_sexpr *));
     anl_eval_value **capture_values = (anl_eval_value **)ev_alloc(
         ev, count * sizeof(anl_eval_value *), _Alignof(anl_eval_value *));
     if (capture_types == NULL || capture_kinds == NULL ||
-        capture_values == NULL) {
+        capture_regions == NULL || capture_values == NULL) {
       return NULL;
     }
     for (size_t i = 0; i < count; ++i) {
+      capture_regions[i] = NULL;
       const anl_sexpr *cap = items[i + 1u];
       const bool is_copy = is_form(cap, "copy");
       const bool is_move = is_form(cap, "move");
-      if ((!is_copy && !is_move) || cap->as.list.len != 2u) {
+      const bool is_borrow = is_form(cap, "borrow");
+      if (is_form(cap, "borrow-mut")) {
         ev_fail(ev, cap, ANL_DIAG_UNSUPPORTED,
                 "closure capture mode is not supported in this version");
         return NULL;
       }
-      const anl_sexpr *place = cap->as.list.items[1];
+      const size_t want = is_copy || is_move ? 2u : 3u;
+      if ((!is_copy && !is_move && !is_borrow) ||
+          cap->as.list.len != want) {
+        ev_fail(ev, cap, ANL_DIAG_TYPE_INVALID,
+                "malformed capture.env operand");
+        return NULL;
+      }
+      const anl_sexpr *place = cap->as.list.items[want - 1u];
+      if (is_borrow) {
+        const anl_sexpr *region = cap->as.list.items[1];
+        anl_eval_value **slot = NULL;
+        if (!resolve_place(ev, frame, place, &slot)) return NULL;
+        if (slot == NULL || *slot == NULL) {
+          ev_fail(ev, place, ANL_DIAG_E_INIT_READ,
+                  "closure capture place is uninitialized");
+          return NULL;
+        }
+        if (!anl_check_resolve_place(frame->fc, place, &capture_types[i]) ||
+            capture_types[i] == NULL) {
+          ev_fail(ev, place, ANL_DIAG_TYPE_INVALID,
+                  "cannot resolve closure capture type");
+          return NULL;
+        }
+        anl_sem_type *ref_type = rt_type_region_ref(
+            ev, ANL_SEM_REF, region, capture_types[i]);
+        anl_eval_value *ref = val_new(ev, ref_type);
+        if (ref == NULL) return NULL;
+        ref->as.place = slot;
+        capture_values[i] = ref;
+        capture_kinds[i] = ANL_CAPTURE_BORROW;
+        capture_regions[i] = region;
+        continue;
+      }
       if (is_move) {
         anl_eval_value **slot = NULL;
         if (!resolve_place(ev, frame, place, &slot)) return NULL;
@@ -6984,8 +7020,9 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       capture_kinds[i] = ANL_CAPTURE_COPY;
     }
     anl_sem_type *env_type = NULL;
-    if (!anl_check_capture_env_type_kinds(ev->chk, capture_kinds,
-                                          capture_types, count, &env_type) ||
+    if (!anl_check_capture_env_type_full(ev->chk, capture_kinds,
+                                         capture_regions, capture_types,
+                                         count, &env_type) ||
         env_type == NULL) {
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
               "cannot construct closure capture environment");
@@ -7058,7 +7095,9 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       ev_fail(ev, form, ANL_DIAG_TYPE_INVALID,
               kind == ANL_CAPTURE_COPY
                   ? "cannot mutate copy capture"
-                  : "closure capture mode is not supported in this version");
+                  : kind == ANL_CAPTURE_BORROW
+                        ? "cannot mutate shared borrow capture"
+                        : "closure capture mode is not supported in this version");
       return NULL;
     }
     anl_eval_value *value = frame_temp(ev, frame, items[3], items[3]);

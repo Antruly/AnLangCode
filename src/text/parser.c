@@ -901,23 +901,30 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
     }
     for (size_t i = 1; i < len; ++i) {
       const anl_sexpr *cap = items[i];
-      if ((!is_form(cap, "copy") && !is_form(cap, "move")) ||
-          cap->as.list.len != 2u) {
-        if (is_form(cap, "borrow") || is_form(cap, "borrow-mut")) {
-          return core_fail_at_code(p, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                                   "closure capture mode is not supported in "
-                                   "this version");
-        }
+      const bool is_copy = is_form(cap, "copy");
+      const bool is_move = is_form(cap, "move");
+      const bool is_borrow = is_form(cap, "borrow");
+      if (is_form(cap, "borrow-mut")) {
+        return core_fail_at_code(p, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
+                                 "closure capture mode is not supported in "
+                                 "this version");
+      }
+      const size_t want = is_copy || is_move ? 2u : 3u;
+      if ((!is_copy && !is_move && !is_borrow) || cap->as.list.len != want) {
         return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "malformed capture environment type");
       }
-      if (!validate_type_flags(p, cap->as.list.items[1], type_params,
-                               inst_arg, in_type_app)) {
+      if (is_borrow && !is_ident_atom(cap->as.list.items[1])) {
+        return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "invalid closure capture region");
+      }
+      const anl_sexpr *ty = cap->as.list.items[want - 1u];
+      if (!validate_type_flags(p, ty, type_params, inst_arg, in_type_app)) {
         return false;
       }
-      if (type_form_contains_rawptr_core(cap->as.list.items[1])) {
+      if (type_form_contains_rawptr_core(ty)) {
         return core_fail_at_code(
-            p, cap->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
+            p, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
             "raw pointer types are not allowed in closure types");
       }
     }
@@ -3741,6 +3748,10 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
       if (cap->as.list.len != want) {
         return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "malformed capture.env operand");
+      }
+      if (want == 3u && !is_ident_atom(cap->as.list.items[1])) {
+        return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                                 "invalid closure capture region");
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
       if (!is_place_local_atom(place)) {

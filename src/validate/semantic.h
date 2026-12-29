@@ -117,6 +117,8 @@ struct anl_sem_type {
      ANL_SEM_CAPTURE_ENV). */
   anl_sem_capture *captures;
   size_t capture_count;
+  const anl_sexpr **closure_regions;
+  size_t closure_region_count;
   /* Trait name for (dyn Trait) values (ANL_SEM_DYN). */
   const anl_sexpr *dyn_trait;
 };
@@ -230,6 +232,11 @@ bool anl_check_capture_env_type_kinds(anl_type_checker *chk,
                                       const anl_capture_kind *kinds,
                                       anl_sem_type *const *types, size_t count,
                                       anl_sem_type **out);
+bool anl_check_capture_env_type_full(anl_type_checker *chk,
+                                     const anl_capture_kind *kinds,
+                                     const anl_sexpr *const *regions,
+                                     anl_sem_type *const *types, size_t count,
+                                     anl_sem_type **out);
 bool anl_check_closure_make_type(anl_type_checker *chk,
                                  const anl_sem_type *env_type,
                                  const anl_sexpr *symbol,

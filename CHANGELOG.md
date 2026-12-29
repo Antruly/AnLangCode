@@ -11,6 +11,22 @@ conventional commit subjects.
 
 ### Added
 
+- Shared-borrow capture closure S3a slice (`docs/CLOSURES.md`, `make
+  closures-borrow-test` / `tests/closures_borrow_smoke.py`, marker
+  `CLOSURES_BORROW_OK`): local/parameter `(borrow NAME)` captures in
+  `.anl`/`.anlir`/imports across frontend lowering, Core closure/capture-env
+  types (`(regions r0...)`, `(captures (borrow r0 T))`), checker/validator,
+  reference interpreter and LLVM backend; environments store a pointer to the
+  borrowed source with no value copy and no runtime `region.open`/`close`
+  instructions, lift bodies bind `(ref r0 T)` and `capture.get` yields the
+  reference, `capture.set` on borrow slots is rejected and static loans track
+  source move/drop/rebind conflicts until closure drop or aggregate/call
+  release; borrow closure returns/escapes report `E_REGION_ESCAPE
+  [REGION] closure escapes captured region ...`; `(borrow-mut ...)`,
+  `(safety unsafe)`, field/aggregate borrow syntax, own/shared handle borrow,
+  public `.anh`/`anhi` interfaces and generic/trait/coroutine/FFI forms stay
+  rejected; dual-backend parity, ASan/LSan, deterministic IR, `.anlir`
+  positives/negatives and no-closure IR/`.anh` byte stability are gated.
 - Syntax sugar 1.0 contract lock and golden/positive-negative gate
   (`docs/ANL_FORMAT.md`, `docs/CORE_TEXT.md` §4.6/§4.14, `docs/CORE_IR.md`,
   `docs/COROUTINES.md` §6, `docs/CONCURRENCY.md` §13,

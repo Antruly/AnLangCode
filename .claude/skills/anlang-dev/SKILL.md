@@ -26,6 +26,7 @@ make consistency-test # interpreter/native output consistency + leak checks
 make closures-spec-test # closure spec/rejection contract gate (`tests/closures_spec_smoke.py`, `CLOSURES_SPEC_OK`)
 make closures-copy-test # S1 Copy-capture closure dual-backend/ASan gate (`tests/closures_copy_smoke.py`, `CLOSURES_COPY_OK`)
 make closures-move-test # S2 owned-capture/mutable-state closure dual-backend/ASan gate (`tests/closures_move_smoke.py`, `CLOSURES_MOVE_OK`)
+make closures-borrow-test # S3a shared-borrow capture closure dual-backend/ASan gate (`tests/closures_borrow_smoke.py`, `CLOSURES_BORROW_OK`)
 make language-completion-test # audit docs/LANGUAGE_COMPLETION.md matrix refs, docs/CI sync and dual-backend positive/negative/gap probes
 make pattern-match-test # match expression vertical slice: enum payload/bool/int/string/wildcard/struct/result patterns, exhaustiveness/duplicate/unreachable diagnostics, binding types, dual-backend parity + ASan (`tests/pattern_match_smoke.py`)
 make coro-entry-test   # entry-file coro expansion, for/match/call statements, branch-local scopes, yield state preservation, negative diagnostics + ASan (`tests/coro_entry_smoke.py`)

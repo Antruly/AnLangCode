@@ -783,8 +783,11 @@ def test_negative_moves():
     (return r)))
 ''', "E_EFFECT_MISMATCH", "V11", "indirect call requires effect io")
 
-    for label, mode in (("borrow", "(borrow x)"),
-                        ("borrow_mut", "(borrow-mut x)")):
+    for label, mode, code, rule, msg in (
+            ("borrow_mut", "(borrow-mut x)", "E_UNSUPPORTED", "TYPE",
+             "closure capture mode is not supported in this version"),
+            ("borrow_malformed", "(borrow)", "E_TYPE_INVALID", "ANL",
+             "malformed closure capture")):
         expect_reject("capture_" + label, f'''(anl 1
   (module smoke.move_neg_{label})
   (fn main (params) (ret u32) (effects alloc)
@@ -793,8 +796,7 @@ def test_negative_moves():
               (return x)))
     (drop f)
     (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-           "closure capture mode is not supported in this version")
+''', code, rule, msg)
 
     expect_reject("unsafe_closure_move", '''(anl 1
   (module smoke.move_neg_unsafe)
