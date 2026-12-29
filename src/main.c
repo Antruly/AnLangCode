@@ -16,6 +16,7 @@
 #include "anlangc/sexpr.h"
 #include "anlangc/status.h"
 #include "anlangc/anldep.h"
+#include "anlangc/bindgen.h"
 #include "anlangc/layout.h"
 #include "anlangc/validate.h"
 #include "anlangc/version.h"
@@ -86,6 +87,12 @@ static void print_usage(FILE *stream) {
         "                 validate and execute main with FFI support\n"
         "  ffi-emit-llvm <abi> <binding.anlbind> <file> [out.ll]\n"
         "                 emit LLVM IR with FFI bindings\n"
+        "  bindgen <header.h> --id <qname> --target <triple> --c-abi <profile>\n"
+        "          --runtime-name <name> [--link-name <name>] [-o out.anlbind]\n"
+        "                 generate an .anlbind from a restricted C header\n"
+        "                 (scalars, void, scalar/void pointers, C strings; rejects\n"
+        "                  struct/union/enum/typedef, callbacks, arrays, variadics,\n"
+        "                  globals and function definitions)\n"
         "  fmt <file> [out] | fmt -w <file>\n"
         "                 canonical S-expression formatting\n"
         "  summary <file> [symbol]\n"
@@ -9471,6 +9478,118 @@ done:
   return rc;
 }
 
+static int bindgen_command(int argc, char **argv) {
+  const char *input = NULL;
+  const char *out_path = NULL;
+  const char *id = NULL;
+  const char *target = NULL;
+  const char *c_abi = NULL;
+  const char *runtime_name = NULL;
+  const char *link_name = NULL;
+  for (int i = 2; i < argc; ++i) {
+    const char *arg = argv[i];
+    if (strncmp(arg, "--id=", 5) == 0) {
+      id = arg + 5;
+    } else if (strncmp(arg, "--target=", 9) == 0) {
+      target = arg + 9;
+    } else if (strncmp(arg, "--c-abi=", 8) == 0) {
+      c_abi = arg + 8;
+    } else if (strncmp(arg, "--runtime-name=", 15) == 0) {
+      runtime_name = arg + 15;
+    } else if (strncmp(arg, "--link-name=", 12) == 0) {
+      link_name = arg + 12;
+    } else if (strcmp(arg, "-o") == 0 || strcmp(arg, "--id") == 0 ||
+        strcmp(arg, "--target") == 0 || strcmp(arg, "--c-abi") == 0 ||
+        strcmp(arg, "--runtime-name") == 0 || strcmp(arg, "--link-name") == 0) {
+      if (i + 1 >= argc) {
+        fprintf(stderr, "anlangc: bindgen %s requires a value\n", arg);
+        return 2;
+      }
+      const char *value = argv[++i];
+      if (strcmp(arg, "-o") == 0) {
+        out_path = value;
+      } else if (strcmp(arg, "--id") == 0) {
+        id = value;
+      } else if (strcmp(arg, "--target") == 0) {
+        target = value;
+      } else if (strcmp(arg, "--c-abi") == 0) {
+        c_abi = value;
+      } else if (strcmp(arg, "--runtime-name") == 0) {
+        runtime_name = value;
+      } else {
+        link_name = value;
+      }
+    } else if (arg[0] == '-') {
+      fprintf(stderr, "anlangc: unknown bindgen option: %s\n", arg);
+      return 2;
+    } else if (input == NULL) {
+      input = arg;
+    } else {
+      fprintf(stderr, "anlangc: unexpected bindgen argument: %s\n", arg);
+      return 2;
+    }
+  }
+  if (input == NULL) {
+    fputs("anlangc: bindgen requires a C header input\n", stderr);
+    return 2;
+  }
+  if (id == NULL || target == NULL || c_abi == NULL ||
+      runtime_name == NULL) {
+    fputs("anlangc: bindgen requires --id, --target, --c-abi and "
+          "--runtime-name\n",
+          stderr);
+    return 2;
+  }
+  anl_buf source;
+  anl_buf_init(&source);
+  anl_status status = read_file(input, &source);
+  if (status != ANL_OK) {
+    fprintf(stderr, "anlangc: cannot read input: %s\n",
+            anl_status_name(status));
+    anl_buf_free(&source);
+    return 1;
+  }
+  anl_arena arena;
+  anl_arena_init(&arena, 0);
+  anl_diag_list diags;
+  anl_diag_list_init(&diags);
+  anl_buf out;
+  anl_buf_init(&out);
+  anl_bindgen_options options;
+  memset(&options, 0, sizeof options);
+  options.id = id;
+  options.target = target;
+  options.c_abi = c_abi;
+  options.runtime_name = runtime_name;
+  options.link_name = link_name;
+  const char *source_text =
+      source.data != NULL ? (const char *)source.data : "";
+  g_diag_file = input;
+  status = anl_bindgen_header(&arena, source_text, source.len, &options, &out,
+                              &diags);
+  int rc = 0;
+  if (status != ANL_OK) {
+    report_diags(stderr, source_text, source.len, &diags, "bindgen failed",
+                 status);
+    rc = 1;
+  } else if (out_path != NULL && strcmp(out_path, "-") != 0) {
+    if (!anl_write_file_atomic(
+            out_path,
+            out.data != NULL ? (const void *)out.data : (const void *)"",
+            out.len)) {
+      fprintf(stderr, "anlangc: cannot write '%s'\n", out_path);
+      rc = 1;
+    }
+  } else if (out.len > 0) {
+    fwrite(out.data, 1, out.len, stdout);
+  }
+  anl_buf_free(&out);
+  anl_diag_list_free(&diags);
+  anl_arena_destroy(&arena);
+  anl_buf_free(&source);
+  return rc;
+}
+
 static int anlo_file(const char *input, const char *out_path,
                      const char *anh_path, bool debug, const char *cpu) {
   return anl_library_emit(input, out_path, NULL, anh_path, debug, cpu, false);
@@ -9528,6 +9647,8 @@ static bool command_accepts_manifest(const char *cmd) {
 int main(int argc, char **argv) {
   int out_argc = 1;
   bool opts_done = false;
+  const bool bindgen_cmd_line =
+      argc >= 2 && strcmp(argv[1], "bindgen") == 0;
   const char *manifest_override = NULL;
   g_target = anl_llvm_host_target();
   g_dry_run = false;
@@ -9627,6 +9748,10 @@ int main(int argc, char **argv) {
       continue;
     }
     if (!opts_done && strcmp(argv[i], "--target") == 0) {
+      if (bindgen_cmd_line) {
+        argv[out_argc++] = argv[i];
+        continue;
+      }
       if (i + 1 >= argc) {
         fprintf(stderr, "anlangc: --target requires a value\n");
         return 2;
@@ -9642,6 +9767,10 @@ int main(int argc, char **argv) {
       continue;
     }
     if (!opts_done && strncmp(argv[i], "--target=", 9) == 0) {
+      if (bindgen_cmd_line) {
+        argv[out_argc++] = argv[i];
+        continue;
+      }
       const char *value = argv[i] + 9;
       if (!parse_target_name(value, &g_target)) {
         fprintf(stderr,
@@ -9938,6 +10067,9 @@ int main(int argc, char **argv) {
   }
   if (argc >= 2 && strcmp(argv[1], "anla") == 0) {
     return anla_command(argc, argv);
+  }
+  if (argc >= 3 && strcmp(argv[1], "bindgen") == 0) {
+    return bindgen_command(argc, argv);
   }
   if (argc == 5 && strcmp(argv[1], "anh") == 0 && strcmp(argv[2], "--check") == 0) {
     return anh_check_file(argv[3], argv[4]);
