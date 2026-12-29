@@ -607,6 +607,19 @@ static void async_uring_deactivate(anl_async_loop *l, int idx) {
   l->slots[idx].poll_ud = 0u;
 }
 
+/* Closed net/timer handles can be registered without notifying the loop.
+   Drop their slots before any add/wait so stale registrations neither
+   occupy slots nor make a fresh handle fail with EEXIST/steal events. */
+static void async_uring_prune_dead(anl_async_loop *l) {
+  for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i) {
+    anl_async_slot *s = &l->slots[i];
+    if (!s->active) continue;
+    int fd = anl_net_fd(s->net);
+    if (fd < 0) fd = anl_timer_fd(s->net);
+    if (fd < 0) async_uring_deactivate(l, i);
+  }
+}
+
 static int async_uring_find_net(const anl_async_loop *l, void *net) {
   for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i)
     if (l->slots[i].active && l->slots[i].net == net) return i;
@@ -631,6 +644,7 @@ static int64_t async_uring_add(anl_async_loop *l, void *net, int fd, int64_t eve
     errno = EINVAL;
     return 0;
   }
+  async_uring_prune_dead(l);
   /* Match epoll_ctl(EPOLL_CTL_ADD): re-registering an active handle fails
      with EEXIST and leaves the existing registration/mask untouched. */
   if (async_uring_find_net(l, net) >= 0) {
@@ -680,6 +694,7 @@ static int64_t async_uring_remove(anl_async_loop *l, void *net) {
    observe the drained state just like epoll. Also drop slots whose net/timer
    handle has been closed while registered. */
 static int async_uring_rearm(anl_async_loop *l) {
+  async_uring_prune_dead(l);
   for (int i = 0; i < ANL_ASYNC_MAX_SLOTS; ++i) {
     anl_async_slot *s = &l->slots[i];
     if (!s->active || s->poll_ud != 0u) continue;
