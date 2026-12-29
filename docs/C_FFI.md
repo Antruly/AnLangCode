@@ -1,11 +1,11 @@
 # C 互操作与动态库
 
-- 状态：工作草案 0.2（C-1 链接/运行时调用、C-2 运行时加载与回调、C-3 聚合/浮点调用边界、C-4 单次调用多回调、C-5 联合体/嵌套聚合/变参调用边界、C-6 变参回调实参已实现；剩余边界见 §3 与 §9）
+- 状态：工作草案 0.2（C-1 链接/运行时调用、C-2 运行时加载与回调、C-3 聚合/浮点调用边界、C-4 单次调用多回调、C-5 联合体/嵌套聚合/变参调用边界、C-6 变参回调实参已实现；离线头文件转 `.anlbind` 首切片 `anlangc bindgen` 已实现；剩余边界见 §3 与 §9）
 - 日期：2026-12-22
 - 依赖：[编译器设计](COMPILER.md)、[Core IR 与验证规则](CORE_IR.md)、[原始指针与原始内存](RAW_MEMORY.md)
 - 格式规范：[`.anlbind` 绑定文件格式](ANLBIND_FORMAT.md)、[目标 ABI 描述格式](TARGET_ABI.md)
-- 实现入口：`src/ffi/ffi.c`、`src/ffi/anldep.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`runtime/anl_module_runtime.c`
-- 测试入口：`make ffi-test`（`tests/ffi_smoke.py`、`tests/ffi/testlib.c`、`tests/ffi/x86_64-linux.anlabi`）、`make ffi-aggregate-test`（`tests/ffi_aggregate_smoke.py`）、`make ffi-union-varargs-test`（`tests/ffi_union_varargs_smoke.py`，并回归 `make ffi-test`/`make ffi-aggregate-test`，输出 `FFI_UNION_VARARGS_OK`）、`make ffi-multi-callback-test`（`tests/ffi-multi-callback_smoke.py`，输出 `FFI_MULTI_CALLBACK_OK`）、`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）
+- 实现入口：`src/ffi/ffi.c`、`src/ffi/anldep.c`、`src/ffi/bindgen.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`runtime/anl_module_runtime.c`
+- 测试入口：`make ffi-test`（`tests/ffi_smoke.py`、`tests/ffi/testlib.c`、`tests/ffi/x86_64-linux.anlabi`）、`make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）、`make ffi-aggregate-test`（`tests/ffi_aggregate_smoke.py`）、`make ffi-union-varargs-test`（`tests/ffi_union_varargs_smoke.py`，并回归 `make ffi-test`/`make ffi-aggregate-test`，输出 `FFI_UNION_VARARGS_OK`）、`make ffi-multi-callback-test`（`tests/ffi-multi-callback_smoke.py`，输出 `FFI_MULTI_CALLBACK_OK`）、`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）
 
 AnLang 必须能复用现有的 C 动态库。支持范围限定为 **C ABI**：链接时依赖 `.so`、`.dll`、`.dylib`，以及在运行时显式加载动态库。C++、Objective-C、C# 等语言的对象 ABI 不在范围内；需要时先提供稳定的 C 接口或中间层。
 
@@ -59,6 +59,21 @@ C 接口不写在普通 `.anl` 源码里，而写在 `.anlbind` 绑定文件中�
 ```
 
 `effects pure` 在这里是绑定作者的断言。默认情况下，未声明效果的 C 函数按可能具有 `io`、`alloc`、`abort` 和 `task` 效果处理，不能当作纯函数。编译器强制调用者尊重声明效果，并把每个断言纳入审计输出；它不验证 C 库内部是否真的满足断言。
+
+### 2.1 离线头文件转 `.anlbind`（首切片）
+
+`anlangc bindgen` 是只覆盖受限 C 头文件子集的离线绑定生成器，不调用 C 预处理器或 C 编译器：
+
+```sh
+anlangc bindgen header.h --id example.z \
+  --target x86_64-unknown-linux-gnu --c-abi sysv-amd64-v1 \
+  --runtime-name "libz.so.1" --link-name z -o z.anlbind
+```
+
+- 支持：标量与 `void` 返回、标量/`const` 单层指针（含 `void *`、`const char *` C 字符串）、普通外部函数原型（`extern` 可选）、固定宽度整数别名与 `size_t`/`ssize_t`/`ptrdiff_t`；注释与 `#` 预处理指令被跳过（不展开宏）。
+- 拒绝并报 `E_UNSUPPORTED`：`struct`/`union`/`enum`、`typedef`、函数指针/回调、数组、变参、`_Atomic`/`volatile`/`restrict`/`long double`、指针到指针、全局变量、函数定义、`static`/`inline`。函数 C 符号名必须是 `.anlbind` 绑定 ID 形状的小写标识符，重复声明、非法参数或空函数集报 `E_FFI_ABI`。
+- 生成的绑定函数按绑定 ID 确定性排序；对象 `(effects unknown)` 保守映射为 `io | alloc | abort | task`，由绑定审查者按库契约收紧；`link-name` 可选，未提供时省略。
+- 产物直接进入现有 `.anlbind` 解析与消费路径（`ffi-check`/`ffi-run`/`ffi-emit-llvm`），不新增 ABI；`make bindgen-test`（`tests/bindgen_smoke.py`）覆盖生成、双后端消费及拒绝路径。
 
 ## 3. C ABI 类型映射
 
@@ -245,7 +260,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 
 **C-2：运行时加载和双向调用（核心已实现，跨平台待补）。** 已加入 `lib.open`、`lib.symbol`、`lib.close` 及库区域生命周期，支持 `export "c"`、`export.fnptr` 回调 thunk、`.anldep` 运行时库白名单与常用回调签名；`make ffi-test`、`make ffi-multi-callback-test`、`make c-abi-test` 覆盖符号调用、布局、多回调、全局和错误路径。macOS/Windows 目标 ABI 描述与动态加载器尚未接入本门禁。
 
-**C-3：复杂 ABI 和工具（核心已实现，工具链待补）。** 参考解释器与原生后端已支持浮点参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion 与 `> 16` 字节栈按值传递）、小型聚合寄存器返回与 `> 16` 字节/数组成员聚合 sret 返回、整数/浮点混合调用、超过 6 个参数及超过 3 个浮点参数、按值联合体（全浮点 SSE、类别合并 INTEGER、大联合体 sret/byval）、嵌套聚合参数/返回、变参 C 调用（默认实参提升、聚合 varargs、变参回调实参、`%al` SSE 计数），以及常用标量/浮点/指针回调与单次调用最多 16 个回调参数（同/混签名、栈传递、嵌套重入、动态 `lib.symbol`）；`make ffi-union-varargs-test` 覆盖联合体/嵌套聚合/变参的 ABI 分类、负例和双后端对拍，`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）覆盖变参回调实参的默认提升、两个/混合回调、SSE 计数边界、`call.fnptr`、负例和双后端对拍。离线头文件转 `.anlbind` 工具和 C 中间层生成仍待完成。位域、语言扩展布局和 C++ ABI 始终通过 C 中间层处理。
+**C-3：复杂 ABI 和工具（核心已实现，工具链待补）。** 参考解释器与原生后端已支持浮点参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion 与 `> 16` 字节栈按值传递）、小型聚合寄存器返回与 `> 16` 字节/数组成员聚合 sret 返回、整数/浮点混合调用、超过 6 个参数及超过 3 个浮点参数、按值联合体（全浮点 SSE、类别合并 INTEGER、大联合体 sret/byval）、嵌套聚合参数/返回、变参 C 调用（默认实参提升、聚合 varargs、变参回调实参、`%al` SSE 计数），以及常用标量/浮点/指针回调与单次调用最多 16 个回调参数（同/混签名、栈传递、嵌套重入、动态 `lib.symbol`）；`make ffi-union-varargs-test` 覆盖联合体/嵌套聚合/变参的 ABI 分类、负例和双后端对拍，`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）覆盖变参回调实参的默认提升、两个/混合回调、SSE 计数边界、`call.fnptr`、负例和双后端对拍。离线头文件转 `.anlbind` 的首个受限切片已落地（`anlangc bindgen` 与 `make bindgen-test`，覆盖标量/`void`/单层指针/C 字符串及 `ffi-check`/`ffi-run`/`ffi-emit-llvm` 消费；聚合/回调/变参等明确拒绝）；复杂头文件（含聚合、回调、宏展开）的转换和 C 中间层生成仍待完成。位域、语言扩展布局和 C++ ABI 始终通过 C 中间层处理。
 
 ## 9. 已定格式与仍待决定的事项
 
@@ -254,6 +269,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 已确定的实现决策（2026-12-22）：
 
 - **效果声明信任等级**：绑定必须显式声明 `(effects ...)`；`pure` 表示调用者不需要任何效果位，`unknown` 保守映射为 `io | alloc | abort | task`，其它组合按字面效果检查。`pure` 等声明是绑定作者的受审查断言，编译器只检查调用者声明覆盖绑定效果并在诊断中记录，不验证 C 库内部行为。
+- **离线 bindgen 首切片**：`anlangc bindgen` 仅接受标量/`void`/单层指针与 C 字符串原型，跳过注释和预处理指令，不进行宏展开；生成 `(effects unknown)` 并按绑定 ID 排序函数声明，产物复用现有 `.anlbind` 解析与消费路径，不定义新 ABI；不支持的形式以 `E_UNSUPPORTED` 拒绝。
 - **参考解释器与原生 ABI 支持边界**：浮点与整型/指针混合参数/返回、按值聚合参数（`<= 16` 字节八字节 coercion、`> 16` 字节栈传递）、小型聚合寄存器返回、`> 16` 字节与数组成员聚合 sret 返回、按值联合体与嵌套聚合（联合体成员在偏移 0 合并八字节类别，嵌套字段按偏移递归合并；全浮点联合体走 SSE，`double`+整数联合体合并为 INTEGER，大联合体/嵌套聚合走 sret/byval）、变参 FFI 调用（固定参数后接受提升后的标量/指针/聚合实参及导出 C 回调函数指针并设置 `%al` SSE 计数）、超过 6 个参数/3 个浮点参数和常用回调签名已实现（支持矩阵见第 3 节）。超过 16 个回调参数（含变参回调）以及聚合/嵌套函数指针回调仍由参考解释器在调用前显式拒绝并报 `E_UNSUPPORTED`（消息以 `reference interpreter ...` 开头）；变参回调实参在检查期接受并由解释器按回调签名验证，文档与诊断保持一致。原生后端对小型聚合使用同样的 x86-64 System V 八字节 coercion，联合体内部使用与最大对齐匹配的整数数组类型，数组成员/嵌套聚合/联合体按同一分类处理，大聚合返回使用 sret、按值大聚合使用 byval，变参调用使用显式 `...` 函数类型和默认提升，变参导出 C 回调实参以 `ptr` 函数指针实参传入。
 - **回调线程与生命周期**：v1 回调只在 C 调用期间同步有效；C 保存回调时由包装层负责注册/注销和把注册生命周期绑定到包装对象。参考解释器与原生后端均允许 C 在同一次调用中多次回调，参考解释器为每个回调参数维护独立的 16 槽 trampoline 表并在嵌套调用时保存/恢复槽绑定，超过 16 个回调参数在调用前显式拒绝；回调并发进入时的应用状态同步仍由包装层负责。
 - **动态库加载策略**：`.anldep` 的 `ffi` 段按库名字节精确匹配并限制 `lib.open`；没有 `ffi` 段时不启用白名单。`lib.open` 与绑定 `runtime-name` 的字符串直接交给系统动态加载器（Linux `dlopen`），绑定解析要求非空且长度受限；工具链不自动搜索、下载或打包第三方库，构建时确定的绝对路径/受信任目录策略由项目部署和包装层保证。
@@ -262,6 +278,7 @@ cc app.c libfoo.anla -lz -ldl -lm -lpthread -o app
 仍待实现或决定：
 
 - 受限变参（如 `format` 属性/原型约束）以及非 x86-64 System V 目标的聚合/变参 ABI 验证；当前联合体/嵌套聚合/变参分类与 `%al` 约定仅按 x86-64 System V 验证，超过 16 个回调参数的解释器槽位上限和聚合/嵌套函数指针回调仍为显式 `E_UNSUPPORTED` 边界。
+- 完整 C 头文件转 `.anlbind`（结构体/联合体/枚举布局与 `layout-check`、回调函数指针、数组、typedef、宏/`#include` 预处理与 C 中间层生成）仍待实现；当前 bindgen 只覆盖受限标量/指针子集。
 - 回调上下文所有权和注销保证的接口表达（如注册表/句柄化回调）以及跨线程回调重入的运行时支持。
 - macOS/Windows 的 FFI 目标 ABI 描述、动态加载器与 Windows x64 聚合 ABI 差异验证。
 - 动态库搜索路径配置、加载哈希/路径记录到 `.anlr` 的可复现策略。

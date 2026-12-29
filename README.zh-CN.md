@@ -124,6 +124,8 @@ anlangc anh --check file.anh                # 校验接口文件
 anlangc anlo lib.anl -o libfoo.anlo         # 生成原生 ABI 对象与 libfoo.anh 伴随头
 anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # 确定性原生 .anla 归档（含校验和）
 anlangc anla list libfoo.anla --json        # 校验并列出归档成员
+anlangc bindgen header.h --id example.lib --target x86_64-unknown-linux-gnu \
+  --c-abi sysv-amd64-v1 --runtime-name libfoo.so --link-name foo -o lib.anlbind  # 受限 C 头文件 -> .anlbind
 ```
 
 `anlangc build` 会在输出旁记录展开源码指纹 `<output>.anlcache`。若影响构建的

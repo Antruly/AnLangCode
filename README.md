@@ -134,6 +134,8 @@ anlangc anh --check file.anh                # validate an interface file
 anlangc anlo lib.anl -o libfoo.anlo         # native ABI object + libfoo.anh companion
 anlangc anla create foo.anlo --anh foo.anh -o libfoo.anla  # deterministic native .anla archive with checksums
 anlangc anla list libfoo.anla --json        # verify and list archive members
+anlangc bindgen header.h --id example.lib --target x86_64-unknown-linux-gnu \
+  --c-abi sysv-amd64-v1 --runtime-name libfoo.so --link-name foo -o lib.anlbind  # restricted C header -> .anlbind
 ```
 
 `anlangc build` records an expanded-source fingerprint next to the output in

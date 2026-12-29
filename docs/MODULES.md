@@ -321,6 +321,7 @@ typedef struct anl_import_context {
 | `check`、`run`、`lower`、`summary`、`parse`（`.anl` 输入）、`anhi`、`anh`、`anh --check` | 是（经 `load_core_source` / 共享上下文） | 清单错误或解析错误同样失败并输出诊断 |
 | `emit-llvm`、`build`（含 `--shared`/`--static`）、`native-run` | 是（展开、校验、指纹共用上下文） | `.anh` 校验、缓存、产物生成使用同一解析映射 |
 | `ffi-check`、`ffi-run`、`ffi-emit-llvm`（`.anl` 输入） | 是（其内部展开点 `src/main.c:428`、`src/main.c:1400` 接入上下文） | 与主流程一致 |
+| `bindgen`（C 头文件输入） | 否（离线解析受限 C 头文件原型，不读取 `.anl` 清单/导入） | 只做语法/类型子集校验并输出 `.anlbind`，不进入 `.anl` 展开流程 |
 | `deps` | 13(a) 仅做入口清单加载校验；不用于导入解析 | 输出形状与字面导入语义不变；13(a) 视为读取 `.anl` 的命令入口（见 6.1 澄清） |
 | `fmt` | 否（纯语法格式化） | 不读取清单，不改变现有行为 |
 | `manifest`（13(c) 已实现） | 是 | 输出清单与解析映射 JSON |

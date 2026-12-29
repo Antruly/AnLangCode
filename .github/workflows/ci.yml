@@ -282,6 +282,8 @@ jobs:
         run: make diagnostics-catalog-test
       - name: C FFI binding, interpreter and native smoke test
         run: make ffi-test
+      - name: C FFI offline header bindgen smoke test
+        run: make bindgen-test
       - name: C FFI aggregate and float SysV ABI parity test
         run: make ffi-aggregate-test
       - name: C FFI union, nested aggregate and variadic SysV ABI parity test
