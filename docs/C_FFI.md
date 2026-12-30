@@ -1,11 +1,11 @@
 # C 互操作与动态库
 
 - 状态：工作草案 0.2（C-1 链接/运行时调用、C-2 运行时加载与回调、C-3 聚合/浮点调用边界、C-4 单次调用多回调、C-5 联合体/嵌套聚合/变参调用边界、C-6 变参回调实参已实现；离线头文件转 `.anlbind` 首切片 `anlangc bindgen` 已实现；剩余边界见 §3 与 §9）
-- 日期：2026-12-22
+- 日期：2026-12-31
 - 依赖：[编译器设计](COMPILER.md)、[Core IR 与验证规则](CORE_IR.md)、[原始指针与原始内存](RAW_MEMORY.md)
 - 格式规范：[`.anlbind` 绑定文件格式](ANLBIND_FORMAT.md)、[目标 ABI 描述格式](TARGET_ABI.md)
 - 实现入口：`src/ffi/ffi.c`、`src/ffi/anldep.c`、`src/ffi/bindgen.c`、`src/text/frontend.c`、`src/validate/check.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`、`runtime/anl_module_runtime.c`
-- 测试入口：`make ffi-test`（`tests/ffi_smoke.py`、`tests/ffi/testlib.c`、`tests/ffi/x86_64-linux.anlabi`）、`make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）、`make ffi-aggregate-test`（`tests/ffi_aggregate_smoke.py`）、`make ffi-union-varargs-test`（`tests/ffi_union_varargs_smoke.py`，并回归 `make ffi-test`/`make ffi-aggregate-test`，输出 `FFI_UNION_VARARGS_OK`）、`make ffi-multi-callback-test`（`tests/ffi-multi-callback_smoke.py`，输出 `FFI_MULTI_CALLBACK_OK`）、`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）
+- 测试入口：`make ffi-test`（`tests/ffi_smoke.py`、`tests/ffi/testlib.c`、`tests/ffi/x86_64-linux.anlabi`）、`make bindgen-test`（`tests/bindgen_smoke.py`，含静态归档链接、双后端对拍与篡改/构造负例，输出 `BINDGEN_OK`）、`make ffi-aggregate-test`（`tests/ffi_aggregate_smoke.py`）、`make ffi-union-varargs-test`（`tests/ffi_union_varargs_smoke.py`，并回归 `make ffi-test`/`make ffi-aggregate-test`，输出 `FFI_UNION_VARARGS_OK`）、`make ffi-multi-callback-test`（`tests/ffi-multi-callback_smoke.py`，输出 `FFI_MULTI_CALLBACK_OK`）、`make variadic-callbacks-test`（`tests/variadic_callbacks_smoke.py`，输出 `VARIADIC_CALLBACKS_OK`）
 
 AnLang 必须能复用现有的 C 动态库。支持范围限定为 **C ABI**：链接时依赖 `.so`、`.dll`、`.dylib`，以及在运行时显式加载动态库。C++、Objective-C、C# 等语言的对象 ABI 不在范围内；需要时先提供稳定的 C 接口或中间层。
 
@@ -70,10 +70,34 @@ anlangc bindgen header.h --id example.z \
   --runtime-name "libz.so.1" --link-name z -o z.anlbind
 ```
 
-- 支持：标量与 `void` 返回、标量/`const` 单层指针（含 `void *`、`const char *` C 字符串）、普通外部函数原型（`extern` 可选）、固定宽度整数别名与 `size_t`/`ssize_t`/`ptrdiff_t`；注释与 `#` 预处理指令被跳过（不展开宏）。
-- 拒绝并报 `E_UNSUPPORTED`：`struct`/`union`/`enum`、`typedef`、函数指针/回调、数组、变参、`_Atomic`/`volatile`/`restrict`/`long double`、指针到指针、全局变量、函数定义、`static`/`inline`。函数 C 符号名必须是 `.anlbind` 绑定 ID 形状的小写标识符，重复声明、非法参数或空函数集报 `E_FFI_ABI`。
+支持与拒绝矩阵：
+
+| C 头输入 | bindgen 结果 | 诊断/说明 |
+|---|---|---|
+| 标量、`void` 返回、`const`/非 `const` 单层指针（含 `void *`、`const char *` C 字符串）、普通外部函数原型（`extern` 可选）、固定宽度整数别名与 `size_t`/`ssize_t`/`ptrdiff_t` | 接受并生成确定排序绑定 | 注释与 `#` 预处理指令被跳过（不展开宏）；不生成 `types`/`layout-check` |
+| `struct`/`union`/`enum` 声明、指针目标或按值返回 | 拒绝 | `E_UNSUPPORTED`，`struct/union/enum types are not supported by bindgen` |
+| `typedef` | 拒绝 | `E_UNSUPPORTED`，`typedef declarations are not supported by bindgen` |
+| 函数指针/回调（参数、返回值或普通 `cb(int)` 形式） | 拒绝 | `E_UNSUPPORTED`，`function pointer and callback types ...` |
+| 定长、空或 `static` 数组参数 | 拒绝 | `E_UNSUPPORTED`，`array types are not supported by bindgen` |
+| 变参 `...`（固定参数后或仅变参） | 拒绝 | `E_UNSUPPORTED`，`variadic C functions are not supported by bindgen` |
+| `_Atomic`/`volatile`/`restrict`/`long double`、指针到指针、全局变量、函数定义、`static`/`inline` | 拒绝 | `E_UNSUPPORTED`（对应限定符/构造消息） |
+| 大写或非小写符号、重复声明、非法参数、空函数集 | 拒绝 | `E_FFI_ABI`；截断/畸形为 `FORMAT`；非法类型组合为 `E_TYPE_INVALID` |
+| CLI 缺参数或未知选项 | 拒绝 | 用法错误退出码 2；绑定拒绝退出码 1，且不写输出文件 |
+
 - 生成的绑定函数按绑定 ID 确定性排序；对象 `(effects unknown)` 保守映射为 `io | alloc | abort | task`，由绑定审查者按库契约收紧；`link-name` 可选，未提供时省略。
-- 产物直接进入现有 `.anlbind` 解析与消费路径（`ffi-check`/`ffi-run`/`ffi-emit-llvm`），不新增 ABI；`make bindgen-test`（`tests/bindgen_smoke.py`）覆盖生成、双后端消费及拒绝路径。
+- 产物直接进入现有 `.anlbind` 解析与消费路径（`ffi-check`/`ffi-run`/`ffi-emit-llvm`），不新增 ABI、不生成布局校验（无聚合类型）。端到端静态链接用法：
+
+```sh
+anlangc bindgen gen.h --id example.gen --target x86_64-unknown-linux-gnu \
+  --c-abi sysv-amd64-v1 --runtime-name "$PWD/libgen.so" --link-name gen \
+  -o gen.anlbind
+anlangc ffi-check tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl
+anlangc ffi-run   tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl
+anlangc ffi-emit-llvm tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl app.ll
+clang -O2 app.ll libgen.a -o app -lm -ldl   # 静态归档；动态链接用 -L. -lgen -Wl,-rpath,. 
+```
+
+- 验收门禁 `make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）覆盖：同一真实头由 clang 编译 C 库并由 bindgen 解析（标量、`void`、单层指针、`void *`、C 字符串）、`ffi-check`/`ffi-run`/`ffi-emit-llvm` 解释器与原生逐行对拍、同一份 IR 分别链接动态 `.so` 与静态 `.a` 且结果一致（静态可执行文件不依赖动态 `libgen`）、篡改或截断 `.anlbind` 的目标/C ABI/布局校验/签名/参数个数/缺失函数/缺失运行时库/缺失符号/效果契约负例，以及上述 C 构造拒绝矩阵。`.anh`/`.anlo`/`.anla` 的契约、ABI/布局版本、校验和与二进制篡改负例分别由 `make dual-abi-test`、`make dual-abi-dynamic-test`、`make anla-cli-test` 固定；`bindgen` 不改变这些原生 ABI 语义，也不开放闭包、动态 ABI 或新运行期能力。
 
 ## 3. C ABI 类型映射
 
