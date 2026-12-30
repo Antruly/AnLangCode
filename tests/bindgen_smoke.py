@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Smoke tests for offline C header -> `.anlbind` binding generation (bindgen).
 
-Covers scalar/void/pointer/C-string declarations, deterministic sorted output,
-header comment/preprocessor skipping, parameter-name fallbacks, end-to-end
-consumption through `ffi-check`/`ffi-run`/`ffi-emit-llvm` + clang, and explicit
-rejections for unsupported aggregates, callbacks, arrays, variadics, globals,
-function definitions and malformed declarations."""
+Covers scalar/void/pointer/C-string/void-pointer declarations, deterministic
+sorted output, header comment/preprocessor skipping, parameter-name fallbacks,
+end-to-end consumption through `ffi-check`/`ffi-run`/`ffi-emit-llvm` + clang
+(dynamic and static archive links, interpreter/native parity), tampered
+`.anlbind` contract/ABI/layout/symbol rejections, and explicit rejections for
+unsupported aggregates, callbacks, arrays, variadics, globals, function
+definitions and malformed declarations."""
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,12 +20,15 @@ ROOT = Path(__file__).resolve().parents[1]
 ANLANG = ROOT / "build" / "anlangc"
 ABI = ROOT / "tests" / "ffi" / "x86_64-linux.anlabi"
 CLANG = shutil.which("clang")
+AR = shutil.which("ar")
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
 if not ABI.exists():
     raise SystemExit(f"ABI fixture missing: {ABI}")
 if CLANG is None:
     raise SystemExit("clang missing; bindgen-test requires clang")
+if AR is None:
+    raise SystemExit("ar missing; bindgen-test requires ar")
 
 TMP = Path(tempfile.mkdtemp(prefix="anl-bindgen-smoke-"))
 CHECK_COUNT = 0
@@ -70,11 +76,11 @@ _Bool is_even(int value);
 uint64_t mix_sizes(size_t a, unsigned long b, short c);
 void store_i32(int32_t *out, int32_t v);
 const int32_t *pass_ptr(const int32_t *p);
+void *pass_void(void *p);
 unsigned int ucount(unsigned char c, signed char s);
 '''
 
-LIB_C = '''#include <stdint.h>
-#include <stddef.h>
+LIB_C = '''#include "gen.h"
 #include <string.h>
 int32_t add_i32(int32_t a, int32_t b) { return a + b; }
 int64_t add_i64(int64_t left, int64_t right) { return left + right; }
@@ -87,6 +93,7 @@ uint64_t mix_sizes(size_t a, unsigned long b, short c) {
 }
 void store_i32(int32_t *out, int32_t v) { if (out) *out = v; }
 const int32_t *pass_ptr(const int32_t *p) { return p; }
+void *pass_void(void *p) { return p; }
 unsigned int ucount(unsigned char c, signed char s) {
   return (unsigned int)c + (unsigned int)(s < 0 ? -s : s);
 }
@@ -108,14 +115,22 @@ def bindgen(header_path, out_path, link_name="gen", extra=()):
 
 def expect_generated():
     lib = TMP / "libgen.so"
-    src = TMP / "gen.c"
-    src.write_text(LIB_C)
-    cc = run([CLANG, "-shared", "-fPIC", src, "-o", lib])
-    if cc.returncode != 0:
-        fail("compile generated test C library", cc)
-
     header = TMP / "gen.h"
     header.write_text(HEADER)
+    src = TMP / "gen.c"
+    src.write_text(LIB_C)
+    cc = run([CLANG, "-shared", "-fPIC", "-I", TMP, src, "-o", lib])
+    if cc.returncode != 0:
+        fail("compile generated test C library", cc)
+    obj = TMP / "gen.o"
+    cc_obj = run([CLANG, "-c", "-O2", "-fPIC", "-I", TMP, src, "-o", obj])
+    if cc_obj.returncode != 0:
+        fail("compile static test C object", cc_obj)
+    static_lib = TMP / "libgen.a"
+    ar = run([AR, "rcs", static_lib, obj])
+    if ar.returncode != 0:
+        fail("archive static test C library", ar)
+
     binding = TMP / "gen.anlbind"
     p = bindgen(header, binding)
     if p.returncode != 0:
@@ -124,7 +139,7 @@ def expect_generated():
 
     expected_order = [
         "add_i32", "add_i64", "cstr_len", "greeting", "is_even",
-        "mix_sizes", "pass_ptr", "scale", "store_i32", "ucount",
+        "mix_sizes", "pass_ptr", "pass_void", "scale", "store_i32", "ucount",
     ]
     positions = [text.index(f"(fn {name}\n") for name in expected_order]
     if positions != sorted(positions):
@@ -148,6 +163,8 @@ def expect_generated():
         "(ret c-void)",
         "(params (p (ptr-const c-int32)))",
         "(ret (ptr-const c-int32))",
+        "(params (p (ptr c-void)))",
+        "(ret (ptr c-void))",
         "(params (c c-uchar) (s c-schar))",
         "(ret c-uint)",
         "(effects unknown)",
@@ -205,6 +222,17 @@ def expect_generated():
     return binding, lib
 
 
+def ffi_reject(label, args, code, needle):
+    global NEG_COUNT
+    p = run(args)
+    if p.returncode != 1:
+        fail(f"ffi negative {label}: expected exit 1", p)
+    err = p.stderr.decode("utf-8", "replace")
+    if code not in err or needle not in err:
+        fail(f"ffi negative {label}: missing {code}/{needle}", p)
+    NEG_COUNT += 1
+
+
 def expect_consumption(binding, lib):
     global CHECK_COUNT
     src = TMP / "app.anl"
@@ -226,9 +254,15 @@ def expect_consumption(binding, lib):
     (let np (unsafe (call.extern example.gen pass_ptr (ptr.null i32))))
     (let isn (unsafe (ptr.is_null np)))
     (println isn)
+    (let vn (unsafe (call.extern example.gen pass_void (ptr.null i32))))
+    (let vnull (unsafe (ptr.is_null vn)))
+    (println vnull)
+    (let vp (unsafe (call.extern example.gen pass_void p)))
+    (let vpnull (unsafe (ptr.is_null vp)))
+    (println vpnull)
     (return (const i32 0))))
 ''')
-    expected = b"42\n9000000123\n5\ntrue\nfalse\n5\ntrue\n"
+    expected = b"42\n9000000123\n5\ntrue\nfalse\n5\ntrue\ntrue\nfalse\n"
 
     chk = run([ANLANG, "ffi-check", ABI, binding, src])
     if chk.returncode != 0 or b"ffi check ok:" not in chk.stdout:
@@ -255,6 +289,27 @@ def expect_consumption(binding, lib):
         fail("native generated binding mismatch",
              extra=f"stdout={rn.stdout!r} expected={expected!r}")
 
+    # Static archive link: same IR + libgen.a, no -L/-l/rpath dependency.
+    static_exe = TMP / "app_static.bin"
+    cc_s = run([CLANG, "-O2", ll, TMP / "libgen.a", "-o", static_exe,
+                "-lm", "-ldl"])
+    if cc_s.returncode != 0 or cc_s.stderr:
+        fail("clang static link generated binding IR", cc_s)
+    rns = subprocess.run([str(static_exe)], cwd=str(ROOT), env=clean_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=60)
+    if rns.returncode != 0 or rns.stderr or rns.stdout != expected:
+        fail("native static generated binding mismatch",
+             extra=f"stdout={rns.stdout!r} expected={expected!r}")
+    readelf = shutil.which("readelf")
+    if readelf is not None:
+        de = run([readelf, "-d", static_exe])
+        if de.returncode != 0 or b"libgen" in de.stdout:
+            fail("static binary has dynamic libgen dependency",
+                 de, extra=de.stdout.decode("utf-8", "replace"))
+
+    expect_binding_tamper_rejections(binding, src)
+
     # Binding without link-name is still accepted by check/run (runtime load).
     nolink = TMP / "gen_nolink.anlbind"
     if nolink.exists():
@@ -264,6 +319,95 @@ def expect_consumption(binding, lib):
         CHECK_COUNT += 1
 
 
+def expect_binding_tamper_rejections(binding, src):
+    original = binding.read_text()
+
+    def tamper(name, text):
+        if text == original:
+            fail(f"tamper {name}: substitution did not change binding")
+        path = TMP / f"tamper_{name}.anlbind"
+        path.write_text(text)
+        return path
+
+    target = tamper("target", original.replace(
+        "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", 1))
+    ffi_reject("binding target tamper",
+               [ANLANG, "ffi-check", ABI, target, src],
+               "E_FFI_ABI", "binding target does not match loaded target ABI")
+
+    cabi = tamper("cabi", original.replace(
+        "sysv-amd64-v1", "other-abi-v1", 1))
+    ffi_reject("binding c-abi tamper",
+               [ANLANG, "ffi-check", ABI, cabi, src],
+               "E_FFI_ABI", "binding target does not match loaded target ABI")
+
+    trunc = TMP / "tamper_truncated.anlbind"
+    trunc.write_bytes(original.encode()[:200])
+    ffi_reject("binding truncated",
+               [ANLANG, "ffi-check", ABI, trunc, src],
+               "FORMAT", "unterminated list")
+
+    garbage = TMP / "tamper_garbage.anlbind"
+    garbage.write_text("not a binding\n")
+    ffi_reject("binding garbage",
+               [ANLANG, "ffi-check", ABI, garbage, src],
+               "FORMAT", "trailing data after top-level form")
+
+    injected = original.replace(
+        "  (functions\n",
+        "  (types (type struct pair (field a c-int) (field b c-int) "
+        "(layout-check (size 12))))\n  (functions\n", 1)
+    layout = tamper("layout", injected)
+    ffi_reject("binding layout-check tamper",
+               [ANLANG, "ffi-check", ABI, layout, src],
+               "E_FFI_ABI", "layout-check size mismatch")
+
+    start = original.index("    (fn cstr_len\n")
+    end = original.index("    (fn greeting\n")
+    missing = tamper("missing_fn", original[:start] + original[end:])
+    ffi_reject("binding missing function",
+               [ANLANG, "ffi-check", ABI, missing, src],
+               "E_TYPE_INVALID", "unknown FFI function")
+
+    arity = tamper("arity", original.replace(
+        "(params (a c-int32) (b c-int32))", "(params (a c-int32))", 1))
+    ffi_reject("binding arity tamper",
+               [ANLANG, "ffi-check", ABI, arity, src],
+               "E_TYPE_INVALID", "FFI argument count mismatch")
+
+    sig = tamper("signature", original.replace(
+        "(params (a c-int32) (b c-int32))",
+        "(params (a c-double) (b c-int32))", 1))
+    ffi_reject("binding signature tamper",
+               [ANLANG, "ffi-check", ABI, sig, src],
+               "E_TYPE_MISMATCH", "operand type does not match")
+
+    effect_src = TMP / "effect_app.anl"
+    effect_src.write_text('''(anl 1 (module gen.effect)
+  (fn main (params) (ret i32) (effects)
+    (let a (unsafe (call.extern example.gen add_i32 (const i32 20) (const i32 22))))
+    (return a)))
+''')
+    ffi_reject("binding effects contract",
+               [ANLANG, "ffi-check", ABI, binding, effect_src],
+               "E_FFI_EFFECT",
+               "foreign call effect is not allowed by function declaration")
+
+    bad_lib_text = re.sub(r'\(runtime-name "[^"]*"\)',
+                          '(runtime-name "/nonexistent/libgen.so")',
+                          original, count=1)
+    bad_lib = tamper("runtime_name", bad_lib_text)
+    ffi_reject("binding missing runtime library",
+               [ANLANG, "ffi-run", ABI, bad_lib, src],
+               "E_FFI_ABI", "cannot load FFI library")
+
+    bad_sym = tamper("symbol", original.replace(
+        '(symbol "add_i32")', '(symbol "add_missing")', 1))
+    ffi_reject("binding missing symbol",
+               [ANLANG, "ffi-run", ABI, bad_sym, src],
+               "E_FFI_ABI", "FFI symbol not found")
+
+
 def expect_rejections():
     global NEG_COUNT
     cases = [
@@ -271,9 +415,15 @@ def expect_rejections():
          "E_UNSUPPORTED", "struct/union/enum"),
         ("struct_ptr", "struct point; int sum(const struct point *p);",
          "E_UNSUPPORTED", "struct/union/enum"),
+        ("struct_return", "struct point make_point(void);",
+         "E_UNSUPPORTED", "struct/union/enum"),
         ("union_decl", "union value { int i; float f; };",
          "E_UNSUPPORTED", "struct/union/enum"),
+        ("union_return", "union value make_value(int x);",
+         "E_UNSUPPORTED", "struct/union/enum"),
         ("enum_decl", "enum color { red, blue };",
+         "E_UNSUPPORTED", "struct/union/enum"),
+        ("enum_return", "enum color pick(void);",
          "E_UNSUPPORTED", "struct/union/enum"),
         ("typedef_decl", "typedef int myint; int f(myint x);",
          "E_UNSUPPORTED", "typedef"),
@@ -281,11 +431,19 @@ def expect_rejections():
          "E_UNSUPPORTED", "callback"),
         ("callback_void", "int apply(void (*cb)(int), int x);",
          "E_UNSUPPORTED", "callback"),
+        ("callback_plain", "int apply(int cb(int), int x);",
+         "E_UNSUPPORTED", "callback"),
+        ("fnptr_return", "int (*get_cb(void))(int);",
+         "E_UNSUPPORTED", "function pointer"),
         ("variadic_fn", "int logf(const char *fmt, ...);",
+         "E_UNSUPPORTED", "variadic"),
+        ("variadic_only", "int f(...);",
          "E_UNSUPPORTED", "variadic"),
         ("array_param", "int sum_arr(int a[4]);",
          "E_UNSUPPORTED", "array"),
         ("array_param_empty", "int sum_arr(int a[]);",
+         "E_UNSUPPORTED", "array"),
+        ("array_param_static", "int sum_arr(int a[static 4]);",
          "E_UNSUPPORTED", "array"),
         ("global_var", "extern int g;",
          "E_UNSUPPORTED", "global variable"),
