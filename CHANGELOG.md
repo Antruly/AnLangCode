@@ -111,6 +111,17 @@ conventional commit subjects.
 
 ### Changed
 
+- LANG-02 mutable-global rejection (`docs/ANL_FORMAT.md` §1/§7,
+  `docs/CORE_IR.md` §3.1, `docs/VALIDATOR.md` §2, `docs/DIAGNOSTICS.md`,
+  `make top-level-const-test` / `tests/top_level_const_smoke.py`): top-level
+  and function-level `(var ...)`, `(global ...)`, `(static ...)` and
+  `(mutable ...)` forms are rejected uniformly with `E_UNSUPPORTED [ANL]`
+  (`mutable global declarations are not supported in AnLang 1.x`) across the
+  `.anl` frontend, import rewriting (including imported modules, previously
+  dropped) and Core `.anlir` parsing/checking, with no output artifacts;
+  compile-time `(const ...)`, functions, coroutines and explicit FFI extern
+  globals are unchanged; 1.x provides no restricted mutable global, atomic
+  global or TLS option.
 - Coroutine boundary hardening (`docs/COROUTINES.md` §1/§4-§6,
   `docs/ANL_FORMAT.md` §3.2, `docs/CORE_TEXT.md` §4.14,
   `docs/CONCURRENCY.md` §13, `make syntax-sugar-contract-test`):

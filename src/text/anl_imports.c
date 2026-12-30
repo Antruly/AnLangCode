@@ -6288,6 +6288,16 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
     fail(ctx, "missing module declaration");
     return ANL_ERR_FORMAT;
   }
+  for (size_t i = 2; i < root->as.list.len; ++i) {
+    const anl_sexpr *item = root->as.list.items[i];
+    if (form_is(item, "var") || form_is(item, "global") ||
+        form_is(item, "static") || form_is(item, "mutable")) {
+      coro_fail_at(
+          ctx, ANL_DIAG_UNSUPPORTED, "ANL", item,
+          "mutable global declarations are not supported in AnLang 1.x");
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    }
+  }
   if (!reject_reserved_trait_syntax(ctx, root)) {
     return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }

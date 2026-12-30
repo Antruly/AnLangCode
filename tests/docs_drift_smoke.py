@@ -216,6 +216,7 @@ DOC_ASSERTIONS = [
             "i128",
             "u128",
             "E_UNSUPPORTED",
+            "mutable global declarations are not supported in AnLang 1.x",
         ],
         "paths": [
             "src/text/frontend.c",

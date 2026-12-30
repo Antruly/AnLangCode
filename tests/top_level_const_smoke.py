@@ -9,6 +9,10 @@ Covers:
   stable diagnostic codes;
 - cross-module import visibility (qualified/selective/private) and module-name
   isolation;
+- LANG-02 1.x mutable-global rejection: top-level and function-level
+  `var`/`global`/`static`/`mutable` forms in `.anl` (including import-rewrite
+  and imported-module paths) and Core `.anlir` are rejected uniformly with
+  `E_UNSUPPORTED` and no side effects;
 - interpreter vs LLVM native backend parity for println/arithmetic/comparison/
   string values, integer/float boundaries and command-matrix rejection;
 - ASan/LSan runs with the sanitized compiler build and the native binaries.
@@ -32,6 +36,7 @@ SYNC = ROOT / "scripts" / "check_sync.py"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 STDLIB_DOC = ROOT / "docs" / "STDLIB.md"
 SUBMODULE_STDLIB_DOC = ROOT / "anlang" / "docs" / "STDLIB.md"
+MUTABLE_GLOBAL_MSG = "mutable global declarations are not supported in AnLang 1.x"
 
 if not ANLANG.exists():
     raise SystemExit("anlangc missing; run make first")
@@ -516,6 +521,135 @@ def test_negative():
     SAN_COUNT += 1
 
 
+def test_mutable_global_rejection():
+    global NEG_COUNT, SAN_COUNT
+
+    def reject_check(label, path):
+        expect_check_reject(label, path, "E_UNSUPPORTED",
+                            (MUTABLE_GLOBAL_MSG,))
+
+    def reject_matrix(label, path):
+        global NEG_COUNT
+        r = run(["parse", path])
+        text = (r.stdout + r.stderr).decode("utf-8", "replace")
+        if r.returncode == 0:
+            fail(f"{label}/parse: expected rejection", text)
+        if "E_UNSUPPORTED" not in text or MUTABLE_GLOBAL_MSG not in text:
+            fail(f"{label}/parse: missing unified diagnostic", text)
+        if r.stdout:
+            fail(f"{label}/parse: unexpected stdout before rejection", r.stdout)
+        NEG_COUNT += 1
+        expect_command_matrix(label, path, "E_UNSUPPORTED",
+                              (MUTABLE_GLOBAL_MSG,))
+
+    # Top-level mutable-global keywords in .anl.
+    top_paths = {}
+    for kw in ("var", "global", "static", "mutable"):
+        src = (f'(anl 1\n  (module smoke.mut_{kw})\n'
+               f'  ({kw} counter u32 (const u32 0))\n'
+               f'  (fn main (params) (ret u32) (effects)\n'
+               f'    (return (const u32 0))))\n')
+        _, path = write_case("mut_top_" + kw, {"main.anl": src})
+        top_paths[kw] = path
+        reject_check("top-level " + kw, path)
+    reject_matrix("mut_top_var_matrix", top_paths["var"])
+
+    # Top-level mutable-global keywords in Core .anlir.
+    core_paths = {}
+    for kw in ("var", "global", "static", "mutable"):
+        src = (f'(anlir 1\n'
+               f'  ({kw} counter u32 (const u32 0))\n'
+               f'  (module smoke.cmut_{kw})\n'
+               f'  (functions (fn main (params) (ret u32) (effects)\n'
+               f'    (blocks (block @entry\n'
+               f'      (let %0 (const u32 0)) (return %0))))))\n')
+        _, path = write_case("mut_anlir_" + kw, {"main.anlir": src},
+                             entry="main.anlir")
+        core_paths[kw] = path
+        reject_check("core top-level " + kw, path)
+    reject_matrix("mut_anlir_global_matrix", core_paths["global"])
+
+    # Import rewriting must not silently drop a root or imported mutable global.
+    lib = ('(anl 1\n  (module smoke.mut_lib)\n'
+           '  (fn h (params) (ret u32) (effects)\n'
+           '    (return (const u32 1))))\n')
+    root = ('(anl 1\n  (module smoke.mut_root)\n'
+            '  (import "./lib.anl" (only h))\n'
+            '  (var counter u32 (const u32 0))\n'
+            '  (fn main (params) (ret u32) (effects)\n'
+            '    (return (call h))))\n')
+    _, root_path = write_case("mut_root_import_var",
+                              {"main.anl": root, "lib.anl": lib})
+    reject_matrix("mut_root_import_var", root_path)
+    imp_paths = {}
+    for kw in ("global", "static", "mutable"):
+        badlib = (f'(anl 1\n  (module smoke.mut_badlib_{kw})\n'
+                  f'  ({kw} counter u32 (const u32 0))\n'
+                  f'  (fn h (params) (ret u32) (effects)\n'
+                  f'    (return (const u32 1))))\n')
+        user = (f'(anl 1\n  (module smoke.mut_user_{kw})\n'
+                f'  (import "./bad.anl" (only h))\n'
+                f'  (fn main (params) (ret u32) (effects)\n'
+                f'    (return (call h))))\n')
+        _, path = write_case("mut_import_" + kw,
+                             {"main.anl": user, "bad.anl": badlib})
+        imp_paths[kw] = path
+        reject_check("imported module " + kw, path)
+    reject_matrix("mut_import_global_matrix", imp_paths["global"])
+
+    # Illegal global forms inside .anl function bodies.
+    fn_paths = {}
+    for kw in ("global", "var"):
+        src = (f'(anl 1\n  (module smoke.mut_fn_{kw})\n'
+               f'  (fn main (params) (ret u32) (effects)\n'
+               f'    ({kw} counter u32 (const u32 0))\n'
+               f'    (return (const u32 0))))\n')
+        _, path = write_case("mut_fn_" + kw, {"main.anl": src})
+        fn_paths[kw] = path
+        reject_check("function-level " + kw, path)
+    reject_matrix("mut_fn_global_matrix", fn_paths["global"])
+
+    # Illegal global forms inside Core .anlir function blocks and let RHS.
+    core_fn_cases = [
+        ("mut_anlir_fn_global", '''(anlir 1 (module smoke.cmut_fn_g)
+  (functions (fn main (params) (ret u32) (effects)
+    (blocks (block @entry
+      (global counter u32 (const u32 0))
+      (let %0 (const u32 0))
+      (return %0))))))
+'''),
+        ("mut_anlir_fn_var_let", '''(anlir 1 (module smoke.cmut_fn_v)
+  (functions (fn main (params) (ret u32) (effects)
+    (blocks (block @entry
+      (let %0 (var counter u32 (const u32 0)))
+      (let %1 (const u32 0))
+      (return %1))))))
+'''),
+    ]
+    for label, src in core_fn_cases:
+        _, path = write_case(label, {"main.anlir": src}, entry="main.anlir")
+        reject_check(label, path)
+        if label.endswith("_global"):
+            reject_matrix(label + "_matrix", path)
+
+    # --json diagnostics use the same code/rule/message.
+    r = run(["--json", "check", top_paths["var"]])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if (r.returncode == 0 or '"code":"E_UNSUPPORTED"' not in text or
+            '"rule":"ANL"' not in text or MUTABLE_GLOBAL_MSG not in text):
+        fail("mutable global --json: expected unified diagnostic", text)
+    NEG_COUNT += 1
+
+    # Sanitized compiler reports the same diagnostic without sanitizer noise.
+    r = run(["check", imp_paths["global"]], env=san_env(), exe=ANLANG_SAN)
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if (r.returncode == 0 or "E_UNSUPPORTED" not in text or
+            MUTABLE_GLOBAL_MSG not in text):
+        fail("sanitized compiler mutable global mismatch", text)
+    check_no_sanitizer("sanitized compiler mutable global", r.stderr)
+    SAN_COUNT += 1
+
+
 def test_docs_and_ci_sync():
     checks = [
         ("Makefile", MAKEFILE, "top-level-const-test"),
@@ -536,6 +670,27 @@ def test_docs_and_ci_sync():
                    "E_UNKNOWN_NAME", "forward reference", "circular"):
         if needle not in fmt:
             fail(f"sync: docs/ANL_FORMAT.md missing {needle!r}")
+    doc_needles = [
+        ("docs/ANL_FORMAT.md", ANL_FORMAT,
+         (MUTABLE_GLOBAL_MSG, "(var ...)", "(global ...)", "(static ...)",
+          "(mutable ...)", "1.x", "原子/TLS")),
+        ("docs/CORE_IR.md", ROOT / "docs" / "CORE_IR.md",
+         (MUTABLE_GLOBAL_MSG, "(var ...)", "(global ...)", "(static ...)",
+          "(mutable ...)", "3.1", "原子/TLS")),
+        ("docs/VALIDATOR.md", ROOT / "docs" / "VALIDATOR.md",
+         (MUTABLE_GLOBAL_MSG, "(var ...)", "(global ...)", "(static ...)",
+          "(mutable ...)")),
+        ("docs/DIAGNOSTICS.md", ROOT / "docs" / "DIAGNOSTICS.md",
+         (MUTABLE_GLOBAL_MSG, "(var ...)", "(global ...)", "(static ...)",
+          "(mutable ...)")),
+        ("docs/LANGUAGE_COMPLETION.md", LANGUAGE_COMPLETION,
+         (MUTABLE_GLOBAL_MSG, "E_UNSUPPORTED")),
+    ]
+    for label, path, needles in doc_needles:
+        text = path.read_text(encoding="utf-8")
+        for needle in needles:
+            if needle not in text:
+                fail(f"sync: {label} missing mutable-global contract {needle!r}")
     if STDLIB_DOC.read_bytes() != SUBMODULE_STDLIB_DOC.read_bytes():
         fail("sync: docs/STDLIB.md and anlang/docs/STDLIB.md differ")
 
@@ -547,6 +702,7 @@ def main():
     test_boundaries()
     test_cross_module()
     test_negative()
+    test_mutable_global_rejection()
     test_docs_and_ci_sync()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"top-level const smoke ok: {PAIR_COUNT} dual-backend positives, "

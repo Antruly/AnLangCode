@@ -56,7 +56,8 @@
 - 整数标量类型为 `i8`/`i16`/`i32`/`i64`（有符号）与 `u8`/`u16`/`u32`/`u64`（无符号）；`i128`/`u128` 是保留但未实现的 128 位整数类型名，在 `.anl` 前端、Core parser 与 checker 的类型位置统一以 `E_UNSUPPORTED`（消息 `128-bit integer types (i128/u128) are not supported`）拒绝，不进入解释器或 LLVM 后端（包括常量、算术、比较、`cast`、布局 `sizeof`/`alignof`/`offsetof`、打印与 FFI/`export c` 签名）。
 - 结构体在名字后可带 `(repr c)` 或 `(repr c packed)` 布局标注，字段列出方式不变；带标注的结构体是布局已知类型，可按目标 ABI 计算 `sizeof`/`alignof`/`offsetof` 并与 FFI 布局对应（见 [RAW_MEMORY.md](RAW_MEMORY.md) 第 8 节）。未标注结构体保持现有 AnLang 布局。
 - 至少有一个函数；函数先全部登记签名，再逐个降级，因此可以递归或前向调用。
-- 顶层允许类型、函数、只读常量和 `(coro ...)` 协程声明；`(coro ...)` 可在入口文件与导入模块声明（入口文件无需 import 也会展开，见 §3.2）；不支持可变全局变量。
+- 顶层允许类型、函数、只读常量和 `(coro ...)` 协程声明；`(coro ...)` 可在入口文件与导入模块声明（入口文件无需 import 也会展开，见 §3.2）。
+- 1.x 不提供可变全局/顶层可变存储：`(var ...)`、`(global ...)`、`(static ...)`、`(mutable ...)` 是保留的顶层声明关键字，在 `.anl` 前端（无导入与导入展开路径）、导入模块重写以及 Core `.anlir` parser（顶层与函数/基本块指令位置）统一以 `E_UNSUPPORTED`（`[ANL]`，消息 `mutable global declarations are not supported in AnLang 1.x`）拒绝，不进入检查、解释器或 LLVM 后端，也不会被静默忽略或误报为内部错误。编译期常量使用 §1.1 的 `(const NAME TYPE EXPR)`（求值后内联，不产生运行期全局）；C 全局只能经显式 FFI 绑定（`extern.global.get`/`extern.global.set`，见 §6.1 与 [C_FFI.md](C_FFI.md)）在 `unsafe`/FFI 上下文访问。1.x 之后若引入全局存储，将另行规定可变全局、原子/TLS、静态初始化顺序与模块可见性；在此之前不提供受限可变全局或相关选项。
 
 ### 1.1 顶层常量
 
@@ -545,6 +546,7 @@ FFI 必须写在 `(unsafe ...)` 内，并由 `anlangc ffi-run <abi> <binding.anl
 
 - FFI 按值聚合支持结构体、联合体与嵌套聚合参数/返回及变参调用（含变参导出 C 回调实参）；超过 16 个回调参数与聚合/嵌套函数指针回调签名仍显式拒绝；FFI 函数参数类型由生成的 Core 检查；
 - 浮点（`f32`/`f64` 的 `fadd`/`fsub`/`fmul`/`fdiv`、比较与 `cast`）与位运算（`band`/`bor`/`bxor`/`bitnot`、`shl`/`shr`）已支持并由解释器与原生双后端测试覆盖；`i128`/`u128` 128 位整数在 `.anl` 前端与 Core parser/checker 统一以 `E_UNSUPPORTED` 拒绝（消息 `128-bit integer types (i128/u128) are not supported`），解释器与 LLVM 后端不会接收这些类型；
+- 1.x 可变全局决策：顶层/导入模块/函数内 `var`、`global`、`static`、`mutable` 声明（`.anl` 与 `.anlir`）均以 `E_UNSUPPORTED` 稳定拒绝，不提供受限可变全局、原子全局或 TLS 选项；只保留编译期 `(const ...)` 与只读静态数据，后续版本范围见 §1。
 - 语法糖 1.0 契约与未实现边界：`match`（函数内完整版）、`defer`（普通函数）、`(coro ...)`/`yield` 的 Copy 标量 + `(ret (result T))` 子集与协程内 `try` 已锁定并由 `make syntax-sugar-contract-test`（`tests/syntax_sugar_contract_smoke.py`，`SYNTAX_SUGAR_CONTRACT_OK`）以 golden/正反例覆盖；or-pattern/guard/范围/浮点 `match`、`defer` 协程内使用、`unsafe`/嵌套 `coro`、`await`、聚合/引用/指针协程槽位与 `unit` 协程在进入后端前以稳定诊断拒绝；字符串协程、`result.err` 载荷/错误模型、协程内 `defer`、协程语句/表达式 `match` 统一与 `coro.*` 公共内建身份是 1.0 待决策项（见 [COROUTINES.md](COROUTINES.md) §6）；
 - 模块导入支持独立命名空间：`(import "a.anl")` 后必须用 `<目标模块名>.<符号名>`（如 `example.mathlib.sum`、`example.mathlib.pair`）访问目标模块的类型和函数；
 - 可见性：函数、类型或常量名后可选 `(pub)`（默认）或 `(private)`；`(private)` 声明仅在模块内可见，不能被其他模块导入；

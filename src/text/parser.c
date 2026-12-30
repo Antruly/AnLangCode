@@ -3597,6 +3597,12 @@ static bool validate_op(anl_core_parser *p, const anl_sexpr *form,
         p, form, ANL_DIAG_TYPE_INVALID, "TYPE",
         "(inst ...) is only allowed as a call target or fnref target");
   }
+  if (atom_is(head, "var") || atom_is(head, "global") ||
+      atom_is(head, "static") || atom_is(head, "mutable")) {
+    return core_fail_at_code(
+        p, form, ANL_DIAG_UNSUPPORTED, "ANL",
+        "mutable global declarations are not supported in AnLang 1.x");
+  }
   if (!is_known_opcode(head)) {
     if (is_atom(head) && head->as.atom.len >= 5 &&
         memcmp(head->as.atom.data, "sync.", 5) == 0) {
@@ -4382,6 +4388,14 @@ static bool validate_module(anl_core_parser *p, anl_sexpr *root,
 
   if (!atom_is(items[0], "anlir") || !atom_is(items[1], "1")) {
     return core_fail(p, root, "expected (anlir 1 ...)");
+  }
+  for (size_t i = 2; i < len; ++i) {
+    if (is_form(items[i], "var") || is_form(items[i], "global") ||
+        is_form(items[i], "static") || is_form(items[i], "mutable")) {
+      return core_fail_at_code(
+          p, items[i], ANL_DIAG_UNSUPPORTED, "ANL",
+          "mutable global declarations are not supported in AnLang 1.x");
+    }
   }
   size_t pos = 2;
   const anl_sexpr *raw_types = NULL;

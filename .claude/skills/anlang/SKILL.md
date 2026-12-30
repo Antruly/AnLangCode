@@ -12,6 +12,7 @@ AnLang is an AI-first systems language. The canonical surface is `.anl` S-expres
 2. Validate before trusting code: run `anlangc check <file>` or MCP `anlang_check`.
 3. Prefer standard library modules via `(import "...")` with `(only ...)` selective imports. Import paths are relative to the importing file.
 4. Inside a module use `(call F arg...)`, not `(F arg...)`. Qualified imported functions use `module.id.name` after `(import "file.anl")`; selective imports expose short names.
+   No mutable globals in 1.x: top-level or function-level `(var ...)`, `(global ...)`, `(static ...)`, `(mutable ...)` are rejected with `E_UNSUPPORTED` (`mutable global declarations are not supported in AnLang 1.x`); use compile-time `(const NAME TYPE EXPR)` or explicit FFI extern globals inside `unsafe`.
 5. Use `(doc "...")` on functions for machine-readable docs; use `;` line and `#| ... |#` block comments sparingly.
 6. Respect ownership: non-Copy values move on read; use `let`/`set`/`drop`; `Copy` scalar/string/ref/slice can be copied. Borrow only with `with-borrow`/`with-borrow-mut`; never escape loan/region.
 7. Safe code stays memory-safe; FFI, dynamic libraries and raw unsafe operations must be inside `(unsafe ...)`. Never remove `unsafe`.

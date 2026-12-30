@@ -312,6 +312,10 @@ static bool is_form(const anl_sexpr *e, const char *name) {
   return is_list(e) && e->as.list.len > 0 &&
          atom_is(e->as.list.items[0], name);
 }
+static bool is_mutable_global_form_anl(const anl_sexpr *e) {
+  return is_form(e, "var") || is_form(e, "global") ||
+         is_form(e, "static") || is_form(e, "mutable");
+}
 static bool is_ident_atom(const anl_sexpr *e) {
   if (!is_atom(e) || e->as.atom.len == 0 ||
       e->as.atom.data[0] < 'a' || e->as.atom.data[0] > 'z') {
@@ -18003,6 +18007,10 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     return fail_code(g->ctx, head, ANL_DIAG_UNKNOWN_NAME, "NAME",
                      "unknown thread builtin");
   }
+  if (is_mutable_global_form_anl(expr)) {
+    return fail_code(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "ANL",
+                     "mutable global declarations are not supported in AnLang 1.x");
+  }
   return fail(g->ctx, expr, "unknown expression form");
 }
 
@@ -19825,6 +19833,10 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
     } else if (trait_super_clause_item_anl(item)) {
       fail_code(&ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
                 "supertrait clause is only allowed in trait declarations");
+      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    } else if (is_mutable_global_form_anl(item)) {
+      fail_code(&ctx, item, ANL_DIAG_UNSUPPORTED, "ANL",
+                "mutable global declarations are not supported in AnLang 1.x");
       return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     } else {
       fail(&ctx, item, "unknown top-level anl item");

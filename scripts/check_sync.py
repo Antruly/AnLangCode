@@ -55,6 +55,21 @@ for rel in ["docs/ANL_FORMAT.md", "docs/FUNCTION_VALUES.md", "docs/CONCURRENCY.m
             "docs/CLOSURES.md"]:
     if not (ROOT / rel).is_file() or (ROOT / rel).stat().st_size == 0:
         errors.append(f"key doc missing: {rel}")
+mutable_global_msg = "mutable global declarations are not supported in AnLang 1.x"
+for rel, needles in [
+    ("docs/ANL_FORMAT.md", (mutable_global_msg, "(var ...)", "(global ...)",
+                            "(static ...)", "(mutable ...)", "原子/TLS")),
+    ("docs/CORE_IR.md", (mutable_global_msg, "(var ...)", "(global ...)",
+                         "(static ...)", "(mutable ...)", "原子/TLS")),
+    ("docs/VALIDATOR.md", (mutable_global_msg, "(var ...)", "(global ...)",
+                           "(static ...)", "(mutable ...)")),
+    ("docs/DIAGNOSTICS.md", (mutable_global_msg, "(var ...)", "(global ...)",
+                             "(static ...)", "(mutable ...)")),
+]:
+    doc_text = (ROOT / rel).read_text()
+    for needle in needles:
+        if needle not in doc_text:
+            errors.append(f"{rel} missing mutable-global contract {needle!r}")
 traits_doc = (ROOT / "docs" / "TRAITS.md").read_text()
 objects_doc = (ROOT / "docs" / "TRAITS_OBJECTS.md").read_text()
 completion_doc = (ROOT / "docs" / "LANGUAGE_COMPLETION.md").read_text()

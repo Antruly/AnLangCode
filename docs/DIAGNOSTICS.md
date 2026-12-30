@@ -106,7 +106,7 @@
 
 - **名称**: 不支持的语言特性 / unsupported
 - **阶段**: 前端、Core parser 与检查/验证（`TYPE` / `V3` / `FFI`）
-- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式）；S1/S2 未实现的闭包捕获模式 `(borrow/borrow-mut)`、`(safety unsafe)`、区域/泛型捕获，以及 trait 签名/协程槽位/协程体/公开 `.anh` 接口中的闭包形态也返回 `E_UNSUPPORTED`（消息包含 `... not supported in this version`、`closure types are not allowed in trait signatures in this version`、`closure values are not supported in coroutine slots in this version`、`closure is not supported inside coro`、`closure types are not allowed in module interfaces in this version`）。
+- **触发条件**: 保留或未实现的语法/类型（如 `i128`/`u128`、trait 方法体/泛型 trait/关联项、顶层 `where`、不支持的 FFI 形式、1.x 可变全局声明 `(var ...)`/`(global ...)`/`(static ...)`/`(mutable ...)`（顶层、导入模块与函数内统一消息 `mutable global declarations are not supported in AnLang 1.x`））；S1/S2 未实现的闭包捕获模式 `(borrow/borrow-mut)`、`(safety unsafe)`、区域/泛型捕获，以及 trait 签名/协程槽位/协程体/公开 `.anh` 接口中的闭包形态也返回 `E_UNSUPPORTED`（消息包含 `... not supported in this version`、`closure types are not allowed in trait signatures in this version`、`closure values are not supported in coroutine slots in this version`、`closure is not supported inside coro`、`closure types are not allowed in module interfaces in this version`）。
 - **双后端一致行为**: `check`/`run`/`emit-llvm`/`native-run` 均在进入解释器或后端前以 `E_UNSUPPORTED` 拒绝，不产生输出文件。
 - **示例模式**: check
 

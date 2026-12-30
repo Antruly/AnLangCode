@@ -901,6 +901,13 @@ def test_gap_probes():
                "E_UNSUPPORTED",
                "128-bit integer types (i128/u128) are not supported",
                run_cmd="run")
+    expect_gap("mutable_global_rejected",
+               "(anl 1 (module smoke.g11) "
+               "(var counter u32 (const u32 0)) "
+               "(fn main (params) (ret u32) (effects) "
+               "(return (const u32 0))))",
+               "E_UNSUPPORTED",
+               "mutable global declarations are not supported in AnLang 1.x")
     print(f"gap probes ok: {GAP_COUNT} documented limitations confirmed")
 
 
