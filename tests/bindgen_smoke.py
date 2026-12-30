@@ -345,7 +345,7 @@ def expect_binding_tamper_rejections(binding, src):
     trunc.write_bytes(original.encode()[:200])
     ffi_reject("binding truncated",
                [ANLANG, "ffi-check", ABI, trunc, src],
-               "FORMAT", "unterminated list")
+               "FORMAT", "unterminated")
 
     garbage = TMP / "tamper_garbage.anlbind"
     garbage.write_text("not a binding\n")

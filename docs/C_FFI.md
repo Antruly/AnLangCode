@@ -94,7 +94,7 @@ anlangc bindgen gen.h --id example.gen --target x86_64-unknown-linux-gnu \
 anlangc ffi-check tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl
 anlangc ffi-run   tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl
 anlangc ffi-emit-llvm tests/ffi/x86_64-linux.anlabi gen.anlbind app.anl app.ll
-clang -O2 app.ll libgen.a -o app -lm -ldl   # 静态归档；动态链接用 -L. -lgen -Wl,-rpath,. 
+clang -O2 app.ll libgen.a -o app -lm -ldl   # 静态归档；动态链接用 -L. -lgen -Wl,-rpath,.
 ```
 
 - 验收门禁 `make bindgen-test`（`tests/bindgen_smoke.py`，输出 `BINDGEN_OK`）覆盖：同一真实头由 clang 编译 C 库并由 bindgen 解析（标量、`void`、单层指针、`void *`、C 字符串）、`ffi-check`/`ffi-run`/`ffi-emit-llvm` 解释器与原生逐行对拍、同一份 IR 分别链接动态 `.so` 与静态 `.a` 且结果一致（静态可执行文件不依赖动态 `libgen`）、篡改或截断 `.anlbind` 的目标/C ABI/布局校验/签名/参数个数/缺失函数/缺失运行时库/缺失符号/效果契约负例，以及上述 C 构造拒绝矩阵。`.anh`/`.anlo`/`.anla` 的契约、ABI/布局版本、校验和与二进制篡改负例分别由 `make dual-abi-test`、`make dual-abi-dynamic-test`、`make anla-cli-test` 固定；`bindgen` 不改变这些原生 ABI 语义，也不开放闭包、动态 ABI 或新运行期能力。
