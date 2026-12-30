@@ -20,8 +20,18 @@ boundaries). It covers the asynchronous, networking and OS provider surfaces:
   reserved `miniz` -> `ENOSYS`, unknown -> `EINVAL`; exposed through
   `compile_result`/`match_span`/`matches_span` and `*_result` error enums and
   legacy errno, covered by `regex_smoke.py`/`zlib_smoke.py`),
+- `std.crypto` provider selection fail-closed contract
+  (`ANLANG_CRYPTO_BACKEND`: `openssl`/`mbedtls` supported; unknown names fail
+  closed with `errno=EINVAL`, provider-backed APIs return fallback/empty/`0`/
+  `false`, never a silent OpenSSL fallback; pure `ct_equal`/PEM helpers are
+  provider-independent; covered by `provider_conformance_smoke.py`),
+- `std.fs` async file provider selection (`ANLANG_FS_ASYNC_BACKEND`: default
+  `threadpool`; reserved `io_uring` -> `0` + `ENOSYS`, unknown -> `0` + `EINVAL`,
+  no silent fallback; covered by `provider_conformance_smoke.py` and
+  `fs_async_smoke.py`),
 - provider selection (`ANLANG_ASYNC_BACKEND`, `ANLANG_NET_BACKEND`,
   `ANLANG_TLS_BACKEND`, `ANLANG_REGEX_BACKEND`, `ANLANG_ZLIB_BACKEND`,
+  `ANLANG_CRYPTO_BACKEND`, `ANLANG_FS_ASYNC_BACKEND`,
   `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`, `std.backend`).
 
 Run the gate with:
@@ -116,12 +126,14 @@ kernel lacks io_uring (CI logs the reason; not counted as a silent pass).
 | env overrides `.conf`; empty env falls back to config; missing config falls back to default | `env overrides config`, `empty env uses config`, `missing config fallback` | PASS |
 | malformed config: comments, no-`=`, overlong line, unknown key, duplicate last-wins, inline comment | `malformed config duplicate` | PASS |
 | synchronous `std.net` blocking path unaffected by `epoll`/`io_uring` async selection | `blocking net fallback` with `ANLANG_ASYNC_BACKEND=epoll`, `ANLANG_NET_BACKEND=posix` | PASS |
-| invalid `net`/`async` provider fails `std.net` TCP explicitly (`EINVAL`; reserved `kqueue`/`iocp` `ENOSYS`), no silent fallback | `tests/net_anio_smoke.py` provider matrix | PASS |
+| invalid `net`/`async` provider fails `std.net` TCP explicitly (`EINVAL`; reserved `kqueue`/`iocp` `ENOSYS`), no silent fallback; `net=anio` still validates `async` | `provider_conformance_smoke.py` (`net anio async unknown`/`kqueue`/`iocp`/`valid`), `tests/net_anio_smoke.py` provider matrix | PASS |
+| `crypto` backend selection: unknown name fails closed with `EINVAL` across digest/HMAC/RNG/AEAD/KDF/Ed25519, no silent OpenSSL fallback; pure `ct_equal` unaffected | `provider_conformance_smoke.py` (`crypto backend unknown`, interpreter + native ASan/LSan), `make crypto-test` | PASS |
+| `std.fs` async file provider selection: default/`threadpool` succeeds; reserved `io_uring` -> `0` + `ENOSYS`; unknown -> `0` + `EINVAL`, no silent fallback | `provider_conformance_smoke.py` (`fs async provider ...`), `tests/fs_async_smoke.py` (`make fs-async-test`) | PASS |
 | epoll vs io_uring deterministic differential over loopback + timers (fixed seed) | `provider_security_smoke.py` (`provider differential epoll/io_uring`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
 | duplicate `std.async.add` of an active handle returns `false` + `EEXIST` and preserves the original registration/mask (`epoll`, `io_uring`, `anio`) | `provider_conformance_smoke.py` (`lifecycle epoll` / `lifecycle io_uring` / `lifecycle edge epoll` / `lifecycle edge io_uring` / `lifecycle edge anio`), `tests/async_anio_smoke.py` (`make async-anio-test`), `tests/async_smoke.py` (`make async-test`) | PASS |
 | `std.async` lifecycle edges across `epoll`/`io_uring`/`anio`: unregistered/repeated `remove` `false`+`ENOENT`, duplicate `add` preserves mask, closed registered handle dropped on next `wait` (io_uring stale poll slot pruned, fresh timer add succeeds), loop close invalidates only that loop, double timer close, negative timer delay clamp | `provider_conformance_smoke.py` (`lifecycle edge epoll` / `lifecycle edge io_uring` / `lifecycle edge anio`) | PASS (io_uring SKIP-IF-UNAVAILABLE) |
 | `std.sched` cancel/deadline timeout across `epoll`/`io_uring`/`anio`: waiting timer cancel + double cancel/release `false`, deadline expiry `err_timeout()==110`, stale scheduler handle after `free` | `provider_conformance_smoke.py` (`cancel timeout epoll` / `cancel timeout io_uring` / `cancel timeout anio`), `tests/async_anio_smoke.py` | PASS (io_uring SKIP-IF-UNAVAILABLE) |
-| TLS backend selection: `ANLANG_TLS_BACKEND=mbedtls` fails closed (`errno=ENOSYS`, `last_error()==2`), unknown name fails `errno=EINVAL` with `last_error()==2`, env overrides config, no silent OpenSSL fallback | `provider_conformance_smoke.py` (`tls backend mbedtls` / `tls backend unknown` / config precedence), `tests/tls_smoke.py` (`make tls-test`, interpreter + native) | PASS |
+| TLS backend selection: `ANLANG_TLS_BACKEND=mbedtls` fails closed (`errno=ENOSYS`, `last_error()==2`), unknown name fails `errno=EINVAL` with `last_error()==2`, env overrides config, no silent OpenSSL fallback; covers connect/listen/listen_alpn/client_new/server_ctx_new/X.509 parse/verify | `provider_conformance_smoke.py` (`tls backend mbedtls` / `tls backend unknown` / config precedence), `tests/tls_smoke.py` (`make tls-test`, interpreter + native) | PASS |
 | fixed-seed fuzz-lite interpreter/native differential (parsers, handles, bounds, paths) | `provider_security_smoke.py` (`fuzz-lite differential`, seed `0x5eed1234`) | PASS |
 
 ## 2. Performance sanity gate
@@ -147,6 +159,12 @@ measured without ASan preload to stay representative and stable.
 
 ## 3. Known gaps and unsupported semantics
 
+- **Observability-only provider keys.** Per the 1.0 matrix in
+  [OS_BACKENDS.md](OS_BACKENDS.md), `json`/`map`/`set`/`vec`/`coro` are
+  native-only keys whose configured names are exposed by `std.backend`
+  (`backends_smoke.py`), not dispatch switches with separate failure semantics;
+  only the runtime-dispatched providers (`crypto`/`regex`/`zlib`/`tls`/`net`/
+  `async` and the env-only `fs_async`) are required to fail closed.
 - **`kqueue`/IOCP real paths are unverified.** The runtime primitives exist
   behind compile guards, but Linux CI only exercises the `ENOSYS` stubs and
   `make kqueue-compile-guard`. `std.async` providers `kqueue`/`iocp` are not

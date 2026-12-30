@@ -581,17 +581,20 @@ verify_outputs("native")
 provider_src = tmp / "fs_async_provider.anl"
 provider_src.write_text(f'''(anl 1 (module fsasyncprov)
   (import "{ROOT}/anlang/lib/std/fs.anl" (only async_backend async_pool_new async_pool_shutdown async_pool_free))
-  (import "{ROOT}/anlang/lib/std/io.anl" (only println_bool))
+  (import "{ROOT}/anlang/lib/std/os.anl" (only errno set_errno))
+  (import "{ROOT}/anlang/lib/std/io.anl" (only println_bool println_i64))
   (import "{ROOT}/anlang/lib/std/string.anl" (only println_string))
   (fn main (params) (ret u32) (effects io alloc task)
     (call println_string (call async_backend))
+    (let old (call set_errno (const i64 0)))
+    (drop old)
     (let p (call async_pool_new (const u32 1) (const u32 1)))
     (call println_bool (gt p (const i64 0)))
     (if (gt p (const i64 0))
       (do
         (call println_bool (call async_pool_shutdown p))
         (call println_bool (call async_pool_free p)))
-      (do))
+      (do (call println_i64 (call errno))))
     (return (const u32 0))))
 ''')
 provider_exe = tmp / "fs_async_provider"
@@ -599,14 +602,16 @@ rp = run([str(ANLANG), "build", str(provider_src), "-o", str(provider_exe)],
          env=clean_env())
 if rp.returncode != 0 or rp.stderr:
     fail("provider fixture native build failed", rp.stdout, rp.stderr)
-for env_extra, want_sel, want_ok in [
-        ({}, "threadpool", True),
-        ({"ANLANG_FS_ASYNC_BACKEND": "threadpool"}, "threadpool", True),
-        ({"ANLANG_FS_ASYNC_BACKEND": "io_uring"}, "io_uring", False),
-        ({"ANLANG_FS_ASYNC_BACKEND": "bogus"}, "bogus", False)]:
+for env_extra, want_sel, want_ok, want_errno in [
+        ({}, "threadpool", True, None),
+        ({"ANLANG_FS_ASYNC_BACKEND": "threadpool"}, "threadpool", True, None),
+        ({"ANLANG_FS_ASYNC_BACKEND": "io_uring"}, "io_uring", False, 38),
+        ({"ANLANG_FS_ASYNC_BACKEND": "bogus"}, "bogus", False, 22)]:
     want = f"{want_sel}\n{'true' if want_ok else 'false'}\n"
     if want_ok:
         want += "true\ntrue\n"
+    else:
+        want += f"{want_errno}\n"
     e = clean_env(env_extra)
     i = run([str(ANLANG), "run", str(provider_src)], env=e)
     iout_s = i.stdout.decode("utf-8", "replace")

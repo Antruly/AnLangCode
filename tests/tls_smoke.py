@@ -81,7 +81,8 @@ neg_port = free_port()
 neg_src.write_text(f'''(anl 1 (module tlsbackendneg)
   (import "{ROOT}/lib/std/backend.anl" (only selected))
   (import "{ROOT}/lib/std/tls.anl"
-    (only connect listen client_new cert_parse_pem cert_verify_pem last_error))
+    (only connect listen listen_alpn client_new server_ctx_new
+          cert_parse_pem cert_verify_pem last_error))
   (import "{ROOT}/lib/std/os.anl" (only errno))
   (import "{ROOT}/lib/std/io.anl" (only println_bool println_i64))
   (import "{ROOT}/lib/std/string.anl" (only println_string))
@@ -95,8 +96,16 @@ neg_src.write_text(f'''(anl 1 (module tlsbackendneg)
     (call println_bool (gt l (const i64 0)))
     (call println_i64 (call last_error))
     (call println_i64 (call errno))
+    (let la (call listen_alpn "127.0.0.1" (const u32 {neg_port}) (const u32 4) "{cert}" "{key}" "h2"))
+    (call println_bool (gt la (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
     (let c (call client_new "localhost" "" (const bool true) ""))
     (call println_bool (gt c (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
+    (let sc (call server_ctx_new "{cert}" "{key}" ""))
+    (call println_bool (gt sc (const i64 0)))
     (call println_i64 (call last_error))
     (call println_i64 (call errno))
     (let x (call cert_parse_pem "x"))
@@ -116,6 +125,8 @@ if rb.returncode:
 for backend, errno_val in (("mbedtls", 38), ("foo", 22)):
     expected = "\n".join([
         backend,
+        "false", "2", str(errno_val),
+        "false", "2", str(errno_val),
         "false", "2", str(errno_val),
         "false", "2", str(errno_val),
         "false", "2", str(errno_val),

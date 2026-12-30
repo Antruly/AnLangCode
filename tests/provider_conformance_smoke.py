@@ -792,7 +792,8 @@ BACKEND_SOURCE = '''
 TLS_BACKEND_SOURCE = '''
 (anl 1 (module provconf_tlsbackend)
   (import "ROOT/lib/std/backend.anl" (only selected))
-  (import "ROOT/lib/std/tls.anl" (only connect last_error))
+  (import "ROOT/lib/std/tls.anl"
+    (only connect client_new cert_parse_pem cert_verify_pem server_ctx_new last_error))
   (import "ROOT/lib/std/os.anl" (only errno))
   (import "ROOT/lib/std/io.anl" (only println_bool println_i64))
   (import "ROOT/lib/std/string.anl" (only println_string))
@@ -802,6 +803,124 @@ TLS_BACKEND_SOURCE = '''
     (call println_bool (gt h (const i64 0)))
     (call println_i64 (call last_error))
     (call println_i64 (call errno))
+    (let c (call client_new "localhost" "" (const bool true) ""))
+    (call println_bool (gt c (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
+    (let sc (call server_ctx_new "x" "x" ""))
+    (call println_bool (gt sc (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
+    (let x (call cert_parse_pem "x"))
+    (call println_bool (gt x (const i64 0)))
+    (call println_i64 (call last_error))
+    (call println_i64 (call errno))
+    (let v (call cert_verify_pem "x" "y" "localhost" (const i64 0)))
+    (call println_i64 v)
+    (call println_i64 (call errno))
+    (return (const u32 0))))
+'''
+
+CRYPTO_PROVIDER_SOURCE = ('''
+(anl 1 (module provconf_cryptoprovider)
+  (import "ROOT/lib/std/crypto.anl"
+    (only sha256_hex sha256_hex_or hmac_sha256_hex_or random_bytes_or
+          aes128_gcm_encrypt_or pbkdf2_sha256_hex_or hkdf_sha256_or
+          ed25519_keygen ed25519_verify ct_equal))
+  (import "ROOT/lib/std/backend.anl" (only selected))
+  (import "ROOT/lib/std/os.anl" (only errno set_errno))
+  (import "ROOT/lib/std/io.anl" (only println_bool println_i64))
+  (import "ROOT/lib/std/string.anl" (only println_string equals))
+  (fn reset (params) (ret unit) (effects io)
+    (let old (call set_errno (const i64 0)))
+    (drop old)
+    (return (const unit)))
+  (fn main (params) (ret u32) (effects io alloc)
+    (call println_string (call selected "crypto"))
+    (call reset)
+    (let h (call sha256_hex "abc"))
+    (call println_bool (eq (str.len h) (const u64 0)))
+    (call println_i64 (call errno))
+    (call reset)
+    (let h2 (call sha256_hex_or "abc" "FB"))
+    (call println_bool (call equals h2 "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let h3 (call hmac_sha256_hex_or "k" "m" "FB"))
+    (call println_bool (call equals h3 "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let r (call random_bytes_or (const u64 8) "FB"))
+    (call println_bool (call equals r "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let a (call aes128_gcm_encrypt_or "0123456789abcdef" "0123456789ab" "x" "" "FB"))
+    (call println_bool (call equals a "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let p (call pbkdf2_sha256_hex_or "password" "salt" (const u32 1) (const u32 16) "FB"))
+    (call println_bool (call equals p "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let k (call hkdf_sha256_or "ikm" "" "" (const u32 16) "FB"))
+    (call println_bool (call equals k "FB"))
+    (call println_i64 (call errno))
+    (call reset)
+    (let g (call ed25519_keygen))
+    (call println_bool (eq g (const i64 0)))
+    (call println_i64 (call errno))
+    (call reset)
+    (let v (call ed25519_verify "PK32" "m" "SIG64"))
+    (call println_bool v)
+    (call println_i64 (call errno))
+    (let c (call ct_equal "a" "a"))
+    (call println_bool c)
+    (return (const u32 0))))
+''').replace("PK32", "0" * 32).replace("SIG64", "0" * 64)
+
+FS_ASYNC_PROVIDER_SOURCE = '''
+(anl 1 (module provconf_fsasyncprovider)
+  (import "ROOT/lib/std/fs.anl"
+    (only async_backend async_pool_new async_pool_shutdown async_pool_free))
+  (import "ROOT/lib/std/os.anl" (only errno set_errno))
+  (import "ROOT/lib/std/io.anl" (only println_bool println_i64))
+  (import "ROOT/lib/std/string.anl" (only println_string))
+  (fn main (params) (ret u32) (effects io alloc task)
+    (call println_string (call async_backend))
+    (let old (call set_errno (const i64 0)))
+    (drop old)
+    (let p (call async_pool_new (const u32 1) (const u32 3)))
+    (if (gt p (const i64 0))
+      (do
+        (call println_bool (const bool true))
+        (call println_bool (call async_pool_shutdown p))
+        (call println_bool (call async_pool_free p)))
+      (do
+        (call println_bool (const bool false))
+        (call println_i64 (call errno))))
+    (return (const u32 0))))
+'''
+
+NET_PROVIDER_COMBO_SOURCE = '''
+(anl 1 (module provconf_netcombo)
+  (import "ROOT/lib/std/net.anl" (only tcp_listen (close net_close)))
+  (import "ROOT/lib/std/backend.anl" (only selected))
+  (import "ROOT/lib/std/os.anl" (only errno set_errno))
+  (import "ROOT/lib/std/io.anl" (only println_bool println_i64))
+  (import "ROOT/lib/std/string.anl" (only println_string))
+  (fn main (params) (ret u32) (effects io alloc)
+    (call println_string (call selected "net"))
+    (call println_string (call selected "async"))
+    (let old (call set_errno (const i64 0)))
+    (drop old)
+    (let l (call tcp_listen "127.0.0.1" (const u32 0) (const u32 4)))
+    (if (gt l (const i64 0))
+      (do
+        (call println_bool (const bool true))
+        (call net_close l))
+      (do
+        (call println_bool (const bool false))
+        (call println_i64 (call errno))))
     (return (const u32 0))))
 '''
 
@@ -925,7 +1044,14 @@ def main():
         tls_backend_src = T.write_source(tmp, "tls_backend.anl",
                                          TLS_BACKEND_SOURCE)
         def tls_expected(sel, err):
-            return f"{sel}\nfalse\n2\n{err}\n".encode()
+            return (
+                f"{sel}\n"
+                f"false\n2\n{err}\n"
+                f"false\n2\n{err}\n"
+                f"false\n2\n{err}\n"
+                f"false\n2\n{err}\n"
+                f"8\n{err}\n"
+            ).encode()
         T.run_pair("tls backend mbedtls", tls_backend_src,
                    tls_expected("mbedtls", 38),
                    env_extra={"ANLANG_TLS_BACKEND": "mbedtls"},
@@ -945,6 +1071,62 @@ def main():
                    env_extra={"ANLANG_BACKENDS_FILE": str(cfg_tls),
                               "ANLANG_TLS_BACKEND": "foo"},
                    tmp=tmp, exe_name="bin_tls_backend")
+
+        # 2c. Crypto provider selection fails closed (no silent OpenSSL fallback).
+        crypto_provider_src = T.write_source(tmp, "crypto_provider.anl",
+                                             CRYPTO_PROVIDER_SOURCE)
+        crypto_expected = (
+            "bogus\n"
+            + "true\n22\n" * 8
+            + "false\n22\n"
+            + "true\n"
+        ).encode()
+        T.run_pair("crypto backend unknown", crypto_provider_src,
+                   crypto_expected,
+                   env_extra={"ANLANG_CRYPTO_BACKEND": "bogus"},
+                   tmp=tmp, exe_name="bin_crypto_provider")
+
+        # 2d. Stdlib async file provider selection fails closed with stable errno.
+        fs_async_src = T.write_source(tmp, "fs_async_provider.anl",
+                                      FS_ASYNC_PROVIDER_SOURCE)
+        T.run_pair("fs async provider default", fs_async_src,
+                   b"threadpool\ntrue\ntrue\ntrue\n", tmp=tmp,
+                   exe_name="bin_fs_async_provider")
+        T.run_pair("fs async provider threadpool", fs_async_src,
+                   b"threadpool\ntrue\ntrue\ntrue\n",
+                   env_extra={"ANLANG_FS_ASYNC_BACKEND": "threadpool"},
+                   tmp=tmp, exe_name="bin_fs_async_provider")
+        T.run_pair("fs async provider io_uring", fs_async_src,
+                   b"io_uring\nfalse\n38\n",
+                   env_extra={"ANLANG_FS_ASYNC_BACKEND": "io_uring"},
+                   tmp=tmp, exe_name="bin_fs_async_provider")
+        T.run_pair("fs async provider unknown", fs_async_src,
+                   b"bogus\nfalse\n22\n",
+                   env_extra={"ANLANG_FS_ASYNC_BACKEND": "bogus"},
+                   tmp=tmp, exe_name="bin_fs_async_provider")
+
+        # 2e. net=anio validates async provider too (no invalid-async fallthrough).
+        net_combo_src = T.write_source(tmp, "net_provider_combo.anl",
+                                       NET_PROVIDER_COMBO_SOURCE)
+        for label, env_extra, expected in (
+            ("net anio async unknown",
+             {"ANLANG_NET_BACKEND": "anio", "ANLANG_ASYNC_BACKEND": "foo"},
+             b"anio\nfoo\nfalse\n22\n"),
+            ("net anio async kqueue",
+             {"ANLANG_NET_BACKEND": "anio", "ANLANG_ASYNC_BACKEND": "kqueue"},
+             b"anio\nkqueue\nfalse\n38\n"),
+            ("net anio async iocp",
+             {"ANLANG_NET_BACKEND": "anio", "ANLANG_ASYNC_BACKEND": "iocp"},
+             b"anio\niocp\nfalse\n38\n"),
+            ("net bogus async anio",
+             {"ANLANG_NET_BACKEND": "bogus", "ANLANG_ASYNC_BACKEND": "anio"},
+             b"bogus\nanio\nfalse\n22\n"),
+            ("net anio async epoll valid",
+             {"ANLANG_NET_BACKEND": "anio", "ANLANG_ASYNC_BACKEND": "epoll"},
+             b"anio\nepoll\ntrue\n"),
+        ):
+            T.run_pair(label, net_combo_src, expected, env_extra=env_extra,
+                       tmp=tmp, exe_name="bin_net_provider_combo")
 
         # 3. Async loop/timer handle lifecycle (both providers).
         lifecycle_src = T.write_source(tmp, "lifecycle.anl", LIFECYCLE_SOURCE)

@@ -3,6 +3,8 @@
 #include "anlangc/win_compat.h"
 #else
 #include <dlfcn.h>
+#include <errno.h>
+#define ANL_EINVAL EINVAL
 #endif
 #include <pthread.h>
 #include <stdint.h>
@@ -68,6 +70,15 @@ static anl_crypto_api g_api;
 
 static int use_mbedtls(void) {
   return anl_backend_is("crypto", 6, "mbedtls", 7) != 0;
+}
+
+/* Only the two implemented providers are valid. Unknown names fail closed
+   with EINVAL instead of silently loading OpenSSL. */
+static int crypto_provider_ok(void) {
+  if (anl_backend_is("crypto", 6, "openssl", 7) ||
+      anl_backend_is("crypto", 6, "mbedtls", 7)) return 1;
+  errno = ANL_EINVAL;
+  return 0;
 }
 
 static pthread_once_t g_api_once = PTHREAD_ONCE_INIT;
@@ -138,6 +149,7 @@ static void crypto_load_impl(void) {
 }
 
 static int crypto_load(void) {
+  if (!crypto_provider_ok()) return 0;
   (void)pthread_once(&g_api_once, crypto_load_impl);
   return g_api.available;
 }

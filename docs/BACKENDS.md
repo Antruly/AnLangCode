@@ -10,16 +10,17 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 | Provider | Env var | Default | Available now | Future/replacement |
 |---|---|---|---|---|
 | json | `ANLANG_JSON_BACKEND` | `native` | `native` (pure AnLang SIMD DOM + validate) | community providers |
-| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305, plus bundled RFC 8032 Ed25519 / RFC 7748 X25519 on vendored SHA-512) | community providers |
+| crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305, plus bundled RFC 8032 Ed25519 / RFC 7748 X25519 on vendored SHA-512); unknown names fail closed with `EINVAL` (no silent OpenSSL fallback; provider-backed APIs return fallback/empty/`0`/`false`), pure `ct_equal`/PEM helpers stay provider-independent (`make crypto-test`, `make provider-conformance-test`) | community providers |
 | regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE); `compile_result`/`match_span`/`matches_span` return explicit errno result enums alongside legacy APIs; reserved `pcre2`/`native` fail closed with `ENOSYS`, unknown names with `EINVAL`, Windows `posix` fails with `ENOSYS` (`make regex-test`, `make provider-conformance-test`) | pcre2/native |
 | zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz); `*_result` APIs return explicit errno result enums (`EINVAL`/`EFBIG`/`ENOMEM`/`EIO`), legacy APIs keep fallback/empty-string plus errno; reserved `miniz` fails closed with `ENOSYS`, unknown names with `EINVAL` (`make zlib-test`, `make provider-conformance-test`) | miniz/community |
 | tls | `ANLANG_TLS_BACKEND` | `openssl` | `openssl` (Linux runtime dlopen; Windows returns `ENOSYS`); `mbedtls` is a reserved name and fails closed (`ENOSYS` + `tls.last_error()==2`), unknown names fail with `EINVAL`, never a silent OpenSSL fallback (`make tls-test`, `make provider-conformance-test`) | `mbedtls` TLS (post-1.0) |
 | map | `ANLANG_MAP_BACKEND` | `native` | `native` (`std.map`, open-addressing hash table) | third-party |
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |
 | vec | `ANLANG_VEC_BACKEND` | `native` | `native` (`std.vec`) | community |
-| net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll fallback), `anio` (`std.net` TCP delegated to `std.anio_tcp`/`std.anio_op_tcp` when `net=anio` or `async=anio`; `make net-anio-test`); unknown providers fail explicitly with `EINVAL` | future async/community |
+| net | `ANLANG_NET_BACKEND` | `posix` | `posix` (`std.net` TCP + poll fallback), `anio` (`std.net` TCP delegated to `std.anio_tcp`/`std.anio_op_tcp` when `net=anio` or `async=anio`; `make net-anio-test`); both `net` and `async` are validated even for `net=anio`, so unknown/reserved names fail TCP explicitly with `EINVAL`/`ENOSYS` (`make provider-conformance-test`) | future async/community |
 | async | `ANLANG_ASYNC_BACKEND` | `epoll` (Linux) | `epoll` platform loop; optional `io_uring` provider on Linux; optional `anio` provider backed by the vendored pure-AnLang `std.anio` epoll loop/op model (loop/ready/timer registration via `std.net.fd` and `std.async.timer_fd`, `std.sched` op tokens/deadlines; `make async-anio-test`); `kqueue` (BSD/macOS) and IOCP (Windows) runtime primitives behind compile guards, Linux stub-verified with real-platform paths unverified ([design](OS_BACKENDS.md)); duplicate `add` of an active handle returns `false` + `EEXIST` consistently on `epoll`/`io_uring`/`anio` | `kqueue` / IOCP `std.async` providers (still return `ENOSYS` when unavailable) |
-| coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime | compiler-lowered coroutine providers |
+| fs_async | `ANLANG_FS_ASYNC_BACKEND` | `threadpool` | `threadpool` (`std.fs` async worker pool, env-only selection); reserved `io_uring` returns `0` + `ENOSYS`, unknown names return `0` + `EINVAL`, never a silent fallback (`make fs-async-test`, `make provider-conformance-test`) | Linux `io_uring` async file provider |
+| coro | `ANLANG_CORO_BACKEND` | `native` | `native` stackless state runtime (observability-only key per [OS_BACKENDS.md](OS_BACKENDS.md) 1.0 matrix) | compiler-lowered coroutine providers |
 
 The `std.backend` module exposes `selected(provider)` and `is(provider, name)` so application
 and library code can inspect the active provider. `std.json` uses the pure
@@ -51,7 +52,7 @@ single implementation.
 Concrete engines sit below that abstraction as replaceable provider adapters:
 
 - JSON: pure AnLang SIMD DOM/iterate validator (`native`)
-- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset for crypto; TLS/X.509 is OpenSSL-only and fails closed with `ENOSYS`/`EINVAL` for other configured names
+- crypto/TLS: `openssl` (runtime dlopen) or vendored `mbedtls` subset for crypto (unknown crypto names fail closed with `EINVAL`, no silent OpenSSL fallback); TLS/X.509 is OpenSSL-only and fails closed with `ENOSYS`/`EINVAL` for other configured names
 - regex: POSIX ERE (`posix`)
 - compression: system `zlib`
 - network: POSIX sockets (`posix` default blocking/poll fallback; `anio` delegates `std.net` TCP to the vendored `std.anio_tcp`/`std.anio_op_tcp` op model with stable op tokens/deadlines, keeping UDP/Unix on the runtime path)

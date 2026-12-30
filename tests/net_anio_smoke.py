@@ -400,6 +400,18 @@ def main():
             ("unknown async provider", {"ANLANG_ASYNC_BACKEND": "bogus"}, "posix", "bogus", False, 22),
             ("reserved async kqueue", {"ANLANG_ASYNC_BACKEND": "kqueue"}, "posix", "kqueue", False, 38),
             ("reserved async iocp", {"ANLANG_ASYNC_BACKEND": "iocp"}, "posix", "iocp", False, 38),
+            ("net anio async unknown", {"ANLANG_NET_BACKEND": "anio",
+                                        "ANLANG_ASYNC_BACKEND": "bogus"},
+             "anio", "bogus", False, 22),
+            ("net anio async kqueue", {"ANLANG_NET_BACKEND": "anio",
+                                       "ANLANG_ASYNC_BACKEND": "kqueue"},
+             "anio", "kqueue", False, 38),
+            ("net anio async iocp", {"ANLANG_NET_BACKEND": "anio",
+                                     "ANLANG_ASYNC_BACKEND": "iocp"},
+             "anio", "iocp", False, 38),
+            ("unknown net async anio", {"ANLANG_NET_BACKEND": "bogus",
+                                        "ANLANG_ASYNC_BACKEND": "anio"},
+             "bogus", "anio", False, 22),
         ]
         for label, env_extra, nsel, asel, ok, errno in cases:
             run_pair(label, provider_src,
