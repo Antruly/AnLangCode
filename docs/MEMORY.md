@@ -22,12 +22,23 @@ allocate immutable byte buffers from a process-lifetime string arena.
   deterministic (interpreter `thread.spawn` runs workers synchronously).
 - Length arithmetic is checked before allocation; overflow aborts.
 - Allocation failure aborts instead of returning a partially initialized value.
-- The generated `main` calls `anl_str_cleanup()` before returning; abort paths also
-  call cleanup before `abort()`, so all registered string blocks are `free`d at
-  process exit. This keeps ASan/LSAN leak checks clean. `anl_str_cleanup()` detaches
-  the list under the same lock before freeing, so it cannot corrupt the list or race
-  with concurrent unlink; callers must still join all threads before `main` returns
-  because freeing blocks still referenced by a live worker is a use-after-free.
+- When the module uses `thread.spawn`/`thread.join`, the generated `main` calls
+  `anl_thread_drain()` to block-join all residual workers before calling
+  `anl_str_cleanup()` and returning; abort paths also call cleanup
+  before `abort()`, so all registered string blocks are `free`d at process exit. This
+  keeps ASan/LSAN leak checks clean. `anl_thread_drain()` skips the calling thread,
+  is idempotent and joins unjoined workers (including nested children spawned by
+  workers) before runtime cleanup, so arena blocks referenced by a live worker are
+  not freed early. `anl_str_cleanup()` detaches the list under the same lock before
+  freeing, so it cannot corrupt the list or race with concurrent unlink; C ABI
+  shared/static libraries have no generated `main` and must stop/drain their own
+  threads before process exit or unload.
+- Coroutine owned-string slot buffers (`runtime/anl_coro_runtime.c`) use a separate
+  process-lifetime list whose mutations and one-time `atexit` registration are
+  protected by an internal `pthread_mutex_t` and `pthread_once`; remaining buffers
+  are freed at process cleanup after the generated `main` has drained workers.
+  Forged/stale coroutine handles remain thread-local and are rejected without
+  dereference.
 - C ABI `--shared` and `--static` libraries have no generated `main`; they never call
   `anl_str_cleanup()` themselves, so process-lifetime arena blocks remain allocated
   until process exit. The allocation, formatting, `bytes`/`vec`/`strbuf`, pin/unpin,
@@ -74,9 +85,10 @@ for the full deprecation and compatibility timetable.
 - The C-entry `main` wrapper is the current cleanup boundary; callbacks/threads
   entering through FFI must not outlive the process string arena. In C ABI shared or
   static libraries there is no generated `main`, so the arena stays process-lifetime
-  and has no per-library reset today. The arena list operations are synchronized, but
-  cleanup must still run only after all worker threads are joined and no thread is
-  using a string from the arena.
+  and has no per-library reset today. The generated `main` drains residual workers
+  before cleanup; in C ABI libraries or explicit cleanup paths, cleanup must still
+  run only after all worker threads are joined and no thread is using a string from
+  the arena.
 - Future work: reference-counted strings or further stack/SSO representations for
   short strings; explicit growable buffers with per-string reclamation are already
   provided by `std.mstr` rather than reference-counted `string` values.

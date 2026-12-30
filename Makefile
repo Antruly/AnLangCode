@@ -651,6 +651,10 @@ thread-test: all
 thread-arena-test: all
 	python3 tests/thread_string_arena_smoke.py
 
+thread-exit-test: all
+	@$(MAKE) SANITIZE=1 build-san/anlangc
+	python3 tests/thread_exit_smoke.py
+
 string-thread-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/string_thread_safety_smoke.py

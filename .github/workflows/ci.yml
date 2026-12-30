@@ -412,6 +412,7 @@ jobs:
           thread-eval-test
           thread-test
           thread-arena-test
+          thread-exit-test
           string-thread-test
           sync-runtime-test
           sync-prim-test
