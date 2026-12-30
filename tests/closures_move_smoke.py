@@ -785,7 +785,8 @@ def test_negative_moves():
 
     for label, mode, code, rule, msg in (
             ("borrow_mut", "(borrow-mut x)", "E_UNSUPPORTED", "TYPE",
-             "closure capture mode is not supported in this version"),
+             "borrow-mut closure capture x can only be used with deref, "
+             "write or field projection in this version"),
             ("borrow_malformed", "(borrow)", "E_TYPE_INVALID", "ANL",
              "malformed closure capture")):
         expect_reject("capture_" + label, f'''(anl 1

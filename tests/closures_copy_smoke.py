@@ -423,7 +423,8 @@ def test_negative_closures():
 
     for label, mode, code, rule, msg in (
             ("borrow_mut", "(borrow-mut x)", "E_UNSUPPORTED", "TYPE",
-             "closure capture mode is not supported in this version"),
+             "borrow-mut closure capture x can only be used with deref, "
+             "write or field projection in this version"),
             ("borrow_malformed", "(borrow)", "E_TYPE_INVALID", "ANL",
              "malformed closure capture")):
         expect_reject("capture_" + label, f'''(anl 1
@@ -691,10 +692,10 @@ def test_negative_closures():
       (blocks
         (block @entry
           (let %0 (const u32 1))
-          (let %1 (capture.env (borrow-mut r $x)))
+          (let %1 (capture.env (borrow-mut $x)))
           (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "closure capture mode is not supported in this version",
+''', "E_TYPE_INVALID", "TYPE",
+       "malformed capture.env operand",
        filename="main.anlir", core=True)
 
     # public interface (.anh / anhi) rejects closure signatures

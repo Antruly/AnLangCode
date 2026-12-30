@@ -904,17 +904,15 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       const bool is_copy = is_form(cap, "copy");
       const bool is_move = is_form(cap, "move");
       const bool is_borrow = is_form(cap, "borrow");
-      if (is_form(cap, "borrow-mut")) {
-        return core_fail_at_code(p, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                                 "closure capture mode is not supported in "
-                                 "this version");
-      }
+      const bool is_borrow_mut = is_form(cap, "borrow-mut");
       const size_t want = is_copy || is_move ? 2u : 3u;
-      if ((!is_copy && !is_move && !is_borrow) || cap->as.list.len != want) {
+      if ((!is_copy && !is_move && !is_borrow && !is_borrow_mut) ||
+          cap->as.list.len != want) {
         return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "malformed capture environment type");
       }
-      if (is_borrow && !is_ident_atom(cap->as.list.items[1])) {
+      if ((is_borrow || is_borrow_mut) &&
+          !is_ident_atom(cap->as.list.items[1])) {
         return core_fail_at_code(p, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "invalid closure capture region");
       }

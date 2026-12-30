@@ -475,7 +475,8 @@ def test_negative_borrows():
     (drop f)
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
-       "closure capture mode is not supported in this version")
+       "borrow-mut closure capture x can only be used with deref, write or "
+       "field projection in this version")
 
     expect_reject("unsafe_borrow", '''(anl 1
   (module smoke.bneg_unsafe)
@@ -721,10 +722,10 @@ def test_negative_borrows():
       (blocks (block @entry
         (let %0 (const u32 1))
         (store $x %0)
-        (let %1 (capture.env (borrow-mut r $x)))
+        (let %1 (capture.env (borrow-mut r (field $x x))))
         (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "closure capture mode is not supported in this version",
+''', "E_TYPE_INVALID", "TYPE",
+       "capture.env requires a local place operand",
        filename="main.anlir", core=True)
 
     expect_reject("core_unknown_region", '''(anlir 1

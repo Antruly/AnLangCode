@@ -2690,12 +2690,6 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
                             ANL_DIAG_TYPE_INVALID, "TYPE",
                             "malformed closure capture");
           }
-          if (is_borrow_mut) {
-            return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                            "closure capture mode is not supported in this "
-                            "version");
-          }
-          (void)is_borrow;
           bool declared = false;
           for (size_t ri = 0; ri < closure_region_count; ++ri) {
             if (atoms_equal(closure_regions[ri], cap->as.list.items[1])) {
@@ -2707,8 +2701,14 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
             return chk_fail(chk, cap->as.list.items[1],
                             ANL_DIAG_UNKNOWN_NAME, "NAME", "unknown region");
           }
-          captures[i].kind = ANL_CAPTURE_BORROW;
+          if (is_borrow_mut && cap_type->kind == ANL_SEM_SHARED) {
+            return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                            "cannot mutably borrow shared handle");
+          }
+          captures[i].kind =
+              is_borrow_mut ? ANL_CAPTURE_BORROW_MUT : ANL_CAPTURE_BORROW;
           captures[i].region = cap->as.list.items[1];
+          (void)is_borrow;
         }
         captures[i].type = cap_type;
       }
@@ -2743,18 +2743,15 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
       const bool is_copy = is_form(cap, "copy");
       const bool is_move = is_form(cap, "move");
       const bool is_borrow = is_form(cap, "borrow");
-      if (is_form(cap, "borrow-mut")) {
-        return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                        "closure capture mode is not supported in this "
-                        "version");
-      }
+      const bool is_borrow_mut = is_form(cap, "borrow-mut");
       const size_t want = is_copy || is_move ? 2u : 3u;
-      if ((!is_copy && !is_move && !is_borrow) ||
+      if ((!is_copy && !is_move && !is_borrow && !is_borrow_mut) ||
           cap->as.list.len != want) {
         return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "malformed capture environment type");
       }
-      if (is_borrow && !is_ident_atom(cap->as.list.items[1])) {
+      if ((is_borrow || is_borrow_mut) &&
+          !is_ident_atom(cap->as.list.items[1])) {
         return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "invalid region name");
       }
@@ -2771,8 +2768,13 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
         return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "closure copy capture requires a Copy type");
       }
-      if (is_borrow) {
-        captures[i].kind = ANL_CAPTURE_BORROW;
+      if (is_borrow_mut && cap_type->kind == ANL_SEM_SHARED) {
+        return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                        "cannot mutably borrow shared handle");
+      }
+      if (is_borrow || is_borrow_mut) {
+        captures[i].kind = is_borrow_mut ? ANL_CAPTURE_BORROW_MUT
+                                         : ANL_CAPTURE_BORROW;
         captures[i].region = cap->as.list.items[1];
       } else {
         captures[i].kind = is_move ? ANL_CAPTURE_MOVE : ANL_CAPTURE_COPY;
@@ -6352,18 +6354,15 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
     const bool is_copy = is_form(cap, "copy");
     const bool is_move = is_form(cap, "move");
     const bool is_borrow = is_form(cap, "borrow");
-    if (is_form(cap, "borrow-mut")) {
-      return chk_fail(chk, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                      "closure capture mode is not supported in this "
-                      "version");
-    }
+    const bool is_borrow_mut = is_form(cap, "borrow-mut");
     const size_t want = is_copy || is_move ? 2u : 3u;
-    if ((!is_copy && !is_move && !is_borrow) ||
+    if ((!is_copy && !is_move && !is_borrow && !is_borrow_mut) ||
         cap->as.list.len != want) {
       return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "malformed capture.env operand");
     }
-    if (is_borrow && !is_ident_atom(cap->as.list.items[1])) {
+    if ((is_borrow || is_borrow_mut) &&
+        !is_ident_atom(cap->as.list.items[1])) {
       return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "invalid region name");
     }
@@ -6378,8 +6377,14 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return chk_fail(chk, place, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "raw pointer types are not allowed in closure types");
     }
-    if (is_borrow) {
-      captures[i].kind = ANL_CAPTURE_BORROW;
+    if (is_borrow_mut && place_type != NULL &&
+        place_type->kind == ANL_SEM_SHARED) {
+      return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "cannot mutably borrow shared handle");
+    }
+    if (is_borrow || is_borrow_mut) {
+      captures[i].kind = is_borrow_mut ? ANL_CAPTURE_BORROW_MUT
+                                       : ANL_CAPTURE_BORROW;
       captures[i].region = cap->as.list.items[1];
     } else {
       captures[i].kind = is_move ? ANL_CAPTURE_MOVE : ANL_CAPTURE_COPY;
@@ -6414,10 +6419,11 @@ static bool check_capture_get_op(anl_fn_ctx *fc, const anl_sexpr *form,
                     "capture slot index is out of range");
   }
   const anl_capture_kind kind = env_type->captures[index].kind;
-  if (kind == ANL_CAPTURE_BORROW) {
-    anl_sem_type *ref = type_region_ref(chk, ANL_SEM_REF,
-                                        env_type->captures[index].region,
-                                        env_type->captures[index].type);
+  if (kind == ANL_CAPTURE_BORROW || kind == ANL_CAPTURE_BORROW_MUT) {
+    anl_sem_type *ref = type_region_ref(
+        chk, kind == ANL_CAPTURE_BORROW_MUT ? ANL_SEM_REF_MUT : ANL_SEM_REF,
+        env_type->captures[index].region,
+        env_type->captures[index].type);
     if (ref == NULL) return false;
     *result_type = ref;
   } else if (kind == ANL_CAPTURE_COPY || kind == ANL_CAPTURE_MOVE) {
@@ -6458,6 +6464,10 @@ static bool check_capture_set_op(anl_fn_ctx *fc, const anl_sexpr *form) {
     if (kind == ANL_CAPTURE_BORROW) {
       return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "cannot mutate shared borrow capture");
+    }
+    if (kind == ANL_CAPTURE_BORROW_MUT) {
+      return chk_fail(chk, form, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "cannot mutate borrow-mut capture");
     }
     return chk_fail(chk, form, ANL_DIAG_UNSUPPORTED, "TYPE",
                     "closure capture mode is not supported in this version");
@@ -19667,8 +19677,8 @@ bool anl_check_capture_env_type_full(anl_type_checker *chk,
     const anl_capture_kind kind = kinds != NULL ? kinds[i] : ANL_CAPTURE_COPY;
     if (types[i] == NULL ||
         (kind != ANL_CAPTURE_COPY && kind != ANL_CAPTURE_MOVE &&
-         kind != ANL_CAPTURE_BORROW) ||
-        (kind == ANL_CAPTURE_BORROW &&
+         kind != ANL_CAPTURE_BORROW && kind != ANL_CAPTURE_BORROW_MUT) ||
+        ((kind == ANL_CAPTURE_BORROW || kind == ANL_CAPTURE_BORROW_MUT) &&
          (regions == NULL || regions[i] == NULL ||
           !is_ident_atom(regions[i])))) {
       chk_fail(chk, NULL, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -19685,9 +19695,16 @@ bool anl_check_capture_env_type_full(anl_type_checker *chk,
                "raw pointer types are not allowed in closure types");
       return false;
     }
+    if (kind == ANL_CAPTURE_BORROW_MUT && types[i]->kind == ANL_SEM_SHARED) {
+      chk_fail(chk, NULL, ANL_DIAG_TYPE_INVALID, "TYPE",
+               "cannot mutably borrow shared handle");
+      return false;
+    }
     captures[i].kind = kind;
     captures[i].type = types[i];
-    if (kind == ANL_CAPTURE_BORROW) captures[i].region = regions[i];
+    if (kind == ANL_CAPTURE_BORROW || kind == ANL_CAPTURE_BORROW_MUT) {
+      captures[i].region = regions[i];
+    }
   }
   anl_sem_type *env = type_capture_env(chk, captures, count);
   if (env == NULL) return false;
@@ -19789,7 +19806,8 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
     memcpy(captures, env_type->captures,
            env_type->capture_count * sizeof(anl_sem_capture));
     for (size_t i = 0; i < env_type->capture_count; ++i) {
-      if (env_type->captures[i].kind == ANL_CAPTURE_BORROW &&
+      if ((env_type->captures[i].kind == ANL_CAPTURE_BORROW ||
+           env_type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) &&
           env_type->captures[i].region != NULL) {
         region_count += 1u;
       }
@@ -19801,7 +19819,8 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
       if (regions == NULL) return false;
       size_t ri = 0u;
       for (size_t i = 0; i < env_type->capture_count; ++i) {
-        if (env_type->captures[i].kind != ANL_CAPTURE_BORROW ||
+        if ((env_type->captures[i].kind != ANL_CAPTURE_BORROW &&
+             env_type->captures[i].kind != ANL_CAPTURE_BORROW_MUT) ||
             env_type->captures[i].region == NULL) {
           continue;
         }

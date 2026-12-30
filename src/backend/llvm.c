@@ -1050,7 +1050,8 @@ static void ssa_scan_addr(bfn *f, bool taken[256], const anl_sexpr *e) {
   if (atom_eq(h, "capture.env")) {
     for (size_t i = 1; i < e->as.list.len; ++i) {
       const anl_sexpr *cap = e->as.list.items[i];
-      if (form_is(cap, "borrow") && cap->as.list.len == 3u) {
+      if ((form_is(cap, "borrow") || form_is(cap, "borrow-mut")) &&
+          cap->as.list.len == 3u) {
         ssa_mark_in(f, taken, cap->as.list.items[2]);
       }
     }
@@ -4020,21 +4021,19 @@ static bool b_capture_env_layout(bctx *b, const anl_sexpr *capture_list,
     const bool is_copy = form_is(cap, "copy");
     const bool is_move = form_is(cap, "move");
     const bool is_borrow = form_is(cap, "borrow");
-    if (form_is(cap, "borrow-mut")) {
-      return bfail(b, cap,
-                   "closure capture mode is not supported in this version");
-    }
+    const bool is_borrow_mut = form_is(cap, "borrow-mut");
+    const bool is_loan = is_borrow || is_borrow_mut;
     const size_t want = is_copy || is_move ? 2u : 3u;
-    if ((!is_copy && !is_move && !is_borrow) || cap->as.list.len != want) {
+    if ((!is_copy && !is_move && !is_loan) || cap->as.list.len != want) {
       return bfail(b, cap, "malformed closure capture");
     }
     const anl_sexpr *ty = NULL;
-    if (is_borrow) {
+    if (is_loan) {
       if (!is_ident_atom(cap->as.list.items[1])) {
         return bfail(b, cap, "invalid closure capture region");
       }
-      ty = b_region_ref_type(b, "ref", cap->as.list.items[1],
-                             cap->as.list.items[2]);
+      ty = b_region_ref_type(b, is_borrow_mut ? "ref-mut" : "ref",
+                             cap->as.list.items[1], cap->as.list.items[2]);
       if (ty == NULL) return false;
     } else {
       ty = cap->as.list.items[1];
@@ -4078,7 +4077,10 @@ static const anl_sexpr *b_closure_type_from_lift(bctx *b,
   size_t region_count = 0u;
   for (size_t i = 1; i < capture_env->as.list.len; ++i) {
     const anl_sexpr *cap = capture_env->as.list.items[i];
-    if (!form_is(cap, "borrow") || cap->as.list.len != 3u) continue;
+    if ((!form_is(cap, "borrow") && !form_is(cap, "borrow-mut")) ||
+        cap->as.list.len != 3u) {
+      continue;
+    }
     const anl_sexpr *r = cap->as.list.items[1];
     bool seen = false;
     for (size_t k = 0; k < region_count; ++k) {
@@ -4302,19 +4304,17 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       const bool is_copy = form_is(cap, "copy");
       const bool is_move = form_is(cap, "move");
       const bool is_borrow = form_is(cap, "borrow");
-      if (form_is(cap, "borrow-mut")) {
-        return bfail(b, cap,
-                     "closure capture mode is not supported in this version");
-      }
+      const bool is_borrow_mut = form_is(cap, "borrow-mut");
+      const bool is_loan = is_borrow || is_borrow_mut;
       const size_t want = is_copy || is_move ? 2u : 3u;
-      if ((!is_copy && !is_move && !is_borrow) ||
+      if ((!is_copy && !is_move && !is_loan) ||
           cap->as.list.len != want) {
         return bfail(b, cap, "malformed capture.env operand");
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
       const anl_sexpr *cty = NULL;
       char *val = NULL;
-      if (is_borrow) {
+      if (is_loan) {
         char *src_ptr = NULL;
         size_t src_align = 0;
         if (!place_ptr_ex(f, place, &cty, &src_ptr, &src_align)) return false;
@@ -4328,13 +4328,15 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
       if (cty == NULL) {
         return bfail(b, place, "closure capture has no known type");
       }
-      anl_sexpr *item = b_sexpr_list(b, is_borrow ? 3u : 2u);
+      anl_sexpr *item = b_sexpr_list(b, is_loan ? 3u : 2u);
       if (item == NULL) return false;
-      if (is_borrow) {
+      if (is_loan) {
         if (!is_ident_atom(cap->as.list.items[1])) {
           return bfail(b, cap, "invalid closure capture region");
         }
-        item->as.list.items[0] = b_sexpr_atom(b, "borrow", 6);
+        item->as.list.items[0] =
+            b_sexpr_atom(b, is_borrow_mut ? "borrow-mut" : "borrow",
+                         is_borrow_mut ? 10 : 6);
         item->as.list.items[1] = (anl_sexpr *)cap->as.list.items[1];
         item->as.list.items[2] = (anl_sexpr *)cty;
         if (item->as.list.items[0] == NULL) return false;
@@ -4468,8 +4470,10 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
                               ? "cannot mutate copy capture"
                               : form_is(cap_form, "borrow")
                                     ? "cannot mutate shared borrow capture"
-                                    : "closure capture mode is not supported "
-                                      "in this version");
+                                    : form_is(cap_form, "borrow-mut")
+                                          ? "cannot mutate borrow-mut capture"
+                                          : "closure capture mode is not "
+                                            "supported in this version");
     }
     const anl_sexpr *types[64];
     size_t offsets[64];

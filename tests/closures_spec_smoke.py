@@ -568,7 +568,8 @@ def test_rejections():
               (return (add x y))))
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
-             "closure capture mode is not supported in this version"),
+             "borrow-mut closure capture x can only be used with deref, "
+             "write or field projection in this version"),
         ("lambda_expr", "main.anl", '''(anl 1
   (module smoke.clos_neg_lambda)
   (fn main (params) (ret u32) (effects)
@@ -610,12 +611,12 @@ def test_rejections():
   (module smoke.clos_neg_type_param)
   (fn apply (params (f (closure (regions r)
                           (params u32) (ret u32) (effects)
-                          (captures (borrow-mut r u32)))))
+                          (captures (borrow-mut r (shared u32))))))
     (ret u32) (effects)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-             "closure capture mode is not supported in this version"),
+''', "E_TYPE_INVALID", "TYPE",
+             "cannot mutably borrow shared handle"),
         ("closure_type_return", "main.anl", '''(anl 1
   (module smoke.clos_neg_type_return)
   (fn make (params) (ret (closure (params u32) (ret u32) (effects)

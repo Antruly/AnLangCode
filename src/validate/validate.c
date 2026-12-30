@@ -287,7 +287,57 @@ static bool parse_nonneg_decimal_atom(const anl_sexpr *expr, size_t *out) {
 static bool closure_has_move_captures(const anl_sem_type *type) {
   if (type == NULL || type->kind != ANL_SEM_CLOSURE) return false;
   for (size_t i = 0; i < type->capture_count; ++i) {
-    if (type->captures[i].kind == ANL_CAPTURE_MOVE) return true;
+    if (type->captures[i].kind == ANL_CAPTURE_MOVE ||
+        type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool type_contains_borrow_mut_closure(const anl_sem_type *type,
+                                             int depth) {
+  if (type == NULL || depth > 16) return false;
+  switch (type->kind) {
+    case ANL_SEM_CLOSURE:
+    case ANL_SEM_CAPTURE_ENV:
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) return true;
+        if (type_contains_borrow_mut_closure(type->captures[i].type,
+                                             depth + 1)) {
+          return true;
+        }
+      }
+      return false;
+    case ANL_SEM_ARRAY:
+      return type_contains_borrow_mut_closure(type->element, depth + 1);
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return type_contains_borrow_mut_closure(type->inner, depth + 1);
+    default:
+      return false;
+  }
+}
+
+static const anl_sem_type *fn_ctx_operand_type(const anl_fn_ctx *fc,
+                                              const anl_sexpr *name);
+
+static bool validator_reject_borrow_mut_arg(anl_fn_val *fnv,
+                                            const anl_sexpr *operand,
+                                            const char *message,
+                                            bool report) {
+  const anl_sem_type *type = fn_ctx_operand_type(fnv->fc, operand);
+  if (!type_contains_borrow_mut_closure(type, 0)) return true;
+  if (report) {
+    val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "TYPE",
+             message);
   }
   return false;
 }
@@ -3822,15 +3872,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       const bool is_copy = is_form(cap, "copy");
       const bool is_move = is_form(cap, "move");
       const bool is_borrow = is_form(cap, "borrow");
-      if (is_form(cap, "borrow-mut")) {
-        if (report) {
-          val_fail(fnv->validator, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
-                   "closure capture mode is not supported in this version");
-        }
-        return false;
-      }
+      const bool is_borrow_mut = is_form(cap, "borrow-mut");
+      const bool is_loan = is_borrow || is_borrow_mut;
       const size_t want = is_copy || is_move ? 2u : 3u;
-      if ((!is_copy && !is_move && !is_borrow) ||
+      if ((!is_copy && !is_move && !is_loan) ||
           cap->as.list.len != want) {
         if (report) {
           val_fail(fnv->validator, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -3839,8 +3884,16 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         return false;
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
-      if (is_borrow &&
-          !check_new_loan_conflict(fnv, state, place, false, report, op)) {
+      if (!validator_reject_borrow_mut_arg(
+              fnv, place,
+              "nested closure captures of borrow-mut closures are not "
+              "supported in this version",
+              report)) {
+        return false;
+      }
+      if (is_loan &&
+          !check_new_loan_conflict(fnv, state, place, is_borrow_mut, report,
+                                   op)) {
         return false;
       }
       if (!check_access_conflict(fnv, state, place, is_move, report)) {
@@ -3853,7 +3906,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
         }
         return false;
       }
-      if (is_borrow) {
+      if (is_loan) {
         const size_t loan_idx = cap_site_loan_index(fnv, cap);
         if (loan_idx != (size_t)-1 && loan_idx < fnv->loan_count) {
           state->loans[loan_idx] = (uint8_t)ANL_LOAN_ACTIVE;
@@ -3937,8 +3990,10 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
                      ? "cannot mutate copy capture"
                      : kind == ANL_CAPTURE_BORROW
                            ? "cannot mutate shared borrow capture"
-                           : "closure capture mode is not supported in this "
-                             "version");
+                           : kind == ANL_CAPTURE_BORROW_MUT
+                                 ? "cannot mutate borrow-mut capture"
+                                 : "closure capture mode is not supported in "
+                                   "this version");
       }
       return false;
     }
@@ -3996,6 +4051,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
     }
     for (size_t i = 2u; i < len; ++i) {
+      if (!validator_reject_borrow_mut_arg(
+              fnv, items[i],
+              "passing borrow-mut closures across functions is not supported "
+              "in this version",
+              report)) {
+        return false;
+      }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
@@ -4173,8 +4235,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     }
     const size_t index = place_key_index(fnv, items[1]);
     if (index == (size_t)-1) {
-      if (is_list(items[1]) && items[1]->as.list.len >= 1 &&
-          atom_is(items[1]->as.list.items[0], "deref")) {
+      if (place_contains_deref(items[1])) {
         if (report && temp_is_frame_tainted(fnv, items[2])) {
           const anl_sem_type *vtype = temp_type_for_taint(fnv, items[2]);
           if (vtype != NULL &&
@@ -4693,6 +4754,14 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     for (size_t i = start; i < len; ++i) {
       const anl_sexpr *field = items[i];
       if (is_list(field) && field->as.list.len == 3 &&
+          !validator_reject_borrow_mut_arg(
+              fnv, field->as.list.items[2],
+              "borrow-mut closures cannot be stored in aggregates in this "
+              "version",
+              report)) {
+        return false;
+      }
+      if (is_list(field) && field->as.list.len == 3 &&
           !consume_temp_operand(fnv, state, field->as.list.items[2],
                                 report)) {
         return false;
@@ -4709,6 +4778,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "make.array")) {
     bool tainted = false;
     for (size_t i = 2; i < len; ++i) {
+      if (!validator_reject_borrow_mut_arg(
+              fnv, items[i],
+              "borrow-mut closures cannot be stored in aggregates in this "
+              "version",
+              report)) {
+        return false;
+      }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
@@ -4723,6 +4799,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "call")) {
     bool arg_tainted = false;
     for (size_t i = 2; i < len; ++i) {
+      if (!validator_reject_borrow_mut_arg(
+              fnv, items[i],
+              "passing borrow-mut closures across functions is not supported "
+              "in this version",
+              report)) {
+        return false;
+      }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
@@ -4755,6 +4838,13 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       return false;
     }
     for (size_t i = 2; i < len; ++i) {
+      if (!validator_reject_borrow_mut_arg(
+              fnv, items[i],
+              "passing borrow-mut closures across functions is not supported "
+              "in this version",
+              report)) {
+        return false;
+      }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
       }
@@ -6222,7 +6312,10 @@ static bool build_fn_infos(anl_validator *val, anl_fn_ctx *fc,
       const anl_sexpr *op = instruction_op_form(block->as.list.items[j]);
       if (!is_form(op, "capture.env")) continue;
       for (size_t k = 1; k < op->as.list.len; ++k) {
-        if (is_form(op->as.list.items[k], "borrow")) cap_site_count += 1u;
+        if (is_form(op->as.list.items[k], "borrow") ||
+            is_form(op->as.list.items[k], "borrow-mut")) {
+          cap_site_count += 1u;
+        }
       }
     }
   }
@@ -6258,7 +6351,7 @@ static bool build_fn_infos(anl_validator *val, anl_fn_ctx *fc,
         if (!is_form(op, "capture.env")) continue;
         for (size_t k = 1; k < op->as.list.len; ++k) {
           const anl_sexpr *cap = op->as.list.items[k];
-          if (!is_form(cap, "borrow")) continue;
+          if (!is_form(cap, "borrow") && !is_form(cap, "borrow-mut")) continue;
           fnv->cap_sites[si].cap = cap;
           fnv->cap_sites[si].loan_index = base_loan_count + si;
           fnv->loans[base_loan_count + si].parent_loan = (size_t)-1;
@@ -6517,7 +6610,7 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
     const anl_sexpr *cap = fnv->cap_sites[i].cap;
     const anl_sexpr *place = cap->as.list.items[2];
     anl_loan_info *li = &fnv->loans[fnv->cap_sites[i].loan_index];
-    li->is_mut = false;
+    li->is_mut = is_form(cap, "borrow-mut");
     li->region = cap->as.list.items[1];
     li->is_buffer = false;
     li->is_element = false;

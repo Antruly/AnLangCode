@@ -6952,20 +6952,17 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
       const bool is_copy = is_form(cap, "copy");
       const bool is_move = is_form(cap, "move");
       const bool is_borrow = is_form(cap, "borrow");
-      if (is_form(cap, "borrow-mut")) {
-        ev_fail(ev, cap, ANL_DIAG_UNSUPPORTED,
-                "closure capture mode is not supported in this version");
-        return NULL;
-      }
+      const bool is_borrow_mut = is_form(cap, "borrow-mut");
+      const bool is_loan = is_borrow || is_borrow_mut;
       const size_t want = is_copy || is_move ? 2u : 3u;
-      if ((!is_copy && !is_move && !is_borrow) ||
+      if ((!is_copy && !is_move && !is_loan) ||
           cap->as.list.len != want) {
         ev_fail(ev, cap, ANL_DIAG_TYPE_INVALID,
                 "malformed capture.env operand");
         return NULL;
       }
       const anl_sexpr *place = cap->as.list.items[want - 1u];
-      if (is_borrow) {
+      if (is_loan) {
         const anl_sexpr *region = cap->as.list.items[1];
         anl_eval_value **slot = NULL;
         if (!resolve_place(ev, frame, place, &slot)) return NULL;
@@ -6981,12 +6978,14 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
           return NULL;
         }
         anl_sem_type *ref_type = rt_type_region_ref(
-            ev, ANL_SEM_REF, region, capture_types[i]);
+            ev, is_borrow_mut ? ANL_SEM_REF_MUT : ANL_SEM_REF, region,
+            capture_types[i]);
         anl_eval_value *ref = val_new(ev, ref_type);
         if (ref == NULL) return NULL;
         ref->as.place = slot;
         capture_values[i] = ref;
-        capture_kinds[i] = ANL_CAPTURE_BORROW;
+        capture_kinds[i] = is_borrow_mut ? ANL_CAPTURE_BORROW_MUT
+                                         : ANL_CAPTURE_BORROW;
         capture_regions[i] = region;
         continue;
       }
@@ -7097,7 +7096,10 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
                   ? "cannot mutate copy capture"
                   : kind == ANL_CAPTURE_BORROW
                         ? "cannot mutate shared borrow capture"
-                        : "closure capture mode is not supported in this version");
+                        : kind == ANL_CAPTURE_BORROW_MUT
+                              ? "cannot mutate borrow-mut capture"
+                              : "closure capture mode is not supported in "
+                                "this version");
       return NULL;
     }
     anl_eval_value *value = frame_temp(ev, frame, items[3], items[3]);

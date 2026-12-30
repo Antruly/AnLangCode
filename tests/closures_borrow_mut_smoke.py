@@ -1,0 +1,1109 @@
+#!/usr/bin/env python3
+"""S3b-a mutable-borrow capture closure gate.
+
+Covers:
+- `(borrow-mut NAME)` captures of local variables and value parameters with
+  `(ref-mut REGION TYPE)` lift bindings, environment pointer slots, direct
+  calls, closure moves/drops, scalar and struct-field writes, repeated calls,
+  mixed capture order, branch/loop construction and import rewriting;
+- first-slice rejections with stable diagnostics: cross-function passing,
+  aggregate storage (struct/enum/array), nested closure captures, non-Copy
+  move-out/drop/reborrow in lifted bodies, capture-as-value misuse, source
+  read/write/move/drop/shared-reborrow/loan conflicts while the exclusive
+  capture loan is live, return escape, own/shared handle rejection, public
+  `.anh`/`anhi`, C ABI/`export c`, generic/trait/coroutine/FFI boundaries and
+  malformed/duplicate Core forms;
+- direct `.anlir` positive and Core negatives (`capture.set` on borrow-mut,
+  source conflicts, cross-function passing, aggregate storage, nested capture,
+  return escape, shared-handle type rejection), field write through a
+  projected deref place, interpreter vs LLVM native line-by-line parity with
+  ASan/LSan clean runs, deterministic emit-llvm SHA-256, and no-closure IR/`.anh`
+  byte stability.
+Prints CLOSURES_BORROW_MUT_OK and `closures borrow mut smoke ok` on success.
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ANLANG = ROOT / "build" / "anlangc"
+if not ANLANG.exists():
+    raise SystemExit("anlangc missing; run make first")
+
+LIBASAN = next((p for p in [
+    "/usr/lib/x86_64-linux-gnu/libasan.so.8",
+    "/usr/lib/x86_64-linux-gnu/libasan.so.6",
+] if Path(p).exists()), None)
+
+TMP = Path(tempfile.mkdtemp(prefix="anl-closures-borrow-mut-", dir="/tmp"))
+POS = 0
+NEG = 0
+CORE_NEG = 0
+CMD_COUNT = 0
+
+
+def fail(label, *details):
+    print("FAIL:", label)
+    for d in details:
+        if isinstance(d, bytes):
+            d = d.decode("utf-8", "replace")
+        print(d)
+    shutil.rmtree(TMP, ignore_errors=True)
+    sys.exit(1)
+
+
+def clean_env():
+    env = dict(os.environ)
+    for key in ("ANLANG_TARGET", "ANLANG_INCLUDE_PATH", "ANLANG_ASYNC_BACKEND",
+                "ANLANG_NET_BACKEND", "ANLANG_BACKENDS_FILE", "ANLANG_CLANG",
+                "ANLANG_MINGW_GCC", "ANLANG_RUNTIME_ARCHIVE", "LD_PRELOAD",
+                "LD_LIBRARY_PATH", "ASAN_OPTIONS", "UBSAN_OPTIONS"):
+        env.pop(key, None)
+    env["LC_ALL"] = "C"
+    env["TMPDIR"] = str(TMP / "tmp")
+    env["XDG_CACHE_HOME"] = str(TMP / "xdg")
+    (TMP / "tmp").mkdir(exist_ok=True)
+    (TMP / "xdg").mkdir(exist_ok=True)
+    return env
+
+
+def asan_env():
+    env = clean_env()
+    if LIBASAN:
+        env["LD_PRELOAD"] = LIBASAN
+        env["ASAN_OPTIONS"] = "detect_leaks=1:halt_on_error=0"
+        env["UBSAN_OPTIONS"] = "print_stacktrace=1:halt_on_error=1"
+    return env
+
+
+def run(args, cwd=ROOT, timeout=180, env=None):
+    return subprocess.run([str(a) for a in args], cwd=str(cwd),
+                          env=env or clean_env(), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=timeout)
+
+
+def write_case(name, filename, source):
+    d = TMP / name
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / filename
+    p.write_text(source, encoding="utf-8")
+    return p
+
+
+def expect_reject(label, source, code, rule, message, filename="main.anl",
+                  core=False):
+    global NEG, CORE_NEG
+    p = write_case("neg_" + label, filename, source)
+    r = run([ANLANG, "check", p])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if r.returncode != 1:
+        fail(f"{label}: expected exit 1, got {r.returncode}", text)
+    first = text.splitlines()[0] if text.splitlines() else ""
+    if not re.match(
+            r"^" + re.escape(code) + r" \[" + re.escape(rule) +
+            r"\] at \d+:\d+: " + re.escape(message) + r"$", first):
+        fail(f"{label}: diagnostic mismatch",
+             f"expected {code} [{rule}] ... {message}", "got: " + repr(first),
+             text)
+    for needle in ("Segmentation fault", "AddressSanitizer", "LeakSanitizer",
+                   "UndefinedBehaviorSanitizer", "runtime error:", "clang"):
+        if needle in text:
+            fail(f"{label}: crash/leak artifact leaked: {needle}", text)
+    rj = run([ANLANG, "--json", "check", p])
+    jtext = (rj.stdout + rj.stderr).decode("utf-8", "replace")
+    found = False
+    for line in jtext.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (obj.get("code") == code and obj.get("rule") == rule and
+                obj.get("message") == message):
+            found = True
+            break
+    if rj.returncode != 1 or not found:
+        fail(f"{label}: JSON diagnostic mismatch", jtext)
+    ll = TMP / f"neg_{label}.ll"
+    rb = run([ANLANG, "emit-llvm", p, ll])
+    if rb.returncode != 1 or ll.exists():
+        fail(f"{label}: emit-llvm rejection/artifact contract failed",
+             rb.stdout, rb.stderr)
+    exe = TMP / f"neg_{label}.bin"
+    rn = run([ANLANG, "build", p, "-o", exe])
+    if rn.returncode != 1 or exe.exists():
+        fail(f"{label}: build rejection/artifact contract failed",
+             rn.stdout, rn.stderr)
+    if core:
+        CORE_NEG += 1
+    else:
+        NEG += 1
+
+
+def check_positive_dual(label, source, expected_stdout=b"", expected_ret=0,
+                        filename="main.anl"):
+    global POS
+    p = write_case("pos_" + label, filename, source)
+    r = run([ANLANG, "check", p])
+    if r.returncode != 0 or b"check ok:" not in r.stdout or r.stderr:
+        fail(f"{label}: check failed", r.stdout, r.stderr)
+    ri = run([ANLANG, "run", p])
+    interp_expected = expected_stdout + f"{expected_ret}\n".encode()
+    if ri.returncode != 0 or ri.stdout != interp_expected or ri.stderr:
+        fail(f"{label}: interpreter mismatch", f"rc={ri.returncode}",
+             "stdout=" + repr(ri.stdout), "expected=" + repr(interp_expected),
+             ri.stderr)
+    exe = TMP / (re.sub(r"[^A-Za-z0-9_.-]", "_", label) + ".bin")
+    rb = run([ANLANG, "build", p, "-o", exe])
+    if rb.returncode != 0 or rb.stderr or not exe.exists():
+        fail(f"{label}: native build failed", rb.stdout, rb.stderr)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=asan_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=180)
+    nerr = rn.stderr.decode("utf-8", "replace")
+    for needle in ("LeakSanitizer", "ERROR: AddressSanitizer",
+                   "SUMMARY: AddressSanitizer", "UndefinedBehaviorSanitizer",
+                   "runtime error:"):
+        if needle in nerr:
+            fail(f"{label}: sanitizer report: {needle}", nerr)
+    if rn.returncode != expected_ret or rn.stdout != expected_stdout or rn.stderr:
+        fail(f"{label}: native mismatch",
+             f"rc={rn.returncode} expected={expected_ret}",
+             "stdout=" + repr(rn.stdout), "stderr=" + repr(rn.stderr),
+             "expected_stdout=" + repr(expected_stdout))
+    ll1 = run([ANLANG, "emit-llvm", p])
+    ll2 = run([ANLANG, "emit-llvm", p])
+    if (ll1.returncode != 0 or ll2.returncode != 0 or ll1.stderr or ll2.stderr or
+            not ll1.stdout or ll1.stdout != ll2.stdout):
+        fail(f"{label}: emit-llvm determinism failed", ll1.stderr, ll2.stderr)
+    h1 = hashlib.sha256(ll1.stdout).hexdigest()
+    h2 = hashlib.sha256(ll2.stdout).hexdigest()
+    if len(h1) != 64 or h1 != h2:
+        fail(f"{label}: emit-llvm SHA-256 mismatch", h1, h2)
+    POS += 1
+    return p, ll1.stdout
+
+
+def test_positive_borrow_mut():
+    global POS
+    p, ll = check_positive_dual("local_scalar_write", '''(anl 1
+  (module smoke.bmut_local)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let a (call.fn f))
+    (let b (call.fn f))
+    (drop f)
+    (set x (const u32 1))
+    (return (add a (add b x)))))
+''', expected_ret=19)
+    for token in (b"region.open", b"region.close", b"borrow.shared",
+                  b"borrow.mut", b"loan.end"):
+        if token in ll:
+            fail("local_scalar_write: lowered runtime region/loan op", token)
+
+    check_positive_dual("param_move_binding", '''(anl 1
+  (module smoke.bmut_param)
+  (fn bump (params (x u32)) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 2)))
+              (return (deref x))))
+    (let g f)
+    (let a (call.fn g))
+    (drop g)
+    (let y x)
+    (return (add a y)))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (call bump (const u32 5)))))
+''', expected_ret=14)
+
+    check_positive_dual("struct_field_write", '''(anl 1
+  (module smoke.bmut_struct)
+  (type struct S (field x u32) (field y u32))
+  (fn bump (params (s S)) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut s))
+              (write s (make S (field x (add (get s x) (const u32 5)))
+                                (field y (get s y))))
+              (return (add (get s x) (get s y)))))
+    (let r (call.fn f))
+    (drop f)
+    (return (add r (get s x))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let s (make S (field x (const u32 1)) (field y (const u32 2))))
+    (return (call bump s))))
+''', expected_ret=14)
+
+    check_positive_dual("mixed_capture_branch", '''(anl 1
+  (module smoke.bmut_mixed)
+  (type struct S (field x u32))
+  (fn main (params) (ret u32) (effects alloc)
+    (let k (const u32 3))
+    (let b (const bool true))
+    (let x (const u32 4))
+    (let s (make S (field x (const u32 5))))
+    (let f (if b
+             (closure (params) (ret u32) (effects)
+               (captures k (borrow-mut x) (move s))
+               (write x (add (deref x) k))
+               (set s (make S (field x (add (get s x) k))))
+               (return (add (deref x) (get s x))))
+             (closure (params) (ret u32) (effects)
+               (captures k (borrow-mut x) (move s))
+               (write x (add (deref x) k))
+               (set s (make S (field x (add (get s x) k))))
+               (return (add (deref x) (get s x))))))
+    (let r (call.fn f))
+    (drop f)
+    (let y x)
+    (return (add r (add k y)))))
+''', expected_ret=25)
+
+    check_positive_dual("loop_local_closure", '''(anl 1
+  (module smoke.bmut_loop)
+  (fn main (params) (ret u32) (effects alloc)
+    (let acc (const u32 0))
+    (let i (const u32 0))
+    (while (lt i (const u32 3))
+      (do
+        (let x i)
+        (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+                  (write x (add (deref x) (const u32 1)))
+                  (return (deref x))))
+        (set acc (add acc (call.fn f)))
+        (drop f)
+        (set i (add i (const u32 1)))))
+    (return acc)))
+''', expected_ret=6)
+
+    check_positive_dual("multiple_mut_sources", '''(anl 1
+  (module smoke.bmut_multi)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let y (const u32 2))
+    (let f (closure (params) (ret u32) (effects)
+              (captures (borrow-mut x) (borrow-mut y))
+              (write x (add (deref x) (deref y)))
+              (write y (add (deref y) (const u32 10)))
+              (return (add (deref x) (deref y)))))
+    (let a (call.fn f))
+    (drop f)
+    (return (add a (add x y)))))
+''', expected_ret=30)
+
+    # Import rewrite: imported module constructs/calls a borrow-mut closure.
+    d = TMP / "import_case"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "lib.anl").write_text('''(anl 1
+  (module smoke.bmut_lib)
+  (fn bump (params (a u32)) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut a))
+              (write a (add (deref a) (const u32 3)))
+              (return (deref a))))
+    (let r (call.fn f))
+    (drop f)
+    (return r)))
+''', encoding="utf-8")
+    main_dir = TMP / "import_main"
+    main_dir.mkdir(parents=True, exist_ok=True)
+    (main_dir / "lib.anl").write_text((d / "lib.anl").read_text(),
+                                      encoding="utf-8")
+    main = main_dir / "main.anl"
+    main.write_text('''(anl 1
+  (module smoke.bmut_main)
+  (import "lib.anl" (only bump))
+  (fn main (params) (ret u32) (effects alloc)
+    (return (call bump (const u32 4)))))
+''', encoding="utf-8")
+    ri = run([ANLANG, "run", main])
+    if ri.returncode != 0 or ri.stdout != b"7\n" or ri.stderr:
+        fail("import borrow-mut closure interpreter mismatch", ri.stdout,
+             ri.stderr)
+    exe = TMP / "import_main.bin"
+    rb = run([ANLANG, "build", main, "-o", exe])
+    if rb.returncode != 0 or not exe.exists():
+        fail("import borrow-mut closure build failed", rb.stderr)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=asan_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=180)
+    if rn.returncode != 7 or rn.stdout != b"" or rn.stderr:
+        fail("import borrow-mut closure native mismatch",
+             f"rc={rn.returncode}", "stdout=" + repr(rn.stdout),
+             "stderr=" + repr(rn.stderr))
+    POS += 1
+
+    low = run([ANLANG, "lower", p])
+    ltext = low.stdout.decode("utf-8", "replace")
+    if low.returncode != 0 or low.stderr:
+        fail("local_scalar_write: lower failed", low.stderr)
+    for needle in ("(regions r0)", "(capture.env (borrow-mut r0 $x))",
+                   "(capture.get $closure_env 0)",
+                   "(capture-env (borrow-mut r0 u32))"):
+        if needle not in ltext:
+            fail("local_scalar_write: lowered Core missing borrow-mut metadata",
+                 needle, ltext)
+    for needle in ("region.open", "region.close", "borrow.shared",
+                   "borrow.mut", "loan.end"):
+        if needle in ltext:
+            fail("local_scalar_write: lowered Core used runtime region/loan op",
+                 needle)
+
+
+def test_positive_core():
+    global POS
+    # Scalar write through capture.get ref-mut.
+    src = '''(anlir 1
+  (module smoke.bmut_core)
+  (functions
+    (fn main
+      (params)
+      (ret u32)
+      (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+        (a u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 7))
+          (store $x %0)
+          (let %1 (capture.env (borrow-mut r $x)))
+          (let %2 (closure.make %1 anl_closure_smoke_2ebmut_core__0))
+          (store $f %2)
+          (let %3 (call.closure $f))
+          (store $a %3)
+          (closure.drop $f)
+          (let %4 (copy $a))
+          (drop $a)
+          (drop $x)
+          (return %4))))
+    (fn anl_closure_smoke_2ebmut_core__0
+      (regions r)
+      (params (closure_env (capture-env (borrow-mut r u32))))
+      (ret u32)
+      (effects)
+      (blocks
+        (block @entry
+          (let %0 (capture.get $closure_env 0))
+          (let %1 (const u32 9))
+          (store (deref %0) %1)
+          (let %2 (copy (deref %0)))
+          (return %2))))))
+'''
+    p = write_case("core_positive", "main.anlir", src)
+    r = run([ANLANG, "check", p])
+    if r.returncode != 0 or b"check ok" not in r.stdout or r.stderr:
+        fail("core positive check failed", r.stdout, r.stderr)
+    ri = run([ANLANG, "run", p])
+    if ri.returncode != 0 or ri.stdout != b"9\n" or ri.stderr:
+        fail("core positive interpreter mismatch", ri.stdout, ri.stderr)
+    exe = TMP / "core_positive.bin"
+    rb = run([ANLANG, "build", p, "-o", exe])
+    if rb.returncode != 0 or not exe.exists():
+        fail("core positive build failed", rb.stderr)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=asan_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=180)
+    if rn.returncode != 9 or rn.stdout != b"" or rn.stderr:
+        fail("core positive native mismatch", f"rc={rn.returncode}",
+             "stdout=" + repr(rn.stdout), "stderr=" + repr(rn.stderr))
+    POS += 1
+
+    # Field write through a projected deref place.
+    fsrc = '''(anlir 1
+  (module smoke.bmut_core_field)
+  (types (type struct S (field x u32)))
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (s S) (r u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (let %1 (make.struct S (field x %0)))
+        (store $s %1)
+        (let %2 (capture.env (borrow-mut r $s)))
+        (let %3 (closure.make %2 anl_closure_smoke_2ebmut_core_field__0))
+        (let %4 (call.closure %3))
+        (store $r %4)
+        (drop %3)
+        (let %5 (copy $r))
+        (drop $r)
+        (drop $s)
+        (return %5))))
+    (fn anl_closure_smoke_2ebmut_core_field__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r S))))
+      (ret u32)
+      (effects)
+      (blocks (block @entry
+        (let %0 (capture.get $e 0))
+        (let %1 (const u32 7))
+        (store (field (deref %0) x) %1)
+        (let %2 (copy (field (deref %0) x)))
+        (return %2))))))
+'''
+    # NOTE: closure value stored in a temp is dropped with closure.drop.
+    fsrc = fsrc.replace("        (drop %3)\n",
+                        "        (closure.drop %3)\n")
+    p = write_case("core_field", "main.anlir", fsrc)
+    r = run([ANLANG, "check", p])
+    if r.returncode != 0 or b"check ok" not in r.stdout or r.stderr:
+        fail("core field check failed", r.stdout, r.stderr)
+    ri = run([ANLANG, "run", p])
+    if ri.returncode != 0 or ri.stdout != b"7\n" or ri.stderr:
+        fail("core field interpreter mismatch", ri.stdout, ri.stderr)
+    exe = TMP / "core_field.bin"
+    rb = run([ANLANG, "build", p, "-o", exe])
+    if rb.returncode != 0 or not exe.exists():
+        fail("core field build failed", rb.stderr)
+    rn = subprocess.run([str(exe)], cwd=str(ROOT), env=asan_env(),
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        timeout=180)
+    if rn.returncode != 7 or rn.stdout != b"" or rn.stderr:
+        fail("core field native mismatch", f"rc={rn.returncode}",
+             "stdout=" + repr(rn.stdout), "stderr=" + repr(rn.stderr))
+    POS += 1
+
+
+def test_negative_borrow_mut():
+    global NEG, CMD_COUNT
+    common_ret = "E_UNSUPPORTED"
+    expect_reject("cross_function_pass", '''(anl 1
+  (module smoke.bmneg_pass)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let v (call.fn f))
+    (drop f)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let r (call apply f))
+    (drop f)
+    (return r)))
+''', "E_UNSUPPORTED", "TYPE",
+       "passing borrow-mut closures across functions is not supported in this "
+       "version")
+
+    expect_reject("callfn_argument_pass", '''(anl 1
+  (module smoke.bmneg_callfn)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let g (closure (params (h (closure (regions r) (params) (ret u32) (effects)
+                                          (captures (borrow-mut r u32)))))
+              (ret u32) (effects alloc) (captures)
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let r (call.fn g f))
+    (drop g)
+    (return r)))
+''', "E_UNSUPPORTED", "TYPE",
+       "passing borrow-mut closures across functions is not supported in this "
+       "version")
+
+    expect_reject("aggregate_struct", '''(anl 1
+  (module smoke.bmneg_agg_struct)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let h (make Holder (field f f)))
+    (drop h)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "borrow-mut closures cannot be stored in aggregates in this version")
+
+    expect_reject("aggregate_enum", '''(anl 1
+  (module smoke.bmneg_agg_enum)
+  (type enum E
+    (variant A
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let e (make E A (field f f)))
+    (drop e)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "borrow-mut closures cannot be stored in aggregates in this version")
+
+    expect_reject("aggregate_array", '''(anl 1
+  (module smoke.bmneg_agg_array)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let a (array (closure (regions r) (params) (ret u32) (effects)
+                            (captures (borrow-mut r u32))) f))
+    (drop a)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "borrow-mut closures cannot be stored in aggregates in this version")
+
+    expect_reject("nested_capture_outer", '''(anl 1
+  (module smoke.bmneg_nested_outer)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (drop g)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in "
+       "this version")
+
+    expect_reject("nested_capture_inner", '''(anl 1
+  (module smoke.bmneg_nested_inner)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let g (closure (params) (ret u32) (effects)
+                        (captures (borrow-mut x))
+                        (return (deref x))))
+              (drop g)
+              (return (deref x))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in "
+       "this version")
+
+    expect_reject("noncopy_deref_moveout", '''(anl 1
+  (module smoke.bmneg_deref_move)
+  (type struct S (field x u32))
+  (fn main (params) (ret u32) (effects alloc)
+    (let s (make S (field x (const u32 1))))
+    (let f (closure (params) (ret S) (effects) (captures (borrow-mut s))
+              (return (deref s))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "moving out of borrow-mut closure capture s is not supported in this "
+       "version")
+
+    expect_reject("noncopy_field_moveout", '''(anl 1
+  (module smoke.bmneg_field_move)
+  (type struct Inner (field v u32))
+  (type struct S (field inner Inner))
+  (fn main (params) (ret u32) (effects alloc)
+    (let s (make S (field inner (make Inner (field v (const u32 1))))))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut s))
+              (let t (get s inner))
+              (drop t)
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "moving out of borrow-mut closure capture s is not supported in this "
+       "version")
+
+    expect_reject("drop_capture", '''(anl 1
+  (module smoke.bmneg_drop)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (drop x)
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''', common_ret, "TYPE",
+       "dropping borrow-mut closure capture x is not supported in this "
+       "version")
+
+    expect_reject("reborrow_shared", '''(anl 1
+  (module smoke.bmneg_reborrow_s)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let r (with-borrow x b (deref b)))
+              (return r)))
+    (drop f)
+    (return (const u32 0))))
+''', common_ret, "TYPE",
+       "reborrow of borrow-mut closure capture x is not supported in this "
+       "version")
+
+    expect_reject("reborrow_mut", '''(anl 1
+  (module smoke.bmneg_reborrow_m)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let r (with-borrow-mut x b (deref b)))
+              (return r)))
+    (drop f)
+    (return (const u32 0))))
+''', common_ret, "TYPE",
+       "reborrow of borrow-mut closure capture x is not supported in this "
+       "version")
+
+    expect_reject("capture_as_value", '''(anl 1
+  (module smoke.bmneg_value)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let y x)
+              (return y)))
+    (drop f)
+    (return (const u32 0))))
+''', common_ret, "TYPE",
+       "borrow-mut closure capture x can only be used with deref, write or "
+       "field projection in this version")
+
+    expect_reject("set_capture", '''(anl 1
+  (module smoke.bmneg_setcap)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (set x (const u32 2))
+              (return (deref x))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_TYPE_INVALID", "ANL",
+       "cannot reassign borrow-mut closure capture x")
+
+    for label, body, code, rule, msg in (
+            ("source_read_while_live", "(let y x)\n    (drop f)\n    (return y)",
+             "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan"),
+            ("source_set_while_live",
+             "(set x (const u32 2))\n    (drop f)\n    (return x)",
+             "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan"),
+            ("source_drop_while_live",
+             "(drop x)\n    (drop f)\n    (return (const u32 0))",
+             "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan"),
+            ("source_shared_borrow_while_live",
+             "(let y (with-borrow x b (deref b)))\n    (drop f)\n    (return y)",
+             "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")):
+        expect_reject(label, f'''(anl 1
+  (module smoke.bmneg_{label})
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    {body}))
+''', code, rule, msg)
+
+    expect_reject("source_move_while_live", '''(anl 1
+  (module smoke.bmneg_srcmove)
+  (type struct S (field x u32))
+  (fn main (params) (ret u32) (effects alloc)
+    (let s (make S (field x (const u32 1))))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut s))
+              (return (get s x))))
+    (let t s)
+    (drop t)
+    (drop f)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "ANL",
+       "place conflicts with an active loan")
+
+    expect_reject("source_shared_capture_while_live", '''(anl 1
+  (module smoke.bmneg_srcsharedcap)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (borrow x))
+              (return (deref x))))
+    (drop g)
+    (drop f)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5",
+       "new loan conflicts with an active loan")
+
+    expect_reject("source_second_mut_while_live", '''(anl 1
+  (module smoke.bmneg_srcsecondmut)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (drop f)
+    (drop g)
+    (return (const u32 0))))
+''', "E_LOAN_CONFLICT", "V5",
+       "new loan conflicts with an active loan")
+
+    expect_reject("return_escape", '''(anl 1
+  (module smoke.bmneg_escape)
+  (fn make (params)
+    (ret (closure (regions r) (params) (ret u32) (effects)
+                  (captures (borrow-mut r u32))))
+    (effects alloc)
+    (let x (const u32 1))
+    (return (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x)))))
+  (fn main (params) (ret u32) (effects) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r0")
+
+    expect_reject("shared_capture_still_readonly", '''(anl 1
+  (module smoke.bmneg_shared_ro)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow x))
+              (write x (const u32 2))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_TYPE_INVALID", "ANL",
+       "cannot mutate shared borrow capture x")
+
+    expect_reject("own_handle_capture", '''(anl 1
+  (module smoke.bmneg_own)
+  (fn use (params (h (own u32))) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut h))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "closure borrow captures of own/shared handles are not supported in "
+       "this version")
+
+    expect_reject("shared_handle_capture", '''(anl 1
+  (module smoke.bmneg_shared_handle)
+  (fn use (params (h (shared u32))) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut h))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_TYPE_INVALID", "TYPE", "cannot mutably borrow shared handle")
+
+    expect_reject("malformed_capture", '''(anl 1
+  (module smoke.bmneg_malformed)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_TYPE_INVALID", "ANL", "malformed closure capture")
+
+    expect_reject("duplicate_capture", '''(anl 1
+  (module smoke.bmneg_dup)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects)
+              (captures (borrow-mut x) (borrow x))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''', "E_DUPLICATE_NAME", "NAME", "duplicate closure capture x")
+
+    expect_reject("export_c_closure", '''(anl 1
+  (module smoke.bmneg_export)
+  (fn cb (params (f (closure (regions r) (params u32) (ret u32) (effects)
+                                (captures (borrow-mut r u32)))))
+    (ret u32) (effects) (export c)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_TYPE_INVALID", "TYPE",
+       "closure type is not allowed in C ABI signatures")
+
+    expect_reject("generic_closure", '''(anl 1
+  (module smoke.bmneg_generic)
+  (fn use (type-params (T))
+    (params (x T)) (ret u32) (effects alloc)
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "generic closures are not supported in this version")
+
+    expect_reject("trait_closure", '''(anl 1
+  (module smoke.bmneg_trait)
+  (trait T (fn m (params (f (closure (regions r)
+                                    (params u32) (ret u32) (effects)
+                                    (captures (borrow-mut r u32)))))
+                       (ret u32) (effects)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE",
+       "closure types are not allowed in trait signatures in this version")
+
+    expect_reject("coro_body_closure", '''(anl 1
+  (module smoke.bmneg_coro)
+  (coro c (params) (ret i64) (yield i64) (effects) (alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (drop f)
+    (yield (const i64 1))
+    (return (const i64 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_UNSUPPORTED", "TYPE", "closure is not supported inside coro")
+
+    # Public .anh/anhi interface must reject borrow-mut closure signatures.
+    pub = write_case("neg_public", "main.anl", '''(anl 1
+  (module smoke.bmneg_public)
+  (fn make (params)
+    (ret (closure (regions r) (params) (ret u32) (effects)
+                  (captures (borrow-mut r u32))))
+    (effects alloc abort)
+    (abort))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''')
+    for cmd in ("anh", "anhi"):
+        r = run([ANLANG, cmd, pub])
+        text = (r.stdout + r.stderr).decode("utf-8", "replace")
+        if (r.returncode != 1 or "E_UNSUPPORTED [INTERFACE]" not in text or
+                "closure types are not allowed in module interfaces in this "
+                "version" not in text):
+            fail(f"public interface {cmd} borrow-mut closure rejection failed",
+                 text)
+    NEG += 1
+
+    # Core negatives.
+    expect_reject("core_capture_set_borrow_mut", '''(anlir 1
+  (module smoke.bmneg_core_set)
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (capture.set %1 0 %0)
+        (return %0))))))
+''', "E_TYPE_INVALID", "TYPE", "cannot mutate borrow-mut capture",
+       filename="main.anlir", core=True)
+
+    expect_reject("core_source_read_conflict", '''(anlir 1
+  (module smoke.bmneg_core_read)
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (copy $x))
+        (return %0))))))
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan",
+       filename="main.anlir", core=True)
+
+    expect_reject("core_shared_then_mut_conflict", '''(anlir 1
+  (module smoke.bmneg_core_conflict)
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow r $x)))
+        (let %2 (capture.env (borrow-mut r2 $x)))
+        (return %0))))))
+''', "E_LOAN_CONFLICT", "V5",
+       "new loan conflicts with an active loan",
+       filename="main.anlir", core=True)
+
+    expect_reject("core_cross_function_pass", '''(anlir 1
+  (module smoke.bmneg_core_pass)
+  (functions
+    (fn use (params (f (closure (regions r) (params) (ret u32) (effects)
+                                (captures (borrow-mut r u32)))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn main (params) (ret u32) (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32)))))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_pass__0))
+        (store $f %2)
+        (let %3 (move $f))
+        (let %4 (call use %3))
+        (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_pass__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_UNSUPPORTED", "TYPE",
+       "passing borrow-mut closures across functions is not supported in this "
+       "version", filename="main.anlir", core=True)
+
+    expect_reject("core_aggregate_storage", '''(anlir 1
+  (module smoke.bmneg_core_agg)
+  (types
+    (type struct H
+      (field f (closure (regions r) (params) (ret u32) (effects)
+                        (captures (borrow-mut r u32))))))
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals (x u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_agg__0))
+        (let %3 (make.struct H (field f %2)))
+        (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_agg__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_UNSUPPORTED", "TYPE",
+       "borrow-mut closures cannot be stored in aggregates in this version",
+       filename="main.anlir", core=True)
+
+    expect_reject("core_nested_capture", '''(anlir 1
+  (module smoke.bmneg_core_nested)
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32)))))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_nested__0))
+        (store $f %2)
+        (let %3 (capture.env (move $f)))
+        (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_nested__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in "
+       "this version", filename="main.anlir", core=True)
+
+    expect_reject("core_return_escape", '''(anlir 1
+  (module smoke.bmneg_core_escape)
+  (functions
+    (fn main (params)
+      (ret (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+      (effects alloc)
+      (locals (x u32))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_escape__0))
+        (return %2))))
+    (fn anl_closure_smoke_2ebmneg_core_escape__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r", filename="main.anlir", core=True)
+
+    expect_reject("core_shared_handle_type", '''(anlir 1
+  (module smoke.bmneg_core_shared)
+  (functions
+    (fn main (params) (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn f (params (h (shared u32)))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn g (params (c (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r (shared u32))))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_TYPE_INVALID", "TYPE", "cannot mutably borrow shared handle",
+       filename="main.anlir", core=True)
+
+    # Command matrix consistency for one borrow-mut rejection.
+    p = write_case("neg_matrix", "main.anl", '''(anl 1
+  (module smoke.bmneg_matrix)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (drop x)
+              (return (const u32 0))))
+    (drop f)
+    (return (const u32 0))))
+''')
+    expected_re = (r"^E_UNSUPPORTED \[TYPE\] at \d+:\d+: dropping borrow-mut "
+                   r"closure capture x is not supported in this version$")
+    for cmd in ("check", "run", "native-run"):
+        r = run([ANLANG, cmd, p])
+        text = (r.stdout + r.stderr).decode("utf-8", "replace")
+        first = text.splitlines()[0] if text.splitlines() else ""
+        if r.returncode != 1 or not re.match(expected_re, first):
+            fail(f"matrix/{cmd}: rejection mismatch", text)
+        if cmd == "run" and r.stdout:
+            fail(f"matrix/{cmd}: printed program stdout", r.stdout)
+        CMD_COUNT += 1
+    NEG += 1
+
+
+def test_no_closure_stability():
+    global NEG
+    src = '''(anl 1
+  (module baseline.clos)
+  (fn add1 (params (x u32)) (ret u32) (effects)
+    (return (add x (const u32 1))))
+  (fn apply (params (f (fn (params u32) (ret u32) (effects))) (x u32)) (ret u32) (effects)
+    (return (call.fn f x)))
+  (fn main (params) (ret u32) (effects)
+    (let a (call apply (fnref add1) (const u32 4)))
+    (return (call.fn (fnref add1) a))))
+'''
+    p = write_case("no_closure_stable", "main.anl", src)
+    ll = run([ANLANG, "emit-llvm", p])
+    ah = run([ANLANG, "anh", p])
+    if ll.returncode != 0 or ah.returncode != 0:
+        fail("no-closure baseline failed", ll.stderr, ah.stderr)
+    ll_hash = hashlib.sha256(ll.stdout).hexdigest()
+    ah_hash = hashlib.sha256(ah.stdout).hexdigest()
+    if ll_hash != "7b1d2a95e755e816fad35125f55b5f779abe789f4a133f8110499167f9d4dc71":
+        fail("no-closure emit-llvm bytes changed", ll_hash)
+    if ah_hash != "924a574af77b40fc5ef647b0d4bfc398633d07a5f7e38f670441300403d5fd0d":
+        fail("no-closure .anh bytes changed", ah_hash)
+    for token in (b"(closure", b"closure.make", b"call.closure",
+                  b"closures_codegen"):
+        if token in ll.stdout or token in ah.stdout:
+            fail("no-closure output leaked closure token", token)
+    NEG += 1
+
+
+def main():
+    test_positive_borrow_mut()
+    test_positive_core()
+    test_negative_borrow_mut()
+    test_no_closure_stability()
+    print(f"closures borrow mut smoke ok ({POS} positives, {NEG} negatives, "
+          f"{CORE_NEG} core negatives, {CMD_COUNT} command checks)")
+    print("CLOSURES_BORROW_MUT_OK")
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

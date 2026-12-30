@@ -11,6 +11,24 @@ conventional commit subjects.
 
 ### Added
 
+- Mutable-borrow capture closure S3b-a slice (`docs/CLOSURES.md`, `make
+  closures-borrow-mut-test` / `tests/closures_borrow_mut_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_OK`): local/value-parameter `(borrow-mut NAME)`
+  captures in `.anl`/`.anlir`/imports across frontend lowering, Core closure
+  and capture-env types (`(regions r0...)`, `(captures (borrow-mut r0 T))`),
+  checker/validator, reference interpreter and LLVM backend; environments
+  store a pointer to the source with no value copy and no runtime
+  `region.open`/`close` or loan instructions, lift bodies bind
+  `(ref-mut r0 T)` and `capture.get` yields the mutable reference, exclusive
+  static loans track source read/write/move/drop/reborrow conflicts until
+  closure drop, and direct calls/moves/drops plus scalar/struct-field writes
+  in the constructing function work on both backends; first-slice rejections
+  with stable diagnostics cover cross-function passing, aggregate storage,
+  nested closure capture, lift-body non-Copy move-out/drop/reborrow, shared
+  borrow mutation, own/shared handles, public `.anh`/`anhi`, C ABI/FFI,
+  generic/trait/coroutine forms and Core source/slot conflicts; dual-backend
+  parity, ASan/LSan, deterministic IR, `.anlir` positives/negatives and
+  no-closure IR/`.anh` byte stability are gated.
 - Shared-borrow capture closure S3a slice (`docs/CLOSURES.md`, `make
   closures-borrow-test` / `tests/closures_borrow_smoke.py`, marker
   `CLOSURES_BORROW_OK`): local/parameter `(borrow NAME)` captures in
