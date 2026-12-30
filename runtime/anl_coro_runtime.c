@@ -1,5 +1,6 @@
 #include "anl_coro_runtime.h"
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -79,12 +80,23 @@ typedef struct coro_str_node {
   size_t len;
 } coro_str_node;
 
+static pthread_mutex_t g_coro_str_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t g_coro_str_once = PTHREAD_ONCE_INIT;
 static coro_str_node *g_coro_str_head = NULL;
-static bool g_coro_str_atexit = false;
+
+static void coro_str_atexit_cleanup(void) {
+  anl_coro_string_cleanup();
+}
+
+static void coro_str_atexit_register(void) {
+  (void)atexit(coro_str_atexit_cleanup);
+}
 
 void anl_coro_string_cleanup(void) {
+  pthread_mutex_lock(&g_coro_str_lock);
   coro_str_node *p = g_coro_str_head;
   g_coro_str_head = NULL;
+  pthread_mutex_unlock(&g_coro_str_lock);
   while (p != NULL) {
     coro_str_node *next = p->next;
     free(p->data);
@@ -93,15 +105,8 @@ void anl_coro_string_cleanup(void) {
   }
 }
 
-static void coro_str_atexit_cleanup(void) {
-  anl_coro_string_cleanup();
-}
-
 static char *coro_str_alloc_copy(const char *data, size_t len) {
-  if (!g_coro_str_atexit) {
-    g_coro_str_atexit = true;
-    atexit(coro_str_atexit_cleanup);
-  }
+  (void)pthread_once(&g_coro_str_once, coro_str_atexit_register);
   if (len > (size_t)-1 - 1u) return NULL;
   coro_str_node *node = (coro_str_node *)malloc(sizeof(*node));
   if (node == NULL) return NULL;
@@ -114,23 +119,30 @@ static char *coro_str_alloc_copy(const char *data, size_t len) {
   buf[len] = '\0';
   node->data = buf;
   node->len = len;
+  pthread_mutex_lock(&g_coro_str_lock);
   node->next = g_coro_str_head;
   g_coro_str_head = node;
+  pthread_mutex_unlock(&g_coro_str_lock);
   return buf;
 }
 
 static void coro_str_release(void *ptr) {
   if (ptr == NULL) return;
+  coro_str_node *found = NULL;
+  pthread_mutex_lock(&g_coro_str_lock);
   coro_str_node **pp = &g_coro_str_head;
   while (*pp != NULL) {
     if ((void *)(*pp)->data == ptr) {
-      coro_str_node *node = *pp;
-      *pp = node->next;
-      free(node->data);
-      free(node);
-      return;
+      found = *pp;
+      *pp = found->next;
+      break;
     }
     pp = &(*pp)->next;
+  }
+  pthread_mutex_unlock(&g_coro_str_lock);
+  if (found != NULL) {
+    free(found->data);
+    free(found);
   }
 }
 

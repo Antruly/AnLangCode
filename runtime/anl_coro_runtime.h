@@ -29,7 +29,9 @@ int64_t anl_coro_slot_set_typed(void *h, int64_t idx, int64_t typecode,
    get moves the owned value out of the slot (the slot becomes empty) and
    returns a process-lifetime view, so repeated get/free never double-free.
    Slot buffers are released on replacement, coro.free and done transition;
-   all remaining buffers are released at process cleanup. */
+   all remaining buffers are released at process cleanup. The process-wide
+   buffer list and its one-time atexit registration are synchronized
+   internally; callers still stop worker threads before explicit cleanup. */
 typedef struct anl_coro_string {
   const char *data;
   int64_t len;

@@ -78,6 +78,7 @@ typedef struct bctx {
   bool need_net;
   bool need_fs;
   bool need_os;
+  bool need_thread;
   bool need_str_concat;
   bool failed;
   bool oom;
@@ -340,6 +341,19 @@ static void scan_method_values(const anl_sexpr *e, bool *found) {
   }
   for (size_t i = 1; i < e->as.list.len; ++i) {
     scan_method_values(e->as.list.items[i], found);
+    if (*found) return;
+  }
+}
+static void scan_thread_ops(const anl_sexpr *e, bool *found) {
+  if (*found || !is_list(e) || e->as.list.len == 0) return;
+  const anl_sexpr *h = e->as.list.items[0];
+  if (is_atom(h) &&
+      (atom_eq(h, "thread.spawn") || atom_eq(h, "thread.join"))) {
+    *found = true;
+    return;
+  }
+  for (size_t i = 1; i < e->as.list.len; ++i) {
+    scan_thread_ops(e->as.list.items[i], found);
     if (*found) return;
   }
 }
@@ -11513,6 +11527,18 @@ static char *label_target(bctx *b, const anl_sexpr *lab) {
   return afmt(b, "%%bb_%.*s", (int)(lab->as.atom.len - 1u), lab->as.atom.data + 1);
 }
 
+static bool emit_main_exit_cleanup(bfn *f) {
+  if (!f->is_main) return true;
+  if (f->b->need_thread) {
+    if (!ensure_plain_decl(f->b, "R:anl_thread_drain",
+                           "declare void @anl_thread_drain()"))
+      return false;
+    em(f, "  call void @anl_thread_drain()");
+  }
+  em(f, "  call void @anl_str_cleanup()");
+  return true;
+}
+
 static bool emit_terminator(bfn *f, const anl_sexpr *t, bool *done) {
   bctx *b = f->b;
   *done = false;
@@ -11529,7 +11555,7 @@ static bool emit_terminator(bfn *f, const anl_sexpr *t, bool *done) {
     if (len == 1) {
       if (!atom_eq(f->ret_type, "unit"))
         return bfail(b, t, "non-unit function requires a return value");
-      if (f->is_main) em(f, "  call void @anl_str_cleanup()");
+      if (!emit_main_exit_cleanup(f)) return false;
       em(f, "  ret i8 0");
       *done = true; return true;
     }
@@ -11538,7 +11564,7 @@ static bool emit_terminator(bfn *f, const anl_sexpr *t, bool *done) {
     if (!resolve_operand(f, it[1], &ty, &val, NULL)) return false;
     char *rty = lltype(b, f->ret_type);
     if (!rty) return false;
-    if (f->is_main) em(f, "  call void @anl_str_cleanup()");
+    if (!emit_main_exit_cleanup(f)) return false;
     if (atom_eq(f->ret_type, "unit")) em(f, "  ret i8 0");
     else em(f, "  ret %s %s", rty, val);
     *done = true; return true;
@@ -18309,6 +18335,14 @@ static anl_status llvm_emit_impl(anl_arena *arena, const anl_core_module *module
     if (!found && is_list(module->imports))
       scan_method_values(module->imports, &found);
     b.has_method_values = found;
+  }
+  {
+    bool found = false;
+    if (is_list(module->functions))
+      scan_thread_ops(module->functions, &found);
+    if (!found && is_list(module->imports))
+      scan_thread_ops(module->imports, &found);
+    b.need_thread = found;
   }
   if (dbg != NULL) {
     b.next_md = 1;

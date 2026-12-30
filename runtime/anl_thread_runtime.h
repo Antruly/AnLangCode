@@ -20,6 +20,10 @@ extern "C" {
 
 int64_t anl_thread_spawn(void *fn, uint64_t arg);
 int64_t anl_thread_join(int64_t h);
+/* Internal exit-order helper: block until every active worker except the
+ * calling thread has been joined, including workers spawned concurrently.
+ * Called by generated main before runtime cleanup; not a language API. */
+void anl_thread_drain(void);
 
 #ifdef __cplusplus
 }

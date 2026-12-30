@@ -2,6 +2,7 @@
 #include "anl_thread_runtime.h"
 
 #include <pthread.h>
+#include <stdbool.h>
 #include <stdlib.h>
 
 #define ANL_THREAD_CAP 256u
@@ -18,12 +19,16 @@ typedef struct anl_thread_record {
 
 typedef struct anl_thread_table {
   pthread_mutex_t lock;
+  pthread_cond_t cond;
   uint64_t gen[ANL_THREAD_CAP];
   anl_thread_record *rec[ANL_THREAD_CAP];
   uint8_t state[ANL_THREAD_CAP];
 } anl_thread_table;
 
-static anl_thread_table g_threads = { .lock = PTHREAD_MUTEX_INITIALIZER };
+static anl_thread_table g_threads = {
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .cond = PTHREAD_COND_INITIALIZER,
+};
 
 static int decode_handle(int64_t h, size_t *idx, uint64_t *gen) {
   if (h <= 0) return 0;
@@ -74,8 +79,10 @@ int64_t anl_thread_spawn(void *fn, uint64_t arg) {
   if (pthread_create(&tid, NULL, thread_entry, r) != 0) {
     pthread_mutex_lock(&g_threads.lock);
     if (g_threads.state[idx] == ANL_THREAD_RESERVED &&
-        g_threads.gen[idx] == gen)
+        g_threads.gen[idx] == gen) {
       g_threads.state[idx] = ANL_THREAD_FREE;
+      pthread_cond_broadcast(&g_threads.cond);
+    }
     pthread_mutex_unlock(&g_threads.lock);
     free(r);
     return 0;
@@ -85,6 +92,7 @@ int64_t anl_thread_spawn(void *fn, uint64_t arg) {
   r->tid = tid;
   g_threads.rec[idx] = r;
   g_threads.state[idx] = ANL_THREAD_ACTIVE;
+  pthread_cond_broadcast(&g_threads.cond);
   int64_t handle = (int64_t)((gen << 16) | (uint64_t)(idx + 1u));
   pthread_mutex_unlock(&g_threads.lock);
   return handle;
@@ -106,12 +114,57 @@ int64_t anl_thread_join(int64_t h) {
   g_threads.gen[idx]++;
   if (g_threads.gen[idx] == 0) g_threads.gen[idx] = 1;
   pthread_t tid = r->tid;
+  pthread_cond_broadcast(&g_threads.cond);
   pthread_mutex_unlock(&g_threads.lock);
 
   (void)pthread_join(tid, NULL);
   uint64_t result = r->result;
   free(r);
   return (int64_t)result;
+}
+
+void anl_thread_drain(void) {
+  pthread_t self = pthread_self();
+  for (;;) {
+    anl_thread_record *r = NULL;
+    pthread_t tid = self;
+    bool waiting_reserved = false;
+    pthread_mutex_lock(&g_threads.lock);
+    for (size_t i = 0; i < ANL_THREAD_CAP; ++i) {
+      if (g_threads.state[i] == ANL_THREAD_RESERVED) {
+        waiting_reserved = true;
+        continue;
+      }
+      if (g_threads.state[i] != ANL_THREAD_ACTIVE) continue;
+      anl_thread_record *cand = g_threads.rec[i];
+      if (cand == NULL) {
+        g_threads.state[i] = ANL_THREAD_FREE;
+        g_threads.gen[i]++;
+        if (g_threads.gen[i] == 0) g_threads.gen[i] = 1;
+        continue;
+      }
+      if (pthread_equal(cand->tid, self)) continue;
+      r = cand;
+      tid = r->tid;
+      g_threads.rec[i] = NULL;
+      g_threads.state[i] = ANL_THREAD_FREE;
+      g_threads.gen[i]++;
+      if (g_threads.gen[i] == 0) g_threads.gen[i] = 1;
+      break;
+    }
+    if (r == NULL) {
+      if (!waiting_reserved) {
+        pthread_mutex_unlock(&g_threads.lock);
+        break;
+      }
+      (void)pthread_cond_wait(&g_threads.cond, &g_threads.lock);
+      pthread_mutex_unlock(&g_threads.lock);
+      continue;
+    }
+    pthread_mutex_unlock(&g_threads.lock);
+    (void)pthread_join(tid, NULL);
+    free(r);
+  }
 }
 
 /* Init runs after the sync runtime constructor (same translation-unit link
@@ -124,25 +177,7 @@ static void thread_runtime_init(void) {
 
 __attribute__((destructor))
 static void thread_runtime_fini(void) {
-  for (;;) {
-    anl_thread_record *r = NULL;
-    pthread_t tid;
-    pthread_mutex_lock(&g_threads.lock);
-    for (size_t i = 0; i < ANL_THREAD_CAP; ++i) {
-      if (g_threads.state[i] == ANL_THREAD_ACTIVE) {
-        r = g_threads.rec[i];
-        g_threads.rec[i] = NULL;
-        g_threads.state[i] = ANL_THREAD_FREE;
-        g_threads.gen[i]++;
-        if (g_threads.gen[i] == 0) g_threads.gen[i] = 1;
-        tid = r->tid;
-        break;
-      }
-    }
-    pthread_mutex_unlock(&g_threads.lock);
-    if (!r) break;
-    (void)pthread_join(tid, NULL);
-    free(r);
-  }
+  anl_thread_drain();
+  pthread_cond_destroy(&g_threads.cond);
   pthread_mutex_destroy(&g_threads.lock);
 }
