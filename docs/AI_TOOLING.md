@@ -85,7 +85,7 @@ make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke �
 make mem-test          # 内存泄漏 smoke 与 std.mem arena 双后端测试（含负例与精确输出断言）
 make mem-handles-test  # std.mem generational 句柄表双后端测试（含负例与精确输出断言）
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）
-make strvec-test       # std.strvec owned-string 动态数组双后端测试（copy/owned 边界、增长/越界/非法句柄与 ASan/LSan）
+make strvec-test       # std.strvec owned-string 动态数组双后端测试（new/len/capacity/push/get/set/remove/clear/free API、copy/owned 边界、增长/越界、非法/已释放/伪造/损坏句柄安全回退、16 MiB 上限与 ASan/LSan）
 make mstr-fuzz-test    # std.mstr 固定种子 fuzz：双后端逐行一致并与 Python 模型比对
 make mstr-view-test    # std.mstr slice/view/finish/dup 借用视图生命周期与独立副本双后端测试
 make mstr-reclaim-test # std.mstr detach/clear_and_release/free 回收生命周期、大字符串/别名/小基准与 std.fs result 错误路径双后端 ASan/UBSan 测试
@@ -148,8 +148,8 @@ make std-protocols-test # std.http1/std.http2 smoke 与 include path 检查
 make std-protocols2-test # std.http3/std.grpc smoke 与 include path 检查
 make http-client-test  # std.http1_client 纯 AnLang HTTP/1.1 客户端（请求构建/头解析/chunked/keep-alive/重定向/cookie/超时）双后端 loopback smoke 测试
 make http1-server-test  # std.http1_server 纯 AnLang HTTP/1.1 服务端（解析复用/chunked/Content-Length/keep-alive/pipelining/100-continue/响应写入/超时与尺寸上限/静态文件/JSON/重定向/走私与头注入防护）双后端 loopback smoke 测试
-make regex-test        # POSIX 正则安全封装测试（错误/区间结果枚举、provider fail-closed、ASan/LSan）
-make zlib-test         # zlib 压缩/解压安全封装测试（错误结果枚举/errno、provider fail-closed、ASan/LSan）
+make regex-test        # POSIX 正则安全封装测试（regex_compile_result/regex_match_result、compile_result/match_span/matches_span 错误与字节区间、EBADF/EINVAL/ENOSYS、provider fail-closed、ASan/LSan）
+make zlib-test         # zlib/gzip 压缩/解压安全封装测试（zlib_result 与 compress_result/decompress_result/gzip_compress_result/gzip_decompress_result 错误枚举/errno、合法空输出与失败区分、max_out EFBIG、provider fail-closed、ASan/LSan）
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
 make crypto-safe-test  # std.crypto/std.tls 新安全切片：SHA-1 遗留/HMAC、AES-128/192/256-GCM、ChaCha20-Poly1305、HKDF、ct_equal、zeroize_bytes、SPKI pin 向量/负例双后端双执行测试
 make crypto-sign-test  # std.crypto 非对称切片：Ed25519 RFC 8032 签名验签、X25519 RFC 7748 共享密钥、不透明密钥句柄生命周期与篡改/错误向量双后端双执行测试

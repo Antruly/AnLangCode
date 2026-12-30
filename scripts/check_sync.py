@@ -41,6 +41,26 @@ for f in sorted((ROOT / "lib" / "std").glob("*.anl")):
 mcp_text = (ROOT / "mcp" / "anlang_mcp.py").read_text()
 if f"List {len(mods)} standard library modules" not in mcp_text:
     errors.append(f"mcp/anlang_mcp.py stdlib module count is not {len(mods)}")
+# std.regex / std.zlib result APIs and std.strvec error/handle contract must
+# stay documented across STDLIB.md, the anlang skill, MCP and AI_TOOLING.
+api_tokens = ("regex_compile_result", "regex_match_result", "compile_result",
+              "match_span", "matches_span", "zlib_result",
+              "compress_result", "decompress_result",
+              "gzip_compress_result", "gzip_decompress_result", "std.strvec")
+for token in api_tokens:
+    if token not in stdlib_doc:
+        errors.append(f"docs/STDLIB.md missing API token: {token}")
+for token in ("compile_result", "match_span", "matches_span", "zlib_result",
+              "decompress_result", "gzip_compress_result",
+              "gzip_decompress_result", "std.strvec", "fail-closed"):
+    if token not in skill:
+        errors.append(f".claude/skills/anlang/SKILL.md missing API token: {token}")
+    if token not in mcp_text:
+        errors.append(f"mcp/anlang_mcp.py missing API token: {token}")
+for token in ("compile_result", "match_span", "zlib_result",
+              "decompress_result", "gzip_decompress_result", "std.strvec"):
+    if token not in ai_doc:
+        errors.append(f"docs/AI_TOOLING.md missing API token: {token}")
 # required Makefile targets
 makefile = (ROOT / "Makefile").read_text()
 for target in ["test", "sanitize", "mcp-test", "mem-test", "io-test",
