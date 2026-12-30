@@ -1008,8 +1008,15 @@ if not (ROOT / "tests" / "closures_interop_smoke.py").is_file():
 for needle in ("make closures-interop-test", "tests/closures_interop_smoke.py", "CLOSURES_INTEROP_OK"):
     if needle not in closures_doc:
         errors.append(f"docs/CLOSURES.md missing S4-a closure note {needle!r}")
+for needle in ("S4-b", "缓存指纹", "anlinstcache", "1.0 仅预留"):
+    if needle not in closures_doc:
+        errors.append(f"docs/CLOSURES.md missing S4-b cache audit note {needle!r}")
+if "S4-b" not in ai_doc or "缓存指纹" not in ai_doc:
+    errors.append("docs/AI_TOOLING.md missing S4-b cache audit entry")
 if "closures-interop-test" not in (ROOT / "CHANGELOG.md").read_text():
     errors.append("CHANGELOG.md missing closures-interop-test entry")
+if "S4-b" not in (ROOT / "CHANGELOG.md").read_text():
+    errors.append("CHANGELOG.md missing S4-b closure cache audit entry")
 if errors:
     print("sync check failed:")
     for e in errors:

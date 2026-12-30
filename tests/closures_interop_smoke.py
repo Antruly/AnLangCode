@@ -15,6 +15,12 @@ Covers:
   ASan/LSan, `.anh`/`anhi`/summary hide internal lift symbols and closure
   tokens, and internal closure body edits invalidate build caches while
   keeping `.anh` bytes stable and `closures_codegen` unemitted (1.0 reserved);
+- S4-b cache fingerprint audit: closure signature/capture-mode/borrow/borrow-mut/
+  unsafe/layout edits invalidate `.anlcache` and preserve `.anh` bytes; imported
+  module closure edits invalidate dependent builds; concrete module-internal
+  generic instances with closure type arguments emit distinct `.anlinstcache`
+  keys when capture mode/type, safety or signature changes; public interface and
+  generic-template rejection paths run before stale cache reuse;
 - docs/CLOSURES.md, CORE_IR.md, ANL_FORMAT.md, LANGUAGE_COMPLETION.md,
   AI_TOOLING.md, Makefile, CI, check_sync, CHANGELOG and skills stay synced.
 Prints CLOSURES_INTEROP_OK and `closures interop smoke ok` on success.
@@ -785,12 +791,289 @@ def test_cross_module_and_cache():
     DOC += 1
 
 
+def cache_fingerprint(path):
+    for line in Path(str(path) + ".anlcache").read_text(
+            encoding="utf-8").splitlines():
+        if line.startswith("fingerprint=") and len(line) == 76:
+            return line[len("fingerprint="):]
+    fail("missing build cache fingerprint", str(path))
+
+
+def run_native(label, exe, expected):
+    p = subprocess.run([str(exe)], cwd=str(ROOT), env=asan_env(),
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       timeout=180)
+    text = (p.stdout + p.stderr).decode("utf-8", "replace")
+    check_no_crash(label, text)
+    if p.returncode != expected or p.stdout != b"" or p.stderr != b"":
+        fail(f"{label}: native result mismatch (expected rc={expected})",
+             p.stdout, p.stderr, f"rc={p.returncode}")
+
+
+def test_cache_fingerprint_audit():
+    global POS, DOC, CMD_COUNT
+    # 1. Build cache fingerprints cover closure signature/capture/safety/layout
+    # state while public .anh bytes stay stable across internal closure edits.
+    cache_dir = TMP / "cache_fp"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    src = cache_dir / "main.anl"
+    out = cache_dir / "app"
+    anh = cache_dir / "main.anh"
+    variants = [
+        ("copy", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures x)
+              (return (add x (const u32 1)))))
+    (let r (call.fn f))
+    (drop f)
+    (return r)''', 4),
+        ("move", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures (move x))
+              (return (add x (const u32 1)))))
+    (let r (call.fn f))
+    (drop f)
+    (return r)''', 4),
+        ("borrow", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow x))
+              (return (add (deref x) (const u32 1)))))
+    (let r (call.fn f))
+    (drop f)
+    (return r)''', 4),
+        ("borrow_mut", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 1)))
+              (return (deref x))))
+    (let r (call.fn f))
+    (drop f)
+    (return r)''', 4),
+        ("unsafe", '''(let x (const u32 3))
+    (let f (closure (safety unsafe) (params) (ret u32) (effects) (captures x)
+              (return (add x (const u32 1)))))
+    (let r (unsafe (call.fn f)))
+    (drop f)
+    (return r)''', 4),
+        ("layout_sig", '''(let x (const u32 3))
+    (let y (const u32 2))
+    (let f (closure (params (a u32)) (ret u32) (effects) (captures x y)
+              (return (add a (add x y)))))
+    (let r (call.fn f (const u32 1)))
+    (drop f)
+    (return r)''', 6),
+    ]
+    anh_bytes = None
+    fingerprints = set()
+    for name, body, expected in variants:
+        src.write_text(f'''(anl 1
+  (module smoke.interop_cachefp)
+  (fn run (params) (ret u32) (effects alloc)
+    {body})
+  (fn main (params) (ret u32) (effects alloc)
+    (return (call run))))
+''', encoding="utf-8")
+        r = run([ANLANG, "anh", src, "-o", anh])
+        if r.returncode != 0 or r.stderr or not anh.exists():
+            fail(f"cache audit {name}: anh failed", r.stdout, r.stderr)
+        data = anh.read_bytes()
+        if anh_bytes is None:
+            anh_bytes = data
+        elif data != anh_bytes:
+            fail(f"cache audit {name}: .anh bytes changed for internal closure")
+        for token in (b"closure", b"anl_closure_", b"closures_codegen"):
+            if token in data:
+                fail(f"cache audit {name}: .anh leaked closure internals",
+                     token)
+        b = run([ANLANG, "build", src, "-o", out])
+        if b.returncode != 0 or b.stderr or not out.exists():
+            fail(f"cache audit {name}: build failed", b.stdout, b.stderr)
+        if b"up to date" in b.stderr:
+            fail(f"cache audit {name}: stale cache hit after closure edit",
+                 b.stderr)
+        fp = cache_fingerprint(out)
+        if fp in fingerprints:
+            fail(f"cache audit {name}: duplicate build fingerprint", fp)
+        fingerprints.add(fp)
+        if b"closures_codegen" in Path(str(out) + ".anlcache").read_bytes():
+            fail(f"cache audit {name}: closures_codegen emitted in 1.0 cache")
+        run_native(f"cache audit {name}", out, expected)
+        CMD_COUNT += 3
+    # Public interface rejection still runs with a valid cached build present.
+    src.write_text('''(anl 1
+  (module smoke.interop_cachefp)
+  (fn make (params)
+    (ret (closure (params) (ret u32) (effects) (captures (copy u32))))
+    (effects alloc abort) (abort))
+  (fn run (params) (ret u32) (effects) (return (const u32 0)))
+  (fn main (params) (ret u32) (effects alloc) (return (call run))))
+''', encoding="utf-8")
+    r = run([ANLANG, "anh", src, "-o", anh])
+    text = (r.stdout + r.stderr).decode("utf-8", "replace")
+    if (r.returncode != 1 or
+            "E_UNSUPPORTED [INTERFACE]" not in text or
+            "closure types are not allowed in module interfaces" not in text):
+        fail("cache audit public rejection: interface change accepted", text)
+    check_no_crash("cache audit public rejection", text)
+    if not anh.exists() or anh.read_bytes() != anh_bytes:
+        fail("cache audit public rejection: existing .anh was overwritten")
+    CMD_COUNT += 1
+    POS += 1
+
+    # 2. Editing a closure inside an imported source module invalidates the
+    # dependent entry build cache fingerprint and native output.
+    imp_dir = TMP / "cache_import"
+    imp_dir.mkdir(parents=True, exist_ok=True)
+    lib = imp_dir / "lib.anl"
+    main = imp_dir / "main.anl"
+    imp_out = imp_dir / "app"
+    main.write_text('''(anl 1
+  (module smoke.interop_cacheimp_main)
+  (import "lib.anl" (only make))
+  (fn main (params) (ret u32) (effects alloc)
+    (let f (call make (const u32 1)))
+    (let r (call.fn f))
+    (drop f)
+    (return r)))
+''', encoding="utf-8")
+    imp_fp1 = None
+    for k, expected in ((10, 11), (20, 21)):
+        lib.write_text(f'''(anl 1
+  (module smoke.interop_cacheimp_lib)
+  (fn make (params (x u32))
+    (ret (closure (params) (ret u32) (effects) (captures (move u32))))
+    (effects alloc)
+    (return (closure (params) (ret u32) (effects) (captures (move x))
+              (return (add x (const u32 {k})))))))
+''', encoding="utf-8")
+        b = run([ANLANG, "build", main, "-o", imp_out])
+        if b.returncode != 0 or b.stderr or not imp_out.exists():
+            fail(f"cache import edit {k}: build failed", b.stdout, b.stderr)
+        if b"up to date" in b.stderr:
+            fail(f"cache import edit {k}: stale cache hit after import edit",
+                 b.stderr)
+        fp = cache_fingerprint(imp_out)
+        if k == 10:
+            imp_fp1 = fp
+        elif fp == imp_fp1:
+            fail("cache import edit: fingerprint unchanged after import edit")
+        run_native(f"cache import edit {k}", imp_out, expected)
+        CMD_COUNT += 2
+    POS += 1
+
+    # 3. Concrete module-internal generic instances with a closure type
+    # argument keep working and each closure type change yields a distinct
+    # .anlinstcache key (capture mode/type, safety, signature).
+    inst_dir = TMP / "cache_inst"
+    inst_dir.mkdir(parents=True, exist_ok=True)
+    inst_src = inst_dir / "main.anl"
+    inst_out = inst_dir / "app"
+    inst_cases = [
+        ("copy_u32", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures x)
+              (return (add x (const u32 1)))))
+    (let g (call (inst id (closure (params) (ret u32) (effects)
+                                   (captures (copy u32)))) f))
+    (let r (call.fn g))
+    (drop g)
+    (return r)''', 4),
+        ("move_u32", '''(let x (const u32 3))
+    (let f (closure (params) (ret u32) (effects) (captures (move x))
+              (return (add x (const u32 1)))))
+    (let g (call (inst id (closure (params) (ret u32) (effects)
+                                   (captures (move u32)))) f))
+    (let r (call.fn g))
+    (drop g)
+    (return r)''', 4),
+        ("unsafe_copy", '''(let x (const u32 3))
+    (let f (closure (safety unsafe) (params) (ret u32) (effects) (captures x)
+              (return (add x (const u32 1)))))
+    (let g (unsafe (call (inst id (closure (safety unsafe) (params) (ret u32)
+                                          (effects) (captures (copy u32)))) f)))
+    (let r (unsafe (call.fn g)))
+    (drop g)
+    (return r)''', 4),
+        ("sig_param", '''(let x (const u32 3))
+    (let f (closure (params (a u32)) (ret u32) (effects) (captures x)
+              (return (add x a))))
+    (let g (call (inst id (closure (params u32) (ret u32) (effects)
+                                   (captures (copy u32)))) f))
+    (let r (call.fn g (const u32 1)))
+    (drop g)
+    (return r)''', 4),
+        ("copy_bool", '''(let b (const bool true))
+    (let f (closure (params) (ret u32) (effects) (captures b)
+              (return (if b (const u32 1) (const u32 2)))))
+    (let g (call (inst id (closure (params) (ret u32) (effects)
+                                   (captures (copy bool)))) f))
+    (let r (call.fn g))
+    (drop g)
+    (return r)''', 1),
+    ]
+    inst_keys = set()
+    inst_fps = set()
+    for name, body, expected in inst_cases:
+        inst_src.write_text(f'''(anl 1
+  (module smoke.interop_cacheinst)
+  (fn id (type-params (T)) (params (v T)) (ret T) (effects) (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    {body}))
+''', encoding="utf-8")
+        b = run([ANLANG, "build", inst_src, "-o", inst_out])
+        if b.returncode != 0 or b.stderr or not inst_out.exists():
+            fail(f"cache inst {name}: build failed", b.stdout, b.stderr)
+        manifest_path = Path(str(inst_out) + ".anlinstcache")
+        if not manifest_path.exists():
+            fail(f"cache inst {name}: missing .anlinstcache")
+        raw = manifest_path.read_text(encoding="utf-8")
+        lines = raw.splitlines()
+        if (not lines or lines[0] != "anlangc-instance-cache 1" or
+                "closures_codegen" in raw):
+            fail(f"cache inst {name}: unexpected manifest format", lines)
+        entries = [ln for ln in lines if ln.startswith("instance=")]
+        if len(entries) != 1 or " key=" not in entries[0]:
+            fail(f"cache inst {name}: expected one instance entry", entries)
+        key = entries[0].split(" key=", 1)[1]
+        if len(key) != 64 or key in inst_keys:
+            fail(f"cache inst {name}: duplicate/invalid instance key", key)
+        inst_keys.add(key)
+        fp = cache_fingerprint(inst_out)
+        if fp in inst_fps:
+            fail(f"cache inst {name}: duplicate build fingerprint", fp)
+        inst_fps.add(fp)
+        run_native(f"cache inst {name}", inst_out, expected)
+        CMD_COUNT += 2
+    # Generic templates still reject closures before reusing any stale cache.
+    inst_src.write_text('''(anl 1
+  (module smoke.interop_cacheinst)
+  (fn apply (type-params (T))
+    (params (x T)) (ret u32) (effects alloc)
+    (let f (closure (params (y u32)) (ret u32) (effects) (captures x)
+              (return y)))
+    (let v (call.fn f (const u32 7)))
+    (drop f)
+    (return v))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', encoding="utf-8")
+    for label, args in (
+            ("check", [ANLANG, "check", inst_src]),
+            ("build", [ANLANG, "build", inst_src, "-o", inst_out])):
+        r = run(args)
+        text = (r.stdout + r.stderr).decode("utf-8", "replace")
+        if (r.returncode != 1 or
+                "generic closures are not supported in this version" not in
+                text or "up to date" in text):
+            fail(f"cache inst generic reject/{label}: stale cache or wrong diag",
+                 text)
+        check_no_crash(f"cache inst generic reject/{label}", text)
+        CMD_COUNT += 1
+    POS += 1
+    DOC += 1
+
+
 def test_docs_sync():
     global DOC
     closures = (ROOT / "docs" / "CLOSURES.md").read_text(encoding="utf-8")
     for needle in ("make closures-interop-test",
                    "tests/closures_interop_smoke.py",
-                   "CLOSURES_INTEROP_OK", "S4-a",
+                   "CLOSURES_INTEROP_OK", "S4-a", "S4-b",
+                   "缓存指纹", "anlinstcache",
                    "1.0 仅预留", "invalid interface structure"):
         if needle not in closures:
             fail(f"docs/CLOSURES.md missing interop audit text {needle!r}")
@@ -818,6 +1101,7 @@ def main():
     test_coroutine_boundary()
     test_ffi_and_interface_boundary()
     test_cross_module_and_cache()
+    test_cache_fingerprint_audit()
     test_docs_sync()
     shutil.rmtree(TMP, ignore_errors=True)
     print(f"closures interop smoke ok ({POS} positives, {NEG} negatives, "

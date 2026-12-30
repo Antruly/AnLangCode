@@ -22,6 +22,18 @@ conventional commit subjects.
   keep dual-backend parity and ASan/LSan cleanliness, internal closure body
   edits invalidate build caches while public `.anh` bytes stay stable, and
   `closures_codegen` remains reserved/not emitted in 1.0.
+- Closure cache fingerprint audit and 1.0 documentation boundaries S4-b
+  (`docs/CLOSURES.md`, `make closures-interop-test` /
+  `tests/closures_interop_smoke.py`, marker `CLOSURES_INTEROP_OK`): audit
+  confirmed `.anlcache` canonical source/import fingerprints and
+  `.anlinstcache` template/closure-type-argument keys cover signature,
+  capture mode/type (copy/move/borrow/borrow-mut), regions, unsafe safety,
+  layout and lift-body changes with no stale-cache or false-hit defect;
+  variant tests prove distinct build fingerprints and `.anh` byte stability,
+  imported closure edit invalidation, distinct instance keys for concrete
+  internal generic closure type arguments, and public-interface/generic
+  rejection before stale cache reuse; `closures_codegen` and
+  `(closures ...)` remain reserved/not implemented in 1.0.
 - std.regex / std.zlib error and span APIs (`docs/STDLIB.md`, `docs/BACKENDS.md`,
   `docs/CONFORMANCE.md`, `docs/OS_BACKENDS.md`, `make regex-test`,
   `make zlib-test`, `make provider-conformance-test`): `std.regex` adds

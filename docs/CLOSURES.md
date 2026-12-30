@@ -1,6 +1,6 @@
 # 一等闭包与捕获设计 v0.1
 
-- 状态：规格设计与 S1/S2/S3a/S3b-a/S3c/S4-a 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获、S3c unsafe 闭包最小切片与 S4-a 互操作拒绝契约/审计门禁已落地，S3b 其余子集与 S4 其余子集尚未实现
+- 状态：规格设计与 S1/S2/S3a/S3b-a/S3c/S4-a/S4-b 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获、S3c unsafe 闭包最小切片、S4-a 互操作拒绝契约/审计门禁与 S4-b 缓存指纹审计/1.0 文档边界已落地，S3b 其余子集与 S4 其余子集尚未实现
 - 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
 - 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
@@ -238,11 +238,11 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 
 ### 7.3 泛型与单态化
 
-- 闭包类型与闭包表达式可出现在泛型函数/泛型类型模板内，参数/返回/捕获类型可引用外层 `(type-params ...)`；实例化时按具体类型实参替换捕获类型与闭包体类型，并在同一个具体 Core 模块中 lift 对应闭包函数，符号名基于规范化实例身份确定性生成（`anl_closure_<module>__<instance>__<n>`，不导出）。
+- 设计目标：闭包类型与闭包表达式可出现在泛型函数/泛型类型模板内，参数/返回/捕获类型可引用外层 `(type-params ...)`；实例化时按具体类型实参替换捕获类型与闭包体类型，并在同一个具体 Core 模块中 lift 对应闭包函数，符号名基于确定性实例身份生成（`anl_closure_<module>__<instance>__<n>`，不导出）。该模板内闭包形态尚未开放，1.0 按 S4-a/S4-b 拒绝契约处理。
 - 泛型函数带 `(bounds ...)`/`(where ...)` 时，闭包体内 `call.trait`/`const.trait`/关联类型投影按外层 bounds 求解；缺失/冲突遵循 `E_TRAIT_BOUND`/`E_IMPL_CONFLICT` 等现有稳定诊断。闭包自身不得声明 `(type-params ...)`、bounds 或 where（`E_TYPE_INVALID`）。
 - `(fnref (inst NAME TYPE...))` 仍只用于静态泛型函数实例；把闭包作为泛型实参的类型仅限模块内部具体实例，不能出现在 `.anh` 公开模板签名中（第 9 节）。
-- 泛型实例化预算、确定性 IR 与实例缓存键（`anlinstcache`）必须包含闭包 lift 定义与其捕获描述，见第 9 节。
-- S4-a 拒绝契约：泛型函数/类型模板声明中的闭包类型或闭包表达式、含 `(type-params ...)` 的闭包类型与泛型模板类型实参中的闭包都报 `E_UNSUPPORTED [TYPE] generic closures are not supported in this version`；闭包类型不实现 trait，泛型 `(bounds ...)` 实例化闭包报 `E_TRAIT_BOUND`。模块内部具体泛型实例以闭包类型作类型实参的现有单态化行为未在 S4-a 改动，留待 S4-b 规格决策。
+- 泛型实例化预算、确定性 IR 与实例缓存键（`anlinstcache`）必须稳定覆盖闭包类型实参与捕获描述，见第 9 节；具体实例的闭包 lift 定义属于模块内部代码生成，由构建指纹的规范化源码内容哈希覆盖。
+- S4-a/S4-b 拒绝与保留契约：泛型函数/类型模板声明中的闭包类型或闭包表达式、含 `(type-params ...)` 的闭包类型与泛型模板类型实参中的闭包都报 `E_UNSUPPORTED [TYPE] generic closures are not supported in this version`；闭包类型不实现 trait，泛型 `(bounds ...)` 实例化闭包报 `E_TRAIT_BOUND`。**S4-b 规格决策**：模块内部具体泛型实例（如 `(inst id (closure ...))`）以闭包类型作类型实参的既有单态化行为保持不变、不开放 ABI；其 `.anlinstcache` 实例键包含规范化闭包类型文本（参数/返回/效果/captures 模式与类型/regions/safety），闭包类型任意变化产生不同实例键，闭包 lift 定义/函数体变化由构建指纹失效，模板声明本身仍拒绝闭包。
 
 ### 7.4 trait 与 trait 方法值
 
@@ -306,6 +306,11 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 - **增量构建与实例缓存**：闭包 lift 声明属于模块内部代码生成指纹。后续阶段可在现有内容哈希与 trait/impl 哈希之外追加确定性字段 `closures_codegen`（SHA-256，输入为按 lift 符号名排序的规范化闭包声明：符号名、捕获模式/类型/区域、闭包类型/效果/安全、deferred 捕获初始化与函数体 Core 规范化文本；不包含私有调试信息或宿主路径）。S1 决策不新增该字段：现有构建/实例指纹已哈希规范化源码/模板文本，闭包体、捕获列表、效果或 lift 符号变化自然使 `.anlcache`/`.anlinstcache` 失效；无闭包模块缓存键、`.anh` 与 IR 逐字节不变；同一输入两次 `emit-llvm` 的 SHA-256 必须一致（由 `closures-copy-test` 断言）。
 - **`.anlir` 直接输入**：Core parser/checker 对闭包类型/指令与非法段统一稳定拒绝；合法闭包模块的 `.anlir` 仅作为内部 Core 表示，不允许通过 `.anlir` 绕过接口闭包禁令。导入展开时闭包 lift 符号按模块前缀隔离，跨模块导入可见性规则与函数/类型一致，私有闭包 lift 符号不导出。
 - **S4-a 互操作拒绝与 1.0 缓存审计**：1.0 仅预留 `closures_codegen` 字段而不实现，不写入 `.anh`、`.anlcache` 或 `.anlinstcache`；模块内部闭包体/捕获/效果修改仍由现有内容/模板指纹使缓存自然失效，公开 `.anh` 字节保持不变。任何 `(closures (abi-version ...))` 接口段在 1.0 均作为非法接口结构以退出码 1 拒绝（`invalid interface structure`）且不写产物；第 9 节的专用版本/畸形段诊断留待未来可选闭包 ABI 扩展，本阶段不发射也不接受该段。`.anlbind` 中的闭包类型报 `FORMAT [FFI] unknown FFI type form`，typed `lib.symbol` 报 `E_UNSUPPORTED [V16] native module symbol types must be scalar atoms`，`call.fnptr` 对闭包报 `E_TYPE_INVALID [ANL] call.fnptr requires a foreign function`。
+- **S4-b 缓存指纹审计结论（1.0）**：未发现闭包相关缓存失效/误命中漏洞；不新增缓存字段、不改变 IR/ABI 字节。现有指纹覆盖范围如下：
+  - `.anlcache` 构建指纹哈希编译器版本、模式/目标/CPU/clang 信息、入口展开后的规范化 `.anl` 源码（含传递导入模块）以及 trait/impl、原生库、泛型实例子清单与 manifest 解析字段；闭包签名、参数/返回/效果、捕获模式与类型（copy/move/borrow/borrow-mut）、区域、safety、布局、lift 体或符号变化都会改变规范化源码哈希使缓存失效；同一入口再次构建不会误报 `up to date`。
+  - `.anlinstcache` 实例键哈希缓存格式/版本/模式/ABI/CPU/clang 信息、模板规范化 codegen 哈希、trait/impl 契约与 codegen 哈希、每个类型实参规范化文本与区域形状；模块内部具体泛型实例的闭包类型实参（captures 模式/类型、regions、safety、参数/返回/效果）变化会产生不同实例键。泛型模板/声明中的闭包在进入实例扫描前按 `E_UNSUPPORTED` 拒绝，不会写入或复用旧 `.anlinstcache`。
+  - `.anh`/公开接口路径：公开闭包类型、C ABI、`lib.symbol`、`.anlbind` 与任何 `(closures ...)` 段都拒绝且不写产物；内部闭包不进入公开 `.anh`/`anhi`/`summary`，跨 copy/move/borrow/borrow-mut/unsafe/布局修改公开 `.anh` 字节保持稳定；导入模块的源码闭包修改通过展开源码与模块图哈希使依赖方缓存失效。
+  - 审计证据：`tests/closures_interop_smoke.py` 实跑覆盖上述构建指纹变体、`.anlinstcache` 键变化、导入闭包编辑失效、缓存存在时的公开接口拒绝与泛型模板拒绝；`make closures-interop-test`（输出 `CLOSURES_INTEROP_OK`）为门禁。
 - **MCP/文档工具**：不新增 MCP 工具、CLI 子命令或标准库模块；`anlang_check`/`anlang_run`/`anlang_native_run`/`anlang_build`/`anlang_emit_llvm` 在实现阶段自然返回闭包诊断与执行结果，`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 保持逐字节一致，MCP 标准库模块计数不变。
 
 ## 10. 错误码表与负例矩阵
@@ -418,6 +423,8 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 
 **S4-a 实现注记（2026-12-30）**：互操作拒绝契约与负例/审计门禁已落地（不改语言语义、不开放 ABI、不新增缓存字段）：S4-a 门禁 `make closures-interop-test`（`tests/closures_interop_smoke.py`，输出 `CLOSURES_INTEROP_OK`）覆盖泛型模板/函数/类型实参与 `(closure (type-params ...))`、trait 约束、协程槽位/体内与 `thread.spawn`、FFI/`lib.symbol`/`call.fnptr`/`.anlbind`/C ABI/原生 `.anl.so`/公开 `.anh`/`anhi`/导入 `.anh`/畸形 `(closures ...)` 接口段与 `.anlir` 段的统一稳定诊断和无产物契约；源码导入的内部闭包保持双后端逐行对拍与 ASan/LSan 清洁，内部闭包体修改使构建缓存失效而公开 `.anh` 字节不变、`.anh`/`anhi`/`summary` 过滤 `closure`/`anl_closure_`/`closures_codegen` 内部符号；`closures_codegen` 1.0 仅预留不实现，公开 ABI 保持不变。模块内部具体泛型实例以闭包类型作类型实参的现有行为未在 S4-a 修改，留待 S4-b 决策是否需要统一支持或拒绝。
 
+**S4-b 实现注记（2026-12-30）**：缓存指纹审计与 1.0 文档边界已落地（不改语言语义、不开放 ABI、不新增缓存字段）：核实 `.anlcache` 规范化源码/展开导入哈希、`.anlinstcache` 模板/类型实参/区域形状键、模块图哈希、trait/impl 契约与 `.anh` 公开拒绝路径均已覆盖闭包签名、捕获模式/类型（copy/move/borrow/borrow-mut）、unsafe safety、布局与 lift 体变化，未发现真实缓存失效或误命中漏洞；S4-b 决策保持模块内部具体泛型实例以闭包类型作类型实参的既有单态化行为并在文档与测试中显式锁定（不进入 `.anh` 公开接口/模板）。`tests/closures_interop_smoke.py` 新增变体审计：六种闭包形态（copy/move/borrow/borrow-mut/unsafe/布局签名）构建指纹互异且公开 `.anh` 字节一致并拒绝泄露 `closure`/`anl_closure_`/`closures_codegen`；导入源码闭包修改使入口构建缓存失效；五种泛型闭包类型实参（copy/move/unsafe/签名/捕获类型）产生互异 `.anlinstcache` 键；存在有效缓存时公开接口闭包变更仍按 `E_UNSUPPORTED [INTERFACE]` 拒绝且不覆盖既有 `.anh`，泛型模板闭包在 `check`/`build` 均拒绝且不复用旧缓存；`closures_codegen` 与 `(closures ...)` 在 1.0 继续保持仅预留不实现。
+
 ### 阶段 0：规格与拒绝契约（已完成）
 
 - 产出：`docs/CLOSURES.md`（本文）、`tests/closures_spec_smoke.py`、`make closures-spec-test`、CI/AI_TOOLING/CHANGELOG/check_sync/STDLIB 同步；`docs/ANL_FORMAT.md` 与 `docs/LANGUAGE_COMPLETION.md` 指向本规格并保留「尚未实现」缺口记录。
@@ -493,7 +500,7 @@ make consistency-test
 | 环境指针别名与生命周期导致悬空/UB | 复用区域/贷款/所有权验证器；借用捕获显式贷款、逃逸报 `E_REGION_ESCAPE`；issue #1 要求原生无缺少依据 alias 属性 |
 | 捕获求值顺序/重复释放/泄漏 | 固定从左到右捕获构造、逆序 drop、线性恰好一次消费；ASan/UBSan/LSan 双后端测试 |
 | 闭包调用可变捕获与重入产生别名 | 独占/共享借用规则、调用期访问检查、不可 Copy 闭包值；解释器确定性拒绝、原生不发射无依据 `noalias` |
-| `.anh`/缓存字节漂移或增量失效不完整 | 公开接口禁止闭包类型；`closures_codegen` 仅内部追加且对无闭包模块省略；两次输出哈希比对与负例篡改测试 |
+| `.anh`/缓存字节漂移或增量失效不完整 | 公开接口禁止闭包类型；`closures_codegen` 在 1.0 仅预留不实现且对无闭包模块省略；构建/实例缓存用规范化源码、模板与闭包类型实参哈希覆盖闭包变体；两次输出哈希比对、变体指纹与负例篡改测试 |
 | 与泛型/trait/方法值/协程/FFI 组合复杂 | 按阶段拆分互操作矩阵，每阶段双后端与回归门禁；方法值语义保持不变并共用内部调用路径 |
 | issue #4 安全/fuzz/性能要求未闭环 | 阶段 6 专用负例语料/fuzz/基准/二进制大小门禁并接入 CI，未验证项显式记录 |
 
