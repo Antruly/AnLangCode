@@ -14,9 +14,15 @@ boundaries). It covers the asynchronous, networking and OS provider surfaces:
 - `std.tls` provider selection fail-closed contract (`ANLANG_TLS_BACKEND`;
   reserved `mbedtls`/unknown names reject with `ENOSYS`/`EINVAL` and
   `tls.last_error()==2`, never a silent OpenSSL fallback),
+- `std.regex` / `std.zlib` provider selection fail-closed contract
+  (`ANLANG_REGEX_BACKEND`: `posix` supported, reserved `pcre2`/`native` ->
+  `ENOSYS`, unknown -> `EINVAL`; `ANLANG_ZLIB_BACKEND`: `zlib` supported,
+  reserved `miniz` -> `ENOSYS`, unknown -> `EINVAL`; exposed through
+  `compile_result`/`match_span`/`matches_span` and `*_result` error enums and
+  legacy errno, covered by `regex_smoke.py`/`zlib_smoke.py`),
 - provider selection (`ANLANG_ASYNC_BACKEND`, `ANLANG_NET_BACKEND`,
-  `ANLANG_TLS_BACKEND`, `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`,
-  `std.backend`).
+  `ANLANG_TLS_BACKEND`, `ANLANG_REGEX_BACKEND`, `ANLANG_ZLIB_BACKEND`,
+  `ANLANG_BACKENDS_FILE`, `.anlode/backends.conf`, `std.backend`).
 
 Run the gate with:
 

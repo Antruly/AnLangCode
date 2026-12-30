@@ -16172,6 +16172,17 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
     if (!emit_block_line(g, "(let %%%zu (regex.match %%%zu %%%zu))", t, hv, sv)) return false;
     *out_type = make_type_atom("bool"); *out_temp = t; return true;
   }
+  if (atom_is(head, "regex.match_span")) {
+    if (len != 4) return fail(g->ctx, expr, "regex.match_span takes handle, string, part");
+    const anl_sexpr *ht = NULL, *st = NULL, *pt = NULL; size_t hv = 0, sv = 0, pv = 0;
+    if (!lower_expr(g, items[1], &ht, &hv) || !lower_expr(g, items[2], &st, &sv) ||
+        !lower_expr(g, items[3], &pt, &pv) ||
+        !atom_is(ht, "i64") || !atom_is(st, "string") || !atom_is(pt, "i64"))
+      return fail(g->ctx, expr, "regex.match_span requires i64, string, i64");
+    const size_t t = g->temp_counter++;
+    if (!emit_block_line(g, "(let %%%zu (regex.match_span %%%zu %%%zu %%%zu))", t, hv, sv, pv)) return false;
+    *out_type = make_type_atom("i64"); *out_temp = t; return true;
+  }
   if (atom_is(head, "regex.free")) {
     if (len != 2) return fail(g->ctx, expr, "regex.free takes handle");
     const anl_sexpr *ht = NULL; size_t hv = 0;

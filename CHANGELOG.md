@@ -22,6 +22,24 @@ conventional commit subjects.
   keep dual-backend parity and ASan/LSan cleanliness, internal closure body
   edits invalidate build caches while public `.anh` bytes stay stable, and
   `closures_codegen` remains reserved/not emitted in 1.0.
+- std.regex / std.zlib error and span APIs (`docs/STDLIB.md`, `docs/BACKENDS.md`,
+  `docs/CONFORMANCE.md`, `docs/OS_BACKENDS.md`, `make regex-test`,
+  `make zlib-test`, `make provider-conformance-test`): `std.regex` adds
+  `regex_compile_result` / `regex_match_result` types with `compile_result`,
+  `match_span` and `matches_span` (byte start/end spans, explicit `no_match`
+  and errno error variants, invalid-handle `EBADF`) plus a new
+  `regex.match_span` builtin across parser/frontend/checker/validator/
+  interpreter/LLVM; `std.zlib` adds `zlib_result` with `compress_result`,
+  `decompress_result`, `gzip_compress_result` and `gzip_decompress_result`
+  distinguishing valid empty output from failures (`EINVAL` corrupt/invalid,
+  `EFBIG` max_out overflow, `ENOMEM`/`EIO`), while legacy APIs keep their
+  fallback/empty-string contract and set errno; both modules enforce
+  fail-closed provider selection (`ANLANG_REGEX_BACKEND`: `pcre2`/`native` ->
+  `ENOSYS`, unknown -> `EINVAL`, Windows `posix` -> `ENOSYS`;
+  `ANLANG_ZLIB_BACKEND`: `miniz` -> `ENOSYS`, unknown -> `EINVAL`). Smoke tests
+  cover result/error/span/provider/empty-input paths on both backends with
+  ASan/LSan preload, and stale module-count docs are reconciled to the actual
+  69 modules.
 - Unsafe closure S3c minimal slice (`docs/CLOSURES.md`, `make
   closures-unsafe-test` / `tests/closures_unsafe_smoke.py`, marker
   `CLOSURES_UNSAFE_OK`): captured `(closure (safety unsafe) ...)` types and

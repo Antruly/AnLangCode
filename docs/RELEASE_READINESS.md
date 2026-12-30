@@ -23,7 +23,7 @@ AnLangCode/AnLang 发布验收要求。
 | 组件 | 版本 | 事实来源 | 说明 |
 | --- | --- | --- | --- |
 | `anlangc` 编译器 | `0.2.0` | `include/anlangc/version.h`、`CHANGELOG.md` | 稳定版本；`build/anlangc --version` 输出一致 |
-| AnLang 标准库子模块 | `0.2.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（68 个模块） |
+| AnLang 标准库子模块 | `0.2.0` | `anlang/VERSION`、`anlang/CHANGELOG.md` | 与编译器版本一致；`docs/STDLIB.md` 与子模块副本逐字节一致（69 个模块） |
 | VS Code 扩展 | `0.1.6` | `editors/vscode/package.json` | 编辑器测试构建按 patch 递增；README 徽章与安装示例已同步，生成的 `.vsix` 不再入库 |
 | deb 包 | 由 `include/anlangc/version.h` 派生 | `scripts/package_deb.py` | `make deb` 生成 `dist/anlangc_<version>_<arch>.deb`；门禁还会在临时目录构建并解包运行解释器/原生探针 |
 | VSIX | 由 `editors/vscode/package.json` 派生 | `scripts/package_vsix.py` | 门禁在临时目录打包并校验 manifest/入口/版本 |
@@ -83,14 +83,14 @@ AnLangCode/AnLang 发布验收要求。
   10 VM 复跑验证。后续任务见 `BA-017`。
 - **证据文件**：基准 `tests/bench/baseline.json`、`tests/bench/size_baseline.json`
   与 `docs/BENCHMARKS.md` 一致；CI 证据树通过 `scripts/ci_evidence.py validate`
-  （拒绝本地模拟日志/篡改哈希）；标准库证据仪表盘与原始日志引用完整，68 个模块
+  （拒绝本地模拟日志/篡改哈希）；标准库证据仪表盘与原始日志引用完整，69 个模块
   在证据表各有一行、commit 列取自子模块真实最后提交，仅本轮实际重跑的 fresh 目标
   标记 `本地 PASS (fresh: ...)`，未重跑目标标记“本轮未重跑”，且门禁拒绝临时目录
   路径与 `--write` 非幂等漂移。
 - **文档与安全策略**：`SECURITY.md`、`anlang/SECURITY.md`、`DISCLAIMER.md`、
   `README.md`（Current status / Gaps）与 `docs/WINDOWS.md`（unverified 标记）等
   均已纳入门禁检查；`docs/STDLIB.md` 与子模块副本保持字节一致，MCP 标准库模块计数
-  为 68。
+  为 69。
 
 ## 验证命令
 

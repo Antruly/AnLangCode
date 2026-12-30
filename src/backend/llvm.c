@@ -2488,6 +2488,7 @@ static bool ensure_json_decls(bctx *b) {
          ensure_plain_decl(b, "R:anl_regex_compile", "declare ptr @anl_regex_compile(ptr, i64)") &&
          ensure_plain_decl(b, "R:anl_regex_free", "declare void @anl_regex_free(ptr)") &&
          ensure_plain_decl(b, "R:anl_regex_match", "declare i64 @anl_regex_match(ptr, ptr, i64)") &&
+         ensure_plain_decl(b, "R:anl_regex_match_span", "declare i64 @anl_regex_match_span(ptr, ptr, i64, i64)") &&
          ensure_plain_decl(b, "R:anl_zlib_compress", "declare ptr @anl_zlib_compress(ptr, i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_zlib_decompress", "declare ptr @anl_zlib_decompress(ptr, i64, i64, ptr)") &&
          ensure_plain_decl(b, "R:anl_zlib_free", "declare void @anl_zlib_free(ptr)") &&
@@ -9652,6 +9653,21 @@ static bool lower_op(bfn *f, const anl_sexpr *op, char **ot, char **ov,
     em(f, "  %s = call i64 @anl_regex_match(ptr %s, ptr %s, i64 %s)", r, hp, pp, pl);
     em(f, "  %s = icmp ne i64 %s, 0", c, r);
     b->need_json = true; *ot="i1"; *ov=c; *oct=btype_atom("bool"); return true;
+  }
+  if (atom_eq(head, "regex.match_span")) {
+    if (len != 4) return bfail(b, op, "regex.match_span takes handle, string, part");
+    char *t1=NULL,*v1=NULL,*t2=NULL,*v2=NULL,*t3=NULL,*v3=NULL;
+    if (!resolve_operand(f,it[1],&t1,&v1,NULL) ||
+        !resolve_operand(f,it[2],&t2,&v2,NULL) ||
+        !resolve_operand(f,it[3],&t3,&v3,NULL)) return false;
+    if (!ensure_json_decls(b)) return false;
+    char *hp=new_val(f),*pp=new_val(f),*pl=new_val(f),*r=new_val(f);
+    em(f, "  %s = inttoptr i64 %s to ptr", hp, v1);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 0", pp, v2);
+    em(f, "  %s = extractvalue { ptr, i64 } %s, 1", pl, v2);
+    em(f, "  %s = call i64 @anl_regex_match_span(ptr %s, ptr %s, i64 %s, i64 %s)",
+       r, hp, pp, pl, v3);
+    b->need_json = true; *ot="i64"; *ov=r; *oct=btype_atom("i64"); return true;
   }
   if (atom_eq(head, "regex.free")) {
     if (len != 2) return bfail(b, op, "regex.free takes handle");

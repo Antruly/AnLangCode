@@ -5890,6 +5890,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
     return consume_temp_operand(fnv, state, items[1], report) &&
            consume_temp_operand(fnv, state, items[2], report);
   }
+  if (atom_is(head, "regex.match_span") && len == 4) {
+    return consume_temp_operand(fnv, state, items[1], report) &&
+           consume_temp_operand(fnv, state, items[2], report) &&
+           consume_temp_operand(fnv, state, items[3], report);
+  }
   if (atom_is(head, "regex.free") && len == 2) {
     return consume_temp_operand(fnv, state, items[1], report);
   }

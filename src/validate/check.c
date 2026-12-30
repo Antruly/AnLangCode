@@ -9349,6 +9349,18 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     *result_type = type_basic(fc->checker, ANL_SEM_BOOL, 0, false);
     *produces = true; return true;
   }
+  if (atom_is(head, "regex.match_span")) {
+    if (len != 4) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "regex.match_span takes handle, string, part");
+    anl_sem_type *h = NULL, *s = NULL, *p = NULL;
+    if (!lookup_temp(fc, items[1], &h) || !lookup_temp(fc, items[2], &s) ||
+        !lookup_temp(fc, items[3], &p) ||
+        h->kind != ANL_SEM_INT || h->bits != 64 || !h->is_signed ||
+        s->kind != ANL_SEM_STRING ||
+        p->kind != ANL_SEM_INT || p->bits != 64 || !p->is_signed)
+      return chk_fail(fc->checker, form, ANL_DIAG_TYPE_MISMATCH, "TYPE", "regex.match_span requires i64, string, i64");
+    *result_type = type_basic(fc->checker, ANL_SEM_INT, 64, true);
+    *produces = true; return true;
+  }
   if (atom_is(head, "regex.free")) {
     if (len != 2) return chk_fail(fc->checker, form, ANL_DIAG_TYPE_INVALID, "TYPE", "regex.free takes handle");
     anl_sem_type *h = NULL;

@@ -11517,6 +11517,22 @@ static anl_eval_value *eval_op(anl_eval_ctx *ev, anl_eval_frame *frame,
     void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
     return val_bool(ev, anl_regex_match(h, sv->as.string_value.data, (long)sv->as.string_value.len) != 0);
   }
+  if (atom_is(head, "regex.match_span")) {
+    if (len != 4) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid regex.match_span"); return NULL; }
+    anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);
+    anl_eval_value *sv = frame_temp(ev, frame, items[2], items[2]);
+    anl_eval_value *pv = frame_temp(ev, frame, items[3], items[3]);
+    if (hv == NULL || sv == NULL || pv == NULL ||
+        hv->type->kind != ANL_SEM_INT || sv->type->kind != ANL_SEM_STRING ||
+        pv->type->kind != ANL_SEM_INT) {
+      ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "regex.match_span requires handle, string, part");
+      return NULL;
+    }
+    void *h = (void *)(intptr_t)raw_signed(hv->as.integer, 64);
+    return val_i64(ev, anl_regex_match_span(h, sv->as.string_value.data,
+                                            (long)sv->as.string_value.len,
+                                            raw_signed(pv->as.integer, 64)));
+  }
   if (atom_is(head, "regex.free")) {
     if (len != 2) { ev_fail(ev, form, ANL_DIAG_TYPE_INVALID, "invalid regex.free"); return NULL; }
     anl_eval_value *hv = frame_temp(ev, frame, items[1], items[1]);

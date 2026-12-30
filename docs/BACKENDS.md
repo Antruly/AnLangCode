@@ -11,8 +11,8 @@ Priority: environment variable > `.anlode/backends.conf` > built-in default.
 |---|---|---|---|---|
 | json | `ANLANG_JSON_BACKEND` | `native` | `native` (pure AnLang SIMD DOM + validate) | community providers |
 | crypto | `ANLANG_CRYPTO_BACKEND` | `openssl` | `openssl` (dlopen libcrypto), `mbedtls` (vendored subset: SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305, plus bundled RFC 8032 Ed25519 / RFC 7748 X25519 on vendored SHA-512) | community providers |
-| regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE) | pcre2/native |
-| zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz) | miniz/community |
+| regex | `ANLANG_REGEX_BACKEND` | `posix` | `posix` (POSIX ERE); `compile_result`/`match_span`/`matches_span` return explicit errno result enums alongside legacy APIs; reserved `pcre2`/`native` fail closed with `ENOSYS`, unknown names with `EINVAL`, Windows `posix` fails with `ENOSYS` (`make regex-test`, `make provider-conformance-test`) | pcre2/native |
+| zlib | `ANLANG_ZLIB_BACKEND` | `zlib` | `zlib` (system libz); `*_result` APIs return explicit errno result enums (`EINVAL`/`EFBIG`/`ENOMEM`/`EIO`), legacy APIs keep fallback/empty-string plus errno; reserved `miniz` fails closed with `ENOSYS`, unknown names with `EINVAL` (`make zlib-test`, `make provider-conformance-test`) | miniz/community |
 | tls | `ANLANG_TLS_BACKEND` | `openssl` | `openssl` (Linux runtime dlopen; Windows returns `ENOSYS`); `mbedtls` is a reserved name and fails closed (`ENOSYS` + `tls.last_error()==2`), unknown names fail with `EINVAL`, never a silent OpenSSL fallback (`make tls-test`, `make provider-conformance-test`) | `mbedtls` TLS (post-1.0) |
 | map | `ANLANG_MAP_BACKEND` | `native` | `native` (`std.map`, open-addressing hash table) | third-party |
 | set | `ANLANG_SET_BACKEND` | `native` | `native` (`std.set`, open-addressing hash table) | third-party |

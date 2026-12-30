@@ -4,7 +4,7 @@
 
 - 标准库模块数：69（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 69 standard library modules` 计数一致）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`d12027d`（2026-12-23）
+- 证据基线提交（anlang 子模块）：`bba965e`（2026-12-30）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -79,7 +79,7 @@
 | `std.pq` u32 优先队列 | `make containers-test` | 解释器+原生（I+N）+ASan/LSan | 零/非法句柄、空队列弹出回退、优先级边界 | 无独立性能门禁 | `728a087` | 本地 PASS (fresh: containers-test)；GitHub Actions 待运行（分支未推送） | AnLang #2/#9 | 无独立 fuzz 与性能数据 |
 | `std.process` 进程运行/cwd/argv/exec 捕获/信号 | `make process-test process-time-test` | 解释器+原生（I+N）+ASan/LSan | 空/超长 argv、NUL 参数、超时 kill/reap、退出码/信号、输出上限 | 无独立性能门禁 | `4bb338a` | 本地 PASS (fresh: process-time-test)；本轮未重跑（命令与测试脚本已校验: process-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #6 | Windows 进程创建/信号路径未完整验证；无异步进程测试 |
 | `std.random` SplitMix64 随机辅助 | `make random-test` | 解释器+原生（I+N） | 固定种子向量、确定性输出、边界输入 | 无独立性能门禁 | `6debe80` | 本地 PASS (fresh: random-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4 | 无独立统计/性能测试 |
-| `std.regex` POSIX 正则安全封装 | `make regex-test` | 解释器+原生（I+N） | 非法 pattern 返回 0、空串/不匹配、编译/匹配/释放生命周期 | 无独立性能门禁 | `6debe80` | 本地 PASS (fresh: regex-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | Windows 上返回 ENOSYS（win-suite 契约覆盖，真实实现未证明） |
+| `std.regex` POSIX 正则安全封装 | `make regex-test` | 解释器+原生（I+N）+ASan/LSan | 非法 pattern 返回 0/err(EINVAL)、空串/不匹配、编译/匹配/释放生命周期、match_span/matches_span 起止区间与 no_match/err 区分、无效句柄 EBADF、provider 未知 EINVAL/保留 pcre2/native ENOSYS 拒绝与 ASan/LSan | 无独立性能门禁 | `6debe80` | 本地 PASS (fresh: regex-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | Windows 上返回 ENOSYS（win-suite 契约覆盖，真实实现未证明） |
 | `std.sched` 协作式协程调度器/定时器/取消 | `make coro-sched-test async-anio-test coro-try-result-test` | 解释器+原生（I+N）+ASan/LSan | 非法/双取消/双释放、定时器边界、deadline 超时、公平 FIFO、result/(try ...) 协程任务隔离 | coro-sched-test 输出 1k/10k 切换计时（captured log） | `71abed8` | 本地 PASS (fresh: coro-try-result-test)；本轮未重跑（历史 log marker 已校验: coro-sched-test, async-anio-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #14/#15；AnLang #11 | 长时稳定性与跨平台后端性能门禁未建立 |
 | `std.set` u32 开放寻址集合 | `make set-test set-ops-test set-helpers-test` | 解释器+原生（I+N）+ASan/LSan | 非法容量/句柄、墓碑/扩容边界、集合运算空集/自身边界 | 无独立性能门禁（Issue #9 要求集合基准） | `489ac4d` | 本地 PASS (fresh: set-test)；本轮未重跑（命令与测试脚本已校验: set-ops-test, set-helpers-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #9 | 10k/100k 性能基准未落库 |
 | `std.simd` u8x16/u8x32 SIMD 字节扫描与查表 | `make simd-test simd32-test simd-prims2-test` | 解释器+原生（I+N） | 越界安全 load 补零、unchecked 前提与类型诊断、baseline/native CPU 对比 | tests/bench/bench_simd.py 可运行但未纳入门禁基线 | `b5cdde4` | 本轮未重跑（命令与测试脚本已校验: simd-test, simd32-test, simd-prims2-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4 | 未在本轮证据 gate 重跑 objdump/CPU 证据；无基线阈值 |
@@ -95,7 +95,7 @@
 | `std.utf8` 严格 UTF-8/UTF-16/UTF-32、大小写、字素/词/行、NFC/NFD | `make utf8-test utf8-sanitize-test utf16-test utf16be-test utf32le-test utf32be-test utf8-truncate-test utf8-props-test unicode-case-test unicode-grapheme-test unicode-wordbreak-test` | 解释器+原生（I+N） | 非法 UTF-8 保留语义、截断边界、Unicode 官方向量、固定/随机 fuzz | Unicode smoke 输出线性性能与 wall 数据；无长期门禁基线 | `a88232b` | 本地 PASS (fresh: utf8-test)；本轮未重跑（历史 log marker 已校验: unicode-case-test, unicode-grapheme-test, unicode-wordbreak-test）；本轮未重跑（命令与测试脚本已校验: utf8-sanitize-test, utf16-test, utf16be-test, utf32le-test, utf32be-test, utf8-truncate-test, utf8-props-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #8 | grapheme/wordbreak 长目标为 logged 模式；无跨机器性能基线 |
 | `std.vec` 动态 u32 向量 | `make vec-test vec-bound-test vec-helpers-test vec-ops-test vec-rotate-test vec-dedup-test vec-sorted-test` | 解释器+原生（I+N）+ASan/LSan | 越界/零句柄、容量增长与保留、remove/dedup/rotate 边界、ASan/LSan | docs/BENCHMARKS.md 主基准使用数组/vec copy/fill | `120ea11` | 本地 PASS (fresh: vec-test)；本轮未重跑（命令与测试脚本已校验: vec-bound-test, vec-helpers-test, vec-ops-test, vec-rotate-test, vec-dedup-test, vec-sorted-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #9/#16 | 部分子目标未纳入 fresh gate；无独立性能基线 |
 | `std.vec64` 动态 u64 向量 | `make vec64-test` | 解释器+原生（I+N）+ASan/LSan | 越界/非法句柄、容量增长边界、ASan/LSan | 无独立性能门禁 | `c760e81` | 本地 PASS (fresh: vec64-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #9 | 无独立 fuzz 与性能数据 |
-| `std.zlib` zlib/gzip 压缩解压安全封装 | `make zlib-test` | 解释器+原生（I+N） | 截断/损坏压缩流、max_out 解压炸弹上限、fallback、空输入 | 无独立性能门禁 | `2de4d32` | 本地 PASS (fresh: zlib-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | 无压缩吞吐基准 |
+| `std.zlib` zlib/gzip 压缩解压安全封装 | `make zlib-test` | 解释器+原生（I+N）+ASan/LSan | 截断/损坏压缩流(EINVAL)、max_out 解压炸弹上限(EFBIG)、fallback、空输入/合法空输出、*_result 错误枚举、provider 未知 EINVAL/保留 miniz ENOSYS 拒绝与 ASan/LSan | 无独立性能门禁 | `2de4d32` | 本地 PASS (fresh: zlib-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | 无压缩吞吐基准 |
 
 ## 3. 关键 smoke 原始 marker 与日志
 

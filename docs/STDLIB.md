@@ -625,7 +625,7 @@ arena 状态保存在单个 `bytes` 缓冲句柄内，总逻辑长度恒为 `32 
 - `view(pool i64, h u64, start u64, len u64) -> string`：零拷贝借用视图，采用与 `slice` 相同的安全夹取规则（口径同 Core `bytes.as_string`），直接指向数据缓冲内部；仅在下次修改或释放 `h` 之前有效，不得逃逸或长期保存；空区间或无效/陈旧/伪造句柄返回 `""`；
 - `finish(pool i64, h u64) -> string`：把当前内容复制为独立不可变 `string`（口径同 Core `bytes.to_string`）；不修改也不消费 `h`，之后对 `h` 的修改或释放不影响已返回的字符串；无效/陈旧/伪造句柄返回 `""`；
 - `dup(pool i64, h u64) -> string`：`finish` 的同义别名，两者导出相同语义（取得独立拥有副本）；无效/陈旧/伪造句柄返回 `""`；
-- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2），后续显式生命周期切片已补齐 `detach`/`clear_and_release`；当前标准库模块总数为 68（2026-12-22 证据刷新核对，与 MCP `anlang_stdlib` 描述及 `make sync-test` 一致），完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
+- `slice`/`view`/`finish`/`dup` 与 `replace`/`trim`/`trim_end`/`append_range` 及既有函数一样通过池头与句柄校验（live 槽且世代匹配）并只使用 `bytes.*` 安全原语，声明 `(effects alloc)`，不使用 `unsafe` 或 `ptr.*`。阶段 11(d2) 已将 `std.strbuf` 内部统一到同一共享 `bytes` 字节缓冲引擎，并在 `std.strbuf` 章节标注其兼容层定位与基准测试；阶段 11(e) 条件评估已以无代码改动 + 基准实测证据关闭（见 `docs/MUTABLE_STRING.md` §7.1），阶段 11(f) 文档与同步收尾已完成（见 §7.2），后续显式生命周期切片已补齐 `detach`/`clear_and_release`；当前标准库模块总数为 69（2026-12-30 核对，与 MCP `anlang_stdlib` 描述及 `make sync-test` 一致），完整决策记录、基准实测与 `std.strbuf` 弃用时间表见 `docs/MUTABLE_STRING.md` §7。
 
 ## `std.hash`
 
@@ -1039,22 +1039,30 @@ DOM 读 API：
 
 ## `std.regex`
 
-基于 POSIX 扩展正则（`regex.h`）的安全封装，不暴露 `regex_t` 指针：
+基于 POSIX 扩展正则（`regex.h`）的安全封装，不暴露 `regex_t` 指针；失败通过 errno 与结果枚举显式表达，provider 选择 fail-closed（`ANLANG_REGEX_BACKEND` 默认 `posix`；保留/未实现的 `pcre2`/`native` 返回 `ENOSYS`，未知名字返回 `EINVAL`，不回退；Windows 上 `posix` 返回 `ENOSYS`）：
 
-- `compile(pattern) -> i64`：编译正则并返回不透明句柄，非法模式返回 `0`；
-- `match(h, text) -> bool`：判断文本是否匹配；
+- 类型 `regex_compile_result`：`ok` 携带 `handle i64`，`err` 携带 `code i64`（errno：非法模式/未知 provider 为 `EINVAL`，平台/provider 不可用为 `ENOSYS`，分配失败为 `ENOMEM`）；
+- 类型 `regex_match_result`：`found` 携带字节偏移 `start u64`/`end u64`（半开区间），`no_match` 表示无匹配，`err` 携带 `code i64`（无效/伪造句柄 `EBADF`、非法参数 `EINVAL`、平台/provider 不可用 `ENOSYS` 等）；
+- `compile(pattern) -> i64`：编译正则并返回不透明句柄，非法模式/不可用 provider 返回 `0` 并设置 errno；
+- `compile_result(pattern) -> regex_compile_result`：返回 `ok(handle)` 或 `err(code)`（`effects alloc io`）；
+- `match(h, text) -> bool`：判断文本是否匹配（错误路径保留 errno）；
+- `match_span(h, text) -> regex_match_result`：返回首个匹配的字节起止区间、`no_match` 或 `err(code)`（`effects alloc io`）；
 - `matches(pattern, text) -> bool`：一次性编译/匹配/释放；
+- `matches_span(pattern, text) -> regex_match_result`：一次性编译/匹配/释放并返回区间结果（`effects alloc io`）；
 - `free(h)`：释放句柄。
 
 ## `std.zlib`
 
-基于系统 zlib 的安全封装，带显式输出上限，避免解压炸弹：
+基于系统 zlib 的安全封装，带显式输出上限，避免解压炸弹；失败通过 errno 与结果枚举显式表达，provider 选择 fail-closed（`ANLANG_ZLIB_BACKEND` 默认 `zlib`；保留/未实现的 `miniz` 返回 `ENOSYS`，未知名字返回 `EINVAL`，不回退）。legacy 字符串 API 失败仍返回 fallback/空串，同时设置 errno（非法参数/损坏压缩流 `EINVAL`、超过 `max_out` 为 `EFBIG`、分配失败 `ENOMEM`、provider 不可用 `ENOSYS`/`EINVAL`、其他运行时错误 `EIO`），成功时 errno 为 0：
 
-- `compress(data, level) -> string`：zlib 压缩；失败返回空串；
+- 类型 `zlib_result`：`ok` 携带 `value string`，`err` 携带 `code i64`；
+- `compress(data, level) -> string`：zlib 压缩（默认 level `-1`）；失败返回空串；
 - `compress_or(data, level, fallback) -> string`：失败返回 fallback；
+- `compress_result(data, level) -> zlib_result`：返回 `ok(bytes)` 或 `err(errno)`（`effects alloc io`）；
 - `decompress(data, max_out) -> string`：解压并在超过 `max_out` 时失败，返回空串；
 - `decompress_or(data, max_out, fallback) -> string`：失败/超限返回 fallback；
-- `gzip_compress(data, level)` / `_or`、`gzip_decompress(data, max_out)` / `_or`：gzip 格式压缩/解压，同样带 max_out 上限和 fallback。
+- `decompress_result(data, max_out) -> zlib_result`：返回 `ok(bytes)`（合法空输出与失败通过枚举区分）或 `err(EINVAL/EFBIG/ENOSYS/...)`（`effects alloc io`）；
+- `gzip_compress(data, level)` / `_or` / `gzip_compress_result(data, level)`、`gzip_decompress(data, max_out)` / `_or` / `gzip_decompress_result(data, max_out)`：gzip 格式压缩/解压，同样带 max_out 上限、fallback 与结果枚举。
 
 ## `std.crypto`
 
@@ -1092,7 +1100,7 @@ DOM 读 API：
 `ANLANG_ZLIB_BACKEND`、`ANLANG_TLS_BACKEND`、`ANLANG_MAP_BACKEND`、
 `ANLANG_SET_BACKEND`、`ANLANG_VEC_BACKEND`、`ANLANG_NET_BACKEND`、
 `ANLANG_ASYNC_BACKEND`、`ANLANG_CORO_BACKEND`；也可用 `ANLANG_BACKENDS_FILE` 指定配置文件。
-所有 provider 键遵循显式失败契约：未知名字返回 `EINVAL`，已知但未实现/平台不支持返回 `ENOSYS`，禁止静默回退；`std.tls` 选择保留名 `mbedtls` 或未知名字的 fail-closed 语义见下文 `std.tls`；完整 provider × 能力矩阵（已验证子集、明确拒绝项、post-1.0）见 [OS_BACKENDS.md](https://github.com/Antruly/AnLangCode/blob/main/docs/OS_BACKENDS.md) 与 [CONFORMANCE.md](https://github.com/Antruly/AnLangCode/blob/main/docs/CONFORMANCE.md)。
+所有 provider 键遵循显式失败契约：未知名字返回 `EINVAL`，已知但未实现/平台不支持返回 `ENOSYS`，禁止静默回退（`std.regex` 的 `pcre2`/`native` 与 `std.zlib` 的 `miniz` 为保留未实现名字）；`std.tls` 选择保留名 `mbedtls` 或未知名字的 fail-closed 语义见下文 `std.tls`；完整 provider × 能力矩阵（已验证子集、明确拒绝项、post-1.0）见 [OS_BACKENDS.md](https://github.com/Antruly/AnLangCode/blob/main/docs/OS_BACKENDS.md) 与 [CONFORMANCE.md](https://github.com/Antruly/AnLangCode/blob/main/docs/CONFORMANCE.md)。
 
 示例：`json` provider 现为纯 AnLang 实现（`native`，默认）；早期 `yyjson` 后端已移除，`ANLANG_JSON_BACKEND` 仍保留用于 provider 选择接口。容器类后端默认 `native`（当前 std.map/std.set/std.vec），未来可通过相同配置替换为社区/第三方实现，同时保持上层 API 与安全语义不变。
 

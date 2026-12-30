@@ -471,7 +471,7 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
 | 4 | `10(d5)` | **暂缓（条件触发）**：`std.json`/`anjson` 节点区仅在解决 >16 MiB 节点/源缓冲的存储上限（多段或显式输入上限）、完成基准测量且上游接受 vendored 改动后启动 | `make json-test && make json-query-test && make json-pointer-test && make json-unescape-test && python3 tests/json_native_parity.py && make test && make sanitize` |
 | 外部 | `anio`（独立仓库） | 不占本仓库阶段号：在 `Antruly/anio` 用 `hslot_*` 替换对象/句柄表，保持 `std.os <- anio <- std.anio` 无环，独立提交后在本节记录提交指针 | 验收在外部仓库执行；本仓库无实现改动 |
 
-补充门槛：`10(d2)` 完成后必须仍满足 `make strmap-test` 输出 `strmap smoke ok` 与 `STRMAP_ARENA_OK`、`make test` 保持 `anlangc tests: 24 run, 0 failed`、`make sync-test` 保持当前模块计数（68）；`10(d3)`–`10(d5)` 在触发前不修改任何对应模块，保持原实现与测试。
+补充门槛：`10(d2)` 完成后必须仍满足 `make strmap-test` 输出 `strmap smoke ok` 与 `STRMAP_ARENA_OK`、`make test` 保持 `anlangc tests: 24 run, 0 failed`、`make sync-test` 保持当前模块计数（69）；`10(d3)`–`10(d5)` 在触发前不修改任何对应模块，保持原实现与测试。
 
 ### 13.5 非目标（不在 10(d) / 10(d1) 内）
 
@@ -497,5 +497,5 @@ payload 区起始偏移 `payload_base = 64 + cap * 32`（`cap` 为 2 的幂且 `
   - `make test`：`anlangc tests: 24 run, 0 failed`
   - `make sanitize`：`anlangc tests: 24 run, 0 failed`（ASan/UBSan）
   - `make consistency-test`：`consistency ok: ...`（全部案例）
-  - `make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 68 stdlib modules`
+  - `make sync-test`：`sync check ok: 18 MCP tools, 7 resources, 69 stdlib modules`
   - `diff -q docs/STDLIB.md anlang/docs/STDLIB.md`：无输出（rc=0，两份字节一致）

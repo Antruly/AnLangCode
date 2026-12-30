@@ -245,7 +245,7 @@ async = epoll
 |---|---|---|---|---|
 | `json` | `native` 纯 AnLang SIMD DOM/校验 | 未知名字不影响显式 API 失败返回 | 社区 provider | `make provider-test` |
 | `crypto` | `openssl`（Linux dlopen）与 `mbedtls` vendored 子集：SHA/HMAC/PBKDF2/CSPRNG/AES-GCM/ChaCha20-Poly1305/Ed25519/X25519 | 缺符号/未知后端显式失败；不声明 FIPS/侧信道认证 | RSA/ECDSA、私钥/X.509 签发、密钥生命周期、硬件密钥 | `make crypto-safe-test`、`make crypto-sign-test` |
-| `regex` / `zlib` | `posix` POSIX ERE；`zlib` system libz | 参数/缓冲边界失败返回显式哨兵 | pcre2、miniz | `make regex-test`、`make zlib-test` |
+| `regex` / `zlib` | `posix` POSIX ERE（`compile_result`/`match_span`/`matches_span` 显式 errno 结果与字节区间）；`zlib` system libz（`*_result` 显式 errno 结果，合法空输出与失败可区分）；legacy 哨兵保留并设置 errno | 保留未实现 provider（regex `pcre2`/`native`、zlib `miniz`）返回 `ENOSYS`，未知名字返回 `EINVAL`，不回退；Windows `regex` 返回 `ENOSYS`；压缩流/参数 `EINVAL`、超 `max_out` `EFBIG`、分配 `ENOMEM` | pcre2、miniz | `make regex-test`、`make zlib-test`、`make provider-conformance-test` |
 | `tls` | Linux `openssl` 阻塞与 caller-driven memory-BIO 逐步子集（X.509 解析/校验、SNI/ALPN/mTLS/session） | `mbedtls` 为保留名：TLS/X.509 显式失败 `errno=ENOSYS`、`tls.last_error()==2`（`runtime_unavailable`）；未知名字 `errno=EINVAL` 且 `last_error()==2`；不得回退 OpenSSL；Windows 全部 TLS/X.509 `ENOSYS` | mbedTLS TLS、TLS-over-loop 自动驱动、OCSP/CRL/CT、跨线程 TLS 句柄 | `make tls-test`、`make tls-next-test`、`make tls-server-suite-test`、`make provider-conformance-test` |
 | `map`/`set`/`vec` | `native` 开放寻址容器 | 越界/伪造句柄按 API 哨兵失败 | 第三方容器 provider | `make map-test`、`make set-test`、`make vec-test` |
 | `net` | `posix` TCP/UDP/Unix 阻塞与 `anio` TCP 委托（`anio_tcp`/`anio_op_tcp`，IPv4） | 未知 `net`/`async` 使 TCP 显式失败（`EINVAL`，保留名 `ENOSYS`）；UDP/Unix 仅 `posix` | async UDP/Unix、async DNS、全 provider 化 | `make provider-test`、`make net-anio-test`、`make provider-conformance-test` |

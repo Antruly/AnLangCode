@@ -144,8 +144,8 @@ make std-protocols-test # std.http1/std.http2 smoke 与 include path 检查
 make std-protocols2-test # std.http3/std.grpc smoke 与 include path 检查
 make http-client-test  # std.http1_client 纯 AnLang HTTP/1.1 客户端（请求构建/头解析/chunked/keep-alive/重定向/cookie/超时）双后端 loopback smoke 测试
 make http1-server-test  # std.http1_server 纯 AnLang HTTP/1.1 服务端（解析复用/chunked/Content-Length/keep-alive/pipelining/100-continue/响应写入/超时与尺寸上限/静态文件/JSON/重定向/走私与头注入防护）双后端 loopback smoke 测试
-make regex-test        # POSIX 正则安全封装测试
-make zlib-test         # zlib 压缩/解压安全封装测试
+make regex-test        # POSIX 正则安全封装测试（错误/区间结果枚举、provider fail-closed、ASan/LSan）
+make zlib-test         # zlib 压缩/解压安全封装测试（错误结果枚举/errno、provider fail-closed、ASan/LSan）
 make crypto-test       # OpenSSL/mbedTLS SHA/HMAC/random/PBKDF2/AEAD 安全封装测试
 make crypto-safe-test  # std.crypto/std.tls 新安全切片：SHA-1 遗留/HMAC、AES-128/192/256-GCM、ChaCha20-Poly1305、HKDF、ct_equal、zeroize_bytes、SPKI pin 向量/负例双后端双执行测试
 make crypto-sign-test  # std.crypto 非对称切片：Ed25519 RFC 8032 签名验签、X25519 RFC 7748 共享密钥、不透明密钥句柄生命周期与篡改/错误向量双后端双执行测试

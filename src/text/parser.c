@@ -3032,7 +3032,7 @@ static bool is_known_opcode(const anl_sexpr *head) {
       "os.iocp_event_fd", "os.iocp_recv_data",
       "os.mmap_shared", "os.munmap",
       "bit.popcount_u32", "bit.clz_u32", "bit.ctz_u32",
-      "regex.compile", "regex.match", "regex.free",
+      "regex.compile", "regex.match", "regex.match_span", "regex.free",
       "zlib.compress_or", "zlib.decompress_or", "zlib.gzip_compress_or", "zlib.gzip_decompress_or",
       "crypto.sha256_hex_or", "crypto.hmac_sha256_hex_or", "crypto.random_bytes_or",
       "crypto.sha512_hex_or", "crypto.sha384_hex_or", "crypto.hmac_sha512_hex_or",
