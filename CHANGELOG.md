@@ -11,6 +11,17 @@ conventional commit subjects.
 
 ### Added
 
+- Closure interop rejection contract and audit gate S4-a
+  (`docs/CLOSURES.md`, `make closures-interop-test` /
+  `tests/closures_interop_smoke.py`, marker `CLOSURES_INTEROP_OK`): negative
+  contract coverage for closure types in generic templates/functions/type
+  actual arguments, coroutine slots/bodies and `thread.spawn` workers,
+  FFI/`extern`/`lib.symbol`/`call.fnptr`/`.anlbind`/C ABI/public `.anh`/
+  `.anl.so` and malformed `(closures ...)` interface/`.anlir` sections with
+  stable diagnostics and no artifacts; source-level internal closure imports
+  keep dual-backend parity and ASan/LSan cleanliness, internal closure body
+  edits invalidate build caches while public `.anh` bytes stay stable, and
+  `closures_codegen` remains reserved/not emitted in 1.0.
 - Unsafe closure S3c minimal slice (`docs/CLOSURES.md`, `make
   closures-unsafe-test` / `tests/closures_unsafe_smoke.py`, marker
   `CLOSURES_UNSAFE_OK`): captured `(closure (safety unsafe) ...)` types and

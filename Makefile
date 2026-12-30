@@ -357,6 +357,9 @@ closures-borrow-mut-test: all
 closures-unsafe-test: all
 	python3 tests/closures_unsafe_smoke.py
 
+closures-interop-test: all
+	python3 tests/closures_interop_smoke.py
+
 pattern-match-test: all
 	@$(MAKE) SANITIZE=1 build-san/anlangc
 	python3 tests/pattern_match_smoke.py

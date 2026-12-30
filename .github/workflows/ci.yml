@@ -210,6 +210,8 @@ jobs:
         run: make closures-borrow-mut-test
       - name: Unsafe closure minimal slice dual-backend and ASan/LSan gate
         run: make closures-unsafe-test
+      - name: Closure interop rejection contracts and interface/cache audit gate
+        run: make closures-interop-test
       - name: Coroutine entry module, for/match/call and branch scope slice
         run: make coro-entry-test
       - name: Typed coroutine scalar types, typed slots, loop and ASan smoke

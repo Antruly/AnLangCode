@@ -1,10 +1,10 @@
 # 一等闭包与捕获设计 v0.1
 
-- 状态：规格设计与 S1/S2/S3a/S3b-a/S3c 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获与 S3c unsafe 闭包最小切片已落地，S3b 其余子集与 S4 尚未实现
+- 状态：规格设计与 S1/S2/S3a/S3b-a/S3c/S4-a 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获、S3c unsafe 闭包最小切片与 S4-a 互操作拒绝契约/审计门禁已落地，S3b 其余子集与 S4 其余子集尚未实现
 - 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
 - 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
-- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）与 S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，成功标记 `CLOSURES_UNSAFE_OK`）
+- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）、S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，成功标记 `CLOSURES_UNSAFE_OK`）与 S4-a 门禁 `make closures-interop-test`（`tests/closures_interop_smoke.py`，成功标记 `CLOSURES_INTEROP_OK`）
 - 阶段 0 历史约束：只新增规格、测试与同步文档，**不修改 `src/`**、不实现闭包语法或执行语义；S1 起按第 11 节实现 `src/`，实现注记见下。
 - S1 实现入口：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/text/summary.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/validate/semantic.h`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`。
 - S2 实现入口：`src/text/frontend.c`（`(move NAME)` 捕获、lift 本地恢复、移出/可变规则）、`src/text/parser.c`、`src/validate/semantic.h`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
@@ -242,6 +242,7 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 - 泛型函数带 `(bounds ...)`/`(where ...)` 时，闭包体内 `call.trait`/`const.trait`/关联类型投影按外层 bounds 求解；缺失/冲突遵循 `E_TRAIT_BOUND`/`E_IMPL_CONFLICT` 等现有稳定诊断。闭包自身不得声明 `(type-params ...)`、bounds 或 where（`E_TYPE_INVALID`）。
 - `(fnref (inst NAME TYPE...))` 仍只用于静态泛型函数实例；把闭包作为泛型实参的类型仅限模块内部具体实例，不能出现在 `.anh` 公开模板签名中（第 9 节）。
 - 泛型实例化预算、确定性 IR 与实例缓存键（`anlinstcache`）必须包含闭包 lift 定义与其捕获描述，见第 9 节。
+- S4-a 拒绝契约：泛型函数/类型模板声明中的闭包类型或闭包表达式、含 `(type-params ...)` 的闭包类型与泛型模板类型实参中的闭包都报 `E_UNSUPPORTED [TYPE] generic closures are not supported in this version`；闭包类型不实现 trait，泛型 `(bounds ...)` 实例化闭包报 `E_TRAIT_BOUND`。模块内部具体泛型实例以闭包类型作类型实参的现有单态化行为未在 S4-a 改动，留待 S4-b 规格决策。
 
 ### 7.4 trait 与 trait 方法值
 
@@ -304,6 +305,7 @@ AnLang 的绑定默认不可变；闭包捕获中的可变性必须通过显式�
 - **`.anh` 字节稳定性**：由于合法闭包是模块内部实现细节且无公开闭包类型，所有闭包程序与无闭包程序生成的传统/原生 `.anh` 内容与结构保持不变；模块内部闭包体的增加/修改不改变公开 `.anh` 契约，不向 `.anh` 引入新的必选段。若后续 ABI 扩展需要接口闭包段，必须使用可选 `(closures (abi-version 1) ...)` 段并校验闭包 ABI 版本（`ABI 版本`）：版本不兼容报 `E_FFI_ABI [FFI] unsupported closure ABI version N (expected 1)`，畸形段报 `E_TYPE_INVALID [INTERFACE] malformed closures section: ...`，本阶段不发射该段。
 - **增量构建与实例缓存**：闭包 lift 声明属于模块内部代码生成指纹。后续阶段可在现有内容哈希与 trait/impl 哈希之外追加确定性字段 `closures_codegen`（SHA-256，输入为按 lift 符号名排序的规范化闭包声明：符号名、捕获模式/类型/区域、闭包类型/效果/安全、deferred 捕获初始化与函数体 Core 规范化文本；不包含私有调试信息或宿主路径）。S1 决策不新增该字段：现有构建/实例指纹已哈希规范化源码/模板文本，闭包体、捕获列表、效果或 lift 符号变化自然使 `.anlcache`/`.anlinstcache` 失效；无闭包模块缓存键、`.anh` 与 IR 逐字节不变；同一输入两次 `emit-llvm` 的 SHA-256 必须一致（由 `closures-copy-test` 断言）。
 - **`.anlir` 直接输入**：Core parser/checker 对闭包类型/指令与非法段统一稳定拒绝；合法闭包模块的 `.anlir` 仅作为内部 Core 表示，不允许通过 `.anlir` 绕过接口闭包禁令。导入展开时闭包 lift 符号按模块前缀隔离，跨模块导入可见性规则与函数/类型一致，私有闭包 lift 符号不导出。
+- **S4-a 互操作拒绝与 1.0 缓存审计**：1.0 仅预留 `closures_codegen` 字段而不实现，不写入 `.anh`、`.anlcache` 或 `.anlinstcache`；模块内部闭包体/捕获/效果修改仍由现有内容/模板指纹使缓存自然失效，公开 `.anh` 字节保持不变。任何 `(closures (abi-version ...))` 接口段在 1.0 均作为非法接口结构以退出码 1 拒绝（`invalid interface structure`）且不写产物；第 9 节的专用版本/畸形段诊断留待未来可选闭包 ABI 扩展，本阶段不发射也不接受该段。`.anlbind` 中的闭包类型报 `FORMAT [FFI] unknown FFI type form`，typed `lib.symbol` 报 `E_UNSUPPORTED [V16] native module symbol types must be scalar atoms`，`call.fnptr` 对闭包报 `E_TYPE_INVALID [ANL] call.fnptr requires a foreign function`。
 - **MCP/文档工具**：不新增 MCP 工具、CLI 子命令或标准库模块；`anlang_check`/`anlang_run`/`anlang_native_run`/`anlang_build`/`anlang_emit_llvm` 在实现阶段自然返回闭包诊断与执行结果，`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 保持逐字节一致，MCP 标准库模块计数不变。
 
 ## 10. 错误码表与负例矩阵
@@ -333,6 +335,10 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 | 修改或 drop Copy 捕获 | `E_TYPE_INVALID` / `ANL` | `cannot mutate copy capture NAME` |
 | `(export c)`/C ABI 闭包类型；trait/协程槽位/协程体闭包 | `E_TYPE_INVALID`/`E_UNSUPPORTED` | `closure type is not allowed in C ABI signatures` / `closure types are not allowed in trait signatures in this version` / `closure values are not supported in coroutine slots in this version` / `closure is not supported inside coro` |
 | 公开 `.anh`/`anhi` 签名闭包类型 | `E_UNSUPPORTED` / `INTERFACE` | `closure types are not allowed in module interfaces in this version` |
+| 泛型声明/类型实参模板中的闭包类型或 `(closure (type-params ...))` | `E_UNSUPPORTED` / `TYPE` | `generic closures are not supported in this version` |
+| 泛型 trait 约束以闭包类型实例化 | `E_TRAIT_BOUND` / `TYPE` | `no impl of trait ... for type (closure ...)` |
+| 协程槽位/体内闭包与 `thread.spawn` 捕获闭包 | `E_UNSUPPORTED` / `E_TYPE_MISMATCH` | `closure values are not supported in coroutine slots in this version` / `closure is not supported inside coro` / `thread.spawn worker must be ...` |
+| FFI/`.anlbind`/typed `lib.symbol`/`call.fnptr`/C ABI/公开 `.anh`/`.anl.so` 闭包或畸形 `(closures ...)` 接口段 | `FORMAT`/`E_UNSUPPORTED`/`E_TYPE_INVALID`；接口段 `invalid interface structure` | 统一退出码 1、稳定消息且不写产物（S4-a 门禁） |
 
 下表保留阶段 0 冻结时的历史拒绝契约（测试已按 S1 更新，历史负例覆盖未删除）：
 
@@ -409,6 +415,8 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 **S3b-a 实现注记（2026-12-30）**：可变借用捕获最小垂直切片已落地：`.anl` 前端接受局部变量/值参数 `(borrow-mut NAME)`（`(ref-mut r0 T)` lift 绑定、确定性 `r0..` 区域、环境指针槽、无运行期 `region.open`/`region.close`/`borrow.*`/`loan.end`），支持同一函数内直接 `call.fn`/移动绑定/`drop` 与标量/结构体整体写入及字段读取；Core closure/capture-env 类型与指令携带 `(borrow-mut r0 T)`，`capture.get` 返回 `(ref-mut r0 T)`，`capture.set` 对可变借用槽稳定报 `E_TYPE_INVALID` `cannot mutate borrow-mut capture`；首版拒绝跨函数传参、聚合存储、嵌套闭包捕获、lift 体内非 Copy move-out/drop/重借出、`own` 句柄借用（`E_UNSUPPORTED`）与 `shared` 句柄可变借用（`E_TYPE_INVALID`），共享借用闭包的只读/冲突规则不退化；checker/validator 以 `is_mut` 独占贷款跟踪源位置在闭包存活期的读取/写入/移动/释放/重借冲突（`E_LOAN_CONFLICT`），`closure_has_move_captures()` 同时识别 `MOVE` 与 `BORROW_MUT` 以独占访问闭包，支持经投影解引用位置的字段写入并拒绝 Core 跨函数/聚合/嵌套/逃逸；解释器持有可变引用与源槽指针、LLVM 复用指针槽并把源位置标记为取址；S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，输出 `CLOSURES_BORROW_MUT_OK`）覆盖正反例、`.anlir` 正例与 Core 负例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变；区域贷款重入、其余 S3b 子集与 S4 仍待实现。
 
 **S3c 实现注记（2026-12-30）**：unsafe 闭包最小垂直切片已落地：`.anl` 前端与 Core `(closure (safety unsafe) ...)` 类型/表达式携带 safety，lift 函数带 `(safety unsafe)`；安全闭包仍拒绝 rawptr 参数/返回/捕获（`E_TYPE_INVALID` `raw pointer types are not allowed in closure types`），有捕获的 unsafe 闭包允许 rawptr 按现有规则捕获与操作；在 `(unsafe ...)` 或 `(safety unsafe)` 函数中可调用 unsafe 闭包，普通上下文调用报 `E_UNSAFE_CONTEXT [UNSAFE]` `call to unsafe closure requires unsafe context`；safe/unsafe 闭包类型不相等，互相传参/返回/赋值报 `E_TYPE_MISMATCH`。前端、Core parser、checker 与 validator 复用 `anl_safety_form_is_unsafe`/`anl_decl_is_unsafe`/`anl_closure_type_is_unsafe`/`anl_safety_permits_rawptr` 共享判定；解释器与 LLVM 复用既有闭包环境布局与隐藏环境参数，不增加运行期 safety 位，不把无捕获 unsafe 闭包改写为 `(fn ...)`（当前以 `E_UNSUPPORTED` `unsafe closures without captures are not supported in this version` 拒绝）；公开 `.anh`/`anhi`、C ABI/`export c`、trait 签名仍拒绝闭包类型，泛型/协程/FFI 互操作仍属 S4。S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，输出 `CLOSURES_UNSAFE_OK`）覆盖正反例、rawptr 捕获许可/拒绝、unsafe 调用上下文、safe↔unsafe mismatch、`.anlir` 正反例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变。
+
+**S4-a 实现注记（2026-12-30）**：互操作拒绝契约与负例/审计门禁已落地（不改语言语义、不开放 ABI、不新增缓存字段）：S4-a 门禁 `make closures-interop-test`（`tests/closures_interop_smoke.py`，输出 `CLOSURES_INTEROP_OK`）覆盖泛型模板/函数/类型实参与 `(closure (type-params ...))`、trait 约束、协程槽位/体内与 `thread.spawn`、FFI/`lib.symbol`/`call.fnptr`/`.anlbind`/C ABI/原生 `.anl.so`/公开 `.anh`/`anhi`/导入 `.anh`/畸形 `(closures ...)` 接口段与 `.anlir` 段的统一稳定诊断和无产物契约；源码导入的内部闭包保持双后端逐行对拍与 ASan/LSan 清洁，内部闭包体修改使构建缓存失效而公开 `.anh` 字节不变、`.anh`/`anhi`/`summary` 过滤 `closure`/`anl_closure_`/`closures_codegen` 内部符号；`closures_codegen` 1.0 仅预留不实现，公开 ABI 保持不变。模块内部具体泛型实例以闭包类型作类型实参的现有行为未在 S4-a 修改，留待 S4-b 决策是否需要统一支持或拒绝。
 
 ### 阶段 0：规格与拒绝契约（已完成）
 
@@ -504,6 +512,7 @@ make consistency-test
 make -j2
 make closures-spec-test
 make closures-copy-test
+make closures-interop-test
 make docs-drift-test
 make test
 make sync-test
@@ -511,4 +520,4 @@ make consistency-test
 make sanitize
 ```
 
-成功标记：`CLOSURES_SPEC_OK` / `closures spec smoke ok` 与 `CLOSURES_COPY_OK` / `closures copy smoke ok`。
+成功标记：`CLOSURES_SPEC_OK` / `closures spec smoke ok`、`CLOSURES_COPY_OK` / `closures copy smoke ok` 与 `CLOSURES_INTEROP_OK` / `closures interop smoke ok`。
