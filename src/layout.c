@@ -424,7 +424,8 @@ bool anl_layout_repr_field_valid(const anl_sexpr *decls,
 
 static bool contains_rawptr_rec(const anl_sexpr *decls,
                                 const anl_sexpr *type,
-                                const anl_sexpr **visited, size_t depth) {
+                                const anl_sexpr **visited, size_t depth,
+                                bool skip_unsafe_closure) {
   if (type == NULL) {
     return false;
   }
@@ -435,10 +436,13 @@ static bool contains_rawptr_rec(const anl_sexpr *decls,
           atom_is(head, "ptr") || atom_is(head, "ptr-mut")) {
         return true;
       }
+      if (skip_unsafe_closure && anl_closure_type_is_unsafe(type)) {
+        return false;
+      }
     }
     for (size_t i = 0; i < type->as.list.len; ++i) {
       if (contains_rawptr_rec(decls, type->as.list.items[i], visited,
-                              depth)) {
+                              depth, skip_unsafe_closure)) {
         return true;
       }
     }
@@ -471,7 +475,7 @@ static bool contains_rawptr_rec(const anl_sexpr *decls,
         continue;
       }
       if (contains_rawptr_rec(decls, field->as.list.items[2], next_visited,
-                              depth + 1)) {
+                              depth + 1, skip_unsafe_closure)) {
         return true;
       }
     }
@@ -485,7 +489,7 @@ static bool contains_rawptr_rec(const anl_sexpr *decls,
         const anl_sexpr *field = variant->as.list.items[j];
         if (is_form(field, "field") && field->as.list.len == 3 &&
             contains_rawptr_rec(decls, field->as.list.items[2], next_visited,
-                                depth + 1)) {
+                                depth + 1, skip_unsafe_closure)) {
           return true;
         }
       }
@@ -498,7 +502,49 @@ bool anl_layout_contains_rawptr(const anl_sexpr *decls,
                                 const anl_sexpr *type) {
   const anl_sexpr *visited[16];
   memset(visited, 0, sizeof(visited));
-  return contains_rawptr_rec(decls, type, visited, 0);
+  return contains_rawptr_rec(decls, type, visited, 0, false);
+}
+
+bool anl_layout_contains_rawptr_outside_unsafe_closure(
+    const anl_sexpr *decls, const anl_sexpr *type) {
+  const anl_sexpr *visited[16];
+  memset(visited, 0, sizeof(visited));
+  return contains_rawptr_rec(decls, type, visited, 0, true);
+}
+
+bool anl_safety_form_is_unsafe(const anl_sexpr *form) {
+  return is_list(form) && form->as.list.len == 2u &&
+         atom_is(form->as.list.items[0], "safety") &&
+         atom_is(form->as.list.items[1], "unsafe");
+}
+
+bool anl_decl_is_unsafe(const anl_sexpr *decl) {
+  if (!is_list(decl)) {
+    return false;
+  }
+  for (size_t i = 2u; i < decl->as.list.len; ++i) {
+    if (anl_safety_form_is_unsafe(decl->as.list.items[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool anl_closure_type_is_unsafe(const anl_sexpr *type) {
+  if (!is_list(type) || type->as.list.len < 2u ||
+      !atom_is(type->as.list.items[0], "closure")) {
+    return false;
+  }
+  for (size_t i = 1u; i < type->as.list.len; ++i) {
+    if (anl_safety_form_is_unsafe(type->as.list.items[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool anl_safety_permits_rawptr(bool declared_unsafe) {
+  return declared_unsafe;
 }
 
 bool anl_layout_field_offset(const anl_sexpr *decls, const anl_sexpr *type,

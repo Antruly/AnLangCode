@@ -135,6 +135,8 @@ typedef struct anl_closure_task {
   const anl_sexpr *ret_form;
   const anl_sexpr *effects;
   const anl_sexpr *regions_form;
+  const anl_sexpr *safety_form;
+  bool is_unsafe;
   size_t body_start;
   const anl_sexpr *lift_name;
   size_t capture_count;
@@ -901,24 +903,28 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
       return fail_code(ctx, t, ANL_DIAG_TYPE_INVALID, "TYPE",
                        "malformed closure type");
     }
-    if (unsafe) {
-      return fail_code(ctx, t, ANL_DIAG_UNSUPPORTED, "TYPE",
-                       "unsafe closures are not supported in this version");
-    }
     const anl_sexpr *params = items[pos];
     const anl_sexpr *ret_form = items[pos + 1u];
     const anl_sexpr *effects = items[pos + 2u];
     const anl_sexpr *caps = items[pos + 3u];
     if (caps->as.list.len < 2u) {
+      if (unsafe) {
+        return fail_code(
+            ctx, caps, ANL_DIAG_UNSUPPORTED, "TYPE",
+            "unsafe closures without captures are not supported in this "
+            "version");
+      }
       return fail_code(ctx, caps, ANL_DIAG_TYPE_INVALID, "TYPE",
                        "closure type captures must not be empty");
     }
+    const bool rawptr_allowed = anl_safety_permits_rawptr(unsafe);
     for (size_t i = 1; i < params->as.list.len; ++i) {
       if (!validate_type_expr_flags(ctx, params->as.list.items[i], type_params,
                                     inst_arg, in_type_app)) {
         return false;
       }
-      if (anl_layout_contains_rawptr(ctx->module, params->as.list.items[i])) {
+      if (!rawptr_allowed &&
+          anl_layout_contains_rawptr(ctx->module, params->as.list.items[i])) {
         return fail_code(ctx, params->as.list.items[i],
                          ANL_DIAG_TYPE_INVALID, "TYPE",
                          "raw pointer types are not allowed in closure types");
@@ -928,7 +934,8 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                   inst_arg, in_type_app)) {
       return false;
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret_form->as.list.items[1])) {
+    if (!rawptr_allowed &&
+        anl_layout_contains_rawptr(ctx->module, ret_form->as.list.items[1])) {
       return fail_code(ctx, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
                        "TYPE",
                        "raw pointer types are not allowed in closure types");
@@ -972,7 +979,7 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                     in_type_app)) {
         return false;
       }
-      if (anl_layout_contains_rawptr(ctx->module, ty)) {
+      if (!rawptr_allowed && anl_layout_contains_rawptr(ctx->module, ty)) {
         return fail_code(ctx, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
                          "raw pointer types are not allowed in closure types");
       }
@@ -1041,8 +1048,8 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                     type_params, inst_arg, in_type_app)) {
         return false;
       }
-      if (anl_layout_contains_rawptr(ctx->module,
-                                     params->as.list.items[i])) {
+      if (anl_layout_contains_rawptr_outside_unsafe_closure(
+              ctx->module, params->as.list.items[i])) {
         return fail(ctx, params->as.list.items[i],
                     "raw pointer types are not allowed in function types");
       }
@@ -1055,7 +1062,8 @@ static bool validate_type_expr_flags(anl_ctx *ctx, const anl_sexpr *t,
                                   inst_arg, in_type_app)) {
       return false;
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    if (anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, ret->as.list.items[1])) {
       return fail(ctx, ret->as.list.items[1],
                   "raw pointer types are not allowed in function types");
     }
@@ -1539,7 +1547,8 @@ static bool validate_type_decl(anl_ctx *ctx, const anl_sexpr *decl) {
           ok = fail(ctx, ftype, "invalid field type in repr(C) struct");
           break;
         }
-      } else if (anl_layout_contains_rawptr(ctx->module, ftype)) {
+      } else if (anl_layout_contains_rawptr_outside_unsafe_closure(
+                     ctx->module, ftype)) {
         ok = fail(ctx, ftype,
                   "raw pointer types are not allowed in ordinary struct fields");
         break;
@@ -1567,7 +1576,8 @@ static bool validate_type_decl(anl_ctx *ctx, const anl_sexpr *decl) {
           ok = false;
           break;
         }
-        if (anl_layout_contains_rawptr(ctx->module, ftype)) {
+        if (anl_layout_contains_rawptr_outside_unsafe_closure(ctx->module,
+                                                             ftype)) {
           ok = fail(ctx, ftype,
                     "raw pointer types are not allowed in enum payloads");
           break;
@@ -2138,13 +2148,15 @@ static bool validate_trait_method_anl(anl_ctx *ctx, const anl_sexpr *fn) {
   if (!is_unsafe) {
     for (size_t i = 1; i < params_form->as.list.len; ++i) {
       const anl_sexpr *ptype = params_form->as.list.items[i]->as.list.items[1];
-      if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+      if (anl_layout_contains_rawptr_outside_unsafe_closure(ctx->module,
+                                                             ptype)) {
         fail(ctx, ptype,
              "raw pointer types are not allowed in a safe function signature");
         goto done;
       }
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret_form->as.list.items[1])) {
+    if (anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, ret_form->as.list.items[1])) {
       fail(ctx, ret_form->as.list.items[1],
            "raw pointer types are not allowed in a safe function signature");
       goto done;
@@ -2787,13 +2799,15 @@ static bool parse_impl_method_info(anl_ctx *ctx, const anl_sexpr *fn,
   if (!is_unsafe) {
     for (size_t i = 1; i < params->as.list.len; ++i) {
       const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
-      if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+      if (anl_layout_contains_rawptr_outside_unsafe_closure(ctx->module,
+                                                             ptype)) {
         fail(ctx, ptype,
              "raw pointer types are not allowed in a safe function signature");
         goto done;
       }
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    if (anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, ret->as.list.items[1])) {
       fail(ctx, ret->as.list.items[1],
            "raw pointer types are not allowed in a safe function signature");
       goto done;
@@ -5749,6 +5763,7 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                      "generic closures are not supported in this version");
   }
   size_t pos = 1u;
+  bool is_unsafe = false;
   if (pos < len && is_form(items[pos], "safety")) {
     const anl_sexpr *sf = items[pos];
     if (sf->as.list.len != 2u || !is_atom(sf->as.list.items[1]) ||
@@ -5756,8 +5771,8 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
       return fail_code(ctx, sf, ANL_DIAG_TYPE_INVALID, "ANL",
                        "malformed closure");
     }
-    return fail_code(ctx, sf, ANL_DIAG_UNSUPPORTED, "TYPE",
-                     "unsafe closures are not supported in this version");
+    is_unsafe = anl_safety_form_is_unsafe(sf);
+    pos += 1u;
   }
   if (pos < len && is_form(items[pos], "type-params")) {
     return fail_code(ctx, items[pos], ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -5800,7 +5815,8 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                                   ctx->cur_type_params, false, false)) {
       return false;
     }
-    if (type_involves_rawptr(ctx, param->as.list.items[1])) {
+    if (!anl_safety_permits_rawptr(is_unsafe) &&
+        type_involves_rawptr(ctx, param->as.list.items[1])) {
       return fail_code(ctx, param->as.list.items[1], ANL_DIAG_TYPE_INVALID,
                        "TYPE",
                        "raw pointer types are not allowed in closure types");
@@ -5820,7 +5836,8 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                                 ctx->cur_type_params, false, false)) {
     return false;
   }
-  if (type_involves_rawptr(ctx, ret_form->as.list.items[1])) {
+  if (!anl_safety_permits_rawptr(is_unsafe) &&
+      type_involves_rawptr(ctx, ret_form->as.list.items[1])) {
     return fail_code(ctx, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
                      "TYPE",
                      "raw pointer types are not allowed in closure types");
@@ -5833,10 +5850,16 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
   task->expr = expr;
   task->ret_form = ret_form;
   task->effects = effects;
+  task->is_unsafe = is_unsafe;
   task->body_start = body_start;
   size_t cap_count = captures_form->as.list.len - 1u;
   if (cap_count > ANL_MAX_CLOSURE_CAPTURES) {
     return fail(ctx, captures_form, "too many closure captures");
+  }
+  if (is_unsafe && cap_count == 0u) {
+    return fail_code(ctx, captures_form, ANL_DIAG_UNSUPPORTED, "TYPE",
+                     "unsafe closures without captures are not supported in "
+                     "this version");
   }
   size_t borrow_sources[ANL_MAX_CLOSURE_CAPTURES];
   bool borrow_sources_mut[ANL_MAX_CLOSURE_CAPTURES];
@@ -5923,7 +5946,8 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                     "non-Copy capture requires explicit (move NAME), "
                     "(borrow NAME) or (borrow-mut NAME)");
       }
-      if (type_involves_rawptr(ctx, var->type)) {
+      if (!anl_safety_permits_rawptr(is_unsafe) &&
+          type_involves_rawptr(ctx, var->type)) {
         return fail_code(ctx, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
                          "raw pointer types are not allowed in closure types");
       }
@@ -6007,10 +6031,21 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
   const anl_sexpr *borrow_atom = new_type_atom_like(ctx, "borrow", expr);
   const anl_sexpr *borrow_mut_atom =
       new_type_atom_like(ctx, "borrow-mut", expr);
+  const anl_sexpr *safety_head = NULL;
+  const anl_sexpr *unsafe_atom = NULL;
+  const anl_sexpr *safety_form = NULL;
+  if (is_unsafe) {
+    safety_head = new_type_atom_like(ctx, "safety", expr);
+    unsafe_atom = new_type_atom_like(ctx, "unsafe", expr);
+    if (safety_head != NULL && unsafe_atom != NULL) {
+      const anl_sexpr *safety_parts[2] = {safety_head, unsafe_atom};
+      safety_form = new_type_list(ctx, expr, 2u, safety_parts);
+    }
+  }
   if (params_head == NULL || ret_head == NULL || effects_head == NULL ||
       fn_head == NULL || closure_head == NULL || captures_head == NULL ||
       copy_atom == NULL || move_atom == NULL || borrow_atom == NULL ||
-      borrow_mut_atom == NULL) {
+      borrow_mut_atom == NULL || (is_unsafe && safety_form == NULL)) {
     return false;
   }
   const size_t pcount = params->as.list.len - 1u;
@@ -6159,16 +6194,20 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
   if (cap_count == 0u) {
     const anl_sexpr *fn_parts[4] = {fn_head, params_type, ret_form, effects_form};
     closure_type = new_type_list(ctx, expr, 4u, fn_parts);
-  } else if (regions_type_form != NULL) {
-    const anl_sexpr *cl_parts[6] = {closure_head, regions_type_form, params_type,
-                                    ret_form, effects_form, captures_type};
-    closure_type = new_type_list(ctx, expr, 6u, cl_parts);
   } else {
-    const anl_sexpr *cl_parts[5] = {closure_head, params_type, ret_form,
-                                    effects_form, captures_type};
-    closure_type = new_type_list(ctx, expr, 5u, cl_parts);
+    const anl_sexpr *cl_parts[7];
+    size_t ci = 0u;
+    cl_parts[ci++] = closure_head;
+    if (safety_form != NULL) cl_parts[ci++] = safety_form;
+    if (regions_type_form != NULL) cl_parts[ci++] = regions_type_form;
+    cl_parts[ci++] = params_type;
+    cl_parts[ci++] = ret_form;
+    cl_parts[ci++] = effects_form;
+    cl_parts[ci++] = captures_type;
+    closure_type = new_type_list(ctx, expr, ci, cl_parts);
   }
   if (closure_type == NULL) return false;
+  task->safety_form = safety_form;
   task->lift_name = make_closure_lift_name(ctx, expr);
   if (task->lift_name == NULL) return false;
   ctx->closure_count += 1u;
@@ -6352,11 +6391,14 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
                          "call.fn argument type mismatch");
       }
     }
+    const bool wrap_unsafe = !g->is_unsafe_fn && g->unsafe_depth > 0 &&
+                             anl_closure_type_is_unsafe(ftype);
     anl_buf line;
     anl_buf_init(&line);
     bool ok = true;
     if (as_statement) {
-      ok = emit_str(g->ctx, &line, "(call.closure ");
+      ok = emit_str(g->ctx, &line,
+                    wrap_unsafe ? "(unsafe (call.closure " : "(call.closure ");
       if (ok) {
         if (have_callee) {
           ok = emit_append(g->ctx, &line, closure_operand,
@@ -6368,10 +6410,13 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
       for (size_t i = 0; ok && i < param_count; ++i) {
         ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
       }
-      ok = ok && emit_str(g->ctx, &line, ")");
+      ok = ok && emit_str(g->ctx, &line, wrap_unsafe ? "))" : ")");
     } else {
       const size_t result = g->temp_counter++;
-      ok = emitf(g->ctx, &line, "(let %%%zu (call.closure ", result);
+      ok = emitf(g->ctx, &line,
+                 wrap_unsafe ? "(let %%%zu (unsafe (call.closure "
+                             : "(let %%%zu (call.closure ",
+                 result);
       if (ok) {
         if (have_callee) {
           ok = emit_append(g->ctx, &line, closure_operand,
@@ -6383,7 +6428,7 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
       for (size_t i = 0; ok && i < param_count; ++i) {
         ok = emitf(g->ctx, &line, " %%%zu", temps[i]);
       }
-      ok = ok && emit_str(g->ctx, &line, "))");
+      ok = ok && emit_str(g->ctx, &line, wrap_unsafe ? ")))" : "))");
       if (ok) {
         *out_type = ret_type;
         *out_temp = result;
@@ -18654,12 +18699,14 @@ static bool parse_fn_info(anl_ctx *ctx, const anl_sexpr *fn, size_t order) {
   if (!is_unsafe_fn) {
     for (size_t i = 1; i < params->as.list.len; ++i) {
       const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
-      if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+      if (anl_layout_contains_rawptr_outside_unsafe_closure(ctx->module,
+                                                             ptype)) {
         return fail(ctx, ptype,
                     "raw pointer types are not allowed in a safe function signature");
       }
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    if (anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, ret->as.list.items[1])) {
       return fail(ctx, ret->as.list.items[1],
                   "raw pointer types are not allowed in a safe function signature");
     }
@@ -18777,7 +18824,8 @@ static bool register_import_fn(anl_ctx *ctx, const anl_sexpr *fn) {
     }
     if (!validate_type_expr(ctx, param->as.list.items[1])) return false;
     if (!is_unsafe_fn &&
-        anl_layout_contains_rawptr(ctx->module, param->as.list.items[1])) {
+        anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, param->as.list.items[1])) {
       return fail(ctx, param->as.list.items[1],
                   "raw pointer types are not allowed in a safe function "
                   "signature");
@@ -18785,7 +18833,8 @@ static bool register_import_fn(anl_ctx *ctx, const anl_sexpr *fn) {
   }
   if (!validate_type_expr(ctx, ret->as.list.items[1])) return false;
   if (!is_unsafe_fn &&
-      anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+      anl_layout_contains_rawptr_outside_unsafe_closure(
+          ctx->module, ret->as.list.items[1])) {
     return fail(ctx, ret->as.list.items[1],
                 "raw pointer types are not allowed in a safe function "
                 "signature");
@@ -19050,7 +19099,8 @@ static bool lower_closure_lift(anl_ctx *ctx, anl_closure_task *task,
   info.effects = task->effects;
   info.regions_form = task->regions_form;
   info.body_start = task->body_start;
-  info.is_unsafe_fn = false;
+  info.safety_form = task->safety_form;
+  info.is_unsafe_fn = task->is_unsafe;
   return lower_one_function_ex(ctx, &info, out, task);
 }
 
@@ -19245,13 +19295,15 @@ static bool parse_trait_method_info(anl_ctx *ctx, const anl_sexpr *fn,
   if (!is_unsafe) {
     for (size_t i = 1; i < params->as.list.len; ++i) {
       const anl_sexpr *ptype = params->as.list.items[i]->as.list.items[1];
-      if (anl_layout_contains_rawptr(ctx->module, ptype)) {
+      if (anl_layout_contains_rawptr_outside_unsafe_closure(ctx->module,
+                                                             ptype)) {
         fail(ctx, ptype,
              "raw pointer types are not allowed in a safe function signature");
         goto done;
       }
     }
-    if (anl_layout_contains_rawptr(ctx->module, ret->as.list.items[1])) {
+    if (anl_layout_contains_rawptr_outside_unsafe_closure(
+            ctx->module, ret->as.list.items[1])) {
       fail(ctx, ret->as.list.items[1],
            "raw pointer types are not allowed in a safe function signature");
       goto done;

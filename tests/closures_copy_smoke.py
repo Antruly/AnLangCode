@@ -445,7 +445,7 @@ def test_negative_closures():
     (drop f)
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
-       "unsafe closures are not supported in this version")
+       "unsafe closures without captures are not supported in this version")
 
     expect_reject("missing_alloc", '''(anl 1
   (module smoke.copy_neg_alloc)

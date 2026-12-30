@@ -805,6 +805,7 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
   if (atom_is(head, "closure") || atom_is(head, "capture-env")) {
     if (atom_is(head, "closure")) {
       size_t pos = 1u;
+      bool unsafe = false;
       if (pos < len && is_form(items[pos], "safety")) {
         if (items[pos]->as.list.len != 2u ||
             !is_atom(items[pos]->as.list.items[1]) ||
@@ -812,6 +813,7 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
           return core_fail_at_code(p, items[pos], ANL_DIAG_TYPE_INVALID,
                                    "TYPE", "malformed closure type");
         }
+        unsafe = anl_safety_form_is_unsafe(items[pos]);
         pos += 1u;
       }
       if (pos < len && is_form(items[pos], "type-params")) {
@@ -841,15 +843,23 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       const anl_sexpr *effects_form = items[pos + 2u];
       const anl_sexpr *caps = items[pos + 3u];
       if (caps->as.list.len < 2u) {
+        if (unsafe) {
+          return core_fail_at_code(
+              p, caps, ANL_DIAG_UNSUPPORTED, "TYPE",
+              "unsafe closures without captures are not supported in this "
+              "version");
+        }
         return core_fail_at_code(p, caps, ANL_DIAG_TYPE_INVALID, "TYPE",
                                  "closure type captures must not be empty");
       }
+      const bool rawptr_allowed = anl_safety_permits_rawptr(unsafe);
       for (size_t i = 1; i < params->as.list.len; ++i) {
         if (!validate_type_flags(p, params->as.list.items[i], type_params,
                                  inst_arg, in_type_app)) {
           return false;
         }
-        if (type_form_contains_rawptr_core(params->as.list.items[i])) {
+        if (!rawptr_allowed &&
+            type_form_contains_rawptr_core(params->as.list.items[i])) {
           return core_fail_at_code(
               p, params->as.list.items[i], ANL_DIAG_TYPE_INVALID, "TYPE",
               "raw pointer types are not allowed in closure types");
@@ -859,7 +869,8 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                inst_arg, in_type_app)) {
         return false;
       }
-      if (type_form_contains_rawptr_core(ret_form->as.list.items[1])) {
+      if (!rawptr_allowed &&
+          type_form_contains_rawptr_core(ret_form->as.list.items[1])) {
         return core_fail_at_code(
             p, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
             "raw pointer types are not allowed in closure types");
@@ -886,8 +897,8 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
                                  type_params, inst_arg, in_type_app)) {
           return false;
         }
-        if (type_form_contains_rawptr_core(
-                cap->as.list.items[want - 1u])) {
+        if (!rawptr_allowed &&
+            type_form_contains_rawptr_core(cap->as.list.items[want - 1u])) {
           return core_fail_at_code(
               p, cap->as.list.items[want - 1u], ANL_DIAG_TYPE_INVALID,
               "TYPE", "raw pointer types are not allowed in closure types");
@@ -919,11 +930,6 @@ static bool validate_type_flags(anl_core_parser *p, const anl_sexpr *expr,
       const anl_sexpr *ty = cap->as.list.items[want - 1u];
       if (!validate_type_flags(p, ty, type_params, inst_arg, in_type_app)) {
         return false;
-      }
-      if (type_form_contains_rawptr_core(ty)) {
-        return core_fail_at_code(
-            p, ty, ANL_DIAG_TYPE_INVALID, "TYPE",
-            "raw pointer types are not allowed in closure types");
       }
     }
     return true;

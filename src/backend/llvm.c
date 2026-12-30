@@ -4103,7 +4103,20 @@ static const anl_sexpr *b_closure_type_from_lift(bctx *b,
       regions_form->as.list.items[i + 1u] = (anl_sexpr *)regions_raw[i];
     }
   }
-  anl_sexpr *cl = b_sexpr_list(b, regions_form != NULL ? 6u : 5u);
+  const bool lift_unsafe = anl_decl_is_unsafe(lift_decl);
+  anl_sexpr *safety_form = NULL;
+  if (lift_unsafe) {
+    safety_form = b_sexpr_list(b, 2u);
+    if (safety_form == NULL) return NULL;
+    safety_form->as.list.items[0] = b_sexpr_atom(b, "safety", 6);
+    safety_form->as.list.items[1] = b_sexpr_atom(b, "unsafe", 6);
+    if (safety_form->as.list.items[0] == NULL ||
+        safety_form->as.list.items[1] == NULL) {
+      return NULL;
+    }
+  }
+  anl_sexpr *cl = b_sexpr_list(b, 5u +
+        (regions_form != NULL ? 1u : 0u) + (safety_form != NULL ? 1u : 0u));
   if (params_ty == NULL || captures == NULL || cl == NULL) return NULL;
   params_ty->as.list.items[0] = b_sexpr_atom(b, "params", 6);
   if (params_ty->as.list.items[0] == NULL) return NULL;
@@ -4122,6 +4135,7 @@ static const anl_sexpr *b_closure_type_from_lift(bctx *b,
   }
   cl->as.list.items[0] = b_sexpr_atom(b, "closure", 7);
   size_t ci = 1u;
+  if (safety_form != NULL) cl->as.list.items[ci++] = safety_form;
   if (regions_form != NULL) cl->as.list.items[ci++] = regions_form;
   cl->as.list.items[ci++] = params_ty;
   cl->as.list.items[ci++] = (anl_sexpr *)ret;

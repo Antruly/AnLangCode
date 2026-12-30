@@ -806,10 +806,11 @@ def test_negative_moves():
     (let f (closure (safety unsafe) (params) (ret u32) (effects)
               (captures (move x))
               (return x)))
+    (let r (call.fn f))
     (drop f)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "unsafe closures are not supported in this version")
+    (return r)))
+''', "E_UNSAFE_CONTEXT", "UNSAFE",
+       "call to unsafe closure requires unsafe context")
 
     expect_reject("region_closure_move", '''(anl 1
   (module smoke.move_neg_region)

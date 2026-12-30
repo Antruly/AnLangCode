@@ -1,6 +1,7 @@
 #include "anlangc/validate.h"
 #include "anlangc/buf.h"
 #include "anlangc/checked.h"
+#include "anlangc/layout.h"
 
 #include "semantic.h"
 
@@ -414,17 +415,7 @@ static bool instruction_is_unsafe(const anl_fn_ctx *fc,
 }
 
 static bool decl_is_unsafe_fn(const anl_sexpr *fn) {
-  if (!is_list(fn)) {
-    return false;
-  }
-  for (size_t i = 2; i < fn->as.list.len; ++i) {
-    const anl_sexpr *field = fn->as.list.items[i];
-    if (is_form(field, "safety") && field->as.list.len == 2 &&
-        atom_is(field->as.list.items[1], "unsafe")) {
-      return true;
-    }
-  }
-  return false;
+  return anl_decl_is_unsafe(fn);
 }
 
 static anl_fn_entry *find_function_entry(anl_type_checker *chk,
@@ -467,6 +458,10 @@ static bool val_type_contains_rawptr_rec(anl_validator *val,
       return val_type_contains_rawptr_rec(val, type->element, visited,
                                           depth + 1);
     case ANL_SEM_CLOSURE:
+      if (type->fn_unsafe) {
+        return false;
+      }
+      /* fallthrough */
     case ANL_SEM_CAPTURE_ENV:
       for (size_t i = 0; i < type->capture_count; ++i) {
         if (val_type_contains_rawptr_rec(val, type->captures[i].type,
@@ -544,6 +539,56 @@ static bool val_type_contains_rawptr(anl_validator *val,
                                      const anl_sem_type *type) {
   const anl_named_type *visited[16] = {NULL};
   return val_type_contains_rawptr_rec(val, type, visited, 0);
+}
+
+static bool val_closure_type_rawptr_violation(anl_validator *val,
+                                              const anl_sem_type *type,
+                                              size_t depth) {
+  if (type == NULL || depth > 16u) return false;
+  if (type->kind == ANL_SEM_CLOSURE) {
+    if (!anl_safety_permits_rawptr(type->fn_unsafe)) {
+      for (size_t i = 0; i < type->fn_param_count; ++i) {
+        if (val_type_contains_rawptr(val, type->fn_params[i])) return true;
+      }
+      if (val_type_contains_rawptr(val, type->fn_ret)) return true;
+      for (size_t i = 0; i < type->capture_count; ++i) {
+        if (val_type_contains_rawptr(val, type->captures[i].type)) return true;
+      }
+    }
+    for (size_t i = 0; i < type->fn_param_count; ++i) {
+      if (val_closure_type_rawptr_violation(val, type->fn_params[i],
+                                            depth + 1u)) {
+        return true;
+      }
+    }
+    if (val_closure_type_rawptr_violation(val, type->fn_ret, depth + 1u)) {
+      return true;
+    }
+    for (size_t i = 0; i < type->capture_count; ++i) {
+      if (val_closure_type_rawptr_violation(val, type->captures[i].type,
+                                            depth + 1u)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  switch (type->kind) {
+    case ANL_SEM_OWN:
+    case ANL_SEM_SHARED:
+    case ANL_SEM_RESULT:
+    case ANL_SEM_REF:
+    case ANL_SEM_REF_MUT:
+    case ANL_SEM_SLICE:
+    case ANL_SEM_SLICE_MUT:
+    case ANL_SEM_PTR:
+    case ANL_SEM_PTR_MUT:
+      return val_closure_type_rawptr_violation(val, type->inner, depth + 1u);
+    case ANL_SEM_ARRAY:
+      return val_closure_type_rawptr_violation(val, type->element,
+                                               depth + 1u);
+    default:
+      return false;
+  }
 }
 
 static bool val_type_is_pointer_aggregate(anl_validator *val,
@@ -3749,6 +3794,16 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       if (entry != NULL && decl_is_unsafe_fn(entry->decl)) {
         unsafe_reason = "call to unsafe function requires unsafe context";
       }
+    } else if (unsafe_reason == NULL && atom_is(head, "call.closure") &&
+               len >= 2 && !instruction_is_unsafe(fnv->fc, form)) {
+      const anl_sem_type *closure =
+          fn_ctx_operand_type(fnv->fc, items[1]);
+      if (closure != NULL && closure->kind == ANL_SEM_CLOSURE &&
+          closure->fn_unsafe) {
+        return val_fail(fnv->validator, form, ANL_DIAG_E_UNSAFE_CONTEXT,
+                        "UNSAFE",
+                        "call to unsafe closure requires unsafe context");
+      }
     } else if (unsafe_reason == NULL && atom_is(head, "call.dyn.concrete") &&
                len >= 11 && atom_is(items[6], "yes") &&
                !instruction_is_unsafe(fnv->fc, form)) {
@@ -6760,6 +6815,16 @@ static bool validate_ownership(anl_validator *val, anl_fn_ctx *fc) {
       !prepare_element_place_keys(&fnv) ||
       !compute_temp_liveness(&fnv)) {
     return false;
+  }
+  if (val_closure_type_rawptr_violation(val, fc->return_type, 0u)) {
+    return val_fail(val, fc->fn, ANL_DIAG_TYPE_INVALID, "TYPE",
+                    "raw pointer types are not allowed in closure types");
+  }
+  for (size_t li = 0; li < fnv.local_count; ++li) {
+    if (val_closure_type_rawptr_violation(val, fnv.locals[li].type, 0u)) {
+      return val_fail(val, fnv.locals[li].name, ANL_DIAG_TYPE_INVALID, "TYPE",
+                      "raw pointer types are not allowed in closure types");
+    }
   }
   fnv.in_states = (anl_val_state **)val_alloc(val, n,
                                              sizeof(anl_val_state *),

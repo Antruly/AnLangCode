@@ -485,9 +485,11 @@ def test_negative_borrows():
     (let f (closure (safety unsafe) (params) (ret u32) (effects)
               (captures (borrow x))
               (return (const u32 0))))
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "unsafe closures are not supported in this version")
+    (let r (call.fn f))
+    (drop f)
+    (return r)))
+''', "E_UNSAFE_CONTEXT", "UNSAFE",
+       "call to unsafe closure requires unsafe context")
 
     expect_reject("field_borrow_syntax", '''(anl 1
   (module smoke.bneg_field)

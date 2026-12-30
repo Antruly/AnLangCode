@@ -390,13 +390,14 @@ static anl_sem_type *type_closure(anl_type_checker *chk,
                                   anl_sem_capture *captures,
                                   size_t capture_count,
                                   const anl_sexpr **regions,
-                                  size_t region_count) {
+                                  size_t region_count, bool unsafe) {
   anl_sem_type *type = type_new(chk, ANL_SEM_CLOSURE);
   if (type != NULL) {
     type->fn_params = params;
     type->fn_param_count = param_count;
     type->fn_ret = ret;
     type->fn_effects = effects;
+    type->fn_unsafe = unsafe;
     type->captures = captures;
     type->capture_count = capture_count;
     type->closure_regions = regions;
@@ -636,17 +637,7 @@ static bool function_exported_c(const anl_sexpr *fn) {
 }
 
 static bool function_is_unsafe(const anl_sexpr *fn) {
-  if (!is_list(fn)) {
-    return false;
-  }
-  for (size_t i = 2; i < fn->as.list.len; ++i) {
-    const anl_sexpr *field = fn->as.list.items[i];
-    if (is_form(field, "safety") && field->as.list.len == 2 &&
-        atom_is(field->as.list.items[1], "unsafe")) {
-      return true;
-    }
-  }
-  return false;
+  return anl_decl_is_unsafe(fn);
 }
 
 static const anl_sexpr *find_fn_field(const anl_sexpr *fn, const char *name) {
@@ -1126,6 +1117,10 @@ static bool sem_type_contains_rawptr_rec(anl_type_checker *chk,
       return sem_type_contains_rawptr_rec(chk, type->element, visited,
                                           depth + 1);
     case ANL_SEM_CLOSURE:
+      if (type->fn_unsafe) {
+        return false;
+      }
+      /* fallthrough */
     case ANL_SEM_CAPTURE_ENV:
       for (size_t i = 0; i < type->capture_count; ++i) {
         if (sem_type_contains_rawptr_rec(chk, type->captures[i].type,
@@ -2601,10 +2596,6 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
         return chk_fail(chk, expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "malformed closure type");
       }
-      if (unsafe) {
-        return chk_fail(chk, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
-                        "unsafe closures are not supported in this version");
-      }
       const anl_sexpr *params = items[pos];
       const anl_sexpr *ret_form = items[pos + 1u];
       const anl_sexpr *effects_form = items[pos + 2u];
@@ -2614,9 +2605,16 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
                         "malformed closure type");
       }
       if (caps_form->as.list.len < 2u) {
+        if (unsafe) {
+          return chk_fail(
+              chk, caps_form, ANL_DIAG_UNSUPPORTED, "TYPE",
+              "unsafe closures without captures are not supported in this "
+              "version");
+        }
         return chk_fail(chk, caps_form, ANL_DIAG_TYPE_INVALID, "TYPE",
                         "closure type captures must not be empty");
       }
+      const bool rawptr_allowed = anl_safety_permits_rawptr(unsafe);
       unsigned effects = 0;
       if (!parse_effects_mask(chk, effects_form, &effects)) return false;
       const size_t param_count = params->as.list.len - 1u;
@@ -2632,7 +2630,7 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
                           &fn_params[i])) {
           return false;
         }
-        if (sem_type_contains_rawptr(chk, fn_params[i])) {
+        if (!rawptr_allowed && sem_type_contains_rawptr(chk, fn_params[i])) {
           return chk_fail(chk, params->as.list.items[i + 1u],
                           ANL_DIAG_TYPE_INVALID, "TYPE",
                           "raw pointer types are not allowed in closure types");
@@ -2642,7 +2640,7 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
       if (!resolve_type(chk, ret_form->as.list.items[1], scope, &ret_type)) {
         return false;
       }
-      if (sem_type_contains_rawptr(chk, ret_type)) {
+      if (!rawptr_allowed && sem_type_contains_rawptr(chk, ret_type)) {
         return chk_fail(chk, ret_form->as.list.items[1],
                         ANL_DIAG_TYPE_INVALID, "TYPE",
                         "raw pointer types are not allowed in closure types");
@@ -2672,7 +2670,7 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
         const anl_sexpr *ty_expr = cap->as.list.items[want - 1u];
         anl_sem_type *cap_type = NULL;
         if (!resolve_type(chk, ty_expr, scope, &cap_type)) return false;
-        if (sem_type_contains_rawptr(chk, cap_type)) {
+        if (!rawptr_allowed && sem_type_contains_rawptr(chk, cap_type)) {
           return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
                           "raw pointer types are not allowed in closure types");
         }
@@ -2724,7 +2722,7 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
       anl_sem_type *type = type_closure(chk, fn_params, param_count, ret_type,
                                         effects, captures, capture_count,
                                         stored_regions,
-                                        closure_region_count);
+                                        closure_region_count, unsafe);
       if (type == NULL) return false;
       *out = type;
       return true;
@@ -2759,10 +2757,6 @@ static bool resolve_type(anl_type_checker *chk, const anl_sexpr *expr,
       anl_sem_type *cap_type = NULL;
       if (!resolve_type(chk, ty_expr, scope, &cap_type)) {
         return false;
-      }
-      if (sem_type_contains_rawptr(chk, cap_type)) {
-        return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
-                        "raw pointer types are not allowed in closure types");
       }
       if (is_copy && !type_is_copy(cap_type)) {
         return chk_fail(chk, ty_expr, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -6373,10 +6367,6 @@ static bool check_capture_env_op(anl_fn_ctx *fc, const anl_sexpr *form,
       return chk_fail(chk, place, ANL_DIAG_TYPE_INVALID, "TYPE",
                       "closure copy capture requires a Copy type");
     }
-    if (sem_type_contains_rawptr(chk, place_type)) {
-      return chk_fail(chk, place, ANL_DIAG_TYPE_INVALID, "TYPE",
-                      "raw pointer types are not allowed in closure types");
-    }
     if (is_borrow_mut && place_type != NULL &&
         place_type->kind == ANL_SEM_SHARED) {
       return chk_fail(chk, cap, ANL_DIAG_TYPE_INVALID, "TYPE",
@@ -6510,6 +6500,7 @@ static bool check_closure_make_op(anl_fn_ctx *fc, const anl_sexpr *form,
 }
 
 static bool check_call_closure_op(anl_fn_ctx *fc, const anl_sexpr *form,
+                                  bool allow_unsafe,
                                   anl_sem_type **result_type,
                                   bool *produces) {
   anl_type_checker *chk = fc->checker;
@@ -6524,6 +6515,10 @@ static bool check_call_closure_op(anl_fn_ctx *fc, const anl_sexpr *form,
   if (closure->kind != ANL_SEM_CLOSURE) {
     return chk_fail(chk, items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                     "call.closure requires a closure value");
+  }
+  if (closure->fn_unsafe && !fc->is_unsafe_fn && allow_unsafe) {
+    return chk_fail(chk, items[1], ANL_DIAG_E_UNSAFE_CONTEXT, "UNSAFE",
+                    "call to unsafe closure requires unsafe context");
   }
   if (len - 2u != closure->fn_param_count) {
     return chk_fail(chk, form, ANL_DIAG_TYPE_MISMATCH, "TYPE",
@@ -6608,7 +6603,8 @@ static bool check_op(anl_fn_ctx *fc, const anl_sexpr *form, bool allow_unsafe,
     return check_closure_make_op(fc, form, result_type, produces);
   }
   if (atom_is(head, "call.closure")) {
-    return check_call_closure_op(fc, form, result_type, produces);
+    return check_call_closure_op(fc, form, allow_unsafe, result_type,
+                                 produces);
   }
   if (atom_is(head, "closure.drop")) {
     return check_closure_drop_op(fc, form, result_type, produces);
@@ -19690,11 +19686,6 @@ bool anl_check_capture_env_type_full(anl_type_checker *chk,
                "closure capture requires a Copy type");
       return false;
     }
-    if (sem_type_contains_rawptr(chk, types[i])) {
-      chk_fail(chk, NULL, ANL_DIAG_TYPE_INVALID, "TYPE",
-               "raw pointer types are not allowed in closure types");
-      return false;
-    }
     if (kind == ANL_CAPTURE_BORROW_MUT && types[i]->kind == ANL_SEM_SHARED) {
       chk_fail(chk, NULL, ANL_DIAG_TYPE_INVALID, "TYPE",
                "cannot mutably borrow shared handle");
@@ -19743,6 +19734,8 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
   const anl_sexpr *params = find_fn_field(entry->decl, "params");
   const anl_sexpr *ret_form = find_fn_field(entry->decl, "ret");
   const anl_sexpr *effects_form = find_fn_field(entry->decl, "effects");
+  const bool lift_unsafe = anl_decl_is_unsafe(entry->decl);
+  const bool rawptr_allowed = anl_safety_permits_rawptr(lift_unsafe);
   if (params == NULL || params->as.list.len < 2u ||
       ret_form == NULL || ret_form->as.list.len != 2u ||
       effects_form == NULL) {
@@ -19768,7 +19761,7 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
   if (!resolve_type(chk, ret_form->as.list.items[1], NULL, &ret_type)) {
     return false;
   }
-  if (sem_type_contains_rawptr(chk, ret_type)) {
+  if (!rawptr_allowed && sem_type_contains_rawptr(chk, ret_type)) {
     return chk_fail(chk, ret_form->as.list.items[1], ANL_DIAG_TYPE_INVALID,
                     "TYPE",
                     "raw pointer types are not allowed in closure types");
@@ -19790,7 +19783,7 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
     if (!resolve_type(chk, p->as.list.items[1], NULL, &fn_params[i])) {
       return false;
     }
-    if (sem_type_contains_rawptr(chk, fn_params[i])) {
+    if (!rawptr_allowed && sem_type_contains_rawptr(chk, fn_params[i])) {
       return chk_fail(chk, p->as.list.items[1], ANL_DIAG_TYPE_INVALID, "TYPE",
                       "raw pointer types are not allowed in closure types");
     }
@@ -19805,6 +19798,15 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
     if (captures == NULL) return false;
     memcpy(captures, env_type->captures,
            env_type->capture_count * sizeof(anl_sem_capture));
+    if (!rawptr_allowed) {
+      for (size_t i = 0; i < env_type->capture_count; ++i) {
+        if (sem_type_contains_rawptr(chk, env_type->captures[i].type)) {
+          return chk_fail(chk, symbol, ANL_DIAG_TYPE_INVALID, "TYPE",
+                          "raw pointer types are not allowed in closure "
+                          "types");
+        }
+      }
+    }
     for (size_t i = 0; i < env_type->capture_count; ++i) {
       if ((env_type->captures[i].kind == ANL_CAPTURE_BORROW ||
            env_type->captures[i].kind == ANL_CAPTURE_BORROW_MUT) &&
@@ -19840,7 +19842,7 @@ bool anl_check_closure_make_type(anl_type_checker *chk,
   anl_sem_type *type = type_closure(chk, fn_params, param_count, ret_type,
                                     effects, captures,
                                     env_type->capture_count, regions,
-                                    region_count);
+                                    region_count, lift_unsafe);
   if (type == NULL) return false;
   *out = type;
   return true;

@@ -42,6 +42,17 @@ bool anl_layout_ptr_target_valid(const anl_sexpr *decls,
 bool anl_layout_contains_rawptr(const anl_sexpr *decls,
                                 const anl_sexpr *type);
 
+/* Shared safety predicate: only declarations/closure types explicitly marked
+   (safety unsafe) may contain raw pointer types. */
+bool anl_safety_form_is_unsafe(const anl_sexpr *form);
+bool anl_decl_is_unsafe(const anl_sexpr *decl);
+bool anl_closure_type_is_unsafe(const anl_sexpr *type);
+bool anl_safety_permits_rawptr(bool declared_unsafe);
+/* True when the type contains a raw pointer that is not already enclosed in
+   an explicitly unsafe closure type (used by function/field signature checks). */
+bool anl_layout_contains_rawptr_outside_unsafe_closure(
+    const anl_sexpr *decls, const anl_sexpr *type);
+
 /* Field type whitelist for repr(C)/packed structs from section 8.3. */
 bool anl_layout_repr_field_valid(const anl_sexpr *decls,
                                  const anl_sexpr *type);

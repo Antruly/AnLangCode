@@ -1,15 +1,16 @@
 # 一等闭包与捕获设计 v0.1
 
-- 状态：规格设计与 S1/S2/S3a/S3b-a 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获与 S3b-a 可变借用捕获最小切片已落地，S3b 其余子集与 S3c–S4 尚未实现
+- 状态：规格设计与 S1/S2/S3a/S3b-a/S3c 实现注记（2026-12-30）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获与 S3c unsafe 闭包最小切片已落地，S3b 其余子集与 S4 尚未实现
 - 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
 - 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
-- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）
+- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）与 S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，成功标记 `CLOSURES_UNSAFE_OK`）
 - 阶段 0 历史约束：只新增规格、测试与同步文档，**不修改 `src/`**、不实现闭包语法或执行语义；S1 起按第 11 节实现 `src/`，实现注记见下。
 - S1 实现入口：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/text/summary.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/validate/semantic.h`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`。
 - S2 实现入口：`src/text/frontend.c`（`(move NAME)` 捕获、lift 本地恢复、移出/可变规则）、`src/text/parser.c`、`src/validate/semantic.h`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
 - S3a 实现入口：`src/text/frontend.c`（`(borrow NAME)` 捕获与只读 `(ref r0 T)` lift 绑定）、`src/text/parser.c`、`src/validate/semantic.h`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`（`(regions r0...)`/`(borrow r0 T)` 与环境指针槽）。
 - S3b-a 实现入口：`src/text/frontend.c`（`(borrow-mut NAME)` 捕获、`(ref-mut r0 T)` lift 临时绑定、同函数使用限制与源独占贷款跟踪）、`src/text/parser.c`、`src/validate/check.c`、`src/validate/validate.c`（`is_mut` 捕获贷款、`capture.set` 拒绝、`closure_has_move_captures` 独占调用与 Core 限制）、`src/eval/eval.c`、`src/backend/llvm.c`（`(borrow-mut r0 T)` 指针槽与地址逃逸扫描）。
+- S3c 实现入口：`include/anlangc/layout.h`/`src/layout.c`（共享安全判定：仅声明 `(safety unsafe)` 才允许 rawptr）、`src/text/frontend.c`/`src/text/parser.c`/`src/validate/check.c`/`src/validate/validate.c`（unsafe 闭包类型/表达式/lift 函数安全标记、安全上下文调用检查与 rawptr 许可）、`src/backend/llvm.c`（从 lift 重建带 safety 的闭包类型，不改变运行期描述符布局）。
 
 本文使用以下术语：
 
@@ -158,7 +159,7 @@ CAPTYPE := (copy TYPE)
 - 闭包值不能比任一借用捕获的源位置存活更久：返回闭包、存入跨作用域返回的聚合、或将闭包移入生命周期更长的区域时，验证器报 `E_REGION_ESCAPE`（消息含 `closure escapes captured` 与区域名）。
 - 借用闭包调用（`call.fn`）对借用捕获的使用不得超出其区域；闭包离开作用域或显式 drop 后贷款结束，再使用闭包报 `E_INIT_READ`/`E_LOAN_AFTER_END`；源位置在贷款结束前被关闭/释放报 `E_LOAN_END_LIVE_REF`/`E_REGION_CLOSE_LIVE`。
 - 闭包类型中的区域参数可按现有函数区域规则进行显式区域映射/替换：把借用闭包传入声明 `(regions r)` 的函数、返回类型含区域参数的函数指针/泛型实例时，实参捕获区域必须满足对应 `outlives`/关系约束，否则报 `E_LOAN_OUTLIVES_REGION`/`E_REGION_RELATION`。
-- 无捕获闭包规范化后的函数类型不含区域，与现有 `(fn ...)` 区域规则一致（`(fnref NAME)` 仍不引用带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数）。
+- 无捕获安全闭包规范化后的函数类型不含区域，与现有 `(fn ...)` 区域规则一致（`(fnref NAME)` 仍不引用带 `(regions ...)` 或 `(safety unsafe)` 的 Core 函数）；无捕获 `(safety unsafe)` 闭包当前不改写为 `(fn ...)`，以稳定 `E_UNSUPPORTED` 拒绝。
 - 闭包体的局部变量与参数按普通函数区域/贷款规则检查；`(defer ...)` 在闭包体作用域内按现有 LIFO 语义执行，返回值求值后、环境释放前执行，闭包体的 `defer` 不得引用已经移动/结束的捕获槽。
 
 ### 4.2 `own` 交互
@@ -320,7 +321,9 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 | `(move NAME)` 拥有捕获、非 Copy 移动捕获、`capture.set` 可变捕获槽（仅模块内部） | 接受（解释器/原生执行） | 无 |
 | `(borrow NAME)` 共享借用捕获（S3a：局部变量/函数参数源、模块内部） | 接受（解释器/原生执行） | 无 |
 | `(borrow-mut NAME)` 可变借用捕获（S3b-a：局部变量/值参数源、同函数直接调用/移动/drop/写字段） | 接受（解释器/原生执行） | 无 |
-| `(borrow-mut NAME)` 跨函数传参/聚合存储/嵌套捕获/非 Copy move-out/drop/重借出、`(safety unsafe)`、泛型闭包类型/表达式 | `E_UNSUPPORTED` / `TYPE` | 明确的 `... not supported in this version` 消息 |
+| `(closure (safety unsafe) ... (captures ...)`（S3c：有捕获的 unsafe 闭包，rawptr 仅 unsafe 允许；安全上下文调用报 `E_UNSAFE_CONTEXT`） | 接受（解释器/原生执行）；安全上下文调用 `E_UNSAFE_CONTEXT` / `UNSAFE` | `call to unsafe closure requires unsafe context` |
+| 安全闭包捕获/参数/返回 `rawptr` | `E_TYPE_INVALID` / `TYPE` | `raw pointer types are not allowed in closure types` |
+| `(borrow-mut NAME)` 跨函数传参/聚合存储/嵌套捕获/非 Copy move-out/drop/重借出、无捕获 `(safety unsafe)` 闭包、泛型闭包类型/表达式 | `E_UNSUPPORTED` / `TYPE` | 明确的 `... not supported in this version` 消息 |
 | 移动源后再用/释放、重复 drop、调用已消费闭包 | `E_INIT_READ` / `V1` | `use of moved local` |
 | 移出/释放拥有捕获、非 Copy 字段移出、修改 Copy 捕获槽 | `E_TYPE_INVALID` / `ANL` 或 `TYPE` | `cannot move out of owned closure capture; use set or return a copied value` / `cannot mutate copy capture` |
 | Core `capture.set` Copy 槽或越界槽 | `E_TYPE_INVALID` / `TYPE` | `cannot mutate copy capture` / `capture slot index is out of range` |
@@ -403,7 +406,9 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 
 **S3a 实现注记（2026-12-24）**：共享借用捕获最小垂直切片已落地：`.anl` 前端接受局部变量/函数参数 `(borrow NAME)`（只读 `(ref r0 T)` 引用绑定，按声明顺序生成确定性区域 `r0..`）、拒绝 `(borrow-mut NAME)`/`(safety unsafe)`/字段或聚合捕获语法/`own`/`shared` 句柄借用/逃逸返回/公开 `.anh`/泛型/trait/协程/FFI；Core closure 类型携带 `(regions r0...)` 与 `(captures (borrow r0 T))`，`capture-env`/lift 环境使用指针槽（不复制值、不发射运行期 `region.open`/`region.close`/`borrow.*`/`loan.end`），`capture.get` 返回 `(ref r0 T)`，`capture.set` 对共享借用槽稳定报 `E_TYPE_INVALID` `cannot mutate shared borrow capture`；checker/validator 校验区域声明（未知/重复/保留名）、`capture.env` 借用初始化与冲突、静态贷款经 `closure.drop`/聚合 `drop`/同步调用参数结束，源位置在闭包存活期移动/释放/重绑报 `E_LOAN_CONFLICT`，返回或聚合逃逸报 `E_REGION_ESCAPE` `closure escapes captured region <r>`；解释器以受控引用值持有源位置指针、LLVM 以指针槽存储源地址且禁止对借用指针添加无依据 alias 属性；S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，输出 `CLOSURES_BORROW_OK`）覆盖正反例、`.anlir` 正例与 Core 负例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变；S3b-a 可变借用捕获最小切片已落地（见下）。
 
-**S3b-a 实现注记（2026-12-30）**：可变借用捕获最小垂直切片已落地：`.anl` 前端接受局部变量/值参数 `(borrow-mut NAME)`（`(ref-mut r0 T)` lift 绑定、确定性 `r0..` 区域、环境指针槽、无运行期 `region.open`/`region.close`/`borrow.*`/`loan.end`），支持同一函数内直接 `call.fn`/移动绑定/`drop` 与标量/结构体整体写入及字段读取；Core closure/capture-env 类型与指令携带 `(borrow-mut r0 T)`，`capture.get` 返回 `(ref-mut r0 T)`，`capture.set` 对可变借用槽稳定报 `E_TYPE_INVALID` `cannot mutate borrow-mut capture`；首版拒绝跨函数传参、聚合存储、嵌套闭包捕获、lift 体内非 Copy move-out/drop/重借出、`own` 句柄借用（`E_UNSUPPORTED`）与 `shared` 句柄可变借用（`E_TYPE_INVALID`），共享借用闭包的只读/冲突规则不退化；checker/validator 以 `is_mut` 独占贷款跟踪源位置在闭包存活期的读取/写入/移动/释放/重借冲突（`E_LOAN_CONFLICT`），`closure_has_move_captures()` 同时识别 `MOVE` 与 `BORROW_MUT` 以独占访问闭包，支持经投影解引用位置的字段写入并拒绝 Core 跨函数/聚合/嵌套/逃逸；解释器持有可变引用与源槽指针、LLVM 复用指针槽并把源位置标记为取址；S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，输出 `CLOSURES_BORROW_MUT_OK`）覆盖正反例、`.anlir` 正例与 Core 负例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变；区域贷款重入、其余 S3b 子集与 S3c/S4 仍待实现。
+**S3b-a 实现注记（2026-12-30）**：可变借用捕获最小垂直切片已落地：`.anl` 前端接受局部变量/值参数 `(borrow-mut NAME)`（`(ref-mut r0 T)` lift 绑定、确定性 `r0..` 区域、环境指针槽、无运行期 `region.open`/`region.close`/`borrow.*`/`loan.end`），支持同一函数内直接 `call.fn`/移动绑定/`drop` 与标量/结构体整体写入及字段读取；Core closure/capture-env 类型与指令携带 `(borrow-mut r0 T)`，`capture.get` 返回 `(ref-mut r0 T)`，`capture.set` 对可变借用槽稳定报 `E_TYPE_INVALID` `cannot mutate borrow-mut capture`；首版拒绝跨函数传参、聚合存储、嵌套闭包捕获、lift 体内非 Copy move-out/drop/重借出、`own` 句柄借用（`E_UNSUPPORTED`）与 `shared` 句柄可变借用（`E_TYPE_INVALID`），共享借用闭包的只读/冲突规则不退化；checker/validator 以 `is_mut` 独占贷款跟踪源位置在闭包存活期的读取/写入/移动/释放/重借冲突（`E_LOAN_CONFLICT`），`closure_has_move_captures()` 同时识别 `MOVE` 与 `BORROW_MUT` 以独占访问闭包，支持经投影解引用位置的字段写入并拒绝 Core 跨函数/聚合/嵌套/逃逸；解释器持有可变引用与源槽指针、LLVM 复用指针槽并把源位置标记为取址；S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，输出 `CLOSURES_BORROW_MUT_OK`）覆盖正反例、`.anlir` 正例与 Core 负例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变；区域贷款重入、其余 S3b 子集与 S4 仍待实现。
+
+**S3c 实现注记（2026-12-30）**：unsafe 闭包最小垂直切片已落地：`.anl` 前端与 Core `(closure (safety unsafe) ...)` 类型/表达式携带 safety，lift 函数带 `(safety unsafe)`；安全闭包仍拒绝 rawptr 参数/返回/捕获（`E_TYPE_INVALID` `raw pointer types are not allowed in closure types`），有捕获的 unsafe 闭包允许 rawptr 按现有规则捕获与操作；在 `(unsafe ...)` 或 `(safety unsafe)` 函数中可调用 unsafe 闭包，普通上下文调用报 `E_UNSAFE_CONTEXT [UNSAFE]` `call to unsafe closure requires unsafe context`；safe/unsafe 闭包类型不相等，互相传参/返回/赋值报 `E_TYPE_MISMATCH`。前端、Core parser、checker 与 validator 复用 `anl_safety_form_is_unsafe`/`anl_decl_is_unsafe`/`anl_closure_type_is_unsafe`/`anl_safety_permits_rawptr` 共享判定；解释器与 LLVM 复用既有闭包环境布局与隐藏环境参数，不增加运行期 safety 位，不把无捕获 unsafe 闭包改写为 `(fn ...)`（当前以 `E_UNSUPPORTED` `unsafe closures without captures are not supported in this version` 拒绝）；公开 `.anh`/`anhi`、C ABI/`export c`、trait 签名仍拒绝闭包类型，泛型/协程/FFI 互操作仍属 S4。S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，输出 `CLOSURES_UNSAFE_OK`）覆盖正反例、rawptr 捕获许可/拒绝、unsafe 调用上下文、safe↔unsafe mismatch、`.anlir` 正反例、导入重写、解释器/LLVM 逐行对拍与 ASan/LSan、两次 `emit-llvm` SHA-256 一致及无闭包模块 IR/`.anh` 字节不变。
 
 ### 阶段 0：规格与拒绝契约（已完成）
 

@@ -11,6 +11,19 @@ conventional commit subjects.
 
 ### Added
 
+- Unsafe closure S3c minimal slice (`docs/CLOSURES.md`, `make
+  closures-unsafe-test` / `tests/closures_unsafe_smoke.py`, marker
+  `CLOSURES_UNSAFE_OK`): captured `(closure (safety unsafe) ...)` types and
+  lifts carry safety through frontend, Core type parsing, checker/validator,
+  interpreter, LLVM type reconstruction and import rewriting; shared safety
+  predicates allow raw pointers only in declarations marked unsafe while safe
+  closures keep rejecting rawptr captures; unsafe closure calls require an
+  unsafe function or `(unsafe ...)` wrapper (`E_UNSAFE_CONTEXT`), safe/unsafe
+  closure mismatches report `E_TYPE_MISMATCH`, runtime closure descriptors keep
+  their existing layout, captureless unsafe closures remain `E_UNSUPPORTED`
+  instead of becoming `(fn ...)`, and public `.anh`/C ABI/trait boundaries keep
+  rejecting closure types; dual-backend parity, ASan/LSan, deterministic IR,
+  `.anlir` positives/negatives and no-closure byte stability are gated.
 - Mutable-borrow capture closure S3b-a slice (`docs/CLOSURES.md`, `make
   closures-borrow-mut-test` / `tests/closures_borrow_mut_smoke.py`, marker
   `CLOSURES_BORROW_MUT_OK`): local/value-parameter `(borrow-mut NAME)`

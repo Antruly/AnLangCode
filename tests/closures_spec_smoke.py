@@ -596,7 +596,8 @@ def test_rejections():
               (return (const u32 0))))
     (return (const u32 0))))
 ''', "E_UNSUPPORTED", "TYPE",
-             "unsafe closures are not supported in this version"),
+             "unsafe closures without captures are not supported in this "
+             "version"),
         ("closure_capture_field", "main.anl", '''(anl 1
   (module smoke.clos_neg_capture_field)
   (type struct S (field x u32))
