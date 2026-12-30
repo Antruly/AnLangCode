@@ -388,6 +388,58 @@ def test_boundary_string_coroutines():
     run_pair("boundary_string_coro", BOUNDARY_SOURCE, expected, boundary=True)
 
 
+# Move-out views are kept alive by the runtime's process-lifetime atexit
+# list until process exit (no per-get reclaim); repeated typed get/set grows
+# that list. This locks current retention/validity and exit cleanup.
+CLEANUP_BOUNDARY_SOURCE = '''(anl 1 (module smoke.corostrexit)
+  (fn main (params) (ret u32) (effects io alloc)
+    (let h (coro.new_typed (const i64 0) (const u32 1) "s"))
+    (println (coro.slot_set_typed h (const u32 0) string "abc"))
+    (let a (coro.slot_get_typed h (const u32 0) string))
+    (println (str.len (coro.slot_get_typed h (const u32 0) string)))
+    (println (coro.slot_set_typed h (const u32 0) string "defgh"))
+    (let b (coro.slot_get_typed h (const u32 0) string))
+    (coro.set_done h (const bool true))
+    (println a)
+    (println (str.len b))
+    (coro.free h)
+    (println a)
+    (println b)
+    (let h2 (coro.new_typed (const i64 0) (const u32 1) "s"))
+    (let i (const u32 0))
+    (let acc (const u64 0))
+    (loop (do
+      (if (lt i (const u32 256)) (do
+        (let ok (coro.slot_set_typed h2 (const u32 0) string "xy"))
+        (let v (coro.slot_get_typed h2 (const u32 0) string))
+        (set acc (add acc (cast wrap u64 (str.len v))))
+        (set i (add i (const u32 1))))
+        (break))))
+    (println acc)
+    (println (str.len (coro.slot_get_typed h2 (const u32 0) string)))
+    (coro.free h2)
+    (println (str.len a))
+    (return (const u32 0))))
+'''
+
+
+def test_cleanup_boundary_string_slots():
+    expected = (
+        b"true\n"
+        b"0\n"
+        b"true\n"
+        b"abc\n"
+        b"5\n"
+        b"abc\n"
+        b"defgh\n"
+        b"512\n"
+        b"0\n"
+        b"3\n"
+    )
+    run_pair("cleanup_boundary_string_slots", CLEANUP_BOUNDARY_SOURCE, expected,
+             boundary=True)
+
+
 API_SOURCE = '''(anl 1 (module smoke.corostrapi)
   (fn dump (params (h i64) (idx u32)) (ret unit) (effects io alloc)
     (println (coro.slot_type h idx))
@@ -719,6 +771,9 @@ def test_docs_sync():
         ("docs/COROUTINES.md", COROUTINES, "'s'"),
         ("docs/COROUTINES.md", COROUTINES, "use of moved local"),
         ("docs/COROUTINES.md", COROUTINES, "coro-string-test"),
+        ("docs/COROUTINES.md", COROUTINES, "进程级 `atexit` 链表"),
+        ("docs/ANL_FORMAT.md", ANL_FORMAT, "进程级 `atexit` 链表"),
+        ("docs/LANGUAGE_COMPLETION.md", COMPLETION, "进程级 `atexit` 链表"),
         ("docs/STDLIB.md", STDLIB_DOC, "coro-string-test"),
         ("CHANGELOG.md", CHANGELOG, "coro-string-test"),
         ("CHANGELOG.md", CHANGELOG, "CORO_STRING_OK"),
@@ -733,6 +788,7 @@ def main():
         test_docs_sync()
         test_positive_string_coroutines()
         test_boundary_string_coroutines()
+        test_cleanup_boundary_string_slots()
         test_api_layout_and_runtime_negative()
         test_imported_string_coro()
         test_llvm_layout_and_types()

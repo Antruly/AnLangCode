@@ -650,6 +650,16 @@ def test_negative_cases():
   (fn main (params) (ret u32) (effects) (return (const u32 0))))
 ''', "E_TYPE_INVALID",
         "enum pattern field must be an irrefutable binding, wildcard, or struct pattern")
+    expect_reject("coro_stmt_nested_refutable_result", '''(anl 1 (module smoke.negcstmt1r)
+  (type enum wrap (variant w (field r (result u32))))
+  (coro g (params) (ret u32) (yield u32) (effects io alloc)
+    (match (make wrap w (field r (add.checked (const u32 1) (const u32 2))))
+      (w (ok v)) (do (yield v))
+      (w (err)) (do (yield (const u32 0))))
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects) (return (const u32 0))))
+''', "E_TYPE_INVALID",
+        "enum pattern field must be an irrefutable binding, wildcard, or struct pattern")
     expect_reject("coro_stmt_string_scrutinee", '''(anl 1 (module smoke.negcstmt2)
   (coro g (params) (ret u32) (yield u32) (effects io alloc)
     (match "abc"
@@ -954,6 +964,7 @@ def test_docs_sync():
         ("CORE_TEXT", CORE_TEXT, "当前 `err` 无载荷"),
         ("CORE_TEXT", CORE_TEXT, "defer is not supported inside coro"),
         ("CORE_TEXT", CORE_TEXT, "CORO_MAX_STATES"),
+        ("CORE_TEXT", CORE_TEXT, "进程级 `atexit` 链表"),
         ("CORE_TEXT", CORE_TEXT, "too many coro internal name clashes"),
         ("CORE_IR", CORE_IR, "无载荷 `err`"),
         ("CORE_IR", CORE_IR, "待 1.0 决策"),
@@ -970,6 +981,7 @@ def test_docs_sync():
         ("COROUTINES", COROUTINES, "512 状态"),
         ("COROUTINES", COROUTINES, "256 槽位"),
         ("COROUTINES", COROUTINES, "32 参数"),
+        ("COROUTINES", COROUTINES, "进程级 `atexit` 链表"),
         ("COROUTINES", COROUTINES, "post-1.0"),
         ("CONCURRENCY", CONCURRENCY, "syntax-sugar-contract-test"),
         ("CONCURRENCY", CONCURRENCY, "defer is not supported inside coro"),

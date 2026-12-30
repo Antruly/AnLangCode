@@ -452,6 +452,17 @@ conventional commit subjects.
   params plus 1024 env entries/64 match branches/320 linear vars/64 pattern
   bindings, source `CORO_MAX_*`) are documented with source/test evidence and
   1.0 explicit rejections vs post-1.0 items are separated.
+- Coroutine contract boundary sync and negative coverage (`docs/CORE_TEXT.md`
+  §4.14, `docs/COROUTINES.md` §2.1/§6, `docs/ANL_FORMAT.md` §3.2,
+  `docs/LANGUAGE_COMPLETION.md`, `make coro-string-test` /
+  `tests/coro_string_slots_smoke.py`, `make syntax-sugar-contract-test` /
+  `tests/syntax_sugar_contract_smoke.py`): documents that moved-out owned
+  string slot views are retained on a process-level `atexit` list until
+  process exit with no per-get reclaim (long-loop growth is a 1.0 pending
+  boundary), adds a dual-backend/sanitized cleanup-boundary case locking
+  view validity after replace/done/free plus repeated get/set and exit
+  cleanup, and adds a nested result-in-enum refutable coroutine statement
+  match rejection case.
 
 ## [0.2.0] - 2026-12-23
 

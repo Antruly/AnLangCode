@@ -430,13 +430,13 @@ place := $NAME
 | `(coro.set_done %h %b)` | 无 | 设置完成标记；`true` 时清理槽位拥有缓冲 |
 | `(coro.slot_get %h %idx)` | `i64` | 旧式低宽度/位模式读取；无效/不匹配返回 `0` |
 | `(coro.slot_set %h %idx %v)` | `bool` | 旧式写入；无效/不匹配返回 `false` |
-| `(coro.slot_get_typed %h %idx TYPE)` | `TYPE` | 按类型精确宽度读取 `TYPE`（Copy 标量或 `string`）；不匹配返回 `0`/`false`/空串 |
+| `(coro.slot_get_typed %h %idx TYPE)` | `TYPE` | 按类型精确宽度读取 `TYPE`（Copy 标量或 `string`）；不匹配返回 `0`/`false`/空串；`string` 为移出语义（槽位变空，返回进程生命周期视图，移出缓冲登记进程级 `atexit` 链表且运行期不回收，长循环增长） |
 | `(coro.slot_set_typed %h %idx TYPE %v)` | `bool` | 按类型写入；`TYPE string` 复制并替换/释放旧拥有缓冲并线性消费 `%v` |
 | `(coro.slot_type %h %idx)` / `slot_width` / `slot_align` | `u32` | 读取槽位类型编码（1..12）/字节宽度/对齐；无效句柄/索引返回 `0` |
 | `(coro.slot_offset %h %idx)` / `(coro.data_offset %h)` / `(coro.data_size %h)` | `u64` | 读取槽位数据区相对偏移/数据区起始偏移/数据区大小；无效句柄返回安全哨兵 |
 
 布局由 `runtime/anl_coro_runtime.c` 冻结并与 LLVM `%anl.coro.state`/`%anl.coro.slot` 结构体一致（详见 [`COROUTINES.md`](COROUTINES.md) §2）；运行时严格校验存活句柄、槽位索引与类型编码，伪造/已释放句柄不触发 UB/double free。解释器与 LLVM 后端共享同一语义，门禁见 `make syntax-sugar-contract-test` 与 `make coro-*test`。
-- 1.0 边界与命名规则：生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 与用户函数/另一协程冲突在展开/签名阶段以 `FORMAT [SYNTAX] duplicate function name` 拒绝（不静默覆盖签名表），内部生成名/捕获槽冲突使用稳定 `E_DUPLICATE_NAME`/`E_TYPE_INVALID`/`E_UNSUPPORTED [TYPE] too many coro internal name clashes`；协程内 `defer` 以 `E_UNSUPPORTED [TYPE] defer is not supported inside coro` 明确拒绝（post-1.0 再评估清理语义）。实现上限（源码 `src/text/anl_imports.c`）：512 状态（`CORO_MAX_STATES`）/256 槽位（`CORO_MAX_SLOTS`，参数+局部）/32 参数（`CORO_MAX_PARAMS`）/1024 环境项（`CORO_MAX_ENV`）/64 match 分支（`CORO_MAX_MATCH_BRANCHES`），超限稳定拒绝；测试证据见 `make syntax-sugar-contract-test`（`tests/syntax_sugar_contract_smoke.py`）。`coro.*` 仍为内部契约，公开冻结或维持内部属 1.0 待决策。
+- 1.0 边界与命名规则：生成的 `NAME_new`/`NAME_next`/`NAME_done`/`NAME_free` 与用户函数/另一协程冲突在展开/签名阶段以 `FORMAT [SYNTAX] duplicate function name` 拒绝（不静默覆盖签名表），内部生成名/捕获槽冲突使用稳定 `E_DUPLICATE_NAME`/`E_TYPE_INVALID`/`E_UNSUPPORTED [TYPE] too many coro internal name clashes`；协程内 `defer` 以 `E_UNSUPPORTED [TYPE] defer is not supported inside coro` 明确拒绝（post-1.0 再评估清理语义）。实现上限（源码 `src/text/anl_imports.c`）：512 状态（`CORO_MAX_STATES`）/256 槽位（`CORO_MAX_SLOTS`，参数+局部）/32 参数（`CORO_MAX_PARAMS`）/1024 环境项（`CORO_MAX_ENV`）/64 match 分支（`CORO_MAX_MATCH_BRANCHES`），超限稳定拒绝；测试证据见 `make syntax-sugar-contract-test`（`tests/syntax_sugar_contract_smoke.py`）。字符串槽位 `coro.slot_get_typed ... string` 移出的视图由进程级 `atexit` 链表保活至进程退出（每次移出新增一项，运行期不回收，长循环增长属 1.0 待决策边界）。`coro.*` 仍为内部契约，公开冻结或维持内部属 1.0 待决策。
 
 ## 5. 完整示例
 
