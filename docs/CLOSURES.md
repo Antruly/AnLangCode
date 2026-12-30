@@ -503,7 +503,7 @@ make consistency-test
 
 - 文档：`docs/CLOSURES.md`、`docs/ANL_FORMAT.md`、`docs/FUNCTION_VALUES.md`、`docs/CORE_IR.md`、`docs/CORE_TEXT.md`、`docs/VALIDATOR.md`、`docs/LLVM_BACKEND.md`、`docs/GENERICS.md`、`docs/TRAITS_OBJECTS.md`、`docs/COROUTINES.md`、`docs/C_FFI.md`、`docs/DUAL_ABI.md`、`docs/DIAGNOSTICS.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`CHANGELOG.md`
 - 工具与同步：`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`（如需工具描述/资源，但不新增闭包专用工具或标准库模块）、项目技能文档 `anlang/SKILL.md` 与 `anlang-dev/SKILL.md`
-- 标准库文档：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 必须逐字节一致；标准库模块列表与 MCP `List <N> standard library modules` 计数保持一致（当前 69 个模块，本规格不新增模块）
+- 标准库文档：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 必须逐字节一致；标准库模块列表与 MCP `List <N> standard library modules` 计数保持一致（当前 70 个模块；本规格不新增模块）
 - 测试：`tests/closures_spec_smoke.py`（当前门禁，输出 `CLOSURES_SPEC_OK`）以及阶段 1–6 新增的双后端/负例/ASan/LSan/fuzz/性能测试；不得削弱既有 `make test`、`make consistency-test`、`make docs-drift-test`、`make sync-test` 覆盖。
 
 ### 12.4 验证命令（阶段 0 与 S1 当前可执行）

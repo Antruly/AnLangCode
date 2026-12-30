@@ -312,6 +312,8 @@ jobs:
         run: make mstr-view-test
       - name: Mutable string reclaim and fs result smoke test
         run: make mstr-reclaim-test
+      - name: Owned string vector smoke test
+        run: make strvec-test
       - name: Mutable string benchmark
         run: make bench-mstr
       - name: Collections benchmark and property smoke test

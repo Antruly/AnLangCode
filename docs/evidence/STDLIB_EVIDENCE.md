@@ -2,9 +2,9 @@
 
 本文件由 `tests/stdlib_evidence_smoke.py --write` 从仓库事实生成，禁止手工填写或留空。
 
-- 标准库模块数：69（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 69 standard library modules` 计数一致）
+- 标准库模块数：70（逐项来自 `anlang/lib/std/*.anl` 的 `(module ...)` 声明；与证据表行数及 MCP `List 70 standard library modules` 计数一致）
 - 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）
-- 证据基线提交（anlang 子模块）：`bba965e`（2026-12-30）
+- 证据基线提交（anlang 子模块）：`b9bac68`（2026-12-30）
 - 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`
 - CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`
 - 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）
@@ -12,7 +12,7 @@
 
 ## 1. 方法与判定口径
 
-- **模块/能力**：覆盖全部 69 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
+- **模块/能力**：覆盖全部 70 个 `anlang/lib/std` 模块；能力摘要对应 `docs/STDLIB.md` 的公开 API 范围。
 - **测试命令**：全部为仓库中真实存在的 Makefile 目标；脚本逐项解析 `Makefile` 确认目标存在。
 - **双后端标记**：由脚本扫描每个目标的 Makefile 命令与测试源码，确认同时包含解释器 `run` 与原生 `build` 路径；含 `LD_PRELOAD`/`libasan` 的目标标记 ASan/LSan。
 - **安全/负例测试**：列出该模块测试中实际存在的非法句柄、越界、畸形输入、fuzz/向量/中止等负例；不足部分写入未证明项与 audit backlog。
@@ -86,6 +86,7 @@
 | `std.strbuf` 兼容字符串构建器（bytes 引擎） | `make strbuf-test strbuf-hex-test strbuf-slice-test bench-mstr` | 解释器+原生（I+N）+ASan/LSan | 越界 slice、十六进制边界、大缓冲/增长、ASan/LSan | docs/MUTABLE_STRING.md 与 make bench-mstr（strbuf vs mstr 实测） | `aa5dcf0` | 本地 PASS (fresh: strbuf-test)；本轮未重跑（命令与测试脚本已校验: strbuf-hex-test, strbuf-slice-test, bench-mstr）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15；AnLang #7 | 无跨机器基线；新代码建议 std.mstr |
 | `std.string` 字符串查找/替换/裁剪/解析/距离/UUID | `make string-escape-test string-case-test string-ci-test string-uuid-test string-strip-test string-parse-radix-test string-parse-i64-radix-test string-distance-test test consistency-test` | 解释器+原生（I+N）+ASan/LSan | 越界下标安全返回、非法进制/溢出回退、空串/边界、UUID 严格格式 | docs/BENCHMARKS.md 主基准包含 index_of/split/join/replace | `ec5197e` | 本地 PASS (fresh: string-escape-test)；本轮未重跑（历史 log marker 已校验: test, consistency-test）；本轮未重跑（命令与测试脚本已校验: string-case-test, string-ci-test, string-uuid-test, string-strip-test, string-parse-radix-test, string-parse-i64-radix-test, string-distance-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #16 | string-case/strip 等长目标未纳入 fresh gate；无独立吞吐门禁 |
 | `std.strmap` string->i64 开放寻址映射（1–2 个 std.mem arena 槽段） | `make strmap-test` | 解释器+原生（I+N）+ASan/LSan | 非法/超大规模容量、无效句柄安全回退、键边界与重排、arena 槽段伪造/重复/损坏头部、单/双段边界与失败原子性 | 无独立性能门禁 | `f786a7f` | 本地 PASS (fresh: strmap-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4；AnLang #9 | 无独立 fuzz 与性能基准 |
+| `std.strvec` owned-string 动态数组（bytes 元数据 + 独立数据缓冲） | `make strvec-test` | 解释器+原生（I+N）+ASan/LSan | 非法/已释放/伪造/损坏句柄、越界 get/set/remove、空串/内嵌 NUL/UTF-8、Copy 视图/独立副本生命周期、槽容量增长、16 MiB 数据上限、尾元素回收与 ASan/LSan | 无独立性能门禁 | `745db2e` | 本地 PASS (fresh: strvec-test)；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15 | 仅宿主机 Linux 双后端 smoke；无独立性能基准 |
 | `std.sync` 原子/互斥锁/条件变量/TLS | `make sync-prim-test sync-atomic-test sync-mutex-test sync-eval-test sync-runtime-test thread-arena-test` | 解释器+原生（I+N）+ASan/LSan | 非法参数、并发递增/互斥/条件变量、内存模型边界、ASan/LSan | 无独立性能门禁 | `6f20edc` | 本地 PASS (fresh: sync-prim-test, sync-atomic-test)；本轮未重跑（命令与测试脚本已校验: sync-mutex-test, sync-eval-test, sync-runtime-test, thread-arena-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15；AnLang #11 | 无竞争压力/性能基线；Windows 并发路径未完整验证 |
 | `std.testing` 测试断言辅助 | `make test consistency-test stdlib-evidence-test` | 解释器+原生（I+N）+ASan/LSan | 新增双后端正例全断言 + 失败断言必须 abort（解释器 rc=1，原生非零退出） | 无独立性能门禁 | `6debe80` | 本轮未重跑（历史 log marker 已校验: test, consistency-test）；当前验收门禁（stdlib-evidence-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #3/#4 | 无独立 fuzz；断言失败诊断文本在解释器/原生不同（均已验证失败语义） |
 | `std.thread` 线程 spawn/join 与句柄表 | `make thread-test thread-eval-test thread-arena-test` | 解释器+原生（I+N）+ASan/LSan | 无效/重复 join、表满/句柄边界、并发字符串 arena 压力、ASan/UBSan | thread-arena-test 并发压力通过；无独立吞吐基准 | `7f041a0` | 本轮未重跑（命令与测试脚本已校验: thread-test, thread-eval-test, thread-arena-test）；GitHub Actions 待运行（分支未推送） | AnLang Code #4/#15；AnLang #11 | Windows 线程路径仅交叉编译/宿主 suite 覆盖；无 Send/Sync 静态检查（Issue #21 相关） |
@@ -115,6 +116,7 @@
 | fresh（每次执行） | `make vec64-test` | `vec64 smoke ok` | `docs/evidence/logs/vec64-test.log` |
 | fresh（每次执行） | `make strmap-test` | `strmap smoke ok` | `docs/evidence/logs/strmap-test.log` |
 | fresh（每次执行） | `make strbuf-test` | `strbuf smoke ok` | `docs/evidence/logs/strbuf-test.log` |
+| fresh（每次执行） | `make strvec-test` | `strvec smoke ok` | `docs/evidence/logs/strvec-test.log` |
 | fresh（每次执行） | `make set-test` | `set smoke ok` | `docs/evidence/logs/set-test.log` |
 | fresh（每次执行） | `make map-test` | `map smoke ok` | `docs/evidence/logs/map-test.log` |
 | fresh（每次执行） | `make random-test` | `random smoke ok` | `docs/evidence/logs/random-test.log` |

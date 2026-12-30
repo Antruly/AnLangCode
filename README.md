@@ -375,17 +375,17 @@ make test                -> 24 groups passed
 make sanitize            -> passed (ASan/UBSan)
 make CSTD=c17 test       -> passed
 make mcp-test            -> mcp smoke ok
-make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 69 stdlib modules
+make sync-test           -> sync check ok: 18 MCP tools, 7 resources, 70 stdlib modules
 make provider-test       -> provider conformance ok
 make provider-conformance-test -> provider conformance smoke ok (see docs/CONFORMANCE.md)
 make debug-test          -> DWARF line/import/local, incremental cache and .anh checks passed
-make stdlib-evidence-test -> stdlib evidence smoke ok (69 modules; see docs/evidence/STDLIB_EVIDENCE.md)
+make stdlib-evidence-test -> stdlib evidence smoke ok (70 modules; see docs/evidence/STDLIB_EVIDENCE.md)
 ```
 
 Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,
 `backend-test`, `llvm-own-region-test`, `region-parity-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
-`mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `set-test`, `map-test`, `hash-test`,
+`mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `strvec-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,
 `json-test`, `json-query-test`, `json-stream-test`, `json-patch-test`, `std-http1-test`, `std-http2-test`, `http2-hpack-test`, `http2-frames-test`, `std-http3-test`, `std-grpc-test`, `std-protocols-test`, `std-protocols2-test`, `anio-adapter-test`, `anio-revendor-test`, `time-test`, `codec-test`, `process-test`, `process-time-test`, `process-signals-test`, `process-signal-watch-test`,
 `fs-result-test`, `fs-list-test`, `fs-stat-test`, `fs-walk-test`, `fs-link-test`, `fs-adv-test`, `fs-async-test`, `fs-locking-test`,

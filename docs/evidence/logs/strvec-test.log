@@ -1,0 +1,5 @@
+$ make strvec-test
+# exit_code=0
+# normalized: volatile timing/temp paths replaced for idempotent evidence
+python3 tests/strvec_smoke.py
+strvec smoke ok

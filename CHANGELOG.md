@@ -40,6 +40,16 @@ conventional commit subjects.
   cover result/error/span/provider/empty-input paths on both backends with
   ASan/LSan preload, and stale module-count docs are reconciled to the actual
   69 modules.
+- Owned-string dynamic array `std.strvec` (`make strvec-test` /
+  `tests/strvec_smoke.py`, marker `strvec smoke ok`): pure-AnLang `bytes`
+  metadata buffer plus independent owned data buffer with
+  `new`/`len`/`capacity`/`push`/`get`/`set`/`remove`/`clear`/`free`;
+  `push`/`set` copy string bytes (including transient `bytes.as_string`
+  views) and `get` returns an independent copy so returned strings survive
+  container clear/free; slot capacity clamps to `[8, 1048576]` rounded up to
+  a power of two, total string data caps at 16 MiB, tail remove/replace
+  reclaims trailing data bytes, and invalid/freed/forged/corrupted handles
+  fail safely; dual-backend output parity and ASan/LSan gated.
 - Unsafe closure S3c minimal slice (`docs/CLOSURES.md`, `make
   closures-unsafe-test` / `tests/closures_unsafe_smoke.py`, marker
   `CLOSURES_UNSAFE_OK`): captured `(closure (safety unsafe) ...)` types and

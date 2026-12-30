@@ -51,7 +51,7 @@ AnLang 的目标之一是让 AI 能直接开发、验证和调试程序，因此
 ```sh
 make mcp-test          # 启动 MCP 服务器并验证 initialize/tools/run/stdlib/resources
 make sync-test         # 校验 Skill/MCP/文档/标准库/Makefile 同步
-make stdlib-evidence-test # 运行标准库验收证据仪表盘 gate：tests/stdlib_evidence_smoke.py（69 模块证据表行数=实际=MCP 计数、真实 commit 列、关键 smoke fresh marker/历史 log marker、诚实 fresh/本轮未重跑状态、拒绝临时目录路径、`--write` 幂等、双后端缺口回归与 audit backlog 校验）+ tests/stdlib_evidence_refresh_3_smoke.py（docs/STDLIB.md 双副本逐字节一致、GAT 7B/trait objects 8A/coro match+try-result/os UDP multicast/gmap-gset each-fold 刷新切片 marker 与日志、GAT 7C/7D、trait objects 8B–8E、Windows VM/MinGW、kqueue/macOS 未验证/进行中状态与双后端正反例/边界测试，输出 `STDLIB EVIDENCE REFRESH 3 OK`；证据见 docs/evidence/STDLIB_EVIDENCE.md）+ tests/stdlib_evidence_refresh_4_smoke.py（第 4 轮刷新：GAT 7C 泛型/契约 `traits-gat-generic-test`/`traits-gat-contract-test` 与 trait objects 8B/8C `traits-object-safety-test`/`traits-object-dyn-test` 的切片行、marker 与原始日志，7C/8B/8C 已实现且 7D/8D/8E 仍为未验证/进行中的诚实状态，既有断言与期望值保持并新增双后端正反例/边界测试，输出 `STDLIB EVIDENCE REFRESH 4 OK`）
+make stdlib-evidence-test # 运行标准库验收证据仪表盘 gate：tests/stdlib_evidence_smoke.py（70 模块证据表行数=实际=MCP 计数、真实 commit 列、关键 smoke fresh marker/历史 log marker、诚实 fresh/本轮未重跑状态、拒绝临时目录路径、`--write` 幂等、双后端缺口回归与 audit backlog 校验）+ tests/stdlib_evidence_refresh_3_smoke.py（docs/STDLIB.md 双副本逐字节一致、GAT 7B/trait objects 8A/coro match+try-result/os UDP multicast/gmap-gset each-fold 刷新切片 marker 与日志、GAT 7C/7D、trait objects 8B–8E、Windows VM/MinGW、kqueue/macOS 未验证/进行中状态与双后端正反例/边界测试，输出 `STDLIB EVIDENCE REFRESH 3 OK`；证据见 docs/evidence/STDLIB_EVIDENCE.md）+ tests/stdlib_evidence_refresh_4_smoke.py（第 4 轮刷新：GAT 7C 泛型/契约 `traits-gat-generic-test`/`traits-gat-contract-test` 与 trait objects 8B/8C `traits-object-safety-test`/`traits-object-dyn-test` 的切片行、marker 与原始日志，7C/8B/8C 已实现且 7D/8D/8E 仍为未验证/进行中的诚实状态，既有断言与期望值保持并新增双后端正反例/边界测试，输出 `STDLIB EVIDENCE REFRESH 4 OK`）
 make anhi-test          # 校验 .anhi 接口导出 JSON
 make fuzz-test         # 解析器/检查器/验证器变异 smoke fuzz
 make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词法/语法、JSON、path、UTF-8 纯函数双后端 + ASan/LSan + 资源有界，see docs/SECURITY_TESTING.md）
@@ -84,6 +84,7 @@ make manifest-cli-test # --manifest 覆盖与 manifest JSON 查询命令 smoke �
 make mem-test          # 内存泄漏 smoke 与 std.mem arena 双后端测试（含负例与精确输出断言）
 make mem-handles-test  # std.mem generational 句柄表双后端测试（含负例与精确输出断言）
 make mstr-test         # std.mstr 池与最小可变字符串双后端测试（含负例与精确输出断言）
+make strvec-test       # std.strvec owned-string 动态数组双后端测试（copy/owned 边界、增长/越界/非法句柄与 ASan/LSan）
 make mstr-fuzz-test    # std.mstr 固定种子 fuzz：双后端逐行一致并与 Python 模型比对
 make mstr-view-test    # std.mstr slice/view/finish/dup 借用视图生命周期与独立副本双后端测试
 make mstr-reclaim-test # std.mstr detach/clear_and_release/free 回收生命周期、大字符串/别名/小基准与 std.fs result 错误路径双后端 ASan/UBSan 测试

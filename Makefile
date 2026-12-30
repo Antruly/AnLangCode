@@ -254,6 +254,9 @@ mstr-view-test: all
 mstr-reclaim-test: all
 	python3 tests/mstr_reclaim_smoke.py
 
+strvec-test: all
+	python3 tests/strvec_smoke.py
+
 io-test: all
 	python3 tests/io_smoke.py
 

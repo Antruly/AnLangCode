@@ -80,6 +80,7 @@ make unicode-wordbreak-test # Unicode UAX #29 word boundaries + UAX #14 line bre
 make utf8-stream-test  # streaming UTF-8 decoder/encoder (chunk boundaries, replacement strategies, strict errors/stats) + fullwidth/halfwidth ASCII mapping dual-backend smoke + linear performance sanity
 make crypto-safe-test  # SHA-1 legacy/HMAC, AES-128/192/256-GCM, ChaCha20-Poly1305, HKDF, ct_equal, zeroize_bytes, SPKI pinning dual-backend vectors/negative tests
 make mstr-reclaim-test # std.mstr detach/clear_and_release/free reclaim lifecycle, large strings/aliasing/small bench and std.fs result error paths dual-backend ASan/UBSan test
+make strvec-test       # std.strvec owned-string dynamic array dual-backend ASan/LSan smoke (copy/owned boundary, growth, bounds, invalid/freed/forged handles)
 make fs-result-test    # std.fs result-style error API dual-backend smoke
 make crypto-sign-test  # Ed25519 RFC 8032 sign/verify, X25519 RFC 7748 shared secret, opaque key handle lifecycle dual-backend vectors/negative tests
 make fs-adv-test       # std.fs traversal/glob/metadata/temp/remove-tree dual-backend smoke
