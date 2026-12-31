@@ -23,6 +23,7 @@ make backend-test    # native backend own/shared/region/reborrow/check.cond
 make llvm-own-region-test # LLVM region/own/shared/reborrow lifecycle, dual-backend parity, negative checks and ASan/UBSan smoke
 make region-parity-test # full interpreter/native region/own/shared parity proofs: identical outputs, same diagnostic codes, runtime traps, ASan/LSan and sanitized builds
 make consistency-test # interpreter/native output consistency + leak checks
+make import-limits-test # import expansion dynamic tables: >64 modules, >32 imports, >1024 exported functions/types/consts, deterministic output, 1 MiB stack limit and negative invariants (`tests/import_limits_smoke.py`, `IMPORT_LIMITS_OK`)
 make closures-spec-test # closure spec/rejection contract gate (`tests/closures_spec_smoke.py`, `CLOSURES_SPEC_OK`)
 make closures-copy-test # S1 Copy-capture closure dual-backend/ASan gate (`tests/closures_copy_smoke.py`, `CLOSURES_COPY_OK`)
 make closures-move-test # S2 owned-capture/mutable-state closure dual-backend/ASan gate (`tests/closures_move_smoke.py`, `CLOSURES_MOVE_OK`)

@@ -11,9 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IMP_MAX_MODULES 64u
-#define IMP_MAX_IMPORTS 32u
-#define IMP_MAX_SYMS 1024u
 #define IMP_MAX_ORIGINS 200000u
 
 typedef struct imp_origin {
@@ -59,16 +56,21 @@ typedef struct imp_module {
   bool mangled;
   bool in_progress;
   bool done;
-  char *types[IMP_MAX_SYMS];
+  char **types;
   size_t type_count;
-  char *traits[IMP_MAX_SYMS];
+  size_t type_cap;
+  char **traits;
   size_t trait_count;
-  char *fns[IMP_MAX_SYMS];
+  size_t trait_cap;
+  char **fns;
   size_t fn_count;
-  char *decl_consts[IMP_MAX_SYMS];
+  size_t fn_cap;
+  char **decl_consts;
   size_t decl_const_count;
-  char *consts[IMP_MAX_SYMS];
+  size_t decl_const_cap;
+  char **consts;
   size_t const_count;
+  size_t const_cap;
   imp_fn_sig *sigs;
   size_t sig_count;
   size_t sig_cap;
@@ -82,9 +84,10 @@ typedef struct imp_module {
 typedef struct imp_import {
   imp_module *target;
   bool selective;
-  char *orig[IMP_MAX_SYMS];
-  char *alias[IMP_MAX_SYMS];
+  char **orig;
+  char **alias;
   size_t count;
+  size_t cap;
   char *spec;
   size_t spec_len;
 } imp_import;
@@ -94,8 +97,9 @@ typedef struct imp_ctx {
   anl_diag_list *diags;
   anl_import_context *import_ctx;
   anl_buf decls;
-  imp_module modules[IMP_MAX_MODULES];
+  imp_module **modules;
   size_t module_count;
+  size_t module_cap;
   char *root_id;
   anl_buf root_module_form;
   bool oom;
@@ -126,12 +130,14 @@ typedef struct coro_ref_table {
 typedef struct imp_rew {
   imp_ctx *ctx;
   imp_module *mod;
-  imp_import imports[IMP_MAX_IMPORTS];
+  imp_import *imports;
   size_t import_count;
+  size_t import_cap;
   const anl_sexpr *tparams;
   const anl_sexpr *gat_params;
-  const anl_sexpr *assoc_names[64];
+  const anl_sexpr **assoc_names;
   size_t assoc_count;
+  size_t assoc_cap;
   bool consts_enabled;
   const coro_ref_table *coro_refs;
 } imp_rew;
@@ -164,6 +170,122 @@ static bool fail(imp_ctx *ctx, const char *msg) {
                .node = (size_t)-1, .span = {0, 0}, .message = msg};
   if (ctx->diags) anl_diag_list_push(ctx->diags, d);
   return false;
+}
+static bool imp_str_list_push(imp_ctx *ctx, char ***items, size_t *count,
+                              size_t *cap, const char *data, size_t len) {
+  if (*count == *cap) {
+    size_t nc = *cap ? *cap * 2u : 8u;
+    if (nc < *cap || nc > ((size_t)-1) / sizeof(char *)) {
+      ctx->oom = true;
+      return false;
+    }
+    char **grown = (char **)anl_arena_alloc(ctx->arena, nc * sizeof(char *),
+                                            _Alignof(char *));
+    if (grown == NULL) { ctx->oom = true; return false; }
+    if (*count > 0u) memcpy(grown, *items, *count * sizeof(char *));
+    *items = grown;
+    *cap = nc;
+  }
+  char *copy = dup_str(ctx, data, len);
+  if (copy == NULL) return false;
+  (*items)[*count] = copy;
+  *count += 1u;
+  return true;
+}
+static imp_module *imp_module_add(imp_ctx *ctx, char *id) {
+  if (ctx->module_count == ctx->module_cap) {
+    size_t nc = ctx->module_cap ? ctx->module_cap * 2u : 8u;
+    if (nc < ctx->module_cap || nc > ((size_t)-1) / sizeof(imp_module *)) {
+      ctx->oom = true;
+      return NULL;
+    }
+    imp_module **grown = (imp_module **)anl_arena_alloc(
+        ctx->arena, nc * sizeof(imp_module *), _Alignof(imp_module *));
+    if (grown == NULL) { ctx->oom = true; return NULL; }
+    if (ctx->module_count > 0u)
+      memcpy(grown, ctx->modules, ctx->module_count * sizeof(imp_module *));
+    ctx->modules = grown;
+    ctx->module_cap = nc;
+  }
+  imp_module *m = (imp_module *)anl_arena_alloc(
+      ctx->arena, sizeof(*m), _Alignof(imp_module));
+  if (m == NULL) { ctx->oom = true; return NULL; }
+  memset(m, 0, sizeof(*m));
+  m->id = id;
+  ctx->modules[ctx->module_count++] = m;
+  return m;
+}
+static imp_import *imp_import_add(imp_ctx *ctx, imp_rew *rw) {
+  if (rw->import_count == rw->import_cap) {
+    size_t nc = rw->import_cap ? rw->import_cap * 2u : 4u;
+    if (nc < rw->import_cap || nc > ((size_t)-1) / sizeof(imp_import)) {
+      ctx->oom = true;
+      return NULL;
+    }
+    imp_import *grown = (imp_import *)anl_arena_alloc(
+        ctx->arena, nc * sizeof(imp_import), _Alignof(imp_import));
+    if (grown == NULL) { ctx->oom = true; return NULL; }
+    if (rw->import_count > 0u)
+      memcpy(grown, rw->imports, rw->import_count * sizeof(imp_import));
+    rw->imports = grown;
+    rw->import_cap = nc;
+  }
+  imp_import *im = &rw->imports[rw->import_count++];
+  memset(im, 0, sizeof(*im));
+  return im;
+}
+static bool imp_import_add_only(imp_ctx *ctx, imp_import *im,
+                                const char *orig, size_t orig_len,
+                                const char *alias, size_t alias_len) {
+  if (im->count == im->cap) {
+    size_t nc = im->cap ? im->cap * 2u : 4u;
+    if (nc < im->cap ||
+        nc > ((size_t)-1) / (2u * sizeof(char *))) {
+      ctx->oom = true;
+      return false;
+    }
+    char **no = (char **)anl_arena_alloc(ctx->arena, nc * sizeof(char *),
+                                         _Alignof(char *));
+    char **na = (char **)anl_arena_alloc(ctx->arena, nc * sizeof(char *),
+                                         _Alignof(char *));
+    if (no == NULL || na == NULL) { ctx->oom = true; return false; }
+    if (im->count > 0u) {
+      memcpy(no, im->orig, im->count * sizeof(char *));
+      memcpy(na, im->alias, im->count * sizeof(char *));
+    }
+    im->orig = no;
+    im->alias = na;
+    im->cap = nc;
+  }
+  char *oc = dup_str(ctx, orig, orig_len);
+  char *ac = dup_str(ctx, alias, alias_len);
+  if (oc == NULL || ac == NULL) return false;
+  im->orig[im->count] = oc;
+  im->alias[im->count] = ac;
+  im->count += 1u;
+  return true;
+}
+static bool imp_assoc_push(imp_ctx *ctx, const anl_sexpr ***items,
+                           size_t *count, size_t *cap,
+                           const anl_sexpr *value) {
+  if (*count == *cap) {
+    size_t nc = *cap ? *cap * 2u : 8u;
+    if (nc < *cap ||
+        nc > ((size_t)-1) / sizeof(const anl_sexpr *)) {
+      ctx->oom = true;
+      return false;
+    }
+    const anl_sexpr **grown = (const anl_sexpr **)anl_arena_alloc(
+        ctx->arena, nc * sizeof(const anl_sexpr *),
+        _Alignof(const anl_sexpr *));
+    if (grown == NULL) { ctx->oom = true; return false; }
+    if (*count > 0u)
+      memcpy(grown, *items, *count * sizeof(const anl_sexpr *));
+    *items = grown;
+    *cap = nc;
+  }
+  (*items)[(*count)++] = value;
+  return true;
 }
 
 static coro_type coro_type_from_atom(const anl_sexpr *t) {
@@ -219,11 +341,12 @@ static bool coro_sig_add_full(imp_ctx *ctx, imp_module *m, const char *name,
       return true;
     }
   }
-  if (m->sig_count >= IMP_MAX_SYMS) return true;
   if (m->sig_count == m->sig_cap) {
     size_t nc = m->sig_cap ? m->sig_cap * 2u : 8u;
-    if (nc > IMP_MAX_SYMS) nc = IMP_MAX_SYMS;
-    if (nc <= m->sig_count) return true;
+    if (nc < m->sig_cap || nc > ((size_t)-1) / sizeof(*m->sigs)) {
+      ctx->oom = true;
+      return false;
+    }
     imp_fn_sig *ns = (imp_fn_sig *)anl_arena_alloc(
         ctx->arena, nc * sizeof(*ns), _Alignof(imp_fn_sig));
     if (ns == NULL) { ctx->oom = true; return false; }
@@ -256,11 +379,12 @@ static bool coro_type_decl_add(imp_ctx *ctx, imp_module *m,
       return true;
     }
   }
-  if (m->type_decl_count >= IMP_MAX_SYMS) return true;
   if (m->type_decl_count == m->type_decl_cap) {
     size_t nc = m->type_decl_cap ? m->type_decl_cap * 2u : 8u;
-    if (nc > IMP_MAX_SYMS) nc = IMP_MAX_SYMS;
-    if (nc <= m->type_decl_count) return true;
+    if (nc < m->type_decl_cap || nc > ((size_t)-1) / sizeof(*m->type_decls)) {
+      ctx->oom = true;
+      return false;
+    }
     imp_type_decl *ns = (imp_type_decl *)anl_arena_alloc(
         ctx->arena, nc * sizeof(*ns), _Alignof(imp_type_decl));
     if (ns == NULL) { ctx->oom = true; return false; }
@@ -515,7 +639,7 @@ static const char *resolve_trait_name(imp_rew *rw, const char *s, size_t sl,
 }
 static imp_module *find_module(imp_ctx *ctx, const char *id) {
   for (size_t i = 0; i < ctx->module_count; ++i)
-    if (strcmp(ctx->modules[i].id, id) == 0) return &ctx->modules[i];
+    if (strcmp(ctx->modules[i]->id, id) == 0) return ctx->modules[i];
   return NULL;
 }
 static bool read_all(const char *path, anl_buf *out) {
@@ -5292,13 +5416,12 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
   const anl_sexpr *saved_trait_gat = rw->gat_params;
   rw->tparams = NULL;
   rw->gat_params = NULL;
-  const anl_sexpr *saved_assoc[64];
+  const anl_sexpr **saved_assoc = rw->assoc_names;
   size_t saved_count = rw->assoc_count;
-  if (saved_count > 64u) saved_count = 64u;
-  for (size_t k = 0; k < saved_count; ++k) {
-    saved_assoc[k] = rw->assoc_names[k];
-  }
-  size_t acount = 0;
+  size_t saved_cap = rw->assoc_cap;
+  rw->assoc_names = NULL;
+  rw->assoc_count = 0;
+  rw->assoc_cap = 0;
   for (size_t i = 2; i < decl->as.list.len; ++i) {
     const anl_sexpr *item = decl->as.list.items[i];
     if (form_is(item, "assoc") &&
@@ -5306,11 +5429,15 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
         is_atom(item->as.list.items[1]) &&
         atom_is(item->as.list.items[1], "type") &&
         is_atom(item->as.list.items[2])) {
-      if (acount < 64u) rw->assoc_names[acount] = item->as.list.items[2];
-      acount += 1u;
+      if (!imp_assoc_push(ctx, &rw->assoc_names, &rw->assoc_count,
+                          &rw->assoc_cap, item->as.list.items[2])) {
+        rw->assoc_names = saved_assoc;
+        rw->assoc_count = saved_count;
+        rw->assoc_cap = saved_cap;
+        return false;
+      }
     }
   }
-  rw->assoc_count = acount > 64u ? 64u : acount;
   bool ok = true;
   for (size_t i = 2; i < decl->as.list.len && ok; ++i) {
     const anl_sexpr *item = decl->as.list.items[i];
@@ -5376,10 +5503,9 @@ static bool write_trait_decl(imp_rew *rw, const anl_sexpr *decl) {
   }
   rw->tparams = saved_tp;
   rw->gat_params = saved_trait_gat;
+  rw->assoc_names = saved_assoc;
   rw->assoc_count = saved_count;
-  for (size_t k = 0; k < saved_count; ++k) {
-    rw->assoc_names[k] = saved_assoc[k];
-  }
+  rw->assoc_cap = saved_cap;
   if (!ok) return false;
   return append_s(ctx, out, ")\n");
 }
@@ -5441,13 +5567,12 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
     rw->gat_params = saved_impl_gat;
     return false;
   }
-  const anl_sexpr *saved_assoc[64];
+  const anl_sexpr **saved_assoc = rw->assoc_names;
   size_t saved_assoc_count = rw->assoc_count;
-  if (saved_assoc_count > 64u) saved_assoc_count = 64u;
-  for (size_t k = 0; k < saved_assoc_count; ++k) {
-    saved_assoc[k] = rw->assoc_names[k];
-  }
+  size_t saved_assoc_cap = rw->assoc_cap;
+  rw->assoc_names = NULL;
   rw->assoc_count = 0;
+  rw->assoc_cap = 0;
   bool impl_ok = true;
   for (size_t i = method_start; i < len && impl_ok; ++i) {
     if (!append_s(ctx, out, "\n")) {
@@ -5502,10 +5627,9 @@ static bool write_impl_decl(imp_rew *rw, const anl_sexpr *decl) {
   }
   rw->tparams = saved_tp;
   rw->gat_params = saved_impl_gat;
+  rw->assoc_names = saved_assoc;
   rw->assoc_count = saved_assoc_count;
-  for (size_t k = 0; k < saved_assoc_count; ++k) {
-    rw->assoc_names[k] = saved_assoc[k];
-  }
+  rw->assoc_cap = saved_assoc_cap;
   if (!impl_ok) return false;
   return append_s(ctx, out, ")\n");
 }
@@ -6311,13 +6435,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
     return ANL_ERR_CHECK;
   }
   if (!m) {
-    if (ctx->module_count >= IMP_MAX_MODULES) {
-      fail(ctx, "too many modules");
-      return ANL_ERR_CHECK;
-    }
-    m = &ctx->modules[ctx->module_count++];
-    memset(m, 0, sizeof(*m));
-    m->id = id;
+    m = imp_module_add(ctx, id);
+    if (m == NULL) return ANL_ERR_OOM;
   }
   m->mangled = !is_root;
   m->in_progress = true;
@@ -6328,13 +6447,15 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       if (!coro_type_decl_add(ctx, m, nm, item))
         return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       if (item_is_private(item)) continue;
-      if (m->type_count >= IMP_MAX_SYMS) { fail(ctx, "too many type exports"); return ANL_ERR_CHECK; }
-      m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!imp_str_list_push(ctx, &m->types, &m->type_count, &m->type_cap,
+                             nm->as.atom.data, nm->as.atom.len))
+        return ANL_ERR_OOM;
     } else if (form_is(item, "trait") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       if (item_is_private(item)) continue;
-      if (m->trait_count >= IMP_MAX_SYMS) { fail(ctx, "too many trait exports"); return ANL_ERR_CHECK; }
       const anl_sexpr *nm = item->as.list.items[1];
-      m->traits[m->trait_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!imp_str_list_push(ctx, &m->traits, &m->trait_count, &m->trait_cap,
+                             nm->as.atom.data, nm->as.atom.len))
+        return ANL_ERR_OOM;
     } else if (form_is(item, "fn") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       const anl_sexpr *nm = item->as.list.items[1];
       if (!coro_sig_add_full(ctx, m, nm->as.atom.data, nm->as.atom.len,
@@ -6343,23 +6464,20 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
                              coro_decl_type_params_form(item), false, nm))
         return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       if (item_is_private(item)) continue;
-      if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
-      m->fns[m->fn_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!imp_str_list_push(ctx, &m->fns, &m->fn_count, &m->fn_cap,
+                             nm->as.atom.data, nm->as.atom.len))
+        return ANL_ERR_OOM;
     } else if (form_is(item, "const") && item->as.list.len >= 4 && is_atom(item->as.list.items[1])) {
       const anl_sexpr *nm = item->as.list.items[1];
-      if (m->decl_const_count >= IMP_MAX_SYMS) {
-        fail(ctx, "too many const declarations");
-        return ANL_ERR_CHECK;
-      }
-      m->decl_consts[m->decl_const_count++] =
-          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+      if (!imp_str_list_push(ctx, &m->decl_consts, &m->decl_const_count,
+                             &m->decl_const_cap, nm->as.atom.data,
+                             nm->as.atom.len))
+        return ANL_ERR_OOM;
       if (!item_is_private(item)) {
-        if (m->const_count >= IMP_MAX_SYMS) {
-          fail(ctx, "too many const exports");
-          return ANL_ERR_CHECK;
-        }
-        m->consts[m->const_count++] =
-            dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
+        if (!imp_str_list_push(ctx, &m->consts, &m->const_count,
+                               &m->const_cap, nm->as.atom.data,
+                               nm->as.atom.len))
+          return ANL_ERR_OOM;
       }
     } else if (form_is(item, "coro") && item->as.list.len >= 2 && is_atom(item->as.list.items[1])) {
       if (!coro_record_coro_sigs(ctx, m, item))
@@ -6367,13 +6485,14 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       if (item_is_private(item)) continue;
       const char *suffixes[4] = {"_new", "_next", "_done", "_free"};
       for (size_t si = 0; si < 4u; ++si) {
-        if (m->fn_count >= IMP_MAX_SYMS) { fail(ctx, "too many function exports"); return ANL_ERR_CHECK; }
         anl_buf nm; anl_buf_init(&nm);
         const anl_sexpr *cn = item->as.list.items[1];
         bool ok = append(ctx, &nm, cn->as.atom.data, cn->as.atom.len) && append_s(ctx, &nm, suffixes[si]);
         if (!ok) { anl_buf_free(&nm); return ANL_ERR_OOM; }
-        m->fns[m->fn_count++] = dup_str(ctx, (const char *)nm.data, nm.len);
+        ok = imp_str_list_push(ctx, &m->fns, &m->fn_count, &m->fn_cap,
+                               (const char *)nm.data, nm.len);
         anl_buf_free(&nm);
+        if (!ok) return ANL_ERR_OOM;
       }
     }
   }
@@ -6460,9 +6579,8 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
       }
       return ANL_ERR_CHECK;
     }
-    if (rw.import_count >= IMP_MAX_IMPORTS) return ANL_ERR_CHECK;
-    imp_import *im = &rw.imports[rw.import_count++];
-    memset(im, 0, sizeof(*im));
+    imp_import *im = imp_import_add(ctx, &rw);
+    if (im == NULL) return ANL_ERR_OOM;
     im->target = target;
     im->spec = dup_str(ctx, str->as.string.data, str->as.string.len);
     im->spec_len = str->as.string.len;
@@ -6494,27 +6612,28 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
           fail(ctx, "imported name is not exported by target module");
           return ANL_ERR_CHECK;
         }
-        if (im->count >= IMP_MAX_SYMS) return ANL_ERR_CHECK;
-        im->orig[im->count] = dup_str(ctx, orig->as.atom.data, orig->as.atom.len);
-        im->alias[im->count] = dup_str(ctx, alias->as.atom.data, alias->as.atom.len);
         /* Reject alias collisions with own declarations or earlier aliases. */
         for (size_t k = 0; k < rw.import_count - 1u; ++k) {
           imp_import *prev = &rw.imports[k];
           if (!prev->selective) continue;
           for (size_t q = 0; q < prev->count; ++q)
-            if (strcmp(prev->alias[q], im->alias[im->count]) == 0) {
+            if (strlen(prev->alias[q]) == alias->as.atom.len &&
+                memcmp(prev->alias[q], alias->as.atom.data,
+                       alias->as.atom.len) == 0) {
               fail(ctx, "duplicate selective import alias");
               return ANL_ERR_CHECK;
             }
         }
-        if (list_has(m->types, m->type_count, im->alias[im->count], strlen(im->alias[im->count])) ||
-            list_has(m->fns, m->fn_count, im->alias[im->count], strlen(im->alias[im->count])) ||
-            list_has(m->traits, m->trait_count, im->alias[im->count], strlen(im->alias[im->count])) ||
-            list_has(m->decl_consts, m->decl_const_count, im->alias[im->count], strlen(im->alias[im->count]))) {
+        if (list_has(m->types, m->type_count, alias->as.atom.data, alias->as.atom.len) ||
+            list_has(m->fns, m->fn_count, alias->as.atom.data, alias->as.atom.len) ||
+            list_has(m->traits, m->trait_count, alias->as.atom.data, alias->as.atom.len) ||
+            list_has(m->decl_consts, m->decl_const_count, alias->as.atom.data, alias->as.atom.len)) {
           fail(ctx, "selective import alias collides with module declaration");
           return ANL_ERR_CHECK;
         }
-        im->count += 1;
+        if (!imp_import_add_only(ctx, im, orig->as.atom.data, orig->as.atom.len,
+                                 alias->as.atom.data, alias->as.atom.len))
+          return ANL_ERR_OOM;
       }
     }
   }
@@ -6547,10 +6666,27 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
     if (source_hash[0] != '\0' && interface_hash[0] != '\0') {
       mg_canon = realpath(path, NULL);
       const char *mod_path = mg_canon != NULL ? mg_canon : path;
-      const char *dep_ids[IMP_MAX_IMPORTS];
-      const char *dep_keys[IMP_MAX_IMPORTS];
+      const char **dep_ids = NULL;
+      const char **dep_keys = NULL;
       size_t dep_count = 0u;
       bool desc_ok = true;
+      if (rw.import_count > 0u) {
+        if (rw.import_count > ((size_t)-1) / sizeof(const char *)) {
+          ctx->oom = true;
+          desc_ok = false;
+        } else {
+          dep_ids = (const char **)anl_arena_alloc(
+              ctx->arena, rw.import_count * sizeof(const char *),
+              _Alignof(const char *));
+          dep_keys = (const char **)anl_arena_alloc(
+              ctx->arena, rw.import_count * sizeof(const char *),
+              _Alignof(const char *));
+          if (dep_ids == NULL || dep_keys == NULL) {
+            ctx->oom = true;
+            desc_ok = false;
+          }
+        }
+      }
       for (size_t i = 0; i < rw.import_count && desc_ok; ++i) {
         imp_import *im = &rw.imports[i];
         if (im->target == NULL) {
@@ -6574,11 +6710,9 @@ static anl_status process_file_impl(imp_ctx *ctx, const char *path, bool is_root
                                        strlen(im->alias[j]));
           }
         }
-        if (dep_count < IMP_MAX_IMPORTS) {
-          dep_ids[dep_count] = im->target->id;
-          dep_keys[dep_count] = tkey;
-          dep_count++;
-        }
+        dep_ids[dep_count] = im->target->id;
+        dep_keys[dep_count] = tkey;
+        dep_count++;
       }
       if (desc_ok && !ctx->oom) {
         mgq.module_id = m->id;
@@ -7297,14 +7431,10 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
     return ANL_ERR_CHECK;
   }
   if (m == NULL) {
-    if (ctx->module_count >= IMP_MAX_MODULES) {
-      fail(ctx, "too many modules");
-      return ANL_ERR_CHECK;
-    }
-    m = &ctx->modules[ctx->module_count++];
-    memset(m, 0, sizeof(*m));
-    m->id = dup_str(ctx, iface.module_id, strlen(iface.module_id));
-    if (m->id == NULL) return ANL_ERR_OOM;
+    char *mid = dup_str(ctx, iface.module_id, strlen(iface.module_id));
+    if (mid == NULL) return ANL_ERR_OOM;
+    m = imp_module_add(ctx, mid);
+    if (m == NULL) return ANL_ERR_OOM;
   }
   m->mangled = true;
   m->in_progress = true;
@@ -7328,13 +7458,8 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
       m->in_progress = false;
       return ANL_ERR_OOM;
     }
-    if (m->type_count >= IMP_MAX_SYMS) {
-      m->in_progress = false;
-      fail(ctx, "too many type exports");
-      return ANL_ERR_CHECK;
-    }
-    m->types[m->type_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
-    if (m->types[m->type_count - 1u] == NULL) {
+    if (!imp_str_list_push(ctx, &m->types, &m->type_count, &m->type_cap,
+                           nm->as.atom.data, nm->as.atom.len)) {
       m->in_progress = false;
       return ANL_ERR_OOM;
     }
@@ -7349,13 +7474,8 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
       m->in_progress = false;
       return ANL_ERR_OOM;
     }
-    if (m->fn_count >= IMP_MAX_SYMS) {
-      m->in_progress = false;
-      fail(ctx, "too many function exports");
-      return ANL_ERR_CHECK;
-    }
-    m->fns[m->fn_count++] = dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
-    if (m->fns[m->fn_count - 1u] == NULL) {
+    if (!imp_str_list_push(ctx, &m->fns, &m->fn_count, &m->fn_cap,
+                           nm->as.atom.data, nm->as.atom.len)) {
       m->in_progress = false;
       return ANL_ERR_OOM;
     }
@@ -7364,23 +7484,15 @@ static anl_status process_anh_file(imp_ctx *ctx, const char *path,
     for (size_t i = 1; i < iface.consts->as.list.len; ++i) {
       const anl_sexpr *c = iface.consts->as.list.items[i];
       const anl_sexpr *nm = c->as.list.items[1];
-      if (m->const_count >= IMP_MAX_SYMS ||
-          m->decl_const_count >= IMP_MAX_SYMS) {
-        m->in_progress = false;
-        fail(ctx, "too many const exports");
-        return ANL_ERR_CHECK;
-      }
-      m->consts[m->const_count] =
-          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
-      m->decl_consts[m->decl_const_count] =
-          dup_str(ctx, nm->as.atom.data, nm->as.atom.len);
-      if (m->consts[m->const_count] == NULL ||
-          m->decl_consts[m->decl_const_count] == NULL) {
+      if (!imp_str_list_push(ctx, &m->consts, &m->const_count,
+                             &m->const_cap, nm->as.atom.data,
+                             nm->as.atom.len) ||
+          !imp_str_list_push(ctx, &m->decl_consts, &m->decl_const_count,
+                             &m->decl_const_cap, nm->as.atom.data,
+                             nm->as.atom.len)) {
         m->in_progress = false;
         return ANL_ERR_OOM;
       }
-      m->const_count += 1u;
-      m->decl_const_count += 1u;
     }
   }
   for (size_t i = 1; i < iface.types->as.list.len; ++i) {

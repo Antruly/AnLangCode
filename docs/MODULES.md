@@ -261,7 +261,7 @@ typedef struct anl_import_context {
 - 导入图环检测沿用现有机制：`anl_anl_expand_file` 按模块 ID 维护 `in_progress` 状态，遇到环报 `cyclic module import`（`ANL_ERR_CHECK`），不因清单改变。新增共享解析器本身不递归加载文件，只返回路径，因此不会引入独立递归环。
 - 清单校验递归（`build_verify_imports_rec`）保持已访问规范化路径集合与深度上限 32；它必须使用共享解析器，并把解析失败当作硬错误向上返回，不再 `continue` 或静默跳过。
 - 清单依赖没有依赖图求解、传递解析或循环检查：依赖只是搜索根。重复根或自依赖已在清单加载时报错；两个依赖目录互相指向彼此的源码只通过普通导入环规则处理。
-- 现有常量限制保持不变：展开侧最多 64 个模块、每模块 32 个导入、1024 个导出符号（`src/text/anl_imports.c` 顶部宏）。路径缓冲计划改为 `anl_buf`/动态长度；若路径超过实现上限，报 `IO [IMPORT]`/`E_TYPE_INVALID [MANIFEST]`，不再截断。
+- 展开侧不再保留固定模块数/导入数/导出符号数上限：模块表、导入表、`(only ...)` 选择表、模块导出符号表（类型/trait/函数/常量）、签名/类型声明表与 trait 关联名表按需在 arena/堆上动态增长（移除 `IMP_MAX_MODULES`/`IMP_MAX_IMPORTS`/`IMP_MAX_SYMS`），超内存返回 `ANL_ERR_OOM`；`IMP_MAX_ORIGINS`（200000）仅限制来源映射记录数，不拒绝导入展开。前端 lowering 的顶层常量表同样动态增长（函数上限 `ANL_MAX_FUNCS` 2048 与协程 `CORO_MAX_*` 保持独立）；`make import-limits-test`（`tests/import_limits_smoke.py`，输出 `IMPORT_LIMITS_OK`）覆盖 70 模块、单模块 40 导入、模块内 1100 函数/类型/常量、确定性输出与 1 MiB 栈限制。路径缓冲仍按既有规则处理，若超过实现上限报 `IO [IMPORT]`/`E_TYPE_INVALID [MANIFEST]`，不截断。
 
 ### 3.4 策略决策表
 
@@ -345,7 +345,7 @@ typedef struct anl_import_context {
 - **可验证决策**：`build --module-graph-json PATH`（`-` 写标准输出）输出固定字段 JSON：`entry_module`、`module_graph`、`manifest`、按模块 ID 排序的 `modules`（含 `status`/`reason`/`source_hash`/`interface_hash`/`key`/`artifact`/`artifact_hash`/`dependencies`）以及 `rebuilt`/`reused` 列表与计数；`build --module-graph-log` 向标准错误输出 `anlangc: module <id>: rebuilt|reused (<reason>)`。默认构建不输出额外日志以保持既有 CLI 契约。
 - **安全与负例**：manifest 校验魔数、版本、入口/输出路径、字段形状、对象名必须等于 `<key>.anlmo`（纯 basename，禁止 `/`、`..` 与路径穿越）、依赖键格式与整文件 SHA-256；缓存对象校验 `body_sha256`、元数据哈希与 manifest `artifact_hash`，拒绝符号链接/非普通文件。损坏或被篡改的 manifest 使本次构建按 `manifest-invalid` 全量重建并原子重写；损坏/篡改/符号链接对象按 `artifact-corrupt` 重建该模块并自愈；路径穿越字段在重算 checksum 后仍判为无效且不会访问缓存目录外文件。
 - **并发与确定性**：同输出构建沿用 `.anlcache` 输出锁序列化；不同输出可并行，对象与 manifest 通过临时文件 + `rename` 原子写入；相同输入、配置和路径产生逐字节一致的模块对象、manifest 与内容键。缓存元数据不改变模块展开文本，因此解释器/原生输出与 DWARF 来源映射保持一致。
-- **测试入口**：`tests/module_graph_smoke.py` + `make module-graph-test`（通过时输出 `module graph smoke ok`），覆盖图发现、叶子/接口/注释编辑决策、产物复用（inode 不变）、确定性、单模块边界、解释器/原生诊断与输出一致性、对象/清单篡改与损坏、符号链接/路径穿越、并发同输出/不同输出构建及 CLI 选项负例；不削弱既有 `incremental-test`/`incremental-hash-test`/`debug-test`/`anh-test`。
+- **测试入口**：`tests/module_graph_smoke.py` + `make module-graph-test`（通过时输出 `module graph smoke ok`），覆盖图发现、叶子/接口/注释编辑决策、产物复用（inode 不变）、确定性、单模块边界、解释器/原生诊断与输出一致性、对象/清单篡改与损坏、符号链接/路径穿越、并发同输出/不同输出构建及 CLI 选项负例；`make import-limits-test`（`tests/import_limits_smoke.py`，`IMPORT_LIMITS_OK`）覆盖无固定上限的展开规模与低栈确定性；不削弱既有 `incremental-test`/`incremental-hash-test`/`debug-test`/`anh-test`。
 
 ## 5. 可复现性与安全
 
@@ -360,7 +360,7 @@ typedef struct anl_import_context {
 | 缺失依赖路径 | 清单加载阶段即报错，错误包含 `anlang.toml` 行:列，不延迟到首次导入 |
 | 重复与歧义 | 重复键、重复表头、互斥键、重复搜索根与保留名均为硬错误；不同根同名文件按固定顺序取第一个，不做隐式回退猜测 |
 | 解析确定性 | `include` 保序，依赖按名称 ASCII 排序，无文件系统枚举；入口与清单规范化后与工作目录无关；结果写入确定性指纹 |
-| 资源上限 | 清单 1 MiB、`include` 256 项、依赖 256 项；超限报 `FORMAT [MANIFEST]`；模块图 manifest 16 MiB/4096 模块、缓存对象 64 MiB/100 万行映射、路径 32 KiB；超限按无效缓存拒绝；现有展开侧模块数/导入数/符号数上限不变 |
+| 资源上限 | 清单 1 MiB、`include` 256 项、依赖 256 项；超限报 `FORMAT [MANIFEST]`；模块图 manifest 16 MiB/4096 模块、缓存对象 64 MiB/100 万行映射、路径 32 KiB；超限按无效缓存拒绝；展开侧模块数/导入数/导出符号数无固定上限（动态增长，OOM 报 `ANL_ERR_OOM`；`IMP_MAX_ORIGINS` 200000 仅限制来源映射记录，`CORO_MAX_*` 协程上限独立保留） |
 | 模块缓存篡改/损坏 | manifest 与 `.anlmo` 对象带整文件/正文 SHA-256、路径与对象名校验；损坏或篡改按 `manifest-invalid`/`artifact-corrupt` 拒绝旧对象并重写；不信任缓存内容 |
 | 缓存路径穿越 | manifest 只接受 `<key>.anlmo` 纯文件名且对象固定位于 `objects/`；含 `..`、`/`、绝对路径或符号链接的对象被拒绝，不读取/写入缓存根之外 |
 | 循环 | 导入环沿用模块 ID 检测与 `cyclic module import`；校验递归保留已访问规范化路径与深度 32；依赖无递归展开 |

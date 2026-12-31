@@ -17,7 +17,7 @@
 ### BA-003 模块独立增量编译与依赖图（已闭环：垂直切片）
 - 结论：`src/text/anl_imports.c` 在展开时接入 `src/text/anl_module_graph.c` 的模块依赖图缓存：每个 `.anl` 模块计算规范化源哈希与稳定接口哈希，生成内容寻址的独立缓存对象 `objects/<key>.anlmo`（重写后的声明片段 + 来源映射）并持久化 `anlangc-module-graph 1` manifest（含依赖键、对象哈希与整文件校验和）。`anlangc build` 修改叶子模块时只重建该模块与反向依赖方，未受影响模块复用缓存对象；`--module-graph-json PATH`（`-` 为 stdout）/`--module-graph-log` 输出可验证的 rebuilt/reused 决策，默认 stderr 契约不变。
 - 证据：`tests/module_graph_smoke.py` + `make module-graph-test` 覆盖依赖图发现、叶子/接口/注释编辑决策、产物复用与确定性、单模块边界、解释器/原生接口失配与输出对拍、对象/清单篡改与损坏、符号链接/路径穿越、并发同输出/不同输出构建及 CLI 选项负例；既有 `incremental-test`/`incremental-hash-test`/`debug-test`/`anh-test` 保持通过；CI、`docs/AI_TOOLING.md`、`docs/MODULES.md` §4.7、`scripts/check_sync.py` 与 `Makefile` 同步。
-- 剩余缺口（issue #2 后续）：展开侧 64 模块/32 导入/1024 导出固定上限；原生模块 v1 仍拒绝 import 且 `.anlo` 不是模块图消费单位；`.anla` 无打包 CLI；无独立 `libanlangrt.so`。上述不计入 BA-003 的逐模块增量缓存垂直切片。
+- 剩余缺口（issue #2 后续）：原生模块 v1 仍拒绝 import 且 `.anlo` 不是模块图消费单位；`.anla` 无打包 CLI；无独立 `libanlangrt.so`。上述不计入 BA-003 的逐模块增量缓存垂直切片（展开侧 64 模块/32 导入/1024 导出固定上限已移除，并由 `make import-limits-test` 覆盖）。
 
 ### BA-004 双 ABI 完整化（#109）
 - 现状：`src/abi/dual_abi.c` + `src/main.c` 已实现 `.anh --native`、`.anlo`、`.anla` 手工归档消费、`.anl.so` 动态库、伴随 `.anh`、`DT_NEEDED`/`$ORIGIN`、`.anlmeta`、加载时 ABI 守卫符号、跨 `.so` runtime 状态；测试 `tests/dual_abi_smoke.py`、`tests/dual_abi_dynamic_smoke.py`。本轮修复原子输出临时名泄漏进 `.so` SONAME 的非确定性缺陷（最终输出名传给 `anl_library_emit`），`make dual-abi-dynamic-test` 通过。
@@ -56,7 +56,7 @@
 
 ### BA-007 Windows 完整支持与 CI 证据
 - 现状：`--target windows emit-llvm`/COFF、dry-run、Wine pre-check、`win_suite` 11 程序宿主双后端通过；`docs/WINDOWS.md` 记录先前 Windows 10 VM 22/22 证据；本机缺 MinGW gcc/`build-win/libanlangrt.a`，`make win-native-test` 输出 `skip: real Windows cross build not run`。
-- 缺口/ backlog（对应 `docs/WINDOWS.md` Remaining tasks）：清理 `anl_imports.c` 的 16 MiB 栈配置（堆化 `imp_ctx`/`imp_rew`）；Windows 宿主原生构建与 MSVC 明确支持/拒绝；`std.async` IOCP provider、overlapped accept/recv/send/connect 真实路径；Windows TLS 与 regex 实现或明确永久不支持；`read_into`/`write_from`/`recv_into`/`send_from`、IPv6/Unix 域、chmod、symlink 权限等未验证路径；errno 统一与长/Unicode 路径；CI 增加 Linux MinGW 交叉构建 job 与 Windows/VM 运行证据；在当前基线复跑 Windows 10 VM。
+- 缺口/ backlog（对应 `docs/WINDOWS.md` Remaining tasks）：导入展开与前端大表已堆化并移除 16 MiB PE 栈配置（`make import-limits-test` 覆盖 1 MiB 栈；Windows 宿主默认栈复验仍未验证）；Windows 宿主原生构建与 MSVC 明确支持/拒绝；`std.async` IOCP provider、overlapped accept/recv/send/connect 真实路径；Windows TLS 与 regex 实现或明确永久不支持；`read_into`/`write_from`/`recv_into`/`send_from`、IPv6/Unix 域、chmod、symlink 权限等未验证路径；errno 统一与长/Unicode 路径；CI 增加 Linux MinGW 交叉构建 job 与 Windows/VM 运行证据；在当前基线复跑 Windows 10 VM。
 - 验收：每项有 Windows VM 原始输出或明确 `unverified`；`make win-native-test win-suite-test win-iocp-test` 在 CI 与本地具备工具链时不再 skip；`docs/WINDOWS.md`/`WINDOWS_TEST_LOG.md` 更新。
 
 ## P2（重要，可 v1 后补齐）

@@ -688,6 +688,20 @@ def gate_wiring_errors(root):
         errors.append("CI workflow missing docs-drift-test step")
     if not (root / "tests" / "docs_drift_smoke.py").is_file():
         errors.append("tests/docs_drift_smoke.py missing")
+    if not re.search(r"^import-limits-test\s*:", make_text, re.M):
+        errors.append("Makefile target import-limits-test missing")
+    if "tests/import_limits_smoke.py" not in make_text:
+        errors.append("Makefile import-limits-test does not run tests/import_limits_smoke.py")
+    for needle in ("import-limits-test", "tests/import_limits_smoke.py",
+                   "IMPORT_LIMITS_OK"):
+        if needle not in ai_text:
+            errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+    if "import-limits-test" not in read_text(root / "scripts" / "check_sync.py"):
+        errors.append("scripts/check_sync.py missing import-limits-test expectation")
+    if "make import-limits-test" not in read_text(root / ".github" / "workflows" / "ci.yml"):
+        errors.append("CI workflow missing import-limits-test step")
+    if not (root / "tests" / "import_limits_smoke.py").is_file():
+        errors.append("tests/import_limits_smoke.py missing")
     return errors
 
 

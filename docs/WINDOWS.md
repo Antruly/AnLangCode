@@ -108,10 +108,13 @@ runtime units, and the bundled mbedTLS sources, then links with:
   (MinGW winpthreads, linked statically);
 - `-D__USE_MINGW_ANSI_STDIO=1` so `%zu`/`%lld` formatting works through
   MinGW's ANSI stdio implementation;
-- `-Wl,--stack,16777216`: the import resolver currently keeps large
-  `imp_ctx`/`imp_rew` tables on the stack (roughly 1 MiB per frame), which
-  overflows the default 1 MiB Windows stack. Raising the PE stack reserve is a
-  first-slice workaround; see "Remaining work" for the heap refactor.
+- no custom PE stack reserve: import expansion and frontend lowering keep
+  module/import/symbol/function-generation tables in dynamically grown
+  arena/heap storage instead of multi-megabyte stack frames (`imp_ctx` and
+  `imp_rew` are small pointer/counter shells over heap-backed tables), so the
+  linker no longer passes a 16 MiB stack override. `make import-limits-test`
+  verifies 1 MiB stack operation on Linux; re-verifying the Windows-host
+  build with the default 1 MiB stack remains in "Remaining tasks" (unverified).
 
 The 2026-12-21 verification built with a portable MinGW-w64 GCC 16
 (`x86_64-w64-mingw32-gcc-16-posix`, posix threads) cross-compiler prefix with
@@ -606,9 +609,10 @@ Windows-specific failures):
 
 ## Remaining tasks
 
-1. Heap-allocate `imp_ctx` and `imp_rew` in `src/text/anl_imports.c` (or shrink
-   their fixed arrays) so the compiler does not need the 16 MiB stack reserve;
-   audit other large stack frames (`frontend.c` 4096-entry maps).
+1. Re-verify Windows-host native builds and VM execution with the default
+   1 MiB PE stack after the import/frontend table heap refactor (Linux
+   `make import-limits-test` passes with `ulimit -s 1024`; the Windows-host
+   default-stack run is still unverified).
 2. Verify Windows-host native code generation with an installed MinGW-w64 +
    clang toolchain (the VM currently has no compiler), `--static` Windows
    archive creation, and debug/DWARF debugging of Windows `.exe` programs in

@@ -10,7 +10,6 @@
 #include <string.h>
 
 #define ANL_MAX_FUNCS 4096u
-#define ANL_MAX_CONSTS 1024u
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u
 #define ANL_MAX_BLOCKS 256u
@@ -162,8 +161,9 @@ typedef struct anl_ctx {
   size_t map_count;
   anl_fn_info fns[ANL_MAX_FUNCS];
   size_t fn_count;
-  anl_const_entry consts[ANL_MAX_CONSTS];
+  anl_const_entry *consts;
   size_t const_count;
+  size_t const_cap;
   const anl_sexpr *cur_type_params;
   bool allow_self_type;
   const anl_sexpr *cur_trait_assoc[64];
@@ -8305,8 +8305,7 @@ static bool const_eval_expr_h(anl_ctx *ctx, size_t owner,
     }
     size_t idx = 0;
     if (const_lookup_name(ctx, expr, &idx)) {
-      if (owner < ANL_MAX_CONSTS && idx > owner &&
-          ctx->consts[owner].forward_at == NULL) {
+      if (idx > owner && ctx->consts[owner].forward_at == NULL) {
         ctx->consts[owner].forward_at = expr;
         ctx->consts[owner].forward_name = ctx->consts[idx].name;
       }
@@ -9015,8 +9014,22 @@ static bool parse_const_decl(anl_ctx *ctx, const anl_sexpr *item,
                     "duplicate top-level const name %.*s",
                     (int)name->as.atom.len, name->as.atom.data);
   }
-  if (ctx->const_count >= ANL_MAX_CONSTS) {
-    return fail(ctx, item, "too many top-level constants");
+  if (ctx->const_count == ctx->const_cap) {
+    size_t nc = ctx->const_cap ? ctx->const_cap * 2u : 16u;
+    if (nc < ctx->const_cap || nc > ((size_t)-1) / sizeof(*ctx->consts)) {
+      ctx->oom = true;
+      ctx->failed = true;
+      return false;
+    }
+    anl_const_entry *grown =
+        (anl_const_entry *)realloc(ctx->consts, nc * sizeof(*grown));
+    if (grown == NULL) {
+      ctx->oom = true;
+      ctx->failed = true;
+      return false;
+    }
+    ctx->consts = grown;
+    ctx->const_cap = nc;
   }
   const anl_sexpr *saved = ctx->cur_type_params;
   ctx->cur_type_params = NULL;
@@ -18924,40 +18937,38 @@ static size_t count_newlines(const char *data, size_t len) {
   return n;
 }
 
-static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
-                                  anl_buf *out,
-                                  const anl_closure_task *closure) {
+static bool lower_one_function_ex_inner(anl_ctx *ctx, anl_fn_gen *g,
+                                        anl_fn_info *info, anl_buf *out,
+                                        const anl_closure_task *closure) {
   const anl_sexpr *saved_type_params = ctx->cur_type_params;
   ctx->cur_type_params = info->type_params != NULL
       ? type_params_inner(info->type_params)
       : info->impl_type_params_form != NULL
             ? type_params_inner(info->impl_type_params_form)
             : NULL;
-  anl_fn_gen g;
-  memset(&g, 0, sizeof(g));
-  g.ctx = ctx;
-  g.info = info;
-  g.is_unsafe_fn = info->is_unsafe_fn;
-  g.scopes[0].id = 0;
-  g.scopes[0].is_loop = false;
-  g.scope_depth = 1;
-  g.next_scope_id = 1;
-  if (!start_block(&g, "entry")) {
+  g->ctx = ctx;
+  g->info = info;
+  g->is_unsafe_fn = info->is_unsafe_fn;
+  g->scopes[0].id = 0;
+  g->scopes[0].is_loop = false;
+  g->scope_depth = 1;
+  g->next_scope_id = 1;
+  if (!start_block(g, "entry")) {
     return false;
   }
   for (size_t i = 1; i < info->params->as.list.len; ++i) {
     const anl_sexpr *param = info->params->as.list.items[i];
-    if (!add_var(&g, param->as.list.items[0], param->as.list.items[1])) {
-      free_gen_blocks(&g);
+    if (!add_var(g, param->as.list.items[0], param->as.list.items[1])) {
+      free_gen_blocks(g);
       return false;
     }
-    g.vars[g.var_count - 1u].auto_drop = true;
+    g->vars[g->var_count - 1u].auto_drop = true;
   }
   if (closure != NULL && closure->capture_count > 0u) {
     const anl_sexpr *env_name =
         info->params->as.list.items[1]->as.list.items[0];
-    g.closure_lift = true;
-    g.closure_env_name = env_name;
+    g->closure_lift = true;
+    g->closure_env_name = env_name;
     for (size_t i = 0; i < closure->capture_count; ++i) {
       const anl_sexpr *cname = closure->captures[i].name;
       const anl_sexpr *ctype = closure->captures[i].type;
@@ -18966,54 +18977,54 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
       const bool is_borrow_mut = closure->captures[i].is_borrow_mut;
       const anl_sexpr *bind_type = ctype;
       if (is_borrow || is_borrow_mut) {
-        bind_type = make_type_list(&g,
+        bind_type = make_type_list(g,
                                    is_borrow_mut ? "ref-mut" : "ref",
                                    closure->captures[i].region, ctype, 3);
         if (bind_type == NULL) {
-          free_gen_blocks(&g);
+          free_gen_blocks(g);
           return false;
         }
       }
       if (is_borrow_mut) {
-        const size_t t = g.temp_counter++;
-        if (!add_temp_var(&g, cname, bind_type, t)) {
-          free_gen_blocks(&g);
+        const size_t t = g->temp_counter++;
+        if (!add_temp_var(g, cname, bind_type, t)) {
+          free_gen_blocks(g);
           return false;
         }
-        g.vars[g.var_count - 1u].is_borrow_mut_capture = true;
-        g.vars[g.var_count - 1u].capture_slot = i;
-        if (!emit_block_line(&g, "(let %%%zu (capture.get $%.*s %zu))", t,
+        g->vars[g->var_count - 1u].is_borrow_mut_capture = true;
+        g->vars[g->var_count - 1u].capture_slot = i;
+        if (!emit_block_line(g, "(let %%%zu (capture.get $%.*s %zu))", t,
                              (int)env_name->as.atom.len,
                              env_name->as.atom.data, i)) {
-          free_gen_blocks(&g);
+          free_gen_blocks(g);
           return false;
         }
         continue;
       }
-      if (!add_var(&g, cname, bind_type)) {
-        free_gen_blocks(&g);
+      if (!add_var(g, cname, bind_type)) {
+        free_gen_blocks(g);
         return false;
       }
       if (is_move) {
-        g.vars[g.var_count - 1u].is_move_capture = true;
-        g.vars[g.var_count - 1u].capture_slot = i;
+        g->vars[g->var_count - 1u].is_move_capture = true;
+        g->vars[g->var_count - 1u].capture_slot = i;
       } else if (is_borrow) {
-        g.vars[g.var_count - 1u].is_borrow_capture = true;
-        g.vars[g.var_count - 1u].capture_slot = i;
+        g->vars[g->var_count - 1u].is_borrow_capture = true;
+        g->vars[g->var_count - 1u].capture_slot = i;
       } else {
-        g.vars[g.var_count - 1u].is_copy_capture = true;
+        g->vars[g->var_count - 1u].is_copy_capture = true;
       }
-      if (!add_local_decl(&g, cname, bind_type)) {
-        free_gen_blocks(&g);
+      if (!add_local_decl(g, cname, bind_type)) {
+        free_gen_blocks(g);
         return false;
       }
-      const size_t t = g.temp_counter++;
-      if (!emit_block_line(&g, "(let %%%zu (capture.get $%.*s %zu))", t,
+      const size_t t = g->temp_counter++;
+      if (!emit_block_line(g, "(let %%%zu (capture.get $%.*s %zu))", t,
                            (int)env_name->as.atom.len,
                            env_name->as.atom.data, i) ||
-          !emit_block_line(&g, "(store $%.*s %%%zu)",
+          !emit_block_line(g, "(store $%.*s %%%zu)",
                            (int)cname->as.atom.len, cname->as.atom.data, t)) {
-        free_gen_blocks(&g);
+        free_gen_blocks(g);
         return false;
       }
     }
@@ -19021,22 +19032,22 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
   bool terminated = false;
   for (size_t i = info->body_start; i < info->decl->as.list.len; ++i) {
     if (terminated) {
-      free_gen_blocks(&g);
+      free_gen_blocks(g);
       return fail(ctx, info->decl->as.list.items[i], "statement after return");
     }
-    if (!lower_stmt(&g, info->decl->as.list.items[i], &terminated)) {
-      free_gen_blocks(&g);
+    if (!lower_stmt(g, info->decl->as.list.items[i], &terminated)) {
+      free_gen_blocks(g);
       return false;
     }
   }
   if (!terminated) {
     if (!type_is_unit_expr(info->ret_form->as.list.items[1])) {
-      free_gen_blocks(&g);
+      free_gen_blocks(g);
       return fail(ctx, info->decl, "function is missing a return");
     }
-    if (!emit_auto_drops(&g) || !emit_capture_restores(&g) ||
-        !emit_block_line(&g, "(return)")) {
-      free_gen_blocks(&g);
+    if (!emit_auto_drops(g) || !emit_capture_restores(g) ||
+        !emit_block_line(g, "(return)")) {
+      free_gen_blocks(g);
       return false;
     }
   }
@@ -19085,13 +19096,13 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
          write_sexpr(ctx, &fn_buf, info->export_form);
   }
   if (ok) ok = emit_str(ctx, &fn_buf, "\n");
-  if (ok && g.local_count > 0) {
+  if (ok && g->local_count > 0) {
     ok = emit_str(ctx, &fn_buf, "      (locals\n");
-    for (size_t i = 0; ok && i < g.local_count; ++i) {
+    for (size_t i = 0; ok && i < g->local_count; ++i) {
       ok = emit_str(ctx, &fn_buf, "        (") &&
-           write_sexpr(ctx, &fn_buf, g.locals[i].name) &&
+           write_sexpr(ctx, &fn_buf, g->locals[i].name) &&
            emit_str(ctx, &fn_buf, " ") &&
-           write_core_type(ctx, &fn_buf, g.locals[i].type) &&
+           write_core_type(ctx, &fn_buf, g->locals[i].type) &&
            emit_str(ctx, &fn_buf, ")\n");
     }
     ok = ok && emit_str(ctx, &fn_buf, "      )\n");
@@ -19100,18 +19111,18 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
   size_t rel_maps[4096];
   anl_span rel_spans[4096];
   size_t rel_count = 0;
-  for (size_t i = 0; ok && i < g.block_count; ++i) {
-    ok = emitf(ctx, &fn_buf, "        (block @%s\n", g.blocks[i].label);
+  for (size_t i = 0; ok && i < g->block_count; ++i) {
+    ok = emitf(ctx, &fn_buf, "        (block @%s\n", g->blocks[i].label);
     if (ok) {
       size_t first_line = count_newlines((const char *)fn_buf.data, fn_buf.len) + 1u;
-      size_t sc = g.blocks[i].span_count;
+      size_t sc = g->blocks[i].span_count;
       if (sc > 256u) sc = 256u;
       for (size_t k = 0; k < sc && rel_count < 4096u; ++k) {
         rel_maps[rel_count] = first_line + k;
-        rel_spans[rel_count] = g.blocks[i].spans[k];
+        rel_spans[rel_count] = g->blocks[i].spans[k];
         rel_count += 1u;
       }
-      ok = anl_buf_append(&fn_buf, g.blocks[i].code.data, g.blocks[i].code.len) &&
+      ok = anl_buf_append(&fn_buf, g->blocks[i].code.data, g->blocks[i].code.len) &&
            emit_str(ctx, &fn_buf, "        )\n");
     }
   }
@@ -19127,7 +19138,7 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
     ok = anl_buf_append(out, fn_buf.data, fn_buf.len);
   }
   anl_buf_free(&fn_buf);
-  free_gen_blocks(&g);
+  free_gen_blocks(g);
   ctx->cur_type_params = saved_type_params;
   if (!ok) {
     ctx->oom = true;
@@ -19136,6 +19147,20 @@ static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
   return ok;
 }
 
+
+static bool lower_one_function_ex(anl_ctx *ctx, anl_fn_info *info,
+                                  anl_buf *out,
+                                  const anl_closure_task *closure) {
+  anl_fn_gen *g = (anl_fn_gen *)calloc(1u, sizeof(*g));
+  if (g == NULL) {
+    ctx->oom = true;
+    ctx->failed = true;
+    return false;
+  }
+  bool ok = lower_one_function_ex_inner(ctx, g, info, out, closure);
+  free(g);
+  return ok;
+}
 static bool lower_one_function(anl_ctx *ctx, anl_fn_info *info,
                                 anl_buf *out) {
   return lower_one_function_ex(ctx, info, out, NULL);
@@ -19795,11 +19820,11 @@ static bool emit_impl_decl_frontend(anl_ctx *ctx, anl_buf *out,
   return emit_append(ctx, out, "    )\n", 6);
 }
 
-static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
-                                const char *source, size_t length,
-                                anl_buf *out_core, anl_anl_line_map *map_out,
-                                anl_export_const_list *consts_out,
-                                anl_diag_list *diags) {
+static anl_status anl_lower_impl_inner(
+    anl_ctx *ctx, anl_arena *arena, const anl_ffi_env *ffi,
+    const char *source, size_t length, anl_buf *out_core,
+    anl_anl_line_map *map_out, anl_export_const_list *consts_out,
+    anl_diag_list *diags) {
   if (arena == NULL || source == NULL || out_core == NULL) {
     return ANL_ERR_INVALID_ARGUMENT;
   }
@@ -19808,17 +19833,15 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
   if (status != ANL_OK) {
     return status;
   }
-  anl_ctx ctx;
-  memset(&ctx, 0, sizeof(ctx));
-  ctx.arena = arena;
-  ctx.diags = diags;
-  ctx.module = root;
-  ctx.ffi = ffi;
+  ctx->arena = arena;
+  ctx->diags = diags;
+  ctx->module = root;
+  ctx->ffi = ffi;
   if (!is_list(root) || root->as.list.len < 2 ||
       !atom_is(root->as.list.items[0], "anl") ||
       !atom_is(root->as.list.items[1], "1")) {
-    fail(&ctx, root, "expected (anl 1 ...)");
-    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    fail(ctx, root, "expected (anl 1 ...)");
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   const anl_sexpr *module_name = NULL;
   size_t type_count = 0;
@@ -19827,8 +19850,8 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
   for (size_t i = 2; i < root->as.list.len; ++i) {
     const anl_sexpr *item = root->as.list.items[i];
     if (is_form(item, "trait")) {
-      if (!validate_trait_decl_anl(&ctx, item)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!validate_trait_decl_anl(ctx, item)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     }
   }
@@ -19837,30 +19860,30 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
     if (is_form(item, "module")) {
       if (module_name != NULL || item->as.list.len != 2 ||
           !is_qname_atom(item->as.list.items[1])) {
-        fail(&ctx, item, "invalid or duplicate module declaration");
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+        fail(ctx, item, "invalid or duplicate module declaration");
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       module_name = item->as.list.items[1];
     } else if (is_form(item, "type")) {
-      if (!validate_type_decl(&ctx, item)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!validate_type_decl(ctx, item)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       type_count += 1;
     } else if (is_form(item, "fn")) {
-      if (!parse_fn_info(&ctx, item, i)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!parse_fn_info(ctx, item, i)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     } else if (is_form(item, "const")) {
-      if (!parse_const_decl(&ctx, item, i)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!parse_const_decl(ctx, item, i)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     } else if (is_form(item, "import-fn")) {
       if (import_fn_count >= 512u) {
-        fail(&ctx, item, "too many imported function declarations");
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+        fail(ctx, item, "too many imported function declarations");
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
-      if (!register_import_fn(&ctx, item)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!register_import_fn(ctx, item)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
       import_fns[import_fn_count++] = item;
     } else if (is_form(item, "doc")) {
@@ -19868,118 +19891,118 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
     } else if (is_form(item, "trait")) {
       /* validated in the pre-scan pass */
     } else if (is_form(item, "impl")) {
-      if (!validate_impl_block_anl(&ctx, item)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!validate_impl_block_anl(ctx, item)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     } else if (is_form(item, "where")) {
-      fail_code(&ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
+      fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "TYPE",
                 "where clauses are not supported in this version");
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     } else if (trait_super_clause_item_anl(item)) {
-      fail_code(&ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
+      fail_code(ctx, item, ANL_DIAG_TYPE_INVALID, "TYPE",
                 "supertrait clause is only allowed in trait declarations");
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     } else if (is_mutable_global_form_anl(item)) {
-      fail_code(&ctx, item, ANL_DIAG_UNSUPPORTED, "ANL",
+      fail_code(ctx, item, ANL_DIAG_UNSUPPORTED, "ANL",
                 "mutable global declarations are not supported in AnLang 1.x");
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     } else {
-      fail(&ctx, item, "unknown top-level anl item");
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      fail(ctx, item, "unknown top-level anl item");
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
-  if (module_name == NULL || ctx.fn_count == 0) {
-    fail(&ctx, root, "anl requires a module and at least one function");
-    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  if (module_name == NULL || ctx->fn_count == 0) {
+    fail(ctx, root, "anl requires a module and at least one function");
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
-  ctx.module_name = module_name;
-  if (!const_check_duplicate_decls(&ctx) ||
-      !evaluate_top_level_consts(&ctx) ||
-      !validate_assoc_const_values_frontend(&ctx)) {
-    return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  ctx->module_name = module_name;
+  if (!const_check_duplicate_decls(ctx) ||
+      !evaluate_top_level_consts(ctx) ||
+      !validate_assoc_const_values_frontend(ctx)) {
+    return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
   }
   out_core->len = 0;
-  if (!emit_str(&ctx, out_core, "(anlir 1\n  (module ") ||
-      !write_sexpr(&ctx, out_core, module_name) ||
-      !emit_append(&ctx, out_core, ")\n", 2)) {
+  if (!emit_str(ctx, out_core, "(anlir 1\n  (module ") ||
+      !write_sexpr(ctx, out_core, module_name) ||
+      !emit_append(ctx, out_core, ")\n", 2)) {
     return ANL_ERR_OOM;
   }
-  if (type_count > 0 || ctx.trait_count > 0 || ctx.impl_count > 0) {
-    if (!emit_append(&ctx, out_core, "  (types\n", 9)) {
+  if (type_count > 0 || ctx->trait_count > 0 || ctx->impl_count > 0) {
+    if (!emit_append(ctx, out_core, "  (types\n", 9)) {
       return ANL_ERR_OOM;
     }
     for (size_t i = 2; i < root->as.list.len; ++i) {
       const anl_sexpr *item = root->as.list.items[i];
       if (is_form(item, "type")) {
-        if (!emit_append(&ctx, out_core, "    (type", 9)) return ANL_ERR_OOM;
+        if (!emit_append(ctx, out_core, "    (type", 9)) return ANL_ERR_OOM;
         for (size_t j = 1; j < item->as.list.len; ++j) {
           const anl_sexpr *part = item->as.list.items[j];
           if (is_form(part, "private") || is_form(part, "pub")) continue;
-          if (!emit_append(&ctx, out_core, " ", 1) ||
-              !write_core_type(&ctx, out_core, part)) return ANL_ERR_OOM;
+          if (!emit_append(ctx, out_core, " ", 1) ||
+              !write_core_type(ctx, out_core, part)) return ANL_ERR_OOM;
         }
-        if (!emit_append(&ctx, out_core, ")\n", 2)) return ANL_ERR_OOM;
+        if (!emit_append(ctx, out_core, ")\n", 2)) return ANL_ERR_OOM;
       }
     }
-    for (size_t i = 0; i < ctx.trait_count; ++i) {
-      if (!emit_trait_decl_frontend(&ctx, out_core, ctx.traits[i])) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    for (size_t i = 0; i < ctx->trait_count; ++i) {
+      if (!emit_trait_decl_frontend(ctx, out_core, ctx->traits[i])) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     }
-    for (size_t i = 0; i < ctx.impl_count; ++i) {
-      if (!emit_impl_decl_frontend(&ctx, out_core, ctx.impls[i])) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+    for (size_t i = 0; i < ctx->impl_count; ++i) {
+      if (!emit_impl_decl_frontend(ctx, out_core, ctx->impls[i])) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     }
-    if (!emit_append(&ctx, out_core, "  )\n", 4)) {
+    if (!emit_append(ctx, out_core, "  )\n", 4)) {
       return ANL_ERR_OOM;
     }
   }
   if (import_fn_count > 0u) {
-    if (!emit_append(&ctx, out_core, "  (imports\n", 11)) {
+    if (!emit_append(ctx, out_core, "  (imports\n", 11)) {
       return ANL_ERR_OOM;
     }
     for (size_t i = 0; i < import_fn_count; ++i) {
-      if (!lower_import_fn(&ctx, import_fns[i], out_core)) {
-        return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+      if (!lower_import_fn(ctx, import_fns[i], out_core)) {
+        return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
       }
     }
-    if (!emit_append(&ctx, out_core, "  )\n", 4)) {
+    if (!emit_append(ctx, out_core, "  )\n", 4)) {
       return ANL_ERR_OOM;
     }
   }
-  if (!emit_append(&ctx, out_core, "  (functions\n", 13)) {
+  if (!emit_append(ctx, out_core, "  (functions\n", 13)) {
     return ANL_ERR_OOM;
   }
-  for (size_t i = 0; i < ctx.fn_count; ++i) {
-    if (ctx.fns[i].is_import) continue;
-    if (!lower_one_function(&ctx, &ctx.fns[i], out_core)) {
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  for (size_t i = 0; i < ctx->fn_count; ++i) {
+    if (ctx->fns[i].is_import) continue;
+    if (!lower_one_function(ctx, &ctx->fns[i], out_core)) {
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
-  for (size_t ci = 0; ci < ctx.closure_count; ++ci) {
-    if (!lower_closure_lift(&ctx, &ctx.closures[ci], out_core)) {
-      return ctx.oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
+  for (size_t ci = 0; ci < ctx->closure_count; ++ci) {
+    if (!lower_closure_lift(ctx, &ctx->closures[ci], out_core)) {
+      return ctx->oom ? ANL_ERR_OOM : ANL_ERR_CHECK;
     }
   }
-  if (!emit_append(&ctx, out_core, "  ))\n", 5)) {
+  if (!emit_append(ctx, out_core, "  ))\n", 5)) {
     return ANL_ERR_OOM;
   }
   if (consts_out != NULL) {
     consts_out->items = NULL;
     consts_out->count = 0;
     size_t count = 0;
-    for (size_t i = 0; i < ctx.const_count; ++i) {
-      if (!ctx.consts[i].is_private) count++;
+    for (size_t i = 0; i < ctx->const_count; ++i) {
+      if (!ctx->consts[i].is_private) count++;
     }
     if (count > 0) {
       anl_export_const *items = (anl_export_const *)anl_arena_alloc(
           arena, count * sizeof(anl_export_const),
           _Alignof(anl_export_const));
-      if (items == NULL) { ctx.oom = true; return ANL_ERR_OOM; }
+      if (items == NULL) { ctx->oom = true; return ANL_ERR_OOM; }
       size_t k = 0;
-      for (size_t i = 0; i < ctx.const_count; ++i) {
-        const anl_const_entry *e = &ctx.consts[i];
+      for (size_t i = 0; i < ctx->const_count; ++i) {
+        const anl_const_entry *e = &ctx->consts[i];
         if (e->is_private) continue;
         anl_export_const *x = &items[k++];
         memset(x, 0, sizeof(*x));
@@ -20001,18 +20024,36 @@ static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
     }
   }
   if (map_out != NULL) {
-    map_out->count = ctx.map_count;
+    map_out->count = ctx->map_count;
     map_out->entries = NULL;
-    if (ctx.map_count > 0) {
+    if (ctx->map_count > 0) {
       map_out->entries = (anl_anl_map_entry *)anl_arena_alloc(
-          arena, ctx.map_count * sizeof(anl_anl_map_entry),
+          arena, ctx->map_count * sizeof(anl_anl_map_entry),
           _Alignof(anl_anl_map_entry));
-      if (map_out->entries == NULL) { ctx.oom = true; return ANL_ERR_OOM; }
-      memcpy(map_out->entries, ctx.maps,
-             ctx.map_count * sizeof(anl_anl_map_entry));
+      if (map_out->entries == NULL) { ctx->oom = true; return ANL_ERR_OOM; }
+      memcpy(map_out->entries, ctx->maps,
+             ctx->map_count * sizeof(anl_anl_map_entry));
     }
   }
   return ANL_OK;
+}
+
+
+static anl_status anl_lower_impl(anl_arena *arena, const anl_ffi_env *ffi,
+                                const char *source, size_t length,
+                                anl_buf *out_core, anl_anl_line_map *map_out,
+                                anl_export_const_list *consts_out,
+                                anl_diag_list *diags) {
+  if (arena == NULL || source == NULL || out_core == NULL) {
+    return ANL_ERR_INVALID_ARGUMENT;
+  }
+  anl_ctx *ctx = (anl_ctx *)calloc(1u, sizeof(*ctx));
+  if (ctx == NULL) return ANL_ERR_OOM;
+  anl_status status = anl_lower_impl_inner(
+      ctx, arena, ffi, source, length, out_core, map_out, consts_out, diags);
+  free(ctx->consts);
+  free(ctx);
+  return status;
 }
 
 anl_status anl_anl_lower(anl_arena *arena, const char *source, size_t length,

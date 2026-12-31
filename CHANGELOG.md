@@ -11,6 +11,20 @@ conventional commit subjects.
 
 ### Added
 
+- Inline import expansion limit removal and low-stack refactor
+  (`src/text/anl_imports.c`, `src/text/frontend.c`, `Makefile.win`,
+  `docs/MODULES.md`, `docs/WINDOWS.md`, `make import-limits-test` /
+  `tests/import_limits_smoke.py`, marker `IMPORT_LIMITS_OK`): removed the
+  fixed 64-module, 32-import-per-module and 1024-exported-symbol caps by
+  growing module/import/selection/export/signature/associative-name tables
+  dynamically; `imp_module` list entries have stable heap addresses, module
+  graph dep arrays scale with the import list, and `imp_ctx`/`imp_rew` no
+  longer carry multi-megabyte inline arrays. Frontend lowering now keeps its
+  `anl_ctx`/`anl_fn_gen` state and top-level const table on the heap instead
+  of ~2.5 MiB stack frames, and the 16 MiB Windows PE stack override was
+  removed. The new gate covers 70 imported modules, 40 imports in one module,
+  1100 exported functions/types/consts, deterministic `run`/`lower` output,
+  1 MiB stack execution and cyclic/missing-export invariants.
 - Closure fuzz and negative-corpus gate stage 6 (`docs/CLOSURES.md`,
   `docs/SECURITY_TESTING.md`, `make closures-fuzz-test` /
   `tests/closures_fuzz_smoke.py`, marker `CLOSURES_FUZZ_OK`): deterministic

@@ -288,6 +288,9 @@ incremental-hash-test: all
 module-graph-test: all
 	python3 tests/module_graph_smoke.py
 
+import-limits-test: all
+	python3 tests/import_limits_smoke.py
+
 generics-syntax-test: all
 	python3 tests/generics_syntax_smoke.py
 

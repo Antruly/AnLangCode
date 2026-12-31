@@ -58,6 +58,7 @@ make fuzz-gate-test    # 固定种子确定性安全/鲁棒性 fuzz 门禁（词
 make ir-fuzz-test      # 固定种子 Core IR/.anl 变异 fuzz 门禁（tests/ir_fuzz_smoke.py）：含 own/shared/region/reborrow/check.cond 种子与结构化变异；接受用例 emit-llvm/clang 编译运行、解释器对拍、IR banned-token 扫描，release 与 ASan/UBSan 二轮，支持 FUZZ_SEED/FUZZ_ITERS/IR_FUZZ_REPORT
 make ir-fuzz-bench-test # ir-fuzz 与 bench-size 门禁正反例 smoke（注入坏输入拒绝、基线篡改触发失败）
 make visibility-test   # ANL 函数 pub/private 可见性测试
+make import-limits-test # 导入展开动态表与低栈门禁（tests/import_limits_smoke.py，IMPORT_LIMITS_OK）：>64 模块（70）、单模块 >32 导入（40）、模块内 >1024 函数/类型/常量（1100 each）、跨模块调用、确定性 run/lower、1 MiB 栈限制与循环/缺失导出负例
 make diag-test         # JSON 诊断 suggestion 字段测试
 make vec-test          # std.vec 动态向量双后端测试
 make containers-test   # std.deque / std.bitset / std.pq 双后端测试

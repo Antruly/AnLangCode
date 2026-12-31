@@ -336,8 +336,9 @@ path; macOS/BSD are not yet fully verified); closures are only partially impleme
 Copy-capture closures plus S2 `(move ...)` owned captures, mutable capture slots and reverse drop;
 borrow/unsafe/region/generic/interop forms and public `.anh` closure types remain unimplemented —
 see [`docs/CLOSURES.md`](docs/CLOSURES.md)); mutable globals
-are unsupported; import expansion is capped at
-64 modules / 32 imports per module / 1024 exported symbols; `i128`/`u128` are unsupported (`E_UNSUPPORTED`);
+are unsupported; import expansion has no fixed module, import or
+exported-symbol caps (tables grow dynamically; `make import-limits-test` covers
+low-stack expansion); `i128`/`u128` are unsupported (`E_UNSUPPORTED`);
 there is no package manager; the ecosystem is far smaller than C/C++/Rust/Go/Python. Agent-Native language
 primitives are still planned ([Antruly/AnLang Issue #18](https://github.com/Antruly/AnLang/issues/18)).
 
@@ -383,7 +384,7 @@ make stdlib-evidence-test -> stdlib evidence smoke ok (70 modules; see docs/evid
 ```
 
 Additional smoke/security/provider targets (all passing): `stdlib-evidence-test`, `mem-test`, `io-test`,
-`backend-test`, `llvm-own-region-test`, `region-parity-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`,
+`backend-test`, `llvm-own-region-test`, `region-parity-test`, `consistency-test`, `anhi-test`, `fuzz-test`, `fuzz-gate-test`, `visibility-test`, `import-limits-test`,
 `diag-test`, `vec-test`, `strbuf-test`, `strbuf-hex-test`, `strbuf-slice-test`,
 `mstr-test`, `mstr-fuzz-test`, `mstr-view-test`, `mstr-reclaim-test`, `strvec-test`, `set-test`, `map-test`, `hash-test`,
 `for-test`, `safety-test`, `deps-test`, `property-test`, `random-test`,

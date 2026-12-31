@@ -372,8 +372,8 @@
     },
     {
       "id": "module_limits",
-      "zh": "导入展开存在固定上限：最多 64 个模块、每模块 32 个导入、1024 个导出符号。",
-      "en": "Import expansion has fixed limits: up to 64 modules, 32 imports per module and 1024 exported symbols."
+      "zh": "导入展开不再有固定模块数/导入数/导出符号数上限（表按需动态增长，超内存报错）。",
+      "en": "Import expansion has no fixed module, import or exported-symbol caps (tables grow dynamically; out-of-memory fails cleanly)."
     },
     {
       "id": "i128_u128",

@@ -20,7 +20,7 @@ WARNINGS := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare \
             -Wno-deprecated-declarations
 
 ALL_CFLAGS := $(WARNINGS) $(CFLAGS) $(REPRO_CFLAGS)
-LDFLAGS += -static -Wl,--stack,16777216 -Wl,--no-insert-timestamp
+LDFLAGS += -static -Wl,--no-insert-timestamp
 LDLIBS += -lws2_32 -ladvapi32 -lz -lm -lpthread
 
 LIB_SRC := src/util/status.c src/util/checked.c src/util/arena.c \
