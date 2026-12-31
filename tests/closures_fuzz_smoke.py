@@ -647,7 +647,7 @@ def build_source_cases():
     (let r (call apply f))
     (drop f)
     (return r)))
-''', code="E_UNSUPPORTED")
+''', code="E_INIT_READ")
     add("own_borrow_capture", '''(anl 1
   (module fuzz.cs_own)
   (fn use (params (h (own u32))) (ret u32) (effects alloc)
