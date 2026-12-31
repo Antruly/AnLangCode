@@ -271,6 +271,8 @@ JSON 输出（`--json`，单行对象，字段顺序固定）：
 - 负例：未知模块 `ANL-IMPORT`（`anh --native`/`anlo`/`build --anl-shared` 且不写产物）、跨导入 effect/unsafe 违例（`E_EFFECT_MISMATCH`/`E_UNSAFE_CONTEXT`）、`anh --check` 签名/契约哈希不匹配、篡改 `.anh` contract-hash、旧 `.anh` 与不匹配 `.anl.so` 消费方构建拒绝、根/导入模块协程与公开泛型、原生 `.anh` 接口导入、缺失 `libanlangrt.so.1`（解释器与原生加载失败）。
 - ASan/LSan：`LD_PRELOAD` 下 typed loader 原生运行、sanitized 编译器 `anh --native`/`check`/`run` 均无 sanitizer 报告。
 
+`tests/closures_fuzz_smoke.py`（`make closures-fuzz-test`，标记 `CLOSURES_FUZZ_OK`）的 `.anh` 接口语料同时覆盖传统与原生 `.anh`：4 个无闭包合法基线（传统函数-only/含结构体/含公开常量与原生含结构体）验证 `.anl` 消费方导入、确定性 IR/lower 与 `anh --check`，88 个拒绝用例覆盖公开接口闭包类型、畸形 `(closures ...)`/结构/版本/截断/类型/函数/常量与原生 ABI 元数据坏值（含 `contract-hash`/`abi`/`layout`/`target`/`compiler-version`/`codegen-hash`、未知/缺失字段、错误放置与重复 `(abi ...)`），以及 120 个固定种子变异；导入拒绝断言退出码 1、稳定诊断码与消息且不写 IR/二进制/缓存产物。该语料还锁定传统 `.anh --check` 含类型接口的比较修复（不再把 `struct`/`enum`/`opaque` 种类原子当作类型名）。
+
 ## 5. 后续步骤
 
 1. **`.anla` 打包 CLI**：已完成 `anlangc anla create/list/extract`（见 2.5；确定性 ar、清单校验和、JSON/退出码、负例与 ASan/LSan）；后续可扩展多模块依赖清单、签名与归档内 runtime 聚合策略。

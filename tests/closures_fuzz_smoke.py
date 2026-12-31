@@ -13,6 +13,13 @@ Covers:
   `closure.make`, `call.closure`, `closure.drop`, `capture.get`, `capture.set`;
   invalid forms/arities/types/slots) with stable `E_*` rejection, exit 1, no
   crash and no artifact, plus one Core positive control;
+- malformed `.anh` interface corpus imported by an `.anl` consumer: valid
+  legacy/native baselines, closure types in public functions/types/consts/trait
+  sections, malformed `(closures ...)` segments, invalid/truncated/wrong-version
+  structure, malformed types/functions/consts and bad native ABI metadata
+  (contract/abi/layout/target/compiler/codegen), each rejected with exit 1,
+  stable diagnostic and no artifact (plus `anh --check` where applicable), and a
+  bounded fixed-seed mutation pass over valid legacy/native `.anh` seeds;
 - bounded deterministic generator of valid closure programs over Copy, move,
   borrow, borrow-mut and unsafe (including rawptr and move) captures: reference
   interpreter vs LLVM native parity with ASan/LSan-preloaded native runs when
@@ -44,11 +51,13 @@ LIBASAN = next((p for p in [
 # Fixed seeds. Keep in sync with docs/SECURITY_TESTING.md.
 CLOSURES_SOURCE_SEED = 0x5EED0F0C
 CLOSURES_VALID_SEED = 0x5EED0F0D
+CLOSURES_ANH_SEED = 0x5EED0F0E
 
 CASE_TIMEOUT = 5.0
 BUILD_TIMEOUT = 180.0
 OUTPUT_CAP = 256 * 1024
 SOURCE_MUTATIONS = 120
+ANH_MUTATIONS = 120
 VALID_PROGRAM_COUNT = 14
 CORE_LIFT = "anl_closure_fuzz_2ecoreprobe__0"
 
@@ -68,6 +77,10 @@ STATS = {
     "source_rejects": 0,
     "core_rejects": 0,
     "core_positives": 0,
+    "anh_fixed": 0,
+    "anh_mutated": 0,
+    "anh_accepts": 0,
+    "anh_rejects": 0,
     "valid_positives": 0,
     "stability_checks": 0,
 }
@@ -153,7 +166,8 @@ def parse_diagnostic(stderr):
     return None, text.splitlines()[0] if text.splitlines() else ""
 
 
-def require_reject(label, proc, allow_format=False, expected=None):
+def require_reject(label, proc, allow_format=False, expected=None,
+                   message=None):
     if proc.returncode != 1:
         fail(f"{label}: expected exit 1, got {proc.returncode}",
              proc.stderr[:2000])
@@ -168,23 +182,43 @@ def require_reject(label, proc, allow_format=False, expected=None):
     if expected is not None and code != expected:
         fail(f"{label}: diagnostic code mismatch",
              f"expected {expected}, got {code}", line)
+    if message is not None:
+        text = proc.stderr.decode("utf-8", "replace")
+        if message not in text:
+            fail(f"{label}: diagnostic message mismatch",
+                 f"expected substring {message!r}", line, proc.stderr[:2000])
     return code
 
 
-def verify_reject_artifacts(label, path, allow_format=False, expected=None):
+def verify_reject_artifacts(label, path, allow_format=False, expected=None,
+                            message=None, strict=False,
+                            allow_build_diag=False):
     ll = TMP / "artifacts" / (safe_name(label) + ".ll")
     exe = TMP / "artifacts" / (safe_name(label) + ".bin")
-    for artifact in (ll, exe):
+    cache = Path(str(exe) + ".anlcache")
+    for artifact in (ll, exe, cache):
         if artifact.exists():
             artifact.unlink()
+    strict_code = expected if strict else None
+    strict_msg = message if strict else None
     r = invoke([ANLANG, "emit-llvm", path, ll], label + "/emit-llvm")
-    require_reject(label + "/emit-llvm", r, allow_format=True)
+    require_reject(label + "/emit-llvm", r, allow_format=True,
+                   expected=strict_code, message=strict_msg)
     if ll.exists():
         fail(f"{label}: emit-llvm wrote artifact on rejection", str(ll))
     r = invoke([ANLANG, "build", path, "-o", exe], label + "/build")
-    require_reject(label + "/build", r, allow_format=True)
-    if exe.exists():
-        fail(f"{label}: build wrote binary on rejection", str(exe))
+    build_text = r.stderr.decode("utf-8", "replace")
+    if (allow_build_diag and r.returncode == 1 and not r.stdout and
+            any(tag in build_text for tag in (
+                "native library ", "native interface ", "interface check "
+                "failed", "interface mismatch"))):
+        pass
+    else:
+        require_reject(label + "/build", r, allow_format=True,
+                       expected=strict_code, message=strict_msg)
+    for artifact, what in ((exe, "binary"), (cache, "cache")):
+        if artifact.exists():
+            fail(f"{label}: build wrote {what} on rejection", str(artifact))
 
 
 def verify_accepted_ir(label, path):
@@ -1337,6 +1371,689 @@ def run_core_corpus():
 
 
 # ---------------------------------------------------------------------------
+# Malformed `.anh` interface import corpus
+# ---------------------------------------------------------------------------
+
+ANH_EMPTY_CODEGEN_HASH = hashlib.sha256(b"").hexdigest()
+ANH_CONSUMER_SOURCE = '''(anl 1
+  (module probe.anh_main)
+  (import "lib.anh" (only add2))
+  (fn main (params) (ret u32) (effects)
+    (return (call add2 (const u32 1) (const u32 2)))))
+'''
+ANH_SOURCE_FN = '''(anl 1
+  (module probe.lib)
+  (fn add2 (params (a u32) (b u32)) (ret u32) (effects)
+    (return (add a b))))
+'''
+ANH_SOURCE_TYPED = '''(anl 1
+  (module probe.lib)
+  (type struct P (field x u32))
+  (fn add2 (params (a u32) (b u32)) (ret u32) (effects)
+    (return (add a b))))
+'''
+ANH_SOURCE_CONST = '''(anl 1
+  (module probe.lib)
+  (const k u32 7)
+  (fn add2 (params (a u32) (b u32)) (ret u32) (effects)
+    (return (add a b))))
+'''
+ANH_LEGACY_FN = '''(anh 1
+  (module probe.lib)
+  (types)
+  (functions
+    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))
+)
+'''
+ANH_LEGACY_TYPED = '''(anh 1
+  (module probe.lib)
+  (types
+    (type struct P (field x u32)))
+  (functions
+    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))
+)
+'''
+ANH_NATIVE_TYPES = '''  (types
+    (type struct P (field x u32)))
+  (functions
+    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))
+'''
+ANH_NATIVE_FNS = '''  (types)
+  (functions
+    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))
+'''
+ANH_NATIVE_FUNCTIONS = '''  (functions
+    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))
+'''
+
+
+def native_anh_text(sections, version, *, abi_line=None, codegen=None):
+    body = "(anh 1\n  (module probe.lib)\n" + sections + ")\n"
+    contract = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    if codegen is None:
+        codegen = ANH_EMPTY_CODEGEN_HASH
+    if abi_line is None:
+        abi_line = (
+            '  (abi (version 1) (layout-version 1) '
+            '(target "x86_64-pc-linux-gnu") '
+            f'(compiler-version "{version}") '
+            f'(contract-hash "{contract}") (codegen-hash "{codegen}"))\n')
+    lines = body.splitlines(keepends=True)
+    return "".join(lines[:2]) + abi_line + "".join(lines[2:])
+
+
+def build_anh_cases(version):
+    cases = []
+
+    def add(name, data, expect="reject", code=None, message=None,
+            check_anh=True, source=ANH_SOURCE_FN, allow_format=False):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        cases.append({
+            "name": name, "data": data, "expect": expect, "code": code,
+            "message": message, "check_anh": check_anh, "source": source,
+            "allow_format": allow_format or code == "FORMAT",
+        })
+
+    def add_native(name, sections, code=None, message=None, **kw):
+        add(name, native_anh_text(sections, version), code=code,
+            message=message, **kw)
+
+    # Positive controls: legacy/native interfaces without closures still
+    # import, check and lower deterministically.
+    add("legacy_baseline_fn", ANH_LEGACY_FN, expect="accept",
+        check_anh=True, source=ANH_SOURCE_FN)
+    add("legacy_baseline_typed", ANH_LEGACY_TYPED, expect="accept",
+        check_anh=True, source=ANH_SOURCE_TYPED)
+    add("legacy_baseline_const",
+        "(anh 1\n  (module probe.lib)\n  (consts (const k u32 7))\n"
+        "  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n)\n",
+        expect="accept", check_anh=True, source=ANH_SOURCE_CONST)
+    add("native_baseline_typed", native_anh_text(ANH_NATIVE_TYPES, version),
+        expect="accept", check_anh=True, source=ANH_SOURCE_TYPED)
+
+    # Closure types in legacy public interface positions.
+    clos_param = ("(closure (params u32) (ret u32) (effects) "
+                  "(captures (copy u32)))")
+    clos_msg = "closure types are not allowed in module interfaces in this version"
+    legacy_fns = (
+        "(anh 1\n  (module probe.lib)\n  (types)\n  (functions\n"
+        "    (fn add2 (params %s) (ret u32) (effects)))\n)\n")
+    add("legacy_closure_param",
+        legacy_fns % f"(f {clos_param})",
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_ret",
+        "(anh 1\n  (module probe.lib)\n  (types)\n  (functions\n"
+        f"    (fn add2 (params (a u32) (b u32)) (ret {clos_param}) "
+        "(effects)))\n)\n",
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_type_struct_field",
+        "(anh 1\n  (module probe.lib)\n  (types\n"
+        f"    (type struct H (field f {clos_param})))\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n)\n",
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_type_enum_variant",
+        "(anh 1\n  (module probe.lib)\n  (types\n"
+        f"    (type enum E (variant v (field f {clos_param}))))\n"
+        "  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n)\n",
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_type_array_nested",
+        legacy_fns % f"(x (array {clos_param} 2))",
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_move_capture",
+        legacy_fns % ("(f (closure (params u32) (ret u32) (effects) "
+                      "(captures (move u32))))"),
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_borrow_capture",
+        legacy_fns % ("(f (closure (regions r) (params u32) (ret u32) "
+                      "(effects) (captures (borrow r u32))))"),
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_unsafe",
+        legacy_fns % ("(f (closure (safety unsafe) (params u32) (ret u32) "
+                      "(effects) (captures (copy u32))))"),
+        code="E_UNSUPPORTED", message=clos_msg)
+    add("legacy_closure_const",
+        "(anh 1\n  (module probe.lib)\n  (consts\n"
+        f"    (const k {clos_param} 0))\n  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n)\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_closure_trait_section",
+        "(anh 1\n  (module probe.lib)\n  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n"
+        "  (traits\n"
+        f"    (trait T (fn m (params (f {clos_param})) (ret u32) "
+        "(effects))))\n)\n",
+        code="E_UNSUPPORTED",
+        message="importing .anh interfaces with traits/impls/templates is not "
+                "supported")
+
+    # Closure types in native public interface positions.
+    add_native("native_closure_param",
+               "  (types)\n  (functions\n"
+               f"    (fn add2 (params (f {clos_param})) (ret u32) (effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_ret",
+               "  (types)\n  (functions\n"
+               f"    (fn add2 (params (a u32) (b u32)) (ret {clos_param}) "
+               "(effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_type_struct_field",
+               "  (types\n"
+               f"    (type struct H (field f {clos_param})))\n  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_type_enum_variant",
+               "  (types\n"
+               f"    (type enum E (variant v (field f {clos_param}))))\n"
+               "  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_array_nested",
+               "  (types)\n  (functions\n"
+               f"    (fn add2 (params (x (array {clos_param} 2))) "
+               "(ret u32) (effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_unsafe_param",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (f (closure (safety unsafe) "
+               "(params u32) (ret u32) (effects) (captures (copy u32))))) "
+               "(ret u32) (effects)))\n",
+               code="E_UNSUPPORTED", message=clos_msg)
+    add_native("native_closure_const",
+               "  (consts\n"
+               f"    (const k {clos_param} 0))\n" + ANH_NATIVE_FNS,
+               code="E_UNSUPPORTED",
+               message="unsupported const type ? in native interface")
+    add_native("native_closure_trait_section",
+               ANH_NATIVE_FNS +
+               "  (traits\n"
+               f"    (trait T (fn m (params (f {clos_param})) (ret u32) "
+               "(effects))))\n",
+               code="E_TYPE_INVALID",
+               message="native interface sections must be module/abi/consts/"
+                       "types/functions")
+
+    # Malformed `(closures ...)` sections and fields.
+    legacy_sections = (
+        "(anh 1\n  (module probe.lib)\n  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n"
+        "%s\n)\n")
+    for name, section in (
+            ("legacy_closures_empty", "(closures)"),
+            ("legacy_closures_abi1", "(closures (abi-version 1))"),
+            ("legacy_closures_abi99", "(closures (abi-version 99))"),
+            ("legacy_closures_duplicate",
+             "(closures (abi-version 1)) (closures (abi-version 1))"),
+            ("legacy_closures_malformed_field", "(closures (abi-version))")):
+        add(name, legacy_sections % section, code="E_TYPE_INVALID",
+            message="invalid or duplicate interface section")
+    add("legacy_closures_fn_field",
+        "(anh 1\n  (module probe.lib)\n  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects) "
+        "(closures (abi-version 1))))\n)\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add_native("native_closures_section",
+               ANH_NATIVE_FNS + "  (closures (abi-version 1))\n",
+               code="E_TYPE_INVALID",
+               message="native interface sections must be module/abi/consts/"
+                       "types/functions")
+    add_native("native_closures_malformed",
+               ANH_NATIVE_FNS + "  (closures (bogus))\n",
+               code="E_TYPE_INVALID",
+               message="native interface sections must be module/abi/consts/"
+                       "types/functions")
+
+    # Invalid/truncated interface structure and wrong versions.
+    add("legacy_wrong_anh_version",
+        "(anh 2\n  (module probe.lib)\n  (types)\n  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="native interface must be (anh 1 (module ...) (abi ...)")
+    add("legacy_wrong_root_opcode",
+        "(anl 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="native interface must be (anh 1 (module ...) (abi ...)")
+    add("legacy_missing_types",
+        "(anh 1 (module probe.lib) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID", message="invalid legacy interface structure")
+    add("legacy_missing_functions",
+        "(anh 1 (module probe.lib) (types))\n",
+        code="E_TYPE_INVALID", message="invalid legacy interface structure")
+    add("legacy_missing_module",
+        "(anh 1 (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID", message="invalid legacy interface structure")
+    add("legacy_module_atom",
+        "(anh 1 probe.lib (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID", message="invalid module declaration")
+    add_native("native_missing_functions_section", "  (types)\n",
+               code="E_TYPE_INVALID",
+               message="native interface must be (anh 1 (module ...) (abi ...)")
+    add_native("native_missing_types_section",
+               "  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="native interface must be (anh 1 (module ...) (abi ...)")
+    add("legacy_duplicate_section_types",
+        "(anh 1 (module probe.lib) (types) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID", message="invalid or duplicate interface section")
+    add("legacy_unknown_section",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))) "
+        "(bogus))\n",
+        code="E_TYPE_INVALID", message="invalid or duplicate interface section")
+    add("legacy_extra_atom",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))) junk)\n",
+        code="E_TYPE_INVALID", message="invalid or duplicate interface section")
+    add("legacy_truncated_unclosed",
+        "(anh 1 (module probe.lib) (types)\n",
+        code="E_TYPE_INVALID", message="invalid interface syntax")
+    add("legacy_garbage", "{{{", code="E_TYPE_INVALID",
+        message="invalid interface syntax")
+    add("legacy_empty", "", code="E_TYPE_INVALID",
+        message="invalid interface syntax")
+    add("legacy_nul",
+        b"(anh 1 (module probe.lib) (types) (functions\n"
+        b"  (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\x00)\n",
+        code="E_TYPE_INVALID", message="invalid interface syntax")
+    add("legacy_bad_utf8_trunc",
+        b"(anh 1 (module probe.lib) (types) (functions\n"
+        b"  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n"
+        b"#| \xc3",
+        code="E_TYPE_INVALID", message="invalid interface syntax")
+    add("legacy_deep_nesting", "(" * 6000 + ")" * 6000,
+        code="E_TYPE_INVALID", message="invalid interface syntax")
+    add("legacy_bad_nested_type_arity",
+        "(anh 1 (module probe.lib) (types\n"
+        "  (type struct P (field x (array u32))))\n"
+        "  (functions\n"
+        "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="array type takes an element type and length")
+    add("native_too_many_types",
+        native_anh_text(
+            "  (types " +
+            " ".join(f"(type opaque T{i})" for i in range(4097)) +
+            ")\n  (functions\n"
+            "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n",
+            version),
+        code="E_TYPE_INVALID",
+        message="native interface has too many declarations")
+
+    # Malformed types, duplicate/unknown function fields and malformed consts.
+    add("legacy_bad_type_kind",
+        "(anh 1 (module probe.lib) (types (type bogus P)) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid type declaration in interface")
+    add("legacy_bad_type_field",
+        "(anh 1 (module probe.lib) (types (type struct P (field x))) "
+        "(functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid type declaration in interface")
+    add_native("native_bad_type_kind",
+               "  (types\n    (type bogus P))\n" + ANH_NATIVE_FUNCTIONS,
+               code="E_TYPE_INVALID",
+               message="invalid type declaration in native interface")
+    add_native("native_bad_type_field",
+               "  (types\n    (type struct P (field x)))\n" +
+               ANH_NATIVE_FUNCTIONS,
+               code="E_TYPE_INVALID",
+               message="invalid type declaration in native interface")
+    add("legacy_unknown_fn_field",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects) "
+        "(bogus))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add("legacy_missing_params",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add("legacy_missing_ret",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add("legacy_missing_effects",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add("legacy_bad_params_shape",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a)) (ret u32) (effects))))\n",
+        code="E_TYPE_INVALID",
+        message="invalid function declaration in interface")
+    add("legacy_dup_ret",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (ret u32) "
+        "(effects))))\n",
+        code="E_TYPE_INVALID", message="duplicate import-fn ret")
+    add("legacy_dup_params",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32)) (params (b u32)) (ret u32) "
+        "(effects))))\n",
+        code="E_TYPE_INVALID", message="duplicate import-fn params")
+    add("legacy_dup_param_name",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (a u32)) (ret u32) (effects))))\n",
+        code="FORMAT", message="duplicate parameter name")
+    add("legacy_dup_fn",
+        "(anh 1 (module probe.lib) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="FORMAT", message="duplicate imported function name")
+    add_native("native_dup_ret",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) "
+               "(ret u32) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="invalid function declaration in native interface")
+    add_native("native_unknown_field",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects) "
+               "(bogus 1)))\n",
+               code="E_TYPE_INVALID",
+               message="invalid function declaration in native interface")
+    add_native("native_missing_ret",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="invalid function declaration in native interface")
+    add_native("native_missing_params",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (ret u32) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="invalid function declaration in native interface")
+    add_native("native_bad_param_shape",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a)) (ret u32) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="invalid function declaration in native interface")
+    add_native("native_dup_fn",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects))\n"
+               "    (fn add2 (params (a u32) (b u32)) (ret u32) (effects)))\n",
+               code="E_TYPE_INVALID",
+               message="duplicate export add2 in native interface")
+    add_native("native_dup_param",
+               "  (types)\n  (functions\n"
+               "    (fn add2 (params (a u32) (a u32)) (ret u32) (effects)))\n",
+               code="FORMAT", message="duplicate parameter name")
+    add("legacy_const_wrong_arity",
+        "(anh 1 (module probe.lib) (consts (const k u32)) (types) "
+        "(functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_const_bad_type",
+        "(anh 1 (module probe.lib) (consts (const k bogus 1)) (types) "
+        "(functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_const_overflow",
+        "(anh 1 (module probe.lib) "
+        "(consts (const k u32 99999999999999999999999)) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_const_bad_value",
+        "(anh 1 (module probe.lib) (consts (const k u32 xyz)) (types) "
+        "(functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_const_bad_string",
+        "(anh 1 (module probe.lib) (consts (const k string 7)) (types) "
+        "(functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_UNSUPPORTED",
+        message="unsupported const declaration in interface")
+    add("legacy_const_dup",
+        "(anh 1 (module probe.lib) "
+        "(consts (const k u32 1) (const k u32 2)) (types) (functions\n"
+        "  (fn add2 (params (a u32) (b u32)) (ret u32) (effects))))\n",
+        code="E_DUPLICATE_NAME", message="duplicate const in interface")
+    add_native("native_const_bad_value_type",
+               "  (consts (const k u32 \"x\"))\n" + ANH_NATIVE_FNS,
+               code="E_UNSUPPORTED",
+               message="unsupported const value for k in native interface")
+    add_native("native_const_bad_name",
+               "  (consts (const 1 u32 1))\n" + ANH_NATIVE_FNS,
+               code="E_UNSUPPORTED",
+               message="unsupported const name in native interface")
+    add_native("native_const_dup",
+               "  (consts (const k u32 1) (const k u32 2))\n" +
+               ANH_NATIVE_FNS,
+               code="E_DUPLICATE_NAME",
+               message="duplicate const k in native interface")
+    add_native("native_const_overflow",
+               "  (consts (const k u32 99999999999999999999999))\n" +
+               ANH_NATIVE_FNS,
+               code="E_UNSUPPORTED",
+               message="unsupported const value for k in native interface")
+
+    # Native ABI metadata tampering/mismatch.
+    base_native = native_anh_text(ANH_NATIVE_TYPES, version)
+    base_contract = hashlib.sha256(
+        ("(anh 1\n  (module probe.lib)\n" + ANH_NATIVE_TYPES + ")\n")
+        .encode("utf-8")).hexdigest()
+    add("native_wrong_abi_version",
+        base_native.replace("(version 1)", "(version 2)", 1),
+        code="E_TYPE_INVALID",
+        message="unsupported native ABI version 2 (compiler supports 1)")
+    add("native_abi_version_zero",
+        base_native.replace("(version 1)", "(version 0)", 1),
+        code="E_TYPE_INVALID",
+        message="unsupported native ABI version 0 (compiler supports 1)")
+    add("native_wrong_layout",
+        base_native.replace("(layout-version 1)", "(layout-version 2)", 1),
+        code="E_TYPE_INVALID",
+        message="unsupported native layout version 2 (compiler supports 1)")
+    add("native_wrong_target",
+        base_native.replace("x86_64-pc-linux-gnu", "aarch64-linux-gnu", 1),
+        code="E_TYPE_INVALID",
+        message="target mismatch: module aarch64-linux-gnu, compiler "
+                "x86_64-pc-linux-gnu")
+    add("native_wrong_compiler",
+        base_native.replace(f'"{version}"', '"9.9.9"', 1),
+        code="E_TYPE_INVALID",
+        message=f"compiler version mismatch: module 9.9.9, compiler {version}")
+    add("native_bad_contract_hash",
+        base_native.replace(base_contract, "0" * 64, 1),
+        code="E_TYPE_INVALID",
+        message="contract hash mismatch: interface declares " + "0" * 64)
+    add("native_short_contract_hash",
+        base_native.replace(f'(contract-hash "{base_contract}")',
+                            '(contract-hash "abcd")', 1),
+        code="E_TYPE_INVALID", message="invalid contract hash")
+    add("native_malformed_codegen_hash",
+        base_native.replace(f'(codegen-hash "{ANH_EMPTY_CODEGEN_HASH}")',
+                            '(codegen-hash "xyz")', 1),
+        code="E_TYPE_INVALID", message="invalid codegen hash")
+    add("native_bad_abi_field",
+        base_native.replace("(layout-version 1)", "(bogus 1)", 1),
+        code="E_TYPE_INVALID", message="unknown field in (abi ...) section")
+    add("native_abi_missing_field",
+        base_native.replace(" (layout-version 1)", "", 1),
+        code="E_TYPE_INVALID", message="incomplete (abi ...) section")
+    add("native_malformed_abi_placement",
+        base_native.replace("  (abi ", "(abi ", 1),
+        code="E_TYPE_INVALID",
+        message="malformed (abi ...) placement in native interface")
+    dup_abi = (
+        '  (abi (version 1) (layout-version 1) '
+        '(target "x86_64-pc-linux-gnu") '
+        f'(compiler-version "{version}") '
+        f'(contract-hash "{base_contract}") '
+        f'(codegen-hash "{ANH_EMPTY_CODEGEN_HASH}"))\n')
+    add("native_dup_abi",
+        native_anh_text(ANH_NATIVE_TYPES, version, abi_line=dup_abi + dup_abi),
+        code="E_TYPE_INVALID",
+        message="native interface sections must be module/abi/consts/types/"
+                "functions")
+    add("native_bad_module",
+        base_native.replace("(module probe.lib)", "(module)", 1),
+        code="E_TYPE_INVALID",
+        message="invalid module declaration in native interface")
+
+    return cases
+
+
+ANH_MUTATION_TOKENS = [
+    b"(", b")", b"()", b"(closures", b"(closures (abi-version 1))",
+    b"(closure", b"(capture-env", b"(abi", b"(version 1)", b"(types",
+    b"(functions", b"(consts", b"(const", b"(fn", b"add2", b"u32",
+    b"bogus", b"#|", b"|#", b'"unterminated', b"\x00", b"\xff",
+    b"(abi-version 99)", b"(layout-version 2)", b"(target \"aarch64\")",
+    b'"0.9.9"', b"ret", b"params", b"effects", b"move", b"borrow",
+    b"(type", b"(field", b"(export c)",
+]
+
+
+def mutate_anh(rng, src):
+    data = bytearray(src)
+    mode = rng.randrange(5)
+    if mode == 0:
+        pos = rng.randrange(len(data) + 1)
+        tok = rng.choice(ANH_MUTATION_TOKENS)
+        data[pos:pos] = tok
+    elif mode == 1 and data:
+        pos = rng.randrange(len(data))
+        end = min(len(data), pos + rng.randrange(1, 20))
+        del data[pos:end]
+    elif mode == 2 and data:
+        pos = rng.randrange(len(data))
+        end = min(len(data), pos + rng.randrange(1, 10))
+        data[pos:end] = rng.choice(ANH_MUTATION_TOKENS)
+    elif mode == 3 and data:
+        data = data[:rng.randrange(len(data) + 1)]
+    else:
+        pos = rng.randrange(len(data) + 1)
+        data[pos:pos] = bytes([rng.randrange(256)])
+    return bytes(data)
+
+
+def require_anh_check_reject(label, proc, message=None):
+    if proc.returncode != 1:
+        fail(f"{label}: expected exit 1 from anh --check, got "
+             f"{proc.returncode}", proc.stderr[:2000])
+    if proc.stdout:
+        fail(f"{label}: anh --check printed stdout on rejection",
+             proc.stdout[:500])
+    text = proc.stderr.decode("utf-8", "replace")
+    first = text.splitlines()[0] if text.splitlines() else ""
+    has_code = any(CODE_RE.match(m.group(1))
+                   for m in DIAG_LINE_RE.finditer(text))
+    if not (first.startswith("anh check failed") or has_code):
+        fail(f"{label}: missing stable anh --check diagnostic",
+             "got: " + repr(first), proc.stderr[:2000])
+    if message is not None and message not in text:
+        fail(f"{label}: anh --check diagnostic message mismatch",
+             f"expected substring {message!r}", text[:2000])
+
+
+def run_anh_corpus():
+    started = time.monotonic()
+    seed_dir = TMP / "anh_seed"
+    seed_dir.mkdir(parents=True, exist_ok=True)
+    seed_src = seed_dir / "lib.anl"
+    seed_src.write_text(ANH_SOURCE_TYPED, encoding="utf-8")
+    native_typed_path = seed_dir / "native.anh"
+    r = invoke([ANLANG, "anh", "--native", seed_src, "-o", native_typed_path],
+               "anh/seed-native")
+    if r.returncode != 0 or r.stderr or not native_typed_path.exists():
+        fail("anh/seed-native: native .anh generation failed",
+             r.stdout[:500], r.stderr[:2000])
+    native_typed_bytes = native_typed_path.read_bytes()
+    match = re.search(rb'\(compiler-version "([^"]+)"\)', native_typed_bytes)
+    if match is None:
+        fail("anh/seed-native: missing compiler-version in native .anh",
+             native_typed_bytes[:500])
+    version = match.group(1).decode("utf-8")
+
+    cases = build_anh_cases(version)
+    for case in cases:
+        name = case["name"]
+        label = "anh/" + name
+        lib = write_bytes_case("anh_" + name, "lib.anh", case["data"])
+        case_dir = lib.parent
+        consumer = case_dir / "main.anl"
+        consumer.write_text(ANH_CONSUMER_SOURCE, encoding="utf-8")
+        source = case_dir / "lib.anl"
+        source.write_text(case["source"], encoding="utf-8")
+        r = invoke([ANLANG, "check", consumer], label)
+        if case["expect"] == "accept":
+            if r.returncode != 0 or r.stderr or b"check ok:" not in r.stdout:
+                fail(f"{label}: positive baseline rejected",
+                     r.stdout[:500], r.stderr[:2000])
+            verify_accepted_ir(label, consumer)
+            if case["check_anh"]:
+                ra = invoke([ANLANG, "anh", "--check", lib, source],
+                            label + "/anh-check")
+                if (ra.returncode != 0 or ra.stderr or
+                        b"anh check ok: probe.lib" not in ra.stdout):
+                    fail(f"{label}: baseline anh --check failed",
+                         ra.stdout[:500], ra.stderr[:2000])
+            STATS["anh_accepts"] += 1
+        else:
+            require_reject(label, r, allow_format=case["allow_format"],
+                           expected=case["code"], message=case["message"])
+            verify_reject_artifacts(label, consumer,
+                                    allow_format=case["allow_format"],
+                                    expected=case["code"],
+                                    message=case["message"], strict=True,
+                                    allow_build_diag=True)
+            if case["check_anh"]:
+                ra = invoke([ANLANG, "anh", "--check", lib, source],
+                            label + "/anh-check")
+                require_anh_check_reject(label + "/anh-check", ra)
+            STATS["anh_rejects"] += 1
+        STATS["anh_fixed"] += 1
+
+    rng = random.Random(CLOSURES_ANH_SEED)
+    seeds = [ANH_LEGACY_FN.encode("utf-8"),
+             native_typed_bytes,
+             ANH_LEGACY_TYPED.encode("utf-8")]
+    for idx in range(ANH_MUTATIONS):
+        data = mutate_anh(rng, seeds[idx % len(seeds)])
+        label = f"anh/mut_{idx:03d}"
+        lib = write_bytes_case("anh_mut_" + f"{idx:03d}", "lib.anh", data)
+        case_dir = lib.parent
+        consumer = case_dir / "main.anl"
+        consumer.write_text(ANH_CONSUMER_SOURCE, encoding="utf-8")
+        r = invoke([ANLANG, "check", consumer], label)
+        if r.returncode == 0:
+            if r.stderr or b"check ok:" not in r.stdout:
+                fail(f"{label}: accepted mutant check output invalid",
+                     r.stdout[:500], r.stderr[:2000])
+            verify_accepted_ir(label, consumer)
+            STATS["anh_accepts"] += 1
+        else:
+            require_reject(label, r, allow_format=True)
+            STATS["anh_rejects"] += 1
+        STATS["anh_mutated"] += 1
+    elapsed = time.monotonic() - started
+    print(f"anh interface corpus ok: fixed={STATS['anh_fixed']} "
+          f"mutated={ANH_MUTATIONS} accepts={STATS['anh_accepts']} "
+          f"rejects={STATS['anh_rejects']} seed=0x{CLOSURES_ANH_SEED:x} "
+          f"elapsed={elapsed:.2f}s")
+
+
+# ---------------------------------------------------------------------------
 # Bounded deterministic valid-program generator
 # ---------------------------------------------------------------------------
 
@@ -1677,6 +2394,7 @@ def main():
     started = time.monotonic()
     run_source_corpus()
     run_core_corpus()
+    run_anh_corpus()
     run_valid_generator()
     check_no_closure_stability()
     elapsed = time.monotonic() - started
@@ -1688,9 +2406,14 @@ def main():
         f"source_rejects={STATS['source_rejects']} "
         f"core_rejects={STATS['core_rejects']} "
         f"core_positives={STATS['core_positives']} "
+        f"anh_fixed={STATS['anh_fixed']} "
+        f"anh_mutated={STATS['anh_mutated']} "
+        f"anh_accepts={STATS['anh_accepts']} "
+        f"anh_rejects={STATS['anh_rejects']} "
         f"valid_programs={STATS['valid_positives']} "
         f"stability_checks={STATS['stability_checks']} "
-        f"seeds=0x{CLOSURES_SOURCE_SEED:x}/0x{CLOSURES_VALID_SEED:x} "
+        f"seeds=0x{CLOSURES_SOURCE_SEED:x}/0x{CLOSURES_VALID_SEED:x}/"
+        f"0x{CLOSURES_ANH_SEED:x} "
         f"elapsed={elapsed:.2f}s")
     print("CLOSURES_FUZZ_OK")
     print("closures fuzz smoke ok")

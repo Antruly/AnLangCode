@@ -11,6 +11,27 @@ conventional commit subjects.
 
 ### Added
 
+- Stage 6 closure fuzz gate `.anh` malformed interface corpus
+  (`docs/CLOSURES.md`, `docs/SECURITY_TESTING.md`, `docs/DUAL_ABI.md`,
+  `make closures-fuzz-test` / `tests/closures_fuzz_smoke.py`, marker
+  `CLOSURES_FUZZ_OK`, seed `0x5EED0F0E`): 92 fixed `.anh` cases (4 accepting
+  legacy/native closure-free baselines verifying `check ok`, deterministic
+  `emit-llvm`/`lower` and `anh --check`, plus 88 rejects) cover public closure
+  types in legacy/native functions/types/enum variants/arrays/consts/trait
+  sections, malformed `(closures ...)` segments, wrong version/root/truncated/
+  duplicate/unknown sections, malformed types/functions/duplicate or unknown
+  fields and malformed consts, and native ABI metadata mismatches
+  (`abi`/`layout`/`target`/`compiler-version`/`contract-hash`/`codegen-hash`,
+  missing/unknown fields, bad placement, duplicate `(abi ...)`), each via a
+  real `.anl` consumer import through `anlangc check` with exit 1, stable
+  diagnostic code/message and no IR/binary/cache artifact, plus `anh --check`
+  rejection where applicable; 120 fixed-seed mutations over three valid legacy/
+  native `.anh` seeds assert no crash/timeout, exit code only `0`/`1`, stable
+  diagnostic code on rejects and deterministic IR/lower for accepted cosmetic
+  mutants. Also fixes legacy `.anh --check` comparing type entries by the
+  `struct`/`enum`/`opaque` kind atom instead of the declaration name, locked
+  by the typed legacy baseline; updates stage 6 status, language completion
+  matrix notes, AI tooling/skill docs, Makefile help and sync expectations.
 - Closure call microbenchmark and binary-size gate stage 6
   (`docs/CLOSURES.md`, `docs/BENCHMARKS.md`, `docs/SECURITY_TESTING.md`,
   `make closures-bench-test` / `tests/closure_bench_smoke.py`, marker

@@ -6975,7 +6975,7 @@ static bool anh_collect_actual(const anl_sexpr *consts,
   }
   for (size_t i = 1; i < types->as.list.len; ++i) {
     const anl_sexpr *t = types->as.list.items[i];
-    const anl_sexpr *nm = t->as.list.items[1];
+    const anl_sexpr *nm = t->as.list.items[2];
     anl_buf b;
     anl_buf_init(&b);
     bool ok = anh_emit_type_canonical(&b, t, false);

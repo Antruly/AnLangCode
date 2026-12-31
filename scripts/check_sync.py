@@ -1120,9 +1120,12 @@ if not security_doc_path.is_file():
 else:
     security_doc = security_doc_path.read_text()
     for needle in ("make closures-fuzz-test", "tests/closures_fuzz_smoke.py",
-                   "CLOSURES_FUZZ_OK"):
+                   "CLOSURES_FUZZ_OK", "Malformed `.anh` interface corpus",
+                   "0x5EED0F0E"):
         if needle not in security_doc:
             errors.append(f"docs/SECURITY_TESTING.md missing {needle!r}")
+    if "0x5EED0F0E" not in closures_doc:
+        errors.append("docs/CLOSURES.md missing .anh corpus seed 0x5EED0F0E")
     for needle in ("make closures-bench-test", "tests/closure_bench_smoke.py",
                    "CLOSURES_BENCH_OK"):
         if needle not in security_doc:

@@ -218,6 +218,29 @@ deterministic, Python-stdlib only and bounded in input size and runtime:
   `capture.get` and `capture.set` invalid forms/arities/types/slots, plus one
   Core positive control. Every reject must exit `1` with a stable `E_*`
   diagnostic code and no IR/binary artifact.
+- **Malformed `.anh` interface corpus** (seed `0x5EED0F0E`): 92 fixed `.anh`
+  cases imported by a real `.anl` consumer through `anlangc check`; 4
+  accepting baselines (legacy function-only, legacy typed, legacy public
+  const, and compiler-generated native typed `(anh 1 ... (abi ...))` without
+  closures) verify `check ok` plus deterministic `emit-llvm`/`lower`, with
+  `anh --check` acceptance for the legacy function-only and native typed
+  cases; 88 rejects cover closure types in legacy/native public function
+  params/returns, struct fields, enum payloads, nested arrays, move/borrow/
+  unsafe closure types, closure const types and traits sections, malformed
+  `(closures ...)` sections/fields, wrong `anh` version/root opcode, missing
+  or duplicate sections, malformed/truncated/empty/NUL/invalid-UTF-8/deeply
+  nested structure, malformed types/functions/duplicate names and malformed/
+  duplicate/overflow consts, and native ABI metadata errors (`abi`/`layout`/
+  `target`/`compiler-version`/`contract-hash`/`codegen-hash`, missing/unknown
+  fields, bad placement and duplicate `(abi ...)`). Every reject must exit
+  `1` with a stable diagnostic code (`E_*`/`FORMAT`) and message, no
+  crash/signal/timeout/sanitizer output, and no IR/binary/cache artifact from
+  `emit-llvm`/`build`; `anh --check` rejections are asserted where applicable.
+  A 120-case fixed-seed mutation pass over three valid `.anh` seeds (legacy
+  function-only, legacy typed and generated native typed) inserts/deletes/
+  replaces/truncates/flips bytes, requiring no crash/timeout, exit code only
+  `0`/`1`, stable diagnostic code on rejects, and `check ok` plus deterministic
+  IR/lower for accepted cosmetic mutants.
 - **Valid closure generator** (seed `0x5EED0F0D`): 14 bounded programs covering
   zero-capture, Copy (snapshot), move (scalar and non-Copy struct), shared
   borrow, mutable borrow (scalar and struct) and unsafe (Copy, rawptr, move)
@@ -230,8 +253,9 @@ deterministic, Python-stdlib only and bounded in input size and runtime:
 
 Resource bounds: 5 s timeout per `anlangc check`, 180 s for native build/run,
 256 KiB combined output cap per command; the corpus is fixed-size (100 + 120
-source cases, 47 Core rejects, 14 valid programs). Local verification completed
-in roughly 7 seconds before adding sanitizer runtime overhead.
+source cases, 47 Core rejects, 92 + 120 `.anh` cases, 14 valid programs). Local
+verification completed in roughly 7 seconds before adding sanitizer runtime
+overhead (source ~3 s, Core ~0.5 s, `.anh` ~2.1 s, valid generator ~1.5 s).
 
 ## Closure call microbenchmark and binary-size gate
 
@@ -276,4 +300,9 @@ recorded in `docs/BENCHMARKS.md`.
 - Real platform paths for kqueue/IOCP and Windows cross-compilation are not
   exercised by this Linux gate.
 - Native sanitizer detection relies on the existing `LD_PRELOAD` libasan
-  convention used by the other dual-backend suites.
+  convention used by the other dual-backend suites; the `.anh` corpus itself
+  does not depend on `libasan`.
+- The `.anh` corpus is a deterministic fixed-seed negative/mutation corpus,
+  not a coverage-guided interface fuzzer; it targets interface parsing,
+  validation and closure-interface rejection, not semantic equivalence of
+  arbitrary `.anh` bodies.
