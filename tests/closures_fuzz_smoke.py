@@ -1573,7 +1573,7 @@ def build_anh_cases(version):
                f"    (trait T (fn m (params (f {clos_param})) (ret u32) "
                "(effects))))\n",
                code="E_TYPE_INVALID",
-               message="native interface sections must be module/abi/consts/"
+               message="native interface sections must be module/abi/[(deps ...)]/[(consts ...)]/"
                        "types/functions")
 
     # Malformed `(closures ...)` sections and fields.
@@ -1599,12 +1599,12 @@ def build_anh_cases(version):
     add_native("native_closures_section",
                ANH_NATIVE_FNS + "  (closures (abi-version 1))\n",
                code="E_TYPE_INVALID",
-               message="native interface sections must be module/abi/consts/"
+               message="native interface sections must be module/abi/[(deps ...)]/[(consts ...)]/"
                        "types/functions")
     add_native("native_closures_malformed",
                ANH_NATIVE_FNS + "  (closures (bogus))\n",
                code="E_TYPE_INVALID",
-               message="native interface sections must be module/abi/consts/"
+               message="native interface sections must be module/abi/[(deps ...)]/[(consts ...)]/"
                        "types/functions")
 
     # Invalid/truncated interface structure and wrong versions.
@@ -1903,8 +1903,8 @@ def build_anh_cases(version):
     add("native_dup_abi",
         native_anh_text(ANH_NATIVE_TYPES, version, abi_line=dup_abi + dup_abi),
         code="E_TYPE_INVALID",
-        message="native interface sections must be module/abi/consts/types/"
-                "functions")
+        message="native interface sections must be module/abi/[(deps ...)]/[(consts ...)]/"
+                "types/functions")
     add("native_bad_module",
         base_native.replace("(module probe.lib)", "(module)", 1),
         code="E_TYPE_INVALID",
