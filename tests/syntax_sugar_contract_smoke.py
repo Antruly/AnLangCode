@@ -208,6 +208,21 @@ def expect_reject(name, source, code, *needles, all_commands=False,
     NEGATIVE += 1
 
 
+GOLDEN_FILES = {
+    "syntax_sugar_match": (
+        "tests/cases/syntax_sugar_match.anl",
+        "tests/cases/syntax_sugar_match.anlir",
+    ),
+    "syntax_sugar_defer": (
+        "tests/cases/syntax_sugar_defer.anl",
+        "tests/cases/syntax_sugar_defer.anlir",
+    ),
+    "syntax_sugar_coro": (
+        "tests/cases/syntax_sugar_coro.anl",
+        "tests/cases/syntax_sugar_coro.anlir",
+    ),
+}
+
 GOLDENS = [
     ("match", "syntax_sugar_match", b"6\n", [
         "result.make-ok", "result.make-err", "result.ok-place",
@@ -227,8 +242,9 @@ GOLDENS = [
 def test_goldens():
     global GOLDEN, POSITIVE, SANITIZED
     for label, base, expected, markers in GOLDENS:
-        anl = CASES / f"{base}.anl"
-        golden = CASES / f"{base}.anlir"
+        anl_rel, golden_rel = GOLDEN_FILES[base]
+        anl = ROOT / anl_rel
+        golden = ROOT / golden_rel
         if not anl.is_file() or not golden.is_file():
             fail(f"golden {label}: fixture missing")
         golden_bytes = golden.read_bytes()
