@@ -211,7 +211,7 @@ place := $NAME
 | `(reborrow.mut !L REGION %r)` | `(ref-mut REGION T)` | 从已有独占引用派生独占视图 |
 | `(loan.end !L)` | 无 | 结束指定贷款 |
 
-贷款 ID 在函数内唯一；`loan.end` 必须指向已创建的贷款。`shared.borrow`、`index.*` 等产生引用的指令同样声明贷款 ID。重借用的父贷款由引用的来源自动确定；源引用来自 `capture.get`（无来源贷款）时贷款键绑定到该引用临时量（`@handle:`），因此 `reborrow.shared`/`reborrow.mut` 之后对源捕获引用的 `store`/`deref` 使用按重叠键与共享/独占语义检查冲突（闭包 lift 中 `with-borrow`/`with-borrow-mut` 即生成此类 `reborrow.*` + `loan.end`）。
+贷款 ID 在函数内唯一；`loan.end` 必须指向已创建的贷款。`shared.borrow`、`index.*` 等产生引用的指令同样声明贷款 ID。重借用的父贷款由引用的来源自动确定；源引用来自 `capture.get`（无来源贷款）时贷款键绑定到该引用临时量（`@handle:`），因此 `reborrow.shared`/`reborrow.mut` 之后对源捕获引用的 `store`/`deref` 使用按重叠键与共享/独占语义检查冲突（闭包 lift 中 `with-borrow`/`with-borrow-mut` 即生成此类 `reborrow.*` + `loan.end`）。S3b-d 嵌套外层闭包不新增 Core 指令/类型：`(capture.env (move $f))` 接收直接闭包值（`$f` 类型可含嵌套 `borrow-mut` 捕获类型），源独占贷款集合随 `capture.env`→`closure.make`→`store` 转移到外层闭包值并被外层 `closure.drop`/消费调用结束；闭合类型/`capture-env` 嵌套文本保持不变，解释器与 LLVM 递归 drop 内层闭包，无运行期区域/贷款指令。
 
 ### 4.5 区域和索引
 

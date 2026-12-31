@@ -3694,6 +3694,13 @@ static const anl_sexpr *type_first_borrow_closure_region(anl_ctx *ctx,
         if (is_form(cap, "borrow-mut") && cap->as.list.len == 3u) {
           return cap->as.list.items[1];
         }
+        if (is_list(cap) && cap->as.list.len >= 2u) {
+          const anl_sexpr *cap_type =
+              cap->as.list.items[cap->as.list.len - 1u];
+          const anl_sexpr *r = type_first_borrow_closure_region(
+              ctx, cap_type, depth + 1);
+          if (r != NULL) return r;
+        }
       }
     }
     return NULL;
@@ -3744,27 +3751,11 @@ static bool type_contains_borrow_mut_closure(anl_ctx *ctx,
   return false;
 }
 
-static bool type_is_borrow_mut_closure_value(anl_ctx *ctx,
-                                               const anl_sexpr *t) {
-  if (ctx == NULL || t == NULL || !is_list(t) || !type_is_closure_expr(t)) {
-    return false;
-  }
-  for (size_t i = 1; i < t->as.list.len; ++i) {
-    const anl_sexpr *part = t->as.list.items[i];
-    if (!is_form(part, "captures")) continue;
-    for (size_t j = 1; j < part->as.list.len; ++j) {
-      const anl_sexpr *cap = part->as.list.items[j];
-      if (is_form(cap, "borrow-mut") && cap->as.list.len == 3u) return true;
-    }
-  }
-  return false;
-}
-
 static bool reject_nested_borrow_mut_call_arg(anl_ctx *ctx,
                                               const anl_sexpr *arg_type,
                                               const anl_sexpr *at) {
   if (!type_contains_borrow_mut_closure(ctx, arg_type, 0) ||
-      type_is_borrow_mut_closure_value(ctx, arg_type)) {
+      type_is_closure_expr(arg_type)) {
     return false;
   }
   (void)fail_code(ctx, at, ANL_DIAG_UNSUPPORTED, "TYPE",
@@ -5958,7 +5949,10 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
                          "closure captures of borrowed references are not "
                          "supported in this version");
       }
-      if (type_contains_borrow_mut_closure(ctx, var->type, 0u)) {
+      const bool capture_closure_value =
+          is_list(var->type) && type_is_closure_expr(var->type);
+      if (type_contains_borrow_mut_closure(ctx, var->type, 0u) &&
+          !(is_move_cap && capture_closure_value)) {
         return fail_code(ctx, cap, ANL_DIAG_UNSUPPORTED, "TYPE",
                          "nested closure captures of borrow-mut closures are "
                          "not supported in this version");
@@ -6024,6 +6018,18 @@ static bool lower_closure_expr(anl_fn_gen *g, const anl_sexpr *expr,
       if (is_move_cap && var->borrow_loan_count > 0u) {
         return fail_code(ctx, cap, ANL_DIAG_E_LOAN_CONFLICT, "ANL",
                          "place conflicts with an active loan");
+      }
+      if (is_move_cap && var->borrowed_source_count > 0u) {
+        for (size_t bi = 0; bi < var->borrowed_source_count; ++bi) {
+          if (borrow_source_count >= ANL_MAX_CLOSURE_CAPTURES) {
+            return fail(ctx, cap, "too many closure captures");
+          }
+          borrow_sources[borrow_source_count] = var->borrowed_sources[bi];
+          borrow_sources_mut[borrow_source_count] =
+              var->borrowed_sources_mut[bi];
+          borrow_source_count += 1u;
+        }
+        var->borrowed_source_count = 0u;
       }
       if (is_move_cap) var->consumed = true;
       task->captures[task->capture_count].name = cname;

@@ -376,6 +376,49 @@ def test_positive_borrow_mut():
     (return (add r x))))
 ''', expected_ret=8)
 
+    # Nested outer closure captures a borrow-mut closure by move (S3b-d):
+    # repeated calls through the moved inner closure, drop releases the inner
+    # closure and its exclusive loan on the source, and the source is reusable.
+    check_positive_dual("nested_outer_move", '''(anl 1
+  (module smoke.bmut_nested_outer)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let a (call.fn g))
+    (let b (call.fn g))
+    (drop g)
+    (set x (const u32 100))
+    (return (add a (add b x)))))
+''', expected_ret=114)
+
+    # Outer nested capture constructed inside a callee from a closure
+    # parameter (S3b-b interaction).
+    check_positive_dual("nested_outer_callee_capture", '''(anl 1
+  (module smoke.bmut_nested_callee)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let v (call.fn g))
+    (drop g)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 3)))
+              (return (deref x))))
+    (let r (call apply f))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=14)
+
     # Import rewrite: imported module constructs/calls a borrow-mut closure.
     d = TMP / "import_case"
     d.mkdir(parents=True, exist_ok=True)
@@ -621,6 +664,94 @@ def test_positive_core():
     POS += 1
 
 
+    # Hand-written Core outer closure nesting a borrow-mut closure by move:
+    # the inner loan stays active across calls; closure.drop ends it and the
+    # source is reusable afterwards.
+    ns = '''(anlir 1
+  (module smoke.bmut_core_nested)
+  (functions
+    (fn main (params) (ret u32) (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+        (g (closure (params) (ret u32) (effects)
+                    (captures (move (closure (regions r) (params) (ret u32)
+                                            (effects)
+                                            (captures (borrow-mut r u32)))))))
+        (a u32) (b u32) (c u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 1))
+          (store $x %0)
+          (let %1 (capture.env (borrow-mut r $x)))
+          (let %2 (closure.make %1 anl_closure_smoke_2ebmut_core_nested__0))
+          (store $f %2)
+          (let %3 (capture.env (move $f)))
+          (let %4 (closure.make %3 anl_closure_smoke_2ebmut_core_nested__1))
+          (store $g %4)
+          (let %5 (call.closure $g))
+          (store $a %5)
+          (let %6 (call.closure $g))
+          (store $b %6)
+          (closure.drop $g)
+          (let %7 (copy $x))
+          (store $c %7)
+          (let %8 (copy $a))
+          (let %9 (copy $b))
+          (let %10 (copy $c))
+          (let %11 (arith wrap add u32 %8 %9))
+          (let %12 (arith wrap add u32 %11 %10))
+          (drop $c) (drop $b) (drop $a) (drop $x)
+          (return %12))))
+    (fn anl_closure_smoke_2ebmut_core_nested__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry
+        (let %0 (capture.get $e 0))
+        (let %1 (const u32 9))
+        (store (deref %0) %1)
+        (let %2 (copy (deref %0)))
+        (return %2))))
+    (fn anl_closure_smoke_2ebmut_core_nested__1
+      (params (e (capture-env (move (closure (regions r) (params) (ret u32)
+                                               (effects)
+                                               (captures (borrow-mut r u32)))))))
+      (ret u32) (effects)
+      (locals
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32)))))
+      (blocks (block @entry
+        (let %0 (capture.get $e 0))
+        (store $f %0)
+        (let %1 (call.closure $f))
+        (let %2 (move $f))
+        (capture.set $e 0 %2)
+        (return %1))))))
+'''
+    pn = write_case("core_nested_pos", "main.anlir", ns)
+    rn0 = run([ANLANG, "check", pn])
+    if rn0.returncode != 0 or b"check ok" not in rn0.stdout or rn0.stderr:
+        fail("core nested outer positive check failed", rn0.stdout, rn0.stderr)
+    rin = run([ANLANG, "run", pn])
+    if rin.returncode != 0 or rin.stdout != b"27\n" or rin.stderr:
+        fail("core nested outer positive interpreter mismatch", rin.stdout,
+             rin.stderr)
+    exen = TMP / "core_nested_pos.bin"
+    rbn = run([ANLANG, "build", pn, "-o", exen])
+    if rbn.returncode != 0 or not exen.exists():
+        fail("core nested outer positive build failed", rbn.stderr)
+    rnn = subprocess.run([str(exen)], cwd=str(ROOT), env=asan_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=180)
+    if rnn.returncode != 27 or rnn.stdout != b"" or rnn.stderr:
+        fail("core nested outer positive native mismatch",
+             f"rc={rnn.returncode}", "stdout=" + repr(rnn.stdout),
+             "stderr=" + repr(rnn.stderr))
+    POS += 1
+
+
 def test_negative_borrow_mut():
     global NEG, CMD_COUNT
     common_ret = "E_UNSUPPORTED"
@@ -702,25 +833,6 @@ def test_negative_borrow_mut():
 ''', "E_UNSUPPORTED", "TYPE",
        "borrow-mut closures cannot be stored in aggregates in this version")
 
-    expect_reject("callee_nested_capture", '''(anl 1
-  (module smoke.bmneg_callee_nested)
-  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
-                               (captures (borrow-mut r u32)))))
-    (ret u32) (effects alloc)
-    (let g (closure (params) (ret u32) (effects) (captures (move f))
-              (let r (call.fn f))
-              (return r)))
-    (drop g)
-    (return (const u32 0)))
-  (fn main (params) (ret u32) (effects alloc)
-    (let x (const u32 1))
-    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (return (deref x))))
-    (return (call apply f))))
-''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in "
-       "this version")
-
     expect_reject("source_read_before_pass", '''(anl 1
   (module smoke.bmneg_src_read_pass)
   (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
@@ -782,8 +894,8 @@ def test_negative_borrow_mut():
 ''', "E_UNSUPPORTED", "TYPE",
        "borrow-mut closures cannot be stored in aggregates in this version")
 
-    expect_reject("nested_capture_outer", '''(anl 1
-  (module smoke.bmneg_nested_outer)
+    expect_reject("nested_outer_use_after_move", '''(anl 1
+  (module smoke.bmneg_nested_uam)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
@@ -791,11 +903,24 @@ def test_negative_borrow_mut():
     (let g (closure (params) (ret u32) (effects) (captures (move f))
               (let r (call.fn f))
               (return r)))
+    (let v (call.fn f))
     (drop g)
-    (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in "
-       "this version")
+    (return v)))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("nested_outer_source_while_live", '''(anl 1
+  (module smoke.bmneg_nested_src)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let y x)
+    (drop g)
+    (return y)))
+''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
 
     expect_reject("nested_capture_inner", '''(anl 1
   (module smoke.bmneg_nested_inner)
@@ -1236,30 +1361,84 @@ def test_negative_borrow_mut():
        "borrow-mut closures cannot be stored in aggregates in this version",
        filename="main.anlir", core=True)
 
-    expect_reject("core_nested_capture", '''(anlir 1
-  (module smoke.bmneg_core_nested)
+    expect_reject("core_nested_outer_source_conflict", '''(anlir 1
+  (module smoke.bmneg_core_nested_conflict)
   (functions
     (fn main (params) (ret u32) (effects alloc)
       (locals
         (x u32)
         (f (closure (regions r) (params) (ret u32) (effects)
-                    (captures (borrow-mut r u32)))))
+                    (captures (borrow-mut r u32))))
+        (g (closure (params) (ret u32) (effects)
+                    (captures (move (closure (regions r) (params) (ret u32)
+                                            (effects)
+                                            (captures (borrow-mut r u32))))))))
       (blocks (block @entry
         (let %0 (const u32 1))
         (store $x %0)
         (let %1 (capture.env (borrow-mut r $x)))
-        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_nested__0))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_nested_conflict__0))
         (store $f %2)
         (let %3 (capture.env (move $f)))
-        (return %0))))
-    (fn anl_closure_smoke_2ebmneg_core_nested__0
+        (let %4 (closure.make %3 anl_closure_smoke_2ebmneg_core_nested_conflict__1))
+        (store $g %4)
+        (let %5 (copy $x))
+        (return %5))))
+    (fn anl_closure_smoke_2ebmneg_core_nested_conflict__0
       (regions r)
       (params (e (capture-env (borrow-mut r u32))))
       (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_nested_conflict__1
+      (params (e (capture-env (move (closure (regions r) (params) (ret u32)
+                                               (effects)
+                                               (captures (borrow-mut r u32)))))))
+      (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in "
-       "this version", filename="main.anlir", core=True)
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan",
+       filename="main.anlir", core=True)
+
+    expect_reject("core_nested_outer_return_escape", '''(anlir 1
+  (module smoke.bmneg_core_nested_escape)
+  (functions
+    (fn main (params)
+      (ret (closure (params) (ret u32) (effects)
+                    (captures (move (closure (regions r) (params) (ret u32)
+                                            (effects)
+                                            (captures (borrow-mut r u32)))))))
+      (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+        (g (closure (params) (ret u32) (effects)
+                    (captures (move (closure (regions r) (params) (ret u32)
+                                            (effects)
+                                            (captures (borrow-mut r u32))))))))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_nested_escape__0))
+        (store $f %2)
+        (let %3 (capture.env (move $f)))
+        (let %4 (closure.make %3 anl_closure_smoke_2ebmneg_core_nested_escape__1))
+        (store $g %4)
+        (let %5 (move $g))
+        (return %5))))
+    (fn anl_closure_smoke_2ebmneg_core_nested_escape__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))
+    (fn anl_closure_smoke_2ebmneg_core_nested_escape__1
+      (params (e (capture-env (move (closure (regions r) (params) (ret u32)
+                                               (effects)
+                                               (captures (borrow-mut r u32)))))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r", filename="main.anlir", core=True)
 
     expect_reject("core_return_escape", '''(anlir 1
   (module smoke.bmneg_core_escape)

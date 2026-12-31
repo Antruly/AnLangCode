@@ -276,6 +276,27 @@ def test_positive_calls():
             fail("top_level_pass: lowered Core used runtime region/loan op",
                  needle)
 
+    check_positive_dual("callee_nested_outer_capture", '''(anl 1
+  (module smoke.bmc_nested_outer)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let v (call.fn g))
+    (drop g)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let r (call apply f))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=15)
+
     check_positive_dual("callfn_closure_pass", '''(anl 1
   (module smoke.bmc_callfn)
   (fn main (params) (ret u32) (effects alloc)
@@ -681,24 +702,42 @@ def test_negative_calls():
 ''', "E_UNSUPPORTED", "TYPE",
        "borrow-mut closures cannot be stored in aggregates in this version")
 
-    expect_reject("callee_nested_capture", '''(anl 1
-  (module smoke.bmc_neg_nested)
+    expect_reject("callee_nested_outer_unconsumed", '''(anl 1
+  (module smoke.bmc_neg_nested_unconsumed)
   (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
                                (captures (borrow-mut r u32)))))
     (ret u32) (effects alloc)
     (let g (closure (params) (ret u32) (effects) (captures (move f))
               (let r (call.fn f))
               (return r)))
-    (drop g)
     (return (const u32 0)))
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (return (call apply f))))
-''', "E_UNSUPPORTED", "TYPE",
-       "nested closure captures of borrow-mut closures are not supported in "
-       "this version")
+''', "E_UNCONSUMED_VALUE", "V4",
+       "owned local is not consumed before return")
+
+    expect_reject("callee_nested_outer_source_live", '''(anl 1
+  (module smoke.bmc_neg_nested_src)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (let v (call.fn g))
+    (drop g)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let y x)
+    (let r (call apply f))
+    (return (add r y))))
+''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
 
     # Caller aggregate storage and lift-body consumption rules stay rejected.
     expect_reject("caller_aggregate_storage", '''(anl 1

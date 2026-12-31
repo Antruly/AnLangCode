@@ -11,6 +11,32 @@ conventional commit subjects.
 
 ### Added
 
+- Nested outer closure move capture of mutable-borrow closures S3b-d slice
+  (`docs/CLOSURES.md`, `make closures-borrow-mut-nested-test` /
+  `tests/closures_borrow_mut_nested_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_NESTED_OK`): an outer closure can now capture an
+  already-constructed `(borrow-mut x)` closure by `(move f)`, call it via
+  `call.fn` inside its lift body, and have `closure.drop`/consuming calls
+  recursively release the inner closure environment and end the transferred
+  exclusive loan on `x`; the source remains protected by `E_LOAN_CONFLICT`
+  while the outer closure lives and is reusable after drop/consume. Covers
+  mixed Copy/move capture ordering, branch/loop construction and drop, triple
+  move chains, unsafe outer closures, top-level and `call.fn` cross-function
+  passing (including callees constructing the outer wrapper), and import
+  rewriting with dual-backend parity; inner lift-body `(borrow-mut x)`
+  construction, outer/inner use-after-move and double drop, source
+  read/write/drop/move/shared-borrow/second-mutable-loan conflicts,
+  return/parameter escape (including `.anlir` Core negatives), struct/enum/
+  array storage, non-Copy inner capture move-out/capture-as-value and
+  by-value/borrow outer captures, missing `alloc`, unsafe call context keep
+  stable diagnostics; Core `capture.env (move P)` accepts direct closure
+  operands and transfers `cap_loans` to the outer environment, with nested
+  borrow-region return escape checked recursively; interpreter/LLVM reuse the
+  existing environment layout and recursive drop helpers with no runtime
+  format/ABI change, no new alias attributes and deterministic emit-llvm;
+  existing S3b-a/S3b-b gates convert the old outer nested-capture negatives
+  into dual-backend positives and add replacement negatives while the inner
+  lift-body capture negative stays rejected.
 - Stage 6 closure fuzz gate `.anh` malformed interface corpus
   (`docs/CLOSURES.md`, `docs/SECURITY_TESTING.md`, `docs/DUAL_ABI.md`,
   `make closures-fuzz-test` / `tests/closures_fuzz_smoke.py`, marker

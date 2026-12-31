@@ -366,6 +366,9 @@ closures-borrow-mut-call-test: all
 closures-borrow-mut-reborrow-test: all
 	python3 tests/closures_borrow_mut_reborrow_smoke.py
 
+closures-borrow-mut-nested-test: all
+	python3 tests/closures_borrow_mut_nested_smoke.py
+
 closures-unsafe-test: all
 	python3 tests/closures_unsafe_smoke.py
 
