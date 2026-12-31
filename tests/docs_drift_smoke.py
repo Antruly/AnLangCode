@@ -702,6 +702,20 @@ def gate_wiring_errors(root):
         errors.append("CI workflow missing import-limits-test step")
     if not (root / "tests" / "import_limits_smoke.py").is_file():
         errors.append("tests/import_limits_smoke.py missing")
+    if not re.search(r"^closures-bench-test\s*:", make_text, re.M):
+        errors.append("Makefile target closures-bench-test missing")
+    if "tests/closure_bench_smoke.py" not in make_text:
+        errors.append("Makefile closures-bench-test does not run tests/closure_bench_smoke.py")
+    for needle in ("closures-bench-test", "tests/closure_bench_smoke.py",
+                   "CLOSURES_BENCH_OK"):
+        if needle not in ai_text:
+            errors.append(f"docs/AI_TOOLING.md missing {needle!r}")
+    if "closures-bench-test" not in read_text(root / "scripts" / "check_sync.py"):
+        errors.append("scripts/check_sync.py missing closures-bench-test expectation")
+    if "make closures-bench-test" not in read_text(root / ".github" / "workflows" / "ci.yml"):
+        errors.append("CI workflow missing make closures-bench-test step")
+    if not (root / "tests" / "closure_bench_smoke.py").is_file():
+        errors.append("tests/closure_bench_smoke.py missing")
     return errors
 
 

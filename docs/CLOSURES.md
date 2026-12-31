@@ -1,10 +1,10 @@
 # 一等闭包与捕获设计 v0.1
 
-- 状态：规格设计与 S1/S2/S3a/S3b-a/S3b-b/S3b-c/S3c/S4-a/S4-b/S6 实现注记（2026-12-31）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获、S3b-b 可变借用闭包跨函数同步传参切片、S3b-c 可变借用捕获闭包重借切片、S3c unsafe 闭包最小切片、S4-a 互操作拒绝契约/审计门禁、S4-b 缓存指纹审计/1.0 文档边界与 S6 闭包 fuzz/负例语料门禁已落地，S3b 其余子集与 S4 其余子集尚未实现，阶段 6 其余基准/二进制大小等项仍待实现
+- 状态：规格设计与 S1/S2/S3a/S3b-a/S3b-b/S3b-c/S3c/S4-a/S4-b/S6 实现注记（2026-12-31）；阶段 0 门禁、S1 Copy 捕获、S2 拥有捕获/可变状态、S3a 共享借用捕获、S3b-a 可变借用捕获、S3b-b 可变借用闭包跨函数同步传参切片、S3b-c 可变借用捕获闭包重借切片、S3c unsafe 闭包最小切片、S4-a 互操作拒绝契约/审计门禁、S4-b 缓存指纹审计/1.0 文档边界、S6 闭包 fuzz/负例语料门禁以及 S6 闭包调用微基准/二进制大小门禁已落地，S3b 其余子集与 S4 其余子集尚未实现，阶段 6 其余项（`.anh` 专项畸形输入扩展与文档缺口最终收敛）仍待实现
 - 依据：[`docs/LANGUAGE_COMPLETION.md`](LANGUAGE_COMPLETION.md) `parse-frontend` 缺口「没有闭包语法」，以及 AnLang issue #1（LLVM 后端完整区域/`own`/`shared` lowering、双后端 parity、无缺少依据的 alias 假设、IR fuzz 与编译时间/二进制大小基准）和 issue #4（安全测试、fuzz 与性能门禁）
 - 依赖：[`.anl` 源语言格式](ANL_FORMAT.md)、[一等函数值](FUNCTION_VALUES.md)、[Core IR 与验证规则](CORE_IR.md)、[验证器设计](VALIDATOR.md)、[LLVM 后端](LLVM_BACKEND.md)、[泛型](GENERICS.md)、[trait 对象与方法值](TRAITS_OBJECTS.md)、[协程](COROUTINES.md)、[C 互操作与动态库](C_FFI.md)、[诊断错误码目录](DIAGNOSTICS.md)、[AI 工具链](AI_TOOLING.md)
 - 实现入口（计划）：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/abi/dual_abi.c`
-- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）、S3b-b 门禁 `make closures-borrow-mut-call-test`（`tests/closures_borrow_mut_call_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_CALL_OK`）、S3b-c 门禁 `make closures-borrow-mut-reborrow-test`（`tests/closures_borrow_mut_reborrow_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_REBORROW_OK`）、S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，成功标记 `CLOSURES_UNSAFE_OK`）、S4-a 门禁 `make closures-interop-test`（`tests/closures_interop_smoke.py`，成功标记 `CLOSURES_INTEROP_OK`）与 S6 门禁 `make closures-fuzz-test`（`tests/closures_fuzz_smoke.py`，成功标记 `CLOSURES_FUZZ_OK`）
+- 门禁：`make closures-spec-test`（`tests/closures_spec_smoke.py`，成功标记 `CLOSURES_SPEC_OK`）、S1 门禁 `make closures-copy-test`（`tests/closures_copy_smoke.py`，成功标记 `CLOSURES_COPY_OK`）、S2 门禁 `make closures-move-test`（`tests/closures_move_smoke.py`，成功标记 `CLOSURES_MOVE_OK`）与 S3a 门禁 `make closures-borrow-test`（`tests/closures_borrow_smoke.py`，成功标记 `CLOSURES_BORROW_OK`）与 S3b-a 门禁 `make closures-borrow-mut-test`（`tests/closures_borrow_mut_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_OK`）、S3b-b 门禁 `make closures-borrow-mut-call-test`（`tests/closures_borrow_mut_call_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_CALL_OK`）、S3b-c 门禁 `make closures-borrow-mut-reborrow-test`（`tests/closures_borrow_mut_reborrow_smoke.py`，成功标记 `CLOSURES_BORROW_MUT_REBORROW_OK`）、S3c 门禁 `make closures-unsafe-test`（`tests/closures_unsafe_smoke.py`，成功标记 `CLOSURES_UNSAFE_OK`）、S4-a 门禁 `make closures-interop-test`（`tests/closures_interop_smoke.py`，成功标记 `CLOSURES_INTEROP_OK`）与 S6 门禁 `make closures-fuzz-test`（`tests/closures_fuzz_smoke.py`，成功标记 `CLOSURES_FUZZ_OK`）与 S6 性能/大小门禁 `make closures-bench-test`（`tests/closure_bench_smoke.py`，成功标记 `CLOSURES_BENCH_OK`）
 - 阶段 0 历史约束：只新增规格、测试与同步文档，**不修改 `src/`**、不实现闭包语法或执行语义；S1 起按第 11 节实现 `src/`，实现注记见下。
 - S1 实现入口：`src/text/frontend.c`、`src/text/parser.c`、`src/text/anl_imports.c`、`src/text/summary.c`、`src/validate/check.c`、`src/validate/validate.c`、`src/validate/semantic.h`、`src/eval/eval.c`、`src/backend/llvm.c`、`src/main.c`。
 - S2 实现入口：`src/text/frontend.c`（`(move NAME)` 捕获、lift 本地恢复、移出/可变规则）、`src/text/parser.c`、`src/validate/semantic.h`、`src/validate/check.c`、`src/validate/validate.c`、`src/eval/eval.c`、`src/backend/llvm.c`。
@@ -432,7 +432,9 @@ S1/S2 当前行为要点（完整断言见 `tests/closures_copy_smoke.py` 与 `t
 **S4-b 实现注记（2026-12-30）**：缓存指纹审计与 1.0 文档边界已落地（不改语言语义、不开放 ABI、不新增缓存字段）：核实 `.anlcache` 规范化源码/展开导入哈希、`.anlinstcache` 模板/类型实参/区域形状键、模块图哈希、trait/impl 契约与 `.anh` 公开拒绝路径均已覆盖闭包签名、捕获模式/类型（copy/move/borrow/borrow-mut）、unsafe safety、布局与 lift 体变化，未发现真实缓存失效或误命中漏洞；S4-b 决策保持模块内部具体泛型实例以闭包类型作类型实参的既有单态化行为并在文档与测试中显式锁定（不进入 `.anh` 公开接口/模板）。`tests/closures_interop_smoke.py` 新增变体审计：六种闭包形态（copy/move/borrow/borrow-mut/unsafe/布局签名）构建指纹互异且公开 `.anh` 字节一致并拒绝泄露 `closure`/`anl_closure_`/`closures_codegen`；导入源码闭包修改使入口构建缓存失效；五种泛型闭包类型实参（copy/move/unsafe/签名/捕获类型）产生互异 `.anlinstcache` 键；存在有效缓存时公开接口闭包变更仍按 `E_UNSUPPORTED [INTERFACE]` 拒绝且不覆盖既有 `.anh`，泛型模板闭包在 `check`/`build` 均拒绝且不复用旧缓存；`closures_codegen` 与 `(closures ...)` 在 1.0 继续保持仅预留不实现。
 
 
-**S6 实现注记（2026-12-31）**：闭包 fuzz/负例语料门禁 `make closures-fuzz-test`（`tests/closures_fuzz_smoke.py`，输出 `CLOSURES_FUZZ_OK` 与 `closures fuzz smoke ok`）已落地：固定种子（`0x5EED0F0C`/`0x5EED0F0D`）生成与变异 `.anl` 闭包源语料，覆盖 Copy/move/borrow/borrow-mut/unsafe 捕获、嵌套闭包、畸形与截断捕获/参数列表、非法类型/效果、超长捕获/参数/效果列表与深层嵌套边界；每个拒绝输入要求退出码 1、稳定诊断码且无 IR/二进制产物，接受输入校验 `emit-llvm`/`lower` 确定性；Core `.anlir` 闭包类型与 `capture.env`/`closure.make`/`call.closure`/`closure.drop`/`capture.get`/`capture.set` 畸形语料要求稳定 `E_*` 拒绝且无产物；14 个有界有效闭包程序覆盖双后端逐行对拍、ASan/LSan 预加载清洁运行、两次 `emit-llvm` SHA-256 一致与无闭包模块 IR/`.anh` 字节稳定。阶段 6 其余项（闭包调用微基准、二进制大小回归门禁、`.anh` 专项畸形输入扩展与文档缺口最终收敛）尚未实现，本注记不声称阶段 6 整体完成。
+**S6 实现注记（2026-12-31）**：闭包 fuzz/负例语料门禁 `make closures-fuzz-test`（`tests/closures_fuzz_smoke.py`，输出 `CLOSURES_FUZZ_OK` 与 `closures fuzz smoke ok`）已落地：固定种子（`0x5EED0F0C`/`0x5EED0F0D`）生成与变异 `.anl` 闭包源语料，覆盖 Copy/move/borrow/borrow-mut/unsafe 捕获、嵌套闭包、畸形与截断捕获/参数列表、非法类型/效果、超长捕获/参数/效果列表与深层嵌套边界；每个拒绝输入要求退出码 1、稳定诊断码且无 IR/二进制产物，接受输入校验 `emit-llvm`/`lower` 确定性；Core `.anlir` 闭包类型与 `capture.env`/`closure.make`/`call.closure`/`closure.drop`/`capture.get`/`capture.set` 畸形语料要求稳定 `E_*` 拒绝且无产物；14 个有界有效闭包程序覆盖双后端逐行对拍、ASan/LSan 预加载清洁运行、两次 `emit-llvm` SHA-256 一致与无闭包模块 IR/`.anh` 字节稳定。阶段 6 其余项（`.anh` 专项畸形输入扩展与文档缺口最终收敛）尚未实现；闭包调用微基准与二进制大小门禁见下一条注记，本注记不声称阶段 6 整体完成。
+
+**S6 性能与二进制大小门禁注记（2026-12-31）**：闭包调用微基准与二进制大小门禁 `make closures-bench-test`（`tests/closure_bench_smoke.py`，输出 `CLOSURES_BENCH_OK` 与 `closures bench smoke ok`）已落地，不依赖预装 libasan、不使用解释器计时：固定生成并 `anlangc build -O2` 编译 5 个等价原生程序（静态 `fnref` 基线、Copy 捕获闭包、move 捕获闭包、共享 borrow 捕获闭包、可变 borrow-mut 捕获闭包），每个程序在原生循环内执行 5,000,000 次同一 xor/add 递推并用 `std.time.monotonic_ns` 计时，输出 checksum 与循环耗时；9 轮交错运行校验 checksum 非空、跨变体一致且等于 Python 参考值，报告各变体 min/median 与每轮 closure/static 比值，门禁要求 min per-round 比值 `<= 6.0x`（本地正常 min 约 1.6x–2.2x，并发压力下最高约 2.9x，保留约 2x 余量；median 仅报告不作硬阈值，避免共享 CI 调度噪声误报）；二进制大小比较静态与各捕获闭包可执行文件的 `stat().st_size`，要求增长 `<= max(4096, 5% of static)` 字节，并二次重建断言大小确定一致；门禁自带合成失败自检（比值超限、二进制增长超限、输出 checksum 不一致、重建大小不确定均必须被拒绝）；实测与阈值记录于 `docs/BENCHMARKS.md`、`docs/SECURITY_TESTING.md`。阶段 6 剩余 `.anh` 专项畸形输入扩展与文档缺口最终收敛仍未实现，不声称阶段 6 整体完成。
 
 ### 阶段 0：规格与拒绝契约（已完成）
 
@@ -488,7 +490,7 @@ make consistency-test
 ### 阶段 6：安全、fuzz、性能与文档收敛（issue #4）
 
 - 范围：闭包负例语料与畸形输入 fuzz（Core/AST/`.anh`/`.anlir`）、ASan/UBSan/LSan 清理、贷款/区域/移动负例回归、闭包调用微基准与二进制大小门禁（对比静态 `fnref` 与等价捕获闭包，设定可接受阈值并检查无回归）、文档/技能/MCP 同步更新、`docs/LANGUAGE_COMPLETION.md` 能力矩阵缺口收敛（仅在双后端正/负/安全测试齐备后更新状态）。
-- 门禁：`make closures-fuzz-test`（新增）、`make fuzz-test`、`make fuzz-gate-test`、`make safety-test`、`make sanitize`、`make bench`、`make closures-parity-test`、`make closures-slots-test`（如新增槽位/扩展）、`make closures-spec-test`、`make docs-drift-test`、`make sync-test`、`make consistency-test`。
+- 门禁：`make closures-fuzz-test`（新增）、`make closures-bench-test`（新增）、`make fuzz-test`、`make fuzz-gate-test`、`make safety-test`、`make sanitize`、`make bench`、`make closures-parity-test`、`make closures-slots-test`（如新增槽位/扩展）、`make closures-spec-test`、`make docs-drift-test`、`make sync-test`、`make consistency-test`。
 - 验收：所有负例稳定诊断且无崩溃/泄漏；性能基线与二进制大小门禁通过并记录证据；文档同步检查全绿；`LANGUAGE_COMPLETION.md` 中「没有闭包语法」缺口按真实实现状态更新，未验证项显式标注而非伪造完成。
 
 ## 12. 非目标、风险与同步清单
@@ -511,7 +513,7 @@ make consistency-test
 | 闭包调用可变捕获与重入产生别名 | 独占/共享借用规则、调用期访问检查、不可 Copy 闭包值；解释器确定性拒绝、原生不发射无依据 `noalias` |
 | `.anh`/缓存字节漂移或增量失效不完整 | 公开接口禁止闭包类型；`closures_codegen` 在 1.0 仅预留不实现且对无闭包模块省略；构建/实例缓存用规范化源码、模板与闭包类型实参哈希覆盖闭包变体；两次输出哈希比对、变体指纹与负例篡改测试 |
 | 与泛型/trait/方法值/协程/FFI 组合复杂 | 按阶段拆分互操作矩阵，每阶段双后端与回归门禁；方法值语义保持不变并共用内部调用路径 |
-| issue #4 安全/fuzz/性能要求未闭环 | 阶段 6 专用负例语料/fuzz/基准/二进制大小门禁并接入 CI，未验证项显式记录 |
+| issue #4 安全/fuzz/性能要求未闭环 | 阶段 6 专用负例语料/fuzz/闭包调用微基准与二进制大小门禁（`make closures-fuzz-test`、`make closures-bench-test`）并接入 CI，未验证项显式记录 |
 
 ### 12.3 同步清单
 
@@ -520,7 +522,7 @@ make consistency-test
 - 文档：`docs/CLOSURES.md`、`docs/ANL_FORMAT.md`、`docs/FUNCTION_VALUES.md`、`docs/CORE_IR.md`、`docs/CORE_TEXT.md`、`docs/VALIDATOR.md`、`docs/LLVM_BACKEND.md`、`docs/GENERICS.md`、`docs/TRAITS_OBJECTS.md`、`docs/COROUTINES.md`、`docs/C_FFI.md`、`docs/DUAL_ABI.md`、`docs/DIAGNOSTICS.md`、`docs/LANGUAGE_COMPLETION.md`、`docs/AI_TOOLING.md`、`CHANGELOG.md`
 - 工具与同步：`Makefile`、`.github/workflows/ci.yml`、`scripts/check_sync.py`、`mcp/anlang_mcp.py`（如需工具描述/资源，但不新增闭包专用工具或标准库模块）、项目技能文档 `anlang/SKILL.md` 与 `anlang-dev/SKILL.md`
 - 标准库文档：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 必须逐字节一致；标准库模块列表与 MCP `List <N> standard library modules` 计数保持一致（当前 70 个模块；本规格不新增模块）
-- 测试：`tests/closures_spec_smoke.py`（当前门禁，输出 `CLOSURES_SPEC_OK`）以及阶段 1–6 新增的双后端/负例/ASan/LSan/fuzz/性能测试；不得削弱既有 `make test`、`make consistency-test`、`make docs-drift-test`、`make sync-test` 覆盖。
+- 测试：`tests/closures_spec_smoke.py`（当前门禁，输出 `CLOSURES_SPEC_OK`）以及阶段 1–6 新增的双后端/负例/ASan/LSan/fuzz/性能测试（含 `tests/closure_bench_smoke.py`，输出 `CLOSURES_BENCH_OK`）；不得削弱既有 `make test`、`make consistency-test`、`make docs-drift-test`、`make sync-test` 覆盖。
 
 ### 12.4 验证命令（阶段 0 与 S1 当前可执行）
 
@@ -530,6 +532,7 @@ make closures-spec-test
 make closures-copy-test
 make closures-interop-test
 make closures-fuzz-test
+make closures-bench-test
 make closures-borrow-mut-test
 make closures-borrow-mut-call-test
 make closures-borrow-mut-reborrow-test
@@ -540,4 +543,4 @@ make consistency-test
 make sanitize
 ```
 
-成功标记：`CLOSURES_SPEC_OK` / `closures spec smoke ok`、`CLOSURES_COPY_OK` / `closures copy smoke ok`、`CLOSURES_BORROW_MUT_CALL_OK` / `closures borrow mut call smoke ok`、`CLOSURES_BORROW_MUT_REBORROW_OK` / `closures borrow mut reborrow smoke ok`、`CLOSURES_INTEROP_OK` / `closures interop smoke ok` 与 `CLOSURES_FUZZ_OK` / `closures fuzz smoke ok`。
+成功标记：`CLOSURES_SPEC_OK` / `closures spec smoke ok`、`CLOSURES_COPY_OK` / `closures copy smoke ok`、`CLOSURES_BORROW_MUT_CALL_OK` / `closures borrow mut call smoke ok`、`CLOSURES_BORROW_MUT_REBORROW_OK` / `closures borrow mut reborrow smoke ok`、`CLOSURES_INTEROP_OK` / `closures interop smoke ok`、`CLOSURES_FUZZ_OK` / `closures fuzz smoke ok` 与 `CLOSURES_BENCH_OK` / `closures bench smoke ok`。

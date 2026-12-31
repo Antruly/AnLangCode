@@ -32,6 +32,39 @@ stderr 同时打印原始数值与阈值对比行。基线保存在
 并输出 `bench-size regression detected`。如需有意变更样例或编译器输出，运行
 `make bench-size-update` 更新基线并在同一变更中说明原因。
 
+## 闭包调用微基准与二进制大小门禁（`make closures-bench-test`）
+
+运行：
+
+```sh
+make closures-bench-test
+```
+
+实现位于 `tests/closure_bench_smoke.py`，对应 `docs/CLOSURES.md` 阶段 6（issue
+#4）的闭包调用性能与二进制大小回归门禁，不依赖预装 libasan，也不使用参考
+解释器计时，不改动 `make bench`/`make bench-size` 基线。脚本固定生成并使用
+`anlangc build <src> -O2 --force` 编译 5 个等价原生程序：
+
+- `static`：静态 `(fnref step)` 经 `(call.fn ...)` 调用；
+- `copy`：Copy 值捕获 `k` 的闭包；
+- `move`：`(move x)` 拥有捕获并 `set` 更新环境槽的闭包；
+- `borrow`：共享 `(borrow k)` 捕获闭包；
+- `borrow_mut`：可变 `(borrow-mut acc)` 捕获闭包。
+
+每个程序在原生循环内执行固定 5,000,000 次同一 xor/add 递推（避免编译期
+闭式折叠/消除循环），输出 `u64` checksum 与 `std.time.monotonic_ns` 测得的
+循环耗时；执行 9 轮交错运行并校验 checksum 非空、跨变体一致且等于 Python
+参考值。门禁报告各变体 min/median 与每轮 closure/static 比值，硬阈值为
+**min per-round 比值 `<= 6.0x`**（median 仅报告；本地正常约 1.6x–2.2x，
+3 路并发压力下最高约 2.9x，约 2x 余量用于吸收 CI 调度噪声）。二进制大小
+比较静态与各捕获闭包可执行文件的 `stat().st_size`，要求增长
+`<= max(4096, 5% of static)` 字节，并对每个变体二次重建断言大小完全一致；
+门禁内含合成失败自检（比值/二进制增长/输出 checksum/重建确定性），超限时
+非零退出。本机典型实测（Linux x86_64，clang 22.1.8，release `-O2`）：静态
+可执行文件 16,184 bytes，各闭包变体均为 16,400 bytes（增长 +216 bytes，
+预算 4096 bytes）；绝对耗时与比值随机器负载变化，门禁只作回归与正确性守卫。
+成功时打印实测值、阈值、`CLOSURES_BENCH_OK` 与 `closures bench smoke ok`。
+
 ## 集合模块基准与属性序列（`make collections-bench-test`）
 
 运行：

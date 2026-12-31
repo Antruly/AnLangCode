@@ -181,6 +181,7 @@ REQUIRED_TEXT = [
     "make closures-parity-test",
     "make closures-interop-test",
     "make closures-fuzz-test",
+    "make closures-bench-test",
     "make docs-drift-test",
     "make sync-test",
     "make consistency-test",

@@ -233,6 +233,39 @@ Resource bounds: 5 s timeout per `anlangc check`, 180 s for native build/run,
 source cases, 47 Core rejects, 14 valid programs). Local verification completed
 in roughly 7 seconds before adding sanitizer runtime overhead.
 
+## Closure call microbenchmark and binary-size gate
+
+`make closures-bench-test` (`tests/closure_bench_smoke.py`, marker
+`CLOSURES_BENCH_OK` and human line `closures bench smoke ok`) is the stage 6
+closure call performance and binary-size regression gate required by
+`docs/CLOSURES.md` (issue #4). It is deterministic, Python-stdlib only, does
+not depend on preloaded libasan, and does not use the reference interpreter for
+timing:
+
+- **Generated native programs** (`anlangc build -O2 --force`): equivalent
+  static `(fnref step)` baseline plus Copy-capture, move-capture, shared
+  `(borrow k)` capture and mutable `(borrow-mut acc)` capture closures. All run
+  a fixed 5,000,000-iteration xor/add recurrence inside the native binary and
+  print a checksum plus the loop duration from `std.time.monotonic_ns`.
+- **Correctness and timing**: 9 interleaved rounds; every checksum must be
+  non-empty, identical across variants and equal to the Python reference.
+  The gate reports per-variant min/median and per-round closure/static ratios,
+  and rejects any variant whose minimum per-round ratio exceeds `6.0x`
+  (measured local minimums are about 1.6x-2.2x; 3-way concurrent load reached
+  about 2.9x, leaving roughly 2x headroom; median ratios are reported but not
+  used as a hard threshold because of CI scheduling noise).
+- **Binary size**: compares `stat().st_size` of the static and closure
+  executables; growth must stay within `max(4096, 5% of static)` bytes (local
+  measurement: static 16,184 bytes, every closure variant 16,400 bytes, i.e.
+  +216 bytes). Each variant is rebuilt and must produce an identical size.
+- **Self-test**: synthetic ratio, binary-growth, checksum-mismatch and
+  non-deterministic-rebuild failures must all be rejected by the shared
+  evaluator before the gate accepts its measured values.
+
+The gate is a regression guard on a fixed workload, not a claim about absolute
+host performance; raw measurements and thresholds are printed on every run and
+recorded in `docs/BENCHMARKS.md`.
+
 ## Limitations
 
 - This is a deterministic mutation/differential gate, not a coverage-guided

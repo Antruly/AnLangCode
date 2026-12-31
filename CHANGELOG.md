@@ -11,6 +11,19 @@ conventional commit subjects.
 
 ### Added
 
+- Closure call microbenchmark and binary-size gate stage 6
+  (`docs/CLOSURES.md`, `docs/BENCHMARKS.md`, `docs/SECURITY_TESTING.md`,
+  `make closures-bench-test` / `tests/closure_bench_smoke.py`, marker
+  `CLOSURES_BENCH_OK`): compiles equivalent release `-O2` native programs for
+  a static `(fnref ...)` baseline and Copy/move/shared-borrow/mutable-borrow
+  capturing closures, times a fixed 5,000,000-iteration loop with in-program
+  `std.time.monotonic_ns` across 9 interleaved rounds, verifies matching
+  non-empty checksums against a Python reference, gates minimum per-round
+  closure/static ratios at `<= 6.0x` with min/median reporting, limits
+  binary-size growth to `max(4096, 5% of static)` bytes, asserts deterministic
+  rebuild sizes and self-tests synthetic ratio/size/output/rebuild failures;
+  does not depend on libasan or interpreter timing and leaves existing `bench`
+  and `bench-size` baselines unchanged.
 - Mutable-borrow capture reborrow S3b-c slice (`docs/CLOSURES.md`,
   `make closures-borrow-mut-reborrow-test` /
   `tests/closures_borrow_mut_reborrow_smoke.py`, marker
