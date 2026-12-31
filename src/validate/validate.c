@@ -6668,7 +6668,7 @@ static bool prepare_loan_and_temp_info(anl_fn_val *fnv) {
             }
           }
           if (!has_key) {
-            has_key = key_copy_text(fnv, "@ref:", items[3], &key, &key_len);
+            has_key = key_copy_text(fnv, "@handle:", items[3], &key, &key_len);
           }
         }
         if (!has_key) {

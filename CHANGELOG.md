@@ -11,6 +11,25 @@ conventional commit subjects.
 
 ### Added
 
+- Mutable-borrow capture reborrow S3b-c slice (`docs/CLOSURES.md`,
+  `make closures-borrow-mut-reborrow-test` /
+  `tests/closures_borrow_mut_reborrow_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_REBORROW_OK`): `(with-borrow NAME BIND BODY)` and
+  `(with-borrow-mut NAME BIND BODY)` inside closure bodies now reborrow a
+  `(borrow-mut NAME)` capture into temporary `(ref frame T)` / `(ref-mut frame
+  T)` loans lowered to Core `reborrow.shared`/`reborrow.mut` plus `loan.end`
+  (no runtime region/loan instructions or new alias attributes); scalar and
+  struct-field writes through the reborrow are visible to the capture source
+  and caller, sequential/branch/loop reborrows, scope-end loan termination,
+  direct capture writes after scope exit, cross-function called closures and
+  import rewriting work on both backends; conflicting capture reads/writes,
+  nested conflicting reborrows, writes through shared views, field-access
+  conflicts, reborrow-binding escape (`E_LOAN_END_LIVE_REF`) and non-Copy
+  move-out/drop/capture-as-value misuse keep stable diagnostics; Core
+  `reborrow.shared` now accepts `(ref-mut ...)` sources, origin-less capture
+  reference loans key to the source reference handle, and `.anlir`
+  positives/negatives, deterministic emit-llvm, ASan/LSan and no-closure
+  IR/`.anh` byte stability are gated.
 - Inline import expansion limit removal and low-stack refactor
   (`src/text/anl_imports.c`, `src/text/frontend.c`, `Makefile.win`,
   `docs/MODULES.md`, `docs/WINDOWS.md`, `make import-limits-test` /

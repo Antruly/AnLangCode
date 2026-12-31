@@ -10978,7 +10978,8 @@ static bool check_borrow_op(anl_fn_ctx *fc, const anl_sexpr *form,
   }
   const bool is_mut = atom_is(head, "reborrow.mut");
   if ((is_mut && source->kind != ANL_SEM_REF_MUT) ||
-      (!is_mut && source->kind != ANL_SEM_REF)) {
+      (!is_mut && source->kind != ANL_SEM_REF &&
+       source->kind != ANL_SEM_REF_MUT)) {
     return chk_fail(fc->checker, items[3], ANL_DIAG_TYPE_MISMATCH, "TYPE",
                     "reborrow source has the wrong reference kind");
   }

@@ -207,11 +207,11 @@ place := $NAME
 |---|---|---|
 | `(borrow.shared !L REGION place)` | `(ref REGION T)` | 创建共享贷款和引用 |
 | `(borrow.mut !L REGION place)` | `(ref-mut REGION T)` | 创建独占贷款和独占引用 |
-| `(reborrow.shared !L REGION %r)` | `(ref REGION T)` | 从已有引用派生共享视图 |
+| `(reborrow.shared !L REGION %r)` | `(ref REGION T)` | 从已有 `(ref ...)` 或 `(ref-mut ...)` 引用派生共享视图 |
 | `(reborrow.mut !L REGION %r)` | `(ref-mut REGION T)` | 从已有独占引用派生独占视图 |
 | `(loan.end !L)` | 无 | 结束指定贷款 |
 
-贷款 ID 在函数内唯一；`loan.end` 必须指向已创建的贷款。`shared.borrow`、`index.*` 等产生引用的指令同样声明贷款 ID。重借用的父贷款由引用的来源自动确定。
+贷款 ID 在函数内唯一；`loan.end` 必须指向已创建的贷款。`shared.borrow`、`index.*` 等产生引用的指令同样声明贷款 ID。重借用的父贷款由引用的来源自动确定；源引用来自 `capture.get`（无来源贷款）时贷款键绑定到该引用临时量（`@handle:`），因此 `reborrow.shared`/`reborrow.mut` 之后对源捕获引用的 `store`/`deref` 使用按重叠键与共享/独占语义检查冲突（闭包 lift 中 `with-borrow`/`with-borrow-mut` 即生成此类 `reborrow.*` + `loan.end`）。
 
 ### 4.5 区域和索引
 

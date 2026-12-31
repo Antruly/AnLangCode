@@ -30,6 +30,7 @@ make closures-move-test # S2 owned-capture/mutable-state closure dual-backend/AS
 make closures-borrow-test # S3a shared-borrow capture closure dual-backend/ASan gate (`tests/closures_borrow_smoke.py`, `CLOSURES_BORROW_OK`)
 make closures-borrow-mut-test # S3b-a/S3b-b mutable-borrow capture closure dual-backend/ASan gate (`tests/closures_borrow_mut_smoke.py`, `CLOSURES_BORROW_MUT_OK`)
 make closures-borrow-mut-call-test # S3b-b mutable-borrow closure cross-function synchronous call dual-backend/ASan gate (`tests/closures_borrow_mut_call_smoke.py`, `CLOSURES_BORROW_MUT_CALL_OK`)
+make closures-borrow-mut-reborrow-test # S3b-c mutable-borrow capture reborrow dual-backend/ASan gate (`tests/closures_borrow_mut_reborrow_smoke.py`, `CLOSURES_BORROW_MUT_REBORROW_OK`)
 make closures-unsafe-test # S3c unsafe closure minimal slice dual-backend/ASan gate (`tests/closures_unsafe_smoke.py`, `CLOSURES_UNSAFE_OK`)
 make closures-interop-test # S4-a/S4-b closure interop rejection contract and cache/interface audit gate (`tests/closures_interop_smoke.py`, `CLOSURES_INTEROP_OK`)
 make closures-fuzz-test # S6 closure fuzz/negative-corpus and valid-program dual-backend/ASan gate (`tests/closures_fuzz_smoke.py`, `CLOSURES_FUZZ_OK`)

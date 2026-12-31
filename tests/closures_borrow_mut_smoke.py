@@ -10,7 +10,8 @@ Covers:
   rewriting;
 - first-slice and cross-function rejections with stable diagnostics: aggregate
   storage (struct/enum/array), nested closure captures, non-Copy
-  move-out/drop/reborrow in lifted bodies, capture-as-value misuse, source
+  move-out/drop and reborrow loan/access conflicts in lifted bodies,
+  capture-as-value misuse, source
   read/write/move/drop/shared-reborrow/loan conflicts while the exclusive
   capture loan is live, return/callee escape, caller use-after-pass and callee
   consume/drop misuse, own/shared handle rejection, public `.anh`/`anhi`, C
@@ -302,6 +303,37 @@ def test_positive_borrow_mut():
     (drop f)
     (return (add a (add x y)))))
 ''', expected_ret=30)
+
+    check_positive_dual("reborrow_shared", '''(anl 1
+  (module smoke.bmut_reborrow_shared)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 7))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let a (with-borrow x b (add (deref b) (const u32 1))))
+              (let c (with-borrow x d (deref d)))
+              (return (add a c))))
+    (let r (call.fn f))
+    (drop f)
+    (return (add r x))))
+''', expected_ret=22)
+
+    check_positive_dual("reborrow_mut", '''(anl 1
+  (module smoke.bmut_reborrow_mut)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (let a (with-borrow-mut x b
+                        (do (write b (add (deref b) (const u32 4)))
+                            (deref b))))
+              (let c (with-borrow-mut x d
+                        (do (write d (add (deref d) (const u32 10)))
+                            (deref d))))
+              (return (add a c))))
+    (let r (call.fn f))
+    (drop f)
+    (set x (const u32 100))
+    (return (add r x))))
+''', expected_ret=120)
 
     # Cross-function passing of a borrow-mut closure to a top-level function
     # (S3b-b): callee calls and consumes the closure exactly once, the source
@@ -823,31 +855,29 @@ def test_negative_borrow_mut():
        "dropping borrow-mut closure capture x is not supported in this "
        "version")
 
-    expect_reject("reborrow_shared", '''(anl 1
-  (module smoke.bmneg_reborrow_s)
+    expect_reject("reborrow_shared_capture_write_conflict", '''(anl 1
+  (module smoke.bmneg_reborrow_sw)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (let r (with-borrow x b (deref b)))
+              (let r (with-borrow x b
+                        (do (write x (const u32 2)) (deref b))))
               (return r)))
     (drop f)
     (return (const u32 0))))
-''', common_ret, "TYPE",
-       "reborrow of borrow-mut closure capture x is not supported in this "
-       "version")
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
 
-    expect_reject("reborrow_mut", '''(anl 1
-  (module smoke.bmneg_reborrow_m)
+    expect_reject("reborrow_mut_capture_read_conflict", '''(anl 1
+  (module smoke.bmneg_reborrow_mr)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (let r (with-borrow-mut x b (deref b)))
+              (let r (with-borrow-mut x b
+                        (do (write b (const u32 2)) (deref x))))
               (return r)))
     (drop f)
     (return (const u32 0))))
-''', common_ret, "TYPE",
-       "reborrow of borrow-mut closure capture x is not supported in this "
-       "version")
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
 
     expect_reject("capture_as_value", '''(anl 1
   (module smoke.bmneg_value)

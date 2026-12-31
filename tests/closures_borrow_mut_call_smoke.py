@@ -16,7 +16,8 @@ Covers:
   `E_INIT_READ`, callee non-consumption is `E_UNCONSUMED_VALUE`), and
   remaining S3b gaps stay rejected with stable diagnostics (return escape,
   aggregate storage, nested closure captures, lift-body non-Copy move-out/
-  drop/reborrow, own/shared handles, public interfaces);
+  drop and reborrow loan/access conflicts, own/shared handles, public
+  interfaces);
 - direct `.anlir` positives and Core negatives (cross-function pass,
   `call.closure` closure argument, callee return escape, callee unconsumed
   parameter, caller use-after-pass), interpreter vs LLVM native line-by-line
@@ -747,18 +748,17 @@ def test_negative_calls():
        "dropping borrow-mut closure capture x is not supported in this "
        "version")
 
-    expect_reject("reborrow_shared", '''(anl 1
+    expect_reject("reborrow_shared_capture_write_conflict", '''(anl 1
   (module smoke.bmc_neg_reborrow)
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
-              (let r (with-borrow x b (deref b)))
+              (let r (with-borrow x b
+                        (do (write x (const u32 2)) (deref b))))
               (return r)))
     (drop f)
     (return (const u32 0))))
-''', "E_UNSUPPORTED", "TYPE",
-       "reborrow of borrow-mut closure capture x is not supported in this "
-       "version")
+''', "E_LOAN_CONFLICT", "V5", "place conflicts with an active loan")
 
     # Exclusive source loan invariants stay enforced in the caller while the
     # closure is alive (before it is passed).

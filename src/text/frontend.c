@@ -12339,16 +12339,43 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                   "with-borrow takes variable, binding, and body");
     }
     anl_var *var = find_var(g, items[1]);
+    const bool is_mut = atom_is(head, "with-borrow-mut");
     if (var != NULL && var->is_borrow_mut_capture) {
-      return fail_fmt(g->ctx, items[1], ANL_DIAG_UNSUPPORTED, "TYPE",
-                      "reborrow of borrow-mut closure capture %.*s is not "
-                      "supported in this version",
-                      (int)items[1]->as.atom.len, items[1]->as.atom.data);
+      if (!is_list(var->type) || var->type->as.list.len != 3u ||
+          !atom_is(var->type->as.list.items[0], "ref-mut")) {
+        return fail(g->ctx, items[1], "borrow requires a local variable");
+      }
+      const anl_sexpr *inner = var->type->as.list.items[2];
+      const size_t loan_id = g->loan_counter++;
+      const size_t ref_temp = g->temp_counter++;
+      const char *kind = is_mut ? "reborrow.mut" : "reborrow.shared";
+      if (!emit_block_line(g, "(let %%%zu (%s !l%zu frame %%%zu))",
+                           ref_temp, kind, loan_id, var->temp_id)) {
+        return false;
+      }
+      const size_t source_idx = (size_t)(var - g->vars);
+      const anl_sexpr *frame = make_type_atom("frame");
+      const anl_sexpr *ref_type = make_type_list(
+          g, is_mut ? "ref-mut" : "ref", frame, inner, 3);
+      if (ref_type == NULL || !add_temp_var(g, items[2], ref_type, ref_temp)) {
+        return false;
+      }
+      g->vars[g->var_count - 1u].borrow_source = source_idx;
+      const anl_sexpr *body_type = NULL;
+      size_t body_temp = 0;
+      if (!lower_expr(g, items[3], &body_type, &body_temp)) {
+        return false;
+      }
+      if (!emit_block_line(g, "(loan.end !l%zu)", loan_id)) {
+        return false;
+      }
+      *out_type = body_type;
+      *out_temp = body_temp;
+      return true;
     }
     if (var == NULL || var->is_temp) {
       return fail(g->ctx, items[1], "borrow requires a local variable");
     }
-    const bool is_mut = atom_is(head, "with-borrow-mut");
     if (var->is_borrow_capture && is_mut) {
       return fail_fmt(g->ctx, items[1], ANL_DIAG_TYPE_INVALID, "ANL",
                       "cannot mutate shared borrow capture %.*s",
@@ -12549,6 +12576,16 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                         "moving out of borrow-mut closure capture %.*s is "
                         "not supported in this version",
                         (int)items[1]->as.atom.len, items[1]->as.atom.data);
+      }
+      if (dref != NULL && dref->is_temp &&
+          dref->borrow_source != (size_t)-1 &&
+          dref->borrow_source < g->var_count &&
+          g->vars[dref->borrow_source].is_borrow_mut_capture) {
+        const anl_var *src = &g->vars[dref->borrow_source];
+        return fail_fmt(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "moving out of borrow-mut closure capture %.*s is "
+                        "not supported in this version",
+                        (int)src->name->as.atom.len, src->name->as.atom.data);
       }
     }
     /* Copy-ness of T is decided after monomorphization (GENERICS.md 4.2).
@@ -17675,6 +17712,47 @@ static bool lower_expr_inner(anl_fn_gen *g, const anl_sexpr *expr,
                         "moving out of borrow-mut closure capture %.*s is "
                         "not supported in this version",
                         (int)items[1]->as.atom.len, items[1]->as.atom.data);
+      }
+      const size_t t = g->temp_counter++;
+      if (!emit_block_line(g, "(let %%%zu (copy (field (deref %%%zu) %.*s)))",
+                           t, var->temp_id,
+                           (int)items[2]->as.atom.len,
+                           items[2]->as.atom.data)) {
+        return false;
+      }
+      *out_type = field_type;
+      *out_temp = t;
+      return true;
+    }
+    if (var != NULL && var->is_temp &&
+        var->borrow_source != (size_t)-1 &&
+        var->borrow_source < g->var_count &&
+        g->vars[var->borrow_source].is_borrow_mut_capture) {
+      const anl_var *src = &g->vars[var->borrow_source];
+      if (!is_list(var->type) || var->type->as.list.len != 3u ||
+          (!atom_is(var->type->as.list.items[0], "ref") &&
+           !atom_is(var->type->as.list.items[0], "ref-mut")) ||
+          !type_expr_app_info(var->type->as.list.items[2], &var_app)) {
+        return fail(g->ctx, expr, "get requires a struct variable");
+      }
+      const anl_sexpr *inn = var->type->as.list.items[2];
+      const anl_sexpr *bdecl = find_type_decl(g->ctx, var_app.name);
+      if (bdecl == NULL) {
+        return fail(g->ctx, expr, "get requires a struct variable");
+      }
+      const anl_sexpr *field_type = NULL;
+      size_t field_index = 0;
+      if (!find_type_field(bdecl, items[2], &field_type, &field_index)) {
+        return fail(g->ctx, items[2], "unknown struct field");
+      }
+      (void)field_index;
+      field_type = subst_type_for_decl(g->ctx, bdecl, inn, field_type);
+      if (field_type == NULL) return false;
+      if (!type_is_copy_expr(field_type)) {
+        return fail_fmt(g->ctx, expr, ANL_DIAG_UNSUPPORTED, "TYPE",
+                        "moving out of borrow-mut closure capture %.*s is "
+                        "not supported in this version",
+                        (int)src->name->as.atom.len, src->name->as.atom.data);
       }
       const size_t t = g->temp_counter++;
       if (!emit_block_line(g, "(let %%%zu (copy (field (deref %%%zu) %.*s)))",
