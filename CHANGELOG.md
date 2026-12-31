@@ -90,6 +90,22 @@ conventional commit subjects.
   instead of becoming `(fn ...)`, and public `.anh`/C ABI/trait boundaries keep
   rejecting closure types; dual-backend parity, ASan/LSan, deterministic IR,
   `.anlir` positives/negatives and no-closure byte stability are gated.
+- Cross-function borrow-mut closure passing S3b-b slice (`docs/CLOSURES.md`,
+  `make closures-borrow-mut-call-test` /
+  `tests/closures_borrow_mut_call_smoke.py`, marker
+  `CLOSURES_BORROW_MUT_CALL_OK`): `(borrow-mut NAME)` closures can now be
+  passed by value across synchronous function boundaries to top-level
+  functions and `call.fn`/`call.closure` targets (including closure
+  parameters and `fnref`/`call.indirect` static function values), with the
+  callee calling/moving/dropping the consumed closure exactly once; the
+  caller keeps the exclusive source loan enforced while the closure is alive
+  and may use the source after the consuming call, frontend/validator release
+  call argument capture loans for `call.fn`/`call.closure`/`call.indirect`,
+  lower Core region metadata and runtime layout are unchanged with no runtime
+  region/loan ops or unsupported alias attributes, and remaining S3b gaps
+  (return escape, aggregate storage, nested closure captures, lift-body
+  move-out/drop/reborrow, own/shared handles, `call.trait`/`call.dyn`
+  argument passing, public interfaces) keep their stable diagnostics.
 - Mutable-borrow capture closure S3b-a slice (`docs/CLOSURES.md`, `make
   closures-borrow-mut-test` / `tests/closures_borrow_mut_smoke.py`, marker
   `CLOSURES_BORROW_MUT_OK`): local/value-parameter `(borrow-mut NAME)`
@@ -102,7 +118,8 @@ conventional commit subjects.
   static loans track source read/write/move/drop/reborrow conflicts until
   closure drop, and direct calls/moves/drops plus scalar/struct-field writes
   in the constructing function work on both backends; first-slice rejections
-  with stable diagnostics cover cross-function passing, aggregate storage,
+  with stable diagnostics cover aggregate storage (cross-function passing was
+  later enabled by the S3b-b entry above),
   nested closure capture, lift-body non-Copy move-out/drop/reborrow, shared
   borrow mutation, own/shared handles, public `.anh`/`anhi`, C ABI/FFI,
   generic/trait/coroutine forms and Core source/slot conflicts; dual-backend

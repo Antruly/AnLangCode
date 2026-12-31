@@ -5,17 +5,20 @@ Covers:
 - `(borrow-mut NAME)` captures of local variables and value parameters with
   `(ref-mut REGION TYPE)` lift bindings, environment pointer slots, direct
   calls, closure moves/drops, scalar and struct-field writes, repeated calls,
-  mixed capture order, branch/loop construction and import rewriting;
-- first-slice rejections with stable diagnostics: cross-function passing,
-  aggregate storage (struct/enum/array), nested closure captures, non-Copy
+  mixed capture order, branch/loop construction, cross-function passing to
+  top-level functions and `call.fn`/`call.closure` (S3b-b) and import
+  rewriting;
+- first-slice and cross-function rejections with stable diagnostics: aggregate
+  storage (struct/enum/array), nested closure captures, non-Copy
   move-out/drop/reborrow in lifted bodies, capture-as-value misuse, source
   read/write/move/drop/shared-reborrow/loan conflicts while the exclusive
-  capture loan is live, return escape, own/shared handle rejection, public
-  `.anh`/`anhi`, C ABI/`export c`, generic/trait/coroutine/FFI boundaries and
-  malformed/duplicate Core forms;
-- direct `.anlir` positive and Core negatives (`capture.set` on borrow-mut,
-  source conflicts, cross-function passing, aggregate storage, nested capture,
-  return escape, shared-handle type rejection), field write through a
+  capture loan is live, return/callee escape, caller use-after-pass and callee
+  consume/drop misuse, own/shared handle rejection, public `.anh`/`anhi`, C
+  ABI/`export c`, generic/trait/coroutine/FFI boundaries and malformed/
+  duplicate Core forms;
+- direct `.anlir` positives and Core negatives (`capture.set` on borrow-mut,
+  source conflicts, aggregate storage, nested capture, return escape,
+  use-after-pass, shared-handle type rejection), field write through a
   projected deref place, interpreter vs LLVM native line-by-line parity with
   ASan/LSan clean runs, deterministic emit-llvm SHA-256, and no-closure IR/`.anh`
   byte stability.
@@ -300,6 +303,47 @@ def test_positive_borrow_mut():
     (return (add a (add x y)))))
 ''', expected_ret=30)
 
+    # Cross-function passing of a borrow-mut closure to a top-level function
+    # (S3b-b): callee calls and consumes the closure exactly once, the source
+    # exclusive loan remains enforced while alive and ends at the consuming
+    # call, and the caller may use the source again afterwards.
+    check_positive_dual("cross_function_pass", '''(anl 1
+  (module smoke.bm_pass)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let v (call.fn f))
+    (drop f)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 4)))
+              (return (deref x))))
+    (let r (call apply f))
+    (set x (const u32 10))
+    (return (add r x))))
+''', expected_ret=15)
+
+    # Cross-function passing to a closure parameter via call.fn/call.closure.
+    check_positive_dual("callfn_argument_pass", '''(anl 1
+  (module smoke.bm_callfn_pass)
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let g (closure (params (h (closure (regions r) (params) (ret u32) (effects)
+                                          (captures (borrow-mut r u32)))))
+              (ret u32) (effects alloc) (captures)
+              (let v (call.fn h))
+              (drop h)
+              (return v)))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (write x (add (deref x) (const u32 5)))
+              (return (deref x))))
+    (let r (call.fn g f))
+    (set x (const u32 2))
+    (return (add r x))))
+''', expected_ret=8)
+
     # Import rewrite: imported module constructs/calls a borrow-mut closure.
     d = TMP / "import_case"
     d.mkdir(parents=True, exist_ok=True)
@@ -474,11 +518,83 @@ def test_positive_core():
     POS += 1
 
 
+    # Cross-function pass of a borrow-mut closure in hand-written Core: the
+    # callee calls/drops the closure parameter and the caller may read the
+    # source after the consuming call because the exclusive loan ended.
+    src2 = '''(anlir 1
+  (module smoke.bmut_core_pass)
+  (functions
+    (fn use
+      (params (f (closure (regions r) (params) (ret u32) (effects)
+                          (captures (borrow-mut r u32)))))
+      (ret u32) (effects)
+      (locals (v u32))
+      (blocks
+        (block @entry
+          (let %0 (call.closure $f))
+          (store $v %0)
+          (closure.drop $f)
+          (let %1 (copy $v))
+          (drop $v)
+          (return %1))))
+    (fn main (params) (ret u32) (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+        (res u32))
+      (blocks
+        (block @entry
+          (let %0 (const u32 7))
+          (store $x %0)
+          (let %1 (capture.env (borrow-mut r $x)))
+          (let %2 (closure.make %1 anl_closure_smoke_2ebmut_core_pass__0))
+          (store $f %2)
+          (let %3 (move $f))
+          (let %4 (call use %3))
+          (store $res %4)
+          (drop $res)
+          (let %5 (copy $x))
+          (return %5))))
+    (fn anl_closure_smoke_2ebmut_core_pass__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks
+        (block @entry
+          (let %0 (capture.get $e 0))
+          (let %1 (const u32 9))
+          (store (deref %0) %1)
+          (let %2 (copy (deref %0)))
+          (return %2))))))
+'''
+    p2 = write_case("core_pass", "main.anlir", src2)
+    r2 = run([ANLANG, "check", p2])
+    if r2.returncode != 0 or b"check ok" not in r2.stdout or r2.stderr:
+        fail("core cross-function check failed", r2.stdout, r2.stderr)
+    ri2 = run([ANLANG, "run", p2])
+    if ri2.returncode != 0 or ri2.stdout != b"9\n" or ri2.stderr:
+        fail("core cross-function interpreter mismatch", ri2.stdout,
+             ri2.stderr)
+    exe2 = TMP / "core_pass.bin"
+    rb2 = run([ANLANG, "build", p2, "-o", exe2])
+    if rb2.returncode != 0 or not exe2.exists():
+        fail("core cross-function build failed", rb2.stderr)
+    rn2 = subprocess.run([str(exe2)], cwd=str(ROOT), env=asan_env(),
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                         timeout=180)
+    if rn2.returncode != 9 or rn2.stdout != b"" or rn2.stderr:
+        fail("core cross-function native mismatch", f"rc={rn2.returncode}",
+             "stdout=" + repr(rn2.stdout), "stderr=" + repr(rn2.stderr))
+    POS += 1
+
+
 def test_negative_borrow_mut():
     global NEG, CMD_COUNT
     common_ret = "E_UNSUPPORTED"
-    expect_reject("cross_function_pass", '''(anl 1
-  (module smoke.bmneg_pass)
+    # Cross-function boundaries that remain rejected with stable diagnostics.
+    expect_reject("caller_use_after_pass", '''(anl 1
+  (module smoke.bmneg_use_after)
   (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
                                (captures (borrow-mut r u32)))))
     (ret u32) (effects alloc)
@@ -490,30 +606,105 @@ def test_negative_borrow_mut():
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
     (let r (call apply f))
-    (drop f)
-    (return r)))
-''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this "
-       "version")
+    (let v (call.fn f))
+    (return (add r v))))
+''', "E_INIT_READ", "V1", "use of moved local")
 
-    expect_reject("callfn_argument_pass", '''(anl 1
-  (module smoke.bmneg_callfn)
+    expect_reject("callee_unconsumed_param", '''(anl 1
+  (module smoke.bmneg_unconsumed)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (return (const u32 0)))
   (fn main (params) (ret u32) (effects alloc)
     (let x (const u32 1))
-    (let g (closure (params (h (closure (regions r) (params) (ret u32) (effects)
-                                          (captures (borrow-mut r u32)))))
-              (ret u32) (effects alloc) (captures)
-              (let v (call.fn h))
-              (drop h)
-              (return v)))
     (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
               (return (deref x))))
-    (let r (call.fn g f))
-    (drop g)
-    (return r)))
+    (return (call apply f))))
+''', "E_UNCONSUMED_VALUE", "V4",
+       "owned local is not consumed before return")
+
+    expect_reject("callee_return_escape", '''(anl 1
+  (module smoke.bmneg_callee_escape)
+  (fn idf (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret (closure (regions q) (params) (ret u32) (effects)
+                  (captures (borrow-mut q u32))))
+    (effects alloc)
+    (return f))
+  (fn main (params) (ret u32) (effects alloc abort) (abort)))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r")
+
+    expect_reject("callee_use_after_drop", '''(anl 1
+  (module smoke.bmneg_callee_drop)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (drop f)
+    (let v (call.fn f))
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (return (call apply f))))
+''', "E_INIT_READ", "V1", "use of moved local")
+
+    expect_reject("callee_aggregate_storage", '''(anl 1
+  (module smoke.bmneg_callee_agg)
+  (type struct Holder
+    (field f (closure (regions r) (params) (ret u32) (effects)
+                      (captures (borrow-mut r u32)))))
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let h (make Holder (field f f)))
+    (drop h)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (return (call apply f))))
 ''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this "
-       "version")
+       "borrow-mut closures cannot be stored in aggregates in this version")
+
+    expect_reject("callee_nested_capture", '''(anl 1
+  (module smoke.bmneg_callee_nested)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let g (closure (params) (ret u32) (effects) (captures (move f))
+              (let r (call.fn f))
+              (return r)))
+    (drop g)
+    (return (const u32 0)))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (return (call apply f))))
+''', "E_UNSUPPORTED", "TYPE",
+       "nested closure captures of borrow-mut closures are not supported in "
+       "this version")
+
+    expect_reject("source_read_before_pass", '''(anl 1
+  (module smoke.bmneg_src_read_pass)
+  (fn apply (params (f (closure (regions r) (params) (ret u32) (effects)
+                               (captures (borrow-mut r u32)))))
+    (ret u32) (effects alloc)
+    (let v (call.fn f))
+    (drop f)
+    (return v))
+  (fn main (params) (ret u32) (effects alloc)
+    (let x (const u32 1))
+    (let f (closure (params) (ret u32) (effects) (captures (borrow-mut x))
+              (return (deref x))))
+    (let y x)
+    (let r (call apply f))
+    (return (add r y))))
+''', "E_LOAN_CONFLICT", "ANL", "place conflicts with an active loan")
 
     expect_reject("aggregate_struct", '''(anl 1
   (module smoke.bmneg_agg_struct)
@@ -922,8 +1113,44 @@ def test_negative_borrow_mut():
        "new loan conflicts with an active loan",
        filename="main.anlir", core=True)
 
-    expect_reject("core_cross_function_pass", '''(anlir 1
-  (module smoke.bmneg_core_pass)
+    # Core callee returning its borrow-mut closure parameter still escapes.
+    expect_reject("core_callee_return_escape", '''(anlir 1
+  (module smoke.bmneg_core_callee_escape)
+  (functions
+    (fn idf (params (f (closure (regions r) (params) (ret u32) (effects)
+                                 (captures (borrow-mut r u32)))))
+      (ret (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32))))
+      (effects)
+      (blocks (block @entry
+        (let %0 (move $f))
+        (return %0))))
+    (fn main (params) (ret u32) (effects alloc)
+      (locals
+        (x u32)
+        (f (closure (regions r) (params) (ret u32) (effects)
+                    (captures (borrow-mut r u32)))))
+      (blocks (block @entry
+        (let %0 (const u32 1))
+        (store $x %0)
+        (let %1 (capture.env (borrow-mut r $x)))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_callee_escape__0))
+        (store $f %2)
+        (closure.drop $f)
+        (let %3 (copy $x))
+        (drop $x)
+        (return %3))))
+    (fn anl_closure_smoke_2ebmneg_core_callee_escape__0
+      (regions r)
+      (params (e (capture-env (borrow-mut r u32))))
+      (ret u32) (effects)
+      (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
+''', "E_REGION_ESCAPE", "REGION",
+       "closure escapes captured region r", filename="main.anlir", core=True)
+
+    # Core callee must consume its borrow-mut closure parameter.
+    expect_reject("core_callee_unconsumed_param", '''(anlir 1
+  (module smoke.bmneg_core_unconsumed)
   (functions
     (fn use (params (f (closure (regions r) (params) (ret u32) (effects)
                                 (captures (borrow-mut r u32)))))
@@ -938,19 +1165,21 @@ def test_negative_borrow_mut():
         (let %0 (const u32 1))
         (store $x %0)
         (let %1 (capture.env (borrow-mut r $x)))
-        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_pass__0))
+        (let %2 (closure.make %1 anl_closure_smoke_2ebmneg_core_unconsumed__0))
         (store $f %2)
         (let %3 (move $f))
         (let %4 (call use %3))
+        (drop %4)
+        (drop $x)
         (return %0))))
-    (fn anl_closure_smoke_2ebmneg_core_pass__0
+    (fn anl_closure_smoke_2ebmneg_core_unconsumed__0
       (regions r)
       (params (e (capture-env (borrow-mut r u32))))
       (ret u32) (effects)
       (blocks (block @entry (let %0 (const u32 0)) (return %0))))))
-''', "E_UNSUPPORTED", "TYPE",
-       "passing borrow-mut closures across functions is not supported in this "
-       "version", filename="main.anlir", core=True)
+''', "E_UNCONSUMED_VALUE", "V4",
+       "owned local is not consumed before return",
+       filename="main.anlir", core=True)
 
     expect_reject("core_aggregate_storage", '''(anlir 1
   (module smoke.bmneg_core_agg)

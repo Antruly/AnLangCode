@@ -208,6 +208,8 @@ jobs:
         run: make closures-borrow-test
       - name: Mutable-borrow capture closure dual-backend and ASan/LSan gate
         run: make closures-borrow-mut-test
+      - name: Mutable-borrow closure cross-function call dual-backend and ASan/LSan gate
+        run: make closures-borrow-mut-call-test
       - name: Unsafe closure minimal slice dual-backend and ASan/LSan gate
         run: make closures-unsafe-test
       - name: Closure interop rejection contracts and interface/cache audit gate

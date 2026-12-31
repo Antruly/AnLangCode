@@ -330,6 +330,20 @@ static bool type_contains_borrow_mut_closure(const anl_sem_type *type,
 static const anl_sem_type *fn_ctx_operand_type(const anl_fn_ctx *fc,
                                               const anl_sexpr *name);
 
+static bool validator_reject_borrow_mut_container(anl_fn_val *fnv,
+                                                  const anl_sexpr *operand,
+                                                  const char *message,
+                                                  bool report) {
+  const anl_sem_type *type = fn_ctx_operand_type(fnv->fc, operand);
+  if (!type_contains_borrow_mut_closure(type, 0)) return true;
+  if (type->kind == ANL_SEM_CLOSURE) return true;
+  if (report) {
+    val_fail(fnv->validator, operand, ANL_DIAG_UNSUPPORTED, "TYPE",
+             message);
+  }
+  return false;
+}
+
 static bool validator_reject_borrow_mut_arg(anl_fn_val *fnv,
                                             const anl_sexpr *operand,
                                             const char *message,
@@ -4106,7 +4120,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
     }
     for (size_t i = 2u; i < len; ++i) {
-      if (!validator_reject_borrow_mut_arg(
+      if (!validator_reject_borrow_mut_container(
               fnv, items[i],
               "passing borrow-mut closures across functions is not supported "
               "in this version",
@@ -4115,6 +4129,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
+      }
+      deactivate_cap_set(state, cap_set_for_operand(fnv, items[i]));
+      if (is_temp_atom(items[i])) {
+        const size_t ati = find_temp_info(fnv, items[i]);
+        if (ati != (size_t)-1) fnv->temps[ati].cap_loans = NULL;
       }
     }
     return true;
@@ -4854,7 +4873,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
   if (atom_is(head, "call")) {
     bool arg_tainted = false;
     for (size_t i = 2; i < len; ++i) {
-      if (!validator_reject_borrow_mut_arg(
+      if (!validator_reject_borrow_mut_container(
               fnv, items[i],
               "passing borrow-mut closures across functions is not supported "
               "in this version",
@@ -4893,7 +4912,7 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       return false;
     }
     for (size_t i = 2; i < len; ++i) {
-      if (!validator_reject_borrow_mut_arg(
+      if (!validator_reject_borrow_mut_container(
               fnv, items[i],
               "passing borrow-mut closures across functions is not supported "
               "in this version",
@@ -4902,6 +4921,11 @@ static bool transfer_op(anl_fn_val *fnv, const anl_sexpr *form,
       }
       if (!consume_temp_operand(fnv, state, items[i], report)) {
         return false;
+      }
+      deactivate_cap_set(state, cap_set_for_operand(fnv, items[i]));
+      if (is_temp_atom(items[i])) {
+        const size_t ati = find_temp_info(fnv, items[i]);
+        if (ati != (size_t)-1) fnv->temps[ati].cap_loans = NULL;
       }
     }
     return true;

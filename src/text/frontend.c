@@ -3744,6 +3744,35 @@ static bool type_contains_borrow_mut_closure(anl_ctx *ctx,
   return false;
 }
 
+static bool type_is_borrow_mut_closure_value(anl_ctx *ctx,
+                                               const anl_sexpr *t) {
+  if (ctx == NULL || t == NULL || !is_list(t) || !type_is_closure_expr(t)) {
+    return false;
+  }
+  for (size_t i = 1; i < t->as.list.len; ++i) {
+    const anl_sexpr *part = t->as.list.items[i];
+    if (!is_form(part, "captures")) continue;
+    for (size_t j = 1; j < part->as.list.len; ++j) {
+      const anl_sexpr *cap = part->as.list.items[j];
+      if (is_form(cap, "borrow-mut") && cap->as.list.len == 3u) return true;
+    }
+  }
+  return false;
+}
+
+static bool reject_nested_borrow_mut_call_arg(anl_ctx *ctx,
+                                              const anl_sexpr *arg_type,
+                                              const anl_sexpr *at) {
+  if (!type_contains_borrow_mut_closure(ctx, arg_type, 0) ||
+      type_is_borrow_mut_closure_value(ctx, arg_type)) {
+    return false;
+  }
+  (void)fail_code(ctx, at, ANL_DIAG_UNSUPPORTED, "TYPE",
+                  "passing borrow-mut closures across functions is not "
+                  "supported in this version");
+  return true;
+}
+
 static anl_fn_info *find_fn_info(anl_ctx *ctx, const anl_sexpr *name) {
   for (size_t i = 0; i < ctx->fn_count; ++i) {
     if (atoms_equal(ctx->fns[i].name, name)) {
@@ -4653,10 +4682,9 @@ static bool lower_call(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[i + 2], &arg_type, &temps[i])) {
       return false;
     }
-    if (type_contains_borrow_mut_closure(g->ctx, arg_type, 0)) {
-      return fail_code(g->ctx, items[i + 2], ANL_DIAG_UNSUPPORTED, "TYPE",
-                       "passing borrow-mut closures across functions is not "
-                       "supported in this version");
+    if (reject_nested_borrow_mut_call_arg(g->ctx, arg_type,
+                                          items[i + 2])) {
+      return false;
     }
     const anl_sexpr *param_type =
         params->as.list.items[i + 1]->as.list.items[1];
@@ -6384,10 +6412,9 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
       if (!lower_expr(g, items[i + 2u], &arg_type, &temps[i])) {
         return false;
       }
-      if (type_contains_borrow_mut_closure(g->ctx, arg_type, 0)) {
-        return fail_code(g->ctx, items[i + 2u], ANL_DIAG_UNSUPPORTED, "TYPE",
-                         "passing borrow-mut closures across functions is not "
-                         "supported in this version");
+      if (reject_nested_borrow_mut_call_arg(g->ctx, arg_type,
+                                            items[i + 2u])) {
+        return false;
       }
       const anl_sexpr *param_type = params->as.list.items[i + 1u];
       if (!sexpr_equal(arg_type, param_type)) {
@@ -6449,7 +6476,11 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
       anl_buf_free(&line);
       return ok;
     }
-    return emit_line_buf(g, &line);
+    if (!emit_line_buf(g, &line)) return false;
+    for (size_t i = 0; i < param_count; ++i) {
+      release_temp_borrows(g, temps[i]);
+    }
+    return true;
   }
   if (!is_fn_type_form(ftype)) {
     return fail_code(g->ctx, items[1], ANL_DIAG_TYPE_MISMATCH, "ANL",
@@ -6484,10 +6515,9 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
     if (!lower_expr(g, items[i + 2u], &arg_type, &temps[i])) {
       return false;
     }
-    if (type_contains_borrow_mut_closure(g->ctx, arg_type, 0)) {
-      return fail_code(g->ctx, items[i + 2u], ANL_DIAG_UNSUPPORTED, "TYPE",
-                       "passing borrow-mut closures across functions is not "
-                       "supported in this version");
+    if (reject_nested_borrow_mut_call_arg(g->ctx, arg_type,
+                                          items[i + 2u])) {
+      return false;
     }
     const anl_sexpr *param_type = params->as.list.items[i + 1u];
     if (!sexpr_equal(arg_type, param_type)) {
@@ -6528,7 +6558,11 @@ static bool lower_indirect_call(anl_fn_gen *g, const anl_sexpr *expr,
     anl_buf_free(&line);
     return ok;
   }
-  return emit_line_buf(g, &line);
+  if (!emit_line_buf(g, &line)) return false;
+  for (size_t i = 0; i < param_count; ++i) {
+    release_temp_borrows(g, temps[i]);
+  }
+  return true;
 }
 
 static bool emit_line_buf(anl_fn_gen *g, anl_buf *line) {
