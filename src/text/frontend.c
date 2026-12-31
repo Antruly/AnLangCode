@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ANL_MAX_FUNCS 2048u
+#define ANL_MAX_FUNCS 4096u
 #define ANL_MAX_CONSTS 1024u
 #define ANL_MAX_VARS 128u
 #define ANL_MAX_LOCALS 128u

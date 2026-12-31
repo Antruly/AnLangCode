@@ -338,7 +338,7 @@ CORE_SOURCE = f'''(anl 1 (module {{mod}})
     ;; timer deadline and timeout code
     (let ctm (call c_new (const i64 0) (const u32 6)))
     (call c_slot_set ctm (const u32 0) (const i64 4))
-    (call c_slot_set ctm (const u32 1) (const i64 30))
+    (call c_slot_set ctm (const u32 1) (const i64 300))
     (let ttm (call add s ctm))
     (call println_i64 (call run_until_idle s (fnref step)))
     (call println_i64 (cast wrap i64 (call task_state s ttm)))
