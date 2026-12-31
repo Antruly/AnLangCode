@@ -7,7 +7,7 @@ item done without the command output or CI run URL recorded in
 `docs/evidence/STDLIB_EVIDENCE.md`.
 
 - [ ] **GitHub Actions remote evidence** — push the branch/PR and record the
-  `CI` run URL and conclusions for the new gates shard step
+  `CI` run URL and conclusions for the dedicated `stdlib-evidence` job step
   `make stdlib-evidence-test`, plus `make test`, `make sync-test` and
   `make consistency-test`. Until then the dashboard must keep saying
   `GitHub Actions 待运行（分支未推送）`.

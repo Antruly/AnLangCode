@@ -7,6 +7,9 @@ name: CI
 #     cache and .anh interface gates, and the VS Code extension smoke tests.
 #   - gates runs the standard-library, provider, MCP, sync, fuzz, property and
 #     safety suites that do not need sanitizers.
+#   - stdlib-evidence builds the compiler and runs the standard-library
+#     evidence dashboard and refresh honesty gates; kept in a dedicated job
+#     with its own timeout because it re-runs 49 key smoke targets fresh.
 #   - bench compares this revision against the checked-in performance baseline
 #     with a 3x tolerance.
 #   - extension packages the VS Code extension to prove the manifest and file
@@ -332,7 +335,7 @@ jobs:
   gates:
     name: Stdlib, provider, MCP and sync gates (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -379,15 +382,6 @@ jobs:
           diag-test
           win-suite-test
           EOF
-      - name: Standard-library evidence dashboard gate (shard 1)
-        if: matrix.shard == 1
-        run: make stdlib-evidence-test
-      - name: Standard-library evidence refresh honesty gate (shard 1)
-        if: matrix.shard == 1
-        run: python3 tests/stdlib_evidence_refresh_3_smoke.py
-      - name: Standard-library evidence refresh 4 honesty gate (shard 1)
-        if: matrix.shard == 1
-        run: python3 tests/stdlib_evidence_refresh_4_smoke.py
       - name: Stdlib gates shard ${{ matrix.shard }} of 3
         run: |
           awk -v s=${{ matrix.shard }} -v n=3 'NF && ((NR - 1) % n) == (s - 1) { print }' > /tmp/gates.txt <<'EOF'
@@ -598,6 +592,31 @@ jobs:
       - name: File/stdin/args/env smoke test (shard 1)
         if: matrix.shard == 1
         run: make io-test
+
+  stdlib-evidence:
+    name: Standard-library evidence dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CC: clang
+    steps:
+      - name: Check out the repository with the standard-library submodule
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            clang build-essential gdb binutils python3 zlib1g-dev libssl-dev
+      - name: Build
+        run: make
+      - name: Standard-library evidence dashboard gate
+        run: make stdlib-evidence-test
+      - name: Standard-library evidence refresh honesty gate
+        run: python3 tests/stdlib_evidence_refresh_3_smoke.py
+      - name: Standard-library evidence refresh 4 honesty gate
+        run: python3 tests/stdlib_evidence_refresh_4_smoke.py
 
   protocols:
     name: Protocol adapter, CRC and I/O gates

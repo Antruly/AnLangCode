@@ -1043,7 +1043,7 @@ def render_doc(inventory, commits=None):
     lines.append(f"- 文档同步：`docs/STDLIB.md` 与 `anlang/docs/STDLIB.md` 逐字节一致（`make sync-test` 同步检查）")
     lines.append(f"- 证据基线提交（anlang 子模块）：`{sub_rev}`（{sub_date}）")
     lines.append("- 验证平台：Linux x86_64；Windows/macOS/BSD 真实路径见各模块“未证明项”与 `audit/backlog/STDLIB_EVIDENCE.md`")
-    lines.append("- CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的 gates shard 已加入 `make stdlib-evidence-test`")
+    lines.append("- CI 远端：本分支未推送，GitHub Actions 结果待运行；`.github/workflows/ci.yml` 的独立 `stdlib-evidence` job 运行 `make stdlib-evidence-test`")
     lines.append("- 复现命令：`make stdlib-evidence-test`（默认校验并 fresh 运行关键 smoke）")
     lines.append("- 原始数据：`docs/evidence/logs/*.log`")
     lines.append("")

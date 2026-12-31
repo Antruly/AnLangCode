@@ -208,6 +208,16 @@ conventional commit subjects.
 
 ### Changed
 
+- Standard-library evidence CI timeout and stale commit cells
+  (`.github/workflows/ci.yml`, `docs/evidence/STDLIB_EVIDENCE.md`,
+  `tests/stdlib_evidence_smoke.py`, `audit/backlog/STDLIB_EVIDENCE.md`):
+  moved the `make stdlib-evidence-test` dashboard gate and the refresh
+  3/4 honesty gates out of the 30-minute gates shard 1 into a dedicated
+  `stdlib-evidence` job with `timeout-minutes: 60` and its own build, raised
+  the gates shard timeout to 45 minutes, and kept every existing gate command
+  in the workflow; refreshed stale per-module commit cells for `std.regex`
+  (`b9bac68`), `std.strvec` (`ad676fc`) and `std.zlib` (`b9bac68`) so
+  non-shallow dashboard validation passes without weakening commit checks.
 - LANG-02 mutable-global rejection (`docs/ANL_FORMAT.md` §1/§7,
   `docs/CORE_IR.md` §3.1, `docs/VALIDATOR.md` §2, `docs/DIAGNOSTICS.md`,
   `make top-level-const-test` / `tests/top_level_const_smoke.py`): top-level
